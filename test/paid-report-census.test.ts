@@ -303,7 +303,7 @@ describe('attributeJUnitCase', () => {
   const file = 'test/skill-e2e-review.test.ts';
 
   test('isolated and unselected in-lane cases are deselected; a selected skip is a case', () => {
-    expect(attributeJUnitCase(tc('review-design-lite', 'skipped'), { key: file, tier: 'periodic', excludeCases: ['review-design-lite'] }))
+    expect(attributeJUnitCase(tc('review-sql-injection', 'skipped'), { key: file, tier: 'gate', excludeCases: ['review-sql-injection'] }))
       .toEqual({ kind: 'deselected', reason: DESELECTION_REASONS.isolated });
     expect(attributeJUnitCase(tc('review-sql-injection', 'skipped'), { key: file, tier: 'gate', selection: { e2e: ['review-enum-completeness'], judges: null } }))
       .toEqual({ kind: 'deselected', reason: DESELECTION_REASONS.selection });
@@ -322,7 +322,7 @@ describe('attributeJUnitCase', () => {
   });
 
   test('a SKIPPED panel line names its reason and never calls a skipped trial an assertion', () => {
-    const verdict = panelVerdict({ case: 'review-design-lite', kind: 'behavior', panel: { n: 3, k: 2 },
+    const verdict = panelVerdict({ case: 'office-hours-phase4-fork', kind: 'behavior', panel: { n: 3, k: 2 },
       trials: [1, 2, 3].map(trial => ({ trial, outcome: 'skipped' as const })), quarantined: false });
     const line = formatPanelLine({ ...verdict, file: 'test/skill-e2e-review.test.ts', slices: {} }, 'periodic');
     expect(line).toContain('t1: skipped; t2: skipped; t3: skipped  [every trial skipped (no verdict credit)]');

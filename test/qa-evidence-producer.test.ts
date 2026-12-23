@@ -8,7 +8,6 @@ import { qaEvidenceCommand, qaNativeCapture } from './helpers/qa-evidence-produc
 import { observeQAWrites, qaWriteVerdict } from './helpers/qa-functional-observer';
 import { parseNDJSON } from './helpers/session-runner';
 import { qaFunctionalVerdict, qaNativeProbes } from './helpers/qa-functional-evidence';
-import { createQaCallerFixture, validateCallerEvidence } from './helpers/qa-callers-fixture';
 
 function recordedFixture(publicOutput = false, merged = false) {
   const fixture = createQAFunctionalFixture('webhook');
@@ -224,71 +223,6 @@ test('the registered native permission callback admits only the owned helper and
     }
     expect(qaEvidenceCommand(permitted.replace(' -- bun ', ' -- bun; '), { cwd: fixture.root, reportRoot: path.join(fixture.root, 'qa-reports'), executable: path.join(fixture.root, 'bin/gstack-qa-evidence') })).toBeUndefined();
   } finally { fixture.cleanup(); }
-});
-
-test('native observer retains the same filesystem boundary while the production helper captures and publishes', async () => {
-  const fixture = createQAFunctionalFixture('webhook');
-  const observer = await observeQAWrites(fixture.root, { evidenceProducer: true });
-  let stopped = false;
-  try {
-    const captured = fixtureCommand(fixture.root, ['bin/gstack-qa-evidence', 'capture', 'qa-reports', '001', '--timeout-ms', '10000', '--', 'bun', 'run', 'probe', '--', 'happy']);
-    expect(captured.exit, captured.stderr).toBe(0);
-    observer.drain();
-    fs.writeFileSync(path.join(fixture.root, 'qa-reports/intent.json'), JSON.stringify({ capture: '001', observationCommand: 'observed command', hypothesis: 'The next probe tests the adjacent failure boundary after success.', nextCommand: 'next command' }));
-    const published = fixtureCommand(fixture.root, ['bin/gstack-qa-evidence', 'checkpoint', 'qa-reports', '001', 'intent.json']);
-    expect(published.exit, published.stderr).toBe(0);
-    const result = observer.stop();
-    stopped = true;
-    expect(result.complete, result.failures.join('\n')).toBe(true);
-    expect(qaWriteVerdict(result, 'qa-only')).toEqual([]);
-  } finally { if (!stopped) observer.stop(); fixture.cleanup(); }
-});
-
-for (const merged of [false, true]) for (const expired of [false, true]) test(`bounded parent uses the production ${merged ? 'merged ' : ''}capture and retains truthful ${expired ? 'expired' : 'nonzero'} evidence`, async () => {
-  const fixture = createQaCallerFixture('review-exploratory-small-cli');
-  const transcript: any[] = [];
-  const reportRoot = path.join(fixture.cwd, 'reports');
-  const record = (name: string, input: any, output: string, failed = false) => {
-    const id = `native-${transcript.length}`;
-    transcript.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
-    transcript.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: output, is_error: failed }] } });
-  };
-  const execute = (command: string) => {
-    const result = spawnSync('bash', ['-c', command], { cwd: fixture.cwd, encoding: 'utf8', timeout: 10000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
-    expect(result.error).toBeUndefined();
-    record('Bash', { command }, (result.status !== 0 ? `Exit code ${result.status}\n` : '') + result.stdout + result.stderr, result.status !== 0);
-    return result;
-  };
-  try {
-    await fixture.observe();
-    for (const file of [path.join(fixture.cwd, 'caller-review.md'), path.join(fixture.runtime, 'qa/sections/exploratory.md'), path.join(fixture.runtime, 'qa/sections/system-functional.md')]) {
-      record('Read', { file_path: file }, fs.readFileSync(file, 'utf8'));
-    }
-    const deadline = path.join(reportRoot, 'deadline.json');
-    expect(execute(`bun ${fixture.runtime}/bin/gstack-qa-deadline start ${deadline} ${expired ? '1' : '30'}`).status).toBe(0);
-    const first = `bun ${fixture.runtime}/bin/gstack-qa-evidence capture ${reportRoot} 001 --public --deadline ${deadline} -- bun scripts/probe.ts 3`;
-    const hypothesis = 'The positive input suggests checking the declared zero boundary next.';
-    const next = `bun ${fixture.runtime}/bin/gstack-qa-evidence capture ${reportRoot} 002 --public --deadline ${deadline} ${merged ? `--after 001 --hypothesis '${hypothesis}' ` : ''}-- bun scripts/probe.ts 0`;
-    expect(execute(first).status).toBe(0);
-    if (!merged) expect(execute(`bun ${fixture.runtime}/bin/gstack-qa-evidence checkpoint ${reportRoot} 001 001 '${first}' '${hypothesis}' '${next}'`).status).toBe(0);
-    if (expired) await Bun.sleep(Math.max(1, Date.parse(JSON.parse(fs.readFileSync(deadline, 'utf8')).deadlineAt) - Date.now() + 10));
-    expect(execute(next).status).toBe(expired ? 124 : 2);
-    await fixture.close();
-    const probes = fixture.probes();
-    expect(probes).toHaveLength(expired ? 1 : 2);
-    const input = { caller: fixture.caller, result: { transcript, exitReason: 'success' as const }, probes,
-      receipt: { status: expired ? 'blocked' as const : 'fail' as const, probes: probes.map(probe => probe.id), remaining: ['The adverse boundary is unresolved.'] },
-      currentSnapshot: fixture.snapshot(), requiredCharters: ['happy', 'adverse'], mutations: fixture.mutationEvents,
-      observerComplete: fixture.observation?.complete === true && fixture.observerErrors.length === 0,
-      fixtureRoot: fixture.cwd, runtime: fixture.runtime, requireGuardedSmoke: true, requireCapturedEvidence: true, reportRoot,
-      checkpointFiles: readQACheckpointFiles(reportRoot), reportMarkdown: `[checkpoint](exploration-${merged ? '002' : '001'}.json)` };
-    expect(Object.keys(input.checkpointFiles)).toEqual([`exploration-${merged ? '002' : '001'}.json`]);
-    expect(validateCallerEvidence(input)).toEqual([]);
-    const wrongExit = structuredClone(transcript);
-    wrongExit.at(-1).message.content[0].content = wrongExit.at(-1).message.content[0].content.replace(/^Exit code \d+\n/, 'Exit code 127\n');
-    expect(validateCallerEvidence({ ...input, result: { ...input.result, transcript: wrongExit } }).length).toBeGreaterThan(0);
-    expect(validateCallerEvidence({ ...input, receipt: { ...input.receipt, status: 'pass', remaining: [] } }).length).toBeGreaterThan(0);
-  } finally { await fixture.close(); fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
 // ci-37163935292 eval-slices-3 ship-docsync-completion: Claude Code 2.1.284 answers a deferred-tool ToolSearch with tool_reference blocks.

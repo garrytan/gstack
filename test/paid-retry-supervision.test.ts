@@ -18,8 +18,6 @@ const newBudgets = FILE_RETRY_BUDGETS.filter(row => !FINDING_RETRY_BUDGETS.some(
 // Paid evals never retry (approved 2026-09-29): each wall covers one run of
 // every case plus the supervision reserve.
 const expectedWalls = {
-  'test/skill-e2e-qa-callers.test.ts': 1_695_000,
-  'test/skill-e2e-shared-libs-paths.test.ts': 1_920_000,
   'test/skill-e2e-ship-docsync.test.ts': 4_920_000,
   'test/skill-e2e-auq-consistency.test.ts': 1_080_000,
   'test/skill-e2e-auq-matrix.test.ts': 1_620_000,
@@ -48,9 +46,9 @@ test('paid evals never retry: every paid file and registered row runs once', () 
   }
 });
 
-test('registration covers exactly the fourteen demonstrated full-file retry gaps', () => {
+test('registration covers exactly the twelve demonstrated full-file retry gaps', () => {
   expect(Object.fromEntries(newBudgets.map(row => [row.file, row.shardMs]))).toEqual(expectedWalls);
-  expect(new Set(FILE_RETRY_BUDGETS.map(row => row.file)).size).toBe(16);
+  expect(new Set(FILE_RETRY_BUDGETS.map(row => row.file)).size).toBe(14);
   expect(STRICT_RETRY_CASE_BUDGETS.map(row => row.file)).toEqual([
     ...FINDING_RETRY_BUDGETS.map(row => row.file), AUQ_CONSISTENCY_RETRY_BUDGET.file,
   ]);
@@ -63,14 +61,6 @@ const timeoutExpressions = (file: string) => [...read(file).matchAll(
 )].map(match => match[1]!.replace(/\s+/g, ' '));
 
 test('source allowances retain all captures, cases, and finalization grace', () => {
-  const paths = read('test/skill-e2e-shared-libs-paths.test.ts');
-  expect(paths.match(/\btest\.serial\s*\(/g)).toHaveLength(3);
-  expect([...paths.matchAll(/test\.serial\('([^']+)',\s*\(\)\s*=>\s*exerciseEligibility\(\s*'([^']+)'[\s\S]*?\),\s*(CAPTURE_LONG_MS)\s*\);/g)]
-    .map(match => match.slice(1))).toEqual([
-      ['shared-libs-review-path-eligibility', 'shared-libs-review-path-eligibility', 'CAPTURE_LONG_MS'],
-      ['shared-libs-review-index-flags', 'shared-libs-review-index-flags', 'CAPTURE_LONG_MS'],
-      ['shared-libs-review-prior-coverage', 'shared-libs-review-prior-coverage', 'CAPTURE_LONG_MS'],
-    ]);
   const auq = read(AUQ_CONSISTENCY_RETRY_BUDGET.file);
   expect(auq).toContain("const N_RUNS = Number(process.env.AUQ_CONSISTENCY_RUNS ?? '3')");
   expect(auq).toContain('Promise.allSettled(Array.from({ length: N_RUNS },');

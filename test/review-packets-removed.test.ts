@@ -105,8 +105,6 @@ type Pins = ReturnType<typeof readPins>;
 const MUST_PIN = [
   'lib/review-depth.ts',
   'lib/review-risk.ts',
-  'review/checklist.md',
-  'review/design-checklist.md',
   'review/gate-integrity.md',
   'review/sections/edge-case-audit.md',
   'review/sections/review-army.md',
@@ -179,22 +177,22 @@ describe('reviewer briefs stay at their no-loss-tested bytes (GSTA-167)', () => 
       for (const file of Object.keys(PINNED.files)) fs.cpSync(path.join(ROOT, file), path.join(src, file));
       fs.cpSync(PINS, pins, { recursive: true });
       expect(stalePins(readPins(pins), src)).toEqual([]);
-      fs.writeFileSync(path.join(src, 'review/checklist.md'), fs.readFileSync(path.join(src, 'review/checklist.md'), 'utf8').replace(/\n/g, '\r\n'));
+      fs.writeFileSync(path.join(src, 'review/gate-integrity.md'), fs.readFileSync(path.join(src, 'review/gate-integrity.md'), 'utf8').replace(/\n/g, '\r\n'));
       expect(stalePins(readPins(pins), src)).toEqual([]);
-      fs.appendFileSync(path.join(src, 'review/checklist.md'), 'One more rule.\r\n');
-      expect(stalePins(readPins(pins), src)).toEqual([`review/checklist.md (a repin needs a passing no-loss replay; the current pin names ${PINNED.files['review/checklist.md']!.replay})`]);
+      fs.appendFileSync(path.join(src, 'review/gate-integrity.md'), 'One more rule.\r\n');
+      expect(stalePins(readPins(pins), src)).toEqual([`review/gate-integrity.md (a repin needs a passing no-loss replay; the current pin names ${PINNED.files['review/gate-integrity.md']!.replay})`]);
 
       const pin = (file: string, value: unknown) => fs.writeFileSync(path.join(pins, 'files', `${file}.json`), `${JSON.stringify(value)}\n`);
-      pin('review/design-checklist.md', { sha: PINNED.files['review/design-checklist.md']!.sha, replay: 'GST-0000' });
+      pin('review/sections/review-army.md', { sha: PINNED.files['review/sections/review-army.md']!.sha, replay: 'GST-0000' });
       pin('lib/review-risk.ts', { sha: PINNED.files['lib/review-risk.ts']!.sha, replay: 'toString' });
       fs.writeFileSync(path.join(pins, 'replays', 'GST-0001.json'), `${JSON.stringify({ replay: 'GST-0001', justification: 'reviewed by hand' })}\n`);
-      expect(unadmitted(readPins(pins))).toEqual(['lib/review-risk.ts names unknown replay toString', 'review/design-checklist.md names unknown replay GST-0000',
+      expect(unadmitted(readPins(pins))).toEqual(['lib/review-risk.ts names unknown replay toString', 'review/sections/review-army.md names unknown replay GST-0000',
         'replay GST-0001 is not a no-loss replay or re-score']);
 
       expect(unpinned(readPins(pins), ROOT)).toEqual([]);
       fs.rmSync(path.join(pins, 'files', 'lib/review-risk.ts.json'));
-      fs.rmSync(path.join(pins, 'files', 'review/specialists/testing.md.json'));
-      expect(unpinned(readPins(pins), ROOT)).toEqual(['lib/review-risk.ts', 'review/specialists/testing.md']);
+      fs.rmSync(path.join(pins, 'files', 'review/specialists/cross-cutting.md.json'));
+      expect(unpinned(readPins(pins), ROOT)).toEqual(['lib/review-risk.ts', 'review/specialists/cross-cutting.md']);
 
       pin('review/gate-integrity.md', { ...PINNED.files['review/gate-integrity.md'], note: 'extra' });
       fs.writeFileSync(path.join(pins, 'replays', 'GST-0002.json'), `${JSON.stringify({ replay: 'GST-0003', justification: 'a no-loss replay' })}\n`);

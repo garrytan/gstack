@@ -10,16 +10,24 @@ instead of restating it. A one-line crew rule is enough:
 
 ## Who reviews code
 
-Two readers, always both: the **Red Team** and the **outside voice** (a model from
-another family). `/review` and `/gstack-ship` start no checklist pass, specialist,
-batched, testing or targeted reader, native adversarial pass, structured gate or
-edge-case audit. After a fix, the Red Team alone reads the fix range and answers every
-open finding, whoever raised it; the outside voice runs again only if it never ran or
-published numbers changed.
+**`/review` has one reader for a change you can undo: the agent you asked.** It reads your diff
+against one page: five boundaries and a short list of what counts as a finding
+(`lib/short-review.ts`). Boundary 3 decides how a finding is marked; gstack's code
+decides whether an open one stops a ship.
 
-An open serious finding, a hold, and a missing Red Team or outside voice result still
-block. A missing result from a removed reader never does. Where a later section names one
-of those readers, it describes how older records are read, not a reader to start.
+**`/gstack-ship` starts no reviewer for a change you can undo** ([how it's recorded](#not-reviewed)).
+Tests, CI and every check done in code still run.
+
+**A change that a revert won't undo gets two more readers in both:** the **Red Team** (`/review`
+calls it the cross-cutting review) and the **outside voice** (a model from another family). Both
+commands use the same list of lasting harm (`LASTING_HARM` in the same file). You can also ask
+`/review` for either or both on any change. In `/gstack-ship`, after a fix, the Red
+Team alone reads the fix range and answers every open finding, whoever raised it; the outside
+voice runs again only if it never ran or published numbers changed.
+
+An open serious finding and a hold still block, whoever raised it, and so does a missing Red
+Team or outside voice result on a change that needs them. Where a later section names any other
+reader, it describes how older records are read, not a reader to start.
 
 ## The blocking floor
 
@@ -84,9 +92,8 @@ or imported reaching a model they configured is how the product works: never a
 finding, a higher severity, or a reason to hold or block. Still report code
 that ignores their exclusions or off switches, uses a provider or budget they
 didn't set, leaks a password or key, or shows one person's data to another.
-Data loss, a trust-boundary bypass and uncapped spend stay forced CRITICAL (the
-sideways sweep rule); no lane, specialist, dedup or saved decision downgrades
-them.
+Data loss, a trust-boundary bypass and uncapped spend stay forced CRITICAL; no
+lane, specialist, dedup or saved decision downgrades them.
 
 <a id="rulings-below-the-floor"></a>
 ### Rulings below the floor
@@ -104,7 +111,7 @@ whatever class it resembles.
 |---|---|---|
 | **own-artifact hardening** | A check missing between two things the repository's own tooling writes: a screen verdict not compared with the receipt it belongs to; a receipt schema that does not declare a key the writer records; a policy loader that defaults when the base branch's own file is invalid; a size read that follows a symlink inside the repository. | The only writer is the repository's maintainers through its tools; no caller inside the intended case reaches the gap, and no test fails. A writer outside that trust boundary makes it a bypass, and CRITICAL. |
 | **unwired or unread** | A helper with no caller, a field written and never read, a duplicated helper, a header comment naming a step that does not run it, a key-version constant that moved before any release carried the old value. | Nothing takes the path, so nothing breaks; it is dead code to delete or wire in its own change. |
-| **bounded repeat work** | A re-dispatch on every call, a redundant screen after main moves, an orphaned scratch branch, a refusal that could come one step earlier in the sequence, a settle that could wait one more check. | The operation completes, nothing is lost, and the cost is one more bounded run; uncapped spend is the sideways sweep's CRITICAL, not this class. |
+| **bounded repeat work** | A re-dispatch on every call, a redundant screen after main moves, an orphaned scratch branch, a refusal that could come one step earlier in the sequence, a settle that could wait one more check. | The operation completes, nothing is lost, and the cost is one more bounded run; uncapped spend is CRITICAL, not this class. |
 | **conservative refusal** | Stale state scoped wider than its cause: a RED verdict that keeps refusing a head after main moved, a pending result that keeps refusing after it settled. | A refusal costs a rerun and never passes something wrong; a wrong pass would be the floor. |
 | **artifact presentation** | A string from an artifact printed verbatim into a parsed line (whitespace, control characters); a classifier that reads a non-zero exit code beside a non-RED verdict as RED. | Display and classification of the repository's own output; it forges no parsed field. |
 | **test gap** | A state-matrix cell without a test, a coverage percentage, a weak or flaky test, a fixture that shares the coordinator's environment. | Category `testing`, below the floor by definition above; a gap is work for the test audit, not a defect in the diff. A CRITICAL `testing` finding placed on a test file the diff does not touch says that unchanged test fails with the diff: the floor's first clause, so it is a blocking defect, fixed in this PR (HARN-92); a gap sits on the path of the code it leaves untested, and a weak or flaky test finding on a test the diff adds or changes stays a gap. Precedence for state machines: the specialist still reports each untested cell CRITICAL so `gstack-state-matrix check` proves the matrix complete, and `gstack-state-matrix findings` maps it to INFORMATIONAL per matrix cell before the merge; a wrong row or collapsed kinds stays CRITICAL, and a cell with a second finding keeps both. |
@@ -745,7 +752,7 @@ and lockfiles stay runtime. To adopt it, commit an entry like this on the base b
 **Gate paths for the machinery itself.** An edit to `lib/review-depth.ts`,
 `lib/review-collect.ts`, `bin/gstack-review-plan`, `lib/review-scope.ts`,
 `lib/review-targeted.ts`, `lib/review-risk.ts`, `lib/review-exclude.ts` (which files reviewers never see),
-`lib/default-base.ts` (the base every diff is cut from), `review/specialists/targeted.md`, `lib/ship-queue*.ts` and `crew/lib/ship-queue*.ts`, `lib/regen.ts`, `.gstack/generated.json`,
+`lib/default-base.ts` (the base every diff is cut from), `lib/ship-queue*.ts` and `crew/lib/ship-queue*.ts`, `lib/regen.ts`, `.gstack/generated.json`,
 `ship/sections/review-army.md.tmpl`, `ship/sections/adversarial.md.tmpl` or
 `scripts/resolvers/review-army.ts` is gate class: changing how much review runs gets
 the most review. `rules=` (`DEPTH_RULES`) hashes the deciding constants and patterns,
@@ -839,11 +846,10 @@ the specialists, audits and watchers at the host default too
 
 Some code is costly to get wrong: code that spends money, code that decides
 whether a check passes, code that decides who gets in, and code that handles
-secrets. When a diff touches one of these, `gstack-review-plan` dispatches one
-more reader, `targeted`, at every depth, light included. It reads the whole
-diff, fixtures and tests included, with the blocks of
-`review/specialists/targeted.md` for the classes that hit, and it runs in the pass's `specialists` stage alongside specialist readers on the merge base (and in Step
-11's `voices` stage on `NEXT: targeted` or `NEXT: voices`, GST-257).
+secrets. A `targeted` reader once read each such diff. It is retired, and its brief is
+gone: the Red Team and the outside voice read these diffs like any other.
+`gstack-review-plan` still prints the classes a diff touches (`TARGETED:`), and receipts
+still carry and check the records older reviews left.
 
 `lib/review-targeted.ts` decides the classes from added and deleted lines, so
 removing a cap, a check or a redaction counts. Docs and tests paths never count,
@@ -872,11 +878,7 @@ committed patch skips the reader, and a changed one, uncommitted edits or
 committed diff, tests included, so a test-only fix that adds a gate hunk
 dispatches it again; it is not the receipt's `product_patch_id`.
 
-The brief states the blocking floor in one sentence, and its money block cites
-the checklist's Forced-CRITICAL rule on uncapped spend, so a money finding can
-block without new floor words. The reader is read-only, and `NO FINDINGS` is a
-result. `gstack-review-dispatch render --role targeted --classes <classes>`
-renders its brief; `verify --targeted-out .gstack/tmp/targeted.json` writes the record that
+`gstack-review-dispatch verify --targeted-out .gstack/tmp/targeted.json` writes the record that
 `gstack-ship-receipt write --review-targeted @.gstack/tmp/targeted.json` puts in the receipt
 (Step 19, the handoff and the driver pass it when the file exists). The record is `done` when
 the reader got its brief verbatim and its reply was collected on a committed diff, whatever
@@ -1241,8 +1243,8 @@ of these kinds:
   path or a path under `.gstack/` or `.github/`.
 
 `ROUTE:` prints `bounded=<n>`, and finish writes the packet with every
-bounded hunk, a reading note per kind and the targeted brief for every
-class. The reader's clean record must carry the packet's `packet_sha256`,
+bounded hunk, a reading note per kind and the five boundaries and
+finding criteria every review uses. The reader's clean record must carry the packet's `packet_sha256`,
 which the STOP line prints. A candidate that fails a proof stays behavior,
 and finish prints `ROUTE_BOUNDED_REFUSED: <path> <reason> (fix: …)`
 ([troubleshooting](../crew/docs/troubleshooting.md#route-bounded-refused)). A lane
@@ -1274,7 +1276,7 @@ agent prose or a doc with a secret line, which `review_exclude_paths` keeps in
 the review. When that edit changes the selection, receipt write refuses with
 `RECEIPT_DOCS_AUDIT_READ` instead of asking for another review round. The refusal writes
 a packet with the audit's change to those docs, at most 20 changed lines each,
-and the targeted brief. One scoped reader reads it. Like the bounded read
+and the review's boundaries and criteria. One scoped reader reads it. Like the bounded read
 above, that read is not a review round and needs no grant. Its clean
 record (`head`, `paths`, `reviewer`, `verdict`, `packet_sha256`) goes back
 to write with `--docs-audit-read`, and the receipt records it as
@@ -1320,17 +1322,17 @@ batches of 8`). Batching changes the order, never the set: every selected
 specialist runs before the merge stage, and the Red Team's activation reads
 the merged result as before.
 
-## Two checklist rules with ids
+## Two findings with ids
 
-Two findings `review/checklist.md` names by rule id so a PR body, a review log
-and a later reader agree on what was flagged:
+Use these ids so a PR body, a review log and a later reader agree on what was
+flagged:
 
-- `prereg-with-results` (Pass 1, Gate Integrity, ASK): one diff adds or changes
+- `prereg-with-results` (ask before fixing): one diff adds or changes
   an eval's preregistration (bars, arms, decoys, stop rules, a plan file) and
   also adds that eval's results, scores or verdict. The bar could have been set
   after the outcome, so the pairing is the finding. The repair is a split: the
   preregistration lands first and the results PR cites its merged commit.
-- `test-keyboard-count-loop` (Pass 2, informational): a browser-driver test
+- `test-keyboard-count-loop` (informational): a browser-driver test
   reaches an element by a counted loop of key presses and asserts on whatever
   has focus, so the count encodes today's DOM order. Locate the target by role,
   label or test id; a counted loop stays only when the count is the behavior
@@ -1656,7 +1658,8 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
 - `lib/review-collect.ts`: `collectCommit` (git objects only, from any checkout) and `collectLive` (the working tree), per-path lines and the base commit's registry (`test/review-collect.test.ts`).
 - `lib/review-scope.ts`, `bin/gstack-review-scope`: `classify`, `defer`, `render`, `summary` (with `fix_checks`, `dispatches`, `est_input_tokens`, `unrecorded`, `ledgers_read`); refusals are `REVIEW_SCOPE_INPUT`, `REVIEW_SCOPE_RANGE` and `REVIEW_SCOPE_LEDGER` ([troubleshooting.md](../crew/docs/troubleshooting.md#review-scope-input)).
 - `lib/ship-policy.ts`: the `review_scope` key and its `ship: review_scope …` consequence line.
-- `review/checklist.md`: `prereg-with-results` under Gate Integrity and `test-keyboard-count-loop` under Pass 2; `crew/bin/gstack-coauthor-trailers` for the contributor-credit trailers of a rewrite.
+- `lib/short-review.ts`: the five boundaries and the finding criteria `/review`, `/gstack-ship`, the QM edition and the scoped-read packets share.
+- `crew/bin/gstack-coauthor-trailers` for the contributor-credit trailers of a rewrite.
 - `lib/ship-receipt-prose.ts`, `gstack-ship-receipt read --check-prose`: the body's quoted counters against the receipt (`RECEIPT_PROSE_MISMATCH`, [ship-policy.md](ship-policy.md#ship-receipt)).
 - `lib/ship-receipt.ts`, `lib/headless-artifacts.ts`, `bin/gstack-ship-receipt`: the `review_loop` receipt object (including stage-tracking fields), its schema, the summary line, and `write --review-stages`/`--review-ledger`/`--review-manifest` fail-closed refusals (`RECEIPT_REVIEW_INCOMPLETE`, `STAGE_RESUME_STALE_TREE`).
 - `lib/no-stop.ts`, `bin/gstack-no-stop`, `lib/autoplan-carry.ts`: the [no-stop defaults](#no-stop), their ledger and the autoplan re-gate (`test/no-stop.test.ts`, `test/autoplan-carry.test.ts`).

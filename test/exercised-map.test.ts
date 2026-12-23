@@ -147,7 +147,7 @@ describe('the five recorded variant-c misses on this checkout', () => {
   test('skill-start reds stay in the shadow of a gstack-skill-start change', () => {
     const shadow = shadowOf('bin/gstack-skill-start');
     expect(shadow.error).toBeUndefined();
-    for (const id of ['qa-functional-webhook-fix', 'qa-functional-cli-report', 'ship-exploratory-plan-checks']) expect(shadow.e2e, id).toContain(id);
+    for (const id of ['qa-functional-webhook-fix', 'qa-functional-cli-report']) expect(shadow.e2e, id).toContain(id);
   }, 60_000);
 
   test('gstack-config reaches the PTY case that records no commands; redact-patterns reaches ship-docsync-store', () => {

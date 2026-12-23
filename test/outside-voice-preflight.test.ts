@@ -20,9 +20,9 @@ test('a failed outside voice is missing coverage: the Red Team still runs and no
   for (const host of ALL_HOST_CONFIGS) {
     for (const skillName of ['ship', 'review']) {
       const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
-      const nativeName = skillName === 'ship' ? 'Red Team' : 'cross-cutting review';
+      const rule = skillName === 'ship' ? 'the Red Team does not replace it' : 'nothing else replaces it';
       const output = generateAdversarialStep(ctx);
-      expect(output).toContain(`Say so; it is never a pass, and the ${nativeName} does not replace it.`);
+      expect(output).toContain(`Say so; it is never a pass, and ${rule}.`);
       expect(output).not.toMatch(/fall(?:ing)? back to (?:a|the) .*subagent/i);
       expect(output).not.toMatch(/Retain the required native pass|native-review instructions|DISPATCH: adversarial-native|Edge-case audit subagent/);
       expect(output).not.toContain("Use the caller's fallback");
