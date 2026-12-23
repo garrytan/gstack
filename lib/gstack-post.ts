@@ -345,7 +345,7 @@ function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSp
   const runs = RUNS_BLOCK_RE.exec(placed.slice(notesAt(placed)))?.[0];
   const at = notesAt(m.body);
   if (!posted) {
-    const live = RUNS_RE.exec(current.slice(notesAt(current)))?.[0] ?? "";
+    const live = current.slice(notesAt(current)).match(READER_RUNS_RE)?.join("") ?? "";
     let first = true;
     return { ...m, body: m.body.slice(0, at) + m.body.slice(at).replace(READER_RUNS_RE, () => first ? (first = false, live) : "") };
   }

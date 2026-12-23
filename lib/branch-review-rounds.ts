@@ -20,7 +20,7 @@ export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-rev
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
-import { isNotReviewed, NOT_REVIEWED, seriousFound } from './not-reviewed';
+import { isNotReviewed, isUnsettledRun, NOT_REVIEWED } from './not-reviewed';
 import { remoteIdentity, remoteSlug } from './remote-identity';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkSpendCeilings, isTransientOrReversibleStop, unreadCostNote } from './review-convergence-bridge';
@@ -32,7 +32,7 @@ import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
-import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
+import { extractReceipt, receiptRun, receiptRuns, sameRun } from './ship-receipt';
 import type { ShipReceipt } from './headless-artifacts';
 import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
@@ -3377,8 +3377,8 @@ export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] =>
  * it takes no findings from, such as a late deferral or an outside voice's row without its source; or one a row counts and does not list.
  * A row that counts findings and says nothing of how serious they are counts as having one.
  */
-export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at?: { base: string; head: string }): boolean {
-  const branchId = createHash('sha256').update(summary?.branch ?? '').digest('hex'), outside = at && makeLazyOutsideDiff(cwd, at.base, env, at.head);
+export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at: { base?: string; head: string }): boolean {
+  const branchId = createHash('sha256').update(summary?.branch ?? '').digest('hex'), outside = at.base ? makeLazyOutsideDiff(cwd, at.base, env, at.head) : undefined;
   return reviewRecords(summary).some(({ row, own }) => {
     const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
     if (!isAuthoritativeForChannel(row, env) || (own && typeof branch === 'string' && branch.toLowerCase() !== branchId)) return false;
@@ -3390,7 +3390,7 @@ export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSumma
     if (row.skill === 'review-fix-check') return read.failed || failed || listed > 0 || counted > 0 || unsaid;
     const judged = LOGGED_REVIEWS.includes(row.skill) && (row.via !== 'ship' || isReadableShipRow(row));
     if (!judged && (read.failed || rowHasOpenBlockingFinding(read.row, outside))) return true;
-    if (judged && row.via !== 'ship' && typeof row.findings === 'number' && (failed || Number(row.critical) > 0)) return false;
+    if (judged && row.via !== 'ship' && typeof row.findings === 'number' && row.findings > 0 && (failed || Number(row.critical) > 0)) return false;
     return open > rowOpenBlockers(read.row).length || counted > most(listed, open) || (failed && !listed) || unsaid;
   });
 }
@@ -3414,11 +3414,12 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
  * whether it was answered since, so only a finished review settles it. openFindingsOf judges the findings of every other logged review.
  */
 function seriousUnfinished(cwd: string, env: Env, summary: BranchRoundSummary | null, bodies: readonly string[], at: { base: string; head: string }): { reason: string; fix: string } | undefined {
-  const run = bodies.flatMap(receiptRuns).find(r => isAuthoritativeForChannel(r, env) && (r.mark === 'stop' || r.status) && seriousFound(r.review_loop) > 0);
+  const receipts = bodies.map(b => extractReceipt(b).receipt).filter(r => r && !isNotReviewed(r)).map(r => receiptRun(r!));
+  const run = [...bodies.flatMap(receiptRuns), ...receipts].find(r => isAuthoritativeForChannel(r, env) && isUnsettledRun(r));
   if (!run && !bodies.every(receiptRunsIntact)) return { reason: 'part of the run history in the pull request cannot be read, so a finding it holds cannot be ruled out', fix: "repair the gstack-receipt-runs block in the pull request's Agent notes section: one block, one JSON entry per line" };
   if (!run && !seriousUnjudged(cwd, env, summary, at)) return;
   return {
-    reason: run ? `the pull request records an unfinished review at ${run.head.slice(0, 12)} that found something serious` : 'a review on record for this branch found something serious and does not say whether it was answered',
+    reason: run ? `the pull request records a review at ${run.head.slice(0, 12)} that found something serious and does not say whether it was answered` : 'a review on record for this branch found something serious and does not say whether it was answered',
     fix: 'finish a review of the change on this machine and write the receipt without --not-reviewed',
   };
 }
@@ -3449,18 +3450,16 @@ export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRound
 
 /**
  * Why `write` cannot replace a receipt the pull request already carries: that one shows reviews this machine does not hold. One complete
- * clean review of the exact commit here answers it, so a change is not stuck when the machine that reviewed it is gone. A receipt
- * without a review (`notReviewed`) replaces one unless an earlier gstack wrote it and it counts a serious finding: that gstack
- * wrote receipts over open ones, and the count goes with the receipt.
+ * clean review of the exact commit here answers it, so a change is not stuck when the machine that reviewed it is gone.
  */
-export function earlierReceiptReviewsMissing(cwd: string, base: string, summary: BranchRoundSummary | null, body: string, head: string, env: Env, notReviewed = false): string | undefined {
+export function earlierReceiptReviewsMissing(cwd: string, base: string, summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
   const earlier = extractReceipt(body).receipt, at = head.toLowerCase();
-  if (!earlier || isNotReviewed(earlier) || (notReviewed && (earlier.reviews || !seriousFound(earlier.review_loop)))) return;
+  if (!earlier || isNotReviewed(earlier)) return;
   if (summary?.evidence.valid && summary.evidence.head.toLowerCase() === at
     && summary.records.some(r => r.head.toLowerCase() === at && r.status === 'clean' && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env))) return;
   if (earlier.reviews) return unheldReviews(summary, earlier);
   const readHere = summary?.records.some(r => (r.head.toLowerCase() === at || !codeChangedSince(cwd, base, r.head, at)) && completedReview(r) && (r.wtree ?? r.tree) === r.tree && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env));
-  return readHere || (!notReviewed && claimedReviews(earlier) <= reviewRecordIds(summary).length) ? undefined : 'the pull request\'s receipt shows a review and this machine has no finished one of that code on record, so a finding it left open cannot be ruled out';
+  return readHere || claimedReviews(earlier) <= reviewRecordIds(summary).length ? undefined : 'the pull request\'s receipt shows a review and this machine has no finished one of that code on record, so a finding it left open cannot be ruled out';
 }
 
 /**

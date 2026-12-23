@@ -8,7 +8,7 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, receiptSource, type ReceiptRun } from './ship-receipt';
+import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, runsBlock, RUNS_RE, sameRun, receiptSource, type ReceiptRun } from './ship-receipt';
 import { findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isReopenedFinding } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
@@ -234,9 +234,7 @@ export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN, 
   const callerLab = isLabSession(env);
   const runs = existing.filter(r => !(r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, run) && isLabOriginatedRecord(r) === callerLab));
   if (runs.length === existing.length) return body;
-  if (!runs.length) return body.replace(RUNS_RE, '');
-  const kept = keptRuns(runs);
-  const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
+  const block = runsBlock(keptRuns(runs), body);
   return body.replace(RUNS_RE, () => block);
 }
 
@@ -526,7 +524,7 @@ export function placeRunEntry(body: string, entry: ReceiptRun): string {
   const [placed] = keptRuns([JSON.parse(JSON.stringify(entry)) as ReceiptRun]);
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
   const kept = keptRuns([...runs, placed!]);
-  const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
+  const block = runsBlock(kept, body);
   const read = receiptSource(body), { readable, notes: section } = splitAgentNotes(body);
   const from = !read ? -1 : read === section ? body.indexOf(read, readable.length) : 0;
   const receipt = from < 0 ? null : /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(read);

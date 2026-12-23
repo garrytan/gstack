@@ -799,7 +799,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const body = 'Check size.\n\n<!-- gstack:agent-notes -->\n';
     const unfinishedHere = (f: Fixture, p: ReturnType<typeof pipeline>) => {
       const r = rewrite(f, p, ...undo);
-      expect([r.status, r.err.includes('records an unfinished review at')], r.err).toEqual([3, true]);
+      expect([r.status, r.err.includes('records a review at')], r.err).toEqual([3, true]);
     };
 
     test('a serious finding in the pull request\'s record of an unfinished review blocks on any machine until a review finishes', () => {
@@ -814,20 +814,26 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const started = { ...none, run: 'second', review_loop: { passes: 1, blocking_found: 1, deferred: 0 } }, unrecorded = { ...started, review_loop: { passes: 1, blocking_found: 0, unrecorded: 1, deferred: 0 } };
       const says = (...runs: object[]) => fs.writeFileSync(there.body, `${body}\n\`\`\`gstack-receipt-runs\n${runs.map(r => JSON.stringify(r)).join('\n')}\n\`\`\`\n`);
       elsewhere(later, () => {
+        says({ head: f.head, run: 'first', reviews: 1, review_loop: started.review_loop }, none);
+        expect(rewrite(later, there, ...undo).status).toBe(0);
         says(none);
         expect(rewrite(later, there, ...undo).status).toBe(0);
-        const landed = there.text();
-        for (const runs of [[stop], [started], [unrecorded], [stop, none], [stop, { head: later.head, run: 'second', review_loop: started.review_loop }], [stop, { head: f.head, run: 'second', mark: 'abandoned', by: 'Sam', reason: 'machine gone' }]]) {
+        const landed = there.text(), mine = extractReceipt(landed).receipt!;
+        for (const runs of [[stop], [started], [unrecorded], [stop, none], [stop, { head: later.head, run: 'second', review_loop: started.review_loop }], [{ head: f.head, run: 'first', review_loop: started.review_loop }], [stop, { head: f.head, run: 'second', mark: 'abandoned', by: 'Sam', reason: 'machine gone' }]]) {
           says(...runs);
           unfinishedHere(later, there);
         }
         fs.writeFileSync(there.body, landed.replace(JSON.stringify(none), JSON.stringify(stop)));
-        there.refusesToLand('records an unfinished review at');
+        there.refusesToLand('records a review at');
         for (const more of [{ blocking_found: 1 }, { blocking_found: 0, unrecorded: 1 }]) {
           const older = `${body}\n${renderReceiptBlock({ schema_version: 1, pr: 42, head: later.head, base: 'main', review_loop: { passes: 1, deferred: 0, ...more } })}`;
           fs.writeFileSync(there.body, older);
           const refused = rewrite(later, there, ...undo);
           expect([refused.status, refused.err.includes('REVIEW_RECORDS_MISSING'), there.text()], refused.err).toEqual([3, true, older]);
+          for (const run of ['first', 'second']) {
+            fs.writeFileSync(there.body, placeReceipt(older.replace('"pr"', () => `"run": ${JSON.stringify(run)},\n  "pr"`), mine));
+            there.refusesToLand('unrecorded' in more ? '' : 'records a review at');
+          }
         }
       });
       f.ok('approvals', 'rule', '--finding', 'worker.ts:1:logic', '--head', later.head, '--by', 'Sam Reviewer', '--owner-ref', 'TEAM-7:2026-12-23T03:40:00Z', '--words', 'accept it', '--reason', 'the row can be hidden again');
@@ -854,6 +860,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.writeFileSync(p.body, body + fence(clear) + fence(found));
       const torn = rewrite(f, p, ...undo);
       expect([torn.status, torn.err.includes('part of the run history')], torn.err).toEqual([3, true]);
+      f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'third');
+      const kept = rewrite(f, p, ...undo);
+      expect([kept.status, kept.err.includes('part of the run history')], kept.err).toEqual([3, true]);
       fresh();
       expect(rewrite(f, p, '--run', 'second', ...undo).status).toBe(0);
       const mine = extractReceipt(p.text()).receipt!;
@@ -915,6 +924,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         [3, 'codex-review', { completed: true, status: 'issues_found', findings: 1, findings_fixed: 0, blocking_count: 1 }],
         [3, 'review', { ...cutOff, critical: undefined, issues_found: 1 }],
         [0, 'review', { ...cutOff, issues_found: 1, informational: 1 }],
+        [3, 'codex-review', { completed: true, status: 'issues_found', gate: 'fail', findings: 0, findings_fixed: 0 }],
         [0, 'codex-review', { completed: true, status: 'issues_found', gate: 'pass', findings: 1, findings_fixed: 0 }],
         [0, 'review-late-defer', { via: 'ship', review_scope: 'frozen', status: 'issues_found', issues_found: 0, critical: 0, findings: [elsewhereFound] }],
         [3, 'review-late-defer', { via: 'ship', status: 'issues_found', critical: 1, findings: [{ ...serious, action: 'deferred' }] }],
@@ -928,7 +938,13 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       f.repo.git('push', '-q', 'origin', 'main~1:refs/heads/release');
       fs.writeFileSync(f.log, rows + JSON.stringify({ skill: 'review-late-defer', timestamp: new Date().toISOString(), commit_full: f.head, commit: f.head.slice(0, 7), tree: f.tree, via: 'ship', review_scope: 'frozen', status: 'issues_found', issues_found: 0, critical: 0, findings: [elsewhereFound] }) + '\n');
       const env = { ...process.env, ...f.repo.env }, summary = readBranchRoundSummary(f.work, env);
-      expect(['main', 'release', undefined].map(base => seriousUnjudged(f.work, env, summary, base ? { base: `origin/${base}`, head: later.head } : undefined))).toEqual([false, true, true]);
+      expect(['main', 'release', undefined].map(base => seriousUnjudged(f.work, env, summary, { base: base && `origin/${base}`, head: later.head }))).toEqual([false, true, true]);
+      fs.writeFileSync(f.log, rows + JSON.stringify({ timestamp: new Date().toISOString(), commit_full: f.head, commit: f.head.slice(0, 7), tree: f.tree, ...cutOff, findings: [elsewhereFound] }) + '\n');
+      expect(['main', 'release'].map(base => {
+        fs.writeFileSync(p.body, body);
+        f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', '--base', base);
+        return receiptRuns(p.text()).at(-1)!.review_loop!.blocking_found;
+      })).toEqual([0, 1]);
     }, 240_000);
 
     test('a change that cannot be undone still needs its review finished', () => {
