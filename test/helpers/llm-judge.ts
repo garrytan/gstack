@@ -13,6 +13,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { JSONOutputFormat } from '@anthropic-ai/sdk/resources/messages';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { evalFrontier } from '../../lib/eval-frontier';
 import { DEFAULT_JUDGE_MAX_TOKENS, resolveEvalModel } from '../../lib/eval-model';
 export { DEFAULT_JUDGE_MAX_TOKENS } from '../../lib/eval-model';
 
@@ -88,7 +89,7 @@ export interface RecommendationScore {
  * Call an Anthropic model with a prompt, extract JSON response.
  * Jittered exponential backoff over three 429 retries. Model resolves via
  * lib/eval-model's `judge` kind (CLAUDE_JUDGE_EVAL_MODEL); pass a model id
- * (e.g. claude-haiku-5-5) for cheaper bounded judgments like
+ * (e.g. RECOMMENDATION_JUDGE_MODEL) for cheaper bounded judgments like
  * judgeRecommendation.
  */
 // Default judge model: CLAUDE_JUDGE_EVAL_MODEL, kept apart from the model under
@@ -490,7 +491,7 @@ ${text}`, undefined, { signal, jsonSchema: POSTURE_SCORE_SCHEMA });
  * Layered design:
  * 1. Deterministic regex parse for present / commits / has_because. These
  *    don't need an LLM.
- * 2. Haiku 4.5 judges only the 1-5 reason_substance axis on a tight rubric
+ * 2. RECOMMENDATION_JUDGE_MODEL judges only the 1-5 reason_substance axis on a tight rubric
  *    scoped to the because-clause itself (with the menu as context).
  *
  * Returns reason_substance = 1 with diagnostic reasoning when the because-clause
@@ -499,6 +500,8 @@ ${text}`, undefined, { signal, jsonSchema: POSTURE_SCORE_SCHEMA });
  * Format spec: scripts/resolvers/preamble/generate-ask-user-format.ts
  *   Recommendation: <choice> because <one-line reason>
  */
+/** The Haiku seat, newest Haiku: a bounded classifier-grade judgment, not a frontier rubric. */
+export const RECOMMENDATION_JUDGE_MODEL = evalFrontier('anthropic/haiku');
 export const RECOMMENDATION_JUDGE_SCHEMA = {
   type: 'object',
   properties: {
@@ -583,7 +586,7 @@ Respond with ONLY valid JSON:
 
   const out = await callJudge<{ reason_substance: number; reasoning: string }>(
     prompt,
-    'claude-haiku-5-5',
+    RECOMMENDATION_JUDGE_MODEL,
     { signal, jsonSchema: RECOMMENDATION_JUDGE_SCHEMA },
   );
 
@@ -614,16 +617,25 @@ export interface ArmJudgeScore {
   /** The specific class/function/file/pattern that drove the score, or exactly "none" when the score is 0. */
   construct: string;
   reasoning: string;
+  /** The judge asked for this score; absent when it was set without a call (zero diff). Scores from different judges are never compared. */
+  judge_model?: string;
 }
 
 /**
- * Fixed judge model for the arm benchmark — deliberately NOT env-overridable
- * (GSTACK_EVAL_MODEL_JUDGE is ignored). Cross-run comparability is the whole
- * point of a research instrument; a per-run judge swap silently moves the
- * ruler. It stays on the Fable the arm benchmark's frozen preregistration
- * names and its calibration measured, not the newest default judge.
+ * Judge model for the arm benchmark: the newest Fable, deliberately NOT
+ * env-overridable (GSTACK_EVAL_MODEL_JUDGE is ignored), because a per-run
+ * judge swap silently moves the ruler. A new Fable starts a new series: the
+ * plan the arm harness names (ARM_PLAN) must record it.
  */
-export const ARM_JUDGE_MODEL = 'claude-fable-5-1';
+export const ARM_JUDGE_MODEL = evalFrontier('anthropic/fable');
+/**
+ * The judge that produced the committed `arm` and `arm-pair` calibration runs
+ * and that the frozen PREREG.md names. It identifies saved samples for
+ * analysis and is never called again.
+ */
+export const ARM_CALIBRATED_JUDGE_MODEL = 'claude-fable-5-1';
+/** The calibration config id, and so the run directory, of one judge: `arm-fable-5-2`. The Fable 5.1 runs keep the bare id. */
+export const armCalibrationId = (base: 'arm' | 'arm-pair', judge: string) => judge === ARM_CALIBRATED_JUDGE_MODEL ? base : `${base}-${judge.replace(/^claude-/, '')}`;
 
 /**
  * Build the over-engineering rubric prompt. Exported (pure) so the free
@@ -718,7 +730,7 @@ export async function armJudge(
   const call = opts?.call ?? callJudge;
   const raw = await call<Record<string, unknown>>(buildArmJudgePrompt(task, diff), ARM_JUDGE_MODEL, { jsonSchema: ARM_JUDGE_SCHEMA });
   try {
-    return parseArmJudgeResponse(raw);
+    return { ...parseArmJudgeResponse(raw), judge_model: ARM_JUDGE_MODEL };
   } catch (err) {
     throw new Error(`armJudge: malformed verdict (never resampled) — ${err instanceof Error ? err.message : String(err)}`);
   }

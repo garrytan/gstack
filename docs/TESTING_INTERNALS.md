@@ -781,8 +781,8 @@ run (same case-owned bytes, `HARNESS_VERSION`, model and CLI); a branch never
 starts or becomes a case's current series, and weeks for quarantine expiry
 count `main` runs only. It prints
 per-case per-trial pass rates with 95% Wilson intervals. A series is one case
-under one input identity ([Harness version](#harness-version)), per model,
-Claude CLI version and policy version
+under one input identity ([Harness version](#harness-version)), per reader
+(the model under test), judge, Claude CLI version and policy version
 ([Pass-rate policy versions](#pass-rate-policy-versions)); a change starts a
 new series and older ones stay visible. Labels: INCONCLUSIVE below 10 trials, BROKEN when the latest run is
 0/n after a prior interval at or above 95%, FLAKY when failures leave the
@@ -794,7 +794,7 @@ report) fails with ACTION REQUIRED, on post-policy trials of the current series
 only, when a non-quarantined blocking case meets the entry rule (proposing an
 entry), when a `rule` case does (rule case behaving like behavior: fix or
 reclassify), when a blocking case's current identity is significantly below its
-previous one (one-sided Fisher exact, α = 0.05, at least 6 trials each side,
+previous one under the same reader and judge (one-sided Fisher exact, α = 0.05, at least 6 trials each side,
 Holm-controlled across the cases tested), on the quarantine rules above, and
 with a `[headroom]` alarm when a case's slowest session ran above
 `HEADROOM_FAIL` (85%) of the budget it armed. History that cannot be fetched
@@ -1018,8 +1018,10 @@ stays.
 
 Under `EVAL_POLICY` v2 a case's series identity is the bytes the case owns (its
 paid test file, its fixtures and its skills' prompt files, including the
-generated SKILL.md) plus `HARNESS_VERSION`, keyed with model, Claude CLI version
-and policy version (`scripts/eval-trial-series.ts`). Each trial also records the
+generated SKILL.md) plus `HARNESS_VERSION` and the models in its reader and
+judge seats (`caseSeats`), keyed with model, judge, Claude CLI version and
+policy version (`scripts/eval-trial-series.ts`). A refreshed seat therefore
+starts a new series even for trials that recorded no model. Each trial also records the
 full consumed-input fingerprint as provenance. `scripts/harness-version.json`
 holds the version and the harness patterns, and `scripts/harness-pins/<path>.json`
 pins each shared-harness file (`GLOBAL_TOUCHFILES` plus the session runners, the
@@ -2087,7 +2089,12 @@ pairs per task under a spend ledger and cap. A paired judge reads both diffs as
 decides only after it passes calibration; the per-diff `armJudge` stays beside
 it as the diagnostic. Candidate folders and git identity name a project, never
 the arm. The model panel (`test/skill-e2e-model-panel.test.ts`) runs a
-`<model>#no-gstack` arm beside each model (GST-468, GST-469).
+`<model>#no-gstack` arm beside each model (GST-468, GST-469). Since December 2026
+both run only on the newest models (`lib/eval-frontier.json`), as new series planned
+in the `BASELINE-2026-12.md` beside each `PREREG.md`. Those plans are quick looks:
+they publish no number. The `PREREG.md` files are the frozen record of the earlier
+models. A newer model or judge needs a new plan file and series, and numbers from two
+series never share a table or trend.
 
 ## Result checks
 
@@ -2176,8 +2183,8 @@ under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
 2026-12-01 keeps the prior 2-family panel minimum and 20% can't-tell cap. A
 `frozen:` date before 2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
 `stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
-line gets the full checks. Frozen plans also keep the
-models they named; new plans pair `claude-opus-5-6` with `gemini-4-neon`.
+line gets the full checks. Plans frozen before 2026-12-23 also
+keep the models they named; new plans pair `claude-opus-5-6` with `gemini-4-neon`.
 
 ## Frontier models under test
 
@@ -2203,16 +2210,21 @@ current moment." So no plan uses gpt-4o (any variant, snapshot or provider
 form), or any model `lib/pricing.ts` marks `superseded_by`, as an arm, a judge,
 a reader or a simulator. A row is marked when a newer major generation of its
 family has its own row (`claude-opus-4-7` → `claude-opus-5-6`, `gpt-5.4` →
-`gpt-6.2-sol`, `gemini-2.5-flash` → `gemini-3.8-flash`); a point release in
-the same generation is not, so this check still admits `gpt-6-astra` and
-`claude-fable-5-1` where a frozen plan names them. gstack's own defaults and
-new plans use the newest model of each family (`lib/model-families.ts`;
-Garry, 2026-11-24: "gstack should always be using latest astra, sol, fable or
-opus"). Readers and simulators go in an optional `## Models` section as
+`gpt-6.3-astra`, `gemini-2.5-flash` → `gemini-3.8-flash`), or a newer point
+release of its tier does (Opus 5.5, Sonnet 5.5, `claude-fable-5-1`, `gpt-6-astra`, GPT-6.2
+Astra, Gemini 4 Argon, Gemini 3.6 Flash), or the family's frontier model replaced
+its tier in evals (every Sol → `gpt-6.3-astra`). Frontier replacements come
+from `lib/eval-frontier.json`, which only evals read; the models gstack picks for
+ordinary work stay in `lib/model-families.ts`. Readers and simulators go in an optional `## Models` section as
 `reader: <model>` and `simulator: <model>` lines.
 
-The one exception: a competitor system tested as its vendor ships it keeps its
-built-in model. Name it on a `vendor-default: <model> <system>` line in `## Models`
+**A new run has no historical-model exception** (Garry, 2026-12-23), a vendor's
+official judge or built-in model and gpt-4o included. A plan with a `frozen:` date
+before 2026-12-23 keeps the older point releases it names, and saved results and
+studies already running keep the models they ran on.
+
+In a plan frozen before 2026-12-23, a competitor system tested as its vendor ships
+it also keeps its built-in model. The plan names it on a `vendor-default: <model> <system>` line in `## Models`
 (for example `vendor-default: gpt-4o-mini Mem0 1.2 as shipped`). It covers that
 system's arm only: the arm whose loadout names the system (`gpt-4o-mini#mem0`),
 never a plain or `#no-gstack` arm on the same model, a judge, a reader or a
@@ -2239,15 +2251,19 @@ replacement=<model>` for each refused use, adds `models=refused` to its `PREREG:
 line and exits 1 with `EVAL_MODEL_OLD_GENERATION`. `dry-run` prints `CHECK:
 model-generation refused …` and fails, and `pilot start` refuses an
 older-generation arm even when its dry run passed on other arms. Pass the plan to
-`dry-run --prereg <file>` so its `vendor-default:` lines and `frozen:` date apply
-there as they do in `prereg --check`; the dry run records them in `dry-run.json`,
-and `pilot start` reads them from that record.
+`dry-run --prereg <file>` so its `frozen:` date, and the `vendor-default:` lines
+that date keeps, apply there as they do in `prereg --check`; the dry run records
+them in `dry-run.json`, and `pilot start` reads them from that record. `price-gate`
+refuses a call row on such a model and writes no receipt; `price-gate --prereg
+<file>` keeps the models named in a plan frozen before 2026-12-23.
 
 A model with no price row is read by its family and major version
 (`claude-opus-4-5`, `claude-3-5-sonnet`, `gpt-4.1`, `o1`, `gemini-2.0-flash`). When
 its family has rows in `lib/pricing.ts` and its generation is older than the
 family's current rows, or than every row when all of them are superseded, it is
-refused the same way, with the replacement its family's marked rows name. An id
+refused the same way, with the replacement its family's marked rows name. So is a
+point release no newer than a marked row of its tier (Opus 5), and an OpenRouter
+or Bedrock spelling of a marked model. An id
 the check can't read, or a family with no price row, isn't refused.
 
 **Judge labels (R78 amendment).** Garry approved on 2026-11-21: a plan frozen on

@@ -14,6 +14,7 @@ export const CLAUDE_CODE_RUNTIME_FILES = [
   'lib/outside-review-result.ts', 'lib/autoplan-reconcile.ts', 'lib/gate-outcomes.ts', 'lib/outside-consent.ts', 'lib/state-root.ts',
   'lib/model-catalog.ts', 'lib/model-policy.ts', 'lib/model-policy-cli.ts', 'lib/model-policy-notice.ts', 'lib/agent-model.ts',
   'lib/model-families.ts', 'lib/model-escalation.ts', 'lib/spawn-sync.ts',
+  'lib/eval-frontier.ts', 'lib/eval-frontier.json',
 ];
 
 export interface RenameOptions {

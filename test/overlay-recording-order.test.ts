@@ -84,7 +84,7 @@ test('versioned aggregate keeps false efficacy and cannot overwrite earlier atte
     first({ passed: false }); // the same callback records only once
     const file = path.join(directory, 'owned-contract-attempt-1-aggregate.json');
     const original = fs.readFileSync(file, 'utf8');
-    expect(JSON.parse(original)).toMatchObject({ ...verdict, contract: OVERLAY_CONTRACT });
+    expect(JSON.parse(original)).toMatchObject({ ...verdict, model: 'free', contract: OVERLAY_CONTRACT });
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ name: `owned-contract-contract-v${OVERLAY_CONTRACT.version}-aggregate`, passed: true, cost_usd: 0, duration_ms: 0 });
     expect(() => recorder(deps, 1)({ passed: false })).toThrow('EEXIST');

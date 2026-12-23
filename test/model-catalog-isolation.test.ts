@@ -9,11 +9,13 @@ test('replacing the shipped catalog changes role choices, not eval rulers, overl
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-catalog-isolation-'));
   try {
     const files = [
+      'lib/eval-frontier.ts', 'lib/eval-frontier.json',
       'lib/model-catalog.ts', 'lib/model-families.ts', 'lib/model-policy.ts', 'lib/model-policy-notice.ts', 'lib/state-root.ts',
       'lib/eval-model.ts', 'lib/claude-code.ts', 'lib/claude-bin.ts', 'lib/claude-code-windows-job.ts', 'lib/process-tree.ts', 'lib/time-budget.ts',
       'lib/outside-review-result.ts', 'lib/autoplan-reconcile.ts', 'lib/gate-outcomes.ts',
       'lib/design-catalog.ts', 'scripts/resolve-codex-generation-model.ts', 'scripts/models.ts',
       'scripts/resolvers/constants.ts', 'scripts/resolvers/model-overlay.ts',
+      'scripts/resolvers/utility.ts', 'scripts/resolvers/aside.ts', 'scripts/resolvers/free-text-file.ts', 'scripts/resolvers/types.ts',
       ...fs.readdirSync(path.join(source, 'hosts')).filter(file => file.endsWith('.ts')).map(file => `hosts/${file}`),
       ...fs.readdirSync(path.join(source, 'model-overlays')).filter(file => file.endsWith('.md')).map(file => `model-overlays/${file}`),
     ];
@@ -26,8 +28,9 @@ test('replacing the shipped catalog changes role choices, not eval rulers, overl
     fs.writeFileSync(entry, `
 import { createHash } from 'node:crypto';
 import { resolvePlanReviewModel, resolveImplementationModels } from './lib/model-policy';
-import { CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL, resolveEvalModel } from './lib/eval-model';
+import { CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL, CODEX_EVAL_MODEL, resolveEvalModel } from './lib/eval-model';
 import { CODEX_FRONTIER_MODEL } from './scripts/resolvers/constants';
+import { generateClaudeModelFlag } from './scripts/resolvers/utility';
 import { resolveCodexRuntimeModel, resolveCodexGenerationModel } from './scripts/resolve-codex-generation-model';
 import { ALL_MODEL_NAMES, resolveClaudeOverlay } from './scripts/models';
 import { generateModelOverlay } from './scripts/resolvers/model-overlay';
@@ -38,8 +41,9 @@ console.log(JSON.stringify({
   roles: ['anthropic', 'openai'].map(provider => resolvePlanReviewModel({ ...scope, provider }).requestedModel)
     .concat(resolveImplementationModels(scope).map(selection => selection.requestedModel)),
   independent: {
-    claudeRuler: CLAUDE_CAPTURE_EVAL_MODEL, claudeJudge: CLAUDE_JUDGE_EVAL_MODEL, openaiRuler: CODEX_FRONTIER_MODEL,
+    claudeRuler: CLAUDE_CAPTURE_EVAL_MODEL, claudeJudge: CLAUDE_JUDGE_EVAL_MODEL, openaiRuler: CODEX_EVAL_MODEL, codexDefault: CODEX_FRONTIER_MODEL,
     capture: resolveEvalModel('capture'), judge: resolveEvalModel('judge'),
+    userClaudeFlag: generateClaudeModelFlag({}),
     codexExec: resolveCodexRuntimeModel({ kind: 'exec' }).model,
     codexReview: resolveCodexRuntimeModel({ kind: 'review' }).model,
     codexOverlay: resolveCodexGenerationModel().model,
@@ -79,6 +83,15 @@ console.log(JSON.stringify({
     const after = inspect();
     expect(after.roles).toEqual(replacements);
     expect(after.independent).toEqual(before.independent);
+    const pins = path.join(root, 'lib/eval-frontier.json');
+    expect(fs.realpathSync(pins).startsWith(`${fs.realpathSync(root)}${path.sep}`)).toBe(true);
+    const next = JSON.parse(fs.readFileSync(pins, 'utf8'));
+    Object.assign(next.models, { 'anthropic/opus': 'next-opus', 'anthropic/fable': 'next-fable', 'openai/frontier': 'next-astra' });
+    fs.writeFileSync(pins, JSON.stringify(next));
+    const updated = inspect();
+    expect(updated.roles).toEqual(replacements);
+    expect(updated.independent).toEqual({ ...after.independent, claudeRuler: 'next-opus', capture: 'next-opus',
+      claudeJudge: 'next-fable', judge: 'next-fable', openaiRuler: 'next-astra' });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

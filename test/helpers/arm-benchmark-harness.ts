@@ -7,15 +7,18 @@
  * at best — a broken fixture would ship past every gating check and be
  * discovered only when the periodic run burned money on a dead instrument.
  *
- * GST-469: each task runs ARM_TRIALS with/without pairs on the pinned
- * ARM_MODEL, every cell and judge call reserves and settles in a spend ledger
+ * GST-469: each task runs ARM_TRIALS with/without pairs on ARM_MODEL,
+ * every cell and judge call reserves and settles in a spend ledger
  * under ARM_SPEND_CAP_USD, and the candidate sees a project-named folder and
  * a neutral git identity (docs/TESTING_INTERNALS.md#candidate-side-blinding).
- * The preregistration is PREREG.md in the fixtures directory.
+ * New runs follow ARM_PLAN, a new series on the newest models. PREREG.md in the
+ * fixtures directory is the frozen Opus 5.5 / Fable 5.1 plan, kept unchanged as
+ * the record of its own runs.
  */
 import { ROOT, copyDirSync } from './e2e-helpers';
 import { sliceBetween } from './skill-fixture';
 import { JUDGE_MS } from './eval-budgets';
+import { evalFrontier } from '../../lib/eval-frontier';
 import { reserve, settle, SpendCapExceeded } from '../../lib/spend-ledger';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
@@ -34,8 +37,8 @@ export const ARM_JUDGE_DIFF_CAP = 30_000;
 // simply has nothing installed to invoke. No Agent: build-discipline
 // dispatches no subagents.
 export const ARM_ALLOWED_TOOLS = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Skill'];
-/** Pinned candidate model; PREREG.md's Arms name it, and a cell billed for another model is INFRA. */
-export const ARM_MODEL = 'claude-opus-5-5';
+/** Candidate model, the newest Opus; ARM_PLAN's Arms name it, and a cell billed for another model is INFRA. */
+export const ARM_MODEL = evalFrontier('anthropic/opus');
 /** With/without pairs per task, run one pair at a time. */
 export const ARM_TRIALS = 3;
 export const ARM_JUDGE_MS = JUDGE_MS;
@@ -51,10 +54,13 @@ export const ARM_JUDGE_RESERVE_USD = 0.25;
 
 export const SKILL_NAME = 'build-discipline';
 export const FIXTURES = path.join(ROOT, 'test', 'fixtures', 'arm-benchmark');
+/** The plan new runs follow. A newer model means a new plan file and a new series, never an edit to a finished one. */
+export const ARM_SERIES = 'arm-benchmark-2026-12';
+export const ARM_PLAN = path.join(FIXTURES, 'BASELINE-2026-12.md');
 
 export type Arm = 'with-skill' | 'without-skill';
 export const ARMS: Arm[] = ['with-skill', 'without-skill'];
-/** Arm identities as PREREG.md and results.md name them. */
+/** Arm identities as ARM_PLAN and results.md name them. */
 export const ARM_IDENTITY: Record<Arm, string> = {
   'with-skill': `${ARM_MODEL}#${SKILL_NAME}`,
   'without-skill': `${ARM_MODEL}#no-gstack`,
@@ -295,7 +301,7 @@ export function billedModels(transcript: any[]): string[] {
 /** INFRA reason when the cell did not run on ARM_MODEL: asked for another model, or billed models that leave it out. */
 export function armCellInfra(requested: string, billed: string[]): string | null {
   const bare = (id: string) => id.toLowerCase().replace(/^[a-z-]+\//, '');
-  if (requested !== ARM_MODEL) return `INFRA: ran ${requested}, preregistered ${ARM_MODEL}`;
+  if (requested !== ARM_MODEL) return `INFRA: ran ${requested}, planned ${ARM_MODEL}`;
   if (billed.length && !billed.some((m) => bare(m) === bare(ARM_MODEL))) return `INFRA: billed ${billed.join(', ')}, not ${ARM_MODEL}`;
   return null;
 }
@@ -350,7 +356,7 @@ export interface ArmPairRecord {
 }
 
 /** results.md: one table, one row per arm identity, each no-gstack row beside its variant (gstack-eval-plan results --check). */
-export function renderArmResults(input: { runId: string; decider: string; cells: ArmCellRecord[]; pairs: ArmPairRecord[] }): string {
+export function renderArmResults(input: { runId: string; judge: string; decider: string; cells: ArmCellRecord[]; pairs: ArmPairRecord[] }): string {
   const mean = (xs: number[]) => (xs.length ? (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(2) : 'n/a');
   const judged = input.pairs.filter((p) => p.winner !== null);
   const rows = ARMS.map((arm) => {
@@ -367,7 +373,9 @@ export function renderArmResults(input: { runId: string; decider: string; cells:
   return [
     '# arm-benchmark results',
     '',
-    `run: ${input.runId}  model: ${ARM_MODEL}  decider: ${input.decider}`,
+    `run: ${input.runId}  series: ${ARM_SERIES}  model: ${ARM_MODEL}  judge: ${input.judge}  decider: ${input.decider}`,
+    '',
+    'Quick look: publishes no number. Never share a table or trend with another series, model or judge.',
     '',
     '| arm | cells | infra | checks pass | paired W/T/L | mean over_engineering (paired) | mean over_engineering (per-diff, diagnostic) | judge errors | cost |',
     '|---|---|---|---|---|---|---|---|---|',

@@ -54,6 +54,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { spawnSync } from '../lib/spawn-sync';
+import { CODEX_EVAL_MODEL, resolveEvalModel } from '../lib/eval-model';
 import { EVAL_POLICY } from '../test/helpers/periodic-exclude-data';
 import { E2E_KINDS, E2E_TIERS, LLM_JUDGE_TOUCHFILES } from '../test/helpers/touchfiles-data';
 import { getClaudeCliVersion, getProjectEvalDir, isFinalizedEvalResultFile } from '../test/helpers/eval-store';
@@ -280,7 +281,9 @@ export function frozenTree(cwd: string): string {
 export function measurementIdentity(kind: MeasureKind, trials: number, runner: string, cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   return {
     tree: frozenTree(cwd), kind, trials: String(trials), runner, policy: String(EVAL_POLICY.version), harness: String(harnessManifest.version),
-    claude_cli: getClaudeCliVersion(), model: env.EVALS_MODEL ?? 'default', image: env.GSTACK_CI_IMAGE ?? 'local', bun: Bun.version,
+    claude_cli: getClaudeCliVersion(), image: env.GSTACK_CI_IMAGE ?? 'local', bun: Bun.version,
+    model: env.EVALS_MODEL ?? resolveEvalModel('capture', null, env), codex_model: env.GSTACK_CODEX_MODEL ?? CODEX_EVAL_MODEL,
+    judge_model: resolveEvalModel('judge', null, env), host: env.EVALS_HOST ?? 'claude',
   };
 }
 

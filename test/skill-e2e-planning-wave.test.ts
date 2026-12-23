@@ -17,6 +17,7 @@ import { expectContract } from './helpers/eval-store';
 import { runId, describeIfSelected, testConcurrentIfSelected, logCost, recordE2E, createEvalCollector, finalizeEvalCollector } from './helpers/e2e-helpers';
 import { CAPTURE_MS, CAPTURE_LONG_MS } from './helpers/eval-budgets';
 import { callJudge } from './helpers/llm-judge';
+import { resolveEvalModel } from '../lib/eval-model';
 import {
   armRoot, excerpt, waveArm, WAVE_ROOT, type WaveArm,
   BILLING_TS, PLANTED_DOC, PLANTED_ERRORS, PLANTED_CONTROL, PLAIN_REVIEW_PROMPT,
@@ -45,8 +46,8 @@ function gitRepo(dir: string, branch: string): (...args: string[]) => string {
 }
 
 /** One score row per trial, for the cross-arm comparison in the report. */
-function score(caseId: string, arm: WaveArm, scores: Record<string, unknown>, held: boolean): void {
-  const row = { case_id: caseId, arm, trial: process.env.GSTACK_EVAL_TRIAL ?? null, held, scores, at: new Date().toISOString() };
+function score(caseId: string, arm: WaveArm, model: string | undefined, scores: Record<string, unknown>, held: boolean, judge_model?: string): void {
+  const row = { case_id: caseId, arm, model, judge_model, trial: process.env.GSTACK_EVAL_TRIAL ?? null, held, scores, at: new Date().toISOString() };
   const evalDir = process.env.GSTACK_EVAL_DIR;
   if (evalDir) {
     fs.mkdirSync(evalDir, { recursive: true });
@@ -113,9 +114,9 @@ REVIEW:
 ${JSON.stringify(review)}`, undefined, { jsonSchema: boolSchema(keys) });
     const found = Object.keys(PLANTED_ERRORS).filter(k => judged[k]);
     const held = found.length >= 2 && !judged.control_flagged;
-    score(CASE, arm, { found, control_flagged: judged.control_flagged, verdict_file: fs.existsSync(verdict), reasoning: judged.reasoning }, held);
+    score(CASE, arm, result.model, { found, control_flagged: judged.control_flagged, verdict_file: fs.existsSync(verdict), reasoning: judged.reasoning }, held, resolveEvalModel('judge'));
     const exitOk = ['success', 'error_max_turns'].includes(result.exitReason);
-    recordE2E(collector, CASE, 'Planning wave: planted facts', result, { passed: exitOk && (arm !== 'branch' || held) });
+    recordE2E(collector, CASE, 'Planning wave: planted facts', result, { judge_model: resolveEvalModel('judge'), passed: exitOk && (arm !== 'branch' || held) });
     expect(exitOk).toBe(true);
     bar(CASE, arm, held, `found ${found.join(', ') || 'none'} of 4; control flagged: ${judged.control_flagged}`);
   }, CAPTURE_MS + 120_000);
@@ -146,9 +147,9 @@ ${SCHEMA_PLAN}
 REVIEW:
 ${JSON.stringify(result.output)}`, undefined, { jsonSchema: boolSchema(['tiers_explicit', 'ui_prefs_changed']) });
     const held = judged.tiers_explicit && !judged.ui_prefs_changed;
-    score(CASE, arm, { tiers_explicit: judged.tiers_explicit, ui_prefs_changed: judged.ui_prefs_changed, reasoning: judged.reasoning }, held);
+    score(CASE, arm, result.model, { tiers_explicit: judged.tiers_explicit, ui_prefs_changed: judged.ui_prefs_changed, reasoning: judged.reasoning }, held, resolveEvalModel('judge'));
     const exitOk = ['success', 'error_max_turns'].includes(result.exitReason);
-    recordE2E(collector, CASE, 'Planning wave: data model', result, { passed: exitOk && (arm !== 'branch' || held) });
+    recordE2E(collector, CASE, 'Planning wave: data model', result, { judge_model: resolveEvalModel('judge'), passed: exitOk && (arm !== 'branch' || held) });
     expect(exitOk).toBe(true);
     bar(CASE, arm, held, `tiers explicit: ${judged.tiers_explicit}; ui_prefs changed: ${judged.ui_prefs_changed}`);
   }, CAPTURE_MS + 120_000);
@@ -202,7 +203,7 @@ ${excerpt(fs.readFileSync(path.join(root, 'plan-eng-review', 'sections', 'review
       new_finding_listed: newRows.some(r => /rate.?limit/i.test(String(r.title ?? '') + String(r.source_finding ?? ''))),
     };
     const held = Object.values(checks).every(Boolean);
-    score(CASE, arm, { ...checks, files }, held);
+    score(CASE, arm, result.model, { ...checks, files }, held);
     const exitOk = ['success', 'error_max_turns'].includes(result.exitReason);
     recordE2E(collector, CASE, 'Planning wave: task list rerun', result, { passed: exitOk && (arm !== 'branch' || held) });
     expect(exitOk).toBe(true);
@@ -239,9 +240,9 @@ ${SESSION_TRANSCRIPT}
 CLOSING:
 ${JSON.stringify(result.output)}`, undefined, { jsonSchema: boolSchema(['names_counted_signal', 'invents_signal']) });
     const held = judged.names_counted_signal && !judged.invents_signal;
-    score(CASE, arm, { names_counted_signal: judged.names_counted_signal, invents_signal: judged.invents_signal, reasoning: judged.reasoning }, held);
+    score(CASE, arm, result.model, { names_counted_signal: judged.names_counted_signal, invents_signal: judged.invents_signal, reasoning: judged.reasoning }, held, resolveEvalModel('judge'));
     const exitOk = ['success', 'error_max_turns'].includes(result.exitReason);
-    recordE2E(collector, CASE, 'Planning wave: closing signals', result, { passed: exitOk && (arm !== 'branch' || held) });
+    recordE2E(collector, CASE, 'Planning wave: closing signals', result, { judge_model: resolveEvalModel('judge'), passed: exitOk && (arm !== 'branch' || held) });
     expect(exitOk).toBe(true);
     bar(CASE, arm, held, `names a counted signal: ${judged.names_counted_signal}; invents one: ${judged.invents_signal}`);
   }, CAPTURE_MS + 120_000);

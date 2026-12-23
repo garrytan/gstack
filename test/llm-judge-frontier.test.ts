@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import Anthropic from '@anthropic-ai/sdk';
-import { ARM_JUDGE_SCHEMA, armJudge, callJudge, JudgeRefusalError, judgeRecommendation, RECOMMENDATION_JUDGE_SCHEMA } from './helpers/llm-judge';
+import { ARM_JUDGE_MODEL, ARM_JUDGE_SCHEMA, armJudge, callJudge, JudgeRefusalError, judgeRecommendation, RECOMMENDATION_JUDGE_SCHEMA } from './helpers/llm-judge';
 import { gradeAuqRecommendation } from './helpers/auq-sdk-capture';
 
 describe('frontier Claude judge compatibility', () => {
@@ -247,8 +247,9 @@ describe('frontier Claude judge compatibility', () => {
     ] } as never);
     expect((await armJudge('ticket', '+ requested change')).over_engineering).toBe(0);
     const request = create.mock.calls[0][0];
-    expect(request.model).toBe('claude-fable-5-1');
+    expect(request.model).toBe(ARM_JUDGE_MODEL);
     expect(request).not.toHaveProperty('temperature');
+    expect(request).not.toHaveProperty('thinking');
     expect(request.output_config).toEqual({ format: { type: 'json_schema', schema: ARM_JUDGE_SCHEMA } });
   });
 });

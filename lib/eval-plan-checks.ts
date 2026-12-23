@@ -8,7 +8,8 @@
  * under. Reads text only; executes nothing.
  */
 import { createHash } from 'node:crypto';
-import { currentReplacement } from './pricing';
+import { evalFrontier } from './eval-frontier';
+import { currentReplacement, HISTORICAL_MODELS_SINCE } from './pricing';
 
 export const RESULT_CHECKS_SINCE = '2026-11-15';
 export const JUDGE_MIN_LABELS = 40;
@@ -21,11 +22,13 @@ export const JUDGE_MIN_KAPPA = 0.6;
  * R126 (Garry, 2026-11-25: "Nah let's just use Gemini neon as another model here and don't use humans"): a judge that
  * grades code may be checked against labels made blind by a third-family model, a family neither the judge nor any arm
  * shares, at the same count and kappa bar, but only when the plan freezes known-answer anchors (items whose label is fixed
- * by construction) with a pass line the labeller meets before its labels count. Gemini 4 Neon is the labeller unless Gemini
+ * by construction) with a pass line the labeller meets before its labels count. Google's eval frontier model (Gemini 4 Neon
+ * when R126 was made, and still accepted in plans that name it) is the labeller unless Gemini
  * is the judge or an arm, or a labeller-fallback: line names the run where it missed its anchor pass line. Labels for
  * anything other than code, quality and taste included (R124), come from people, construction or a rule.
  */
-export const MODEL_LABELLER_DEFAULT = 'google/gemini-4-neon';
+export const MODEL_LABELLER_DEFAULT = `google/${evalFrontier('google/frontier')}`;
+const DEFAULT_LABELLERS: readonly string[] = [MODEL_LABELLER_DEFAULT, 'google/gemini-4-neon'];
 export const LABEL_SOURCES = ['people', 'construction', 'rule'] as const;
 export const thirdModelLine = (model: string, judge?: string | null) => { const panel = panelModels(model); return panel ? `judge checked against a model panel (${(judge ? [...panelWeights(panel, judge).keys()] : panel).join(', ')}), one vote per provider family, not against people` : `judge checked against ${model}, a third model, not against people`; };
 
@@ -223,11 +226,13 @@ export function checkLoop(s: LoopSections): LoopCheck {
 /**
  * R116 (Garry, 2026-11-21): no gpt-4o, and no model lib/pricing.ts marks
  * `superseded_by`, in any role a plan chooses: an arm, the judge, a reader or
- * a simulator (docs/TESTING_INTERNALS.md#frontier-models-under-test). A
- * competitor system tested as its vendor ships it keeps its built-in model
- * through a `vendor-default: <model> <system>` line in `## Models`; the
- * check records it and results --check wants the results to name it. A
- * preregistration frozen before MODEL_GENERATIONS_SINCE keeps its models.
+ * a simulator (docs/TESTING_INTERNALS.md#frontier-models-under-test), with no
+ * exception in a new plan. A preregistration frozen before
+ * MODEL_GENERATIONS_SINCE keeps its models. One frozen before
+ * HISTORICAL_MODELS_SINCE keeps the point releases marked then, and a
+ * competitor system's built-in model through its `vendor-default: <model>
+ * <system>` line in `## Models`; the check records it and results --check
+ * wants the results to name it.
  */
 export const MODEL_GENERATIONS_SINCE = '2026-11-21';
 export type ModelRole = 'arm' | 'judge' | 'reader' | 'simulator';
@@ -246,6 +251,7 @@ export function checkModelGenerations(o: { arms: string[]; judge?: string | null
     if (!m) continue;
     const key = m[1]!.toLowerCase().replace(/s$/, '');
     if (key !== 'vendor-default') { uses.push(...list(m[2]!).map(model => ({ model, role: key as ModelRole }))); continue; }
+    if (!o.frozen || o.frozen >= HISTORICAL_MODELS_SINCE) { errors.push(`vendor-default: ${m[2]!.trim() || '(empty)'} keeps a historical model only in a plan frozen before ${HISTORICAL_MODELS_SINCE}; a new run tests the system on a current model`); continue; }
     const [model = '', ...rest] = m[2]!.trim().split(/\s+/);
     const system = rest.join(' ').replace(/^(?:[—–:|-]+|in|for)\s+/i, '').trim();
     if (!model || !filled(system)) errors.push(`vendor-default: ${m[2]!.trim() || '(empty)'} needs the model and the competitor system that ships it as its default, such as "vendor-default: gpt-4o-mini Mem0 1.2 as shipped"`);
@@ -255,7 +261,7 @@ export function checkModelGenerations(o: { arms: string[]; judge?: string | null
   const word = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   const refused: ModelGenerationCheck['refused'] = [];
   for (const use of uses) {
-    const replacement = currentReplacement(use.model);
+    const replacement = currentReplacement(use.model, o.frozen);
     if (!replacement) continue;
     const exception = use.role === 'arm' && use.loadout ? exceptions.find(e => bare(e.model) === bare(use.model) && word(e.system).startsWith(word(use.loadout!)) && word(use.loadout!) !== '') : undefined;
     if (exception) { if (!exception.roles.includes('arm')) exception.roles.push('arm'); continue; }
@@ -441,7 +447,7 @@ function labellerErrors(l: ModelLabeller, kv: Record<string, string>, judge: str
     const families = [modelFamily(judge), ...new Set(arms.map(modelFamily))];
     if (families.includes(family)) errors.push(`labels-by: ${l.model} is the same model family (${family}) as the judge or an arm; the labeller comes from a third family`);
     const geminiInPlay = families.includes(modelFamily(MODEL_LABELLER_DEFAULT));
-    if (l.model.toLowerCase() !== MODEL_LABELLER_DEFAULT && !geminiInPlay && !filled(kv['labeller-fallback'])) errors.push(`labels-by: ${MODEL_LABELLER_DEFAULT} labels unless Gemini is the judge or an arm, or a labeller-fallback: line names the run where it missed its anchor pass line`);
+    if (!DEFAULT_LABELLERS.includes(l.model.toLowerCase()) && !geminiInPlay && !filled(kv['labeller-fallback'])) errors.push(`labels-by: ${MODEL_LABELLER_DEFAULT} labels unless Gemini is the judge or an arm, or a labeller-fallback: line names the run where it missed its anchor pass line`);
   }
   if (!/^yes\b/i.test(kv.blind ?? '')) errors.push('blind: yes (the labeller sees each output with no judge verdict and no arm name)');
   if (l.anchors === null || l.anchors < 1 || !filled(kv.anchors)) errors.push('anchors: <n> frozen known-answer anchors (items whose label is fixed by construction) the labeller answers before its labels count, and where they are frozen');

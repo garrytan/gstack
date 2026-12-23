@@ -1,6 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
- * Stamp `series_identity`, `series_fingerprint` and `harness_version` on a
+ * Stamp `series_identity`, `series_fingerprint`, `series_models` and `harness_version` on a
  * report's trial-outcomes JSONL (the pass-rates history key). A separate step
  * after `test-paid-shards.ts --report`, so the paid runner's closure never
  * imports the history tool.
@@ -14,6 +14,12 @@
  * (scripts/bump-harness-version.ts). Every record also carries the full
  * consumed-input fingerprint (all touchfiles, globals included) as provenance.
  *
+ * The identity also names the models in the case's reader and judge seats
+ * (`caseSeats`), so refreshing one starts a new series even for trials that
+ * recorded no model (a JUnit-only case, a crash before its record). Only cases
+ * that declare the judge helper carry the judge seats, and only Codex-runner
+ * cases the Codex seat.
+ *
  * Usage:
  *   bun run scripts/eval-trial-series.ts <trial-outcomes.jsonl>
  *   bun run scripts/eval-trial-series.ts --backtest [--weeks 30] [--records <dir>]
@@ -25,6 +31,8 @@ import { createHash } from 'node:crypto';
 import { LIVE_REGISTRY, readTrialOutcomeDir, type Registry } from './eval-flake-rank';
 import { formatTrialOutcomes, parseTrialOutcomes } from '../test/helpers/eval-store';
 import harnessManifest from './harness-version.json';
+import { CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL, CODEX_EVAL_MODEL, resolveEvalModel } from '../lib/eval-model';
+import { evalFrontier } from '../lib/eval-frontier';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -32,6 +40,26 @@ const ROOT = path.resolve(import.meta.dir, '..');
 export const HARNESS_VERSION: number = harnessManifest.version;
 /** Harness patterns beyond GLOBAL_TOUCHFILES whose bytes HARNESS_VERSION pins. */
 export const HARNESS_PATTERNS: readonly string[] = harnessManifest.patterns;
+
+/**
+ * Models in the eval seats of this checkout. callJudge seats are Anthropic
+ * tiers; which tier a call takes lives in test/helpers/llm-judge.ts, which
+ * imports the SDK and so cannot load in the dependency-free report job.
+ */
+export interface EvalSeats { claude: string; codex: string; judges: string; host?: string }
+export const EVAL_SEATS: EvalSeats = {
+  claude: CLAUDE_CAPTURE_EVAL_MODEL, codex: CODEX_EVAL_MODEL,
+  judges: [CLAUDE_JUDGE_EVAL_MODEL, evalFrontier('anthropic/haiku')].sort().join('+'),
+};
+const JUDGE_HELPER = 'test/helpers/llm-judge.ts';
+const CODEX_RUNNERS = ['test/helpers/codex-session-runner.ts', 'test/helpers/codex-host-runner.ts'];
+
+/** The seats one case uses, from its touchfiles. */
+export function caseSeats(patterns: readonly string[], seats: EvalSeats = EVAL_SEATS): string {
+  const readers = seats.host === 'codex' ? [`codex ${seats.codex}`] : [`claude ${seats.claude}`,
+    ...(patterns.some(pattern => CODEX_RUNNERS.includes(pattern)) ? [`codex ${seats.codex}`] : [])];
+  return [...readers, ...(patterns.includes(JUDGE_HELPER) ? [`judges ${seats.judges}`] : [])].join('; ');
+}
 
 export interface TreeEntry { file: string; blob: string }
 
@@ -87,24 +115,28 @@ const lines = (entries: TreeEntry[]) => entries.map(entry => `${entry.file} ${en
 
 /** v2 series identity and full provenance fingerprint per case. */
 export function caseSeriesIdentitiesV2(ids: string[], entries: TreeEntry[], registry: Registry = LIVE_REGISTRY,
-  harnessVersion = HARNESS_VERSION): Record<string, { identity: string; fingerprint: string }> {
+  harnessVersion = HARNESS_VERSION, seats: EvalSeats = EVAL_SEATS): Record<string, { identity: string; fingerprint: string; models: string }> {
   const skills = skillDirs(entries);
   return Object.fromEntries(ids.map(id => {
     const patterns = registry.touchfiles[id] ?? registry.judgeTouchfiles[id] ?? [];
     const consumed = entries.filter(entry => matches(entry.file, patterns));
     const owned = consumed.filter(entry => isCaseOwnedFile(entry.file, skills));
     const full = entries.filter(entry => matches(entry.file, [...patterns, ...registry.globals]));
-    return [id, { identity: digest(`${id}\nharness ${harnessVersion}\n${lines(owned)}`), fingerprint: digest(`${id}\n${lines(full)}`) }];
+    const models = caseSeats(patterns, seats);
+    return [id, { models, identity: digest(`${id}\nharness ${harnessVersion}\nmodels ${models}\n${lines(owned)}`), fingerprint: digest(`${id}\n${lines(full)}`) }];
   }));
 }
 
 /** Rewrite the file with every record stamped; an invalid line fails the whole stamp. */
-export function stampTrialSeries(file: string, root = ROOT): number {
+export function stampTrialSeries(file: string, root = ROOT, env: NodeJS.ProcessEnv = process.env): number {
   const { records, errors } = parseTrialOutcomes(fs.readFileSync(file, 'utf8'));
   if (errors.length) throw new Error(`${file}: ${errors.join('; ')}`);
-  const identities = caseSeriesIdentitiesV2([...new Set(records.map(record => record.case))], treeEntries(root));
+  const seats = { host: env.EVALS_HOST, claude: env.EVALS_MODEL ?? resolveEvalModel('capture', null, env),
+    codex: env.GSTACK_CODEX_MODEL ?? CODEX_EVAL_MODEL,
+    judges: [...new Set([...EVAL_SEATS.judges.split('+'), resolveEvalModel('judge', null, env)])].sort().join('+') };
+  const identities = caseSeriesIdentitiesV2([...new Set(records.map(record => record.case))], treeEntries(root), LIVE_REGISTRY, HARNESS_VERSION, seats);
   const stamped = records.map(record => ({ ...record, series_identity: identities[record.case]!.identity,
-    series_fingerprint: identities[record.case]!.fingerprint, harness_version: HARNESS_VERSION }));
+    series_fingerprint: identities[record.case]!.fingerprint, series_models: identities[record.case]!.models, harness_version: HARNESS_VERSION }));
   fs.writeFileSync(file, formatTrialOutcomes(stamped));
   return stamped.length;
 }

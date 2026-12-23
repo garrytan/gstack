@@ -63,6 +63,16 @@ describe('picking cases from gate history', () => {
     expect(planSweep(history(), 1).picked.map(c => c.case)).toEqual([A]);
   });
 
+  test('reds and trials under an earlier reader or judge never rank a case or enter a rate', () => {
+    const swapped = (extra: Partial<TrialOutcomeRecord>) => planSweep([1, 2, 3, 4].map(run => record(A, run, run <= 2, run === 1 ? { ...extra } : {})), 1);
+    expect(swapped({}).candidates[0]).toMatchObject({ reds: 2, verdicts: 4, scoredTrials: 4 });
+    for (const extra of [{ model: 'old-reader' }, { series_models: 'claude old' }]) {
+      const plan = swapped(extra);
+      expect(plan.candidates[0]).toMatchObject({ reds: 1, verdicts: 3, scoredTrials: 3 });
+      expect(plan.pooledRate).toBeCloseTo(1 / 3, 10);
+    }
+  });
+
   test('a measured case replaces its history rate; a behavior rate converts to the 3-trial panel red risk', () => {
     expect(measuredRedRate('rule', 0, 10, 0)).toBe(0);
     expect(measuredRedRate('rule', 1, 10, 0.05)).toBeCloseTo((1 + 4 * 0.05) / 14, 10);

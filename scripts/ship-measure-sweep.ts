@@ -29,7 +29,7 @@ import { spawnSync } from '../lib/spawn-sync';
 import { CASE_QUARANTINE } from '../test/helpers/periodic-exclude-data';
 import { E2E_KINDS, E2E_TIERS, LLM_JUDGE_TOUCHFILES } from '../test/helpers/touchfiles-data';
 import { parseCliFlags } from './lib/shard-engine';
-import { RED_RATE_SHRINK, verdictsOf } from './lib/eval-history';
+import { RED_RATE_SHRINK, currentScorerVerdicts, verdictsOf } from './lib/eval-history';
 import { trialPassed } from './lib/measure-bar';
 import { repoSlug } from './lib/ci-history';
 import { loadPassRateHistory, type TrialRecord as HistoryRecord } from './eval-flake-rank';
@@ -75,7 +75,8 @@ export const sweepKind = (id: string): MeasureKind => (E2E_KINDS[id] as MeasureK
 /**
  * Rank the gate cases history flags: every live, non-quarantined case of the
  * latest gate census with a failed trial in the window, by its contribution
- * to the all-green probability, then by the lower per-trial pass rate. A red
+ * to the all-green probability, then by the lower per-trial pass rate. Both
+ * rates count only each case's current reader and judge. A red
  * verdict here is a lane-failing verdict with at least one failed trial (an
  * INCOMPLETE record-count verdict is a reporting fault, not a flake). Picks
  * the top k.
@@ -83,7 +84,9 @@ export const sweepKind = (id: string): MeasureKind => (E2E_KINDS[id] as MeasureK
 export function planSweep(records: readonly HistoryRecord[], k: number, opts: { quarantine?: Record<string, unknown> } = {}): SweepPlan {
   const quarantine = opts.quarantine ?? CASE_QUARANTINE;
   const gate = records.filter(r => r.tier === 'gate' && r.policy_version >= 1);
-  const verdicts = verdictsOf(gate).filter(v => v.status !== 'SKIPPED');
+  const verdicts = currentScorerVerdicts(verdictsOf(gate).filter(v => v.status !== 'SKIPPED'));
+  const verdictKey = (run: string, lane: string, id: string) => `${run}\0${lane}\0${id}`;
+  const current = new Set(verdicts.map(v => verdictKey(v.run, v.lane, v.case)));
   const red = (v: (typeof verdicts)[number]) => v.failsLane && v.trials.some(t => t.outcome === 'failed');
   const pooledRate = verdicts.length ? verdicts.filter(red).length / verdicts.length : 0;
   const byCase = new Map<string, { verdicts: number; reds: number }>();
@@ -96,7 +99,8 @@ export function planSweep(records: readonly HistoryRecord[], k: number, opts: { 
   const latestRun = verdicts.map(v => v.run).filter(run => run !== 'local').sort().at(-1) ?? 'local';
   const censusCases = [...new Set(verdicts.filter(v => v.run === latestRun).map(v => v.case))].sort();
   const allGreen = censusCases.length ? censusCases.reduce((p, id) => p * (1 - rates[id]!), 1) : null;
-  const scored = gate.filter(r => r.execution === 'executed' && (r.outcome === 'passed' || r.outcome === 'failed'));
+  const scored = gate.filter(r => r.execution === 'executed' && (r.outcome === 'passed' || r.outcome === 'failed')
+    && current.has(verdictKey(r.run_id ?? 'local', r.lane ?? r.tier, r.case)));
   const knownCost = (r: HistoryRecord) => r.execution === 'executed' && r.cost_known !== false && r.cost_usd > 0;
   const mean = (xs: number[]) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
   const gateCost = mean(records.filter(r => r.tier === 'gate' && knownCost(r)).map(r => r.cost_usd));

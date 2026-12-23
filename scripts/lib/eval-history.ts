@@ -15,12 +15,13 @@
  * verdicts: P(green) = Π (1 - p_i) over the cases a census verdicts, where
  * p_i = (reds_i + K * p̄) / (verdicts_i + K) shrinks each case's red rate
  * toward the pooled rate p̄. Its interval recomputes the same product with p̄
- * replaced by the pooled rate's 95% Wilson bounds.
+ * replaced by the pooled rate's 95% Wilson bounds. Only verdicts of a case's
+ * current reader and judge enter a rate; earlier ones are counted and left out.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from '../../lib/spawn-sync';
-import { panelVerdict, type TrialOutcomeRecord } from '../../test/helpers/eval-store';
+import { UNRECORDED_JUDGE, panelVerdict, type TrialOutcomeRecord } from '../../test/helpers/eval-store';
 import { HEADROOM_FAIL, HEADROOM_WARN } from '../../test/helpers/eval-budgets';
 import { sanitizeFixedFenceLine } from './published-text';
 import type { HistoryFetcher, WeeklyRun } from './ci-history';
@@ -127,12 +128,13 @@ export function criticalPath(run: string, jobs: readonly JobTiming[], plan?: { e
 // --- Red ledger ---
 
 export interface VerdictRed { run: string; lane: string; case: string; status: string; trials: Rec[] }
-export interface CensusReds { run: string; lane: string; verdicts: number; reds: VerdictRed[]; byClass: Record<string, number>; byCause: Record<string, number> }
+export interface CensusReds { run: string; lane: string; verdicts: number; /** Verdicts of a reader or judge the case no longer uses: in no rate. */ otherSeries: number; reds: VerdictRed[]; byClass: Record<string, number>; byCause: Record<string, number> }
 export interface RedLedger {
   censuses: CensusReds[];
   pooled: { verdicts: number; reds: number; rate: number; lo: number; hi: number };
   perCase: Array<{ case: string; verdicts: number; reds: number; rate: number }>;
   allGreen: { p: number; lo: number; hi: number; verdicts: number } | null;
+  otherSeries: number;
 }
 
 function wilson(k: number, n: number, z = 1.96): { lo: number; hi: number } {
@@ -141,8 +143,30 @@ function wilson(k: number, n: number, z = 1.96): { lo: number; hi: number } {
   return { lo: Math.max(0, (c - m) / d), hi: Math.min(1, (c + m) / d) };
 }
 
+export interface CaseVerdict { run: string; lane: string; case: string; status: string; failsLane: boolean; trials: Rec[] }
+
+/** Whose verdict it is: the configured seats, and the reader and judge its trials recorded. */
+interface Scorer { seats?: string; model?: string; judge?: string }
+const scorerOf = (v: CaseVerdict): Scorer => {
+  const first = (key: 'series_models' | 'model' | 'judge_model') => v.trials.map(t => t[key]).find(Boolean);
+  return { seats: first('series_models'), model: first('model'), judge: first('judge_model') };
+};
+/** Same seats, and no two recorded readers or judges that differ (a crash before its record names neither). */
+const sameScorer = (a: Scorer, b: Scorer) => a.seats === b.seats && (!a.model || !b.model || a.model === b.model) && (!a.judge || !b.judge || a.judge === b.judge);
+
+/** The verdicts each case's latest reader and judge produced. */
+export function currentScorerVerdicts(verdicts: readonly CaseVerdict[]): CaseVerdict[] {
+  const latest = new Map<string, Scorer>();
+  for (const v of [...verdicts].sort((a, b) => (a.run < b.run ? 1 : a.run > b.run ? -1 : 0))) {
+    const scorer = scorerOf(v), known = latest.get(v.case);
+    if (!known) latest.set(v.case, scorer);
+    else if (sameScorer(known, scorer)) latest.set(v.case, { seats: known.seats, model: known.model ?? scorer.model, judge: known.judge ?? scorer.judge });
+  }
+  return verdicts.filter(v => sameScorer(latest.get(v.case)!, scorerOf(v)));
+}
+
 /** One panelVerdict per case per census lane (earliest attempt), exactly as the report computes it. */
-export function verdictsOf(records: readonly Rec[]): Array<{ run: string; lane: string; case: string; status: string; failsLane: boolean; trials: Rec[] }> {
+export function verdictsOf(records: readonly Rec[]): CaseVerdict[] {
   const groups = new Map<string, Rec[]>();
   for (const r of records) {
     if (r.policy_version < 1 || r.execution === 'reused') continue;
@@ -161,12 +185,14 @@ export function verdictsOf(records: readonly Rec[]): Array<{ run: string; lane: 
 }
 
 export function redLedger(records: readonly Rec[]): RedLedger {
-  const verdicts = verdictsOf(records).filter(v => v.status !== 'SKIPPED');
+  const all = verdictsOf(records).filter(v => v.status !== 'SKIPPED');
+  const verdicts = currentScorerVerdicts(all);
+  const current = new Set(verdicts);
   const censusKey = (v: { run: string; lane: string }) => `${v.run}\0${v.lane}`;
   const censuses = new Map<string, CensusReds>();
-  for (const v of verdicts) {
-    const c = censuses.get(censusKey(v)) ?? { run: v.run, lane: v.lane, verdicts: 0, reds: [], byClass: {}, byCause: {} };
-    c.verdicts++;
+  for (const v of all) {
+    const c = censuses.get(censusKey(v)) ?? { run: v.run, lane: v.lane, verdicts: 0, otherSeries: 0, reds: [], byClass: {}, byCause: {} };
+    c.verdicts++; if (!current.has(v)) c.otherSeries++;
     if (v.failsLane) {
       c.reds.push({ run: v.run, lane: v.lane, case: v.case, status: v.status, trials: v.trials });
       for (const t of v.trials.filter(t => t.outcome === 'failed')) {
@@ -195,7 +221,7 @@ export function redLedger(records: readonly Rec[]): RedLedger {
     return p * (1 - (e.reds + RED_RATE_SHRINK * prior) / (e.verdicts + RED_RATE_SHRINK));
   }, 1);
   const allGreen = census.length ? { p: green(rate), lo: green(pooled.hi), hi: green(pooled.lo), verdicts: census.length } : null;
-  return { censuses: ordered.sort((a, b) => (a.run < b.run ? -1 : a.run > b.run ? 1 : a.lane < b.lane ? -1 : 1)), pooled, perCase, allGreen };
+  return { censuses: ordered.sort((a, b) => (a.run < b.run ? -1 : a.run > b.run ? 1 : a.lane < b.lane ? -1 : 1)), pooled, perCase, allGreen, otherSeries: all.length - verdicts.length };
 }
 
 const tally = (counts: Record<string, number>) => Object.entries(counts).sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).map(([k, n]) => `${k} ${n}`).join(', ') || 'none';
@@ -203,7 +229,8 @@ const tally = (counts: Record<string, number>) => Object.entries(counts).sort(([
 export function formatRedLedger(ledger: RedLedger, opts: { top?: number } = {}): string[] {
   const lines = ['reds: verdict reds per census lane by failure class and machine cause (cause "unrecorded" = written before failure_cause existed)'];
   for (const c of ledger.censuses) {
-    lines.push(`  ${c.run} ${c.lane}: ${c.reds.length} red of ${c.verdicts} verdicts${c.reds.length ? ` — class: ${tally(c.byClass)}; cause: ${tally(c.byCause)}` : ''}`);
+    lines.push(`  ${c.run} ${c.lane}: ${c.reds.length} red of ${c.verdicts} verdicts${c.reds.length ? ` — class: ${tally(c.byClass)}; cause: ${tally(c.byCause)}` : ''}`
+      + `${c.otherSeries ? ` (${c.otherSeries} under an earlier reader or judge: a different series)` : ''}`);
     for (const red of c.reds) {
       const failed = red.trials.filter(t => t.outcome === 'failed');
       lines.push(`    ✗ ${red.case} ${red.status} ${failed.map(t => `t${t.trial} ${t.failure_class ?? 'assertion'}/${t.failure_cause ?? 'unrecorded'}`
@@ -212,6 +239,7 @@ export function formatRedLedger(ledger: RedLedger, opts: { top?: number } = {}):
   }
   const p = ledger.pooled;
   lines.push(`pooled: ${p.reds} red of ${p.verdicts} verdicts = ${pct(p.rate)} per verdict [95% ${pct(p.lo)}–${pct(p.hi)}]`);
+  if (ledger.otherSeries) lines.push(`  left out of every rate below and above: ${ledger.otherSeries} verdict(s) under a reader or judge their case no longer uses`);
   const top = ledger.perCase.filter(c => c.reds > 0).slice(0, opts.top ?? 15);
   if (top.length) lines.push(`per-case red rates (shrunk toward the pooled rate, K=${RED_RATE_SHRINK}):`, ...top.map(c => `  ${pct(c.rate).padStart(6)}  ${c.reds}/${c.verdicts}  ${c.case}`));
   const g = ledger.allGreen;
@@ -273,11 +301,12 @@ export function triageRun(opts: { repo: string; run: WeeklyRun; records: readonl
   };
   const artifacts = opts.fetcher.listArtifacts(opts.repo, opts.run.id);
   for (const red of reds) {
-    const runs = history.filter(v => v.case === red.case);
-    lines.push(`✗ ${red.case}  ${red.lane}  ${red.status}  (history: ${runs.filter(v => !v.failsLane).length}/${runs.length} verdicts green)`);
+    const every = history.filter(v => v.case === red.case);
+    const runs = every.filter(v => sameScorer(scorerOf(red), scorerOf(v)));
+    lines.push(`✗ ${red.case}  ${red.lane}  ${red.status}  (history: ${runs.filter(v => !v.failsLane).length}/${runs.length} verdicts green${every.length > runs.length ? `; ${every.length - runs.length} under another reader or judge not counted` : ''})`);
     for (const t of red.trials.filter(t => t.outcome === 'failed')) {
       const d = t.failure_detail;
-      const detail = !d ? '' : 'judge' in d ? `  ${d.judge.map(j => `${j.dimension} ${j.mean} < ${j.threshold} (${j.samples} samples)${j.rationale ? ` "${j.rationale}"` : ''}`).join('; ')}`
+      const detail = !d ? '' : 'judge' in d ? `  ${d.judge.map(j => `${j.dimension} ${j.mean} < ${j.threshold} (${j.samples} samples)${j.rationale ? ` "${j.rationale}"` : ''}`).join('; ')}  [judge ${t.judge_model ?? UNRECORDED_JUDGE}]`
         : `  Expected: ${d.expected} · Received: ${d.received}`;
       lines.push(sanitizeFixedFenceLine(`    t${t.trial}: ${t.failure_class ?? 'assertion'} / cause ${t.failure_cause ?? 'unrecorded'}`
         + `${t.failure_cause_evidence ? `: ${t.failure_cause_evidence}` : ''}${t.error ? ` — ${t.error}` : ''}${detail}`, 2000));

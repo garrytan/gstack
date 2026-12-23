@@ -5,6 +5,10 @@
  * the prompt + N provider outputs and scores each on: correctness, completeness,
  * code quality, edge case handling. 0-10 per dimension; overall = average.
  *
+ * Each score records the judge that gave it (qualityJudge): scores from
+ * different judges are never compared. A reply cut off or without scores is an
+ * error, not a silently unscored report.
+ *
  * Judge adds ~$0.05 per benchmark run. Gated by --judge CLI flag.
  */
 
@@ -19,27 +23,28 @@ export async function judgeEntries(report: BenchmarkReport): Promise<void> {
     throw new Error('@anthropic-ai/sdk not installed — run `bun add @anthropic-ai/sdk` if you want the judge.');
   });
   const client = new (Anthropic as unknown as new (opts: { apiKey: string }) => {
-    messages: { create: (params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text: string }> }> };
+    messages: { create: (params: Record<string, unknown>) => Promise<{ model?: string; stop_reason?: string | null; content: Array<{ type: string; text: string }> }> };
   })({ apiKey: process.env.ANTHROPIC_API_KEY! });
 
   const successful = report.entries.filter(e => e.available && e.result && !e.result.error);
   if (successful.length === 0) return;
 
   const judgePrompt = buildJudgePrompt(report.prompt, successful);
+  const judge = resolveEvalModel('judge');
   const msg = await client.messages.create({
-    model: resolveEvalModel('judge'),
+    model: judge,
     max_tokens: 2048,
     messages: [{ role: 'user', content: judgePrompt }],
   });
   const textBlock = msg.content.find(c => c.type === 'text');
-  if (!textBlock) return;
-
-  const scores = parseScores(textBlock.text, successful.length);
+  if (msg.stop_reason === 'max_tokens') throw new Error(`judge ${judge} was cut off at max_tokens=2048`);
+  const scores = textBlock ? parseScores(textBlock.text, successful.length) : [];
+  if (scores.length !== successful.length) throw new Error(`judge ${judge} returned ${scores.length} of ${successful.length} scores (stop_reason=${msg.stop_reason ?? 'unknown'})`);
   for (let i = 0; i < successful.length; i++) {
-    const s = scores[i];
-    if (!s) continue;
+    const s = scores[i]!;
     successful[i].qualityScore = s.overall;
     successful[i].qualityDetails = s.dimensions;
+    successful[i].qualityJudge = msg.model ?? judge;
   }
 }
 

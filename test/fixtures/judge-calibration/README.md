@@ -72,8 +72,7 @@ schema transport removes), so the comparison counts it against the new request o
 valid `old-a` a07 samples also scored 4/4/4. The old
 request failed to parse 2 of 144 samples; the new one 0 of 72. The failed landing condition
 triggers the UC3 prose step, which is deferred to TODOS. Its `manifest.json` entry was priced
-separately (`priced_at`, `funding`) and is maintained by hand: the `manifest` command rewrites
-the whole file, so keep that entry when regenerating.
+separately (`priced_at`, `funding`) and was added by hand.
 
 ## Default judge on `claude-fable-5-2` (GST-3801, 2026-11-25)
 
@@ -103,3 +102,22 @@ cases), the DESIGN.md quality judge, `diagram-authoring-quality`,
 and `plan-ceo-split-overflow` (periodic or marathon). Calibrating any of them means
 building a labelled corpus first. `test/helpers/benchmark-judge.ts` scores
 `gstack-model-benchmark --judge` output for people and gates no test.
+
+## Arm benchmark judge on `claude-fable-5-2` (2026-12-22): not calibrated
+
+New arm-benchmark runs use the newest Fable (`ARM_JUDGE_MODEL`) and start a new
+series (`test/fixtures/arm-benchmark/BASELINE-2026-12.md`). The saved `arm` and
+`arm-pair` runs above stay labelled `claude-fable-5-1` (`ARM_CALIBRATED_JUDGE_MODEL`)
+and do not certify the new judge: `pairJudgeDecides` refuses a calibration made with
+another model. Both 5.1 configs are now historical: `scripts/judge-calibration.ts` analyzes
+them and refuses to price, run or resume them. The live configs read the same corpora
+and save under their own directories:
+
+| Live config | Corpus | Calls | Estimate |
+|---|---|---|---|
+| `arm-fable-5-2` | `arm` | 216 | $4.92 |
+| `arm-pair-fable-5-2` | `arm-pair` | 144 | $5.78 |
+
+Estimates use the saved token counts at $8 and $40 per million tokens. Neither run has
+been made. `manifest` prices only live configs and writes `<config>/manifest.json`; the
+`manifest.json` in this directory is the record of the October comparison.
