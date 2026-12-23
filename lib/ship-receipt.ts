@@ -19,7 +19,7 @@ import { laneExceptionBodyLines } from './test-lane-exception';
 import { rerunMarker } from './run-evidence';
 import { stampFileKind, versionStampOnly } from './pregate/stamp-only';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
-import { NOT_REVIEWED, notReviewedErrors } from './not-reviewed';
+import { NOT_REVIEWED, notReviewedErrors, seriousFound } from './not-reviewed';
 import { outsideVoiceProblem } from './outside-voice-record';
 import { receiptReviewProblem } from './review-eligibility';
 import { productPatchAgainstBase, productRules } from './ship-receipt-patch';
@@ -254,8 +254,6 @@ export const RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]
  * started and wrote no receipt yet (`started`, its counters so far) or ended on an infrastructure failure (`voided`).
  */
 export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop' | 'tool_channel' | 'lab_name' | 'tool_sha'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned' | 'prior'; tree?: string; grant?: string; by?: string; reason?: string; explicit_human_stop?: true; at?: string; covered_runs?: string[] };
-/** The serious findings a review loop counts: the ones it found, or the ones it has no outcome for when that is more. */
-export const seriousFound = (loop?: ShipReceipt['review_loop']): number => Math.max(loop?.blocking_found ?? 0, loop?.unrecorded ?? 0);
 /** The runs block keeps the newest RECEIPT_RUNS_KEPT run entries, every unfinished review with serious findings and every stop, grant or abandoned marker (lib/pr-review-history.ts), in order. */
 export function keptRuns(runs: readonly ReceiptRun[]): ReceiptRun[] {
   const keep = new Set(runs.filter(r => !r.mark).slice(-RECEIPT_RUNS_KEPT));

@@ -22,3 +22,6 @@ export function notReviewedErrors(receipt: unknown): ValidationError[] {
   if (/[\x00-\x1f\x7f\u2028\u2029]/.test(r.undo)) return error('undo', 'how to undo the change has to fit on one line');
   return claims.length ? error(claims[0]!, `the receipt says ${NOT_REVIEWED} and also records a review (${claims.join(', ')})`) : [];
 }
+
+/** The serious findings a review loop counts: the ones it found, or the ones it has no outcome for when that is more. */
+export const seriousFound = (loop?: ShipReceipt['review_loop']): number => Math.max(loop?.blocking_found ?? 0, loop?.unrecorded ?? 0);

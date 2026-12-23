@@ -54,7 +54,7 @@ import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlock
 import { verifySlices } from '../lib/review-slices';
 import { checkReviewWrite, receiptReviewProblem } from '../lib/review-eligibility';
 import { citationClearance } from '../lib/review-citation';
-import { isNotReviewed, NOT_REVIEWED } from '../lib/not-reviewed';
+import { isNotReviewed, NOT_REVIEWED, seriousFound } from '../lib/not-reviewed';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
@@ -68,7 +68,6 @@ import {
   CARRY_NAMED_PATHS, type ReviewLoopReceipt,
   bindReceipt, carryReceipt, recheckCarried, classifyCarryPath, computeCensus, extractReceipt, landedStackParent, missingIssueLines, orderReceipt, parseReviewLoop, placeReceipt, planCarry, planTreeCarry,
   publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr,
-  seriousFound,
 } from '../lib/ship-receipt';
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
