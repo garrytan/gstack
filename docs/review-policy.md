@@ -309,7 +309,8 @@ A later review of the same code never closes a finding by leaving it out or by
 listing it as a note: the code has to change first, or the owner has to rule on
 it. A full review of changed code that reads clean still closes an earlier
 finding, even when it doesn't mention it. Its answer to one
-(`status: "verified_closed"` with a fingerprint and no `ledger_id`) is never counted as another finding.
+(`status: "verified_closed"` with a fingerprint and no `ledger_id`) is not another
+finding when the run already holds that one under a ledger id.
 
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that

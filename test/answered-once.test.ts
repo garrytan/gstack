@@ -86,10 +86,17 @@ describe('a later review\'s answer to a finding, by its fingerprint alone', () =
     expect(s.open).toBeUndefined();
   });
 
-  test('raises nothing when the finding is from an earlier run', () => {
-    const s = summarizeReviewLoop([review(0, 1, [answer])], SINCE);
-    expect(s).toMatchObject({ blocking_found: 0, fixed: 0 });
-    expect(s.unrecorded).toBeUndefined();
+  test('is read as before when no entry holds the finding under a ledger id', () => {
+    const FIX = [{ commit: 'c'.repeat(40), finding: FP, reader: 'outside-voice' }], voice = (min: number, finding: object) => ({ ...review(min, 1, [finding]), skill: 'adversarial-review' });
+    expect(summarizeReviewLoop([review(0, 1, [answer])], SINCE)).toMatchObject({ blocking_found: 1, fixed: 0, unrecorded: 1 });
+    const replaced = summarizeReviewLoop([review(0, 1, []), ...[voice(5, critical(FP, 'It drops the row', { action: 'fixed' })), voice(10, answer)].map(r => ({ ...r, commit: 'd'.repeat(9) }))], SINCE, [], [], FIX);
+    expect(replaced).toMatchObject({ blocking_found: 1, fixed: 1 });
+    expect([replaced.unbound, replaced.unrecorded]).toEqual([undefined, undefined]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'answered-bare-')), file = path.join(dir, 'findings.jsonl');
+    try {
+      fs.writeFileSync(file, JSON.stringify(answer) + '\n');
+      expect(summarizeReviewLoop([review(0, 1, [critical(FP, 'It drops the row')]), { ...review(20, 2, [answer]), status_source: 'derived', findings_file: file, findings_from: file }], SINCE)).toMatchObject({ blocking_found: 1, fixed: 1 });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('closes nothing by itself, in a row that lists its findings and in one that reads them from a file', () => {
