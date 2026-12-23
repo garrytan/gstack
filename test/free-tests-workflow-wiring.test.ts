@@ -23,6 +23,7 @@ import {
   DEFAULT_WALL_TIMEOUT_MS, FLAKY_RETRY_CAP, ciPlanMatrix, collectFreeTestFiles, createFreeCiPlan,
   loadFreeTestDurations, wallTimeoutForPackedShard, wallTimeoutForShard,
 } from '../scripts/test-free-shards';
+import { trustedRunner } from './helpers/trusted-runner';
 
 const WORKFLOW = path.resolve(import.meta.dir, '..', '.github', 'workflows', 'free-tests.yml');
 
@@ -559,7 +560,7 @@ describe('free-tests workflow wiring', () => {
     }
   });
 
-  test.skipIf(!Bun.which('bash'))('free-plan routes trusted runs to ubicloud-standard-8, isolates fork-guard runner resolution before checkout, blocks GITHUB_OUTPUT injection, keeps lightweight jobs on ubuntu-24.04, and validates dispatch overrides', () => {
+  test.skipIf(!Bun.which('bash'))('free-plan routes trusted runs to ubicloud-standard-8, isolates fork-guard runner resolution before checkout, blocks GITHUB_OUTPUT injection, sends trusted lightweight jobs to small Ubicloud runners, and validates dispatch overrides', () => {
     const workflow = Bun.YAML.parse(source) as any;
     const planner = workflow.jobs['free-plan'];
     const runnerIdx = planner.steps.findIndex((step: any) => step.id === 'runner');
@@ -576,7 +577,7 @@ describe('free-tests workflow wiring', () => {
     const lightweightJobs = ['reuse', 'docs-scope', 'docs-lane', 'free-plan', 'typecheck', 'quick-bun-default', 'free-tests'];
     expect(Object.keys(workflow.jobs).sort()).toEqual([...lightweightJobs, 'free-suite', 'macos-named-regressions'].sort());
     for (const id of lightweightJobs) {
-      expect(workflow.jobs[id]['runs-on'], id).toBe('ubuntu-24.04');
+      expect([trustedRunner(), trustedRunner('ubicloud-standard-4')], id).toContain(workflow.jobs[id]['runs-on']);
     }
     expect(workflow.jobs['macos-named-regressions']['runs-on']).toBe('macos-latest');
     expect(workflow.env.FREE_SUITE_SHARDS).toMatch(/^[1-9][0-9]?$/);
