@@ -790,11 +790,22 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         fs.writeFileSync(p.body, before);
         p.refusesToLand('worker.ts:1:');
       }
-      const f = fixture(), p = pipeline(f);
-      unfinished(f, '[CRITICAL] worker.ts:1 — Deletes the rows');
+      const f = fixture(), p = pipeline(f), retry = path.join(path.dirname(path.dirname(f.primary)), 'retry', 'p1');
+      const attempt = (out: string) => {
+        f.ok('review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
+        f.ok('review-dispatch', 'stage', '--manifest', path.join(out, 'pass-manifest.json'), '--stage', 'red-team');
+      };
+      const blocked = () => {
+        const refused = unreviewed(f, p, ...undo);
+        expect([refused.status, refused.err.includes('worker.ts:1:')], refused.err).toEqual([3, true]);
+      };
+      attempt(f.primary);
+      fs.writeFileSync(path.join(f.primary, 'red-team.md'), `REVIEWED_TREE: ${f.tree} ${f.work}\n[CRITICAL] worker.ts:1 — Deletes the rows\n`);
       f.ok('review-dispatch', 'mark', '--manifest', path.join(f.primary, 'pass-manifest.json'), '--reader', 'red-team', '--state', 'failed');
-      const refused = unreviewed(f, p, ...undo);
-      expect([refused.status, refused.err.includes('worker.ts:1:')], refused.err).toEqual([3, true]);
+      blocked();
+      attempt(retry);
+      f.ok('review-dispatch', 'cancel', '--ledger', path.join(retry, 'review-ledger.jsonl'), '--role', 'red-team', '--reason', 'started again');
+      blocked();
     }, 240_000);
 
     const body = 'Check size.\n\n<!-- gstack:agent-notes -->\n';

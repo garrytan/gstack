@@ -827,7 +827,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   }
 
   const records: BranchReviewRound[] = [];
-  const retryable: BranchReviewRound[] = [];
+  const retryable: BranchReviewRound[] = [], cancelled: BranchReviewRound[] = [];
   for (const r of baseRecords) {
     if (r.source === 'dispatch') {
       if ((!r.merge_base || !r.base_sha) && r.out) {
@@ -853,14 +853,14 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         }
       }
       const inspected = inspectDispatchRound(r);
-      if (inspected.state === 'cancelled_zero_readers') continue;
+      if (inspected.state === 'cancelled_zero_readers') { cancelled.push(r); continue; }
       if (inspected.state === 'incomplete_retryable' && canRetryIncompleteRound(r, rev)) { retryable.push(r); continue; }
       if (inspected.state === 'completed' && r.status === 'in_progress' && inspected.judgedClean) r.status = 'clean';
     }
     records.push(r);
   }
   records.sort((a, b) => (Date.parse(a.started_at) || 0) - (Date.parse(b.started_at) || 0));
-  return { records, retryable, gateBlockerIds };
+  return { records, retryable, cancelled, gateBlockerIds };
 }
 
 const isCleanWithoutOpen = (r: BranchReviewRound): boolean =>
@@ -1629,7 +1629,7 @@ export function readBranchRoundSummary(
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
   const targetHead = opts.head && SHA40.test(opts.head) ? opts.head.toLowerCase() : rev.head;
-  const { records, retryable, gateBlockerIds } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env, targetHead);
+  const { records, retryable, cancelled, gateBlockerIds } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env, targetHead);
 
   const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const roStep9Records = records.filter(r => isCompletedLocalReadOnlyStep9(r, env));
@@ -1932,7 +1932,7 @@ export function readBranchRoundSummary(
   const reviewLogs = [...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog];
   const strays = strayFindings(reviewLogs, cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
   const openStrays = strays.filter(f => !raised.some(c => Date.parse(c.started_at) > f.at && c.tree !== f.tree && supersedesPrior(f, c))).map(f => f.id);
-  const unlogged = unloggedFindings([...effRecords, ...retryable, ...(ledger.voice_slots ?? [])].filter(r => isAuthoritativeForChannel(r, env) && (r.head === currentMergeBase || !isAncestor(cwd, r.head, currentMergeBase ?? ''))), reviewLogs, cwd, resolveStateRoot(env), env, branchIdHex);
+  const unlogged = unloggedFindings([...effRecords, ...retryable, ...cancelled, ...(ledger.voice_slots ?? [])].filter(r => isAuthoritativeForChannel(r, env) && (r.head === currentMergeBase || !isAncestor(cwd, r.head, currentMergeBase ?? ''))), reviewLogs, cwd, resolveStateRoot(env), env, branchIdHex);
   openStrays.push(...unlogged.map(f => f.id));
   const unanswered = [...new Set([
     ...openStrays,
@@ -3021,7 +3021,7 @@ export function reconcileExternalPrHistoryFromBody(
 
 /**
  * Retire an aborted 0-reader dispatch round from the branch round ledger once all rendered briefs
- * in its ledger have been cancelled with zero dispatched readers.
+ * in its ledger have been cancelled with zero dispatched readers. A retry gives its round back to the attempt it replaced, whose readers ran.
  * Strictly no-op when >=1 reader was dispatched, sent, collected, or logged a start token.
  */
 export function retireCancelledZeroReaderRound(
@@ -3062,6 +3062,11 @@ export function retireCancelledZeroReaderRound(
               }
             }
             retired += 1;
+            const last = r.superseded_attempts?.at(-1);
+            if (last) {
+              const { at: _at, reason: _reason, ...attempt } = last, earlier = r.superseded_attempts!.slice(0, -1);
+              kept.push({ ...r, ...attempt, ...(last.out ? { merged: path.join(last.out, 'merged.jsonl') } : {}), superseded_attempts: earlier.length ? earlier : undefined });
+            }
             continue;
           }
           kept.push(r);
@@ -3419,7 +3424,7 @@ function seriousUnfinished(cwd: string, env: Env, summary: BranchRoundSummary | 
   if (!run && !bodies.every(receiptRunsIntact)) return { reason: 'part of the run history in the pull request cannot be read, so a finding it holds cannot be ruled out', fix: "repair the gstack-receipt-runs block in the pull request's Agent notes section: one block, one JSON entry per line" };
   if (!run && !seriousUnjudged(cwd, env, summary, at)) return;
   return {
-    reason: run ? `the pull request records a review at ${run.head.slice(0, 12)} that found something serious and does not say whether it was answered` : 'a review on record for this branch found something serious and does not say whether it was answered',
+    reason: run ? `the pull request records a review at ${/^[0-9a-f]+$/i.test(String(run.head)) ? String(run.head).slice(0, 12) : 'an unknown commit'} that found something serious and does not say whether it was answered` : 'a review on record for this branch found something serious and does not say whether it was answered',
     fix: 'finish a review of the change on this machine and write the receipt without --not-reviewed',
   };
 }
