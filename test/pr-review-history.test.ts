@@ -6,6 +6,9 @@ import { describe, expect, test } from 'bun:test';
 import { resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import { abandonMarker, historyLine, otherPrPriorRounds, placeRunEntry, priorMarker, prReviewHistory, retirePriorMarkInBody, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
 import { mergeBodySections } from '../lib/gstack-post';
+import { foldSections, unfoldSections } from '../lib/pr-body-shape';
+import { withAgentNotes } from '../lib/agent-notes';
+import { isUnsettledRun } from '../lib/not-reviewed';
 import { isReceiptBlocked } from '../lib/pr-receipt-footer';
 import { orderReceipt, placeReceipt, receiptRun, receiptRuns } from '../lib/ship-receipt';
 import type { ShipReceipt } from '../lib/headless-artifacts';
@@ -122,6 +125,35 @@ describe('prReviewHistory', () => {
     const posted = mergeBodySections(live, injected).body;
     expect(receiptRuns(posted).map(r => r.run)).toEqual(['r3']);
     expect(prReviewHistory(posted)).toEqual(prReviewHistory(live));
+  });
+
+  // Value: protects=an unanswered serious finding in the live notes when a post brings notes with no receipt, as gstack-post folds and merges them;
+  //   fails_when=the history lands after the section's end, where receiptRuns never reads, or an older receipt's count goes with the receipt;
+  //   seam=none (unfoldSections, mergeBodySections, foldSections); no_claim=the gh round trip
+  test('notes with no receipt keep an unanswered finding inside the section, from the history or the receipt they replace', () => {
+    const found = { passes: 1, rounds: 1, blocking_found: 1 };
+    const notes = foldSections(withAgentNotes('## Summary\nnew prose\n', 'Extra notes'));
+    const post = (live: string) => foldSections(mergeBodySections(unfoldSections(live), unfoldSections(notes)).body);
+    const stub = placeRunEntry('## Summary\nprose\n', { head: sha('b'), run: 'r3', status: 'started', review_loop: loop(found) });
+    const old = placeReceipt('## Summary\nprose\n', receipt(sha('a'), found, { run: 'r1' }));
+    for (const [live, runs] of [[stub, ['r3']], [old, ['r1']], [placeReceipt(stub, receipt(sha('a'), found, { run: 'r1' })), ['r3', 'r1']]] as const) {
+      const posted = post(foldSections(live));
+      expect(receiptRuns(posted).map(r => r.run)).toEqual([...runs]);
+      expect(receiptRuns(posted).every(isUnsettledRun)).toBe(true);
+      expect(posted).toContain('Extra notes');
+      expect(post(posted)).toBe(posted);
+    }
+  });
+
+  // Value: protects=an unfinished run's serious count from a review list that says nothing about it; fails_when=a stub or stop counts as
+  //   checked because it carries `reviews`, or a count that is not a positive number does; seam=none (isUnsettledRun); no_claim=who wrote the entry
+  test('only a receipt that lists a review settles a serious count', () => {
+    const run = { review_loop: loop({ passes: 1, rounds: 1, blocking_found: 1 }) };
+    expect(isUnsettledRun({ ...run, reviews: 2 })).toBe(false);
+    for (const status of ['started', 'voided']) expect(isUnsettledRun({ ...run, status, reviews: 2 })).toBe(true);
+    expect(isUnsettledRun({ ...run, mark: 'stop', reviews: 2 })).toBe(true);
+    for (const reviews of [undefined, null, 0, [], ['r']]) expect(isUnsettledRun({ ...run, reviews: reviews as unknown as number })).toBe(true);
+    expect(isUnsettledRun({ status: 'started', review_loop: loop({ passes: 1, rounds: 1, blocking_found: 0 }) })).toBe(false);
   });
 
   test('a stub lands in a body with no receipt yet, inside the Agent notes section', () => {

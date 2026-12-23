@@ -30,4 +30,5 @@ export const seriousFound = (loop?: ShipReceipt['review_loop']): number => Math.
  * Whether a run in the pull request's history found something serious and does not say whether it was answered: a stop, a run with no
  * receipt yet, or a receipt an earlier gstack wrote, which could stand over an open finding. A receipt that lists its reviews was checked for those.
  */
-export const isUnsettledRun = (r: { reviews?: number; review_loop?: ShipReceipt['review_loop'] }): boolean => r.reviews === undefined && !(seriousFound(r.review_loop) <= 0);
+export const isUnsettledRun = (r: { reviews?: number; status?: string; mark?: string; review_loop?: ShipReceipt['review_loop'] }): boolean =>
+  (!!r.status || !!r.mark || !(Number.isInteger(r.reviews) && r.reviews! > 0)) && !(seriousFound(r.review_loop) <= 0);

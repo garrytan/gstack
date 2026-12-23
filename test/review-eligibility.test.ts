@@ -899,6 +899,26 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(receiptRuns(p.text()).at(-1)).toMatchObject({ mark: 'stop', ...one });
     }, 240_000);
 
+    // Value: protects=a serious finding only a stop in this machine's ledger still names, after the next commit; fails_when=the stop
+    //   counts at its own tree alone, or a finished review of the fixed code no longer settles it; seam=none (real CLIs); no_claim=a lost ledger
+    test('a serious finding a stop left open blocks after the next commit, with its row gone from the log, until a review finishes', () => {
+      const f = fixture();
+      unfinished(f);
+      const rows = fs.readFileSync(f.log, 'utf8');
+      critical(f);
+      stopped(f, pipeline(f));
+      fs.writeFileSync(f.log, rows);
+      const later = moved(f), p = pipeline(later);
+      const refused = unreviewed(later, p, ...undo);
+      expect([refused.status, refused.err.includes('worker.ts:1:logic')], refused.err).toEqual([3, true]);
+      fs.writeFileSync(p.body, body);
+      later.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second');
+      expect(receiptRuns(p.text()).at(-1)).toMatchObject({ review_loop: { blocking_found: 1 } });
+      log('review', clean)(later);
+      fs.writeFileSync(p.body, body);
+      expect(unreviewed(later, p, ...undo).status).toBe(0);
+    }, 240_000);
+
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {
       const f = fixture(), p = pipeline(f);
       log('review-fix-check', { ...pass, pass: 2, completed: false, converged: false, status: 'incomplete' })(f);

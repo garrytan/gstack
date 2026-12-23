@@ -1937,7 +1937,8 @@ export function readBranchRoundSummary(
   const unanswered = [...new Set([
     ...openStrays,
     ...raised.flatMap((r, i) => raised.slice(i + 1).some(c => c.tree !== r.tree && supersedesPrior(r, c)) ? [] : [...r.blocking_open, ...(r.unlocated_blocking ? ['?::'] : [])]),
-    ...ledger.stops.filter(s => isAuthoritativeForChannel(s, env) && s.tree === targetTree).flatMap(s => s.unresolved_blockers.filter(b => b !== '?::')),
+    ...ledger.stops.filter(s => isAuthoritativeForChannel(s, env)).flatMap(s => s.tree === targetTree ? s.unresolved_blockers.filter(b => b !== '?::')
+      : raised.some(c => Date.parse(c.started_at) > Date.parse(s.at) && c.tree !== s.tree && supersedesPrior(s, c)) ? [] : s.unresolved_blockers),
   ])].filter(b => b === '?::' || isOpenBlocker(b)).sort();
   const sameTreeRecUnhealthy = (r: BranchReviewRound, unmodifiedCarried = false) => Boolean(
     r.tree === targetTree && (

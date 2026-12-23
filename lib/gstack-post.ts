@@ -34,11 +34,12 @@ import { createHash } from "crypto";
 import { scan, type Finding, type RepoVisibility } from "./redact-engine";
 import { CI_RUN_WORD_BEFORE } from "./redact-patterns";
 import { isLabSession } from "./lab-provenance";
-import { agentNotesLines, splitAgentNotes } from "./agent-notes";
+import { agentNotesLines, splitAgentNotes, withAgentNotes } from "./agent-notes";
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
 import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
 import { isManagedReceiptFooterLine, removeReceiptFooter } from "./pr-receipt-footer";
-import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, renderReceiptBlock, validateReceipt } from "./ship-receipt";
+import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, receiptRun, renderReceiptBlock, validateReceipt } from "./ship-receipt";
+import { isNotReviewed } from "./not-reviewed";
 import type { ShipReceipt } from "./headless-artifacts";
 import { canonicalRemote } from "./remote-identity";
 import { parseChangelog } from "./changelog-check";
@@ -334,8 +335,8 @@ const READER_RUNS_RE = new RegExp(RUNS_RE.source, "g");
  * reader takes the first one it finds, and a block placed before the receipt would stand in for the real history. The
  * runs block placeReceipt would write on the live body (earlier runs, started stubs and the replaced receipt) then goes
  * back, once, right after the posted receipt; with no live history there is none, and gstack-ship-receipt history
- * counts the posted receipt alone. Notes with no receipt (a body between a Step 9 stub and the receipt write) get the
- * live body's runs block in place of the first block they bring, so their stubs are kept and never replaced.
+ * counts the posted receipt alone. Notes with no receipt (a body between a Step 9 stub and the receipt write) end with
+ * the live body's runs block, inside the section the history reader reads, and a receipt they replace joins it.
  */
 function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSplit>): ReturnType<typeof mergeSplit> {
   if (!next.some(n => n.key === NOTES_KEY)) return m;
@@ -345,10 +346,12 @@ function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSp
   const runs = RUNS_BLOCK_RE.exec(placed.slice(notesAt(placed)))?.[0];
   const at = notesAt(m.body);
   if (!posted) {
-    const live = current.slice(notesAt(current)).match(READER_RUNS_RE)?.join("") ?? "";
-    let first = true;
-    const notes = m.body.slice(at).replace(READER_RUNS_RE, () => first ? (first = false, live) : "");
-    return { ...m, body: m.body.slice(0, at) + (first && live ? `${notes.trimEnd()}\n\n${live}` : notes) };
+    const own = m.body.slice(0, at) + m.body.slice(at).replace(READER_RUNS_RE, "");
+    const prior = extractReceipt(own).found ? undefined : extractReceipt(current).receipt;
+    const line = prior && !isNotReviewed(prior) ? JSON.stringify(receiptRun(prior)) : "";
+    const blocks: string[] = current.slice(notesAt(current)).match(READER_RUNS_RE) ?? [];
+    if (line) blocks[0] = blocks[0]?.replace(/\r?\n```[ \t]*(?:\r?\n)?$/, () => `\n${line}\n\`\`\`\n`) ?? `\`\`\`${RUNS_FENCE}\n${line}\n\`\`\`\n`;
+    return { ...m, body: blocks.length ? withAgentNotes(own, `${(splitAgentNotes(own).notes ?? "").trim()}\n\n${blocks.join("")}`) : own };
   }
   const notes = m.body.slice(at).replace(READER_RUNS_RE, "");
   const end = runs ? /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(notes) : null;
