@@ -1404,6 +1404,7 @@ describe('release-cut: the 72-hour floor', () => {
     f.refresh();
     const finishing = plan(f.git);
     expect(finishing.stableAt).toBe(true);
+    git(f.seed, 'push', '-q', 'origin', bad + ':refs/heads/backup/refs/heads/stable');
     withdraw();
     expect(cutRelease(finishing, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base }).lines.at(-1)).toBe('RELEASE: v1.0.4 not published: stable is no longer on it');
     expect(f.state.released.has('v1.0.4')).toBe(false);

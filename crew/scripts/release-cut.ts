@@ -729,7 +729,7 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   } else {
     // stable may have been rolled back since the plan read it, and a published release can't be taken back.
     const now = git(['ls-remote', 'origin', 'refs/heads/stable']);
-    if (!now.ok || now.out.split('\t')[0] !== p.sha) return { ok: false, lines: [...lines, 'RELEASE: ' + p.tag + ' not published: ' + (now.ok ? 'stable is no longer on it' : 'cannot read stable again: ' + now.out)] };
+    if (!now.ok || !now.out.split('\n').includes(p.sha + '\trefs/heads/stable')) return { ok: false, lines: [...lines, 'RELEASE: ' + p.tag + ' not published: ' + (now.ok ? 'stable is no longer on it' : 'cannot read stable again: ' + now.out)] };
     const dir = o.notesDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-release-'));
     const file = path.join(dir, p.tag + '.md');
     fs.writeFileSync(file, p.notes);
