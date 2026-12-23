@@ -55,6 +55,10 @@ there, only you ask.
 
 Each command in a chain is checked on its own (after `&&`, `sudo`, `xargs`,
 inside `bash -c`). Ask before destructive commands missing from this table too.
+The quoted pattern of a `grep`, `rg` or `git grep` is only text, so
+`grep 'rm -rf ~' notes.md` runs. It still counts if it holds SQL, if the output
+goes to a file, or if any other program on the line isn't a plain read
+(`| sh`, `| xargs`).
 
 | Asks before | Example |
 |-------------|---------|

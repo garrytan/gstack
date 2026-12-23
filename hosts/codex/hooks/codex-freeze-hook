@@ -5,8 +5,9 @@
 # (${CODEX_HOME}/skills/gstack, whose hosts/codex/hooks links here), so pwd -P
 # finds the checkout (or the copied runtime root on Windows).
 #
-# Polarity: no freeze-dir.txt -> allow; freeze-dir.txt present and bun/script
-# fails -> fail CLOSED with a Codex PreToolUse deny JSON.
+# Polarity: no boundary (freeze-dir.txt or freeze-sessions/*.txt) -> allow; any
+# boundary present and bun/script fails -> fail CLOSED with a Codex PreToolUse
+# deny JSON, since without bun nothing here can read which session this is.
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 HERE="$(cd "$(dirname "$0")" && pwd -P)" || exit 0
 HERE_POSIX="$HERE"
@@ -16,7 +17,15 @@ if GSTACK_HOOK_HOST=codex bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/
 fi
 if [ -f "$HERE_POSIX/../../../bin/gstack-state-root.sh" ] && . "$HERE_POSIX/../../../bin/gstack-state-root.sh" 2>/dev/null; then
   gstack_state_root_select
-  if [ -e "$_gstack_sr_root/freeze-dir.txt" ] || [ -L "$_gstack_sr_root/freeze-dir.txt" ]; then
+  _set=0
+  _sessions="$_gstack_sr_root/freeze-sessions"
+  for _f in "$_gstack_sr_root/freeze-dir.txt" "$_sessions"/*.txt; do
+    if [ -e "$_f" ] || [ -L "$_f" ]; then _set=1; break; fi
+  done
+  if [ -e "$_sessions" ] || [ -L "$_sessions" ]; then
+    if [ ! -d "$_sessions" ] || [ ! -r "$_sessions" ] || [ ! -x "$_sessions" ]; then _set=1; fi
+  fi
+  if [ "$_set" = 1 ]; then
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[freeze] Codex freeze hook failed to run while a freeze boundary is active (fail closed). Re-run ./setup --host codex or /unfreeze."}}\n'
   fi
 fi

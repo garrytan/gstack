@@ -1,8 +1,10 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * codex-freeze-hook — /freeze's edit-boundary check as a Codex PreToolUse hook
- * (matcher apply_patch). Fast no-op when no freeze-dir.txt exists in the active
- * gstack state root. While a freeze boundary is set, parses every target path
+ * (matcher apply_patch). Fast no-op when the active gstack state root holds no
+ * boundary: freeze-sessions/<session id>.txt binds the session that set it,
+ * freeze-dir.txt every session with none of its own (freeze-state.sh writes
+ * both). While a boundary applies, parses every target path
  * from Codex's apply_patch payload (Add File, Update File, Move to, Delete File)
  * and verifies each path in-process with the same dual physical/lexical symlink
  * and Windows canonicalization rules as freeze/bin/check-freeze.sh, plus an
@@ -282,30 +284,88 @@ function envHome(env: NodeJS.ProcessEnv, isWinHost: boolean): string {
   return env.HOME || (isWinHost ? env.USERPROFILE || '' : '');
 }
 
-type LoadedFreezeBoundary =
-  | { active: false }
-  | { active: true; raw: string; resolved: string; isWin: boolean }
-  | { active: true; error: string };
+type FreezeBoundary = { active: true; raw: string; resolved: string; isWin: boolean };
+type LoadedFreezeBoundary = { active: false } | FreezeBoundary | { active: true; error: string };
 
-function loadFreezeBoundary(stateRoot: string, env: NodeJS.ProcessEnv, isWinHost: boolean): LoadedFreezeBoundary {
-  const freezeFile = path.join(stateRoot, 'freeze-dir.txt');
+/** The same test as gstack_hook_session_id_ok in careful/bin/hook-extract.sh: the id becomes a file name. */
+const SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
+
+function present(file: string, absent: readonly string[] = ['ENOENT', 'ENOTDIR']): boolean {
   try {
-    fs.lstatSync(freezeFile);
+    fs.lstatSync(file);
+    return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { active: false };
-    return { active: true, error: '[freeze] Could not stat freeze-dir.txt (fail closed). Run /unfreeze to remove the boundary.' };
+    return !absent.includes(code ?? '');
+  }
+}
+
+/** Whether any session may have a boundary of its own; a folder that cannot be listed counts. */
+function sessionBoundariesSet(sessions: string): boolean {
+  if (!present(sessions)) return false;
+  try {
+    return fs.readdirSync(sessions).some((name) => name.endsWith('.txt'));
+  } catch (err) {
+    void err;
+    return true;
+  }
+}
+
+type FreezeFile = { file: string; owner: 'session' | 'launcher' | 'shared' };
+
+/**
+ * The boundary files that bind this payload's session: its own; else those of the session that started it, whose id
+ * Codex's hooks inherit in the environment (codex exec run from a frozen Claude Code or Codex session); else the
+ * shared one. Any session file and an unreadable session_id is an error, because the boundary may be this session's.
+ */
+function selectFreezeFiles(stateRoot: string, rawInput: string, env: NodeJS.ProcessEnv): { files: FreezeFile[] } | { error: string } {
+  const shared: FreezeFile = { file: path.join(stateRoot, 'freeze-dir.txt'), owner: 'shared' };
+  const sessions = path.join(stateRoot, 'freeze-sessions');
+  if (!sessionBoundariesSet(sessions)) return { files: [shared] };
+  let id: unknown;
+  try {
+    id = (JSON.parse(rawInput) as { session_id?: unknown } | null)?.session_id;
+  } catch (err) {
+    void err;
+  }
+  if (typeof id !== 'string' || !SESSION_ID.test(id)) {
+    return { error: `[freeze] Blocked: cannot tell which session this edit belongs to, and at least one session has a freeze boundary (fail closed). Boundaries are kept in ${sessions}, one file per session.` };
+  }
+  const fileOf = (session: string) => path.join(sessions, `${session}.txt`);
+  const has = (session: string) => present(fileOf(session), ['ENOENT']);
+  if (has(id)) return { files: [{ file: fileOf(id), owner: 'session' }] };
+  const launchers = [env.CLAUDE_CODE_SESSION_ID, env.CODEX_SESSION_ID]
+    .filter((v): v is string => typeof v === 'string' && SESSION_ID.test(v) && has(v));
+  if (launchers.length > 0) return { files: launchers.map((v) => ({ file: fileOf(v), owner: 'launcher' })) };
+  return { files: [shared] };
+}
+
+function loadFreezeBoundary({ file: freezeFile, owner }: FreezeFile, env: NodeJS.ProcessEnv, isWinHost: boolean): LoadedFreezeBoundary {
+  const name = owner === 'shared' ? 'freeze-dir.txt' : freezeFile;
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(freezeFile);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (owner === 'shared' && (code === 'ENOENT' || code === 'ENOTDIR')) return { active: false };
+    return { active: true, error: `[freeze] Could not stat ${name} (fail closed). Run /unfreeze to remove the boundary.` };
+  }
+  if (owner !== 'shared' && !stat.isFile()) {
+    return { active: true, error: `[freeze] ${name} is not a regular file (fail closed). Run /unfreeze to remove the boundary.` };
   }
   let content: string;
   try {
     content = fs.readFileSync(freezeFile, 'utf8');
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'unreadable';
-    return { active: true, error: `[freeze] Could not read freeze-dir.txt (${msg}; fail closed). Run /unfreeze to remove the boundary.` };
+    return { active: true, error: `[freeze] Could not read ${name} (${msg}; fail closed). Run /unfreeze to remove the boundary.` };
   }
   const lines = content.split(/\r?\n/);
   let freezeDir = lines[0] ?? '';
   const ownerLine = lines[1] ?? '';
+  if (owner !== 'shared' && (!freezeDir || !ownerLine.startsWith('gstack-freeze-v1:'))) {
+    return { active: true, error: `[freeze] Blocked: the freeze boundary in ${name} is damaged (fail closed). Run /freeze again, or /unfreeze to remove it.` };
+  }
   if (!ownerLine.startsWith('gstack-freeze-v1:')) {
     freezeDir = freezeDir.trim();
   }
@@ -397,15 +457,13 @@ function checkPathInProcess(
 }
 
 export function isFreezeActive(stateRoot = resolveStateRoot()): boolean {
-  const freezeFile = path.join(stateRoot, 'freeze-dir.txt');
-  try {
-    fs.lstatSync(freezeFile);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
-    return true;
-  }
+  return present(path.join(stateRoot, 'freeze-dir.txt')) || sessionBoundariesSet(path.join(stateRoot, 'freeze-sessions'));
+}
+
+/** Say where a boundary this session did not set comes from, since /unfreeze here does not remove it. */
+function fromLauncher(output: CodexFreezeOutput, { file, owner }: FreezeFile): CodexFreezeOutput {
+  if (owner !== 'launcher') return output;
+  return deny(`${output.hookSpecificOutput.permissionDecisionReason} The session that started this one set this boundary: run /unfreeze there, or delete ${file} if that session is gone.`);
 }
 
 export function codexFreezeDecision(
@@ -419,10 +477,20 @@ export function codexFreezeDecision(
   const totalBudget = opts.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
   const deadline = Date.now() + totalBudget;
 
-  const boundary = loadFreezeBoundary(stateRoot, env, isWinHost);
-  if (!boundary.active) return null;
-  if ('error' in boundary) return deny(boundary.error);
+  const selected = selectFreezeFiles(stateRoot, rawInput, env);
+  if ('error' in selected) return deny(selected.error);
+  for (const source of selected.files) {
+    const boundary = loadFreezeBoundary(source, env, isWinHost);
+    if (!boundary.active) continue;
+    const verdict = 'error' in boundary ? deny(boundary.error) : checkPatch(rawInput, boundary, env, platform, deadline);
+    if (verdict) return fromLauncher(verdict, source);
+  }
+  return null;
+}
 
+/** Every path the patch touches against one boundary. */
+function checkPatch(rawInput: string, boundary: FreezeBoundary, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, deadline: number): CodexFreezeOutput | null {
+  const isWinHost = platform === 'win32';
   const payload = extractFreezePayload(rawInput);
   if ('ignore' in payload) return null;
   if (!payload.ok) {
