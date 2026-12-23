@@ -10,7 +10,8 @@
  * - lib/autoplan-prompts.ts (`writePrompts`)
  */
 import type { CrossfirePlan } from './autoplan-crossfire';
-import { formatCrossfirePlanLine, hasUnnegatedMatch, stripOfferedOutcome, stripPlanBoilerplate, stripPriorArtSection } from './autoplan-crossfire';
+import { stripOfferedOutcome } from './autoplan-offered-outcome';
+import { formatCrossfirePlanLine, hasUnnegatedMatch, stripPlanBoilerplate, stripPriorArtSection } from './autoplan-crossfire';
 import type { Scope } from './autoplan-prompts';
 
 export type PriorArtTier = 'skip' | 'standard' | 'deep';
