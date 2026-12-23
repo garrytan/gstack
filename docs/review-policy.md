@@ -319,12 +319,13 @@ finding's id is the one its row gave it, or
 serious with the fingerprint the refusal prints, which hands it to the rules
 here, or have its owner rule on that id. An added reader that only mentions
 an old critical needs the line `REVIEW_VERDICT: blocking=0`, or the mention
-counts as a finding. Four limits: a review whose folder is gone holds nothing
-to read; an added reader's reply that was replaced after it was recorded is
-read as it is now; an `--audit-only` review is found only when its folder is beside one of
-the branch's own reviews; and an added reader that names a finding only in
-sentences, with no count line and no severity label, is not caught. An outside
-voice or red team that does so is refused by `collect` and has to answer again.
+counts as a finding. An added reader's reply that is gone or changed since it
+was recorded counts as one nobody can read. Three limits: a review whose
+folder is gone holds nothing to read; an `--audit-only` review is found only
+when its folder is beside one of the branch's own reviews; and an added
+reader that names a finding only in sentences, with no count line and no
+severity label, is not caught. An outside voice or red team that does so is
+refused by `collect` and has to answer again.
 
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that

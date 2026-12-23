@@ -64,7 +64,7 @@ export interface PassReader {
   docs_only?: true;
   /** Set when the stage's sweep found a fetch: the reply's new home under <out>/quarantine/; it is never merged, judged or returned. */
   quarantined?: { file: string; at: string };
-  path?: string; output?: string; error?: string; state_at?: string;
+  path?: string; output?: string; /** An added reader's reply as it was recorded; no ledger holds it. */ output_sha256?: string; error?: string; state_at?: string;
   /** One slice of a reader whose kept diff is over the review ceiling (lib/review-slices.ts): reader R#i/k, its exclude, keep and excerpt cut to the slice. */
   slice?: Slice;
 }
@@ -421,7 +421,7 @@ export function planCyberRetry(
   const reader = readerKey('outside-voice', step.name);
   const existing = m.readers.find(x => x.reader === reader);
   if (existing) return existing.quarantined ? null : existing;
-  const { file: _f, sha256: _s, bytes: _b, chunks: _c, findings_sha256: _fs, tree: _t, path: _p, output: _o, error: _e, state_at: _a, quarantined: _q, fetch_audit: _fa, attempt: _at, superseded_by: _sb, model: _m, cross_family: _cf, read_only: _ro, ...plan } = refused;
+  const { file: _f, sha256: _s, bytes: _b, chunks: _c, findings_sha256: _fs, tree: _t, path: _p, output: _o, output_sha256: _os, error: _e, state_at: _a, quarantined: _q, fetch_audit: _fa, attempt: _at, superseded_by: _sb, model: _m, cross_family: _cf, read_only: _ro, ...plan } = refused;
   const useReadOnly = Boolean(step.read_only && !refused.docs_only);
   const next: PassReader = { ...plan, reader, name: step.name, title: `ship ${m.pass} ${reader}`, state: 'planned', model: { ...step.model }, retry_of: refused.reader, ...(useReadOnly ? { read_only: true as const } : {}) };
   refused.superseded_by = reader;
@@ -445,7 +445,7 @@ export function markReader(m: Manifest, reader: string, to: ReaderState, extra: 
   if (!r) throw new BriefError(`no reader ${reader} in pass ${m.pass}`);
   if (!NEXT_STATE[r.state].includes(to)) throw new BriefError(`${reader} is ${r.state}; it cannot become ${to}`);
   if ((to === 'created' || to === 'queued') && !extra.path && !r.path) throw new BriefError(`${reader} becomes ${to} only with its subagent path`);
-  Object.assign(r, { state: to, state_at: new Date().toISOString() }, extra.path ? { path: extra.path } : {}, extra.output ? { output: extra.output } : {}, extra.error ? { error: extra.error } : {});
+  Object.assign(r, { state: to, state_at: new Date().toISOString() }, extra.path ? { path: extra.path } : {}, extra.output ? { output: extra.output } : {}, extra.output && r.prompt_file ? { output_sha256: promptHash(fs.readFileSync(extra.output, 'utf8')) } : {}, extra.error ? { error: extra.error } : {});
   return r;
 }
 

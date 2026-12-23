@@ -1123,7 +1123,7 @@ function resumeStage(): number {
     }
   }
   // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
-  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at;
+  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.output_sha256; delete r.error; delete r.state_at;
   if (r.docs_only && !outsideDocsScopeAt(checkoutRoot(), r.diff_base ?? m.diff_base)) delete r.docs_only;
   r.state = 'planned';
   r.resume_attempts = check.attempt;

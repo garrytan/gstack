@@ -93,6 +93,7 @@ test('two reviews in folders of the same name: a row counts only for the review 
   for (const [wtree, review_binding] of [[undefined, { start_wtree: T1 }], ['3'.repeat(40), { start_wtree: '3'.repeat(40) }], [undefined, { state: 'fix-range', range_start_wtree: T1 }]] as const) {
     expect(names(run([{ ...rerun[0]!, wtree }, rerun[1]!], [{ tree: T2, timestamp: after, review_binding, findings: [logged('p1/red-team#1')] }]))).toEqual(['worker.ts:1:b/p1/red-team#1']);
   }
+  expect(names(run([{ pass: 'a/p1' }, { ...rerun[1]!, red: critical('export.ts:4') }], [{ tree: T2, timestamp: after, review_binding: { start_wtree: T1 }, findings: [logged('', { ledger_id: undefined })] }]))).toEqual(['export.ts:4:b/p1/red-team#1']);
   const sameLine = [rerun[0]!, { ...rerun[1]!, red: critical('export.ts:4', 'crashes on empty input') }];
   expect(run(sameLine, [{ tree: T2, timestamp: after, review_binding: { start_wtree: T1 }, findings: [{ severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4 }] }])).toHaveLength(2);
   expect(names(run([{ pass: 'a/p1', red: critical('export.ts:4') }, { pass: 'b/p1', at: second }], [{ timestamp: after, findings: [other] }], dir => fs.rmSync(path.join(dir, 'b'), { recursive: true })))).toEqual(['export.ts:4:a/p1/red-team#1']);
@@ -110,6 +111,7 @@ test('a row with no reader id names a finding only when it is the only one at it
   expect(run([{ pass: 'p1', added: two }], [{ findings: [id(1)] }, { findings: [unnamed] }])).toEqual([both[1]!]);
   expect(run([{ pass: 'p1', added: two }], [{ findings: [id(1, low), id(2, low)] }, { findings: [unnamed] }])).toEqual(both);
   expect(run([{ pass: 'p1', added: two }], [{ findings: [id(1), id(2)] }])).toEqual([]);
+  expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking=two\n\n[CRITICAL] export.ts:4 — deletes files\nBlocks: yes\n' }], [{ findings: [logged('p1/audit/old/unread')] }])).toEqual(['export.ts:4:p1/audit/old#1']);
   expect(run([{ pass: 'p1', added: two.replace('export.ts:4 — deletes', 'export.ts:8 — deletes') }], [{ findings: [{ ...row, fingerprint: 'export.ts:8:logic' }] }])).toEqual(['export.ts:8:p1/audit/old#1']);
 });
 
@@ -222,9 +224,10 @@ test('two findings logged as notes under one fingerprint stay two, and a later r
   expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [{ findings: [logged('p1/red-team#1')] }, { findings: [logged('', { ...low, ledger_id: undefined })] }])).toEqual(['export.ts:4:data']);
 });
 
-test('an added reply collected by a relative path is read from any folder, and one that is gone leaves its review unread', () => {
+test('an added reply collected by a relative path is read from any folder, and one that is gone or changed leaves its review unread', () => {
   expect(run([{ pass: 'p1', added: critical('export.ts:4') }], [], dir => fs.rmSync(path.join(dir, 'p1', 'old.md')))).toEqual(['p1/audit/old/unread']);
-  for (const [top, status] of [[`REVIEWED_TREE: ${T1} ${REPO}\n`, 0], ['', 1]] as const) {
+  const read = `REVIEWED_TREE: ${T1} ${REPO}\n`;
+  for (const [top, status, swap] of [[read, 0], ['', 1], [read, 0, `${read}REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`], [read, 0, '']] as Array<[string, number, string?]>) {
     expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking=0\n' }], [], dir => {
       const manifest = path.join(dir, 'p1', 'pass-manifest.json');
       fs.rmSync(path.join(dir, 'p1', 'old.md'));
@@ -232,7 +235,8 @@ test('an added reply collected by a relative path is read from any folder, and o
       fs.writeFileSync(path.join(dir, 'result.md'), top + critical('export.ts:4'));
       const r = spawnSync(process.execPath, [path.resolve(import.meta.dir, '../bin/gstack-review-dispatch'), 'mark', '--manifest', manifest, '--reader', 'audit/old', '--state', 'collected', '--output', 'result.md'], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
       expect(r.status, r.stderr).toBe(status);
-    })).toEqual(['export.ts:4:p1/audit/old#1']);
+      if (swap !== undefined) fs.writeFileSync(path.join(dir, 'result.md'), swap);
+    })).toEqual([swap === undefined ? 'export.ts:4:p1/audit/old#1' : 'p1/audit/old/unread']);
   }
 }, 60_000);
 
@@ -269,6 +273,10 @@ test('an added reader needs no count or line for a finding it calls critical, an
     expect([count, run([{ pass: 'p1', added: `${count}\n\n1. ${PRIVATE}\n` }])]).toEqual([count, ['p1/audit/old/unread']]);
   expect(run([{ pass: 'p1', added: `[CRITICAL] export.ts:4 — ${PRIVATE}; tests for P0: 0\n` }])).toEqual(['export.ts:4:p1/audit/old#1']);
   expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking: 0\n\nNO FINDINGS\n' }])).toEqual([]);
+});
+
+test('a review that ran only added readers counts as unreadable when its record is broken', () => {
+  expect(run([{ pass: 'p1' }, { pass: 'docs', tree: HELD, audit: true, added: critical('guide.md:8') }], [], dir => fs.writeFileSync(path.join(dir, 'docs', 'pass-manifest.json'), '{'))).toEqual(['docs/unreadable']);
 });
 
 test('a review that ran only added readers counts when it read this project, and passes on no text when nobody can tell', () => {
