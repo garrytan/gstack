@@ -3387,24 +3387,14 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
 }
 
 /**
- * An unfinished review the pull request records with serious findings that this machine does not hold and nothing answered since: a later
- * finished receipt answers it, and so does one complete clean review here. Its log holds them only with as many serious findings at or before that commit.
+ * An unfinished review the pull request records with serious findings, unless this machine's log holds every review it lists, whose findings
+ * openFindingsOf judges. Nothing else answers it here: a count or a commit that matches doesn't show it is the same finding.
  */
-function openElsewhere(cwd: string, summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
-  const reaches = (from: string, to: string) => from.toLowerCase() === to.toLowerCase() || isAncestor(cwd, from, to);
-  const logged = reviewRecords(summary).filter(r => isAuthoritativeForChannel(r.row, env)).map(({ row }) => ({ head: String(row.commit_full ?? ''), serious: Math.max(Number(row.critical) || 0, (Array.isArray(row.findings) ? row.findings : []).filter(findingBlocks).length) }));
-  for (const body of bodies) {
-    const runs = receiptRuns(body).filter(r => isAuthoritativeForChannel(r, env)), current = extractReceipt(body).receipt;
-    for (const [i, r] of runs.entries()) {
-      const found = r.review_loop?.blocking_found ?? 0;
-      if (!found || (r.mark !== 'stop' && !r.status)) continue;
-      const later = [...runs.slice(i + 1).filter(l => !l.mark && !l.status), ...(current && isAuthoritativeForChannel(current, env) ? [current] : [])];
-      if (later.some(l => claimedReviews(l) && (sameRun(l.run, r.run) || (l.head.toLowerCase() !== r.head.toLowerCase() && reaches(r.head, l.head))))) continue;
-      if (summary?.records.some(c => c.status === 'clean' && completedReview(c) && isFullSupersedingRound(c) && isAuthoritativeForChannel(c, env) && reaches(r.head, c.head) && (!r.at || c.completed_at! >= r.at))) continue;
-      if (logged.filter(l => l.head && reaches(l.head, r.head)).reduce((n, l) => n + l.serious, 0) >= found) continue;
-      return `the pull request records an unfinished review at ${r.head.slice(0, 12)} with ${found} serious ${found === 1 ? 'finding' : 'findings'}, and this machine has no record of ${found === 1 ? 'it' : 'them'}`;
-    }
-  }
+function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
+  const here = new Set(reviewRecordIds(summary));
+  const open = bodies.flatMap(receiptRuns).find(r => isAuthoritativeForChannel(r, env) && (r.mark === 'stop' || r.status) && (r.review_loop?.blocking_found ?? 0) > 0
+    && !(r.reviews?.length && r.reviews.every(id => here.has(id))));
+  return open && `the pull request records an unfinished review at ${open.head.slice(0, 12)} with ${open.review_loop!.blocking_found} serious ${open.review_loop!.blocking_found === 1 ? 'finding' : 'findings'} open, and this machine cannot show that it holds ${open.review_loop!.blocking_found === 1 ? 'it' : 'them'}`;
 }
 
 /**
@@ -3415,8 +3405,8 @@ function openElsewhere(cwd: string, summary: BranchRoundSummary | null, env: Env
 export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt, bodies: readonly string[]): { reason: string; fix: string } | undefined {
   const again = 'run /gstack-ship again on the machine where the reviews ran, or review the change again on this one';
   if (isNotReviewed(receipt)) {
-    const open = openElsewhere(cwd, summary, env, bodies);
-    return open ? { reason: open, fix: 'answer those findings on the machine where that review ran, or review the change again on this one' } : undefined;
+    const open = openElsewhere(summary, env, bodies);
+    return open ? { reason: open, fix: 'answer those findings on the machine where that review ran, or finish a review of the change on this one and write the receipt without --not-reviewed' } : undefined;
   }
   if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
   const unheld = unheldReviews(summary, receipt);

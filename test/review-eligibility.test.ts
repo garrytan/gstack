@@ -798,10 +798,13 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const p = pipeline(f);
       const stop = stopped(f, p);
       expect(stop).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
-      const stub = { head: f.head, run: 'second', status: 'started', review_loop: stop.review_loop };
+      f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', '--review-loop', '{"passes":1,"blocking_found":1,"deferred":0}');
+      const stub = receiptRuns(p.text()).find(r => r.status === 'started')!;
+      const listed = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
+      expect([stop.reviews, stub.reviews]).toEqual([listed, listed]);
       const later = moved(f), there = pipeline(later);
       const again = { head: later.head, run: 'third', status: 'started', review_loop: { passes: 0, blocking_found: 0, deferred: 0 } };
-      const finished = { head: later.head, run: 'third', review_loop: { passes: 1, blocking_found: 1, deferred: 0 } };
+      const finished = { head: later.head, run: 'second', review_loop: { passes: 1, blocking_found: 1, deferred: 0 } };
       const says = (...runs: object[]) => fs.writeFileSync(there.body, `Check size.\n\n<!-- gstack:agent-notes -->\n\n\`\`\`gstack-receipt-runs\n${runs.map(r => JSON.stringify(r)).join('\n')}\n\`\`\`\n`);
       const refuses = (...runs: object[]) => {
         says(...runs);
@@ -809,18 +812,25 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
       };
       elsewhere(later, () => {
-        for (const runs of [[stop], [stub], [stop, again], [stub, again], [stop, { head: f.head, run: 'second', mark: 'abandoned', by: 'Sam', reason: 'machine gone' }]]) refuses(...runs);
-        says(stop, finished);
+        says(again);
         expect(rewrite(later, there, ...undo).status).toBe(0);
         const landed = there.text();
-        expect(landed).toContain(JSON.stringify(finished));
-        there.verify();
-        log('review', cutOff)(f);
-        lastRow(f, { commit_full: f.head });
-        refuses(stop);
-        fs.writeFileSync(there.body, landed.replace(JSON.stringify(finished), JSON.stringify(again)));
+        expect(landed).toContain(JSON.stringify(again));
+        for (const runs of [[stop], [stub], [stop, again], [stub, again], [stop, finished], [{ ...stop, reviews: undefined }], [stop, { head: f.head, run: 'second', mark: 'abandoned', by: 'Sam', reason: 'machine gone' }]]) refuses(...runs);
+        fs.writeFileSync(there.body, landed.replace(JSON.stringify(again), JSON.stringify(stop)));
         there.refusesToLand('an unfinished review at');
       });
+      elsewhere(later, () => {
+        refuses(stop);
+        log('review', cutOff)(f);
+        refuses(stop);
+      }, (_, i) => i === 0);
+      f.ok('approvals', 'rule', '--finding', 'worker.ts:1:logic', '--head', later.head, '--by', 'Sam Reviewer', '--owner-ref', 'TEAM-7:2026-12-23T03:40:00Z', '--words', 'accept it', '--reason', 'the row can be hidden again');
+      says(stop, stub);
+      const ruled = f.call('approvals', 'rulings').out.split('\n').filter(l => l.startsWith('Ruled note:')).join('\n');
+      fs.writeFileSync(there.body, there.text().replace('Check size.', () => `Check size.\n\n${ruled}`));
+      const held = rewrite(later, there, ...undo);
+      expect(held.status, held.err).toBe(0);
     }, 240_000);
 
     test('a change that cannot be undone still needs its review finished', () => {
