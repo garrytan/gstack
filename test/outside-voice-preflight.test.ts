@@ -199,14 +199,14 @@ function fixture() {
 }
 
 describe('outside reviewer runtime discovery in fresh shells', () => {
-  test('a repo-local installation resolves before any preamble exports exist', () => {
+  test('a global installation wins over a repo-local one before any preamble exports exist', () => {
     const f = fixture();
     f.install(f.local);
     f.install(f.global);
     const result = f.preflight();
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('CODEX_MODE: ready');
-    expect(result.stdout).toContain(`RESOLVED_ROOT: ${f.local}`);
+    expect(result.stdout).toContain(`RESOLVED_ROOT: ${f.global}`);
     expect(result.stderr).toBe('');
     // The availability probe resolves a CLI; it must not dispatch a review.
     expect(fs.existsSync(f.capture)).toBe(false);
