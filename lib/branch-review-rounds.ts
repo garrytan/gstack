@@ -3354,7 +3354,7 @@ function strayFindings(logs: readonly string[], cwd: string, env: Env, branchId:
   });
 }
 
-type ReviewRecord = { id: string; row: Record<string, any> };
+type ReviewRecord = { id: string; row: Record<string, any>; own: boolean };
 
 /** Every review in the branch's log, carried branches included. The id is a digest of the logged line, so a copied log gives the same ids. */
 function reviewRecords(summary: BranchRoundSummary | null): ReviewRecord[] {
@@ -3365,17 +3365,22 @@ function reviewRecords(summary: BranchRoundSummary | null): ReviewRecord[] {
     return log.split('\n').flatMap(line => {
       try {
         const row = JSON.parse(line);
-        return REVIEW_RECORD_SKILLS.has(row.skill) ? [{ id: createHash('sha256').update(line.trim()).digest('hex').slice(0, 16), row }] : [];
+        return REVIEW_RECORD_SKILLS.has(row.skill) ? [{ id: createHash('sha256').update(line.trim()).digest('hex').slice(0, 16), row, own: file === summary!.review_log }] : [];
       } catch { return []; }
     });
   });
 }
 export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] => [...new Set(reviewRecords(summary).map(r => r.id))];
 
-/** Whether a /gstack-ship fix check on record found something serious, fixed since or not. It is no round of the branch's review, so openFindingsOf leaves it out. */
-export const fixCheckFound = (cwd: string, env: Env, summary: BranchRoundSummary | null): boolean => reviewRecords(summary).some(({ row }) => {
-  if (row.skill !== 'review-fix-check' || !isAuthoritativeForChannel(row, env)) return false;
+/**
+ * Whether a review on record found something serious that openFindingsOf cannot judge, answered since or not: a /gstack-ship fix check, which
+ * is no round of the branch's review, or a review that counts more serious findings than it lists open.
+ */
+export const seriousUnjudged = (cwd: string, env: Env, summary: BranchRoundSummary | null): boolean => reviewRecords(summary).some(({ row, own }) => {
+  const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
+  if (!isAuthoritativeForChannel(row, env) || (own && typeof branch === 'string' && branch.toLowerCase() !== createHash('sha256').update(summary!.branch).digest('hex'))) return false;
   const read = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }), found = Array.isArray(read.row.findings) ? read.row.findings : [];
+  if (row.skill !== 'review-fix-check') return typeof row.findings !== 'number' && Number(row.critical) > rowOpenBlockers(read.row).length;
   return read.failed || Number(row.critical) > 0 || Number(row.critical_gaps) > 0 || (found.length ? found.some(f => f && typeof f === 'object' && findingBlocks(f)) : Number(row.issues_found) > 0);
 });
 
@@ -3394,15 +3399,15 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
 }
 
 /**
- * An unfinished review that found something serious, by the pull request's own entries or a fix check in this machine's log. Neither says
+ * An unfinished review that found something serious, by the pull request's own entries or this machine's log. Neither says
  * whether it was answered since, so only a finished review settles it. openFindingsOf judges the findings of every other logged review.
  */
 function seriousUnfinished(cwd: string, env: Env, summary: BranchRoundSummary | null, bodies: readonly string[]): { reason: string; fix: string } | undefined {
   const run = bodies.flatMap(receiptRuns).find(r => isAuthoritativeForChannel(r, env) && (r.mark === 'stop' || r.status) && (r.review_loop?.blocking_found ?? 0) > 0);
   if (!run && !bodies.every(receiptRunsIntact)) return { reason: 'part of the run history in the pull request cannot be read, so a finding it holds cannot be ruled out', fix: "repair the gstack-receipt-runs block in the pull request's Agent notes section: one block, one JSON entry per line" };
-  if (!run && !fixCheckFound(cwd, env, summary)) return;
+  if (!run && !seriousUnjudged(cwd, env, summary)) return;
   return {
-    reason: run ? `the pull request records an unfinished review at ${run.head.slice(0, 12)} that found something serious` : 'a fix check on record for this branch found something serious',
+    reason: run ? `the pull request records an unfinished review at ${run.head.slice(0, 12)} that found something serious` : 'a fix check on record for this branch found something serious, or a review counts a serious finding it does not list as open',
     fix: 'finish a review of the change on this machine and write the receipt without --not-reviewed',
   };
 }
@@ -3433,16 +3438,18 @@ export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRound
 
 /**
  * Why `write` cannot replace a receipt the pull request already carries: that one shows reviews this machine does not hold. One complete
- * clean review of the exact commit here answers it, so a change is not stuck when the machine that reviewed it is gone.
+ * clean review of the exact commit here answers it, so a change is not stuck when the machine that reviewed it is gone. A receipt
+ * without a review (`notReviewed`) replaces one unless an earlier gstack wrote it and it counts a serious finding: that gstack
+ * wrote receipts over open ones, and the count goes with the receipt.
  */
-export function earlierReceiptReviewsMissing(cwd: string, base: string, summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
-  const earlier = extractReceipt(body).receipt, at = head.toLowerCase();
-  if (!earlier || isNotReviewed(earlier)) return;
+export function earlierReceiptReviewsMissing(cwd: string, base: string, summary: BranchRoundSummary | null, body: string, head: string, env: Env, notReviewed = false): string | undefined {
+  const earlier = extractReceipt(body).receipt, at = head.toLowerCase(), loop = earlier?.review_loop;
+  if (!earlier || isNotReviewed(earlier) || (notReviewed && (earlier.reviews || !(loop?.blocking_found || loop?.unrecorded)))) return;
   if (summary?.evidence.valid && summary.evidence.head.toLowerCase() === at
     && summary.records.some(r => r.head.toLowerCase() === at && r.status === 'clean' && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env))) return;
   if (earlier.reviews) return unheldReviews(summary, earlier);
   const readHere = summary?.records.some(r => (r.head.toLowerCase() === at || !codeChangedSince(cwd, base, r.head, at)) && completedReview(r) && (r.wtree ?? r.tree) === r.tree && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env));
-  return readHere || claimedReviews(earlier) <= reviewRecordIds(summary).length ? undefined : 'the pull request\'s receipt shows a review and this machine has no finished one of that code on record, so a finding it left open cannot be ruled out';
+  return readHere || (!notReviewed && claimedReviews(earlier) <= reviewRecordIds(summary).length) ? undefined : 'the pull request\'s receipt shows a review and this machine has no finished one of that code on record, so a finding it left open cannot be ruled out';
 }
 
 /**

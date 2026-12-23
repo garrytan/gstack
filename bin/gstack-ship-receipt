@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
-import { type BranchRoundSummary, checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, fixCheckFound, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { type BranchRoundSummary, checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, reviewRecordsProblem, seriousUnjudged, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTypedStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
@@ -679,7 +679,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       }
     }
     carriedBodies = [bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '', liveBody];
-    const recordsGap = undo === undefined && carriedBodies.map(b => earlierReceiptReviewsMissing(repoRoot, base, preWriteBranch, b, at, process.env)).find(Boolean);
+    const recordsGap = carriedBodies.map(b => earlierReceiptReviewsMissing(repoRoot, base, preWriteBranch, b, at, process.env, undo !== undefined)).find(Boolean);
     if (recordsGap) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'REVIEW_RECORDS_MISSING', `${recordsGap}; nothing written`) + '\n'); return EXIT.refused; }
     const stopCheckBase = {
       ...(liveBranchForStop ? { branch: liveBranchForStop } : {}),
@@ -2451,7 +2451,7 @@ function cmdStop(rest: string[]): number {
 /** An unfinished review's counts for the pull request: never fewer than the serious findings open here, so another machine sees them. */
 function withOpenFindings(loop: ReviewLoopReceipt, summary: BranchRoundSummary | null, open = 0): ReviewLoopReceipt {
   const here = openFindingsOf(summary, new Set());
-  return { ...loop, blocking_found: Math.max(loop.blocking_found, open, here ? here.blockers.length || 1 : 0, fixCheckFound(process.cwd(), process.env, summary) ? 1 : 0) };
+  return { ...loop, blocking_found: Math.max(loop.blocking_found, open, here ? here.blockers.length || 1 : 0, seriousUnjudged(process.cwd(), process.env, summary) ? 1 : 0) };
 }
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */

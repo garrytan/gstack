@@ -818,6 +818,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         }
         fs.writeFileSync(there.body, landed.replace(JSON.stringify(none), JSON.stringify(stop)));
         there.refusesToLand('records an unfinished review at');
+        for (const more of [{ blocking_found: 1 }, { blocking_found: 0, unrecorded: 1 }]) {
+          const older = `${body}\n${renderReceiptBlock({ schema_version: 1, pr: 42, head: later.head, base: 'main', review_loop: { passes: 1, deferred: 0, ...more } })}`;
+          fs.writeFileSync(there.body, older);
+          const refused = rewrite(later, there, ...undo);
+          expect([refused.status, refused.err.includes('REVIEW_RECORDS_MISSING'), there.text()], refused.err).toEqual([3, true, older]);
+        }
       });
       f.ok('approvals', 'rule', '--finding', 'worker.ts:1:logic', '--head', later.head, '--by', 'Sam Reviewer', '--owner-ref', 'TEAM-7:2026-12-23T03:40:00Z', '--words', 'accept it', '--reason', 'the row can be hidden again');
       says(none);
@@ -879,6 +885,13 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       p.refusesToLand('a fix check on record');
       f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second');
       expect(receiptRuns(p.text()).at(-1)).toMatchObject({ review_loop: { blocking_found: 1 } });
+
+      const counted = fixture(), there = pipeline(counted);
+      log('review', { ...pass, via: undefined, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'fixed' }] })(counted);
+      const unlisted = unreviewed(counted, there, ...undo);
+      expect([unlisted.status, unlisted.err.includes('counts a serious finding it does not list')], unlisted.err).toEqual([3, true]);
+      lastRow(counted, { logged_branch_id: '0'.repeat(64), review_binding: undefined });
+      expect(unreviewed(counted, there, ...undo).status).toBe(0);
     }, 240_000);
 
     test('a change that cannot be undone still needs its review finished', () => {
