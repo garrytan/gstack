@@ -82,7 +82,7 @@ const answerRow = (head: string, tree: string, timestamp: string, ids: string[])
   completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, source: 'claude', phase: 'adversarial',
   review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: timestamp },
   findings: ids.map(fingerprint => ({
-    fingerprint, severity: 'CRITICAL', blocking: true, action: 'fixed', status: 'verified_closed',
+    fingerprint, severity: 'CRITICAL', blocking: true, action: 'fixed', status: 'verified_closed', untestable: 'a canned answer has no test to run',
     evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: fingerprint, verification_receipt: 'adversarial-native: read the fixed line' },
   })),
 }) + '\n';
