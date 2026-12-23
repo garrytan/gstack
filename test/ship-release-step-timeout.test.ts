@@ -186,6 +186,19 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     return ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', lane];
   };
 
+  // Value: protects=a push that timed out against a remote it can no longer read tells you the commit may already be there;
+  //   fails_when=the STOP line claims the commit is not on the remote, or the run exits 0; why_new=that branch had no test;
+  //   seam=a pre-push hook that moves the bare remote away and then hangs past the step budget
+  test('push: a timed-out push with an unreadable remote says the commit may be there', () => {
+    const f = fx({ '.gstack/pregate.json': policyText() }); ready(f);
+    const remote = f.git('remote', 'get-url', 'origin').stdout.trim();
+    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\nmv '${remote}' '${remote}.gone'\nsleep 30\n`, { mode: 0o755 });
+    const r = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '6']);
+    expect(r.status, r.stdout).toBe(3);
+    expect(lineOf(r.stdout, 'STOP')).toContain('the remote could not be read, so the commit may be on it');
+    expect(r.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
+  });
+
   // Value: protects=finish's rerun on the stamped tree stops at the step budget with a clear line and the CI-carry way out;
   //   fails_when=it prints PREGATE: unreadable (exit 143) or keeps the fixed hour; why_new=Ember's gbrain finish (GST-4192);
   //   seam=gstack-pregate under bin()'s spawn limit
