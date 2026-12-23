@@ -8,6 +8,7 @@
  * counting reader keeps a whole-file cap and cannot read this journal.
  */
 import { expect } from 'bun:test';
+import { evalFrontier } from '../lib/eval-frontier';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -17,7 +18,7 @@ import { launchClaudePty, resolveClaudeBinary, selectPtyNumberedOption } from '.
 import { prepareGuardSession } from './helpers/autoplan-guard-pty';
 import { padBeforeCompactBoundary } from './helpers/journal-padding';
 
-const MODEL = 'claude-haiku-5-5';
+const MODEL = evalFrontier('anthropic/haiku');
 const PADDED_BYTES = 101 * 1024 * 1024;
 
 describeIfSelected('autoplan long-session guard', ['autoplan-long-session'], () => {

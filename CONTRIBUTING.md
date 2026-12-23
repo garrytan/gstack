@@ -189,16 +189,15 @@ never touches a symlinked or non-gstack directory.
 Codex evals and the GPT benchmark adapter default to `gpt-6.3-astra`:
 explicit model > `GSTACK_CODEX_MODEL` > default. The Claude model under test
 (capture) defaults to `claude-opus-5-6` and the judge to `claude-fable-5-2`,
-resolved through `lib/eval-model.ts`. Both are the newest model of their family
-(`lib/model-families.ts`), and the judge stays apart from the model under test:
+resolved through `lib/eval-model.ts`. These seats read
+[`lib/eval-frontier.json`](lib/eval-frontier.json), separately from user defaults:
 
 - Claude session, PTY, and Agent SDK eval runners and the Claude benchmark adapter: explicit model > `EVALS_MODEL` > `GSTACK_EVAL_MODEL_CAPTURE` > `GSTACK_EVAL_MODEL` > default.
 - Shared judge calls (including benchmark quality scoring): explicit model > `GSTACK_EVAL_MODEL_JUDGE` > `GSTACK_EVAL_MODEL` > default. `EVALS_MODEL` applies to capture runners, not judges.
 
-Warmup and distill stay on `claude-haiku-5-5`. Explicit test and historical benchmark model
-selections still win. These eval defaults stay pinned independently from the
-[runtime model tiers](docs/model-policy.md); the tier freshness workflow does
-not discover or change evaluation models automatically. Paid-run costs shown below are
+Eval warmup and distill use the Haiku seat. Keep saved runs on their recorded
+models, but start each new series on current models. The [daily check](docs/model-policy.md#keeping-shipped-recommendations-current)
+proposes roster updates by pull request. Paid-run costs shown below are
 historical estimates from before this default change, not measurements of
 the new defaults.
 

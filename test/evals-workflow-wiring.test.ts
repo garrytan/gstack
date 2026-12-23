@@ -519,12 +519,12 @@ describe('evals-periodic.yml census arms: Monday two-arm census, monthly Fable/A
   const census = wf.jobs['gate-census']!;
   const report = wf.jobs.report!;
 
-  test('each arm is one host and model: the capture default and gpt-6.2-sol weekly, claude-fable-5-2 and gpt-6.3-astra monthly', () => {
-    expect(WEEKLY_CENSUS_ARMS).toEqual(['claude-opus', 'codex-sol']);
+  test('each arm is one host and model: the capture default and gpt-6.3-astra weekly, claude-fable-5-2 and gpt-6.3-astra monthly', () => {
+    expect(WEEKLY_CENSUS_ARMS).toEqual(['claude-opus', 'codex-astra']);
     expect(MONTHLY_CENSUS_ARMS).toEqual(['claude-fable', 'codex-astra']);
     // claude-opus pins no model: the Claude runners' capture default (lib/eval-model.ts) applies.
     expect(censusArmEnv('claude-opus')).toEqual({ EVALS_HOST: 'claude' });
-    expect(censusArmEnv('codex-sol')).toEqual({ EVALS_HOST: 'codex', GSTACK_CODEX_MODEL: 'gpt-6.2-sol' });
+    expect(() => censusArmEnv('codex-sol')).toThrow('unknown census arm');
     expect(censusArmEnv('claude-fable')).toEqual({ EVALS_HOST: 'claude', EVALS_MODEL: 'claude-fable-5-2' });
     expect(censusArmEnv('codex-astra')).toEqual({ EVALS_HOST: 'codex', GSTACK_CODEX_MODEL: 'gpt-6.3-astra' });
     expect(() => censusArmEnv('codex-luna')).toThrow('unknown census arm');
@@ -557,9 +557,9 @@ describe('evals-periodic.yml census arms: Monday two-arm census, monthly Fable/A
 
   test('a census_arms dispatch runs only the named arms and refuses unknown ones', () => {
     expect(wf.on.workflow_dispatch.inputs.census_arms).toMatchObject({ type: 'string', default: '' });
-    expect(selectCensus({ censusArms: 'codex-sol', includeGateCensus: true })).toEqual({ arms: ['codex-sol'], periodicLane: false });
-    expect(selectCensus({ censusArms: 'claude-opus, codex-sol,codex-sol', includeGateCensus: false })).toEqual({ arms: ['claude-opus', 'codex-sol'], periodicLane: false });
-    expect(() => selectCensus({ censusArms: 'codex-sol,gpt', includeGateCensus: false })).toThrow('unknown census arm(s): gpt');
+    expect(selectCensus({ censusArms: 'codex-astra', includeGateCensus: true })).toEqual({ arms: ['codex-astra'], periodicLane: false });
+    expect(selectCensus({ censusArms: 'claude-opus, codex-astra,codex-astra', includeGateCensus: false })).toEqual({ arms: ['claude-opus', 'codex-astra'], periodicLane: false });
+    expect(() => selectCensus({ censusArms: 'codex-astra,gpt', includeGateCensus: false })).toThrow('unknown census arm(s): gpt');
     const cli = (args: string[], env: Record<string, string>) => {
       const proc = spawnSync(process.execPath, ['--no-install', 'run', 'crew/scripts/census-arms.ts', ...args],
         { cwd: ROOT, env: { PATH: process.env.PATH ?? '', ...env }, encoding: 'utf8', timeout: 15_000 });
@@ -567,8 +567,8 @@ describe('evals-periodic.yml census arms: Monday two-arm census, monthly Fable/A
       return proc.stdout;
     };
     expect(cli(['--select'], { SCHEDULE: MONTHLY_CENSUS_SCHEDULE })).toBe('arms=["claude-fable","codex-astra"]\nperiodic_lane=false\n');
-    expect(cli(['--select'], { CENSUS_ARMS: 'codex-sol', INCLUDE_GATE_CENSUS: 'true' })).toBe('arms=["codex-sol"]\nperiodic_lane=false\n');
-    expect(cli(['--env', 'codex-sol'], {})).toBe('EVALS_HOST=codex\nGSTACK_CODEX_MODEL=gpt-6.2-sol\n');
+    expect(cli(['--select'], { CENSUS_ARMS: 'codex-astra', INCLUDE_GATE_CENSUS: 'true' })).toBe('arms=["codex-astra"]\nperiodic_lane=false\n');
+    expect(cli(['--env', 'codex-astra'], {})).toBe('EVALS_HOST=codex\nGSTACK_CODEX_MODEL=gpt-6.3-astra\n');
   });
 
   test('census artifacts and reconciliation are per arm', () => {

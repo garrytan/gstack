@@ -241,10 +241,9 @@ RUN npm i -g @anthropic-ai/claude-code@2.1.326
 # --with-api-key` from the OPENAI_API_KEY secret in same-repo runs only
 # (codex 0.160.0 did not read OPENAI_API_KEY from the environment; the login
 # step stays for every pin).
-# 0.172.0 carries model metadata for gpt-6.2-sol and gpt-6.2-astra, which
-# 0.160.0 lacked, and meets the 0.170.0 floor gstack's Codex hooks need.
+# Direct Codex evals need native gpt-6.3-astra metadata (available since 0.177.3).
 ENV GSTACK_CI_CODEX_BIN_DIR=/opt/codex/bin
-RUN npm i -g --prefix=/opt/codex @openai/codex@0.172.0 \
+RUN npm i -g --prefix=/opt/codex @openai/codex@0.180.0 \
     && test -x /opt/codex/bin/codex \
     && ! command -v codex
 
