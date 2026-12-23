@@ -122,6 +122,7 @@ if (cmd === "get") {
   process.exit(0);
 }
 if (cmd === "sources" && args[1] === "list") {
+  if (env.FAKE_LIST_FAILS === "1") { console.error("database timeout"); process.exit(1); }
   console.log(JSON.stringify({ sources: Object.entries(brain.sources).map(([id, s]) => ({ id, federated: s.federated, local_path: s.local_path ?? null, page_count: Object.keys(brain.pages[id] ?? {}).length })) }));
   process.exit(0);
 }

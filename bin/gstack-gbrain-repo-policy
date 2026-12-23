@@ -238,11 +238,13 @@ repo_name() {
       url="${url#*://}"; authority="${url%%/*}"
       url="https://${authority##*@}${url#"$authority"}" ;;
   esac
-  normalize "$url" | tr ':' '/'
+  normalize "$url"
 }
 
-# jq: whether an entry's key is another form of the remote named $name.
-SAME_REPO='def same_repo: .key | gsub(":"; "/") | . == $name or endswith("@" + $name);'
+# jq: whether an entry's key is another form of the remote named $name: a login, a colon, a doubled slash or a
+# default port apart. It may only ever tighten an answer, because it can also match a path that looks like a port.
+SAME_REPO='def plain: gsub(":"; "/") | gsub("/+"; "/") | sub("(?<host>(^|@)[^/@]+)/(22|80|443)/"; "\(.host)/");
+  def same_repo: ($name | plain) as $n | .key | plain | . == $n or endswith("@" + $n);'
 
 # tier_in FILE URL DEFAULT — the tier FILE holds for URL, tightened by a deny or read-only that it holds for the
 # same repository under another form of the URL. Never looser than the entry for URL itself.

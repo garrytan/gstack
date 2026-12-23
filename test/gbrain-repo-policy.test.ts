@@ -405,7 +405,7 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
   const storeOf = (entries: Record<string, unknown>) => fs.writeFileSync(policyFile(), JSON.stringify({ _schema_version: 2, ...entries }));
 
   test('a deny set through any form of a remote covers every form of it, and a looser answer for one form lifts no other', () => {
-    const forms = [signedIn, 'https://github.com/acme/widget', 'git@github.com:acme/widget.git'];
+    const forms = [signedIn, 'https://github.com/acme/widget', 'git@github.com:acme/widget.git', 'https://github.com:443/acme/widget', 'ssh://git@github.com:22/acme/widget', 'github.com:/acme/widget'];
     for (const from of forms) {
       fs.rmSync(policyFile(), { force: true });
       expect(policyCli(['set', from, 'deny']).status).toBe(0);

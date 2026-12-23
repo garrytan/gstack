@@ -2703,7 +2703,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     // source had a checkout) is admitted the same way before it imports.
     if (batch.sourceId?.startsWith("gstack-transcripts") && batch.pages.length > 0) {
       const repo = isUnattributed(batch.pages[0]) ? "(no repository)" : batch.pages[0].git_remote!;
-      const admitted = admitTranscriptSource(state, batch.sourceId, repo, catalog, trust.id !== "local" && isUnattributed(batch.pages[0]));
+      const admitted = admitTranscriptSource(state, batch.sourceId, repo, catalog, trust.id !== "local" && batch.pages.some(isUnattributed));
       if ("why" in admitted) {
         base.kept_local += batch.pages.length;
         reportPage(`kept ${batch.pages.length} transcript page(s) for ${repo} on this machine: ${admitted.why}`);
@@ -2881,6 +2881,8 @@ export function transcriptCheckoutPath(id: string, root = TRANSCRIPT_CHECKOUTS_D
 /** What gstack knows about gbrain's sources, read once per run. */
 interface SourceCatalog {
   rows: Map<string, { local_path?: string | null; page_count?: number; federated?: boolean }>;
+  /** False when gbrain could not list its sources: a missing row then says nothing. */
+  listed: boolean;
   managed: boolean;
   hostId: string | null;
   bindings: Map<string, { owner_host_id?: string | null; local_path?: string | null; relative_path?: string; state?: string }>;
@@ -2895,12 +2897,13 @@ function readSourceCatalog(): SourceCatalog {
       return null;
     }
   };
-  const rows = new Map(parseSourcesList(json(["sources", "list", "--json"])).filter((row) => typeof row.id === "string").map((row) => [row.id!, row as any]));
+  const list = json(["sources", "list", "--json"]);
+  const rows = new Map(parseSourcesList(list).filter((row) => typeof row.id === "string").map((row) => [row.id!, row as any]));
   // gbrain before 0.60 has no writer status: it is never managed.
   const status = json(["sources", "writer", "status", "--json"]);
   const managed = status?.mode === "managed" || (status?.mode === undefined && status?.enabled === true);
   const bindings = new Map<string, any>((Array.isArray(status?.bindings) ? status.bindings : []).map((b: any) => [b.source_id, b]));
-  return { rows, managed, hostId: status?.local_host_id ?? status?.host_id ?? null, bindings };
+  return { rows, listed: list !== null, managed, hostId: status?.local_host_id ?? status?.host_id ?? null, bindings };
 }
 
 function samePath(a: string, b: string): boolean {
@@ -2968,6 +2971,7 @@ function admitTranscriptSource(
     (r.stderr || r.stdout || `exit ${r.status}`).trim().split("\n").find((l) => /error|refus|fail/i.test(l))?.slice(0, 240) ??
     (r.stderr || r.stdout || `exit ${r.status}`).trim().split("\n")[0].slice(0, 240);
 
+  if (isolatedOnly && !row && !c.listed) return { why: `gbrain could not list its sources, so gstack can't tell whether other people's searches include ${id}. Check with: gbrain sources list` };
   if (isolatedOnly && row && row.federated !== false) {
     return { why: `gbrain source ${id} is included in searches of other sources, so other people may see it. Exclude it with: gbrain sources unfederate ${id}` };
   }

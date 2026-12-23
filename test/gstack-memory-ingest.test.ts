@@ -50,6 +50,7 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
 }
 if (args[0] === '--help') console.log('  import <dir>');
 else if (args[0] === 'doctor') console.log(JSON.stringify({ engine: 'pglite' }));
+else if (args[0] === 'sources' && args[1] === 'list') console.log(JSON.stringify({ sources: [] }));
 else if (args[0] === 'import') {
   appendFileSync(join(process.env.HOME, 'imports'), 'import\\n');
   const files = [];
