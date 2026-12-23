@@ -213,8 +213,6 @@ Only commit if there are changes. Stage the bootstrap's own files by name (confi
 //   {{TEST_COVERAGE_AUDIT_PLAN}}   → plan-eng-review: adds missing tests to the plan
 //   {{TEST_COVERAGE_AUDIT_SHIP}}   → ship: generates tests, coverage summary
 //   {{TEST_COVERAGE_GATE_SHIP}}    → ship: parent-owned coverage gate
-//
-// /review uses its static testing specialist (review/specialists/testing.md).
 
 export type CoverageAuditMode = Extract<TestValueBarMode, 'plan' | 'ship'>;
 

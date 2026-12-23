@@ -4,18 +4,6 @@ import { QA_ASSET_BLOCKER, sectionPath } from './sections';
 export const generateQAResource: ResolverFn = (ctx, args) => {
   const id = args?.[0];
   if (!id) throw new Error('{{QA_RESOURCE:id}} requires a section id');
-  if (ctx.skillName === 'review' || ctx.skillName === 'ship') {
-    sectionPath(ctx, 'qa', id);
-    const sibling = ctx.host === 'claude' ? 'qa' : 'gstack-qa';
-    if (ctx.skillName === 'review') {
-      return `From the installed /review SKILL.md's directory, choose one path:
-${ctx.host === 'claude' ? `- If the caller directory is \`review\`, Read \`../qa/sections/${id}.md\` in full.
-- If the caller directory is prefixed \`gstack-review\`, use \`../gstack-qa/sections/${id}.md\` instead and read it in full.
-- If neither layout applies, report an unresolved QA installation as a setup blocker; do not guess another path.` : `- Read \`../gstack-qa/sections/${id}.md\` in full.`}
-Use this host's installation, never the product tree. ${QA_ASSET_BLOCKER}`;
-    }
-    return `From the installed /${ctx.skillName} SKILL.md's directory, Read \`../${sibling}/sections/${id}.md\` in full.${ctx.host === 'claude' ? ` If the caller directory is prefixed \`gstack-${ctx.skillName}\`, use \`../gstack-qa/sections/${id}.md\` instead when that file exists.` : ''} Use this host's installation, never the product tree. ${QA_ASSET_BLOCKER}`;
-  }
   return `Read ${sectionPath(ctx, 'qa', id)} in full. Find qa/gstack-qa beside this host's installed caller skill. ${QA_ASSET_BLOCKER} No product-directory or cross-host substitutes.`;
 };
 
@@ -47,7 +35,7 @@ export function generateQAExploratory(ctx: TemplateContext): string {
   const reportOnly = ctx.skillName === 'qa-only';
   return `# Shared exploratory QA
 
-The **caller** (/qa, /qa-only, /review or /gstack-ship) owns decisions, tests, fixes and publication. Discovery writes only reports/evidence
+The **caller** (/qa or /qa-only) owns decisions, tests, fixes and publication. Discovery writes only reports/evidence
 and owned fixture state; no workflows, framework installs or publication.
 
 ${reportOnly ? `## 0. Preparation gate
@@ -69,9 +57,6 @@ full contents. If either required Read is missing, complete it now before Charte
 ${reportOnly ? 'Reuse resolved REPORT_DIR; otherwise own a fresh \`.gstack/qa-reports\` subdirectory.' : 'Reuse resolved REPORT_DIR; otherwise use the \`reportDir\` \`EVIDENCE_TOOL report-dir\` prints.'}
 Write a **charter** per behavior: contract, risk, entrypoint, isolation, exit condition, source, commands and inputs. Save charters as Markdown in the report.
 
-${reportOnly ? '' : `For /review and /gstack-ship, no plan/server is required.
-Stop after 5 minutes or 12 probes, whichever comes first (SECONDS=300 across surfaces).
-Explicit plan checks and revalidation remain required beyond this smoke budget.`}
 For /qa and /qa-only:
 - Browser Quick: SECONDS=180. Browser Full/Regression: SECONDS=900.
 - Functional Full, Quick and Regression have no default total timer.
@@ -137,7 +122,6 @@ ${reportOnly ? `5. If the user or another process changes source, commands or fi
 ${reportOnly ? `Never change product code, tests, configuration, dependencies or Git through any tool,
 including shell, rename, deletion, commit, stash or edit-then-restore. Return test_stub proposals
 with their failing contract and expected assertion; never create tests or freeze buggy output.` : `- **/qa:** parent owns severity, root-cause and Phase 8 regression gates before verified repair.
-- **/review:** return before Fix-First; test_stub proposals require ASK approval.
 - **Planning:** propose charters only; no execution.
 
 Choose the smallest native test: unit for logic, integration for state/requests; E2E only if smaller tests miss the journey, not automatically both.
@@ -148,10 +132,10 @@ Never freeze buggy output, weaken tests or delete valid red tests.`}
 
 Use the surface report template; link each checkpoint. Separate browser scores, functional outcomes and proposed/executed tests.
 Write PROBE_DIR/annotations.json {evidence: [{capture, command, contract, expected, classification}], limits: ["checkpoint 001"]} (limits: non-empty string array, not an object; browser-only: evidence []); before Markdown \`bun EVIDENCE_TOOL materialize PROBE_DIR annotations.json\` (fills observed/metadata; prints reportLinks; runs once per PROBE_DIR); you classify. Annotate every safe capture, including failures/replays: an omitted capture is withheld and keeps the verdict inconclusive. Classify a capture taken before an input change \`superseded\`; it closes when the same command reran on current inputs.${reportOnly ? '' : ' After a fix, every earlier capture is superseded, even from a client that prints no snapshot: rerun each one your verdict relies on, or report it as an open remainder.'} Disclose withheld/incomplete evidence.
-Evidence is invocation-local${reportOnly ? '.' : '; /gstack-ship reruns once per invocation.'}
+Evidence is invocation-local.
 Missing prerequisites/expectations/observations, timeouts and refusal never pass.
 Pass requires all required current-input contracts to pass with no required remainder.
-${reportOnly ? 'Report blocked, inconclusive and not-run coverage without claiming success.' : `Required failure leaves /review incomplete and /gstack-ship blocked unless the user explicitly accepts that named risk; noninteractive runs return blocked. Only nonbehavioral diffs may be not applicable (give a reason); prompts/templates are behavioral.`}`;
+Report blocked, inconclusive and not-run coverage without claiming success.`;
 }
 
 export function generateQAFunctional(_ctx: TemplateContext): string {
@@ -174,8 +158,7 @@ For /qa and /qa-only, within the selected scope:
   Preserve the prior report; report fixed, still failing and new findings separately.
   Missing safe replay inputs block affected probes, never count as passes.
 
-Mixed runs apply each surface's mode separately. /review and /gstack-ship retain their caller's
-bounded smoke and explicit plan checks, not Full exploration.
+Mixed runs apply each surface's mode separately.
 
 ## Contract map
 
@@ -217,82 +200,10 @@ failure may pass; a missing service preventing execution blocks coverage.
 }
 
 export function generateQAMethodReads(ctx: TemplateContext): string {
-  const setup = ctx.skillName === 'ship';
-  for (const id of ['system-functional', 'qa-patterns', ...(setup ? ['browser-setup'] : [])]) sectionPath(ctx, 'qa', id);
+  for (const id of ['system-functional', 'qa-patterns']) sectionPath(ctx, 'qa', id);
   return `${ctx.skillName === 'qa-only' ? `Use this host's installed ${ctx.host === 'claude' ? '\`qa\`/\`gstack-qa\`' : '\`gstack-qa\`'} SKILL.md directory for these reads:\n\n` : ''}**Functional surfaces:**
 Read \`sections/system-functional.md\` in full.
 
 **Browser surfaces only:**
-${setup ? 'Read `sections/browser-setup.md` in full unless already completed;\n' : ''}Read \`sections/qa-patterns.md\` in full.`;
-}
-
-export function generateQAReviewPreflight(ctx: TemplateContext): string {
-  sectionPath(ctx, 'qa', 'exploratory');
-  return `> **STOP.** Before any probe, including plan checks, complete the ordered scope/method Reads in earlier responses. Never batch a probe (capture, guard start, plan check) with a Read.
-${ctx.skillName === 'review' ? 'Step 4 is read-only: defer charters, setup and probes to Step 4.7.\n' : ''}
-1. {{QA_RESOURCE:exploratory}}
-2. Then Read QA's \`sections/scope.md\` in full; pick surfaces.
-3. Then Read each listed method in full; the entrypoint alone completes nothing.
-
-QA's \`sections/...\` and \`templates/...\` paths resolve from installed QA SKILL.md, not caller/product.`;
-}
-
-export function generateQAReview(ctx: TemplateContext): string {
-  const ship = ctx.skillName === 'ship';
-  if (!ship) sectionPath(ctx, 'qa', 'browser-setup');
-  return `### ${ship ? 'Step 9.2.1' : 'Step 4.7'}: Exploratory QA (before Fix-First)
-
-Only the parent runs report-only discovery.
-Never overwrite another run's reports. Batch only independent Reads.
-
-${ship ? `**1. Load methods before any QA or explicit-verification probe.**
-
-${generateQAReviewPreflight(ctx)}` : `**1. Set the charter and isolation.**
-Reuse the surfaces and Reads completed before Step 4. Finish any missing scope/method Reads before charters, setup or probes; do not repeat completed Reads.
-Write the Charter and complete the shared isolation/permission preflight before setup.`}
-
-**2. ${ship ? 'List required checks.' : 'Check readiness and list required checks.'}**
-${ship ? "Run the shared preflight; start its smoke guard once. Guard every smoke probe. For browsers, Read QA's \`sections/browser-setup.md\` for report-only rules." : `For browsers, Read QA's \`sections/browser-setup.md\` and follow its report-only rules.
-Reuse setup only with verified tools/session/target/ownership; otherwise recheck.
-Never install, import cookies or bootstrap tests. Functional-only skips browser setup.`}
-- Smoke: 5 minutes/12 probes, one success and the riskiest changed failure/edge.
-  Required even for small diffs or missing plans/servers.
-- Required: plan commands/assertions, listed separately. Other ideas are optional, untested.
-
-**3. Run smoke and plan checks.**
-Follow the shared Probe loop for smoke checks and replays until the smoke limit.
-Then run required plan checks and revalidation, even after smoke expires, using the same procedure but no smoke guard; never reset the clock. Their checkpoints sit beside DEADLINE_FILE; they skip \`DEADLINE_TOOL status DEADLINE_FILE\` and use \`--timeout-ms\`, not \`--deadline DEADLINE_FILE\`. Post-expiry smoke rechecks are not-run.
-Use finite command timeouts, capped at the caller's remaining time if it has a deadline.${ship ? '' : ' /review sets none; only an invoker-supplied EARLIER_UTC counts.'}
-Await clock/guard results before acting. When the caller's deadline expires, mark unfinished checks not-run.
-
-**4. Check freshness before reporting.**
-Before every completion report or log, even with zero fixes:
-a. Read agent/user updates and await results without batching them with reporting/logging.
-b. Compare each probe's recorded source, tests, contracts, commands and fixtures (or input fingerprint)
-   with current inputs, even without updates. Never rerun valid current passes.
-c. Re-review changed or uncertain coverage and repeat step 3 for affected checks.
-   Reporting reserves cannot stop required revalidation within the caller's deadline.
-d. Compare again after revalidation or edits/updates. Failed or unavailable Reads or
-   insufficient time block affected required checks. List failed, blocked, inconclusive and not-run checks.
-   Report clean/completed only when all required checks pass on current inputs; optional untested ideas do not block it.
-
-Return verified defects to Fix-First: \`path\`, \`line\`, \`category\`,
-\`fingerprint: path:line:category\`, replay, \`test_stub\`.
-Functional failures are \`functional-contract\`, \`CRITICAL\`.
-Setup/permission blockers are not defects. Test creation needs user approval.
-${ship ? 'Step 9.4 asks: permission/repair or explicit named-risk acceptance; otherwise blocked.' : `Ask only for permission or user-performed setup, never secrets; report-only /review never runs setup, installs or cookie import.
-After a grant, recheck readiness and run affected checks; otherwise they stay blocked. Unresolved coverage makes Step 5.8 incomplete; a ship waiver cannot complete it.`}
-
-${ship ? `Read QA's \`templates/functional-report-template.md\`: PR section \`## Exploratory QA\`,
-fields as subsections. Link every checkpoint; no second report. Separate browser results;
-plans in \`## Verification Results\`.` : `**5. Prepare one provisional QA section.**
-Read QA's \`templates/functional-report-template.md\`. Title it
-\`## Exploratory QA and Verification Results\`; keep metadata/outcome tables and demote
-other headings one level. Link every checkpoint. Browser-only: functional contracts N/A.
-For browser evidence, Read QA's \`templates/qa-report-template.md\` as Phase 6 directs;
-include it here under \`### Browser results\`, other headings demoted two levels.
-Keep browser/functional scores and outcomes separate; save browser baseline/evidence normally.
-No second report. Update affected outcomes/checkpoint links through repairs/revalidation.
-A blocked probe never skips the outside voice. Step 5.8 appends this section once after final
-findings and decides completion.`}`;
+Read \`sections/qa-patterns.md\` in full.`;
 }

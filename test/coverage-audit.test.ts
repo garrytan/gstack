@@ -168,20 +168,6 @@ test('diagram accepts an explicit single GAP legend mixed with quality keys', ()
   });
 });
 
-test('review testing checklist documents a coverage diagram shape accepted by the native oracle', () => {
-  const checklist = fs.readFileSync(path.join(ROOT, 'review/specialists/testing.md'), 'utf8');
-  expect(checklist).toContain('valid USD happy path returns success [OK]');
-  expect(checklist).toContain('refund success and guard branches not imported or untested [GAP]');
-  expect(checklist).toContain('Legend: [OK] tested [GAP] no test');
-  const output = checklist.match(/```text\n(src\/billing\.ts[\s\S]*?)\n```/)?.[1];
-  expect(output).toBeTruthy();
-  expect(coverageAuditVerdict({
-    exitReason: 'success', browseErrors: [], output: output!, transcript: capturedNativeEvidence(),
-  } as any, { cwd, source: files[0]!, tests: files[1]! })).toEqual({
-    sourceRead: true, testsRead: true, diagram: true, passed: true, failures: [],
-  });
-});
-
 test('both distinct nonempty expected files are mandatory', () => {
   for (const incomplete of [[], files.slice(0, 1), [files[0], files[0]], [{ ...files[0], content: '' }, files[1]]]) {
     expect(() => requireCoverageFileReads(captured(), cwd, incomplete)).toThrow();

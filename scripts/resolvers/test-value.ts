@@ -2,8 +2,6 @@ import type { TemplateContext } from './types';
 
 // Test value bar shared by plan-eng-review and ship (through the coverage audit),
 // qa/qa-only ({{TEST_VALUE_BAR:qa}}) and test-audit ({{TEST_VALUE_BAR:audit}}).
-// The static review/specialists/testing.md repeats these constants and is kept
-// in sync by test/test-value-bar.test.ts.
 // Adapted from openclaw/openclaw@a214e76, .agents/skills/test-audit/SKILL.md.
 
 export const TEST_VALUE_BAR_MODES = ['plan', 'ship', 'qa', 'audit'] as const;

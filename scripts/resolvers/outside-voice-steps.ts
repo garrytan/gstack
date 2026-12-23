@@ -152,7 +152,7 @@ ${!isShip && v.id === 'codex' ? outsideVoiceHelperInvocation(ctx, { pass: 'edge-
 Present the full output verbatim. A Critical, High or \`Blocks: yes\` finding is CRITICAL; \`Blocks: no\` never lowers one, and only a named policy ground drops it.
 Queue its findings for ${isShip ? 'Step 9.4 without editing anything in Step 11' : 'Step 5 Fix-First without editing during Step 4.8'}.
 
-**Error handling:** a failed run is missing coverage. Say so; it is never a pass, and the ${isShip ? 'Red Team' : 'cross-cutting review'} does not replace it.
+**Error handling:** a failed run is missing coverage. Say so; it is never a pass, and ${isShip ? 'the Red Team does not replace it' : 'nothing else replaces it'}.
 ${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 9, onTimeout: 'missing-coverage', stderrOnEmpty: true, fallback: 'none', escape: 1 })}
 
 ---`;
@@ -207,11 +207,11 @@ export function generateAdversarialStep(ctx: TemplateContext): string {
   const v = outsideVoiceFor(ctx);
   return `## Step ${isShip ? '11' : '4.8'}: Outside voice
 
-A model from another family reads the same diff as the ${isShip ? 'Red Team' : 'cross-cutting review'}. No other reviewer runs. Unavailable or disabled outside coverage stays explicit.
+A model from another family reads the same diff${isShip ? ' as the Red Team. No other reviewer runs' : ' as you did'}. Unavailable or disabled outside coverage stays explicit.
 
 **Is ${v.label} available?**
 
-${outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only', redTeam: isShip ? 'Red Team' : 'cross-cutting review' })}
+${outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only', redTeam: isShip ? 'Red Team' : 'rest of the review' })}
 
 \`ready\` and \`unverified\` run it${isShip ? ' on \`DISPATCH: outside-voice\`' : ''}; every other mode skips it with the printed reason.
 
@@ -223,9 +223,9 @@ ${outsidePersistResult(ctx, isShip)}
 
 ${outsideVoiceProvenance(ctx, isShip ? 'adversarial' : 'edge-case', isShip ? {} : { skillIdNote: 'Record `"skill":"edge-case-audit"`' })}
 
-Fix a finding both reviewers raised first.
+${isShip ? `Fix a finding both reviewers raised first.
 
-${isShip ? `### Finish the adversarial phase
+### Finish the adversarial phase
 
 Apply Step 9.3's matching procedure before testing the actionable fix queue below.
 Only unmatched or reopened findings remain queued. Unvalidated historical Skips
