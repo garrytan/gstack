@@ -45,12 +45,10 @@ describe('hot-path preamble gstack-skill-end telemetry parity', () => {
   const canonicalFence = extractSkillEndFence(generateCompletionStatus(fullCtx));
   const canonicalFlags = extractSkillEndFlags(canonicalFence);
 
-  test('canonical generateCompletionStatus exposes all 11 telemetry flags and best-effort redirection', () => {
+  test('canonical generateCompletionStatus exposes all 9 telemetry flags and best-effort redirection', () => {
     expect(canonicalFlags).toEqual([
       '--checks',
-      '--error-message',
       '--exit-reason',
-      '--failed-step',
       '--invoked',
       '--model-family',
       '--outcome',
@@ -77,13 +75,13 @@ describe('hot-path preamble gstack-skill-end telemetry parity', () => {
       expect(fence, host.name).not.toBe('');
       expect(extractSkillEndFlags(fence), host.name).toEqual(canonicalFlags);
       expect(fence, host.name).toContain('2>/dev/null || true');
-      expect(fence, `${host.name} must not hardcode empty error flags`).toContain('--error-message "E" --failed-step "S"');
+      expect(fence, `${host.name} must not ask for free text`).not.toMatch(/--error-message|--failed-step/);
       const beforeFence = stub.slice(0, stub.indexOf('```bash')).trimEnd().split('\n').at(-1) ?? '';
       expect(beforeFence, `${host.name} must keep run-last cue before gstack-skill-end fence`).toMatch(/\blast\b/i);
       expect(beforeFence, `${host.name} must preserve PLAN MODE EXCEPTION marker for gstack-skill-end`).toContain(
         'PLAN MODE EXCEPTION',
       );
-      expect(beforeFence, `${host.name} must document error/enum legend pointer`).toContain('E/S:err;RIFC:Full');
+      expect(beforeFence, `${host.name} must document enum legend pointer`).toContain('RIFC:Full');
       expect(stub, `${host.name} must separate Ban: from Use: commands`).toContain(';Use:git config --get');
       expect(stub, `${host.name} must preserve Conductor prose+STOP rule`).toContain('CONDUCTOR_SESSION: true=prose+STOP');
       expect(stub, `${host.name} must preserve Full: preamble reference marker`).toMatch(/Full:[^\s\n]+references\/preamble-full\.md/);

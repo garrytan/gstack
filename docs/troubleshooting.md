@@ -3282,7 +3282,7 @@ line comment or the end of the line; anything else (`+`, `.replace(...)`, a
 second literal, a block comment) may join it to more text, so it blocks
 (#4909). A bare URL in a `.env` or YAML file ends at the line break. An exempt URL is still reported, as the LOW finding
 `creds.basic_auth_url_reserved_host`, so output that gstack masks finding by
-finding (telemetry error text, published PR text) keeps masking it; LOW
+finding (published PR text) keeps masking it; LOW
 findings never block a push or pregate.
 
 **Fix.** Put fake credentials in fixtures on a reserved host, for example
