@@ -2218,12 +2218,13 @@ minutes in the future. Old reads can miss a PR or issue the thread picked up sin
 <a id="archive-reads-unparsed"></a>
 ### `ARCHIVE_READS_UNPARSED`
 
-**Meaning.** A part of the reads (named in the line: `reads`, `read_at`, `thread` or
-`issues`) is missing, empty, truncated or holds something the check does not know: no
+**Meaning.** A part of the reads (named in the line: `reads`, `read_at`, `thread`,
+`issues` or `steps`) is missing, empty, truncated or holds something the check does not know: no
 `States:` header in the issue text, no `pull_requests` array, `pull_requests_total`
 larger than the list, an issue list with neither a row nor `No issues match.`, an
 unrecognized line or a state the header does not name. An empty
-read looks like "no work", so the check refuses instead of guessing.
+read looks like "no work", so the check refuses instead of guessing. A reads file with no
+`steps` list is refused the same way.
 
 **Fix.** Write the tool results raw, unedited. When the issue list has more pages, read
 them all first, then rerun. A truncated PR list has no fix: `tools.thread.get` lists at
@@ -2400,13 +2401,10 @@ repo's own producer), commit it, and rerun `gstack-eval-plan price-gate`.
 
 **Meaning.** The approval step always shows the owner four things, so the plan needs a
 non-empty section for each: `### Alternatives`, `### Trade-offs`, `### What can't be undone`
-and `### What's still uncertain`. The error names the one that is missing, or a harm line
-gstack can't read. Nothing was written.
+and `### What's still uncertain`. The error names the one that is missing. Nothing was written.
 
 **Fix.** Write the section in the plan, then run the same command again. "Nothing: <why>" is a
-valid answer for the last two. A harm that stays done if the plan is wrong gets its own line
-under "What can't be undone": `- Harm (<kind>): <what happens>`, where the kind is
-`data lost for good`, `private data exposed`, `access widened` or `outside effect`
+valid answer for the last two
 ([what reads the plan](../../docs/unattended.md#what-reads-the-plan)).
 
 <a id="plan-sections-invalid"></a>

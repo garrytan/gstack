@@ -1,8 +1,9 @@
 /**
- * The default /autoplan run (lib/autoplan-direct.ts): the author writes the plan in one pass, no model reviews it, and
- * the owner gets one approval step that always shows the alternatives, the trade-offs, what can't be undone and what's
- * still uncertain. A harm the plan names as impossible to undo starts one reader, on that harm. Named requests still
- * start reviewers, and runs an older version started still finish.
+ * The default /autoplan run (lib/autoplan-direct.ts): the author writes the plan in one pass, one model from another
+ * family reads all of it once, the author answers each point, and the owner gets one approval step that shows the
+ * alternatives, the trade-offs, what can't be undone, what's still uncertain and what the reader changed. With no such
+ * model the run still reaches approval and says so. Named requests still start more reviewers, and runs an older
+ * version started still finish.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -13,8 +14,7 @@ import * as path from 'node:path';
 import { ROOT, SMALL_PLAN, autoplan, env, journal, readRun } from './helpers/autoplan-run-fixture';
 import { capyRunner } from './helpers/autoplan-capy';
 import { OLDER_LEAN_RUN } from './helpers/older-lean-run';
-import { readHarms } from '../lib/autoplan-direct';
-import { HARM_KINDS } from '../lib/gate-list';
+import { MODEL_CATALOG } from '../lib/model-catalog';
 import { captureDraft } from '../lib/autoplan-draft';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-direct-'));
@@ -58,7 +58,6 @@ function plan(name: string, text = directPlan()): string {
 const run = (args: string[], cwd: string, extra: Record<string, string> = OFF_CAPY) => autoplan(args, { cwd, env: env(extra) });
 
 const NOTHING = 'Nothing: a revert restores the old retry loop.';
-const HARM = '- Harm (data lost for good): a wrong cutoff deletes queued jobs nobody can replay';
 const disclosures = (undo: string) => `### Alternatives
 
 A fixed delay between tries. It is simpler but keeps hammering a service that is already down.
@@ -76,7 +75,6 @@ ${undo}
 Whether 30 seconds is the right cap for the busiest customer.
 `;
 function directPlan(undo = NOTHING): string { return SMALL_PLAN.replace('\n## Review record', `\n${disclosures(undo)}\n## Review record`); }
-function harmPlan(): string { return directPlan(HARM); }
 
 const FOUR = ['Alternatives', 'Trade-offs', "What can't be undone", "What's still uncertain"];
 const GATE = path.join(ROOT, 'bin', 'gstack-gate');
@@ -86,27 +84,35 @@ const renders = (out: string) => ({
   brief: bin('gstack-owner-brief', ['render', '--out', out]).stdout,
   captain: bin('gstack-owner-brief', ['render', '--captain', '--out', out]).stdout,
 });
-/** Words that would make an unreviewed plan look reviewed. */
+/** Words that would make a plan nobody else read look reviewed. */
 const CLAIMS_REVIEW = /\b(reviewers? (?:agree|approved|found)|passed review|review (?:passed|complete|clean)|reviewed by|both voices|no findings)\b/i;
 
-function answerHarm(out: string, findings: object[] = [], model = 'openai/gpt-6.3-astra') {
-  const prompt = fs.readFileSync(path.join(out, 'harm-native-prompt.md'), 'utf8');
-  const input = [...prompt.matchAll(/INPUT: harm [0-9a-f]{64}/g)].at(-1)![0];
+const AUTHOR = 'anthropic/claude-opus-5-6';
+const TOP_OPENAI = MODEL_CATALOG.find(m => m.provider === 'openai' && m.tier === 'frontier')!.model;
+/** Off by the caller's own choice: the way to reach the approval step with no reader. */
+const ALONE = ['--no-outside'];
+/** The points a fake reader writes for the open read, submitted as `model`. */
+function answerRead(out: string, findings: object[] = [], extra: string[] = ['--native-model', AUTHOR], model = 'openai/gpt-6.3-astra') {
+  const prompt = fs.readFileSync(path.join(out, 'plan-outside-prompt.md'), 'utf8');
+  const input = [...prompt.matchAll(/INPUT: plan [0-9a-f]{64}/g)].at(-1)![0];
   const file = [...prompt.matchAll(/^3\. Write the whole result to this file: (\S+)$/gm)].at(-1)![1]!;
-  fs.writeFileSync(file, `${input}\nI checked how a wrong cutoff could delete jobs.\n\n\`\`\`gstack-findings\n${findings.map(f => JSON.stringify(f)).join('\n')}\n\`\`\`\n`);
-  return autoplan(['submit', '--out', out, '--phase', 'harm', '--voice', 'native', '--result', file, '--model', model], { env: env(OFF_CAPY) });
+  fs.writeFileSync(file, `${input}\nI read the whole plan.\n\n\`\`\`gstack-findings\n${findings.map(f => JSON.stringify(f)).join('\n')}\n\`\`\`\n`);
+  return run(['submit', '--out', out, '--phase', 'plan', '--voice', 'outside', '--result', file, '--model', model, ...extra], ROOT);
 }
+const gateOf = (out: string) => JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8'));
+const answered = (text: string, ...lines: string[]) => text.replace('## Review record\n', `## Review record\n\n${lines.join('\n')}\n`);
 const attempts = (stdout: string) => stdout.split('\n').filter(l => l.startsWith('ATTEMPT:'));
 
-describe('a normal run starts no reviewer', () => {
-  // Value: protects=a routine /autoplan run asks no model to review the plan, on or off Capy;
+describe('a run told to use no other model', () => {
+  // Value: protects=a run whose owner or caller turned the read off asks no model, on or off Capy;
   //   fails_when=any ATTEMPT line prints or a phase opens; seam=gstack-autoplan next -> gate.json
   const flags: Array<[string, string[], Record<string, string>]> = [
-    ['no flags', [], OFF_CAPY],
-    ['--crossfire off --no-outside', ['--crossfire', 'off', '--no-outside'], OFF_CAPY],
-    ['--kind feature', ['--kind', 'feature'], OFF_CAPY],
-    ['--crossfire auto', ['--crossfire', 'auto'], OFF_CAPY],
-    ['an interactive session', [], { ...OFF_CAPY, [['GSTACK', 'SESSION', 'KIND'].join('_')]: 'interactive' }],
+    ['--no-outside', ['--no-outside'], OFF_CAPY],
+    ['--crossfire off', ['--crossfire', 'off'], OFF_CAPY],
+    ['--kind feature --no-outside', ['--kind', 'feature', '--no-outside'], OFF_CAPY],
+    ['GSTACK_OFFLINE=1', [], { ...OFF_CAPY, GSTACK_OFFLINE: '1' }],
+    ['GSTACK_NO_VOICE=1', [], { ...OFF_CAPY, GSTACK_NO_VOICE: '1' }],
+    ['an interactive session with --no-outside', ['--no-outside'], { ...OFF_CAPY, [['GSTACK', 'SESSION', 'KIND'].join('_')]: 'interactive' }],
   ];
   for (const [i, [name, extra, vars]] of flags.entries()) {
     test(`${name}: one next goes straight to the approval step and approve finishes the run`, () => {
@@ -125,10 +131,9 @@ describe('a normal run starts no reviewer', () => {
     }, 30_000);
   }
 
-  // Value: protects=an unattended Capy run finishes with no plan reviewer demanded, whether its caller switched reviewers off or
-  //   passed the feature kind, on a plan about shared logins and access grants; fails_when=next prints an ATTEMPT (1.113.1.0
+  // Value: protects=an unattended Capy run finishes with no plan reviewer demanded when its caller switched the read off, on a plan about shared logins and access grants; fails_when=next prints an ATTEMPT (1.113.1.0
   //   opened the merged Eng reviewer for both); seam=Capy install verdict -> next -> approval step
-  for (const flags of [['--crossfire', 'off', '--no-outside'], ['--kind', 'feature']]) {
+  for (const flags of [['--crossfire', 'off', '--no-outside'], ['--kind', 'feature', '--no-outside']]) {
     test(`on Capy, ${flags.join(' ')} goes straight to the approval step`, () => {
       const capy = capyRunner({ leanDefault: true });
       try {
@@ -141,35 +146,18 @@ describe('a normal run starts no reviewer', () => {
         expect(readRun(out).status).toBe('gate_pending');
         const views = renders(out);
         for (const title of FOUR) for (const [view, shown] of Object.entries(views)) expect(shown, `${view}: ${title}`).toContain(title);
-        for (const shown of Object.values(views)) expect(shown).toContain('No model reviewed this plan');
+        for (const shown of Object.values(views)) expect(shown).toContain('No other model read this plan: it was turned off for this run');
       } finally { capy.cleanup(); }
     }, 30_000);
   }
 
-  test('risky words, file names and a large plan start nothing: only a named harm does', () => {
-    const text = directPlan().replace('Add exponential backoff', 'DROP TABLE old_jobs, rotate the auth token and change billing in db/migrations/9.sql. Add exponential backoff') + '\n';
-    const out = path.join(TMP, 'words', 'run');
-    const r = run(['next', '--out', out, '--plan', plan('words', text)], ROOT);
-    expect(r.status, r.stderr).toBe(0);
-    expect(attempts(r.stdout)).toEqual([]);
-    expect(readRun(out).status).toBe('gate_pending');
-  });
-
-  test('run needs no model and calls none', () => {
-    const out = path.join(TMP, 'run-none', 'run');
-    const r = run(['run', '--out', out, '--plan', plan('run-none')], ROOT);
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout.trimEnd().split('\n').at(-1)).toContain('status=gate_pending');
-    expect(readRun(out).attempt_counter).toBe(0);
-  });
-
   test('classify and --classify-only say the same without writing a run', () => {
     const file = plan('classify');
     const out = path.join(TMP, 'classify', 'run');
-    for (const args of [['classify', '--plan', file], ['next', '--classify-only', '--out', out, '--plan', file]]) {
-      const r = run(args, ROOT);
+    for (const args of [['classify', '--plan', file], ['next', '--classify-only', '--out', out, '--plan', file]]) for (const [extra, line] of [[[], 'REVIEW: one top model from another family'], [ALONE, 'REVIEW: none;']] as const) {
+      const r = run([...args, ...extra], ROOT);
       expect(r.status, r.stderr).toBe(0);
-      expect(r.stdout).toContain('REVIEW: none;');
+      expect(r.stdout).toContain(line);
     }
     expect(fs.existsSync(out)).toBe(false);
   });
@@ -177,13 +165,13 @@ describe('a normal run starts no reviewer', () => {
 
 describe('the approval step', () => {
   const out = path.join(TMP, 'gate', 'run');
-  run(['next', '--out', out, '--plan', plan('gate')], ROOT);
+  run(['next', '--out', out, '--plan', plan('gate'), ...ALONE], ROOT);
   const views = renders(out);
 
-  test('every view shows the four things and says no model reviewed the plan', () => {
+  test('every view shows the four things and says no other model read the plan', () => {
     for (const [view, text] of Object.entries(views)) {
       for (const title of FOUR) expect(text, `${view}: ${title}`).toContain(title);
-      expect(text, view).toContain('No model reviewed this plan');
+      expect(text, view).toContain('No other model read this plan');
       expect(text, view).toContain('A fixed delay between tries');
       expect(text, view).not.toMatch(CLAIMS_REVIEW);
     }
@@ -191,7 +179,7 @@ describe('the approval step', () => {
 
   test('nothing the run leaves behind claims a review', () => {
     run(['answer', '--out', out, '--gate-rev', '1', '--reply', 'rec', '--by', 'human'], ROOT);
-    expect(fs.readFileSync(path.join(out, 'review-record.md'), 'utf8')).toMatch(/no model reviewed/i);
+    expect(fs.readFileSync(path.join(out, 'review-record.md'), 'utf8')).toMatch(/no other model read this plan/i);
     for (const f of fs.readdirSync(out).filter(f => /\.(md|json|jsonl)$/.test(f))) expect(fs.readFileSync(path.join(out, f), 'utf8'), f).not.toMatch(CLAIMS_REVIEW);
   });
 
@@ -207,7 +195,7 @@ describe('the approval step', () => {
 
   test('an edit after the approval step starts no review: it is asked again as a new gate revision', () => {
     const dir = path.join(TMP, 'edit', 'run');
-    run(['next', '--out', dir, '--plan', plan('edit')], ROOT);
+    run(['next', '--out', dir, '--plan', plan('edit'), ...ALONE], ROOT);
     const next = plan('edit-2', directPlan().replace('cap 30 s', 'cap 20 s'));
     const r = run(['revise', '--out', dir, '--plan', next], ROOT);
     expect(r.status, r.stderr).toBe(0);
@@ -218,7 +206,7 @@ describe('the approval step', () => {
   });
 });
 
-describe('research, with no reviewer to check it', () => {
+describe('research, checked by gstack itself', () => {
   const table = (row: string) => `### Prior art & build-vs-reuse
 
 | Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |
@@ -241,7 +229,7 @@ ${row}
     ];
     for (const [i, [what, section, gaps]] of cases.entries()) {
       const out = path.join(TMP, `gap-${i}`, 'run');
-      const r = run(['next', '--out', out, '--plan', plan(`gap-${i}`, researched(FEATURE, section))], ROOT);
+      const r = run(['next', '--out', out, '--plan', plan(`gap-${i}`, researched(FEATURE, section)), ...ALONE], ROOT);
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout).toContain('PRIOR_ART: required=yes tier=standard');
       expect([attempts(r.stdout), readRun(out).phase_order], what).toEqual([[], []]);
@@ -253,7 +241,7 @@ ${row}
     const ok = table('| otel-batcher | spec_or_doc | verified_live | https://example.com/spec | 200 | yes | |');
     for (const [name, text] of [['sound', researched(FEATURE, ok)], ['unneeded', researched('Fix a typo in src/help.ts.')]] as const) {
       const out = path.join(TMP, `gap-${name}`, 'run');
-      expect(run(['next', '--out', out, '--plan', plan(`gap-${name}`, text)], ROOT).status).toBe(0);
+      expect(run(['next', '--out', out, '--plan', plan(`gap-${name}`, text), ...ALONE], ROOT).status).toBe(0);
       expect(renders(out).captain, name).not.toContain('Gaps gstack found');
     }
   }, 60_000);
@@ -265,7 +253,7 @@ ${row}
     const search = () => run(['prior-art', 'record', '--out', out, '--kind', 'search', '--ok', '--open-fork', 'push or pull'], ROOT);
     for (let i = 0; i < 3; i++) expect(search().status).toBe(0);
     expect(search().status).toBe(3);
-    expect(run(['next', '--out', out, '--plan', file], ROOT).status).toBe(0);
+    expect(run(['next', '--out', out, '--plan', file, ...ALONE], ROOT).status).toBe(0);
     const { captain } = renders(out);
     expect(captain).toContain('Research stopped at its limit (searches), not because the answer was clear.');
     expect(captain).toContain('Research question still open: push or pull');
@@ -284,11 +272,11 @@ ${row}
   test('a risky plan with a false claim is refused before anything is written, first and on an edit', () => {
     const file = plan('gap-deep', researched(RISKY, table(FALSE_CLAIM)));
     const out = path.join(TMP, 'gap-deep', 'run');
-    const refused = run(['next', '--out', out, '--plan', file], ROOT);
+    const refused = run(['next', '--out', out, '--plan', file, ...ALONE], ROOT);
     expect([refused.status, refused.stderr.includes('(PRIOR_ART_CHECK_FAILED)')], refused.stderr).toEqual([3, true]);
     expect(fs.existsSync(path.join(out, 'run.json'))).toBe(false);
     fs.writeFileSync(file, researched(RISKY, table(HONEST)));
-    expect(run(['next', '--out', out, '--plan', file], ROOT).status).toBe(0);
+    expect(run(['next', '--out', out, '--plan', file, ...ALONE], ROOT).status).toBe(0);
     const before = fs.readFileSync(path.join(out, 'run.json'), 'utf8');
     fs.writeFileSync(file, researched(`${RISKY} Log each purge.`, table(FALSE_CLAIM)));
     const edit = run(['revise', '--out', out, '--plan', file], ROOT);
@@ -297,75 +285,198 @@ ${row}
   }, 60_000);
 });
 
-describe('a named harm that cannot be undone starts one reader', () => {
-  test('one native attempt, on that harm only; its finding is a question and no second reader runs', () => {
-    const out = path.join(TMP, 'harm', 'run');
-    const r = run(['next', '--out', out, '--plan', plan('harm', harmPlan())], ROOT);
-    expect(r.status, r.stderr).toBe(0);
-    expect(attempts(r.stdout)).toHaveLength(1);
-    const prompt = fs.readFileSync(path.join(out, 'harm-native-prompt.md'), 'utf8');
-    expect(prompt).toContain('data lost for good: a wrong cutoff deletes queued jobs nobody can replay');
-    expect(prompt).toContain('Do not review anything else');
-    expect(fs.readdirSync(out).filter(f => /-prompt\.md$/.test(f))).toEqual(['harm-native-prompt.md']);
-    const s = answerHarm(out, [{ id: 'F1', severity: 'High', title: 'The cutoff is compared in local time', fix: 'compare in UTC' }]);
+describe('one model from another family reads the whole plan once', () => {
+  const HIGH = { id: 'x', severity: 'High', title: 'A restarted worker retries a job that already succeeded', file: 'lib/worker.ts', line: 1, fix: 'save the result before the attempt count' };
+  const LOW = { id: 'y', severity: 'Low', title: 'The cap has no test at exactly 30 seconds', fix: 'add that case' };
+  const read = (name: string, findings: object[] = [HIGH, LOW], text = directPlan()) => {
+    const out = path.join(TMP, name, 'run');
+    const file = plan(name, text);
+    const next = run(['next', '--out', out, '--plan', file, '--native-model', AUTHOR], ROOT);
+    expect(next.status, next.stderr).toBe(0);
+    const s = answerRead(out, findings, []);
     expect(s.status, s.stderr).toBe(0);
-    expect(attempts(s.stdout)).toEqual([]);
-    const state = readRun(out);
-    expect([state.status, state.phase_order, state.attempt_counter]).toEqual(['gate_pending', ['harm'], 1]);
+    return { out, file, next, s };
+  };
+
+  // Value: protects=every routine plan gets one read by the settings' top model of another family, whole, with the draft code;
+  //   fails_when=no ATTEMPT, a second one, the author's family named, or part of the plan missing; seam=next -> prompt file
+  test('one attempt, on the whole plan, for the top model of the other family', () => {
+    for (const [author, reader] of [[AUTHOR, 'openai'], ['openai/gpt-6.3-astra', 'anthropic']] as const) {
+      const out = path.join(TMP, `one-${reader}`, 'run');
+      const r = run(['next', '--out', out, '--plan', plan(`one-${reader}`), '--native-model', author], ROOT);
+      expect(r.status, r.stderr).toBe(0);
+      expect(attempts(r.stdout)).toHaveLength(1);
+      expect(attempts(r.stdout)[0]).toContain('phase=plan voice=outside');
+      expect(attempts(r.stdout)[0]).toEndWith(`model=${MODEL_CATALOG.find(m => m.provider === reader && m.tier === 'frontier')!.model}`);
+      const prompt = fs.readFileSync(path.join(out, 'plan-outside-prompt.md'), 'utf8');
+      for (const part of ['base 500 ms, factor 2', 'A fixed delay between tries', 'data lost for good', 'DRAFT CODE']) expect(prompt).toContain(part);
+      expect(fs.readdirSync(out).filter(f => /-prompt\.md$/.test(f))).toEqual(['plan-outside-prompt.md']);
+      expect(run(['next', '--out', out], ROOT).stdout).toContain('(open)');
+      expect(readRun(out).attempt_counter).toBe(1);
+    }
+  }, 60_000);
+
+  // Value: protects=the owner sees who read the plan, what changed for it, and any serious point the author refused, both sides;
+  //   fails_when=a view leaves one out, a second read starts, or an answered point stays a choice; seam=submit -> revise -> renders
+  test('the author answers each point; a fix is reported and a serious one it keeps is the owner’s choice', () => {
+    const second = { ...HIGH, title: 'The queue should be replaced', fix: 'use the shared queue' };
+    const whole = directPlan().replace('\n## Implementation plan', `\n${['ELI5', 'Before → after', 'Why it matters', 'What caused this work', 'Big decisions'].map(h => `## ${h}\n\nRetries slow down.\n`).join('\n')}\n## Implementation plan`);
+    const { out, file, s } = read('answered', [HIGH, second, LOW], whole);
+    expect(s.stdout).toContain('POINT: F1 High: A restarted worker retries a job that already succeeded (lib/worker.ts:1) -> save the result before the attempt count');
+    expect(s.stdout).toContain('ANSWER: before you ask the owner');
+    expect(gateOf(out).items.map((i: any) => [i.kind, i.recommended, i.options[0].changes_plan])).toEqual([['approval', 'a', true], ['approval', 'a', true], ['approval', 'b', undefined]]);
+    fs.writeFileSync(file, answered(whole.replace('jitter 10%.', 'jitter 10%. The result is saved first.'), '- F1: fixed: the result is saved before the count', '- F2: kept: the shared queue drops the order you asked for', '- F3: fixed: that case is tested'));
+    const rev = run(['revise', '--out', out, '--plan', file], ROOT);
+    expect(rev.status, rev.stderr).toBe(0);
+    expect(rev.stdout).not.toContain('POINT:');
+    expect([attempts(rev.stdout), readRun(out).attempt_counter, readRun(out).status]).toEqual([[], 1, 'gate_pending']);
+    const items = gateOf(out).items;
+    expect(items.map((i: any) => i.id)).toEqual(['d1', 'p1']);
+    expect(items[0].options.map((o: any) => [o.text, o.changes_plan])).toEqual([['keep the plan as it is. Its author says: the shared queue drops the order you asked for', false], ['change it, as openai/gpt-6.3-astra says: use the shared queue', true]]);
     for (const [view, text] of Object.entries(renders(out))) {
-      expect(text, view).toContain('No model reviewed this plan as a whole');
-      if (view !== 'captain') expect(text, view).toContain('The cutoff is compared in local time');
-      for (const title of FOUR) expect(text, `${view}: ${title}`).toContain(title);
+      for (const said of ['Another model, openai/gpt-6.3-astra, read this whole plan once and raised 3 points.', 'changed: the result is saved before the count', 'kept as it was: the shared queue drops the order you asked for (your call)', 'No model has read the edits', 'the shared queue drops the order', 'use the shared queue']) expect(text, `${view}: ${said}`).toContain(said);
+    }
+    expect(run(['answer', '--out', out, '--gate-rev', '2', '--reply', 'rec', '--by', 'human'], ROOT).status).toBe(0);
+    expect(readRun(out).status).toBe('complete');
+    const rows = fs.readFileSync(path.join(out, 'findings.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).disposition);
+    expect(rows).toEqual(['fixed', 'rejected', 'fixed']);
+    expect(fs.readFileSync(path.join(out, 'tasks.jsonl'), 'utf8')).toBe('');
+    expect(bin('gstack-artifact', ['validate', path.join(out, 'run.json')]).status).toBe(0);
+  }, 60_000);
+
+  test('the owner can take the reader’s side: the plan is edited and approved with no second read', () => {
+    const { out, file } = read('sides', [HIGH]);
+    const kept = answered(directPlan(), '- F1: kept: retries are safe to repeat');
+    fs.writeFileSync(file, kept);
+    expect(run(['revise', '--out', out, '--plan', file], ROOT).status).toBe(0);
+    const picked = run(['answer', '--out', out, '--gate-rev', '2', '--reply', 'd1b p1b', '--by', 'human'], ROOT);
+    expect(picked.stdout).toContain('APPLY:');
+    fs.writeFileSync(file, kept.replace('jitter 10%.', 'jitter 10%. The result is saved first.'));
+    const done = run(['revise', '--out', out, '--plan', file, '--incorporates', 'd1'], ROOT);
+    expect(done.status, done.stderr).toBe(0);
+    expect([attempts(done.stdout), readRun(out).status, readRun(out).attempt_counter]).toEqual([[], 'complete', 1]);
+  }, 60_000);
+
+  // Value: protects=a serious point cannot disappear: a false or old "fixed" line does not settle it; fails_when=the choice is gone
+  test('"fixed" on an unchanged plan, and a line left from an earlier read, do not settle a point', () => {
+    const { out, file } = read('false-fix', [HIGH]);
+    fs.writeFileSync(file, answered(directPlan(), '- F1: fixed: saved first'));
+    expect(run(['revise', '--out', out, '--plan', file], ROOT).stdout).toContain('POINT: F1');
+    const old = read('stale', [HIGH], answered(directPlan(), '- F1: kept: an answer to another read'));
+    expect(old.s.stdout).toContain('POINT: F1');
+    expect(gateOf(old.out).items[0].title).toContain('found a serious problem');
+  }, 60_000);
+
+  test('no points: the owner is told so and nothing extra is asked', () => {
+    const { out } = read('clean', []);
+    expect(gateOf(out).items.map((i: any) => i.id)).toEqual(['p1']);
+    expect(renders(out).captain).toContain('read this whole plan once and raised no points.');
+  }, 30_000);
+
+  // Value: protects=the author's own model never passes as a second one; fails_when=submit binds it; seam=submit family check
+  test('the author’s own family is refused, and an unnamed author is asked for', () => {
+    const out = path.join(TMP, 'family', 'run');
+    run(['next', '--out', out, '--plan', plan('family')], ROOT);
+    const unnamed = answerRead(out, [], []);
+    expect([unnamed.status, unnamed.stderr.includes('--native-model')]).toEqual([3, true]);
+    const same = answerRead(out, [], ['--native-model', AUTHOR], 'anthropic/claude-fable-5-2');
+    expect([same.status, same.stderr.includes('(MODEL_FAMILY_CONFLICT)')]).toEqual([3, true]);
+    expect(answerRead(out).status).toBe(0);
+  }, 30_000);
+
+  test('a reader that cannot run never blocks: approval goes out and says why', () => {
+    const out = path.join(TMP, 'no-reader', 'run');
+    run(['next', '--out', out, '--plan', plan('no-reader'), '--native-model', AUTHOR], ROOT);
+    const s = run(['submit', '--out', out, '--phase', 'plan', '--voice', 'outside', '--unavailable', 'the provider was down'], ROOT);
+    expect(s.status, s.stderr).toBe(0);
+    expect(readRun(out).status).toBe('gate_pending');
+    expect(gateOf(out).items.map((i: any) => i.id)).toEqual(['p1']);
+    for (const [view, text] of Object.entries(renders(out))) {
+      expect(text, view).toContain('No other model read this plan: the read did not finish (the provider was down).');
+      expect(text, view).not.toMatch(CLAIMS_REVIEW);
     }
     expect(run(['answer', '--out', out, '--gate-rev', '1', '--reply', 'rec', '--by', 'human'], ROOT).status).toBe(0);
-    const edited = plan('harm-2', harmPlan().replace('jitter 10%.', 'jitter 10%. The cutoff is compared in UTC.'));
-    const rev = run(['revise', '--out', out, '--plan', edited, '--incorporates', journal(out).filter(e => e.decision).at(-1)!.decision], ROOT);
-    expect(rev.status, rev.stderr).toBe(0);
-    expect(attempts(rev.stdout)).toEqual([]);
-    expect(readRun(out).attempt_counter).toBe(1);
+    expect(bin('gstack-artifact', ['validate', path.join(out, 'run.json')]).status).toBe(0);
   }, 30_000);
 
-  test('a harm added by an edit starts the reader; taking it out again drops it', () => {
-    const out = path.join(TMP, 'harm-later', 'run');
-    run(['next', '--out', out, '--plan', plan('harm-later')], ROOT);
-    const added = run(['revise', '--out', out, '--plan', plan('harm-later-2', harmPlan())], ROOT);
-    expect(added.stdout).toContain('REVIEW: one reader starts at the next step');
-    expect(attempts(run(['next', '--out', out], ROOT).stdout)).toHaveLength(1);
-    const gone = run(['revise', '--out', out, '--plan', plan('harm-later-3')], ROOT);
-    expect(gone.status, gone.stderr).toBe(0);
-    expect(gone.stdout).toContain('its reader is dropped');
-    const next = run(['next', '--out', out], ROOT);
-    expect(attempts(next.stdout)).toEqual([]);
-    expect(readRun(out).status).toBe('gate_pending');
+  // Value: protects=an accepted change to any section the reader saw finishes the run; fails_when=only an Implementation plan edit counts, or no edit does; seam=answer -> revise --incorporates
+  test('an accepted change outside the Implementation plan settles; an unchanged plan does not', () => {
+    const whole = directPlan().replace('\n## Implementation plan', '\n## Big decisions\n\nRetries are free.\n\n## Implementation plan');
+    const { out, file } = read('outside-plan', [{ ...HIGH, title: 'Retries are not free' }], whole);
+    expect(run(['answer', '--out', out, '--gate-rev', '1', '--reply', 'rec', '--by', 'human'], ROOT).status).toBe(0);
+    const revise = () => run(['revise', '--out', out, '--plan', file, '--incorporates', 'd1'], ROOT);
+    const same = revise();
+    expect([same.status, same.stderr.includes('(PLAN_AMEND_PENDING)')], same.stderr).toEqual([3, true]);
+    fs.writeFileSync(file, whole.replace('Retries are free.', 'Each retry is billed.'));
+    const done = revise();
+    expect(done.status, done.stderr).toBe(0);
+    expect(readRun(out).status).toBe('complete');
+  }, 60_000);
+
+  describe('run does it in one command', () => {
+    const go = async (name: string, reply: (prompt: string) => Response, vars: Record<string, string> = {}, more: string[] = []) => {
+      const seen: any[] = [];
+      const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) { const body = await req.json() as any; seen.push(body); return reply(body.messages[0].content); } });
+      try {
+        const out = path.join(TMP, name, 'run');
+        const p = Bun.spawn(['bun', path.join(ROOT, 'bin', 'gstack-autoplan'), 'run', '--out', out, '--plan', plan(name), '--native-model', AUTHOR, '--runner', 'api', ...more],
+          { cwd: ROOT, env: env({ ...OFF_CAPY, OPENAI_API_KEY: 'sk-test', OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1`, GSTACK_CODEX_MODEL: TOP_OPENAI, GSTACK_STATE_ROOT: path.join(TMP, 'state'), ...vars }), stdout: 'pipe', stderr: 'pipe' });
+        const [stdout, stderr, status] = [await new Response(p.stdout).text(), await new Response(p.stderr).text(), await p.exited];
+        expect(status, stderr).toBe(0);
+        expect(stdout.trimEnd().split('\n').at(-1)).toContain('status=gate_pending');
+        return { out, stdout, seen, said: renders(out).captain };
+      } finally { server.stop(true); }
+    };
+
+    test('reads once, prints the points and stops at the approval step', async () => {
+      const r = await go('run-one', prompt => Response.json({ model: 'gpt-6.3-astra', choices: [{ finish_reason: 'stop', message: { content: `${[...prompt.matchAll(/INPUT: plan [0-9a-f]{64}/g)].at(-1)![0]}\n\nRead.\n\n\`\`\`gstack-findings\n${JSON.stringify(HIGH)}\n\`\`\`\n` } }], usage: { prompt_tokens: 100, completion_tokens: 50 } }));
+      expect(r.seen.map(b => b.model)).toEqual([TOP_OPENAI]);
+      expect(r.stdout).toContain('POINT: F1 High');
+      expect(r.said).toContain('Another model, gpt-6.3-astra, read this whole plan once and raised 1 point.');
+    }, 60_000);
+
+    test('a failed call and a machine with no other model both reach approval and say so', async () => {
+      const failed = await go('run-failed', () => Response.json({ error: { message: 'overloaded' } }, { status: 503 }));
+      expect(failed.seen).toHaveLength(1);
+      expect(failed.said).toContain('No other model read this plan: the read did not finish');
+      const none = await go('run-none', () => new Response(''), { OPENAI_API_KEY: '' });
+      expect(none.seen).toEqual([]);
+      expect(none.said).toContain('No other model read this plan: no model from another family is set up here (OPENAI_API_KEY is not set).');
+      const capped = await go('run-none-capped', () => new Response(''), { OPENAI_API_KEY: '' }, ['--spend-cap', '1']);
+      expect(capped.said).toContain('No other model read this plan: no model from another family is set up here');
+    }, 60_000);
   });
 
-  test('when no reader can run, the owner decides: read it first is recommended, and going ahead finishes the run', () => {
-    const start = (name: string) => {
+  // Value: protects=a run started before this version still finishes after an upgrade; fails_when=next, submit or answer refuses it;
+  //   seam=run.json as 1.114.0.0 wrote it -> next -> approval
+  describe('a run whose older version named one harm', () => {
+    const older = (name: string, change: (state: any) => void) => {
       const out = path.join(TMP, name, 'run');
-      run(['next', '--out', out, '--plan', plan(name, harmPlan())], ROOT);
-      expect(run(['close', '--out', out, '--phase', 'harm', '--deferred', 'no other model here', '--by', 'agent:test'], ROOT).status).toBe(0);
-      run(['next', '--out', out], ROOT);
+      run(['next', '--out', out, '--plan', plan(name), ...ALONE], ROOT);
+      const state = readRun(out);
+      Object.assign(state, { status: 'running', phase_order: ['harm'], required_phases: ['harm'], direct: { read: ['data lost for good: jobs'] }, gstack_version: '1.114.0.0' });
+      delete state.gate_rev;
+      change(state);
+      fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(state));
       return out;
     };
-    const out = start('unread');
-    const item = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8')).items[0];
-    expect([item.kind, item.recommended]).toEqual(['approval', 'b']);
-    expect(item.title).toContain('Nobody read this plan for the harm it names: data lost for good: a wrong cutoff');
-    expect(renders(out).gate).toContain('the one reader for it did not finish');
-    expect(renders(out).brief).toContain('Taking every recommendation reopens up to harm');
-    expect(renders(out).captain).toContain('### Before → after');
-    expect(run(['answer', '--out', out, '--gate-rev', '1', '--reply', 'rec', '--by', 'human'], ROOT).stdout).toContain('REOPENED: harm');
-    expect(attempts(run(['next', '--out', out], ROOT).stdout)).toHaveLength(1);
-    expect(fs.readFileSync(path.join(out, 'harm-native-prompt.md'), 'utf8')).toContain('a wrong cutoff deletes queued jobs');
-    const waived = start('unread-waived');
-    expect(run(['answer', '--out', waived, '--gate-rev', '1', '--reply', 'd1a p1a', '--by', 'human'], ROOT).status).toBe(0);
-    expect(readRun(waived).status).toBe('complete');
-  }, 30_000);
-
-  test('only the four kinds count, and any other kind is refused instead of guessed', () => {
-    for (const kind of HARM_KINDS) expect(readHarms(directPlan(`- Harm (${kind}): it happens`))).toEqual([`${kind}: it happens`]);
-    expect(readHarms(directPlan('The old table is dropped. A backup keeps every row.'))).toEqual([]);
-    expect(() => readHarms(directPlan('- Harm (slow page): it happens'))).toThrow(/is not a harm line/);
+    test('its unfinished reader becomes the one read of the whole plan', () => {
+      const out = older('older-open', state => { state.phases.harm = { snapshot: 'a'.repeat(64), harms: ['data lost for good: jobs'], native: { status: 'running', attempts: [] }, seats: { native: { status: 'running', attempts: [] } } }; });
+      const r = run(['next', '--out', out, '--native-model', AUTHOR], ROOT);
+      expect(r.status, r.stderr).toBe(0);
+      expect(attempts(r.stdout)).toHaveLength(1);
+      expect(readRun(out).phase_order).toEqual(['plan']);
+      expect(answerRead(out, [], []).status).toBe(0);
+      expect(readRun(out).status).toBe('gate_pending');
+    }, 30_000);
+    test('its finished reader is described as what it was, and no other read starts', () => {
+      const out = older('older-closed', state => { state.phases.harm = { snapshot: 'a'.repeat(64), closed_at: '2026-12-23T10:00:00.000Z', native: { status: 'completed', model: 'openai/gpt-6.3-astra', attempts: [] }, seats: { native: { status: 'completed', model: 'openai/gpt-6.3-astra', attempts: [] } } }; });
+      fs.writeFileSync(path.join(out, 'harm-consensus.json'), JSON.stringify({ rows: [], native_only_ids: [], native_only: 0 }));
+      const r = run(['next', '--out', out], ROOT);
+      expect(r.status, r.stderr).toBe(0);
+      expect(attempts(r.stdout)).toEqual([]);
+      expect(renders(out).captain).toContain('No other model read this whole plan. One reader (openai/gpt-6.3-astra) checked only the lasting harm it names, and raised 0 point(s).');
+    }, 30_000);
   });
 });
 
@@ -389,7 +500,7 @@ describe('a named request still starts reviewers', () => {
     expect(readRun(out).direct).toBeUndefined();
     for (const p of prompts) expect(fs.existsSync(path.join(out, p)), p).toBe(true);
     if (name.startsWith('--crossfire 1')) expect(attempts(r.stdout)).toHaveLength(1);
-    expect(run(['classify', '--plan', plan(dir, SMALL_PLAN), ...extra], ROOT).stdout).not.toContain('REVIEW: none');
+    expect(run(['classify', '--plan', plan(dir, SMALL_PLAN), ...extra], ROOT).stdout).not.toMatch(/^REVIEW: /m);
   });
 
   test('--full on Capy keeps every phase', () => {
@@ -482,9 +593,9 @@ describe('next --kind fix: a bug fix needs no plan', () => {
 describe('draft capture edges', () => {
   const isolated = { ...OFF_CAPY, ...GIT_ISOLATED };
   const reader = (name: string, cwd: string, out = path.join(TMP, name, 'run'), base = 'main') => {
-    const r = run(['next', '--base', base, '--out', out, '--plan', plan(name, harmPlan()), '--no-ui'], cwd, isolated);
+    const r = run(['next', '--base', base, '--out', out, '--plan', plan(name), '--no-ui'], cwd, isolated);
     if (r.status !== 0) throw new Error(`${r.stderr}\n${r.stdout}`);
-    return { r, ps: readRun(out).phases.harm, prompt: fs.readFileSync(path.join(out, 'harm-native-prompt.md'), 'utf8') };
+    return { r, ps: readRun(out).phases.plan, prompt: fs.readFileSync(path.join(out, 'plan-outside-prompt.md'), 'utf8') };
   };
 
   test('a run directory inside the checkout is left out of the draft', () => {
