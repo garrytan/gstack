@@ -228,7 +228,7 @@ for `pushed` and `already_pushed`, 3 for a stop, 2 for a usage error. Match
 
 The receipt's `review_loop` object, written from `gstack-review-scope summary
 --since <REVIEW_SINCE>`, is the loop's machine-readable outcome: `passes`
-(Step 9 full passes this ship ran, 1 or 2; up to 3 under `review_scope: diff-plus-blocking` or `all`),
+(how many full Step 9 passes this ship ran; there is no limit),
 `blocking_found` (every blocker the readers found, rows and dispatch ledgers
 both, [review-policy.md](review-policy.md#what-the-receipt-records)), `deferred`
 (blocking findings in unchanged code, kept on the PR and never filed as

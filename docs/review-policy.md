@@ -614,7 +614,7 @@ files (the list above), agent prose, gate paths, executables and binary files.
 
 <a id="preregistrations"></a>
 **Preregistrations are write-ups (R114).** A preregistration that adds no scoring
-or guard code gets the write-up review: one reviewer, one round. Detection is by
+or guard code gets the write-up review: one reviewer. Detection is by
 path, because that is how gstack-evals and harness-evals lay preregistrations out
 (`wiki/plans/<date>-<code>-<slug>-prereg/README.md` with its `.txt`, `.tsv` and
 `.json` beside it, `docs/benchmarks/<id>/prereg-harbor.json`, `lanes/<lane>/prereg.md`)
@@ -1114,7 +1114,7 @@ puts in the receipt:
 
 | Field | Meaning |
 |---|---|
-| `review_loop.passes` | full Step 9 passes this ship ran (normally 1 or 2 across all `review_scope` values; 0 for the [verified citation correction](#citation-correction); historical pre-cap receipts under `diff-plus-blocking` or `all` may record up to 3) |
+| `review_loop.passes` | full Step 9 passes this ship ran, with no limit (0 for the [verified citation correction](#citation-correction)) |
 | `review_loop.blocking_found` | every blocker found (GST-951): the rows' blocking findings (classified, or an unclassified CRITICAL), plus each ledger CRITICAL (as collected or judged) that no row finding from the same reviewer at the same path:line accounts for (each row finding pairs with one per ledger), so an adversarial, outside-voice or not-yet-classified blocker counts and one whose newest classification is below the floor does not. An unreadable ledger, merged file or judged set, or a judged set changed since `judge`, is `REVIEW_SCOPE_LEDGER`, never a count |
 | `review_loop.unrecorded` | blockers found that no row gives a disposition (fixed, deferred, noted, skipped, a gate answer); absent when 0 |
 | `review_loop.open` | blockers a row still holds as `open` at its newest action, gate findings aside (GST-3075), each its ledger id or fingerprint (or `{ id, fingerprint }`); Step 11's `adversarial-review` row counts here like a pass's row but is not itself a Step 9 pass or proof of a round. Only a later row's action clears one, or a [trailer-carrying fix](#what-closes-a-finding) (`cleared_by_trailer`), or a trailerless fix that changed the finding's own line (`cleared_by_review`), each read clean by a later full review (a receipt written before fix-check grants were removed may still hold `cleared_by_grant`), and while any is left with no owner ruling, `gstack-ship-receipt write` refuses with [`RECEIPT_BLOCKER_OPEN`](../crew/docs/troubleshooting.md#receipt-blocker-open); absent when 0 |

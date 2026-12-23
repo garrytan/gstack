@@ -278,7 +278,7 @@ line whose input could not be read says `unavailable (<reason>)` rather than 0.
 gstack-factory-scorecard --repo owner/name --since-days 7 \
   [--crew login,login] [--gate-workflow evals.yml] [--free-workflow free-tests.yml] \
   [--train-prefix train/] [--ready-marker 'READY #\d+|SHIP_RECEIPT:'] [--pass-marker '"passes": (\d+)|passes=(\d+)'] \
-  [--pass-cap 2] [--plumbing-paths <glob,glob>] [--out-dir .context/factory-scorecard] [--now <iso>]
+  [--plumbing-paths <glob,glob>] [--out-dir .context/factory-scorecard] [--now <iso>]
 ```
 
 `--repo` defaults to the origin remote's owner/name on github.com (or
@@ -295,7 +295,7 @@ measured later does not count anything that happened after that week.
 | Merged PRs | `merged_at` in the window, base = default branch; crew by `--crew` logins, else author association OWNER/MEMBER/COLLABORATOR | several merges a day, every day; outside contributions land in the same week |
 | Lead time, created → merged | PR `created_at` to `merged_at`, median and p90 | median under 24h, p90 under 3 days (DORA "elite" change lead time is under a day) |
 | Lead time, READY → merged | first PR comment matching `--ready-marker` at or before `merged_at`; PRs with no such comment are left out and counted | under 2h; every merged PR carries a READY comment |
-| Review passes per PR | the largest count `--pass-marker` captures in the PR body (the ship receipt's `"passes": N` once /gstack-ship writes it) or a PR comment (`passes=N`, `REVIEW_PASSES: N`), median and p90, plus how many PRs reached `--pass-cap` (2 by default, a reporting threshold: the [review policy](../../docs/review-policy.md) never limits rounds) | median 1 pass; few reach it |
+| Review passes per PR | the largest count `--pass-marker` captures in the PR body (the ship receipt's `"passes": N` once /gstack-ship writes it) or a PR comment (`passes=N`, `REVIEW_PASSES: N`), median and p90 | median 1 pass |
 | Gate runs green / red / cancelled | completed runs of the gate workflow (`workflow_dispatch` by default; `--gate-event any`); cost from the run's `report-verdict-a*` artifact (`collector-outcomes.json` `.verdict.costUsd`), else the `**$N** rule/judge cost` or `cost=$N` line of the PR's verdict comment | green on 95%+ of runs, cancelled near 0, cost known for every run |
 | Known gate cost per merged PR | known cost / merged PRs; unknown-cost runs make it a floor | known, stable or falling week over week |
 | Red-train rate | distinct head branches starting with `--train-prefix`, each counted once, since a train's bisect and rebuild run on its own `train/<nonce>` branch; cancelled runs excluded, and a branch with only cancelled runs left out; a train is red when any of its non-cancelled runs did not succeed, even if a later rebuild did; red backstops and screens shown beside it | under 5% (each red train is a bisect plus a rebuild, about two gates) |
@@ -413,7 +413,7 @@ harness on it as of that date, with the workaround the crews use.
 - `tools.pr.create` without `index` or `head` publishes the primary
   checkout's branch, not a worktree's, and targets the configured base, which
   on a project that works off a non-default branch must be passed every time.
-- Capy's per-push automatic review plus `/gstack-ship`'s two review passes double the
+- Capy's per-push automatic review plus `/gstack-ship`'s own review double the
   review time, and a review loop can run five or more cycles on a P0 as each
   push surfaces one new finding. Workaround: run the review voices before the
   first push; on a P0 fix only findings in the P0 path and defer the rest to a
