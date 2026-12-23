@@ -1,0 +1,133 @@
+/**
+ * unlogged-findings: the serious findings a review's own files hold and the branch's review log does not.
+ *
+ * The author writes the review log, so a finding can be left out of it or logged as a small note. This reads each review's folder again: what
+ * `collect` took from the replies, and any saved reply it never took. Each such finding stays open until it is logged as serious, which hands it
+ * to the log's own rules, or its owner rules on it.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { resolveRowFindingsIfDerived } from './branch-review-starts';
+import { isAuthoritativeForChannel } from './lab-provenance';
+import { canonicalRemote } from './remote-identity';
+import { checkReviewedTree, promptHash } from './review-brief-check';
+import { findingBlocks, findingId } from './review-finding-state';
+import { ledgerBlockers, lineLocus, parseReply, rank, readLedger, saysNoFindings, stated, unreadReplies } from './review-ledger';
+import { spawnSync } from './spawn-sync';
+
+type Row = Record<string, any>;
+export interface ReviewFolder { out?: string; ledger?: string; head: string; tree: string; started_at?: string; /** Nobody can tell whether it is this project's. */ unknown?: boolean; superseded_attempts?: ReadonlyArray<{ out?: string; ledger?: string; started_at?: string }> }
+export interface UnloggedFinding { id: string; reported: string }
+interface LoggedFinding { f: Row; head: string; trees: string[]; at: number }
+interface Reported { id: string; locus: string | null; reported: string }
+
+const asObject = (raw: string): Row => { try { const f = JSON.parse(raw); return f && typeof f === 'object' && !Array.isArray(f) ? f : {}; } catch { return {}; } };
+/** `CRITICAL findings: none open`, which reports nothing. */
+const NONE_FOUND = /(?:CRITICAL|P0)\W+(?:(?:findings?|issues?|problems?)\W+)?(?:none|0)(?:\s+(?:open|left|found|remain(?:ing)?))?\W*$/i;
+const bare = (at: string) => at.replace(/^\.\//, '');
+const isFile = (file: string) => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+
+/** Every finding the branch's review logs name, with the code its row was written for. */
+function loggedFindings(logs: readonly string[], cwd: string, stateRoot: string, env: Record<string, string | undefined>): LoggedFinding[] {
+  return [...new Set(logs)].flatMap(file => {
+    let log = '';
+    try { log = fs.readFileSync(file, 'utf8'); } catch { return []; }
+    return log.split('\n').flatMap(line => {
+      const raw = asObject(line);
+      if (!raw.skill || !isAuthoritativeForChannel(raw, env)) return [];
+      const { row } = resolveRowFindingsIfDerived(raw, { stateRoot, cwd });
+      const trees = [row.tree, row.review_binding?.start_wtree].map(t => String(t ?? '').toLowerCase());
+      return (Array.isArray(row.findings) ? row.findings : []).filter(f => f && typeof f === 'object').map(f => ({ f, head: String(row.commit_full ?? '').toLowerCase(), trees, at: Math.max(...[row.timestamp, row.review_binding?.started_at].map(t => Date.parse(t) || 0)) }));
+    });
+  });
+}
+
+/** The replies saved in a review's folder that `collect` never took findings from, leaving out one that says it read other code. A file nothing names as a reply has to say what it read. */
+function uncollectedReplies(dir: string, tree: string, ledger: string): Array<{ reader: string; text: string; answered: boolean }> {
+  const outputs = readLedger(ledger).filter(e => e.event === 'output' && e.review !== false), taken = new Set(outputs.map(e => e.sha256));
+  const manifest = path.join(dir, 'pass-manifest.json'), readers: Row[] = isFile(manifest) ? asObject(fs.readFileSync(manifest, 'utf8')).readers ?? [] : [];
+  const named = new Map(readers.flatMap(r => (typeof r.output === 'string' ? [[path.resolve(r.output), String(r.reader)] as const] : [])));
+  const found = ['', 'out', 'outputs'].flatMap(sub => {
+    try { return fs.readdirSync(path.join(dir, sub)).filter(n => /\.(?:md|txt)$/.test(n)).map(n => path.resolve(dir, sub, n)); } catch { return []; }
+  });
+  const seen = new Set<string>();
+  return [...new Set([...named.keys(), ...found])].filter(isFile).flatMap(file => {
+    const text = fs.readFileSync(file, 'utf8'), sha = promptHash(text), read = checkReviewedTree(text, null).reported.split(' ')[0]!;
+    const isReply = named.has(file) || path.basename(path.dirname(file)) === 'out';
+    if (taken.has(sha) || seen.has(sha) || (read !== tree && !(read === 'none' && isReply))) return [];
+    seen.add(sha);
+    const reader = named.get(file) ?? path.basename(file).replace(/\.\w+$/, '');
+    return [{ reader, text, answered: outputs.some(e => e.reader === reader) }];
+  });
+}
+
+/**
+ * What a reply says blocks. With a count, every finding it lists or only counts. With none, each one it labels critical, whatever else it says. A
+ * count line nobody can read is an open finding too, until the reader has answered again.
+ */
+function blockersIn({ reader, text, answered }: { reader: string; text: string; answered: boolean }): Reported[] {
+  const { findings, verdict } = parseReply(reader, text, true, true), count = verdict?.state === 'valid' ? verdict.declared! : undefined;
+  const found = findings.map((f, i) => ({ f, id: `${reader}#${i + 1}`, says: stated(f.raw)?.blocks, locus: lineLocus(f.raw), reported: f.raw }))
+    .filter(({ f, says }) => says === 'yes' || findingBlocks(asObject(f.raw)) || (count !== 0 && !f.summary && says !== 'no' && (rank(f.label) ?? 0) >= 4 && (count || !NONE_FOUND.test(f.raw))));
+  const lost = verdict?.state === 'malformed' && !answered && !(saysNoFindings(text) && text.split(/REVIEW_VERDICT/i).slice(1).every(t => /^\W+blocking\W*0+(?!\d)/i.test(t)));
+  return lost ? [...found, { id: `${reader}/unread`, locus: null, reported: text }] : found;
+}
+
+function collectedBlockers(ledger: string): Reported[] {
+  const merged = new Map(readLedger(ledger).filter(e => e.event === 'output' && isFile(String(e.merged))).flatMap(e => fs.readFileSync(String(e.merged), 'utf8').split('\n').map(asObject)).map(m => [m.id, String(m.raw ?? '')]));
+  return [...ledgerBlockers(ledger).map(b => ({ id: b.id, locus: b.locus, reported: merged.get(b.id) ?? '' })), ...unreadReplies(readLedger(ledger)).map(r => ({ id: `${r.reader}/unread`, locus: null, reported: r.text }))];
+}
+
+/** Which project a checkout belongs to, however it was cloned: its remote and the port that names, or its own history when it has none. '' when the checkout is gone. */
+const projectOf = (dir: string): string => {
+  const git = (...args: string[]) => (dir && fs.existsSync(dir) ? spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 15_000 }).stdout ?? '' : '').trim(), own = git('rev-parse', '--git-common-dir'), url = git('remote', 'get-url', 'origin');
+  return url ? `${canonicalRemote(url).canonical} ${/^\w+:\/\/[^/]*:(\d+)(?=\/|$)/.exec(url)?.[1] ?? ''}` : own && fs.realpathSync(path.resolve(dir, own));
+};
+
+/**
+ * The reviews that ran only added readers (`pass --audit-only`) beside this branch's own, of code this repository holds: no round records them. When
+ * its checkout is gone or names another remote, it may be another project's, so its findings stay open but none of its text is passed on.
+ */
+const auditFolders = (dirs: readonly string[], cwd: string): ReviewFolder[] => [...new Set(dirs.map(d => path.dirname(d)))].filter(run => fs.existsSync(run)).flatMap(run => fs.readdirSync(run).map(n => path.join(run, n))).flatMap(out => {
+  const manifest = path.join(out, 'pass-manifest.json'), m: Row = isFile(manifest) ? asObject(fs.readFileSync(manifest, 'utf8')) : {}, first = m.next === 'audit' ? m.readers?.[0] : undefined;
+  const [tree = '', ...top] = String(first?.tree ?? '').split(' ');
+  if (!tree || spawnSync('git', ['cat-file', '-e', `${tree}^{tree}`], { cwd, timeout: 15_000 }).status !== 0) return [];
+  return [{ out, tree, head: '', started_at: first.state_at, unknown: projectOf(top.join(' ')) !== projectOf(cwd) }];
+});
+
+/**
+ * The serious findings that no log row lists as serious, each under an id its owner can rule on. A review whose folder is gone holds none.
+ * Reader ids repeat: every run's first is `p1/red-team#1`. So a row's id means the newest review of that name begun before the row was logged.
+ * A row with no reader id names one finding at its place, in a review of the same code.
+ */
+export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonly string[], cwd: string, stateRoot: string, env: Record<string, string | undefined>): UnloggedFinding[] {
+  const dirOf = (p: ReviewFolder) => { const dir = p.out || (p.ledger ? path.dirname(p.ledger) : ''); return dir ? [path.resolve(dir)] : []; };
+  const all = folders.flatMap(p => [...(p.superseded_attempts ?? []).map(a => ({ ...p, ...a })), p]);
+  const byDir = new Map([...auditFolders(all.flatMap(dirOf), cwd), ...all].flatMap(p => dirOf(p).map(dir => [dir, p] as const)));
+  const reviews = [...byDir].map(([dir, p]) => {
+    const pass = path.basename(dir), name = `${path.basename(path.dirname(dir))}/${pass}`, ledger = p.ledger || path.join(dir, 'review-ledger.jsonl');
+    let found: Reported[];
+    try {
+      found = [...(isFile(ledger) ? collectedBlockers(ledger) : []), ...uncollectedReplies(dir, p.tree, ledger).flatMap(blockersIn)];
+    } catch (e) { found = [{ id: 'unreadable', locus: null, reported: `gstack could not read this review's saved files: ${(e as Error).message}` }]; }
+    return { pass, name, dir, unknown: p.unknown, found, head: p.head, tree: p.tree, began: Date.parse(p.started_at ?? '') || 0 };
+  }).sort((a, b) => a.began - b.began);
+  const rows = reviews.some(r => r.found.length) ? loggedFindings(logs, cwd, stateRoot, env) : [], used = new Set<LoggedFinding>();
+  const idOf = ({ f }: LoggedFinding) => String(f.ledger_id || f.id || ''), serious = (r: LoggedFinding) => findingBlocks(r.f);
+  const isOf = (v: typeof reviews[number], r: LoggedFinding) => (!!v.head && r.head === v.head) || r.trees.includes(v.tree);
+  const names = (r: LoggedFinding, v: typeof reviews[number], id: string) => {
+    const same = idOf(r) === `${v.pass}/${id}` ? reviews.filter(o => o.pass === v.pass) : idOf(r) === id ? reviews.filter(o => isOf(o, r) && o.found.some(b => b.id === id)) : [];
+    return same.filter(o => o.began <= r.at).at(-1) === v;
+  };
+  return reviews.flatMap(v => v.found.flatMap(b => {
+    const at = bare(b.locus ?? ''), id = `${at && !v.unknown ? `${at}:` : ''}${v.name}/${b.id}`;
+    let mine = rows.filter(r => names(r, v, b.id));
+    if (!mine.length && at) {
+      const there = rows.filter(r => !used.has(r) && !idOf(r).includes('#') && isOf(v, r) && (`${bare(String(r.f.path ?? r.f.file ?? ''))}:${r.f.line}` === at || bare(String(r.f.fingerprint ?? '')).startsWith(`${at}:`)));
+      mine = [there.find(serious) ?? there.at(-1)].filter(r => !!r);
+      mine.forEach(r => used.add(r));
+    }
+    if (mine.some(serious) || rows.some(r => r.f.fingerprint === id && serious(r))) return [];
+    return [{ id: (mine.length && findingId(mine.at(-1)!.f)) || id, reported: v.unknown ? `gstack cannot tell whether this review read this project; its replies are in ${v.dir}` : b.reported }];
+  }));
+}

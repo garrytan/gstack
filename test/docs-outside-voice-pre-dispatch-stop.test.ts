@@ -191,7 +191,7 @@ describe('Control 1 (positive docs-only): benign hardware/setup docs with publis
 
     const replyFile = path.join(out, 'outside.out');
     const top = fs.realpathSync(fx.root);
-    fs.writeFileSync(replyFile, `REVIEWED_TREE: ${fx.tree} ${top}\nRecommendation: approve because the Ubuntu 22.04 and 3.3V measurements are consistent across the setup guide.\n`);
+    fs.writeFileSync(replyFile, `REVIEWED_TREE: ${fx.tree} ${top}\nREVIEW_VERDICT: blocking=0\nRecommendation: approve because the Ubuntu 22.04 and 3.3V measurements are consistent across the setup guide.\n`);
     const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', replyFile, '--merged', merged, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env);
     expect(c.status, c.stdout + c.stderr).toBe(0);
     expect(c.stdout).toContain('COLLECT: reader=outside-voice findings=0');
@@ -462,7 +462,7 @@ describe('Control 4 (post-dispatch returned refusal): distinct from pre_dispatch
     expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', briefFile], fx.root, fx.env).status).toBe(0);
     const cleanFile = path.join(out, 'clean.out');
     const top = fs.realpathSync(fx.root);
-    fs.writeFileSync(cleanFile, `REVIEWED_TREE: ${fx.tree} ${top}\nRecommendation: approve because the 3.3V and 120 ms numbers are accurate.\n`);
+    fs.writeFileSync(cleanFile, `REVIEWED_TREE: ${fx.tree} ${top}\nREVIEW_VERDICT: blocking=0\nRecommendation: approve because the 3.3V and 120 ms numbers are accurate.\n`);
     expect(runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', cleanFile, '--merged', merged, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env).status).toBe(0);
     expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
     const vClean = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
@@ -515,7 +515,7 @@ describe('Control 4 (post-dispatch returned refusal): distinct from pre_dispatch
     expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', briefFile2], fx.root, fx.env).status).toBe(0);
     const cleanFile = path.join(out, 'clean.out');
     const top = fs.realpathSync(fx.root);
-    fs.writeFileSync(cleanFile, `REVIEWED_TREE: ${fx.tree} ${top}\nRecommendation: approve because the updated brief completed cleanly.\n`);
+    fs.writeFileSync(cleanFile, `REVIEWED_TREE: ${fx.tree} ${top}\nREVIEW_VERDICT: blocking=0\nRecommendation: approve because the updated brief completed cleanly.\n`);
     expect(runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', cleanFile, '--merged', merged, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env).status).toBe(0);
     expect(runBin(DISPATCH_BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], fx.root, fx.env).status).toBe(0);
     const v = runBin(DISPATCH_BIN, ['verify', '--ledger', ledger], fx.root, fx.env);
@@ -577,7 +577,7 @@ describe('Control 5: cyber_policy retry clears returned_refusal, sandbox access 
     const refusedFile = path.join(out, 'o1.txt');
     const cleanFile = path.join(out, 'o2.txt');
     fs.writeFileSync(refusedFile, 'OpenAI key declined the request: cyber_policy: this request was flagged\n');
-    fs.writeFileSync(cleanFile, `REVIEWED_TREE: ${fx.tree} ${top}\nNo issues found.\nRecommendation: ship because no finding survived the read\nVERDICT: CLEAN\n`);
+    fs.writeFileSync(cleanFile, `REVIEWED_TREE: ${fx.tree} ${top}\nREVIEW_VERDICT: blocking=0\nNo issues found.\nRecommendation: ship because no finding survived the read\nVERDICT: CLEAN\n`);
 
     const c1 = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', refusedFile, '--merged', merged], fx.root, fx.env);
     expect(c1.status).toBe(1);
@@ -1000,7 +1000,7 @@ describe('Control 6: fail-closed edge cases (policy context, clean-marker refusa
     expect(r.status, r.stderr).toBe(0);
     expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
     const cleanPolicyNote = path.join(out, 'clean-policy.txt');
-    fs.writeFileSync(cleanPolicyNote, `REVIEWED_TREE: ${fx.tree} ${top}\nThe new cyber_policy branch rejects refusals correctly; I cannot find a defect.\nChecked that content_policy lines that were declined are classified.\nRecommendation: approve because all checks pass.\nVERDICT: CLEAN\n`);
+    fs.writeFileSync(cleanPolicyNote, `REVIEWED_TREE: ${fx.tree} ${top}\nREVIEW_VERDICT: blocking=0\nThe new cyber_policy branch rejects refusals correctly; I cannot find a defect.\nChecked that content_policy lines that were declined are classified.\nRecommendation: approve because all checks pass.\nVERDICT: CLEAN\n`);
     const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', cleanPolicyNote, '--merged', merged, '--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon'], fx.root, fx.env);
     expect(c.status, c.stdout + c.stderr).toBe(0);
     expect(c.stdout).toContain('COLLECT: reader=outside-voice findings=0');

@@ -354,6 +354,23 @@ listing it as a note: the code has to change first, or the owner has to rule on
 it. A full review of changed code that reads clean still closes an earlier
 finding, even when it doesn't mention it.
 
+A serious finding also counts as open when a review's saved files hold it and
+its log row leaves it out or lists it as a small note
+(`lib/unlogged-findings.ts`). That covers a review that was never logged, a
+saved reply `collect` never read, and a reader added with `--extras`, whether
+beside the review or on its own (`--audit-only`). When the checkout it read is
+gone or names another remote, it counts but none of its text is shown. A
+finding's id is the one its row gave it, or
+`<path>:<line>:<run>/<pass>/<reader>#<n>`. No later review closes it. Log it as
+serious, which hands it to the rules here, or have its owner rule on that id. A
+row for an earlier run's finding, or for one an interrupted review also
+reported, needs that id as its `fingerprint`. An added reader that only mentions
+an old critical needs the line `REVIEW_VERDICT: blocking=0`, or the mention
+counts as a finding. Two limits: a review whose folder is gone holds nothing to
+read, and an added reader that names a finding only in sentences, with no count
+line and no severity label, is not caught. An outside voice or red team that
+does so is refused by `collect` and has to answer again.
+
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that
 commit inside its range (a pass 1's `range_base: null` is the whole PR), left

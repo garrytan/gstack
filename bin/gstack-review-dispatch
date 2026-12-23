@@ -1451,6 +1451,10 @@ function main(): number {
         process.stdout.write(`${formatReviewBlockedLine({ kind: 'returned_refusal', role: roleOf(reader), pass: passId, brief_sha: briefSha, next_action: nextAction, reason: r.returnedRefusal.reason })}\n`);
         return EXIT.fail;
       }
+      if (r.unread) {
+        process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} (its REVIEW_VERDICT count is ${r.verdict?.state ?? 'missing'}, and it neither lists a blocking finding nor says NO FINDINGS, so what it found may be only in its sentences: read it, and send the reader its brief again; verify reports this brief NOT_COLLECTED)\n`);
+        return EXIT.fail;
+      }
       if (!r.review) {
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} (no finding and no ${cleanMarkers(reader).map(([m]) => m).join(' or ')} line: a refusal, an empty reply or a reader that never saw the diff is not a review; verify reports this brief NOT_COLLECTED)\n`);
         return EXIT.fail;

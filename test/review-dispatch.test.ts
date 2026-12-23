@@ -232,7 +232,7 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const p = pass(head, wt);
     run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
     const spec = p.w('spec.out', '{"severity":"CRITICAL","path":"a.ts","line":3,"category":"logic","summary":"off by one","specialist":"testing"}\n{"severity":"INFORMATIONAL","path":"a.ts","line":9,"category":"style","summary":"name","specialist":"testing"}\n');
-    const outside = p.w('outside.out', 'Findings:\n1. **High**: retry loop never backs off (q.ts:78)\n2. Low - log line is noisy\nRecommendation: Fix the retry because it DoSes the pool\n');
+    const outside = p.w('outside.out', 'REVIEW_VERDICT: blocking=0\n\nFindings:\n1. **High**: retry loop never backs off (q.ts:78)\n2. Low - log line is noisy\nRecommendation: Fix the retry because it DoSes the pool\n');
     const c1 = run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', spec, '--merged', p.merged], wt);
     const ov = field(run(['render', '--role', 'outside-voice', '--out', p.out, '--diff-base', head], wt).stdout, 'file');
     run(['sent', '--ledger', p.ledger, '--role', 'outside-voice', '--sent', ov]);
@@ -816,13 +816,13 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
     const p = pass(head, wt);
     run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file], wt);
-    const finding = p.w('spec.out', '{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"null deref","specialist":"testing"}\n');
+    const finding = p.w('spec.out', 'REVIEW_VERDICT: blocking=0\n\n{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"null deref","specialist":"testing"}\n');
     expect(run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', finding, '--merged', p.merged], wt).status).toBe(0);
     const second = field(run(['render', '--role', 'outside-voice', '--out', p.out, '--ledger', p.ledger, '--diff-base', head], wt).stdout, 'file');
     run(['sent', '--ledger', p.ledger, '--role', 'outside-voice', '--sent', second], wt);
     const otherMerged = path.join(tmp(), 'other-merged.jsonl');
     const beforeLedger = fs.readFileSync(p.ledger, 'utf8');
-    const secFinding = p.w('sec.out', '{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"missing check","specialist":"security"}\n');
+    const secFinding = p.w('sec.out', 'REVIEW_VERDICT: blocking=0\n\n{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"missing check","specialist":"security"}\n');
     const split = run(['collect', '--ledger', p.ledger, '--role', 'outside-voice', '--output', secFinding, '--merged', otherMerged], wt);
     expect(split.status).toBe(2);
     expect(split.stderr).toContain('judge_merged_not_collected');
@@ -843,8 +843,8 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const second = field(run(['render', '--role', 'outside-voice', '--out', p.out, '--ledger', p.ledger, '--diff-base', head], wt).stdout, 'file');
     run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
     run(['sent', '--ledger', p.ledger, '--role', 'outside-voice', '--sent', second], wt);
-    const out1 = p.w('r1.out', '{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"a","specialist":"testing"}\n');
-    const out2 = p.w('r2.out', '{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"b","specialist":"security"}\n');
+    const out1 = p.w('r1.out', 'REVIEW_VERDICT: blocking=0\n\n{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"a","specialist":"testing"}\n');
+    const out2 = p.w('r2.out', 'REVIEW_VERDICT: blocking=0\n\n{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"b","specialist":"security"}\n');
     followBrief(out1, ROOT);
     followBrief(out2, wt);
     const [mergedA, mergedB] = [path.join(p.out, 'merged-a.jsonl'), path.join(p.out, 'merged-b.jsonl')];
@@ -1062,7 +1062,7 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const flagged = voice(findings);
     flagged.forge({ ids: [], review: false, tree_ok: false });
     flagged.send();
-    expect(flagged.take('Recommendation: approve\n').status).toBe(0);
+    expect(flagged.take('REVIEW_VERDICT: blocking=0\n\nRecommendation: approve\n').status).toBe(0);
     const f = flagged.verify();
     expect([f.status, f.stdout.includes('merged_count_differs=1/0'), f.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
     const wrong = voice(`REVIEWED_TREE: ${'b'.repeat(40)} /elsewhere\n` + findings);
@@ -1070,7 +1070,7 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const w = wrong.verify();
     expect([w.status, /^OUTPUT outside-voice NOT_REVIEWED .*wrong_tree/m.test(w.stdout), w.stdout.includes('merged_count_differs')]).toEqual([1, true, false]);
     wrong.send();
-    expect(wrong.take('Recommendation: approve\n').status).toBe(0);
+    expect(wrong.take('REVIEW_VERDICT: blocking=0\n\nRecommendation: approve\n').status).toBe(0);
     const r = wrong.verify();
     expect([r.status, r.stdout.includes('replaced_by_a_review'), r.stdout.includes('VERIFY: clean briefs=1 outputs=2 voided=1')]).toEqual([0, true, true]);
     const elsewhere = pass();

@@ -125,7 +125,7 @@ test('the second and final factual read checks both docs, the full correction an
   ok('review-dispatch', ...resume);
   expect(snapshot()).toEqual(unsent);
   let pendingChecked = false;
-  last.execute(`CITATION_RESOLVED: ${resolution}\nRecommendation: approve because all timings match the source.\nVERDICT: CLEAN`, undefined, () => {
+  last.execute(`REVIEW_VERDICT: blocking=0\nCITATION_RESOLVED: ${resolution}\nRecommendation: approve because all timings match the source.\nVERDICT: CLEAN`, undefined, () => {
     pendingChecked = true;
     const pending = snapshot();
     expect(run('review-dispatch', ...resume).status).toBe(3);
@@ -162,7 +162,7 @@ test('an unchanged 15-claim guide still requires the final reader to explicitly 
   const { ok, run, request, last, summary } = setup(15);
   expect(ok('review-dispatch', ...last.start, '--', ...request)).toContain('numbers=yes(15)');
   ok('review-dispatch', ...last.stage);
-  last.execute('Recommendation: approve because the guide reads well.\nVERDICT: CLEAN');
+  last.execute('REVIEW_VERDICT: blocking=0\nRecommendation: approve because the guide reads well.\nVERDICT: CLEAN');
   expect(run('review-scope', ...summary).err).toContain('explicit disposition');
 }, 90_000);
 
@@ -217,7 +217,7 @@ test('explicit clearance on the prior revision does not close the blocker on thi
   ok('review-dispatch', ...last.stage);
   const brief = fs.readFileSync(last.brief, 'utf8');
   const resolution = brief.match(/CITATION_RESOLVED: .+$/m)![0].replace(head, from);
-  last.execute(`${resolution}\nRecommendation: approve because the guide reads well.\nVERDICT: CLEAN`);
+  last.execute(`REVIEW_VERDICT: blocking=0\n${resolution}\nRecommendation: approve because the guide reads well.\nVERDICT: CLEAN`);
   expect(run('review-scope', ...summary).err).toContain('did not explicitly resolve');
 }, 90_000);
 

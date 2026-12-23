@@ -72,6 +72,8 @@ export function earlierFindings(cwd: string, env: Env, summary: BranchRoundSumma
   const place = (f: Record<string, any>) => f.path ? `${f.path}${f.line ? `:${f.line}` : ''}` : /^(.+?:\d+)(?::|$)/.exec(String(f.fingerprint ?? ''))?.[1];
   const describe = (id: string, f: Record<string, any> | undefined): EarlierFinding => ({ id, severity: one(f?.severity, 40) || 'CRITICAL', ...(f && place(f) ? { at: place(f) } : {}), reported: (f && said(f)) || 'the review log kept no text for it' });
   return [...open].sort().flatMap(id => {
+    const unlogged = summary.unlogged_findings?.find(f => f.id === id);
+    if (unlogged) return [{ id, severity: 'CRITICAL', reported: one(unlogged.reported, 600) || 'its reader saved no text for it' }];
     if (id !== UNPLACED) {
       const same = logged.filter(f => f.fingerprint === id || f.ledger_id === id || f.id === id || `${f.path ?? '?'}:${f.line ?? ''}:${f.category ?? ''}` === id);
       return [describe(id, same.find(said) ?? same[0])];

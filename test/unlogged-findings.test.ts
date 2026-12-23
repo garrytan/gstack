@@ -1,0 +1,157 @@
+import { afterAll, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { promptHash } from '../lib/review-brief-check';
+import { collect, verify } from '../lib/review-ledger';
+import { unloggedFindings } from '../lib/unlogged-findings';
+
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unlogged-')));
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+/** An empty repository cloned from `origin`, or from nowhere. */
+const checkout = (name: string, origin?: string) => {
+  const dir = path.join(root, name), git = (...args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 20_000 }).stdout.trim();
+  fs.mkdirSync(dir);
+  git('init', '-q');
+  if (origin) git('remote', 'add', 'origin', origin);
+  return { dir, tree: git('write-tree') };
+};
+const { dir: REPO, tree: HELD } = checkout('mine', 'https://git.example.com/example/export.git');
+const [T1, T2] = ['1'.repeat(40), '2'.repeat(40)];
+const PRIVATE = 'sends private rows to everyone';
+const critical = (at: string, what = PRIVATE) => `REVIEW_VERDICT: blocking=1\n\n[CRITICAL] ${at} — ${what}\nBlocks: yes\n`;
+let n = 0, texts = '';
+
+/** A run folder with one review per entry: `red-team` is collected, and `added` is a reader from --extras whose reply is only saved. */
+function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: string; added?: string; audit?: true; top?: string }>, rows: Array<Record<string, unknown>> = [], late?: (dir: string) => void) {
+  const dir = path.join(root, `run${++n}`), log = path.join(dir, 'reviews.jsonl');
+  const folders = reviews.flatMap(({ pass, at = '2026-01-01T00:00:00Z', tree = T1, red, added, audit, top = root }) => {
+    const out = path.join(dir, pass), ledger = path.join(out, 'review-ledger.jsonl'), reply = (name: string, text: string) => {
+      const file = path.join(out, `${name}.md`);
+      fs.writeFileSync(file, `REVIEWED_TREE: ${tree} ${root}\n${text}`);
+      return file;
+    };
+    fs.mkdirSync(out, { recursive: true });
+    if (red !== undefined) {
+      fs.writeFileSync(ledger, `${JSON.stringify({ event: 'rendered', reader: 'red-team', role: 'red-team', sha256: 'x', verdict: 1, tree: `${tree} ${root}` })}\n`);
+      const file = reply('red-team', red);
+      collect(ledger, 'red-team', fs.readFileSync(file, 'utf8'), path.join(out, 'merged.jsonl'), file);
+    }
+    const readers = added === undefined ? [] : [{ reader: 'audit/old', prompt_file: 'x', state: 'collected', tree: `${tree} ${top}`, output: reply('old', added) }];
+    fs.writeFileSync(path.join(out, 'pass-manifest.json'), JSON.stringify({ next: audit ? 'audit' : 'full', readers }));
+    return audit ? [] : [{ out, ledger, head: '', tree, started_at: at }];
+  });
+  late?.(dir);
+  fs.writeFileSync(log, rows.map(r => `${JSON.stringify({ skill: 'review', via: 'ship', tree: T1, timestamp: '2026-01-02T00:00:00Z', ...r })}\n`).join(''));
+  const open = unloggedFindings(folders, [log], REPO, root, {});
+  texts = open.map(f => f.reported).join('\n');
+  return open.map(f => f.id.replace(`run${n}/`, ''));
+}
+const logged = (ledger_id: string, more: Record<string, unknown> = {}) => ({ ledger_id, severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4, category: 'data', fingerprint: 'export.ts:4:data', ...more });
+const low = { severity: 'LOW', action: 'noted', blocking: false };
+
+test('a finding logged as serious is left to the log, by its own id or, with none, by its place', () => {
+  const both = { pass: 'p1', red: critical('export.ts:4'), added: critical('export.ts:9') };
+  expect(run([both])).toEqual(['export.ts:4:p1/red-team#1', 'export.ts:9:p1/audit/old#1']);
+  expect(run([both], [{ findings: [logged('p1/red-team#1'), { severity: 'CRITICAL', action: 'open', path: 'export.ts', line: 9 }] }])).toEqual([]);
+  expect(run([both], [{ findings: [logged('p1/red-team#1')] }, { tree: T2, findings: [logged('p1/audit/old#1', { line: 9, fingerprint: 'export.ts:9:data' })] }])).toEqual([]);
+  expect(run([{ pass: 'p1', red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n', added: 'REVIEW_VERDICT: blocking=0\n\n[CRITICAL] export.ts:4 — fixed now\n' }])).toEqual([]);
+});
+
+test('another reader\'s row for the same line does not stand in for it', () => {
+  expect(run([{ pass: 'p1', red: critical('export.ts:4', 'deletes every row'), added: critical('export.ts:4') }], [{ findings: [logged('p1/red-team#1')] }])).toEqual(['export.ts:4:p1/audit/old#1']);
+});
+
+test('an earlier fix at the same place does not excuse a new finding logged lower', () => {
+  const reviews = [{ pass: 'p1', red: critical('export.ts:4') }, { pass: 'p2', tree: T2, red: critical('export.ts:4') }];
+  const fixed = { findings: [logged('p1/red-team#1')] }, lower = { tree: T2, findings: [logged('p2/red-team#1', low)] };
+  expect(run(reviews, [fixed, lower])).toEqual(['export.ts:4:data']);
+  expect(run(reviews, [fixed, lower, { tree: T2, findings: [logged('p2/red-team#1')] }])).toEqual([]);
+  expect(run([{ pass: 'p1', tree: T2, red: critical('export.ts:4') }], [{ timestamp: '2025-12-31T00:00:00Z', findings: [logged('p1/red-team#1')] }])).toEqual(['export.ts:4:p1/red-team#1']);
+});
+
+test('a serious row for another finding never clears one logged lower under the same fingerprint', () => {
+  const two = `REVIEW_VERDICT: blocking=2\n\n[CRITICAL] export.ts:4 — no sign-in check\nBlocks: yes\n\n[CRITICAL] export.ts:4 — ${PRIVATE}\nBlocks: yes\n`;
+  for (const flip of [false, true]) {
+    const findings = [logged('p1/red-team#1'), logged('p1/red-team#2', low)];
+    expect(run([{ pass: 'p1', red: two }], [{ findings: flip ? findings.reverse() : findings }])).toEqual(['export.ts:4:data']);
+  }
+});
+
+test('two reviews in folders of the same name: a row counts only for the review it was logged after', () => {
+  const other = { ledger_id: 'p1/red-team#1', severity: 'CRITICAL', action: 'fixed', path: 'worker.ts', line: 1, category: 'crash', fingerprint: 'worker.ts:1:crash' };
+  const second = '2026-01-03T00:00:00Z', after = '2026-01-04T00:00:00Z', names = (ids: string[]) => ids.map(id => id.replace(/[^:]*\/(?=[ab]\/p1)/, ''));
+  for (const [tree, line, row] of [[T1, 'worker.ts:1', other], [T2, 'export.ts:4', logged('p1/red-team#1')]] as const) {
+    const reviews = [{ pass: 'a/p1', red: critical('export.ts:4') }, { pass: 'b/p1', at: second, tree, red: critical(line, 'crashes on empty input') }];
+    expect(names(run(reviews, [{ findings: [logged('p1/red-team#1', low)] }, { tree, timestamp: after, findings: [row] }]))).toEqual(['export.ts:4:data']);
+    expect(run(reviews, [{ findings: [logged('p1/red-team#1')] }, { tree, timestamp: after, findings: [row] }])).toEqual([]);
+  }
+  expect(names(run([{ pass: 'a/p1', red: critical('export.ts:4') }, { pass: 'b/p1', at: second }], [{ timestamp: after, findings: [other] }], dir => fs.rmSync(path.join(dir, 'b'), { recursive: true })))).toEqual(['export.ts:4:a/p1/red-team#1']);
+  expect(run([{ pass: 'p1', at: second, red: critical('export.ts:4') }], [{ timestamp: '2026-01-02', review_binding: { started_at: after }, findings: [logged('p1/red-team#1')] }])).toEqual([]);
+  const unplaced = 'REVIEW_VERDICT: blocking=1\n\n[CRITICAL] Sends customer records to every tenant.\nBlocks: yes\n';
+  expect(run([{ pass: 'a/p1', red: unplaced }, { pass: 'b/p1', at: second, tree: T2, red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n' }], [{ findings: [logged('p1/red-team#1')] }])).toEqual([]);
+});
+
+test('a row with no reader id names one finding at its line, not every one', () => {
+  const two = `REVIEW_VERDICT: blocking=2\n\n[CRITICAL] export.ts:4 — deletes files\nBlocks: yes\n\n[CRITICAL] export.ts:4 — ${PRIVATE}\nBlocks: yes\n`, row = { severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4 };
+  expect(run([{ pass: 'p1', added: two }], [{ findings: [row] }])).toEqual(['export.ts:4:p1/audit/old#2']);
+  expect(run([{ pass: 'p1', added: two }], [{ findings: [row, row] }])).toEqual([]);
+});
+
+test('a row logged lower with an empty id still leaves the finding open', () => {
+  expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [{ findings: [logged('p1/red-team#1', { ...low, fingerprint: '' })] }])).toEqual(['p1/red-team#1']);
+});
+
+test('an added reader needs no count or line for a finding it calls critical, and one that ran on its own is read too', () => {
+  for (const said of [`[CRITICAL] The export ${PRIVATE}`, `Severity: Critical\nThe export ${PRIVATE}`, `**P0** The export ${PRIVATE}`, `## Critical\n\n- The export ${PRIVATE}`])
+    expect([said, run([{ pass: 'p1', added: `${said}\n` }])]).toEqual([said, ['p1/audit/old#1']]);
+  expect(run([{ pass: 'p1', added: `REVIEW_VERDICT: blocking=2 at=export.ts:1, export.ts:2\n\n1. ${PRIVATE}\n2. deletes the backups\n` }])).toEqual(['p1/audit/old/unread']);
+  expect(run([{ pass: 'p1', added: '**CRITICAL issue:** No sign-in check on the export route\n' }])).toEqual(['p1/audit/old#1']);
+  expect(run([{ pass: 'p1', added: `## Privacy\n\n[CRITICAL] export.ts:4 — ${PRIVATE}\n\n## Speed\n\nNO FINDINGS\n` }])).toEqual(['export.ts:4:p1/audit/old#1']);
+  expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking=1\n\nCRITICAL issue: no access check at export.ts:4\n' }])).toEqual(['export.ts:4:p1/audit/old#1']);
+  expect(run([{ pass: 'p1', added: 'CRITICAL findings: none open\n' }])).toEqual([]);
+  for (const said of ['- (CRITICAL) export.ts:4', '1. export.ts:4 CRITICAL:', '**Finding 1 (CRITICAL):** export.ts:4', '[F-1] [CRITICAL] export.ts:4 —'])
+    expect([said, run([{ pass: 'p1', added: `## Privacy\n\n${said} ${PRIVATE}\n\n## Speed\n\nNO FINDINGS\n` }])]).toEqual([said, ['export.ts:4:p1/audit/old#1']]);
+  for (const count of ['blocking=2 at=export.ts:1, export.ts:2', 'blocking: 2', 'blocking=0\nREVIEW_VERDICT: blocking=2'])
+    expect([count, run([{ pass: 'p1', added: `REVIEW_VERDICT: ${count}\n\n1. ${PRIVATE}\n\n## Speed\n\nNO FINDINGS\n` }])]).toEqual([count, ['p1/audit/old/unread']]);
+  expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking: 0\n\nNO FINDINGS\n' }])).toEqual([]);
+});
+
+test('a review that ran only added readers counts when it read this project, and passes on no text when nobody can tell', () => {
+  const docs = (tree: string, top: string) => run([{ pass: 'p1', red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n' }, { pass: 'docs', tree, top, audit: true, added: critical('guide.md:8') }]);
+  for (const top of [REPO, checkout('ssh', 'git@git.example.com:example/export.git').dir]) {
+    expect(docs(HELD, top)).toEqual(['guide.md:8:docs/audit/old#1']);
+    expect(texts).toContain(PRIVATE);
+  }
+  expect(docs(T2, REPO)).toEqual([]);
+  for (const top of [path.join(root, 'gone'), ...['https://git.example.com:8443/example/export.git', 'https://git.example.com/someone/export.git', REPO, undefined].map((origin, i) => checkout(`other${i}`, origin).dir)]) {
+    expect(docs(HELD, top)).toEqual(['docs/audit/old#1']);
+    expect(texts).not.toContain(PRIVATE);
+  }
+});
+
+test('files gstack cannot read leave the review open', () => {
+  expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [], dir => fs.writeFileSync(path.join(dir, 'p1', 'merged.jsonl'), 'not json\n'))).toEqual(['p1/unreadable']);
+});
+
+test('a reply that gives its problems only in sentences is no review, now or when an older gstack took it as one', () => {
+  for (const [name, aside] of [['alone', ''], ['confident', 'High confidence.\n\n'], ['minor', 'Low: the name in worker.ts:1 is unclear.\n\n']] as const) {
+    const dir = path.join(root, name), ledger = path.join(dir, 'review-ledger.jsonl'), merged = path.join(dir, 'merged.jsonl'), file = path.join(dir, 'voice.md');
+    const render = { event: 'rendered', reader: 'outside-voice', role: 'outside-voice', sha256: 'x', verdict: 1, tree: `${T1} ${root}` };
+    const text = `REVIEWED_TREE: ${T1} ${root}\nThere are two blocking problems: it ${PRIVATE} and deletes the originals.\n\n${aside}Recommendation: fix it first\n`;
+    fs.mkdirSync(dir);
+    fs.writeFileSync(file, text);
+    const sent = { event: 'sent', reader: 'outside-voice', sha256: 'x', rendered: 'x', match: true };
+    fs.writeFileSync(ledger, `${JSON.stringify(render)}\n${JSON.stringify(sent)}\n`);
+    const r = collect(ledger, 'outside-voice', text, merged, file);
+    expect([name, r.review, r.unread, r.lines]).toEqual([name, false, true, []]);
+    const again = path.join(dir, 'again.md'), clean = `REVIEWED_TREE: ${T1} ${root}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\nRecommendation: ship because it holds\n`;
+    fs.writeFileSync(again, clean);
+    fs.appendFileSync(ledger, `${JSON.stringify(sent)}\n`);
+    collect(ledger, 'outside-voice', clean, merged, again);
+    expect([name, verify(ledger).rows.filter(x => x.kind === 'OUTPUT').map(x => `${x.status} ${x.detail}`)]).toEqual([name, [expect.stringMatching(/^VOIDED /), expect.stringMatching(/^MATCH /)]]);
+    fs.writeFileSync(ledger, `${[render, { event: 'output', reader: 'outside-voice', sha256: promptHash(text), file, merged, ids: [], review: true }].map(e => JSON.stringify(e)).join('\n')}\n`);
+    expect(unloggedFindings([{ out: dir, ledger, head: '', tree: T1 }], [], root, root, {}).map(f => f.id)).toEqual([`${path.basename(root)}/${name}/outside-voice/unread`]);
+  }
+});
