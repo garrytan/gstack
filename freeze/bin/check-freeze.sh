@@ -71,9 +71,16 @@ FREEZE_FILE="$STATE_DIR/freeze-dir.txt"
 # gstack. It binds a session that has none of its own. When any session file
 # may exist and this payload's session_id cannot be read for sure, the edit is
 # blocked, because the boundary may be this session's.
+#
+# A session started from another one is bound by that one's boundary too: its id
+# is inherited in the environment. Started from Codex, the shared boundary binds
+# even beside its own, because freeze-state.sh cannot tell the two tools apart
+# there and writes the shared one. Each of those is checked by running this
+# script again with one argument: `shared`, or the other session's id.
+_FREEZE_ONLY="${1:-}"
 _FREEZE_SESSIONS="$STATE_DIR/freeze-sessions"
 _FREEZE_SESSIONS_SET=0
-if [ -e "$_FREEZE_SESSIONS" ] || [ -L "$_FREEZE_SESSIONS" ]; then
+if [ "$_FREEZE_ONLY" != shared ] && { [ -e "$_FREEZE_SESSIONS" ] || [ -L "$_FREEZE_SESSIONS" ]; }; then
   if [ ! -d "$_FREEZE_SESSIONS" ] || [ ! -r "$_FREEZE_SESSIONS" ] || [ ! -x "$_FREEZE_SESSIONS" ]; then
     _FREEZE_SESSIONS_SET=1
   else
@@ -89,6 +96,8 @@ if [ "$_FREEZE_SESSIONS_SET" = 1 ]; then
     _FREEZE_DECIDED=1
     exit 0
   fi
+  _FREEZE_SELF="$GSTACK_HOOK_SESSION"
+  [ -z "$_FREEZE_ONLY" ] || GSTACK_HOOK_SESSION="$_FREEZE_ONLY"
   _FREEZE_MINE="$_FREEZE_SESSIONS/$GSTACK_HOOK_SESSION.txt"
   if [ -e "$_FREEZE_MINE" ] || [ -L "$_FREEZE_MINE" ] || [ ! -d "$_FREEZE_SESSIONS" ] || [ ! -x "$_FREEZE_SESSIONS" ]; then
     if [ -L "$_FREEZE_MINE" ] || [ ! -f "$_FREEZE_MINE" ] || [ ! -r "$_FREEZE_MINE" ]; then
@@ -99,6 +108,25 @@ if [ "$_FREEZE_SESSIONS_SET" = 1 ]; then
     FREEZE_FILE="$_FREEZE_MINE"
     _FREEZE_OWN=1
   fi
+fi
+
+if [ "$_FREEZE_SESSIONS_SET" = 1 ] && [ -z "$_FREEZE_ONLY" ]; then
+  _FREEZE_ALSO=""
+  if [ "$_FREEZE_OWN" = 1 ] && [ -n "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}" ]; then _FREEZE_ALSO=shared; fi
+  for _f in "${CLAUDE_CODE_SESSION_ID:-}" "${CODEX_SESSION_ID:-}"; do
+    if [ "$_f" != "$_FREEZE_SELF" ] && gstack_hook_session_id_ok "$_f" && { [ -e "$_FREEZE_SESSIONS/$_f.txt" ] || [ -L "$_FREEZE_SESSIONS/$_f.txt" ]; }; then
+      _FREEZE_ALSO="$_FREEZE_ALSO $_f"
+    fi
+  done
+  for _f in $_FREEZE_ALSO; do
+    _FREEZE_OTHER=$(bash "$_HOOK_DIR/check-freeze.sh" "$_f" <<< "$INPUT")
+    [ -n "$_FREEZE_OTHER" ] || exit 1
+    if [ "$_FREEZE_OTHER" != '{}' ]; then
+      _FREEZE_DECIDED=1
+      printf '%s\n' "$_FREEZE_OTHER"
+      exit 0
+    fi
+  done
 fi
 
 # If no boundary applies to this session, allow everything
@@ -443,9 +471,14 @@ else
   _FREEZE_SHOWN="$FILE_PATH_RAW"
   if [ "$FILE_PATH" != "$FILE_PATH_RAW" ]; then _FREEZE_SHOWN="$FILE_PATH_RAW (lands at $FILE_PATH)"; fi
 
+  _FREEZE_REMOVE="run /unfreeze to remove the boundary."
+  if [ -n "$_FREEZE_ONLY" ] && [ "$_FREEZE_ONLY" != shared ]; then
+    _FREEZE_REMOVE="the session that started this one set this boundary: run /unfreeze there, or delete $FREEZE_FILE if that session is gone."
+  fi
+
   # The reason is JSON-encoded by the shared helper. Never interpolate paths
   # into hand-built JSON: a path containing a quote or newline produced
   # malformed JSON here, and the deny silently no-oped.
-  gstack_hook_decision deny "[freeze] Blocked: $TOOL_LABEL $_FREEZE_SHOWN is outside the freeze boundary ($FREEZE_DIR). Only edits within the frozen directory are allowed; run /unfreeze to remove the boundary."
+  gstack_hook_decision deny "[freeze] Blocked: $TOOL_LABEL $_FREEZE_SHOWN is outside the freeze boundary ($FREEZE_DIR). Only edits within the frozen directory are allowed; $_FREEZE_REMOVE"
   _FREEZE_DECIDED=1
 fi

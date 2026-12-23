@@ -189,30 +189,58 @@ describe.skipIf(process.platform === 'win32')('/freeze belongs to one session', 
     expect(HOSTS[1].edit(B, path.join(folderB, 'x'), { PATH: bin })).toBe('allow');
   });
 
-  test('a Codex session started from a frozen session keeps its boundary, and says where it came from', () => {
-    for (const [launcher, inherited] of [[claudeShell, 'CLAUDE_CODE_SESSION_ID'], [codexShell, 'CODEX_SESSION_ID']] as const) {
-      write(['set', folderA], launcher(A));
-      expect(HOSTS[1].edit(B, path.join(folderA, 'x'), { [inherited]: A })).toBe('allow');
-      const refused = HOSTS[1].edit(B, path.join(folderB, 'x'), { [inherited]: A });
-      expect(refused).toMatch(/^deny: .* is outside the freeze boundary/);
-      expect(refused).toContain(`The session that started this one set this boundary: run /unfreeze there, or delete ${own(A)}`);
-      write(['clear'], launcher(A));
-      expect(HOSTS[1].edit(B, path.join(folderB, 'x'), { [inherited]: A })).toBe('allow');
+  for (const { name, edit } of HOSTS) {
+    test(`${name}: a session started from a frozen one keeps that boundary, even with its own set, and says where it came from`, () => {
+      const inner = path.join(folderA, 'inner');
+      fs.mkdirSync(inner);
+      for (const [launcher, inherited] of [[claudeShell, 'CLAUDE_CODE_SESSION_ID'], [codexShell, 'CODEX_SESSION_ID']] as const) {
+        const from = { [inherited]: A };
+        write(['set', folderA], launcher(A));
+        expect(edit(B, path.join(folderA, 'x'), from)).toBe('allow');
+        const refused = edit(B, path.join(folderB, 'x'), from);
+        expect(refused).toMatch(/^deny: .* is outside the freeze boundary/);
+        expect(refused).toMatch(/the session that started this one set this boundary: run \/unfreeze there, or delete /i);
+        expect(refused).toContain(own(A));
+
+        write(['set', folderB], launcher(B));
+        for (const folder of [folderA, folderB]) expect(edit(B, path.join(folder, 'x'), from)).toMatch(/^deny: /);
+        write(['set', inner], launcher(B));
+        expect(edit(B, path.join(inner, 'x'), from)).toBe('allow');
+        expect(edit(B, path.join(folderA, 'x'), from)).toMatch(/^deny: /);
+
+        write(['clear'], launcher(A));
+        write(['clear'], launcher(B));
+        expect(edit(B, path.join(folderB, 'x'), from)).toBe('allow');
+      }
+    });
+  }
+
+  test('/freeze run where one tool was started from the other holds there, beside any boundary of the two sessions', () => {
+    const inner = path.join(folderA, 'inner');
+    fs.mkdirSync(inner);
+    const both = { ...claudeShell(A), ...codexShell(B) };
+    for (const [host, id, inherited, outer] of [
+      [HOSTS[1], B, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: A }, claudeShell(A)],
+      [HOSTS[0], A, { CODEX_THREAD_ID: B, CODEX_SESSION_ID: B }, codexShell(B)],
+    ] as const) {
+      const nested = (file: string) => host.edit(id, file, inherited);
+      for (const earlier of [outer, host.shell(id)]) {
+        write(['set', folderA], earlier);
+        expect(write(['set', inner], both)).toContain('FREEZE_SCOPE=shared');
+        expect(nested(path.join(inner, 'x'))).toBe('allow');
+        expect(nested(path.join(folderA, 'x'))).toMatch(/^deny: .* is outside the freeze boundary/);
+        write(['set', folderB], both);
+        expect(nested(path.join(folderB, 'x'))).toMatch(/^deny: .* is outside the freeze boundary/);
+        write(['clear'], both);
+        expect(nested(path.join(folderA, 'x'))).toBe('allow');
+        write(['clear'], earlier);
+      }
     }
   });
 
-  test('/freeze run in Codex inside a frozen Claude Code session holds there too, beside the outer boundary', () => {
-    const inner = path.join(folderA, 'inner');
-    fs.mkdirSync(inner);
-    write(['set', folderA], claudeShell(A));
-    expect(write(['set', inner], { ...claudeShell(A), ...codexShell(B) })).toContain('FREEZE_SCOPE=shared');
-    const nested = (file: string) => HOSTS[1].edit(B, file, { CLAUDE_CODE_SESSION_ID: A });
-    expect(nested(path.join(inner, 'x'))).toBe('allow');
-    expect(nested(path.join(folderA, 'x'))).toMatch(/^deny: .* is outside the freeze boundary/);
-    write(['set', folderB], { ...claudeShell(A), ...codexShell(B) });
-    expect(nested(path.join(folderB, 'x'))).toMatch(/^deny: .* is outside the freeze boundary/);
-    write(['clear'], { ...claudeShell(A), ...codexShell(B) });
-    expect(nested(path.join(folderA, 'x'))).toBe('allow');
+  test('a session folder that is not a folder refuses the edit in both tools', () => {
+    fs.writeFileSync(sessions(), '');
+    for (const { name, edit } of HOSTS) expect({ name, out: edit(A, path.join(folderA, 'x')) }).toEqual({ name, out: expect.stringMatching(/^deny: \[freeze\] Blocked: /) });
   });
 
   test('the boundary is shared whenever the tool does not name one session', () => {

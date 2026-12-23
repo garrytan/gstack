@@ -300,6 +300,15 @@ function present(file: string, absent: readonly string[] = ['ENOENT', 'ENOTDIR']
   }
 }
 
+function isDirectory(dir: string): boolean {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch (err) {
+    void err;
+    return false;
+  }
+}
+
 /** Whether any session may have a boundary of its own; a folder that cannot be listed counts. */
 function sessionBoundariesSet(sessions: string): boolean {
   if (!present(sessions)) return false;
@@ -314,9 +323,10 @@ function sessionBoundariesSet(sessions: string): boolean {
 type FreezeFile = { file: string; owner: 'session' | 'launcher' | 'shared' };
 
 /**
- * The boundary files that bind this payload's session: its own; else the shared one, which is where /freeze run in a
- * nested session writes, together with those of the session that started it, whose id Codex's hooks inherit in the
- * environment (codex exec run from a frozen Claude Code or Codex session). Any session file and an unreadable session_id is an error, because the boundary may be this session's.
+ * The boundary files that bind this payload's session, all at once: its own, else the shared one; and those of the
+ * session that started it, whose id Codex's hooks inherit in the environment (codex exec run from a frozen Claude Code
+ * or Codex session). Started from Claude Code, the shared one binds even beside its own, because freeze-state.sh
+ * cannot tell the two tools apart there and writes the shared one. Any session file and an unreadable session_id is an error, because the boundary may be this session's.
  */
 function selectFreezeFiles(stateRoot: string, rawInput: string, env: NodeJS.ProcessEnv): { files: FreezeFile[] } | { error: string } {
   const shared: FreezeFile = { file: path.join(stateRoot, 'freeze-dir.txt'), owner: 'shared' };
@@ -331,12 +341,15 @@ function selectFreezeFiles(stateRoot: string, rawInput: string, env: NodeJS.Proc
   if (typeof id !== 'string' || !SESSION_ID.test(id)) {
     return { error: `[freeze] Blocked: cannot tell which session this edit belongs to, and at least one session has a freeze boundary (fail closed). Boundaries are kept in ${sessions}, one file per session.` };
   }
+  if (!isDirectory(sessions)) return { error: `[freeze] Blocked: ${sessions} is not a folder this hook can open, so this session's freeze boundary cannot be read (fail closed).` };
   const fileOf = (session: string) => path.join(sessions, `${session}.txt`);
   const has = (session: string) => present(fileOf(session), ['ENOENT']);
-  if (has(id)) return { files: [{ file: fileOf(id), owner: 'session' }] };
-  const launchers = [env.CLAUDE_CODE_SESSION_ID, env.CODEX_SESSION_ID]
-    .filter((v): v is string => typeof v === 'string' && SESSION_ID.test(v) && has(v));
-  return { files: [...launchers.map((v): FreezeFile => ({ file: fileOf(v), owner: 'launcher' })), shared] };
+  const files: FreezeFile[] = has(id) ? [{ file: fileOf(id), owner: 'session' }] : [];
+  if (files.length === 0 || env.CLAUDECODE || env.CLAUDE_CODE_SESSION_ID) files.push(shared);
+  for (const v of [env.CLAUDE_CODE_SESSION_ID, env.CODEX_SESSION_ID]) {
+    if (typeof v === 'string' && v !== id && SESSION_ID.test(v) && has(v)) files.push({ file: fileOf(v), owner: 'launcher' });
+  }
+  return { files };
 }
 
 function loadFreezeBoundary({ file: freezeFile, owner }: FreezeFile, env: NodeJS.ProcessEnv, isWinHost: boolean): LoadedFreezeBoundary {
