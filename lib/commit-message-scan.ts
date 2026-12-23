@@ -16,8 +16,11 @@ export const isCredential = (f: Finding): boolean => f.tier === 'HIGH' || f.cate
 const PERSON_TRAILER = /^[A-Za-z][A-Za-z-]*-by: /;
 /** Trailers tools write whose name ends in "session" or whose path does, so env.kv reads the rest as that name's secret. */
 const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
-/** What can follow a value on its line and still be a secret: something assigned, joined or quoted that holds a digit. */
-const LATER_VALUE = /(?:[=+|?"'`]|:(?!\/\/))>?\s*(?=\S{8})\S*\d/;
+/**
+ * What can follow a value on its line and still be a secret: a long run assigned or quoted with a digit in it, or any digit joined on
+ * with `+`. The counts keep a very long line from stalling the push.
+ */
+const LATER_VALUE = /(?:[=|?"'`]|:(?!\/\/))>?\s*(?=\S{8})[^\s\d]{0,400}\d|["'`\w$]\s*\+\s*["'`\w$]\D{0,400}\d/;
 
 /**
  * Whether a finding stops the push. A named value without a digit only warns: `auth: centralize logic` and a letters-only password

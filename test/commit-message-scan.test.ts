@@ -104,7 +104,7 @@ describe('what refuses', () => {
     const value = 'hV7q' + 'Zp2Lw9Xt';
     for (const [message, line, id] of [[`Rotate\n\nadmin_password: ${value}`, 3, 'env.kv'], [`token: ${value} for staging`, 1, 'env.kv'], [`auth: rotate ${AWS}`, 1, 'aws.access_key'],
       ...['update config/secret=', 'centralize config/secret=', 'centralize password: ', 'centralize secret=', 'centralize password: documentation secret='].map(rest => [`auth: ${rest}${value}`, 1, 'env.kv'] as const),
-      ...[`API_TOKEN="${letters}" DB_PASSWORD="${value}" bun run x`, `password: "${letters}" + "${value}"`, `password = documentation + "${value}"`, `password: ${letters}"${value}`, `password: "documentation of ${value}"`, `secret: (${letters}),password: ${value}`, `auth: centralize the staging password: ${value}`]
+      ...[`API_TOKEN="${letters}" DB_PASSWORD="${value}" bun run x`, `password: "${letters}" + "${value}"`, `password: "${letters.slice(0, 7)}" + "4" + '92'`, `password = documentation + "${value}"`, `password: ${letters}"${value}`, `password: "documentation of ${value}"`, `secret: (${letters}),password: ${value}`, `auth: centralize the staging password: ${value}`]
         .map(text => [text, 1, 'env.kv'] as const)] as const) {
       const bad = f.commit(message);
       expect([...new Set(named(f.check()))], message.replace(value, '<value>')).toEqual([`${bad} ${line} ${id}`]);
