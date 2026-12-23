@@ -52,7 +52,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Lock in architecture, data flow, diagrams, edge cases, and tests. Forces hidden assumptions into the open. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
-| [`/review`](#review) | helps | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Auto-fixes the obvious ones. Two readers: the Red Team and a model from another family. |
+| [`/review`](#review) | helps | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Fixes what it proves. One reader, plus a red team and a second model when a revert won't undo the harm or you ask. |
 | [`/build-check`](#build-check) | untested | **Build Loop** | Run the repo's checks and the tests `/gstack-ship`'s pre-gate would pick for your change, fix, repeat until green, then hand off to `/gstack-ship`. Never green on an unmapped change. |
 | [`/design-review`](#design-review) | untested | **Designer Who Codes** | Live-site visual audit + fix loop. 80-item audit, then fixes what it finds. Atomic commits, before/after screenshots. |
 | [`/design-shotgun`](#design-shotgun) | untested | **Design Explorer** | Generate multiple AI design variants, open a comparison board in your browser, and iterate until you approve a direction. Taste memory biases toward your preferences. |
@@ -75,7 +75,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/retro`](#retro) | untested | **Eng Manager** | Team-aware weekly retro. Per-person breakdowns, shipping streaks, test health trends, growth opportunities. |
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
 | [`/setup-browser-cookies`](#setup-browser-cookies) | untested | **Session Manager** | Copy selected cookies from Chrome, Chromium, Brave, Edge, Windows-only Opera and Opera GX, or macOS-only Comet and Arc into the fallback browser. Choose your profile and domains; check sign-in separately. Unnecessary on Aside, which already has your sessions. |
-| [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. The agent that writes the plan thinks it through once and brings you one plain-English step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. No model reviews the plan unless it names a harm that can't be undone, or you ask with `--full`. |
+| [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. The agent that writes the plan thinks it through once and brings you one plain-English step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. One top model from another family reads the plan once first; `--full` asks for more reviewers. |
 | [`/plan-devex-review`](../plan-devex-review/SKILL.md) | untested | **DX Reviewer** | Plan-stage DX review. TTHW (time-to-hello-world), magical moments, friction points, persona traces, and error messages scored for the agents that read them ([agent-ready errors](agent-ready-errors.md)). Three modes: Expansion, Polish, Triage. |
 | [`/devex-review`](../devex-review/SKILL.md) | untested | **DX Reviewer (live)** | Live developer experience audit. Walks the actual onboarding flow, measures TTHW, catches the docs lies, and triggers CLI errors the way an agent meets them (no terminal, contained, redacted) through `gstack-error-capture`. |
 | [`/plan-tune`](../plan-tune/SKILL.md) | untested | **Question Tuner** | Self-tune AskUserQuestion sensitivity per question. Mark questions as never-ask, always-ask, or only-for-one-way. |
@@ -313,7 +313,7 @@ Diff reviews use the `review_freshness` grade computed by `gstack-review-read`, 
 
 A captured pass with different start/end content grades STALE, as does a previously verified pass whose fingerprint no longer matches. Missing or reused start receipts, legacy log-only records, incomplete or nonconverged passes, and unresolved findings cannot grade CURRENT; missing evidence grades UNVERIFIED. Ship telemetry is not a review pass. After fixes, run a genuine full re-review with a new start receipt rather than capturing one only to log the result. Completion remains reviewer-reported, not independent proof that a model read the source.
 
-Plan-file reviews retain their existing seven-day freshness handling and optional plan-hash comparison; repository-content rules do not apply to them. A diff review must grade CURRENT before it can clear Eng Review, in addition to the dashboard's existing age and clean-status requirements.
+Plan-file reviews use the commit comparison and an optional plan-hash comparison; repository-content rules do not apply to them. No review record expires because of its age: it goes stale only when the reviewed code or plan changes. A diff review must grade CURRENT before it can clear Eng Review, in addition to the dashboard's clean-status requirement.
 
 ### Plan-to-QA flow
 
@@ -669,15 +669,23 @@ This is a structural audit, not a style nitpick pass. I want the model to look f
 * tests that pass while missing the real failure mode
 * forgotten enum handlers — add a new status or type constant, and `/review` traces it through every switch statement and allowlist in your codebase, not just the files you changed
 
-### Fix-First
+### Fixes
 
-Findings get action, not just listed. Obvious mechanical fixes (dead code, stale comments, N+1 queries) are applied automatically — you see `[AUTO-FIXED] file:line Problem → what was done` for each one. Genuinely ambiguous issues (security, race conditions, design decisions) get surfaced for your call.
+Findings get fixed, not just listed. `/review` proves each blocking finding against the code, makes the smallest fix, and reruns the tests around it. It asks you first when a fix is a design choice or changes behavior you asked for. After any edit it reviews again from the start. Ask for a review only, and it edits nothing.
 
-### Two reviewers
+### The review itself
 
-`/review` and `/gstack-ship` review code with two readers and nothing else. The **Red Team** (`/review` calls it the cross-cutting review) is a subagent that looks for harm the tests would miss: exposed private data or a skipped permission check, lost or damaged data, a bypassed confirmation, unlimited spend, and anything sent or published that can't be taken back. The **outside voice** is a model from another family (Codex from Claude Code, Claude Code from Codex) reading the same diff; when it can't run, the report says so and why. A script, not a reviewer, lists any test, threshold or check the diff loosens.
+The agent running `/review` reads your diff and the code around it against one page: five boundaries it may not cross (read-only while reviewing, no secrets printed, serious findings stay blocking, no self-approval, nothing sent outside), what counts as a blocking finding, and the edge cases to check before reporting clean. It is the only reader when a revert would undo any harm.
 
-There is no checklist pass, specialist panel, edge-case audit or second native reader, and no `--army` or `--deep`. The benchmark notes for `/review --army` in the README and [context-bill.md](context-bill.md) describe the earlier version.
+### Two more readers
+
+Both start on their own when a revert won't undo the harm: data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted, or when the agent isn't sure. You can ask for either or both on any other change, for example "/review, and have a red team and a second model read it too".
+
+The **red team** (the command calls it the cross-cutting review) is a subagent that looks for harm the tests would miss: exposed private data or a skipped permission check, lost or damaged data, a bypassed confirmation, unlimited spend, and anything sent or published that can't be taken back. The **outside voice** is a model from another family (Codex from Claude Code, Claude Code from Codex) reading the same diff; when it can't run, the review says so. A "full" or "deep" review doesn't start either one.
+
+`/gstack-ship` starts no reviewer for a change you can undo: tests, CI and its other checks decide. It runs both of these on the same kinds of change.
+
+There is no checklist, specialist panel, edge-case audit or second native reader, and no `--army` or `--deep`. The benchmark notes for `/review --army` in the README and [context-bill.md](context-bill.md) describe the earlier version.
 
 ### Example
 
@@ -788,13 +796,13 @@ If your project doesn't have a test framework, `/gstack-ship` sets one up — de
 
 ### Coverage audit
 
-Every `/gstack-ship` run builds a code path map from your diff, searches for corresponding tests, and produces an ASCII coverage diagram with quality stars. Gaps get tests auto-generated. Your PR body shows the coverage: `Tests: 42 → 47 (+5 new)`. An unattended `/gstack-ship` ([ship/DRIVER.md](../ship/DRIVER.md)) skips this coverage reader, and with no plan it also skips the plan-completion audit and the exploratory pass below.
+Every `/gstack-ship` run builds a code path map from your diff, searches for corresponding tests, and produces an ASCII coverage diagram with quality stars. Gaps get tests auto-generated. Your PR body shows the coverage: `Tests: 42 → 47 (+5 new)`. An unattended `/gstack-ship` ([ship/DRIVER.md](../ship/DRIVER.md)) skips this coverage reader, and with no plan it also skips the plan-completion audit.
 
-`/review` and `/gstack-ship` also run a bounded exploratory pass on changed behavior and nearby risks, even for a small diff without a plan or web server. Their existing approval and test rules govern any fixes or permanent tests; a blocked probe remains a coverage gap, not a passing QA result.
+With a plan, `/gstack-ship` also runs the checks the plan names. It doesn't explore the product: that is `/qa`'s job.
 
 ### Review gate
 
-`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question; it does not replace or waive the current pre-landing review. Step 9 still runs the gate scan, the Red Team and bounded exploratory QA, with its existing approval and completion gates.
+`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question; it does not replace or waive the current pre-landing review. Step 9 still runs the gate scan, the Red Team and the plan's checks, with its existing approval and completion gates.
 
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
 
@@ -941,12 +949,9 @@ bounded scan and discloses inaccessible history or incomplete coverage. It reads
 raw uncommitted source without running project hooks or filters. It never edits
 code, runs project tests, saves a report, or creates issues or PRs.
 
-`/plan-eng-review` applies the same criteria to the plan and proposed callers.
-`/review` checks the diff and related callers even on tiny changes. These scoped
-checks do not run the history audit. Optional extractions are advisory: `/plan-eng-review`
-asks before adding one to the plan, and `/review` only notes it, without asking or
-editing. They do not block a clean review or reduce its score. Actual defects
-keep their normal fix handling.
+`/plan-eng-review` applies the same criteria to the plan and proposed callers,
+without the history audit. Optional extractions are advisory: it asks before adding
+one to the plan. Actual defects keep their normal fix handling.
 
 ## `/write-skill`
 
@@ -1348,12 +1353,12 @@ English in, diagram out. Describe the diagram (or paste mermaid source) and you 
 
 This turns a request into one plan you can approve from your phone.
 
-The agent writing the plan thinks it through once, as a CEO, an engineer, and a designer or DX lead when those apply. Then it asks you once. No model reviews the plan, and the approval step says so.
+The agent writing the plan thinks it through once, as a CEO, an engineer, and a designer or DX lead when those apply. Then one top model from another family reads the whole plan, once. The agent fixes what it agrees with and asks you once.
 
 ```
 You:   /autoplan
 
-Claude: [reads the code, thinks it through, writes the plan]
+Claude: [reads the code, thinks it through, writes the plan, has another model read it]
 
         Before → after, and why it matters
         Choices: 1. Search box: a) leave it out (recommended)  b) add it
@@ -1361,18 +1366,22 @@ Claude: [reads the code, thinks it through, writes the plan]
         Trade-offs: one more table to keep in sync
         What can't be undone: nothing, the new table can be dropped
         Still uncertain: how many rows old accounts have
-        Review: no model reviewed this plan.
+        Review: another model read the plan once and raised 2 points.
+          - Old accounts have no index: changed, the plan builds it first
+          - Search should skip archived rows: kept as it was, you asked for all rows
 
 You:    1b, go
 
 Claude: [records your answer, builds]
 ```
 
-Nothing is built before you answer. Asking for something different changes the plan and brings you a new step, still with no reviewer.
+Nothing is built before you answer. Asking for something different changes the plan and brings you a new step. No edit starts a second read.
 
-### The one time a model reads the plan
+### The one read by another model
 
-Some mistakes stay done: data lost for good, private data exposed, access widened, or an outside effect such as money spent or a message sent. When a wrong plan could do one of those, the plan names it in one line and one reader checks that harm and nothing else.
+The reader comes from your model settings and never from the family that wrote the plan. It looks for what would change the plan: something you asked for that is missing, a simpler way, a step that won't work, and harm that stays done, such as lost data, exposed private data, money spent or a message sent. A serious point the agent disagrees with becomes one of your choices, with both views.
+
+If no such model is set up, or the call fails, you still get the plan, and the approval step says no other model read it and why. To skip the read, use `--no-outside`, or turn it off for good with `gstack-config set codex_reviews disabled`.
 
 ### When you want more eyes
 
@@ -1648,13 +1657,13 @@ Install Greptile on your GitHub repo at [greptile.com](https://greptile.com) —
 
 The problem with any automated reviewer is triage. Greptile is good, but not every comment is a real issue. Some are false positives. Some flag things you already fixed three commits ago. Without a triage layer, the comments pile up and you start ignoring them — which defeats the purpose.
 
-gstack solves this. `/review` and `/gstack-ship` read your review bots' comments (Greptile, CodeRabbit, Macroscope, or any bot you name), classify each one, and take action:
+gstack solves this. `/gstack-ship` reads your review bots' comments (Greptile, CodeRabbit, Macroscope, or any bot you name), classifies each one, and takes action:
 
 - **Valid issues** get added to the critical findings and fixed before shipping
 - **Already-fixed issues** get an auto-reply acknowledging the catch
 - **False positives** get pushed back — you confirm, and a reply goes out explaining why it's wrong
 
-The result is a two-layer review: Greptile catches things asynchronously on the PR, then `/review` and `/gstack-ship` triage those findings as part of the normal workflow, so every bot comment gets a decision.
+The result is a two-layer review: Greptile catches things asynchronously on the PR, then `/gstack-ship` triages those findings as part of the normal workflow, so every bot comment gets a decision.
 
 ### Learning from history
 

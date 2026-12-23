@@ -102,7 +102,7 @@ export const QM_EDITION = {
     'review-log', 'Step 4.', 'Step 5.8', 'Review Army', 'Outside Voice', 'Decision procedure', 'Aside'],
   /** Template placeholders a kept section may contain; anything else fails generation. */
   dropResolvers: [
-    'LEARNINGS_LOG', 'GBRAIN_SAVE_RESULTS', 'FLAKE_FIX_NUMBER', 'SHARED_LIBS_RUBRIC', 'TEST_COVERAGE_AUDIT_PLAN',
+    'LEARNINGS_LOG', 'GBRAIN_SAVE_RESULTS', 'SHARED_LIBS_RUBRIC', 'TEST_COVERAGE_AUDIT_PLAN',
     'PLAN_REALITY_ROWS', 'CODEX_PLAN_REVIEW', 'CONFIDENCE_CALIBRATION',
   ],
   skills: [] as QmSkill[],
@@ -139,32 +139,16 @@ QM_EDITION.skills.push(
       '## How to review',
       '',
       '1. Read the whole diff, then the unchanged callers of anything it changes. The README, docs, changelog, comments and tests say what the code is meant to do: that is the spec.',
-      '2. Look for bugs with the categories below. Each hit is a candidate, not a finding.',
+      '2. Look for the defects below. Each hit is a candidate, not a finding.',
       '3. Prove each candidate before you report it: name a concrete input or sequence of events and the wrong result it produces against the spec, and confirm it by reading or running the code. Behavior the spec says is intended is not a bug. Drop any candidate you cannot prove, or that turns out to be fine, and leave it out of the reply.',
       '4. Report only proven bugs you would block the merge on, most severe first; usually that is one to three. For each: `file:line`, one line on what breaks and for which input, one line on the fix. No informational, style, naming, test-coverage or "consider" items unless the user asks for them. When the user asks for a specific output format or explicitly asks for both blocking and non-blocking findings, follow their format and severity split, and still prove every finding from the code (or a scratch repro when it can run) before you report it. If nothing blocks the merge, say `No blocking issues found`: that is a complete review.',
     ].join('\n'),
     parts: [
+      { file: 'review/SKILL.md.tmpl', heading: 'Security and authority boundaries (mandatory)', level: 2, replaceText: [['{{SECTION_INDEX:review}}', '']] },
       {
-        file: 'review/checklist.md', heading: 'Review Categories', level: 2,
-        dropBlocks: ['gstack-timing-ok'],
-        replaceText: [
-          ['### Pass 1 — CRITICAL', '### Check first'],
-          ['### Pass 2 — INFORMATIONAL', '### Then check'],
-        ],
-        skipHeadings: [
-          'Gate Integrity', 'Approval Classes and Data Repairs', 'Dead Code & Consistency (version/changelog only — other items handled by maintainability specialist)',
-          'Keyboard-Count Test Loops', 'Distribution & CI/CD Pipeline', 'Repo Conventions & Platform Fit (runs on every PR type)',
-          'Completeness Gaps', 'View/Frontend', 'Async/Sync Mixing (Python-specific)', 'LLM Prompt Issues',
-        ],
-      },
-      {
-        file: 'review/checklist.md', heading: 'Suppressions — DO NOT flag these', level: 2,
-        dropBlocks: ['Eval threshold changes', 'gstack-shortcut'],
-      },
-      { file: 'review/sections/full-workflow.md.tmpl', heading: 'Verification of claims', level: 2 },
-      {
-        file: 'review/SKILL.md.tmpl', heading: 'Important Rules', level: 2,
-        replaceText: [[' (`/gstack-ship`)', '']],
+        file: 'review/SKILL.md.tmpl', heading: 'Step 3: Review it', level: 2,
+        dropBlocks: ['Loosened tests or checks'],
+        replaceText: [['Step 3: Review it', 'What counts as a finding'], ['Read `git diff "$DIFF_BASE"`, untracked files (`git ls-files --others --exclude-standard`), and directly affected callers/guards:\n', '']],
       },
     ],
     firstStep: { command: 'gstack-diff-base <base>', marker: '\\bgstack-diff-base\\b|\\bgit\\s+(diff|merge-base)\\b' },

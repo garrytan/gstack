@@ -3,9 +3,8 @@
  * (docs/review-policy.md#targeted-pass-on-money-gate-auth-and-secret-code; GST-257).
  * A pure function from a collected diff (lib/review-collect.ts: changed paths with
  * their added and deleted lines), gstack-diff-scope's flags and the gate scan to the
- * classes the diff touches. bin/gstack-review-plan prints them and dispatches one
- * `targeted` reader with the matching blocks of review/specialists/targeted.md;
- * gstack-ship-receipt records the pass and gstack-ship-queue reports it.
+ * classes the diff touches. bin/gstack-review-plan prints them; the reader that once
+ * answered them is retired (lib/code-reviewers.ts), and receipts keep their old records.
  *
  * Matching reads added and deleted lines, so removing a cap, a check or a redaction
  * counts. Path and identifier signals are token-bounded: `costume` never names cost.
@@ -20,8 +19,7 @@
 import { spawnSync } from './spawn-sync';
 import { gitDiffPatchId } from './diff-parts';
 import { createHash } from 'node:crypto';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
+import { REVIEW_BOUNDARIES, REVIEW_CRITERIA } from './short-review';
 import { classifyPath, unconsumedData, type ClassInput } from './review-depth';
 import { AGENT_SKILL_PROMPT_PATH, AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, FINANCIAL_WORDS, HTML_SVG_PATH, KEY_NAME, MONEY_LINE, MONEY_LINE_TOKENS, MONEY_PAIRS, MONEY_PATH_TOKENS, MONEY_USD_WORDS, NON_BILLING_REVIEW_FILES, NON_MONEY_LEDGER_QUALIFIERS, PROSE_PATH, REPORTED_COST_WORDS, RESULTS_TREE, SECRET_LINE, SECRET_PATH, SECRET_SCAN, SPEND_PAIRS, SVG_ACTIVE, TOKEN_PATH, TOKEN_SECRET_LINE, TOKEN_SOURCE, USD_COMPARE, matchRisk } from './review-risk';
 
@@ -74,10 +72,9 @@ export function targetedClasses(input: TargetedInput): TargetedResult {
   return { classes, reasons: classes.map(c => why.get(c)!), errors: [], rules: TARGETED_RULES };
 }
 
-/** The static brief every targeted reader gets its blocks from; its sha256 is the `brief` the plan prints and the receipt records. */
-export const TARGETED_BRIEF_FILE = path.join(import.meta.dir, '..', 'review', 'specialists', 'targeted.md');
-export function targetedBriefSha(file = TARGETED_BRIEF_FILE): string {
-  try { return createHash('sha256').update(fs.readFileSync(file)).digest('hex'); } catch { return 'missing'; }
+/** The sha256 of the review text a bounded packet carries (lib/ship-patch.ts); the `brief` the plan prints and old receipts record. */
+export function targetedBriefSha(): string {
+  return createHash('sha256').update(`${REVIEW_BOUNDARIES}\n\n${REVIEW_CRITERIA}`).digest('hex');
 }
 
 /**
@@ -92,12 +89,6 @@ export function targetedPatchId(root: string, mergeBase: string): string {
   return res.ok && res.patchId ? res.patchId : 'none';
 }
 
-/** What a targeted render records: the patch the reader reads and the commit it sits on, which receipt write binds to its product patch. */
-export function targetedRead(root: string, mergeBase: string): { patch_id: string; head: string | null } {
-  const head = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: root, encoding: 'utf8', timeout: 30_000 }).stdout?.trim();
-  return { patch_id: targetedPatchId(root, mergeBase), head: head || null };
-}
-
 /** A class list as printed and recorded: comma-joined, or `none`. */
 export const classList = (classes: readonly string[]) => (classes.length ? classes.join(',') : 'none');
 
@@ -106,13 +97,4 @@ export function parseClassList(text: string): TargetedClass[] | null {
   const names = text.trim() === 'none' ? [] : text.split(',').map(s => s.trim()).filter(Boolean);
   if (names.some(n => !(TARGETED_CLASSES as readonly string[]).includes(n))) return null;
   return TARGETED_CLASSES.filter(c => names.includes(c));
-}
-
-/** The brief a targeted reader gets: review/specialists/targeted.md's preamble plus the `## <class>` block of each class that hit. */
-export function targetedBrief(text: string, classes: readonly TargetedClass[]): string {
-  const parts = text.replace(/\r\n/g, '\n').split(/\n(?=## )/);
-  const blocks = new Map(parts.slice(1).map(b => [/^## (\w+)/.exec(b)?.[1] ?? '', b.trimEnd()]));
-  const missing = classes.filter(c => !blocks.has(c));
-  if (!classes.length || missing.length) throw new Error(`targeted brief: ${classes.length ? `no block for ${missing.join(', ')}` : 'no class to brief'}`);
-  return [parts[0]!.trimEnd(), ...classes.map(c => blocks.get(c)!)].join('\n\n');
 }

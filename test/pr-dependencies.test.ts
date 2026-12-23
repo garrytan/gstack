@@ -186,8 +186,8 @@ describe('safe classification (A1-2)', () => {
 describe('derived dependencies of this checkout', () => {
   test('a bin script a skill template invokes selects that skill\'s cases', () => {
     const consumers = real.e2e.get('bin/gstack-next-version') ?? new Set();
-    expect(consumers.has('review-sql-injection')).toBe(true);
-    expect(real.trace('review-sql-injection', 'bin/gstack-next-version')?.[0]).toBe('review/sections/full-workflow.md.tmpl');
+    expect(consumers.has('ship-docsync-missing-marker')).toBe(true);
+    expect(real.trace('ship-docsync-missing-marker', 'bin/gstack-next-version')?.[0]).toBe('ship/sections/release-prep.md.tmpl');
   });
 
   test('a compiled design source reaches exactly the cases whose closure names the design binary', () => {
@@ -299,9 +299,9 @@ describe('deleted files (paths absent from the head tree)', () => {
   test('a deleted file live code still references selects the referencing files\' dependents', () => {
     const result = pick('bin/gstack-next-version');
     expect(result.mode).toBe('dependents');
-    expect(result.e2e).toContain('review-sql-injection');
+    expect(result.e2e).toContain('ship-docsync-missing-marker');
     expect(result.derivedFiles[0]?.file).toBe('bin/gstack-next-version');
-    expect(real.referencers('bin/gstack-next-version')).toContain('review/sections/full-workflow.md.tmpl');
+    expect(real.referencers('bin/gstack-next-version')).toContain('ship/sections/release-prep.md.tmpl');
   });
 
   test('a file the PR adds is read from the checkout under review, not from the selector\'s own tree (an older install)', () => {

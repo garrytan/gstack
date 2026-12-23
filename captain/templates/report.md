@@ -22,7 +22,7 @@ it (crew/docs/captain.md, No orphaned work)>
 
 ## Needs
 
-<"nothing", or the owner's decisions in the ask format (gstack crew/docs/captain.md): one lettered line each, "A1 to take recommendation">
+<"nothing", or one approval card per decision the owner has to make (gstack capy/skill/gstack/captain.md, The approval card)>
 
 ## Cost
 

@@ -2,7 +2,7 @@
 <!-- Regenerate: bun run gen:skill-docs -->
 # Shared exploratory QA
 
-The **caller** (/qa, /qa-only, /review or /gstack-ship) owns decisions, tests, fixes and publication. Discovery writes only reports/evidence
+The **caller** (/qa or /qa-only) owns decisions, tests, fixes and publication. Discovery writes only reports/evidence
 and owned fixture state; no workflows, framework installs or publication.
 
 ## 0. Preparation gate
@@ -29,7 +29,6 @@ Missing or unreadable assets, prerequisites or permission block affected probes,
 
 Reuse resolved REPORT_DIR; otherwise own a fresh `.gstack/qa-reports` subdirectory.
 Write a **charter** per behavior: contract, risk, entrypoint, isolation, exit condition, source, commands and inputs. Save charters as Markdown in the report.
-
 
 For /qa and /qa-only:
 - Browser Quick: SECONDS=180. Browser Full/Regression: SECONDS=900.

@@ -1,0 +1,2 @@
+### Added
+- **A Captain's archive check now refuses while a step you approved has no owner.** The Captain lists each approved step, going live included, in the reads file for `gstack-archive-check thread`. A step passes when it is closed with evidence, taken by a live thread, or on an open issue of its own whose owner is live and was told, with a date or what starts it. A thread whose pull request merged must also list the step that puts it in use. A reads file with no `steps` list is refused, so use the updated program in `crew/docs/captain.md`.

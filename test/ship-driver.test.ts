@@ -250,7 +250,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
     expect(capy).toContain('Step 14.5 (`step: "14.5"`) and, with a bound plan, Step 8 use `extras`');
     expect(capy).not.toMatch(/9\.2\.1[^.]*`extras`/);
-    expect(flat(read('ship/sections/review-army.md'))).toContain('### Step 9.2.1: Exploratory QA (before Fix-First) Only the parent runs report-only discovery.');
+    expect(flat(read('ship/sections/review-army.md'))).toContain('Step 9.2.1: Run the plan\'s checks (before any fix)');
   });
 
   // Value: protects=a driven /ship dispatches every blocking reader on its rendered brief file unchanged, checks it with `sent`, merges findings only through `collect`, gates judgment with `judge` and verifies the run before the bind; fails_when=the driver lets the model write or trim a brief again or merge findings in prose (round 4b: arm D lost 8 blockers with 75 of 112 briefs paraphrased);
@@ -306,22 +306,14 @@ describe('shape', () => {
     expect(capy).toContain('--mode observe');
   });
 
-  test('ship/DRIVER.md and review/SKILL.md stop voluntary local pre-PR multi-role review loops', () => {
+  test('ship/DRIVER.md stops voluntary local pre-PR multi-role review loops', () => {
     const driverTmpl = read('ship/DRIVER.md.tmpl');
-    const reviewTmpl = read('review/SKILL.md.tmpl');
-    const reviewDoc = read('review/SKILL.md');
     for (const [label, text] of [
       ['ship/DRIVER.md.tmpl', driverTmpl],
       ['ship/DRIVER.md', doc],
     ] as const) {
       expect(text, label).toContain('instead of looping repeated local pre-PR multi-role review passes');
       expect(text, label).toContain('run `/gstack-ship` once against live CI and PR review');
-    }
-    for (const [label, text] of [
-      ['review/SKILL.md.tmpl', reviewTmpl],
-      ['review/SKILL.md', reviewDoc],
-    ] as const) {
-      expect(text, label).toContain('Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.');
     }
   });
 });

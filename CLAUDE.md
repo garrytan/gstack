@@ -120,12 +120,9 @@ SKILL.md files are **generated** from `.tmpl` templates. To update docs:
    `sections/preamble.md` (the shared preamble, rendered by
    `scripts/resolvers/preamble-hoist.ts`; change the preamble resolvers, never that file)
 
-The same `gen:skill-docs` run also writes generated files from `lib/`, including
-`review/design-checklist.md` (from `lib/design-catalog.ts`, through
-`scripts/resolvers/design-checklist.ts`) and `lib/dom-dump.js` (from
-`lib/dom-dump-script.ts`). Edit the catalog or the script, regenerate, and commit
-both; never edit the generated file (`test/design-checklist-sync.test.ts` fails on
-drift). Leave `docs/context-bill.md` alone: each release regenerates it.
+The same `gen:skill-docs` run also writes `lib/dom-dump.js` from
+`lib/dom-dump-script.ts`. Edit the script, regenerate, and commit both; never edit
+the generated file (`test/dom-dump-sync.test.ts` fails on drift). Leave `docs/context-bill.md` alone: each release regenerates it.
 
 Generation uses each host's `defaultModel` (`claude` for most hosts, `gpt`
 for Codex, `gemini` for Antigravity's `agy` and Gemini CLI) unless `--model` is explicit. Codex installs additionally read the

@@ -39,7 +39,7 @@ import { parseUnifiedDiff } from './gate-diff/git';
 import { CARRY_TEST_CODE_GLOBS } from './ship-receipt';
 import { matchesAny } from './ship-policy';
 import { isGatePath } from './review-depth';
-import { TARGETED_BRIEF_FILE, TARGETED_CLASSES, targetedBrief } from './review-targeted';
+import { REVIEW_BOUNDARIES, REVIEW_CRITERIA } from './short-review';
 import { parseConfig, PREGATE_CONFIG_PATH } from './pregate/config';
 import { headPolicyDiff } from './pregate/head-policy';
 import { CHECK_IDS } from './pregate/index';
@@ -299,14 +299,14 @@ export function contextPacket(repoRoot: string, s: PatchSides, paths: readonly s
         fence("The base's change", b, b.split('\n').length > BASE_SECTION_CEILING ? undefined : () => false));
     }
   } finally { base.done(); }
-  if (late.length) parts.push(`## Targeted brief (${TARGETED_CLASSES.join(', ')})\n\n${packetBrief()}\n`);
+  if (late.length) parts.push(`## What to look for\n\n${packetBrief()}\n`);
   const text = parts.join('\n');
   return { text, over: [...over], sha256: createHash('sha256').update(text).digest('hex') };
 }
 
-/** The targeted brief with every class's block, as a bounded packet carries it; receipt write checks a packet holds it. */
+/** The review text a bounded packet carries; receipt write checks a packet holds it. */
 export function packetBrief(): string {
-  return targetedBrief(fs.readFileSync(TARGETED_BRIEF_FILE, 'utf8'), TARGETED_CLASSES);
+  return `${REVIEW_BOUNDARIES}\n\n${REVIEW_CRITERIA}`;
 }
 
 /**

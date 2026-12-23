@@ -1,6 +1,6 @@
 # Digest (<CREW_NAME>) — <date time, timezone>
 
-Rewritten at every controller turn. One line per row, newest first within a section,
+Rewritten at every controller turn. Below Needs you, one line per row, newest first within a section,
 every row with its thread and an age. Codes are the thread codes the host assigns.
 
 ## Needs you
@@ -8,11 +8,10 @@ every row with its thread and an age. Codes are the thread codes the host assign
 <empty when the owner has nothing to do>
 
 <CREW_NAME>
-- A: <thread> hit problem <p>, which happens when <h>. We could fix it in these ways: 1) <x>; 2) <y>; 3) <z>. Recommendation: <x> because <why> (cost: <amount or none>; asked <age> ago). A1 to take recommendation.
-- B: …
+A: <one approval card: gstack capy/skill/gstack/captain.md, The approval card> (asked <age> ago)
+B: …
 
-"do it" takes every recommendation above; a named option ("A2") takes that option instead. The
-ask format is gstack crew/docs/captain.md, The ask format.
+"do it" takes every recommendation above; a named option ("A2") takes that option instead.
 
 ## New
 

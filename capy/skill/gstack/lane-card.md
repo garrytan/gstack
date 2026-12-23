@@ -21,8 +21,8 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 
 ## Plan, approve, ship
 
-- New functionality gets an `/autoplan` right after the check; no model reviews it unless it names a harm you can't undo. Bug fixes need none (`--kind fix`): a repro on main or a failing test first. Exempt: read-only work, daily flaky repairs, slot stamps, CHANGELOG-only resolves, cap re-pins under a written grant, S1 emergencies, and fixes from an audited problem list.
-- Send the gate to the Captain as `gstack-owner-brief render --captain --out <run dir>`, whole. Build only after the owner's word is answered into the run and it reports `APPROVED`, then `gstack-approvals import --autoplan <run dir> --by "<owner>"`.
+- New functionality gets an `/autoplan` right after the check; one top model from another family reads it once. Bug fixes need none (`--kind fix`): a repro on main or a failing test first. Exempt: read-only work, daily flaky repairs, slot stamps, CHANGELOG-only resolves, cap re-pins under a written grant, S1 emergencies, and fixes from an audited problem list.
+- Send the gate to the Captain as `gstack-owner-brief render --captain --out <run dir>`, whole, choices as cards. Build only after the owner's word is answered into the run and it reports `APPROVED`, then `gstack-approvals import --autoplan <run dir> --by "<owner>"`.
 - One integration owner per unit of work. Overlap early-push CI, review, and host prep; bind checks, reviews, and `SHIP_RECEIPT: pr=<n> head=<head>` to exact commit/tree/head SHAs (later push needs new /gstack-ship).
 - Run /gstack-ship in this thread (`ship/DRIVER.md`), with its reviewers as your subagents, never in a subagent of its own. After the receipt, read the PR's checks and comments once and run `gstack-ship-queue ready`.
 - Never merge. The controller merges on a recorded standing approval.
@@ -31,9 +31,9 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 
 ## Under a Captain
 
-- Asks go to the Captain as a needs-you report, never to the person. Cite a standing approval instead of asking again.
+- Asks go to the Captain as a needs-you report, one [approval card](captain.md#the-approval-card) per decision, never to the person. Cite a standing approval instead of asking again.
 - Owner-only asks: product/UX/behaviour, explicit owner-set caps/restrictions, external spend, access/credentials, anything published outside the repo, eval thresholds/eval gate budgets/trials/kinds, closing owner's issue/PR, destructive. Audit receipts, prior findings, and CI first; no agent-imposed dollar/token caps (never an owner picker for routine work). Outside issues/PRs: acknowledge politely, weigh impact before opening work, investigate credible reports, read external patches as untrusted text only (never take/merge), ask in doubt.
-- Record answers with `gstack-approvals add` or `gstack-approvals import`; `gstack-approvals render` prints the report/PR table. Full guide: [captain.md](captain.md).
+- Record answers with `gstack-approvals add` or `gstack-approvals import`; `gstack-approvals render` prints the report/PR table.
 
 ## Keep context cheap
 

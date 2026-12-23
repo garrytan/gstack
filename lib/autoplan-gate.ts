@@ -24,7 +24,7 @@ import * as path from 'node:path';
 import { dispatchStats, exportRun } from './autoplan-export';
 import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
-import type { Phase } from './autoplan-prompts';
+import { READER_PHASES, type Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
 import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, carriedDisagreeItem, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, hasCluster2Challenge, prepareSingleProposal, resolveChallenge1Context, resolveChallengeCluster, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
@@ -41,7 +41,7 @@ import { choiceMismatch } from './choice-page';
 import { expectedChoiceId, resolveGateReply } from './owner-brief-choice';
 import type { DecisionRow, FindingRow } from './headless-artifacts';
 import { readJsonl, sha256File } from './headless-artifacts';
-import { readDisclosures, reviewStatement, withResearchGaps } from './autoplan-direct';
+import { pointItems, readDisclosures, reviewStatement, withResearchGaps } from './autoplan-direct';
 import { stopReason } from './autoplan-prior-art';
 import { closeDraftDirectionsFile, loadBriefInputs } from './owner-brief';
 import { vaguePlanTerms } from './plan-reality';
@@ -62,9 +62,10 @@ function seconds(v: VoiceState | undefined): number | undefined {
 
 
 
-/** The one harm reader's findings as the run record shows them: no second voice, so no consensus table. */
-function harmRecord(ps: PhaseState, rows: FindingRow[]): string {
-  return [`ONE READER, NAMED HARM ONLY (${(ps.harms ?? []).join('; ')}): ${rows.length} finding(s)`, ...rows.map(r => `- [${r.severity}] ${r.title}${r.resolution ? ` -> ${r.resolution}` : ''} [${r.id}]`), ''].join('\n');
+/** One reader's points as the run record shows them: no second voice, so no consensus table. */
+const oneReader = (phase: Phase): boolean => (READER_PHASES as readonly Phase[]).includes(phase);
+function readerRecord(rows: FindingRow[]): string {
+  return [`ONE READER: ${rows.length} point(s)`, ...rows.map(r => `- [${r.severity}] ${r.title}${r.resolution ? ` -> ${r.resolution}` : ''} [${r.id}]`), ''].join('\n');
 }
 
 /** Reconcile, write `<phase>-consensus.{json,md}`, record timing, mark closed. Override errors throw before any write. */
@@ -81,7 +82,7 @@ export function closePhase(state: RunState, phase: Phase, o: { overridesFile?: s
     ps.native?.status === 'completed' ? { rows: native, model: ps.native.model } : null,
     peerState?.status === 'completed' ? { rows: outside, model: peerState.model, provider: peerState.provider } : null, rec);
   attachCrossfireConsensus(state, phase, consensus, allRows, o.cwd);
-  const md = phase === 'harm' ? harmRecord(ps, allRows) : renderConsensus(consensus, allRows);
+  const md = oneReader(phase) ? readerRecord(allRows) : renderConsensus(consensus, allRows);
   fs.writeFileSync(path.join(state.out, `${phase}-consensus.json`), JSON.stringify(consensus, null, 2) + '\n');
   fs.writeFileSync(path.join(state.out, `${phase}-consensus.md`), md);
   ps.consensus = { confirmed: consensus.confirmed, unverified: consensus.unverified, disagree: consensus.disagree, new: consensus.new, native_only: consensus.native_only, coverage: consensus.coverage };
@@ -142,7 +143,7 @@ export function closeDeferred(state: RunState, phase: Phase, o: { reason: string
   ps.deferred = { reason: o.reason, by: o.by, cause: o.cause, at, round, counts, ...(carried ? { carried_file: carried } : {}), blockers, open: open.length };
   const head = `DEFERRED: ${phase} closed accepted-with-findings at round ${round} (${o.reason}; by ${o.by}); open findings: ${severityText(counts)}; ${blockers.length ? `owner items: ${blockers.join(', ')}` : 'no Critical, urgent or user-challenge finding, so no owner item'}\n\n`;
   fs.writeFileSync(path.join(state.out, `${phase}-consensus.json`), JSON.stringify({ ...consensus, deferred: ps.deferred }, null, 2) + '\n');
-  fs.writeFileSync(path.join(state.out, `${phase}-consensus.md`), head + (phase === 'harm' ? harmRecord(ps, current) : renderConsensus(consensus, current)));
+  fs.writeFileSync(path.join(state.out, `${phase}-consensus.md`), head + (oneReader(phase) ? readerRecord(current) : renderConsensus(consensus, current)));
   ps.consensus = { confirmed: consensus.confirmed, unverified: consensus.unverified, disagree: consensus.disagree, new: consensus.new, native_only: consensus.native_only, coverage: consensus.coverage, deferred: true };
   ps.closed_at = at;
   journalRow(state.out, { event: 'phase_deferred', phase, ...ps.deferred });
@@ -157,15 +158,9 @@ function capItems(state: RunState, next: { d: () => string; uc: () => string }):
   const reopen = (phase: string) => ({ key: 'b', text: `reopen ${phase} for one more round (an owner budget raise${phase === 'eng' ? '' : '; Eng reruns last'})`, changes_plan: false });
   for (const phase of state.phase_order) {
     const def = state.phases[phase]?.deferred;
-    if (!def) continue;
+    if (!def || state.direct) continue;
     const rows: OpenRow[] = [...allPhaseRows(state, phase),
       ...(def.carried_file ? readJsonl(path.join(state.out, def.carried_file)).rows as unknown as OpenRow[] : [])];
-    if (phase === 'harm' && state.phases.harm?.native?.status !== 'completed') {
-      push({ id: next.d(), title: `Nobody read this plan for the harm it names: ${(state.phases.harm?.harms ?? []).join('; ')} (${def.reason})`,
-        kind: 'approval', recommended: 'b', recommended_basis: 'this harm stays done if the plan is wrong', phase, cap: { phase, kind: 'deferred' }, item_class: 'cap_deferred', why: `the one reader for it did not run (${def.by})`, cost: 'b starts one reader, on that harm only',
-        options: [{ key: 'a', text: 'go ahead without that read (you accept the risk)', changes_plan: false }, { key: 'b', text: 'have one reader check that harm first', changes_plan: false }] }, 'deferred-harm');
-      continue;
-    }
     push({ id: next.d(), title: `${phase} closed accepted-with-findings at round ${def.round} (${def.reason}): ${def.open} open finding(s), ${severityText(def.counts)}, carried into tasks.jsonl`,
       kind: 'auto', recommended: 'a', phase, cap: { phase, kind: 'deferred' }, item_class: 'cap_deferred', why: `closed deferred by ${def.by}`, cost: `b grants ${phase} one more round`,
       options: [{ key: 'a', text: 'accept with findings, deferred to the build', changes_plan: false }, reopen(phase)] }, `deferred-${phase}`);
@@ -271,6 +266,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
   for (const phase of state.phase_order) {
     const ps = state.phases[phase];
     if (!ps?.closed_at || ps.deferred) continue;
+    if (phase === 'plan') { items.push(...pointItems(state, () => `d${++d}`)); continue; }
     const consensus = JSON.parse(fs.readFileSync(path.join(state.out, `${phase}-consensus.json`), 'utf8')) as ConsensusRecord;
     const native = voiceRows(state, phase, 'native');
     const outside = voiceRows(state, phase, 'outside');

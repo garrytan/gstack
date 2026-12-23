@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { classifyDiff, planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
 import { raisedBy, summarizeReviewLoop } from '../lib/review-scope';
-import { TARGETED_RULES, targetedBrief, targetedBriefSha, targetedClasses, type TargetedClass, type TargetedInput } from '../lib/review-targeted';
+import { TARGETED_RULES, targetedBriefSha, targetedClasses, type TargetedClass, type TargetedInput } from '../lib/review-targeted';
 import { carryReceipt, extractReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { bindShippedReceipt, parseReviewTargeted, receiptTargetedVerdict } from '../lib/ship-receipt-depth';
 import type { ShipReceipt } from '../lib/headless-artifacts';
@@ -76,30 +76,6 @@ describe('targetedClasses: the four classes from added and deleted lines', () =>
 
   test('the classifier and the brief are gate class, so an edit that weakens them gets full review', () => {
     for (const p of ['lib/review-targeted.ts', 'review/specialists/targeted.md']) expect(classifyDiff({ paths: [p], scope: {}, gateTagged: 0 }).class).toBe('gate');
-  });
-});
-
-describe('the targeted brief', () => {
-  const text = fs.readFileSync(path.join(ROOT, 'review/specialists/targeted.md'), 'utf8');
-  // Value: protects=the brief carries Garry's floor and the checklist's uncapped-spend rule word for word; fails_when=the floor is
-  //   paraphrased or the money block cites a line the checklist no longer has; seam=review/specialists/targeted.md
-  test('states the floor verbatim, cites the Forced-CRITICAL spend line the checklist still has, and keeps the specialist schema', () => {
-    expect(text).toContain('CRITICAL is the blocking floor: a finding that would fail a test, break production, lose data or secrets, or open a security hole (injection, authorization gap, secret exposure). Everything else is INFORMATIONAL.');
-    const checklist = fs.readFileSync(path.join(ROOT, 'review/checklist.md'), 'utf8');
-    for (const quote of ['a paid call, retry or loop with no cap', 'CRITICAL on sight']) { expect(text).toContain(quote); expect(checklist).toContain(quote); }
-    expect(text).toContain('Read-only');
-    expect(text).toContain('If no findings: output `NO FINDINGS` and nothing else.');
-    expect(text).toContain('"specialist":"targeted"');
-  });
-  test('targetedBrief keeps the preamble and only the blocks of the classes that hit', () => {
-    const brief = targetedBrief(text, ['money', 'secret']);
-    expect(brief).toContain('CRITICAL is the blocking floor');
-    expect(brief).toContain('## money');
-    expect(brief).toContain('## secret');
-    expect(brief).not.toContain('## gate');
-    expect(brief).not.toContain('## auth');
-    expect(() => targetedBrief(text, [])).toThrow(/no class/);
-    expect(targetedBriefSha()).toBe(createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'review/specialists/targeted.md'))).digest('hex'));
   });
 });
 
