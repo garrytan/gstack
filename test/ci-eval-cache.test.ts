@@ -9,8 +9,8 @@ const paid = workflow('evals.yml');
 const periodic = workflow('evals-periodic.yml');
 
 test('PR runs and diff dispatches select the fast profile; evals_all and scheduled coverage stay full; dispatches stay fresh', () => {
-  // eval:bg:pr dispatches evals_all=false (the PR profile on its diff); every other dispatch runs the full gate census.
-  expect(paid.env.EVALS_PROFILE).toBe("${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.evals_all)) && 'pr' || 'full' }}");
+  // eval:bg:pr dispatches evals_all=false (the PR profile on its diff); a release gate rerun (rerun_from) picks from the full gate, and every other dispatch runs all of it.
+  expect(paid.env.EVALS_PROFILE).toBe("${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.evals_all && inputs.rerun_from == '')) && 'pr' || 'full' }}");
   // Dispatches execute fresh unless they name a PR whose receipts they read read-only; the evals-fresh label opts a PR out.
   expect(paid.env.EVALS_FRESH).toBe("${{ ((github.event_name == 'workflow_dispatch' && inputs.pr_receipts == '') || contains(github.event.pull_request.labels.*.name, 'evals-fresh')) && '1' || '' }}");
   expect(periodic.env).toMatchObject({ EVALS_PROFILE: 'full', EVALS_FRESH: '1', EVALS_CACHE_PURPOSE: 'periodic' });
@@ -105,7 +105,7 @@ test.skipIf(!Bun.which('jq') || !Bun.which('bash'))('comment consumes verified f
   expect(job.permissions).toMatchObject({ 'pull-requests': 'write' });
   expect(JSON.stringify(job.steps)).not.toMatch(/actions\/checkout|setup-bun|bun run|npm |node /);
   const upload = paid.jobs['slices-report'].steps.find((step: any) => step.with?.name === 'report-verdict-a${{ github.run_attempt }}');
-  expect(upload.with.path.trim().split('\n')).toEqual(['/tmp/report.txt', '/tmp/paid-report/tested-sha.txt', '/tmp/paid-report/collector-outcomes.json', '/tmp/paid-report/report-summary.md', '/tmp/paid-report/report-receipts']);
+  expect(upload.with.path.trim().split('\n')).toEqual(['/tmp/report.txt', '/tmp/paid-report/tested-sha.txt', '/tmp/paid-report/manifest.json', '/tmp/paid-report/trial-outcomes.jsonl', '/tmp/paid-report/collector-outcomes.json', '/tmp/paid-report/report-summary.md', '/tmp/paid-report/report-receipts']);
   expect(job.steps.find((step: any) => step.with?.name === 'report-verdict-a${{ github.run_attempt }}').with.path).toBe('/tmp/verdict');
   const root = mkdtempSync(join(tmpdir(), 'ci-comment-'));
   const paidDir = join(root, 'paid-report');
