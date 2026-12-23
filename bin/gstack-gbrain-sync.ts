@@ -501,8 +501,8 @@ export function memoryStageVerdict(
   const failed = Math.max(0, (typeof counts?.failed === "number" ? counts.failed : 0) - parseFailed);
   const unparsed = parseFailed > 0 ? `; ${parseFailed} source file(s) could not be parsed and were skipped` : "";
   const waiting = memLines.find((l) => l.includes("transcript(s) for the next run: Git did not answer"))?.replace(/^.*\[memory-ingest\]\s*/, "");
-  const waits = waiting && waiting !== summary ? `; ${waiting}` : "";
-  if (failed === 0) return { ok: true, ...(waiting ? { warn: true } : {}), summary: summary + waits + unparsed };
+  const waits = waiting ? `; ${waiting}` : "";
+  if (failed === 0) return { ok: true, ...(waiting ? { warn: true } : {}), summary: summary + (waiting === summary ? "" : waits) + unparsed };
   const written = typeof counts?.written === "number" ? counts.written : 0;
   const first = memLines.find((l) => l.includes("[memory-ingest] FAILED "));
   const cause = first ? `; first: ${first.replace(/^.*\[memory-ingest\] FAILED\s*/, "").slice(0, 240)}` : "";

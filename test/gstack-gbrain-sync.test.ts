@@ -1853,7 +1853,9 @@ describe("stage verdicts (#4417, #4418)", () => {
     const left = "left 2 transcript(s) for the next run: Git did not answer for /repo";
     expect(memoryStageVerdict(0, `[memory-ingest] ${left}\n`, { written: 0, failed: 0 })).toEqual({ ok: true, warn: true, summary: left });
     expect(memoryStageVerdict(0, `[memory-ingest] ${left}\n[memory-ingest] done\n`, { written: 3, failed: 0 })).toEqual({ ok: true, warn: true, summary: `done; ${left}` });
-    expect(memoryStageVerdict(0, `[memory-ingest] ${left}\n[memory-ingest] done\n`, { written: 3, failed: 1 }).summary).toContain(`; ${left}`);
+    for (const after of ["", "[memory-ingest] done\n"]) {
+      expect(memoryStageVerdict(0, `[memory-ingest] ${left}\n${after}`, { written: 3, failed: 1 }).summary).toContain(`; ${left}`);
+    }
   });
 
   it("memory: a non-zero exit or a signal is ERR whatever the counts", () => {
