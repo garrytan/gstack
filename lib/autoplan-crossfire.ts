@@ -24,6 +24,7 @@ import { isOfflineEnv } from './default-base';
 import type { FindingRow, Severity } from './headless-artifacts';
 import { contradictory, remedyKey } from './autoplan-reconcile';
 import { modelFamily, type ModelFamily } from './outside-voice-runner';
+import { stripOfferedOutcome } from './autoplan-offered-outcome';
 
 export const SIZE_RISK_CLASSES = ['small_reversible', 'standard', 'large_narrow', 'high_risk_irreversible'] as const;
 export type SizeRiskClass = typeof SIZE_RISK_CLASSES[number];
@@ -330,7 +331,7 @@ export interface SizeRiskResult {
 }
 
 export function classifySizeRisk(inp: SizeRiskInput): SizeRiskResult {
-  const cleanPlan = stripPriorArtSection(stripPlanBoilerplate(inp.planText));
+  const cleanPlan = stripOfferedOutcome(stripPriorArtSection(stripPlanBoilerplate(inp.planText)));
   const riskSignals = new Set<string>(), scaleSignals: string[] = [];
   const files = [...new Set([...extractPlanPaths(cleanPlan), ...(inp.changedFiles ?? [])])];
   const diffStats = inp.diffText ? countDiffLoc(inp.diffText) : { added: 0, removed: 0, changedLines: [] };
