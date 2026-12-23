@@ -2849,7 +2849,9 @@ first. Never force-push.
 <a id="push-git-failed"></a>
 ### `PUSH_GIT_FAILED`
 
-**Meaning.** The dry-run push that reads the remote branch failed, or
+**Meaning.** The remote could not be read (by the dry-run push that finds the
+remote branch, or by `git ls-remote` after the pre-push guards could not read
+the base policy), or
 `git push` failed for a reason other than a rejection: authentication, a
 pre-push hook, the network, or the step budget running out
 ([`--step-timeout` or `step_timeout_s`](../../docs/pregate.md#step-timeout)).
