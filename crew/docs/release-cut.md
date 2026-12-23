@@ -71,7 +71,8 @@ A tag and its release never change. `stable` is a moving pointer: always a
 commit on main's first-parent history, moved only by this workflow, only
 forward, and at most once every 72 hours, except for an important change
 (24 hours, [the daily check](#the-daily-check)) or a verified security or
-regression fix (below).
+regression fix (below). [Who can move stable](#who-can-move-stable) covers how
+GitHub can enforce that.
 
 **Green** means, on that exact commit: the `free-tests` check run succeeded
 (the status main requires), the commit was gated (below), every check run on
@@ -284,6 +285,17 @@ pointing at `stable`, or the publish time of that tag's GitHub Release when it
 is later (a cut that failed to create its release and was finished later is
 dated by that release). Any other tag on that commit is ignored, so a hand-made
 extra tag can neither date the move nor stall later cuts.
+
+**A `stable` without a release tag** was moved by something other than this
+tool, and nothing after the last release went out as one. The cut then counts
+from the newest published release behind `stable`, passing over drafts and tags
+without a release. The floor, the security and regression spans, the daily
+check's triggers, the benchmark hold and the notes all start there, so what
+reached `stable` unreleased is part of the next release. `stable` itself still
+only moves forward from where it is, and an untagged `stable` that sits on the
+candidate is no half-done cut: every floor and check applies to it. The plan says
+`stable <sha> has no release tag; the last release behind it, v<X>, went out at …`.
+
 A cut inside the floor changes nothing and prints, as its first two lines:
 
 ```
@@ -311,14 +323,13 @@ it considers anything newer.
 
 The floor fails closed when it cannot date the move. Three cases are
 `FLOOR_UNKNOWN`, red on every trigger, and only a verified security cut gets
-past them (a regression cut passes a dated floor only). They are a `stable` that no annotated `v<VERSION>` tag dates
-(only this tool moves `stable` and it tags in the same push, so that state means someone
-moved it by hand), a release that cannot be read (a GitHub API error is not
-"no release"), and a `ref` cut while `stable`'s own release is still
-unpublished. A tag dated in the
+past them (a regression cut passes a dated floor only). They are a `stable`
+with no release tag and no published release behind it, a release that cannot be
+read (a GitHub API error is not "no release"), and a `ref` cut while `stable`'s
+own release is still unpublished. A tag dated in the
 future holds the floor from now, not from that date. The floor binds the
-release tool, not a writer pushing `stable` directly; that would take a branch
-ruleset limiting `stable` to the Actions bot.
+release tool, not a writer pushing `stable` directly; a branch rule does
+([below](#who-can-move-stable)).
 
 Breakage that is not a regression of an earlier stable release (a new
 feature that misbehaves, say) waits for the floor; an affected install can
@@ -352,7 +363,8 @@ gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHS
 
 The reason must name a `GHSA-…`, a `CVE-…` or an issue or pull request
 `#<n>`, and the tool checks that it is tied to the commits being released
-(`stable`..`ref`). One of these must hold:
+(`stable`..`ref`, or from the last release when `stable` [has no release
+tag](#the-72-hour-floor)). One of these must hold:
 
 1. a commit message in that span names the same GHSA or CVE;
 2. issue or pull request `#<n>` carries the `security` label and a commit in
@@ -430,6 +442,34 @@ regression cut finishes from its tag's record.
 Unlike a security cut, a regression cut does not pass `FLOOR_UNKNOWN`. The
 floor counts from the regression release, so the next scheduled cut may be
 held.
+
+<a id="who-can-move-stable"></a>
+## Who can move stable
+
+Right before it pushes `stable`, a cut publishes a successful check run named
+`stable-release` on the exact commit it releases. A branch rule on `stable` that
+requires `stable-release` from GitHub Actions then lets the release through and
+refuses a push of any commit without it. The cut makes the check run itself, so
+an urgent release never waits for anything else to publish it. This stops a push
+made by mistake, not someone who writes a workflow that publishes the same check.
+
+- **Only a real cut publishes it,** after every refusal: a dry run, a refused cut
+  and a run that only finishes a release publish nothing. A rule that requires
+  `main-backstop` works too: when only a note records that the commit passed the
+  gate, the cut publishes that check run as well.
+- **If GitHub refuses the push because it has not seen a new check run yet,** the
+  cut waits 5, 15 and 30 seconds and tries again.
+- **It is good for one push.** Once the push is over, the cut renames its check run to
+  `stable-release (released)` or `stable-release (not released)`, neutral, so a
+  release that is [rolled back](#rolling-stable-back) later can't come back through
+  it. A neutral check run never makes a commit red for a later cut.
+- **If the push still fails,** neither the tag nor `stable` has moved. Run the cut
+  again.
+- **If the check run cannot be published,** the log says so and the cut pushes
+  anyway. Without a rule that is a normal release; with one, GitHub refuses it.
+- **Never name a workflow job `stable-release`:** GitHub would file a passing check
+  run with that name on every commit the job runs on
+  (`test/weekly-release-workflow.test.ts` checks this).
 
 <a id="weekly-benchmark"></a>
 ## Weekly benchmark
@@ -605,12 +645,14 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `REFUSED: tag v<X> already names <other sha>` | a version was stamped twice (the tag is on a commit that is not an ancestor of the candidate); needs a look before anything is cut |
 | `REFUSED: v<X> was withdrawn: ...` | `v<X>` is tagged and `stable` is not on it: it was [rolled back](#rolling-stable-back), so land the fix under a new version. A tag someone pushed by hand reads the same |
 | `REFUSED_FLOOR: stable moved to v<X> at <time>, <h> h ago; ...` | inside the 72-hour floor; nothing changed. Exit 1 by hand, 0 on the schedule or a dry run |
+| `REFUSED_FLOOR: stable <sha> has no release tag; the last release behind it, v<X>, went out at <time>, ...` | the same floor, counted from the last release because [no cut tagged this `stable`](#the-72-hour-floor) |
 | `NEXT_ALLOWED: <time> for a hand-run cut; <time> for a scheduled run` | follows every `REFUSED_FLOOR` (and `FLOOR_UNKNOWN`, where it says why there is no time) |
-| `FLOOR_UNKNOWN: ...` | stable's last move cannot be dated (no annotated `v<VERSION>` tag, an unreadable release, or an unpublished release under a `ref` cut); exit 1 on every trigger |
+| `FLOOR_UNKNOWN: ...` | stable's last move cannot be dated (no release tag on it and no published release behind it, an unreadable release, or an unpublished release under a `ref` cut); exit 1 on every trigger |
 | `REFUSED_SECURITY: ...` | `security` without `ref`, or a reason the tool cannot tie to the released commits; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
 | `REFUSED_REGRESSION: ...` | `regression` without `ref` or beside `security`, or a reason without one earlier stable `v<X>` and a regression-labelled `#<n>` in the span; exit 1 on every trigger (the workflow stops `regression` without `ref` before the script runs) |
 | `FLOOR: clear|refused|unknown|none|not applied|bypassed by the security|regression exception (...)` | the floor verdict, in every plan |
 | ``SECURITY: `<reason>` (verified: <evidence>)`` or ``REGRESSION: `<reason>` (verified: <evidence>)``, `RIDING_ALONG: <n> other versions ship with the fix` | an exception cut's plan |
+| `CHECK: stable-release ...` | the check run a cut publishes right before it pushes `stable` ([Who can move stable](#who-can-move-stable)) |
 | `TAG:`, `STABLE:`, `RELEASE:` | what the cut did; a re-run reports each step as already done and finishes a step an earlier run did not reach |
 | `DAILY: cut (important|forced|regular: ...)` | the daily check's trigger and floor; the plan and the cut follow |
 | `DAILY: no-op: ...`, `DAILY: wait: ...` | the daily check found no trigger, or an important change still under its 24-hour floor (`NEXT_ALLOWED:` follows); exit 0 with a notice |
