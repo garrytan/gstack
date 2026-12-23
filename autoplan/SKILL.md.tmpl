@@ -33,14 +33,14 @@ Turn a request, a design doc or a draft plan into one plan the owner can approve
 
 ## Which run this is
 
-- **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, say a bug fix needs no plan, and go fix it, starting with a failing test.
+- **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, say a bug fix needs no plan, and fix it, starting with a failing test.
 - **A person asked for reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`, "have other models review it"): Read `~/.claude/skills/gstack/autoplan/DRIVER.md` and follow "When a person asks for reviewers". For one kind of review, use that skill: `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review` or `/plan-devex-review`.
-- **`SESSION_KIND: unattended`:** Read that file and follow "The default run".
+- **`SESSION_KIND: unattended`:** Read `~/.claude/skills/gstack/autoplan/DRIVER.md` and follow "The default run".
 - **Anything else:** the four steps below. Ask nothing on the way; put each choice in the plan with your pick. Stop early only for a fact the owner alone has.
 
 ## 1. Read
 
-Read the request, any plan file, CLAUDE.md or AGENTS.md, TODOS.md, git history and the code the plan touches. Check every claim about the code against the code. For a new feature, integration or risky change, Read "Research first" in `~/.claude/skills/gstack/autoplan/DRIVER.md`. If a design doc exists, start from it:
+Read the request, any plan file, CLAUDE.md or AGENTS.md, TODOS.md, git history and the code the plan touches. Check every claim about the code against the code. For a new feature, integration or risky change, Read "Research first" in that `DRIVER.md`. If a design doc exists, start from it:
 
 ```bash
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null || true)
@@ -82,7 +82,7 @@ Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<na
 <numbered: each choice, your pick, why>
 
 ## Implementation plan
-<open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted. Then files, steps, failure handling, tests>
+<open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted. then files, steps, failures, tests>
 
 {{AUTOPLAN_DISCLOSURES}}
 
