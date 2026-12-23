@@ -431,4 +431,104 @@ describe('taste-engine: resilience', () => {
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain('Usage');
   });
+
+  test('approved moves damaged profile aside under a .corrupt- name and reports where it went', () => {
+    const pp = profilePath();
+    const dir = path.dirname(pp);
+    fs.mkdirSync(dir, { recursive: true });
+    const damaged = '{"version": 1, "sessions": [{"variant": "old-work"}], "broken": ';
+    fs.writeFileSync(pp, damaged);
+
+    const r = run(['approved', 'v1', '--reason', 'fonts: Geist']);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain('WARN');
+
+    const backups = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.corrupt-'));
+    expect(backups).toHaveLength(1);
+    const backupPath = path.join(dir, backups[0]);
+    expect(fs.readFileSync(backupPath, 'utf-8')).toBe(damaged);
+    expect(r.stderr).toContain(backupPath);
+
+    const p = readProfile();
+    expect(p.version).toBe(1);
+    expect(p.dimensions.fonts.approved[0].value).toBe('Geist');
+    expect(p.sessions).toHaveLength(1);
+  });
+
+  test('rejected and migrate also preserve damaged or non-object profiles aside', () => {
+    const pp = profilePath();
+    const dir = path.dirname(pp);
+    fs.mkdirSync(dir, { recursive: true });
+
+    const damaged1 = '{not valid json';
+    fs.writeFileSync(pp, damaged1);
+    const r1 = run(['rejected', 'v-rej', '--reason', 'colors: neon']);
+    expect(r1.status).toBe(0);
+    const backups1 = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.corrupt-'));
+    expect(backups1).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, backups1[0]), 'utf-8')).toBe(damaged1);
+    expect(r1.stderr).toContain(path.join(dir, backups1[0]));
+
+    // Non-object JSON (array) should also be treated as damaged and preserved, not silently overwritten
+    const damaged2 = '["unexpected-array"]';
+    fs.writeFileSync(pp, damaged2);
+    const r2 = run(['migrate']);
+    expect(r2.status).toBe(0);
+    const backups2 = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.corrupt-'));
+    expect(backups2).toHaveLength(2);
+    const contents = backups2.map(f => fs.readFileSync(path.join(dir, f), 'utf-8')).sort();
+    expect(contents).toEqual([damaged1, damaged2].sort());
+    const newBackup = backups2.find(f => !backups1.includes(f))!;
+    expect(r2.stderr).toContain(path.join(dir, newBackup));
+
+    const p = readProfile();
+    expect(p.version).toBe(1);
+    expect(p.sessions).toEqual([]);
+  });
+
+  test('show on a damaged profile leaves disk untouched', () => {
+    const pp = profilePath();
+    const dir = path.dirname(pp);
+    fs.mkdirSync(dir, { recursive: true });
+    const damaged = '{"version": 1, truncated';
+    fs.writeFileSync(pp, damaged);
+
+    const r = run(['show']);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain('WARN');
+    expect(fs.readFileSync(pp, 'utf-8')).toBe(damaged);
+    const backups = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.corrupt-'));
+    expect(backups).toHaveLength(0);
+  });
+
+  test('aborts before overwriting when moving damaged profile aside fails', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const pp = profilePath();
+    const dir = path.dirname(pp);
+    fs.mkdirSync(dir, { recursive: true });
+    const damaged = '{truncated-profile';
+    fs.writeFileSync(pp, damaged, { mode: 0o600 });
+    fs.chmodSync(dir, 0o500);
+    try {
+      const r = run(['approved', 'v1', '--reason', 'fonts: Geist']);
+      expect(r.status).not.toBe(0);
+      expect(fs.readFileSync(pp, 'utf-8')).toBe(damaged);
+    } finally {
+      fs.chmodSync(dir, 0o700);
+    }
+  });
+
+  test('refuses to overwrite a newer schema version instead of treating it as corrupt', () => {
+    const pp = profilePath();
+    const dir = path.dirname(pp);
+    fs.mkdirSync(dir, { recursive: true });
+    const future = JSON.stringify({ version: 2, future_field: 'keep-me' }, null, 2);
+    fs.writeFileSync(pp, future);
+
+    const r = run(['approved', 'v1', '--reason', 'fonts: Geist']);
+    expect(r.status).not.toBe(0);
+    expect(fs.readFileSync(pp, 'utf-8')).toBe(future);
+    const backups = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.corrupt-'));
+    expect(backups).toHaveLength(0);
+  });
 });
