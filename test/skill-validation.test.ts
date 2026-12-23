@@ -1260,7 +1260,7 @@ describe('Codex skill', () => {
 
     for (const content of [tmplUnion, readSkillUnion('codex')]) {
       expect(content).toContain('PYTHON_CMD=$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)');
-      expect(content).toContain('PYTHONUNBUFFERED=1 "$PYTHON_CMD" -u -c');
+      expect(content).toContain('"$PYTHON_CMD" -I -u -c');
       expect(content).not.toContain('PYTHONUNBUFFERED=1 python3 -u -c');
     }
   });

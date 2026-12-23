@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-clean — reclaim throwaway files in this repository's .gstack folder
  * (#2627): old codex scratch in tmp/, oversized browse logs cut in place, and

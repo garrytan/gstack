@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * Compare two eval runs from the project eval dir (~/.gstack/projects/<slug>/evals;
  * legacy fallback ~/.gstack-dev/evals)

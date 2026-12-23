@@ -408,7 +408,7 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
     try {
       const fakeBrowse = path.join(tmp, 'fake-browse');
       const fakeScript = [
-        '#!/usr/bin/env -S bun --no-env-file --config=/dev/null',
+        '#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null',
         'const args = process.argv.slice(2);',
         'const cmd = args[0];',
         'if (cmd === "newtab") { console.log(JSON.stringify({ tabId: 9 })); process.exit(0); }',
@@ -764,7 +764,7 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
       const fallbackDirLogPath = path.join(tmp, 'fallback-dir.log');
       const fakeBrowse = path.join(tmp, 'fake-browse');
       const fakeScript = [
-        '#!/usr/bin/env -S bun --no-env-file --config=/dev/null',
+        '#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null',
         'const fs = require("node:fs");',
         'const path = require("node:path");',
         'const args = process.argv.slice(2);',

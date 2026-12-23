@@ -6,7 +6,7 @@ const SCRIPT = path.join(import.meta.dir, "..", "bin", "gstack-learnings-search"
 
 describe("gstack-learnings-search injection prevention", () => {
   const script = readFileSync(SCRIPT, "utf-8");
-  const bunBlockAt = script.indexOf('bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "');
+  const bunBlockAt = script.indexOf('bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "');
 
   test("the bun -e block the checks below read is present", () => {
     expect(bunBlockAt).toBeGreaterThanOrEqual(0);

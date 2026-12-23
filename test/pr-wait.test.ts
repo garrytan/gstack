@@ -443,7 +443,7 @@ describe('arguments and the gh layer', () => {
     const result = spawnSync(join(ROOT, 'bin', 'gstack-pr-wait'), ['--help'], { encoding: 'utf8', cwd: ROOT, timeout: 30_000 });
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('gstack-config set pr_wait_gating_bots greptile,macroscope');
-    expect(readFileSync(join(ROOT, 'bin', 'gstack-pr-wait'), 'utf8').startsWith('#!/usr/bin/env -S bun --no-env-file --config=/dev/null\n')).toBe(true);
+    expect(readFileSync(join(ROOT, 'bin', 'gstack-pr-wait'), 'utf8').startsWith('#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null\n')).toBe(true);
   });
 });
 

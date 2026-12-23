@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * free-seed-allowlist — bring the seed allowlist in line with a fresh recording
  * (docs/TESTING_INTERNALS.md#free-suite-duration-seed).

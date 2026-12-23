@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-review-dispatch — /ship's reviewers get their briefs byte for byte and the parent changes
  * nothing they return (GSTA-167 no-loss gate; docs/review-policy.md#verbatim-dispatch).

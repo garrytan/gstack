@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-archive-check — a Captain's pre-archive orphan check and the land
  * step's issue close (GST-2188; R86, R91). Logic: lib/archive-check.ts; how a

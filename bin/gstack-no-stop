@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-no-stop — record one of the no-stop defaults and go on (GSTA-258 K1, docs/review-policy.md#no-stop).
  *

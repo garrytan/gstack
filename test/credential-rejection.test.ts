@@ -155,7 +155,7 @@ function reportDir(shards: Shard[]): string {
       budget: s.budget ?? { timeoutMs: 1800000, source: 'default', policyId: null } })) }));
   return dir;
 }
-const cli = (args: string[]) => spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'scripts/test-paid-shards.ts'), '--tier', 'gate', ...args],
+const cli = (args: string[]) => spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(ROOT, 'scripts/test-paid-shards.ts'), '--tier', 'gate', ...args],
   { cwd: ROOT, encoding: 'utf8', timeout: 60_000,
     env: { ...process.env, EVALS_TIER: 'gate', GITHUB_RUN_ID: '39696775546', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: '', GSTACK_GATE_PR: '', GSTACK_GATE_HEAD_SHA: '' } });
 function planRerun(dir: string) {

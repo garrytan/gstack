@@ -73,7 +73,7 @@ if [ ! -f "$PROPOSAL_FILE" ]; then
 fi
 
 if [ "$ACTION" = "list" ]; then
-  PROPOSAL_FILE_PATH="$PROPOSAL_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  PROPOSAL_FILE_PATH="$PROPOSAL_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const fs = require("fs");
     const p = JSON.parse(fs.readFileSync(process.env.PROPOSAL_FILE_PATH, "utf-8"));
     const proposals = p.proposals || [];
@@ -118,7 +118,7 @@ PREF_BIN="$SCRIPT_DIR/gstack-question-preference" \
 GSTACK_STATE_ROOT="$GSTACK_HOME" \
 GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" \
 GBRAIN_PUBLISHED="$GBRAIN_PUBLISHED" \
-bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
   const fs = require("fs");
   const idx = parseInt(process.env.PROPOSAL_IDX, 10);
   const p = JSON.parse(fs.readFileSync(process.env.PROPOSAL_FILE_PATH, "utf-8"));

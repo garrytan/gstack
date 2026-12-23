@@ -443,7 +443,7 @@ describe('gstack-evidence check', () => {
 });
 
 describe('gstack-evidence run — the repo .env never reaches the child through gstack (GSTA-56)', () => {
-  // gstack-evidence starts with --no-env-file --config=/dev/null
+  // gstack-evidence starts with --no-env-file --config=/dev/null --tsconfig-override=/dev/null
   // (lib/bun-isolation.ts), so Bun never loads the repo's .env files into the
   // wrapper and the command under test sees the shell's environment, exactly
   // as when run by hand. The command may still read .env files itself, as it

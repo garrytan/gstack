@@ -110,7 +110,7 @@ case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then
 _rc=127
 if command -v bun >/dev/null 2>&1; then
   _rc=0
-  _out="$(GSTACK_HOOK_HOST=codex GSTACK_GUARD_WRAPPER=1 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
+  _out="$(GSTACK_HOOK_HOST=codex GSTACK_GUARD_WRAPPER=1 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
 fi
 _fallback="$HERE_POSIX/../../../bin/gstack-guard-fallback.sh"
 # shellcheck source=../../../bin/gstack-guard-fallback.sh
@@ -118,7 +118,7 @@ if [ "$_rc" -ne 0 ] && [ -f "$_fallback" ] && . "$_fallback" 2>/dev/null && ! gs
   if gstack_guard_find_bun "$HERE_POSIX/../../.."; then
     export GSTACK_GUARD_WRAPPER=1 GSTACK_HOOK_HOST=codex
     _rc=0
-    gstack_guard_timed "$GSTACK_GUARD_DEADLINE" "$_gstack_guard_bun" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts" || _rc=$?
+    gstack_guard_timed "$GSTACK_GUARD_DEADLINE" "$_gstack_guard_bun" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts" || _rc=$?
     _out="$_gstack_guard_out"
   else
     _gstack_guard_no_bun=1

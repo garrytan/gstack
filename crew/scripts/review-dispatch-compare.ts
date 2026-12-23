@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * review-dispatch-compare — how many reviewers a /ship run and an /autoplan run dispatch under the
  * legacy policy and under docs/review-policy.md#review-depth, on fixed fixture diffs, with an input

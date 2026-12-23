@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * codex-skill-contract-stop-hook — the skill-contract Stop hook on Codex (GST-3173). It is Claude Code's hook
  * (hosts/claude/hooks/skill-contract-stop-hook.ts) unchanged: Codex sends the same stop_hook_active and

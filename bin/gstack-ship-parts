@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-ship-parts — the section text /ship's next phase uses, verbatim, split at headings and
  * returned once per run inside the phase program before it (GSTA-167 C5). Logic: lib/ship-parts.ts.

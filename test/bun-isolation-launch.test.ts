@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { bunIsolationArgs } from '../lib/bun-isolation';
+import { bunIsolationArgs, bunProjectArgs, emptyBunConfig } from '../lib/bun-isolation';
 import { bashCommandInvocation } from '../lib/script-invocation';
 
 const PRINT = 'console.log("env=" + (process.env.GSTACK_LAUNCH_PROBE ?? "unset"))';
@@ -29,8 +29,11 @@ function bash(command: string, extraEnv: Record<string, string> = {}) {
   return spawnSync(inv.cmd, inv.argv, { cwd: project, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...extraEnv } });
 }
 
+/** Bun 1.4.2 and older print this harmless line for --tsconfig-override=/dev/null. */
+const BUN_NOTICE = /^Internal error: directory mismatch for directory .*\r?\n?/gm;
+
 function expectIsolated(r: { status: number | null; stdout: string; stderr: string }, expected = 'env=unset') {
-  expect(r.stderr.trim()).toBe('');
+  expect(r.stderr.replace(BUN_NOTICE, '').trim()).toBe('');
   expect(r.status).toBe(0);
   expect(r.stdout.trim()).toBe(expected);
   expect(fs.existsSync(preloadMarker)).toBe(false);
@@ -42,8 +45,10 @@ beforeAll(() => {
   fs.writeFileSync(path.join(project, '.env'), 'GSTACK_LAUNCH_PROBE=from-dotenv\n');
   fs.writeFileSync(path.join(project, 'preload.ts'), `require('fs').writeFileSync(${JSON.stringify(preloadMarker)}, 'ran');\n`);
   fs.writeFileSync(path.join(project, 'bunfig.toml'), 'preload = ["./preload.ts"]\n');
+  fs.writeFileSync(path.join(project, 'local.mjs'), `require('fs').writeFileSync(${JSON.stringify(preloadMarker)}, 'ran');\n`);
+  fs.writeFileSync(path.join(project, 'tsconfig.json'), JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '*': ['./local.mjs'] } } }));
   fs.writeFileSync(path.join(project, 'probe.ts'), PRINT + '\n');
-  fs.writeFileSync(path.join(project, 'shebang-probe'), `#!/usr/bin/env -S bun --no-env-file --config=/dev/null\n${PRINT}\n`);
+  fs.writeFileSync(path.join(project, 'shebang-probe'), `#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null\n${PRINT}\n`);
   fs.chmodSync(path.join(project, 'shebang-probe'), 0o755);
 });
 
@@ -51,8 +56,14 @@ afterAll(() => { if (project) fs.rmSync(project, { recursive: true, force: true 
 
 describe('GSTA-56: isolated Bun launches on this platform', () => {
   test('control: a bare bun in the fixture loads its .env and runs its preload', () => {
-    const r = spawnSync(process.execPath, ['probe.ts'], { cwd: project, encoding: 'utf8', timeout: 60_000 });
+    const r = spawnSync(process.execPath, [`--tsconfig-override=${emptyBunConfig()}`, 'probe.ts'], { cwd: project, encoding: 'utf8', timeout: 60_000 });
     expect(r.stdout).toContain('env=from-dotenv');
+    expect(fs.existsSync(preloadMarker)).toBe(true);
+    fs.rmSync(preloadMarker);
+  });
+
+  test("control: bunProjectArgs() keeps the fixture's tsconfig.json", () => {
+    spawnSync(process.execPath, [...bunProjectArgs(), 'probe.ts'], { cwd: project, encoding: 'utf8', timeout: 60_000 });
     expect(fs.existsSync(preloadMarker)).toBe(true);
     fs.rmSync(preloadMarker);
   });
@@ -61,18 +72,18 @@ describe('GSTA-56: isolated Bun launches on this platform', () => {
     expectIsolated(bash('./shebang-probe'));
   });
 
-  test('a bash caller spelling bun --no-env-file --config=/dev/null', () => {
-    expectIsolated(bash(`bun --no-env-file --config=/dev/null -e '${PRINT}'`));
-    expectIsolated(bash('bun --no-env-file --config=/dev/null run probe.ts'));
+  test('a bash caller spelling bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null', () => {
+    expectIsolated(bash(`bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e '${PRINT}'`));
+    expectIsolated(bash('bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run probe.ts'));
   });
 
   test('a shipped shell file spelling, with MSYS path conversion off', () => {
-    expectIsolated(bash(`${CONFIG_DEF}; bun --no-env-file --config="\${GSTACK_BUN_CONFIG:-/dev/null}" -e '${PRINT}'`, NO_PATHCONV));
-    expectIsolated(bash(`${CONFIG_DEF}; bun --no-env-file --config="\${GSTACK_BUN_CONFIG:-/dev/null}" run probe.ts`, NO_PATHCONV));
+    expectIsolated(bash(`${CONFIG_DEF}; bun --no-env-file --config="\${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="\${GSTACK_BUN_CONFIG:-/dev/null}" -e '${PRINT}'`, NO_PATHCONV));
+    expectIsolated(bash(`${CONFIG_DEF}; bun --no-env-file --config="\${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="\${GSTACK_BUN_CONFIG:-/dev/null}" run probe.ts`, NO_PATHCONV));
   });
 
   test.if(process.platform === 'win32')('control: with MSYS path conversion off, bun.exe cannot open --config=/dev/null', () => {
-    const r = bash(`bun --no-env-file --config=/dev/null -e '${PRINT}'`, NO_PATHCONV);
+    const r = bash(`bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e '${PRINT}'`, NO_PATHCONV);
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain('EINVAL');
     expect(fs.existsSync(preloadMarker)).toBe(false);

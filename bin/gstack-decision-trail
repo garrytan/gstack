@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-decision-trail — append one row to a run's decision trail: a TSV with
  * one line per decision (ts, phase, decision, why, evidence, result) that a
