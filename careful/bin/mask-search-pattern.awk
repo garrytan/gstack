@@ -109,7 +109,7 @@ function git_command(    w) {
   if (text[w] == "grep") search(w + 1, "acEFGhHiIlLnoPqrvwWpz", "ABCm", "")
   else {
     if (!listed(text[w], " blame diff log ls-files rev-parse show status ")) bad()
-    for (w++; w <= nw && text[w] != "--"; w++) if (risky[w] || text[w] ~ /^--ou?(=|$)|^--out/) bad()
+    for (w++; w <= nw && text[w] != "--"; w++) if (risky[w] || text[w] ~ /^--ou?(=|$)|^--out/ || (text[w] ~ /^-/ && (dyn[w] || text[w] ~ /[*?[{]/))) bad()
   }
 }
 # search W FLAGS NUMBERS VALUES — the arguments of a search from word W on.

@@ -161,6 +161,7 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
     ["rg --regexp 'rm -rf ~' --regexp * .", 'deny'],
     ["grep 'rm -rf ~' notes.md | git diff --no-index --output=run.sh - /dev/null", 'deny'],
     ["grep 'rm -rf ~' notes.md; git show $OPTS", 'deny'],
+    ...['--{output=o,stat}', '--o{utput=o,}', '-{-output=o,p}', '--o*', '--?utput=o', '--[o]utput=o', '"--$OPT"'].map(word => [`grep 'rm -rf ~' notes.md | git diff --no-index ${word} - /dev/null`, 'deny']),
     ["git grep 'rm -rf ~' *", 'deny'],
     ["git -C * grep 'rm -rf ~'", 'deny'],
     ["grep 'rm -rf ~' *", 'deny'],
