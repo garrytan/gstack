@@ -169,6 +169,8 @@ describe("env.kv: a JSON key path is a name; an environment-variable name as a v
       ['  "key": "config/embedding_model",', "test/goldens/doctor.json"],
       ['  "key": "sources/foo"', "data/sources.jsonl"],
       ['    { "key": "checks/e2e/doctor", "ok": true }', "golden.json"],
+      ['"key": "readers.brief_note",', "test/fixtures/doctor.json"],
+      ['  "key": "settings.theme",', "config/app.json"],
     ], false);
   });
 
@@ -178,6 +180,7 @@ describe("env.kv: a JSON key path is a name; an environment-variable name as a v
       ['"key": "' + S + '",', "test/fixtures/doctor.json"],
       ['"key": "sources/' + S.toLowerCase() + '",', "test/fixtures/doctor.json"],
       ['"key": "sources/x7k2m9q4",', "test/fixtures/doctor.json"],
+      ['"key": "settings.x7k2m9q4",', "test/fixtures/doctor.json"],
       ['"key": "Sources/VectorIndex9",', "test/fixtures/doctor.json"],
       ['"api_key": "sources/vector-index",', "test/fixtures/doctor.json"],
       ['"key": "sources/vector-index",', "src/config.ts"],

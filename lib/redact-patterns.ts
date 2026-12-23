@@ -1491,19 +1491,23 @@ function declaredName(head: string): string | undefined {
 /**
  * GBRA-108: in a .json, .json5, .jsonc or .jsonl file, a field named exactly `"key"` whose value is a short
  * lowercase path of words (`"key": "sources/vector-index"`,
- * `"key": "config/embedding_model"` in a check's golden output) names a
+ * `"key": "config/embedding_model"` in a check's golden output, or a dotted
+ * setting name like `"key": "readers.brief_note"` in a policy file) names a
  * setting, not a credential. Every `/`, `_`, `.` or `-` separated word is
  * letters only or at most four characters (`v2`, `e2e`), the value holds a
- * `/` and is at most 120 characters, and it is not secret-shaped. Any other
- * name, quoting, an uppercase letter, a long mixed run of letters and digits
- * (`sources/x7k2m9q4`), a key prefix (`"key": "sk-…"`), another file type or
- * a scan without a path is checked as before.
+ * `/` or a `.` — the shapes a setting path takes — and is at most 120
+ * characters, and it is not secret-shaped. A hyphen- or underscore-only value
+ * (`"key": "my-secret-value"`) and any single undivided word stay checked, as
+ * do any other name, quoting, an uppercase letter, a long mixed run of letters
+ * and digits (`sources/x7k2m9q4`), a key prefix (`"key": "sk-…"`), another
+ * file type or a scan without a path.
  */
 const JSON_KEY_FIELD = /"key"[ \t]*:[ \t]*"$/;
 const JSON_SOURCE = /\.json[5cl]?$/i;
 const LOWERCASE_KEY_PATH = /^[a-z][a-z0-9]*(?:[/_.-][a-z0-9]+)*$/;
 function isJsonKeyPath(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
-  if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !span.includes("/") || !LOWERCASE_KEY_PATH.test(span)) return false;
+  if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !LOWERCASE_KEY_PATH.test(span)) return false;
+  if (!span.includes("/") && !span.includes(".")) return false;
   if (!span.split(/[/_.-]/).every((word) => /^[a-z]+$/.test(word) || word.length <= 4)) return false;
   const { start, end } = spanBounds(match);
   return JSON_KEY_FIELD.test(match.input.slice(match.index, start)) && match.input[end] === '"' && !isSecretShapedValue(span);
