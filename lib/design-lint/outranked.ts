@@ -14,12 +14,16 @@ export interface RevealDecl {
   important?: boolean;
   /** An animation that ends visible: it beats the cascade on any rule naming the element, a state class or not. */
   animates?: boolean;
+  /** It applies only under a media query, so it can't cancel the hiding rule everywhere. */
+  conditional?: boolean;
+  /** Cascade layers, not weight, decide the winner: the caller has to measure it. */
+  layered?: boolean;
   /** Source order settles a tie only inside one sheet. */
   sheet: string;
 }
 
 /** A script-scoped hiding declaration (an index into decls) that beats every rule meant to undo it, with the strongest rule it beats. */
-export interface Outranked { hide: number; show: number; hideSelector: string; showSelector: string }
+export interface Outranked { hide: number; show: number; hideSelector: string; showSelector: string; layered?: boolean }
 
 export function glOutranked(decls: RevealDecl[]): Outranked[] {
   const JS_ROOT = /^(?:html|body|:root)?(?::not\(\.no-js\)|\.(?:has-)?js(?:-(?!load|pend|wait|init)[\w-]+)?|\[data-js[^\]]*\])$/i;
@@ -47,24 +51,27 @@ export function glOutranked(decls: RevealDecl[]): Outranked[] {
   const out: Outranked[] = [];
   for (const h of rules) for (const hp of h.shown ? [] : h.parts) {
     const middle = hp.p.slice(1, -1);
-    if (hp.p.length < 2 || !JS_ROOT.test(hp.p[0].join('')) || READER_ONLY.test(hp.subject.join(''))) continue;
+    if (hp.p.length < 2 || !JS_ROOT.test(hp.p[0].join('').replace(/^:(?:is|where)\((.*)\)$/i, '$1')) || READER_ONLY.test(hp.subject.join(''))) continue;
     if (!middle.every((c) => c.length === 1 && (bare(c[0]) || c[0][0] === '#' || REVEAL.test(hp.subject.join(''))))) continue;
     const named = hp.subject.filter((s) => !bare(s)), need = named.length ? named : hp.subject;
-    let lost: { at: number; weight: number; text: string } | null = null, wins = false;
+    let lost: { at: number; weight: number; text: string; layered?: boolean } | null = null, wins = false;
     for (const s of rules) for (const sp of s.shown && s.prop === h.prop ? s.parts : []) {
+      const beats = sp.weight > hp.weight || (sp.weight === hp.weight && (s.at > h.at || s.sheet !== h.sheet)), measured = h.layered || s.layered;
+      if ((sp.text === hp.text || (sp.p.length === 1 && sp.subject.every((x) => hp.subject.includes(x)))) && beats && !s.conditional && !measured) wins = true;
       if (!need.every((x) => sp.subject.includes(x))) continue;
       const added = s.animates || sp.subject.some((x) => !bare(x) && !hp.subject.includes(x)) || sp.p.slice(0, -1).some((c) => c.some((x) => STATE.test(x)));
       if (!added) continue;
-      if (sp.weight > hp.weight || (sp.weight === hp.weight && (s.at > h.at || s.sheet !== h.sheet))) wins = true;
-      else if (!lost || sp.weight >= lost.weight) lost = { at: s.at, weight: sp.weight, text: sp.text };
+      if (beats && !measured) wins = true;
+      else if (!lost || sp.weight >= lost.weight) lost = { at: s.at, weight: sp.weight, text: sp.text, layered: measured };
     }
-    if (lost && !wins) out.push({ hide: h.at, show: lost.at, hideSelector: hp.text, showSelector: lost.text });
+    if (lost && !wins) out.push({ hide: h.at, show: lost.at, hideSelector: hp.text, showSelector: lost.text, layered: lost.layered });
   }
   return out;
 }
 
 export const outrankedEvidence = (t: Outranked, prop: string): string => `${t.hideSelector} (${prop}) outranks ${t.showSelector}, so the content never appears`;
 export const outrankedFix = (t: Outranked): string => {
+  if (t.layered) return `put ${t.showSelector} in the same cascade layer as ${t.hideSelector} or a later one, with at least its weight`;
   const root = t.hideSelector.split(' ')[0];
   return `give the revealing rule more weight than ${t.hideSelector}` + (t.showSelector.startsWith(root + ' ') ? '' : `, for example ${root} ${t.showSelector}`);
 };

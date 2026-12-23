@@ -250,6 +250,8 @@ describe('design-lint motion: the reveal trap (content-hidden-at-rest under a .j
     ['a section class between the scope and the content', 'html.js .tides .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
     [':where() carries no weight', 'html.js .reveal { opacity: 0; } :where(html.js) .reveal.in { opacity: 1; }'],
     ['a hiding rule in a selector list', 'html.js .rise, html.js .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
+    ['a scope wrapped in :is()', ':is(html.js) .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
+    ['an override that only phones get', HIDE + ' .reveal.in { opacity: 1; } @media (max-width: 600px) { html.js .reveal { opacity: 1; } }'],
     ['an html:not(.no-js) scope', 'html:not(.no-js) .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
   ])('flags %s', async (_name, css) => { expect((await trap(css)).length).toBe(1); });
   test.each([
@@ -259,6 +261,9 @@ describe('design-lint motion: the reveal trap (content-hidden-at-rest under a .j
     ['one of two revealing rules wins', HIDE + ' .reveal.in { opacity: 1; } html.js .reveal[data-seen] { opacity: 1; }'],
     ['the scope carries no weight', ':where(html.js) .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
     ['the hiding rule excludes the revealed state', 'html.js .reveal:not(.in) { opacity: 0; } .reveal.in { opacity: 1; }'],
+    ['a later rule cancels the hiding rule', HIDE + ' .reveal.in { opacity: 1; } html.js .reveal { opacity: 1; }'],
+    ['an !important rule shows it in every state', HIDE + ' .reveal.in { opacity: 1; } .reveal { opacity: 1 !important; }'],
+    ['the revealing rule repeats a scope wrapped in :is()', ':is(html.js) .reveal { opacity: 0; } :is(html.js) .reveal.in { opacity: 1; }'],
     ['an animation reveals it', HIDE + ' .reveal.in { opacity: 1; animation: show 400ms both; } @keyframes show { to { opacity: 1; } }'],
     ['the scope is dropped once the page has loaded', 'html.js-loading .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
     ['a collapsed panel hides its labels on purpose', 'html.js .rail.collapsed .label { opacity: 0; } .label.active { opacity: 1; }'],

@@ -599,7 +599,7 @@ function hiddenForGood(ctx: LintContext, r: Reporter): void {
   const visible = new Set(ctx.rules.filter((k) => k.keyframes && k.decls.some((d) => d.prop === 'opacity' && parseFloat(d.value) > 0)).map((k) => k.keyframes!));
   const found = glOutranked(sites.map(({ rule, d, value }) => {
     const animates = d.prop.startsWith('animation');
-    return { selector: animates && !value.split(/[\s,]+/).some((w) => visible.has(w)) ? '' : rule.selector, prop: animates ? 'opacity' : d.prop, shown: animates || (d.prop === 'opacity' ? parseFloat(value) !== 0 : !/hidden|collapse/.test(value)), important: d.important, animates, sheet: rule.file };
+    return { selector: animates && !value.split(/[\s,]+/).some((w) => visible.has(w)) ? '' : rule.selector, prop: animates ? 'opacity' : d.prop, shown: animates || (d.prop === 'opacity' ? parseFloat(value) !== 0 : !/hidden|collapse/.test(value)), important: d.important, animates, conditional: !!rule.media, sheet: rule.file };
   }));
   for (const t of found) r.report('content-hidden-at-rest', sites[t.hide].rule.file, sites[t.hide].d.line, outrankedEvidence(t, `${sites[t.hide].d.prop}: ${sites[t.hide].d.value}`), { fix: outrankedFix(t) });
 }

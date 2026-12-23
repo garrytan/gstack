@@ -68,10 +68,11 @@ describe.skipIf(!hasBrowser)('design-lint render: the reveal trap', () => {
   const REVEAL = '<section class="reveal"><p>High water at 06:12.</p></section><script>document.documentElement.classList.add("js"); new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) e.target.classList.add("in"); })).observe(document.querySelector(".reveal"));</script>';
   const run = async (css: string) => (await measure(pageWith(css, REVEAL))).of('content-hidden-at-rest').map((f) => [f.grade, f.evidence]);
 
-  test('content the script marked as revealed and that still computes hidden blocks; a winning rule and a layered sheet that shows it are clean', async () => {
+  test('content the script marked as revealed and that still computes hidden blocks; a winning rule and a layered sheet that shows it are clean; a later layer that hides it blocks', async () => {
     expect(await run('html.js .reveal { opacity: 0; } .reveal.in { opacity: 1; }')).toEqual([['blocks', '[1440px] html.js .reveal (opacity: 0) outranks .reveal.in, so the content never appears']]);
     expect(await run('html.js .reveal { opacity: 0; } html.js .reveal.in { opacity: 1; }')).toEqual([]);
     expect(await run('@layer base { html.js .reveal { opacity: 0; } } .reveal.in { opacity: 1; }')).toEqual([]);
+    expect(await run('@layer base, late; @layer base { html.js .reveal.in { opacity: 1; } } @layer late { html.js .reveal { opacity: 0; } }')).toEqual([['blocks', '[1440px] html.js .reveal (opacity: 0) outranks html.js .reveal.in, so the content never appears']]);
   }, 120_000);
 
   test('a closed menu, an unselected tab panel, a closed dialog and screen-reader text are left alone', async () => {
