@@ -94,7 +94,7 @@ describe('what refuses', () => {
   //   why_new=env.kv reads "auth: <word>" as a secret named auth; seam=the real scanner; no_claim=a token of 14 lowercase letters or fewer inside a sentence that starts with token:
   test('a subject that opens with auth: or token: only warns; a named secret refuses, letters-only passwords included', () => {
     const f = fixture();
-    for (const subject of ['auth: authentication middleware', 'auth: centralize logic', 'auth: rate-limiting on login', 'token: revocation endpoint', 'session: GoogleAuthProvider, again']) {
+    for (const subject of ['auth: authentication middleware', 'auth: centralize logic', 'auth: deauthorization on logout', 'session: reauthentication prompt', 'auth: rate-limiting on login', 'token: revocation endpoint', 'session: GoogleAuthProvider, again']) {
       f.commit(subject);
       expect(named(f.check()), subject).toEqual([]);
     }

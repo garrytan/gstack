@@ -17,7 +17,7 @@ const PERSON_TRAILER = /^[A-Za-z][A-Za-z-]*-by: /;
 /** Trailers tools write whose name ends in "session" or whose path does, so env.kv reads the rest as that name's secret. */
 const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
 /** What passes for a word or a name such as `GoogleAuthProvider`; random letters are longer or have capitals scattered in them. */
-const WORD = '[A-Za-z][a-z]{0,13}(?:[A-Z][a-z]{2,13}){0,2}';
+const WORD = '[A-Za-z][a-z]{0,13}(?:[A-Z][a-z]{2,13}){0,2}(?:ations?|ings?)?';
 /** A whole subject such as `auth: centralize logic`: a topic and a sentence, not a secret named auth. A second name and value, a password, a body line or a lone value is never one. */
 const TOPIC_SUBJECT = new RegExp(`^(?:auth|cookie|key|session|token): ${WORD}(?:[-_/.,;]${WORD})?[.,;]? +[A-Za-z](?:[^=:]|://)*$`);
 
