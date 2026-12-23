@@ -12,7 +12,7 @@ import { isAuthoritativeForChannel } from './lab-provenance';
 import { canonicalRemote } from './remote-identity';
 import { checkReviewedTree, promptHash } from './review-brief-check';
 import { findingBlocks, findingId } from './review-finding-state';
-import { ledgerBlockers, lineLocus, parseReply, rank, readLedger, saysNoFindings, stated, unchangedOutput, unreadReplies } from './review-ledger';
+import { ledgerBlockers, type LedgerEvent, lineLocus, parseReply, rank, readLedger, saysNoFindings, stated, unchangedOutput, unreadReplies } from './review-ledger';
 import { parseVerdict } from './review-verdict';
 import { spawnSync } from './spawn-sync';
 
@@ -50,9 +50,21 @@ function loggedFindings(logs: readonly string[], cwd: string, stateRoot: string,
 
 interface SavedReply { reader: string; text: string; /** Its reader answered again since. */ answered: boolean; top: string; /** Its file is gone or changed, and `text` says so. */ gone?: true }
 
+/** Replies a fetch violation quarantined, the refused ones `collect` kept a copy of included. A rerun that says the same still counts. */
+function quarantinedReplies(events: readonly LedgerEvent[]): Set<string> {
+  const shas = (es: readonly LedgerEvent[]) => es.flatMap(e => (e.event === 'output' ? [String(e.sha256)] : []));
+  const gone = new Set(events.flatMap((q, i) => {
+    if (q.event !== 'quarantined') return [];
+    const before = events.slice(0, i).filter(e => e.reader === q.reader);
+    return before.slice(before.findLastIndex(e => e.event === 'rendered') + 1);
+  }));
+  const kept = new Set(shas(events.filter(e => !gone.has(e))));
+  return new Set(shas([...gone]).filter(sha => !kept.has(sha)));
+}
+
 /** The replies saved in a review's folder that `collect` never took findings from, leaving out one that says it read other code. A file nothing names as a reply has to say what it read, and an added reader's reply that is gone or changed since it was recorded is one nobody can read. */
 function uncollectedReplies(dir: string, tree: string, ledger: string): SavedReply[] {
-  const all = readLedger(ledger).filter(e => e.event === 'output'), outputs = all.filter(e => e.review !== false), taken = new Set(outputs.map(e => e.sha256));
+  const events = readLedger(ledger), voided = quarantinedReplies(events), all = events.filter(e => e.event === 'output' && !voided.has(String(e.sha256))), outputs = all.filter(e => e.review !== false), taken = new Set(outputs.map(e => e.sha256));
   const manifest = path.join(dir, 'pass-manifest.json'), readers: Row[] = isFile(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')).readers ?? [] : [];
   const named = new Map(readers.flatMap(r => (typeof r.output === 'string' ? [[path.resolve(r.output), { reader: String(r.reader), tree: String(r.tree ?? '').split(' ')[0] || tree }] as const] : [])));
   const found = [...all.flatMap(e => (typeof e.file === 'string' ? [path.resolve(e.file)] : [])), ...['', 'out', 'outputs'].flatMap(sub => ifThere(() => fs.readdirSync(path.join(dir, sub)), []).filter(n => /\.(?:md|txt)$/.test(n)).map(n => path.resolve(dir, sub, n)))];
@@ -65,7 +77,7 @@ function uncollectedReplies(dir: string, tree: string, ledger: string): SavedRep
   return [...gone.map(r => ({ reader: String(r.reader), text: `the saved reply ${r.output} is gone, or changed after it was recorded`, answered: false, top: '', gone: true as const })), ...[...texts].flatMap(([file, text]) => {
     const sha = promptHash(text), [read = '', ...top] = checkReviewedTree(text, null).reported.split(' '), asked = named.get(file);
     const isReply = !!asked || path.basename(path.dirname(file)) === 'out' || all.some(e => e.sha256 === sha);
-    if (taken.has(sha) || seen.has(sha) || (read !== (asked?.tree ?? tree) && !(read === 'none' && isReply))) return [];
+    if (taken.has(sha) || voided.has(sha) || seen.has(sha) || (read !== (asked?.tree ?? tree) && !(read === 'none' && isReply))) return [];
     seen.add(sha);
     const reader = asked?.reader ?? String(all.find(e => e.sha256 === sha)?.reader ?? path.basename(file).replace(/\.\w+$/, '')), mine = outputs.filter(e => e.reader === reader);
     const again = mine.length > 0 || replies.has(reader), answered = mine.some(e => e.review === true && unchangedOutput(e) !== undefined && savedAt(String(e.file)) >= savedAt(file));
@@ -96,7 +108,10 @@ function collectedBlockers(ledger: string, tree: string, cwd: string): Reported[
     return read === tree || projectOf(top.join(' ')) === projectOf(cwd) ? [] : [String(e.reader), ...(Array.isArray(e.ids) ? e.ids.map(String) : [])];
   }));
   const merged = new Map(readLedger(ledger).filter(e => e.event === 'output' && isFile(String(e.merged))).flatMap(e => fs.readFileSync(String(e.merged), 'utf8').split('\n').map(asObject)).map(m => [m.id, String(m.raw ?? '')]));
-  const blockers = ledgerBlockers(ledger), flagged = [...merged].filter(([id, raw]) => asObject(raw).blocking === true && !blockers.some(b => b.id === id));
+  const blockers = ledgerBlockers(ledger), judge = readLedger(ledger).findLast(e => e.event === 'judge');
+  const folded = new Map(judge?.ok === true ? fs.readFileSync(String(judge.judged), 'utf8').split('\n').map(asObject).filter(j => j.duplicate_of).map(j => [j.id, j.duplicate_of]) : []);
+  const blocking = [...merged].filter(([id, raw]) => findingBlocks(asObject(raw)) && !blockers.some(b => b.id === id)), counted = new Set([...blockers, ...blocking.map(([id]) => ({ id }))].map(b => b.id));
+  const flagged = blocking.filter(([id]) => !counted.has(folded.get(id)));
   return [...blockers.map(b => ({ id: b.id, locus: b.locus, reported: merged.get(b.id) ?? '' })), ...flagged.map(([id, raw]) => ({ id: String(id), locus: lineLocus(raw), reported: raw })), ...unreadReplies(readLedger(ledger)).map(r => ({ id: `${r.reader}/unread`, locus: null, reported: r.text }))]
     .map(b => ({ ...b, unknown: foreign.has(b.id) || foreign.has(b.id.replace(/\/unread$/, '')) }));
 }

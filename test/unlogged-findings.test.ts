@@ -4,7 +4,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { promptHash } from '../lib/review-brief-check';
-import { collect, recordJudgment, verify } from '../lib/review-ledger';
+import { collect, readJsonl, recordJudgment, verify } from '../lib/review-ledger';
+import type { Manifest } from '../lib/review-pass';
+import { quarantineStage } from '../lib/review-sweep';
 import { unloggedFindings } from '../lib/unlogged-findings';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unlogged-')));
@@ -406,9 +408,41 @@ test('a serious reply that was refused cannot be saved over by a clean one', () 
   }
 });
 
-test('a finding its reviewer marks as blocking counts beside a critical one, whatever its severity', () => {
-  const high = JSON.stringify({ severity: 'HIGH', blocking: true, path: 'export.ts', line: 4, summary: PRIVATE });
-  expect(run([{ pass: 'p1', red: `${high}\n[CRITICAL] worker.ts:1 — deletes every row\n` }]).sort()).toEqual(['export.ts:4:p1/red-team#1', 'worker.ts:1:p1/red-team#2']);
+test('a finding its reviewer marks as blocking or as one that can\'t be undone counts beside a critical one, whatever its severity', () => {
+  const high = (more: object, line = 4) => JSON.stringify({ severity: 'HIGH', path: 'export.ts', line, summary: PRIVATE, ...more }), worker = '[CRITICAL] worker.ts:1 — deletes every row';
+  for (const says of [{ blocking: true }, { one_way: true }]) expect(run([{ pass: 'p1', red: `${high(says)}\n${worker}\n` }]).sort()).toEqual(['export.ts:4:p1/red-team#1', 'worker.ts:1:p1/red-team#2']);
+  const fold = (into: string) => (dir: string) => {
+    const at = (name: string) => path.join(dir, 'p1', name), judged = at('judged.jsonl'), fine = { severity: 'INFORMATIONAL' };
+    fs.writeFileSync(judged, [{ id: 'red-team#1', severity: 'HIGH', duplicate_of: `red-team#${into}`, reason: 'the same' }, { id: 'red-team#2', severity: 'CRITICAL' }, { id: 'red-team#3', severity: 'HIGH' }].map(j => `${JSON.stringify({ ...fine, ...j })}\n`).join(''));
+    expect(recordJudgment(at('review-ledger.jsonl'), readJsonl(at('merged.jsonl')), readJsonl(judged), judged, at('merged.jsonl')).ok).toBe(true);
+  };
+  const three = { pass: 'p1', red: `${high({ blocking: true })}\n${worker}\n${high({ blocking: false }, 7)}\n` };
+  expect(run([three], [], fold('2'))).toEqual(['worker.ts:1:p1/red-team#2']);
+  expect(run([three], [], fold('3')).sort()).toEqual(['export.ts:4:p1/red-team#1', 'worker.ts:1:p1/red-team#2']);
+});
+
+test('a refused reply leaves with the rest of its review stage when that stage is quarantined, and the rerun still counts', () => {
+  const dir = path.join(root, 'fetched'), ledger = path.join(dir, 'review-ledger.jsonl'), merged = path.join(dir, 'merged.jsonl');
+  const send = () => fs.appendFileSync(ledger, `${JSON.stringify({ event: 'rendered', reader: 'red-team', role: 'red-team', sha256: 'x', verdict: 1, tree: `${T1} ${root}` })}\n`);
+  const take = (name: string, says: string) => {
+    const file = path.join(dir, 'out', name), text = `REVIEWED_TREE: ${T1} ${root}\n${says}\n`;
+    fs.writeFileSync(file, text);
+    collect(ledger, 'red-team', text, merged, file);
+    return file;
+  };
+  const open = () => unloggedFindings([{ out: dir, ledger, head: '', tree: T1 }], [], root, root, {}, 'mine').map(f => f.reported), counted = [expect.stringContaining(PRIVATE)];
+  const refused = `## Data\n\nThere is a CRITICAL problem: the export ${PRIVATE}.\n\n## Speed\n\nNO FINDINGS`;
+  fs.mkdirSync(path.join(dir, 'out'), { recursive: true });
+  send();
+  take('first.txt', refused);
+  const output = take('red-team.txt', 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS');
+  expect(open()).toEqual(counted);
+  quarantineStage({ pass: 'p1', out: dir, ledger, merged, readers: [{ reader: 'red-team', role: 'red-team', title: 'red-team', stage: 'red-team', state: 'collected', output }] } as unknown as Manifest, 'red-team', 1);
+  expect(open()).toEqual([]);
+  expect(fs.readdirSync(path.join(dir, 'out'))).toEqual(['first.txt']);
+  send();
+  take('red-team-2.txt', refused);
+  expect(open()).toEqual(counted);
 });
 
 test('a finding its lead raised to critical counts when the pass keeps its ledger under another name', () => {
