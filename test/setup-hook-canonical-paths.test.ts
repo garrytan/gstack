@@ -241,6 +241,7 @@ describe('gstack-settings-hook: shared runner module (dedupe key == prune predic
       ),
     );
     expect(evalCalls).toEqual([]);
+    expect(hookBinSrc).toContain('--tsconfig-override=');
     expect(runnerCalls.length).toBeGreaterThanOrEqual(10);
     expect(runnerCalls.length).toBe(allBunCalls.length);
     expect(hookRunnerSrc).toContain("from './gstack-settings-hook-core.ts'");

@@ -87,7 +87,7 @@ describe('design-shotgun to design-html handoff', () => {
   test('design-html runs the lint and records waivers in the page, not in finalized.json', () => {
     const html = read('design-html', 'SKILL.md');
     const craft = read('design-html', 'sections', 'craft.md');
-    expect(html).toContain('gstack-design-lint <path-to-finalized.html> --render`, one fix pass and one rerun');
+    expect(html).toContain('gstack-design-lint <path-to-finalized.html> --render`, fixing and rerunning by the same three reasons to stop');
     expect(craft).toContain('<!-- gstack-lint-disable <rule-id>: <reason about this page, 24+ chars> -->');
     for (const text of [html, craft]) for (const gone of ['gstack-design-craft', 'craft_exceptions', '--accepted', 'CRAFT_']) expect(text).not.toContain(gone);
   });

@@ -1430,7 +1430,7 @@ export const E2E_TIERS: Record<string, 'gate' | 'periodic' | 'marathon'> = {
   'design-review-detector-shim': 'gate',       // deterministic sentinels from the fake engine (source mode on a diff)
   'design-review-detector-shim-dom': 'gate',   // same shim, DOM mode through the browse binary's dump; self-skips when the binary is absent
   'design-review-plugin-handoff': 'gate',
-  'design-html-slop-gate': 'periodic',         // one-pass gate behavior is a judgment call on a fake engine's fixed output
+  'design-html-slop-gate': 'periodic',         // what the gate fixes is a judgment call on a fake engine's fixed output
   'design-motion-showcase': 'marathon',       // a full capture-check-export flow (3-6 min a trial) that needs ffmpeg and Chromium; the periodic census is at its 38-slice cap
 
   // /diagram — triplet is deterministic functional (gstack-render falls back
@@ -1879,7 +1879,7 @@ export const BEHAVIOR_WHY: Record<string, string> = {
   'plan-review-prosons-neutral-neg':
     "Avoiding neutral posture and naming a because-reason is live formatting of one question.",
   'design-html-slop-gate':
-    "How many scan passes the one-pass slop gate takes on a fake engine's fixed output is a judgment call.",
+    "Which findings a run fixes and which it leaves open on a fake engine's fixed output is a judgment call.",
   'design-motion-showcase':
     "The stories and the number of check-fix rounds vary per run; reading the sections, running check before export and a clean result stay the contract.",
   'scrape-match-path':

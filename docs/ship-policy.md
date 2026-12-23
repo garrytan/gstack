@@ -2043,7 +2043,9 @@ A repository that holds sealed data adds what no reader may reach at all:
   voice's embedded diff included, and are never kept back the way
   `review_exclude_paths` keeps code. Every brief says not to open them.
 - `brief_note`: one line of at most 400 characters that every brief carries,
-  for example a custody note. A credential-shaped note is `POLICY_INVALID`.
+  for example a custody note, or what is never a finding in this repository.
+  A note that must win over the brief says so ("This overrides the rest of this
+  brief"). A credential-shaped note is `POLICY_INVALID`.
 
 **Read from the base.** `gstack-review-plan` reads the policy on the base commit
 it resolved and adds any `forbid_fetch` entry the head's policy adds, so a
