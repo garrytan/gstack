@@ -75,7 +75,7 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
   --blocking-open           a blocking finding is still open in fix scope
   --touched-gate            a fix touched a gate-class path
   --critical-found          a reviewer reported a CRITICAL finding (raises light to standard)
-  --adversarial-ran         Step 11's outside voice already ran (a repeat skips it)
+  --adversarial-ran         Step 11's outside voice already ran (a repeat gives it only the fix range, and only when code changed)
   --gate-tagged <n>         gate hunks the gate scan tagged (default: run gstack-gate-diff; failure means unavailable)
   --gated a,b               accepted for older callers; no specialist runs any more
   --force a,b|all           accepted for older callers; no specialist runs any more, and targeted refuses (exit 2)

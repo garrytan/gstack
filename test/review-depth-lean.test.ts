@@ -126,7 +126,7 @@ describe('R65 lean dispatch (GSTA-258 build C)', () => {
     expect(roles(numbered)).toEqual(roles(p));
     expect(roles(planReview(base({ shape: lean({ readerModel: 'cross-family' }) })))).toEqual(roles(p));
   });
-  test('panel risk (opt-in, FOUN-64 item 1): a risk-class diff plans full depth; a fixed blocker re-runs the printed plan as round 2 (FOUN-32 §5), a fix after any later round gets the same, and a lean fixed blocker gets the red team (GST-3562 A)', () => {
+  test('panel risk (opt-in, FOUN-64 item 1): a risk-class diff plans full depth; a fixed blocker re-runs the printed plan as round 2 (FOUN-32 §5), a fix after any later round gets the same, and a lean fixed blocker gets both readers (GST-3562 A)', () => {
     const today = roles(planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] }, shape: undefined })));
     const p = planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] } }));
     expect([p.depth, p.mode, roles(p)]).toEqual(['full', 'panel', today]);
@@ -137,7 +137,7 @@ describe('R65 lean dispatch (GSTA-258 build C)', () => {
       expect([again.mode, again.next.step, again.next.readOnly]).toEqual(['panel', 'full', undefined]);
     }
     const leanFix = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
-    expect([leanFix.mode, leanFix.next.step, roles(leanFix)]).toEqual(['lean', 'full', ['red-team:red-team:full:-']]);
+    expect([leanFix.mode, leanFix.next.step, roles(leanFix)]).toEqual(['lean', 'full', ['red-team:red-team:full:-', 'outside-voice:outside-voice:host:-']]);
     expect(leanFix.next.reason).toContain('GST-3562 A');
   });
   test('panel off: a risk class gets both readers on their own models, whatever review.reader_model says', () => {
@@ -268,9 +268,9 @@ describe('C6 platform depth (FOUN-32, founderstar#496): a planned skip needs the
     expect(planReview(base({ ...docs, shape: all(null) })).mode).toBe('panel');
     expect(planReview(base({ shape: all(ev) })).mode).toBe('panel');
   });
-  test('the platform skip is pass 1 only: a later step plans as lean, the red team on the range (GST-3562 A)', () => {
+  test('the platform skip is pass 1 only: a later step plans as lean, both readers on the range (GST-3562 A)', () => {
     const p = planReview(base({ shape: on({ id: '1', head: HEAD, reviewer: 'capy-ai[bot]' }), adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
-    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['red-team:red-team:full:-']]);
+    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['red-team:red-team:full:-', 'outside-voice:outside-voice:host:-']]);
     expect(p.next.reason).toContain('GST-3562 A');
   });
 });
@@ -302,9 +302,9 @@ describe('R65 lean loop: every fix earns its round', () => {
     expect(roles(p('old'))).toContain('outside-voice:outside-voice (numbers changed)');
     expect(roles(p(numbers.fingerprint))).not.toContain('outside-voice:outside-voice (numbers changed)');
   });
-  test('planReview marks the loop lean and round 2 dispatches the red team, never a fix-check (GST-3562 A)', () => {
+  test('planReview marks the loop lean and round 2 dispatches both readers, never a fix-check (GST-3562 A)', () => {
     const p = planReview(base({ paths: ['lib/billing.ts'], adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true }, shape: lean({ panel: 'off' }) }));
-    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['red-team:red-team:full:-']]);
+    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['red-team:red-team:full:-', 'outside-voice:outside-voice:host:-']]);
   });
 });
 
