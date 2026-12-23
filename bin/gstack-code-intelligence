@@ -32,6 +32,7 @@ import {
   detectAvailable,
   firstUse,
   getRoot,
+  lostNo,
   providerById,
   readSelection,
   resolveSelectedProvider,
@@ -188,8 +189,14 @@ const quoted = (p: string): string => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.re
 const keptOut = (label: string, repoPath: string): string =>
   `you marked this repository "no", so ${label} gets nothing from it. To let it in: gstack-code-intelligence consent ${quoted(repoPath)} yes`;
 
-const unreadable = (label: string, repoPath: string): string =>
-  `Git could not say which repositories ${repoPath} or the ones you marked "no" belong to, so ${label} gets nothing. Check that \`git status\` works in each of them`;
+const unreadable = (label: string, repoPath: string): string => {
+  let lost: string | undefined;
+  try {
+    lost = lostNo(repoPath);
+  } catch {}
+  if (lost) return `${label} gets nothing from ${repoPath}: ${lost}`;
+  return `Git could not say which repositories ${repoPath} or the ones you marked "no" belong to, so ${label} gets nothing. Check that \`git status\` works in each of them`;
+};
 
 function noteFirstUse(label: string, repoPath: string): void {
   if (firstUse(repoPath)) process.stderr.write(`gstack-code-intelligence: ${label} gets code from ${repoPath}. To keep this repository out: gstack-code-intelligence consent ${quoted(repoPath)} no\n`);

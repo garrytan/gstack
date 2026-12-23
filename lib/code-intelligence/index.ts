@@ -18,6 +18,7 @@ export {
   sendVerdict,
   firstUse,
   isKeptOut,
+  lostNo,
   setRoot,
   getRoot,
   type Selection,

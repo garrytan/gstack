@@ -24,13 +24,15 @@ export interface Selection {
   consents: Record<string, boolean>;
   /** Canonical origins and Git folders of repositories marked "no", so a worktree or another clone stays out too. */
   keptOut: string[];
+  /** Paths whose "no" is also in `keptOut`. An older gstack stored only the path, which says nothing once the folder is gone. */
+  named: string[];
   /** Provider id → the absolute repo path it last indexed (so search finds it). */
   roots: Record<string, string>;
   /** User explicitly chose no indexing — never offer again. */
   declined: boolean;
 }
 
-const EMPTY: Selection = { provider: null, consents: {}, keptOut: [], roots: {}, declined: false };
+const EMPTY: Selection = { provider: null, consents: {}, keptOut: [], named: [], roots: {}, declined: false };
 
 function storePath(env: NodeJS.ProcessEnv = process.env): string {
   const home = resolveStateRoot(env);
@@ -44,9 +46,9 @@ function stored(env: NodeJS.ProcessEnv = process.env): Selection {
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
     if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("not an object");
-    const { consents = {}, keptOut = [] } = raw;
+    const { consents = {}, keptOut = [], named = [] } = raw;
     if (typeof consents !== "object" || consents === null || Array.isArray(consents) || !Object.values(consents).every((v) => typeof v === "boolean")) throw new Error("bad answers");
-    if (!Array.isArray(keptOut) || !keptOut.every((u) => typeof u === "string")) throw new Error("bad origins");
+    for (const list of [keptOut, named]) if (!Array.isArray(list) || !list.every((u) => typeof u === "string")) throw new Error("bad origins");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ...EMPTY };
     throw new Error(`${p} could not be read, and it may keep repositories out. Repair it, or delete it to start over`);
@@ -55,6 +57,7 @@ function stored(env: NodeJS.ProcessEnv = process.env): Selection {
     provider: raw.provider ?? null,
     consents: raw.consents ?? {},
     keptOut: raw.keptOut ?? [],
+    named: raw.named ?? [],
     roots: raw.roots && typeof raw.roots === "object" ? raw.roots : {},
     declined: raw.declined === true,
   };
@@ -154,12 +157,26 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
     if (!consented) keptOut.push(...mine);
     const consents = Object.fromEntries(Object.entries(current.consents).filter(([p]) => real(p) !== at));
     consents[resolve(repoPath)] = consented;
-    return { ...current, consents, keptOut };
+    const named = current.named.filter((p) => real(p) !== at);
+    if (!consented && !failed) named.push(resolve(repoPath));
+    return { ...current, consents, keptOut, named };
   });
   if (failed) {
     throw new Error(`recorded "${consented ? "yes" : "no"}" for ${repoPath} only, not for its worktrees or other clones. ${failed instanceof Error ? failed.message : failed}`);
   }
   return next;
+}
+
+/**
+ * What to tell the user when an older gstack recorded a "no" for a folder that is gone now: which repository it held
+ * can't be told, so any repository without its own answer could be the one. Undefined when there is no such folder.
+ */
+export function lostNo(repoPath: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const { consents, named } = stored(env);
+  const lost = Object.keys(consents).find((p) => !consents[p] && !named.includes(p) && !existsSync(p));
+  const yes = (p: string): string => `gstack-code-intelligence consent '${p.replaceAll("'", "'\\''")}' yes`;
+  return lost && `you marked ${lost} "no", but that folder is gone, so it could have been this repository. ` +
+    `If it wasn't: ${yes(resolve(repoPath))}. To drop the old "no": ${yes(lost)}`;
 }
 
 /**
@@ -184,7 +201,10 @@ export function isKeptOut(repoPath: string, env: NodeJS.ProcessEnv = process.env
     if (dir === top) inside = false;
     if (dirname(dir) === dir) break;
   }
-  return noes.some((p) => names(p).some((n) => mine.includes(n)));
+  if (noes.some((p) => names(p).some((n) => mine.includes(n)))) return true;
+  const lost = mine.length > 0 && lostNo(repoPath, env);
+  if (lost) throw new Error(lost);
+  return false;
 }
 
 /**

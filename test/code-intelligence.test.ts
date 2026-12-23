@@ -355,6 +355,24 @@ exec "${Bun.which("git")}" "$@"
     expect(sendVerdict(path.join(repo, "private", "src"), env)).toBe("ok");
   });
 
+  test("an older no whose folder is gone holds every unanswered repository back until the user settles it", () => {
+    const [gone, clone] = [path.join(home, "gone"), cloneOf("clone")];
+    fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [gone]: false } }));
+    expect(sendVerdict(clone, env)).toBe("unreadable");
+    const cli = (...args: string[]) => spawnSync("bun", [path.join(import.meta.dir, "..", "bin", "gstack-code-intelligence"), ...args], { env: env as Record<string, string>, encoding: "utf-8", timeout: 30_000 });
+    expect(cli("index", clone).stderr).toContain(`you marked ${gone} "no", but that folder is gone`);
+    setConsent(clone, true, env);
+    expect(sendVerdict(clone, env)).toBe("ok");
+    const other = cloneOf("other", "https://example.invalid/acme/gadget.git");
+    expect(sendVerdict(other, env)).toBe("unreadable");
+    expect(cli("consent", gone, "yes").status).toBe(0);
+    expect(sendVerdict(other, env)).toBe("ok");
+    const kept = cloneOf("kept", "https://example.invalid/acme/tool.git");
+    setConsent(kept, false, env);
+    fs.rmSync(kept, { recursive: true });
+    expect(sendVerdict(other, env)).toBe("ok");
+  });
+
   test("a no or a deny on any of several origin URLs holds", () => {
     setProvider("gbrain", env);
     const many = cloneOf("many", "https://one.invalid/acme/widget.git");
