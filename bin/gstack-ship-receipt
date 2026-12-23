@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
-import { type BranchRoundSummary, checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, seriousReviewIds, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { type BranchRoundSummary, checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, seriousFindingsLogged, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTypedStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
@@ -2403,7 +2403,7 @@ function cmdStop(rest: string[]): number {
       process.stderr.write('RUN_STOP_REDACTED: --reason named a Capy thread or message id, and gh does not report this repository private, so the PR body says a private message in its place\n');
       stopMarkerReason = redactInternalIds(stopMarkerReason);
     }
-    const marker = stopMarker({ head: found.head, tree: found.tree, run, at: stopAt, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), ...withOpenFindings(loop, preStopBranch, Math.max(stopOpen.length, stopUnlocated ? 1 : 0)) });
+    const marker = stopMarker({ head: found.head, tree: found.tree, run, at: stopAt, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), ...withOpenFindings(loop, preStopBranch, stopSinceMs, Math.max(stopOpen.length, stopUnlocated ? 1 : 0)) });
     stopBodyToPost = removeReceiptFooter(placeRunEntry(nextStopBody, marker));
     const stopLeaks = [...publicReceiptLeaks({ stop: marker }), ...runsBlockLeaks(stopBodyToPost)];
     const stopVis = stopLeaks.length ? repoVisibility(repoRoot, process.env, flag(rest, '--repo')) : 'private';
@@ -2449,13 +2449,14 @@ function cmdStop(rest: string[]): number {
 }
 
 /**
- * An unfinished review's counts for the pull request: never fewer than the serious findings open here, and the reviews that hold them.
- * It lists none unless the log holds that many, so a machine with part of the log cannot take the rest as answered.
+ * An unfinished review's counts for the pull request: never fewer than the serious findings open here, with every review logged here.
+ * It lists none unless the reviews logged since the count began hold every serious finding it counts. An older one, open or fixed,
+ * is no proof of that, and neither is any when a summary does not say when its count began.
  */
-function withOpenFindings(loop: ReviewLoopReceipt, summary: BranchRoundSummary | null, open = 0): { review_loop: ReviewLoopReceipt; reviews?: string[] } {
+function withOpenFindings(loop: ReviewLoopReceipt, summary: BranchRoundSummary | null, sinceMs: number, open = 0): { review_loop: ReviewLoopReceipt; reviews?: string[] } {
   const here = openFindingsOf(summary, new Set()), found = Math.max(loop.blocking_found, open, here ? here.blockers.length || 1 : 0);
-  const held = seriousReviewIds(summary), whole = held.findings >= found && !loop.unrecorded && !summary?.unlocated_blocking && !summary?.unlogged_findings?.length;
-  return { review_loop: { ...loop, blocking_found: found }, ...(whole ? { reviews: held.reviews } : {}) };
+  const whole = seriousFindingsLogged(summary, sinceMs) >= loop.blocking_found && !loop.unrecorded && !summary?.unlocated_blocking && !summary?.unlogged_findings?.length;
+  return { review_loop: { ...loop, blocking_found: found }, ...(whole ? { reviews: reviewRecordIds(summary) } : {}) };
 }
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
@@ -2475,14 +2476,19 @@ function cmdStub(rest: string[]): number {
   }
   const read = readBody(rest);
   if (!read.ok) { process.stderr.write(`gstack-ship-receipt stub: ${read.why}; fix: ${read.fix}\n`); return EXIT.fail; }
-  let loop: ReturnType<typeof parseReviewLoop>;
-  try { loop = flag(rest, '--review-loop') !== undefined ? parseReviewLoop(jsonArg(flag(rest, '--review-loop'))) : { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }; } catch (e) { process.stderr.write(`gstack-ship-receipt stub: --review-loop: ${(e as Error).message}\n`); return EXIT.usage; }
+  let loop: ReturnType<typeof parseReviewLoop>, since = NaN;
+  try { const given = flag(rest, '--review-loop') !== undefined ? jsonArg(flag(rest, '--review-loop')) as { since?: string } : undefined; since = Date.parse(given?.since ?? ''); loop = given !== undefined ? parseReviewLoop(given) : { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }; } catch (e) { process.stderr.write(`gstack-ship-receipt stub: --review-loop: ${(e as Error).message}\n`); return EXIT.usage; }
   if (!loop) { process.stderr.write('gstack-ship-receipt stub: --review-loop needs {passes, blocking_found, deferred[, fix_checks, rounds, scoped]}\n'); return EXIT.usage; }
   const head = (flag(rest, '--head') ?? git(['rev-parse', 'HEAD']))?.toLowerCase();
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) { process.stderr.write('gstack-ship-receipt stub: cannot resolve HEAD\n'); return EXIT.usage; }
   const status = isVoid ? 'voided' : 'started';
-  const earlier = receiptRuns(read.body).find(r => r.status && sameRun(r.run, run) && r.review_loop?.blocking_found);
-  const open = withOpenFindings(loop, repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null);
+  const earlier = receiptRuns(read.body).find(r => r.status && sameRun(r.run, run) && isLabOriginatedRecord(r) === isLabSession(process.env) && r.review_loop?.blocking_found);
+  let summary: BranchRoundSummary | null = null;
+  try { summary = repoRoot ? readBranchRoundSummary(repoRoot, process.env) : null; } catch (e) {
+    process.stderr.write(`gstack-ship-receipt stub: this branch's review records cannot be read (${(e as Error).message}), so its open findings are unknown; the run is not recorded\n`);
+    return EXIT.fail;
+  }
+  const open = withOpenFindings(loop, summary, since);
   const kept = earlier ? {
     review_loop: { ...open.review_loop, blocking_found: Math.max(open.review_loop.blocking_found, earlier.review_loop!.blocking_found) },
     reviews: Array.isArray(earlier.reviews) && open.reviews ? [...new Set([...earlier.reviews, ...open.reviews])] : undefined,

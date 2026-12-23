@@ -798,7 +798,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const p = pipeline(f);
       const stop = stopped(f, p);
       expect(stop).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
-      f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', '--review-loop', '{"passes":1,"blocking_found":1,"deferred":0}');
+      f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', '--review-loop', JSON.stringify({ passes: 1, blocking_found: 1, deferred: 0, since: f.since }));
       const stub = receiptRuns(p.text()).find(r => r.status === 'started')!;
       const listed = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
       expect([stop.reviews, stub.reviews]).toEqual([listed, listed]);
@@ -844,7 +844,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
       }, keep);
       fresh();
-      const started = stub('--review-loop', '{"passes":1,"blocking_found":1,"deferred":0}');
+      const started = stub('--review-loop', '{"passes":1,"blocking_found":1,"deferred":0,"since":"2026-01-01T00:00:00Z"}');
+      expect(started.reviews).toHaveLength(1);
       expect(stub('--void')).toMatchObject({ status: 'voided', review_loop: { blocking_found: 1 }, reviews: started.reviews });
       refusedElsewhere();
       fresh();
@@ -863,6 +864,17 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(stub('--void')).toMatchObject({ status: 'voided', review_loop: { blocking_found: 1 } });
       refusedElsewhere(() => true);
       fs.rmSync(f.primary, { recursive: true });
+      fresh();
+      f.ok('review-log', JSON.stringify({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, commit: f.head.slice(0, 7), commit_full: f.head, timestamp: new Date().toISOString() }));
+      expect(stub('--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}').review_loop!.blocking_found).toBeGreaterThan(0);
+      refusedElsewhere((_, i) => i === 0);
+      fresh();
+      for (const since of [undefined, new Date().toISOString()]) {
+        fresh();
+        expect(stub('--review-loop', JSON.stringify({ passes: 1, blocking_found: 1, deferred: 0, since })).reviews).toBeUndefined();
+        refusedElsewhere((_, i) => i === 0);
+      }
+      fs.writeFileSync(f.log, fs.readFileSync(f.log, 'utf8').split('\n').filter(l => l && !l.includes('"findings":1')).join('\n') + '\n');
       fresh();
       log('codex-review', { ...pass, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] })(f);
       f.ok('ship-receipt', 'stop', '--body', p.body, '--run', 'second', '--since', f.since);
