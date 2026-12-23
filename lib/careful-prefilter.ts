@@ -61,7 +61,7 @@ export const CHECK_CAREFUL_SHA256 = '73474ed9763dab6ef4141642b4d0a0cc20847a8d011
  * cannot load that helper, so a helper with any other content (or one that cannot be read) passes nothing here either.
  * After changing hook-extract.sh, update this value.
  */
-export const HOOK_EXTRACT_SHA256 = 'c4668fa8d50e73095d78e672fd43b3e7027a8f1832be0a8ba413f539aac2faaf';
+export const HOOK_EXTRACT_SHA256 = '491342788a75dbf132aa52372337e656a411895fa40cad0a064f97137d7f12b1';
 
 const MAX_COMMAND_LENGTH = 1024;
 const MAX_SCRIPT_BYTES = 1048576;

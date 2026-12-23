@@ -193,29 +193,51 @@ gstack_hook_normalize_path() {
 #   whole decision — a deny that no-ops exactly when it matters.
 #   Text made only of the characters in _GSTACK_HOOK_JSON_PLAIN (letters,
 #   digits, space and punctuation that JSON never escapes) is its own JSON
-#   string between two quotes, byte for byte what python and node print, so
-#   it is printed without starting either. The list is spelled out, not a
-#   range, so no locale can widen it. Any other text, and any machine with
-#   no parser, takes the path below unchanged.
+#   string between two quotes. The list is spelled out, not a range, so no
+#   locale can widen it.
+#   Any other text is escaped here too, by bash alone, so the host can always
+#   read the answer: it ignores one it can't read, and the edit or command that
+#   was refused goes through. Text that is not valid UTF-8 (a symlink target
+#   can hold any byte) keeps its ASCII and shows "?" for every other byte.
+#   The host also gives up on a slow hook, and bash 3.2 replaces in time
+#   quadratic in the length. So this works on 128 bytes at a time, and cuts
+#   text over 20,000 characters: /freeze quotes a path it can't read whole.
+#   patsub_replacement (bash 5.2) would read "\" and "&" in a replacement.
 _GSTACK_HOOK_JSON_PLAIN="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _.,:;()/=+@%'-"
 gstack_hook_json_string() {
-  _ghjs_text="$1"
-  if [ -z "${_ghjs_text//[][$_GSTACK_HOOK_JSON_PLAIN]/}" ] && { command -v python3 >/dev/null 2>&1 || command -v node >/dev/null 2>&1 || command -v bun >/dev/null 2>&1; }; then
-    printf '"%s"' "$_ghjs_text"
-    return 0
-  fi
-  if command -v python3 >/dev/null 2>&1; then
-    printf '%s' "$_ghjs_text" | python3 -I -c 'import sys,json; sys.stdout.write(json.dumps(sys.stdin.read()))' 2>/dev/null && return 0
-  fi
-  if command -v node >/dev/null 2>&1; then
-    printf '%s' "$_ghjs_text" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))' 2>/dev/null && return 0
-  fi
-  if command -v bun >/dev/null 2>&1; then
-    printf '%s' "$_ghjs_text" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'await Bun.write(Bun.stdout,JSON.stringify(await Bun.stdin.text()))' 2>/dev/null && return 0
-  fi
-  # Last-resort fallback (no parser on PATH): strip to a safe charset so the
-  # envelope stays valid JSON even if the message loses characters.
-  printf '"%s"' "$(printf '%s' "$_ghjs_text" | tr -cd 'a-zA-Z0-9 ._/:@=+-' )"
+  case "$1" in
+    *[!][$_GSTACK_HOOK_JSON_PLAIN]*) ;;
+    *) printf '"%s"' "$1"; return 0 ;;
+  esac
+  [ "${#1}" -le 20000 ] || set -- "${1:0:20000} (cut)"
+  (
+    LC_ALL=C
+    shopt -u patsub_replacement 2>/dev/null || true
+    _ghjs_text="$1"
+    _ghjs_out=""
+    _ghjs_ascii=""
+    _ghjs_bs='\'
+    _ghjs_quote='\"'
+    _ghjs_ctl=$'\001\002\003\004\005\006\007\010\011\012\013\014\015\016\017\020\021\022\023\024\025\026\027\030\031\032\033\034\035\036\037'
+    _ghjs_c=$'[\x80-\xbf]'
+    _ghjs_utf8=$'^([ -\x7f]|[\xc2-\xdf]'"$_ghjs_c"$'|\xe0[\xa0-\xbf]'"$_ghjs_c"$'|[\xe1-\xec\xee\xef]'"$_ghjs_c$_ghjs_c"$'|\xed[\x80-\x9f]'"$_ghjs_c"$'|\xf0[\x90-\xbf]'"$_ghjs_c$_ghjs_c"$'|[\xf1-\xf3]'"$_ghjs_c$_ghjs_c$_ghjs_c"$'|\xf4[\x80-\x8f]'"$_ghjs_c$_ghjs_c"')*$'
+    for ((_ghjs_at = 0; _ghjs_at < ${#_ghjs_text}; _ghjs_at += 128)); do
+      _ghjs_part=${_ghjs_text:_ghjs_at:128}
+      _ghjs_part=${_ghjs_part//"$_ghjs_bs"/$_ghjs_bs$_ghjs_bs}
+      _ghjs_part=${_ghjs_part//\"/$_ghjs_quote}
+      case "$_ghjs_part" in
+        *[$_ghjs_ctl]*)
+          for ((_ghjs_i = 0; _ghjs_i < 31; _ghjs_i++)); do
+            printf -v _ghjs_esc '\\u%04x' "$((_ghjs_i + 1))"
+            _ghjs_part=${_ghjs_part//"${_ghjs_ctl:_ghjs_i:1}"/$_ghjs_esc}
+          done ;;
+      esac
+      _ghjs_out="$_ghjs_out$_ghjs_part"
+      _ghjs_ascii="$_ghjs_ascii${_ghjs_part//[! -~]/?}"
+    done
+    [[ $_ghjs_out =~ $_ghjs_utf8 ]] || _ghjs_out="$_ghjs_ascii"
+    printf '"%s"' "$_ghjs_out"
+  )
 }
 
 # gstack_hook_decision DECISION REASON
