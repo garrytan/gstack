@@ -425,6 +425,9 @@ is meant for, so only a brain marked personal gets one. The kept sessions are
 not marked ingested and are not written to the publishable
 `~/.gstack/transcripts/` staging either. Pages staged there while the brain was
 marked personal are removed at the next sync if they were not published yet.
+The message can also say that a session's folder is gone or Git could not read
+it. gstack can't tell then whether the session belongs to a repository you set
+to `deny`, so while you have any repository policy it stays local.
 
 **Fix.** Nothing to do if that is what you want. If only you can read the
 brain, run the command the message prints

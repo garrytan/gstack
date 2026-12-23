@@ -70,8 +70,9 @@ import {
   detectEngineTier,
   withErrorContext,
 } from "../lib/gstack-memory-helpers";
-import { execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
-import { brainTrust, isRemoteHttpBrain } from "../lib/brain-trust";
+import { buildGbrainEnv, execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
+import { brainTrust, isRemoteHttpBrain, type BrainTrust } from "../lib/brain-trust";
+import { gitAnswer } from "../lib/git-answer";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
 import {
   BISECT_AFTER_REFUSALS,
@@ -103,6 +104,7 @@ import { checkOwnedStagingDir, STAGING_MARKER } from "../lib/staging-guard";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/state-root";
 import {
+  keptFromBrain,
   noRepository,
   cutoffExclusion,
   purgeStagedTranscripts,
@@ -915,6 +917,8 @@ function extractContentText(rec: any): string {
 // share a small set of cwds — without this an 11.7K-file probe would spawn git
 // 11.7K times instead of once per distinct cwd.
 const REMOTE_MEMO = new Map<string, string>();
+/** Folders Git could not answer for, or that are gone: they may belong to a repository the user keeps out. */
+const REMOTE_UNKNOWN = new Set<string>();
 
 function resolveGitRemote(cwd: string): string {
   if (!cwd) return "";
@@ -926,20 +930,17 @@ function resolveGitRemote(cwd: string): string {
 }
 
 function resolveGitRemoteUncached(cwd: string): string {
+  if (!existsSync(cwd)) REMOTE_UNKNOWN.add(cwd);
   try {
-    // execFileSync (no shell) so `cwd` cannot trigger command substitution.
+    // spawnSync (no shell) so `cwd` cannot trigger command substitution.
     // Transcript JSONL records are an untrusted surface (a poisoned `.cwd`
     // value containing `"$(...)"` survived `JSON.stringify` interpolation
     // into a `/bin/sh -c` context, since JSON quoting does not escape `$`
     // or backticks). Mirrors the execFileSync pattern this module already
     // uses for `gbrainAvailable()` (line 762) and `gbrainPutPage()` (line 816).
-    const out = execFileSync("git", ["-C", cwd, "remote", "get-url", "origin"], {
-      encoding: "utf-8",
-      timeout: 2000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return canonicalizeRemote(out.trim());
+    return canonicalizeRemote(gitAnswer(cwd, ["remote", "get-url", "origin"], 2000));
   } catch {
+    REMOTE_UNKNOWN.add(cwd);
     return "";
   }
 }
@@ -1012,6 +1013,7 @@ export function buildTranscriptPage(path: string, session: ParsedSession): PageR
     `source_path: ${path}`,
   ];
   if (session.partial) fmLines.push("partial: true");
+  if (!remote && (!session.cwd || REMOTE_UNKNOWN.has(session.cwd))) fmLines.push("repo_unknown: true");
   fmLines.push("---");
   // The closing `---` fence MUST terminate its own line. session.body always
   // starts with "## " (never a newline), so without the trailing "\n" the fence
@@ -2354,6 +2356,9 @@ async function runGbrainImport(
   return first;
 }
 
+/** The brain this run chose its pages for. */
+let runBrain: BrainTrust | undefined;
+
 function runGbrainImportOnce(
   stagingDir: string,
   timeoutMs: number,
@@ -2397,11 +2402,17 @@ function runGbrainImportOnce(
         ? `${ceiling}${delimiter}${process.env.GIT_CEILING_DIRECTORIES}`
         : ceiling,
     };
-    // Asked again here: the walk and the secret scan can take minutes, and the import goes to the brain configured now.
-    const trust = brainTrust(baseEnv);
-    if (!trust.personal && stagedUnattributed(stagingDir)) {
-      resolve({ status: 1, stdout: "", stderr: `nothing was sent: the brain changed during this run, and ${trust.why}`, timedOut: false });
-      return;
+    // Asked again here: the walk and the secret scan can take minutes, and the brain can change meanwhile.
+    if (stagedPages(stagingDir, noRepository)) {
+      // The import gets the address checked here, even if the config changes before gbrain starts.
+      const used = buildGbrainEnv({ baseEnv });
+      const url = used.GBRAIN_DATABASE_URL?.trim() || used.DATABASE_URL?.trim();
+      if (url) baseEnv.GBRAIN_DATABASE_URL = url;
+      const trust = brainTrust(baseEnv);
+      if (!trust.personal || trust.id !== runBrain?.id) {
+        resolve({ status: 1, stdout: "", stderr: "nothing was sent: the brain changed during this run. Run it again to use the new one", timedOut: false });
+        return;
+      }
     }
     const child = spawnGbrainAsync(
       [
@@ -2464,7 +2475,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   const t0 = Date.now();
   const ctx = makeWalkContext(args, state, scope);
   const remoteHttpMode = isRemoteHttpMcpMode();
-  const trust = brainTrust();
+  const trust = (runBrain = brainTrust());
   const resumeDir = process.env.GSTACK_INGEST_RESUME_DIR;
   const resumable = !args.noWrite && !remoteHttpMode
     && typeof resumeDir === "string"
@@ -2472,7 +2483,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     && existsSync(resumeDir)
     && checkOwnedStagingDir(resumeDir, GSTACK_HOME).ok;
   // Pages staged while the brain was the user's own are not resumed into one that is not.
-  const wrongBrain = resumable && !trust.personal && stagedUnattributed(resumeDir);
+  const wrongBrain = resumable && stagedPages(resumeDir, (text) => keptFromBrain(text, trust));
   if (wrongBrain) cleanupStagingDir(resumeDir);
   const resuming = resumable && !wrongBrain;
 
@@ -2604,10 +2615,11 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
 
   // A4: unattributed transcripts stay on this machine, out of the publishable
   // remote-http staging too, unless the brain is the user's own.
-  const keptLocal = trust.personal ? [] : prep.prepared.filter(isUnattributed);
-  if (keptLocal.length > 0) reportPage(`kept ${keptLocal.length} unattributed transcript(s) on this machine: ${trust.why}`);
-  const toImport = keptLocal.length > 0 ? prep.prepared.filter((p) => !isUnattributed(p)) : prep.prepared;
-  base.kept_local = keptLocal.length;
+  const keptLocal = new Set(prep.prepared.filter((p) => isUnattributed(p) && keptFromBrain(p.rendered_body, trust)));
+  const why = trust.why || "their folder is gone or Git could not read it, so a repository policy you set could apply to them";
+  if (keptLocal.size > 0) reportPage(`kept ${keptLocal.size} unattributed transcript(s) on this machine: ${why}`);
+  const toImport = prep.prepared.filter((p) => !keptLocal.has(p));
+  base.kept_local = keptLocal.size;
 
   if (remoteHttpMode) return stageForRemoteBrain(args, toImport, state, base, t0);
 
@@ -2785,9 +2797,9 @@ function isUnattributed(p: PreparedPage): boolean {
 }
 
 /** Read from the pages themselves: a page can keep the path of a repository it no longer resolves to. */
-function stagedUnattributed(stagingDir: string): boolean {
+function stagedPages(stagingDir: string, holds: (text: string) => boolean): boolean {
   return readdirSync(stagingDir, { recursive: true }).map(String).filter((p) => p.endsWith(".md"))
-    .some((p) => noRepository(readFileSync(join(stagingDir, p), "utf-8")));
+    .some((p) => holds(readFileSync(join(stagingDir, p), "utf-8")));
 }
 
 /** Per-repository transcript source id: gbrain-valid, stable per canonical remote. */

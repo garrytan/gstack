@@ -175,6 +175,27 @@ describe.skipIf(process.platform === 'win32')('a session with no repository, sta
     });
   }
 
+  test('the brain is removed or can no longer be read: its waiting page is not published', () => {
+    for (const change of [() => rmSync(join(home, '.claude.json')), () => writeFileSync(join(home, '.claude.json'), '{')]) {
+      stage(PAGES[0][1]);
+      mark('personal');
+      change();
+      writeFileSync(join(gstackHome, '.brain-last-push-attempt'), '0');
+      expect(run('gstack-brain-sync', '--once').status).toBe(0);
+      expect(remoteFiles()).toEqual(['transcripts/run-1-1/acme-app/app.md']);
+      writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: { type: 'url', url: 'https://brain.example/mcp' } } }));
+    }
+  });
+
+  test('a deny set after staging stops the waiting page, with or without a repository', () => {
+    stage(PAGES[1][1]);
+    mark('personal');
+    for (const remoteName of ['_unattributed', 'github.com/acme/app']) expect(run('gstack-gbrain-repo-policy', 'set', remoteName, 'deny').status).toBe(0);
+    expect(run('gstack-brain-sync', '--once').status).toBe(0);
+    expect(remoteFiles()).toEqual([]);
+    expect(stagedOnDisk()).toEqual([]);
+  });
+
   test('already in an unpushed commit when the brain is marked shared: rewritten out before the push', () => {
     stage(PAGES[0][1]);
     mark('personal');

@@ -836,6 +836,41 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
       expect(existsSync(dir)).toBe(false);
     });
 
+    it("a session whose repository can't be told stays local while repository policies are set", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const path = source(PRIVATE);
+      const gone = readFileSync(path, "utf8").replaceAll(JSON.stringify(home), JSON.stringify(join(home, "deleted-worktree")));
+      writeFileSync(path, gone);
+      config("set", offeredKey(run([]).stderr), "personal");
+      const policy = join(env.GSTACK_HOME, "gbrain-repo-policy.json");
+      const denied = spawnSync("bash", [join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), "set", "https://example.invalid/acme/widget.git", "deny"], { env: { ...env, PATH: process.env.PATH! }, encoding: "utf8", timeout: 30000 });
+      expect(denied.status, denied.stderr).toBe(0);
+      expect(run([]).stderr).toContain("so a repository policy you set could apply to them");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(sessions()[path]).toBeUndefined();
+      rmSync(policy);
+      expect(run([]).status).toBe(0);
+      expect(sent()).toContain(PRIVATE);
+    });
+
+    it("a brain switched from Postgres to HTTP while pages are scanned gets nothing, even when both are personal", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      setMcp(URL_HTTP);
+      config("set", `brain_trust_policy@${config("endpoint-hash")}`, "personal");
+      const claude = join(home, ".claude.json");
+      renameSync(claude, join(home, "later.json"));
+      writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+cp "$HOME/later.json" "$HOME/.claude.json"
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+      const r = run(["--scan-secrets"]);
+      expect(r.stderr).toContain("nothing was sent: the brain changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
     it("a brain switched to a shared one while pages are scanned gets nothing", () => {
       setConfig({ engine: "postgres", database_url: URL_PG });
       const path = source(PRIVATE);

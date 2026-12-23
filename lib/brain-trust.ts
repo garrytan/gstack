@@ -18,6 +18,8 @@ import { classifyGbrainMcpEntry, type GbrainMcpEntry } from "./gbrain-mcp-locali
 import { readConfigKey } from "./state-root";
 
 export interface BrainTrust {
+  /** Which brain this is: `local`, a hash of its address, or "" when that could not be read. */
+  id: string;
   /** Sessions with no repository may go to this brain. */
   personal: boolean;
   /** One line for the user when they may not. */
@@ -28,13 +30,14 @@ const sha = (text: string, chars: number): string => createHash("sha256").update
 
 function judge(address: string | null, env: NodeJS.ProcessEnv): BrainTrust {
   if (!address || address.includes("${")) {
-    return { personal: false, why: "the brain is remote and its address could not be read, so it is treated as shared" };
+    return { id: "", personal: false, why: "the brain is remote and its address could not be read, so it is treated as shared" };
   }
   const id = sha(address, 8), long = sha(address, 16);
   const longMark = readConfigKey(`brain_trust_policy@${long}`, env);
   const mark = longMark ?? readConfigKey(`brain_trust_policy@${id}`, env);
-  if (mark === "personal") return { personal: true, why: "" };
+  if (mark === "personal") return { id: long, personal: true, why: "" };
   return {
+    id: long,
     personal: false,
     why: `the brain is remote and ${mark === "shared" ? "marked shared" : "not marked personal or shared, so it is treated as shared"}. ` +
       `If only you can read it: gstack-config set brain_trust_policy@${longMark === null ? id : long} personal`,
@@ -86,6 +89,6 @@ export function brainTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
   if (cfg.remote_mcp) return judge(typeof cfg.remote_mcp.mcp_url === "string" ? cfg.remote_mcp.mcp_url : null, env);
   const used = buildGbrainEnv({ baseEnv: env });
   const url = used.GBRAIN_DATABASE_URL?.trim() || used.DATABASE_URL?.trim() || (typeof cfg.database_url === "string" ? cfg.database_url.trim() : "");
-  if (!url) return { personal: true, why: "" };
+  if (!url) return { id: "local", personal: true, why: "" };
   return judge(postgresAddress(url), env);
 }

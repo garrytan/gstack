@@ -30,6 +30,7 @@ import {
   hasConsent,
   sendVerdict,
   firstUse,
+  isKeptOut,
   setRoot,
   getRoot,
   resolveSelectedProvider,
@@ -253,6 +254,35 @@ describe("selection store + provider-OFF", () => {
     expect(sendVerdict(broken, env)).toBe("unreadable");
     expect(() => setConsent(broken, false, env)).toThrow("Git could not read");
     expect(readSelection(env).consents[broken]).toBe(false);
+  });
+
+  test("a .git that is broken counts as unreadable, not as no repository", () => {
+    setProvider("gbrain", env);
+    const kept = cloneOf("kept");
+    const [headless, orphan, plain] = ["headless", "orphan", "plain"].map((name) => path.join(home, name));
+    cloneOf("headless");
+    fs.rmSync(path.join(headless, ".git", "HEAD"));
+    fs.mkdirSync(path.join(orphan, "src"), { recursive: true });
+    fs.writeFileSync(path.join(orphan, ".git"), "gitdir: /nonexistent/worktrees/orphan\n");
+    fs.mkdirSync(plain);
+    setConsent(kept, false, env);
+    for (const repo of [headless, orphan, path.join(orphan, "src")]) expect(sendVerdict(repo, env, "read"), repo).toBe("unreadable");
+    expect(sendVerdict(plain, env)).toBe("ok");
+  });
+
+  test("answers that cannot be read are never treated as none, and are not overwritten", () => {
+    const store = path.join(home, "code-intelligence.json");
+    const repo = cloneOf("repo");
+    for (const damaged of ["", "null", '{"consents":[]}', '{"keptOut":{}}']) {
+      fs.writeFileSync(store, damaged);
+      expect(() => isKeptOut(repo, env), damaged).toThrow("could not be read");
+    }
+    fs.writeFileSync(store, '{"consents":{');
+    expect(() => isKeptOut(repo, env)).toThrow("could not be read");
+    expect(() => setProvider("gbrain", env)).toThrow("could not be read");
+    expect(() => setConsent(repo, false, env)).toThrow("could not be read");
+    expect(fs.readFileSync(store, "utf-8")).toBe('{"consents":{');
+    expect(hasConsent(repo, env)).toBe(false);
   });
 
   test("indexed root persists per provider (so search reads the same graph)", () => {

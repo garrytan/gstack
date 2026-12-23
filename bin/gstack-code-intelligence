@@ -151,11 +151,7 @@ function cmdConsent(rest: string[]): void {
   else if (value === "no" || value === "false") consented = false;
   else fail(CONSENT_USAGE);
   const repoPath = resolve(positional.length === 2 ? positional[0] : process.cwd());
-  try {
-    setConsent(repoPath, consented);
-  } catch (err) {
-    fail(`recorded "${consented ? "yes" : "no"}" for ${repoPath} only, not for its worktrees or other clones. ${err instanceof Error ? err.message : err}`);
-  }
+  setConsent(repoPath, consented);
   out(consented ? `indexing consent recorded for ${repoPath}` : `indexing consent DENIED for ${repoPath} (recorded; its worktrees and other clones stay out too)`);
 }
 
