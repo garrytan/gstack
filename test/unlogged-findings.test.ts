@@ -391,18 +391,24 @@ test('a serious reply that was refused cannot be saved over by a clean one', () 
     expect([take(text, ok), take(clean, true)]).toEqual([false, true]);
     expect(verify(ledger).rows.find(x => x.kind === 'OUTPUT')).toMatchObject({ status: 'MISMATCH', detail: expect.stringContaining('output_file_changed') });
   }
-  for (const text of [`## Data\n\nThere is a CRITICAL problem: the export ${PRIVATE}.\n\n## Speed\n\nNO FINDINGS\n`, `{"severity":"HIGH","blocking":true,"path":"export.ts","line":4,"summary":"${PRIVATE}"}\n`]) {
-    fs.rmSync(dir, { recursive: true });
-    fs.mkdirSync(path.join(dir, 'out'), { recursive: true });
-    const reply = path.join(dir, 'out', 'red-team.md'), take = (says: string) => {
+  const sections = `## Data\n\nThere is a CRITICAL problem: the export ${PRIVATE}.\n\n## Speed\n\nNO FINDINGS\n`, json = `{"severity":"HIGH","blocking":true,"path":"export.ts","line":4,"summary":"${PRIVATE}"}\n`;
+  for (const [text, name] of [[sections, 'out/red-team.md'], [json, 'out/red-team.md'], [sections, 'reply.out'], [json, 'reply.out']] as const) {
+    const reply = path.join(dir, name), take = (says: string) => {
       fs.appendFileSync(ledger, sent);
       fs.writeFileSync(reply, says);
       return collect(ledger, 'red-team', says, merged, reply).review;
     };
+    fs.rmSync(dir, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'out'), { recursive: true });
     fs.writeFileSync(ledger, `${JSON.stringify({ event: 'rendered', reader: 'red-team', role: 'red-team', sha256: 'x', verdict: 1, tree: `${T1} ${root}` })}\n`);
     expect([take(`${seen}${text}`), take(`${seen}REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`)]).toEqual([false, true]);
     expect(unloggedFindings([{ out: dir, ledger, head: '', tree: T1 }], [], root, root, {}, 'mine').map(f => f.reported)).toEqual([expect.stringContaining(PRIVATE)]);
   }
+});
+
+test('a finding its reviewer marks as blocking counts beside a critical one, whatever its severity', () => {
+  const high = JSON.stringify({ severity: 'HIGH', blocking: true, path: 'export.ts', line: 4, summary: PRIVATE });
+  expect(run([{ pass: 'p1', red: `${high}\n[CRITICAL] worker.ts:1 — deletes every row\n` }]).sort()).toEqual(['export.ts:4:p1/red-team#1', 'worker.ts:1:p1/red-team#2']);
 });
 
 test('a finding its lead raised to critical counts when the pass keeps its ledger under another name', () => {

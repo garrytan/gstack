@@ -325,7 +325,9 @@ folder is gone holds nothing to read; an `--audit-only` review is found only
 when its folder is beside one of the branch's own reviews; and an added
 reader that names a finding only in sentences, with no count line and no
 severity label, is not caught. An outside voice or red team that does so is
-refused by `collect` and has to answer again.
+refused by `collect` and has to answer again. An outside voice that stopped
+before its recommendation, or left out the checkout it read, is recorded as
+missing coverage instead, so read what it did say.
 
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that
