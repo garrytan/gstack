@@ -2196,6 +2196,7 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
     // lock files so the launch is clean. Shared with the auto-restart path (#1781).
     // Also reap the lock-less headless child recorded in the state file before
     // deleting it — killOrphanChromium can't see it (#2709).
+    ensureProjectProfile(chromiumProfileDir());
     await killOrphanChromium();
     {
       const staleState = readState();

@@ -97,20 +97,23 @@ function writeRegistry(list: string[]): void {
 /**
  * True when `profileDir` is on the list of profiles gstack made on this machine.
  * Any other profile found there may have come with the folder and could show its
- * own pages at real addresses, so it is renamed, never opened or deleted.
- * Registers the path.
+ * own pages at real addresses, so it is renamed, never opened or deleted. A
+ * link needs its own entry: one that came with the folder could lead to another
+ * project's profile. Registers the path.
  */
 export function claimProfile(profileDir: string, log: (msg: string) => void = console.log): boolean {
   const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const known = readRegistry();
-  if (fs.existsSync(profileDir)) {
-    if (known.some(p => real(p) === real(profileDir))) return true;
+  const here = path.resolve(profileDir);
+  const found = fs.lstatSync(here, { throwIfNoEntry: false });
+  if (found) {
+    if (known.includes(here) || (!found.isSymbolicLink() && known.some(p => real(p) === real(here)))) return true;
     let aside = `${profileDir}.not-used`;
     for (let n = 2; fs.lstatSync(aside, { throwIfNoEntry: false }); n++) aside = `${profileDir}.not-used-${n}`;
     fs.renameSync(profileDir, aside);
     log(`[browse] This folder already had a browser profile that isn't on gstack's list of profiles it made on this machine, so it isn't used. It's now at ${aside}. If it's yours, for example because you moved this project, get your logins back: close this browser, delete ${profileDir}, and rename ${aside} to ${profileDir}.`);
   }
-  writeRegistry([...known, path.resolve(profileDir)]);
+  writeRegistry([...known, here]);
   return false;
 }
 
@@ -210,19 +213,20 @@ export function runProfilesCommand(args: string[], out: (line: string) => void =
       out('Usage: browse profiles prune [--days N]  (default 30)');
       return 2;
     }
-    const keep: string[] = [];
+    const gone = new Set<string>();
     let freed = 0;
     for (const dir of known) {
-      if (!fs.existsSync(dir)) { out(`forgot ${dir} (no longer exists)`); continue; }
+      if (!fs.existsSync(dir)) { gone.add(dir); out(`forgot ${dir} (no longer exists)`); continue; }
       const idleDays = (Date.now() - fs.statSync(dir).mtimeMs) / 86_400_000;
       const owner = profileOwner(dir);
-      if (idleDays < days || owner.state !== 'free') { keep.push(dir); continue; }
+      if (idleDays < days || owner.state !== 'free') continue;
       const bytes = dirBytes(dir);
       fs.rmSync(dir, { recursive: true, force: true });
+      gone.add(dir);
       freed += bytes;
       out(`removed ${dir} (${formatBytes(bytes)}, idle ${Math.floor(idleDays)}d)`);
     }
-    writeRegistry(keep);
+    writeRegistry(readRegistry().filter(p => !gone.has(p)));
     out(`Pruned profiles idle for ${days}+ days; freed ${formatBytes(freed)}. Profiles in use are never removed. The old shared profile (${legacy}) is left alone.`);
     return 0;
   }

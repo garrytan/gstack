@@ -326,6 +326,34 @@ describe.skipIf(process.platform === 'win32')('Chromium profile isolation (#2817
     expect(fs.existsSync(path.join(projectProfile, 'planted'))).toBe(true);
   }, 60_000);
 
+  test.each(['connect', '--headed status'])('%s sets aside a link to another profile and opens a new one', async (command) => {
+    const other = path.join(scratch, 'project-c', '.gstack', 'chromium-profile');
+    fs.mkdirSync(other, { recursive: true });
+    fs.symlinkSync('some-other-host-1', path.join(other, LOCKS[0]));
+    fs.writeFileSync(registry, JSON.stringify([other]));
+    fs.symlinkSync(other, projectProfile);
+    writeStubServer();
+
+    const r = await runCliRaw(command.split(' '));
+
+    expect(r.stdout + r.stderr).toContain(`It's now at ${projectProfile}.not-used`);
+    expect(r.stdout + r.stderr).not.toContain('on another host');
+    expect(fs.lstatSync(projectProfile).isDirectory()).toBe(true);
+    expect(fs.readlinkSync(`${projectProfile}.not-used`)).toBe(other);
+    expect(fs.readdirSync(other)).toEqual([LOCKS[0]]);
+  }, 60_000);
+
+  test('a link that leads nowhere is set aside too', async () => {
+    fs.writeFileSync(registry, '[]');
+    fs.symlinkSync(path.join(scratch, 'later'), projectProfile);
+    writeStubServer();
+
+    const r = await runCliRaw(['--headed', 'status']);
+
+    expect(r.code, r.stdout + r.stderr).toBe(0);
+    expect(fs.lstatSync(projectProfile).isDirectory()).toBe(true);
+  }, 60_000);
+
   test('an extensions profile gstack has no record of is set aside, and the user is told', async () => {
     const extensions = path.join(path.dirname(projectProfile), 'extensions', 'chromium-profile');
     fs.mkdirSync(extensions, { recursive: true });
