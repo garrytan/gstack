@@ -326,6 +326,7 @@ exec "${Bun.which("git")}" "$@"
     setProvider("gbrain", env);
     execFileSync(path.join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), ["set", "https://example.invalid/acme/widget.git", "deny"], { env, encoding: "utf-8", timeout: 30_000 });
     expect(sendVerdict(rewritten, env)).toBe("policy");
+    expect(sendVerdict(cloneOf("signed-in", `https://demo:${"place"}holder@example.invalid/acme/widget.git`), env)).toBe("policy");
   });
 
   test("a damaged trust policy blocks the send and is left as it is", () => {

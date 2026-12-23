@@ -71,7 +71,7 @@ import {
   withErrorContext,
 } from "../lib/gstack-memory-helpers";
 import { buildGbrainEnv, execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
-import { brainTrust, isRemoteHttpBrain, publishTrust, recordArtifactsBrain, type BrainTrust } from "../lib/brain-trust";
+import { brainTrust, isRemoteHttpBrain, publishTrust, type BrainTrust } from "../lib/brain-trust";
 import { gitAnswer } from "../lib/git-answer";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
 import {
@@ -3324,7 +3324,6 @@ function stageForRemoteBrain(
   base: Omit<BulkResult, "written" | "failed" | "duration_ms">,
   t0: number,
 ): BulkResult {
-  recordArtifactsBrain();
   const dir = makePersistentTranscriptDir();
   const staging = writeStaged(pages, dir, args.scanSecrets);
   if (!args.quiet) {

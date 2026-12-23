@@ -676,7 +676,7 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
     const shared = attributed(source("attributed ordinary text"));
     const result = run([]);
     expect(result.status).toBe(0);
-    expect(result.stderr).toContain("kept 1 unattributed transcript(s) on this machine: the brain is remote and not marked personal or shared, so it is treated as shared.");
+    expect(result.stderr).toContain("kept 1 unattributed transcript(s) on this machine: the brain is remote and gets them through an artifacts repository, which is not set up.");
     expect(sessions()[local]).toBeUndefined();
     expect(sessions()[shared]).toMatchObject({ status: "staged" });
     const outgoing = join(env.GSTACK_HOME, "transcripts");
@@ -693,7 +693,11 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
       mkdirSync(join(home, ".gbrain"), { recursive: true });
       writeFileSync(join(home, ".gbrain", "config.json"), typeof value === "string" ? value : JSON.stringify(value));
     };
-    const setMcp = (url: string): void => writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { gbrain: { type: "http", url } } }));
+    const setMcp = (url: string): void => {
+      writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { gbrain: { type: "http", url } } }));
+      mkdirSync(env.GSTACK_HOME, { recursive: true });
+      for (const args of [["init", "-q"], ["remote", "add", "origin", "https://example.invalid/me/artifacts.git"]]) spawnSync("git", ["-C", env.GSTACK_HOME, ...args], { env, timeout: 30000 });
+    };
     const config = (...args: string[]): string => {
       const r = spawnSync("bash", [join(import.meta.dir, "..", "bin", "gstack-config"), ...args], { env: { ...env, PATH: process.env.PATH! }, cwd: home, encoding: "utf8", timeout: 30000 });
       expect(r.status, r.stderr).toBe(0);
@@ -710,9 +714,9 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
     };
     const sent = (): string => [...imported().map((f) => f.body), ...staged()].join("\n");
 
-    for (const [label, setup] of [
-      ["Postgres", () => setConfig({ engine: "postgres", database_url: URL_PG })],
-      ["remote HTTP", () => setMcp(URL_HTTP)],
+    for (const [label, setup, why] of [
+      ["Postgres", () => setConfig({ engine: "postgres", database_url: URL_PG }), "the brain is remote and marked shared."],
+      ["remote HTTP", () => setMcp(URL_HTTP), "every brain that reads that repository gets them too."],
     ] as const) {
       it(`${label}: kept local until marked, sent once marked personal, kept again once marked shared`, () => {
         scanner("clean");
@@ -727,7 +731,7 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
 
         config("set", key, "shared");
         const shared = run([]);
-        expect(shared.stderr).toContain("the brain is remote and marked shared.");
+        expect(shared.stderr).toContain(why);
         expect(offeredKey(shared.stderr)).toBe(key);
         expect(sent()).not.toContain(PRIVATE);
 
@@ -740,10 +744,16 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
       });
     }
 
-    it("the key for a remote HTTP brain is the one gstack-config and setup use", () => {
+    it("the mark setup gives a remote HTTP brain does not cover the other brains that read the artifacts repository", () => {
       setMcp(URL_HTTP);
+      config("set", `brain_trust_policy@${config("endpoint-hash")}`, "personal");
       source(PRIVATE);
-      expect(offeredKey(run([]).stderr)).toBe(`brain_trust_policy@${config("endpoint-hash")}`);
+      const key = offeredKey(run([]).stderr);
+      expect(sent()).not.toContain(PRIVATE);
+      config("set", key, "personal");
+      config("set", `brain_trust_policy@${config("endpoint-hash")}`, "shared");
+      expect(run([]).stderr).toContain("the brain is remote and marked shared.");
+      expect(sent()).not.toContain(PRIVATE);
     });
 
     it("the mark setup gives every local engine does not mark a Postgres brain", () => {
@@ -901,7 +911,7 @@ exec "$(dirname "$0")/gbrain-real" "$@"
       source(PRIVATE);
       config("set", offeredKey(run([]).stderr), "personal");
       setMcp(URL_HTTP);
-      config("set", `brain_trust_policy@${config("endpoint-hash")}`, "personal");
+      config("set", offeredKey(run([]).stderr), "personal");
       const claude = join(home, ".claude.json");
       renameSync(claude, join(home, "later.json"));
       writeFileSync(join(bin, "gitleaks"), `#!/bin/sh

@@ -27,7 +27,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
-import { publishTrust, recordArtifactsBrain, type BrainTrust } from './brain-trust';
+import { cliBrainTrust, publishTrust, type BrainTrust } from './brain-trust';
 import { hasRepoPolicyStore, repoPolicyTierBatch } from './gbrain-repo-policy-client';
 import { canonicalizeRemote } from './gstack-memory-helpers';
 import { mergedStateRoots, readKeyFromRoot, resolveStateRoot } from './state-root';
@@ -243,6 +243,16 @@ export function noRepository(text: string): boolean {
 export function keptFromBrain(text: string, trust: BrainTrust): boolean {
   if (!noRepository(text)) return false;
   return !trust.personal || (trust.id !== 'local' && pageFrontmatter(text).repo_unknown === 'true' && hasRepoPolicyStore());
+}
+
+/**
+ * Why gbrain must not import this copy of the artifacts repository, or null. The repository can hold sessions with no
+ * repository, meant for a personal brain on another machine, while the gbrain command here writes to a shared one.
+ */
+export function sourceRefusal(dir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const trust = cliBrainTrust(env);
+  if (trust.personal || !walkMarkdown(path.join(dir, 'transcripts')).some((file) => noRepository(fs.readFileSync(file, 'utf-8')))) return null;
+  return `your artifacts hold sessions with no repository, and the gbrain command on this machine writes to a brain that may not have them: ${trust.why}`;
 }
 
 /** Why the trust policy of a page's repository keeps it from being written, or null. Each repository is looked up once. */
@@ -471,8 +481,12 @@ if (import.meta.main) {
   if (cmd === '--purge') {
     const n = purgeStagedTranscripts(home, policy);
     if (n > 0) console.error(`BRAIN_SYNC: removed ${n} staged transcript pages outside the new scope`);
-    recordArtifactsBrain();
     process.exit(0);
+  }
+  if (cmd === '--check-source') {
+    const why = sourceRefusal(process.argv[3]!);
+    if (why) console.error(why);
+    process.exit(why ? 3 : 0);
   }
   if (cmd === '--guard-unpublished') {
     const r = guardUnpublished(home, policy);

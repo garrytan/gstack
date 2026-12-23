@@ -139,8 +139,12 @@ describe.skipIf(process.platform === 'win32')('scoped consent end to end', () =>
 
 describe.skipIf(process.platform === 'win32')('a session with no repository, staged while the brain was marked personal', () => {
   const mark = (trust: 'personal' | 'shared') => {
-    const id = run('gstack-config', 'endpoint-hash').out.trim();
-    expect(run('gstack-config', 'set', `brain_trust_policy@${id}`, trust).status).toBe(0);
+    const set = (id: string) => expect(run('gstack-config', 'set', `brain_trust_policy@${id}`, trust).status).toBe(0);
+    set(run('gstack-config', 'endpoint-hash').out.trim());
+    if (trust === 'personal') {
+      const r = spawnSync('bun', ['-e', `console.log((await import(${JSON.stringify(join(ROOT, 'lib/brain-trust.ts'))})).publishTrust().id)`], { encoding: 'utf-8', timeout: 30_000, cwd: home, env: env() });
+      set(r.stdout.trim());
+    }
   };
   const app = () => `---\nagent: claude-code\nsession_id: a\ngit_remote: github.com/acme/app\nsource_path: /src/a\ntype: transcript\n---\n\nbody\n`;
   const PAGES: Array<[string, string]> = [
@@ -213,35 +217,65 @@ describe.skipIf(process.platform === 'win32')('a session with no repository, sta
     expect(remoteFiles().sort()).toEqual([APP, OWN]);
   });
 
-  test('a new personal brain does not publish to the repository a shared one still pulls', () => {
+  const scratch = () => {
+    const r = spawnSync('bun', [join(BIN, 'gstack-memory-ingest.ts'), '--bulk', '--include-unattributed', '--sources', 'transcript'], { encoding: 'utf-8', timeout: 60_000, cwd: home, env: env() });
+    expect(r.status, r.stderr).toBe(0);
+    return r.stderr;
+  };
+
+  test('the mark covers one brain with one artifacts repository: another brain or another repository asks again', () => {
     stage(PAGES[0][1]);
-    mark('personal');
-    expect(run('gstack-brain-sync', '--discover-new').status).toBe(0);
     session('scratch00001', home, iso(Date.now()));
-    const scratch = () => spawnSync('bun', [join(BIN, 'gstack-memory-ingest.ts'), '--bulk', '--include-unattributed', '--sources', 'transcript'], { encoding: 'utf-8', timeout: 60_000, cwd: home, env: env() });
-    expect(scratch().status).toBe(0);
-    mark('shared');
+    const setup = run('gstack-config', 'endpoint-hash').out.trim();
+    expect(run('gstack-config', 'set', `brain_trust_policy@${setup}`, 'personal').status).toBe(0);
+    const asked = scratch();
+    expect(asked).toContain('every brain that reads that repository gets them too');
+    const command = /gstack-config (set) (brain_trust_policy@[0-9a-f]{16}) (personal)/.exec(asked)!;
+    expect(run('gstack-config', ...command.slice(1)).status).toBe(0);
+    expect(scratch()).not.toContain('unattributed transcript(s) on this machine');
+
     useBrain('https://second.example/mcp');
-    mark('personal');
+    expect(scratch()).toContain('every brain that reads that repository gets them too');
     sync();
     expect(remoteFiles()).toEqual([APP]);
-    // The same repository under another spelling is still the one the first brain pulls.
-    expect(spawnSync('git', ['-C', gstackHome, 'remote', 'set-url', 'origin', `file://${remote}`], { timeout: 30_000 }).status).toBe(0);
-    const again = scratch();
-    expect(again.stderr).toContain("this machine's artifacts were also used with a brain not marked personal");
+    useBrain('https://brain.example/mcp');
+    expect(scratch()).not.toContain('unattributed transcript(s) on this machine');
+    expect(spawnSync('git', ['-C', gstackHome, 'remote', 'set-url', '--push', 'origin', join(home, 'team.git')], { timeout: 30_000 }).status).toBe(0);
+    expect(scratch()).toContain('every brain that reads that repository gets them too');
+  });
+
+  test('gstack-artifacts-init does not push a waiting page the brain may no longer have', () => {
+    stage(PAGES[0][1]);
+    mark('personal');
+    const hook = join(remote, 'hooks', 'pre-receive');
+    writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+    chmodSync(hook, 0o755);
     sync();
+    rmSync(hook);
+    mark('shared');
+    expect(run('gstack-artifacts-init', '--remote', remote).err).toContain('removed 1 excluded transcript pages from unpublished sync commits');
     expect(remoteFiles()).toEqual([APP]);
   });
 
-  test('a brain that only ever got other artifacts still counts, and a preview is not a use', () => {
-    initArtifacts();
-    const preview = spawnSync('bun', [join(BIN, 'gstack-memory-ingest.ts'), '--bulk', '--no-write', '--sources', 'transcript'], { encoding: 'utf-8', timeout: 60_000, cwd: home, env: env() });
-    expect(preview.status).toBe(0);
-    expect(existsSync(join(gstackHome, '.artifacts-brains'))).toBe(false);
-    writeFileSync(join(gstackHome, 'learnings.jsonl'), '{}\n');
-    expect(run('gstack-brain-enqueue', 'learnings.jsonl').status).toBe(0);
-    sync();
-    expect(readFileSync(join(gstackHome, '.artifacts-brains'), 'utf-8')).toMatch(/^[0-9a-f]{16}\n$/);
+  test('gbrain on this machine does not import the artifacts into a shared database while they hold such a page', () => {
+    const copy = join(home, 'copy'), calls = join(home, 'calls');
+    mkdirSync(join(copy, 'transcripts'), { recursive: true });
+    writeFileSync(join(copy, 'transcripts/own.md'), PAGES[0][1]);
+    writeFileSync(join(home, 'bin/gbrain'), `#!/bin/sh\necho "$*" >> '${calls}'\ncase "$*" in "sources list"*) echo '{"sources":[{"id":"gstack-artifacts-t","local_path":"${copy}","page_count":0}]}' ;; *) echo '{}' ;; esac\n`);
+    mkdirSync(join(home, '.gbrain'));
+    writeFileSync(join(home, '.gbrain/config.json'), JSON.stringify({ database_url: 'postgresql://team@db.example.invalid/brain' }));
+    mark('personal');
+    const syncOnly = () => spawnSync('bun', [join(BIN, 'gstack-gbrain-sync.ts'), '--artifacts-sync-only'], { encoding: 'utf-8', timeout: 60_000, cwd: home, env: { ...env(), GSTACK_BRAIN_SOURCE_ID: 'gstack-artifacts-t', DATABASE_URL: '' } });
+    const refused = syncOnly();
+    expect(refused.stdout + refused.stderr).toContain('your artifacts hold sessions with no repository');
+    expect(readFileSync(calls, 'utf-8')).not.toMatch(/^sync --/m);
+    const check = () => spawnSync('bun', ['run', join(ROOT, 'lib/transcript-consent.ts'), '--check-source', copy], { encoding: 'utf-8', timeout: 30_000, cwd: home, env: { ...env(), DATABASE_URL: '' } });
+    const command = /gstack-config (set) (brain_trust_policy@[0-9a-f]+) (personal)/.exec(check().stderr)!;
+    expect(check().status).toBe(3);
+    expect(run('gstack-config', ...command.slice(1)).status).toBe(0);
+    expect(check().status).toBe(0);
+    syncOnly();
+    expect(readFileSync(calls, 'utf-8')).toMatch(/^sync --(source|repo) /m);
   });
 
   test('a deny set after staging stops the waiting page, with or without a repository', () => {

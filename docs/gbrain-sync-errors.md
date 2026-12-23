@@ -423,7 +423,12 @@ remote-HTTP MCP brain), and it is marked shared, not marked at all, or its
 address could not be read. gstack can't tell who a session with no repository
 is meant for, so only a brain marked personal gets one. The kept sessions are
 not marked ingested and are not written to the publishable
-`~/.gstack/transcripts/` staging either. Pages staged there while the brain was
+`~/.gstack/transcripts/` staging either. A remote-HTTP brain gets pages through
+your artifacts repository, and so does every other brain that reads it. That is
+why the mark for such a brain covers it and that repository together, is
+separate from the one setup records, and is asked for again when either one
+changes. For the same reason `/sync-gbrain` won't import that repository into a
+shared database while it holds such sessions. Pages staged there while the brain was
 marked personal are removed at the next sync if they were not published yet.
 The message can also say that a session's folder is gone or Git could not read
 it. gstack can't tell then whether the session belongs to a repository you set

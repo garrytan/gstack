@@ -458,7 +458,9 @@ do_wireup() {
   # id. `--source` support is probed first (the documented floor is gbrain >=
   # 0.18.0 and nothing proves the flag exists there): an older gbrain keeps the
   # wrong-but-working --repo call with an upgrade warning, never a hard failure.
-  local sync_out sync_redacted _help_out=""
+  local sync_out sync_redacted _help_out="" _refusal=""
+  _refusal=$(GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+    run "$SCRIPT_DIR/../lib/transcript-consent.ts" --check-source "$WORKTREE" 2>&1) || die "gbrain sync refused: $_refusal" 1
   local -a sync_args
   if _help_out=$(_run_gbrain sync --help 2>&1) && ! printf '%s' "$_help_out" | grep -q -- '--source'; then
     warn "this gbrain's sync lacks --source; falling back to 'sync --repo' (upgrade gbrain so the sync targets source $id directly — #2662)"

@@ -2043,8 +2043,7 @@ subcmd_once() {
   # finalize_queue, and leave everything queued for the next drain.
   # Tightened consent (new@ cutoff, narrower transcript_repos): remove the
   # unpublished staged pages it now excludes before anything is staged.
-  # This also records which brain the artifacts are for.
-  transcript_policy --purge || true
+  [ -d "$GSTACK_HOME/transcripts" ] && { transcript_policy --purge || true; }
   local transcripts_ok=0
   transcripts_consented && transcripts_ok=1
   if ! compute_paths_to_stage "$mode" "$class_file" "$snapshot_file" "$transcripts_ok" "$groups_file" > "$paths_file"; then
