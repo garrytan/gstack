@@ -19,7 +19,7 @@ After a fix, run the same three steps. There is no round count and nothing to ap
 - **The last review must cover this exact commit and contents.** Any later change needs a recheck, including putting old code back. Merging a newer base branch with no conflict and no other edit does not. Moving the pull request to a wider base needs a full review.
 - **A crashed, empty, refused or cut-off reply is never a pass.** Run it again.
 - **Shipping needs** a clean checkout, the reviews above, no open blocker, no owner hold, green required checks, satisfied branch rules, and a pull request at the same commit.
-- **Spend:** `GSTACK_OBJECTIVE_MAX_COST_USD` stops new reviews once reached. Record costs with `--cost`.
+- **Spend:** `GSTACK_OBJECTIVE_MAX_COST_USD` stops new reviews once reached. Record costs with `--cost`; a review with no recorded cost doesn't count toward it, and `plan` says so.
 
 ## What it stores
 

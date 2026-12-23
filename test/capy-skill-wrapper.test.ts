@@ -1733,7 +1733,7 @@ describe('capy skill: vendored text and support file', () => {
     expect(fs.existsSync(path.join(REPO, 'bin/gstack-pregate'))).toBe(true);
   });
 
-  test('Capy wrappers align outside-intake safety and omit stale two-round PR_ROUND_CAP / no-fix-check wording', () => {
+  test('Capy wrappers align outside-intake safety and omit stale two-round REVIEW_STOPPED / no-fix-check wording', () => {
     const skill = fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
     const captain = fs.readFileSync(path.join(SKILL, 'captain.md'), 'utf8');
     const laneCard = fs.readFileSync(path.join(SKILL, 'lane-card.md'), 'utf8');
@@ -1745,7 +1745,7 @@ describe('capy skill: vendored text and support file', () => {
       expect(flat, label).toMatch(/weigh (?:severity and user )?impact before opening work/i);
     }
     expect(skill).toContain('a full repeat pass, `diffBase: "<RANGE_BASE>"`.');
-    expect(skill).not.toMatch(/round 2 only; at 2\/2 dispatch stops with `PR_ROUND_CAP`|\/gstack-ship plans no fix-check|Fix-check and round grants are deprecated/i);
+    expect(skill).not.toMatch(/round 2 only; at 2\/2 dispatch stops with `REVIEW_STOPPED`|\/gstack-ship plans no fix-check|Fix-check and round grants are deprecated/i);
   });
 
   test('every (CODE) the install-side bash bins print resolves to a troubleshooting anchor', () => {

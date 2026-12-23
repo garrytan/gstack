@@ -126,17 +126,16 @@ describe('R65 lean dispatch (GSTA-258 build C)', () => {
     expect(roles(numbered)).toEqual(roles(p));
     expect(roles(planReview(base({ shape: lean({ readerModel: 'cross-family' }) })))).toEqual(roles(p));
   });
-  test('panel risk (opt-in, FOUN-64 item 1): a risk-class diff plans full depth; a fixed blocker re-runs the printed plan as round 2 (FOUN-32 §5), a round-2 fix gets the read-only full review, and a lean fixed blocker gets the red team (GST-3562 A)', () => {
+  test('panel risk (opt-in, FOUN-64 item 1): a risk-class diff plans full depth; a fixed blocker re-runs the printed plan as round 2 (FOUN-32 §5), a fix after any later round gets the same, and a lean fixed blocker gets the red team (GST-3562 A)', () => {
     const today = roles(planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] }, shape: undefined })));
     const p = planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] } }));
     expect([p.depth, p.mode, roles(p)]).toEqual(['full', 'panel', today]);
     expect(today.length).toBeGreaterThan(1);
     expect(planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 1, last: 'full', fixedBlocking: true } })).next.step).toBe('full');
-    const readOnly = planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 2, last: 'full', fixedBlocking: true } }));
-    expect([readOnly.mode, readOnly.next.step, readOnly.next.reason, readOnly.next.readOnly]).toEqual(['panel', 'full', expect.stringContaining('read-only final review (R51)'), true]);
-    expect(planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 1, last: 'full', fixedBlocking: true } })).next.readOnly).toBeUndefined();
-    expect(planReview(base({ paths: ['lib/billing.ts'], history: { priorRounds: 1, priorFull: 1, fullPasses: 1, last: 'full', fixedBlocking: true } })).next).toMatchObject({ step: 'full', readOnly: true, reason: expect.stringContaining('read-only final review (R51)') });
-    expect(planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 3, last: 'full', fixedBlocking: true } })).next).toMatchObject({ step: 'stop', reason: expect.stringContaining("the lane's Captain decides") });
+    for (const history of [{ fullPasses: 2 }, { fullPasses: 12 }, { priorRounds: 1, priorFull: 1, fullPasses: 1 }]) {
+      const again = planReview(base({ paths: ['lib/billing.ts'], history: { ...history, last: 'full', fixedBlocking: true } }));
+      expect([again.mode, again.next.step, again.next.readOnly]).toEqual(['panel', 'full', undefined]);
+    }
     const leanFix = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
     expect([leanFix.mode, leanFix.next.step, roles(leanFix)]).toEqual(['lean', 'full', ['red-team:red-team:full:-']]);
     expect(leanFix.next.reason).toContain('GST-3562 A');
@@ -175,7 +174,7 @@ describe('GST-3562 A no-loss replay across panels, prior rounds, round grants, t
       const { kind } = asMainBeforeGst3562(input, planTable(input));
       if (kind) kinds[`${name}:${kind}`] = (kinds[`${name}:${kind}`] ?? 0) + 1;
     }
-    expect(kinds).toEqual({ 'docs:a': 1596, 'docs:b': 5472, 'docs:c': 288, 'docs:d': 564, 'docs:e': 288, 'docs:f': 2784, 'docs:h': 33084, 'tests:a': 1596, 'tests:b': 5472, 'tests:c': 288, 'tests:d': 564, 'tests:e': 288, 'tests:f': 2784, 'tests:h': 33084, 'code:a': 1536, 'code:b': 5472, 'code:c': 288, 'code:d': 552, 'code:e': 288, 'code:f': 3456, 'code:h': 33624, 'risk:a': 1032, 'risk:b': 5616, 'risk:c': 168, 'risk:d': 312, 'risk:e': 576, 'risk:f': 3456, 'risk:h': 33336, 'mixed:a': 1536, 'mixed:b': 5472, 'mixed:c': 288, 'mixed:d': 552, 'mixed:e': 288, 'mixed:f': 3456, 'mixed:h': 33624 });
+    expect(kinds).toEqual({ 'docs:a': 1884, 'docs:b': 5868, 'docs:d': 564, 'docs:e': 4032, 'docs:h': 31740, 'tests:a': 1884, 'tests:b': 5868, 'tests:d': 564, 'tests:e': 4032, 'tests:h': 31740, 'code:a': 1824, 'code:b': 6864, 'code:d': 552, 'code:e': 4032, 'code:h': 32472, 'risk:a': 1200, 'risk:b': 7392, 'risk:d': 312, 'risk:e': 4464, 'risk:h': 32760, 'mixed:a': 1824, 'mixed:b': 6864, 'mixed:d': 552, 'mixed:e': 4032, 'mixed:h': 32472 });
   }, 60_000);
   test('the three corners keep the one full-effort reader main\'s fix-check was', () => {
     const bot = { id: 'r1', head: HEAD, reviewer: 'capy-ai[bot]' };
@@ -276,22 +275,20 @@ describe('C6 platform depth (FOUN-32, founderstar#496): a planned skip needs the
   });
 });
 
-describe('R65 lean loop: one fix round, never more than 2 rounds', () => {
+describe('R65 lean loop: every fix earns its round', () => {
   const h = (o: object) => ({ fullPasses: 1, last: 'full' as const, lean: true, ...o });
   test('non-risk: a fixed blocker earns the one reader\'s full pass on the range (GST-3562 A); below-floor fixes ship as notes only when they change no runtime lines', () => {
-    expect(nextStep(h({ fixedBlocking: true }), 'light')).toMatchObject({ step: 'full', reason: expect.stringContaining("round 2 is the one reviewer's full pass on the range, never a fix-check (R51, GST-3562 A)") });
+    expect(nextStep(h({ fixedBlocking: true }), 'light')).toMatchObject({ step: 'full', reason: expect.stringContaining("the one reviewer reads the range in full, never a fix-check (GST-3562 A)") });
     expect(nextStep(h({ fixedBelow: true, rangeRuntimeLines: 0 }), 'light')).toMatchObject({ step: 'done', reason: expect.stringContaining('notes') });
     for (const rangeRuntimeLines of [undefined, null, 2]) {
       expect(nextStep(h({ fixedBelow: true, rangeRuntimeLines }), 'light')).toMatchObject({ step: 'full', reason: expect.stringContaining('below-floor fixes changed runtime lines') });
-      expect(nextStep(h({ fixedBelow: true, rangeRuntimeLines, fullPasses: 2 }), 'light')).toMatchObject({ step: 'full', reason: expect.stringContaining('read-only final review (R51)') });
-      expect(nextStep(h({ fixedBelow: true, rangeRuntimeLines, fullPasses: 3 }), 'light').step).toBe('stop');
+      expect(nextStep(h({ fixedBelow: true, rangeRuntimeLines, fullPasses: 3 }), 'light')).toMatchObject({ step: 'full' });
     }
   });
-  test('risk: any fix earns the one reader\'s full pass on the range as round 2, a gate-class edit included (GST-3562 A); a round-2 fix gets one read-only full review, and a fix after it stops for the lane\'s Captain', () => {
+  test('risk: any fix earns the one reader\'s full pass on the range as round 2, a gate-class edit included (GST-3562 A); so does a fix after any later round', () => {
     for (const o of [{ fixedBlocking: true }, { fixedBelow: true }, { fixedBelow: true, touchedGate: true }]) {
-      expect(nextStep(h(o), 'full')).toMatchObject({ step: 'full', reason: expect.stringContaining('never a fix-check (R51, GST-3562 A)') });
-      expect(nextStep(h({ ...o, fullPasses: 2 }), 'full')).toMatchObject({ step: 'full', reason: expect.stringContaining('read-only final review (R51)') });
-      expect(nextStep(h({ ...o, fullPasses: 3 }), 'full')).toMatchObject({ step: 'stop', reason: expect.stringContaining("the lane's Captain decides") });
+      expect(nextStep(h(o), 'full')).toMatchObject({ step: 'full', reason: expect.stringContaining('never a fix-check (GST-3562 A)') });
+      expect(nextStep(h({ ...o, fullPasses: 3 }), 'full')).toMatchObject({ step: 'full' });
     }
   });
   // Value: protects=the lean round 2 that replaced the fix-check keeps its second-model check of changed published numbers

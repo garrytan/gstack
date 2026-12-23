@@ -3,7 +3,8 @@
  * GST-3562 A retired the fix-check step. Frozen for the no-loss replays in test/review-depth*.test.ts: they plan each grid
  * case with this table through planReviewAt and check that every case the new table changes only adds review. Never edit.
  */
-import { FULL_PASS_CAP, SCOPED_RANGE_LINES, type Depth, type History, type NextStep } from '../../../lib/review-depth';
+import { SCOPED_RANGE_LINES, type Depth, type History, type NextStep } from '../../../lib/review-depth';
+const FULL_PASS_CAP = 2;
 
 export function mainNextStep(h: History, depth?: Depth): NextStep {
   if (h.grantedStop && h.last !== 'fix-check') return h.rangeRuntimeLines == null

@@ -330,8 +330,6 @@
     { "file": "lib/codex-persistent.ts", "movedFrom": "(new: fail-closed rollout-authoritative detector and atomic claim tracker for Codex Persistent mode)" },
     { "file": "bin/gstack-codex-persistent-check.ts", "movedFrom": "(new: thin CLI entrypoint over lib/codex-persistent.ts)" },
     { "file": "lib/review-convergence-types.ts", "movedFrom": "(new: schema v1.0.0 contract types, validators, and pure shadow telemetry helpers for review convergence)" },
-    { "file": "lib/review-convergence.ts", "movedFrom": "(new: deterministic anti-hindsight convergence evaluator and rollback trigger checker)" },
-    { "file": "lib/review-convergence-shadow.ts", "movedFrom": "(new: unconditional fail-open read-only shadow telemetry with explicit observation completeness and dual timing clocks)" },
     { "file": "lib/review-outside-defer.ts", "movedFrom": "lib/review-evidence.ts (leaf extraction of prOutsideDiffChecker and isVerifiedOutsideDeferred without review-eligibility cycle)" },
     { "file": "lib/review-finding-state.ts", "movedFrom": "lib/review-evidence.ts + lib/branch-review-starts.ts + lib/review-convergence-approvals.ts + lib/review-scope.ts (single canonical owner for finding classification and authoritative findings_file hydration)" },
     { "file": "lib/review-convergence-approvals.ts", "movedFrom": "(new: authoritative Captain R4 approval-mirror verification across local and Drive approval ledgers)" },
