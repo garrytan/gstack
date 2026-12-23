@@ -234,7 +234,7 @@ fi
 
 ### Step 4.5: Handle local vendored copy
 
-Use the install directory from Step 2. Check if there's also a local vendored copy, and whether team mode is active:
+Check for a second, vendored copy and for team mode:
 
 ```bash
 _RESOLVED_PRIMARY=$(cd -- "${INSTALL_DIR:?INSTALL_DIR is not set: re-run Step 2 and substitute the printed path}" && pwd -P) || exit 1
@@ -243,7 +243,7 @@ LOCAL_GSTACK=""
 if [ -n "$_ROOT" ] && [ -d "$_ROOT/.claude/skills/gstack" ]; then
   _RESOLVED_LOCAL=$(cd "$_ROOT/.claude/skills/gstack" && pwd -P)
   if [ "$_RESOLVED_LOCAL" != "$_RESOLVED_PRIMARY" ]; then
-    if [ -e "$_RESOLVED_LOCAL/.git" ]; then echo "LOCAL_CLONE=$_RESOLVED_LOCAL"; else LOCAL_GSTACK="$_ROOT/.claude/skills/gstack"; fi
+    [ -e "$_RESOLVED_LOCAL/.git" ] && echo "LOCAL_CLONE=$_RESOLVED_LOCAL" || LOCAL_GSTACK="$_ROOT/.claude/skills/gstack"
   fi
 fi
 _TEAM_MODE=$(~/.claude/skills/gstack/bin/gstack-config get team_mode 2>/dev/null || echo "false")
@@ -251,7 +251,7 @@ echo "LOCAL_GSTACK=$LOCAL_GSTACK"
 echo "TEAM_MODE=$_TEAM_MODE"
 ```
 
-**If it prints `LOCAL_CLONE`:** leave that folder alone and run nothing in it. Tell user: "This project has its own git clone of gstack at `$LOCAL_CLONE`. I didn't change it."
+**If it prints `LOCAL_CLONE`:** run nothing there; tell the user this project's own gstack clone was left alone.
 
 **If `LOCAL_GSTACK` is non-empty AND `TEAM_MODE` is `true`:** Remove the vendored copy. Team mode uses the global install as the single source of truth.
 
@@ -387,9 +387,9 @@ When invoked directly as `/gstack-upgrade` (not from a preamble):
 
 1. Force a fresh update check (bypass cache):
 ```bash
-_CHECK=~/.claude/skills/gstack/bin/gstack-update-check
-[ -x "$_CHECK" ] || _CHECK=.claude/skills/gstack/bin/gstack-update-check
-"$_CHECK" --force 2>/dev/null || true
+_C=~/.claude/skills/gstack/bin/gstack-update-check
+[ -x "$_C" ] || _C=.claude/skills/gstack/bin/gstack-update-check
+"$_C" --force 2>/dev/null || true
 ```
 
 2. If `UPGRADE_AVAILABLE` (three or four fields): follow Steps 2-6 above.
@@ -400,7 +400,7 @@ _CHECK=~/.claude/skills/gstack/bin/gstack-update-check
 
 3. If no output (primary is up to date): check for a stale local vendored copy.
 
-Run the Step 2 bash block above to detect the primary install type and directory (`INSTALL_TYPE` and `INSTALL_DIR`). Then run the Step 4.5 detection bash block above to check for a local vendored copy (`LOCAL_GSTACK`) and team mode status (`TEAM_MODE`).
+Run the Step 2 bash block above (`INSTALL_TYPE`, `INSTALL_DIR`), then the Step 4.5 detection bash block (`LOCAL_GSTACK`, `TEAM_MODE`).
 
 **If `LOCAL_GSTACK` is empty** (no local vendored copy): tell the user "You're already on the latest version (v{version})."
 
