@@ -132,6 +132,8 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
 
   const moved = baseMovedSince(opts.workdir, fromCommit, headSha, opts.base, opts.scoped ?? []);
   if (!moved) return { ok: false, reason: 'base_diff_unreadable' };
+  if (moved.uncovered.length > 0) return { ok: false, reason: `spliced_hunks_unreviewed:${moved.uncovered.join(',')}` };
+
   const mbFrom = gitOut(opts.workdir, ['merge-base', baseSha, fromCommit]);
   const mbHead = gitOut(opts.workdir, ['merge-base', baseSha, headSha]);
   const hasBaseMove = Boolean(mbFrom && mbHead && mbFrom !== mbHead);
@@ -139,8 +141,7 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   const outputs = hasBaseMove ? verifiedOutputsAt(opts.workdir, opts.base, headTree, opts.env as NodeJS.ProcessEnv | undefined) : [];
   const withOutputs = [...new Set([...moved.carried, ...outputs])];
   const rest = outputs.length ? docsChangeSince(opts.workdir, fromCommit, headSha, opts.base, withOutputs) : null;
-  if (rest && !rest.paths.length && !rest.stamps.length) Object.assign(moved, { carried: withOutputs, uncovered: [] });
-  if (moved.uncovered.length > 0) return { ok: false, reason: `spliced_hunks_unreviewed:${moved.uncovered.join(',')}` };
+  if (rest && !rest.paths.length && !rest.stamps.length) moved.carried = withOutputs;
 
   const checkPlainDocsGuards = (ownCommit: string, paths: readonly string[], stamps: readonly string[]): { ok: true } | { ok: false; reason: string; allowRuledFallback: boolean } => {
     const checkedPaths = [...new Set([...paths, ...stamps])];

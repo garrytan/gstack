@@ -485,6 +485,25 @@ describe('post-review stage-tree carry: positive controls', () => {
     pregate('docs/sizes.md');
     expect(carry()).toMatchObject({ ok: false });
   }, 90_000);
+
+  test('a rebuilt line that joins the branch\'s change to the base\'s still needs a scoped read', () => {
+    const send = (rest: string) => `export const send = subscribed${rest};\n`;
+    const fx = createReviewedFixture({
+      baseFiles: {
+        '.gstack/generated.json': JSON.stringify({ entries: [{ id: 'send', command: 'node gen.js', outputs: ['src/send.ts'] }] }) + '\n', '.gitignore': '.gstack/tmp/\n',
+        'gen.js': "const fs=require('fs');const r=f=>fs.readFileSync(f,'utf8').trimEnd();fs.writeFileSync('src/send.ts',`export const send = subscribed${r('src/other.txt')}${r('src/own.txt')};\\n`);\n",
+        'src/own.txt': '\n', 'src/other.txt': '\n', 'src/send.ts': send(''),
+      },
+      branchFiles: { 'src/own.txt': ' && consent\n', 'src/send.ts': send(' && consent') },
+    });
+    advanceOriginMain(fx, { 'src/other.txt': ' || trial\n', 'src/send.ts': send(' || trial') }, 'main: send to trials too');
+    sh(fx.dir, fx.env, 'git merge --no-edit origin/main || true');
+    sh(fx.dir, fx.env, 'node gen.js && git add -A && git commit -qm "Merge main and rebuild"');
+    expect(fs.readFileSync(path.join(fx.dir, 'src/send.ts'), 'utf8')).toBe(send(' || trial && consent'));
+    const ran = runBin(fx.dir, fx.env, 'gstack-pregate', ['--base', 'main', '--only', 'regen', '--allow-repo-commands']);
+    expect(JSON.parse(fs.readFileSync(path.join(fx.dir, '.gstack/tmp/pregate.json'), 'utf8')).checks.find((c: { id: string }) => c.id === 'regen'), ran.stdout + ran.stderr).toMatchObject({ status: 'pass', proven: ['src/send.ts'] });
+    expect(checkStageTreeCarry({ workdir: fx.dir, base: 'main', recordedTree: fx.tree1, expectedTree: checkoutTree(fx.dir), workdirClean: true, env: fx.env })).toEqual({ ok: false, reason: 'spliced_hunks_unreviewed:src/send.ts' });
+  }, 90_000);
 });
 
 describe('post-review stage-tree carry: strict fail-closed negative controls', () => {
