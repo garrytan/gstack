@@ -21,7 +21,7 @@
  * exact text. The pilot reserves through lib/spend-ledger.ts (estimated admission,
  * lock-shared refusal), settles actual cost, and `report` prints the spend table
  * (spent, reserved, unknown charges, worst-case overrun) and the extrapolation
- * with its error band before the approval ask. `price-gate` prices a paid gate
+ * with its error band if a projection is wanted. `price-gate` prices a paid gate
  * from the repo's call-plan DATA file (`--plan-file`, else `price_file` in the
  * base branch's .gstack/pregate.json read from the HEAD commit) after checking
  * its binding (exact gate command, head, input hashes); it executes nothing and
@@ -100,7 +100,7 @@ const HELP = `gstack-eval-plan — preregistration, priced arms, $0 dry run, pri
                                      --seat-metered: arms on a subscription with no incremental charge; they reserve $0,
                                      settle unknown, and sit outside the cap and the projection until one settles a charge
   pilot settle --out dir --attempt id --usd <n|unknown>      pilot release --out dir --attempt id
-  pilot report --out dir --total items [--workers W] [--json]  spend table + per-arm extrapolation with a 95% band, then the approval ask
+  pilot report --out dir --total items [--workers W] [--json]  spend table + per-arm extrapolation with a 95% band
   results --check <prereg> <results.md> [--labels labels.jsonl] [--anchors anchors.jsonl] [--json]
                                      one table in the results file has a filled row for every Arms identity, each no-gstack arm
                                      beside its variants; a model judge's labels pass; a zero in any results table comes from a
@@ -191,7 +191,7 @@ function doPrereg(rest: string[]): number {
   if (rest.includes('--json')) process.stdout.write(JSON.stringify({ file, ...r, diagnostics_run: run }) + '\n');
   else {
     const gi = r.gate_integrity;
-    process.stdout.write(`PREREG: ${r.ok ? 'ok' : 'incomplete'} present=${r.present.length}/${r.present.length + r.missing.length + r.empty.length}${r.missing.length ? ` missing=${r.missing.join(',')}` : ''}${r.empty.length ? ` empty=${r.empty.join(',')}` : ''}${r.comparison.stack ? ` stack=${r.comparison.stack}` : ''}${r.no_gstack.required ? ` no_gstack_arm=${r.no_gstack.ok ? 'ok' : r.no_gstack.problems[0] === 'missing section' ? 'missing' : 'incomplete'}` : ''}${d ? ` diagnostics=${d.errors.length ? 'invalid' : d.expected.length}` : ''}${r.quick ? ` kind=quick-look cap=${r.quick.cap ?? 'missing'}` : ''}${r.loop.interim_required ? ' interim_look=required' : ''}${gi.required ? ` gate_integrity=${!gi.ok ? 'failed' : gi.warnings.length ? 'warn' : 'ok'}` : ''}${r.models.ok ? '' : ' models=refused'}${r.grandfathered ? ` frozen=${r.frozen} result_checks=exempt` : ''}${r.loop_grandfathered ? `${r.grandfathered ? '' : ` frozen=${r.frozen}`} loop_checks=exempt` : ''} file=${file}\n`);
+    process.stdout.write(`PREREG: ${r.ok ? 'ok' : 'incomplete'} present=${r.present.length}/${r.present.length + r.missing.length + r.empty.length}${r.missing.length ? ` missing=${r.missing.join(',')}` : ''}${r.empty.length ? ` empty=${r.empty.join(',')}` : ''}${r.comparison.stack ? ` stack=${r.comparison.stack}` : ''}${r.no_gstack.required ? ` no_gstack_arm=${r.no_gstack.ok ? 'ok' : r.no_gstack.problems[0] === 'missing section' ? 'missing' : 'incomplete'}` : ''}${d ? ` diagnostics=${d.errors.length ? 'invalid' : d.expected.length}` : ''}${r.quick ? ` kind=quick-look cap=${r.quick.cap ?? 'missing'}` : ''}${gi.required ? ` gate_integrity=${!gi.ok ? 'failed' : gi.warnings.length ? 'warn' : 'ok'}` : ''}${r.models.ok ? '' : ' models=refused'}${r.grandfathered ? ` frozen=${r.frozen} result_checks=exempt` : ''}${r.loop_grandfathered ? `${r.grandfathered ? '' : ` frozen=${r.frozen}`} loop_checks=exempt` : ''} file=${file}\n`);
     if (runnable && !allowed) process.stdout.write(`PREREG_COMMAND: summarizer=${JSON.stringify(d.summarizer)} fixture=${d.fixture} cwd=${repoRoot}\n`);
     if (run) process.stdout.write(renderPreregDiagnostics(run));
     process.stdout.write(renderModelGenerations(r.models));

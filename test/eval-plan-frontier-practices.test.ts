@@ -86,12 +86,17 @@ function assertStep1dContract(text: string, label: string): void {
     '### Step 1c: Candidate-side blinding',
     '### Step 1d: Active eval task format, scoring, and loop practices',
     '## Step 2: zero-cost stub-model dry run',
-    '## Step 3: Priced pilot',
-    '## Step 4: The approval ask',
+    '## Step 3: Check the judge and the cost',
+    '## Step 4: Try a few cases, then run',
     '## Step 5: Results beside the no-gstack arm',
   ], label);
 
-  // Core existing gates remain intact alongside Step 1d.
+  const privateRun = compact(between(text, '## Step 0: Size the question', '## Step 1: Preregistration'));
+  expectTokens(privateRun, [
+    'No preregistration, pilot, halfway look or second approval', 'Try a few development cases first',
+    'approved budget', 'Pin the model, reasoning effort and limits', 'same cases for every arm', 'Blind the grader',
+  ], `${label} private experiment`);
+
   expectTokens(text, [
     'EVAL_STAGE0_UNPROVEN',
     'PREREG_INCOMPLETE',

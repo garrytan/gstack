@@ -2133,16 +2133,18 @@ to meet a newer rule.
 
 ## Eval-loop checks
 
-The owner's eval-loop rules (2026-11-19) are refusals in `prereg --check` for
-every preregistration frozen on or after 2026-11-21, on top of the result
-checks. Logic in `checkLoop` and `checkQuickLook` (`lib/eval-plan-checks.ts`):
+Private experiments need no plan, pilot, halfway look or further approval within
+budget. Use the intended settings, identical cases, blind grading and a few test calls.
+
+To avoid publishing misleading results, `prereg --check` checks the declared
+comparison (`lib/eval-plan-checks.ts`). Pilots and early stopping are optional:
 
 | Check | Refusal |
 |---|---|
-| `## Pilot`, uncounted, per arm: `share:` at most 10% of that arm's budget, `counted: no`, `ran:` (the part under test ran, on that arm's own outputs), `judge:` (the judge passes its label check on that arm's pilot outputs, with a model judge), `supply:` (the units can be supplied at the planned rate), `units:` (every unit type, each drawn at least once) and `seed:` (a fixed draw order that doesn't depend on the number of workers) | `PREREG_INCOMPLETE` |
+| To keep trial answers out of the score, an optional `## Pilot` declares `counted: no` | `PREREG_INCOMPLETE` |
 | `## Scoring` with a model judge: `per-arm: yes` and `effort:`, the reasoning effort set in the judge's start | `PREREG_INCOMPLETE` |
 | `## Cost`: `paid:` (a plain dollar amount such as `$1,200`; `2k`, ranges, units and arithmetic are refused), `meter:` and `ledger:`, the private file that gets the actual cost and the decision it settled | `PREREG_INCOMPLETE` |
-| `## Interim look` when `paid:` is above $500: `at: 50%`, `looks: 1`, `bounds:` O'Brien-Fleming, `futility:` | `PREREG_INCOMPLETE` |
+| To avoid false wins from peeking, an optional `## Interim look` declares: `at: 50%`, `looks: 1`, `bounds:` O'Brien-Fleming, `futility:` | `PREREG_INCOMPLETE` |
 | An arm or bar asking for a smaller change or less code has a `regression test` bar beside it | `PREREG_INCOMPLETE` |
 | `## Held-out exposure` has an `answers:` line: how each task machine was checked for answers the agent could read there | `PREREG_INCOMPLETE` |
 | `## Held-out exposure` has a `grader:` line: how a grader that runs git in the agent's repo treats that repo as hostile, or `none` when no grader runs git there (a plan frozen before 2026-11-23 keeps its rules) | `PREREG_INCOMPLETE` |
@@ -2161,8 +2163,7 @@ A pilot that drew one unit type planned a 77% yield and got 9%, and a restart at
 new concurrency redrew its items. A "smaller change" instruction cut code to 0.44x
 and wrote fewer tests (28 of 100 sessions against 79). A reader subagent that
 inherited its parent's highest effort cost about four times the default. Three
-unplanned looks raise a 5% false-positive rate to about 11%, so a counted run big
-enough to matter takes one planned look. One look at half the units under
+unplanned looks raise a 5% false-positive rate to about 11%, so never add a look mid-run. One look at half the units under
 O'Brien-Fleming bounds stops for effect at |z| 2.80 or more and passes at the end
 at |z| 1.98 or more.
 

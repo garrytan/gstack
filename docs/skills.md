@@ -94,7 +94,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/merge-queue`](merge-queue.md) | untested | **Merge readiness** | See what can land, who can unblock the rest, and where finished work waited. Read-only inventory, dry-run drain preview, and retro. Install with `./setup --add-include merge-queue` (or `./setup --pack release`). |
 | [`/captain`](#captain) | untested | **Crew Controller** (Capy only: [crew/](../crew/README.md)) | Run many coding agents from one controller. Lanes build and send a READY block; the controller validates it, merges through trains (stamp on call, verify, merge with the expected head, verify again; `train land` per slot under `changelog_fragments`), keeps the digest, relays approvals in three fixed shapes and runs a daily flaky-fix pass. Also answers to `/crew`. |
 | [`/benchmark-models`](../benchmark-models/SKILL.md) | untested | **Model Benchmark** | Side-by-side cross-model benchmark for skills (Claude vs GPT vs Gemini, plus particle-1 and DeepSeek V4.1 Flash through OpenRouter). Latency, tokens, cost, optional LLM-judged quality. |
-| [`/eval-plan`](#eval-plan) | untested | **Eval Planner** | Preregister a paid eval (bars, arms, decoys, stop rules), dry-run it for $0 with the stub model, pilot three priced items, then approve the spend from the extrapolation table. |
+| [`/eval-plan`](#eval-plan) | untested | **Eval Planner** | Try a private experiment within the approved budget or check an eval before publishing numbers. |
 | | | | |
 | **Multi-AI** | | | |
 | [`/codex`](#codex) | untested | **Second Opinion** | OpenAI Codex review, challenge, and consultation. Available outside the Codex harness. |
@@ -1017,19 +1017,20 @@ report's appendix.
 
 ## `/eval-plan`
 
-Preregister a paid eval before the first priced call.
+For private experiments, check the models and settings, use identical cases and
+blind grading, try a few calls, then continue within the approved budget. No
+preregistration, pilot, halfway look or second approval is needed.
 
 ```text
 You: /eval-plan
 You: /eval-plan how much will the retrieval eval cost before I run it?
 ```
 
-`bin/gstack-eval-plan prereg --init` writes the preregistration (question, bars,
+To prevent publishing a misleading score, `bin/gstack-eval-plan prereg --init` records the comparison (question, bars,
 arms, decoys, stop rules, cap) and `--check` refuses to continue while a field is
 blank (`PREREG_INCOMPLETE`), including the `## Decisions` and `## Scoring`
 sections the [result checks](TESTING_INTERNALS.md#result-checks) require and,
-for plans frozen on or after 2026-11-21, the `## Pilot`, `## Cost`, (above
-$500 paid) `## Interim look` sections the
+for plans frozen on or after 2026-11-21, the `## Cost` section the
 [eval-loop checks](TESTING_INTERNALS.md#eval-loop-checks) require.
 Missing or failed smoke and A/A checks are warnings. A required grader
 selftest must still show that the grader rejects a broken answer.
@@ -1042,10 +1043,9 @@ runs every row through the stub model for $0 and flags malformed rows
 (`EVAL_DRY_RUN_FAILED`), and refuses a plan whose every arm is Haiku or Sonnet
 unless `--tier-question` names what it asks about that tier, re-costing it on
 frontier models ([frontier models under test](TESTING_INTERNALS.md#frontier-models-under-test));
-`pilot start|settle|release|report` runs three priced
+optional `pilot start|settle|release|report` runs three priced
 items, records actual spend, extrapolates each priced arm to the full set against
-the cap (`EVAL_BUDGET_EXHAUSTED`) and prints the spend table the approval question
-shows. An arm on a subscription with no extra charge is declared with
+the cap (`EVAL_BUDGET_EXHAUSTED`) and prints the spend table. An arm on a subscription with no extra charge is declared with
 `pilot start --seat-metered <arm,...>`: it reserves $0, settles as `unknown`, and
 stays out of the projection until one of its attempts settles a real charge.
 A run stops at the first quota or rate-limit error on such an arm.
