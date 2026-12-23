@@ -14,7 +14,7 @@ import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryPa
 import { auditOnlyTree } from './review-row-binding';
 import { ledgerPass, REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
-import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
+import { fingerprintAliases, ruledNotes, shiftedRulings, stillRules } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
 
 type Row = Record<string, any>;
@@ -690,12 +690,12 @@ function unruledOpenCount(root: string, openList: unknown[], base = 'main'): num
     : o && typeof o === 'object' && typeof (o as any).id === 'string'
       ? [{ raw: o as OpenBlocker, id: String((o as any).id), names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
   if (!open.length) return 0;
+  const head = git(root, ['rev-parse', 'HEAD']);
   let ruled: ReturnType<typeof ruledNotes> = [];
   try {
     const loc = locate({ cwd: root, env: process.env });
-    if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env)));
+    if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env))).filter(n => stillRules(n, head));
   } catch { /* fail closed: treat rulings as empty */ }
-  const head = git(root, ['rev-parse', 'HEAD']);
   const onHead = (ruledHead: string) => !!ruledHead && spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, head || 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0;
   const baseName = resolveValidatedBase(root, base);
   const rows = baseName ? readReviewRows(root, baseName) : [];

@@ -40,6 +40,12 @@ function rule(b: Branch, o: Flags = {}) {
   return b.bin('gstack-approvals', 'rule', ...Object.entries(flags).flatMap(([k, v]) => (v === undefined ? [] : v === true ? [k] : [k, v])));
 }
 const rulings = (b: Branch) => b.bin('gstack-approvals', 'rulings').out;
+/** What the check before a push or a merge says about the findings still open. */
+const beforePush = (b: Branch): string => {
+  const code = `import { checkReviewSummary } from ${JSON.stringify(path.resolve(import.meta.dir, '../lib/review-eligibility.ts'))}; console.log(checkReviewSummary(process.cwd(), ['--base', 'main', '--since', '2020-01-01T00:00:00Z', '--no-ledger']) ?? 'clear');`;
+  const r = Bun.spawnSync([process.execPath, '-e', code], { cwd: b.work, env: b.env, timeout: 120_000 });
+  return `${r.stdout}${r.stderr}`.trim();
+};
 const shipWith = (b: Branch) => b.ship({ body: `\n${rulings(b)}`, refused: true });
 /** Change what the approval record says, as time passing or a hand edit would. */
 function rewrite(b: Branch, from: string | RegExp, to: string): void {
@@ -89,8 +95,10 @@ onPosix('a problem a fix leaves behind', () => {
   test('is open again after any later commit', () => {
     const b = leftBehind();
     expect(rule(b).status).toBe(0);
+    expect(beforePush(b)).toBe('clear');
     b.commit('src/other.ts', 'export const other = 3;\n');
     expect(openIds(b)).toEqual([CORRECTNESS]);
+    expect(beforePush(b)).toContain('was left over for Olly Owner');
     expect(rulings(b)).not.toContain('left over');
     const s = readBranchRoundSummary(b.work, b.env, { base: 'main' })!;
     expect(unprovenFindingsReason(unprovenFindingsAt(b.work, b.env, s, { head: b.head(), base: 'main' }), b.head())).toContain(`${CORRECTNESS} was left over for Olly Owner to fix by ${day(3)}, which covered only ${b.git('rev-parse', '--short=12', 'HEAD~1')}`);
