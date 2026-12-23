@@ -2879,13 +2879,12 @@ first. Never force-push.
 `git push` failed for a reason other than a rejection: authentication, a
 pre-push hook or the network. It is also the code when the branch's push
 remote is not a configured remote name (`.`, a name starting with `-`, or a
-URL), has more than one push URL, or `git config` could not be read. Nothing
-was pushed.
+URL), or `git config` could not be read. Nothing was pushed.
 
 **Fix.** Repair the cause git printed in the `STOP:` line, repeat Step 16
 (even when the content is unchanged), then rerun push. Never bypass a failed
 guard. For a push-remote stop, point `branch.<branch>.pushRemote` (or
-`remote.pushDefault`) at a remote `git remote` lists with one push URL.
+`remote.pushDefault`) at a remote `git remote` lists.
 
 <a id="queue-not-ready"></a>
 ### `QUEUE_NOT_READY`

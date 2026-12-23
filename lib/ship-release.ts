@@ -612,12 +612,13 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
 }
 
 /**
- * The remote a push of `branch` goes to (branch.<branch>.pushRemote, then remote.pushDefault, then origin) and its push URL, so a
- * fork contributor publishes to the fork. Only a configured remote name passes (git remote get-url refuses the rest): git would read a
- * name starting with `-` as an option, and `.` or a bare URL would make the pushed-head check read the local repository or skip the
- * remote's push URL.
+ * The remote a push of `branch` goes to (branch.<branch>.pushRemote, then remote.pushDefault, then origin), so a fork contributor
+ * publishes to the fork, and where to read the pushed head: the remote's name, which keeps its proxy, uploadpack and insteadOf
+ * settings, or its push URL when that one URL differs from the fetch URL. Only a configured remote name passes (git remote get-url
+ * refuses the rest): git would read a name starting with `-` as an option, and `.` or a bare URL would make the pushed-head check
+ * read the local repository or skip the remote's push URL.
  */
-function pushRemote(cwd: string, branch: string): { name: string; url: string } | { error: string } {
+function pushRemote(cwd: string, branch: string): { name: string; read: string } | { error: string } {
   let name = 'origin';
   for (const key of [`branch.${branch}.pushRemote`, 'remote.pushDefault']) {
     const read = git(cwd, ['config', '--get', key]);
@@ -627,8 +628,8 @@ function pushRemote(cwd: string, branch: string): { name: string; url: string } 
   const urls = git(cwd, ['remote', 'get-url', '--push', '--all', '--', name]);
   if (urls.status !== 0 || !urls.stdout.trim()) return { error: `the branch's push remote is not a configured remote name` };
   const list = urls.stdout.trim().split('\n');
-  if (list.length !== 1) return { error: `the branch's push remote has ${list.length} push URLs, and the pushed-head check reads one` };
-  return { name, url: list[0]! };
+  const fetch = git(cwd, ['remote', 'get-url', '--', name]).stdout.trim();
+  return { name, read: list.length === 1 && list[0] !== fetch ? list[0]! : name };
 }
 
 /**
@@ -644,9 +645,9 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
   if (!branch) return r.stop('detached HEAD: accept needs the feature branch');
   const head = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
   const to = pushRemote(cwd, branch);
-  if ('error' in to) return r.stop(`${to.error}: point branch.${branch}.pushRemote at a configured remote with one push URL, then rerun accept`);
-  if (to.name !== 'origin') return r.stop(`accept carries lanes from origin's CI, which runs on a branch pushed to ${to.name} only once its pull request opens: run the deferred lanes here with gstack-ship-preflight --tests-only`);
-  const remote = git(cwd, ['ls-remote', '--heads', '--', to.url, `refs/heads/${branch}`], 120_000);
+  if ('error' in to) return r.stop(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun accept`);
+  if (to.name !== 'origin') return r.stop(`accept carries lanes from origin's CI, which runs on a branch pushed to ${to.name} only once its pull request opens: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here`);
+  const remote = git(cwd, ['ls-remote', '--heads', '--', to.read, `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return r.stop(`cannot read ${to.name}/${branch} (${firstLine(remote.stderr)}): restore access, then rerun accept`);
   if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not ${to.name}/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head`);
   const mapped = mappedLanes(cwd, base, list);
@@ -803,8 +804,8 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (guards.stop) return refuse(guards.stop, guards.code);
   const local = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
   const to = pushRemote(cwd, branch);
-  if ('error' in to) return refuse(`${to.error}: point branch.${branch}.pushRemote at a configured remote with one push URL, then rerun push`, 'PUSH_GIT_FAILED');
-  const remote = git(cwd, ['ls-remote', '--heads', '--', to.url, `refs/heads/${branch}`], 120_000);
+  if ('error' in to) return refuse(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun push`, 'PUSH_GIT_FAILED');
+  const remote = git(cwd, ['ls-remote', '--heads', '--', to.read, `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
   if (remote.stdout.split(/\s/)[0] === local) { r.next('Step 18'); return `PUSH: already_pushed remote=${to.name} ref=${branch} head=${local}`; }
   let plain: PlainFinding[] = [];

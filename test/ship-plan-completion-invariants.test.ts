@@ -289,7 +289,7 @@ test('push publishes to branch.<name>.pushRemote and leaves origin alone', () =>
     expect(git('ls-remote', '--heads', 'fork', 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
     expect(git('ls-remote', '--heads', 'origin')).toBe('');
     expect(push().stdout).toContain('PUSH: already_pushed remote=fork ref=feature head=');
-    expect(run('accept', '--base', 'main', '--lane', 'free=true', '--wait', '0').stdout).toContain("accept carries lanes from origin's CI, which runs on a branch pushed to fork only once its pull request opens");
+    expect(run('accept', '--base', 'main', '--lane', 'free=true', '--wait', '0').stdout).toContain("accept carries lanes from origin's CI, which runs on a branch pushed to fork only once its pull request opens: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here");
     // branch.<name>.pushRemote outranks remote.pushDefault, which outranks origin.
     const third = path.join(cwd, '.git/third.git');
     git('init', '--bare', third); git('remote', 'add', 'third', third);
@@ -305,10 +305,22 @@ test('push publishes to branch.<name>.pushRemote and leaves origin alone', () =>
       expect(refused.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
     }
     expect(fs.existsSync(path.join(cwd, 'pwned'))).toBe(false);
+    // The head is read by remote name, so per-remote settings still apply: this rewrite would send a read by URL to a missing path.
     git('config', 'branch.feature.pushRemote', 'third');
+    git('config', `url.${third}.moved.insteadOf`, third);
+    fs.renameSync(third, `${third}.moved`);
+    expect(push().stdout).toContain('PUSH: already_pushed remote=third ref=feature head=');
+    git('config', '--unset', `url.${third}.moved.insteadOf`);
+    fs.renameSync(`${third}.moved`, third);
+    // One push URL that differs from the fetch URL is where the head is read.
+    git('remote', 'set-url', '--push', 'third', origin);
+    expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
+    expect(git('ls-remote', '--heads', origin, 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
+    // A remote with several push URLs, such as a primary and a mirror, is still pushed to all of them.
     git('remote', 'set-url', '--add', '--push', 'third', third);
-    git('remote', 'set-url', '--add', '--push', 'third', fork);
-    expect(push().stdout).toContain("STOP: the branch's push remote has 2 push URLs, and the pushed-head check reads one: point branch.feature.pushRemote at a configured remote with one push URL, then rerun push");
+    git('commit', '--allow-empty', '-m', 'next');
+    expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
+    for (const url of [origin, third]) expect(git('ls-remote', '--heads', url, 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true }); }
 }, 120_000);
 

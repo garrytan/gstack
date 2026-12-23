@@ -21,7 +21,8 @@ now so Greptile reviews while Steps 7–9 run; Step 10 collects its comments.
   and draft PR.
 - **`GREPTILE_EARLY: on`**, or after A — show the user the printed `Greptile: found …` line, then follow 1-3.
 
-**1.** Push: `git push -u origin <branch-name>`. If it fails, record
+**1.** Push: `git push -u <remote> <branch-name>`, to the branch's push remote (`branch.<branch-name>.pushRemote`,
+then `remote.pushDefault`, then origin). If it fails, record
 "Greptile early review: not run (push failed)" and continue to Step 7; Step 17 pushes later.
 
 **2.** Write a provisional `<type>: <summary>` title (Step 18 replaces it) into a private file:
