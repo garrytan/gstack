@@ -6,7 +6,7 @@ Set CYCLES to 0 on first entry only, with PASS=1, `REVIEW_SINCE=$(date -u +%Y-%m
 `mkdir -p .gstack/tmp && { rm .gstack/tmp/outside-voice.json 2>/dev/null || true; } && _EX=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$_EX")" && { grep -qxF '/.gstack/tmp/' "$_EX" 2>/dev/null || printf '\n/.gstack/tmp/\n' >> "$_EX"; }`
 Keep existing approvals; changed finding scope needs a new decision. **Two reviewers read the code: the Red Team (9.1) and the outside voice (Step 11).** Never start another reviewer or read the diff against a checklist, whatever its size or risk. Order: start the pass, gate scan, Red Team (9.1), QA (9.2.1), dedup (9.3), scope/fixes/logging (9.4). Steps 10–11 queue findings without editing; include them here. Every repeat captures a fresh REVIEW_START. Finish the complete review and QA before applying any Step 9.4 fix.
 
-**First write the worst harm a revert won't undo.** Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted, or unsure: run both reviewers. Otherwise start and log none; use `--not-reviewed` (Step 19).
+**First write the worst harm a revert won't undo.** Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted, or unsure: run both reviewers. Otherwise run no plan or pass, log nothing and use `--not-reviewed` (Step 19).
 
 **Review plan.** Pass 1 runs `~/.claude/skills/gstack/bin/gstack-review-plan --base <base>`, plus `--depth-floor <d>` on every plan run when given (it only raises), Step 1's `PR_REVIEW_FLAGS:` on every plan run, and `--declare-risk <classes>` when the diff hits an unflagged risk class (e.g. `money`, passed to Step 16's receipt too). Follow the plan's `NEXT:`; repeats use the plan run that picked them. Save `REVIEW_PLAN:` (and fingerprint), `REVIEW_DEPTH:` (depth, `runtime_lines`, `rules`) and `GATE_SCAN:`. Dispatch exactly its `DISPATCH:` lines: the Red Team here and the outside voice in Step 11, each with its `DIFF_CMD:` and `effort=` (`full` = lane reasoning). `NEXT: platform` runs no reader: log item 6 with `"depth":"platform"` and `PLATFORM_REVIEW:` id (Step 16 takes `--platform-review <id>`; Step 11.5 selects no Step 11 record), then go to Step 10. `SKIP:` logs `{"dispatched":false,"reason":"scope"}`. Audits run at `AUDIT_EFFORT:`. Item 6 adds `"dispatches":[{"role":R,"prompt_bytes":N,"diff_bytes":N}]`, `"depth"`, `"runtime_lines"`, `"depth_rules"`, and `"gate_scan":{"tagged":N|null,"head":"<sha>"}`.
 
@@ -171,6 +171,8 @@ Apply this procedure to Red Team, exploratory QA and queued Steps
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Step 9.4: Fix-First and persistence
+
+**When Step 9 started no reviewer,** gate and QA findings still count. Fix or ask about each as items 2–3 say, and after any fix run the gate scan again and commit. Print item 5's `Gate edits:` line, then clear the required-probe gate below. Skip everything else here. An `open` gate finding keeps the PR a draft, as in any ship.
 
 Before edits, wait for return or confirm termination of every dispatched reader/writer; otherwise log incomplete through items 5–6 and STOP without edits. Missing dispatched output blocks continuation, even with a QA exception.
 

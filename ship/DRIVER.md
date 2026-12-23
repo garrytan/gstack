@@ -59,7 +59,7 @@ both run as written. `Coverage:` and Step 8's line come from `--audit`.
 
 ## 4. Judgment: Steps 8.1, 8.2, 9.3, 9.4 and Step 11
 
-No reviewer started (Step 9): skip 9.4, 11 and binding.
+No reviewer started (Step 9): skip 11 and binding.
 On `plan=none` Steps 8.1, 8.2 and 9.2.1 are skipped (L). The gate scan, Steps
 9.3, 9.4 and the repeat decision as written (`JUDGMENT: ok` before any fix), fixes and persistence in
 one program. Prints `Pre-Landing Review:`, `Gate edits:`. `NEXT: stop` stops; `full`
