@@ -14,6 +14,7 @@ import { unloggedPassFindings } from '../lib/review-finding-closure';
 import { mislabeledFindings } from '../lib/logged-finding-category';
 import { branchRoundsPath } from '../lib/branch-rounds-path';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { readerAnswerRow } from './helpers/reviewer-answer';
 
 setDefaultTimeout(60_000);
 const repos: FixtureRepo[] = [];
@@ -63,7 +64,8 @@ function run() {
     const r = runBin(repo, 'gstack-review-scope', ['summary', '--since', since, '--run', dir, '--base', 'main', '--json']);
     return { ...r, loop: JSON.parse(r.out || '{}') };
   };
-  return { repo, dir, head, tree, pass, log, summary, at: (folder: string) => path.join(dir, folder) };
+  const answer = (id: string) => { rows.push(readerAnswerRow({ commit: head, tree, timestamp: new Date().toISOString() }, [id])); };
+  return { repo, dir, head, tree, pass, log, answer, summary, at: (folder: string) => path.join(dir, folder) };
 }
 const voice = { skill: 'adversarial-review' };
 
@@ -104,6 +106,7 @@ describe('a row is matched to the one reply it answers', () => {
     r.pass('p1', 'ship-x-p1', { 'outside-voice': critical(7) });
     r.log(1, [{ ...raised(7, 'ship-x-p1/outside-voice#1'), action: 'open' }]);
     r.pass('p2', 'ship-x-p2', { 'outside-voice': critical(9, 'the size is never checked') });
+    r.answer('worker.ts:9:correctness');
     r.log(2, [{ ...closed, ...raised(9, 'ship-x-p2/outside-voice#1') }]);
     const s = r.summary();
     expect(s.err).not.toContain('REVIEW_SCOPE_UNBOUND');

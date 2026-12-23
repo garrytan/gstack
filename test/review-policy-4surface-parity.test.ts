@@ -404,7 +404,7 @@ describe('4-surface fresh-process CLI parity: clean negative controls', () => {
       findings_resolved: 1,
     });
     delete derivedClean.findings;
-    writeLog(p, [derivedClean]);
+    writeLog(p, [readerAnswerRow({ commit: p.c2, tree: p.t2, timestamp: SINCE }, ['src/app.ts:1:fixed']), derivedClean]);
 
     const r = runFourSurfaces(p);
     expect(r.planNoRangeJson.next.step).toBe('done');
@@ -554,7 +554,7 @@ describe('4-surface fresh-process CLI parity: clean negative controls', () => {
       findings_resolved: 1,
     });
     delete derivedClean.findings;
-    writeLog(p, [derivedClean]);
+    writeLog(p, [readerAnswerRow({ commit: p.c2, tree: p.t2, timestamp: SINCE }, ['src/app.ts:3:bug']), derivedClean]);
 
     const readOut = runBin(p.repo, 'gstack-review-read', []).out;
     const readRow = JSON.parse(readOut.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
