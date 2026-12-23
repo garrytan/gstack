@@ -927,6 +927,34 @@ while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; do
       });
     }
 
+    it("a saved page whose session is gone is neither sent nor lost when a first policy appears before the import", () => {
+      setConfig({ engine: "pglite", database_path: join(home, "brain") });
+      const stage = resume("---\ntype: transcript\ngit_remote: _unattributed\n---\n\nanother conversation\n", source("another conversation"));
+      writeFileSync(join(stage, "nested", "extra.md"), `---\ntype: transcript\ngit_remote: example.com/remote\n---\n\n${PRIVATE}\n`);
+      const named = `${stage}-src-gstack-transcripts-fixture`;
+      renameSync(stage, named);
+      env.GSTACK_INGEST_RESUME_DIR = named;
+      const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+      renameSync(join(bin, "gbrain"), join(bin, "gbrain-real"));
+      writeFileSync(join(bin, "gbrain"), `#!/bin/sh
+[ "$1" = sources ] && PATH='${process.env.PATH}' bash '${policy}' set https://example.com/second.git deny >/dev/null
+exec "$(dirname "$0")/gbrain-real" "$@"
+`, { mode: 0o700 });
+      expect(run([]).stderr).toContain("nothing was sent: a repository policy changed during this run, or can't be read");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(readFileSync(join(named, "nested", "extra.md"), "utf8")).toContain(PRIVATE);
+    });
+
+    it("a saved page whose session is gone is set aside, not deleted, when the brain is a shared one now", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const stage = resume(`---\ntype: transcript\ngit_remote: _unattributed\n---\n\n${PRIVATE}\n`);
+      const r = run([]);
+      expect(sent()).not.toContain(PRIVATE);
+      expect(existsSync(stage)).toBe(false);
+      const kept = r.stderr.match(/are gone in (\S+);/)![1]!;
+      expect(readFileSync(join(kept, "nested", "extra.md"), "utf8")).toContain(PRIVATE);
+    });
+
     it("a saved page whose session is gone is not sent when a first policy appears while pages are scanned", () => {
       setConfig({ engine: "pglite", database_path: join(home, "brain") });
       const stage = resume(`---\ntype: transcript\ngit_remote: example.com/remote\n---\n\n${PRIVATE}\n`);
@@ -939,7 +967,7 @@ while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; do
 `, { mode: 0o700 });
       expect(run(["--scan-secrets"]).stderr).toContain("nothing was sent: a repository policy changed during this run, or can't be read");
       expect(sent()).not.toContain(PRIVATE);
-      expect(stage).toBe(env.GSTACK_INGEST_RESUME_DIR);
+      expect(existsSync(join(stage, "nested", "extra.md"))).toBe(true);
     });
 
     it("a brain over HTTP whose registration goes away while the run starts gets nothing", () => {

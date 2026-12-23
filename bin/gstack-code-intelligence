@@ -32,9 +32,8 @@ import {
   detectAvailable,
   firstUse,
   getRoot,
-  innerNo,
   innerNoes,
-  lostNo,
+  isKeptOut,
   providerById,
   readSelection,
   resolveSelectedProvider,
@@ -43,6 +42,7 @@ import {
   setProvider,
   setRoot,
   shouldOfferIndexing,
+  Unsettled,
   type CodeProviderId,
 } from "../lib/code-intelligence";
 
@@ -196,11 +196,11 @@ const keptOut = (label: string, repoPath: string): string =>
   `you marked this repository "no", so ${label} gets nothing from it. To let it in: gstack-code-intelligence consent ${quoted(repoPath)} yes`;
 
 const unreadable = (label: string, repoPath: string): string => {
-  let why: string | undefined;
   try {
-    why = innerNo(repoPath) ?? lostNo(repoPath);
-  } catch {}
-  if (why) return `${label} gets nothing from ${repoPath}: ${why}`;
+    isKeptOut(repoPath);
+  } catch (err) {
+    if (err instanceof Unsettled) return `${label} gets nothing from ${repoPath}: ${err.message}`;
+  }
   return `Git could not say which repositories ${repoPath} or the ones you marked "no" belong to, so ${label} gets nothing. Check that \`git status\` works in each of them`;
 };
 

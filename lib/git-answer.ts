@@ -27,7 +27,7 @@ function envFor(): NodeJS.ProcessEnv {
 export function gitAnswer(folder: string, args: string[], timeout = 5000): string {
   const cwd = resolve(folder);
   if (!existsSync(cwd)) return "";
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout, env: envFor() });
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout, maxBuffer: 256 * 1024 * 1024, env: envFor() });
   if (r.status === 0) return r.stdout.trim();
   const said = r.stderr || "";
   if (/No such remote|must be run in a work tree/i.test(said)) return "";

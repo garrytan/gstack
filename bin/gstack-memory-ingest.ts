@@ -106,6 +106,7 @@ import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/st
 import {
   keptFromBrain,
   noRepository,
+  pageFrontmatter,
   pagePolicy,
   walkMarkdown,
   cutoffExclusion,
@@ -2231,6 +2232,19 @@ function cleanupStagingDir(dir: string): void {
   }
 }
 
+/** Take a saved stage out of the resume path. It is deleted only when every session in it can be staged again; otherwise it may be the last copy. */
+function setAsideStage(dir: string): void {
+  const replaceable = walkMarkdown(dir).every((path) => existsSync(pageFrontmatter(readFileSync(path, "utf-8")).source_path || ""));
+  if (replaceable || !checkOwnedStagingDir(dir, GSTACK_HOME).ok) return cleanupStagingDir(dir);
+  const kept = join(GSTACK_HOME, `kept-${basename(dir).replace(/^\.+/, "")}`);
+  try {
+    renameSync(dir, kept);
+    reportPage(`kept saved transcript page(s) whose session files are gone in ${kept}; nothing sends them`);
+  } catch (err) {
+    console.error(`[memory-ingest] could not move ${dir} aside, so it stays there: ${(err as Error).message}`);
+  }
+}
+
 /**
  * Track the currently-running gbrain import child + active staging dir so
  * SIGTERM/SIGINT on the parent process can:
@@ -2352,7 +2366,7 @@ async function runGbrainImport(
   stagingDir: string,
   timeoutMs: number,
   sourceId: string | null = null,
-): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean; notSent?: boolean }> {
   const first = await runGbrainImportOnce(stagingDir, timeoutMs, true, sourceId);
   if (failedOnUnknownIncludeGitignored(first.status, first.stderr)) {
     // Older gbrain: retry without the flag. If .gitignore then hides the
@@ -2380,7 +2394,7 @@ function runGbrainImportOnce(
   timeoutMs: number,
   includeGitignored: boolean,
   sourceId: string | null,
-): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean; notSent?: boolean }> {
   installSignalForwarder();
   return new Promise((resolve) => {
     // Seed DATABASE_URL from gbrain's own config so this stage works
@@ -2422,14 +2436,14 @@ function runGbrainImportOnce(
     // Saved pages were matched to this run's sessions only if a policy was set when the run began.
     const policy = pagePolicy(originsOf);
     if ((resumedUnmatched && hasRepoPolicyStore()) || stagedPages(stagingDir, (text) => policy(text) !== null || (!!runBrain && keptFromBrain(text, runBrain)))) {
-      resolve({ status: 1, stdout: "", stderr: "nothing was sent: a repository policy changed during this run, or can't be read. Run it again", timedOut: false });
+      resolve({ status: 1, stdout: "", stderr: "nothing was sent: a repository policy changed during this run, or can't be read. Run it again", timedOut: false, notSent: true });
       return;
     }
     // The brain comes last, so nothing slow runs between this answer and the import.
     if (stagedPages(stagingDir, noRepository)) {
       const shared = runBrain?.id !== "local" && sharedSource(sourceId ?? LEGACY_SOURCE_ID);
       if (shared) {
-        resolve({ status: 1, stdout: "", stderr: `nothing was sent: ${shared}`, timedOut: false });
+        resolve({ status: 1, stdout: "", stderr: `nothing was sent: ${shared}`, timedOut: false, notSent: true });
         return;
       }
       // The import gets the address checked here, even if the config changes before gbrain starts.
@@ -2438,7 +2452,7 @@ function runGbrainImportOnce(
       if (url) baseEnv.GBRAIN_DATABASE_URL = url;
       const trust = brainTrust(baseEnv);
       if (!trust.personal || trust.id !== runBrain?.id || !isolated(trust, sourceId)) {
-        resolve({ status: 1, stdout: "", stderr: "nothing was sent: the brain changed during this run. Run it again to use the new one", timedOut: false });
+        resolve({ status: 1, stdout: "", stderr: "nothing was sent: the brain changed during this run. Run it again to use the new one", timedOut: false, notSent: true });
         return;
       }
     }
@@ -2512,7 +2526,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     && checkOwnedStagingDir(resumeDir, GSTACK_HOME).ok;
   // Pages staged while the brain was the user's own are not resumed into one that is not.
   const wrongBrain = resumable && stagedPages(resumeDir, (text) => keptFromBrain(text, trust) || (noRepository(text) && !isolated(trust, stagedSource(resumeDir))));
-  if (wrongBrain) cleanupStagingDir(resumeDir);
+  if (wrongBrain) setAsideStage(resumeDir);
   const resuming = resumable && !wrongBrain;
 
   // Phase 1: prepare (parse + render frontmatter + secret-scan + filter).
@@ -2694,7 +2708,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   } catch (err) {
     const msg = `EGRESS_RECEIPT_FAILED: ${(err as Error).message} — ingest refused`;
     console.error(`[memory-ingest] ERR: ${msg}`);
-    if (resumed && !args.scanSecrets) cleanupStagingDir(resumed.stagingDir);
+    if (resumed && !args.scanSecrets) setAsideStage(resumed.stagingDir);
     return { ...base, state_untouched: true, written: 0, failed: prep.parseFailed + prep.prepared.length, parse_failed: prep.parseFailed, duration_ms: Date.now() - t0, system_error: msg };
   }
 
@@ -2730,7 +2744,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
         reportPage(`kept ${batch.pages.length || "the saved"} transcript page(s) for ${repo} on this machine: ${admitted.why}`);
         // The pages were never stamped, so they are prepared again next run;
         // a resumed stage is dropped rather than resumed into a refusal forever.
-        if (resumed) cleanupStagingDir(resumed.stagingDir);
+        if (resumed) setAsideStage(resumed.stagingDir);
         continue;
       }
       checkout = admitted.checkout;
@@ -3335,6 +3349,7 @@ async function importBatch(args: CliArgs, pages: PreparedPage[], sourceId: strin
     }
 
     const importResult = await runGbrainImport(stagingDir, resolveImportTimeoutMs(), sourceId);
+    if (pre && importResult.notSent) preserveStaging = true; // it may be the last copy of a session
     const stdout = importResult.stdout || "";
     const stderr = importResult.stderr || "";
     const report = parseImportReport(stdout);

@@ -392,6 +392,51 @@ exec "${Bun.which("git")}" "$@"
     expect(sendVerdict(child, env)).toBe("kept_out");
   });
 
+  test("a folder is not sent with another copy of a repository marked no, until a newer yes", () => {
+    setProvider("gbrain", env);
+    const secretUrl = "https://example.invalid/acme/secret.git";
+    const marked = cloneOf("marked", secretUrl);
+    const repo = cloneOf("repo"), plain = path.join(home, "plain");
+    fs.mkdirSync(path.join(repo, "child"));
+    fs.writeFileSync(path.join(repo, "child", "code.ts"), "code");
+    execFileSync("git", ["-C", repo, "add", "child/code.ts"], { timeout: 30_000 });
+    fs.mkdirSync(plain);
+    execFileSync("git", ["-C", repo, "init", "-q", "child"], { timeout: 30_000 });
+    execFileSync("git", ["-C", path.join(repo, "child"), "remote", "add", "origin", secretUrl], { timeout: 30_000 });
+    const inPlain = cloneOf("plain/child", secretUrl);
+    for (const dir of [repo, plain]) expect(sendVerdict(dir, env)).toBe("ok");
+    setConsent(marked, false, env);
+    for (const dir of [repo, plain]) {
+      expect(sendVerdict(dir, env)).toBe("unreadable");
+      setConsent(dir, true, env);
+      expect(sendVerdict(dir, env)).toBe("ok");
+    }
+    expect(sendVerdict(inPlain, env)).toBe("kept_out");
+    setConsent(marked, false, env);
+    expect(sendVerdict(plain, env)).toBe("unreadable");
+    setConsent(inPlain, true, env);
+    expect(sendVerdict(plain, env)).toBe("ok");
+  });
+
+  test("a yes for one clone locks no other clone of the same repository", () => {
+    const [a, b] = [cloneOf("a"), cloneOf("b")];
+    for (const dir of ["private", "public"]) fs.mkdirSync(path.join(a, dir));
+    fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [a]: true, [b]: true, [path.join(a, "private")]: false } }));
+    expect(sendVerdict(path.join(a, "public"), env)).toBe("ok");
+    setConsent(b, true, env);
+    for (const dir of [a, b, path.join(a, "public")]) expect(sendVerdict(dir, env)).toBe("ok");
+  });
+
+  test("a yes Git can only half answer is recorded for the folder alone", () => {
+    const repo = cloneOf("repo"), other = cloneOf("other", "https://example.invalid/acme/gadget.git");
+    setConsent(repo, false, env);
+    setConsent(path.join(other, "sub"), false, env);
+    fs.mkdirSync(path.join(other, "sub"));
+    fs.writeFileSync(path.join(other, ".git", "config"), "[broken");
+    expect(() => setConsent(repo, true, env)).toThrow("only, not for its worktrees or other clones");
+    expect(sendVerdict(repo, env)).not.toBe("ok");
+  });
+
   test("an older no whose folder is gone holds every unanswered repository back until the user settles it", () => {
     const [gone, clone] = [path.join(home, "gone"), cloneOf("clone")];
     fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [gone]: false } }));

@@ -10,7 +10,7 @@
  * default: callers degrade to grep / the file-only decision store.
  */
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
+import { type Dirent, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, join, relative, resolve, sep } from "path";
 import { gitAnswer } from "../git-answer";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../gbrain-repo-policy-client";
@@ -150,15 +150,15 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
   const at = real(repoPath);
   let mine: string[] = [], replaced: string[] = [], others: string[] = [], failed: unknown;
   try {
-    if (consented) replaced = noesOf(stored(env)).filter((p) => placesOf(p, repoPath).some((q) => q === at || isInside(q, at)));
-    others = replaced.flatMap(names);
     mine = names(repoPath);
+    if (consented) replaced = noesOf(stored(env)).filter((p) => placesOf(p, repoPath).some((q) => q === at || isInside(q, at)));
+    others = replaced.map(names).filter((theirs) => !theirs.some((n) => mine.includes(n))).flat();
   } catch (err) {
-    [replaced, others, failed] = [[], [], err];
+    [mine, replaced, others, failed] = [[], [], [], err];
   }
   const next = update(env, (current) => {
     const keptOut = current.keptOut.filter((n) => !mine.includes(n));
-    keptOut.push(...(consented ? others.filter((n) => !mine.includes(n) && !keptOut.includes(n)) : mine));
+    keptOut.push(...(consented ? others.filter((n) => !keptOut.includes(n)) : mine));
     const consents = Object.fromEntries(Object.entries(current.consents).filter(([p]) => real(p) !== at && !replaced.includes(p)));
     consents[resolve(repoPath)] = consented;
     const named = current.named.filter((p) => real(p) !== at);
@@ -176,7 +176,7 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
  * What to tell the user when an older gstack recorded a "no" for a folder that is gone now: which repository it held
  * can't be told, so any repository without its own answer could be the one. Undefined when there is no such folder.
  */
-export function lostNo(repoPath: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+function lostNo(repoPath: string, env: NodeJS.ProcessEnv): string | undefined {
   const { consents, named } = stored(env);
   const lost = Object.keys(consents).find((p) => !consents[p] && !named.includes(p) && !existsSync(p));
   const yes = (p: string): string => `gstack-code-intelligence consent '${p.replaceAll("'", "'\\''")}' yes`;
@@ -198,17 +198,55 @@ function placesOf(p: string, repoPath: string): string[] {
 const isInside = (p: string, folder: string): boolean => p.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 const noesOf = ({ consents }: Selection): string[] => Object.keys(consents).filter((p) => !consents[p]);
 
-/** The folders marked "no" that go along when `repoPath` is sent, because a provider takes a folder whole. */
-export function innerNoes(repoPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const at = real(repoPath);
-  return noesOf(stored(env)).filter((p) => placesOf(p, repoPath).some((q) => isInside(q, at)));
+/** The repositories inside a folder whose files go along with it. In a repository a provider reads what Git lists there; elsewhere, everything. */
+function reposInside(at: string): string[] {
+  const holdsRepo = (dir: string): boolean => dir !== at && existsSync(join(dir, ".git"));
+  if (git(at, "rev-parse", "--show-toplevel")) {
+    const dirs = new Set<string>();
+    for (const file of gitAnswer(at, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], 60_000).split("\0")) {
+      for (let dir = dirname(file); dir !== "." && !dirs.has(dir); dir = dirname(dir)) dirs.add(dir);
+    }
+    return [...dirs].map((dir) => join(at, dir)).filter(holdsRepo);
+  }
+  const found: string[] = [];
+  const walk = (dir: string): void => {
+    if (holdsRepo(dir)) found.push(dir);
+    let entries: Dirent[] = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {} // a provider can't read it either
+    for (const e of entries) if (e.isDirectory() && e.name !== ".git" && e.name !== "node_modules") walk(join(dir, e.name));
+  };
+  walk(at);
+  return found;
 }
 
-/** What to tell the user when a folder inside this one is marked "no". Undefined when none is. */
-export function innerNo(repoPath: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const [inner] = innerNoes(repoPath, env);
+/**
+ * The folders the user kept out that go along when `repoPath` is sent, because a provider takes a folder whole: the
+ * ones marked "no", and other copies of a repository with a "no" in it, unless a newer yes covers them. Answers are
+ * stored in the order they were given.
+ */
+export function innerNoes(repoPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const sel = stored(env), at = real(repoPath);
+  const inner = noesOf(sel).filter((p) => placesOf(p, repoPath).some((q) => isInside(q, at)));
+  const answers = Object.entries(sel.consents).map(([p, yes]) => ({ yes, at: real(p), names: yes ? [] : names(p) }));
+  const lastYes = (folder: string): number => answers.findLastIndex((a) => a.yes && (a.at === folder || isInside(folder, a.at)));
+  const settled = lastYes(at), kept = settled < 0 ? sel.keptOut : [];
+  if (kept.length === 0 && !answers.slice(settled + 1).some((a) => a.names.length > 0)) return inner;
+  const copies = reposInside(at).filter((r) => {
+    const mine = names(r), since = lastYes(r) + 1;
+    return mine.some((n) => kept.includes(n) || answers.slice(since).some((a) => a.names.includes(n)));
+  });
+  return [...new Set([...inner, ...copies])];
+}
+
+/** The user has to answer once more before anything goes; the message says how. */
+export class Unsettled extends Error {}
+
+function innerNo(repoPath: string, env: NodeJS.ProcessEnv): string | undefined {
+  const [inner] = innerNoes(repoPath, env), marked = !!inner && noesOf(stored(env)).includes(inner);
   const say = (answer: string): string => `gstack-code-intelligence consent '${resolve(repoPath).replaceAll("'", "'\\''")}' ${answer}`;
-  return inner && `you marked ${inner} "no", and gstack can't leave it out of what it sends from ${resolve(repoPath)}. ` +
+  return inner && `${marked ? `you marked ${inner}` : `${inner} is another copy of a repository you marked`} "no", and gstack can't leave it out of what it sends from ${resolve(repoPath)}. ` +
     `To send all of it, that folder too: ${say("yes")}. To keep all of it out: ${say("no")}`;
 }
 
@@ -239,10 +277,10 @@ export function isKeptOut(repoPath: string, env: NodeJS.ProcessEnv = process.env
   if (yes && noes.some((p) => placesOf(p, repoPath).some((q) => isInside(q, yes) && (q === at || isInside(at, q))))) return true;
   if (!yes && noes.some((p) => names(p).some((n) => mine.includes(n)))) return true;
   const inner = innerNo(repoPath, env);
-  if (inner) throw new Error(inner);
+  if (inner) throw new Unsettled(inner);
   if (yes) return false;
   const lost = mine.length > 0 && lostNo(repoPath, env);
-  if (lost) throw new Error(lost);
+  if (lost) throw new Unsettled(lost);
   return false;
 }
 
