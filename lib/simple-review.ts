@@ -163,13 +163,12 @@ export function holds(cwd: string, branch: string, commit: string, env: Env = pr
   return [...out, ...refused.map(r => `the owner refused this review (${r.id})`)];
 }
 
-/** Why no new reviewer may start, from the owner's spend cap: reached, unreadable, or set while an earlier review has no known price. */
+/** Why no new reviewer may start, from the owner's spend cap: reached or not a number. Reviews with no recorded cost do not stop it. */
 export function spendStop(s: State, env: Env = process.env): string | null {
   const raw = env.GSTACK_OBJECTIVE_MAX_COST_USD?.trim();
   if (!raw) return null;
   const cap = Number(raw);
   if (!/^\d+(\.\d+)?$/.test(raw) || !Number.isFinite(cap)) return `GSTACK_OBJECTIVE_MAX_COST_USD is not a number`;
-  if (s.unpriced) return `a spend cap is set but ${s.unpriced} review(s) have no recorded cost; pass --cost when recording`;
   return s.spent_usd + 1e-9 >= cap ? `the spend cap is reached ($${s.spent_usd.toFixed(2)} of $${cap.toFixed(2)})` : null;
 }
 

@@ -138,7 +138,7 @@ describe('release-cut: planning', () => {
     expect(r.plan.notes).not.toContain('see CHANGELOG');
     const lines = describePlan(r.plan, true);
     expect(lines.some(l => l.startsWith('DRY_RUN:'))).toBe(true);
-    expect(lines).toContain('  git push --force-with-lease=refs/heads/stable: origin ' + f.shas['1.0.1'] + ':refs/heads/stable');
+    expect(lines).toContain('  git push --atomic --force-with-lease=refs/tags/v1.0.1: --force-with-lease=refs/heads/stable: origin refs/tags/v1.0.1 ' + f.shas['1.0.1'] + ':refs/heads/stable');
   });
 
   test('a missing free-tests run, a running free-tests run, no backstop check run and a superseded (neutral) backstop are not green', () => {
@@ -1284,24 +1284,14 @@ describe('release-cut: the 72-hour floor', () => {
   // Value: protects=the stable push is conditioned on the stable the floor read, so two overlapping cuts cannot both move it; fails_when=the push is a plain
   // fast-forward that succeeds over a move made after planning; why_new=cuts never raced before the floor made the move time matter; seam=none (real bare origin);
   // no_claim=none beyond protects
-  // Value: protects=a cut whose tag was pushed long before stable moved (a failed stable push, retried later) is still held by the floor and is dated by
-  // its release, not by the old tag; fails_when=the old tag time lets the next cut through early or the retry skips the floor; why_new=the half-done tests
-  // cover a missing release only; seam=gh release view is faked; no_claim=none beyond protects
-  test('a tag pushed earlier without moving stable is held by the floor, and once promoted its release publish time dates the move', () => {
+  // Value: protects=a release whose publish time is later than its tag is dated by the release, not by the old tag; fails_when=the old tag time lets the
+  // next cut through early; why_new=the half-done tests cover a missing release only; seam=gh release view is faked; no_claim=none beyond protects
+  test('a release published long after its tag is dated by the release', () => {
     const f = fixture();
     const at = cutFirst(f);
     const hot = f.release('1.0.4', 'Later work.');
     execFileSync('git', ['tag', '-a', 'v1.0.4', hot, '-m', 'gstack v1.0.4 (regular release)'], { cwd: f.seed, timeout: 30_000, env: { ...process.env, GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' } });
-    git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.4');
-    f.refresh();
-    const held = planRelease({ repo: f.repo, ref: hot, git: f.git, gh: f.gh, now: () => at + 10 * H });
-    expect(held.ok).toBe(false);
-    if (!held.ok) { expect(held.code).toBe('REFUSED_FLOOR'); expect(held.plan!.tagExists).toBe('same'); }
-    const promo = planRelease({ repo: f.repo, ref: hot, git: f.git, gh: f.gh, now: () => at + 72 * H });
-    expect(promo.ok, JSON.stringify(promo)).toBe(true);
-    if (!promo.ok) return;
-    const cut = cutRelease(promo.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base });
-    expect(cut.lines).toEqual(['TAG: v1.0.4 already names ' + hot.slice(0, 12), 'STABLE: ' + f.shas['1.0.3']!.slice(0, 12) + ' -> ' + hot.slice(0, 12), 'RELEASE: v1.0.4 published https://github.com/o/r/releases/tag/v1.0.4']);
+    git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.4', hot + ':refs/heads/stable');
     f.refresh();
     const published = isoZ(at + 72 * H);
     const viaRelease: Gh = (args) => args[0] === 'release' && args[1] === 'view' && args[2] === 'v1.0.4' ? { status: 0, stdout: JSON.stringify({ publishedAt: published }), stderr: '' } : f.gh(args);
@@ -1347,6 +1337,79 @@ describe('release-cut: the 72-hour floor', () => {
     expect(future.next).toStartWith(isoZ(at + 72 * H) + ' for a hand-run cut');
   });
 
+  // Value: protects=a withdrawn release never going out again; fails_when=the version stable was rolled back from is planned or pushed again, whatever GitHub says about its release and
+  // whichever flag asks, or a run that planned it before the rollback pushes it after; why_new=only turning the workflow off stopped it; seam=gh is faked; no_claim=a new version holding the same bad code
+  test('a withdrawn release is never released again, and its fix is', () => {
+    const f = fixture();
+    const at = cutFirst(f);
+    const bad = f.release('1.0.4', 'Breaks the updater.', { message: 'v1.0.4 (#77)' });
+    f.refresh();
+    f.state.api = { 'repos/o/r/issues/77': { labels: [{ name: 'security' }] } };
+    const run = (o: { ref?: string; security?: string } = {}, gh = f.gh) => planRelease({ repo: f.repo, git: f.git, gh, now: () => at + 100 * H, ...o });
+    const cut = (p: ReturnType<typeof run>) => { if (!p.ok) throw new Error(p.message); return cutRelease(p.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base }); };
+    const early = run();
+    expect(cut(run()).ok).toBe(true);
+    git(f.seed, 'push', '-q', '--force', 'origin', f.shas['1.0.3'] + ':refs/heads/stable');
+    f.refresh();
+
+    const noRelease: Gh = (args) => (args[0] === 'release' && args[2] === 'v1.0.4' ? { status: 1, stdout: '', stderr: 'release not found' } : f.gh(args));
+    for (const gh of [f.gh, noRelease]) {
+      for (const o of [{}, { ref: bad }, { ref: bad, security: '#77: why' }]) {
+        expect(run(o, gh)).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('v1.0.4 was withdrawn') });
+      }
+      expect(planDaily({ repo: f.repo, git: f.git, gh, now: () => at + 100 * H, scheduled: true })).toMatchObject({ decision: null, planned: { ok: false, code: 'REFUSED' } });
+    }
+    expect(cut(early).ok).toBe(false);
+    git(f.work, 'tag', '-d', 'v1.0.4');
+    expect(cut(early).lines.at(-1)).toStartWith('STABLE: push failed');
+    expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(f.shas['1.0.3']);
+
+    const fix = f.release('1.0.5', 'Fixes the updater.');
+    f.refresh();
+    expect(cut(run()).ok).toBe(true);
+    expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(fix);
+  }, 30_000);
+
+  // Value: protects=a run already under way when the release it planned is withdrawn; fails_when=its push goes through because another run made the identical tag, so git skips the tag's lease, or its
+  // retry publishes a release stable has left; why_new=both reproduced in review; seam=gh is faked, the clock is fixed so both tags match; no_claim=a rollback in the instant between the last read and the publish
+  test('a release withdrawn while another run of it is under way is neither pushed nor published by that run', () => {
+    const f = fixture();
+    const at = cutFirst(f);
+    const bad = f.release('1.0.4', 'Breaks the updater.');
+    f.refresh();
+    const second = path.join(f.base, 'second');
+    git(f.base, 'clone', '-q', f.origin, second);
+    const plan = (git: Git) => { const p = planRelease({ repo: f.repo, git, gh: f.gh, now: () => at + 100 * H }); if (!p.ok) throw new Error(p.message); return p.plan; };
+    const withdraw = () => git(f.seed, 'push', '-q', '--force', 'origin', f.shas['1.0.3'] + ':refs/heads/stable');
+    const first = plan(f.git);
+    f.state.createFails = 'v1.0.4';
+    const paused: Git = (args) => {
+      if (args[0] === 'push') {
+        expect(cutRelease(first, { repo: f.repo, git: gitIn(second), gh: f.gh, notesDir: f.base }).lines.at(-1)).toStartWith('RELEASE: create failed');
+        withdraw();
+      }
+      return f.git(args);
+    };
+    const date = process.env.GIT_COMMITTER_DATE;
+    process.env.GIT_COMMITTER_DATE = '2026-12-01T00:00:00Z';
+    try {
+      expect(cutRelease(first, { repo: f.repo, git: paused, gh: f.gh, notesDir: f.base }).lines.at(-1)).toStartWith('STABLE: push failed');
+    } finally {
+      if (date === undefined) delete process.env.GIT_COMMITTER_DATE; else process.env.GIT_COMMITTER_DATE = date;
+    }
+    expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(f.shas['1.0.3']);
+
+    delete f.state.createFails;
+    git(f.seed, 'push', '-q', 'origin', bad + ':refs/heads/stable');
+    f.refresh();
+    const finishing = plan(f.git);
+    expect(finishing.stableAt).toBe(true);
+    git(f.seed, 'push', '-q', 'origin', bad + ':refs/heads/backup/refs/heads/stable');
+    withdraw();
+    expect(cutRelease(finishing, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base }).lines.at(-1)).toBe('RELEASE: v1.0.4 not published: stable is no longer on it');
+    expect(f.state.released.has('v1.0.4')).toBe(false);
+  }, 30_000);
+
   test('cutRelease refuses to push a stable that the candidate does not descend from', () => {
     const f = fixture();
     git(f.seed, 'push', '-q', 'origin', f.shas['1.0.2'] + ':refs/heads/stable');
@@ -1367,8 +1430,9 @@ describe('release-cut: the 72-hour floor', () => {
     git(f.seed, 'push', '-q', 'origin', f.shas['1.0.1'] + ':refs/heads/stable');
     const cut = cutRelease(planned.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base });
     expect(cut.ok).toBe(false);
-    expect(cut.lines.at(-1)).toStartWith('STABLE: push failed (stable moved since this plan read it, or the push was rejected): ');
+    expect(cut.lines.at(-1)).toStartWith('STABLE: push failed (stable moved or the tag appeared since this plan read them, or the push was rejected); the tag and stable move together or not at all: ');
     expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(f.shas['1.0.1']);
+    expect(git(f.origin, 'tag', '-l', 'v1.0.3')).toBe('');
   });
 });
 
@@ -1469,10 +1533,10 @@ describe('release-cut: the security exception', () => {
   }, 30_000);
 
   // Value: protects=a finishing security cut keeps its tag's recorded evidence (no live re-check that a removed label or a gh failure can break), a tag that
-  // recorded a security cut but never moved stable cannot pass the floor without an explicit verified --security, and the advisory path counts only npm
+  // recorded a security cut but never moved stable is never released, and the advisory path counts only npm
   // packages whose own entry changed; fails_when=a forged or stale tag bypasses the floor, finishing is blocked, or a transitive name verifies; why_new=adversarial findings
   // 1, 4 and 5; seam=gh is faked; no_claim=none beyond protects
-  test('recorded evidence finishes a security cut; an unmoved security tag needs --security again; advisories match only npm packages whose own entry changed', () => {
+  test('recorded evidence finishes a security cut; an unmoved security tag is never released; advisories match only npm packages whose own entry changed', () => {
     const f = fixture();
     const at = cutFirst(f);
     const fix = f.release('1.0.4', 'Escapes the summary.', { message: 'v1.0.4 (#77)' });
@@ -1495,9 +1559,9 @@ describe('release-cut: the security exception', () => {
     execFileSync('git', ['tag', '-a', 'v1.0.5', later, '-m', 'gstack v1.0.5 (security release)\n\nSecurity: #78: forged\nVerified: nothing'], { cwd: f.seed, timeout: 30_000, env: { ...process.env, GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' } });
     git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.5');
     f.refresh();
-    const forged = planRelease({ repo: f.repo, ref: later, git: f.git, gh: f.gh, now: () => at + 3 * H, scheduled: true });
-    expect(forged.ok).toBe(false);
-    if (!forged.ok) expect(forged).toMatchObject({ code: 'REFUSED_SECURITY', message: 'tag v1.0.5 records a security cut that has not moved stable; run it again with --security and --ref ' + later.slice(0, 12) + ' so the reason is verified' });
+    for (const security of [undefined, '#78: forged']) {
+      expect(planRelease({ repo: f.repo, ref: later, git: f.git, gh: f.gh, now: () => at + 3 * H, security })).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('v1.0.5 was withdrawn') });
+    }
 
     const lock = '{\n  "packages": {\n    "app": ["app@1.0.0", "", { "dependencies": { "zod": "^3" } }, "sha512-x"],\n  }\n}\n';
     const bump = f.release('1.0.6', 'Bumps app.', { message: 'chore(deps): bump app', files: { 'bun.lock': lock } });
@@ -1593,17 +1657,13 @@ describe('release-cut: the regression exception', () => {
     expect(held.ok).toBe(false);
     if (!held.ok) { expect(held.code).toBe('REFUSED_FLOOR'); expect(held.message).toStartWith('stable moved to v1.0.5 at '); }
 
-    // A regression-recorded tag stable never reached cannot pass with the other flag.
+    // A regression-recorded tag stable never reached is not released on either flag.
     execFileSync('git', ['tag', '-a', 'v1.0.6', later, '-m', 'gstack v1.0.6 (regression release)\n\nRegression: #93: forged\nVerified: nothing'], { cwd: f.seed, timeout: 30_000, env: { ...process.env, GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' } });
     git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.6');
     f.refresh();
-    const forged = planRelease({ repo: f.repo, ref: later, git: f.git, gh: f.gh, now: () => moved.at + 3 * H, security: 'CVE-2026-2: x' });
-    expect(forged.ok).toBe(false);
-    if (!forged.ok) expect(forged).toMatchObject({ code: 'REFUSED_REGRESSION', message: 'tag v1.0.6 records a regression cut that has not moved stable; run it again with --regression and --ref ' + later.slice(0, 12) + ' so the reason is verified' });
-    // A different reason than the tag recorded would publish notes the tag (and a later retry) contradicts.
-    const other = planRelease({ repo: f.repo, ref: later, git: f.git, gh: f.gh, now: () => moved.at + 3 * H, regression: '#93: worked in v1.0.4: other' });
-    expect(other.ok).toBe(false);
-    if (!other.ok) expect(other).toMatchObject({ code: 'REFUSED_REGRESSION', message: 'tag v1.0.6 records the regression reason "#93: forged"; run it again with that same reason so the tag and the notes agree' });
+    for (const flag of [{ security: 'CVE-2026-2: x' }, { regression: '#93: forged' }]) {
+      expect(planRelease({ repo: f.repo, ref: later, git: f.git, gh: f.gh, now: () => moved.at + 3 * H, ...flag })).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('v1.0.6 was withdrawn') });
+    }
   }, 30_000);
 
   // Value: protects=an undatable stable and the very first cut stay closed to a regression claim (FLOOR_UNKNOWN is security-only; nothing earlier worked

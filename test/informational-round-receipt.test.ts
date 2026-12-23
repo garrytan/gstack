@@ -16,7 +16,7 @@
  *
  * Value: protects=informational-only ruled review certification without weakening fail-closed
  * blocker, evidence-integrity, or exact-head guards;
- * fails_when=ruled informational-only rounds deadlock at PR_ROUND_CAP / RECEIPT_BLOCKER_OPEN
+ * fails_when=ruled informational-only rounds deadlock at REVIEW_STOPPED / RECEIPT_BLOCKER_OPEN
  * or any fail-closed negative control certifies;
  * why_new=exercises the full derived --findings informational-only lifecycle end-to-end through
  * gstack-review-dispatch, gstack-review-log, gstack-approvals, gstack-review-read,
@@ -424,16 +424,12 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
     const beforeSum = readBranchRoundSummary(f.dir, f.env)!;
     expect(beforeSum.evidence.valid).toBe(false);
     expect(beforeSum.unresolved_blockers).toEqual([]);
-    const beforeVoices = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', roMf, '--stage', 'voices']);
-    expect(beforeVoices.status).toBe(EXIT.refused);
-    expect(beforeVoices.out + beforeVoices.err).toContain('PR_ROUND_CAP');
 
     // Partial rulings (4 of 5) MUST stay fail-closed
     for (const note of FIVE_INFO_NOTES.slice(0, 4)) {
       ruleFinding(f, note.fingerprint, finalRev.head);
     }
     expect(readBranchRoundSummary(f.dir, f.env)!.evidence.valid).toBe(false);
-    expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', roMf, '--stage', 'voices']).status).toBe(EXIT.refused);
 
     // Record the pre-existing empty-blocker cap-refusal stop observed in the deadlock
     recordCapRefusal(f.dir, f.env, {
@@ -561,7 +557,6 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
     const h2 = fBlk.commitFile('src/app.ts', fs.readFileSync(path.join(fBlk.dir, 'src/app.ts'), 'utf8') + 'export const b1 = 1;\n', 'fix: r1');
     const p2Out = path.join(fBlk.workDir, 'p2');
     expect(runBin(fBlk, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    const p2Mf = path.join(p2Out, 'pass-manifest.json');
     logDerivedReviewRow(fBlk, 'review', { pass: 2 }, [
       { fingerprint: 'src/app.ts:5:testing', severity: 'INFORMATIONAL', action: 'skipped', reason: 'Informational note.' },
       { fingerprint: 'src/app.ts:8:correctness', severity: 'CRITICAL', action: 'open', blocking: true, reason: 'Unresolved crash bug.' },
@@ -570,7 +565,6 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
     const sumBlk = readBranchRoundSummary(fBlk.dir, fBlk.env)!;
     expect(sumBlk.evidence.valid).toBe(false);
     expect(sumBlk.unresolved_blockers).toEqual(['src/app.ts:8:correctness']);
-    expect(runBin(fBlk, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']).status).toBe(EXIT.refused);
     expect(unresolvedCapStopAt(fBlk.dir, fBlk.env, { head: h2.head }).blocked).toBe(true);
 
     // 2b: Gate-tagged and reopened findings stay refused even with INFORMATIONAL severity + gstack-approvals rule
@@ -786,12 +780,10 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
     const h2 = fStale.commitFile('src/app.ts', fs.readFileSync(path.join(fStale.dir, 'src/app.ts'), 'utf8') + 'export const nextCommit = 2;\n', 'feat: advance to h2');
     const p2Out = path.join(fStale.workDir, 'p2');
     expect(runBin(fStale, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    const p2Mf = path.join(p2Out, 'pass-manifest.json');
     logDerivedReviewRow(fStale, 'review', { pass: 2 }, FIVE_INFO_NOTES, 'p2.jsonl');
 
     const staleSum = readBranchRoundSummary(fStale.dir, fStale.env)!;
     expect(staleSum.evidence.valid).toBe(false);
-    expect(runBin(fStale, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']).status).toBe(EXIT.refused);
 
     // 4b: Self-ruling by gstack actor at exact H2 is refused by CLI and ignored even if injected -> still refused
     const selfRun = runBin(fStale, 'gstack-approvals', [

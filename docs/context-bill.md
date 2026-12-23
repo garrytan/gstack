@@ -12,9 +12,9 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.4 KB (~2,153 tok) | 87.4 KB (~21,437 tok) | ~2,727 tok | ~2,760 tok (`/office-hours`) | 1.1 MB (~282,644 tok) | ~87,224 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 57 | 26.9 KB (~6,900 tok) | 1.2 MB (~287,789 tok) | ~4,272 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~453,628 tok) | ~30,500 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 67 | 35.3 KB (~9,053 tok) | 1.2 MB (~309,226 tok) | ~3,193 tok | ~18,988 tok (`/design-review`) | 2.8 MB (~736,272 tok) | ~87,224 tok (`/gstack-ship` (`ship`)) |
+| **Core (`core`)** | 10 | 8.4 KB (~2,153 tok) | 87.4 KB (~21,437 tok) | ~2,727 tok | ~2,760 tok (`/office-hours`) | 1.1 MB (~282,464 tok) | ~87,044 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 57 | 26.9 KB (~6,900 tok) | 1.2 MB (~287,727 tok) | ~4,272 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~453,438 tok) | ~30,500 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 67 | 35.3 KB (~9,053 tok) | 1.2 MB (~309,164 tok) | ~3,193 tok | ~18,988 tok (`/design-review`) | 2.8 MB (~735,902 tok) | ~87,044 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 56 opt-in skills omitted), cutting passive session-start frontmatter by ~6,826 tok (75%) vs all 67 shipped top-level skills (pack membership alone: 10 core vs 67 total is ~6,900 tok, 76%).
 
@@ -31,7 +31,7 @@ Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 
 | 5 | `/plan-devex-review` | opt-in | 39.3 KB (~9,557 tok) | 1.4 KB (~358 tok) | 40.7 KB (~9,915 tok) | 119.1 KB (~30,500 tok) | ~99,150 tok | ~247,875 tok |
 | 6 | `/sync-gbrain` | opt-in | 35.4 KB (~8,600 tok) | 1.4 KB (~358 tok) | 36.7 KB (~8,958 tok) | 36.7 KB (~8,958 tok) | ~89,580 tok | ~223,950 tok |
 | 7 | `/design-consultation` | opt-in | 35.1 KB (~8,549 tok) | 1.4 KB (~358 tok) | 36.5 KB (~8,907 tok) | 78.9 KB (~20,035 tok) | ~89,070 tok | ~222,675 tok |
-| 8 | `/setup-gbrain` | opt-in | 35.1 KB (~8,531 tok) | 1.4 KB (~358 tok) | 36.4 KB (~8,889 tok) | 85.0 KB (~21,637 tok) | ~88,890 tok | ~222,225 tok |
+| 8 | `/setup-gbrain` | opt-in | 34.9 KB (~8,482 tok) | 1.4 KB (~358 tok) | 36.2 KB (~8,840 tok) | 84.4 KB (~21,480 tok) | ~88,400 tok | ~221,000 tok |
 | 9 | `/design-shotgun` | opt-in | 32.7 KB (~7,963 tok) | 1.4 KB (~358 tok) | 34.1 KB (~8,321 tok) | 48.7 KB (~12,148 tok) | ~83,210 tok | ~208,025 tok |
 | 10 | `/plan-tune` | opt-in | 31.4 KB (~7,635 tok) | 1.4 KB (~358 tok) | 32.8 KB (~7,993 tok) | 32.8 KB (~7,993 tok) | ~79,930 tok | ~199,825 tok |
 
@@ -41,7 +41,7 @@ Ranked by full-run tokens descending: entry-file invoked body plus all remaining
 
 | Rank | Skill | Pack | Invoked body | Additional sections & refs | Full run |
 |---:|---|---|---:|---:|---:|
-| 1 | `/gstack-ship` (`ship`) | core | 11.2 KB (~2,741 tok) | 321.8 KB (~84,483 tok) (20 files) | 332.9 KB (~87,224 tok) |
+| 1 | `/gstack-ship` (`ship`) | core | 11.2 KB (~2,741 tok) | 321.1 KB (~84,303 tok) (20 files) | 332.2 KB (~87,044 tok) |
 | 2 | `/plan-ceo-review` | core | 11.0 KB (~2,713 tok) | 129.0 KB (~33,874 tok) (2 files) | 140.1 KB (~36,587 tok) |
 | 3 | `/autoplan` | core | 11.2 KB (~2,749 tok) | 125.5 KB (~32,963 tok) (11 files) | 136.7 KB (~35,712 tok) |
 | 4 | `/plan-eng-review` | core | 11.2 KB (~2,749 tok) | 120.7 KB (~31,700 tok) (2 files) | 131.9 KB (~34,449 tok) |
@@ -65,7 +65,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/plan-devex-review` | opt-in | 432 B (~108 tok) | 40.7 KB (~9,915 tok); +1.4 KB preamble | 119.1 KB (~30,500 tok); +2 sections, +1 ref | ~99,150 tok | ~247,875 tok | pending counted run |
 | `/sync-gbrain` | opt-in | 459 B (~115 tok) | 36.7 KB (~8,958 tok); +1.4 KB preamble | 36.7 KB (~8,958 tok) | ~89,580 tok | ~223,950 tok | pending counted run |
 | `/design-consultation` | opt-in | 1.1 KB (~284 tok) | 36.5 KB (~8,907 tok); +1.4 KB preamble | 78.9 KB (~20,035 tok); +1 section | ~89,070 tok | ~222,675 tok | pending counted run |
-| `/setup-gbrain` | opt-in | 484 B (~121 tok) | 36.4 KB (~8,889 tok); +1.4 KB preamble | 85.0 KB (~21,637 tok); +5 sections, +1 ref | ~88,890 tok | ~222,225 tok | pending counted run |
+| `/setup-gbrain` | opt-in | 484 B (~121 tok) | 36.2 KB (~8,840 tok); +1.4 KB preamble | 84.4 KB (~21,480 tok); +5 sections, +1 ref | ~88,400 tok | ~221,000 tok | pending counted run |
 | `/design-shotgun` | opt-in | 1.1 KB (~277 tok) | 34.1 KB (~8,321 tok); +1.4 KB preamble | 48.7 KB (~12,148 tok); +2 sections | ~83,210 tok | ~208,025 tok | pending counted run |
 | `/plan-tune` | opt-in | 529 B (~133 tok) | 32.8 KB (~7,993 tok); +1.4 KB preamble | 32.8 KB (~7,993 tok) | ~79,930 tok | ~199,825 tok | pending counted run |
 | `/codex` | opt-in | 392 B (~98 tok) | 32.0 KB (~7,805 tok); +1.4 KB preamble | 69.2 KB (~17,576 tok); +3 sections | ~78,050 tok | ~195,125 tok | pending counted run |
@@ -94,13 +94,13 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/open-gstack-browser` | opt-in | 410 B (~103 tok) | 13.1 KB (~3,193 tok) | 13.1 KB (~3,193 tok) | ~31,930 tok | ~79,825 tok | pending counted run |
 | `/deslop-shared-libs` | opt-in | 320 B (~80 tok) | 13.0 KB (~3,161 tok) | 13.0 KB (~3,161 tok) | ~31,610 tok | ~79,025 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 12.5 KB (~3,075 tok); +1.4 KB preamble | 12.5 KB (~3,075 tok) | ~30,750 tok | ~76,875 tok | pending counted run |
-| `/runaway-stopper` | opt-in | 414 B (~104 tok) | 11.9 KB (~2,895 tok) | 14.6 KB (~3,592 tok); +2 refs | ~28,950 tok | ~72,375 tok | pending counted run |
+| `/runaway-stopper` | opt-in | 414 B (~104 tok) | 11.8 KB (~2,882 tok) | 14.4 KB (~3,559 tok); +2 refs | ~28,820 tok | ~72,050 tok | pending counted run |
 | `/office-hours` | core | 1.2 KB (~320 tok) | 11.2 KB (~2,760 tok); +1.4 KB preamble | 128.2 KB (~33,469 tok); +11 sections | ~27,600 tok | ~69,000 tok | pending counted run |
 | `/qa` | core | 456 B (~114 tok) | 11.2 KB (~2,753 tok); +1.4 KB preamble | 90.7 KB (~23,484 tok); +9 sections, +4 refs | ~27,530 tok | ~68,825 tok | pending counted run |
 | `/autoplan` | core | 1.6 KB (~401 tok) | 11.2 KB (~2,749 tok); +1.4 KB preamble | 136.7 KB (~35,712 tok); +10 sections, +1 ref | ~27,490 tok | ~68,725 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 1](#measured-eval-notes)) |
 | `/plan-eng-review` | core | 494 B (~124 tok) | 11.2 KB (~2,749 tok); +1.4 KB preamble | 131.9 KB (~34,449 tok); +2 sections | ~27,490 tok | ~68,725 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 2](#measured-eval-notes)) |
 | `/landing-report` | opt-in | 396 B (~99 tok) | 11.2 KB (~2,744 tok); +1.4 KB preamble | 11.2 KB (~2,744 tok) | ~27,440 tok | ~68,600 tok | pending counted run |
-| `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 11.2 KB (~2,741 tok); +1.4 KB preamble | 332.9 KB (~87,224 tok); +19 sections, +1 ref | ~27,410 tok | ~68,525 tok | pending counted run |
+| `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 11.2 KB (~2,741 tok); +1.4 KB preamble | 332.2 KB (~87,044 tok); +19 sections, +1 ref | ~27,410 tok | ~68,525 tok | pending counted run |
 | `/plan-ceo-review` | core | 1.3 KB (~341 tok) | 11.0 KB (~2,713 tok); +1.4 KB preamble | 140.1 KB (~36,587 tok); +2 sections | ~27,130 tok | ~67,825 tok | +0.0pp [-7.3, +7.2] (34.3% vs 34.3%); GPT-6.1 Sol +0.0pp [-6.0, +6.0] ([gstack-evals#273](https://github.com/garrytan/gstack-evals/pull/273); [note 3](#measured-eval-notes)) |
 | `/diagram` | opt-in | 484 B (~121 tok) | 10.9 KB (~2,642 tok) | 10.9 KB (~2,642 tok) | ~26,420 tok | ~66,050 tok | pending counted run |
 | `/benchmark-models` | opt-in | 427 B (~107 tok) | 10.6 KB (~2,590 tok) | 10.6 KB (~2,590 tok) | ~25,900 tok | ~64,750 tok | pending counted run |
