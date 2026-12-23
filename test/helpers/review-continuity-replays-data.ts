@@ -124,12 +124,6 @@ export const FINDINGS_CONTRACT_5630_5633_DATA = {
     'Review-Finding: p1/specialist-batched#1 reader=specialist-batched',
     'Review-Finding: p1/red-team#1 reader=red-team',
   ] as const,
-  voice_reconciliation: {
-    head1: '1111111111111111111111111111111111111111',
-    tree1: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-    head2: '2222222222222222222222222222222222222222',
-    tree2: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-  },
 };
 
 export type CandidateRelation =
@@ -152,10 +146,6 @@ export interface StopKindSpec {
 }
 
 export const STOP_LOOP_PARITY_MATRIX_DATA = {
-  oscillating_sequences: {
-    six_pass_oscillation: [11, 6, 2, 4, 5, 5] as const,
-    four_pass_rebound: [2, 1, 4, 3] as const,
-  },
   candidate_relations: [
     'same_head_same_tree',
     'new_head_same_tree_amend',
@@ -200,7 +190,7 @@ export const STOP_LOOP_PARITY_MATRIX_DATA = {
     {
       id: 'pr_round_cap_fixed2',
       source: 'cap-refusal',
-      reason: 'PR_ROUND_CAP: reached the 2-round review cap (2/2) under review_cap_mode=fixed2',
+      reason: 'REVIEW_STOPPED: reached the 2-round review cap (2/2) under review_cap_mode=fixed2',
       explicit_human_stop: false,
       reversible_opt_out: true,
       expect_hard_permanent: false,

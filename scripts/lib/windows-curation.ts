@@ -590,10 +590,6 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-approvals, gstack-review-log, and gstack-ship-receipt (shebangs) under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
   {
-    file: 'test/review-convergence-live.test.ts',
-    reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, and gstack-config (shebangs) with POSIX gh shims, symlinks, and chmod 0000 checks under describe.skipIf(win32), like the other branch-review CLI regression files',
-  },
-  {
     file: 'test/review-cross-branch-continuity.test.ts',
     reason: 'runs bin/gstack-review-continuity, gstack-review-dispatch, gstack-review-plan, and gstack-review-log (shebangs) with POSIX symlinks under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
@@ -690,10 +686,6 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
   {
     file: 'test/claude-code-windows-job.test.ts',
     reason: 'invokes Bun directly; verifies Windows job containment at the standalone CLI boundary',
-  },
-  {
-    file: 'test/review-convergence.test.ts',
-    reason: 'runs the pure 30-vector convergence parity suite, 10 behavioral scenarios, and platform-neutral shadow telemetry tests on Windows while gating POSIX bin/gstack-review-dispatch shebang CLI and symlink checks behind skipIf(win32)',
   },
   {
     file: 'test/claude-code-runner.test.ts',

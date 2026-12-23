@@ -512,7 +512,7 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
     const envWithState = { ...process.env, GSTACK_STATE_ROOT: g.f.state, GSTACK_HOME: g.f.state, GSTACK_APPROVALS_MIRROR: '0' };
     const stopRes = recordBranchStop(g.f.work, envWithState, {
       run: 'post-clean-stop', head: fixHead, tree: pass2.tree, passes: 2,
-      unresolvedBlockers: [secFp], reason: 'PR_ROUND_CAP',
+      unresolvedBlockers: [secFp], reason: 'REVIEW_STOPPED',
     });
     expect(stopRes.ok).toBe(true);
     expect(withStateEnv(g.f.state, () => checkReviewSummary(g.f.work, ['--base', 'main', '--since', g.since, '--no-ledger']))).toContain('REVIEW_UNRECORDED_BLOCKERS');
