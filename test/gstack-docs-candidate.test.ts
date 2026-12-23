@@ -268,12 +268,12 @@ describe('gstack-docs-candidate', () => {
     expect(JSON.parse(run(dir, 'compare', post).stdout)).toMatchObject({ content_changed: ['app.ts'], newly_dirty: ['late.md'] });
   });
 
-  function cleanRepo(appLines = 'export const a = 1;\n') {
+  function cleanRepo(appLines = 'export const a = 1;\n', objectFormat = 'sha1') {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docs-candidate-clean-')));
     roots.push(root);
     const dir = path.join(root, 'repo');
     fs.mkdirSync(path.join(dir, 'handbook'), { recursive: true });
-    git(root, 'init', '-q', '-b', 'main', dir);
+    git(root, 'init', '-q', '-b', 'main', `--object-format=${objectFormat}`, dir);
     git(dir, 'config', 'user.email', 't@t'); git(dir, 'config', 'user.name', 't'); git(dir, 'config', 'commit.gpgsign', 'false');
     git(dir, 'config', 'maintenance.auto', 'false'); git(dir, 'config', 'gc.auto', '0');
     fs.writeFileSync(path.join(dir, 'app.ts'), appLines);
@@ -326,6 +326,26 @@ describe('gstack-docs-candidate', () => {
     expect(Object.keys(saved.edited)).toEqual(['handbook/guide.md']);
     expect((fs.readdirSync(gitDir, { recursive: true }) as string[]).length).toBe(beforeGit.length);
     expect(fs.readFileSync(path.join(gitDir, 'index')).equals(indexBefore)).toBe(true);
+  });
+
+  // Value: protects=a stopped audit carries across a base merge when autocrlf makes the snapshot hash CRLF bytes, in SHA-1 and
+  //   SHA-256 repositories; fails_when=the filtered blob is hashed as SHA-1 whatever the repository uses; why_new=review finding;
+  //   seam=holdsBlob() behind snapshot --carry-stopped; no_claim=-
+  test('--carry-stopped matches CRLF working files in SHA-1 and SHA-256 repositories', () => {
+    for (const objectFormat of ['sha1', 'sha256']) {
+      const { root, dir, snap } = cleanRepo(undefined, objectFormat);
+      git(dir, 'config', 'core.autocrlf', 'true');
+      fs.rmSync(path.join(dir, 'handbook', 'guide.md')); git(dir, 'checkout', '--', 'handbook/guide.md');
+      expect(fs.readFileSync(path.join(dir, 'handbook', 'guide.md'), 'utf8')).toBe('# Guide\r\n');
+      expect(snap('a1.json', 'a1', 'main').status).toBe(0);
+      git(dir, 'checkout', '-q', 'main');
+      fs.writeFileSync(path.join(dir, 'other.ts'), 'export const b = 1;\n');
+      git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'main change');
+      git(dir, 'checkout', '-q', 'feature'); git(dir, 'merge', '-q', '--no-edit', 'main');
+      expect(snap('a2.json', 'a2', 'main').status).toBe(0);
+      const post = snap('a2-post.json', 'a2', 'main', ['--pre', path.join(root, 'a2.json'), '--carry-stopped', path.join(root, 'a1.json')]);
+      expect(post.status, `${objectFormat}: ${post.stderr}`).toBe(0);
+    }
   });
 
   // Value: protects=--carry-stopped fails closed on any non-base-merge branch commit, evil merge, conflicted merge resolution,
