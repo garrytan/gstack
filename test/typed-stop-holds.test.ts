@@ -318,4 +318,27 @@ describe('a stop with words gstack never writes is a person\'s stop', () => {
       }
     }
   }, 120_000);
+
+  test('a plan and a review refused under a hold leave nothing behind: once the owner lifts it, the review runs', () => {
+    const fx = makeTempRepo('feat/typed-hold-lifted');
+    fx.git(['remote', 'remove', 'origin']);
+    seedRounds(fx, 1);
+    const body = path.join(fx.root, 'body.md');
+    fs.writeFileSync(body, '## Summary\n\nText.\n');
+    const stop = fx.runBin('gstack-ship-receipt', ['stop', '--body', body, '--run', 'typed-1', '--since', new Date(Date.now() - 3_600_000).toISOString(), '--reason', 'PR_ROUND_CAP: owner hold']);
+    expect(stop.status, stop.stderr).toBe(0);
+    const plan = () => fx.runBin('gstack-review-plan', ['--base', 'main', '--pass', '1', '--gate-tagged', '0']);
+    const review = () => fx.runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', path.join(fx.root, 'run', 'p2'), '--', '--pass', '1', '--gate-tagged', '0']);
+    const held = plan().stdout;
+    expect(held).toContain('NEXT: stop');
+    expect(review().status).toBe(3);
+    const id = /ship_hold (hold-[a-p]{12})/.exec(held)?.[1];
+    expect(id, held).toBeTruthy();
+    const lift = fx.runBin('gstack-approvals', ['add', '--branch', fx.branch, '--ask', `Lift owner hold ${id}?`, '--scope', `ship_hold ${id}`, '--words', 'go ahead', '--by', 'Pat Owner', '--outcome', 'approved']);
+    expect(lift.status, lift.stderr).toBe(0);
+    expect(plan().stdout).toContain('NEXT: full');
+    const runs = review();
+    expect(runs.status, runs.stderr).toBe(0);
+    expect(runs.stdout).toContain('MANIFEST:');
+  }, 120_000);
 });
