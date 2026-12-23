@@ -45,9 +45,10 @@ describe('approval rows bind a 40- or 64-hex head and no length between', () => 
   }
 });
 
-test('a plan receipt names a 7-40 or 64-hex commit id and no length between', () => {
-  for (const [n, ok] of [[40, true], [64, true], [50, false]] as const) expect(RECEIPT_RE.exec('d'.repeat(n))?.[0] ?? null).toBe(ok ? 'd'.repeat(n) : null);
-  expect(RECEIPT_RE.test(`load measured 12ms sha256 ${'d'.repeat(64)}`)).toBe(false);
+test('a plan receipt names a 7-40 hex id or a labeled 64-hex commit id, and never a file checksum', () => {
+  const id = 'd'.repeat(64);
+  for (const [text, receipt] of [['d'.repeat(40), 'd'.repeat(40)], [`commit ${id}`, `commit ${id}`], [`commit \`${id}\``, `commit \`${id}`], ['d'.repeat(50), null], [`commit ${'d'.repeat(65)}`, null]] as const) expect(RECEIPT_RE.exec(text)?.[0] ?? null).toBe(receipt);
+  for (const sum of [id, `sha256 ${id}`, `sha256sum ${id}`, `**sha256**: \`${id}\``, `SHA256 (dist/app.tgz) = ${id}`, `${id}  dist/app.tgz`]) expect(RECEIPT_RE.test(`load measured 12ms ${sum}`), sum).toBe(false);
 });
 
 test('a pasted log line is dropped and a sha256sum line is kept', () => {

@@ -352,7 +352,7 @@ describe('next wave B6/B10: PLAN_REALITY flags without false positives; plan quo
     expect(r.unquoted).toEqual([]);
     expect(checkPlanReality('Startup takes roughly 9 s on a cold machine.\n').unreceipted_numbers).toEqual(['Startup takes roughly 9 s on a cold machine.']);
     expect(checkPlanReality('The decision rule was written first.\n').unquoted).toEqual(['The decision rule was written first.']);
-    expect(PLAN_REALITY_CHECKER).toBe('plan-reality/3');
+    expect(PLAN_REALITY_CHECKER).toBe('plan-reality/4');
   });
 
   test('B-f negative control: a measured number inside backticks in review scope stays flagged; a command in backticks still receipts', () => {
