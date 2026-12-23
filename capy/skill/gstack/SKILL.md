@@ -54,7 +54,7 @@ Every other phase runs via `gstack-ship-phase program`, loaded the same way, wit
 
 Every Capy thread follows these rules (full guide: `crew/docs/captain.md`, "Plan before build"; lane guide: [captain.md](captain.md) §3):
 
-- **Plan first.** Run lean `/autoplan` (`--kind feature`) on new functionality in an existing repo right after the install check (`--full` adds every phase). New apps use a one-page day-one action plan, a vertical slice, and cross-family `gstack-first-use` on the delivered build (`docs/first-use-check.md`).
+- **Plan first (prior-art grounded, UI-independent).** Run lean `/autoplan` (`--kind feature`) on substantive new features, architecture, or external integrations right after the install check — regardless of UI/DX scope (`gstack-autoplan classify --plan <plan.md>` emits `PRIOR_ART:` tier/ceilings; `--full` adds every phase; `--kind fix`, trivial reversible edits, and mechanical `<= 5`-file no-risk refactors skip). New apps use a one-page day-one action plan, a vertical slice, and cross-family `gstack-first-use` on the delivered build (`docs/first-use-check.md`).
 - **ELI5, then the word.** Relay `gstack-owner-brief render --captain --out <run dir> --captain-name "<Captain name>"` with "do it" taking every recommendation at full scope. Build only after the answer is recorded and the run reports `APPROVED`, then run `gstack-approvals import --autoplan <run dir> --by "<owner>"`.
 - **/gstack-ship before ready.** Run /gstack-ship once at the final pushed head (`SHIP_RECEIPT: pr=<n> head=<head>`); own the PR through `gstack-ship-queue ready` and merge.
 - **No merge without approval.** Threads never merge on their own; controllers merge under recorded standing approvals, and solo threads ask the person.

@@ -196,16 +196,19 @@ const capLines = (text: string, max = 1200): string => {
   for (const line of text.split('\n')) { if (len + line.length + (out.length ? 1 : 0) > max) break; out.push(line); len += line.length + (out.length > 1 ? 1 : 0); }
   return out.join('\n').trim();
 };
-function stripOwnerWordsSections(planText: string): string {
-  const out: string[] = []; let ownerDepth: number | null = null; let fence: string | null = null;
+const PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|live[\s-]+verification\b|live[\s-]+status\b|contrary[\s-]+evidence\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|prior[\s-]+art[\s-]+(?:budget|sources?|candidates?|licen[cs]es?|reuse)\b|local[\s-]+reuse\b)/i;
+function stripSectionsMatching(planText: string, match: (h: { level: number; title: string }) => boolean, keepSub?: (h: { level: number; title: string }, depth: number) => boolean): string {
+  const out: string[] = []; let skipDepth: number | null = null; let fence: string | null = null;
   for (const raw of planText.split('\n')) {
     const prevFence = fence; fence = nextFence(raw, fence);
     const h = !prevFence && !fence ? parseHeading(raw) : null;
-    if (h) { if (ownerDepth !== null && h.level <= ownerDepth) ownerDepth = null; if (ownerDepth === null && isOwnerWordsTitle(h.title)) { ownerDepth = h.level; continue; } }
-    if (ownerDepth === null) out.push(raw);
+    if (h) { if (skipDepth !== null && (h.level <= skipDepth || (keepSub && !keepSub(h, skipDepth)))) skipDepth = null; if (skipDepth === null && match(h)) { skipDepth = h.level; continue; } }
+    if (skipDepth === null) out.push(raw);
   }
   return out.join('\n');
 }
+const stripOwnerWordsSections = (t: string) => stripSectionsMatching(t, h => isOwnerWordsTitle(h.title));
+export const stripPriorArtSection = (t: string) => stripSectionsMatching(t, h => (h.level === 2 || h.level === 3) && /^prior[\s-]+art\b/i.test(normHeading(h.title)), (h, d) => d !== 2 || h.level !== 3 || PRIOR_ART_SUB_RE.test(normHeading(h.title)));
 /** Extract the user's original goal from non-owner Goal / Problem / Context sections of plan-source.md (never verbatim Owner's words). */
 export function extractOriginalGoal(planText: string): string {
   const clean = stripOwnerWordsSections(planText), lines = clean.split('\n');
@@ -260,7 +263,7 @@ function isNegatedMatch(text: string, index: number, matchLen = 0, localNegation
   return !CLAUSE_CONTRAST_RE.test(tail + text.slice(index, index + matchLen));
 }
 
-function hasUnnegatedMatch(text: string, re: RegExp, localNegation = false): boolean {
+export function hasUnnegatedMatch(text: string, re: RegExp, localNegation = false): boolean {
   const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
   for (const m of text.matchAll(new RegExp(re.source, flags))) {
     if (m.index !== undefined && !isNegatedMatch(text, m.index, m[0].length, localNegation)) return true;
@@ -327,7 +330,7 @@ export interface SizeRiskResult {
 }
 
 export function classifySizeRisk(inp: SizeRiskInput): SizeRiskResult {
-  const cleanPlan = stripPlanBoilerplate(inp.planText);
+  const cleanPlan = stripPriorArtSection(stripPlanBoilerplate(inp.planText));
   const riskSignals = new Set<string>(), scaleSignals: string[] = [];
   const files = [...new Set([...extractPlanPaths(cleanPlan), ...(inp.changedFiles ?? [])])];
   const diffStats = inp.diffText ? countDiffLoc(inp.diffText) : { added: 0, removed: 0, changedLines: [] };
