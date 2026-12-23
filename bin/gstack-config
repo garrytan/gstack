@@ -396,8 +396,8 @@ lookup_default() {
     #   brain_trust_policy@<endpoint-id>  — unset on fresh install; setup-gbrain
     #                                writes 'personal' for local engines,
     #                                asks the user for remote-ambiguous.
-    #   salience_allowlist          — empty falls through to
-    #                                SALIENCE_DEFAULT_ALLOWLIST (D9).
+    #   salience_allowlist          — empty: every page may appear in the
+    #                                recent-topics digest.
     #   user_slug_at_<endpoint-id>  — empty triggers resolve-user-slug
     #                                fallback chain (D4 A3) on first call.
     brain_trust_policy*) echo "unset" ;;

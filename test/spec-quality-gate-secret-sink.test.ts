@@ -96,8 +96,16 @@ for (const host of ['claude', 'codex'] as const) {
         expect(result.stderr).toContain('blocked');
       }
     });
-    test('MEDIUM pauses dispatch pending its existing user disposition', () => {
+    test("the author's own personal text goes to the reviewer without a pause", () => {
       const body = 'Notify the launch contact at owner@private-customer.io';
+      const result = runScan(host, body);
+      expect(result.code).toBe(0);
+      expect(result.sinks.every(sink => sink.body === body + '\n')).toBe(true);
+      expect(result.sinks.map(sink => sink.name)).toContain('reviewer-received.txt');
+      expect(result.pending).toEqual([]);
+    });
+    test('a possible key at MEDIUM pauses dispatch pending its existing user disposition', () => {
+      const body = `Call the maps API with ${['AIza', 'SyD3x9Kq7LmN2pR5tV8wY1bC4eF6gH0jZaQ'].join('')}`;
       const result = runScan(host, body);
       expect(result.code).toBe(2);
       expect(result.sinks).toEqual([]);
