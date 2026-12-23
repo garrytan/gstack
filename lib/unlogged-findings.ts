@@ -13,12 +13,13 @@ import { canonicalRemote } from './remote-identity';
 import { checkReviewedTree, promptHash } from './review-brief-check';
 import { findingBlocks, findingId } from './review-finding-state';
 import { ledgerBlockers, lineLocus, parseReply, rank, readLedger, saysNoFindings, stated, unreadReplies } from './review-ledger';
+import { parseVerdict } from './review-verdict';
 import { spawnSync } from './spawn-sync';
 
 type Row = Record<string, any>;
 export interface ReviewFolder { out?: string; ledger?: string; head: string; tree: string; started_at?: string; /** Nobody can tell whether it is this project's. */ unknown?: boolean; /** Why its files could not be read. */ unread?: string; superseded_attempts?: ReadonlyArray<{ out?: string; ledger?: string; started_at?: string }> }
 export interface UnloggedFinding { id: string; reported: string; /** The fingerprint a serious log row needs to hand the finding to the log. */ log_as: string }
-interface LoggedFinding { f: Row; head: string; trees: string[]; at: number }
+interface LoggedFinding { f: Row; /** The log row it is in. */ row: Row; head: string; trees: string[]; at: number }
 interface Reported { id: string; locus: string | null; reported: string; /** Nobody can tell whether its reader read this project. */ unknown?: boolean }
 
 const asObject = (raw: string): Row => { try { const f = JSON.parse(raw); return f && typeof f === 'object' && !Array.isArray(f) ? f : {}; } catch { return {}; } };
@@ -40,7 +41,7 @@ function loggedFindings(logs: readonly string[], cwd: string, stateRoot: string,
       if (!LOGGED_REVIEWS.includes(raw.skill) || (raw.via === 'ship' && !isReadableShipRow(raw)) || !isAuthoritativeForChannel(raw, env) || (file === logs.at(-1) && typeof branch === 'string' && branch.toLowerCase() !== branchId)) return [];
       const { row } = resolveRowFindingsIfDerived(raw, { stateRoot, cwd });
       const trees = [row.tree, row.review_binding?.start_wtree].map(t => String(t ?? '').toLowerCase());
-      return (Array.isArray(row.findings) ? row.findings : []).filter(f => f && typeof f === 'object').map(f => ({ f, head: String(row.commit_full ?? '').toLowerCase(), trees, at: Math.max(...[row.timestamp, row.review_binding?.started_at].map(t => Date.parse(t) || 0)) }));
+      return (Array.isArray(row.findings) ? row.findings : []).filter(f => f && typeof f === 'object').map(f => ({ f, row, head: String(row.commit_full ?? '').toLowerCase(), trees, at: Math.max(...[row.timestamp, row.review_binding?.started_at].map(t => Date.parse(t) || 0)) }));
     });
   });
 }
@@ -59,8 +60,8 @@ function uncollectedReplies(dir: string, tree: string, ledger: string): Array<{ 
     const isReply = !!asked || path.basename(path.dirname(file)) === 'out';
     if (taken.has(sha) || seen.has(sha) || (read !== (asked?.tree ?? tree) && !(read === 'none' && isReply))) return [];
     seen.add(sha);
-    const reader = asked?.reader ?? path.basename(file).replace(/\.\w+$/, ''), answered = outputs.some(e => e.reader === reader);
-    const again = answered || replies.has(reader);
+    const reader = asked?.reader ?? path.basename(file).replace(/\.\w+$/, ''), mine = outputs.filter(e => e.reader === reader);
+    const again = mine.length > 0 || replies.has(reader), answered = mine.some(e => Date.parse(String(e.at)) >= Math.floor(fs.statSync(file).mtimeMs));
     replies.add(reader);
     return [{ reader: again ? `${reader}~${sha.slice(0, 8)}` : reader, text, answered, top: top.join(' ') }];
   });
@@ -68,20 +69,27 @@ function uncollectedReplies(dir: string, tree: string, ledger: string): Array<{ 
 
 /**
  * What a reply says blocks. With a count, every finding it lists or only counts; an added reader's zero also covers a critical it only mentions.
- * With none, each one it labels critical, whatever else it says. A count above zero that nobody can read, or that its findings don't reach, is an
+ * With none, each one it labels critical, whatever else it says, NO FINDINGS in one part of it included. A count above zero that nobody can read, or that its findings don't reach, is an
  * open finding too, until the reader has answered again.
  */
 function blockersIn({ reader, text, answered }: { reader: string; text: string; answered: boolean }): Reported[] {
-  const { findings, verdict } = parseReply(reader, text, true, true), count = verdict?.state === 'valid' ? verdict.declared! : undefined, added = reader.startsWith('audit/');
+  const whole = parseVerdict(text).state === 'valid' || saysNoFindings(text) ? text : text.replace(/^[ \t]*NO FINDINGS\.?[ \t]*\r?$/gm, '');
+  const { findings, verdict } = parseReply(reader, whole, true, true), count = verdict?.state === 'valid' ? verdict.declared! : undefined, added = reader.startsWith('audit/');
   const found = findings.map((f, i) => ({ f, id: `${reader}#${i + 1}`, says: stated(f.raw)?.blocks, locus: lineLocus(f.raw), reported: f.raw }))
     .filter(({ f, says }) => says === 'yes' || findingBlocks(asObject(f.raw)) || ((count !== 0 || !added) && (!f.summary || (!added && lineLocus(f.raw))) && says !== 'no' && (rank(f.label) ?? 0) >= 4 && (count || lineLocus(f.raw) || !NONE_FOUND.test(f.raw))));
   const unread = count === undefined ? (verdict?.state === 'malformed' && !saysNoFindings(text)) || /REVIEW_VERDICT\W+(?:blocking\W*)?0*[1-9]/i.test(text) : found.length < count;
   return unread && !answered ? [...found, { id: `${reader}/unread`, locus: null, reported: text }] : found;
 }
 
-function collectedBlockers(ledger: string): Reported[] {
+/** Findings `collect` took. One whose reader was sent other code than this review's, in a checkout that isn't this project's, is passed on without its text. */
+function collectedBlockers(ledger: string, tree: string, cwd: string): Reported[] {
+  const foreign = new Set(readLedger(ledger).filter(e => e.event === 'output' && typeof e.tree === 'string').flatMap(e => {
+    const [read, ...top] = String(e.tree).split(' ');
+    return read === tree || projectOf(top.join(' ')) === projectOf(cwd) ? [] : [String(e.reader), ...(Array.isArray(e.ids) ? e.ids.map(String) : [])];
+  }));
   const merged = new Map(readLedger(ledger).filter(e => e.event === 'output' && isFile(String(e.merged))).flatMap(e => fs.readFileSync(String(e.merged), 'utf8').split('\n').map(asObject)).map(m => [m.id, String(m.raw ?? '')]));
-  return [...ledgerBlockers(ledger).map(b => ({ id: b.id, locus: b.locus, reported: merged.get(b.id) ?? '' })), ...unreadReplies(readLedger(ledger)).map(r => ({ id: `${r.reader}/unread`, locus: null, reported: r.text }))];
+  return [...ledgerBlockers(ledger).map(b => ({ id: b.id, locus: b.locus, reported: merged.get(b.id) ?? '' })), ...unreadReplies(readLedger(ledger)).map(r => ({ id: `${r.reader}/unread`, locus: null, reported: r.text }))]
+    .map(b => ({ ...b, unknown: foreign.has(b.id) || foreign.has(b.id.replace(/\/unread$/, '')) }));
 }
 
 /** Which project a checkout belongs to, however it was cloned: its remote and the port that names, or its own history when it has none. '' when the checkout is gone. */
@@ -108,7 +116,7 @@ const auditFolders = (dirs: readonly string[], cwd: string): ReviewFolder[] => [
  * The serious findings that no log row lists as serious, each under an id its owner can rule on. A review whose folder is gone holds none.
  * Reader ids repeat: every run's first is `p1/red-team#1`. So a row's id means the newest review of that name begun before the row was logged.
  * A row with no reader id names one finding at its place, in a review of the same code begun before the row was logged. The last row that names a
- * finding is the one that counts, since a later row of the same review replaces an earlier one.
+ * finding is the one that counts, since a later row of the same review replaces an earlier one, and the same finding logged again stays one.
  */
 export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonly string[], cwd: string, stateRoot: string, env: Record<string, string | undefined>, branchId: string): UnloggedFinding[] {
   const dirOf = (p: ReviewFolder) => { const dir = p.out || (p.ledger ? path.dirname(p.ledger) : ''); return dir ? [path.resolve(dir)] : []; };
@@ -122,7 +130,7 @@ export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonl
     let found: Reported[];
     try {
       if (p.unread) throw new Error(p.unread);
-      found = [...(isFile(ledger) ? collectedBlockers(ledger) : []), ...uncollectedReplies(dir, p.tree, ledger).flatMap(r => {
+      found = [...(isFile(ledger) ? collectedBlockers(ledger, p.tree, cwd) : []), ...uncollectedReplies(dir, p.tree, ledger).flatMap(r => {
         const says = blockersIn(r), unknown = says.length > 0 && !!r.top && projectOf(r.top) !== projectOf(cwd);
         return says.map(b => ({ ...b, unknown }));
       })];
@@ -140,10 +148,12 @@ export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonl
   const open = reviews.flatMap(v => v.found.flatMap(b => {
     const at = bare(b.locus ?? ''), id = idAt(v, b);
     let mine = rows.filter(r => (ids.has(r.f.fingerprint) ? r.f.fingerprint === id : names(r, v, b.id)));
-    if (!mine.length && at) {
-      const there = rows.filter(r => !used.has(r) && !idOf(r).includes('#') && !ids.has(r.f.fingerprint) && r.at >= v.began && isOf(v, r) && (`${bare(String(r.f.path ?? r.f.file ?? ''))}:${r.f.line}` === at || bare(String(r.f.fingerprint ?? '')).startsWith(`${at}:`)));
+    const named = mine.at(-1), unnamed = (r: LoggedFinding) => !idOf(r).includes('#') && !ids.has(r.f.fingerprint) && r.at >= v.began && isOf(v, r);
+    if (named) mine = rows.filter(r => mine.includes(r) || (unnamed(r) && findingId(r.f) === findingId(named.f)));
+    else if (at) {
+      const there = rows.filter(r => !used.has(r) && unnamed(r) && (`${bare(String(r.f.path ?? r.f.file ?? ''))}:${r.f.line}` === at || bare(String(r.f.fingerprint ?? '')).startsWith(`${at}:`)));
       mine = there.slice(-1);
-      mine.forEach(r => used.add(r));
+      there.filter(r => mine.some(m => m === r || (m.row !== r.row && findingId(m.f) === findingId(r.f)))).forEach(r => used.add(r));
     }
     if (mine.length && serious(mine.at(-1)!)) return [];
     return [{ id: (mine.length && findingId(mine.at(-1)!.f)) || id, log_as: id, reported: v.unknown || b.unknown ? `gstack cannot tell whether this review read this project; its replies are in ${v.dir}` : b.reported }];

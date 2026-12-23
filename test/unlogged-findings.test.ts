@@ -98,6 +98,33 @@ test('a row with no reader id names one finding at its line, not every one', () 
   const two = `REVIEW_VERDICT: blocking=2\n\n[CRITICAL] export.ts:4 — deletes files\nBlocks: yes\n\n[CRITICAL] export.ts:4 — ${PRIVATE}\nBlocks: yes\n`, row = { severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4 };
   expect(run([{ pass: 'p1', added: two }], [{ findings: [row] }])).toEqual(['export.ts:4:p1/audit/old#2']);
   expect(run([{ pass: 'p1', added: two }], [{ findings: [row, row] }])).toEqual([]);
+  expect(run([{ pass: 'p1', added: two }], [{ findings: [row] }, { findings: [row] }])).toEqual(['export.ts:4:p1/audit/old#2']);
+  expect(run([{ pass: 'p1', added: two }], [{ findings: [row, row] }, { findings: [row, row] }])).toEqual([]);
+});
+
+test('a clean section hides no labelled finding in another, and an earlier clean answer covers no later reply', () => {
+  for (const says of [`[F-1] [CRITICAL] The export ${PRIVATE}.`, `There is a CRITICAL problem: the export ${PRIVATE}.`]) {
+    expect(run([{ pass: 'p1', added: `## Privacy\n\n${says}\n\n## Speed\n\nNO FINDINGS\n` }])).toEqual(['p1/audit/old#1']);
+  }
+  const later = (minutes: number) => run([{ pass: 'p1', red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n' }], [], dir => {
+    const file = path.join(dir, 'p1', 'out', 'red-team.md'), at = new Date(Date.now() + minutes * 60_000);
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, 'REVIEW_VERDICT: blocking=2 at=export.ts:4, worker.ts:1\n\nIt deletes the originals, and it answers strangers.\n');
+    fs.utimesSync(file, at, at);
+  });
+  expect(later(1)).toEqual([expect.stringMatching(/^p1\/red-team~\w+\/unread$/)]);
+  expect(later(-1)).toEqual([]);
+});
+
+test("a collected reply that read other code in another project's checkout counts without its text or place", () => {
+  const sent = (tree: string, top: string) => run([{ pass: 'p1', red: critical('export.ts:4') }], [], dir => {
+    const ledger = path.join(dir, 'p1', 'review-ledger.jsonl');
+    fs.writeFileSync(ledger, fs.readFileSync(ledger, 'utf8').split('\n').map(l => (l.includes('"output"') ? JSON.stringify({ ...JSON.parse(l), tree: `${tree} ${top}` }) : l)).join('\n'));
+  });
+  expect(sent(T1, path.join(root, 'gone'))).toEqual(['export.ts:4:p1/red-team#1']);
+  expect(sent(T2, REPO)).toEqual(['export.ts:4:p1/red-team#1']);
+  expect(sent(T2, path.join(root, 'gone'))).toEqual(['p1/red-team#1']);
+  expect(texts).not.toContain(PRIVATE);
 });
 
 test('a red team reply that was saved and never collected counts the way collect would count it', () => {
@@ -136,6 +163,7 @@ test('two findings logged as notes under one fingerprint stay two, and a later r
   expect(run(two, [row(low, low)])).toEqual(['export.ts:4:p1/red-team#1', 'export.ts:4:p1/red-team#2']);
   expect(run(two, [row({}, {})])).toEqual([]);
   expect(run(two, [row({}, {}), row(low, {})])).toEqual(['export.ts:4:data']);
+  expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [{ findings: [logged('p1/red-team#1')] }, { findings: [logged('', { ...low, ledger_id: undefined })] }])).toEqual(['export.ts:4:data']);
 });
 
 test('two runs whose folders end in the same names keep their findings apart', () => {
