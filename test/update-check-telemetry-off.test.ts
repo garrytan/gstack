@@ -35,7 +35,8 @@ function pings(config: string, set?: string): number {
 
 afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 
-describe('gstack-update-check pings the collector only when telemetry is on', () => {
+// The stand-in curl is a bash script on a colon-joined PATH, which a Windows drive letter breaks; the rule itself is plain bash.
+describe.skipIf(process.platform === 'win32')('gstack-update-check pings the collector only when telemetry is on', () => {
   // Value: protects=someone who turned telemetry off in any spelling sends no version or OS; fails_when=the ping goes out for a value other than
   //   anonymous or community; why_new=false, OFF, none and a quoted or commented off still pinged; seam=the real script with a stand-in curl;
   //   no_claim=what the collector stores
