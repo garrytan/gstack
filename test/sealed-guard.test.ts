@@ -75,9 +75,9 @@ function commit(s: Scratch, files: Record<string, string | Buffer | null>, msg =
 const policy = (sealed: unknown) => JSON.stringify({ sealed }, null, 2) + '\n';
 
 /** Drive the hook exactly as git does for `git push origin results` (a new remote branch). */
-function hook(s: Scratch, extraEnv: Record<string, string> = {}) {
+function hook(s: Scratch, extraEnv: Record<string, string> = {}, to = ['origin', s.origin]) {
   const head = sh(s.work, s.env, ['rev-parse', 'HEAD']);
-  const r = spawnSync('bun', [PREPUSH, 'origin', s.origin], { cwd: s.work, input: `refs/heads/results ${head} refs/heads/results ${ZERO}\n`, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env, ...extraEnv } });
+  const r = spawnSync('bun', [PREPUSH, ...to], { cwd: s.work, input: `refs/heads/results ${head} refs/heads/results ${ZERO}\n`, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env, ...extraEnv } });
   return { code: r.status, err: r.stderr ?? '' };
 }
 
@@ -271,6 +271,17 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     expect(refused.err).not.toContain('A private destination: set');
     sh(split.work, split.env, ['push', '-q', 'origin', 'results']);
     expect(preflight(split).out).toMatch(/^SEALED: clear findings=0 commits=0/m);
+  }, 60_000);
+
+  test('the hook ignores the private setting a public mirror copied from origin', () => {
+    const s = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
+    const mirror = path.join(s.root, 'mirror.git');
+    sh(s.work, s.env, ['clone', '-q', '--bare', s.origin, mirror]); sh(s.work, s.env, ['remote', 'add', 'mirror', mirror]); sh(s.work, s.env, ['fetch', '-q', 'mirror']);
+    commit(s, { 'runs/c1/transcript.jsonl': '{}\n' });
+    expect(hook(s).code).toBe(0); // origin itself: warned only
+    const r = hook(s, {}, ['mirror', mirror]);
+    expect(r.code, r.err).toBe(1);
+    expect(r.err).not.toContain('A private destination: set');
   }, 60_000);
 
   test('two spellings of one address are one repository', () => {

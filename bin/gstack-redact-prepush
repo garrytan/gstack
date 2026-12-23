@@ -53,6 +53,7 @@ import { mkdirpSync } from "../lib/fs-utils";
 import { diffHeaderPath, displayPath, gitMangledPath, scannableReadings } from "../lib/pregate/checks/secrets";
 import { resolveStateRoot } from "../lib/state-root";
 import { evaluateSealed, publishedCommits, renderSealed, sealedErrorReport, type SealedReport } from "../lib/sealed-guard";
+import { canonicalRemote } from "../lib/remote-identity";
 
 const ZERO = /^0+$/;
 let emptyTree: string | undefined;
@@ -659,13 +660,16 @@ function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): Se
   const target = pushTarget();
   const remoteName = target.kind === "remote" ? target.name : target.kind === "unknown" && git(["remote"]).split("\n").includes("origin") ? "origin" : null;
   const remoteUrl = process.argv[3] || (remoteName ? git(["remote", "get-url", remoteName]).trim() : "") || null;
+  // Origin's policy speaks for origin: another repository can carry a copy of its `visibility: private`.
+  const origin = git(["remote", "get-url", "origin"]).trim();
+  const otherRepo = !!origin && !!remoteUrl && canonicalRemote(origin).canonical !== canonicalRemote(remoteUrl).canonical;
   const targets: Array<{ commits: string[]; pushedSha: string }> = [];
   for (const ref of refs) {
     const published = publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });
     if ("error" in published) return sealedErrorReport(published.error, remoteUrl ?? "the push target");
     targets.push({ commits: published.commits, pushedSha: ref.localSha });
   }
-  return evaluateSealed({ repoRoot: ".", targets, baseRef: defaultRemoteBranch(), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName });
+  return evaluateSealed({ repoRoot: ".", targets, baseRef: defaultRemoteBranch(), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName, otherRepo });
 }
 
 function main() {

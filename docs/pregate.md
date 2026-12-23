@@ -2770,7 +2770,8 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   `private` one for 1 hour before it may turn a refusal into a warning), else
   `gh repo view --json visibility` (5 s). Unknown, unreadable or newly created
   counts as public. Public refuses (`SEALED_OUTPUT_REFUSED`, exit 1); private
-  warns.
+  warns. A `private` setting covers origin's repository only: a push to any
+  other repository looks up that repository's own visibility.
 
 Capy's pull-request tool may not run local git hooks, so an agent runs
 `gstack-pregate sealed` before any push or PR creation in a repo with a
