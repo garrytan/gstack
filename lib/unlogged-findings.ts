@@ -57,13 +57,13 @@ function uncollectedReplies(dir: string, tree: string, ledger: string): SavedRep
   const named = new Map(readers.flatMap(r => (typeof r.output === 'string' ? [[path.resolve(r.output), { reader: String(r.reader), tree: String(r.tree ?? '').split(' ')[0] || tree }] as const] : [])));
   const found = ['', 'out', 'outputs'].flatMap(sub => ifThere(() => fs.readdirSync(path.join(dir, sub)), []).filter(n => /\.(?:md|txt)$/.test(n)).map(n => path.resolve(dir, sub, n)));
   const savedAt = (file: string) => ifThere(() => fs.statSync(file).mtimeMs, 0);
-  const gone = readers.filter(r => r.prompt_file && r.state === 'collected' && !r.quarantined && !r.superseded_by && typeof r.output === 'string' && (!isFile(path.resolve(r.output)) || (r.output_sha256 && promptHash(fs.readFileSync(path.resolve(r.output), 'utf8')) !== r.output_sha256)));
   /** In the order they were collected or saved, so a reply keeps its id however this machine lists a folder. */
-  const files = [...new Set([...named.keys(), ...found])].filter(isFile).map(file => ({ file, taken: all.findIndex(e => path.resolve(String(e.file)) === file) + 1 || all.length + 1, saved: savedAt(file) }))
-    .sort((a, b) => a.taken - b.taken || a.saved - b.saved || (a.file < b.file ? -1 : 1)).map(f => f.file);
+  const texts = new Map([...new Set([...named.keys(), ...found])].filter(isFile).map(file => ({ file, text: fs.readFileSync(file, 'utf8'), taken: all.findIndex(e => path.resolve(String(e.file)) === file) + 1 || all.length + 1, saved: savedAt(file) }))
+    .sort((a, b) => a.taken - b.taken || a.saved - b.saved || (a.file < b.file ? -1 : 1)).map(f => [f.file, f.text]));
+  const gone = readers.filter(r => r.prompt_file && r.state === 'collected' && !r.quarantined && !r.superseded_by && typeof r.output === 'string' && (!texts.has(path.resolve(r.output)) || (r.output_sha256 && promptHash(texts.get(path.resolve(r.output))!) !== r.output_sha256)));
   const seen = new Set<string>(), replies = new Set<string>();
-  return [...gone.map(r => ({ reader: String(r.reader), text: `the saved reply ${r.output} is gone, or changed after it was recorded`, answered: false, top: '', gone: true as const })), ...files.flatMap(file => {
-    const text = fs.readFileSync(file, 'utf8'), sha = promptHash(text), [read = '', ...top] = checkReviewedTree(text, null).reported.split(' '), asked = named.get(file);
+  return [...gone.map(r => ({ reader: String(r.reader), text: `the saved reply ${r.output} is gone, or changed after it was recorded`, answered: false, top: '', gone: true as const })), ...[...texts].flatMap(([file, text]) => {
+    const sha = promptHash(text), [read = '', ...top] = checkReviewedTree(text, null).reported.split(' '), asked = named.get(file);
     const isReply = !!asked || path.basename(path.dirname(file)) === 'out';
     if (taken.has(sha) || seen.has(sha) || (read !== (asked?.tree ?? tree) && !(read === 'none' && isReply))) return [];
     seen.add(sha);
@@ -84,7 +84,7 @@ function blockersIn({ reader, text, answered, gone }: SavedReply): Reported[] {
   const whole = parseVerdict(text).state === 'valid' || saysNoFindings(text) ? text : text.replace(/^[ \t]*NO FINDINGS\.?[ \t]*\r?$/gm, '');
   const { findings, verdict } = parseReply(reader, whole, true, true), count = verdict?.state === 'valid' ? verdict.declared! : undefined, added = reader.startsWith('audit/');
   const found = findings.map((f, i) => ({ f, id: `${reader}#${i + 1}`, says: stated(f.raw)?.blocks, locus: lineLocus(f.raw), reported: f.raw }))
-    .filter(({ f, says }) => says === 'yes' || findingBlocks(asObject(f.raw)) || ((count !== 0 || !added) && (!f.summary || (!added && lineLocus(f.raw))) && says !== 'no' && (rank(f.label) ?? 0) >= 4 && (count || lineLocus(f.raw) || !NONE_FOUND.test(f.raw))));
+    .filter(({ f, says }) => says === 'yes' || findingBlocks(asObject(f.raw)) || ((!added || (count !== 0 && !f.summary)) && says !== 'no' && (rank(f.label) ?? 0) >= 4 && (count || lineLocus(f.raw) || !NONE_FOUND.test(f.raw))));
   const unread = count === undefined ? (verdict?.state === 'malformed' && !saysNoFindings(text)) || /REVIEW_VERDICT\W+(?:blocking\W*)?0*[1-9]/i.test(text) : found.length < count;
   return unread && !answered ? [...found, { id: `${reader}/unread`, locus: null, reported: text }] : found;
 }

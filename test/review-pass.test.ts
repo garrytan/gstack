@@ -122,6 +122,13 @@ describe('pass manifest', () => {
     expect(m.readers[0]).toMatchObject({ state: 'created', path: '4' });
   });
 
+  test('an added reader keeps the hash of the reply that was checked, not of one swapped in since', () => {
+    const m = manifest([RED_TEAM]), output = path.join(m.out, 'reply.md'), checked = '[CRITICAL] export.ts:4 — sends private rows to everyone\n';
+    Object.assign(m.readers[0]!, { prompt_file: 'x', state: 'created' });
+    fs.writeFileSync(output, 'NO FINDINGS\n');
+    expect(markReader(m, 'red-team', 'collected', { output, text: checked }).output_sha256).toBe(promptHash(checked));
+  });
+
   // Value: protects=an unreadable extra prompt stops as a BriefError naming the reader; fails_when=a directory prompt_file throws a raw
   //   EISDIR from the QA guard's read (GST-450 adversarial #4); seam=none
   test('a directory extra prompt stops as an unreadable prompt file, not a raw read error', () => {

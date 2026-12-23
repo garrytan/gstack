@@ -440,12 +440,12 @@ const NEXT_STATE: Record<ReaderState, ReaderState[]> = {
 };
 
 /** Record one transition: intent before create, a subagent path with created or queued, never backward. */
-export function markReader(m: Manifest, reader: string, to: ReaderState, extra: { path?: string; output?: string; error?: string } = {}): PassReader {
+export function markReader(m: Manifest, reader: string, to: ReaderState, extra: { path?: string; output?: string; /** The text of `output` its caller checked. */ text?: string; error?: string } = {}): PassReader {
   const r = m.readers.find(x => x.reader === reader);
   if (!r) throw new BriefError(`no reader ${reader} in pass ${m.pass}`);
   if (!NEXT_STATE[r.state].includes(to)) throw new BriefError(`${reader} is ${r.state}; it cannot become ${to}`);
   if ((to === 'created' || to === 'queued') && !extra.path && !r.path) throw new BriefError(`${reader} becomes ${to} only with its subagent path`);
-  Object.assign(r, { state: to, state_at: new Date().toISOString() }, extra.path ? { path: extra.path } : {}, extra.output ? { output: extra.output } : {}, extra.output && r.prompt_file ? { output_sha256: promptHash(fs.readFileSync(extra.output, 'utf8')) } : {}, extra.error ? { error: extra.error } : {});
+  Object.assign(r, { state: to, state_at: new Date().toISOString() }, extra.path ? { path: extra.path } : {}, extra.output ? { output: extra.output } : {}, extra.output && r.prompt_file ? { output_sha256: promptHash(extra.text ?? fs.readFileSync(extra.output, 'utf8')) } : {}, extra.error ? { error: extra.error } : {});
   return r;
 }
 

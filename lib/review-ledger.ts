@@ -1136,7 +1136,7 @@ export function collect(ledger: string, reader: string, output: string, mergedFi
   const review = !unavailable && !wrongTree && !incomplete && !policyRefusal && !unread && (lines.length > 0 || hasCleanMarker(reader, output));
   const returnedRefusal = !unavailable && !wrongTree && !incomplete && !review ? policyRefusal ?? undefined : undefined;
   fs.appendFileSync(mergedFile, lines.map(l => JSON.stringify(l) + '\n').join(''), { mode: 0o600 });
-  appendEvent(ledger, { event: 'output', reader, sha256: sha, file: outputFile ? path.resolve(outputFile) : null, merged: path.resolve(mergedFile), ids: lines.map(l => l.id), review, ...(unavailable ? { unavailable } : {}), ...(incomplete ? { incomplete_input: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { blocked_kind: 'returned_refusal', refusal_code: returnedRefusal.code, refusal_reason: returnedRefusal.reason, review_complete: false, next_action: DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal } : {}), ...(raises ? {} : { fixable_raises: false }),
+  appendEvent(ledger, { event: 'output', reader, sha256: sha, file: outputFile ? path.resolve(outputFile) : null, merged: path.resolve(mergedFile), ids: lines.map(l => l.id), review, ...(unread ? { unread: true } : {}), ...(unavailable ? { unavailable } : {}), ...(incomplete ? { incomplete_input: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { blocked_kind: 'returned_refusal', refusal_code: returnedRefusal.code, refusal_reason: returnedRefusal.reason, review_complete: false, next_action: DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal } : {}), ...(raises ? {} : { fixable_raises: false }),
     ...(tree && !unavailable ? { tree: tree.expected, reported_tree: tree.reported, tree_ok: tree.ok } : {}), ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(outside ? { outside } : {}) });
   return { sha, lines, review, unread, ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(incomplete ? { incompleteInput: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { returnedRefusal } : {}) };
 }
@@ -1824,8 +1824,8 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     try { text = typeof o.file === 'string' ? fs.readFileSync(o.file, 'utf8') : undefined; } catch { /* missing or unreadable */ }
     const render = p ? events[p.at]! : undefined;
     const ids = Array.isArray(o.ids) ? (o.ids as string[]) : [];
-    /** A refused reply holds nothing, and the reader's next answer may be saved over it. */
-    const savedOver = o.review === false && !ids.length && !!co?.replacedSameEpisode && events.slice(i + 1, p?.next).some(e => e.event === 'output' && e.reader === reader && e.file === o.file && text !== undefined && e.sha256 === promptHash(text));
+    /** A reply refused only for its missing count lists nothing that blocks, and the reader's next answer may be saved over it. One refused for any other reason may have held a finding. */
+    const savedOver = o.unread === true && !!co?.replacedSameEpisode && events.slice(i + 1, p?.next).some(e => e.event === 'output' && e.reader === reader && e.file === o.file && text !== undefined && e.sha256 === promptHash(text));
     if (text !== undefined && promptHash(text) !== o.sha256 && !savedOver) { status = 'MISMATCH'; notes.push('output_file_changed'); }
     let lines: MergedLine[] = [];
     try { lines = typeof o.merged === 'string' ? readJsonl<MergedLine>(o.merged).filter(l => ids.includes(l.id)) : []; } catch { notes.push('merged_unreadable'); status = 'MISMATCH'; }

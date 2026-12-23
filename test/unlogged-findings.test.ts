@@ -192,6 +192,8 @@ test('a red team reply that was saved and never collected counts the way collect
   const saved = (text: string) => run([{ pass: 'p1' }], [], dir => { fs.mkdirSync(path.join(dir, 'p1', 'out')); fs.writeFileSync(path.join(dir, 'p1', 'out', 'red-team.md'), text); });
   expect(saved('REVIEW_VERDICT: blocking=0\n\n[CRITICAL] worker.ts:1 — deletes every row\n')).toEqual(['worker.ts:1:p1/red-team#1']);
   expect(saved('REVIEW_VERDICT: blocking=0\n\nThe worker at worker.ts:1 has a CRITICAL defect: it deletes every row.\n')).toEqual(['worker.ts:1:p1/red-team#1']);
+  for (const line of ['- The P0 finding is that the gate drops rows.', '- Two P0 findings remain unfixed.']) expect(saved(`REVIEW_VERDICT: blocking=0\n\n${line}\n`)).toEqual(['p1/red-team#1']);
+  expect(saved('REVIEW_VERDICT: blocking=0\n\nCRITICAL findings: none open\n\nNO FINDINGS\n')).toEqual([]);
   expect(saved('REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n')).toEqual([]);
   expect(saved('REVIEW_VERDICT: blocking=0 at=none\nNO FINDINGS\n')).toEqual([]);
 });
@@ -255,6 +257,25 @@ test('two runs whose folders end in the same names keep their findings apart', (
   expect(open()).toEqual(['export.ts:4:one/run/p1/red-team#1', 'export.ts:4:two/run/p1/red-team#1']);
   fs.writeFileSync(log, `${JSON.stringify({ skill: 'review', via: 'ship', tree: T1, commit: 'abcdef1', timestamp: '2026-01-02T00:00:00Z', findings: [{ severity: 'CRITICAL', action: 'open', fingerprint: open()[0] }] })}\n`);
   expect(open()).toEqual(['export.ts:4:two/run/p1/red-team#1']);
+});
+
+test('a reply replaced while the landing check reads it is still counted', () => {
+  const read = fs.readFileSync, clean = 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n';
+  let file = '', reads = 0;
+  const spy = spyOn(fs, 'readFileSync').mockImplementation(((...args: Parameters<typeof fs.readFileSync>) => {
+    const text = read(...args);
+    if (args[0] === file && ++reads === 1) fs.writeFileSync(file, `REVIEWED_TREE: ${T1} ${REPO}\n${clean}`);
+    return text;
+  }) as typeof fs.readFileSync);
+  try {
+    expect(run([{ pass: 'p1', added: critical('export.ts:4') }], [], dir => {
+      const manifest = path.join(dir, 'p1', 'pass-manifest.json'), m = JSON.parse(read(manifest, 'utf8'));
+      m.readers[0].output_sha256 = promptHash(read(m.readers[0].output, 'utf8'));
+      fs.writeFileSync(manifest, JSON.stringify(m));
+      file = m.readers[0].output;
+    })).toEqual(['export.ts:4:p1/audit/old#1']);
+  } finally { spy.mockRestore(); }
+  expect(reads).toBe(1);
 });
 
 test('a row logged lower with an empty id still leaves the finding open', () => {
@@ -353,5 +374,21 @@ test('a reply that gives its problems only in sentences is no review, now or whe
     fs.writeFileSync(file, text);
     fs.writeFileSync(ledger, `${[render, { event: 'output', reader: 'outside-voice', sha256: promptHash(text), file, merged, ids: [], review: true }].map(e => JSON.stringify(e)).join('\n')}\n`);
     expect(unloggedFindings([{ out: dir, ledger, head: '', tree: T1 }], [], root, root, {}, 'mine').map(f => f.id)).toEqual([`${path.basename(root)}/${name}/outside-voice/unread`]);
+  }
+});
+
+test('a serious reply refused for anything but its missing count cannot be saved over by a clean one', () => {
+  const dir = path.join(root, 'saved-over'), ledger = path.join(dir, 'review-ledger.jsonl'), merged = path.join(dir, 'merged.jsonl'), file = path.join(dir, 'red-team.md');
+  const seen = `REVIEWED_TREE: ${T1} ${root}\n`, sent = `${JSON.stringify({ event: 'sent', reader: 'red-team', sha256: 'x', rendered: 'x', match: true })}\n`;
+  fs.mkdirSync(dir);
+  for (const [text, ok] of [[critical('export.ts:4'), false], [`${seen}VERDICT: NOT_REVIEWED\n${critical('export.ts:4')}`, true]] as const) {
+    const clean = `${seen}REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`, take = (reply: string, readOurs: boolean) => {
+      fs.appendFileSync(ledger, sent);
+      fs.writeFileSync(file, reply);
+      return collect(ledger, 'red-team', reply, merged, file, undefined, { ok: readOurs, moved: false, expected: `${T1} ${root}`, reported: readOurs ? `${T1} ${root}` : 'none' }).review;
+    };
+    fs.writeFileSync(ledger, `${JSON.stringify({ event: 'rendered', reader: 'red-team', role: 'red-team', sha256: 'x', verdict: 1, tree: `${T1} ${root}` })}\n`);
+    expect([take(text, ok), take(clean, true)]).toEqual([false, true]);
+    expect(verify(ledger).rows.find(x => x.kind === 'OUTPUT')).toMatchObject({ status: 'MISMATCH', detail: expect.stringContaining('output_file_changed') });
   }
 });
