@@ -156,7 +156,7 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
   try {
     mine = names(repoPath);
     if (consented) replaced = noesOf(stored(env)).filter((p) => placesOf(p, repoPath).some((q) => q === at || isInside(q, at)));
-    if (consented) along = innerNoes(repoPath, env).flatMap(names).filter((n) => !mine.includes(n));
+    if (consented) along = innerNoes(repoPath, env).flatMap(names);
     others = replaced.map(names).filter((theirs) => !theirs.some((n) => mine.includes(n))).flat();
   } catch (err) {
     [mine, replaced, others, along, failed] = [[], [], [], [], err];

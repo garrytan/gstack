@@ -445,6 +445,19 @@ exec "${Bun.which("git")}" "$@"
     expect(sendVerdict(outer, env)).toBe("kept_out");
   });
 
+  test("a yes for a repository settles the copies of it inside that repository too", () => {
+    setProvider("gbrain", env);
+    const repo = cloneOf("repo"), other = cloneOf("other");
+    fs.mkdirSync(path.join(repo, "copy"));
+    fs.writeFileSync(path.join(repo, "copy", "code.ts"), "code");
+    execFileSync("git", ["-C", repo, "add", "copy/code.ts"], { timeout: 30_000 });
+    execFileSync("git", ["-C", repo, "init", "-q", "copy"], { timeout: 30_000 });
+    execFileSync("git", ["-C", path.join(repo, "copy"), "remote", "add", "origin", "https://example.invalid/acme/widget.git"], { timeout: 30_000 });
+    setConsent(other, false, env);
+    setConsent(repo, true, env);
+    expect(sendVerdict(repo, env)).toBe("ok");
+  });
+
   test("a repository in a folder whose name begins with a space is seen", () => {
     setProvider("gbrain", env);
     const secretUrl = "https://example.invalid/acme/secret.git";
