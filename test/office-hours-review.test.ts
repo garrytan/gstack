@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import {
   OFFICE_HOURS_DIMENSIONS, assessOfficeHoursReviews, validateOfficeHoursReview,
   renderOfficeHoursReview, renderOfficeHoursReviewerPrompt, extractOfficeHoursReviewBlock, replaceOfficeHoursReviewBlock,
-  officeHoursVerdictReceipt, officeHoursDesignChanges, verifyOfficeHoursCitations, type OfficeHoursReview,
+  officeHoursVerdictReceipt, officeHoursDesignChanges, sameDesign, verifyOfficeHoursCitations, type OfficeHoursReview,
 } from '../lib/office-hours-review';
 import { expectMentions } from './helpers/prompt-structure';
 import { copyOfficeHoursFormatter } from './helpers/office-hours-formatter-fixture';
@@ -531,8 +531,13 @@ describe('office-hours review CLI', () => {
     }
     expect(String(invoke('prepare', '--design', design, '--out-dir', dir, ...files).stderr)).toContain('has not changed since round 4');
     expect(JSON.parse(String(invoke('finalize', '--design', design, ...files).stdout))).toMatchObject({ stop: 'UNCHANGED', metrics: { iterations: 4, remaining_blocking: 1 } });
-    fs.writeFileSync(design, fs.readFileSync(design, 'utf8').replace('Cancellation draft 4.', '    Cancellation draft 4.'));
+    const reviewed = fs.readFileSync(design, 'utf8');
+    fs.writeFileSync(design, reviewed.replace('Cancellation draft 4.', '    Cancellation draft 4.'));
     expect(invoke('prepare', '--design', design, '--out-dir', dir, ...files).exitCode).toBe(0);
+    const yaml = (separator: string) => `${reviewed}\n\`\`\`yaml\nkind: A\n${separator}kind: B\n\`\`\`\n`;
+    expect([sameDesign(yaml(''), yaml('---\n')), sameDesign(yaml(''), yaml('\n')), sameDesign(reviewed, `${reviewed}\n---\n\n`)]).toEqual([false, false, true]);
+    const unclosed = `${reviewed}\n\`\`\`sh\nls\n`;
+    expect([sameDesign(unclosed, `${unclosed}\`\`\`\n`), sameDesign(unclosed, unclosed)]).toEqual([false, true]);
   }));
   test('recording an unchanged review and approving it is not a design change', () => fixture((dir, invoke) => {
     const data = files(dir);
