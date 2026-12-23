@@ -22,7 +22,7 @@
  *     does, from one-file children).
  *
  * Per-file test and expect() counts come from bun's JUnit reporter, which
- * attributes both per file inside a multi-file child on the pinned Bun 1.4.2
+ * attributes both per file inside a multi-file child on the pinned Bun 1.4.4
  * (the console stream is byte-identical with or without it). Counts are
  * evidence for k > 1 comparisons; they never decide a verdict.
  */

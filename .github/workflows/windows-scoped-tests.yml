@@ -95,7 +95,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.filter.outputs.windows == 'true'
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
       - id: select
         name: Pick the changed test files in the curated Windows-safe subset
         if: steps.filter.outputs.windows == 'true'
@@ -123,7 +123,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

@@ -545,7 +545,7 @@ describe('daily/manual workflow contract', () => {
     expect(text).toContain('run: bun --no-env-file --config=/dev/null scripts/eval-frontier.ts');
     expect(text).toContain('if-no-files-found: error');
     expect(text).toContain('if: always()');
-    expect(text).toContain('bun-version: 1.4.2');
+    expect(text).toContain('bun-version: 1.4.4');
     expect(text).toContain('persist-credentials: false');
     expect(text).toContain('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
     expect(text.match(/secrets\.[A-Z_]+/g)).toEqual(['secrets.ANTHROPIC_API_KEY', 'secrets.OPENAI_API_KEY', 'secrets.GEMINI_API_KEY']);
