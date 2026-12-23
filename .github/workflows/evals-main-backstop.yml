@@ -79,6 +79,7 @@ jobs:
         if: steps.policy.outputs.train == 'true'
         with:
           bun-version: 1.4.2
+          no-cache: true
 
       - name: Gate main unless a green train covers its tree
         id: gate
