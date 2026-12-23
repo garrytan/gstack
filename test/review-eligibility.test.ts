@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { withHoldMarkers } from '../lib/owner-hold';
-import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecordIds } from '../lib/branch-review-rounds';
+import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecordIds, seriousUnjudged } from '../lib/branch-review-rounds';
 import { checkReviewSummary, evaluateReviewRun, releaseReviewProblem, saveFinishReviewContext } from '../lib/review-eligibility';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
@@ -789,6 +789,11 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         fs.writeFileSync(p.body, before);
         p.refusesToLand('worker.ts:1:');
       }
+      const f = fixture(), p = pipeline(f);
+      unfinished(f, '[CRITICAL] worker.ts:1 — Deletes the rows');
+      f.ok('review-dispatch', 'mark', '--manifest', path.join(f.primary, 'pass-manifest.json'), '--reader', 'red-team', '--state', 'failed');
+      const refused = unreviewed(f, p, ...undo);
+      expect([refused.status, refused.err.includes('worker.ts:1:')], refused.err).toEqual([3, true]);
     }, 240_000);
 
     const body = 'Check size.\n\n<!-- gstack:agent-notes -->\n';
@@ -806,13 +811,13 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(stop).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
       const later = moved(f), there = pipeline(later);
       const none = { head: later.head, run: 'third', status: 'started', review_loop: { passes: 0, blocking_found: 0, deferred: 0 } };
-      const started = { ...none, run: 'second', review_loop: { passes: 1, blocking_found: 1, deferred: 0 } };
+      const started = { ...none, run: 'second', review_loop: { passes: 1, blocking_found: 1, deferred: 0 } }, unrecorded = { ...started, review_loop: { passes: 1, blocking_found: 0, unrecorded: 1, deferred: 0 } };
       const says = (...runs: object[]) => fs.writeFileSync(there.body, `${body}\n\`\`\`gstack-receipt-runs\n${runs.map(r => JSON.stringify(r)).join('\n')}\n\`\`\`\n`);
       elsewhere(later, () => {
         says(none);
         expect(rewrite(later, there, ...undo).status).toBe(0);
         const landed = there.text();
-        for (const runs of [[stop], [started], [stop, none], [stop, { head: later.head, run: 'second', review_loop: started.review_loop }], [stop, { head: f.head, run: 'second', mark: 'abandoned', by: 'Sam', reason: 'machine gone' }]]) {
+        for (const runs of [[stop], [started], [unrecorded], [stop, none], [stop, { head: later.head, run: 'second', review_loop: started.review_loop }], [stop, { head: f.head, run: 'second', mark: 'abandoned', by: 'Sam', reason: 'machine gone' }]]) {
           says(...runs);
           unfinishedHere(later, there);
         }
@@ -905,6 +910,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         [3, 'review', { ...cutOff, critical: undefined, blocking_count: 1 }],
         [3, 'review', { ...cutOff, critical: undefined, critical_gaps: 1 }],
         [3, 'review-fix-check', { ...cutOff, critical: undefined, blocking_count: 1 }],
+        [3, 'review-fix-check', { ...cutOff, critical: undefined, blocking_found: 1 }],
+        [3, 'review', { ...cutOff, critical: undefined, unrecorded: 1 }],
+        [3, 'codex-review', { completed: true, status: 'issues_found', findings: 1, findings_fixed: 0, blocking_count: 1 }],
+        [3, 'review', { ...cutOff, critical: undefined, issues_found: 1 }],
+        [0, 'review', { ...cutOff, issues_found: 1, informational: 1 }],
+        [0, 'codex-review', { completed: true, status: 'issues_found', gate: 'pass', findings: 1, findings_fixed: 0 }],
         [0, 'review-late-defer', { via: 'ship', review_scope: 'frozen', status: 'issues_found', issues_found: 0, critical: 0, findings: [elsewhereFound] }],
         [3, 'review-late-defer', { via: 'ship', status: 'issues_found', critical: 1, findings: [{ ...serious, action: 'deferred' }] }],
         [3, 'adversarial-review', { via: 'ship', completed: false, status: 'issues_open', status_source: 'derived', findings_file: file, unresolved: 1, issues_found: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0 }],
@@ -914,6 +925,10 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         const r = unreviewed(later, p, ...undo);
         expect(r.status, `${skill} ${JSON.stringify(row)}: ${r.err}`).toBe(status);
       }
+      f.repo.git('push', '-q', 'origin', 'main~1:refs/heads/release');
+      fs.writeFileSync(f.log, rows + JSON.stringify({ skill: 'review-late-defer', timestamp: new Date().toISOString(), commit_full: f.head, commit: f.head.slice(0, 7), tree: f.tree, via: 'ship', review_scope: 'frozen', status: 'issues_found', issues_found: 0, critical: 0, findings: [elsewhereFound] }) + '\n');
+      const env = { ...process.env, ...f.repo.env }, summary = readBranchRoundSummary(f.work, env);
+      expect(['main', 'release', undefined].map(base => seriousUnjudged(f.work, env, summary, base ? { base: `origin/${base}`, head: later.head } : undefined))).toEqual([false, true, true]);
     }, 240_000);
 
     test('a change that cannot be undone still needs its review finished', () => {

@@ -32,7 +32,7 @@ import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
-import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
+import { extractReceipt, receiptRuns, sameRun, seriousFound } from './ship-receipt';
 import type { ShipReceipt } from './headless-artifacts';
 import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
@@ -1629,7 +1629,7 @@ export function readBranchRoundSummary(
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
   const targetHead = opts.head && SHA40.test(opts.head) ? opts.head.toLowerCase() : rev.head;
-  const { records, gateBlockerIds } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env, targetHead);
+  const { records, retryable, gateBlockerIds } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env, targetHead);
 
   const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const roStep9Records = records.filter(r => isCompletedLocalReadOnlyStep9(r, env));
@@ -1932,7 +1932,7 @@ export function readBranchRoundSummary(
   const reviewLogs = [...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog];
   const strays = strayFindings(reviewLogs, cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
   const openStrays = strays.filter(f => !raised.some(c => Date.parse(c.started_at) > f.at && c.tree !== f.tree && supersedesPrior(f, c))).map(f => f.id);
-  const unlogged = unloggedFindings([...effRecords, ...(ledger.voice_slots ?? [])].filter(r => isAuthoritativeForChannel(r, env) && (r.head === currentMergeBase || !isAncestor(cwd, r.head, currentMergeBase ?? ''))), reviewLogs, cwd, resolveStateRoot(env), env, branchIdHex);
+  const unlogged = unloggedFindings([...effRecords, ...retryable, ...(ledger.voice_slots ?? [])].filter(r => isAuthoritativeForChannel(r, env) && (r.head === currentMergeBase || !isAncestor(cwd, r.head, currentMergeBase ?? ''))), reviewLogs, cwd, resolveStateRoot(env), env, branchIdHex);
   openStrays.push(...unlogged.map(f => f.id));
   const unanswered = [...new Set([
     ...openStrays,
@@ -3375,19 +3375,23 @@ export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] =>
 /**
  * Whether a review on record found something serious that openFindingsOf does not judge: a fix check's, answered since or not; one in a row
  * it takes no findings from, such as a late deferral or an outside voice's row without its source; or one a row counts and does not list.
+ * A row that counts findings and says nothing of how serious they are counts as having one.
  */
-export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null): boolean {
-  const branchId = createHash('sha256').update(summary?.branch ?? '').digest('hex'), outside = makeLazyOutsideDiff(cwd, undefined, env, summary?.revision.head);
+export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at?: { base: string; head: string }): boolean {
+  const branchId = createHash('sha256').update(summary?.branch ?? '').digest('hex'), outside = at && makeLazyOutsideDiff(cwd, at.base, env, at.head);
   return reviewRecords(summary).some(({ row, own }) => {
     const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
     if (!isAuthoritativeForChannel(row, env) || (own && typeof branch === 'string' && branch.toLowerCase() !== branchId)) return false;
     const read = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }), found: unknown[] = Array.isArray(read.row.findings) ? read.row.findings : [];
-    const listed = found.filter(f => f && typeof f === 'object' && findingBlocks(f)).length, open = Math.max(...[row.critical, row.critical_gaps, row.blocking_count].map(n => Number(n) || 0));
-    if (row.skill === 'review-fix-check') return read.failed || listed > 0 || open > 0 || (!found.length && Number(row.issues_found) > 0);
+    const listed = found.filter(f => f && typeof f === 'object' && findingBlocks(f)).length, failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim());
+    const most = (...counts: unknown[]) => Math.max(...counts.map(n => Number(n) || 0)), open = most(row.critical, row.critical_gaps, row.blocking_count, row.unrecorded), counted = most(open, row.blocking_found);
+    const total = most(row.issues_found, row.issues_open, row.findings_open, row.unresolved, row.findings_total, typeof row.findings === 'number' ? row.findings - most(row.findings_fixed) : 0);
+    const unsaid = !found.length && total > 0 && !String(row.gate ?? '').trim() && ![row.critical, row.critical_gaps, row.blocking_count].some(n => typeof n === 'number');
+    if (row.skill === 'review-fix-check') return read.failed || failed || listed > 0 || counted > 0 || unsaid;
     const judged = LOGGED_REVIEWS.includes(row.skill) && (row.via !== 'ship' || isReadableShipRow(row));
     if (!judged && (read.failed || rowHasOpenBlockingFinding(read.row, outside))) return true;
-    if (judged && row.via !== 'ship' && typeof row.findings === 'number') return false;
-    return open > rowOpenBlockers(read.row).length || Number(row.blocking_found) > listed || Number(row.unrecorded) > 0 || (!listed && /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim()));
+    if (judged && row.via !== 'ship' && typeof row.findings === 'number' && (failed || Number(row.critical) > 0)) return false;
+    return open > rowOpenBlockers(read.row).length || counted > most(listed, open) || (failed && !listed) || unsaid;
   });
 }
 
@@ -3409,10 +3413,10 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
  * An unfinished review that found something serious, by the pull request's own entries or this machine's log. Neither says
  * whether it was answered since, so only a finished review settles it. openFindingsOf judges the findings of every other logged review.
  */
-function seriousUnfinished(cwd: string, env: Env, summary: BranchRoundSummary | null, bodies: readonly string[]): { reason: string; fix: string } | undefined {
-  const run = bodies.flatMap(receiptRuns).find(r => isAuthoritativeForChannel(r, env) && (r.mark === 'stop' || r.status) && (r.review_loop?.blocking_found ?? 0) > 0);
+function seriousUnfinished(cwd: string, env: Env, summary: BranchRoundSummary | null, bodies: readonly string[], at: { base: string; head: string }): { reason: string; fix: string } | undefined {
+  const run = bodies.flatMap(receiptRuns).find(r => isAuthoritativeForChannel(r, env) && (r.mark === 'stop' || r.status) && seriousFound(r.review_loop) > 0);
   if (!run && !bodies.every(receiptRunsIntact)) return { reason: 'part of the run history in the pull request cannot be read, so a finding it holds cannot be ruled out', fix: "repair the gstack-receipt-runs block in the pull request's Agent notes section: one block, one JSON entry per line" };
-  if (!run && !seriousUnjudged(cwd, env, summary)) return;
+  if (!run && !seriousUnjudged(cwd, env, summary, at)) return;
   return {
     reason: run ? `the pull request records an unfinished review at ${run.head.slice(0, 12)} that found something serious` : 'a review on record for this branch found something serious and does not say whether it was answered',
     fix: 'finish a review of the change on this machine and write the receipt without --not-reviewed',
@@ -3426,7 +3430,7 @@ function seriousUnfinished(cwd: string, env: Env, summary: BranchRoundSummary | 
  */
 export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt, bodies: readonly string[]): { reason: string; fix: string } | undefined {
   const again = 'run /gstack-ship again on the machine where the reviews ran, or review the change again on this one';
-  if (isNotReviewed(receipt)) return seriousUnfinished(cwd, env, summary, bodies);
+  if (isNotReviewed(receipt)) return seriousUnfinished(cwd, env, summary, bodies, receipt);
   if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
   const unheld = unheldReviews(summary, receipt);
   if (unheld) return { reason: unheld, fix: again };
@@ -3450,8 +3454,8 @@ export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRound
  * wrote receipts over open ones, and the count goes with the receipt.
  */
 export function earlierReceiptReviewsMissing(cwd: string, base: string, summary: BranchRoundSummary | null, body: string, head: string, env: Env, notReviewed = false): string | undefined {
-  const earlier = extractReceipt(body).receipt, at = head.toLowerCase(), loop = earlier?.review_loop;
-  if (!earlier || isNotReviewed(earlier) || (notReviewed && (earlier.reviews || !(loop?.blocking_found || loop?.unrecorded)))) return;
+  const earlier = extractReceipt(body).receipt, at = head.toLowerCase();
+  if (!earlier || isNotReviewed(earlier) || (notReviewed && (earlier.reviews || !seriousFound(earlier.review_loop)))) return;
   if (summary?.evidence.valid && summary.evidence.head.toLowerCase() === at
     && summary.records.some(r => r.head.toLowerCase() === at && r.status === 'clean' && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env))) return;
   if (earlier.reviews) return unheldReviews(summary, earlier);

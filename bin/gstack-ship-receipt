@@ -68,6 +68,7 @@ import {
   CARRY_NAMED_PATHS, type ReviewLoopReceipt,
   bindReceipt, carryReceipt, recheckCarried, classifyCarryPath, computeCensus, extractReceipt, landedStackParent, missingIssueLines, orderReceipt, parseReviewLoop, placeReceipt, planCarry, planTreeCarry,
   publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr,
+  seriousFound,
 } from '../lib/ship-receipt';
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
@@ -2403,7 +2404,7 @@ function cmdStop(rest: string[]): number {
       process.stderr.write('RUN_STOP_REDACTED: --reason named a Capy thread or message id, and gh does not report this repository private, so the PR body says a private message in its place\n');
       stopMarkerReason = redactInternalIds(stopMarkerReason);
     }
-    const marker = stopMarker({ head: found.head, tree: found.tree, run, at: stopAt, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), review_loop: withOpenFindings(loop, preStopBranch, Math.max(stopOpen.length, stopUnlocated ? 1 : 0)) });
+    const marker = stopMarker({ head: found.head, tree: found.tree, run, at: stopAt, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), review_loop: withOpenFindings(loop, preStopBranch, stopBase ? { base: stopBase, head: found.head } : undefined, Math.max(stopOpen.length, stopUnlocated ? 1 : 0)) });
     stopBodyToPost = removeReceiptFooter(placeRunEntry(nextStopBody, marker));
     const stopLeaks = [...publicReceiptLeaks({ stop: marker }), ...runsBlockLeaks(stopBodyToPost)];
     const stopVis = stopLeaks.length ? repoVisibility(repoRoot, process.env, flag(rest, '--repo')) : 'private';
@@ -2449,9 +2450,9 @@ function cmdStop(rest: string[]): number {
 }
 
 /** An unfinished review's counts for the pull request: never fewer than the serious findings open here, so another machine sees them. */
-function withOpenFindings(loop: ReviewLoopReceipt, summary: BranchRoundSummary | null, open = 0): ReviewLoopReceipt {
+function withOpenFindings(loop: ReviewLoopReceipt, summary: BranchRoundSummary | null, at: { base: string; head: string } | undefined, open = 0): ReviewLoopReceipt {
   const here = openFindingsOf(summary, new Set());
-  return { ...loop, blocking_found: Math.max(loop.blocking_found, open, here ? here.blockers.length || 1 : 0, seriousUnjudged(process.cwd(), process.env, summary) ? 1 : 0) };
+  return { ...loop, blocking_found: Math.max(seriousFound(loop), open, here ? here.blockers.length || 1 : 0, seriousUnjudged(process.cwd(), process.env, summary, at) ? 1 : 0) };
 }
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
@@ -2477,13 +2478,14 @@ function cmdStub(rest: string[]): number {
   const head = (flag(rest, '--head') ?? git(['rev-parse', 'HEAD']))?.toLowerCase();
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) { process.stderr.write('gstack-ship-receipt stub: cannot resolve HEAD\n'); return EXIT.usage; }
   const status = isVoid ? 'voided' : 'started';
-  const earlier = receiptRuns(read.body).find(r => r.status && sameRun(r.run, run) && isLabOriginatedRecord(r) === isLabSession(process.env) && r.review_loop?.blocking_found);
+  const earlier = receiptRuns(read.body).find(r => r.status && sameRun(r.run, run) && isLabOriginatedRecord(r) === isLabSession(process.env) && seriousFound(r.review_loop) > 0);
   let summary: BranchRoundSummary | null = null;
   try { summary = repoRoot ? readBranchRoundSummary(repoRoot, process.env) : null; } catch (e) {
     process.stderr.write(`gstack-ship-receipt stub: this branch's review records cannot be read (${(e as Error).message}), so its open findings are unknown; the run is not recorded\n`);
     return EXIT.fail;
   }
-  const open = withOpenFindings(loop, summary, earlier?.review_loop?.blocking_found);
+  const explicitBase = flag(rest, '--base');
+  const open = withOpenFindings(loop, summary, explicitBase ? { base: explicitBase, head } : undefined, seriousFound(earlier?.review_loop));
   const nextStubBody = placeRunEntry(read.body, runStub({ head, run, status, loop: open }));
   const err = postBody(rest, read.pr, status === 'voided' ? removeReceiptFooter(nextStubBody) : nextStubBody);
   if (err) { process.stderr.write(`gstack-ship-receipt stub: ${err}; the run is not recorded\n`); return EXIT.fail; }

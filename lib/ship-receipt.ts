@@ -254,10 +254,12 @@ export const RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]
  * started and wrote no receipt yet (`started`, its counters so far) or ended on an infrastructure failure (`voided`).
  */
 export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop' | 'tool_channel' | 'lab_name' | 'tool_sha'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned' | 'prior'; tree?: string; grant?: string; by?: string; reason?: string; explicit_human_stop?: true; at?: string; covered_runs?: string[] };
+/** The serious findings a review loop counts: the ones it found, or the ones it has no outcome for when that is more. */
+export const seriousFound = (loop?: ShipReceipt['review_loop']): number => Math.max(loop?.blocking_found ?? 0, loop?.unrecorded ?? 0);
 /** The runs block keeps the newest RECEIPT_RUNS_KEPT run entries, every unfinished review with serious findings and every stop, grant or abandoned marker (lib/pr-review-history.ts), in order. */
 export function keptRuns(runs: readonly ReceiptRun[]): ReceiptRun[] {
   const keep = new Set(runs.filter(r => !r.mark).slice(-RECEIPT_RUNS_KEPT));
-  return runs.filter(r => r.mark || keep.has(r) || (r.status && r.review_loop?.blocking_found)).map(r => {
+  return runs.filter(r => r.mark || keep.has(r) || (r.status && seriousFound(r.review_loop) > 0)).map(r => {
     const nextRun = typeof r.run === 'string' && r.run !== runId(r.run) ? runId(r.run) : r.run;
     const nextCov = Array.isArray(r.covered_runs) ? r.covered_runs.map(c => (typeof c === 'string' ? runId(c) : '')).filter(Boolean) : undefined;
     if (nextRun !== r.run || (nextCov && JSON.stringify(nextCov) !== JSON.stringify(r.covered_runs))) {
@@ -303,7 +305,7 @@ export function placeReceipt(body: string, receipt: ShipReceipt): string {
   const ex = extractReceipt(body), prior = ex.receipt, receiptLab = isLabOriginatedRecord(receipt);
   const runs = receiptRuns(body).filter(r => {
     if (isLabOriginatedRecord(r) !== receiptLab) return true;
-    if (r.status && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) return receipt.schema_version === 2 && !!r.review_loop?.blocking_found;
+    if (r.status && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) return receipt.schema_version === 2 && seriousFound(r.review_loop) > 0;
     return !(!r.mark && !r.status && !r.carry_kind && !r.carried_from && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run));
   });
   if (prior && prior.schema_version !== 2 && typeof prior.head === 'string' && !sameRunRetry(prior, receipt)) runs.push(receiptRun(prior));
