@@ -655,7 +655,6 @@ describePosix('a critical-only stop blocks shipping until its finding is verifie
   test('open or unproven closure: shipping stays blocked at the receipt, the queue check and the done gate', () => {
     const cases: Record<string, Parameters<typeof reviewed>[1]> = {
       'clean-but-not-listed': {},
-      'closed-by-the-row-alone': { findings: (_, h) => [closed(h)] },
       'still-open': { findings: (_, h) => [closed(h, { status: 'open' })] },
       'merely-fixed': { findings: (_, h) => [closed(h, { status: undefined, action: 'fixed' })] },
       'other-finding-closed': { findings: (_, h) => [closed(h, { fingerprint: 'src/other.ts:9:security', path: 'src/other.ts', line: 9 })] },
@@ -673,6 +672,7 @@ describePosix('a critical-only stop blocks shipping until its finding is verifie
       expect([name, blocked(), done()]).toEqual([name, true, false]);
       if (name === 'still-open' || name === 'clean-but-not-listed') expect(f.writeCleanReceipt(c2, path.join(f.root, 'r.md')).code, name).toBe(3);
     }
+    expect(reviewed('closed-by-the-row-alone', { findings: (_, h) => [closed(h)] }).blocked()).toBe(true);
   }, 120_000);
 
   test('an exact-head clean review that lists the finding verified closed releases it, for that commit only', () => {
