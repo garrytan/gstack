@@ -310,14 +310,16 @@ describe('bin/gstack-prose-lint', () => {
 describe('wiring', () => {
   const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 
-  test('/ship Step 13 lints the added CHANGELOG lines and Step 19 gates the body drafts before composing', () => {
+  test('/ship Step 13 lints the added CHANGELOG lines and Step 19 reads the body drafts before composing, and neither gates', () => {
     const changelog = read('ship/sections/changelog.md.tmpl');
-    expect(changelog).toContain('gstack-prose-lint CHANGELOG.md --base origin/<base> --gate');
+    expect(changelog).toContain('gstack-prose-lint CHANGELOG.md --base origin/<base>`');
+    for (const f of ['changelog.md', 'pr-body.md', 'capy-pr.md']) expect(read(`ship/sections/${f}`), f).not.toMatch(/gstack-prose-lint[^\n`]*--gate|--mode refuse/);
+    expect(read('ship/DRIVER.md')).not.toMatch(/gstack-prose-lint[^\n`]*--gate|--mode refuse/);
     const prBody = read('ship/sections/pr-body.md.tmpl');
     const compose = prBody.slice(prBody.indexOf(': "${DOCS_SECTION_FILE:?'), prBody.indexOf('echo "PR_BODY_FILE: $PR_BODY_FILE"'));
-    expect(compose).toContain(`gstack-prose-lint "$BODY_TOP_FILE" --sections 'Why,What changed,Blast radius' --gate`);
+    expect(compose).toContain(`gstack-prose-lint "$BODY_TOP_FILE" --sections 'Why,What changed,Blast radius' >&2 ||`);
     expect(compose).not.toContain('Summary,');
-    expect(compose).not.toContain('"$BODY_REST_FILE" --gate');
+    expect(compose).not.toContain('gstack-prose-lint "$BODY_REST_FILE"');
     expect(compose.indexOf('gstack-prose-lint')).toBeGreaterThan(compose.indexOf('is empty, so the body was never written'));
     expect(compose.indexOf('gstack-prose-lint')).toBeLessThan(compose.indexOf('{ awk 1 "$BODY_TOP_FILE"'));
     for (const host of ['claude', 'codex', 'factory', 'agy']) expect(fs.existsSync(path.join(ROOT, 'test', 'fixtures', 'golden', host + '-ship-SKILL.md'))).toBe(true);
@@ -345,7 +347,7 @@ describe('wiring', () => {
 
   test('the quality gate runs the lint over the [Unreleased] block, and NOTICE.md credits unslop', () => {
     const wf = read('.github/workflows/quality-gate.yml');
-    expect(wf).toContain('bun --no-env-file --config=/dev/null bin/gstack-prose-lint CHANGELOG.md --unreleased --gate');
+    expect(wf).toContain('bun --no-env-file --config=/dev/null bin/gstack-prose-lint CHANGELOG.md --unreleased --annotate');
     expect(read('NOTICE.md')).toContain('## pstack (unslop) — Copyright Lauren Tan — MIT License');
     expect(read('docs/troubleshooting.md')).toContain('<a id="prose-lint-found"></a>');
   });

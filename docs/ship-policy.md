@@ -1351,7 +1351,7 @@ which carry the workflow consequences the skill prose would otherwise spell out:
 | `ship: preregistration: …` | `gstack-evidence ancestor --from-policy --base <base>` must print only `ANCESTOR: ok` before push |
 | `ship: release_tool: …` | the command runs only inside `gstack-restamp` (staging worktree, outputs confined to `release_outputs`) |
 | `ship: review_scope …` | Step 9.4 item 0 runs `gstack-review-scope classify` on each pass's findings; see [review_scope](#review-scope) |
-| `ship: changelog_fragments <dir>: …` | Step 12 writes no version; Step 13 writes the entry as `<dir>/<branch-slug>.md` (entry text only, `bump:` front matter only when the change warrants more than the policy bump), never an `[Unreleased]` section, linted with `gstack-prose-lint <file> --gate`; `gstack-ship-queue land` assigns the version; see [changelog fragments](#changelog-fragments) |
+| `ship: changelog_fragments <dir>: …` | Step 12 writes no version; Step 13 writes the entry as `<dir>/<branch-slug>.md` (entry text only, `bump:` front matter only when the change warrants more than the policy bump), never an `[Unreleased]` section, linted with `gstack-prose-lint <file>` (warnings only); `gstack-ship-queue land` assigns the version; see [changelog fragments](#changelog-fragments) |
 
 <a id="preflight-result-codes"></a>
 `gstack-ship-preflight` stops with a named code where a quiet fallback would cost
@@ -3133,7 +3133,7 @@ branch adds against the base count.
 
 **/gstack-ship.** `show-effective` prints a `ship: changelog_fragments` line, so /gstack-ship
 writes no version in Step 12 and writes Step 13's entry as
-`<dir>/<branch-slug>.md`, linted with `gstack-prose-lint <file> --gate`, never an
+`<dir>/<branch-slug>.md`, linted with `gstack-prose-lint <file>` (warnings only), never an
 `[Unreleased]` section.
 
 **The fold.** `gstack-restamp` (and so `land`) concatenates the fragment
@@ -3810,7 +3810,8 @@ section at the end, below the `<!-- gstack:agent-notes -->` marker. The checker
 skips that section. [writing-prs.md](writing-prs.md) has the whole shape, the
 default word list and the commit every merge makes.
 
-What the checker refuses in the front:
+Wording is always a warning. It can be edited after the fact, so it never stops a
+post, a push, a check or a merge. What the checker names in the front:
 
 - a tracker code matching one of the policy's `codes` patterns;
 - a word or phrase from `terms` (whole words, any case; in branch names a
@@ -3831,7 +3832,7 @@ What the checker refuses in the front:
 Each repository opts in by committing `.gstack/plain-titles.json`
 (`gstack-plain-title init` writes an example; `gstack-plain-title validate`
 checks it). Without the file every check passes with
-`PLAIN_TITLE: none (no policy)`, so gstack's own word list never blocks
+`PLAIN_TITLE: none (no policy)`, so gstack's own word list never warns in
 another project. The keys:
 
 | Key | Meaning |
@@ -3839,16 +3840,16 @@ another project. The keys:
 | `codes` | Regex patterns for tracker codes, matched in any case. Keep them narrow: `\\b(?:GST\|GSTA)-\\d+\\b`, not every `ABC-123`, so `UTF-8` stays readable. |
 | `terms` | The project's own words that mean nothing to an outside reader. |
 | `allow` | `{ "text", "reason" }` entries. A refused match inside an allowed phrase passes. Every entry says why. |
-| `since` | A date (`YYYY-MM-DD`, midnight UTC). PRs created before it are exempt, so nothing already open breaks. |
+| `since` | A date (`YYYY-MM-DD`, midnight UTC). PRs created before it are not checked. |
 | `exempt_branch_prefixes` | Branch prefixes that gstack's own tools generate; those branches are not checked, and their bodies only warn. |
 | `replace_default_terms` | `true` uses `terms` alone; by default gstack's own list (outside voice, pregate, receipt, ledger, fix-check, carry, stamp, restamp, train, lane, soak and their plurals) is added to it. |
-| `body_since` | A date: the body shape refuses only for PRs created on or after it (default: `since`), so open PRs are not broken by the new rule. |
+| `body_since` | A date: under `--mode refuse`, the body shape refuses only for PRs created on or after it (default: `since`). |
 | `unfolded_headings` | Heading texts, without the `## ` and in any case, of PR body sections that another check in the repository reads, such as `Wall of shame review report`. gstack-post leaves those sections open where they are, and the body shape check does not count them against the three-line limit or as text outside a fold. Listed words and receipt placement are still checked there ([writing-prs.md](writing-prs.md#sections-kept-open)). |
 
 The smallest valid file is
 `{"codes": [], "terms": [], "replace_default_terms": true, "since": "YYYY-MM-DD"}`,
-plus `unfolded_headings` if you need it. Any file turns on refusals: a
-`word(scope):` title prefix and a body that breaks the shape are refused for PRs
+plus `unfolded_headings` if you need it. Any file turns on the warnings: a
+`word(scope):` title prefix and a body that breaks the shape are named for PRs
 opened on or after `since`. A repository that only needs one section kept
 open, and wants no other checks, can skip the file and use the
 `<!-- gstack-post: keep-unfolded -->` line under that heading instead.
@@ -3872,14 +3873,15 @@ gstack's own merge process, so titles say "merge several PRs together" instead.
 
 1. **/gstack-ship, before posting.** /gstack-ship writes a plain title and runs
    `gstack-plain-title check` on the title, the branch (before its first
-   push), the PR opening and the changelog fragment, and rewrites anything it
-   refuses.
+   push), the PR opening and the changelog fragment, rewrites what it names
+   once, and carries on.
 2. **gstack-post, before posting.** `gstack-post pr-title` and `pr-create`
-   run the title check first and post nothing when it refuses.
+   run the title check first, print what it finds and still post. The credential
+   and private-data scan of the same bytes is separate and still refuses.
 3. **The "Plain title" CI check** (`.github/workflows/plain-title.yml`). It
    runs on every new PR, on each push, and when the title or body is edited.
-   It fails on a refused title and only warns about the branch name, the
-   opening and commit subjects, because those cannot always be fixed in place.
+   Every finding is a warning on the run, and the check passes. It fails only
+   when the PR cannot be read, the policy is invalid or the checker crashes.
    It runs on `pull_request_target` with a read-only token and the base
    repository's checkout, so a PR is checked against the policy and checker
    already on main and cannot change either; the PR text reaches the checker
@@ -3887,8 +3889,9 @@ gstack's own merge process, so titles say "merge several PRs together" instead.
    same reason.
 
 `gstack-plain-title check` exits 0 when everything passes, the policy is
-missing, the PR is exempt or there are only warnings; 1 when something is
-refused; 2 on a usage error; 3 when the policy is invalid. Each finding is
+missing, the PR is exempt or there are only warnings, which is every finding
+unless `--mode refuse` is passed; 1 when something is refused under that flag;
+2 on a usage error; 3 when the policy is invalid. Each finding is
 one `PLAIN_TITLE:` line naming only the matched words, and the last line is
 `PLAIN_TITLE: ok | refused=<n> | warned=<n> | exempt (created before <since>) | none (no policy)`.
 Codes and fixes: [troubleshooting.md](troubleshooting.md#plain-title-refused).
@@ -3898,7 +3901,7 @@ Codes and fixes: [troubleshooting.md](troubleshooting.md#plain-title-refused).
 The rollout took two merges. The first shipped the checker, the writers and the
 workflow. The second added `"Plain title"` to gstack's
 `changelog_fragments.required_checks`, so `gstack-ship-queue land` refuses a
-PR whose check is red or missing. A PR opened before the workflow existed has no
+PR whose check is red (the checker did not run) or missing. A PR opened before the workflow existed has no
 run until its title or body is edited or a commit is pushed; do one of those
 before landing it. The workflow reads the PR body from the event file, not an
 environment variable, so a very long body still reaches the checker.

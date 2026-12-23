@@ -399,22 +399,51 @@ describe('push (Step 17)', () => {
     expect(f.git('ls-remote', '--heads', 'origin').stdout.trim()).not.toContain('fix-non-fast-forward');
   });
 
-  // Value: protects=a never-pushed branch whose name breaks the repo's plain-words policy stops before the push, and a plain name pushes; fails_when=a coded or jargon branch name reaches origin, or a plain one is refused;
+  // Value: protects=a never-pushed branch whose name breaks the repo's plain-words policy warns and still pushes, and a plain name pushes with no warning; fails_when=wording stops the push or the warning is lost;
   //   why_new=plain public record (docs/ship-policy.md#plain-titles); seam=.gstack/plain-titles.json, git ls-remote; no_claim=branches already on origin
-  test('a never-pushed branch name with a tracker code or coined term in its front stops; a plain name pushes', () => {
+  test('a never-pushed branch name with a tracker code or coined term in its front warns and pushes; a plain name pushes without one', () => {
     const f = fx();
     f.markPrompted();
     f.write({ '.gstack/plain-titles.json': JSON.stringify({ codes: ['\\bGST-\\d+\\b'], terms: ['pregate'], allow: [], since: '2026-11-08', exempt_branch_prefixes: ['release/'] }) });
     f.commit('policy');
     f.git('branch', '-m', 'gst-1825-pregate-fix');
     const r = f.run(RELEASE, ['push', '--branch', 'gst-1825-pregate-fix']);
-    expect(r.status, r.stdout + r.stderr).toBe(3);
-    expect(lineOf(r.stdout, 'BRANCH')).toContain('BRANCH: refused');
-    expect(r.stdout).toContain('is not plain words');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(lineOf(r.stdout, 'BRANCH')).toContain('BRANCH: warning "gst-1825", "pregate" not plain words');
+    expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=gst-1825-pregate-fix head=[0-9a-f]{40}$/);
     f.git('branch', '-m', 'faster-checks-gst-1825');
     const ok = f.run(RELEASE, ['push', '--branch', 'faster-checks-gst-1825']);
     expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    expect(ok.stdout).not.toContain('BRANCH: warning');
     expect(lineOf(ok.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=faster-checks-gst-1825 head=[0-9a-f]{40}$/);
+  });
+
+  // Value: protects=a credential in a branch name never reaches origin or the terminal, whether or not the wording policy flags the name; fails_when=the name is pushed or its value is printed, or an issue list that looks like a phone number stops the push;
+  //   why_new=a pushed ref is public and no other scan reads its name; seam=git push against the fixture's bare origin; no_claim=a plain git push outside gstack
+  test('a branch name holding a token is refused, beside flagged wording and alone, without printing it', () => {
+    const f = fx();
+    f.markPrompted();
+    f.write({ '.gstack/plain-titles.json': JSON.stringify({ codes: [], terms: ['pregate'], allow: [], since: '2026-11-08', exempt_branch_prefixes: ['release/'] }) });
+    f.commit('policy');
+    const aws = 'AKIA' + '1234567890ABCDEF';
+    const gh = 'ghp_' + 'a1B2c3D4e5'.repeat(4).slice(0, 36);
+    const google = 'AIza' + 'Sy1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'.slice(0, 35);
+    const jwt = ['eyJ' + 'hbGciOiJIUzI1NiJ9', 'eyJ' + 'zdWIiOiI0MiJ9', 'dBjftJeZ4CVPmB92K27u'].join('.');
+    for (const [name, value, rule] of [[`fix/pregate-${aws}`, aws, 'aws.access_key'], [`pregate_${aws}_fix`, aws, 'aws.access_key'], [`fix/faster-${gh}`, gh, 'github.pat'], [`fix/maps-${google}`, google, 'google.api_key'], [`pregate-${jwt}`, jwt, 'jwt']] as const) {
+      f.git('branch', '-m', name);
+      for (const saved of [name, 'another-branch']) {
+        const r = f.run(RELEASE, ['push', '--branch', saved]);
+        expect(r.status, r.stdout.replaceAll(value, '<token>')).toBe(3);
+        expect(r.stdout.includes(value) || r.stderr.includes(value)).toBe(false);
+        expect(r.stdout).toContain(`the branch name holds a secret (${rule})`);
+        expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+      }
+      expect(f.git('ls-remote', '--heads', 'origin').stdout.includes(value)).toBe(false);
+    }
+    f.git('branch', '-m', 'rebuild-5272-5273-5274');
+    const listed = f.run(RELEASE, ['push', '--branch', 'rebuild-5272-5273-5274']);
+    expect(listed.status, listed.stdout + listed.stderr).toBe(0);
+    expect(lineOf(listed.stdout, 'BRANCH')).toContain('may hold private data (pii.phone.e164)');
   });
 });
 
