@@ -156,4 +156,22 @@ describe("env.kv: a value in the same position still reports", () => {
       ['  "key": "readers.brief_note",', "src/config.ts"],
     ], true);
   });
+
+  test("a dotted name under \"key\" that names a credential, whose value is on another line", () => {
+    expectKv([
+      [`  "key": "mail.smtp_password",\n  "value": "${S}"`, "config/settings.json"],
+      [`  "key": "mail.smtp_password",\n  "value": "${SHORT}"`, "config/settings.json"],
+      [`  "value": "${S}",\n  "key": "integrations.openai_api_key"`, "config/settings.json"],
+      ['  "key": "github.access_token",', "config/settings.json"],
+      ['  "key": "stripe.webhook_signing",', "config/settings.json"],
+      ['  "key": "smtp_password.current",', "config/settings.json"],
+    ], true);
+  });
+
+  test("a very long name is read in linear time", () => {
+    const line = `${"a".repeat(120_000)}_key=${S}`;
+    const started = performance.now();
+    expectKv([[line, "src/a.rs"]], true);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
 });

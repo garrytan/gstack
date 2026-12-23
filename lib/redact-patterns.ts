@@ -1496,8 +1496,10 @@ function declaredName(head: string): string | undefined {
  * letters only or at most four characters (`v2`, `e2e`), the value holds a
  * `/` and is at most 120 characters, and it is not secret-shaped. #5765: a
  * dotted setting name (`"key": "readers.brief_note"`) passes too, when every
- * word is letters only, one is snake_case (`correct.horse.battery` reports)
- * and nothing follows it on its line. Any other
+ * word is letters only, one is snake_case (`correct.horse.battery` reports),
+ * nothing follows it on its line and it does not name a credential itself: in
+ * `"key": "mail.smtp_password"` with its value on the next line, the name is
+ * all env.kv sees. Any other
  * name, quoting, an uppercase letter, a long mixed run of letters and digits
  * (`sources/x7k2m9q4`), a key prefix (`"key": "sk-…"`), another file type or
  * a scan without a path is checked as before.
@@ -1505,7 +1507,7 @@ function declaredName(head: string): string | undefined {
 const JSON_KEY_FIELD = /"key"[ \t]*:[ \t]*"$/;
 const JSON_SOURCE = /\.json[5cl]?$/i;
 const LOWERCASE_KEY_PATH = /^[a-z][a-z0-9]*(?:[/_.-][a-z0-9]+)*$/;
-const DOTTED_SETTING_NAME = /^(?=.*_)[a-z]+(?:_[a-z]+)*(?:\.[a-z]+(?:_[a-z]+)*)+$/;
+const DOTTED_SETTING_NAME = /^(?=.*_)(?!.*(?:pass|pwd|phrase|secret|token|key|cred|auth|cookie|session|dsn|private|sign|seed|salt|webhook))[a-z]+(?:_[a-z]+)*(?:\.[a-z]+(?:_[a-z]+)*)+$/;
 function isJsonKeyPath(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
   if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !LOWERCASE_KEY_PATH.test(span)) return false;
   if (!span.split(/[/_.-]/).every((word) => /^[a-z]+$/.test(word) || word.length <= 4)) return false;
@@ -1543,7 +1545,9 @@ function isCodeRead(match: RegExpExecArray, sourcePath: string | undefined): boo
   const { start } = spanBounds(match);
   const code = match.input.slice(start).split("\n", 1)[0]!.trimEnd();
   if (SQL_PLACEHOLDER_SOURCE.test(sourcePath) && SQL_PLACEHOLDER.test(code)) return true;
-  const name = /([\w.-]+)["']?[ \t]*:[ \t]*$/.exec(match.input.slice(match.index, start))?.[1];
+  const head = match.input.slice(match.index, start).trimEnd();
+  if (!head.endsWith(":")) return false;
+  const name = /([\w.-]+)["']?[ \t]*:$/.exec(head)?.[1];
   if (!name) return false;
   if (RUST_SOURCE.test(sourcePath) && (RUST_FORMAT.test(code) || RUST_CALL.test(code))) return true;
   const read = FIELD_READ_SOURCE.test(sourcePath) ? FIELD_READ.exec(code) : null;

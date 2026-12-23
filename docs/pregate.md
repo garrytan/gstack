@@ -2311,7 +2311,8 @@ those, each with its scope and its reason:
   check's golden output), or a dotted setting name of letters-only words with
   at least one in snake_case and nothing after it on its line
   (`"key": "readers.brief_note"`, #5765), no longer
-  reports as `env.kv`. A secret, a long mixed
+  reports as `env.kv`. A dotted name that names a credential
+  (`"key": "mail.smtp_password"`) still reports. A secret, a long mixed
   run of letters and digits, an uppercase letter in the path or another field
   name still reports. An environment-variable name as a value
   (`API_KEY=OPENAI_API_KEY`) still reports too: a dotenv file stores it
