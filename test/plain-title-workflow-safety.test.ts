@@ -34,36 +34,24 @@ function runBlockLines(text: string): Array<{ n: number; text: string }> {
 }
 
 describe('plain-title.yml pull_request_target safety', () => {
-  test('runs on pull_request_target for the PR events that change a title, base or head', () => {
+  test('runs on pull_request_target for the PR events that change a title, body, base or head', () => {
     expect(content).toMatch(/^on:\s*\n\s+pull_request_target:/m);
     expect(content).toMatch(/types:\s*\[opened, edited, synchronize, reopened\]/);
   });
 
-  // Value: protects=every new commit gets the required check while a description-only edit starts no machine, and a skipped job never carries
-  // the required name, which branch protection and ciAtHead would count as passing over a failure; fails_when=if: and name: disagree, or the
-  // condition drops an event; why_new=92 needless runs in a day (#294378); seam=the job's if: and name: under GitHub's comparison rules;
-  // no_claim=GitHub's display (a live pull request showed
-  // a skipped job under its unevaluated name: text, which isn't "Plain title" either)
-  test('runs on a new commit and on a title or base edit; any other edit skips under another name', () => {
-    const job = (Bun.YAML.parse(content) as any).jobs['plain-title'];
-    const evaluate = (expression: string, event: unknown) => {
-      const read = (at: string) => at.split('.').slice(2).reduce((v: any, k) => v?.[k], event);
-      const body = expression.replace(/^\$\{\{ | \}\}$/g, '')
-        .replace(/github\.event\.action (==|!=) '(\w+)'/g, (_, op: string, want: string) => String((read('github.event.action') === want) === (op === '==')))
-        .replace(/github\.event\.[\w.]+/g, at => String(!!read(at)));
-      expect(body).toMatch(/^(?:true|false|!|'Plain title'|'Plain title not needed'|\|\||&&|\s)+$/);
-      return new Function(`return ${body}`)() as unknown;
-    };
-    const runs = [
-      { action: 'opened' }, { action: 'synchronize' }, { action: 'reopened' },
-      { action: 'edited', changes: { title: { from: 'Old' } } },
-      { action: 'edited', changes: { base: { ref: { from: 'dev' }, sha: { from: 'abc' } } } },
-      { action: 'edited', changes: { title: { from: 'Old' }, body: { from: '' } } },
-    ];
-    for (const event of runs) expect([event, evaluate(job.if, event), evaluate(job.name, event)]).toEqual([event, true, 'Plain title']);
-    for (const event of [{ action: 'edited', changes: { body: { from: 'Old' } } }, { action: 'edited', changes: {} }, { action: 'edited' }]) {
-      expect([event, evaluate(job.if, event), evaluate(job.name, event)]).toEqual([event, false, 'Plain title not needed']);
-    }
+  // Value: protects=a description edit leaves the pull request mergeable; fails_when=the job can skip or its name can be anything but the required
+  //   "Plain title"; why_new=a run whose only job skipped made GitHub stop counting the earlier pass and report the pull request BLOCKED;
+  //   seam=the workflow text; no_claim=GitHub's own ranking of check runs
+  test('an edit to the description alone runs a job named exactly "Plain title" and never skips it', () => {
+    const wf = Bun.YAML.parse(content) as any;
+    expect(Object.keys(wf.on)).toEqual(['pull_request_target']);
+    expect(Object.keys(wf.on.pull_request_target)).toEqual(['types']);
+    expect(wf.on.pull_request_target.types).toContain('edited');
+    expect(Object.keys(wf.jobs)).toEqual(['plain-title']);
+    const job = wf.jobs['plain-title'];
+    expect(job.name).toBe('Plain title');
+    expect('if' in job).toBe(false);
+    expect('needs' in job).toBe(false);
   });
 
   test('only a new commit cancels an older run, so two edits in one second leave no cancelled "Plain title"', () => {

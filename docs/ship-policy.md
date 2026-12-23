@@ -3858,10 +3858,9 @@ gstack's own merge process, so titles say "merge several PRs together" instead.
    run the title check first, print what it finds and still post. The credential
    and private-data scan of the same bytes is separate and still refuses.
 3. **The "Plain title" CI check** (`.github/workflows/plain-title.yml`). It
-   runs on every new PR, on each push, and when the title or base branch
-   changes. Editing the description alone starts no machine: GitHub lists a
-   skipped job named by the workflow's name expression, never "Plain title", and
-   the commit keeps its last real result.
+   runs on every new PR, on each push, and on every edit, one that changes only
+   the description included: if the newest run skips, GitHub stops counting the
+   earlier result and blocks the merge.
    Every finding is a warning on the run, and the check passes. It fails only
    when the PR cannot be read, the policy is invalid or the checker crashes.
    It runs on `pull_request_target` with a read-only token and the base
@@ -3884,7 +3883,7 @@ The rollout took two merges. The first shipped the checker, the writers and the
 workflow. The second added `"Plain title"` to gstack's
 `changelog_fragments.required_checks`, so `gstack-ship-queue land` refuses a
 PR whose check is red (the checker did not run) or missing. A PR opened before the workflow existed has no
-run until its title is edited or a commit is pushed; do one of those
+run until its title or body is edited or a commit is pushed; do one of those
 before landing it. The workflow reads the PR body from the event file, not an
 environment variable, so a very long body still reaches the checker.
 
