@@ -123,7 +123,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
     ready(f);
     const finished = path.join(f.root, 'hook-finished');
-    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\nsleep 8\ntouch '${finished}'\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\necho 'waiting for the database' >&2\nsleep 8\ntouch '${finished}'\n`, { mode: 0o755 });
     const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped, with any pre-push hook it started; origin does not show this commit yet: rerun push with --step-timeout <s> above ${seconds}`);
     const viaFlag = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '4']);
     expect(viaFlag.status, viaFlag.stdout).toBe(3);
@@ -158,7 +158,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
   });
 
   // Value: protects=a push the remote took before the limit is reported as pushed; fails_when=the stop claims a failure while the
-  //   remote holds the commit, or the branch gets no upstream; why_new=review finding; seam=the ls-remote check after a timed-out push in pushOnce
+  //   remote holds the commit, or the branch gets no upstream; why_new=review finding; seam=ask() after a timed-out push in pushOnce
   test('push: a push the remote took before the limit counts as pushed', () => {
     const f = fx({ '.gstack/pregate.json': policyText() });
     ready(f);
@@ -175,7 +175,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const rerun = f.run(RELEASE, ['push', '--branch', 'feat']);
     expect(lineOf(rerun.stdout, 'PUSH')).toMatch(/^PUSH: already_pushed /);
     expect(upstream()).toBe('origin/feat');
-    // A link whose fetch failed is named and leaves the branch config set, so the next rerun must still notice the missing tracking ref.
+    // A link that failed is named and leaves the branch config set, so the next rerun must still notice the missing tracking ref.
     f.git('update-ref', '-d', 'refs/remotes/origin/feat');
     const lock = path.join(f.work, '.git/refs/remotes/origin/feat.lock');
     fs.mkdirSync(path.dirname(lock), { recursive: true }); fs.writeFileSync(lock, '');
@@ -183,12 +183,16 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(lineOf(blocked.stdout, 'PUSH')).toMatch(/^PUSH: already_pushed /);
     expect(lineOf(blocked.stdout, 'UPSTREAM')).toContain('feat is not fully linked to origin/feat');
     fs.rmSync(lock);
+    const config = path.join(f.work, '.git/config.lock');
+    fs.writeFileSync(config, '');
+    expect(lineOf(f.run(RELEASE, ['push', '--branch', 'feat']).stdout, 'UPSTREAM')).toContain('feat is not fully linked to origin/feat');
+    fs.rmSync(config);
     expect(f.run(RELEASE, ['push', '--branch', 'feat']).stdout).not.toContain('UPSTREAM:');
     expect(upstream()).toBe('origin/feat');
   });
 
   // Value: protects=a landed push is read at the address it went to; fails_when=push asks the fetch address and reports a commit
-  //   the push address holds as failed, or pushes it again; why_new=review finding; seam=heads() in pushOnce
+  //   the push address holds as failed, or pushes it again; why_new=review finding; seam=ask() in pushOnce
   test('push: with a separate push address, a landed push is read there', () => {
     const f = fx({ '.gstack/pregate.json': policyText() });
     ready(f);
@@ -200,7 +204,22 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const r = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '6']);
     expect(r.status, r.stdout).toBe(0);
     expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+    expect(r.stdout).not.toContain('UPSTREAM:');
     expect(lineOf(f.run(RELEASE, ['push', '--branch', 'feat']).stdout, 'PUSH')).toMatch(/^PUSH: already_pushed /);
+  });
+
+  // Value: protects=a commit that only another repository holds is still pushed; fails_when=push reads an address already rewritten,
+  //   so a second url.*.insteadOf rule sends the read elsewhere and push reports already_pushed; why_new=review finding; seam=ask() in pushOnce
+  test('push: a url rewrite that points a read at another repository does not hide an unpushed commit', () => {
+    const f = fx({ '.gstack/pregate.json': policyText() });
+    ready(f);
+    const real = f.git('remote', 'get-url', 'origin').stdout.trim(), other = path.join(f.root, 'other.git');
+    f.git('clone', '--bare', '-q', f.work, other); // holds feat; origin does not
+    f.git('config', 'remote.origin.pushurl', 'real:repo');
+    f.git('config', `url.${real}.insteadOf`, 'real:repo'); f.git('config', `url.${other}.insteadOf`, real);
+    const r = f.run(RELEASE, ['push', '--branch', 'feat']);
+    expect(lineOf(r.stdout, 'PUSH'), r.stdout).toMatch(/^PUSH: pushed /);
+    expect(f.git('--git-dir', real, 'rev-parse', 'refs/heads/feat').stdout.trim()).toBe(f.git('rev-parse', 'HEAD').stdout.trim());
   });
 
   /** Steps 12-14.5 of a fixture ship: the reviewed tree, a micro bump and the docs snapshot finish reads. */
