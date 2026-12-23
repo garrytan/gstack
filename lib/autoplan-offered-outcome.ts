@@ -13,7 +13,7 @@ export function stripOfferedOutcome(text: string): string {
     const head = OFFER.exec(lines[i]!);
     let end = i + 1;
     if (head) {
-      const nested = head[2] ? head[1]!.length + head[2].length : Infinity;
+      const nested = head[1]!.length + (head[2]?.length ?? 1);
       while (end < lines.length && lines[end]!.trim() && !/^\s*#/.test(lines[end]!) && !(ITEM.test(lines[end]!) && lines[end]!.search(/\S/) < nested)) end++;
     }
     const item = lines.slice(i, end);

@@ -166,7 +166,7 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
       const graded = tier(plan(`\n${offer}Bigger outcome (recommended off): sync everywhere.\n${next}Use oauth for sign-in.`));
       expect([offer, next, graded]).toEqual([offer, next, 'deep']);
     }
-    expect(tier(plan('\n- Bigger outcome (recommended off): sync everywhere.\n  - It takes oauth and billing.'))).toBe('skip');
+    for (const offer of ['- ', '']) expect(tier(plan(`\n${offer}Bigger outcome (recommended off): sync everywhere.\n  - It takes oauth and billing.`))).toBe('skip');
   });
 
   test('2. 2-file bulk rename, 2-file plain helper rename, and --kind fix skip cleanly with 0 searches', () => {
