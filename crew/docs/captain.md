@@ -819,7 +819,7 @@ anything else goes to a repair lane. An infra-only census earns one re-dispatch.
 backstop gate runs on every push to the base branch and freezes the queue when it finds
 a tree no green train covered; one repair PR at its exact head clears the freeze. A
 policy with a `release_gate` block swaps that per-push backstop for one full gate on main
-every 8 hours, whose red verdict holds the stable release instead of freezing the queue
+every 8 hours, whose red verdict keeps that commit out of stable instead of freezing the queue
 ([ship-policy.md#release-gate](../../docs/ship-policy.md#release-gate)).
 
 **Wave PRs when the queue is long.** Every slot pays its own

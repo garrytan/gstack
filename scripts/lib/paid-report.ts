@@ -25,7 +25,7 @@ import type { RunShardsOptions } from '../test-paid-shards';
 import { attributeCommands, formatMapGap, mapGaps, readShardCommands } from '../exercised-map';
 import { checkoutExercisedConsumers } from '../pr-dependencies';
 import { PR_FULL_GATE_FILES, PR_PROFILE_MAPS } from '../test-pr-profile';
-import { FLAKE_RECORDS_FILE, flakeRecords, flakyShards, formatFlakyLine, gateProblems, rerunSpend, rerunState } from './paid-rerun';
+import { FLAKE_RECORDS_FILE, caseResults, failedTwice, flakeRecords, flakyShards, formatFlakyLine, gateProblems, plannedCases, rerunSpend, rerunState } from './paid-rerun';
 
 // ─── Local diagnosis: one case through the CI panel runner (A9) ────────────
 
@@ -663,12 +663,13 @@ export function runPaidReport(reportDir: string, options: { writeDurations?: boo
     console.log(`[test:paid] report: ⚠ ${flaky.length} cases with multiple attempts this run: (paid evals never retry; each record counts)`);
     for (const f of flaky) console.log(`  ⚠ ${f.name} (x${f.attempts}) — ${f.file}`);
   }
-  if (manualProblems.length) verdict.problems.push(...manualProblems);
-  if (evidence.failed > flakyCollectorFailures) verdict.problems.push(`${evidence.failed - flakyCollectorFailures} unapproved final collector failure(s)`);
+  const reportProblems = [...manualProblems];
   if (files.reduce((sum, file) => sum + file.total, 0) !== evidence.passed + evidence.failed + evidence.manual_accepted
     || files.reduce((sum, file) => sum + file.executed + file.reused, 0) !== evidence.executed + evidence.reused) {
-    verdict.problems.push('Collector summary totals are inconsistent');
+    reportProblems.push('Collector summary totals are inconsistent');
   }
+  const collectorProblem = (explained: number) => (evidence.failed > explained ? [`${evidence.failed - explained} unapproved final collector failure(s)`] : []);
+  verdict.problems.push(...reportProblems, ...collectorProblem(flakyCollectorFailures));
 
   // Panel verdicts: one function, computed here only.
   const panels = panelReports(manifest, results, primary);
@@ -728,6 +729,17 @@ export function runPaidReport(reportDir: string, options: { writeDurations?: boo
     common(primary), env.GSTACK_CLAUDE_CLI_VERSION);
   history.push(...census.history);
   const { ruleCases } = census;
+  // On a green lane every executed case passed, one beside an unattributed testcase included.
+  const onGreen = verdict.problems.length ? [] : [...ruleCases.filter(c => c.outcome === 'passed').map(c => c.id), ...panels.filter(p => p.status === 'PASS').map(p => p.case)];
+  // What is left once every failed case is set aside: nothing, or a runner loss that already leaves its own cases without a result. Anything else makes every pass of this run suspect.
+  const cases = { ...Object.fromEntries(onGreen.map(id => [id, 'passed'])), ...caseResults(rerun, [...ruleCases.filter(c => c.outcome === 'skipped').map(c => c.id), ...panels.filter(p => p.status === 'SKIPPED' || (p.status === 'FAIL' && !p.failsLane)).map(p => p.case)]) };
+  // The release gate refuses a rerun whose planned cases cannot be listed; every other lane ignores the list.
+  let plannedIds: string[] | null = null;
+  try { plannedIds = [...plannedCases(manifest).keys()]; } catch { /* a planned test file is not in this checkout */ }
+  const explained = new Set(rerun.resolutions.keys());
+  const explainedShards = flakyShards(rerun.observations.filter(o => o.attempt === primary && o.phase === 'first'), explained);
+  const unexplained = [...reportProblems, ...gateProblems(rerun.sets, rerun.observations, explained),
+    ...collectorProblem(files.filter(f => explainedShards.has(normalizeRelativePath(shardOf(f.file)?.file ?? ''))).reduce((sum, f) => sum + f.failed, 0))];
   const allSkipped = results.flatMap((r) => r.outcomes.filter(isAllSkippedPass));
   const hollowWithoutJUnit = allSkipped.filter(outcome => !census.shardSkipReasons.has(normalizeRelativePath(outcome.files[0] ?? '')));
   if (allSkipped.length > 0) {
@@ -815,7 +827,7 @@ export function runPaidReport(reportDir: string, options: { writeDurations?: boo
   if (!manualProblems.length) fs.writeFileSync(summaryPath, JSON.stringify({ version: 2, files, totals: {
     ...evidence, total: evidence.passed + evidence.failed + evidence.manual_accepted,
     flaky: files.reduce((sum, file) => sum + file.flaky, 0),
-  }, verdict: headline, headline: headlineLines,
+  }, verdict: headline, headline: headlineLines, planned: plannedIds, cases, failedTwice: failedTwice(rerun.resolutions.values()), passesCount: unexplained.length === 0 || infraOnly(unexplained),
   census: { skipped: census.skipped, deselected: Object.fromEntries(census.deselected), unattributed: census.unattributed },
   panels: panels.map(p => ({ case: p.case, kind: p.kind, status: p.status, passed: p.passed, n: p.panel.n, k: p.panel.k,
     marks: p.marks, split: p.split, quarantined: p.quarantined, failsLane: p.failsLane, redClass: p.redClass, reason: p.reason,
