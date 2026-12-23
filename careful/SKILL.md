@@ -48,12 +48,9 @@ there, only you ask.
 
 ## What the hook checks
 
-Each command in a chain is checked on its own (after `&&`, `sudo`, `xargs`,
-inside `bash -c`). Ask before destructive commands missing from this table too.
-The quoted pattern of a `grep`, `rg` or `git grep` is only text, so
-`grep 'rm -rf ~' notes.md` runs. It still counts if it holds SQL, if the output
-goes to a file, or if any other program on the line isn't a plain read
-(`| sh`, `| xargs`).
+Each command in a chain is checked on its own (`&&`, `sudo`, `xargs`,
+`bash -c`). Ask before other destructive commands too. Quoted search text
+(`grep 'rm -rf ~' notes.md`) is fine unless piped past plain reads.
 
 | Asks before | Example |
 |-------------|---------|
@@ -70,8 +67,8 @@ goes to a file, or if any other program on the line isn't a plain read
 ## PowerShell and cmd (Windows)
 
 The hook also checks the PowerShell tool and any `pwsh`/`powershell`/`cmd`
-launched from Bash. Matching ignores case, covers aliases, accepts parameter
-prefixes (`-r`, `-fo`) and strips cmd `^` escapes. All rows above apply too.
+launched from Bash. Matching covers any case, aliases, short
+parameters (`-r`, `-fo`) and cmd `^` escapes. All rows above apply.
 
 | Pattern | Example |
 |---------|---------|
@@ -89,8 +86,8 @@ PowerShell and its aliases: `"deny": ["PowerShell(Remove-Item *)"]` in
 
 A recursive delete never asks when every target is scratch: under `/tmp/` or
 `/var/tmp/`, a `$(mktemp)` variable, a relative path after `cd` into scratch, a
-cache (`~/.cache`, `~/.npm` and the like), or a build artifact
-(`node_modules`, `dist`, `build`, `.next`, `.venv` and the like). A path containing `..` is never scratch.
+cache (`~/.cache`, `~/.npm`, etc.), or a build artifact
+(`node_modules`, `dist`, `build`, `.next`, `.venv`, etc.). A path containing `..` is never scratch.
 
 ## HIGH tier (hard deny)
 
