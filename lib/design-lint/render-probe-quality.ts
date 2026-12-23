@@ -8,6 +8,7 @@
  * Ported from Nutlope/hallmark's sloplint-render.mjs observeQuality (MIT, see
  * NOTICE.md): gates 71, 72, 25, 40 (field edges), 75, F19, F20.
  */
+import type { RevealDecl } from './outranked';
 import type { ControlRecord, PageSnapshot } from './redesign-extract';
 import type { ProbeFinding, Probes } from './render-probe';
 
@@ -16,7 +17,31 @@ export function glQuality(P: Probes): ProbeFinding[] {
   const { vis } = P.H;
   const quiet = (el: Element) => !!el.closest('script, style, noscript, [inert], [aria-hidden="true"], dialog:not([open])') || !!(el.parentElement && el.parentElement.closest('svg'));
   const all = Array.from(document.body.querySelectorAll('*')).filter((el) => !quiet(el) && vis(el));
-  return [...P.rhythm(P, all), ...P.padding(P, all), ...P.prose(P, all), ...P.fields(P, all), ...P.strain(P), ...P.grid(P, all), ...P.clickable(P, all), ...P.dupNames(P, all)];
+  return [...P.rhythm(P, all), ...P.padding(P, all), ...P.prose(P, all), ...P.fields(P, all), ...P.strain(P), ...P.grid(P, all), ...P.clickable(P, all), ...P.dupNames(P, all), ...P.unrevealed(P)];
+}
+
+// the reveal trap, measured: text the page's script did mark as revealed (it matches the revealing rule) and that still computes hidden
+export function glUnrevealed(P: Probes): ProbeFinding[] {
+  const decls: RevealDecl[] = [], css: string[] = [];
+  const walk = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      if (rule instanceof CSSStyleRule) for (const prop of ['opacity', 'visibility']) {
+        const value = rule.style.getPropertyValue(prop);
+        if (!value) continue;
+        decls.push({ selector: rule.selectorText, prop, shown: prop === 'opacity' ? parseFloat(value) !== 0 : !/hidden|collapse/.test(value), important: !!rule.style.getPropertyPriority(prop), sheet: 'page' });
+        css.push(prop + ': ' + value);
+      }
+      else if ((rule instanceof CSSMediaRule && matchMedia(rule.conditionText).matches) || rule instanceof CSSSupportsRule || rule instanceof CSSLayerBlockRule) walk(rule.cssRules);
+    }
+  };
+  for (const s of document.styleSheets) { try { walk(s.cssRules); } catch { /* another origin's sheet cannot be read */ } }
+  const out: ProbeFinding[] = [];
+  for (const t of P.outranked(decls)) {
+    const prop = decls[t.hide].prop;
+    const el = Array.from(document.querySelectorAll(t.showSelector)).find((e) => e.matches(t.hideSelector) && P.H.text(e) && (prop === 'opacity' ? parseFloat(getComputedStyle(e).opacity) === 0 : getComputedStyle(e).visibility !== 'visible'));
+    if (el) out.push({ rule: 'content-hidden-at-rest', grade: 'fail', evidence: P.outrankedEvidence(t, css[t.hide]), fix: P.outrankedFix(t), at: P.H.at(el) });
+  }
+  return out;
 }
 
 // sloplint-render observeQuality, the crowded head (gate 71)

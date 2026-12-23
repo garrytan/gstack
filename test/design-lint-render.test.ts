@@ -64,6 +64,32 @@ async function measure(html: string): Promise<{ html: string; findings: Finding[
 const SVG_IMG = (w: number, h: number, fill: string) => `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='${w}' height='${h}'%3E%3Crect width='${w}' height='${h}' fill='%23${fill}'/%3E%3C/svg%3E`;
 const WORDS = (n: number) => Array.from({ length: n }, (_, i) => ['ledger', 'invoice', 'carrier', 'receipt', 'review', 'close', 'depot', 'month'][i % 8]).join(' ');
 
+describe.skipIf(!hasBrowser)('design-lint render: the reveal trap', () => {
+  const REVEAL = '<section class="reveal"><p>High water at 06:12.</p></section><script>document.documentElement.classList.add("js"); new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) e.target.classList.add("in"); })).observe(document.querySelector(".reveal"));</script>';
+  const run = async (css: string) => (await measure(pageWith(css, REVEAL))).of('content-hidden-at-rest').map((f) => [f.grade, f.evidence]);
+
+  test('content the script marked as revealed and that still computes hidden blocks; a winning rule and a layered sheet that shows it are clean', async () => {
+    expect(await run('html.js .reveal { opacity: 0; } .reveal.in { opacity: 1; }')).toEqual([['blocks', '[1440px] html.js .reveal (opacity: 0) outranks .reveal.in, so the content never appears']]);
+    expect(await run('html.js .reveal { opacity: 0; } html.js .reveal.in { opacity: 1; }')).toEqual([]);
+    expect(await run('@layer base { html.js .reveal { opacity: 0; } } .reveal.in { opacity: 1; }')).toEqual([]);
+  }, 120_000);
+
+  test('a closed menu, an unselected tab panel, a closed dialog and screen-reader text are left alone', async () => {
+    const css = 'html.js .menu { opacity: 0; } html.js .menu.open { opacity: 1; } .js .tab-panel { visibility: hidden; } .tab-panel.active { visibility: visible; } .js dialog { opacity: 0; } dialog[open] { opacity: 1; } html.js .sr-only { opacity: 0; } .sr-only.live { opacity: 1; }';
+    const body = '<ul class="menu"><li>Tide tables</li></ul><div class="tab-panel active">Morning tides</div><div class="tab-panel">Evening tides</div><dialog>Leave the causeway?</dialog><p class="sr-only live">Table updated</p>' + REVEAL.slice(REVEAL.indexOf('<script>')).replace('.reveal', '.menu');
+    expect((await measure(pageWith(css, body))).of('content-hidden-at-rest')).toEqual([]);
+  }, 60_000);
+
+  test('a file both tiers read reports the trap once', async () => {
+    const { file, dir } = tmpPage(pageWith('html.js .reveal { opacity: 0; } .reveal.in { opacity: 1; }', REVEAL));
+    try {
+      expect((await lint([file], { cwd: dir, render: true, engine })).findings.filter((f) => f.rule === 'content-hidden-at-rest').map((f) => f.source)).toEqual(['static']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
 describe('design-lint render: the pure parts', () => {
   test('lineOf finds the element by tag, class and opening text; falls back to the tag, then line 1', () => {
     const src = '<main>\n<p class="lede">First words here</p>\n<p class="lede">Second words here</p>\n<button class="button">Go</button>\n</main>';
