@@ -553,4 +553,56 @@ describe('codex-freeze-hook end-to-end', () => {
       expect(scriptVerdict, `check-freeze.sh: ${label}`).toBe(expected);
     }
   });
+  test('session-scoped freeze isolates sessions on Codex apply_patch', () => {
+    const r = spawnSync('bash', [FREEZE_STATE, '--session', 'sess-a', 'set', allowedDir], {
+      env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: stateDir },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('FREEZE_SESSION=sess-a');
+
+    const blockedPatch = `*** Begin Patch\n*** Update File: ${path.join(outsideDir, 'x.ts')}\n@@\n-a\n+b\n*** End Patch`;
+    const fromA = codexFreezeDecision(JSON.stringify({
+      ...patchPayload(blockedPatch),
+      session_id: 'sess-a',
+    }), { stateRoot: stateDir, env: { ...process.env, HOME: dir } });
+    expect(fromA?.hookSpecificOutput.permissionDecision).toBe('deny');
+
+    const fromB = codexFreezeDecision(JSON.stringify({
+      ...patchPayload(blockedPatch),
+      session_id: 'sess-b',
+    }), { stateRoot: stateDir, env: { ...process.env, HOME: dir } });
+    expect(fromB).toBeNull();
+  });
+
+  test('legacy freeze-dir.txt with gstack-freeze-session-v1 line skips other sessions', () => {
+    fs.writeFileSync(
+      path.join(stateDir, 'freeze-dir.txt'),
+      `${allowedDir}\ngstack-freeze-v1:${'a'.repeat(32)}\ngstack-freeze-session-v1:sess-owner\n`,
+    );
+    const blockedPatch = `*** Begin Patch\n*** Update File: ${path.join(outsideDir, 'x.ts')}\n@@\n-a\n+b\n*** End Patch`;
+    const other = codexFreezeDecision(JSON.stringify({
+      ...patchPayload(blockedPatch),
+      session_id: 'sess-other',
+    }), { stateRoot: stateDir, env: { ...process.env, HOME: dir } });
+    expect(other).toBeNull();
+
+    const owner = codexFreezeDecision(JSON.stringify({
+      ...patchPayload(blockedPatch),
+      session_id: 'sess-owner',
+    }), { stateRoot: stateDir, env: { ...process.env, HOME: dir } });
+    expect(owner?.hookSpecificOutput.permissionDecision).toBe('deny');
+  });
+
+  test('session-scoped freeze-state.sh rejects unsafe session ids', () => {
+    const r = spawnSync('bash', [FREEZE_STATE, '--session', '../evil', 'set', allowedDir], {
+      env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: stateDir },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('invalid session id');
+  });
+
 });

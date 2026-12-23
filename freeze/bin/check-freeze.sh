@@ -64,8 +64,45 @@ if ! command -v gstack_hook_state_root >/dev/null 2>&1 || ! command -v gstack_ho
 fi
 STATE_DIR="$(gstack_hook_state_root; printf x)"; STATE_DIR="${STATE_DIR%x}"
 FREEZE_FILE="$STATE_DIR/freeze-dir.txt"
+FREEZE_SESSIONS_DIR="$STATE_DIR/freeze-sessions"
 
-# If no freeze file exists, allow everything (not yet configured)
+# Fast exit when neither a legacy freeze file nor any session-scoped freeze exists.
+if [ ! -f "$FREEZE_FILE" ] && { [ ! -d "$FREEZE_SESSIONS_DIR" ] || [ -z "$(ls -A "$FREEZE_SESSIONS_DIR" 2>/dev/null)" ]; }; then
+  _FREEZE_DECIDED=1
+  echo '{}'
+  exit 0
+fi
+
+# Extract optional session_id so session-scoped boundaries only affect the session that set them.
+FREEZE_SESSION_ID=""
+if [ -n "$INPUT" ]; then
+  FREEZE_SESSION_ID=$(python3 -c 'import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+    sid = d.get("session_id") if isinstance(d, dict) else None
+    if isinstance(sid, str):
+        print(sid.strip(), end="")
+except Exception:
+    pass
+' <<< "$INPUT" 2>/dev/null || true)
+fi
+
+case "$FREEZE_SESSION_ID" in
+  ""|.|..|*[!A-Za-z0-9._-]*) FREEZE_SAFE_SESSION_ID="" ;;
+  *)
+    if [ "${#FREEZE_SESSION_ID}" -le 128 ]; then
+      FREEZE_SAFE_SESSION_ID="$FREEZE_SESSION_ID"
+    else
+      FREEZE_SAFE_SESSION_ID=""
+    fi
+    ;;
+esac
+
+if [ -n "$FREEZE_SAFE_SESSION_ID" ] && [ -f "$FREEZE_SESSIONS_DIR/$FREEZE_SAFE_SESSION_ID.txt" ]; then
+  FREEZE_FILE="$FREEZE_SESSIONS_DIR/$FREEZE_SAFE_SESSION_ID.txt"
+fi
+
+# If no matching freeze file exists for this session, allow everything.
 if [ ! -f "$FREEZE_FILE" ]; then
   _FREEZE_DECIDED=1
   echo '{}'
@@ -75,10 +112,21 @@ fi
 {
   IFS= read -r FREEZE_DIR || true
   IFS= read -r FREEZE_OWNER_LINE || true
+  IFS= read -r FREEZE_SESSION_LINE || true
 } < "$FREEZE_FILE"
 case "$FREEZE_OWNER_LINE" in
   gstack-freeze-v1:*) ;;
   *) FREEZE_DIR=$(printf '%s\n' "$FREEZE_DIR" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//') ;;
+esac
+case "$FREEZE_SESSION_LINE" in
+  gstack-freeze-session-v1:*)
+    _RECORDED_SESSION="${FREEZE_SESSION_LINE#gstack-freeze-session-v1:}"
+    if [ -n "$_RECORDED_SESSION" ] && [ -n "$FREEZE_SESSION_ID" ] && [ "$_RECORDED_SESSION" != "$FREEZE_SESSION_ID" ]; then
+      _FREEZE_DECIDED=1
+      echo '{}'
+      exit 0
+    fi
+    ;;
 esac
 # A literal leading ~ in the state file never matches absolute tool paths
 # (tilde is not expanded from variables) — expand it here.

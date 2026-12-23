@@ -39,7 +39,7 @@ export type CodexFreezeOutput = {
 export type PatchParseResult =
   | { ok: true; paths: string[]; unlinkingPaths: string[] }
   | { ok: false; reason: string };
-export type PayloadParseResult = { ok: true; patch: string; cwd?: string } | { ok: false; reason: string } | { ignore: true };
+export type PayloadParseResult = { ok: true; patch: string; cwd?: string; sessionId?: string } | { ok: false; reason: string } | { ignore: true };
 export type TargetResolveResult = { ok: true; filePaths: string[] } | { ok: false; reason: string };
 
 export type CodexFreezeOptions = {
@@ -207,7 +207,8 @@ export function extractFreezePayload(rawInput: string): PayloadParseResult {
     if (typeof candidate === 'string') patch = candidate;
   }
   if (!patch || !patch.trim()) return { ok: false, reason: 'apply_patch payload has no patch text' };
-  return { ok: true, patch, cwd };
+  const sessionId = typeof obj.session_id === 'string' && obj.session_id.trim() ? obj.session_id.trim() : undefined;
+  return { ok: true, patch, cwd, sessionId };
 }
 
 function isWindowsDriveRooted(p: string): boolean {
@@ -287,8 +288,41 @@ type LoadedFreezeBoundary =
   | { active: true; raw: string; resolved: string; isWin: boolean }
   | { active: true; error: string };
 
-function loadFreezeBoundary(stateRoot: string, env: NodeJS.ProcessEnv, isWinHost: boolean): LoadedFreezeBoundary {
-  const freezeFile = path.join(stateRoot, 'freeze-dir.txt');
+const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+function isSafeSessionId(sessionId: string | undefined): sessionId is string {
+  return typeof sessionId === 'string' && sessionId !== '.' && sessionId !== '..' && SESSION_ID_RE.test(sessionId);
+}
+
+function selectFreezeFile(stateRoot: string, sessionId: string | undefined): string {
+  if (isSafeSessionId(sessionId)) {
+    const sessionFile = path.join(stateRoot, 'freeze-sessions', `${sessionId}.txt`);
+    try {
+      fs.lstatSync(sessionFile);
+      return sessionFile;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return sessionFile;
+    }
+  }
+  return path.join(stateRoot, 'freeze-dir.txt');
+}
+
+function extractSessionIdFast(rawInput: string): string | undefined {
+  try {
+    const parsed = JSON.parse(rawInput);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const sid = (parsed as Record<string, unknown>).session_id;
+      if (typeof sid === 'string' && sid.trim()) return sid.trim();
+    }
+  } catch {
+    // Let extractFreezePayload report JSON errors when a boundary is active.
+  }
+  return undefined;
+}
+
+function loadFreezeBoundary(stateRoot: string, env: NodeJS.ProcessEnv, isWinHost: boolean, sessionId?: string): LoadedFreezeBoundary {
+  const freezeFile = selectFreezeFile(stateRoot, sessionId);
   try {
     fs.lstatSync(freezeFile);
   } catch (err) {
@@ -308,6 +342,13 @@ function loadFreezeBoundary(stateRoot: string, env: NodeJS.ProcessEnv, isWinHost
   const ownerLine = lines[1] ?? '';
   if (!ownerLine.startsWith('gstack-freeze-v1:')) {
     freezeDir = freezeDir.trim();
+  }
+  const sessionLine = lines.find((line) => line.startsWith('gstack-freeze-session-v1:'));
+  if (sessionLine) {
+    const recordedSession = sessionLine.slice('gstack-freeze-session-v1:'.length).trim();
+    if (recordedSession && sessionId && recordedSession !== sessionId) {
+      return { active: false };
+    }
   }
   const home = envHome(env, isWinHost);
   if (freezeDir === '~') {
@@ -403,6 +444,13 @@ export function isFreezeActive(stateRoot = resolveStateRoot()): boolean {
     return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
+  }
+  const sessionsDir = path.join(stateRoot, 'freeze-sessions');
+  try {
+    return fs.readdirSync(sessionsDir).length > 0;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return false;
     return true;
   }
@@ -419,7 +467,7 @@ export function codexFreezeDecision(
   const totalBudget = opts.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
   const deadline = Date.now() + totalBudget;
 
-  const boundary = loadFreezeBoundary(stateRoot, env, isWinHost);
+  const boundary = loadFreezeBoundary(stateRoot, env, isWinHost, extractSessionIdFast(rawInput));
   if (!boundary.active) return null;
   if ('error' in boundary) return deny(boundary.error);
 
