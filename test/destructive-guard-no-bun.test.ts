@@ -3,7 +3,7 @@
  * check-careful.sh from the shell in a session with nobody to answer, else block and say how to fix it. Before this,
  * every shell command in such a session was denied, `echo test` included.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -15,8 +15,8 @@ const HOSTS = [
   { host: 'codex', rel: 'hosts/codex/hooks/codex-destructive-guard-hook' },
 ] as const;
 /** What check-careful.sh runs besides its JSON reader and git. */
-const NEEDED = ['cat', 'dirname', 'tr', 'grep', 'awk', 'sort'];
-const TOOLS = [...NEEDED, 'bash', 'sh', 'find', 'sed', 'head', 'tail', 'git', 'ps', 'uname', 'readlink', 'basename', 'sleep'];
+const NEEDED = ['cat', 'dirname', 'tr', 'grep', 'awk', 'sort', 'head'];
+const TOOLS = [...NEEDED, 'bash', 'sh', 'find', 'sed', 'tail', 'git', 'ps', 'uname', 'readlink', 'basename', 'sleep'];
 const FIX = 'To fix it, whoever runs this session can put Bun on PATH or run ./setup again, or turn this check off with gstack-config set destructive_guard off.';
 const blocked = (kind: string) => ({
   hookSpecificOutput: {
@@ -25,6 +25,9 @@ const blocked = (kind: string) => ({
     permissionDecisionReason: `[careful] Destructive-command check failed to start; could not verify this command. Blocked in this ${kind} session because the destructive-command guard is unavailable. ${FIX}`,
   },
 });
+
+// Each case starts dozens of hooks, one after another.
+setDefaultTimeout(60_000);
 
 let tmp = '';
 let noBun = '';
@@ -100,7 +103,7 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       const commands = [
         'echo test', 'npm test', 'git status', 'echo "a \\"quoted\\" \\\\ word" && printf \'é\\n\'', 'rm -rf /', 'rm -rf "$HOME"', 'sudo rm -rf /etc',
         'echo ok; rm -rf ~', 'git push --force origin main', 'dd if=/dev/zero of=/dev/sda', 'rm -rf /var/data', 'rm -rf "$UNSET/"', 'psql -c "DROP TABLE users"',
-        'psql -c "DELETE FROM users"', 'git push --force-with-lease origin feature', 'kubectl delete pod x', 'rm${IFS}-rf${IFS}/x', 'rm -rf /tmp/scratch-dir', 'echo "line1\nline2"\nrm -rf /',
+        'psql -c "DELETE FROM users"', 'git push --force-with-lease origin feature', 'kubectl delete pod x', 'rm -rf /tmp/scratch-dir', 'echo "line1\nline2"\nrm -rf /',
       ];
       const withBun = { PATH: `${path.dirname(process.execPath)}:${noBun}` };
       for (const kind of [HEADLESS, { GSTACK_SESSION_KIND: 'unattended' }, { GSTACK_SESSION_KIND: 'spawned' }]) {
@@ -110,7 +113,7 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
           expect(JSON.stringify(without)).not.toContain('failed to start');
         }
       }
-    }, 60_000);
+    });
 
     test(`${host}: an interactive session with no Bun still asks about every command, and the off switch still prints nothing`, () => {
       for (const command of ['echo test', 'rm -rf /']) {
@@ -136,7 +139,11 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
         if (missing === 'parser') continue;
         // A Bun found off PATH runs the same script, and a program that is there but does not start is no better.
         const broken = `${path.dirname(fakeBun(path.join(tmp, `broken-${missing}`, missing), 'exit 127'))}:${PATH}`;
-        for (const env of [{ PATH, HOME: bunHome }, { PATH: broken, HOME: bunHome }, { PATH: broken }]) {
+        const besideBun = path.join(tmp, `beside-${missing}`);
+        workingBun(path.join(besideBun, '.bun', 'bin', 'bun'), 'found');
+        fakeBun(path.join(besideBun, '.bun', 'bin', missing), 'exit 127');
+        const envs: Array<Record<string, string>> = [{ PATH, HOME: bunHome }, { PATH: broken, HOME: bunHome }, { PATH: broken }, { HOME: besideBun }];
+        for (const env of envs) {
           expect({ missing, out: parsed(hook(rel, payload(folders), { ...HEADLESS, ...env })) }).toEqual({ missing, out: blocked('headless') });
         }
       }
@@ -148,6 +155,10 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       for (const input of ['', ' \n', '{not json', '[]', '7', payload('echo test').slice(0, -1), `\0${payload('echo test')}`, `${payload('echo test')}\0`]) {
         expect({ input, out: parsed(hook(rel, input)) }).toEqual({ input, out: blocked('headless') });
       }
+      // The Bun hook's limit is 2 MiB, counted in bytes.
+      const sized = (bytes: number) => payload(`echo é${'a'.repeat(bytes - Buffer.byteLength(payload('echo é')))}`);
+      expect(parsed(hook(rel, sized(2 * 1024 * 1024)))).toEqual(pass);
+      expect(parsed(hook(rel, sized(2 * 1024 * 1024 + 1)))).toEqual(blocked('headless'));
     });
 
     test(`${host}: a check script that fails, stops early or prints something else never lets the command run`, () => {
@@ -199,7 +210,7 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       const running = () => pids.filter(pid => { try { process.kill(pid, 0); return true; } catch { return false; } });
       for (let i = 0; i < 50 && running().length > 0; i++) Bun.sleepSync(100);
       expect(running()).toEqual([]);
-    }, 20_000);
+    });
 
     test(`${host}: a Bun off PATH that hangs, on --version or in the hook, never outlasts that limit`, () => {
       const root = checkout('hang');
@@ -215,7 +226,7 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       expect(checked.permissionDecision).toBe('deny');
       expect(checked.permissionDecisionReason).toStartWith('[careful][HIGH] ');
       expect(timed('[ "$1" = --version ] && echo 1.4.4 && exit 0\nsleep 15')).toEqual(blocked('headless').hookSpecificOutput);
-    }, 30_000);
+    });
 
     test(`${host}: a Bun off PATH is the check's JSON reader too when there is no python3 or node`, () => {
       const root = checkout('bun-only');
@@ -317,6 +328,11 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
         expect(push('git push --force-with-lease origin feature', env).systemMessage).toContain('force-push');
         expect(push('git push origin feature', env)).toEqual(pass);
         expect(push('rm -rf /var/data', env).systemMessage).toContain('recursive delete');
+        for (const command of ['echo "a${IFS}b"; git push -f origin main', 'rm${IFS}-rf${IFS}/x']) {
+          const out = push(command, env).hookSpecificOutput;
+          expect(out.permissionDecision).toBe('deny');
+          expect(out.permissionDecisionReason).toMatch(/^\[careful\] The destructive-command check failed on this command .* Blocked in this headless session because the destructive-command guard is unavailable\.$/);
+        }
       }
       expect(used()).toContain('found');
       expect(push('git push -f origin feature', { PATH: `${onlyBun}:${noBun}` }).systemMessage).toContain('force-push');

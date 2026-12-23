@@ -94,11 +94,11 @@ Every decision is one line in `$GSTACK_STATE_ROOT/hooks/skill-route.log`: the se
 
 **When Bun is not on PATH.** The hook runs on Bun, and a CI job or container often has a shorter PATH than the terminal you ran `./setup` in. When `bun` is not on PATH, or is there but does not start, the hook:
 
-1. **Looks for another Bun:** the one `./setup` last ran with (its full path is saved in `.gstack-bun-path` in the gstack checkout), then `$BUN_INSTALL/bin`, `~/.bun/bin` and `~/.local/bin`. Each has to run before the hook uses it, so a path saved in one image and copied to another is passed over. With a Bun found, everything works as above, except force-pushes (below).
-2. **Checks the command without Bun**, in a headless, unattended or spawned session. `check-careful.sh` is a shell script that needs only python3 or node, and the answers are the same as with Bun: harmless commands run, the three catastrophic shapes are denied, and anything it would ask about runs with a warning.
+1. **Looks for another Bun:** the one `./setup` last ran with (its full path is saved in `.gstack-bun-path` in the gstack checkout), then `$BUN_INSTALL/bin`, `~/.bun/bin` and `~/.local/bin`. Each has to run before the hook uses it, so a path saved in one image and copied to another is passed over. With a Bun found, everything works as above, with two exceptions (below).
+2. **Checks the command without Bun**, in a headless, unattended or spawned session. `check-careful.sh` is a shell script that needs only python3 or node, and the answers are the same as with Bun, with the same two exceptions: harmless commands run, the three catastrophic shapes are denied, and anything it would ask about runs with a warning.
 3. **Blocks the command** when that cannot run either (no python3 or node, a script that fails or takes too long), or when a program the check needs, such as `grep` or `sort`, is missing or broken. The message says how to fix it: put Bun on PATH or run `./setup` again, or turn the check off with `gstack-config set destructive_guard off`.
 
-In both of the first two steps, a `git push --force` the check would only warn about counts as not checked, so a session with nobody to answer blocks it: the check reads the default branch from the checkout, and a CI checkout often does not have it. `git push --force-with-lease` still runs with a warning.
+In both of the first two steps, a `git push --force` the check would only warn about counts as not checked, so a session with nobody to answer blocks it: the check reads the default branch from the checkout, and a CI checkout often does not have it. `git push --force-with-lease` still runs with a warning. A command that hides what it does (`${IFS}`, or base64 piped to a shell) is blocked there too.
 
 An interactive session with no Bun anywhere asks about every command (on Codex, blocks it and tells the model to ask you).
 

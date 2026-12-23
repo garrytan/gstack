@@ -55,9 +55,10 @@ gstack_guard_bun_starts() {
 
 # gstack_guard_tools_work — the programs check-careful.sh runs all work. When
 # one is missing or broken its pattern checks match nothing, which reads as
-# "safe", so the command would not be checked, with or without Bun.
+# "safe", so the command would not be checked, with or without Bun. find is left
+# out: the script only looks for a project's own warning patterns with it.
 gstack_guard_tools_work() {
-  gstack_guard_timed 2 "${BASH:-bash}" -c 'printf "b\nA\nb\n" | cat | tr b B | LC_ALL=C sort -u | grep -oE "[AB]" | awk "{ print \"x/\" \$0 }"; dirname x/y' </dev/null &&
+  gstack_guard_timed 2 "${BASH:-bash}" -c 'printf "b\nA\nb\n" | cat | head -c 9 | tr b B | LC_ALL=C sort -u | grep -oE "[AB]" | awk "{ print \"x/\" \$0 }"; dirname x/y' </dev/null &&
     [ "$_gstack_guard_out" = $'x/A\nx/B\nx' ]
 }
 
@@ -71,12 +72,11 @@ gstack_guard_tools_work() {
 # that does not start may be on PATH. Its folder is written out in full and left
 # off when it holds a colon, since PATH would read an empty or cut-off entry as
 # a folder of that project.
-# From here on a plain force-push counts as not checked (GSTACK_GUARD_RECOVERY
-# in careful/bin/check-careful.sh).
+# From here on a plain force-push, and a command the script stops reading early,
+# count as not checked (GSTACK_GUARD_RECOVERY in careful/bin/check-careful.sh).
 gstack_guard_find_bun() {
   _gstack_guard_bun=""
   export GSTACK_GUARD_RECOVERY=1
-  gstack_guard_tools_work || return 1
   # shellcheck source=bin/gstack-bun-version.sh
   . "$1/bin/gstack-bun-version.sh" 2>/dev/null || return 1
   local _gf_saved="" _gf_bun _gf_dir
@@ -91,7 +91,8 @@ gstack_guard_find_bun() {
         _gstack_guard_bun="$_gf_bun"
         _gf_dir="$(CDPATH="" cd -- "${_gf_bun%/*}/" >/dev/null 2>&1 && pwd -P)" || _gf_dir=""
         case "$_gf_dir" in *:*) ;; /*) PATH="$_gf_dir:$PATH"; export PATH ;; esac
-        return 0 ;;
+        gstack_guard_tools_work
+        return ;;
     esac
   done
   return 1
@@ -109,17 +110,20 @@ gstack_guard_find_bun() {
 # this does not recognize.
 gstack_guard_shell_check() {
   local _gc_check="$1/careful/bin/check-careful.sh" _gc_kind="$2" _gc_host="$3"
-  local _gc_in="" _gc_out _gc_rc=0 _gc_reason _gc_rest
+  local _gc_out _gc_reason _gc_rest
   local _gc_pre='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"'
   local _gc_mid='","permissionDecisionReason":"' _gc_end='"}}'
   local _gc_esc='\\["/bfnrt]' _gc_uni='\\u[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]'
   [ -f "$_gc_check" ] && [ -r "$_gc_check" ] || return 1
   gstack_guard_tools_work || return 1
   [ "$_gc_host" != codex ] || export GSTACK_HOOK_HOST=codex
-  IFS= read -r -d '' -t 2 _gc_in || _gc_rc=$?
-  [ "$_gc_rc" -eq 1 ] && (LC_ALL=C; [ "${#_gc_in}" -le 2097152 ]) || return 1
-  case "${_gc_in#"${_gc_in%%[![:space:]]*}"}" in "{"*) ;; *) return 1 ;; esac
-  gstack_guard_timed 6 "${BASH:-bash}" "$_gc_check" < <(printf '%s' "$_gc_in") || return 1
+  # Bash drops NUL bytes, so tr turns each into a byte JSON does not allow.
+  # shellcheck disable=SC2016
+  gstack_guard_timed 6 "${BASH:-bash}" -c '
+    in="$(head -c 2097153 | LC_ALL=C tr "\000" "\001"; printf x)"; in="${in%x}"
+    (LC_ALL=C; [ "${#in}" -le 2097152 ]) || exit 1
+    object="^[[:space:]]*[{]"; [[ $in =~ $object ]] || exit 1
+    printf "%s" "$in" | "${BASH:-bash}" "$1"' bash "$_gc_check" || return 1
   _gc_out="${_gstack_guard_out%$'\r'}"
   case "$_gc_out" in
     *$'\n'*) return 1 ;;
