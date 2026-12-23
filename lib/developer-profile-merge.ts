@@ -5,17 +5,17 @@
  *
  * Prints the merged profile and exits 0, or names the reason on stderr and
  * exits 1 when it cannot merge without choosing for the person. A base that is
- * missing or does not parse counts as empty, so nothing reads as removed. So
- * does the base when one side holds none of its logged sessions (or, when it
- * had none, none of its declared preferences or none of its backfilled
- * sessions): that side's file was lost and recreated as a stub, not edited,
- * and what the other side holds stays.
+ * missing or does not parse counts as empty, so nothing reads as removed.
+ * Only sessions can be removed: no command deletes a field or a declared
+ * preference, so one that is missing from a side (a profile lost and recreated
+ * as a stub) is unchanged there.
  *
  * - sessions[]: every row either side added, rows a side removed stay removed,
  *   the same row once, oldest first (readers take the last row as the latest).
+ *   A side that holds none of the base's rows lost them, so they are kept.
  * - signals_accumulated, resources_shown, topics: rebuilt from those rows.
  * - declared: per dimension; when both sides changed one, the side with the
- *   newer declared_at. No command removes one, so a missing one is unchanged.
+ *   newer declared_at.
  * - inferred, gap, derived_at: one machine's --derive output, so one side's
  *   whole block (the newer derived_at), with gap recomputed against the merged
  *   declared values.
@@ -49,6 +49,13 @@ function canonical(v: Json | undefined): string {
   return JSON.stringify(v) ?? 'undefined';
 }
 const same = (a: Json | undefined, b: Json | undefined): boolean => canonical(a) === canonical(b);
+
+/** A side with the fields it lacks taken from the base. */
+function complete(base: Obj, side: Obj): Obj {
+  const out: Obj = { ...base, ...side };
+  for (const key of Object.keys(side)) if (isObj(base[key]) && isObj(side[key])) out[key] = complete(base[key], side[key]);
+  return out;
+}
 
 function mergeKeys(base: Obj, ours: Obj, theirs: Obj, conflict: (key: string) => Json | undefined): Obj {
   const out: Obj = {};
@@ -113,16 +120,17 @@ function recomputeGap(profile: Obj): void {
 }
 
 /**
- * What a surviving profile still holds: logged sessions, declared preferences,
- * backfilled sessions. A session is known by its time, so correcting its text
- * is an edit. Logged sessions decide when the base has any, since --reconcile
- * and /plan-tune can write the other two into a recreated profile again.
+ * Whether a side lost the base's sessions instead of removing some. A session is
+ * known by its time, so correcting its text is an edit. Logged rows decide when
+ * the base has any: --reconcile writes backfilled ones into a recreated profile.
  */
-function traceKinds(p: Obj): Array<Set<string>> {
-  const rows = (backfilled: boolean) => new Set(list(p.sessions)
+function lostSessions(base: Json[], side: Json[]): boolean {
+  const ids = (rows: Json[], backfilled: boolean) => rows
     .filter((row) => (isObj(row) && !!row.backfilled) === backfilled)
-    .map((row) => canonical((isObj(row) && (row.ts || row.date)) || row)));
-  return [rows(false), new Set(Object.keys(obj(p.declared))), rows(true)];
+    .map((row) => canonical((isObj(row) && (row.ts || row.date)) || row));
+  const backfilled = ids(base, false).length === 0;
+  const held = new Set(ids(side, backfilled));
+  return !ids(base, backfilled).some((id) => held.has(id));
 }
 
 export function mergeDeveloperProfiles(base: Obj, ours: Obj, theirs: Obj): Obj {
@@ -130,22 +138,19 @@ export function mergeDeveloperProfiles(base: Obj, ours: Obj, theirs: Obj): Obj {
     if ((side.schema_version ?? SCHEMA_VERSION) !== SCHEMA_VERSION) throw new ProfileMergeError(`schema_version ${canonical(side.schema_version)} is newer than this gstack`);
     if (side.sessions !== undefined && !Array.isArray(side.sessions)) throw new ProfileMergeError('"sessions" is not a list');
   }
-  const traces = traceKinds(base);
-  const lost = (p: Obj, kind: number): boolean => traces[kind]!.size > 0 && ![...traceKinds(p)[kind]!].some((id) => traces[kind]!.has(id));
-  const recreated = (p: Obj): boolean => (traces[0]!.size > 0 ? lost(p, 0) : lost(p, 1) || lost(p, 2));
-  if (recreated(ours) || recreated(theirs)) base = {};
-
+  const [local, remote] = [ours, theirs];
+  [ours, theirs] = [complete(base, ours), complete(base, theirs)];
   const special = new Set([...DERIVED, ...REBUILT, 'declared']);
   const rest = (p: Obj): Obj => Object.fromEntries(Object.entries(p).filter(([key]) => !special.has(key)));
   const block = (p: Obj): Obj => Object.fromEntries(DERIVED.filter((key) => p[key] !== undefined).map((key) => [key, p[key]!]));
 
   const declaredLast = obj((newer(ours.declared_at, theirs.declared_at) ? ours : theirs).declared);
-  const dims = (p: Obj): Obj => ({ ...obj(base.declared), ...obj(p.declared) });
-  const declared = mergeKeys(dims(base), dims(ours), dims(theirs), (key) => declaredLast[key]);
-  const [bd, od, td] = [block(base), block(ours), block(theirs)];
-  const derived = same(od, bd) ? td : same(td, bd) || newer(ours.derived_at, theirs.derived_at) ? od : td;
+  const declared = mergeKeys(obj(base.declared), obj(ours.declared), obj(theirs.declared), (key) => declaredLast[key]);
+  const [bd, od, td] = [base, local, remote].map((p) => block(p.derived_at === undefined && base.derived_at !== undefined ? base : p)) as [Obj, Obj, Obj];
+  const derived = same(od, bd) ? td : same(td, bd) || newer(od.derived_at, td.derived_at) ? od : td;
 
-  const sessions = mergeSessions(list(base.sessions), list(ours.sessions), list(theirs.sessions));
+  const [bs, os, ts] = [base, local, remote].map((p) => list(p.sessions)) as [Json[], Json[], Json[]];
+  const sessions = mergeSessions(lostSessions(bs, os) || lostSessions(bs, ts) ? [] : bs, os, ts);
   const signals: { [key: string]: number } = {};
   const resources = new Set([...list(theirs.resources_shown), ...list(ours.resources_shown)]);
   const topics = new Set([...list(theirs.topics), ...list(ours.topics)]);

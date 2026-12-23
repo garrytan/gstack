@@ -53,6 +53,23 @@ describe('mergeDeveloperProfiles (#3763)', () => {
     expect(days(merge({ ...set, sessions: [filled] }, relogged, { ...set, sessions: [filled, row(3)] }))).toEqual([1, 3, 7]);
   });
 
+  test('a backfilled row an earlier merge replaced does not undo a preference only one machine changed', () => {
+    const prefs = (autonomy: number, risk_tolerance: number, day: number) => ({ identity: { a: 1 }, declared: { autonomy, risk_tolerance }, declared_at: row(day).date });
+    const base = { ...prefs(0.5, 0.5, 1), sessions: [{ ...row(1), mode: 'unknown', backfilled: true }] };
+    const merged = { ...prefs(0.9, 0.5, 2), identity: { a: 2 }, sessions: [row(1)] };
+    const other = { ...prefs(0.5, 0.1, 3), sessions: base.sessions };
+    for (const m of [merge(base, merged, other), merge(base, other, merged)]) {
+      expect(m).toEqual({ ...prefs(0.9, 0.1, 3), identity: { a: 2 }, sessions: [row(1)], signals_accumulated: {}, resources_shown: [], topics: [] });
+    }
+  });
+
+  test('a recreated stub does not replace the other machine\'s derived values', () => {
+    const derived = { inferred: { values: { autonomy: 0.7 } }, gap: {}, derived_at: '2026-12-03T00:00:00Z' };
+    const base = { sessions: [row(1)], ...derived };
+    const stub = { sessions: [], inferred: { values: { autonomy: 0.5 } }, gap: {} };
+    for (const m of [merge(base, stub, base), merge(base, base, stub)]) expect(m).toMatchObject(base);
+  });
+
   test('correcting the only earlier session replaces it, once', () => {
     const base = { sessions: [row(1, { assignment: 'tyop', signals: ['a'] })] };
     const ours = { sessions: [row(1, { assignment: 'typo', signals: ['a'] }), row(2, { signals: ['a'] })] };
