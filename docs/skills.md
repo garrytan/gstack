@@ -13,6 +13,7 @@ The remaining 52 specialized skills stay in the repository and are grouped into 
 - **Replace single-skill includes:** `./setup --include codex,retro`.
 - **Add single skills without replacing saved packs/includes:** `./setup --add-include digital-twin` (supports `--host claude` and `--host codex`).
 - **One-shot override:** `GSTACK_SKILL_PACKS=design ./setup` (does not overwrite saved config).
+- **Upgrading:** an install from before packs keeps the skills it has, and an upgrade names any skill it removes ([details](install.md#what-an-upgrade-keeps)).
 - **Saved config:** `./setup --pack ...` persists `skill_packs` (and `--include` persists `skill_includes`) in `bin/gstack-config`, and `bin/gstack-relink` respects both. Downgrading a pack cleanly prunes gstack-owned symlinks while leaving user-owned skills untouched.
 
 ## Skills by tier

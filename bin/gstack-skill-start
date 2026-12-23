@@ -623,6 +623,14 @@ if [ -n "$_UPD" ]; then
 The update-check output above applies. If it shows \`UPGRADE_AVAILABLE <old> <new>\`: read \`$_ROOT_DIR/gstack-upgrade/SKILL.md\` and follow the "Inline upgrade flow" (auto-upgrade if configured, otherwise AskUserQuestion with 4 options, write snooze state if declined). If it shows \`JUST_UPGRADED <from> <to>\`: print "Running gstack v{to} (just updated!)". If \`SPAWNED_SESSION\` is true, skip feature discovery. After upgrade prompts, continue the workflow.
 EOI
 fi
+# Skills an upgrade removed (bin/gstack-skill-upgrade.sh). The rename claims
+# the notice, so one session passes it on and no later one repeats it.
+if [ "$_SESSION_KIND" = "interactive" ] && [ "$_SS_LAB_ACTIVE" -eq 0 ] && [ -f "$_GH/skills-removed-notice" ] \
+  && mv "$_GH/skills-removed-notice" "$_GH/.skills-removed-told" 2>/dev/null; then
+  _emit_block skills-removed <<EOI
+Tell the user this once, as written, then continue with their task: $(cat "$_GH/.skills-removed-told")
+EOI
+fi
 # Feature discovery (one prompt per session, marker-gated). These are
 # machine-local UX acknowledgements, so keep them in GSTACK_HOME rather than
 # beside an install path that may resolve through a project-local symlink.
