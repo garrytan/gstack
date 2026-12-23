@@ -4905,7 +4905,7 @@ create_cursor_runtime_root() {
 }
 
 # Plant runtime assets into the repo-local generated skill dir so in-repo
-# GSTACK_ROOT (preamble prefers $_ROOT/.cursor/skills/gstack) has bin/.
+# GSTACK_ROOT (the preamble uses $_ROOT/.cursor/skills/gstack without a global install) has bin/.
 # NEVER wipe this directory — it holds the generated SKILL.md files.
 create_cursor_sidecar() {
   local repo_root="$1"

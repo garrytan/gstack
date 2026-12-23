@@ -671,9 +671,8 @@ export type Route = { route: 'first' | 'repeat'; reason: string };
 
 /**
  * What review a head of the PR gets when carry can't keep its receipt (the PR's own lines changed; a head that only
- * merges in the base keeps it). Before any full round: the first review, as today. Below the cap: a fresh full review
- * of this head, the PR's last before merge. At the cap: one read-only full review of the final head, with no fix round,
- * whose blocker goes to the lane's Captain as a decision.
+ * merges in the base keeps it). Before any full round: the first review, as today. After that: a fresh full review
+ * of this head, however many rounds the PR had.
  * A scoped re-check is advice only and never stands in (GST-2673).
  */
 export function reviewRoute(h: Pick<PrReviewHistory, 'full'>): Route {
