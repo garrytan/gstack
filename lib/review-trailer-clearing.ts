@@ -20,7 +20,7 @@ import {
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { parseFixTrailers, rowTime } from './review-scope';
-import { readRuledNotes, traceFinding, type RuledNote } from './ruled-notes';
+import { readRuledNotes, stillRules, traceFinding, type RuledNote } from './ruled-notes';
 import { isSecurityFinding, SECURITY_CATEGORIES } from './security-findings';
 import { resolveStateRoot } from './state-root';
 
@@ -178,7 +178,7 @@ const parseFindingToken = (v: unknown): string | null => {
 
 const loadLiveRulings = (repoRoot: string, head: string): readonly RuledNote[] => {
   try {
-    return readRuledNotes(repoRoot).filter(n => SHA.test(n.head) && ancestor(repoRoot, n.head, head));
+    return readRuledNotes(repoRoot).filter(n => SHA.test(n.head) && stillRules(n, head) && ancestor(repoRoot, n.head, head));
   } catch {
     return [];
   }

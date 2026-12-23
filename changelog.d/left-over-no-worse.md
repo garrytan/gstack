@@ -1,0 +1,2 @@
+### Added
+- A fix can ship with a serious problem it leaves behind when the problem is no worse than before: `gstack-approvals rule --left-over`. gstack runs a named test on the base branch and on the exact commit, and refuses if anything that passed before now fails. It also needs an owner, a date, a sentence in the release notes, and a reader who neither wrote the change nor owns the fix. The finding stays listed as open with its owner and date, and it blocks again after another commit or once the date passes.

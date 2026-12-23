@@ -33,7 +33,7 @@ export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
 import { claimsOpenCritical, findingClosureAt, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type FindingClosure, type FindingClosureInput, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
-import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
+import { fingerprintAliases, isGstackActor, lapsedLeftOver, readRuledNotes, shiftedFinding, stillRules, type RuledNote } from './ruled-notes';
 import { bodyWithoutLiftedHolds, holdId, liftedHolds, liftHint, REJECTION_RUN, rejectionHoldId, withoutLiftedHold, type LiftedHolds } from './owner-hold-lift';
 import { isTypedStop } from './review-stop-policy';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -499,7 +499,7 @@ function isFindingClosed(cwd: string, head: string, finding: string, ruled: read
   if (!gateIds?.has(finding)) {
     const fpMatch = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(finding);
     for (const n of ruled) {
-      if (!isAncestor(cwd, n.head, head)) continue;
+      if (!stillRules(n, head) || !isAncestor(cwd, n.head, head)) continue;
       if (n.finding === finding) return true;
       if (fpMatch && n.finding.startsWith(`${fpMatch[1]}:`) && n.finding.endsWith(`:${fpMatch[2]}`) && shiftedFinding(cwd, n.finding, n.head, head) === finding) {
         return true;
@@ -4261,7 +4261,7 @@ function closureAt(
   let ruled: readonly RuledNote[] | undefined, gated: readonly GateDisposition[] | undefined;
   const getRuled = () => (ruled ??= readable.flatMap(b => readRuledNotes(cwd, env, b)));
   const getGated = () => (gated ??= readable.flatMap(b => readGateDispositions(cwd, env, b)));
-  return findingClosureAt(cwd, env, {
+  const { open, answered } = findingClosureAt(cwd, env, {
     reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex'), carried: l.branch !== summary.branch })), stateRoot: resolveStateRoot(env),
     ...(opts.claimed ? { claimed: opts.claimed } : {}), onTested: opts.onTested, branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
     unlogged: [...unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut), env).rows, ...rowsFromOtherMachines(summary.shown_findings ?? [], lineage.map(l => l.file))],
@@ -4270,11 +4270,12 @@ function closureAt(
       return isFindingClosed(cwd, head, finding, getRuled(), getGated(), gateIds);
     },
   });
+  return { open: open.map(f => { const lapsed = lapsedLeftOver(getRuled(), head, f.finding); return lapsed ? { ...f, lapsed } : f; }), answered };
 }
 
 export function unprovenFindingsReason(findings: readonly UnprovenFinding[], head: string): string {
   const gated = findings.filter(f => f.gate).map(f => f.finding), rest = findings.filter(f => !f.gate).map(f => f.finding);
-  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that nothing has closed at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none${rest.length ? `: record a test that fails on the code it was raised on and passes here (${rest.slice(0, 3).map(f => `gstack-review-log --fixed '${f}' --test <test file>`).join('; ')}), or have its owner accept the risk (gstack-approvals rule)` : ''}${gated.length ? `; only its owner's gstack-approvals gate closes a gate finding (${gated.join(', ')})` : ''} (docs/review-policy.md#what-closes-a-finding)`;
+  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that nothing has closed at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none${rest.length ? `: record a test that fails on the code it was raised on and passes here (${rest.slice(0, 3).map(f => `gstack-review-log --fixed '${f}' --test <test file>`).join('; ')}), or have its owner accept the risk (gstack-approvals rule)` : ''}${gated.length ? `; only its owner's gstack-approvals gate closes a gate finding (${gated.join(', ')})` : ''}${findings.map(f => f.lapsed ? `; ${f.lapsed}` : '').join('')} (docs/review-policy.md#what-closes-a-finding)`;
 }
 
 /** Why gstack-review-log refuses these findings' verified_closed: no saved reviewer reply answers them for HEAD's code. Undefined when every one has an answer. */
@@ -4652,7 +4653,7 @@ function capStopAt(
       }
     }
     if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
-      const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head));
+      const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => stillRules(n, head) && isAncestor(cwd, n.head, head));
       const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head
         && (current.review_loop?.blocking_found ?? 0) === 0 && current.run !== stopAtHead.run;
       if (!hasRuled && !hasCleanReceiptAtHead && (!summary || !summary.evidence.valid || summary.evidence.head.toLowerCase() !== head)) {

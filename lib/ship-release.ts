@@ -24,7 +24,7 @@ import { mechanicalPaths, writeMechanicalRecord } from './ship-mechanical';
 import { uidSidecars } from './ship-sidecar';
 import type { MechanicalConstant } from './ship-policy-mechanical';
 import { forbidSpecs } from './review-fetch';
-import { readRuledNotes, repoRuledNotes, ruledEditLine, ruledEdits, ruledNoteText, type RuledNote } from './ruled-notes';
+import { readRuledNotes, repoRuledNotes, ruledEditLine, ruledEdits, ruledNoteText, stillRules, type RuledNote } from './ruled-notes';
 import { dispositionedOn, gateDispositionText, readGateDispositions } from './gate-dispositions';
 import { parseReceiptDocs, type ReceiptDocs } from './ship-receipt-docs';
 import { redactFindingSpans } from './redact-engine';
@@ -363,7 +363,7 @@ function route(cwd: string, base: string, reviewed: string, reviewedBase: Review
     by.behavior.push(...packetBody.over);
     for (const k of ['context', 'tests', 'bounded'] as const) by[k] = by[k].filter(p => !packetBody.over.includes(p));
   }
-  const notes = repoRuledNotes(readRuledNotes(cwd), cwd);
+  const notes = repoRuledNotes(readRuledNotes(cwd).filter(n => stillRules(n, git(cwd, ['rev-parse', 'HEAD']).stdout.trim())), cwd);
   printRulings(cwd, r, notes);
   const edits = notes.filter(n => n.finding.startsWith('edit:'));
   const { ruled, refused: refusedEdits } = ruledEdits(cwd, [...by.behavior, ...by.docs], now, edits);
