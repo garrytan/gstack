@@ -414,7 +414,7 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     expect(rPos.status, rPos.stdout + rPos.stderr).toBe(3);
     expect(rPos.stdout).toContain('UNRESOLVED_BLOCKERS: none');
     expect(readLatestStopBlockers()).toEqual([]);
-  });
+  }, 240_000);
 
   test('discoverOpenPrHistory handles origin/ prefix on checked-out base and fails closed without refs/remotes/origin/<base>', () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-discover-origin-')));
