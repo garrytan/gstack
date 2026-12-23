@@ -234,12 +234,16 @@ function supersededAcrossLedgers(
   for (let i = 0; i < entries.length; i++) {
     if (i === selfIdx) continue;
     const other = entries[i]!;
-    const isLaterPass = other.passNum > self.passNum;
+    // A folder with a wrong number doesn't say which answer came later, so the time has to.
+    const byTime = [self, other].some(e => e.dirName.replace('-voices', '') !== `p${e.passNum}`);
+    const isRerun = byTime && targetIsOutside && other.passNum === self.passNum && other.dirName.endsWith('-voices');
+    const isLaterPass = other.passNum > self.passNum || isRerun;
     const isSamePassSibling = allowSamePass && other.passNum === self.passNum && other.dirName !== self.dirName && Number.isFinite(targetAt);
     if (!isLaterPass && !isSamePassSibling) continue;
-    const allowEqualAt = self.dirName === `p${self.passNum}` && other.dirName === `p${self.passNum}-voices`;
+    const allowEqualAt = !self.dirName.endsWith('-voices') && other.dirName.endsWith('-voices');
     for (let epIdx = 0; epIdx < other.classified.episodes.length; epIdx++) {
       const ep = other.classified.episodes[epIdx]!;
+      if (byTime && isLaterPass && !(Date.parse(String(other.events[ep.at]?.at)) > targetAt)) continue;
       const laterRetriedSlice = isLaterPass && targetIsOutside && !ep.quarantined && ep.mismatched === 0 && !ep.blockedValid && !ep.cancelValid
         && (ep.refusalRetried || (ep.unavailable && ep.retriedClean));
       if (!ep.clean && !laterRetriedSlice) continue;
@@ -497,10 +501,11 @@ export function evaluateReviewRun(input: RunInput) {
       seenFiles.set(canonical, dirName);
       const passNum = Number(n);
       const events = readLedger(file);
-      const row = passes.find(r => r.pass === passNum)
-        ?? passes.findLast(r => events.some(e => e.event === 'output' && parseTreeSha(e.tree) === parseTreeSha(r.review_binding?.start_wtree)));
+      const sameTree = passes.filter(r => events.some(e => (e.event === 'rendered' || e.event === 'output') && parseTreeSha(e.tree) === parseTreeSha(r.review_binding?.start_wtree)));
+      const sameNumber = passes.find(r => r.pass === passNum);
+      const row = sameTree.find(r => r === sameNumber) ?? (dirName.endsWith('-voices') || !sameNumber ? sameTree.at(-1) : undefined) ?? sameNumber;
       if (!row) return { refusal: ambiguous };
-      entries.push({ passNum, dirName, rowTree: row.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
+      entries.push({ passNum: row.pass ?? passNum, dirName, rowTree: row.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
     }
     for (let i = 0; i < entries.length; i++) {
       const { rowTree, events, classified } = entries[i]!;

@@ -251,7 +251,7 @@ export const isMachineWrittenStopReason = (reason: string | undefined): boolean 
 
 const REFUSAL_DETAIL_RE = /(\bhosted PR history (?:check failed|unavailable)|\bapproval store unreadable or malformed)(?:: | \()[^\n]*$/i;
 /** The reason inside the line a refusal is printed as; the ledger records the refusal under either form. */
-const printedReason = (reason: string): string =>
+export const printedReason = (reason: string): string =>
   reason.trim().replace(/^(?:PR_ROUND_CAP|REVIEW_STOPPED|AMBIGUOUS_REVIEW_START): branch=\S+ rounds=\S+(?: unconsumed_starts=\d+)?(?: head=\S+ tree=\S+ wtree=\S+ dirty=\S+)? \((.*)\)$/i, "$1").trim();
 
 /**

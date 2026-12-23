@@ -264,6 +264,7 @@ export interface BranchLedgerFileBase {
   external_prior_full?: number;
   external_prior_stop_locked?: true;
   external_prior_hard_stop_locked?: boolean;
+  lifted_stops?: unknown[];
 }
 
 export interface LedgerLockOptions {
@@ -401,6 +402,7 @@ export function readLedgerFileJson<T extends BranchLedgerFileBase>(
     ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
     ...(parsed.external_prior_stop_locked === true ? { external_prior_stop_locked: true } : {}),
     ...(typeof parsed.external_prior_hard_stop_locked === 'boolean' ? { external_prior_hard_stop_locked: parsed.external_prior_hard_stop_locked } : {}),
+    ...(Array.isArray(parsed.lifted_stops) && parsed.lifted_stops.length > 0 ? { lifted_stops: parsed.lifted_stops } : {}),
   } as unknown as T;
 }
 
@@ -1357,19 +1359,26 @@ export function discoverOpenPrHistory(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; tree?: string; round_kind?: 'full' | 'scoped'; read_only?: boolean }[];
     localStops?: readonly LocalStopMatchLike[];
+    /** Read every pull request of this branch that wasn't merged, and return a hostedError instead of null when that failed. */
+    allOf?: string;
+    /** Ask origin, whatever repository gh acts on. */
+    fromOrigin?: boolean;
   } = {},
 ): DiscoveredHostedPrHistory | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const unread = (why: string): DiscoveredHostedPrHistory | null => opts.allOf
+    ? { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: null, hasStopLock: false, hostedError: why } : null;
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
-  if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted) return null;
-  if (detectGitHost(cwd).host !== 'github') return null;
+  if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted) return unread('origin is not a GitHub repository gstack can read');
+  const host = detectGitHost(cwd);
+  if (host.host !== 'github') return unread('origin is not a GitHub repository gstack can read');
   const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const branch = String(br.stdout ?? '').trim();
   const rawBase = base.trim();
   const hadOrigin = rawBase.startsWith('origin/');
   const bareBase = hadOrigin ? rawBase.slice('origin/'.length) : rawBase;
-  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === bareBase) return null;
+  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === bareBase || (opts.allOf && branch !== opts.allOf)) return unread('check out the stopped branch first');
   if (isOfflineEnv(env)) {
     return {
       priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0,
@@ -1377,9 +1386,11 @@ export function discoverOpenPrHistory(
     };
   }
 
+  const pinned = opts.fromOrigin ? ['--repo', String(host.repoPath)] : [];
+  const ghEnv = opts.fromOrigin ? { ...gitEnv, GH_HOST: host.sshHost ?? host.hostname } : gitEnv;
   const pr = ghSpawnSync(
-    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '20', '--json', 'number,state,body,isCrossRepository'],
-    { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv },
+    ['pr', 'list', ...pinned, '--head', branch, '--state', 'all', '--limit', opts.allOf ? '1000' : '20', '--json', `number,state,body,isCrossRepository${opts.allOf ? ',headRepository,headRepositoryOwner' : ''}`],
+    { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: ghEnv },
   );
   if (pr.status !== 0) {
     const errText = String(pr.stderr ?? '').trim() || `gh pr list exited ${pr.status}`;
@@ -1389,8 +1400,13 @@ export function discoverOpenPrHistory(
     };
   }
   const rawOut = String(pr.stdout ?? '').trim();
-  if (!rawOut) return null;
+  if (!rawOut) return unread('gh printed nothing');
 
+  /** A pull request from origin when origin is a fork, or one whose repository gh no longer knows. */
+  const mayComeFromOrigin = (rec: Record<string, unknown>) => {
+    const owner = (rec.headRepositoryOwner as { login?: unknown } | null | undefined)?.login, name = (rec.headRepository as { name?: unknown } | null | undefined)?.name;
+    return !owner || !name || `${owner}/${name}`.toLowerCase() === String(host.repoPath).toLowerCase();
+  };
   interface PrEntry { number: number; state: string; body?: string }
   const entries: PrEntry[] = [];
   if (rawOut.startsWith('[')) {
@@ -1399,12 +1415,13 @@ export function discoverOpenPrHistory(
       if (!Array.isArray(parsed)) {
         return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: null, hasStopLock: false, hostedError: 'malformed gh pr list JSON' };
       }
+      if (opts.allOf && parsed.length >= 1000) return unread('the branch has too many to read them all');
       for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
         const rec = item as Record<string, unknown>;
         const num = typeof rec.number === 'number' && Number.isInteger(rec.number) && rec.number > 0 ? rec.number : null;
         if (num === null) continue;
-        if (rec.isCrossRepository === true) continue;
+        if (rec.isCrossRepository === true && !(opts.allOf && mayComeFromOrigin(rec))) continue;
         const st = typeof rec.state === 'string' ? rec.state.trim().toUpperCase() : 'OPEN';
         if (st === 'MERGED') continue;
         const b = typeof rec.body === 'string' ? rec.body : undefined;
@@ -1453,7 +1470,7 @@ export function discoverOpenPrHistory(
   for (const e of entries) {
     let bodyText = e.body;
     if (bodyText === undefined) {
-      const view = ghSpawnSync(['pr', 'view', String(e.number), '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
+      const view = ghSpawnSync(['pr', 'view', ...pinned, String(e.number), '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: ghEnv });
       if (view.status !== 0) {
         return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `gh pr view ${e.number} failed` };
       }
@@ -1464,7 +1481,7 @@ export function discoverOpenPrHistory(
       }
     }
     runsIntact &&= receiptRunsIntact(bodyText);
-    if (e.state === 'CLOSED' && bodyText.trim() && isHistoricalClosedBody(bodyText)) continue;
+    if (!opts.allOf && e.state === 'CLOSED' && bodyText.trim() && isHistoricalClosedBody(bodyText)) continue;
     if (primaryPrNum === null && (e.state === 'OPEN' || bodyText.trim().length > 0)) primaryPrNum = e.number;
     if (!bodyText.trim()) continue;
     bodies.push(bodyText);
