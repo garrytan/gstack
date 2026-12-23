@@ -941,7 +941,7 @@ function resolveGitRemoteUncached(cwd: string): string {
     // into a `/bin/sh -c` context, since JSON quoting does not escape `$`
     // or backticks). Mirrors the execFileSync pattern this module already
     // uses for `gbrainAvailable()` (line 762) and `gbrainPutPage()` (line 816).
-    return canonicalizeRemote(gitAnswer(cwd, ["remote", "get-url", "origin"], 2000));
+    return canonicalizeRemote(gitAnswer(cwd, ["remote", "get-url", "origin"]));
   } catch {
     REMOTE_UNKNOWN.add(cwd);
     return "";

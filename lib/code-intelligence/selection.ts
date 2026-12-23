@@ -24,7 +24,7 @@ export interface Selection {
   consents: Record<string, boolean>;
   /** Canonical origins and Git folders of repositories marked "no", so a worktree or another clone stays out too. */
   keptOut: string[];
-  /** Paths whose "no" is also in `keptOut`. An older gstack stored only the path, which says nothing once the folder is gone. */
+  /** Paths marked "no" whose repository names, if any, are in `keptOut`. An older gstack stored only the path, which says nothing once the folder is gone. */
   named: string[];
   /** Provider id → the absolute repo path it last indexed (so search finds it). */
   roots: Record<string, string>;
@@ -158,7 +158,8 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
     const consents = Object.fromEntries(Object.entries(current.consents).filter(([p]) => real(p) !== at));
     consents[resolve(repoPath)] = consented;
     const named = current.named.filter((p) => real(p) !== at);
-    if (!consented && !failed) named.push(resolve(repoPath));
+    const known = named.length < current.named.length || (!failed && (mine.length > 0 || existsSync(at)));
+    if (!consented && known) named.push(resolve(repoPath));
     return { ...current, consents, keptOut, named };
   });
   if (failed) {

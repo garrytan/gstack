@@ -359,6 +359,8 @@ exec "${Bun.which("git")}" "$@"
     const [gone, clone] = [path.join(home, "gone"), cloneOf("clone")];
     fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [gone]: false } }));
     expect(sendVerdict(clone, env)).toBe("unreadable");
+    setConsent(gone, false, env);
+    expect(sendVerdict(clone, env)).toBe("unreadable");
     const cli = (...args: string[]) => spawnSync("bun", [path.join(import.meta.dir, "..", "bin", "gstack-code-intelligence"), ...args], { env: env as Record<string, string>, encoding: "utf-8", timeout: 30_000 });
     expect(cli("index", clone).stderr).toContain(`you marked ${gone} "no", but that folder is gone`);
     setConsent(clone, true, env);
@@ -369,8 +371,16 @@ exec "${Bun.which("git")}" "$@"
     expect(sendVerdict(other, env)).toBe("ok");
     const kept = cloneOf("kept", "https://example.invalid/acme/tool.git");
     setConsent(kept, false, env);
-    fs.rmSync(kept, { recursive: true });
-    expect(sendVerdict(other, env)).toBe("ok");
+    const plain = path.join(home, "plain");
+    fs.mkdirSync(plain);
+    setConsent(plain, false, env);
+    for (const dir of [kept, plain]) {
+      fs.rmSync(dir, { recursive: true });
+      expect(sendVerdict(other, env)).toBe("ok");
+      setConsent(dir, false, env);
+      expect(sendVerdict(other, env)).toBe("ok");
+    }
+    expect(sendVerdict(cloneOf("kept-again", "https://example.invalid/acme/tool.git"), env)).toBe("kept_out");
   });
 
   test("a no or a deny on any of several origin URLs holds", () => {

@@ -243,6 +243,17 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
       });
     }
 
+    it("resumes the saved page after a first Git call that took over two seconds", () => {
+      scanner("clean");
+      const git = Bun.which("git")!;
+      writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ ! -e "$HOME/git-called" ]; then : > "$HOME/git-called"; sleep 2.5; fi\nexec "${git}" "$@"\n`, { mode: 0o700 });
+      const path = source();
+      interruptedStage();
+      expect(existsSync(join(home, "git-called"))).toBe(true);
+      expect(run(["--scan-secrets"]).status).toBe(0);
+      expect(sessions()[path]).toBeDefined();
+    });
+
     it("refuses genuine resumed under-accounting without discarding the saved stage", () => {
       scanner("clean");
       const path = source();
