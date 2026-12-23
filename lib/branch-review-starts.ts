@@ -264,6 +264,7 @@ export interface BranchLedgerFileBase {
   external_prior_full?: number;
   external_prior_stop_locked?: true;
   external_prior_hard_stop_locked?: boolean;
+  lifted_stops?: unknown[];
 }
 
 export interface LedgerLockOptions {
@@ -401,6 +402,7 @@ export function readLedgerFileJson<T extends BranchLedgerFileBase>(
     ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
     ...(parsed.external_prior_stop_locked === true ? { external_prior_stop_locked: true } : {}),
     ...(typeof parsed.external_prior_hard_stop_locked === 'boolean' ? { external_prior_hard_stop_locked: parsed.external_prior_hard_stop_locked } : {}),
+    ...(Array.isArray(parsed.lifted_stops) && parsed.lifted_stops.length > 0 ? { lifted_stops: parsed.lifted_stops } : {}),
   } as unknown as T;
 }
 

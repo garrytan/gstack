@@ -38,7 +38,7 @@ import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
-import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
+import { evaluateTaskContinuity, formatTaskContinuityLine, hasSecret, inspectBoundContinuityOutsideRepo, isValidActor, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 import { classifyPath } from './review-depth';
@@ -87,7 +87,11 @@ export interface BranchRoundLedger {
   external_prior_rounds?: number; external_prior_full?: number;
   external_prior_stop_locked?: true;
   external_prior_hard_stop_locked?: boolean;
+  lifted_stops?: LiftedStop[];
 }
+
+/** A stop saved without its reason that its owner lifted, with what it was and the refusals that only repeated it. */
+export interface LiftedStop { by: string; reason: string; at: string; hard?: boolean; refusals: BranchRoundStop[] }
 
 export interface HostedPrSnapshot {
   prNumber: number | null;
@@ -109,6 +113,8 @@ export interface BranchRoundSummary {
   branch: string; slug: string; file: string; review_log: string; revision: ExactRevision;
   rounds: number; full: number; scoped: number; runs: number;
   external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean;
+  /** The only record of the stop is this branch's saved lock, which holds no reason. */
+  stop_without_reason?: true;
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
   /** Blocking findings no later full review of changed code read clean (`?::` when one has no location); a review of the same code cannot close one. */
@@ -1501,7 +1507,7 @@ export function checkOutsideRepoHoldsAndStops(
         if (l.external_prior_hard_stop_locked === true) {
           return {
             blocked: true,
-            reason: `permanent external PR stop lock on ${checkBranch} (prior PR hard stop; stop_retroactive_unlock_forbidden)`,
+            reason: `permanent external PR stop lock on ${checkBranch} (prior PR hard stop; stop_retroactive_unlock_forbidden); ${STOP_WITHOUT_REASON}`,
             blockers: [],
           };
         }
@@ -1976,6 +1982,7 @@ export function readBranchRoundSummary(
     external_prior_rounds: effExtR, external_prior_full: effExtF,
     ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked || carried?.permanent_stop_locked ? { external_prior_stop_locked: true as const } : {}),
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
+    ...((ledger.external_prior_stop_locked || ledger.external_prior_hard_stop_locked) && !(bodyStopLock || bodyHardStopLock || opts.externalStopLocked || opts.externalHardStopLocked || carried?.permanent_stop_locked || carried?.hard_stop_locked) ? { stop_without_reason: true as const } : {}),
     records: effRecords, stops: stops.map(s => fromRecordedRefusal(s, stops)), preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
     unanswered_findings: unanswered,
@@ -2273,6 +2280,11 @@ function checkRuledEditsCapClear(
   return reason ? { cleared: false, reason } : { cleared: true };
 }
 
+const STOP_WITHOUT_REASON = "no reason was saved with this stop; if the owner agrees, `gstack-review-continuity lift-stop --by <owner> --reason <why>` lifts it";
+
+const stopWithoutReasonLines = (summary: BranchRoundSummary, opts: DispatchGateOptions): string[] =>
+  summary.stop_without_reason && !opts.hosted?.hasStopLock && !opts.hosted?.hasHardStopLock ? [`STOP_WITHOUT_REASON: ${STOP_WITHOUT_REASON}`] : [];
+
 function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions, hardOnly = false, env: Env = process.env): boolean {
   const bodies = [opts.prBody, opts.hosted?.prBody].filter((b): b is string => typeof b === 'string' && b.length > 0);
   const allBodyRuns = bodies.flatMap(b => receiptRuns(b)).filter(r => isAuthoritativeForChannel(r, env));
@@ -2365,7 +2377,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     const why = externalStopLocked
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
       : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
-    const lines = formatCapEscalation(summary, why, env);
+    const lines = [...formatCapEscalation(summary, why, env), ...stopWithoutReasonLines(summary, opts)];
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(softStopOnly ? { softStopOnly: true } : {}) };
   }
   if (opts.hosted?.hostedError) {
@@ -2581,7 +2593,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const why = hardExternalStop
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
       : `prior permanent stop lock (${hardLocalStop!.reason}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`;
-    const lines = formatCapEscalation(summary, why, env);
+    const lines = [...formatCapEscalation(summary, why, env), ...stopWithoutReasonLines(summary, opts)];
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
   if (doneCheck) {
@@ -2633,7 +2645,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       const why = voicesExtStop
         ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
         : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
-      const lines = formatCapEscalation(summary, why, env);
+      const lines = [...formatCapEscalation(summary, why, env), ...stopWithoutReasonLines(summary, opts)];
       return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(softStopOnly ? { softStopOnly: true } : {}) };
     }
     if (opts.hosted?.hostedError) {
@@ -2716,7 +2728,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const why = externalStopLocked
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
       : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
-    const lines = formatCapEscalation(summary, why, env);
+    const lines = [...formatCapEscalation(summary, why, env), ...stopWithoutReasonLines(summary, opts)];
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(softStopOnly ? { softStopOnly: true } : {}) };
   }
   if (opts.hosted?.hostedError) {
@@ -2858,6 +2870,27 @@ export function recordExternalPrHistory(cwd: string, env: Env = process.env, opt
     }));
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
+}
+/** A refusal gstack recorded only because of a stop saved on this branch without its reason. */
+const REPEATS_SAVED_STOP = /(?:^|\()prior PR stop lock prohibits further review rounds \((?:prior_r171_stop_locked; )?stop_retroactive_unlock_forbidden\)\)?$/;
+
+/** Lift the stop this branch saved without a reason, on the owner's word. A stop that has a reason, a hold and an open finding stay. */
+export function liftStopWithoutReason(cwd: string, env: Env, opts: { by: string; reason: string; branch?: string }): { ok: true; branch: string } | { ok: false; error: string } {
+  const by = opts.by.trim(), reason = opts.reason.trim();
+  if (!isValidActor(by) || !reason || hasSecret(by, env) || hasSecret(reason, env)) return { ok: false, error: 'name the owner who agreed and why; gstack or an agent cannot lift a stop' };
+  const held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => {
+    const loc = branchRoundsPath(cwd, env, opts.branch);
+    const l = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
+    if (!l.external_prior_stop_locked && !l.external_prior_hard_stop_locked) return { ok: false as const, error: `branch ${loc.branch} has no stop saved without a reason; nothing changed` };
+    const repeats = (st: BranchRoundStop) => isAuthoritativeForChannel(st, env) && st.explicit_human_stop !== true && REPEATS_SAVED_STOP.test(st.reason ?? '');
+    l.lifted_stops = [...(l.lifted_stops ?? []), { by, reason, at: new Date().toISOString(), ...(l.external_prior_hard_stop_locked !== undefined ? { hard: l.external_prior_hard_stop_locked } : {}), refusals: l.stops.filter(repeats) }];
+    l.stops = l.stops.filter(st => !repeats(st));
+    delete l.external_prior_stop_locked;
+    delete l.external_prior_hard_stop_locked;
+    writeBranchRoundLedger(loc.file, l, env);
+    return { ok: true as const, branch: loc.branch };
+  }));
+  return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
 }
 function setReconciledExternalPrior(
   cwd: string,
@@ -3487,7 +3520,7 @@ export function unresolvedCapStopAt(
     if (summary.external_prior_hard_stop_locked === true) {
       return {
         blocked: true,
-        reason: `permanent external PR stop lock on ${summary.branch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (prior PR hard stop; stop_retroactive_unlock_forbidden)`,
+        reason: `permanent external PR stop lock on ${summary.branch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (prior PR hard stop; stop_retroactive_unlock_forbidden)${summary.stop_without_reason ? `; ${STOP_WITHOUT_REASON}` : ''}`,
         blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
       };
     }

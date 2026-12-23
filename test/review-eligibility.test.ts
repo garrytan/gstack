@@ -373,16 +373,21 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     }
   }, 240_000);
 
-  test('an outside voice saved under a wrong number in an earlier round does not refuse the next one', () => {
-    const f = fixture();
-    dispatch(f, 0, 'p1', {}, 'p2-voices');
-    fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
-    f.repo.git('commit', '-qam', 'fix');
-    f.repo.git('push', '-q', 'origin', branch);
-    dispatch({ ...f, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') }, 0, 'p3', { pass: 3 });
-    const read = f.summarize();
-    expect(read.status, read.err).toBe(0);
-  }, 240_000);
+  for (const [earlier, folder, voices] of [['p2-voices', 'p3', 'p3-voices'], ['p2-voices', 'p2', 'p3-voices'], ['p2-voices', 'p2', 'p1-voices']] as const) {
+    test(`an earlier outside voice saved in ${earlier} does not refuse the next round in ${folder} with its voice in ${voices}`, () => {
+      const f = fixture();
+      dispatch(f, 0, 'p1', {}, earlier);
+      fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
+      f.repo.git('commit', '-qam', 'fix');
+      f.repo.git('push', '-q', 'origin', branch);
+      dispatch({ ...f, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') }, 0, folder, { pass: Number(folder.slice(1)) }, voices);
+      const read = f.summarize();
+      expect(read.status, read.err).toBe(0);
+      const answer = path.join(f.run, voices, 'outside-voice.md'), saved = fs.readFileSync(answer, 'utf8');
+      fs.writeFileSync(answer, saved.replace(/\n/, '\nedited\n'));
+      expect(f.summarize().status).toBe(3);
+    }, 240_000);
+  }
 
   test('four omitted judged blockers stop both post-review release commands and receipt write despite a completed voice', () => {
     const f = fixture();

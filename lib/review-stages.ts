@@ -236,15 +236,21 @@ function latestPassGroup(files: readonly string[]): string[] {
   };
   const nums = withRenders.map(passNum).filter((n): n is number => n !== null);
   if (!nums.length) return withRenders;
-  const readers = new Set(withRenders.filter(f => !path.dirname(path.resolve(f)).endsWith('-voices')).map(passNum).filter(n => n !== null));
+  const voices = (f: string) => path.dirname(path.resolve(f)).endsWith('-voices');
+  const readers = new Set(withRenders.filter(f => !voices(f)).map(passNum).filter(n => n !== null));
   const maxPass = Math.max(...(readers.size ? nums.filter(n => readers.has(n)) : nums));
   const renders = (f: string) => readLedger(f).filter(e => e.event === 'rendered');
-  const latest = withRenders.filter(f => passNum(f) === maxPass).flatMap(renders);
+  const latest = withRenders.filter(f => passNum(f) === maxPass && !(readers.size && voices(f))).flatMap(renders);
   const trees = new Set(latest.map(e => e.tree)), start = Math.min(...latest.map(e => Date.parse(String(e.at))));
-  // An outside voice saved under a number no other reader has belongs to the latest review when it read the same code or started later.
+  const sameCode = (f: string) => renders(f).some(e => trees.has(e.tree));
+  const ownVoice = withRenders.some(f => passNum(f) === maxPass && voices(f) && sameCode(f));
+  // An outside voice belongs to the latest review by the code it read, whatever number it was saved under. Under a number no other
+  // reader has, it also belongs when it started later.
   return withRenders.filter(f => {
     const n = passNum(f);
-    return n === null || n === maxPass || (!readers.has(n) && renders(f).some(e => trees.has(e.tree) || !(Date.parse(String(e.at)) < start)));
+    if (n === null || n === maxPass) return true;
+    if (readers.has(n)) return voices(f) && !ownVoice && sameCode(f);
+    return sameCode(f) || renders(f).some(e => !(Date.parse(String(e.at)) < start));
   });
 }
 
