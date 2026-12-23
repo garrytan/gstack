@@ -53,7 +53,8 @@ export async function lint(paths: string[], opts: LintOptions = {}): Promise<Lin
     const page = ctx.docs.length === 1 && ctx.docs[0].kind === 'html' ? oneLine(relPath(ctx.key, cwd)) : null;
     const measured = page ? byPage.get(page) ?? [] : [];
     if (page) byPage.delete(page);
-    findings.push(...settleContext(ctx, [...stat.raw[i], ...measured], cwd));
+    const fresh = measured.filter((f) => !stat.raw[i].some((s) => s.rule === f.rule && f.evidence.endsWith(s.evidence)));
+    findings.push(...settleContext(ctx, [...stat.raw[i], ...fresh], cwd));
   });
   for (const rest of byPage.values()) findings.push(...rest);
   findings.push(...stat.skipped);

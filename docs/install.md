@@ -60,6 +60,21 @@ GSTACK_SKILL_PACKS=design ~/.claude/skills/gstack/setup  # one-shot override wit
 
 `--pack` replaces the saved `skill_packs` list (include every opt-in pack you want active together, or use `--add-include` to add skills incrementally without dropping existing packs). Both flags work with `--host codex` and other supported hosts, and `bin/gstack-relink` respects saved `skill_packs` and `skill_includes`. Re-running `~/.claude/skills/gstack/setup --pack core` drops saved opt-in packs while keeping saved single-skill includes; add `--include ""` (`~/.claude/skills/gstack/setup --pack core --include ""`) to clear saved includes too and restore a Core-10-only install (user-owned skills are left untouched). See [docs/skills.md](skills.md#default-install-core-10-and-opt-in-packs) for skill descriptions.
 
+### What an upgrade keeps
+
+The Core-10 default is for new installs. An upgrade never takes skills away on its own:
+
+- **An install from before skill packs (older than 1.106.4.0) keeps every skill it has.** The first upgrade saves those skills in `skill_includes` and its summary says how many it kept. A skill you turned off with `disabled_skills` stays off.
+- **Packs you chose stay your choice,** whether you pass `--pack` during the upgrade or saved `skill_packs` before it.
+- **Whatever an upgrade does remove is named** in that host's summary row, with the reason: gstack retired it, it has a new name, you turned it off, or it isn't in the packs you chose. After an unattended upgrade, the next interactive gstack skill you run tells you once.
+- **If an upgrade to 1.106.4.0 through 1.114.0.0 already removed skills you had,** gstack tells you once which ones and reinstalls nothing. This brings every skill back:
+
+  ```bash
+  cd ~/.claude/skills/gstack && ./setup --refresh-registered --pack full
+  ```
+
+To go down to the ten, run `./setup --refresh-registered --pack core --include ""`. Skills of your own, including ones with the same name as a gstack skill, are never touched.
+
 ## Which updates you get
 
 A new install follows the `stable` channel, the tagged release (Monday and Thursday at most once every 72 hours, an important fix within about a day, never more than a week stale, plus verified security and regression fixes), instead of every merge to main. `./setup` records this the first time it runs on a machine and prints it. The clone itself starts at main's latest commit, and the updater never moves a checkout backwards, so it moves onto releases at the next cut that passes it (within a few days). A gstack contributor's checkout (marked by `bin/dev-setup`, on a branch other than origin's default `main`, or carrying local commits) and a Capy crew machine (its installer records `main`) follow `main` instead, and an install set up before stable became the default keeps following `main`. To switch, run `~/.claude/skills/gstack/bin/gstack-config set update_channel main` (every merge) or `~/.claude/skills/gstack/bin/gstack-config set update_channel stable` (releases only). Details: [docs/releases.md](releases.md#channels).
