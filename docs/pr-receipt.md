@@ -42,7 +42,7 @@ gh pr view <number> --repo <owner/repo> --json headRefOid --jq .headRefOid
 ## When the footer updates or disappears
 
 - **Follow-up commits that preserve the reviewed diff:** When a follow-up commit only merges the base branch, edits tests, or updates release metadata and `gstack-ship-receipt carry` rebinds the record to the new commit, gstack rewrites the footer with the new short SHA. If the tree changed and CI has not yet passed on the new tree, `tests run` is dropped automatically.
-- **Voided, abandoned, stopped, or blocked runs:** If a ship run is voided (`gstack-ship-receipt stub --void`), abandoned (`gstack-ship-receipt abandoned`), stopped at the review limit (`gstack-ship-receipt stop`), paused on a failing base branch check, or blocked by a failing audit, gstack removes any existing footer from the pull request body instead of leaving a stale claim behind.
+- **Voided, abandoned, stopped, or blocked runs:** If a ship run is voided (`gstack-ship-receipt stub --void`), abandoned (`gstack-ship-receipt abandoned`), stopped (`gstack-ship-receipt stop`), paused on a failing base branch check, or blocked by a failing audit, gstack removes any existing footer from the pull request body instead of leaving a stale claim behind.
 - **Public-safety filter:** Before writing the footer, gstack runs both the source record and the rendered line through its leak filter (`publicReceiptLeaks`) and plain-text check. If a home directory path, internal thread or message identifier, tracker code, or internal jargon appears, no public footer is written.
 
 ## How to opt in
@@ -76,7 +76,7 @@ Raw footer text is never enough to be counted. Mentioning the HTML marker in pro
 1. The pull request is merged (or open when `--state all` is passed); closed, unmerged pull requests are always excluded.
 2. The body contains a canonical column-0 `[Shipped with gstack]` footer outside code fences using the canonical explainer URL.
 3. The body contains a schema-valid `gstack-ship-receipt` JSON block matching the pull request number and the pull request's live head commit SHA.
-4. The record is not blocked, voided, abandoned, stopped at a review limit, or paused on a failing base branch check, and it passes the public-safety leak filter.
+4. The record is not blocked, voided, abandoned, stopped, or paused on a failing base branch check, and it passes the public-safety leak filter.
 5. The claims and short commit SHA printed in the footer match the fields proven by the underlying record.
 
 Private repositories and public pull requests where `pr_receipt_footer` stays at its default (`false`) are not included in the public count.
