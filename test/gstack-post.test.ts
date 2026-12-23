@@ -1335,6 +1335,11 @@ describe("gstack-post warns about a PR body that breaks the plain shape", () => 
         expect(leak.stderr()).toContain(`RULE: ${rule} `);
         expect(leak.stderr().includes(value)).toBe(false);
       }
+      const address = "jane.roe@" + "acmewidgets.io";
+      const personal = fakeEnv({ root, files: { "/b": `Opening.\n\nAsk ${address}\n` } });
+      expect(run(["fold", "--body-file", "/b"], personal)).toBe(EXIT.posted);
+      expect(personal.stderr()).toContain("note: MEDIUM RULE: pii.email LINE: 3 PART: folded body");
+      expect(personal.stderr()).not.toContain(address);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });
