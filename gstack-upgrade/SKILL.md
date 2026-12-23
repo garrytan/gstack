@@ -84,6 +84,13 @@ if [ -d "$HOME/.claude/skills/gstack/.git" ]; then
 elif [ -d "$HOME/.gstack/repos/gstack/.git" ]; then
   INSTALL_TYPE="global-git"
   INSTALL_DIR="$HOME/.gstack/repos/gstack"
+elif [ -d "$HOME/.claude/skills/gstack" ]; then
+  INSTALL_TYPE="vendored-global"
+  INSTALL_DIR="$HOME/.claude/skills/gstack"
+elif _SRC=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT 2>/dev/null) && _SRC=$(awk -F '\t' '$(1) == "claude" && $(6) != "-" { print $(6); exit }' "$_SRC/installs.tsv" 2>/dev/null) && [ -d "$_SRC/.git" ]; then
+  # The install registry names the checkout setup activated for this host (e.g. a ~/gstack clone).
+  INSTALL_TYPE="global-git"
+  INSTALL_DIR="$_SRC"
 elif [ -d ".claude/skills/gstack/.git" ]; then
   INSTALL_TYPE="local-git"
   INSTALL_DIR=".claude/skills/gstack"
@@ -93,13 +100,6 @@ elif [ -d ".agents/skills/gstack/.git" ]; then
 elif [ -d ".claude/skills/gstack" ]; then
   INSTALL_TYPE="vendored"
   INSTALL_DIR=".claude/skills/gstack"
-elif [ -d "$HOME/.claude/skills/gstack" ]; then
-  INSTALL_TYPE="vendored-global"
-  INSTALL_DIR="$HOME/.claude/skills/gstack"
-elif _SRC=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT 2>/dev/null) && _SRC=$(awk -F '\t' '$(1) == "claude" && $(6) != "-" { print $(6); exit }' "$_SRC/installs.tsv" 2>/dev/null) && [ -d "$_SRC/.git" ]; then
-  # The install registry names the checkout setup activated for this host (e.g. a ~/gstack clone).
-  INSTALL_TYPE="global-git"
-  INSTALL_DIR="$_SRC"
 else
   echo "ERROR: gstack not found"
   exit 1
@@ -243,13 +243,15 @@ LOCAL_GSTACK=""
 if [ -n "$_ROOT" ] && [ -d "$_ROOT/.claude/skills/gstack" ]; then
   _RESOLVED_LOCAL=$(cd "$_ROOT/.claude/skills/gstack" && pwd -P)
   if [ "$_RESOLVED_LOCAL" != "$_RESOLVED_PRIMARY" ]; then
-    LOCAL_GSTACK="$_ROOT/.claude/skills/gstack"
+    if [ -e "$_RESOLVED_LOCAL/.git" ]; then echo "LOCAL_CLONE=$_RESOLVED_LOCAL"; else LOCAL_GSTACK="$_ROOT/.claude/skills/gstack"; fi
   fi
 fi
 _TEAM_MODE=$(~/.claude/skills/gstack/bin/gstack-config get team_mode 2>/dev/null || echo "false")
 echo "LOCAL_GSTACK=$LOCAL_GSTACK"
 echo "TEAM_MODE=$_TEAM_MODE"
 ```
+
+**If it prints `LOCAL_CLONE`:** leave that folder alone and run nothing in it. Tell user: "This project has its own git clone of gstack at `$LOCAL_CLONE`. I didn't change it."
 
 **If `LOCAL_GSTACK` is non-empty AND `TEAM_MODE` is `true`:** Remove the vendored copy. Team mode uses the global install as the single source of truth.
 
@@ -385,8 +387,9 @@ When invoked directly as `/gstack-upgrade` (not from a preamble):
 
 1. Force a fresh update check (bypass cache):
 ```bash
-~/.claude/skills/gstack/bin/gstack-update-check --force 2>/dev/null || \
-.claude/skills/gstack/bin/gstack-update-check --force 2>/dev/null || true
+_CHECK=~/.claude/skills/gstack/bin/gstack-update-check
+[ -x "$_CHECK" ] || _CHECK=.claude/skills/gstack/bin/gstack-update-check
+"$_CHECK" --force 2>/dev/null || true
 ```
 
 2. If `UPGRADE_AVAILABLE` (three or four fields): follow Steps 2-6 above.
