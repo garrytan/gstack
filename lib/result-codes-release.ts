@@ -766,7 +766,7 @@ export const RELEASE_RESULT_CODES = {
   REVIEW_RECORDS_MISSING: {
     anchor: 'review-records-missing', doc: 'crew/docs/troubleshooting.md',
     summary: 'the reviews behind this change are not all on record here, or none is and nothing says why, so no receipt is written',
-    fix: 'run /gstack-ship again on the machine where the reviews ran, or review this commit here; only when no review ran and undoing the change would put everything back, run gstack-ship-receipt write with --not-reviewed "<how to undo it>"',
+    fix: 'run /gstack-ship again on the machine where the reviews ran, or review this commit here; when undoing the change would put everything back and no serious finding is open, run gstack-ship-receipt write with --not-reviewed "<how to undo it>"',
   },
   RECEIPT_REVIEW_INCOMPLETE: {
     anchor: 'receipt-review-incomplete', doc: 'crew/docs/troubleshooting.md',

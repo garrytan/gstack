@@ -1,0 +1,2 @@
+### Changed
+- **A review that didn't finish no longer holds up a change you can undo.** `gstack-ship-receipt write --not-reviewed "<how to undo it>"` used to refuse as soon as any review of the branch had started, so a stopped or cut-off review left you no way to ship without running another one. Now only a serious finding that a review raised and nobody has answered refuses it, including one from a review that never finished. A change that can't be undone still needs its review finished.

@@ -8,7 +8,7 @@ import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecor
 import { checkReviewSummary, evaluateReviewRun, releaseReviewProblem, saveFinishReviewContext } from '../lib/review-eligibility';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
-import { bindReceipt, extractReceipt, orderReceipt, renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
+import { bindReceipt, extractReceipt, orderReceipt, receiptRuns, renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { changeRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { abandonMarker, placeRunEntry, runStub, stopMarker } from '../lib/pr-review-history';
 import { ready, type QueueContext } from '../lib/ship-queue';
@@ -731,32 +731,91 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       p.refusesToLand('every review on record for this change is unfinished');
     }, 240_000);
 
-    test('a change cannot say it was not reviewed once a review of it began, here or on the pull request', () => {
+    const cutOff = { ...pass, status: 'incomplete', completed: false, converged: false, issues_found: 0, critical: 0, findings: [] };
+    /** Starts the change's review and leaves its one reader unfinished, with `reply` saved when it gave one. */
+    const unfinished = (f: Fixture, reply?: string) => {
+      const manifest = path.join(f.primary, 'pass-manifest.json');
+      f.ok('review-dispatch', 'pass', '--base', 'main', '--out', f.primary, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
+      f.ok('review-dispatch', 'stage', '--manifest', manifest, '--stage', 'red-team');
+      f.start();
+      if (reply) fs.writeFileSync(path.join(f.primary, 'red-team.md'), `REVIEWED_TREE: ${f.tree} ${f.work}\n${reply}\n`);
+    };
+    const stopped = (f: Fixture, p: ReturnType<typeof pipeline>) => {
+      fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      f.ok('ship-receipt', 'stop', '--body', p.body, '--run', 'second', '--since', f.since);
+      return receiptRuns(p.text()).at(-1)!;
+    };
+
+    test('a change that can be undone lands when a review of it started, stopped or finished clean and nothing it found is open', () => {
       const f = fixture();
       const p = pipeline(f);
-      const refused = (why: string) => {
+      const lands = () => {
         const r = rewrite(f, p, ...undo);
-        expect([r.status, r.err.includes(why)], r.err).toEqual([3, true]);
+        expect(r.status, r.err).toBe(0);
+        p.verify();
       };
       const fresh = () => fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
       fresh();
-      refused("this branch's review log holds 1");
-      dispatch(f);
-      const log = fs.readFileSync(f.log);
-      fs.rmSync(f.log);
-      refused('one started at');
-      fs.writeFileSync(f.log, log);
+      lands();
+      unfinished(f);
+      fresh();
+      lands();
+      log('review', cutOff)(f);
+      fresh();
+      lands();
+      log('review', { ...clean, converged: false })(f);
+      expect(stopped(f, p)).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 0 } });
+      lands();
       elsewhere(f, () => {
-        const receipt = (more: object) => fs.writeFileSync(p.body, renderReceiptBlock({ schema_version: 1, pr: 42, head: f.head, base: 'main', ...more }));
-        receipt({ reviews: ['0123456789abcdef'] });
-        refused('the review records for this pull request are not all on this machine');
-        receipt({ review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
-        refused("the pull request's receipt shows a review and this machine has no finished one of that code on record");
-        fresh();
-        expect(rewrite(f, p, ...undo).status).toBe(0);
+        for (const more of [{ reviews: ['0123456789abcdef'] }, { review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }]) {
+          fs.writeFileSync(p.body, renderReceiptBlock({ schema_version: 1, pr: 42, head: f.head, base: 'main', ...more }));
+          lands();
+        }
       });
-      p.refusesToLand('but a review of it is on record');
+      log('review', clean)(f);
+      fresh();
+      lands();
     }, 240_000);
+
+    test('a serious finding from a review that did not finish still blocks a change that can be undone', () => {
+      for (const raise of [(f: Fixture) => unfinished(f, 'REVIEW_VERDICT: blocking=1\n\n[CRITICAL] [F-1] worker.ts:1 — Deletes the rows\nBlocks: yes'), (f: Fixture) => unfinished(f, '[CRITICAL] worker.ts:1 — Deletes the rows'), (f: Fixture) => { unfinished(f); critical(f); }]) {
+        const f = fixture();
+        const p = pipeline(f);
+        expect(unreviewed(f, p, ...undo).status).toBe(0);
+        const before = p.text();
+        raise(f);
+        const refused = rewrite(f, p, ...undo);
+        expect([refused.status, refused.err.includes('worker.ts:1:')], refused.err).toEqual([3, true]);
+        fs.writeFileSync(p.body, before);
+        p.refusesToLand('worker.ts:1:');
+      }
+    }, 240_000);
+
+    test('a review that stopped with a serious finding on another machine blocks here until it is answered', () => {
+      const f = fixture();
+      unfinished(f);
+      critical(f);
+      const p = pipeline(f);
+      expect(stopped(f, p)).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
+      const later = moved(f), body = p.text();
+      elsewhere(later, () => {
+        const there = pipeline(later);
+        const refused = rewrite(later, there, ...undo);
+        expect([refused.status, refused.err.includes('stopped with 1 serious finding open')], refused.err).toEqual([3, true]);
+        expect(there.text()).toBe(body);
+      });
+    }, 240_000);
+
+    test('a change that cannot be undone still needs its review finished', () => {
+      const f = fixture();
+      const p = pipeline(f);
+      fs.rmSync(f.log);
+      unfinished(f);
+      log('review', cutOff)(f);
+      fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      const r = rewrite(f, p);
+      expect([r.status, r.err.includes('every review on record for this change is unfinished')], r.err).toEqual([3, true]);
+    }, 120_000);
 
     test('an open critical is refused on the commit itself when the branch has had fewer than two reviews', () => {
       const f = fixture();

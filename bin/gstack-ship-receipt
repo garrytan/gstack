@@ -202,7 +202,8 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   refused (RECEIPT_INVALID) unless the base policy has review.platform on, HEAD needs light review of a docs or tests diff with
   no numeric, results or prereg claims, and that review is on the PR at HEAD. review_depth.mode records lean, panel or platform.
   --not-reviewed "<how to undo it>": the change had no review because undoing it puts everything back. The receipt says
-  NOT REVIEWED: can be undone, and so do ready, verify and land; refused (REVIEW_RECORDS_MISSING) once a review of the branch began.
+  NOT REVIEWED: can be undone, and so do ready, verify and land. A review that started and did not finish doesn't stop it; a serious
+  finding that one raised and nobody has answered does.
   --review-targeted <json|@file> ({classes, rules, brief_sha, status, findings, raised_by, head}: gstack-review-dispatch verify
   --targeted-out); recorded as review_targeted bound to the receipt's product_patch_id, and refused (RECEIPT_INVALID) when the
   commit the reader read (head) is not an ancestor or a change since it carries a targeted class (gate scan included). A path only a
@@ -678,7 +679,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       }
     }
     carriedBodies = [bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '', liveBody];
-    const recordsGap = carriedBodies.map(b => earlierReceiptReviewsMissing(repoRoot, base, preWriteBranch, b, at, process.env)).find(Boolean);
+    const recordsGap = undo === undefined && carriedBodies.map(b => earlierReceiptReviewsMissing(repoRoot, base, preWriteBranch, b, at, process.env)).find(Boolean);
     if (recordsGap) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'REVIEW_RECORDS_MISSING', `${recordsGap}; nothing written`) + '\n'); return EXIT.refused; }
     const stopCheckBase = {
       ...(liveBranchForStop ? { branch: liveBranchForStop } : {}),

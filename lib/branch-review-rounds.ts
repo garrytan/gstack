@@ -3386,32 +3386,25 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
   return missing.length ? `the review records for this pull request are not all on this machine (${missing.length} of the ${listed.length} its receipt lists are missing), ${unknownFinding}` : undefined;
 }
 
-/** What shows that a review of this change began, finished or not: a logged review, a dispatched run, a stop, or a receipt in `bodies` that lists or counts one. */
-function reviewStarted(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
-  const logged = reviewRecordIds(summary).length;
-  if (logged) return `this branch's review log holds ${logged}`;
-  if (summary) {
-    const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
-    const run = [...summary.records, ...(ledger.voice_slots ?? [])].find(r => isAuthoritativeForChannel(r, env));
-    if (run) return `one started at ${run.head.slice(0, 12)}${'out' in run && run.out ? ` (${run.out})` : ''}`;
-    if (summary.stops.length || summary.unconsumed_starts.length) return 'one started and did not finish';
-  }
+/** The serious findings a review of this change stopped with on another machine, when the pull request is the only record of them here. */
+function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
+  const held = new Set([...(summary?.records ?? []).map(r => r.head), ...reviewRecords(summary).map(r => String(r.row.commit_full ?? ''))].map(h => h.toLowerCase()));
   for (const body of bodies) {
-    const receipt = extractReceipt(body).receipt;
-    const shown = [...receiptRuns(body), ...(receipt ? [receipt] : [])].find(r => claimedReviews(r) || r.review_loop?.fix_checks || ('reviews' in r && (r.reviews as string[] | undefined)?.length));
-    if (shown) return `the pull request records one at ${String(shown.head).slice(0, 12)}`;
+    const last = receiptRuns(body).filter(r => isAuthoritativeForChannel(r, env)).at(-1), found = last?.review_loop?.blocking_found ?? 0;
+    if (last?.mark === 'stop' && found > 0 && !held.has(last.head.toLowerCase())) return `the pull request records a review at ${last.head.slice(0, 12)} that stopped with ${found} serious ${found === 1 ? 'finding' : 'findings'} open, and this machine has no record of it`;
   }
 }
 
 /**
  * Why a receipt does not account for the reviews of its change: it lists none, lists some this machine has no record of, or says none
- * ran where one was needed or began. An empty review log is never read as a review that found nothing.
+ * ran where one was needed. An empty review log is never read as a review that found nothing. A change that says it was not reviewed
+ * because undoing it puts everything back needs no review, so one that started and did not finish is no reason either.
  */
 export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt, bodies: readonly string[]): { reason: string; fix: string } | undefined {
   const again = 'run /gstack-ship again on the machine where the reviews ran, or review the change again on this one';
   if (isNotReviewed(receipt)) {
-    const began = reviewStarted(summary, env, bodies);
-    return began ? { reason: `the receipt says ${NOT_REVIEWED}, but a review of it is on record: ${began}`, fix: 'finish that review where it started, then run gstack-ship-receipt write without --not-reviewed' } : undefined;
+    const open = openElsewhere(summary, env, bodies);
+    return open ? { reason: open, fix: 'answer those findings on the machine where that review ran, or review the change again on this one' } : undefined;
   }
   if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
   const unheld = unheldReviews(summary, receipt);
