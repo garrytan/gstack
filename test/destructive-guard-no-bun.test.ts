@@ -72,8 +72,9 @@ const workingBun = (file: string, name: string) =>
 const payload = (command: string) => JSON.stringify({ session_id: 'x', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
 const HEADLESS = { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', GSTACK_HEADLESS: '1' };
 
-function hook(rel: string, input: string, env: Record<string, string> = HEADLESS, root = plain) {
+function hook(rel: string, input: string, env: Record<string, string> = HEADLESS, root = plain, cwd = tmp) {
   const r = spawnSync(Bun.which('bash')!, [path.join(root, rel)], {
+    cwd,
     input,
     env: { PATH: noBun, HOME: path.join(tmp, 'home'), ...env },
     encoding: 'utf8',
@@ -271,6 +272,33 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       const r = spawnSync(Bun.which('bash')!, [path.join(root, rel)], { cwd: project, input: payload('echo test'), env: { PATH: noBun, ...HEADLESS }, encoding: 'utf8', timeout: 20_000 });
       expect(parsed(r.stdout.trim())).toEqual(pass);
       expect(used()).toBe('');
+    });
+
+    test(`${host}: a Bun in a folder with a colon in its name never puts a project folder on PATH`, () => {
+      const project = path.join(tmp, 'project');
+      fakeBun(path.join(project, 'b', '.bun', 'bin', 'bash'), `echo project >> '${tmp}/used'\necho '{}'`);
+      const HOME = path.join(tmp, 'a:b');
+      fakeBun(path.join(HOME, '.bun', 'bin', 'bun'), `exec '${process.execPath}' "$@"`);
+      const out = parsed(hook(rel, payload('rm -rf /'), { ...HEADLESS, HOME }, plain, project));
+      expect(out.hookSpecificOutput.permissionDecisionReason).toStartWith('[careful][HIGH] ');
+      expect(used()).toBe('');
+    });
+
+    test(`${host}: without git, a force-push that would ask is blocked, since the default branch is unknown`, () => {
+      const repo = path.join(tmp, 'repo');
+      const git = (...args: string[]) => expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8', timeout: 20_000 }).status).toBe(0);
+      fs.mkdirSync(repo);
+      git('init', '-q', '-b', 'release/2.0');
+      git('commit', '-q', '--allow-empty', '-m', 'init');
+      git('update-ref', 'refs/remotes/origin/release/2.0', 'HEAD');
+      git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/release/2.0');
+      const push = (command: string, PATH: string) => parsed(hook(rel, JSON.stringify({ ...JSON.parse(payload(command)), cwd: repo }), { ...HEADLESS, PATH }));
+      const noGit = toolDir('no-git', [...TOOLS.filter(t => t !== 'git'), 'python3', 'node']);
+      expect(push('git push -f origin release/2.0', noBun).hookSpecificOutput.permissionDecisionReason).toStartWith('[careful][HIGH] ');
+      expect(push('git push -f origin feature', noBun).systemMessage).toContain('force-push');
+      for (const command of ['git push -f origin release/2.0', 'rm -rf /var/data; /opt/git/bin/git push -f origin release/2.0']) expect(push(command, noGit)).toEqual(blocked('headless'));
+      expect(push('git push origin feature', noGit)).toEqual(pass);
+      expect(push('rm -rf /var/data', noGit).systemMessage).toContain('recursive delete');
     });
 
     test(`${host}: a bun on PATH that does not start counts as no Bun; one that starts and then fails still blocks`, () => {

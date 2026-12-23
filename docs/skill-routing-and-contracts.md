@@ -96,7 +96,7 @@ Every decision is one line in `$GSTACK_STATE_ROOT/hooks/skill-route.log`: the se
 
 1. **Looks for another Bun:** the one `./setup` last ran with (its full path is saved in `.gstack-bun-path` in the gstack checkout), then `$BUN_INSTALL/bin`, `~/.bun/bin` and `~/.local/bin`. Each has to run before the hook uses it, so a path saved in one image and copied to another is passed over. With a Bun found, everything works as above.
 2. **Checks the command without Bun**, in a headless, unattended or spawned session. `check-careful.sh` is a shell script that needs only python3 or node, and the answers are the same as with Bun: harmless commands run, the three catastrophic shapes are denied, and anything it would ask about runs with a warning.
-3. **Blocks the command** when that cannot run either (no python3 or node, a missing `grep` or `awk`, a script that fails or takes too long). The message says how to fix it: put Bun on PATH or run `./setup` again, or turn the check off with `gstack-config set destructive_guard off`.
+3. **Blocks the command** when that cannot run either (no python3 or node, a missing `grep` or `awk`, a script that fails or takes too long), or when it would only warn about a push and there is no git to say which branch is the default. The message says how to fix it: put Bun on PATH or run `./setup` again, or turn the check off with `gstack-config set destructive_guard off`.
 
 An interactive session with no Bun anywhere asks about every command (on Codex, blocks it and tells the model to ask you).
 

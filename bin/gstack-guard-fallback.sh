@@ -58,12 +58,16 @@ gstack_guard_bun_starts() {
 # CHECKOUT/.gstack-bun-path, then $BUN_INSTALL/bin, ~/.bun/bin and ~/.local/bin.
 # A saved path can point into an image gstack was only built in, so every
 # candidate has to run first. Only absolute paths count: a relative one would
-# let the project the session is in choose the program.
+# let the project the session is in choose the program. The Bun found goes first
+# on PATH: the check script the hook starts may need it to read JSON, and a bun
+# that does not start may be on PATH. Its folder is written out in full and left
+# off when it holds a colon, since PATH would read an empty or cut-off entry as
+# a folder of that project.
 gstack_guard_find_bun() {
   _gstack_guard_bun=""
   # shellcheck source=bin/gstack-bun-version.sh
   . "$1/bin/gstack-bun-version.sh" 2>/dev/null || return 1
-  local _gf_saved="" _gf_bun
+  local _gf_saved="" _gf_bun _gf_dir
   [ -r "$1/.gstack-bun-path" ] && IFS= read -r _gf_saved < "$1/.gstack-bun-path"
   for _gf_bun in "${_gf_saved%$'\r'}" "${BUN_INSTALL:+$BUN_INSTALL/bin/bun}" "${HOME:+$HOME/.bun/bin/bun}" "${HOME:+$HOME/.local/bin/bun}"; do
     case "$_gf_bun" in /*|[A-Za-z]:[\\/]*) ;; *) continue ;; esac
@@ -71,7 +75,11 @@ gstack_guard_find_bun() {
     [ "$SECONDS" -lt 4 ] || return 1
     gstack_guard_bun_starts "$_gf_bun" || continue
     case "$(gstack_bun_status "${_gstack_guard_out%$'\r'}")" in
-      ok|untested) _gstack_guard_bun="$_gf_bun"; return 0 ;;
+      ok|untested)
+        _gstack_guard_bun="$_gf_bun"
+        _gf_dir="$(CDPATH="" cd -- "${_gf_bun%/*}/" >/dev/null 2>&1 && pwd -P)" || _gf_dir=""
+        case "$_gf_dir" in *:*) ;; /*) PATH="$_gf_dir:$PATH"; export PATH ;; esac
+        return 0 ;;
     esac
   done
   return 1
@@ -85,7 +93,8 @@ gstack_guard_find_bun() {
 # nothing on Codex. Prints nothing and returns 1 when the command could not be
 # checked, and then the caller blocks it. That covers a missing or failing
 # script, no python3 or node to read the JSON, input that is not one JSON
-# object or does not end in time, and any output this does not recognize.
+# object, is over the Bun hook's 2 MiB or does not end in time, and any output
+# this does not recognize.
 gstack_guard_shell_check() {
   local _gc_check="$1/careful/bin/check-careful.sh" _gc_kind="$2" _gc_host="$3"
   local _gc_in="" _gc_out _gc_rc=0 _gc_tool _gc_reason _gc_rest
@@ -100,7 +109,7 @@ gstack_guard_shell_check() {
   done
   [ "$_gc_host" != codex ] || export GSTACK_HOOK_HOST=codex
   IFS= read -r -d '' -t 2 _gc_in || _gc_rc=$?
-  [ "$_gc_rc" -eq 1 ] || return 1
+  [ "$_gc_rc" -eq 1 ] && [ "${#_gc_in}" -le 2097152 ] || return 1
   case "${_gc_in#"${_gc_in%%[![:space:]]*}"}" in "{"*) ;; *) return 1 ;; esac
   gstack_guard_timed 6 "${BASH:-bash}" "$_gc_check" < <(printf '%s' "$_gc_in") || return 1
   _gc_out="${_gstack_guard_out%$'\r'}"
@@ -119,6 +128,9 @@ gstack_guard_shell_check() {
   _gc_rest="${_gc_rest//$_gc_esc/#}"
   case "${_gc_rest//$_gc_uni/#}" in ""|*[\"\\[:cntrl:]]*) return 1 ;; esac
   case "$_gc_out" in "${_gc_pre}deny"*) printf '%s\n' "$_gc_out"; return 0 ;; esac
+  # Without git the script can't tell a force-push to the default branch, which
+  # it denies, from one it only asks about.
+  case "$_gc_in" in *push*) command -v git >/dev/null 2>&1 || return 1 ;; esac
   # Asks that mean "could not be checked" block instead (UNVERIFIED_CLASSIFIER_ASK_RE).
   _gc_rest="${_gc_reason#\[careful\] }"
   case "${_gc_rest#careful }" in
