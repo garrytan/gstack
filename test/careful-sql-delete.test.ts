@@ -93,7 +93,7 @@ function check(command: string, tool = 'Bash'): { decision: Decision; reason: st
 function attempt(command: string, answer: 'yes' | 'no'): { decision: Decision; ran: boolean; stdout: string } {
   const { decision } = check(command);
   if (decision === 'deny' || (decision === 'ask' && answer === 'no')) return { decision, ran: false, stdout: '' };
-  const r = spawnSync('bash', ['-c', command], { cwd: base, env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` }, encoding: 'utf8', timeout: 25_000 });
+  const r = spawnSync('bash', ['-c', command], { cwd: base, env: { PATH: `${bin}:${process.env.PATH ?? ''}`, HOME: base }, encoding: 'utf8', timeout: 25_000 });
   if (r.status !== 0) throw new Error(`command failed: ${r.stderr}`);
   return { decision, ran: true, stdout: r.stdout };
 }
