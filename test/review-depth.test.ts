@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { classifyDiff, classifyPath, dataCandidate, PREREG_PATH, depthFor, gateScanNeeded, depthOfCommitInput, diffCommand, isGatePath, nextStep, planReview, planReviewAt, reviewPlanLine, scanNumbers, DEPTH_RULES, ROLE_EFFORT, FULL_PASS_CAP, SCOPED_RANGE_LINES, type DepthError, type PlanInput } from '../lib/review-depth';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { sectionTexts } from '../lib/review-brief';
+import { USER_TEXT_RULE } from '../lib/user-text-rule';
 import { createHash } from 'node:crypto';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
@@ -149,7 +150,7 @@ describe('GST-967 invariant: no gate-class owner exit before Step 11\'s voices',
  * GST-508's exclude-pathspec placeholders (replay 'GST-508+GST-464+GST-967': the merged bodies minus main's are the wave's minus fc292e22f),
  * then GST-1821's last-line VERDICT request in the outside brief (replay 'GST-1821'), then GSTA-812's agents/ boundary
  * sentence in the outside brief (replay 'GSTA-812').
- * The bodies then became the red team's and the outside voice's alone.
+ * The bodies then became the red team's and the outside voice's alone. USER_TEXT_RULE was added to them later and is taken out before hashing.
  * GST-2547 (R51) adds one reader and drops none: a light runtime-0 full step on the tests diff dispatches one batched reader on
  * the Testing checklist where main dispatched nothing; asMainBeforeR51 checks that reader and reads the plan back as main's.
  */
@@ -248,7 +249,8 @@ describe('GST-967 dispatch-superset no-loss check', () => {
     expect(harn92).toEqual({ gate: 6 });
     expect(Object.keys(lightSplit)).toEqual(['light']);
     expect(lightSplit.light).toBeGreaterThan(0);
-    expect(sha(sectionTexts(ROOT))).toBe(MAIN_SECTIONS);
+    const bodies = Object.entries(sectionTexts(ROOT)).map(([k, text]) => [k, text.replaceAll(` ${USER_TEXT_RULE}`, '')]);
+    expect(sha(Object.fromEntries(bodies))).toBe(MAIN_SECTIONS);
   });
 });
 
