@@ -2212,6 +2212,8 @@ a later head is a new row. Its `by` is the ruler and its `recorded_at` the time.
 empty `--words`. An `edit:<path>` ruling and a `--can-be-undone` or `--left-over` ruling
 ([what closes a finding](review-policy.md#what-closes-a-finding)) are not limited this
 way. Rulings recorded before this keep counting for exactly what they covered.
+A ruling counts for the commit it names; what it takes to count at a later one is in
+[a ruling at a later commit](review-policy.md#ruling-at-a-later-commit).
 
 **Who may rule vs. what `gstack-approvals rule` enforces.** The repository
 **owner** and a crew's **Captain/controller** are distinct roles
@@ -2277,7 +2279,10 @@ an ancestor head, `gstack-ship-receipt write` maps line 43 through that file's d
 to the commit the later review read, and when the ruled line itself is unchanged and
 lands on 54 it counts the open finding ruled and prints `RULED_SHIFT:`;
 `gstack-review-read` applies the same match to a row that carries the moved
-fingerprint and holds the ruling's head in its range. Another line
+fingerprint and holds the ruling's head in its range. The ruling itself has to count at
+that commit ([a ruling at a later commit](review-policy.md#ruling-at-a-later-commit)): an
+edit in the finding's file ends an accepted risk, so this serves rulings that name a passing test
+or say the harm can be undone. Another line
 in the same file, another voice or category, a ruled line whose text changed, a
 renamed or binary file and a security finding never match, so each still needs its
 own ruling.

@@ -440,7 +440,8 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
     const raised = raisedOn(x);
     return x.proofs.filter(p => (p.claim ?? 'fixed') === claim && p.test?.cases?.length >= x.several && provesFinding(p, raised) && namesItsTree({ commit_full: p.after.commit, tree: p.after.tree })).at(-1);
   };
-  const heldTree = (p: Row | undefined): boolean => !!p && (carries(text(p.after.tree).toLowerCase()) || shipsNoCode());
+  /** A test counts for the exact code it passed on; any later code runs it again. */
+  const heldTree = (p: Row | undefined): boolean => !!p && text(p.after.tree).toLowerCase() === o.tree;
   /** A saved answer closes a finding only when it confirms a change to the code it was raised on and says why no test can show it; one gstack saved before it asked still counts. */
   const closes = (x: OpenFinding, c: OpenFinding['closures'][number]): boolean => givesReason(c.row, c.said) && (c.said.untestable === undefined || x.claimed || text(c.row.tree).toLowerCase() !== raisedOn(x).tree);
   let docsOnly: boolean | undefined;

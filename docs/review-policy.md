@@ -513,6 +513,25 @@ finding without naming it, because its id says where the problem is. A refusal f
 a hold or a stop also names every open finding, so one question to the owner can
 cover them all.
 
+<a id="ruling-at-a-later-commit"></a>
+**A ruling at a later commit.** A ruling always counts for the commit it names
+(`--head`). After that:
+
+- **One that names a test** (`Test: <file>` in its reason) counts while that test
+  passes. gstack runs the file once for each new version of the code, when
+  `gstack-review-plan`, `gstack-review-scope summary`, `gstack-ship-receipt write` or `carry`, or
+  `gstack-ship-queue ready` next runs there. `verify` and `land` read the saved result
+  and run nothing. The file runs as it was when the ruling was made, so editing the
+  test does not stand in for the fix. `RULING_TEST_RERUN:` says it passed.
+- **Any other** counts while the finding's files are unchanged, so an accepted risk does
+  not cover new code in the same file.
+- **`--can-be-undone`** keeps counting, and **`--left-over`** covers its own commit alone.
+
+When a ruling stops counting the finding is open again, and `RULING_LAPSED:` or the
+refusal says why. A test that cannot run says what is missing and what to do; it is
+tried again next time, while a failure is kept for that version of the code. A green CI
+job does not say which tests it ran, so it never stands in for this run.
+
 A HIGH note that is open only because it names no category is answered by a later
 row for the same id that names an ordinary one. A critical, or a finding that was
 ever logged as blocking, is not.
@@ -548,9 +567,9 @@ answers neither.
 The review log is a local file, so whoever can edit it can fake a line in it. gstack
 does not guard against that.
 
-A recorded test holds at the commit it ran on, and across a version stamp, a plain docs
-edit or a clean base merge. After any other commit, `gstack-review-plan`,
-`gstack-review-scope summary` and `gstack-ship-receipt write` run it again by themselves
+A recorded test holds for the exact code it ran on. After any later commit that changes a
+file, `gstack-review-plan`, `gstack-review-scope summary`, `gstack-ship-receipt write` or
+`carry`, and `gstack-ship-queue ready` run it again by themselves
 (`FINDING_PROOF_RERUN:`, or `FINDING_PROOF_FAILED:` and the finding is open again).
 
 A reviewer's answer holds while the finding's file is unchanged. A later commit that touches
