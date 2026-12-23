@@ -58,6 +58,8 @@ onPosix('one ruling', () => {
     expect(b.ship({ refused: true, body: `\n${b.bin('gstack-approvals', 'rulings').out}` }).written).toBe(false);
     expect(rule(b, OTHER)).toBe('');
     ships(b);
+    b.git('checkout', '-q', 'main');
+    expect(b.bin('gstack-approvals', 'rule', '--branch', 'feat', '--finding', 'src/app.ts:4:correctness', '--head', b.head(), '--reason', 'accepted', '--words', 'ship it', '--by', 'Pat Owner').err).toBe('');
   }, 240_000);
 
   test('settles a finding only a saved answer holds, and an answer nobody can read', () => {

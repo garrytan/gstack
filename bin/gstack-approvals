@@ -239,10 +239,11 @@ function main(argv: string[]): number {
       if (left && !left.ok) return invalid(left.why);
       const { idsToRule } = require('../lib/ruling-ids') as typeof import('../lib/ruling-ids'), { openFindings } = require('../lib/finding-proof-log') as typeof import('../lib/finding-proof-log');
       const named = findings.filter(f => !f.startsWith('edit:'));
-      if (named.length) ruling = idsToRule(openFindings(process.cwd(), process.env), named);
+      const here = String(spawnSync('git', ['branch', '--show-current'], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '').trim() === loc.branch;
+      if (named.length && here) ruling = idsToRule(openFindings(process.cwd(), process.env), named);
       const said = left?.ok ? left.reason : undoable ? `can be undone, read in full: ${reason}` : reason;
       rows = [];
-      for (const [id, { hideReason }] of [...findings.filter(f => f.startsWith('edit:')).map(f => [f, { hideReason: false }] as const), ...(ruling?.record ?? [])]) {
+      for (const [id, { hideReason }] of [...findings.filter(f => !ruling || f.startsWith('edit:')).map(f => [f, { hideReason: false }] as const), ...(ruling?.record ?? [])]) {
         if (hideReason && isLeftOver) continue;
         const built = buildRow({ ...ruledNoteRow(id, head.stdout.trim(), hideReason ? 'the same finding under another id' : said), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruledNoteSource({ ownerRef, notSecurity }) }, loc.branch);
         if ('code' in built) return fail(cmd, built);
