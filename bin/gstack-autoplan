@@ -150,8 +150,7 @@ DRIVER: ${driverFile()}
           leave: owner_reply, carried words and a human's deferral reason are dropped, quotes and renderings of them
           redacted (OWNER_WORDS: lines), refused (ARTIFACT_OWNER_WORDS) when one sits in plan.md code
   status  --out <dir> [--json]      export  --out <dir>      release --out <dir> --attempt <id>
-  contract                          print lib/coordinator-contract.ts (the block every lane and reviewer prompt inherits word for word)
-  contract --own-settings-worker    also print what a worker that loads only the user's own Claude Code settings must know
+  contract [--own-settings-worker]  print lib/coordinator-contract.ts (the block every lane and reviewer prompt inherits word for word); the flag adds the rules for a worker that loads only the user's own Claude Code settings
 
 The first next needs --plan. The native voice is dispatched by the parent from the printed prompt file (a subagent on the
 parent's model); the outside voice runs through gstack-outside-voice or a cross-family subagent. Spend by host subagents is unknown.
