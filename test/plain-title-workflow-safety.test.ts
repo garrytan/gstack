@@ -34,15 +34,40 @@ function runBlockLines(text: string): Array<{ n: number; text: string }> {
 }
 
 describe('plain-title.yml pull_request_target safety', () => {
-  test('runs on pull_request_target for the PR events that change a title, body or head', () => {
+  test('runs on pull_request_target for the PR events that change a title, base or head', () => {
     expect(content).toMatch(/^on:\s*\n\s+pull_request_target:/m);
-    expect(content).toMatch(/types:\s*\[opened, edited, synchronize, reopened, ready_for_review\]/);
+    expect(content).toMatch(/types:\s*\[opened, edited, synchronize, reopened\]/);
   });
 
-  test('the job is named "Plain title" and cancels older runs for the same PR', () => {
-    expect(content).toMatch(/^\s+name: Plain title\s*$/m);
-    expect(content).toMatch(/group: plain-title-\$\{\{ github\.event\.pull_request\.number \}\}/);
-    expect(content).toMatch(/cancel-in-progress: true/);
+  // Value: protects=every new commit gets the required check while a description-only edit starts no machine, and a skipped job never carries
+  // the required name, which branch protection and ciAtHead would count as passing over a failure; fails_when=if: and name: disagree, or the
+  // condition drops an event; why_new=92 needless runs in a day (#294378); seam=the job's if: and name: under GitHub's comparison rules;
+  // no_claim=that GitHub evaluates name: for a skipped job (seen on a live pull request; an unevaluated name isn't "Plain title" either)
+  test('runs on a new commit and on a title or base edit; any other edit skips under another name', () => {
+    const job = (Bun.YAML.parse(content) as any).jobs['plain-title'];
+    const evaluate = (expression: string, event: unknown) => {
+      const read = (at: string) => at.split('.').slice(2).reduce((v: any, k) => v?.[k], event) ?? '';
+      const body = expression.replace(/^\$\{\{ | \}\}$/g, '')
+        .replace(/(github\.event\.[\w.]+) (==|!=) '([^']*)'/g, (_, at: string, op: string, want: string) => String((read(at) === want) === (op === '==')));
+      expect(body).toMatch(/^(?:true|false|'Plain title'|'Plain title not needed'|\|\||&&|[()\s])+$/);
+      return new Function(`return ${body}`)() as unknown;
+    };
+    const runs = [
+      { action: 'opened' }, { action: 'synchronize' }, { action: 'reopened' },
+      { action: 'edited', changes: { title: { from: 'Old' } } },
+      { action: 'edited', changes: { base: { ref: { from: 'dev' }, sha: { from: 'abc' } } } },
+      { action: 'edited', changes: { title: { from: 'Old' }, body: { from: '' } } },
+    ];
+    for (const event of runs) expect([event, evaluate(job.if, event), evaluate(job.name, event)]).toEqual([event, true, 'Plain title']);
+    for (const event of [{ action: 'edited', changes: { body: { from: 'Old' } } }, { action: 'edited', changes: {} }, { action: 'edited' }]) {
+      expect([event, evaluate(job.if, event), evaluate(job.name, event)]).toEqual([event, false, 'Plain title not needed']);
+    }
+  });
+
+  test('nothing cancels a run, so two edits in one second leave no cancelled "Plain title"', () => {
+    const wf = Bun.YAML.parse(content) as any;
+    expect(wf.concurrency).toBeUndefined();
+    expect(wf.jobs['plain-title'].concurrency).toBeUndefined();
   });
 
   test('checks out the base repo only: no ref: anywhere', () => {
@@ -95,15 +120,6 @@ describe('plain-title.yml pull_request_target safety', () => {
     const uses = [...content.matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)/gm)].map(m => m[1]!);
     expect(uses.length).toBeGreaterThan(0);
     for (const ref of uses) expect(ref).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
-  });
-
-  // Value: protects=a base-only edit reruns the title check and never posts a skipped "Plain title" run that ciAtHead and
-  // branch protection count as passing over an earlier refusal; fails_when=a job-level if: can skip the whole job;
-  // why_new=review finding plain-title.yml:34 (fail-open); seam=the workflow text; no_claim=GitHub's check ranking
-  test('the job has no job-level if:, so a skipped run never replaces a refused title', () => {
-    const job = content.split(/^  plain-title:\s*$/m)[1]!.split(/^    steps:\s*$/m)[0]!;
-    expect(job).toMatch(/name: Plain title/);
-    expect(job).not.toMatch(/^    if:/m);
   });
 
   // Value: protects=sparse-checkout in plain-title.yml always includes every runtime module
@@ -175,12 +191,12 @@ describe('plain-title.yml pull_request_target safety', () => {
     }
   });
 
-  // Value: protects=edited and ready_for_review skip the paginated gh api commit fetch while still
+  // Value: protects=edited skips the paginated gh api commit fetch while still
   // creating an empty pr-commits.txt (so Check the branch name and commit subjects never fails exit 2),
   // and opened/synchronize/reopened still invoke gh api; fails_when=EVENT_ACTION skips creating the file
   // or skips gh api on opened/synchronize/reopened; why_new=plain-title.yml EVENT_ACTION narrowing;
   // seam=the workflow Write step executed under bash with stubbed gh and jq; no_claim=GitHub API payload shape
-  test('Write step skips gh api on edited/ready_for_review and runs it on opened/synchronize/reopened', () => {
+  test('Write step skips gh api on edited and runs it on opened/synchronize/reopened', () => {
     const wf = Bun.YAML.parse(content) as any;
     const step = wf.jobs['plain-title'].steps.find((s: any) => s.name === 'Write the PR fields to files');
     expect(step?.run).toBeDefined();
@@ -220,7 +236,7 @@ describe('plain-title.yml pull_request_target safety', () => {
           commitsText: fs.readFileSync(path.join(runnerTemp, 'pr-commits.txt'), 'utf8'),
         };
       };
-      for (const skipAction of ['edited', 'ready_for_review']) {
+      for (const skipAction of ['edited']) {
         const res = runFor(skipAction);
         expect(res.ghCalled).toBe(false);
         expect(res.commitsExists).toBe(true);
