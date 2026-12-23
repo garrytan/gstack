@@ -2304,16 +2304,17 @@ describe('DESIGN_DETECTOR resolver', () => {
     for (const [a, b] of [['**Design detector (optional, deterministic):**', '**Create output directories:**'], ['**Phase 0: mechanical scan**', '## Phases 1-6'], ['### DOM dump (DOM mode only', '### Auth Detection']]) {
       expect(sliceBetween(dr, a, b).length, `${a} .. ${b}`).toBeGreaterThan(100);
     }
-    for (const [a, b] of [['**Design detector (optional, deterministic):**', '## Step 0: Input Detection'], ['### Slop Gate (bounded, never a loop)', '### Verification Screenshots']]) {
+    for (const [a, b] of [['**Design detector (optional, deterministic):**', '## Step 0: Input Detection'], ['### Slop Gate\n', '### Verification Screenshots']]) {
       expect(sliceBetween(dh, a, b).length, `${a} .. ${b}`).toBeGreaterThan(100);
     }
   });
 
-  test('design-html carries the probe and the bounded slop gate', () => {
+  test('design-html carries the probe and the slop gate', () => {
     const c = designHtml();
     expect(c).toContain('gstack-design-detect.ts probe --host claude');
-    expect(c).toContain('### Slop Gate (bounded, never a loop)');
-    expect(c).toContain('One pass, not a loop.');
+    expect(c).toContain('### Slop Gate\n');
+    expect(c).toContain('Stop when none is left, a fix changes nothing (the rescan prints the same findings), or the user decides.');
+    expect(c).toContain('With one still open, never report DONE.');
     expect(c).toContain('impeccable-disable <rule>: <reason>');
   });
 

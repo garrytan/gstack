@@ -414,17 +414,17 @@ kill <PID> 2>/dev/null || true
 
 ## Step 4: Preview + Refinement Loop
 
-### Slop Gate (bounded, never a loop)
+### Slop Gate
 
-If the Setup probe printed `IMPECCABLE_READY`, scan the finalized page once before the screenshots:
+If the Setup probe printed `IMPECCABLE_READY`, scan the finalized page before the screenshots:
 
 ```bash
 _DJ=$(mktemp "${TMPDIR:-/tmp}/gstack-detect.XXXXXX"); bun --no-env-file --config=/dev/null run $HOME/.claude/skills/gstack/bin/gstack-design-detect.ts scan --format gstack --host claude <finalized.html> > "$_DJ"; echo "DETECT_EXIT_CODE=$?"; echo "DETECT_JSON=$_DJ"
 ```
 
-Exit 2 → one surgical fix pass over the non-advisory rules in the `DETECT_TOP` block, then scan once more. Whatever remains, present the page with those findings listed as accepted-with-reason: a pattern the approved mockup contains, a value DESIGN.md's tokens bless or a pattern its Decisions Log or Do's and Don'ts records as intentional, or an inline `<!-- impeccable-disable <rule>: <reason> -->` the user agreed to. One pass, not a loop. Any other first line from the probe: skip, no ceremony.
+Exit 2 → fix the non-advisory rules in the `DETECT_TOP` block surgically and scan again. Stop when none is left, a fix changes nothing (the rescan prints the same findings), or the user decides. Present the page with every remaining finding listed, still open or accepted-with-reason: a pattern the approved mockup contains, a value DESIGN.md's tokens bless or a pattern its Decisions Log or Do's and Don'ts records as intentional, or an inline `<!-- impeccable-disable <rule>: <reason> -->` the user agreed to. With one still open, never report DONE. Any other first line from the probe: skip, no ceremony.
 
-Then, always: the craft section's lint, `~/.claude/skills/gstack/bin/gstack-design-lint <path-to-finalized.html> --render`, one fix pass and one rerun, as above.
+Then, always: the craft section's lint, `~/.claude/skills/gstack/bin/gstack-design-lint <path-to-finalized.html> --render`, fixing and rerunning by the same three reasons to stop, as above.
 
 ### Verification Screenshots
 
