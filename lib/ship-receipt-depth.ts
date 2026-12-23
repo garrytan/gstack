@@ -411,7 +411,7 @@ export function writeExcludeBinds(root: string, base: string, head: string, revi
     if (id === want) return true;
     if (id === null || typeof want !== 'string') return false;
     const out = spawnSync('git', ['cat-file', '--filters', `${rev}:${p}`], { cwd: root, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
-    return out.status === 0 && createHash('sha1').update(`blob ${out.stdout.length}\0`).update(out.stdout).digest('hex') === want;
+    return out.status === 0 && createHash(want.length === 64 ? 'sha256' : 'sha1').update(`blob ${out.stdout.length}\0`).update(out.stdout).digest('hex') === want;
   };
   const named = new Set([...post.staged, ...post.unstaged, ...post.untracked]);
   for (const p of changed) {

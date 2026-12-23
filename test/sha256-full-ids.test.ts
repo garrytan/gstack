@@ -15,6 +15,7 @@ import { RECEIPT_RE } from '../lib/plan-reality';
 import { SHA } from '../lib/review-clean-row-dedupe';
 import { recordTaskSnapshot } from '../lib/review-task-continuity';
 import { extractDirectSubjectShas, extractFallbackRevertShas } from '../lib/retro-second-look-parse';
+import { stripPastedContent } from '../lib/skill-route';
 import { ruledNotes } from '../lib/ruled-notes';
 import { testLaneExceptionRow, testLaneExceptions } from '../lib/test-lane-exception';
 
@@ -46,6 +47,13 @@ describe('approval rows bind a 40- or 64-hex head and no length between', () => 
 
 test('a plan receipt names a 7-40 or 64-hex commit id and no length between', () => {
   for (const [n, ok] of [[40, true], [64, true], [50, false]] as const) expect(RECEIPT_RE.exec('d'.repeat(n))?.[0] ?? null).toBe(ok ? 'd'.repeat(n) : null);
+  expect(RECEIPT_RE.test(`load measured 12ms sha256 ${'d'.repeat(64)}`)).toBe(false);
+});
+
+test('a pasted log line is dropped and a sha256sum line is kept', () => {
+  const strip = (line: string) => stripPastedContent(`review this branch\n\n${line}\nkeep this text`);
+  expect(strip(`${'a'.repeat(64)} fix the parser`)).not.toContain('keep this text');
+  for (const line of [`${'a'.repeat(64)}  dist/app.tar.gz`, `${'a'.repeat(64)} *dist/app.tar.gz`, `${'a'.repeat(50)} note`]) expect(strip(line)).toContain('keep this text');
 });
 
 test('a revert names a 7-40 or 64-hex commit id and no length between', () => {
@@ -115,6 +123,16 @@ describe('a SHA-256 repository', () => {
     try { proveCitation(dir, path.join(dir, 'missing-ledger.json'), b, a); } catch (e) { err = String(e); }
     expect(err).not.toBe('');
     expect(err).not.toContain('dirty or unknown revision');
+  });
+
+  test('a docs audit snapshot records the ids git gives the files', () => {
+    const { dir, env, git, commit } = setup();
+    commit(1);
+    const file = '.github/workflows/ci.yml', out = path.join(path.dirname(dir), 'docs.json');
+    fs.appendFileSync(path.join(dir, file), 'edited\n');
+    const r = runScriptSync(path.join(import.meta.dir, '..', 'bin', 'gstack-docs-candidate'), ['snapshot', '--out', out, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', file], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(JSON.parse(fs.readFileSync(out, 'utf8')).hashes[file]).toBe(git('hash-object', file));
   });
 
   test('a review task snapshot binds a 64-hex head, tree and merge base', () => {
