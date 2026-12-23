@@ -181,8 +181,8 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(m.readers.some(r => r.role === 'fix-check')).toBe(false);
   }, 240_000);
 
-  // Value: protects=a full round 2 run through the Capy program as the driver says (--diff-base RANGE_BASE) gives the Red Team the fix range, and an outside voice that has not run yet the merge base, so it reads the whole PR; once Step 11 ran (--adversarial-ran) no voice reads again;
-  //   fails_when=a pending outside voice reads only the fix range, or a voice that already ran is dispatched again; why_new=GST-3562 part 3 round-1 second-model review (first-time Step 11 voices read only the fix range); seam=none; no_claim=what the readers find
+  // Value: protects=a full round 2 run through the Capy program as the driver says (--diff-base RANGE_BASE) gives the Red Team the fix range, and an outside voice that has not run yet the merge base, so it reads the whole PR; once Step 11 ran (--adversarial-ran) it reads the fix range too;
+  //   fails_when=a pending outside voice reads only the fix range, or one that already ran misses the fix or reads the whole PR again; why_new=GST-3562 part 3 round-1 second-model review (first-time Step 11 voices read only the fix range); seam=none; no_claim=what the readers find
   test('a full round 2 run as the driver says reads the fix range, except a pending outside voice, which reads the merge base', async () => {
     const { dir, env } = repo();
     const sh = (c: string) => spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
@@ -192,7 +192,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     type M = { diff_base: string; readers: { role?: string; stage: string; diff_base?: string }[] };
     const at = (m: M, r: { diff_base?: string }) => r.diff_base ?? m.diff_base;
     const planFlags = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--pass1-depth', 'standard', '--range-base', rangeBase];
-    for (const [pass, flags, voiceBases] of [['x22s2', planFlags, [mergeBase]], ['x22s3', [...planFlags, '--adversarial-ran'], []]] as const) {
+    for (const [pass, flags, voiceBases] of [['x22s2', planFlags, [mergeBase]], ['x22s3', [...planFlags, '--adversarial-ran'], [rangeBase]]] as const) {
       const out = path.join(dir, '.state/run', pass);
       const res = await runPass(host(dir, env), { base: 'main', out, pass, diffBase: rangeBase, planFlags: [...flags] as string[] });
       expect(res).toContain('next=full');
