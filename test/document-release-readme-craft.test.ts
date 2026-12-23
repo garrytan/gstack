@@ -92,7 +92,7 @@ describe('/document-release conditional readme-craft check', () => {
     expect(section).toContain('Verified Accuracy & Honest Limits');
     expect(section).toContain('Zero Slop & Scannability');
     expect(section).toContain('`>=7/10`');
-    expect(section).toContain('at most 2 fix passes');
+    expect(section).toContain('until a pass has none');
     expect(section).toContain('advisory quality bar, never a');
   });
 

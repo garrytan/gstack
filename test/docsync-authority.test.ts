@@ -209,7 +209,9 @@ test.skipIf(process.platform === 'win32')('replay of Linux run 48263676465 stale
     expect(toolCalls[13].input.file_path).toBe(path.join(typoHome, 'ship-invocation.md'));
     expect(toolCalls[14].input.file_path).toBe(path.join(fixture.home, 'ship-invocation.md'));
 
-    expect(docsToolFailures(calls(...toolCalls), fixture, [actor])).toEqual([]);
+    const current = toolCalls.filter((call: { input: { command?: string } }) => !/gstack-docs-candidate attempt /.test(call.input.command ?? ''));
+    expect(current).toHaveLength(27);
+    expect(docsToolFailures(calls(...current), fixture, [actor])).toEqual([]);
 
     const bad = toolCalls[13];
     const good = toolCalls[14];

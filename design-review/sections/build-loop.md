@@ -59,7 +59,7 @@ reachability. A `DESIGN_BUILD:` line here is the run's final line: stop. On
 `mutations=unknown` (no preview answered), never drive changed actions:
 they may reach a live backend.
 
-### 3. Rounds (three at most)
+### 3. Rounds
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-design-build plan --inventory "<run-dir>/inventory.json" --run-dir "<run-dir>/round-N"
@@ -79,11 +79,11 @@ they may reach a live backend.
 An incomplete state (a code in `app.states[]`) is a harness problem, not a
 round: fix its named cause and rerun it. A preview 501 ends the run: add its
 route, restart the preview, rerun from preflight. Stop
-editing after round 3, or earlier once a round is clean.
+editing once a round is clean or its fixes change nothing.
 
 ### 4. Final verification (read-only) and the receipt
 
-After the last permitted edit, one pass that changes nothing (to waive
+After the last edit, one pass that changes nothing (to waive
 findings, add `--waivers <file>` to `plan` and `receipt`):
 
 ```bash
@@ -99,8 +99,7 @@ N=
 ~/.claude/skills/gstack/bin/gstack-design-build receipt --inventory "<run-dir>/inventory.json" --run-dir "<run-dir>/final" --rounds "${N:?}"
 ```
 
-Its `DESIGN_BUILD:` line, unchanged, is the run's last and only one. There is no
-fourth editing round without a written grant.
+Its `DESIGN_BUILD:` line, unchanged, is the run's last and only one.
 
 ### 5. Outcomes
 

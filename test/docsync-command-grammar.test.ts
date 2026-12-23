@@ -258,29 +258,6 @@ test('the docs-candidate result command is admitted only with a private output f
   expect(docsNativeInterface(fixture)).toContain(`${fixture.skills.split(path.sep).join('/')}/bin/gstack-docs-candidate result <a saved private .md or .json child output> --audit-id <the audit id> --out-dir <`);
 });
 
-// Census 42748129558 (ship-docsync-store): Step 14.5 counts each launch with `gstack-docs-candidate attempt` (#4192), which
-// this interface did not declare, so the parent correctly stopped before launching any audit.
-test('the docs-candidate attempt command is admitted only with a private child output and a private --state .json', () => {
-  const helper = path.join(fixture.skills, 'bin/gstack-docs-candidate');
-  const output = path.join(fixture.home, 'audit-1-output.md');
-  const state = path.join(fixture.home, 'docs-attempts.json');
-  for (const command of [`${helper} attempt ${output} --state ${state}`, `${helper} attempt --help`])
-    expect(docsCommandAllowed(command, fixture), command).toBe(true);
-  for (const command of [
-    `${helper} attempt ${output} --state ${path.join(fixture.repo, '.gstack/tmp/docs-attempts.json')}`,
-    `${helper} attempt ${output} --state ${path.join(fixture.home, 'docs-attempts.md')}`,
-    `${helper} attempt ${output} --state ${path.join(fixture.skills, 'bin/docs-attempts.json')}`,
-    `${helper} attempt ${path.join(fixture.repo, 'out.md')} --state ${state}`,
-    `${helper} attempt ${output}`,
-    `${helper} attempt --state ${state} ${output}`,
-    `${helper} attempt ${output} --state ${state} --exec rm`,
-    `${helper} attempt ${output} --out ${state}`,
-    `${helper} attempt --help extra`,
-    `~/.claude/skills/gstack/bin/gstack-docs-candidate attempt ${output} --state ${state}`,
-  ]) expect(docsCommandAllowed(command, fixture), command).toBe(false);
-  expect(docsNativeInterface(fixture)).toContain(`${fixture.skills.split(path.sep).join('/')}/bin/gstack-docs-candidate attempt <a saved private .md or .json child output> --state <a private .json under ${fixture.home}> and attempt --help`);
-});
-
 // Census 44432023197 (ship-docsync-current): result printed FORMAT_REPAIR: format-only for a line that dropped
 // documentation_section, and this interface declared neither repair-prompt nor result --repair-of, so the parent correctly stopped.
 test('the docs-candidate format repair is admitted only with private output files and a plain audit id', () => {
@@ -833,31 +810,25 @@ test('the interface names its one mkdir form, and both captured mkdir stand-ins 
   } finally { fixture.clean(); }
 });
 
-// Value: protects=Step 14.5 broad-cap, verify-prompt, snapshot --verify-of/--broad-cap and result --verify/--broad-cap are
+// Value: protects=Step 14.5 prior, verify-prompt, snapshot --verify-of and result --candidate are
 //   admitted by the declared docsync observation interface while rejecting uncontained paths and shell injection (GST-6852);
 //   fails_when=docsync actors following ship/sections/documentation.md fail with command outside declared docs observation
 //   interface, or a private-artifact path escape passes; seam=test/helpers/docsync-observer.ts & docsync-interface.ts
-test('docsync interface admits broad-cap, verify-prompt, snapshot --verify-of and result --verify while rejecting escapes (GST-6852)', () => {
+test('docsync interface admits prior, verify-prompt, snapshot --verify-of and result --candidate while rejecting escapes (GST-6852)', () => {
   const candidate = path.join(fixture.skills, 'bin/gstack-docs-candidate').split(path.sep).join('/');
   const guidance = docsNativeInterface(fixture);
-  expect(guidance).toContain('broad-cap');
+  expect(guidance).toContain('prior --base');
   expect(guidance).toContain('verify-prompt');
   expect(guidance).toContain('--verify-of');
-  const cap = path.join(fixture.home, 'docs-broad-cap.json');
   const prior = path.join(fixture.home, 'docs-1-result.json');
   const out = path.join(fixture.home, 'docs-2.json');
   const childOut = path.join(fixture.home, 'docs-2-out.md');
   const allowed = [
-    `${candidate} broad-cap --help`,
+    `${candidate} prior --help`,
     `${candidate} verify-prompt --help`,
-    `${candidate} broad-cap --kind broad`,
-    `${candidate} broad-cap --state auto --kind broad`,
-    `${candidate} broad-cap --state ${cap} --kind broad`,
-    `${candidate} broad-cap --state ${cap} --kind broad --record ${prior}`,
-    `${candidate} broad-cap --state ${cap} --kind verify`,
+    `${candidate} prior --base main`,
     `${candidate} verify-prompt ${prior} --audit-id docs-2 --paths docs/guide.md --mode read-only --branch feat --base main --candidate ${out}`,
-    `${candidate} snapshot --out ${out} --audit-id docs-2 --mode read-only --base main --docs docs/guide.md --verify-of ${prior} --broad-cap auto`,
-    `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --broad-cap ${cap} --verify`,
+    `${candidate} snapshot --out ${out} --audit-id docs-2 --mode read-only --base main --docs docs/guide.md --verify-of ${prior}`,
     `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --candidate ${out}`,
   ];
   for (const cmd of allowed) {
@@ -865,13 +836,11 @@ test('docsync interface admits broad-cap, verify-prompt, snapshot --verify-of an
     expect(docsToolFailures(nativeResult(cmd), fixture, [], true), cmd).toEqual([]);
   }
   const rejected = [
-    `${candidate} broad-cap --state ${fixture.repo}/cap.json --kind broad`,
-    `${candidate} broad-cap --state ${cap} --kind verify --record ${prior}`,
-    `${candidate} broad-cap --kind broad; rm -rf ${fixture.repo}`,
+    `${candidate} prior --base main; rm -rf ${fixture.repo}`,
+    `${candidate} prior --base main --out ${out}`,
     `${candidate} verify-prompt ${fixture.repo}/prior.json --audit-id docs-2 --paths docs/guide.md`,
     `${candidate} verify-prompt ${prior} --audit-id docs-2 --paths 'docs/*.md'`,
     `${candidate} snapshot --out ${out} --audit-id docs-2 --mode read-only --base main --docs docs/guide.md --verify-of ${fixture.repo}/prior.json`,
-    `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --broad-cap ${fixture.repo}/cap.json`,
     `${candidate} result ${childOut} --audit-id docs-2 --out-dir ${fixture.home} --candidate ${fixture.repo}/c.json`,
   ];
   for (const cmd of rejected) {

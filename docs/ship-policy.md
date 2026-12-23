@@ -1454,7 +1454,7 @@ same. It is advisory and nothing refuses on it. Other diffs record no
 unchanged.
 
 **`docs`.** Step 14.5's outcome, from `gstack-ship-receipt write --docs
-<json|@file>`: `{ status: updated | current | blocked, scope, exception? }` (broad Step 14.5 sweeps are capped at 1 completed pass and at most 2 failed/stopped attempts per PR/branch across invocations via persistent repo+branch state keyed stably across detached-HEAD commits, auto-recorded by `gstack-docs-candidate result` / `attempt` (only for validated spawned broad audits whose candidate snapshot is fresh and ownership-clean; stale, ownership-invalid, or preflight-blocked empty audits count against the 2-attempt failure cap instead of burning the 1-pass broad cap) and enforced fail-closed by `snapshot` / `broad-cap` with `DOCS_BROAD_AUDIT_CAP_REACHED`; follow-up fixes use bounded direct verification via `snapshot --verify-of` on exact files rejecting directory roots and preserving prior freshness coverage, capped at 2 verify passes per branch, with `verify-prompt` and `result --verify`),
+<json|@file>`: `{ status: updated | current | blocked, scope, exception? }`,
 where `scope` names the docs roots the audit covered and `exception` is
 `{ accepted_by, date, via, reason }`, the owner's acceptance of a risk the
 audit could not clear. A `blocked` status with no exception is
@@ -1470,7 +1470,12 @@ cannot raise its own (`--policy <file>` only while bootstrapping a policy; an
 unreadable base policy is `POLICY_SOURCE_UNAVAILABLE`); one
 `DOCS_CAP: <path> <bytes>/<max> ok|over` line per cap
 (`absent/<max> over` for a path the tree lacks), exit 1 on any `over`, whose
-repair is trimming the file, never raising the cap in the same PR.
+repair is trimming the file, never raising the cap in the same PR. How many audits ran never stops one:
+`gstack-docs-candidate prior --base <base>` says whether to reuse the branch's
+last finished audit (nothing it covered changed), recheck only what changed, or
+run a full one. `result --candidate` records an audit as finished only when its
+snapshot is fresh, its edits are its own and the child echoed its spawned
+marker; a failed or stopped one simply runs again.
 
 **`review_depth` and `gstack_version`.** `write` records the gstack release
 that wrote the receipt (its `VERSION` file, never the newer policy-key version

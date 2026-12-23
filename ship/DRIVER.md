@@ -79,7 +79,7 @@ approvals; `VERSION: skipped|kept`: no write.
 Step 13: user entry where `NEXT:` says;
 `gstack-prose-lint <it> --base origin/<base>` (warns; rewrite once). Step 14 is skipped (L). Step 14.5, every ship: read `sections/documentation.md` and run its audit as written, as
 one program (above), then `gstack-ship-receipt docs-caps --base <base>`; print `Documentation:`.
-One re-audit at most. Edit discovered docs only, never `SKILL.md`/`.tmpl` (new round).
+Recheck what changed, as often as needed. Edit discovered docs only, never `SKILL.md`/`.tmpl` (new round).
 
 ## 7. Release: Steps 15, 16, 17
 

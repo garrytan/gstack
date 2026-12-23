@@ -98,9 +98,9 @@ permission to proceed. Follow the saved work list:
 affecting 6–8 makes the list `5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5`.
 The unchanged release steps follow. STOP and AskUserQuestion gates still apply during repairs.
 
-Keep the same attempt counts throughout the invocation. A range ending at Step 14
+A range ending at Step 14
 does not enter Step 14.5. A range including Step 14.5 enters its existing audit
-decision, not an unconditional new launch; its initial-plus-ONE limit never resets.
+decision, not an unconditional new launch; it reuses an unchanged audit.
 Permitted repairs continue in this invocation without restarting /gstack-ship.
 
 ## Step 0: Detect platform and base branch

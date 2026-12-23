@@ -476,9 +476,6 @@ LOOP:
   8. Go to LOOP
 ```
 
-Maximum 10 iterations. If the user hasn't said "done" after 10, use AskUserQuestion:
-"We've done 10 rounds of refinement. Want to continue iterating or call it done?"
-
 ---
 
 ## Step 5: Save & Next Steps
