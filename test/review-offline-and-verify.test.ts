@@ -1267,27 +1267,29 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
       expect(rStartGlobal.stdout.trim(), shell).toBe(`ROOT=${globalRoot}`);
     }
 
-    // Repo WITH local install resolves repo-local from nested subdirectory (including paths with spaces)
+    // With both installs the user's own wins; without it, the repo-local one resolves from a nested subdirectory (including paths with spaces)
+    const noInstall = path.join(work, 'no-install-home');
+    fs.mkdirSync(noInstall, { recursive: true });
     fs.mkdirSync(path.join(localRoot, 'bin'), { recursive: true });
     fs.mkdirSync(path.join(localRoot, 'lib'), { recursive: true });
-    for (const shell of ['bash', '/bin/sh'] as const) {
+    for (const shell of ['bash', '/bin/sh'] as const) for (const [userHome, want] of [[home, globalRoot], [noInstall, localRoot]]) {
       const rLocal = spawnSync(shell, ['-uc', `${prelude}\necho "ROOT=$GSTACK_ROOT"`], {
         cwd: nested,
-        env: { PATH: '/usr/bin:/bin', HOME: home },
+        env: { PATH: '/usr/bin:/bin', HOME: userHome },
         encoding: 'utf8',
         timeout: 5_000,
       });
       expect(rLocal.status, `${shell}: ${rLocal.stderr}`).toBe(0);
-      expect(rLocal.stdout.trim(), shell).toBe(`ROOT=${localRoot}`);
+      expect(rLocal.stdout.trim(), shell).toBe(`ROOT=${want}`);
 
       const rStartLocal = spawnSync(shell, ['-uc', `${startLookup}\necho "ROOT=$GSTACK_ROOT"`], {
         cwd: nested,
-        env: { PATH: '/usr/bin:/bin', HOME: home },
+        env: { PATH: '/usr/bin:/bin', HOME: userHome },
         encoding: 'utf8',
         timeout: 5_000,
       });
       expect(rStartLocal.status, `${shell}: ${rStartLocal.stderr}`).toBe(0);
-      expect(rStartLocal.stdout.trim(), shell).toBe(`ROOT=${localRoot}`);
+      expect(rStartLocal.stdout.trim(), shell).toBe(`ROOT=${want}`);
     }
 
     // Runtime -O ownership denial: when .git is owned by another user (e.g. symlink to root-owned /usr),
