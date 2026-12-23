@@ -477,6 +477,21 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect(new Set(err.match(/review@[0-9a-f]{12}-[0-9a-f]{8}(?:\/1)?/g)).size).toBe(5);
       expect(err).toContain('worker.ts:1:data');
     }, 120_000);
+    test('a critical it only counts gives way to the same review logged again with it listed, never to another review of that commit', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), unlisted = /review@[0-9a-f]{12}-[0-9a-f]{8}/;
+      f.review(1);
+      log(f, { ...OPEN, findings: [] });
+      const id = f.ship().err.match(unlisted)?.[0];
+      expect(id).toBeString();
+      f.ok('review-log', '--finish', f.ok('review-log', '--start', 'review').split('\n')[0]!, JSON.stringify({ ...OPEN, findings: [FOUND] }));
+      const another = f.ship().err;
+      expect(another).toContain(id!);
+      expect(another).toContain('worker.ts:1:data');
+      log(f, { ...OPEN, findings: [FOUND] });
+      const again = f.ship().err;
+      expect(again).not.toMatch(unlisted);
+      expect(again).toContain('worker.ts:1:data');
+    }, 120_000);
     test('another /review cannot close it, because only a /gstack-ship review has a dispatch record', () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
       f.review(1);

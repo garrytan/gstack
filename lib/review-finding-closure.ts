@@ -63,8 +63,8 @@ const onlyLacksCategory = (f: Row): boolean => isFiledAsNote(f) && statedCategor
 
 /** `raised`: the code the finding was raised on. `test`: the recorded test that showed it closed at an earlier commit, to run again at this one. `several`: how many findings one review reported under this id, each of which needs its own failing case. */
 export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true; raised?: { commit: string; tree: string; paths: string[] }; test?: { file: string; claim: ProofClaim }; several?: number }
-/** What a row that only counts its blockers left unlisted; a later row of the same review that lists that many stands in for it. */
-interface Unlisted { skill: string; commit: string; count: number }
+/** What a row that only counts its blockers left unlisted. The same review logged again with that many listed stands in for it; a review started after it was logged is another review, and does not. */
+interface Unlisted { skill: string; commit: string; count: number; at: string }
 interface OpenFinding extends Omit<UnprovenFinding, 'gate' | 'raised' | 'test' | 'several'> { several: number; gate: boolean; byAuthor: boolean; claimed: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; tree: string; paths: string[]; closures: Array<{ key: string; row: Row; said: Row }>; proofs: Row[]; unlisted?: Unlisted; reader?: string }
 
 export interface FindingClosureInput {
@@ -265,9 +265,9 @@ function standaloneFindings(r: Row, line: string): Row[] {
   if (critical <= 0 && (serious || !failed || listed.some(awaitsConfirmation))) return listed;
   const missing = left > 0 ? left : critical > 0 ? critical : 1;
   return [...listed, {
-    fingerprint: attempt, severity: 'CRITICAL', blocking: true, action: 'open', [UNLISTED]: { skill: text(r.skill), commit: text(r.commit_full).toLowerCase(), count: missing } satisfies Unlisted,
-    summary: saidFixed ? `a ${text(r.skill)} review failed here on serious finding(s) its row only says were fixed; log that review again with each one listed, then close each with a test`
-      : `a ${text(r.skill)} review logged ${left > 0 ? left : critical > 0 ? critical : 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output, and log that review again with each one listed`,
+    fingerprint: attempt, severity: 'CRITICAL', blocking: true, action: 'open', [UNLISTED]: { skill: text(r.skill), commit: text(r.commit_full).toLowerCase(), count: missing, at: text(r.timestamp) || text(r.ts) } satisfies Unlisted,
+    summary: saidFixed ? `a ${text(r.skill)} review failed here on serious finding(s) its row only says were fixed; log that review again (gstack-review-log without a new --start) with each one listed, then close each with a test`
+      : `a ${text(r.skill)} review logged ${left > 0 ? left : critical > 0 ? critical : 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output, and log that review again (gstack-review-log without a new --start) with each one listed`,
   }];
 }
 
@@ -324,8 +324,8 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
   for (const r of rows) {
     if (r.skill === FINDING_PROOF) { for (const x of open.values()) if (r.finding === x.finding || r.finding === x.loggedAs) x.proofs.push(r); continue; }
     if (r.skill === UNACCEPTED_ANSWER) for (const x of open.values()) if (x.reader && x.reader === text(r.role)) open.delete(x.finding);
-    const listed = findingsOf(r).filter(f => holdsOpen(f, undefined) && !unlistedIn(f)).length;
-    for (const x of open.values()) if (listed && x.unlisted && x.unlisted.skill === r.skill && x.unlisted.commit === text(r.commit_full).toLowerCase() && listed >= x.unlisted.count) open.delete(x.finding);
+    const listed = findingsOf(r).filter(f => holdsOpen(f, undefined) && !unlistedIn(f)).length, began = text(r.review_binding?.started_at);
+    for (const x of open.values()) if (listed && x.unlisted && (!began || Date.parse(began) <= Date.parse(x.unlisted.at)) && x.unlisted.skill === r.skill && x.unlisted.commit === text(r.commit_full).toLowerCase() && listed >= x.unlisted.count) open.delete(x.finding);
     const sharing = new Map<string, Set<string>>();
     for (const f of findingsOf(r)) {
       const key = findingKey(f);
