@@ -229,7 +229,8 @@ means nothing was pushed, with one of three codes:
 [`PUSH_GIT_FAILED`](../crew/docs/troubleshooting.md#push-git-failed) (git could not read
 the remote, or `git push` failed on authentication, a hook, the network or
 the step budget). After the step budget runs out, the remote can still finish an
-update it had already received; a rerun then prints `already_pushed`.
+update it had already received, or could not be read to check; a rerun prints
+`already_pushed` when the commit is there.
 The line is the last one printed, after any `STOP:` or `NEXT:` line, on
 stdout (stderr for a usage error), and the exit status keeps its meaning: 0
 for `pushed` and `already_pushed`, 3 for a stop, 2 for a usage error. Match

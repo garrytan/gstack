@@ -168,7 +168,13 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const r = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '6']);
     expect(r.status, r.stdout).toBe(0);
     expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
-    expect(f.git('rev-parse', '--abbrev-ref', 'feat@{upstream}').stdout.trim()).toBe('origin/feat');
+    const upstream = () => f.git('rev-parse', '--abbrev-ref', 'feat@{upstream}').stdout.trim();
+    expect(upstream()).toBe('origin/feat');
+    // The remote finished only after push gave up, so the rerun finds the commit there and no upstream.
+    f.git('branch', '--unset-upstream', 'feat'); f.git('update-ref', '-d', 'refs/remotes/origin/feat');
+    const rerun = f.run(RELEASE, ['push', '--branch', 'feat']);
+    expect(lineOf(rerun.stdout, 'PUSH')).toMatch(/^PUSH: already_pushed /);
+    expect(upstream()).toBe('origin/feat');
   });
 
   /** Steps 12-14.5 of a fixture ship: the reviewed tree, a micro bump and the docs snapshot finish reads. */
