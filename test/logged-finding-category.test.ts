@@ -58,12 +58,12 @@ function branch() {
 type Branch = ReturnType<typeof branch>;
 
 onPosix('a serious finding is logged under the category its review recorded', () => {
-  /** One pass over canned replies: the first reader's is `finding`, judged with `judged`, and the others find nothing. A `complete` one renders every stage. */
+  /** One pass over canned replies: the red team's is `finding`, judged with `judged`. A `complete` one also runs the outside voice, which finds nothing. */
   function recordPass(b: Branch, finding: string, judged: Finding = {}, name = 'merged.jsonl', run = 'run', complete = false, n = 'p1') {
     const out = path.join(b.root, run, n), merged = path.join(out, name), judgedFile = path.join(out, 'judged.jsonl');
     b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', n, '--', '--gate-tagged', '0');
     const mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf), sent: string[] = [];
-    for (const stage of ['sent', ...(complete ? ['first', 'specialists', 'red-team', 'voices'] : [])]) {
+    for (const stage of ['red-team', ...(complete ? ['voices'] : [])]) {
       if (readManifest(mf).readers.some(r => r.stage === stage && r.state === 'planned')) b.ok('gstack-review-dispatch', 'stage', '--stage', stage, '--manifest', mf);
       for (const r of readManifest(mf).readers.filter(x => x.file && !sent.includes(x.reader))) {
         const who = ['--ledger', m.ledger, '--role', r.role ?? 'specialist', ...(r.name ? ['--name', r.name] : [])], reply = path.join(out, `reply-${sent.length}.txt`);
@@ -161,7 +161,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
   const again = JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true });
 
   test('a second opinion logged from a file before the rule clears with one answer by id or a fresh review', () => {
-    const plain = { path: 'src/app.ts', line: 3, category: 'performance' }, id = 'p1/specialist-batched#1', docs = { fingerprint: 'docs/a.md:1:docs', severity: 'INFORMATIONAL', category: 'docs', action: 'noted', blocking: false };
+    const plain = { path: 'src/app.ts', line: 3, category: 'performance' }, id = 'p1/red-team#1', docs = { fingerprint: 'docs/a.md:1:docs', severity: 'INFORMATIONAL', category: 'docs', action: 'noted', blocking: false };
     const open = { open: [id], unlocated: false, branch: [id] };
     for (const how of ['closed', 'named', 'fresh']) {
       const b = branch(), pass = recordPass(b, specialist('performance'));
