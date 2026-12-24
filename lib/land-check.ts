@@ -134,9 +134,9 @@ export function undoStatement(body: string): { harm?: string; undo?: string; loo
   const said = (s: string | undefined) => { const t = (s ?? '').replace(/[*_`]+/g, '').trim(); return t && !/^<.*>\W*$|^\W*$/.test(t) ? t : undefined; };
   for (const raw of body.replace(/<!--[\s\S]*?-->/g, '').replace(/^```[\s\S]*?^```/gm, '').split(/\r?\n/)) {
     const line = raw.replace(/^[\s>#*_•-]+/, '').replace(/\*\*|__/g, '');
-    const harm = said(/^can(?:'|’|no)?t be undone\s*:(.*)$/i.exec(line)?.[1]);
+    const harm = said(/^(?:(?:this|it|the|that)(?: change| pull request)? )?can(?:'|’|no| no)?t be undone\s*:(.*)$/i.exec(line)?.[1]);
     if (harm && !/^(?:none|nothing|no)\b\W*$/i.test(harm)) out.harm ??= harm;
-    out.undo ??= said(/^(?:not reviewed:\s*)?can be undone\s*(?:by\b|:)(.*)$/i.exec(line)?.[1]) ?? said(/^how to undo(?: it)?\s*:(.*)$/i.exec(line)?.[1]);
+    out.undo ??= said(/^(?:not reviewed:\s*)?(?:(?:this|it|the|that)(?: change| pull request)? )?can be undone\s*(?:by\b|:)(.*)$/i.exec(line)?.[1]) ?? said(/^how to undo(?: it)?\s*:(.*)$/i.exec(line)?.[1]);
     const look = /^second look\s*:\s*(.+?)[\s,(]+(?:at|on|read)\s+`?([0-9a-f]{7,64})\b/i.exec(line);
     if (look && namesSomeone(look[1])) out.looks.push({ by: look[1]!.trim(), commit: look[2]! });
   }
@@ -221,7 +221,7 @@ export function openQuestions(ctx: QueueContext, pr: string, pin: string, read?:
   try {
     const info = read ?? readPullRequest(ctx, pr);
     if (info.baseRefName) ctx = { ...ctx, base: info.baseRefName };
-    const c = new Commits(ctx), entries = readEntries(ctx.gh, pr);
+    const c = new Commits(ctx), skipped: string[] = [], entries = readEntries(ctx.gh, pr, ctx.base, skipped);
     const leaked = scan(info.body, { maxBytes: 4 * 1024 * 1024 });
     const keys = leaked.findings.filter(f => f.severity === 'HIGH');
     const holds = openHolds(ctx, pr, info, entries);
@@ -233,6 +233,7 @@ export function openQuestions(ctx: QueueContext, pr: string, pin: string, read?:
       ...keys.map(f => `description: line ${f.line} looks like a key or password (${f.description})`),
       ...(open.length ? open.map(({ listed: l, why }) => `open: ${l.finding.id} ${placeOf(l)}, ${l.finding.undo ? 'can be undone' : 'can\'t be undone'}, reported by ${l.by}: ${why}`) : ['open findings: none']),
       ...look.lines,
+      ...skipped.map(s => `warning: ${s}`),
       ...(!entries.length && /^```gstack-(?:ship-receipt|receipt-runs)/m.test(info.body) ? ['note: an older gstack reviewed this pull request, and findings it left open aren\'t in this list; add any that still are: gstack-land-check add'] : []),
     ];
     if (holds.length) return { ok: false, lines, reason: `held: ${holds.join('; ')}`, fix: `whoever set the hold lifts it: gstack-land-check lift --pr ${pr} --id <hold> --by <who>` };

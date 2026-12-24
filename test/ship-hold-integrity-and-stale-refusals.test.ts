@@ -2146,7 +2146,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
 
       // 1. Wave constituent checks: requirePinnedHead refuses moved constituent (ready), land allows clean moved constituent (waveSettle) while blocking stopped frozen c.head and released/superseded/fork/retargeted waves
       const repoId = repoIdentity(fx.repo.work);
-      const frozenPin = 'a'.repeat(40);
+      const frozenPin = fx.repo.git('rev-parse', 'origin/main').trim();
       persistQueueRecord(fx.repo.work, [{
         schema: 1, kind: 'wave', repo_key: repoId.key, nonce: 'wmove1', base: 'main',
         base_sha: fx.repo.git('rev-parse', 'origin/main'), area: 'core', branch: 'wave/wmove1',
@@ -2217,7 +2217,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       expect(prViewCalls, JSON.stringify(landToctou)).toBeGreaterThanOrEqual(2);
       expect(mergeCalled).toBe(false);
       expect(landToctou.ok).toBe(false);
-      expect(landToctou.failure?.message).toContain('stop_retroactive_unlock_forbidden');
+      expect(landToctou.failure?.message).toContain('held: hold hold-');
       expect(readLock(fx.repo.work, 'origin').state).toBe('released');
 
       // 3. Pre-lock refusal in standalone land preserves an active 'pushing' lock (releases only 'waiting')
@@ -2284,7 +2284,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         expect(directViewCalls, JSON.stringify(directToctou)).toBeGreaterThanOrEqual(2);
         expect(directMergeCalled).toBe(false);
         expect(directToctou.ok).toBe(false);
-        expect(directToctou.failure?.message).toContain('stop_retroactive_unlock_forbidden');
+        expect(directToctou.failure?.message).toContain('held: hold hold-');
         expect(readLock(directFx.repo.work, 'origin').state).toBe('released');
       } finally {
         cleanupRestamp(directFx.repo);

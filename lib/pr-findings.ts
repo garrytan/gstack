@@ -25,6 +25,7 @@ export class CannotCheck extends Error {}
 
 const OPEN = '<!-- gstack-land-check:1 ';
 const ANY_VERSION = '<!-- gstack-land-check:';
+export const TRUST_FILE = '.gstack/land-check.json';
 const SHA = /^[0-9a-f]{40,64}$/;
 
 export const shortHash = (...parts: string[]) => createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 10);
@@ -107,11 +108,27 @@ function valid(e: any): e is Entry {
 }
 
 /**
- * Every entry on the pull request, oldest first. Only comments from accounts that can push count: on a public
- * repository anyone can comment, and a stranger's marker must not close a finding. A marker this version can't read
- * throws, because "I couldn't check" is a no.
+ * The accounts a repository trusts besides those that can push: `{"trusted_accounts": ["some-app[bot]"]}` in
+ * .gstack/land-check.json on the base branch, so a pull request can't add one for itself.
  */
-export function readEntries(gh: Gh, pr: string): Entry[] {
+export function trustedAccounts(gh: Gh, base: string): string[] {
+  const r = gh(['api', `repos/{owner}/{repo}/contents/${TRUST_FILE}?ref=${encodeURIComponent(base)}`]);
+  if (!r.ok && /\b404\b|not found/i.test(`${r.err} ${r.out}`)) return [];
+  let names: unknown;
+  try { names = r.ok ? JSON.parse(Buffer.from(String(JSON.parse(r.out).content), 'base64').toString('utf8')).trusted_accounts : undefined; } catch {}
+  if (!Array.isArray(names) || names.some(n => typeof n !== 'string' || !n.trim())) throw new CannotCheck(`cannot read trusted_accounts in ${TRUST_FILE} on ${base}${r.ok ? '; it is a list of account names' : ` (${(r.err || r.out).trim().slice(0, 160)})`}`);
+  return names.map(n => n.trim().toLowerCase());
+}
+
+const NAMES: Record<string, string> = { look: 'second look', found: 'finding', close: 'closing', hold: 'hold', lift: 'lifting of a hold' };
+
+/**
+ * Every entry on the pull request, oldest first. Only comments from accounts that can push, or that the repository
+ * trusts, count: on a public repository anyone can comment, and a stranger's marker must not close a finding.
+ * `skipped` gets one line for each account whose entries don't count. A marker this version can't read throws,
+ * because "I couldn't check" is a no.
+ */
+export function readEntries(gh: Gh, pr: string, base: string, skipped: string[] = []): Entry[] {
   const marked: Array<{ id: number; body: string; login: string }> = [];
   for (let page = 1; ; page++) {
     const r = gh(['api', `repos/{owner}/{repo}/issues/${pr}/comments?per_page=100&page=${page}`]);
@@ -122,19 +139,27 @@ export function readEntries(gh: Gh, pr: string): Entry[] {
     if (rows.length < 100) break;
   }
   const trusted = new Map<string, boolean>();
+  let named: string[] | undefined;
   const canPush = (login: string): boolean => {
     if (!trusted.has(login)) {
       const r = gh(['api', `repos/{owner}/{repo}/collaborators/${encodeURIComponent(login)}/permission`]);
       let level = '';
       try { level = r.ok ? String(JSON.parse(r.out).permission ?? '') : ''; } catch {}
       if (!level && !/\b404\b|not a user/i.test(`${r.err ?? ''} ${r.out}`)) throw new CannotCheck(`cannot read whether ${login}, who wrote an entry of the list on #${pr}, can push here (${(r.err || r.out).trim().slice(0, 160)})`);
-      trusted.set(login, level === 'admin' || level === 'write' || level === 'maintain');
+      trusted.set(login, level === 'admin' || level === 'write' || level === 'maintain' || (named ??= trustedAccounts(gh, base)).includes(login.toLowerCase()));
     }
     return trusted.get(login)!;
   };
+  const parse = (body: string): unknown => { try { return body.startsWith(OPEN) ? JSON.parse(body.slice(OPEN.length, body.indexOf(' -->'))) : null; } catch { return null; } };
+  const strangers = new Map<string, Set<string>>();
+  for (const c of marked) if (!canPush(c.login)) {
+    const e: any = parse(c.body);
+    const kinds = strangers.get(c.login) ?? new Set();
+    strangers.set(c.login, kinds.add(NAMES[e?.k === 'look' && e.findings?.length ? 'found' : e?.k] ?? 'entry'));
+  }
+  for (const [login, kinds] of strangers) skipped.push(`${login} wrote on this list (${[...kinds].join(', ')}), and it doesn't count: ${login} can't push here. If it's right, add it yourself with gstack-land-check, or name ${login} under trusted_accounts in ${TRUST_FILE} on ${base}`);
   return marked.filter(c => canPush(c.login)).sort((a, b) => a.id - b.id).map(c => {
-    let e: unknown;
-    try { e = c.body.startsWith(OPEN) ? JSON.parse(c.body.slice(OPEN.length, c.body.indexOf(' -->'))) : null; } catch { e = null; }
+    const e = parse(c.body);
     if (!valid(e)) throw new CannotCheck(`cannot read comment ${c.id} on #${pr}: it was changed by hand, or a newer gstack wrote it (/gstack-upgrade)`);
     return e;
   });

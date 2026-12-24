@@ -729,7 +729,7 @@ describe('land: merged-after-error, live locks, repair recovery, legacy release 
 describe('land: the READY receipt', () => {
   // Value: protects=land refuses a pin ready never accepted (pregate, full_e2e), before any lock or push; fails_when=land merges a head that skipped ready; why_new=every other case marks its PR ready; seam=none; no_claim=what ready itself checks (its own tests)
   test('when the base policy asks for the full tests, a pin with no READY note refuses, naming the ready command; nothing is locked or pushed', () => {
-    const fx = setup({ ...POLICY, full_e2e: true, gate_command: 'bun run full-gate', min_gstack_version: SHIP_QUEUE_KEYS_VERSION });
+    const fx = setup({ ...POLICY, full_e2e: true, gate_command: 'bun run full-gate', min_gstack_version: '1.91.336.0' });
     const pin = openPr(fx, '28', { ready: false });
     for (const args of [['--pr', '28'], ['--pr', '28', '--dry-run']]) {
       const r = land(fx, args);

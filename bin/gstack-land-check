@@ -4,20 +4,21 @@
  * and did a change that can't be undone get its second look (docs/ship-policy.md#land-check). Exit 0 only for yes.
  * Logic: lib/land-check.ts; the list on the pull request: lib/pr-findings.ts; the readers: review/second-look.md.
  */
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { git } from '../crew/lib/ship-queue-gate';
 import { repoVisibility } from '../lib/approval-record';
 import { ghSpawnSync } from '../lib/gh-poll';
+import { handOff, hostPublishes } from '../lib/host-publish';
 import { isLabSession } from '../lib/lab-provenance';
 import { shareHoldsWithPr } from '../lib/owner-hold';
 import { closingProblem, Commits, landCheck, openFindings, placeOf, readPullRequest } from '../lib/land-check';
-import { ANSWER_FORMAT, CannotCheck, listFindings, namesSomeone, parsePlace, parseReply, readEntries, renderEntry, shortHash, type Close, type Entry, type Finding } from '../lib/pr-findings';
+import { ANSWER_FORMAT, CannotCheck, listFindings, namesSomeone, parsePlace, parseReply, readEntries, renderEntry, shortHash, TRUST_FILE, trustedAccounts, type Close, type Entry, type Finding } from '../lib/pr-findings';
 import { scan } from '../lib/redact-engine';
 import { resolveBaseBranch } from '../lib/ship-policy';
 import type { QueueContext } from '../lib/ship-queue';
 import { publicReceiptLeaks } from '../lib/ship-receipt';
+import { spawnSync } from '../lib/spawn-sync';
 import { resolveStateRoot } from '../lib/state-root';
 
 const HELP = `gstack-land-check — what gstack asks before a merge
@@ -37,6 +38,10 @@ const HELP = `gstack-land-check — what gstack asks before a merge
                                 and passes after it, someone else's confirmation, or the owner accepting it
   hold --pr <n> --by <who> --reason <why>      nothing lands this pull request until the hold is lifted
   lift --pr <n> --id <hold-...> --by <who>
+
+On Capy the entry is written to a file and a HOST_PUBLISH: line names it: post that file's exact text as a comment with
+Capy's own tool. An account that can't push counts when .gstack/land-check.json on the base branch names it:
+{"trusted_accounts": ["capy-ai[bot]"]}
 
 Exit codes: 0 yes, or done · 1 no, or refused · 2 usage`;
 
@@ -88,7 +93,7 @@ function main(): number {
     const from = since ?? commits.base(at);
     const files = since ? commits.changedSince(since, at, true) : commits.names(from, at);
     const skipped = files.filter(f => skip.some(g => g.match(f))), shown = files.filter(f => !skipped.includes(f));
-    const open = openFindings(commits, readEntries(gh, pr), at, author);
+    const open = openFindings(commits, readEntries(gh, pr, ctx.base), at, author);
     const text = [
       `# Read one change before it merges: pull request #${pr} at ${at}`, '',
       since ? `Only what changed since ${since} is below; the rest was read before. Say whether it settles the open findings and whether it brings a new problem.` : 'Its whole change is below.',
@@ -120,14 +125,24 @@ function main(): number {
   const post = (e: Entry, heading: string, lines: string[] = []): void => {
     const leaks = publicReceiptLeaks(e);
     if (leaks.length || scan(JSON.stringify(e)).findings.some(f => f.severity === 'HIGH')) throw new Usage(`this would put ${leaks.join(', ') || 'what looks like a key'} on the pull request; say it without that`);
+    const body = renderEntry(e, [heading, ...lines].join('\n'));
+    if (hostPublishes()) {
+      const r = gh(['repo', 'view', '--json', 'nameWithOwner,url']);
+      let at: { nameWithOwner?: string; url?: string } = {};
+      try { at = JSON.parse(r.out); } catch {}
+      if (!r.ok || !at.nameWithOwner || !at.url) throw new CannotCheck(`cannot read which repository #${pr} is in (${r.err.trim().slice(0, 160)})`);
+      process.stdout.write(handOff({ op: 'pr-comment', target: pr, repo: at.nameWithOwner, host: new URL(at.url).host, parts: [['body', body]] }));
+      if (!trustedAccounts(gh, ctx.base).length) say(`NOT_COUNTED_YET: ${TRUST_FILE} on ${ctx.base} names no trusted account, so an entry your host posts under its own account doesn't count; add {"trusted_accounts": ["<that account>"]} there`);
+      return;
+    }
     const file = path.join(fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'gstack-land-check-')), 'comment.json');
     try {
-      fs.writeFileSync(file, JSON.stringify({ body: renderEntry(e, [heading, ...lines].join('\n')) }), { mode: 0o600 });
+      fs.writeFileSync(file, JSON.stringify({ body }), { mode: 0o600 });
       const r = gh(['api', '-X', 'POST', `repos/{owner}/{repo}/issues/${pr}/comments`, '--input', file]);
       if (!r.ok) throw new CannotCheck(`could not write to #${pr}: ${r.err.trim().slice(0, 200)}`);
     } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
     const id = JSON.stringify(e);
-    if (!readEntries(gh, pr).some(x => JSON.stringify(x) === id)) throw new CannotCheck(`the entry is on #${pr}, but it doesn't count: the account gh is signed in with can't push here`);
+    if (!readEntries(gh, pr, ctx.base).some(x => JSON.stringify(x) === id)) throw new CannotCheck(`the entry is on #${pr}, but it doesn't count: the account gh is signed in with can't push here, and ${TRUST_FILE} on ${ctx.base} doesn't name it`);
   };
   const shown = (f: Finding) => `- \`${f.id}\` ${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\`` : 'no file'}, ${f.undo ? 'can be undone' : 'can\'t be undone'}${f.text ? `: ${f.text}` : ''}`;
 
@@ -158,7 +173,7 @@ function main(): number {
 
   if (cmd === 'close') {
     const id = need('--id', 'the finding\'s ID'), by = who('--by');
-    const listed = listFindings(readEntries(gh, pr)).find(l => l.finding.id === id);
+    const listed = listFindings(readEntries(gh, pr, ctx.base)).find(l => l.finding.id === id);
     if (!listed) throw new Usage(`#${pr} has no finding ${id}`);
     const answer = flag('--answer')?.trim();
     if (!!answer === (flag('--fixed') !== undefined)) throw new Usage('close needs either --fixed <commit> or --answer <why>');

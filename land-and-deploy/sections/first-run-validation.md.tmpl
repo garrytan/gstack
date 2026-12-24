@@ -103,7 +103,7 @@ deployment facts on every run, and handles any true staging-first request before
 Tell the user: "Before I merge a PR I ask three things: did the tests pass on exactly this commit, is anything serious still open, and did a change that can't be undone get a second look? I also check the changelog, the docs and the PR description. Here's what that looks like for this PR."
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-land-check --pr "$PR_NUMBER" --sha "$(gh pr view "$PR_NUMBER" --json headRefOid -q .headRefOid)"
+GH_REPO="$REPO" ~/.claude/skills/gstack/bin/gstack-land-check --pr "$PR_NUMBER" --sha "$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid -q .headRefOid)"
 ```
 
 Show its lines in plain English; nothing stops here. Also check if CHANGELOG.md and VERSION have been updated.

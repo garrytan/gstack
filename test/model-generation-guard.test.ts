@@ -66,7 +66,6 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'crew/docs/troubleshooting.md': { ids: ['claude-opus-5'], why: 'example of an arm identity that does not cover the newest id' },
   'eval-plan/SKILL.md.tmpl': { ids: ['claude-opus-4-5'], why: 'example of an older id the R116 check refuses' },
   'eval-plan/SKILL.md': { ids: ['claude-opus-4-5'], why: 'generated from eval-plan/SKILL.md.tmpl' },
-  'docs/unattended.md': { ids: ['gpt-6.1-sol'], why: 'records which model past no-loss rounds ran on' },
   'docs/skill-routing-and-contracts.md': { ids: ['gpt-6.1-sol'], why: 'records Codex behavior observed on that model' },
   'lib/codex-rollout.ts': { ids: ['gpt-6.1-sol'], why: 'records Codex behavior observed on that model' },
   'lib/review-brief.ts': { ids: ['gpt-6.1-sol'], why: 'records a reader behavior observed on that model (GST-850)' },

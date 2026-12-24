@@ -1404,10 +1404,25 @@ never a yes. It works in a checkout that holds only the newest commit.
 
 [review/second-look.md](../review/second-look.md) says who to ask, how to record what
 they found (`brief`, `record`, `add`) and what closes a finding (`close`). `hold` and
-`lift` set and lift a hold. There is no limit on how often a change is read. Only
-comments by accounts that can push to the repository count. In a repository that isn't
-private, a comment names the file and line and an ID; what goes wrong stays on the
-machine that recorded it.
+`lift` set and lift a hold. There is no limit on how often a change is read. In a
+repository that isn't private, a comment names the file and line and an ID; what goes
+wrong stays on the machine that recorded it.
+
+Comments count when their account can push to the repository. To trust another account,
+an app that posts for your agents for example, name it in `.gstack/land-check.json` on
+the base branch:
+
+```json
+{ "trusted_accounts": ["capy-ai[bot]"] }
+```
+
+Name only accounts that nobody outside your team can make post here: such an account can
+close findings and lift holds. What any other account writes on the list doesn't count,
+and the check prints a `warning:` that names it.
+
+On Capy (`GSTACK_CAPY=1`) the command never comments through `gh`, which is signed in as
+the owner. It writes the comment to a file and prints a `HOST_PUBLISH:` line; post that
+file's exact text with Capy's own comment tool, then ask the check.
 
 `gstack-ship-queue ready`, `verify --pin`, `land` and the merge train ask the second
 and third question again right before they act, beside their own CI check. The second

@@ -141,7 +141,7 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
       // touchpoint rewording.
       mustStayInSkeleton: [
         'The pr-body section prepares the title from that result',
-        '## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit',
+        '## Steps 11.5–15: Release Prep & Docs Audit',
         'No documentation writer runs after push',
         'dispatches the /document-release subagent',
       ],

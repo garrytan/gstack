@@ -54,7 +54,7 @@ Read `git diff "$DIFF_BASE"`, untracked files (`git ls-files --others --exclude-
 {{SHORT_REVIEW:criteria}}
 - **Loosened tests or checks:** for each hunk the gate scan lists, ask whether something in this diff justifies it. Unjustified is a finding.
 ## Step 4: Two more readers, for harm that can't be undone or when asked
-Write the worst harm a revert won't undo, in one line. {{SHORT_REVIEW:harm}}: start both a cross-cutting review and a second model (the outside voice). With an open pull request, get both by `~/.claude/skills/gstack/review/second-look.md` instead. The person can ask for either or both on any review, by these names or any other; a "full" or "deep" review isn't asking. Otherwise go to Step 5.
+Write the worst harm a revert won't undo, in one line. {{SHORT_REVIEW:harm}}: start both a cross-cutting review and a second model (the outside voice). On a PR use `~/.claude/skills/gstack/review/second-look.md`. The person can ask for either or both on any review, by these names or any other; a "full" or "deep" review isn't asking. Otherwise go to Step 5.
 {{SECTION:review-army}}
 {{SECTION:edge-case-audit}}
 ## Step 5: Fix
@@ -67,7 +67,7 @@ A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing.
 ## Step 5.8: Record and report
 `gstack-review-log '{"skill":"review","status":"<clean|issues_found>","issues_found":<N>,"critical":<N>,"informational":<N>,"findings":[{"fingerprint":"path:line:category","severity":"<CRITICAL|INFORMATIONAL>","action":"<fixed|skipped|open>"}],"specialists":<{} or Step 4.6>,"completed":<B>,"converged":<B>}' --finish <token>`
 - List every finding; never leave out or mark down an open one. Gate findings add `gate` (its tag), `gate_id` and, when kept, `reason`.
-- `completed`: you read the whole diff, and every reader Step 4 started answered (or the second model printed why it could not run). `converged`: completed, and this pass changed nothing. `clean`: completed, and nothing is open.
-- With an open pull request, put each open `CRITICAL` on it, unless told not to post: `gstack-land-check add --pr <n> --sha <HEAD> --by <model> --at <path:line> --text '<problem>'` (`--undoable` when a revert puts it right).
+- `completed`: you read the whole diff, and every reader Step 4 started answered (or the second model said why it couldn't run). `converged`: completed, and this pass changed nothing. `clean`: completed, and nothing is open.
+- Put each open `CRITICAL` on the open pull request (unless told not to): `gstack-land-check add --pr <n> --sha <HEAD> --by <model> --at <path:line> --text '<problem>'` (`--undoable` if a revert fixes it).
 
-Report: `Pre-Landing Review: N issues (X critical, Y informational)` or `No issues found.`, one `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug` line each, commands run and their results, any reader that did not answer, and `Gate edits: <note|none>`. Never commit, push or open a PR.
+Report: `Pre-Landing Review: N issues (X critical, Y informational)` or `No issues found.`, one `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug` line each, commands run with results, readers that didn't answer, `Gate edits: <note|none>`.

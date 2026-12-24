@@ -15,7 +15,7 @@ Collect evidence for each check below. Track warnings (yellow) and blockers (red
 Ask them at the commit to be merged (`PR_HEAD`):
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-land-check --pr "$PR_NUMBER" --sha "$PR_HEAD"
+GH_REPO="$REPO" ~/.claude/skills/gstack/bin/gstack-land-check --pr "$PR_NUMBER" --sha "$PR_HEAD"
 ```
 
 It asks whether the tests passed on this exact commit, whether a serious finding, a hold or a rejected approval is still

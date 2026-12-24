@@ -26,7 +26,8 @@ const g=(...x)=>execFileSync('git',['--git-dir',O,...x],{encoding:'utf8',timeout
 const out=v=>{console.log(typeof v==='string'?v:JSON.stringify(v));process.exit(0)};
 const no=m=>{console.error(m);process.exit(1)};
 if(d.offline)no('error connecting to api.github.com');
-if(a[0]==='repo'&&a[1]==='view')out(d.visibility);
+if(a[0]==='repo'&&a[1]==='view')out(a.includes('nameWithOwner,url')?{nameWithOwner:'o/r',url:'https://github.com/o/r'}:d.visibility);
+if(a[1]==='repos/{owner}/{repo}/contents/.gstack/land-check.json?ref=main'){if(d.trust===undefined)no('HTTP 404: Not Found');out({content:Buffer.from(d.trust).toString('base64')})}
 if(a[0]==='pr'&&a[1]==='view')out({state:'OPEN',headRefName:d.branch,headRefOid:g('rev-parse','refs/heads/'+d.branch),baseRefName:d.base??'main',body:d.body,author:{login:'writer'},latestReviews:d.reviews});
 if(a[0]!=='api')no('gh shim: unsupported '+a.join(' '));
 const p=a.find(x=>x.startsWith('repos/'));let m;
@@ -51,7 +52,7 @@ interface Fx {
   read(): any;
   /** Commit these files to the pull request's branch and push; null deletes one. */
   push(files: Record<string, string | null>, base?: boolean): string;
-  run(args: string[], o?: { cwd?: string; state?: string }): { status: number | null; out: string; err: string };
+  run(args: string[], o?: { cwd?: string; state?: string; capy?: boolean }): { status: number | null; out: string; err: string };
   check(sha: string, o?: { cwd?: string; state?: string }): { yes: boolean; out: string };
   /** A reader's reply, recorded on the pull request; answers the IDs of its findings. */
   reply(sha: string, text: string, by?: string, extra?: string[]): string[];
@@ -68,7 +69,7 @@ function setup(o: { body?: string; visibility?: string; files?: Record<string, s
   fs.writeFileSync(data, JSON.stringify({ branch: 'work', body: o.body ?? '', comments: [], checks: {}, check: 'success', reviews: [], login: 'writer', canPush: ['writer', 'other'], visibility: o.visibility ?? 'PRIVATE' }));
   const read = () => JSON.parse(fs.readFileSync(data, 'utf8'));
   const run: Fx['run'] = (args, x = {}) => {
-    const r = runScriptSync(BIN, args, { cwd: x.cwd ?? repo.work, encoding: 'utf8', timeout: 120_000, env: { ...process.env, ...repo.env, ...(x.state ? { GSTACK_STATE_ROOT: x.state, GSTACK_HOME: x.state, GSTACK_STATE_DIR: x.state } : {}), PATH: `${dir}:${process.env.PATH ?? ''}`, CHECK_SHIM_DATA: data, CHECK_SHIM_ORIGIN: repo.origin } });
+    const r = runScriptSync(BIN, args, { cwd: x.cwd ?? repo.work, encoding: 'utf8', timeout: 120_000, env: { ...process.env, GSTACK_CAPY: '', ...repo.env, ...(x.capy ? { GSTACK_CAPY: '1' } : {}), ...(x.state ? { GSTACK_STATE_ROOT: x.state, GSTACK_HOME: x.state, GSTACK_STATE_DIR: x.state } : {}), PATH: `${dir}:${process.env.PATH ?? ''}`, CHECK_SHIM_DATA: data, CHECK_SHIM_ORIGIN: repo.origin } });
     return { status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') };
   };
   const push: Fx['push'] = (files, base = false) => {
@@ -229,6 +230,20 @@ describe('a change that can\'t be undone got its second look', () => {
     expect(only.check(only.head).yes).toBe(true);
   });
 
+  test('the sentences gstack\'s own pages tell the author to write are read', () => {
+    const root = path.join(import.meta.dir, '..');
+    for (const page of ['review/second-look.md', 'ship/sections/pr-body.md', 'docs/ship-policy.md']) {
+      const text = fs.readFileSync(path.join(root, page), 'utf8').replace(/\s+/g, ' ');
+      const undo = /This can be undone by <how>\./.exec(text)?.[0], harm = /Can't be undone: <(?:the )?harm[^>]*>/.exec(text)?.[0];
+      expect(undoStatement(undo!.replace('<how>', 'a revert')).undo, page).toBe('a revert.');
+      expect(undoStatement(harm!.replace(/<.*>/, 'mail goes out')).harm, page).toBe('mail goes out');
+    }
+    expect(undoStatement('This change can\'t be undone: mail goes out').harm).toBe('mail goes out');
+    expect(undoStatement('This can’t be undone by a revert').undo).toBeUndefined();
+    const fx = setup({ body: 'This can be undone by a revert.\n', files: { 'src/purge.ts': DELETE } });
+    expect(fx.check(fx.head).yes).toBe(true);
+  });
+
   test('a review that was started, stopped or cut off doesn\'t hold up a change that can be undone', () => {
     const fx = setup({ body: 'Can be undone: revert it\n' });
     fx.reply(fx.head, 'I was reading and then');
@@ -358,6 +373,36 @@ describe('nothing serious is open', () => {
     }
     fx.set({ comments: [], commentsFail: true });
     expect(fx.check(fx.head).out).toContain('couldn\'t check: cannot read the comments');
+  });
+
+  test('an account that can\'t push counts when the base branch trusts it; until then it\'s a warning, never silence', () => {
+    const fx = setup({ body: 'This can be undone by a revert.\n' });
+    fx.reply(fx.head, serious('undoable'));
+    fx.set({ comments: fx.read().comments.map((c: object) => ({ ...c, user: { login: 'capy-ai[bot]' } })) });
+    const ignored = fx.check(fx.head);
+    expect(ignored.yes).toBe(true);
+    expect(ignored.out).toMatch(/^warning: capy-ai\[bot\] wrote on this list \(finding\), and it doesn't count/m);
+    fx.set({ trust: '{"trusted_accounts": ["capy-ai[bot]"]}' });
+    expect(fx.check(fx.head).yes).toBe(false);
+    expect(fx.check(fx.head).out).not.toContain('warning:');
+    for (const trust of ['{', '{"trusted_accounts": "capy-ai[bot]"}']) {
+      fx.set({ trust });
+      expect(fx.check(fx.head).out).toContain('couldn\'t check: cannot read trusted_accounts');
+    }
+  });
+
+  test('on Capy nothing is posted in the owner\'s name: the comment is a file, and it counts once the trusted account posted it', () => {
+    const fx = setup({ body: HARM });
+    fx.set({ trust: '{"trusted_accounts": ["capy-ai[bot]"]}' });
+    const file = path.join(fx.repo.root, 'reply.md');
+    fs.writeFileSync(file, CLEAN);
+    const r = fx.run(['record', '--pr', '1', '--sha', fx.head, '--by', 'google/gemini-4-neon', '--from', file], { capy: true });
+    expect(r.status, r.err).toBe(0);
+    expect(fx.read().comments).toEqual([]);
+    const body = /^HOST_PUBLISH: pr-comment 1 repo=o\/r body-file=(\S+)/m.exec(r.out)![1]!;
+    expect(fx.check(fx.head).yes).toBe(false);
+    fx.set({ comments: [{ id: 1, user: { login: 'capy-ai[bot]' }, body: fs.readFileSync(body, 'utf8') }] });
+    expect(fx.check(fx.head).out).toContain('google/gemini-4-neon read');
   });
 
   test('a list longer than one page is read to its end', () => {
