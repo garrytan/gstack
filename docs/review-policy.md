@@ -21,9 +21,10 @@ Tests, CI and every check done in code still run.
 **A change that a revert won't undo gets two more readers in both:** the **Red Team** (`/review`
 calls it the cross-cutting review) and the **outside voice** (a model from another family). Both
 commands use the same list of lasting harm (`LASTING_HARM` in the same file). You can also ask
-`/review` for either or both on any change. In `/gstack-ship`, after a fix, the Red
-Team alone reads the fix range and answers every open finding, whoever raised it; the outside
-voice runs again only if it never ran or published numbers changed.
+`/review` for either or both on any change. `/gstack-ship` starts both at the same time, and
+neither waits for CI. After a fix that changes code, both read only the fix range, and the Red
+Team answers every open finding, whoever raised it. After any other fix the outside voice runs
+again only if it never ran or published numbers changed.
 
 An open serious finding and a hold still block, whoever raised it, and so does a missing Red
 Team or outside voice result on a change that needs them. Where a later section names any other
@@ -768,20 +769,19 @@ counts and score, rate or speed claims (`NUMBERS: yes`). The claims' fingerprint
 (`fingerprint=`) is passed back as `--reviewed-numbers`; when a later fix changes a
 claim, only the outside voice reruns, on the numbers. It always reads the whole diff.
 
-**The adversarial and outside voices run in Step 11** (on the final tree), as the
-last full-pass plan lists them; after they ran, decision 2 passes `--adversarial-ran`.
+**`/gstack-ship` starts the outside voice in Step 9, beside the Red Team,** when the
+plan lists both, on the same tree and without waiting for CI. Step 11 records it. After it
+ran, every later plan passes `--adversarial-ran`.
 What a later full pass lists then depends on the class (GST-4140), so a code or gate
 PR never ships with no second-model read of the code its fixes changed:
 
-- **Code or gate class at standard or full depth, pass 2 and later:** the outside
-  voice is listed again, because the fixes changed code it has not read. The native
+- **Code or gate class, pass 2 and later:** the outside
+  voice is listed again, on the fix range only, because the fixes changed code it has not read. The native
   adversarial is not, unless the pass reads the readers of a small fix range
   (`rangeReaders`, a range with runtime lines). A fix range with no runtime lines
-  keeps the earlier outside read (`SKIP: outside-voice (run once per invocation: the
-  fix range changes no runtime lines)`), and changed published numbers still add it.
-- **Docs or tests class, and light depth:** unchanged. The voices are not listed
-  again (`run once per invocation`); the outside voice reruns only when a published
-  number changes.
+  keeps the earlier outside read (`SKIP: outside-voice (it already read this change, and
+  no code changed since; …)`), and changed published numbers still add it.
+- **Docs or tests class:** the outside voice reruns only when a published number changes.
 
 Later full passes rerun the specialists on the range only. Step 11.5 binds a planned
 skip through the Step 9 record's `CURRENT` freshness instead of a native record.
