@@ -20,8 +20,10 @@ const policyText = JSON.stringify({ review_exclude_paths: ['docs/**'], min_gstac
 const STORE = ['# Secret store', '', 'A token is read from the store and retried 4 times on a timeout.', ''];
 
 /** The PR adds the store and its doc; the review reads them; the docs audit then edits the doc (`lines` replace the retry line) and adds a page the exclusion hides, which changes the selection. */
-function auditedAfterReview(lines = ['A token is read from the store and retried 2 times on a timeout.'], { store = STORE, crlf = false } = {}) {
+function auditedAfterReview(lines = ['A token is read from the store and retried 2 times on a timeout.'], { store = STORE, crlf = false, sha256 = false } = {}) {
+  if (sha256) process.env.GIT_DEFAULT_HASH = 'sha256';
   const repo = makeFixtureRepo({ prefix: 'gst3532-', baseFiles: { '.gstack/ship-policy.json': policyText, 'lib/index.js': 'exports.i = 1;\n' } });
+  delete process.env.GIT_DEFAULT_HASH;
   repos.push(repo);
   if (crlf) repo.git('config', 'core.autocrlf', 'true');
   commit(repo, { 'lib/secret-store.js': 'exports.retries = 2;\n', [DOC]: store.join('\n') }, 'feat: secret store');
@@ -98,10 +100,13 @@ describe('a docs-audit edit to a doc the reviewers read takes one scoped reader 
     const text = fs.readFileSync(packetOf(ask.err)!, 'utf8');
     expect(text).toContain('\n--- The old copy is kept for a week.\n');
     expect(text).toContain('\n+++ The sealed copy is kept for a day.\n');
-    const crlf = auditedAfterReview(undefined, { crlf: true });
-    const w = crlf.writeReceipt();
-    expect(w.err).toContain('RECEIPT_DOCS_AUDIT_READ');
-    expect(fs.readFileSync(packetOf(w.err)!, 'utf8')).toContain('+A token is read from the store and retried 2 times on a timeout.');
+    for (const sha256 of [false, true]) {
+      const crlf = auditedAfterReview(undefined, { crlf: true, sha256 });
+      expect(crlf.head).toHaveLength(sha256 ? 64 : 40);
+      const w = crlf.writeReceipt();
+      expect(w.err).toContain('RECEIPT_DOCS_AUDIT_READ');
+      expect(fs.readFileSync(packetOf(w.err)!, 'utf8')).toContain('+A token is read from the store and retried 2 times on a timeout.');
+    }
   }, 240_000);
 
   // Value: protects=an audit change git shows with no text hunk (a NUL byte, or a doc over core.bigFileThreshold) refuses instead of

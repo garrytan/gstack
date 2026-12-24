@@ -19,7 +19,7 @@ it before training the PR.
 <the table from gstack-approvals render>
 
 ## Evidence
-checks: <REQUIRED_CHECKS> green at <sha40> · gate/train: <GREEN with FLAKY N | screen result> ·
+checks: <REQUIRED_CHECKS> green at <sha> · gate/train: <GREEN with FLAKY N | screen result> ·
 flaky: <cases, both runs, ledger date | none> · pregate: pass tree=<tree12>
 ```
 

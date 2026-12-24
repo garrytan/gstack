@@ -21,7 +21,7 @@ import type { Manifest } from './review-pass';
 import { spawnSync } from './spawn-sync';
 
 export type Row = Record<string, any>;
-export const SHA = /^[0-9a-f]{40}$/i;
+export const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 export const CLEAN_STATUS = new Set(['clean', 'passed', 'clear', 'no_findings']);
 export const ZERO_COUNT_KEYS = ['issues_found', 'critical', 'critical_gaps', 'unresolved', 'findings_open', 'blocking_found', 'unrecorded'] as const;
 const VALID_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
@@ -660,7 +660,7 @@ function resolvePriorReviewedCommit(workdir: string, latestMb: string, expectedH
   }
   const raw = gitOut(workdir, ['rev-list', '--format=%H %T', '--end-of-options', `${latestMb}..${expectedHead}`]);
   for (const line of raw.split(/\r?\n/)) {
-    const m = /^([0-9a-f]{40})\s+([0-9a-f]{40})$/i.exec(line.trim());
+    const m = /^([0-9a-f]{40}(?:[0-9a-f]{24})?)\s+([0-9a-f]{40}(?:[0-9a-f]{24})?)$/i.exec(line.trim());
     if (!m) continue;
     const sha = m[1]!.toLowerCase();
     const tree = m[2]!.toLowerCase();

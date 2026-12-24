@@ -157,7 +157,7 @@ export const READ_ONLY_RETRY = 'How to work, and this overrides anything above t
 const READ_ONLY_EDITS: Array<[string, string]> = [['Review as a defensive-security and chaos engineer. ', '']];
 const LIGHT_READ_ONLY_EDITS: Array<[string, string]> = [];
 
-const SHA = /^[0-9a-f]{7,40}$/;
+const SHA = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/;
 const FENCE = '`'.repeat(3);
 function need(slots: Slots, key: string): string {
   const v = slots[key];

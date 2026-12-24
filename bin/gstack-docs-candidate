@@ -138,10 +138,11 @@ function docsPaths(listed: string[], values: string[]): string[] {
 /** Git blob ids of working-tree content, computed in-process (any path bytes, nothing written); null when absent. */
 function hashes(paths: string[]): Record<string, string | null> {
   const out: Record<string, string | null> = {};
+  const algo = git(['rev-parse', 'HEAD']).trim().length === 64 ? 'sha256' : 'sha1';
   for (const p of paths) {
     if (!fs.existsSync(p) || !fs.statSync(p).isFile()) { out[p] = null; continue; }
     const content = fs.readFileSync(p);
-    out[p] = new Bun.CryptoHasher('sha1').update(`blob ${content.length}\0`).update(content).digest('hex');
+    out[p] = new Bun.CryptoHasher(algo).update(`blob ${content.length}\0`).update(content).digest('hex');
   }
   return out;
 }
@@ -303,7 +304,7 @@ function holdsBlob(rev: string, p: string, entry: TreeEntry, want: unknown): boo
   if (entry.sha === want) return true;
   if (typeof want !== 'string') return false;
   const out = spawnSync('git', ['cat-file', '--filters', `${rev}:${p}`], { env: gitEnv(), timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
-  return out.status === 0 && new Bun.CryptoHasher('sha1').update(`blob ${out.stdout.length}\0`).update(out.stdout).digest('hex') === want;
+  return out.status === 0 && new Bun.CryptoHasher(want.length === 64 ? 'sha256' : 'sha1').update(`blob ${out.stdout.length}\0`).update(out.stdout).digest('hex') === want;
 }
 
 function holdsAtCommit(rev: string, tree: Map<string, TreeEntry>, p: string, want: unknown, otherHashes: Record<string, unknown>, symlinks: boolean): boolean {

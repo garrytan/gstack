@@ -26,7 +26,7 @@ import { BIN_DIR, runScriptSync } from './script-invocation';
 import { matchRisk } from './review-risk';
 import { targetedClasses } from './review-targeted';
 
-const SHA40_RE = /^[0-9a-f]{40}$/i;
+const SHA40_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i; // or a 64-hex SHA-256 id
 const JS_TS_PATH_RE = /\.(?:[cm]?[jt]sx?)$/i;
 const TS_ONLY_EXT_RE = /\.[cm]?ts$/i;
 const TSX_EXT_RE = /\.tsx$/i;

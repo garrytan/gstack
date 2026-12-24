@@ -84,7 +84,7 @@ describe('manifest and policy shapes', () => {
       { upstream: UP, commit: c, local_prefix: 'v', upstream_prefix: '', files: ['x.py'] },
       { upstream: UP, commit: c, local_prefix: 'w/', upstream_prefix: '', files: ['A.py', 'a.py', '../b.py'] },
     ] }), 'm.json');
-    expect(bad.errors.join('\n')).toMatch(/40-character/);
+    expect(bad.errors.join('\n')).toMatch(/40- or 64-character/);
     expect(bad.errors.join('\n')).toMatch(/local_prefix/);
     expect(bad.errors.join('\n')).toMatch(/\.\. segment/);
     const dup = parseManifest(JSON.stringify({ schema: 'gstack-vendored/v1', pins: [{ upstream: UP, commit: c, local_prefix: 'w/', upstream_prefix: 'src/', files: ['A.py', 'a.py'] }] }), 'm.json');

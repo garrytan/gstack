@@ -108,7 +108,7 @@ and adds the lines the tool cannot know. Validate every field before the pin goe
 
 | Field | Must read | Refuse when |
 |---|---|---|
-| `READY #<n> <sha>` | the PR number and the **full 40-character head SHA**, the pin | a short SHA, a fork head, a head pushed after the block was printed |
+| `READY #<n> <sha>` | the PR number and the **full head SHA** (40 characters, 64 in a SHA-256 repository), the pin | a short SHA, a fork head, a head pushed after the block was printed |
 | `STAMP_VERSION` | `unstamped` before a slot call; the allocated version after it | a version chosen by the lane before its slot was called |
 | `base` | `BASE` | any other target branch |
 | `ci` | every `REQUIRED_CHECKS` name green at the pin, with counts (`passed=… failed=0 pending=0`) | a pending or failed required check, or a run on another head |

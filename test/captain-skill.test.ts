@@ -26,7 +26,7 @@ describe('/captain skill', () => {
 
   test('teaches the one rule and the READY contract fields', () => {
     expect(skill).toContain('The controller merges; a lane never merges');
-    for (const field of ['READY #<n> <sha>', 'STAMP_VERSION', 'PREGATE', 'SHIP_RECEIPT', 'READY_RECEIPT', 'full 40-character head SHA', 'head frozen from now on']) {
+    for (const field of ['READY #<n> <sha>', 'STAMP_VERSION', 'PREGATE', 'SHIP_RECEIPT', 'READY_RECEIPT', 'full head SHA', 'head frozen from now on']) {
       expect(skill, field).toContain(field);
     }
     expect(flat).toContain('A green list state, a passing PR page, a "looks good" in chat and a cheap-tier pass are not READYs');

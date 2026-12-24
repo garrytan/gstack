@@ -350,10 +350,10 @@ export function stripBlindingIdentifiers(raw: string, cfg: StripIdentifiersConfi
   let text = diffStripped.text;
   redactions += diffStripped.removed;
 
-  text = replaceAll(text, /^commit [0-9a-f]{7,40}(?: \(.*\))?$/gim, 'commit [REDACTED_SHA]');
+  text = replaceAll(text, /^commit [0-9a-f]{7,64}(?: \(.*\))?$/gim, 'commit [REDACTED_SHA]');
   text = replaceAll(text, /^From [0-9a-f]{40}.*$/gim, 'From [REDACTED_SHA]');
-  text = replaceAll(text, /^Merge:\s+[0-9a-f]{7,40}(?:\s+[0-9a-f]{7,40})+$/gim, 'Merge: [REDACTED_SHA]');
-  text = replaceAll(text, /^index [0-9a-f]{7,40}\.\.[0-9a-f]{7,40}(\s+\d+)?$/gim, 'index [REDACTED_SHA]..[REDACTED_SHA]$1');
+  text = replaceAll(text, /^Merge:\s+[0-9a-f]{7,64}(?:\s+[0-9a-f]{7,64})+$/gim, 'Merge: [REDACTED_SHA]');
+  text = replaceAll(text, /^index [0-9a-f]{7,64}\.\.[0-9a-f]{7,64}(\s+\d+)?$/gim, 'index [REDACTED_SHA]..[REDACTED_SHA]$1');
   text = replaceAll(text, /^(From|Author|Commit|Reply-To|Signed-off-by|Co-authored-by|Reviewed-by|Acked-by|Tested-by):\s+.*$/gim, '$1: [REDACTED_AUTHOR]');
   text = replaceAll(text, /^Message-Id:\s+.*$/gim, 'Message-Id: [REDACTED_ID]');
   text = replaceAll(text, /^(Date|AuthorDate|CommitDate):\s+.*$/gim, '$1: [REDACTED_TIMESTAMP]');
@@ -406,9 +406,9 @@ export function stripBlindingIdentifiers(raw: string, cfg: StripIdentifiersConfi
     text = replaceAll(text, brRe, '[REDACTED_BRANCH]');
   }
 
-  text = replaceAll(text, /\b[0-9a-f]{40}\b/gi, '[REDACTED_SHA]');
-  text = replaceAll(text, /\b(commit|sha)\s*[:=]?\s*[0-9a-f]{7,40}\b/gi, '$1 [REDACTED_SHA]');
-  text = replaceAll(text, /\b[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}\b/gi, '[REDACTED_SHA]..[REDACTED_SHA]');
+  text = replaceAll(text, /\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/gi, '[REDACTED_SHA]');
+  text = replaceAll(text, /\b(commit|sha)\s*[:=]?\s*[0-9a-f]{7,64}\b/gi, '$1 [REDACTED_SHA]');
+  text = replaceAll(text, /\b[0-9a-f]{7,64}\.\.[0-9a-f]{7,64}\b/gi, '[REDACTED_SHA]..[REDACTED_SHA]');
   text = replaceAll(
     text,
     /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g,
@@ -469,10 +469,10 @@ export function scanBlindPacketLeaks(
   let inGitHeader = false;
   lines.forEach((line, idx) => {
     const ln = idx + 1;
-    if (/\b[0-9a-f]{40}\b/i.test(line)) {
+    if (/\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/i.test(line)) {
       hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'SHA_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
     }
-    if (/^index [0-9a-f]{7,40}\.\.[0-9a-f]{7,40}/i.test(line)) {
+    if (/^index [0-9a-f]{7,64}\.\.[0-9a-f]{7,64}/i.test(line)) {
       hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'GIT_INDEX_SHA_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
     }
     if (/^(?:From|Author|Commit|Reply-To):\s+/i.test(line) && !line.includes('[REDACTED_AUTHOR]')) {

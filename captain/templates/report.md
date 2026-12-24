@@ -12,7 +12,7 @@ Unverified: <none | each claim above that the lane did not check itself, and why
 
 | PR | Head (full SHA) | Version | Checks | Train |
 |---|---|---|---|---|
-| #<n> | <sha40> | <unstamped or vX> | <passed=… failed=0 pending=0> | <nonce slot i, or waiting> |
+| #<n> | <sha> | <unstamped or vX> | <passed=… failed=0 pending=0> | <nonce slot i, or waiting> |
 
 READY block sent: <yes, date> · SHIP_RECEIPT: pr=<n> head=<sha12 of the pin, as the tool prints it> · screen: <choice and why>
 

@@ -3441,7 +3441,7 @@ exact tokens it finds in these positions:
 - in a closed `gstack-receipt-runs` block (the earlier /gstack-ship runs listed
   under the receipt) that opens outside any other fenced code block, the
   top-level `run` value of a line whose JSON matches its `JSON.stringify`
-  rendering byte for byte, with a 40-hex `head` and a `run` shaped like that
+  rendering byte for byte, with a full `head` (40 or 64 hex) and a `run` shaped like that
   session id (#4725). A phone number in another field of the same line, a
   `run` of any other shape, a session id under another key, a spaced or
   reordered line, and a block inside another fence or left open still

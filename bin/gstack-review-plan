@@ -290,7 +290,7 @@ function main(): number {
       return { policyUnavailable: true, policyRef: null as string | null, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: true };
     }
     let policyRef: string;
-    if (priorBaseSha && /^[0-9a-f]{40}$/i.test(priorBaseSha)) {
+    if (priorBaseSha && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(priorBaseSha)) {
       policyRef = priorBaseSha.toLowerCase();
     } else if (curBaseSha === priorMbLower) {
       policyRef = priorMbLower;
@@ -635,7 +635,7 @@ function main(): number {
     const recordMatchesExactBase = (r: BranchReviewRound): boolean =>
       currentMergeBaseLower !== '' && typeof r.merge_base === 'string' && r.merge_base.toLowerCase() === currentMergeBaseLower;
     const recordMatchesAncestorBase = (r: BranchReviewRound): boolean => {
-      if (currentMergeBaseLower === '' || typeof r.merge_base !== 'string' || !/^[0-9a-f]{40}$/i.test(r.merge_base)) return false;
+      if (currentMergeBaseLower === '' || typeof r.merge_base !== 'string' || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(r.merge_base)) return false;
       const mb = r.merge_base.toLowerCase();
       const refMb = git(['merge-base', ref, r.head])?.trim().toLowerCase() ?? '';
       return refMb === mb && git(['merge-base', '--is-ancestor', mb, currentMergeBaseLower]) !== null;

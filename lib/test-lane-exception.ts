@@ -17,8 +17,8 @@ export interface TestLaneException { head: string; files: string[]; by: string; 
 /** What the ledger's CI row and the receipt's ci_carried entry keep: the grant plus the preflight that backed it. */
 export interface BoundLaneException extends TestLaneException { preflight: { label: string; tests_ran: number } }
 
-const SCOPE = /^test_lane_exception ([0-9a-f]{40}) (\S+)$/;
-const ASK = /^test_lane_exception at ([0-9a-f]{40}): (\S+): (\S(?:.*\S)?)$/;
+const SCOPE = /^test_lane_exception ([0-9a-f]{40}(?:[0-9a-f]{24})?) (\S+)$/;
+const ASK = /^test_lane_exception at ([0-9a-f]{40}(?:[0-9a-f]{24})?): (\S+): (\S(?:.*\S)?)$/;
 export const TEST_LANE_EXCEPTION_SCOPE = /^\s*test_lane_exception\b/;
 
 export const testLaneExceptionRow = (head: string, files: string[], reason: string) =>

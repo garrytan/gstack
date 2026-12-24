@@ -1590,7 +1590,8 @@ row's check. Work it and end the review with one line per row,
 
 **Meaning.** A `REALITY:` line names its row and status but carries no
 receipt. A receipt is `path:line`, `path:line-line` or a commit sha; it is what
-makes the row a check rather than a claim.
+makes the row a check rather than a claim. Write a 64-character commit sha as
+`commit <sha>`, because a bare one can be a file checksum.
 
 **Fix.** Add where the check was made to the line, for example
 `REALITY: already-done pass 0 hits since 2026-10-09 for bin/gstack-doctor 91bbd9e`
@@ -4085,8 +4086,8 @@ other than `bun test`; the files are appended to the command.
 <a id="queue-post-merge-red"></a>
 ### `QUEUE_POST_MERGE_RED`
 
-**Meaning.** `gstack-ship-queue verify --post-merge <sha>` (the full 40-character
-SHA) watched the check runs attached to a commit the train merged onto the
+**Meaning.** `gstack-ship-queue verify --post-merge <sha>` (the full SHA: 40
+characters, 64 in a SHA-256 repository) watched the check runs attached to a commit the train merged onto the
 base branch (the push workflows: free tests, the Windows subset, the main
 backstop) and its commit statuses until none was still running, and at least
 one check concluded `failure`, `timed_out`, `cancelled` or another non-success,

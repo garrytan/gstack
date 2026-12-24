@@ -5,7 +5,7 @@ import { OFFLINE_GIT_FLAGS, offlineGitEnv } from './config';
 import type { ParsedWorkflow, WorkflowJob } from './yaml';
 
 const EXPR_TOKEN_RE = /\$\{\{[\s\S]*?\}\}/g;
-const SHA40_RE = /^[0-9a-f]{40}$/i;
+const SHA40_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
 function matchTemplateLiteralSegments(runtimeLower: string, templateLower: string): boolean {
   const parts = templateLower.split(EXPR_TOKEN_RE);

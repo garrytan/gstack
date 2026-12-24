@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { stampToolProvenance, type ProvenanceEnv, type ToolChannel } from './lab-provenance';
 
 export const PROMPT_SHA_RE = /^[0-9a-f]{64}$/;
-export const GIT_SHA_RE = /^[0-9a-f]{40}$/;
+export const GIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 export const ISSUE_ID_RE = /^[A-Za-z0-9#][A-Za-z0-9._/#-]{0,127}$/;
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
 const COST_USD_RE = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -289,10 +289,10 @@ function collectFieldErrors(obj: Record<string, unknown>, checkUnknown: boolean)
     errs.push({ field: 'prompt_sha', message: 'prompt_sha must be a 64-character lowercase hex SHA-256' });
   }
   if (obj.base_sha !== undefined && (typeof obj.base_sha !== 'string' || !GIT_SHA_RE.test(obj.base_sha))) {
-    errs.push({ field: 'base_sha', message: 'base_sha must be a 40-character lowercase hex git SHA' });
+    errs.push({ field: 'base_sha', message: 'base_sha must be a full lowercase hex git SHA (40 or 64 hex)' });
   }
   if (obj.head !== undefined && (typeof obj.head !== 'string' || !GIT_SHA_RE.test(obj.head))) {
-    errs.push({ field: 'head', message: 'head must be a 40-character lowercase hex git SHA' });
+    errs.push({ field: 'head', message: 'head must be a full lowercase hex git SHA (40 or 64 hex)' });
   }
   if (obj.cost_usd !== undefined && (typeof obj.cost_usd !== 'number' || !Number.isFinite(obj.cost_usd) || obj.cost_usd < 0)) {
     errs.push({ field: 'cost_usd', message: 'cost_usd must be a finite non-negative number' });

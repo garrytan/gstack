@@ -39,7 +39,7 @@ export function resolveRefWithOriginFallback(
 ): { oid: string; resolvedRef: string } | null {
   const direct = revParseOptional(repoRoot, ref);
   if (direct) return { oid: direct, resolvedRef: ref };
-  if (!ref.startsWith('refs/') && !ref.startsWith('origin/') && !/^[0-9a-f]{40}$/i.test(ref)) {
+  if (!ref.startsWith('refs/') && !ref.startsWith('origin/') && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(ref)) {
     const remote = `origin/${ref}`;
     const remoteOid = revParseOptional(repoRoot, remote);
     if (remoteOid) return { oid: remoteOid, resolvedRef: remote };

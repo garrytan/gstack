@@ -1130,11 +1130,11 @@ export function hasAnchoredFullPrior(
   });
 }
 
-const READ_ONLY_REVIEW_SCOPE = /^read_only_review\s+([0-9a-f]{40})$/i;
+const READ_ONLY_REVIEW_SCOPE = /^read_only_review\s+([0-9a-f]{40}(?:[0-9a-f]{24})?)$/i;
 
 /**
  * Verify an explicit Captain/owner authorization in gstack-approvals for one non-mutating
- * read-only final verification review bound to the exact 40-hex HEAD.
+ * read-only final verification review bound to the exact full HEAD (40 hex, or 64 in a SHA-256 repository).
  * Fails closed on missing store, non-approved rows, gstack self-actor, agent-paraphrased words,
  * or any HEAD mismatch (including commits after authorization).
  */
@@ -2174,7 +2174,7 @@ function evaluateRuledEditsAt(
   return { ok: true, reviewed, base, carried: moved.carried, excluded, ruled: ruledRes.ruled };
 }
 
-function commitsInRange(cwd: string, fromHead: string, toHead: string): Array<{ head: string; tree: string }> {
+export function commitsInRange(cwd: string, fromHead: string, toHead: string): Array<{ head: string; tree: string }> {
   const out: Array<{ head: string; tree: string }> = [];
   const seen = new Set<string>();
   const add = (h: string, t: string) => {
@@ -2189,7 +2189,7 @@ function commitsInRange(cwd: string, fromHead: string, toHead: string): Array<{ 
     const revOut = git(cwd, ['rev-list', '--reverse', '--format=%H %T', `${fromHead}..${toHead}`]);
     if (revOut) {
       for (const line of revOut.split('\n')) {
-        const m = /^([0-9a-f]{40})\s+([0-9a-f]{40})$/i.exec(line.trim());
+        const m = /^([0-9a-f]{40}(?:[0-9a-f]{24})?)\s+([0-9a-f]{40}(?:[0-9a-f]{24})?)$/i.exec(line.trim());
         if (m) add(m[1]!, m[2]!);
       }
     }

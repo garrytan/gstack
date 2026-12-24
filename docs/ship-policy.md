@@ -1115,7 +1115,7 @@ repair. When verify confirms the repair merged, it prints `FREEZE: cleared`
 and `NEXT:` builds a train of the PRs still unmerged.
 
 **5b. Coordinator: after the merge.** `gstack-ship-queue verify --post-merge
-<sha> [--timeout <s>] [--checks <a,b>]` (the merged commit's full 40-character SHA) watches
+<sha> [--timeout <s>] [--checks <a,b>]` (the merged commit's full SHA: 40 characters, 64 in a SHA-256 repository) watches
 every check run attached to it (the push workflows: free tests, the Windows
 subset, the main backstop) and every commit status until none is still
 running, prints one `CHECK: <name> <conclusion>` per check and
@@ -2389,7 +2389,7 @@ The row is an approved `gstack-approvals` row with scope `gate_disposition
 `--words`, a reason, words or `--by` with a newline or control character (each is
 trimmed first), a `--head` that is not a commit, a `--by` naming gstack (as for
 `rule`: a `GStack <Name>` crew may record), a row that
-`dispositions` would not list (a head that is not 40 hex, for one), and any call
+`dispositions` would not list (a head that is not 40 or 64 hex, for one), and any call
 while a /gstack-ship run is open on the branch in any worktree of the repository: each
 worktree's run record decides ([what ends a run](#what-ends-a-run)), so an open,
 stopped, legacy or unreadable record counts, a finished or abandoned one does not,

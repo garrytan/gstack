@@ -18,7 +18,7 @@ import { resolveStateRoot } from './state-root';
 import { branchRoundsPath, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundSummary, readExactRevision, type BranchReviewRound, type BranchRoundLedger, type BranchRoundStop, type ExactRevision } from './branch-review-rounds';
 
 type Env = NodeJS.ProcessEnv;
-const SHA40_RE = /^[0-9a-f]{40}$/i, SHA64_RE = /^[0-9a-f]{64}$/i, TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SHA40_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i, SHA64_RE = /^[0-9a-f]{64}$/i, TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_FILE_BYTES = 2 * 1024 * 1024, MAX_VOICE_LOG_BYTES = 8 * 1024 * 1024;
 const GIT_ENV: Env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
 const DISALLOWED_ACTORS = new Set(['agent', 'bot', 'self', 'gstack', 'claude', 'codex', 'gemini', 'assistant', 'ai', 'llm', 'automation', 'auto']);
@@ -353,7 +353,7 @@ export function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string,
     if (!ALL_VOICE_SKILLS.has(sk) || p.completed !== true) continue;
     const rb = p.review_binding && typeof p.review_binding === 'object' ? p.review_binding as Record<string, unknown> : undefined;
     if (p.dirty === true || p.converged !== true || rb?.state !== 'verified' || String(p.status ?? '').trim().toLowerCase() !== 'clean' || hasBlockingOrUnlocatedVoiceRow(p, outDiff, { stateRoot, cwd })) continue;
-    const rh = typeof p.commit_full === 'string' && SHA40_RE.test(p.commit_full) ? p.commit_full.toLowerCase() : (typeof p.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(p.commit.trim()) ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${p.commit.trim()}^{commit}`])?.toLowerCase() ?? '' : '');
+    const rh = typeof p.commit_full === 'string' && SHA40_RE.test(p.commit_full) ? p.commit_full.toLowerCase() : (typeof p.commit === 'string' && /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/i.test(p.commit.trim()) ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${p.commit.trim()}^{commit}`])?.toLowerCase() ?? '' : '');
     const rt = typeof p.tree === 'string' && SHA40_RE.test(p.tree) ? p.tree.toLowerCase() : (rh ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${rh}^{tree}`])?.toLowerCase() ?? '' : '');
     const rw = typeof p.wtree === 'string' && SHA40_RE.test(p.wtree) ? p.wtree.toLowerCase() : '', sw = typeof rb.start_wtree === 'string' && SHA40_RE.test(rb.start_wtree) ? rb.start_wtree.toLowerCase() : '', ew = typeof rb.end_wtree === 'string' && SHA40_RE.test(rb.end_wtree) ? rb.end_wtree.toLowerCase() : '';
     if (rt !== targetTree || sw !== targetTree || ew !== targetTree || (rw && rw !== targetTree)) continue;

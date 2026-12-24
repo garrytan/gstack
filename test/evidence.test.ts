@@ -293,6 +293,18 @@ describe('gstack-evidence check', () => {
     expect(chk.stdout).toContain('STALE');
   });
 
+  test('a stored fingerprint must be 40 or 64 hex: 64 reaches the comparison, 50 is malformed', () => {
+    expect(run(['run', '--label', 'tests', '--', 'echo green']).status).toBe(0);
+    const file = ledgerFile();
+    const rec = JSON.parse(fs.readFileSync(file, 'utf-8').trim());
+    for (const [wtree, malformed] of [['d'.repeat(64), false], ['d'.repeat(50), true]] as const) {
+      fs.writeFileSync(file, JSON.stringify({ ...rec, wtree }) + '\n');
+      const chk = run(['check', '--label', 'tests']);
+      expect(chk.status).toBe(1);
+      expect(chk.stdout.includes('record has malformed fingerprint')).toBe(malformed);
+    }
+  });
+
   test('a green lane never masks a red sibling: every named label must be FRESH', () => {
     expect(run(['run', '--label', 'tests', '--', 'echo green']).status).toBe(0);
     run(['run', '--label', 'vitest', '--', 'exit 1']);

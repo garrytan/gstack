@@ -140,7 +140,7 @@ function rowsFor(root: string, from: string, tree: string, head: string, final: 
 }
 
 export function proveCitation(root: string, ledger: string, from: string, base: string, final = false) {
-  requireProof(/^[0-9a-f]{40}$/.test(from) && /^[0-9a-f]{40}$/.test(base) &&
+  requireProof(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(from) && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(base) &&
     !git(root, 'status', '--porcelain', '--untracked-files=normal'), 'dirty or unknown revision');
   const head = git(root, 'rev-parse', 'HEAD').trim(), tree = git(root, 'rev-parse', 'HEAD^{tree}').trim();
   const original = fs.realpathSync(ledger), dir = path.dirname(original);

@@ -170,7 +170,7 @@ describe('buildRunManifest, validateRunManifest, verifyRunManifest, and receipt 
     expect(() => buildRunManifest({ prompt_sha: 'abc123' })).toThrow(/prompt_sha/);
     expect(() => buildRunManifest({ prompt_sha: 'A'.repeat(64) })).toThrow(/prompt_sha/);
     expect(() => buildRunManifest({ base_sha: 'short' })).toThrow(/base_sha/);
-    expect(() => buildRunManifest({ base_sha: 'b'.repeat(64) })).toThrow(/base_sha/);
+    expect(() => buildRunManifest({ base_sha: 'b'.repeat(50) })).toThrow(/base_sha/);
     expect(() => buildRunManifest({ cost_usd: -0.01 })).toThrow(/cost_usd/);
     expect(() => buildRunManifest({ cost_usd: Number.NaN })).toThrow(/cost_usd/);
     expect(() => buildRunManifest({ cost_usd: Number.POSITIVE_INFINITY })).toThrow(/cost_usd/);

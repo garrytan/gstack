@@ -150,7 +150,7 @@ export function freezeActions(planText: string): Result<{ actions: FrozenAction[
 /** Validates a build id; the fingerprint is the hash of platform, commit and the TestFlight build or deploy version. */
 export function buildFingerprint(b: Partial<BuildId>): Result<BuildId & { fingerprint: string }> {
   if (!(PLATFORMS as readonly string[]).includes(b.platform ?? '')) return fail('FIRST_USE_RECORD_INVALID', `--platform must be ${PLATFORMS.join(', ')}`);
-  if (!/^[0-9a-f]{40}$/.test(b.commit ?? '')) return fail('FIRST_USE_RECORD_INVALID', '--commit must be the full 40-character commit the build was made from');
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(b.commit ?? '')) return fail('FIRST_USE_RECORD_INVALID', '--commit must be the full 40- or 64-character commit the build was made from');
   const tf = b.testflight?.trim(), dep = b.deploy?.trim();
   if (!!tf === !!dep) return fail('FIRST_USE_RECORD_INVALID', 'give exactly one of --testflight <build number> or --deploy <version>');
   if (dep && localHost(dep)) return fail('FIRST_USE_RECORD_INVALID', `--deploy ${dep} names a build on the machine running the check; give the version of the delivered build the owner will use`);

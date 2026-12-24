@@ -772,7 +772,7 @@ describe('planned file overlap, base/worktree guards, clean safety and ship-queu
     expect(failedReady.exit_code).toBe(1);
     expect(readCrewState(stateDir, repo, 'main').lanes['land-1']!.pr).toBeNull();
 
-    expect(() => landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, pin: 'short' })).toThrow(/40-hex/);
+    expect(() => landLaneViaShipQueue({ repoRoot: repo, stateDir, laneId: 'land-1', pr: 99, pin: 'short' })).toThrow(/40 or 64 hex/);
 
     const readyCapture = path.join(stateDir, 'ready-ok.json');
     const fakeOk = makeFakeShipQueue(stateDir, readyCapture, 0);

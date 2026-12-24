@@ -962,7 +962,7 @@ function gradeRecord(latest: EvidenceRecord, o: { maxAgeHours?: number; expectCm
     // Content binding: identical working-tree fingerprint, or a diff confined
     // to the allow-list. Any git failure (gc'd tree, not a repo) → STALE —
     // never an error into the calling flow.
-    if (!latest.wtree || !/^[0-9a-f]{40}$/.test(latest.wtree) || !wtreeNow) {
+    if (!latest.wtree || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(latest.wtree) || !wtreeNow) {
       // Stored fingerprints are re-validated before reaching git argv — a
       // forged/corrupt ledger line must degrade, never inject options.
       verdict = "STALE";
@@ -970,7 +970,7 @@ function gradeRecord(latest: EvidenceRecord, o: { maxAgeHours?: number; expectCm
         ? changedDuringRun.length
           ? `content changed during the run: ${changedDuringRun.join(", ")}`
           : "record has no content fingerprint"
-        : !/^[0-9a-f]{40}$/.test(latest.wtree)
+        : !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(latest.wtree)
           ? "record has malformed fingerprint"
           : "current fingerprint unavailable";
     } else if (latest.wtree !== wtreeNow) {

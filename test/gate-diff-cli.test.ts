@@ -14,7 +14,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runBin } from './helpers/run-bin';
-import { buildGateDiffRepo, gitIn } from './helpers/gate-diff-repo';
+import { buildGateDiffRepo, gitIn, GATE_DIFF_FIXTURES } from './helpers/gate-diff-repo';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-gate-diff');
@@ -591,6 +591,22 @@ describe('gstack-gate-diff candidate model and output', () => {
     const root = run(src, ['--commit', gitIn(src, ['rev-list', '--max-parents=0', 'HEAD']).trim(), '--format', 'jsonl']);
     expect(root.status).toBe(0);
     expect(summary(root.stdout).listed).toBeGreaterThan(0);
+  });
+
+  test('--commit on the root commit of a SHA-256 repo diffs against that format\'s empty tree', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-gate-diff-sha256-'));
+    repos.push(dir);
+    gitIn(dir, ['init', '-q', '--object-format=sha256', '-b', 'main']);
+    gitIn(dir, ['apply', path.join(GATE_DIFF_FIXTURES, 'rh15-timeout.base.patch')]);
+    gitIn(dir, ['add', '-A']);
+    gitIn(dir, ['commit', '-q', '-m', 'seed']);
+    const head = gitIn(dir, ['rev-parse', 'HEAD']).trim();
+    expect(head).toMatch(/^[0-9a-f]{64}$/);
+    const r = run(dir, ['--commit', 'HEAD', '--format', 'jsonl']);
+    expect(r.status).toBe(0);
+    const s = summary(r.stdout);
+    expect(s.candidate).toBe(head.slice(0, 12));
+    expect(s.listed).toBeGreaterThan(0);
   });
 
   test('base defaults to main when no ref is given and no origin/HEAD exists', () => {

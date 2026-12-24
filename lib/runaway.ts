@@ -161,7 +161,7 @@ export function reviewRounds(tasks: readonly Task[]): { pr: string; rounds: numb
     const pr = title.match(/#(\d{2,6})\b/)?.[1];
     if (!pr) { unattributed++; continue; }
     const e = byPr.get(pr) ?? { heads: new Set<string>(), pass: 0 };
-    const head = title.match(/(?:\b(?:at|head)\s+\x60?|@)([0-9a-f]{7,40})\b/i)?.[1];
+    const head = title.match(/(?:\b(?:at|head)\s+\x60?|@)([0-9a-f]{7,64})\b/i)?.[1];
     if (head) e.heads.add(head.slice(0, 7));
     e.pass = Math.max(e.pass, Number(title.match(/\b(?:pass|round|ship)\s*(\d{1,3})\b/i)?.[1] ?? 0));
     byPr.set(pr, e);

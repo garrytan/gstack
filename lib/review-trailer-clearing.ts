@@ -36,7 +36,7 @@ type GateResolver = (items: readonly Row[]) => VerifiedGates | undefined;
 export type OpenBlocker = string | { id: string; fingerprint: string };
 export interface TrailerClearing { id: string; commit: string; review: string }
 
-const SHA = /^[0-9a-f]{40}$/i;
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 const HEX_COMMIT = /^[0-9a-f]{7,64}$/i;
 const VOICE_SKILLS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit']);
 const LATE_DEFER_SKILL = 'review-late-defer';

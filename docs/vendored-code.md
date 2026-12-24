@@ -90,7 +90,7 @@ Every failure fails closed: the file is simply not vendored.
 }
 ```
 
-- `commit` is the full 40-character id.
+- `commit` is the full 40-character id (64 in a SHA-256 repository).
 - `local_prefix` is a folder ending in `/`; `upstream_prefix` is `""` or a
   folder ending in `/`. Each file lands at `local_prefix + file` and comes from
   `upstream_prefix + file`.

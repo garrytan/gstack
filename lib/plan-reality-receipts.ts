@@ -33,7 +33,7 @@ const PATH_TOKEN_RE = /^(?<file>.+):(?<from>\d+)(?:-(?<to>\d+))?$/;
 /** Every receipt token on a row; a `host:port` (no `/` and no `.` before the colon) is not a file receipt. */
 export function receiptTokens(rest: string): string[] {
   const re = new RegExp(RECEIPT_RE.source, 'g');
-  return [...rest.matchAll(re)].map(m => m[0].replace(/^`|`$/g, '').replace(/^commit /, ''))
+  return [...rest.matchAll(re)].map(m => m[0].replace(/^`|`$/g, '').replace(/^commit `?/i, ''))
     .filter(t => { const m = PATH_TOKEN_RE.exec(t); return !m || /[./]/.test(m.groups!.file!); });
 }
 

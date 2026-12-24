@@ -57,7 +57,7 @@ function outsideDiffMatchesResolvedBase(cwd: string, chosenBase: string, targetH
     const r = spawnSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', '--end-of-options', spec], { cwd, encoding: 'utf8', timeout: 5_000 });
     return r.status === 0 ? (r.stdout ?? '').trim().toLowerCase() : undefined;
   };
-  const head = targetHead !== undefined ? (/^[0-9a-f]{7,40}$/i.test(targetHead) ? rev(`${targetHead}^{commit}`) : undefined) : rev('HEAD^{commit}');
+  const head = targetHead !== undefined ? (/^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/i.test(targetHead) ? rev(`${targetHead}^{commit}`) : undefined) : rev('HEAD^{commit}');
   if (!head) return false;
   const resolved = resolveBase(rawBase, cwd, head);
   if (!resolved?.sha) return false;

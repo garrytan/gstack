@@ -17,7 +17,6 @@ import { defaultBaseBranch, type DefaultBase } from '../default-base';
 import { gitDiffLines } from '../diff-parts';
 import type { CommitInfo, FileDiff, FileStatus, Hunk, Unsupported } from './types';
 
-export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const DIFF_FLAGS = ['diff', '-M', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=3'];
 
 export interface GitResult {
@@ -380,7 +379,7 @@ export function diffWorkingTree(mergeBaseSha: string, cwd: string): FileDiff[] {
 }
 
 /**
- * The commit's first parent, EMPTY_TREE for a root commit, or null when the
+ * The commit's first parent, the empty tree for a root commit, or null when the
  * parent is missing (shallow boundary). Read from the raw object: `git log
  * --format=%P` hides a shallow boundary's parents, which would make the
  * boundary look like a root and list the whole tree as added.
@@ -389,7 +388,7 @@ export function firstParent(sha: string, cwd: string): string | null {
   const raw = gitText(['cat-file', '-p', `${sha}^{commit}`], cwd);
   if (raw === null) return null;
   const parent = /^parent ([0-9a-f]{40,64})$/m.exec(raw.split('\n\n')[0] ?? '')?.[1];
-  if (!parent) return EMPTY_TREE;
+  if (!parent) return gitText(['hash-object', '-t', 'tree', '--stdin'], cwd);
   return resolvesToCommit(parent, cwd);
 }
 

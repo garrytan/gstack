@@ -707,7 +707,7 @@ function unruledOpenCount(root: string, openList: unknown[], base = 'main'): num
   const shifted = rows.length && ruled.length ? shiftedRulings(root, openList, rows, ruled, onHead) : [];
   const live = [...ruled, ...shifted].filter(n => onHead(n.head));
   const remaining = open.filter(o => !live.some(n => fingerprintAliases(n.finding).some(alias => o.names.includes(alias))));
-  if (!remaining.length || !rows.length || !baseName || !/^[0-9a-f]{40}$/i.test(head)) return remaining.length;
+  if (!remaining.length || !rows.length || !baseName || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(head)) return remaining.length;
   const baseRef = git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${baseName}^{commit}`]) ? `origin/${baseName}` : baseName;
   const blockers = remaining.map(o => o.raw).filter((b): b is OpenBlocker => typeof b === 'string' || (typeof b.id === 'string' && typeof b.fingerprint === 'string'));
   const byTrailer = clearByTrailer(root, { head, baseRef, rows, open: blockers });

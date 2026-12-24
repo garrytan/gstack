@@ -609,7 +609,7 @@ because i don't trust contributor code!"
 
 The field table is in the `/captain` skill; the block shape, the optional lines and the
 refusal list are in the [READY template](../../captain/templates/READY.md).
-The short version: the pin is the full 40-character head SHA; every required check is
+The short version: the pin is the full head SHA (40 characters, 64 in a SHA-256 repository); every required check is
 green at that head; pregate passed for that tree; `SHIP_RECEIPT: pr=<n> head=<pin>` was
 written by /gstack-ship at the pin; the screen choice is stated with its justification; flaky
 cases are already in the ledger; the CHANGELOG entry sits under `## [Unreleased]` with

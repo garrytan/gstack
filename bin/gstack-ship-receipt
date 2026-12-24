@@ -2657,7 +2657,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
     const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
       ? liveHead
-      : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
+      : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(rawRecHead)
           ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
           : rawRecHead);
     const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
@@ -2681,7 +2681,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
   const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
     ? liveHead
-    : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
+    : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(rawRecHead)
         ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
         : rawRecHead);
   const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;

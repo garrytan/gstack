@@ -752,7 +752,7 @@ function pass(): number {
       throw new BriefError('narrow recheck requires an unchanged merge base and no --diff-base override (authoritative scope_decision mismatch); rerun gstack-review-plan for a full pass');
     }
   }
-  const baseSha = sd?.base_sha && /^[0-9a-f]{40}$/i.test(sd.base_sha)
+  const baseSha = sd?.base_sha && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(sd.base_sha)
     ? sd.base_sha.toLowerCase()
     : (git(['rev-parse', '--verify', '--quiet', `origin/${base}^{commit}`])?.trim().toLowerCase() ?? git(['rev-parse', '--verify', '--quiet', `${base}^{commit}`])?.trim().toLowerCase());
   const voiceBase = sd?.native_voice_base && sd.native_voice_base !== diffBase ? sd.native_voice_base : undefined;
@@ -863,11 +863,11 @@ function stampReviewStartToken(m: PassManifest, token: string, mustStampNarrow: 
       startObj.scoped_recheck = true;
       changed = true;
     }
-    if (typeof m.merge_base === 'string' && /^[0-9a-f]{40}$/i.test(m.merge_base) && startObj.merge_base !== m.merge_base.toLowerCase()) {
+    if (typeof m.merge_base === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(m.merge_base) && startObj.merge_base !== m.merge_base.toLowerCase()) {
       startObj.merge_base = m.merge_base.toLowerCase();
       changed = true;
     }
-    if (typeof m.base_sha === 'string' && /^[0-9a-f]{40}$/i.test(m.base_sha) && startObj.base_sha !== m.base_sha.toLowerCase()) {
+    if (typeof m.base_sha === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(m.base_sha) && startObj.base_sha !== m.base_sha.toLowerCase()) {
       startObj.base_sha = m.base_sha.toLowerCase();
       changed = true;
     }

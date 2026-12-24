@@ -347,8 +347,9 @@ const HR_LINE = /^ {0,3}(?:---+|===+|\*\*\*+)\s*$/;
 const DIFF_START = /^(?:diff --git |@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)/;
 const DIFF_BODY = /^(?:diff --git |index [0-9a-f]+\.\.[0-9a-f]+|old mode |new mode |deleted file |new file |similarity index |rename (?:from|to) |Binary files |--- |\+\+\+ |@@ -\d|[+\- \\])/;
 const DIFF_RESUME = /^(?:diff --git |Index: \S|index [0-9a-f]+\.\.[0-9a-f]+|old mode |new mode |deleted file |new file |similarity index |rename (?:from|to) |Binary files |--- |\+\+\+ |@@ -\d|[+\\]|-(?! ))/;
-const GIT_COMMIT_START = /^commit [0-9a-f]{7,40}\b/;
-const GIT_ONELINE = /^[0-9a-f]{7,40}\s+\S/;
+const GIT_COMMIT_START = /^commit (?:[0-9a-f]{7,40}|[0-9a-f]{64})\b/;
+// A 64-hex id takes one space: sha256sum prints a digest, then two spaces or a space and an asterisk.
+const GIT_ONELINE = /^(?:[0-9a-f]{7,40}\s+|[0-9a-f]{64} (?!\*))\S/;
 const CONVENTIONAL_COMMIT = /^(?:fix|feat|chore|refactor|perf|test|docs|ci|build|style|revert|bugfix|hotfix)(?:\([^)\n]{1,80}\))?!?:\s+\S/i;
 const EXPLICIT_PR_LABEL = /^(?:(?:pr|pull\s+request)\s*(?:#\d+\s*[:\u2014\u2013-]|\b(?:title|subject|body|description|summary|diff|changes|context|metadata|details|info)\b\s*:)|commit\s+(?:title|subject|message|diff)\s*:)/i;
 const EXPLICIT_PR_HEADING = /^(?:(?:pr|pull\s+request)(?:\s+#\d+|\s+(?:title|subject|body|description|summary|diff|changes|context|metadata|details|info))?|commit\s+(?:title|subject|message)|diff)\s*:?$/i;
@@ -450,7 +451,7 @@ function consumeTagLine(
  * checks (trigger scoring, FIX_WORD, and defect detection for /review) read the user's own request rather than pasted material.
  * Runs in strict linear time while staying CommonMark code-fence aware.
  */
-function stripPastedContent(prompt: string): string {
+export function stripPastedContent(prompt: string): string {
   const lines = prompt.split('\n');
   const remainingCloses = new Map<string, number>();
   const nextNonBlank = new Array<number>(lines.length).fill(-1);

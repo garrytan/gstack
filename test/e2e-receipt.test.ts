@@ -398,6 +398,17 @@ describe('bin/gstack-e2e-receipt CLI end-to-end', () => {
     expect(fs.readdirSync(secretOut)).toEqual([]);
   });
 
+  test('a SHA-256 repository with no commit records a 64-zero tree placeholder', () => {
+    const base = mktemp('gstack-e2e-sha256-');
+    const repoDir = path.join(base, 'repo');
+    fs.mkdirSync(repoDir);
+    expect(spawnSync('git', ['init', '-q', '--object-format=sha256'], { cwd: repoDir, encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
+    const inFile = path.join(base, 'self.json');
+    fs.writeFileSync(inFile, JSON.stringify({ schema_version: 1, suite: 'claimed', scenarios: [], twins: [] }));
+    const imp = runCli(['import', '--input', inFile, '--out', path.join(base, 'out'), '--json'], { cwd: repoDir });
+    expect(JSON.parse(imp.stdout).receipt.repo.tree_sha).toBe('0'.repeat(64));
+  });
+
   test('import stamps execution_mode=self-reported and cannot pass verify', () => {
     const { repoDir, stateRoot } = makeGitRepo('gstack-e2e-import-');
     const inFile = path.join(stateRoot, 'self.json');

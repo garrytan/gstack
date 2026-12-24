@@ -193,7 +193,7 @@ export function buildReceipt(o: ReceiptOptions): TreeReceipt | { error: string; 
   let gatedTree: string;
   let currentHead: string | null;
   let currentTree: string;
-  if (batchLines.length === 4 && batchLines.every(l => /^[0-9a-f]{40}$/.test(l))) {
+  if (batchLines.length === 4 && batchLines.every(l => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(l))) {
     [gatedHead, gatedTree, currentHead, currentTree] = batchLines as [string, string, string, string];
   } else {
     gatedHead = git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${o.gated}^{commit}`]);

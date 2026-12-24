@@ -28,8 +28,8 @@ import { openRun, readRunRecord, withGateLock } from './ship-run-record';
 
 export interface GateDisposition { finding: string; gate_id: string; head: string; by: string; reason: string; words: string; at: string; approval: string }
 
-const SCOPE = /^gate_disposition (\S+) (\S+) ([0-9a-f]{40})$/;
-const ASK = /^gate_disposition (\S+) (\S+) at ([0-9a-f]{40}): (\S(?:.*\S)?)$/;
+const SCOPE = /^gate_disposition (\S+) (\S+) ([0-9a-f]{40}(?:[0-9a-f]{24})?)$/;
+const ASK = /^gate_disposition (\S+) (\S+) at ([0-9a-f]{40}(?:[0-9a-f]{24})?): (\S(?:.*\S)?)$/;
 export const GATE_DISPOSITION_SCOPE = /^\s*gate_disposition\b/;
 export const ONE_LINE = /^[^\x00-\x1f\x7f]*$/;
 /** The `source` only `gstack-approvals gate` writes. */
@@ -137,7 +137,7 @@ export function recordGateDisposition(cwd: string, loc: StoreLocation, row: Appr
       : 'refusing to record a lab-originated gate disposition row in a stable session' };
   }
   const signed = { ...row, digest: gateDispositionDigest(row as unknown as Record<string, unknown>) } as ApprovalRow;
-  if (!gateDispositions([signed], loc.branch).length) return { code: 'APPROVAL_RECORD_INVALID', message: 'the row would not count as a gate disposition (gstack-approvals dispositions would not list it: a 40-hex --head and one-line fields are required), so it would close nothing; nothing was written' };
+  if (!gateDispositions([signed], loc.branch).length) return { code: 'APPROVAL_RECORD_INVALID', message: 'the row would not count as a gate disposition (gstack-approvals dispositions would not list it: a full --head (40 or 64 hex) and one-line fields are required), so it would close nothing; nothing was written' };
   const held = withGateLock(cwd, () => {
     const open = openShipRunsOn(cwd, loc.branch, env);
     if (open.length) return { code: 'APPROVAL_RECORD_INVALID' as const, message: `/gstack-ship run ${open.map(o => o.text).join('; /gstack-ship run ')} (branch ${loc.branch}): a gate disposition is the owner's, never the lane's own runner's; record it from the owner's session once no /gstack-ship run is open on the branch (${open.map(o => o.detail).filter(Boolean).join('; ')})` };
@@ -224,7 +224,7 @@ export function dispositionedOn(cwd: string, row: Record<string, any>, dispositi
  */
 export function ruledOn(cwd: string, row: Record<string, any>, notes: readonly RuledNote[]): RuledNote[] {
   const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => f && !hasGateTag(f) && typeof f.fingerprint === 'string' ? [f.fingerprint] : []));
-  const at = typeof row?.commit_full === 'string' && /^[0-9a-f]{40}$/.test(row.commit_full) ? row.commit_full : '';
+  const at = typeof row?.commit_full === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(row.commit_full) ? row.commit_full : '';
   const moved = (n: RuledNote) => { const m = at ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(n.finding) : null;
     const fp = m && [...fingerprints].some(f => f.startsWith(`${m[1]}:`) && f.endsWith(`:${m[2]}`)) ? shiftedFinding(cwd, n.finding, n.head, at) : null;
     return fp && fp !== n.finding && fingerprints.has(fp) ? [{ ...n, finding: fp }] : []; };
@@ -236,7 +236,7 @@ export function ruledOn(cwd: string, row: Record<string, any>, notes: readonly R
 
 /** Whether an owner's answer at `head` lies inside a review row's `range_base..commit_full` (both ends), or is the row's own commit when it has no range_base; null when those commits do not resolve. */
 function rowRange(cwd: string, row: Record<string, any>): ((head: string) => boolean) | null {
-  const commitOf = (c: unknown) => typeof c === 'string' && /^[0-9a-f]{7,40}$/.test(c) ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${c}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000 }).stdout?.trim() ?? '' : '';
+  const commitOf = (c: unknown) => typeof c === 'string' && /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/.test(c) ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${c}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000 }).stdout?.trim() ?? '' : '';
   const ancestor = (a: string, d: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, d], { cwd, timeout: 10_000 }).status === 0;
   const to = commitOf(row.commit_full), from = row.range_base == null ? '' : commitOf(row.range_base);
   if (!to || (row.range_base != null && !from)) return null;
