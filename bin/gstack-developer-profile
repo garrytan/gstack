@@ -593,6 +593,7 @@ function accumulateSignals(lines, QUESTIONS, SIGNAL_MAP, dims) {
   for (const line of lines) {
     let e;
     try { e = JSON.parse(line); } catch { continue; }
+    if (e && typeof e === "object" && (e.source === "spawned-env-deny" || e.source === "auto-decided")) continue;
     if (!e || typeof e !== "object" || typeof e.question_id !== "string" || typeof e.user_choice !== "string" || !e.question_id || !e.user_choice) continue;
     count++;
     skills.add(e.skill);

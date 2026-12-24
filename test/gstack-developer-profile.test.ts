@@ -265,6 +265,38 @@ describe('gstack-developer-profile --derive', () => {
     expect(p.inferred.diversity.skills_covered).toBe(1);
   });
 
+  test('derive ignores machine-picked spawned-env-deny and auto-decided rows', () => {
+    logQuestion({
+      skill: 'plan-ceo-review',
+      question_id: 'plan-ceo-review-mode',
+      question_summary: 'mode?',
+      user_choice: 'expand',
+      source: 'spawned-env-deny',
+      session_id: 'machine-deny',
+    });
+    logQuestion({
+      skill: 'plan-ceo-review',
+      question_id: 'plan-ceo-review-mode',
+      question_summary: 'mode?',
+      user_choice: 'expand',
+      source: 'auto-decided',
+      session_id: 'machine-auto',
+    });
+    logQuestion({
+      skill: 'plan-ceo-review',
+      question_id: 'plan-ceo-review-mode',
+      question_summary: 'mode?',
+      user_choice: 'expand',
+      session_id: 'human',
+    });
+    runDev('--derive');
+    const p = readProfile() as any;
+    expect(p.inferred.sample_size).toBe(1);
+    expect(p.inferred.signal_events).toBe(1);
+    expect(p.inferred.contributing_events.scope_appetite).toBe(1);
+    expect(p.inferred.values.scope_appetite).toBeGreaterThan(0.5);
+  });
+
   test('derive nudges scope_appetite downward after reduce choices', () => {
     for (let i = 0; i < 3; i++) {
       logQuestion({
