@@ -57,7 +57,7 @@ Load per run: a skill's SKILL.md plus the files it must read on every use (`perI
 | 36 | document-release | skill | 3,242 | 12,291 | 101 | every use | untested | plan: none (grandfathered) |
 | 37 | open-gstack-browser | skill | 3,166 | 0 | 103 | every use | untested | plan: none (grandfathered) |
 | 38 | deslop-shared-libs | skill | 3,161 | 0 | 80 | every use | untested | plan: none (grandfathered) |
-| 39 | runaway-stopper | skill | 2,871 | 677 | 104 | every use | untested | plan: docs/evals/runaway-stopper-prereg.md (owner gstack maintainers, measure by 2026-12-16) |
+| 39 | runaway-stopper | skill | 2,871 | 677 | 104 | every use | untested | plan: docs/evals/runaway-stopper-prereg.md (owner gstack maintainers, measure by 2027-01-31) |
 | 40 | review | skill | 2,849 | 11,684 | 169 | every use | helps | sources: gstack-evals #207 (baa599a9) wiki/board/2026-11-04-geva-271-r2-after-pin-results, gstack-evals #211 (81daa79) wiki/board/2026-11-04-geva-281-r2-after-pin-results-home-field; R48 KEEP; caveats: one unit: /review and the contract Stop hook were measured together, and neither gets credit alone; 42 of 66 gstack sessions ran the review readers only after the hook blocked them (24 unprompted), and that split is not randomized; home-field bias in gstack's favor: 41 of the 42 blocking bugs in stacks-r1 came from gstack-family reviews, so +22.6 may run high; a suite seeded from other reviewers' bugs would remove the bias (GEVA-2 lists it as future work); development suite: stacks-r1 is a development suite, so the result makes no release claim and holds only for these 33 units at these settings |
 | 41 | modernize | skill | 2,750 | 0 | 121 | every use | untested | plan: none (grandfathered) |
 | 42 | diagram | skill | 2,645 | 0 | 121 | every use | untested | plan: none (grandfathered) |
@@ -136,7 +136,7 @@ Untested parts, largest load per run first. A fair test runs the claude_code pre
 | 36 | document-release | 3,242 | none (grandfathered) |
 | 37 | open-gstack-browser | 3,166 | none (grandfathered) |
 | 38 | deslop-shared-libs | 3,161 | none (grandfathered) |
-| 39 | runaway-stopper | 2,871 | docs/evals/runaway-stopper-prereg.md (owner gstack maintainers, measure by 2026-12-16) |
+| 39 | runaway-stopper | 2,871 | docs/evals/runaway-stopper-prereg.md (owner gstack maintainers, measure by 2027-01-31) |
 | 40 | modernize | 2,750 | none (grandfathered) |
 | 41 | diagram | 2,645 | none (grandfathered) |
 | 42 | benchmark-models | 2,579 | none (grandfathered) |
