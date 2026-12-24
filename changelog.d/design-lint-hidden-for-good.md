@@ -1,2 +1,0 @@
-### Fixed
-- **`gstack-design-lint` catches content that CSS hides for good.** A page can hide a section with `html.js .reveal { opacity: 0 }` and mean to show it with `.reveal.in { opacity: 1 }`, but the first rule outranks the second, so the section never appears even though the script runs. The lint used to trust any rule under a `.js` class. It now blocks on this one, from the files and in the browser (`--render`, `--url`), and names the selector that would win. It stays quiet when the revealing rule wins. The idea comes from anti-slop by Gesso Build (MIT).

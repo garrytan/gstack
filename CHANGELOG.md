@@ -1,5 +1,110 @@
 # Changelog
 
+## [1.114.1.0] - 2026-12-24
+
+**One top model from another family now reads your whole `/autoplan` plan, once, before you approve it.** Claude's plan is read by the top OpenAI model your settings name, and a Codex plan by the top Claude model.
+
+- The agent fixes what it agrees with. A serious point it disagrees with comes to you as a choice, with both views side by side.
+- The approval step names the model that read the plan, lists what it raised, and says what changed because of it.
+- It looks for harm you can't undo as part of that one read. This replaces the reader that started only when the plan itself named a harm.
+- If no such model is set up, or the call fails, you still get the plan, and the approval step says no other model read it and why. To skip the read, pass `--no-outside`, or run `gstack-config set codex_reviews disabled`.
+- `/autoplan --full` still asks for every reviewer. A run you started on an older version finishes on this one.
+- For scripts: `gstack-autoplan next` and `run` take `--native-model <the model that wrote the plan>`, and `run` now needs it.
+
+**Three gstack features now start by themselves once you have what they need.**
+
+- **Checks before a turn ends:** add a `gstack:verify:` line to a repo's CLAUDE.md and trust it with `gstack-verify-gate --trust`, and Claude Code no longer ends a turn there while that check fails. Setup connects a check you trusted before this version. Without a trusted line nothing runs, and if you remove the hook it stays off. After you delete the line, the hook stays installed but does nothing.
+- **`/autoplan` progress on Capy:** saved to your private project folder in Capy Drive, so a run survives a lost machine. It never picks a folder other people can read. Turn it off with `gstack-config set autoplan_checkpoint off`.
+- **gbrain in the planning skills:** install gbrain after gstack and the next skill notices; the one after that uses it. No second setup, and nothing slower when nothing changed. Removing gbrain takes the steps out again. This also works when `./setup` linked your install to a gstack checkout elsewhere.
+
+- **A refusal from `/freeze`, `/careful` or `/guard` is now always readable, so the edit or command it refuses never runs.** The hooks write the refusal themselves and no longer start python3, node or Bun for it.
+
+- **A slow Git no longer files a session under "no repository" when you import your transcripts.** The import gave Git 5 seconds to say which repository a session belongs to, and took a slower answer to mean it had none. With `--include-unattributed`, that session then went to the wrong gbrain source for good, even when you had set its repository to `deny`. Git now has 30 seconds. If it still doesn't answer, the session waits, the import and the memory line of `/sync-gbrain` say so, and the next run asks again.
+
+**Approval requests you get through Capy explain every option again.** Each one says in plain English what you're deciding, what waiting costs, and what the agent recommends and why. Each option lists its pros, cons, cost, risk, how to undo it and a completeness score out of 10. The instructions Capy agents read had shrunk to one line per option.
+
+**`/gstack-ship` loads its instructions for setting up a test framework only when your project has no tests.** In a project that already has tests, each run now reads about 10,000 fewer bytes (about 2,500 tokens).
+
+- A project without tests still gets the same setup steps, in Claude Code, Codex and every other supported agent.
+- If your `CLAUDE.md` or `TESTING.md` still has gstack's old "100% test coverage" lines, `/gstack-ship` still offers to replace them.
+
+### Added
+- **A Captain's archive check now refuses while a step you approved has no owner.** The Captain lists each approved step, going live included, in the reads file for `gstack-archive-check thread`. A step passes when it is closed with evidence, taken by a live thread, or on an open issue of its own whose owner is live and was told, with a date or what starts it. A thread whose pull request merged must also list the step that puts it in use. A reads file with no `steps` list is refused, so use the updated program in `crew/docs/captain.md`.
+
+### Fixed
+- Includes a security fix. Please update.
+
+- `/design-html` no longer replaces a page you made earlier the same day. A second page with the same name goes into a new folder, and choosing "Evolve" still edits the page you have.
+- `/design-html` no longer replaces a file named `t` in the current folder when it adds its text layout code to a page.
+
+- **`gstack-design-lint` catches content that CSS hides for good.** A page can hide a section with `html.js .reveal { opacity: 0 }` and mean to show it with `.reveal.in { opacity: 1 }`, but the first rule outranks the second, so the section never appears even though the script runs. The lint used to trust any rule under a `.js` class. It now blocks on this one, from the files and in the browser (`--render`, `--url`), and names the selector that would win. It stays quiet when the revealing rule wins. The idea comes from anti-slop by Gesso Build (MIT).
+
+- **`/freeze` now limits only the session that ran it.** Before, one saved folder applied to every session you had open, so a freeze in one blocked edits in all the others, and `/unfreeze` in one removed it for all. This works in Claude Code 2.1.132 or newer and Codex 0.170 or newer. Older versions, other tools, and Codex started from inside Claude Code (or the other way round) still share one boundary. A forked or cleared session starts without one, so run `/freeze` again there. Reported by @melvinkhoo (#5636); @B1dman proposed a fix in #5716.
+- **`/careful` no longer stops a search for a dangerous command.** `grep 'rm -rf ~' notes.md` only reads a file, so it now runs. This covers quoted patterns for `grep`, `egrep`, `fgrep`, `rg` and `git grep`, alone or with other plain read commands. If anything else on the line could run a command or write a file, the whole line is checked as before. That includes a plain `*`, because a file name can be read as an option; `./*` is fine. Reported by @nicksonnenberg (#5700); @aphasiadev proposed a fix in #5713.
+
+- **Corrected the evidence behind two of gstack's helper hooks.** The 1.102.0.0 entry said a hook line got a skill loaded in 58 of 60 sessions, against 0 of 60 without it. That test used a line written by hand to name one skill. It didn't show that skill routing picks the right skill, and it didn't test the OpenClaw and Hermes start hook. `docs/hosts.md` now cites the start hook's own test. No setting or default changes, so there is nothing to do.
+
+- **Checking generated files now works in a repository where a nested package has its own `node_modules`.** `gstack-regen check`, and the pregate and `/gstack-ship` steps that run it, linked only the top-level `node_modules` into the copy they work in, so a generator in a folder such as `apps/web` always failed there. Every package's own install is now linked. If a nested package has none, the result names the folder and the install command instead of a generic failure. Reported by @LaPhucRP (#5788).
+- **When an update moves a project to a new folder under `~/.gstack/projects/`, `gstack-pregate` now says so if your own `pregate.json` was left in the old one.** Before, the run went back to the default checks without a word. The warning gives the command that brings the file over. Reported by @woodsonl (#5756).
+
+- **Opt-in usage reports no longer include an error message or the name of the step that failed.** Both were free text. Recent versions masked secrets and file paths in them first, but names, public web addresses, repository and branch names, code, and passwords written in plain sentences could get through, while the privacy page said none of that was ever sent. A failed run now reports only a reason from a fixed list, such as `test_failed` or `blocked`. gstack no longer writes the two fields to your own log either, and removes them from runs an older version logged but hadn't uploaded yet. **An older install keeps sending them until you update it or run `gstack-config set telemetry off`.** Reports already sent are not changed. Telemetry is off unless you turn it on. The privacy page and the opt-in question now say what is and isn't sent.
+
+- When an earlier gstack process had died while saving the list of browser profiles, two projects that opened a visible browser at the same moment could get in each other's way. One could stop with an `EPERM` error on macOS, or a project's profile could be missing from the list, so gstack set it aside the next time. Both now start, and both profiles stay on the list.
+
+- Includes a security fix. Please update.
+
+- Includes a security fix. Please update.
+
+- **Upgrading gstack no longer takes skills away.** The ten-skill default is now for new installs only. If your gstack is older than 1.106.4.0, the upgrade keeps every skill you have, unless you choose packs yourself. Any skill an upgrade does remove, such as a retired one, is named in its summary with the reason.
+- **If an earlier upgrade already removed skills you had, gstack tells you once** which ones are gone and the one command that brings them back. It reinstalls nothing by itself.
+- **The welcome message after a new install** no longer suggests `/spec`, which a new install doesn't include.
+
+- On Windows, the copies of gstack that `./setup` makes for Codex and other tools now include the packages their commands need. Run `./setup` again to get them.
+
+### Changed
+- `browse` opens only browser profiles that gstack made on this machine. If a project folder already holds another one, gstack renames it, starts a new one and says where the old one is. If you moved or renamed a project, the message also says how to get your logins back.
+- If you use `BROWSE_EXTENSIONS_DIR`, this happens once in each project after you update, because gstack didn't keep a list of those profiles before. Put the old one back to keep your logins.
+
+- **`/plan-eng-review` now asks whether the model your product already runs on should judge meaning, instead of hand-written rules.** It asks only when your product relies on an LLM at runtime. For any other project, nothing changes. ETHOS.md explains the principle under Clear Thinking, Fewer Moving Parts.
+
+- **The docs no longer describe a limit on review rounds.** `/gstack-ship` stopped having one earlier, but a few pages still said a change gets one or two reviews.
+
+- Your own gstack install now always wins over a copy kept inside a project. Until now, the browser, design and PDF skills in Claude Code, and every skill in Codex and similar tools, ran the project's copy first. `/gstack-upgrade` updates your own install first too, and leaves a project's git clone of gstack alone.
+  - **If your team keeps gstack in a project:** anyone who also has gstack installed for themselves now runs their own version, so versions can differ between teammates. Run `/gstack-upgrade` to get everyone on the latest one. People without their own install still use the project's copy.
+  - **If you work on gstack itself:** see "Dev mode" in CONTRIBUTING.md for how to run your own build.
+
+- **`/qa` and `/qa-only` test a web app in 27% less time, for about half the cost.** The instructions Claude reads are about a third as long as before. In 54 test runs on 6 small apps with Opus 5.6, a run took 4 minutes and $0.80, against 5.5 minutes and $1.53 with the old version. It found as many planted bugs as Claude Code without gstack (57 of 60 each). Those bugs were too easy to show a difference between the versions. Claude Code without gstack is still about twice as fast and cheap: 2 minutes and $0.42. In the same test, it also found 46 different real bugs nobody had planted, against 38 for Claude Code without gstack and 24 for the old version. That is one test on six small apps, so treat it as a promising sign, not proof.
+- **Both write a few long browser scripts instead of one small check at a time.** They still report only what they saw happen in your app.
+- **When `/qa` fixes bugs, it still writes a failing test first and makes one commit per fix.** It no longer gives your app a health score, keeps a `baseline.json`, or stops to save a checkpoint before each browser check. `--regression` takes an earlier report instead.
+- **Testing an API, CLI, job, worker or webhook works as before.**
+
+- **`/qa` and `/qa-only` can read your app's code to find where a bug might be.** They still use the app like a person, and report a bug only after seeing it happen in the browser. The old rule, "Never read source code during browser discovery", is gone.
+
+- **A finished review no longer expires after 7 days.** The review dashboard, `/gstack-ship` and `/land-and-deploy` used to ignore a review record once it was a week old, even when nothing had changed since. Now a record goes stale only when the reviewed code or plan changes. The latest record still wins, and a code review with no saved fingerprint still counts as unverified.
+
+- When Claude Code gives a second opinion on a project, it now uses only your own Claude Code settings. It still reads the project's `CLAUDE.md` and rules, and still skips files the project tells Claude not to read. It no longer loads `CLAUDE.local.md`, a subfolder's own `CLAUDE.md`, or settings saved only in the project, such as a model or provider. If a review needs that model or provider, set it in your own `~/.claude/settings.json`.
+- `/modernize` now says, before it opens a pull request's files and runs its tests, that trusting the author is your call.
+
+- **`/gstack-ship` starts both reviewers at the same time, and it no longer tells the agent to wait for CI first.** When a change needs a review, the red team and the second model read it side by side while CI runs. Your quick tests still pass before either one starts, both answers are still read, and CI must still be green on the exact commit before anything lands.
+- If the code changes after that, because CI failed or a reviewer found something, both reviewers read only the changed part. Before, only the red team did, so each such fix now uses one more short second-model review.
+
+- gstack's usage-report server now ignores the error message and failed step that older installs still send, and stores the rest of each report as before. It takes effect when the server is next deployed, not when you update, and it doesn't delete text that was already stored.
+
+- **`/review` is much shorter.** The agent you asked reads the change against one page, and nothing else reads it when a revert would undo any harm. A red team and a second model from another family also read it when a revert won't undo the harm, or whenever you ask for either one.
+- **What `/review` no longer does:** read a long checklist, start specialist reviewers, audit the plan, test the running app, answer review-bot comments, or save and look up learnings. `--army` and `--deep` are gone. `/qa` tests the app; `/gstack-ship` still audits the plan and answers review bots.
+- **`/gstack-ship` no longer explores your app before opening the pull request.** It still runs every check your plan names, and a failed one still stops it. Run `/qa` to explore.
+- **When `/gstack-ship` reviews a change, it runs two reviewers: a red team and a review by a second model.** It no longer starts checklists, specialists, the second reviewer from the same model family, or the targeted reader. The red team asks first about harm that can't be undone: exposed private data or a skipped permission check, deleted or damaged data, skipped confirmations, unlimited spending, and anything sent or published that can't be taken back. Codex, OpenClaw, Hermes and the other hosts now run the red team too; before, some of them had no reviewer of their own.
+- **After a fix, the red team reads the fix and answers every serious finding still open.** The second model reads again only if it never ran or published numbers changed.
+- **A review that started with the larger set can finish.** Shipping and landing no longer wait for a reviewer gstack has removed. Every serious finding on record, theirs included, still blocks until it is answered, and so do holds and a missing result from either reviewer.
+
+- When you start `/spec --execute` from a tool other than Claude Code, such as Codex, the Claude Code worker now uses only your own Claude Code settings, not the project's. If only the project's settings let it edit files, the worker stops and tells you which tool to allow in `~/.claude/settings.json`. It's told to read the project's `CLAUDE.md` and `AGENTS.md` first. Nothing changes when you start it from Claude Code.
+
+### Removed
+- **`gstack-factory-scorecard --pass-cap`.** The weekly report counted how many pull requests reached "the cap of 2" review rounds. There is no such cap, so the report now gives only the median and the 90th percentile.
+
+### For contributors
+- The release tool now handles a `stable` branch that carries no release tag: it counts from the last published release behind it. Right before it moves `stable`, a release now publishes a `stable-release` check on that commit, so a GitHub branch rule can refuse every other push to `stable`.
+
 ## [1.114.0.0] - 2026-12-23
 
 <!-- normal -->
