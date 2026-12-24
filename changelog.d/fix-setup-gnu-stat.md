@@ -1,0 +1,1 @@
+**Setup and auto-updates now finish on a Mac that has GNU coreutils first on its `PATH`.** On Apple Silicon, setup stopped with no error after each build, left a `browse.gstack-presign.*` backup behind and did not re-sign the programs it built. It now reads the file size without `stat`.

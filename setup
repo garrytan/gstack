@@ -3371,7 +3371,7 @@ if [ "$NEEDS_BUILD" -eq 1 ]; then
       # otool prints the signature's dataoff+datasize; if the file is larger,
       # the extra bytes are Bun padding that breaks strict validation.
       _sig_end=$(otool -l "$_bin_path" 2>/dev/null | awk '/LC_CODE_SIGNATURE/{f=1} f&&/dataoff/{o=$2} f&&/datasize/{print o+$2; exit}')
-      _fsize=$(stat -f%z "$_bin_path" 2>/dev/null)
+      _fsize=$(wc -c < "$_bin_path" | tr -d ' ')
       if [ -n "$_sig_end" ] && [ -n "$_fsize" ] && [ "$_sig_end" -gt 0 ] 2>/dev/null && [ "$_sig_end" -lt "$_fsize" ] 2>/dev/null; then
         _trunc_tmp=$(mktemp 2>/dev/null) || _trunc_tmp=""
         if [ -n "$_trunc_tmp" ] && head -c "$_sig_end" "$_bin_path" > "$_trunc_tmp" 2>/dev/null; then

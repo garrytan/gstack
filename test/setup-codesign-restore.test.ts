@@ -29,7 +29,7 @@ function fixture(opts: { sign: 'ok' | 'fail'; killed?: string[] }) {
   fs.mkdirSync(stubs);
   fs.writeFileSync(path.join(stubs, 'uname'), '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n', { mode: 0o755 });
   fs.writeFileSync(path.join(stubs, 'otool'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(stubs, 'stat'), '#!/bin/sh\nwc -c < "$2" | tr -d " "\n', { mode: 0o755 }); // BSD stat -f%z
+  fs.writeFileSync(path.join(stubs, 'stat'), '#!/bin/sh\ncase "$1" in -f*) exit 1 ;; esac\n', { mode: 0o755 }); // GNU stat rejects -f%z
   // --remove-signature mutates the file, as the real one does; signing then succeeds or fails.
   fs.writeFileSync(path.join(stubs, 'codesign'), `#!/bin/sh
 case "$1" in
