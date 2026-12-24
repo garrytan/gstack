@@ -153,8 +153,10 @@ import { skillCensus } from './helpers/skill-census';
  * release pack, zero in core. Full catalog: 9,504 bytes, 2,376 equivalents.
  * complexity-killer (2026-12-16, base 20ec57dae): 133 bytes in the optional
  * ops pack, zero in core. Full catalog: 9,637 bytes, 2,410 equivalents.
+ * write-verify-skill (2026-12-24, base ef6a47c1b): 159 bytes in the optional
+ *           dev-tools pack, zero in core. Full catalog: 9,796 bytes, 2,449 equivalents.
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_410;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_449;
 
 // Largest today: design-consultation at 177 bytes (name + description). A
 // description that needs more than 260 bytes is a body paragraph, not a catalog entry.
@@ -221,8 +223,8 @@ function catalogEntries(): CatalogEntry[] {
 describe('catalog discovery-surface budget', () => {
   test(`aggregate frontmatter stays within ${CATALOG_BUDGET_TOKEN_EQUIVALENTS} token-equivalents`, () => {
     const entries = catalogEntries();
-    const prior = entries.filter(e => e.skill !== 'complexity-killer');
-    expect(prior.reduce((sum, e) => sum + e.bytes, 0)).toBeLessThanOrEqual(9_504);
+    const prior = entries.filter(e => e.skill !== 'write-verify-skill');
+    expect(prior.reduce((sum, e) => sum + e.bytes, 0)).toBeLessThanOrEqual(9_663);
     const totalBytes = entries.reduce((sum, e) => sum + e.bytes, 0);
     const estimatedTokens = Math.ceil(totalBytes / 4);
     const delta = estimatedTokens - CATALOG_BUDGET_TOKEN_EQUIVALENTS;

@@ -30,7 +30,7 @@ The README shows only the Core and Sprint tiers. Removed skills, such as `/inves
 | **iOS** | QA and fixes on a real iPhone or iPad | `/ios-qa`, `/ios-fix`, `/ios-design-review`, `/ios-clean`, `/ios-sync` |
 | **Docs and memory** | Documents, diagrams, saved context and GBrain | `/document-generate`, `/make-pdf`, `/diagram`, `/learn`, `/context-save`, `/context-restore`, `/setup-gbrain`, `/sync-gbrain` |
 | **Factory (Capy)** | Running many agent threads on Capy | `/captain`, `/runaway-stopper`, `/ubicloud`, `/landing-report` |
-| **Maintainer** | Evals, skill editing, test hygiene and upkeep | `/eval-plan`, `/benchmark-models`, `/write-skill`, `/test-audit`, `/deslop-shared-libs`, `/port`, `/modernize`, `/health`, `/ci-audit`, `/merge-queue`, `/plan-tune`, `/gstack-upgrade` |
+| **Maintainer** | Evals, skill editing, test hygiene and upkeep | `/eval-plan`, `/benchmark-models`, `/write-skill`, `/test-audit`, `/deslop-shared-libs`, `/write-verify-skill`, `/port`, `/modernize`, `/health`, `/ci-audit`, `/merge-queue`, `/plan-tune`, `/gstack-upgrade` |
 
 ## Which review should I use?
 
@@ -85,6 +85,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/complexity-killer`](complexity-killer.md) | untested | **Simplification Auditor** | Read-only audit across CI workflows, hooks, rules, and always-loaded instructions ranking safe simplifications by cost, unique harm prevented, safe cut, and rollback via `bin/gstack-complexity-killer`. Opt-in via `./setup --add-include complexity-killer` (or `--pack ops`). |
 | [`/deslop-shared-libs`](#deslop-shared-libs) | untested | **Shared Code Reviewer** | Find worthwhile shared-code extractions in recent work. Recommendations only. |
 | [`/write-skill`](#write-skill) | untested | **Skill Editor** | Write or improve an agent skill without bloat: edit ladder, size per level, skill-to-bin drift check, full diets with a before/after test. |
+| [`/write-verify-skill`](../write-verify-skill/SKILL.md) | untested | **Verify-Skill Writer** | Write a project-local `verify-<app>` skill that starts the real app, checks it is usable, drives a user flow and keeps the evidence, plus a feature map. `maintain` rechecks an existing one against source and drives every mapped feature live. Opt-in via `./setup --add-include write-verify-skill` (or `--pack dev-tools`). |
 | [`/test-audit`](#test-audit) | untested | **Test Auditor** | Sweep existing tests for low-value, implementation-coupled or duplicate tests. Report-only unless you approve a batch. |
 | [`/port`](../port/SKILL.md) | untested | **Migration Orchestrator** | Plan capped rewrite slices, gate slice PRs with isolated parity tests, track trunk drift, verify base syncs, and run mutation audits via `bin/gstack-port`. |
 | [`/digital-twin`](#digital-twin) | untested | **Digital Twin E2E** | Headless end-to-end tests for external APIs, webhooks, OAuth, billing, email, and workers using local contract-checked fakes, loopback-only `BASE_URL` guards, and mandatory `bin/gstack-e2e-receipt` verification. |

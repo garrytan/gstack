@@ -52,6 +52,7 @@ gstack/
 ├── review/          # PR review skill (the review text itself is lib/short-review.ts)
 ├── deslop-shared-libs/ # Recommendations-only audit for worthwhile shared-code extractions
 ├── write-skill/     # /write-skill skill (edit ladder, levels, gstack-skill-bill, full diet in references/diet.md)
+├── write-verify-skill/ # /write-verify-skill: writes a project-local verify-<app> skill + feature map (sections/: create, maintain, feature-map)
 ├── test-audit/      # Report-first sweep for low-value tests (test value bar, audit mode)
 ├── digital-twin/    # Opt-in headless E2E digital twins + deferred references/ (bin/gstack-e2e-receipt)
 ├── ci-audit/        # Opt-in CI & GitHub Actions speed, critical-path, and cost/hygiene audit skill (bin/gstack-ci-audit)

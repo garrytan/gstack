@@ -22,6 +22,7 @@ describeE2ETier('periodic')('carve section-loading', () => {
   test('carve-section-loading-document-release', () => runCarveSectionCase('document-release'), CAPTURE_LONG_MS);
   test('carve-section-loading-land-and-deploy', () => runCarveSectionCase('land-and-deploy'), CAPTURE_LONG_MS);
   test('carve-section-loading-learn', () => runCarveSectionCase('learn'), CAPTURE_LONG_MS);
+  test('carve-section-loading-write-verify-skill', () => runCarveSectionCase('write-verify-skill'), CAPTURE_LONG_MS);
   test('carve-section-loading-plan-design-review', () => runCarveSectionCase('plan-design-review'), CAPTURE_LONG_MS);
   test('carve-section-loading-plan-devex-review', () => runCarveSectionCase('plan-devex-review'), CAPTURE_LONG_MS);
   test('carve-section-loading-retro', () => runCarveSectionCase('retro'), CAPTURE_LONG_MS);

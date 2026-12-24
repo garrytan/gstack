@@ -1,0 +1,71 @@
+---
+name: write-verify-skill
+preamble-tier: 1
+version: 0.1.0
+description: |
+  Write a project-local `verify-<app>` skill that starts the real app, drives a user flow and keeps the evidence.
+  `maintain` rechecks one against source. Use for: write a verify skill, prove the app works, audit the verify skill. (gstack)
+codex_default_prompt: "Use $write-verify-skill to write a verify-<app> skill for this repo from what the code shows, then run it once end to end before handing it over."
+triggers:
+  - write a verify skill
+  - create a verification skill for this repo
+  - prove the app works
+  - audit the verify skill
+allowed-tools:
+  - Bash
+  - Read
+  - Write
+  - Edit
+  - Glob
+  - Grep
+---
+
+{{PREAMBLE}}
+
+# /write-verify-skill: a standing way to prove the app works
+
+"It works" is a claim. A green test run says the code does what the repo's checks ask. It does not say the app starts, that a person can reach a feature, or that the feature did what it appeared to do. This skill writes that proof down once, as a project skill named `verify-<app>`, so the next agent can run it cold: start the app, check it is usable, do something a person would do with it, keep the evidence, and stop only what it started.
+
+## User-invocable
+When the user types `/write-verify-skill`, run this skill.
+
+## Arguments
+- `/write-verify-skill` or `/write-verify-skill create`: write a new `verify-<app>` skill and its feature map for this repo.
+- `/write-verify-skill maintain`: check an existing `verify-<app>` skill against the current source, then drive every mapped feature live.
+
+---
+{{SECTION_INDEX:write-verify-skill}}
+---
+
+## What each piece is for
+
+| Piece | The question it answers | Runs the real app? |
+|---|---|---|
+| The repo's checks and tests (`/build-check`, the `bin/gstack-verify-gate` Stop hook) | Does the code pass what the project declares? | No |
+| `bin/gstack-built-verify` | Do committed build artifacts rebuild byte for byte from the inputs the base branch declares? | No |
+| `bin/gstack-evidence` | When did a command last pass, and on which tree? | No, it records what ran |
+| A headless suite under `.gstack/e2e.json` (`/digital-twin`, `bin/gstack-e2e-receipt`) | Does the app pass against a local fake of an outside service, with a receipt? | Against a fake |
+| A plain request to test the app and report what was seen | What is broken right now? | Yes, for one run |
+| `verify-<app>`, the skill this skill writes | Can a person reach a feature of the real app and get the result it promises? | Yes, on demand |
+
+No row stands in for another. Checks can be green and artifacts can rebuild while the app fails at startup, and a skill that drives one page says nothing about the pages its map does not list. A plain request finds what is broken today. The verify skill is the repeatable one: run it before a release, after a risky change, or whenever someone asks for proof that is not a test summary.
+
+## Rules, in both modes
+
+- **Change only the verify skill's own folder**: its `SKILL.md`, `features/` and the helpers it ships. Never product code. When the app has stopped doing something, that goes in the report as a finding. The map is never bent to fit it.
+- **Stop only what this run started**, by the process id or port recorded at launch. Never by process name, which matches the user's own instance.
+- **Cleanup keeps the evidence.** Proof artifacts stay, in the folder the skill names.
+- **A journey that fails is a failure.** A missing seed record, a changed selector or a renamed command is reported with its reason. The journey is never loosened until it passes.
+- **A skill nobody has run is a draft.** Do not report it as written until its own steps have run end to end once.
+
+## Pick the mode
+
+1. **Create.** The project has no `verify-*` skill yet, or the user asked for a new one. Follow the create section and the feature map section.
+2. **Maintain.** The request says `maintain`, audit, refresh or update, and a `verify-*` skill exists. Follow the maintain section and the feature map section.
+3. More than one `verify-*` skill and none is named: ask which. One exists and no mode is named: maintain it. Do not write a second skill over the first.
+
+{{SECTION:create}}
+
+{{SECTION:maintain}}
+
+{{SECTION:feature-map}}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://gstack.dev/schemas/section-manifest.json",
+  "skill": "write-verify-skill",
+  "version": 1,
+  "note": "PASSIVE registry (v2 plan T9 / CM2). id/file/title/trigger text ONLY. The skeleton's Pick-the-mode list decides WHEN to read; no machine predicate here (plan D3).",
+  "sections": [
+    {
+      "id": "create",
+      "file": "create.md",
+      "title": "Create: ask the repo, write verify-<app>, seed the feature map, run it once before handover",
+      "trigger": "writing a new verify skill (create mode)"
+    },
+    {
+      "id": "maintain",
+      "file": "maintain.md",
+      "title": "Maintain: read every feature from source, drive every feature live, ship the proven corrections or stop",
+      "trigger": "checking an existing verify skill against the current source (maintain mode)"
+    },
+    {
+      "id": "feature-map",
+      "file": "feature-map.md",
+      "title": "Feature map: the index and the one-file-per-feature contract that both modes write to",
+      "trigger": "writing or checking a feature file (either mode)"
+    }
+  ]
+}
