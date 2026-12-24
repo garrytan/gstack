@@ -5,10 +5,12 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { commitAdditions, commitsBeyond } from '../lib/commit-additions';
+import { firstPushSecrets, pushSecrets } from '../lib/ship-push-secrets';
 import { gitEnv } from './helpers/git-env';
 import { RELEASE, lineOf, shipFixture } from './helpers/ship-bin-fixture';
 
@@ -59,10 +61,10 @@ function repo(base: Files = {}) {
     const r = spawn('gstack-redact-prepush', ['origin', origin], lines ?? `refs/heads/feat ${git('rev-parse', 'HEAD')} refs/heads/feat ${remoteSha}\n`, extra);
     return { refused: r.status !== 0, text: r.stderr };
   };
-  const pregate = (extra: NodeJS.ProcessEnv = {}): Outcome & { status: string } => {
+  const pregate = (extra: NodeJS.ProcessEnv = {}): Outcome & { status: string; inputs: Record<string, string> } => {
     const r = spawn('gstack-pregate', ['--base', 'main', '--only', 'secrets', '--json'], '', extra);
     const check = JSON.parse(r.stdout).checks.find((c: { id: string }) => c.id === 'secrets');
-    return { refused: !['pass', 'warn'].includes(check.status), status: check.status, text: [check.detail, ...(check.lines ?? []), check.fix ?? ''].join('\n') };
+    return { refused: !['pass', 'warn'].includes(check.status), status: check.status, inputs: check.inputs, text: [check.detail, ...(check.lines ?? []), check.fix ?? ''].join('\n') };
   };
   return { root, dir, origin, git, write, commit, hook, pregate };
 }
@@ -86,6 +88,18 @@ function mergeBase(r: Repo, moved: Files[], extra: Files = {}): string {
   spawnSync('git', ['merge', '-q', '--no-commit', '--no-ff', 'main'], { cwd: r.dir, env: gitEnv(), timeout: 30_000 });
   r.git('rev-parse', '--verify', 'MERGE_HEAD');
   return r.commit(extra, 'merge main');
+}
+
+/** Another clone moves `branch` on origin: runs `args`, commits `files` and force-pushes. */
+function otherClone(r: Repo, branch: string, args: string[], files: Record<string, string>): void {
+  const dir = path.join(r.root, `other-${branch}`);
+  const git = (...a: string[]) => { const run = spawnSync('git', ['-c', 'user.name=Other', '-c', 'user.email=other@example.test', ...a], { cwd: fs.existsSync(dir) ? dir : r.root, env: gitEnv(), encoding: 'utf8', timeout: 30_000 }); if (run.status !== 0) throw new Error(run.stderr); };
+  git('clone', '-q', '-b', branch, r.origin, dir);
+  if (args.length) git(...args);
+  for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text);
+  git('add', '-A');
+  git('commit', '-qm', 'their change');
+  git('push', '-qf', 'origin', branch);
 }
 
 for (const [name, check] of CHECKS) describe(`${name} reads every commit the remote doesn't have`, () => {
@@ -158,6 +172,56 @@ for (const [name, check] of CHECKS) describe(`${name} reads every commit the rem
     expect(check(r)).toMatchObject({ refused: false });
   });
 
+  test('a commit only a stale tracking ref holds is read again', () => {
+    const r = repo();
+    const bad = r.commit({ 'k.env': `T=${KEY}\n` });
+    r.git('push', '-q', 'origin', 'feat');
+    r.git('--git-dir', r.origin, 'update-ref', '-d', 'refs/heads/feat');
+    r.commit({ 'k.env': 'T=\n' });
+    expect(r.git('rev-parse', 'origin/feat')).toBe(bad);
+    expectRefusal(check(r), bad, 'k.env');
+  });
+
+  test('a commit somebody took out of the remote branch is read again, though this clone never fetched the new tip', () => {
+    const r = repo();
+    const bad = r.commit({ 'k.env': `T=${KEY}\n` });
+    r.git('push', '-q', 'origin', 'feat');
+    otherClone(r, 'feat', ['reset', '-q', '--hard', 'HEAD^'], { 'theirs.ts': 'clean\n' });
+    r.commit({ 'k.env': 'T=\n' });
+    expectRefusal(check(r), bad, 'k.env');
+    expect(r.git('rev-parse', 'origin/feat')).toBe(bad);
+  });
+
+  test('base commits never refuse when the remote base has moved past what this clone fetched', () => {
+    const r = repo();
+    mergeBase(r, [{ 'theirs.env': `T=${KEY}\n` }, { 'theirs.env': 'T=\n' }]);
+    otherClone(r, 'main', [], { 'later.ts': 'x\n' });
+    r.commit({ 'mine.ts': 'x\n' });
+    const before = r.git('for-each-ref');
+    expect(check(r)).toMatchObject({ refused: false });
+    expect(r.git('for-each-ref')).toBe(before);
+  });
+
+  test('a merged file git calls binary refuses when its name is not UTF-8, because its lines can\'t be asked for', () => {
+    const r = repo();
+    r.commit({ 'b.ts': 'b\n' });
+    r.git('checkout', '-q', 'main');
+    r.commit({ 'm.ts': 'm\n' });
+    r.git('push', '-q', 'origin', 'main');
+    r.git('checkout', '-q', 'feat');
+    const git = (args: string[], input: string | Buffer) => spawnSync('git', args, { cwd: r.dir, env: { ...gitEnv(), GIT_INDEX_FILE: path.join(r.root, 'index') }, input, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+    const blob = git(['hash-object', '-w', '--stdin'], Buffer.from(`\0\0${KEY}\0\0\n`));
+    git(['read-tree', 'feat'], '');
+    git(['update-index', '-z', '--index-info'], Buffer.concat([Buffer.from(`100644 ${blob}\tdata-`), Buffer.from([0xff]), Buffer.from('.bin\0')]));
+    const bad = git(['commit-tree', git(['write-tree'], ''), '-p', 'feat', '-p', 'main', '-m', 'merge main'], '');
+    const last = git(['commit-tree', 'feat^{tree}', '-p', bad, '-m', 'drop it'], '');
+    r.git('update-ref', 'refs/heads/feat', last);
+    const found = check(r);
+    expect(found).toMatchObject({ refused: true });
+    expect(found.text).toContain(bad.slice(0, 12));
+    expect(found.text).not.toContain(KEY);
+  });
+
   test('a git that stops partway through the commits refuses', () => {
     const r = repo();
     r.commit({ 'a.ts': 'a\n' });
@@ -182,14 +246,15 @@ describe('the pre-push hook', () => {
     expect(found.text.match(/every commit that holds it/g)).toHaveLength(1);
   });
 
-  test('a commit only a stale tracking ref holds is read again', () => {
+  test('a destination that can\'t be asked is not taken to hold what its tracking refs say', () => {
     const r = repo();
+    const start = r.git('rev-parse', 'HEAD');
     const bad = r.commit({ 'k.env': `T=${KEY}\n` });
     r.git('push', '-q', 'origin', 'feat');
-    r.git('--git-dir', r.origin, 'update-ref', '-d', 'refs/heads/feat');
     r.commit({ 'k.env': 'T=\n' });
-    expect(r.git('rev-parse', 'origin/feat')).toBe(bad);
-    expectRefusal(r.hook(), bad, 'k.env:1');
+    fs.renameSync(r.origin, `${r.origin}.moved`);
+    expectRefusal(r.hook(start), bad, 'k.env');
+    expect(r.hook(bad)).toMatchObject({ refused: false });
   });
 
   test('the committed allowlist covers a benign value in an older commit too', () => {
@@ -217,6 +282,41 @@ describe('pregate secrets', () => {
     const found = r.pregate();
     expect(found).toMatchObject({ refused: false });
     expect(found.text).toContain('allowlisted github.pat');
+  });
+
+  test('a pin for a file\'s final bytes doesn\'t cover the real key an older commit had there', () => {
+    const pem = (body: string) => `${'-'.repeat(5)}BEGIN PRIVATE KEY${'-'.repeat(5)}\n${body}\n${'-'.repeat(5)}END PRIVATE KEY${'-'.repeat(5)}\n`;
+    const sample = pem('made up test key');
+    const r = repo({ '.gstack/pregate.json': JSON.stringify({ allowlist: [{ findings: ['pem.private_key'], files: { 'fixtures/key.pem': createHash('sha256').update(sample).digest('hex') }, source: 'made for this test', reason: 'made-up key' }] }) });
+    r.commit({ 'fixtures/key.pem': sample });
+    expect(r.pregate()).toMatchObject({ refused: false });
+    r.git('reset', '-q', '--hard', 'HEAD^');
+    const bad = r.commit({ 'fixtures/key.pem': pem('this stands for a real one') });
+    r.commit({ 'fixtures/key.pem': sample });
+    expectRefusal(r.pregate(), bad, 'fixtures/key.pem');
+  });
+
+  test('a push goes to every push URL, so a commit only one of them has is read', () => {
+    const r = repo();
+    const bad = r.commit({ 'k.env': `T=${KEY}\n` });
+    r.git('push', '-q', 'origin', 'feat');
+    r.commit({ 'k.env': 'T=\n' });
+    const other = path.join(r.root, 'public.git');
+    r.git('init', '-q', '--bare', other);
+    r.git('push', '-q', other, 'main');
+    r.git('remote', 'set-url', '--push', 'origin', r.origin);
+    r.git('remote', 'set-url', '--push', '--add', 'origin', other);
+    expectRefusal(r.pregate(), bad, 'k.env');
+  });
+
+  test('origin is asked without letting SSH stop for an answer, and an origin that can\'t be asked is recorded', () => {
+    const r = repo();
+    r.commit({ 'a.ts': 'a\n' });
+    r.git('remote', 'set-url', 'origin', 'git@example.test:a/b.git');
+    const seen = path.join(r.root, 'seen');
+    const found = r.pregate({ GIT_SSH_VARIANT: 'ssh', GIT_SSH_COMMAND: `echo "$SSH_ASKPASS_REQUIRE $SSH_ASKPASS" > "${seen}"; false` });
+    expect(found).toMatchObject({ status: 'pass', inputs: { origin: 'not asked' } });
+    expect(fs.readFileSync(seen, 'utf8')).toBe('force false\n');
   });
 
   test('a Python line that is code in its file passes; the same words in a string fail', () => {
@@ -265,6 +365,54 @@ describe('gstack-ship-release push', () => {
       f.git('reset', '-q', '--hard', `${bad}^`);
       expect(lineOf(f.run(RELEASE, ['push', '--branch', 'feat']).stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
     } finally { f.cleanup(); }
+  });
+
+  test('a commit made while the scan runs is not pushed', () => {
+    const f = shipFixture();
+    try {
+      f.markPrompted();
+      const scanned = f.git('rev-parse', 'HEAD').stdout.trim();
+      const real = Bun.which('git')!;
+      const moved = path.join(f.root, 'moved');
+      const as = `"${real}" -c user.name=F -c user.email=f@example.com`;
+      fs.writeFileSync(path.join(f.stubDir, 'git'), `#!/bin/sh\ncase " $* " in *" diff-tree --stdin -r --root "*) if [ ! -e "${moved}" ]; then : > "${moved}"; ${as} commit -q --allow-empty -m moved; fi ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+      const r = f.run(RELEASE, ['push', '--branch', 'feat']);
+      expect(fs.existsSync(moved)).toBe(true);
+      expect(lineOf(r.stdout, 'PUSH')).toBe(`PUSH: pushed remote=origin ref=feat head=${scanned}`);
+      expect(f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout).toStartWith(scanned);
+    } finally { f.cleanup(); }
+  });
+
+  test('refuses when origin can\'t say which commits it has, on a first push and on a later one', () => {
+    const r = repo();
+    const head = r.commit({ 'a.ts': 'a\n' });
+    expect(pushSecrets(r.dir, head, 'main')).toEqual({ line: expect.stringContaining('SECRETS: pass') });
+    expect(pushSecrets(r.dir, r.git('rev-parse', 'main'), 'main').stop).toContain('HEAD changed');
+    r.git('remote', 'set-url', '--push', 'origin', path.join(r.root, 'gone.git'));
+    for (const found of [pushSecrets(r.dir, head, 'main'), firstPushSecrets(r.dir, head, 'feat')]) expect(found.stop).toContain("origin couldn't be asked");
+    r.git('remote', 'remove', 'origin');
+    expect(firstPushSecrets(r.dir, head, 'feat').stop).toContain("origin couldn't be asked");
+  });
+
+  test('a first push refuses every credential: a lesser one, one the branch allows itself, and one that two commits put together', () => {
+    const google = ['AI', 'zaSyB7Qm2Xv9Nc4Rt8Wy1Kp6Hd3Fs5Gb0Jx8U'].join('');
+    const value = ['Zq8Lm2Xv7Nc4Rt9Wy1Kp', '6Hd3Fs5Gb0Jx8Ue2Ab4T'].join('');
+    const cases: Array<[Files[], string]> = [
+      [[{ 'web.ts': `const k = '${google}';\n` }, { 'web.ts': null }], 'web.ts'],
+      [[{ 'k.env': `T=${KEY}\n`, '.gstack-redact-allowlist': `${KEY}\n` }], 'k.env'],
+      [[{ 'aws.ini': 'aws_secret_access_key =\n' }, { 'aws.ini': `aws_secret_access_key =\n  ${value}\n` }], 'aws.ini'],
+    ];
+    for (const [commits, file] of cases) {
+      const r = repo();
+      r.git('--git-dir', r.origin, 'update-ref', '-d', 'refs/heads/main');
+      const shas = commits.map(files => r.commit(files));
+      const found = firstPushSecrets(r.dir, shas.at(-1)!, 'feat');
+      expect(found.stop).toContain(file);
+      expect(found.stop).toContain(shas[file === 'aws.ini' ? 1 : 0]!.slice(0, 12));
+      for (const secret of [google, value, KEY]) expect(found.stop).not.toContain(secret);
+      r.git('reset', '-q', '--hard', `${shas[0]}^`);
+      expect(firstPushSecrets(r.dir, r.commit({ 'clean.ts': 'x\n' }), 'feat')).toEqual({ line: 'SECRETS: pass (every commit)' });
+    }
   });
 });
 

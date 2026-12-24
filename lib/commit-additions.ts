@@ -16,7 +16,8 @@ import { spawnSync } from './spawn-sync';
 /** Lines `commit` adds to `file`: `lines[i]` is the line number, in that version of the file, of the i-th line of `text`; `blob` is that version. */
 export interface CommitAddition { commit: string; file: string; text: string; lines: number[]; blob: string }
 
-const COMMIT_LINE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** `<commit>`, or `<tree> <tree>` when two trees are compared. */
+const SECTION_LINE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})(?: (?:[0-9a-f]{40}|[0-9a-f]{64}))?$/;
 const DIFF_TREE = ['diff-tree', '--stdin', '-r', '--root', '-p', '-M', '--full-index', '--text', '--irreversible-delete', '--unified=0', '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/'];
 
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */
@@ -48,10 +49,27 @@ export function commitAdditions(commits: readonly string[], run: DiffRun): Commi
   return out;
 }
 
-/** A merge's own lines in a file `--cc` prints none for: the lines its diff with every parent adds. */
+/** The lines the files of `commit` have beyond those of `since`; every line without it. */
+export function treeAdditions(commit: string, since: string | undefined, run: DiffRun): CommitAddition[] {
+  const out: CommitAddition[] = [];
+  const treeOf = (c: string) => outLines(['rev-parse', '--verify', `${c}^{tree}`], run)[0]!;
+  const from = since ? treeOf(since) : outLines(['hash-object', '-t', 'tree', '--stdin'], { ...run, input: '' })[0]!;
+  const tree = treeOf(commit);
+  const sections = readAdded([], [`${from} ${tree}`], [], run, a => out.push({ ...a, commit }), (_, file) => { throw new Error(`git printed no lines for ${file} in commit ${commit.slice(0, 12)}`); });
+  if (!sections && tree !== from) throw new Error(`git printed nothing for the files of commit ${commit.slice(0, 12)}`);
+  return out;
+}
+
+/**
+ * A merge's own lines in a file `--cc` prints none for: the lines its diff with every parent adds. Such a file differs from every
+ * parent, so a missing diff means git didn't find it by name. A name that isn't UTF-8 can't be passed to git from here at all.
+ */
 function mergedBinary(commit: string, file: string, run: DiffRun): CommitAddition[] {
+  const unread = () => new Error(`git can't give the lines merge ${commit.slice(0, 12)} adds to ${JSON.stringify(file)}; if the name isn't UTF-8, rename the file in that merge`);
+  if (file.includes('\ufffd')) throw unread();
   const added: CommitAddition[] = [];
   const parents = readAdded(['-m'], [commit], [`:(top,literal)${file}`], run, a => added.push(a), () => { throw new Error(`git printed no lines for ${file} in merge ${commit.slice(0, 12)}`); });
+  if (parents < outLines(['rev-list', '--parents', '-1', commit], run)[0]!.split(' ').length - 1) throw unread();
   const [first, ...rest] = added;
   if (!first || added.length < parents) return [];
   const others = rest.map(a => new Set(a.lines));
@@ -88,7 +106,7 @@ function readAdded(flags: string[], commits: readonly string[], paths: string[],
       flush();
       const merged = /^diff --(?:cc|combined) (.*)$/.exec(line)?.[1];
       file = merged === undefined ? '' : diffHeaderPath(merged.startsWith('"') ? `+++ "b/${merged.slice(1)}` : `+++ b/${merged}`);
-    } else if (COMMIT_LINE.test(line)) {
+    } else if (SECTION_LINE.test(line)) {
       flush();
       commit = line;
       sections++;

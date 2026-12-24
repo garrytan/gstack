@@ -248,10 +248,15 @@ Two stages with separate clocks, both printed:
   pointer files scan as text. A merge-base diff git does not finish
   (an error, a kill or a full buffer) is `PREGATE_ENVIRONMENT`, never a pass.
   The pass line names the files read: `12 added lines clean in 3 files (1 binary)`.
-  The check then reads every commit on HEAD that origin doesn't have (not on
-  the base branch, not on any `origin/*` tracking ref), because a push
-  publishes those too: a key that one commit adds and a later commit deletes
-  still fails. The row names the commit and the file, never the value, and the
+  The check then reads every commit on HEAD that origin doesn't have, because
+  a push publishes those too: a key that one commit adds and a later commit
+  deletes still fails. It asks every repository a push to origin goes to which
+  commits it has (never stopping for a passphrase or a host key), and doesn't
+  believe the `origin/*` tracking refs, which can be out of date. When origin's copy of a branch has moved on, the check
+  fetches that commit; no branch or tracking ref moves. When origin can't be
+  asked (offline, or no origin), the check uses the base commit and the
+  tracking refs and records `origin: not asked`, and `gstack-ship-release push`
+  refuses such a result. The row names the commit and the file, never the value, and the
   fix names every commit to take the key out of. A credential a commit adds
   fails; other findings count only in the branch's diff. A merge of the base
   branch brings no findings: its commits are already on origin, and the merge
@@ -1626,7 +1631,9 @@ preflight stage on the stamped tree, written to its own file so the full
 Phase 2 push that lets CI run beside the review) and the final push both run the
 sealed guard and the secrets scan first, and print the scan's result as
 `SECRETS:`. The scan runs again on every push, because a new commit can leave
-the tree as it was and still publish a key. After the final push,
+the tree as it was and still publish a key. A first push to an origin with no
+base branch has no reviewed policy, so there every credential refuses and
+nothing is allowlisted. After the final push,
 `gstack-ship-release accept --base <base> --lane …` waits (bounded by `--wait`)
 for the run at the pushed HEAD, stops on a red or still-running run, carries
 each mapped lane from the green run at that exact tree, reuses or runs the rest,

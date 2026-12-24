@@ -770,12 +770,12 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const guards = await prepushGuards(cwd, branch, flag('--base'), flag('--step-timeout'));
   r.add(guards.line);
   if (guards.stop) return refuse(guards.stop, guards.code);
-  const early = has('--early') ? ' (early push)' : '';
-  const keys = guards.noBase ? firstPushSecrets(cwd, branch) : pushSecrets(cwd, flag('--base'));
-  r.add(keys.line + early);
-  if (keys.stop) return refuse(keys.stop);
   const local = git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim();
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(local)) return refuse('git could not name the commit at HEAD: repair the repository, then rerun push');
+  const early = has('--early') ? ' (early push)' : '';
+  const keys = guards.noBase ? firstPushSecrets(cwd, local, branch) : pushSecrets(cwd, local, flag('--base'));
+  r.add(keys.line + early);
+  if (keys.stop) return refuse(keys.stop);
   const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
   if (remote.stdout.split(/\s/)[0] === local) { r.next('Step 18'); return `PUSH: already_pushed remote=origin ref=${branch} head=${local}`; }

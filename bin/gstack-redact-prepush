@@ -61,8 +61,9 @@ import { normalizeWithMap, scan, type Finding, type ScanOptions } from "../lib/r
 import { mkdirpSync } from "../lib/fs-utils";
 import { commitAdditions, commitsBeyond, takeOutOfCommits } from "../lib/commit-additions";
 import { diffHeaderPath, displayPath, gitMangledPath, scannableReadings } from "../lib/pregate/checks/secrets";
+import { unpublishedCommits } from "../lib/published-commits";
 import { resolveStateRoot } from "../lib/state-root";
-import { describeMessages, destinationRefs, heldCommits, pushUrls, scanPushedMessages, type DestinationRefs } from "../lib/commit-message-scan";
+import { describeMessages, destinationRefs, pushUrls, scanPushedMessages, type DestinationRefs } from "../lib/commit-message-scan";
 import { evaluateSealed, publishedCommits, renderSealed, sealedErrorReport, type SealedReport } from "../lib/sealed-guard";
 
 const ZERO = /^0+$/;
@@ -310,22 +311,20 @@ const askDestination: DestinationRefs = (cwd, url) => {
 };
 
 /**
- * What the push target already has, as far as this clone can tell: the ref's
- * own remote tip, and every branch and tag tip the target reports now. A tip
- * this clone has not fetched is stood in for by the tracking ref of the same
- * branch. When the target can't be asked, its tracking refs count
- * (remotesExclusionArgs), which another clone's forced push can leave stale.
+ * The commits a push of `localSha` publishes, by what the push target itself
+ * reports (lib/published-commits.ts), so a stale tracking ref never hides one.
+ * A target that can't be asked is known to hold only the ref's own remote sha.
+ * Without Git's argv there is no target, and every tracking ref counts.
  */
-function publishedRevs(remoteSha: string): string[] {
+function commitsToPublish(localSha: string, remoteSha: string): string[] {
   const own = !ZERO.test(remoteSha) && objectExists(remoteSha) ? [remoteSha] : [];
   const target = pushTarget();
-  const reported = target.kind !== "unknown" && process.argv[3] ? askDestination(".", process.argv[3]) : null;
-  if (!reported) return [...own, ...remotesExclusionArgs()];
-  const held = new Set(heldCommits(".", [...new Set(reported.map((r) => r.sha))]));
-  unfetchedBranches ||= reported.some((r) => !held.has(r.sha) && r.ref.startsWith("refs/heads/"));
-  const behind = target.kind !== "remote" ? [] : reported.filter((r) => !held.has(r.sha) && r.ref.startsWith("refs/heads/"))
-    .map((r) => git(["rev-parse", "--verify", "--quiet", `refs/remotes/${target.name}/${r.ref.slice("refs/heads/".length)}^{commit}`]).trim());
-  return [...new Set([...own, ...held, ...behind.filter(Boolean)])];
+  if (target.kind === "unknown") return commitsBeyond(localSha, [...own, ...remotesExclusionArgs()], GIT_RUN);
+  const url = process.argv[3];
+  const found = url ? unpublishedCommits(localSha, { url, known: own, ...(target.kind === "remote" ? { remote: target.name } : {}) }, GIT_RUN, askDestination) : null;
+  if (!found) return commitsBeyond(localSha, own, GIT_RUN);
+  unfetchedBranches ||= found.unfetched;
+  return found.commits;
 }
 
 /** True once the push target reported a branch at a commit this clone has not fetched: that branch may already hold a commit the history scan names. */
@@ -337,7 +336,7 @@ const historyRead = new Set<string>();
  * earlier ref line already gave, under the same allowlist, is not read again.
  */
 function historyParts(localSha: string, remoteSha: string, allowlist: string[]): { commits: string[]; parts: AddedFile[] } {
-  const commits = commitsBeyond(localSha, publishedRevs(remoteSha), GIT_RUN);
+  const commits = commitsToPublish(localSha, remoteSha);
   const key = (commit: string) => `${commit}\0${allowlist.join("\n")}`;
   const unread = commits.filter((c) => !historyRead.has(key(c)));
   for (const c of unread) historyRead.add(key(c));

@@ -36,8 +36,8 @@ function refuses(f: Finding, line: string): boolean {
 }
 
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */
-function git(cwd: string, args: string[], input?: string): Buffer | null {
-  const r = spawnSync('git', ['--no-replace-objects', ...args], { cwd, input, maxBuffer: 1024 * 1024 * 1024, timeout: 300_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_GRAFT_FILE: os.devNull, GIT_NO_LAZY_FETCH: '1' } });
+function git(cwd: string, args: string[], input?: string, opts: { timeout?: number; env?: NodeJS.ProcessEnv } = {}): Buffer | null {
+  const r = spawnSync('git', ['--no-replace-objects', ...args], { cwd, input, maxBuffer: 1024 * 1024 * 1024, timeout: opts.timeout ?? 300_000, env: { ...process.env, ...opts.env, GIT_TERMINAL_PROMPT: '0', GIT_GRAFT_FILE: os.devNull, GIT_NO_LAZY_FETCH: '1' } });
   return r.status === 0 ? (r.stdout as unknown as Buffer) : null;
 }
 const lines = (out: Buffer | null) => (out?.toString('utf8') ?? '').split('\n').filter(Boolean);
@@ -47,8 +47,11 @@ export const pushUrls = (cwd: string, remote: string): string[] => lines(git(cwd
 
 export type DestinationRefs = (cwd: string, url: string) => Array<{ sha: string; ref: string }> | null;
 /** The branches and tags `url` reports; null when it can't be read, or a `url.*.insteadOf` rule would swap it for another repository when asked. */
-export const destinationRefs: DestinationRefs = (cwd, url) => {
-  const out = lines(git(cwd, ['ls-remote', '--get-url', '--', url]))[0] === url ? git(cwd, ['ls-remote', '--heads', '--tags', '--', url]) : null;
+export const destinationRefs: DestinationRefs = (cwd, url) => askRefs(cwd, url);
+/** The same, for a check that must not stop to ask a question: SSH gets no answer to a passphrase or an unknown host, so the read fails. */
+export const destinationRefsUnprompted: DestinationRefs = (cwd, url) => askRefs(cwd, url, { timeout: 60_000, env: { SSH_ASKPASS: 'false', SSH_ASKPASS_REQUIRE: 'force' } });
+const askRefs = (cwd: string, url: string, opts?: Parameters<typeof git>[3]): ReturnType<DestinationRefs> => {
+  const out = lines(git(cwd, ['ls-remote', '--get-url', '--', url]))[0] === url ? git(cwd, ['ls-remote', '--heads', '--tags', '--', url], undefined, opts) : null;
   return out && lines(out).map(l => { const [sha, ref] = l.split('\t'); return { sha: sha!, ref: ref ?? '' }; });
 };
 
