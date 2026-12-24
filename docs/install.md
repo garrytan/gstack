@@ -2,7 +2,7 @@
 
 The README leads with the plain-English install prompt. This page holds the full
 reference: installing by asking your agent, manual shell commands for Capy,
-Claude Code, and Codex CLI, the Core-10 default install and opt-in skill packs,
+Claude Code, and Codex CLI, the core default install and opt-in skill packs,
 which updates you get, what setup needs and how long it takes, team mode, the
 hooks setup registers in Claude Code, agent harness registration, platform notes,
 what to do when something is wrong, and how to remove gstack.
@@ -21,7 +21,7 @@ Your agent reads the setup recipe from `README.md` and runs the matching install
   ```bash
   git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh
   ```
-- **Claude Code:** clones into `~/.claude/skills/gstack` and runs `./setup` (Core-10 skills plus `/gstack-upgrade` by default; pass `--yes` in non-interactive shells if Bun is missing or below 1.3.3). Claude Code lists installed skills itself, so `CLAUDE.md` needs no skill list — add the `/browse` rule only if you opt into the `browser` pack (`./setup --pack browser` or `./setup --add-include browse`):
+- **Claude Code:** clones into `~/.claude/skills/gstack` and runs `./setup` (core skills plus `/gstack-upgrade` by default; pass `--yes` in non-interactive shells if Bun is missing or below 1.3.3). Claude Code lists installed skills itself, so `CLAUDE.md` needs no skill list — add the `/browse` rule only if you opt into the `browser` pack (`./setup --pack browser` or `./setup --add-include browse`):
   ```bash
   git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup
   ```
@@ -31,26 +31,26 @@ Your agent reads the setup recipe from `README.md` and runs the matching install
   git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && ./setup --host codex
   ```
 
-## Skill packs (Core-10 default and opt-in packs)
+## Skill packs (core default and opt-in packs)
 
-Bare `./setup` installs the **Core-10** pack plus the always-enabled `/gstack-upgrade` updater (11 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `qa`, `ship` (`/gstack-ship`), `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
+Bare `./setup` installs the **core** pack plus the always-enabled `/gstack-upgrade` updater (10 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship` (`/gstack-ship`), `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
 
-The other 53 specialized skills stay in the repository (64 leaf skills total in [`packs/skill-packs.json`](../packs/skill-packs.json)) and are installed only when you opt in:
+The other 52 specialized skills stay in the repository (62 leaf skills total in [`packs/skill-packs.json`](../packs/skill-packs.json)) and are installed only when you opt in:
 
 | Pack | Skills | What it adds |
 |------|--------|--------------|
-| `core` (default) | 10 (+ `gstack-upgrade`) | Core engineering loop: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `qa`, `ship`, `careful`, `freeze`, `unfreeze` |
+| `core` (default) | 9 (+ `gstack-upgrade`) | Core engineering loop: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship`, `careful`, `freeze`, `unfreeze` |
 | `design` | 7 | `design-consultation`, `design-html`, `design-motion`, `design-review`, `design-shotgun`, `design-taste`, `plan-design-review` |
 | `ios` | 5 | `ios-clean`, `ios-design-review`, `ios-fix`, `ios-qa`, `ios-sync` |
 | `browser` | 6 | `browse`, `open-gstack-browser`, `pair-agent`, `scrape`, `setup-browser-cookies`, `skillify` |
 | `release` | 9 | `build-check`, `canary`, `document-release`, `gstack-upgrade` (always enabled), `land-and-deploy`, `landing-report`, `merge-queue`, `modernize`, `setup-deploy` |
 | `ops` | 13 | `benchmark`, `benchmark-models`, `captain`, `ci-audit`, `complexity-killer`, `context-restore`, `context-save`, `eval-plan`, `health`, `learn`, `retro`, `runaway-stopper`, `ubicloud` |
-| `dev-tools` | 15 | `claude-code`, `codex`, `deslop-shared-libs`, `devex-review`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-devex-review`, `plan-tune`, `qa-only`, `spec`, `test-audit`, `write-skill` |
+| `dev-tools` | 14 | `claude-code`, `codex`, `deslop-shared-libs`, `devex-review`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-devex-review`, `plan-tune`, `spec`, `test-audit`, `write-skill` |
 | `gbrain` | 2 | `setup-gbrain`, `sync-gbrain` |
-| `full` | all 63 registry entries | `core` plus every opt-in pack above (host-restricted skills such as Capy-only `/captain` are skipped on standalone hosts) |
+| `full` | all 61 registry entries | `core` plus every opt-in pack above (host-restricted skills such as Capy-only `/captain` are skipped on standalone hosts) |
 
 ```bash
-~/.claude/skills/gstack/setup                            # default Core-10 + /gstack-upgrade
+~/.claude/skills/gstack/setup                            # default core + /gstack-upgrade
 ~/.claude/skills/gstack/setup --add-include digital-twin # add opt-in skills without replacing saved packs/includes
 ~/.claude/skills/gstack/setup --pack design,browser      # set the complete saved opt-in pack list (replaces skill_packs)
 ~/.claude/skills/gstack/setup --pack full                # enable every pack in the registry (63 entries)
@@ -58,11 +58,11 @@ The other 53 specialized skills stay in the repository (64 leaf skills total in 
 GSTACK_SKILL_PACKS=design ~/.claude/skills/gstack/setup  # one-shot override without changing saved config
 ```
 
-`--pack` replaces the saved `skill_packs` list (include every opt-in pack you want active together, or use `--add-include` to add skills incrementally without dropping existing packs). Both flags work with `--host codex` and other supported hosts, and `bin/gstack-relink` respects saved `skill_packs` and `skill_includes`. Re-running `~/.claude/skills/gstack/setup --pack core` drops saved opt-in packs while keeping saved single-skill includes; add `--include ""` (`~/.claude/skills/gstack/setup --pack core --include ""`) to clear saved includes too and restore a Core-10-only install (user-owned skills are left untouched). See [docs/skills.md](skills.md#default-install-core-10-and-opt-in-packs) for skill descriptions.
+`--pack` replaces the saved `skill_packs` list (include every opt-in pack you want active together, or use `--add-include` to add skills incrementally without dropping existing packs). Both flags work with `--host codex` and other supported hosts, and `bin/gstack-relink` respects saved `skill_packs` and `skill_includes`. Re-running `~/.claude/skills/gstack/setup --pack core` drops saved opt-in packs while keeping saved single-skill includes; add `--include ""` (`~/.claude/skills/gstack/setup --pack core --include ""`) to clear saved includes too and restore a core-only install (user-owned skills are left untouched). See [docs/skills.md](skills.md#default-install-core-10-and-opt-in-packs) for skill descriptions.
 
 ### What an upgrade keeps
 
-The Core-10 default is for new installs. An upgrade never takes skills away on its own:
+The core default is for new installs. An upgrade never takes skills away on its own:
 
 - **An install from before skill packs (older than 1.106.4.0) keeps every skill it has.** The first upgrade saves those skills in `skill_includes` and its summary says how many it kept. A skill you turned off with `disabled_skills` stays off.
 - **Packs you chose stay your choice,** whether you pass `--pack` during the upgrade or saved `skill_packs` before it.
@@ -179,7 +179,7 @@ Paste its output into bug reports.
 [docs/troubleshooting.md](troubleshooting.md): every gate message gstack
 prints, what it means, what was kept, and the command that fixes it.
 
-**Claude says it can't see the skills?** Check that they are installed (`ls ~/.claude/skills`) and restart Claude Code; it lists every installed skill with its description, so CLAUDE.md does not need to enumerate them (a pasted list goes stale with each release). If a specific skill is missing, check whether it lives in an opt-in pack (`./setup` installs Core-10 plus `/gstack-upgrade` by default; add packs with `~/.claude/skills/gstack/setup --pack <name>` or a single skill with `~/.claude/skills/gstack/setup --add-include <skill>`). Your project's `CLAUDE.md` needs no `## gstack` section unless you install the opt-in `browser` pack (`~/.claude/skills/gstack/setup --pack browser` or `~/.claude/skills/gstack/setup --add-include browse`), in which case it only needs the browsing rule:
+**Claude says it can't see the skills?** Check that they are installed (`ls ~/.claude/skills`) and restart Claude Code; it lists every installed skill with its description, so CLAUDE.md does not need to enumerate them (a pasted list goes stale with each release). If a specific skill is missing, check whether it lives in an opt-in pack (`./setup` installs core plus `/gstack-upgrade` by default; add packs with `~/.claude/skills/gstack/setup --pack <name>` or a single skill with `~/.claude/skills/gstack/setup --add-include <skill>`). Your project's `CLAUDE.md` needs no `## gstack` section unless you install the opt-in `browser` pack (`~/.claude/skills/gstack/setup --pack browser` or `~/.claude/skills/gstack/setup --add-include browse`), in which case it only needs the browsing rule:
 
 ```
 ## gstack

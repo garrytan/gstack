@@ -378,6 +378,16 @@ for _RF in CLAUDE.md AGENTS.md; do
   fi
 done
 echo "HAS_ROUTING: $_HAS_ROUTING"
+# /qa and /qa-only are gone: a project whose instructions still name one gets the
+# answer here, unless the user has a skill of that name.
+if [ ! -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/qa/SKILL.md" ] && [ ! -f ".claude/skills/qa/SKILL.md" ]; then
+  for _RF in CLAUDE.md AGENTS.md; do
+    if [ -f "$_RF" ] && grep -qE '(^|[^[:alnum:]_./-])/(gstack-)?qa(-only)?([^[:alnum:]_/-]|$)' "$_RF" 2>/dev/null; then
+      echo "REMOVED_SKILL: $_RF names /qa, which gstack removed. Where it asks for /qa or /qa-only, test the app yourself (run it, use it, report what you saw), and tell the user once to change that line."
+      break
+    fi
+  done
+fi
 _VENDORED="no"
 if [ -d ".claude/skills/gstack" ] && [ ! -L ".claude/skills/gstack" ]; then
   if [ -f ".claude/skills/gstack/VERSION" ] || [ -d ".claude/skills/gstack/.git" ]; then
@@ -696,9 +706,9 @@ if [ "$_PROACTIVE_PROMPTED" = "no" ] && [ "$_TEL_PROMPTED" = "yes" ]; then
   _emit_block proactive-prompt <<EOI
 Ask once:
 
-> Let gstack proactively suggest skills? By default it suggests only the four core ones: /office-hours for a new idea, /review for a diff, /qa for "does this work?", /gstack-ship to land it.
+> Let gstack proactively suggest skills? By default it suggests only the three core ones: /office-hours for a new idea, /review for a diff, /gstack-ship to land it.
 
-Options: A) Keep the core four (recommended)  B) Suggest every matching skill  C) Turn it off — I'll type /commands myself
+Options: A) Keep the core three (recommended)  B) Suggest every matching skill  C) Turn it off — I'll type /commands myself
 If A: \`$_BIN/gstack-config set proactive core\`. If B: \`$_BIN/gstack-config set proactive all\`. If C: \`$_BIN/gstack-config set proactive off\`.
 Always run: \`touch "$_GH/.proactive-prompted"\`.
 EOI
@@ -710,10 +720,10 @@ if [ "$_ACTIVATED" = "no" ]; then
   _FT_TIP=""
   case "$_FIRST_TASK" in
     greenfield) _FT_TIP="Fresh repo — shape it first with \`/office-hours\`." ;;
-    code_node|code_python|code_rust|code_go|code_ruby|code_ios) _FT_TIP="There's code here — \`/qa\` to see it work, or \`/review\` on your latest diff." ;;
+    code_node|code_python|code_rust|code_go|code_ruby|code_ios) _FT_TIP="There's code here — \`/review\` on your latest diff." ;;
     branch_ahead) _FT_TIP="Unshipped work on this branch — \`/review\` then \`/gstack-ship\`." ;;
     dirty_default) _FT_TIP="Uncommitted changes — \`/review\` before committing." ;;
-    clean_default) _FT_TIP="Pick one: \`/office-hours\`, \`/qa\`, or \`/review\`." ;;
+    clean_default) _FT_TIP="Pick one: \`/office-hours\` or \`/review\`." ;;
   esac
   # Under off the tips are the suggestions the user turned off.
   [ "$_PROACTIVE_OFF" = "yes" ] && _FT_TIP=""

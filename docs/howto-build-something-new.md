@@ -5,10 +5,10 @@ dialog, a row in a list), the agent usually makes one guess and ships it. You
 fix it by hand, the animation feels generic, the layout breaks on the first
 long name, and next week a new session makes the same mistakes again.
 
-This page is a five-step loop that fixes each of those. Step 3 (`/qa`) is in
-the default Core-10 install; the design steps (`/design-shotgun`,
+This page is a five-step loop that fixes each of those. Step 3 is a plain
+request; the design steps (`/design-shotgun`,
 `/design-motion`, `/design-review`) live in the opt-in `design` pack and
-`/learn` lives in `ops` (report-only `/qa-only` lives in `dev-tools`).
+`/learn` lives in `ops`.
 
 > **Prerequisite:** Add these opt-in skills without replacing saved packs using `~/.claude/skills/gstack/setup --add-include design-shotgun,design-motion,design-review,learn` (or set your active pack list with `~/.claude/skills/gstack/setup --pack design,ops`).
 
@@ -16,7 +16,7 @@ the default Core-10 install; the design steps (`/design-shotgun`,
 |---|---|---|
 | 1. Try a few real versions | `/design-shotgun live` | 2 to 4 working versions in your app, one page to flip between them, and a pick you paste back |
 | 2. Decide how it moves | `/design-motion` (product mode) | whether it should animate at all, and if so the code for it |
-| 3. Throw the worst data at it | `/qa worst-case` | long names, empty lists and huge numbers, and a report of what broke |
+| 3. Throw the worst data at it | "Test this with the worst realistic data" | long names, empty lists and huge numbers, and a report of what broke |
 | 4. Check the motion before the PR | `/design-review motion` | a Before / After / Why table and an Approve or Block verdict |
 | 5. Remember what you corrected | `/learn taste` | your corrections written into DESIGN.md as rules, after you approve them |
 
@@ -59,20 +59,16 @@ clicked), the curve and duration, what happens when you click again halfway
 through, and what people who turn off motion in their system settings see.
 Then it writes the code and runs the free design linter on what it touched.
 
-## 3. Throw the worst data at it: `/qa worst-case`
+## 3. Throw the worst data at it
 
-> /qa worst-case the member row
+> Test the member row with the worst realistic data: long names with accents, an
+> email with no place to break, counts of 0 and 1,284,000, an empty list, one
+> item and many. Put the data in through the mocks or fixtures, never a database
+> or a remote API. Check narrow screens, 200% zoom, dark mode and right-to-left
+> text. Report what breaks before you fix it.
 
-Demo data is always polite. This step finds every value your component shows,
-looks up its real limit (from the database schema, the API types or a max
-length), and builds a believable worst case: a 60-character name with
-accents, an email with no place to break, a count of 0 and a count of
-1,284,000, an empty list. It swaps that data in through your mocks or fixtures
-(never a real database), adds a dev-only switch between Demo, Worst case,
-Empty, One and Many, and checks narrow screens, 200% zoom, dark mode and
-right-to-left text. You get a report of what is Broken, Ugly or Fragile, with
-the cause and the fix. /qa fixes the clear breaks; /qa-only reports and
-changes nothing.
+Demo data is always polite. This step shows what happens when a real name, count
+or list doesn't fit the design.
 
 ## 4. Check the motion before the PR: `/design-review motion`
 

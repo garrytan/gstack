@@ -1,8 +1,8 @@
 /**
- * Deterministic Core-10 progressive-disclosure body-budget guard (GST-4793 / B1.2c).
+ * Deterministic core progressive-disclosure body-budget guard (GST-4793 / B1.2c).
  *
  * Enforces the <=2,000 estimated core-token (<=8,000 byte excluding the shared
- * lean preamble block) budget on the slimmed Core-10 skills:
+ * lean preamble block) budget on the slimmed core skills:
  *   - office-hours
  *   - plan-ceo-review
  *   - plan-eng-review
@@ -153,7 +153,7 @@ function measureExclPreambleBytes(content: string, skillName: string): {
   };
 }
 
-describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () => {
+describe('core progressive-disclosure body budget (<=2,000 core tokens)', () => {
   let renderedCodexDir = '';
 
   beforeAll(() => {

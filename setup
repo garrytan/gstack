@@ -2430,7 +2430,7 @@ _setup_print_summary() {
       echo "  Add opt-in packs: ./setup --pack design  or  ./setup --pack full"
     elif [ "${GSTACK_PACKS_IS_FULL:-0}" -eq 1 ]; then
       echo "Installed full pack (${GSTACK_ENABLED_COUNT} skills: core + all opt-in packs)."
-      echo "  Return to Core-10 default: ./setup --pack core"
+      echo "  Return to core default: ./setup --pack core"
     else
       _pack_label="${GSTACK_SELECTED_PACKS:-core}"
       case ",$_pack_label," in *",core,"*) ;; *) _pack_label="core,$_pack_label" ;; esac
@@ -2547,10 +2547,10 @@ elif [ "$SKILL_PREFIX_FLAG" -eq 0 ]; then
       echo ""
       echo "Skill naming: how should gstack skills appear?"
       echo ""
-      echo "  1) Short names: /qa, /gstack-ship, /review"
+      echo "  1) Short names: /review, /spec, /browse"
       echo "     Recommended. Clean and fast to type."
       echo ""
-      echo "  2) Namespaced: /gstack-qa, /gstack-ship, /gstack-review"
+      echo "  2) Namespaced: /gstack-review, /gstack-spec, /gstack-browse"
       echo "     Use this if you run other skill packs alongside gstack to avoid conflicts."
       echo ""
       printf "Choice [1/2] (default: 1, auto-selects in 10s): "
@@ -3567,7 +3567,7 @@ fi
 # — skill registration (# 4), Codex/Kiro installs, migrations, hooks — is
 # independent of the browser, so a failed or wedged download must never abort
 # setup under `set -e`. Each failure records a reason code in _PW_FAIL_REASON;
-# the skills that need Chromium (/qa, /qa-only, /design-review, /browse,
+# the skills that need Chromium (/design-review, /browse,
 # make-pdf, /pair-agent) are named in the final summary instead of the user
 # discovering a half-installed gstack. Lock contention is a reason too: another
 # setup is installing Chromium right now, so this run registers skills and
@@ -4000,7 +4000,7 @@ fi
 
 # ─── Helper: link a skill's runtime assets into its installed dir ────────────
 # Installs EVERY runtime asset a skill ships next to its SKILL.md (#2317,
-# #2454): review/greptile-triage.md + specialists/, qa/templates + references,
+# #2454): review/greptile-triage.md + specialists/,
 # gstack-upgrade/migrations, careful/bin, freeze/bin, sections/, etc.
 # Exclusion list rather than inclusion list (F7) so a new asset file is
 # installed by default instead of silently dropped:
@@ -4098,7 +4098,7 @@ _run_relink_quiet() {
           *" $name "*) ;;
           *) echo "$line" >&2; _FOREIGN_SKIPPED_ENTRIES+=("$name") ;;
         esac ;;
-      'Moved '*|'  cleaned '*) echo "  ${line#  }" >&2 ;;
+      'Moved '*|'  cleaned '*|'  removed /'*) echo "  ${line#  }" >&2 ;;
     esac
   done <<EOF
 $out
@@ -4400,7 +4400,7 @@ cleanup_prefixed_claude_symlinks() {
       skill_name=${skill_dir%/}; skill_name=${skill_name##*/}
       [ "$skill_name" = "node_modules" ] && continue
       # Only clean up prefixed entries for dirs that AREN'T already prefixed
-      # (e.g., remove gstack-qa but NOT gstack-upgrade which is the real dir name)
+      # (e.g., remove gstack-review but NOT gstack-upgrade which is the real dir name)
       case "$skill_name" in gstack-*) continue ;; esac
       # Nor for an always-prefixed skill (ship → gstack-ship, #4775).
       case " ${GSTACK_PREFIXED_SKILLS:-} " in *" $skill_name "*) continue ;; esac
@@ -4497,7 +4497,7 @@ link_codex_skill_dirs() {
 
 # ─── Helper: create .agents/skills/gstack/ sidecar symlinks ──────────
 # Codex/Gemini/Cursor read skills from .agents/skills/. We link runtime
-# assets (bin/, browse/dist/, review/, qa/, etc.) so skill templates can
+# assets (bin/, browse/dist/, review/, etc.) so skill templates can
 # resolve paths like $SKILL_ROOT/review/greptile-triage.md.
 create_agents_sidecar() {
   local repo_root="$1"
@@ -4722,7 +4722,7 @@ create_opencode_runtime_root() {
     rm -rf "$opencode_gstack"
   fi
 
-  mkdir -p "$opencode_gstack" "$opencode_gstack/browse" "$opencode_gstack/gstack-upgrade" "$opencode_gstack/review" "$opencode_gstack/qa"
+  mkdir -p "$opencode_gstack" "$opencode_gstack/browse" "$opencode_gstack/gstack-upgrade" "$opencode_gstack/review"
 
   if [ -f "$opencode_dir/gstack/SKILL.md" ]; then
     _copy_skill_md "$opencode_dir/gstack/SKILL.md" "$opencode_gstack/SKILL.md"
@@ -4744,12 +4744,6 @@ create_opencode_runtime_root() {
     _copy_skill_md "$opencode_dir/gstack-upgrade/SKILL.md" "$opencode_gstack/gstack-upgrade/SKILL.md"
   fi
   _copy_runtime_skill_refs "$opencode_dir" "$opencode_gstack"
-  if [ -d "$gstack_dir/qa/templates" ]; then
-    _link_or_copy "$gstack_dir/qa/templates" "$opencode_gstack/qa/templates"
-  fi
-  if [ -d "$gstack_dir/qa/references" ]; then
-    _link_or_copy "$gstack_dir/qa/references" "$opencode_gstack/qa/references"
-  fi
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$opencode_gstack/ETHOS.md"
   fi
@@ -5632,32 +5626,6 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
           _link_or_copy "$section_file" "$section_dest"
         done
       fi
-      if [ "$skill_name" = "gstack-qa" ] && [ -f "$skill_dir/templates/functional-report-template.md" ]; then
-        if [ -L "$target_dir/templates" ]; then
-          template_target="$(_gstack_link_target_abs "$target_dir/templates")"
-          if ! _gstack_target_is_ours "$template_target" "$SOURCE_GSTACK_DIR"; then
-            echo "  kept $skill_name/templates: directory link is not gstack-managed" >&2
-            continue
-          fi
-          rm -f "$target_dir/templates"
-        elif [ -e "$target_dir/templates" ] && [ ! -d "$target_dir/templates" ]; then
-          echo "  kept $skill_name/templates: existing entry is not a directory" >&2
-          continue
-        fi
-        mkdir -p "$target_dir/templates"
-        template_dest="$target_dir/templates/functional-report-template.md"
-        if [ -L "$template_dest" ]; then
-          template_target="$(_gstack_link_target_abs "$template_dest")"
-          if ! _gstack_target_is_ours "$template_target" "$SOURCE_GSTACK_DIR"; then
-            echo "  kept $skill_name/templates/functional-report-template.md: file link is not gstack-managed" >&2
-            continue
-          fi
-        elif [ -e "$template_dest" ] && ! _gstack_generated_header "$template_dest"; then
-          echo "  kept $skill_name/templates/functional-report-template.md: existing file is not gstack-managed" >&2
-          continue
-        fi
-        _link_or_copy "$skill_dir/templates/functional-report-template.md" "$template_dest"
-      fi
     done
     _prune_stale_generated "$SOURCE_GSTACK_DIR" "$KIRO_DIR" "$KIRO_SKILLS"
     _record_skill_copies "$KIRO_GSTACK" || echo "  warning: could not record SKILL.md copy hashes in $_SKILL_COPIES_FILE" >&2
@@ -5864,7 +5832,7 @@ if [ "$LAB_MODE" -eq 0 ] && [ ! -f "$HOME/.gstack/.welcome-seen" ]; then
   log ""
   log "  gstack is ready. First move:"
   log "    New idea / empty repo?   /office-hours"
-  log "    Existing code?           /qa  to see it work, or  /review  your branch"
+  log "    Existing code?           /review  your branch"
   log "  (Run /gstack-upgrade anytime to stay current)"
   log ""
   # Best-effort onboarding telemetry (respects telemetry!=off; never blocks setup).
@@ -7073,7 +7041,7 @@ fi
 # The skills that drive Aside first and use the bundled browser only as fallback
 # (/pair-agent is not among them: it always runs on gstack's own browser). The
 # Aside-absent list is derived from it so the two never drift.
-_PW_ASIDE_SKILLS="/qa, /qa-only, /design-review, /browse, /scrape, /benchmark, /canary, make-pdf, /diagram"
+_PW_ASIDE_SKILLS="/design-review, /browse, /scrape, /benchmark, /canary, make-pdf, /diagram"
 _PW_BROWSER_SKILLS="$_PW_ASIDE_SKILLS, /pair-agent, and any other skill that drives the browser"
 if [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
   # An explicit opt-out is not a failure: say what is unavailable and stop.

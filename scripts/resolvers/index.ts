@@ -30,7 +30,7 @@ import { generateAntiShortcutClause, generateSpecReviewLoop, generateBenefitsFro
 import { generateCodexSecondOpinion, generateAdversarialStep, generateOutsideReviewerPrompts, generateCodexPlanReview, generateCodexDocReview } from './outside-voice-steps';
 import { generateImplementationModelHandoff } from './plan-review';
 import { generateScopeDrift, generateCrossReviewDedup, generateSharedCodeReuse } from './review-scope';
-import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateBaseBranchDetectCompact, generateDeployBootstrap, generateQAMethodology, generateCoAuthorTrailer, generateChangelogWorkflow, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
+import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateBaseBranchDetectCompact, generateDeployBootstrap, generateCoAuthorTrailer, generateChangelogWorkflow, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
 import { generateConfidenceCalibration } from './confidence';
 import { generateGateScanBlock } from './gate-scan';
@@ -55,7 +55,6 @@ import { generatePlanRealityRows } from './plan-reality';
 import { generateCoordinatorContract, generateSpecWorker } from './coordinator-contract';
 import { generateAutoplanDisclosures, generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
 import { generateShipDriverStops } from './ship-driver';
-import { generateQAScope, generateQAExploratory, generateQASectionPath, generateQAFunctional, generateQAResource, generateQAMethodReads } from './qa';
 import { generateVoiceTriggerRouting } from './voice-triggers';
 import { generateTranscriptDiscovery, generateTranscriptSources } from './transcripts';
 import { generateContractDoneMeans } from './contract-done-means';
@@ -110,13 +109,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   ASIDE_RESEARCH_SEND: asideResearchSend,
   BASE_BRANCH_DETECT: generateBaseBranchDetect,
   BASE_BRANCH_DETECT_COMPACT: generateBaseBranchDetectCompact,
-  QA_METHODOLOGY: generateQAMethodology,
-  QA_SCOPE: generateQAScope,
-  QA_EXPLORATORY: generateQAExploratory,
-  QA_SECTION_PATH: generateQASectionPath,
-  QA_FUNCTIONAL: generateQAFunctional,
-  QA_RESOURCE: generateQAResource,
-  QA_METHOD_READS: generateQAMethodReads,
   DESIGN_METHODOLOGY: generateDesignMethodology,
   DESIGN_HARD_RULES: generateDesignHardRules,
   OVERUSED_FONTS: generateOverusedFonts,

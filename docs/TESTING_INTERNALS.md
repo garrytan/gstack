@@ -124,27 +124,12 @@ need Aside itself (`test/skill-e2e-aside.test.ts`, `design-review-fix` in
 SETUP) and skip when the `aside` CLI or the Aside app is absent. CI runners have
 no Aside, so those run only on macOS dev machines and sit in the periodic tier;
 set `GSTACK_SKIP_ASIDE=1` to force the skip locally (which also exercises the
-fallback hand-off). The qa E2E files (`test/skill-e2e-qa-workflow.test.ts`,
-`test/skill-e2e-qa-bugs.test.ts`) gate on `asideAvailable() ||
-fs.existsSync(browseBin)`: the skill's own BROWSER SETUP picks the engine, so
-on a Mac they drive Aside and on Linux CI they drive the built browse binary,
-skipping only when neither exists. The `$B`-driven E2E cases and `browse/test/`
+fallback hand-off). The `$B`-driven E2E cases and `browse/test/`
 run on every platform as before, so Linux CI proves the fallback engine live.
 
-**Bootstrap dependency retention is opt-in qualification, not the behavior test.**
-`qa-bootstrap` still runs its original unpinned Vitest installation and assertions
-on macOS and Linux, including documented unsharded commands. Only a Linux paid
-shard runner issues the owned retention scope: it binds each actual fixture and
-native lifetime, retains locks, package manifests and the installed file/link
-inventory, and acknowledges capture before deleting the fixture. The outer
-runner also captures evidence when a callback is killed. Incomplete capture
-fails qualification and preserves the source fixture as well as partial evidence.
-Other platforms explicitly report retention as unavailable and still execute the
-native behavior test. A run without the runner-issued scope earns no retained
-dependency qualification credit; candidate acceptance requiring that evidence
-must use the Linux sharded path and verify every attempt's complete capture,
-acknowledgment and cleanup fallback. A passing unsharded or macOS behavior test
-does not substitute for that evidence.
+**Bootstrap dependency retention has no case today.** `test/helpers/bootstrap-retention.ts`
+kept the packages that `qa-bootstrap` installed, so a run could be checked afterwards.
+That case left with `/qa`; the paid runner still carries the hook.
 
 **The renderer picks the same way, so the render gates are engine-agnostic.**
 `/make-pdf`, `/diagram`, and design previews print and screenshot their local
@@ -337,7 +322,7 @@ Neither package scripts nor `gstack-detach` invent this identity. CI's PR/manual
 slices, periodic slices and weekly gate census supply an ID bound to the workflow
 run, attempt, job and slice. Existing slice artifacts retain per-shard snapshots;
 separate always-run `native-captures-<EVALS_RUN_ID>` artifacts retain project/legacy
-`e2e-runs` and `evals/qa-callers` evidence for 90 days. These diagnostic artifacts
+`e2e-runs` evidence for 90 days. These diagnostic artifacts
 are not collector results and do not establish that an unfinished test passed.
 
 **Fast PR profile and evidence reuse.** `test:pr` selects the changed cases in
@@ -708,7 +693,7 @@ session billed, and streamed cost is not added.
 
 Records are attributed to a case this way: a record named by the case id or
 carrying `case_id` is that case's, and a record named by a display label
-(`/qa fix loop`) is the shard's only case's when the shard ran one case. In a
+(`/review drafts dashboard`) is the shard's only case's when the shard ran one case. In a
 multi-case shard, a display-label record whose `runSkillTest` test name is a
 registered case id carries `cost_case_id` (`recordE2E`), and the census adds
 its cost to that case only: the failed record, failure class and model still
@@ -1576,7 +1561,7 @@ stay fresh.
 Scheduled/manual full coverage and `test:release` always run fresh.
 See [testing policy](../CONTRIBUTING.md#test-tiers) for commands and measured targets.
 Anything that needs Aside
-itself (`test/skill-e2e-aside.test.ts`, the Aside qa/design E2E cases, the
+itself (`test/skill-e2e-aside.test.ts`, the Aside design E2E cases, the
 live render in `test/aside-render.test.ts`) runs only on a Mac with the Aside
 app open and self-skips elsewhere (`asideAvailable()`). make-pdf's render
 gates and `test/skill-e2e-diagram.test.ts` run through whichever engine
@@ -1643,8 +1628,7 @@ and the quick tier (`quick-bun-default`) uploads
 Free-suite flake rules:
 
 - Bun gives a child `stdio: 'pipe'` a unix socketpair. A test that must hold a
-  write blocked uses a FIFO the test never reads (`test/qa-evidence.test.ts`,
-  `test/qa-deadline.test.ts`), not a paused child stream: socket capacity follows
+  write blocked uses a FIFO the test never reads (`test/qa-deadline.test.ts`), not a paused child stream: socket capacity follows
   `net.core.{w,r}mem_default` and the parent's reader.
 - A test that rewrites CI provenance variables (`CI`, `GITHUB_*`, `CI_*`)
   restores them. Free shards run many files in one process, and a later browse

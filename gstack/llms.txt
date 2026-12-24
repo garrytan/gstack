@@ -62,8 +62,6 @@ Conventions:
 - [/plan-eng-review](plan-eng-review/SKILL.md): Use when planning a feature or reviewing a plan: locks in architecture, data flow, edge cases, tests.
 - [/plan-tune](plan-tune/SKILL.md): Self-tuning question sensitivity + developer psychographic for gstack (v1: observational).
 - [/port](port/SKILL.md): Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites.
-- [/qa](qa/SKILL.md): Use when you test the site, API, CLI, background jobs, workers, or webhooks and fix bugs (for report-only without edits, use /qa-only).
-- [/qa-only](qa-only/SKILL.md): Report browser/API/CLI/job/worker/webhook bugs without editing code (to fix bugs, use /qa).
 - [/retro](retro/SKILL.md): Weekly engineering retrospective.
 - [/review](review/SKILL.md): Use when you review a diff before it lands: local changes, a branch or a PR.
 - [/runaway-stopper](runaway-stopper/SKILL.md): Observe Capy thread/subagent spend and stalls; stop or rotate stuck jobs safely.

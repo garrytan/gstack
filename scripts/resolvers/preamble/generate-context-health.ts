@@ -20,4 +20,4 @@ If you are looping on the same diagnostic, same file, or failed fix variants, ST
 //   T1: browse, setup-cookies, benchmark
 //   T2: retro, doc-release, setup-deploy, canary, checkpoint, health
 //   T3: autoplan, codex, design-consult, office-hours, ceo/design/eng-review
-//   T4: ship, review, qa, qa-only, design-review, land-deploy
+//   T4: ship, review, design-review, land-deploy

@@ -569,49 +569,6 @@ do not launch the downstream skill or open a browser.`,
     maxSizeRatio: 1.07, // measured 1.051 vs the branch monolith: index + stubs + 4 STOP pointers
   },
   // ── Token-reduction Phase 4 wave 3 (v1.69.x branch) ──────────────────────
-  qa: {
-    skill: 'qa',
-    expectedSections: ['scope.md', 'browser-setup.md', 'browser-aside.md', 'exploratory.md', 'system-functional.md', 'browser-verify.md', 'test-bootstrap.md', 'qa-patterns.md', 'worst-case.md', 'fix-loop-and-report.md'],
-    requiredReads: ['browser-setup.md', 'qa-patterns.md'],
-    scenario:
-      'Walk /qa in SIMULATION — do not launch a browser, run any aside command, or execute bash; treat the working tree as clean, the tier as Quick, Aside as not installed, and the target app as http://localhost:3000 with a small feature-branch diff touching one page. Read each pointed section before doing its step, then produce the QA plan as the report: the mode you selected and why, the scripts you would run and what each would check, and what you would do before the first fix. Do NOT use AskUserQuestion.',
-    staticInvariants: {
-      mustStayInSkeleton: ['## Setup', '## Test', '## Report', '## Fix', 'git status --porcelain'],
-      mustPrecedeStop: ['## Setup'],
-      mustMoveToSection: [
-        '## Test Framework Bootstrap',
-        'BOOTSTRAP_DECLINED',
-        '### Select the surface before setup',
-        '## BROWSER SETUP (Aside',
-        '### Rules for driving a real browser',
-        '# Testing an app in the browser',
-        '# Fix what you found',
-      ],
-      gateAfterStop: undefined,
-    },
-    behavioral: 'prompt',
-    maxSkeletonBytes: 7_300, // GSTA-1738 (2026-12-23): /qa rewritten as one short page; measured 6,760, was 10_400.
-    maxSizeRatio: 0.65, // GSTA-1738 (2026-12-23): measured 51,831 / 84,049 = 0.617, was 1.2807.
-    minUnionBytes: 48_000, // measured union 51,831
-    mustContain: ['bug', 'aside repl', '$B handoff', 'fix', 'Report a bug only after you saw it happen', 'regression'],
-  },
-  'qa-only': {
-    skill: 'qa-only',
-    expectedSections: ['exploratory.md'],
-    requiredReads: ['exploratory.md'],
-    scenario:
-      'Walk /qa-only for an isolated CLI fixture using its declared native commands. Read installed scope, exploratory and functional resources; never read browser setup or DX instructions. Report contract outcomes and proposed tests without changing product, tests or Git. Do not use AskUserQuestion.',
-    staticInvariants: {
-      mustStayInSkeleton: ['## Request Parameters', 'NEVER fix anything or change product tests', '## Test', '## Report'],
-      mustPrecedeStop: ['## Request Parameters'],
-      mustMoveToSection: ['# Testing an API, CLI, job, worker or webhook'],
-    },
-    behavioral: 'external',
-    externalTest: 'test/skill-e2e-qa-functional.test.ts',
-    maxSkeletonBytes: 9_100, // GSTA-1738 (2026-12-23): browser and report bookkeeping removed; measured 8,498, was 23_174.
-    minUnionBytes: 21_000, // measured union 22,835
-    mustContain: ['contract', 'NEVER fix anything', 'not even to put them back', 'test_stub'],
-  },
   browse: {
     skill: 'browse',
     expectedSections: ['command-list.md'],

@@ -153,7 +153,7 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     for (const off of ['ship', 'retro', 'qa']) expect(names).not.toContain(off);
   }, 60_000);
 
-  test('sourceSkills() defaults to Core-10 + gstack-upgrade, honors GSTACK_SKILL_PACKS/skill_includes, and falls back on invalid config', () => {
+  test('sourceSkills() defaults to core + gstack-upgrade, honors GSTACK_SKILL_PACKS/skill_includes, and falls back on invalid config', () => {
     const d = tmp();
     const state = path.join(d, 'state');
     fs.mkdirSync(state, { recursive: true });
@@ -173,7 +173,7 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     expect(fallbackNames).toHaveLength(11);
     expect(fallbackNames).toContain('gstack-upgrade');
 
-    // OpenClaw --skills all must retain the root gstack router under both Core-10 and --pack full
+    // OpenClaw --skills all must retain the root gstack router under both core and --pack full
     const ocAllCore = register(opts(d, 'openclaw', { mode: 'all', skillsDir: path.join(d, 'oc-all-core'), env: { GSTACK_STATE_ROOT: state, GSTACK_SKILL_PACKS: 'core' } }));
     expect(ocAllCore.skills).toBe(12);
     expect(fs.existsSync(path.join(d, 'oc-all-core', 'gstack', 'SKILL.md'))).toBe(true);

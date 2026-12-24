@@ -576,8 +576,8 @@ describe('gstack-team-init', () => {
     run(`${TEAM_INIT} optional`, { cwd: tmpDir });
     const claudePath = path.join(tmpDir, 'CLAUDE.md');
     const edited = fs.readFileSync(claudePath, 'utf-8').replace(
-      'Core-10 skills',
-      'Core-10 skills plus our custom team note',
+      'core skills',
+      'core skills plus our custom team note',
     );
     fs.writeFileSync(claudePath, edited);
     const rEdited = run(`${TEAM_INIT} required`, { cwd: tmpDir });

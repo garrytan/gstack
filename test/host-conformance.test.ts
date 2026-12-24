@@ -146,9 +146,9 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
 
       const dest = join(f.home, DISCOVERY[host]);
       const names = skillNames(dest);
-      // GST-4723 / B1.1: default ./setup installs Core-10 + always-enabled gstack-upgrade + root router
+      // GST-4723 / B1.1: default ./setup installs core + always-enabled gstack-upgrade + root router
       // (12 entries on external hosts; 13 on Claude where _gstack-command sits beside gstack).
-      expect(names.length, `${host} default Core-10 skills in ${dest}: ${names.join(', ')}`).toBeGreaterThanOrEqual(11);
+      expect(names.length, `${host} default core skills in ${dest}: ${names.join(', ')}`).toBeGreaterThanOrEqual(11);
       expect(names.length, `${host} default install leaked non-core skills in ${dest}: ${names.join(', ')}`).toBeLessThanOrEqual(host === 'claude' ? 13 : 12);
       expect(new Set(names).size, `duplicate skill names in ${dest}`).toBe(names.length);
       for (const other of ALL_DISCOVERY_DIRS.filter(d => d !== DISCOVERY[host])) {

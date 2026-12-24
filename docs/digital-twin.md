@@ -4,7 +4,7 @@ Build fast, deterministic headless end-to-end tests for external-API integration
 
 ## Install without changing your saved packs
 
-`/digital-twin` lives in the opt-in `dev-tools` pack so default Core-10 installs pay **0 bytes** of extra startup context. Add it on top of whatever packs or skills you already saved:
+`/digital-twin` lives in the opt-in `dev-tools` pack so default core installs pay **0 bytes** of extra startup context. Add it on top of whatever packs or skills you already saved:
 
 ```bash
 # Claude Code

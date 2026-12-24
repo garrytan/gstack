@@ -1,8 +1,8 @@
 /**
- * Side-by-side gskills + gstack Core-10 coexistence contract suite.
+ * Side-by-side gskills + gstack core coexistence contract suite.
  *
  * Offline by default (deterministic, zero network calls):
- *   1. Core-10 +0 passive token & read-only packs/ manifest contract.
+ *   1. core +0 passive token & read-only packs/ manifest contract.
  *   2. ./setup (Claude + Codex) & installs.tsv ownership isolation with
  *      pre-existing gskills skills, hooks, and GSKILLS_STATE_ROOT.
  *   3. Codex 0.170+ hooks.json strict schema safety & trust-index stability.
@@ -449,9 +449,9 @@ function setupCoexistenceFixture() {
   };
 }
 
-// ─── 1. Core-10 +0 passive token & read-only packs/ manifest contract ────────
+// ─── 1. core +0 passive token & read-only packs/ manifest contract ────────
 
-describe('gskills coexistence: Core-10 +0 passive token & manifest contract', () => {
+describe('gskills coexistence: core +0 passive token & manifest contract', () => {
   test('packs/skill-packs.json and packs/opt-in-manifest.json are valid, acyclic, fresh, and read-only consumable by @gskills/core/packs', () => {
     expect(validateSkillPacksRegistry(ROOT)).toEqual([]);
 
@@ -513,7 +513,7 @@ describe('gskills coexistence: Core-10 +0 passive token & manifest contract', ()
       expect(optPack!.count).toBe(pack.skills?.length ?? 0);
       expect(optPack!.skills).toEqual(pack.skills ?? []);
       for (const skill of pack.skills ?? []) {
-        expect(coreSet.has(skill), `opt-in skill "${skill}" overlaps Core-10`).toBe(false);
+        expect(coreSet.has(skill), `opt-in skill "${skill}" overlaps core`).toBe(false);
         expect(expectedOptInPack.has(skill), `duplicate opt-in skill "${skill}"`).toBe(false);
         expectedOptInPack.set(skill, key);
       }
@@ -530,7 +530,7 @@ describe('gskills coexistence: Core-10 +0 passive token & manifest contract', ()
     }
     expect(expectedOptInPack.size).toBe(0);
 
-    // Zero gskills / @gskills/core runtime dependency coupling in package.json or Core-10 packs.
+    // Zero gskills / @gskills/core runtime dependency coupling in package.json or core packs.
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as Record<string, unknown>;
     for (const section of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
       const deps = (pkg[section] ?? {}) as Record<string, string>;
@@ -577,7 +577,7 @@ describe('gskills coexistence: Core-10 +0 passive token & manifest contract', ()
 // ─── 2. ./setup & installs.tsv ownership isolation ───────────────────────────
 
 describe.skipIf(process.platform === 'win32')('gskills coexistence: ./setup & installs.tsv ownership isolation', () => {
-  test('running ./setup (Claude + Codex) preserves gskills skills, state root, and hooks, installs Core-10 only, isolates installs.tsv, and keeps single UserPromptSubmit router', () => {
+  test('running ./setup (Claude + Codex) preserves gskills skills, state root, and hooks, installs core only, isolates installs.tsv, and keeps single UserPromptSubmit router', () => {
     const fx = setupCoexistenceFixture();
 
     const gskillsStateBefore = tree(fx.gskillsStateRoot);
@@ -593,7 +593,7 @@ describe.skipIf(process.platform === 'win32')('gskills coexistence: ./setup & in
     const codexRes = runSetup(fx.f, path.join(fx.src, 'setup'), ['--host', 'codex'], { env: fx.env });
     expect(codexRes.status, codexRes.stdout + codexRes.stderr).toBe(0);
 
-    // 1. Core-10 + gstack-upgrade only on Claude and Codex (+0 passive tokens from opt-in packs).
+    // 1. core + gstack-upgrade only on Claude and Codex (+0 passive tokens from opt-in packs).
     const claudeInstalled = listInstalledClaudeGstackSkills(
       path.join(fx.claudeDir, 'skills'),
       new Set(['gstack', '_gstack-command', 'gskills-writing']),

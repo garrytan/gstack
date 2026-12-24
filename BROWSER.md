@@ -1,7 +1,7 @@
 # Browser — Aside first, gstack's own browser as the fallback
 
 gstack's browser surface in one document. Every skill that opens a web page —
-`/browse`, `/qa`, `/qa-only`, `/design-review`, `/canary`, `/benchmark`,
+`/browse`, `/design-review`, `/canary`, `/benchmark`,
 `/scrape`, `/devex-review`, and the third-party web actions inside `/gstack-ship`,
 `/spec`, `/land-and-deploy`, `/setup-deploy`, and `/office-hours` — drives the
 [Aside](https://aside.com) AI browser first (macOS 15+). It is your real
@@ -98,7 +98,6 @@ navigation.
 | Skill | In Aside |
 |-------|----------|
 | `/browse` | The base skill and the home of the cookbook. Open a page, read it, click through a flow, take screenshots, check console errors. |
-| `/qa`, `/qa-only` | Read the git diff, open the affected routes in their own tabs, run the QA methodology, capture before/after evidence. `/qa` fixes; `/qa-only` reports. |
 | `/design-review` | The 80-item visual audit plus responsive captures (`setViewportSize`), then the fix loop with before/after screenshots. |
 | `/canary` | One `aside repl` script per page per cycle: console errors, `performance` entries, screenshots against the pre-deploy baseline. |
 | `/benchmark` | Navigation and resource timings read from the page's own `performance` entries on a real load. |
@@ -351,7 +350,7 @@ WebSocket — Claude's Bash tool already exists, so we use it.
 Three escalating modes:
 
 - **Headless** (default). Daemon runs Chromium with no visible window. Fastest,
-  cheapest, what skills like `/qa`, `/design-review`, `/benchmark` use by
+  cheapest, what skills like `/design-review`, `/benchmark` use by
   default.
 - **Headed via `$B connect`**. Same daemon, but Chromium is visible (rebranded
   as "GStack Browser") with the Side Panel extension auto-loaded. You watch
@@ -960,7 +959,7 @@ Drives through `$B` keep the normal daemon logs and egress receipts.
 
 ### CDP-aware skills
 
-When in real-browser mode, `/qa` and `/design-review` automatically skip
+When in real-browser mode, `/design-review` automatically skips
 cookie import prompts and headless workarounds — the headed browser already
 has whatever session you logged into.
 
@@ -1803,7 +1802,7 @@ $B ux-audit
 
 Returns JSON with site identity, navigation, headings (capped 50), text
 blocks, interactive elements (capped 200) — page structure for behavioral
-analysis without dumping the full HTML. Used by `/qa` and `/design-review`
+analysis without dumping the full HTML. Used by `/design-review`
 for cheap coverage maps.
 
 ---
@@ -1979,13 +1978,6 @@ skillify/SKILL.md.tmpl           # /skillify gstack skill — codify last /scrap
 ```
 
 ---
-
-## QA surfaces and setup
-
-QA uses this browser path only for selected browser surfaces. `/qa-only`, `/review`
-and `/gstack-ship` discovery never install the fallback browser or invoke cookie import;
-unavailable browser access blocks the affected probes. Standalone `/qa` may run
-setup or cookie import only after explicit approval.
 
 ## Development
 

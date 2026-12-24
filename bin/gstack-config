@@ -56,7 +56,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # Docs: https://github.com/garrytan/gstack
 #
 # ─── Behavior ────────────────────────────────────────────────────────
-# proactive: core           # core = auto-invoke only /office-hours, /review, /qa and /gstack-ship
+# proactive: core           # core = auto-invoke only /office-hours, /review and /gstack-ship
 #                           # when your request matches one; every other skill waits
 #                           # for you to type it. all = auto-invoke any matching skill.
 #                           # off = only run skills you type explicitly.
@@ -87,8 +87,8 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           # main   = every merge to main (docs/releases.md)
 #
 # ─── Skill naming ────────────────────────────────────────────────────
-# skill_prefix: false       # true = namespace skills as /gstack-qa, /gstack-ship
-#                           # false = short names /qa, /gstack-ship
+# skill_prefix: false       # true = namespace skills as /gstack-review, /gstack-spec
+#                           # false = short names /review, /spec
 # skill_packs: core         # comma-separated skill packs to install (packs/skill-packs.json):
 #                           # core (default 10 skills), design, ios, browser, release, ops,
 #                           # dev-tools, gbrain, or full (all skills).
@@ -351,7 +351,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # AND the env override is not set. Keep in sync with the CONFIG_HEADER comments.
 lookup_default() {
   case "$1" in
-    proactive) echo "core" ;; # core | all | off (true = all, false = off); core suggests only /office-hours, /review, /qa, /gstack-ship
+    proactive) echo "core" ;; # core | all | off (true = all, false = off); core suggests only /office-hours, /review, /gstack-ship
     telemetry) echo "off" ;;
     auto_upgrade) echo "false" ;;
     update_check) echo "true" ;;

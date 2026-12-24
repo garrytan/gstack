@@ -457,7 +457,7 @@ launch_fix() {
 check_browse() {
   local missing="" f
   if [ ! -x "$ROOT/browse/dist/browse$EXE" ]; then
-    row warn "browse bundle" "not built; the gstack browser fallback for /browse, /qa, /qa-only, /design-review, /make-pdf, /pair-agent is unavailable (the Aside browser is unaffected)" "cd $SRC && ./setup"
+    row warn "browse bundle" "not built; the gstack browser fallback for /browse, /design-review, /make-pdf, /pair-agent is unavailable (the Aside browser is unaffected)" "cd $SRC && ./setup"
     return
   fi
   gstack_launch_probe "$ROOT/browse/dist/browse$EXE"

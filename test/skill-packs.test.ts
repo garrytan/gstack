@@ -51,7 +51,7 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(validateSkillPacksRegistry(ROOT)).toEqual([]);
   });
 
-  test('default core pack contains the exact Core-10 skills', () => {
+  test('default core pack contains the exact core skills', () => {
     const registry = loadSkillPacks(ROOT);
     expect(registry.schema_version).toBe(1);
     expect(registry.default_pack).toBe(DEFAULT_PACK);
@@ -72,7 +72,7 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(full.enabledSkills.size).toBe(allSkills.size);
   });
 
-  test('resolveSkillPacks defaults to Core-10 and expands opt-in packs on top of core', () => {
+  test('resolveSkillPacks defaults to core and expands opt-in packs on top of core', () => {
     const registry = loadSkillPacks(ROOT);
     const def = resolveSkillPacks({ registry });
     expect(def.coreOnly).toBe(true);

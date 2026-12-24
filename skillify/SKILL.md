@@ -463,7 +463,7 @@ End the skill with one line: "Skill '<name>' committed at <tier>. Future
 ## What this skill does NOT do
 
 - Codify match-path /scrape results (matched skills are already codified)
-- Codify mutating flows (drive those with /qa)
+- Codify mutating flows (drive those with /browse)
 - Run skills (that's `$B skill run` — codified skills are run via /scrape's
   match path or directly)
 - Edit existing skills ($EDITOR + the skill dir is the surface — `$B skill

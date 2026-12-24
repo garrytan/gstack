@@ -210,7 +210,7 @@ if [ -f "$SCRIPT_DIR/gstack-skill-packs.sh" ] && [ -f "$_PACKS_REG" ]; then
   _RELINK_PACKS="${GSTACK_SKILL_PACKS:-$("$GSTACK_CONFIG" get skill_packs 2>/dev/null || echo core)}"
   _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$(gstack_packs_known_includes "$_PACKS_REG" "$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)")}"
   gstack_packs_resolve "$_PACKS_REG" "$_RELINK_PACKS" "$_RELINK_INCLUDES" || {
-    echo "gstack-relink: invalid skill_packs/skill_includes; keeping Core-10 default." >&2
+    echo "gstack-relink: invalid skill_packs/skill_includes; keeping core default." >&2
     gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
   }
 fi
@@ -686,8 +686,11 @@ done
 # and prefixed. "files": a stale render of the retired skill must not pass for
 # live source and let a marked directory be deleted with the user's files in it.
 for skill in ${GSTACK_RETIRED_SKILLS:-}; do
-  _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill" files
-  _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" files
+  for name in "$skill" "gstack-$skill"; do
+    { [ -e "$SKILLS_DIR/$name" ] || [ -L "$SKILLS_DIR/$name" ]; } || continue
+    _cleanup_skill_entry "$SKILLS_DIR/$name" "$skill" files
+    { [ -e "$SKILLS_DIR/$name/SKILL.md" ] || [ -L "$SKILLS_DIR/$name/SKILL.md" ]; } || echo "  removed /$name: gstack no longer has it (what to do instead: docs/cut-skills.md)"
+  done
 done
 
 # Patch SKILL.md name: fields to match prefix setting. When a gbrain render

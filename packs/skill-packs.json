@@ -4,7 +4,7 @@
   "routing": "explicit-opt-in",
   "packs": {
     "core": {
-      "description": "Default 10 core engineering workflow skills (planning, code review, QA, shipping, safety guards).",
+      "description": "Default 9 core engineering workflow skills (planning, code review, shipping, safety guards).",
       "default": true,
       "skills": [
         "office-hours",
@@ -12,7 +12,6 @@
         "plan-ceo-review",
         "plan-eng-review",
         "review",
-        "qa",
         "ship",
         "careful",
         "freeze",
@@ -99,7 +98,6 @@
         "plan-devex-review",
         "plan-tune",
         "port",
-        "qa-only",
         "spec",
         "test-audit",
         "write-skill"

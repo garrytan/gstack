@@ -143,7 +143,6 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   codex: { requires: ['claude', 'codex', 'patch', 'codex-cli'], optional: [] },
   browse: BROWSER,
   qa: BROWSER,
-  'qa-only': BROWSER,
   'design-review': BROWSER,
   'design-consultation': BROWSER,
   'design-html': BROWSER,

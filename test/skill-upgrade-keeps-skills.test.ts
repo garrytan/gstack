@@ -1,5 +1,5 @@
 /**
- * An upgrade never takes skills away. The Core-10 default is for new installs:
+ * An upgrade never takes skills away. The core default is for new installs:
  * an install made before skill packs existed keeps the skills it has, anything
  * setup does remove is named, and someone an earlier upgrade already cut down
  * to the core is told once. Exercised through the real ./setup.

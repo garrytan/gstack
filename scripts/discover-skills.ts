@@ -17,10 +17,11 @@ const SKIP = new Set(['node_modules', '.git', 'dist']);
  * name hid Claude Code's built-in /verify, so an upgrade removes gstack's old
  * entry and leaves a user's own verify skill. cso was cut after a plain security
  * audit request found more than it did (GST-3920), and its source is gone.
- * setup and gstack-relink read the same list from GSTACK_RETIRED_SKILLS in
+ * qa and qa-only were cut after plain Claude Code found as many bugs for the same
+ * money (GSTA-1738), and their source is gone. setup and gstack-relink read the same list from GSTACK_RETIRED_SKILLS in
  * bin/gstack-install-registry.sh.
  */
-export const RETIRED_SKILLS = ['investigate', 'verify', 'cso'];
+export const RETIRED_SKILLS = ['investigate', 'verify', 'cso', 'qa', 'qa-only'];
 
 /**
  * Old skill name → new name. A user's disabled_skills entry under the old name

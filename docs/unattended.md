@@ -101,15 +101,14 @@ Not every workflow writes this line or a run directory today:
   parent](#ship-evidence) below is the whole contract (the refused and
   incomplete lines, the one publication an unattended run may make, the
   `review_loop` counters, the outside voice on Capy and the `CARRY:` lines).
-- **Every other workflow skill** (`/review`, `/qa`, `/design-review`,
+- **Every other workflow skill** (`/review`, `/design-review`,
   `/spec`, `/land-and-deploy` and the rest) gets the session rules above (no
   prompts, approvals stay pending, nothing published), but has no step that
   writes a run directory or prints the line, so a parent should not wait for
   either. `/eval-plan` asks for a `gate_pending` line at its spend gate, but no
   helper writes its `gate.json` yet (`gstack-gate` renders and parses a gate
   list; it does not create one). Read each skill's own record instead:
-  the review-log rows (`gstack-review-read`) for `/review` and the
-  `qa-report-*.md` file for `/qa`. For `/canary` and `/land-and-deploy`, the
+  the review-log rows (`gstack-review-read`) for `/review`. For `/canary` and `/land-and-deploy`, the
   one line a controller can read is the one each prints as it finishes:
   `SKILL_END: recorded outcome=<outcome> duration_s=<seconds>`, from
   `gstack-skill-end`. Match the `SKILL_END:` prefix rather than the last line,

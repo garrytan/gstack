@@ -74,7 +74,7 @@ If you want to prototype and test a fix locally against your own project first:
    ln -sfn /path/to/your/gstack-fork .claude/skills/gstack
    cd .claude/skills/gstack && bun install && bun run build && ./setup
    ```
-   Setup creates per-skill directories with SKILL.md symlinks inside (`qa/SKILL.md -> gstack/qa/SKILL.md`),
+   Setup creates per-skill directories with SKILL.md symlinks inside (`review/SKILL.md -> gstack/review/SKILL.md`),
    links each skill's runtime assets alongside (sections/, templates, checklists — everything except
    SKILL.md, tests, build output, and `.tmpl` sources), and asks your prefix preference.
    Pass `--no-prefix` to skip the prompt and use short names.
@@ -657,7 +657,7 @@ Supply-chain gates run alongside it:
 
 Every workflow pins its third-party actions to commit SHAs (`test/workflow-action-pins.test.ts`). The PR template (`.github/PULL_REQUEST_TEMPLATE.md`) asks for evidence — tests run, eval output — not promises.
 
-Tests run against the browse binary directly — they don't require dev mode. Anything that needs Aside itself (`test/skill-e2e-aside.test.ts`, the Aside qa/design cases, the live render in `test/aside-render.test.ts`) runs only on a Mac with the Aside app open and self-skips elsewhere; make-pdf's render gates and the `/diagram` E2E run on whichever engine resolves, so CI runs them on the browse binary it builds with `bun run build:gates`.
+Tests run against the browse binary directly — they don't require dev mode. Anything that needs Aside itself (`test/skill-e2e-aside.test.ts`, the Aside design cases, the live render in `test/aside-render.test.ts`) runs only on a Mac with the Aside app open and self-skips elsewhere; make-pdf's render gates and the `/diagram` E2E run on whichever engine resolves, so CI runs them on the browse binary it builds with `bun run build:gates`.
 
 ## Editing SKILL.md files
 
@@ -886,20 +886,20 @@ ln -sfn /path/to/your/gstack-checkout .claude/skills/gstack
 ### Step 2: Run setup to create per-skill symlinks
 
 The `gstack` symlink alone isn't enough. Claude Code discovers skills through
-individual top-level directories (`qa/SKILL.md`, `ship/SKILL.md`, etc.), not through
+individual top-level directories (`review/SKILL.md`, `ship/SKILL.md`, etc.), not through
 the `gstack/` directory itself. Run `./setup` to create them:
 
 ```bash
 cd .claude/skills/gstack && bun install && bun run build && ./setup
 ```
 
-Setup will ask whether you want short names (`/qa`) or namespaced (`/gstack-qa`).
+Setup will ask whether you want short names (`/review`) or namespaced (`/gstack-review`).
 Your choice is saved to `~/.gstack/config.yaml` and remembered for future runs.
 To skip the prompt, pass `--no-prefix` (short names) or `--prefix` (namespaced).
 
 ### Step 3: Develop
 
-Edit a template, run `bun run gen:skill-docs`, and the next `/review` or `/qa`
+Edit a template, run `bun run gen:skill-docs`, and the next `/review`
 call picks it up immediately. No restart needed.
 
 ### Going back to the stable global install
@@ -910,7 +910,7 @@ Remove the project-local symlink. Claude Code falls back to `~/.claude/skills/gs
 rm .claude/skills/gstack
 ```
 
-The per-skill directories (`qa/`, `ship/`, etc.) contain SKILL.md symlinks that point
+The per-skill directories (`review/`, `ship/`, etc.) contain SKILL.md symlinks that point
 to `gstack/...`, so they'll resolve to the global install automatically.
 
 ### Switching prefix mode
@@ -918,13 +918,13 @@ to `gstack/...`, so they'll resolve to the global install automatically.
 If you installed gstack with one prefix setting and want to switch:
 
 ```bash
-cd .claude/skills/gstack && ./setup --no-prefix   # switch to /qa, /gstack-ship
-cd .claude/skills/gstack && ./setup --prefix       # switch to /gstack-qa, /gstack-ship
+cd .claude/skills/gstack && ./setup --no-prefix   # switch to /review, /gstack-ship
+cd .claude/skills/gstack && ./setup --prefix       # switch to /gstack-review, /gstack-ship
 ```
 
 Setup cleans up the old symlinks automatically. No manual cleanup needed. Only
 entries gstack created are removed: a skill of your own that shares a name (a
-hand-written `qa/`, say) is left in place and named in setup's final summary.
+hand-written `review/`, say) is left in place and named in setup's final summary.
 
 ### Alternative: point your global install at a branch
 

@@ -9,7 +9,6 @@
         "*/SKILL.md",
         "*/sections/*.md",
         "review/design-checklist.md",
-        "qa/templates/functional-report-template.md",
         "openclaw/gstack-*-CLAUDE.md",
         "lib/dom-dump.js",
         "gstack/llms.txt",

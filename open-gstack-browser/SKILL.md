@@ -299,7 +299,7 @@ Tell the user:
 > You're all set! Here's what you can do with the connected Chrome:
 >
 > **Watch Claude work in real time:**
-> - Run any gstack skill (`/qa`, `/design-review`, `/benchmark`) and watch
+> - Run any gstack skill (`/browse`, `/design-review`, `/benchmark`) and watch
 >   every action happen in the visible Chrome window + Side Panel feed
 > - No cookie import needed — the Playwright browser shares its own session
 >
@@ -314,7 +314,7 @@ Tell the user:
 > - `$B disconnect` — close headed Chrome and return to headless mode
 >
 > **What skills look like in headed mode:**
-> - `/qa` runs its full test suite in the visible browser — you see every page
+> - `/design-review` works in the visible browser — you see every page
 >   load, every click, every assertion
 > - `/design-review` takes screenshots in the real browser — same pixels you see
 > - `/benchmark` measures performance in the headed browser

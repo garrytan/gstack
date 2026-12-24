@@ -119,7 +119,7 @@ export function resolveSkillPacks(input: {
     for (const sub of def.includes_packs ?? []) expandPack(sub, stack);
   };
 
-  // Core pack is always included so `--pack design` adds design on top of Core-10.
+  // Core pack is always included so `--pack design` adds design on top of core.
   expandPack(registry.default_pack);
   for (const name of resolvedPacks) expandPack(name);
 
