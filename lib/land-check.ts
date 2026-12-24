@@ -10,7 +10,6 @@ import { isAuthoritativeForChannel } from './lab-provenance';
 import { holdId } from './owner-hold';
 import { CannotCheck, listFindings, namesSomeone, readEntries, type Close, type Entry, type Listed, type Look } from './pr-findings';
 import { scan } from './redact-engine';
-import { RELEASE_BRANCH } from './release-stamp';
 import { isTypedStop } from './review-stop-policy';
 import { receiptRuns } from './ship-receipt';
 import { ciAtHead, loadBasePolicy, type QueueContext } from './ship-queue';
@@ -18,13 +17,14 @@ import { ciAtHead, loadBasePolicy, type QueueContext } from './ship-queue';
 export interface Answer { ok: boolean; lines: string[]; reason?: string; fix?: string; unread?: true }
 export interface LandCheck extends Answer { pr: string; commit: string }
 
-const TESTS = /(?:^|\/)(?:tests?|spec|__tests__|e2e|fixtures)\/|\.(?:test|spec)\.[^/]+$/i;
-const PROSE = /^(?:docs|changelog\.d)\/|(?:^|\/)(?:README|CHANGELOG|LICENSE)[^/]*$/i;
+const TESTS = /(?:^|\/)(?:tests?|__tests__|e2e|fixtures)\/|(?:\.(?:test|spec)|_(?:test|spec))\.[^/]+$|(?:^|\/)test_[^/]+\.py$/i;
+const PROSE = /^(?:docs|changelog\.d)\/.*\.(?:md|mdx|txt|rst)$|(?:^|\/)(?:README|CHANGELOG|LICENSE)(?:\.(?:md|mdx|txt|rst))?$/i;
 /** Tests and documents can't lose anything, so a change to them alone needs no new look. */
 const harmless = (file: string) => TESTS.test(file) || PROSE.test(file);
 /** SQL that deletes stored data. The author's own line in the description covers every other kind of harm. */
 const DELETES = /\b(?:delete\s+from|drop\s+(?:table|column|database|schema)|truncate\s+(?:table\s+)?["'`\w])/i;
-const DELETES_PICKAXE = '[Dd][Ee][Ll][Ee][Tt][Ee][[:space:]]+[Ff][Rr][Oo][Mm]|[Dd][Rr][Oo][Pp][[:space:]]+([Tt][Aa][Bb][Ll][Ee]|[Cc][Oo][Ll][Uu][Mm][Nn]|[Dd][Aa][Tt][Aa][Bb][Aa][Ss][Ee]|[Ss][Cc][Hh][Ee][Mm][Aa])|[Tt][Rr][Uu][Nn][Cc][Aa][Tt][Ee]';
+/** Its first words, to read only the files that may hold one: the statement itself can run over several lines. */
+const DELETES_PICKAXE = '[Dd][Ee][Ll][Ee][Tt][Ee]|[Dd][Rr][Oo][Pp]|[Tt][Rr][Uu][Nn][Cc][Aa][Tt][Ee]';
 
 /** Reads commits from this checkout, fetching what a checkout with only the newest commit doesn't hold. */
 export class Commits {
@@ -64,15 +64,15 @@ export class Commits {
     return r.ok ? r.out : null;
   }
   names = (from: string, to: string): string[] => this.diff(from, to, '--name-only').split('\n').filter(Boolean);
-  /** The lines a file adds and removes against the base, without their numbers: the same change reads the same after the base moved. */
-  own(sha: string, file: string, base = this.base(sha)): string {
-    return this.diff(base, sha, '-U0', '--', file).split('\n').filter(l => /^(?:[-+]|old mode|new mode|deleted|new file)/.test(l)).join('\n');
+  /** The lines a file adds and removes against the base, without their numbers: the same change reads the same after the base moved. `around` keeps the lines next to them, so a line moved somewhere else reads differently. */
+  own(sha: string, file: string, base = this.base(sha), around = false): string {
+    return this.diff(base, sha, around ? '-U3' : '-U0', '--', file).split('\n').flatMap(l => (/^(?:[-+]|old mode|new mode|deleted|new file)/.test(l) || (around && l.startsWith(' ')) ? [l] : around && l.startsWith('@@') ? [l.replace(/^@@[^@]*@@/, '@@')] : [])).join('\n');
   }
   /** Files where the pull request's own change differs between two commits; tests and documents only when asked. `read` is where the change left its base when `from` was read: a pull request moved to another base carries more than its reader saw. */
   changedSince(from: string, to: string, everything = false, read?: string): string[] {
     const files = from === to ? [] : this.names(from, to), base = this.base(to);
     if (read && read !== base) { const mine = new Set(this.names(base, to)); files.push(...this.names(read, base).filter(f => mine.has(f))); }
-    return [...new Set(files)].filter(f => (everything || !harmless(f)) && this.own(from, f, read) !== this.own(to, f));
+    return [...new Set(files)].filter(f => (everything || !harmless(f)) && this.own(from, f, read, true) !== this.own(to, f, base, true));
   }
 }
 
@@ -95,6 +95,7 @@ interface Settled { file: string; /** null: the whole file. */ span: Span | null
 function settledCode(c: Commits, l: Listed, close: Close): { changed: boolean; code: Settled[] } {
   const { file, line } = l.finding;
   const edits = file ? hunks(c, l.commit, close.commit, file) : [];
+  const mine = file && edits.length ? c.own(l.commit, file) !== c.own(close.commit, file) : false;
   const code: Settled[] = [];
   if (file && line) {
     const at: Span = [line - 1, line];
@@ -102,25 +103,28 @@ function settledCode(c: Commits, l: Listed, close: Close): { changed: boolean; c
     const moved = edits.filter(h => h.was[1] <= at[0]).reduce((n, h) => n + (h.now[1] - h.now[0]) - (h.was[1] - h.was[0]), 0);
     code.push(...(own.length ? own.map(h => ({ file, span: h.now })) : [{ file, span: [at[0] + moved, at[1] + moved] as Span }]));
   }
-  if (close.how === 'answered') return { changed: edits.length > 0, code: code.length || !file ? code : [{ file, span: null }] };
-  if (file && edits.length) return { changed: true, code: [...code, ...edits.map(h => ({ file, span: h.now }))] };
-  const elsewhere = l.commit === close.commit ? [] : c.changedSince(l.commit, close.commit);
-  return { changed: elsewhere.length > 0, code: [...code, ...elsewhere.flatMap(f => hunks(c, l.commit, close.commit, f).map(h => ({ file: f, span: h.now })))] };
+  if (close.how === 'answered') return { changed: mine, code: code.length || !file ? code : [{ file, span: null }] };
+  if (mine) code.push(...edits.map(h => ({ file: file!, span: h.now })));
+  // Harm that can't be undone keeps every file the fix touched: taking back a check in a helper opens it again too.
+  const elsewhere = l.commit === close.commit || (mine && l.finding.undo) ? [] : c.changedSince(l.commit, close.commit).filter(f => !mine || f !== file);
+  return { changed: mine || elsewhere.length > 0, code: [...code, ...elsewhere.flatMap(f => hunks(c, l.commit, close.commit, f).map(h => ({ file: f, span: h.now })))] };
 }
 
 /** Why a closing doesn't close its finding at `pin`, or null when it does. */
 export function closingProblem(c: Commits, l: Listed, close: Close, pin: string, author: string): string | null {
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-  const second = close.reader || (namesSomeone(close.confirmed) && !same(close.confirmed, close.by) && !same(close.confirmed, author)) || (!!close.accepted && namesSomeone(close.accepted.by));
+  const second = (close.reader && namesSomeone(close.by) && !same(close.by, author)) || (namesSomeone(close.confirmed) && !same(close.confirmed, close.by) && !same(close.confirmed, author)) || (!!close.accepted && namesSomeone(close.accepted.by));
   if (close.how === 'answered' && !close.reason && !second) return 'the answer gives no reason';
   const { changed, code } = settledCode(c, l, close);
   if (close.how === 'fixed' && !changed && !second) return `it's marked fixed at ${close.commit.slice(0, 12)}, but the code is the same as when it was reported`;
   if (!l.finding.undo && !second) {
     if (!close.test) return `its harm can't be undone and ${close.by} closed it alone: it needs a test that failed before the fix and passes after it, someone else's confirmation, or the owner accepting it`;
     const { file, name } = close.test;
+    if (close.how !== 'fixed' || !changed) return 'a test speaks for a fix: name the commit that changed the code with --fixed';
+    if (!TESTS.test(file)) return `${file} doesn't look like a test file`;
     const now = c.fileAt(pin, file);
     if (!name || !now?.includes(name)) return `the test it names (${file}: ${name}) isn't in the code at ${pin.slice(0, 12)}`;
-    if (now === c.fileAt(l.commit, file)) return `the test it names (${file}) was already there when the finding was reported, so it doesn't fail with the bug`;
+    if (now === c.fileAt(l.commit, file)) return `the test it names (${file}) was already there, unchanged, when the finding was reported, so it doesn't fail with the bug; if it did, have someone else confirm the fix`;
   }
   for (const { file, span } of code) {
     if (hunks(c, close.commit, pin, file).some(h => span === null || reaches(h.was, span))) return `${file} changed again where it was closed at ${close.commit.slice(0, 12)}`;
@@ -138,12 +142,12 @@ export function undoStatement(body: string): { harm?: string; undo?: string; loo
     if (harm && !/^(?:none|nothing|no)\b\W*$/i.test(harm)) out.harm ??= harm;
     out.undo ??= said(/^(?:not reviewed:\s*)?(?:(?:this|it|the|that)(?: change| pull request)? )?can be undone\s*(?:by\b|:)(.*)$/i.exec(line)?.[1]) ?? said(/^how to undo(?: it)?\s*:(.*)$/i.exec(line)?.[1]);
     const look = /^second look\s*:\s*(.+?)[\s,(]+(?:at|on|read)\s+`?([0-9a-f]{7,64})\b/i.exec(line);
-    if (look && namesSomeone(look[1])) out.looks.push({ by: look[1]!.trim(), commit: look[2]! });
+    if (look && namesSomeone(look[1])) out.looks.push({ by: look[1]!.trim(), commit: look[2]!.toLowerCase() });
   }
   return out;
 }
 
-export interface PullRequest { state: string; headRefOid: string; headRefName: string; baseRefName?: string; body: string; author?: { login?: string }; latestReviews?: Array<{ state?: string; authorAssociation?: string; author?: { login?: string } }> }
+export interface PullRequest { state: string; headRefOid: string; headRefName: string; baseRefName?: string; isCrossRepository?: boolean; body: string; author?: { login?: string }; latestReviews?: Array<{ state?: string; authorAssociation?: string; author?: { login?: string } }> }
 
 /** Holds and rejected approvals: the ones on the pull request, the owner's stops an older gstack recorded, and requested changes. */
 function openHolds(ctx: QueueContext, pr: string, info: PullRequest, entries: readonly Entry[]): string[] {
@@ -167,17 +171,20 @@ function covering(c: Commits, looks: readonly Look[], pin: string, seen: Readonl
 
 function secondLook(ctx: QueueContext, c: Commits, info: PullRequest, entries: readonly Entry[], pin: string): Answer {
   const said = undoStatement(info.body);
+  // Whoever opens a pull request from a fork can't push here, so their word can ask for a look and never stand in for one.
+  if (info.isCrossRepository) { said.undo = undefined; said.looks = []; }
   const base = c.base(pin);
   const deleting = said.harm || said.undo ? [] : c.diff(base, pin, '--name-only', `-G${DELETES_PICKAXE}`).split('\n')
-    .filter(f => f && !harmless(f) && !/\.(?:md|mdx|txt|rst)$/i.test(f) && c.own(pin, f).split('\n').some(l => l.startsWith('+') && DELETES.test(l)));
+    .filter(f => f && !harmless(f) && !/\.(?:md|mdx|txt|rst)$/i.test(f) && DELETES.test(c.own(pin, f).split('\n').filter(l => l.startsWith('+')).map(l => l.slice(1)).join('\n')));
   const looks = entries.filter((e): e is Look => e.k === 'look');
   const read = looks.length > 0;
   if (!said.harm && (said.undo || (!deleting.length && !read))) {
     return { ok: true, lines: [said.undo ? `second look: not needed, can be undone by ${said.undo}` : 'second look: not asked for; the description doesn\'t say whether this can be undone'] };
   }
   const why = said.harm ? `can't be undone: ${said.harm}` : deleting.length ? `it deletes stored data (${deleting.slice(0, 3).join(', ')}) and the description doesn't say how to undo that` : 'a reader was asked for one';
-  const finished = looks.filter(l => l.finished && namesSomeone(l.by) && l.by.toLowerCase() !== (info.author?.login ?? '').toLowerCase());
-  for (const s of said.looks) {
+  const author = (info.author?.login ?? '').toLowerCase();
+  const finished = looks.filter(l => l.finished && namesSomeone(l.by) && l.by.toLowerCase() !== author);
+  for (const s of said.looks.filter(s => s.by.replace(/^@/, '').toLowerCase() !== author)) {
     let commit = pin.startsWith(s.commit) ? pin : s.commit;
     if (commit.length < 40) { const r = ctx.gh(['api', `repos/{owner}/{repo}/commits/${commit}`]); try { commit = r.ok ? String(JSON.parse(r.out).sha) : ''; } catch { commit = ''; } }
     if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new CannotCheck(`cannot find commit ${s.commit}, which the description says ${s.by} read`);
@@ -204,7 +211,7 @@ export function openFindings(c: Commits, entries: readonly Entry[], pin: string,
 export const placeOf = (l: Listed) => (l.finding.file ? `${l.finding.file}${l.finding.line ? `:${l.finding.line}` : ''}` : 'no file');
 
 export function readPullRequest(ctx: QueueContext, pr: string): PullRequest {
-  const r = ctx.gh(['pr', 'view', pr, '--json', 'state,headRefOid,headRefName,baseRefName,body,author,latestReviews']);
+  const r = ctx.gh(['pr', 'view', pr, '--json', 'state,headRefOid,headRefName,baseRefName,isCrossRepository,body,author,latestReviews']);
   let info: PullRequest | null = null;
   try { info = r.ok ? JSON.parse(r.out) : null; } catch {}
   if (!info?.headRefOid || typeof info.body !== 'string' || !info.headRefName) throw new CannotCheck(`cannot read #${pr} (${(r.err || r.out).trim().slice(0, 160) || 'no answer'})`);
@@ -226,8 +233,7 @@ export function openQuestions(ctx: QueueContext, pr: string, pin: string, read?:
     const keys = leaked.findings.filter(f => f.severity === 'HIGH');
     const holds = openHolds(ctx, pr, info, entries);
     const open = openFindings(c, entries, pin, info.author?.login ?? '');
-    const look = RELEASE_BRANCH.test(info.headRefName) || info.headRefName.startsWith('wave/')
-      ? { ok: true, lines: ['second look: asked of each pull request this one carries'] } : secondLook(ctx, c, info, entries, pin);
+    const look = secondLook(ctx, c, info, entries, pin);
     const lines = [
       ...holds.map(h => `held: ${h}`),
       ...keys.map(f => `description: line ${f.line} looks like a key or password (${f.description})`),
@@ -250,13 +256,13 @@ export function landRefusal(ctx: QueueContext, pr: string, pin: string): QueueFa
 }
 
 /** All three questions for one pull request at one exact commit. */
-export function landCheck(ctx: QueueContext, pr: string, commit: string): LandCheck {
+export function landCheck(ctx: QueueContext, pr: string, commit: string, o: { testsChecked?: boolean } = {}): LandCheck {
   const at = { pr, commit };
   try {
     const info = readPullRequest(ctx, pr);
     if (info.state !== 'OPEN') return { ...at, ok: false, lines: [], reason: `#${pr} is ${info.state.toLowerCase()}` };
     if (info.headRefOid !== commit) return { ...at, ok: false, lines: [], reason: `#${pr} is at ${info.headRefOid.slice(0, 12)} now, not at ${commit.slice(0, 12)}` };
-    const tests = testsPassed(info.baseRefName ? { ...ctx, base: info.baseRefName } : ctx, commit);
+    const tests = o.testsChecked ? { ok: true, lines: ['tests: not asked here, the caller checks CI itself'] } as Answer : testsPassed({ ...ctx, base: info.baseRefName ?? ctx.base }, commit);
     const rest = openQuestions(ctx, pr, commit, info);
     const no = tests.ok ? rest : tests;
     return { ...at, ok: tests.ok && rest.ok, lines: [...tests.lines, ...rest.lines], ...(no.reason ? { reason: [tests.reason, rest.reason].filter(Boolean).join('; ') } : {}), ...(no.fix ? { fix: no.fix } : {}) };
@@ -265,9 +271,12 @@ export function landCheck(ctx: QueueContext, pr: string, commit: string): LandCh
 
 function testsPassed(ctx: QueueContext, commit: string): Answer {
   const ci = ciAtHead(ctx, commit);
+  const from = ctx.remote ?? 'origin', depth = git(ctx.repoRoot, ['rev-parse', '--is-shallow-repository']).out === 'false' ? [] : ['--depth=1'];
+  git(ctx.repoRoot, ['fetch', '-q', '--no-tags', ...depth, from, `+refs/heads/${ctx.base}:refs/remotes/${from}/${ctx.base}`]);
   const loaded = loadBasePolicy(ctx);
+  if ('message' in loaded) throw new CannotCheck(`cannot read which checks ${ctx.base} requires (${loaded.message})`);
   const passed = new Set([...ci.checks.filter(k => k.conclusion === 'success').map(k => k.name), ...ci.contexts.filter(k => k.state === 'success').map(k => k.name)]);
-  const missing = 'message' in loaded ? [] : (loaded.policy.changelog_fragments?.required_checks ?? []).filter(n => !passed.has(n));
-  const problem = ci.none ? `no test ran on ${commit.slice(0, 12)} where GitHub shows it` : !ci.green ? `the checks are ${ci.line}` : missing.length ? `required check(s) ${missing.join(', ')} did not pass at ${commit.slice(0, 12)}` : null;
+  const missing = (loaded.policy.changelog_fragments?.required_checks ?? []).filter(n => !passed.has(n));
+  const problem = ci.none ? `no test ran on ${commit.slice(0, 12)} where GitHub shows it` : !ci.green ? `the checks are ${ci.line}` : !passed.size ? `no test passed on ${commit.slice(0, 12)}, every one was skipped` : missing.length ? `required check(s) ${missing.join(', ')} did not pass at ${commit.slice(0, 12)}` : null;
   return problem ? { ok: false, lines: [`tests: no, ${problem}`], reason: problem, fix: ci.none ? 'run the project\'s tests on this commit in CI' : 'wait for the checks, or fix the red one and push' } : { ok: true, lines: [`tests: ${ci.line}`] };
 }

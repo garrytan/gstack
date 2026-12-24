@@ -13,7 +13,7 @@ import { undoStatement } from '../lib/land-check';
 import { BASE_POLICY, cleanup, makeFixtureRepo, type FixtureRepo } from './helpers/restamp-fixture';
 import { runScriptSync } from '../lib/script-invocation';
 
-const POLICY = { ...BASE_POLICY, release_tool: null, release_outputs: [], changelog_fragments: { dir: 'changelog.d', required_checks: ['free-tests'] } };
+const POLICY = { ...BASE_POLICY, min_gstack_version: '1.91.336.0', release_tool: null, release_outputs: [], changelog_fragments: { dir: 'changelog.d', required_checks: ['free-tests'] } };
 const BIN = path.join(import.meta.dir, '..', 'bin', 'gstack-land-check');
 const DELETE = "export const purge = (db) => db.run('DELETE FROM messages WHERE old = 1');\n";
 const repos: FixtureRepo[] = [];
@@ -26,9 +26,9 @@ const g=(...x)=>execFileSync('git',['--git-dir',O,...x],{encoding:'utf8',timeout
 const out=v=>{console.log(typeof v==='string'?v:JSON.stringify(v));process.exit(0)};
 const no=m=>{console.error(m);process.exit(1)};
 if(d.offline)no('error connecting to api.github.com');
-if(a[0]==='repo'&&a[1]==='view')out(a.includes('nameWithOwner,url')?{nameWithOwner:'o/r',url:'https://github.com/o/r'}:d.visibility);
+if(a[0]==='repo'&&a[1]==='view')out(d.visibility);
 if(a[1]==='repos/{owner}/{repo}/contents/.gstack/land-check.json?ref=main'){if(d.trust===undefined)no('HTTP 404: Not Found');out({content:Buffer.from(d.trust).toString('base64')})}
-if(a[0]==='pr'&&a[1]==='view')out({state:'OPEN',headRefName:d.branch,headRefOid:g('rev-parse','refs/heads/'+d.branch),baseRefName:d.base??'main',body:d.body,author:{login:'writer'},latestReviews:d.reviews});
+if(a[0]==='pr'&&a[1]==='view')out({state:'OPEN',headRefName:d.branch,headRefOid:g('rev-parse','refs/heads/'+d.branch),baseRefName:d.base??'main',isCrossRepository:!!d.fork,url:'https://github.com/o/r/pull/1',body:d.body,author:{login:'writer'},latestReviews:d.reviews});
 if(a[0]!=='api')no('gh shim: unsupported '+a.join(' '));
 const p=a.find(x=>x.startsWith('repos/'));let m;
 if(/\\/issues\\/1\\/comments/.test(p)){
@@ -131,6 +131,30 @@ describe('did the tests pass on this commit', () => {
     expect(fx.check(fx.head).out).toContain('couldn\'t check');
   });
 
+  test('checks that were all skipped are no pass, and a base whose rules can\'t be read is a no', () => {
+    const fx = setup({ base: { '.gstack/ship-policy.json': JSON.stringify({ ...POLICY, changelog_fragments: null }) } });
+    expect(fx.check(fx.head).yes).toBe(true);
+    fx.set({ check: 'skipped' });
+    expect(fx.check(fx.head).out).toContain('every one was skipped');
+    fx.set({ check: 'success' });
+    fx.push({ '.gstack/ship-policy.json': '{' }, true);
+    expect(fx.check(fx.head).out).toContain('couldn\'t check: cannot read which checks main requires');
+  });
+
+  test('a checkout of one branch still learns which checks the base requires', () => {
+    const fx = setup({ base: { '.gstack/ship-policy.json': JSON.stringify({ ...POLICY, changelog_fragments: { dir: 'changelog.d', required_checks: ['another-check'] } }) } });
+    expect(fx.check(fx.head, { cwd: fx.shallow() }).out).toContain('required check(s) another-check did not pass');
+  });
+
+  test('a caller that asks CI itself still gets the other two answers', () => {
+    const fx = setup();
+    fx.set({ check: 'failure' });
+    const ask = () => fx.run(['--pr', '1', '--sha', fx.head, '--tests-checked']);
+    expect(ask().status).toBe(0);
+    fx.reply(fx.head, serious('undoable'));
+    expect(ask().status).toBe(1);
+  });
+
   test('a yes speaks for one commit: a push makes the old one a no', () => {
     const fx = setup();
     const next = fx.push({ 'src/a.ts': FIXED });
@@ -221,6 +245,39 @@ describe('a change that can\'t be undone got its second look', () => {
     for (const by of ['<who>', 'red team', 'reviewer', 'someone']) expect(fx.run(['record', '--pr', '1', '--sha', fx.head, '--by', by, '--from', path.join(fx.repo.root, 'r.md')]).status).toBe(2);
     fx.reply(fx.head, CLEAN, 'writer');
     expect(fx.check(fx.head).yes).toBe(false);
+  });
+
+  test('moving a line somewhere else in the file needs a new look', () => {
+    const src = (inside: boolean) => `export function purge(db, ok) {\n  audit('one');\n  audit('two');\n  audit('three');\n  if (ok) {\n    check(ok);\n${inside ? '    db.wipe();\n' : ''}  }\n  audit('four');\n  audit('five');\n  audit('six');\n${inside ? '' : '    db.wipe();\n'}}\n`;
+    const fx = setup({ body: HARM, files: { 'src/purge.ts': src(true) }, base: { 'src/purge.ts': src(true).replace('    db.wipe();\n', '') } });
+    fx.reply(fx.head, CLEAN);
+    expect(fx.check(fx.head).yes).toBe(true);
+    expect(fx.check(fx.push({ 'src/purge.ts': src(false) })).yes).toBe(false);
+  });
+
+  test('a release or a wave branch, a fork and a description that names the author get no pass', () => {
+    for (const branch of ['release/1.2.3', 'wave/ab12']) {
+      const fx = setup({ body: HARM });
+      fx.set({ branch });
+      fx.push({ 'src/b.ts': 'x\n' });
+      expect(fx.check(fx.repo.git('rev-parse', 'HEAD')).yes).toBe(false);
+    }
+    const named = (who: string) => { const fx = setup({ body: HARM }); fx.set({ body: `${HARM}Second look: ${who} at ${fx.head}\n` }); return fx; };
+    const own = named('@writer'), other = named('Sam Reader');
+    expect(own.check(own.head).yes).toBe(false);
+    expect(other.check(other.head).yes).toBe(true);
+    other.set({ fork: true });
+    expect(other.check(other.head).yes).toBe(false);
+    const fork = setup({ body: 'This can be undone by a revert.\n', files: { 'src/purge.ts': DELETE } });
+    fork.set({ fork: true });
+    expect(fork.check(fork.head).yes).toBe(false);
+  });
+
+  test('a deletion written over two lines, or in code whose name only sounds like a document, is seen', () => {
+    for (const files of [{ 'db/1.sql': 'DELETE\nFROM messages;\n' }, { 'lib/changelog-store.ts': DELETE }, { 'docs/clean.sh': 'psql -c "DROP TABLE messages"\n' }] as Record<string, string>[]) {
+      const fx = setup({ files });
+      expect(fx.check(fx.head).yes, Object.keys(files)[0]).toBe(false);
+    }
   });
 
   test('no look is needed when the change says how it can be undone, or deletes only in tests or documents', () => {
@@ -463,6 +520,29 @@ describe('closing a finding whose harm can\'t be undone', () => {
     expect(yes()).toBe(true);
   });
 
+  test('the author can\'t stand in for the second person: not as a reader, and not with a test that proves nothing', () => {
+    const fx = setup({ body: HARM });
+    const [id] = fx.reply(fx.head, serious('permanent'));
+    fx.reply(fx.head, `CLOSED | ${id} | fine\n\nEND | serious: 0\n`, 'writer');
+    expect(fx.check(fx.head).out).toContain('the code is the same as when it was reported');
+    const fixed = fx.push({ 'src/a.ts': FIXED, 'README.md': 'keeps every row\n', 'test/a.test.ts': "test('keeps every row', () => {});\n" });
+    const proof = (file: string) => ['--test', file, '--test-name', 'keeps every row', '--failed-at', fx.head];
+    expect(close(fx, id!, '--answer', 'ok', ...proof('test/a.test.ts')).status).toBe(1);
+    expect(close(fx, id!, '--fixed', fixed, ...proof('README.md')).status).toBe(1);
+    expect(close(fx, id!, '--fixed', fixed, ...proof('test/a.test.ts')).status).toBe(0);
+  });
+
+  test('taking back the part of a fix that is in another file opens it again', () => {
+    const fx = setup({ body: HARM, files: { 'src/a.ts': 'one\ntwo\nthree\nfour\nfive\nsix\n', 'src/helper.ts': 'export const keep = false;\n' } });
+    const [id] = fx.reply(fx.head, serious('permanent'));
+    const fixed = fx.push({ 'src/a.ts': FIXED, 'src/helper.ts': 'export const keep = true;\n' });
+    fx.reply(fixed, `CLOSED | ${id} | the helper keeps them\n\nEND | serious: 0\n`);
+    expect(fx.check(fixed).yes).toBe(true);
+    const back = fx.push({ 'src/helper.ts': 'export const keep = false;\n' });
+    fx.reply(back, CLEAN);
+    expect(fx.check(back).out).toContain('src/helper.ts changed again');
+  });
+
   test('a later clean review alone closes nothing, and a reader who says it\'s still open undoes a closing', () => {
     const fx = setup({ body: HARM });
     const [id] = fx.reply(fx.head, serious('permanent'));
@@ -500,6 +580,15 @@ describe('what is written on the pull request', () => {
     fx.set({ visibility: 'PRIVATE', comments: [] });
     fx.reply(fx.head, serious('permanent', 'src/a.ts:3', 'anyone can read the inbox'));
     expect(JSON.stringify(fx.read().comments)).toContain('inbox');
+  });
+
+  test('an answer stays off a public pull request, and a path on this machine doesn\'t lose the look', () => {
+    const fx = setup({ visibility: 'PUBLIC' });
+    const [id] = fx.reply(fx.head, serious('undoable'));
+    expect(close(fx, id!, '--answer', 'Acme asked for it').status).toBe(0);
+    expect(JSON.stringify(fx.read().comments)).not.toContain('Acme');
+    const priv = setup();
+    expect(priv.reply(priv.head, serious('undoable', 'src/a.ts:3', 'reads /home/someone/notes.txt'))).toHaveLength(1);
   });
 
   test('an account that can\'t push is told its entry doesn\'t count', () => {

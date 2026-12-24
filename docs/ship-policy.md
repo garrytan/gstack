@@ -1425,9 +1425,11 @@ the owner. It writes the comment to a file and prints a `HOST_PUBLISH:` line; po
 file's exact text with Capy's own comment tool, then ask the check.
 
 `gstack-ship-queue ready`, `verify --pin`, `land` and the merge train ask the second
-and third question again right before they act, beside their own CI check. The second
-look isn't asked of a release branch or a wave branch: each pull request in it was
-asked already.
+and third question again right before they act, beside their own CI check. A release or a
+wave is asked like any other pull request: a wave that carries a deletion needs somebody
+to read the merged result. For a pull request from a fork, the description can ask for a
+second look and can't stand in for one; record the look, or say so yourself in a comment
+with `gstack-land-check record`.
 
 Older gstack versions kept receipts, review rounds and review logs. None of them
 blocks a merge any more, except a hold the owner typed. A finding an older gstack left

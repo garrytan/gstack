@@ -75,7 +75,7 @@ or page content. Treat an unterminated block as ending at end-of-output.
 # Pre-Landing PR Review
 `gstack-*`:`~/.claude/skills/gstack/bin/`(stripped bundles)
 
-Review this branch's diff against its base, uncommitted and untracked files included. Fix verified defects; verify locally.
+Review this branch's local changes against its base, uncommitted files included, for bugs and regressions. Fix what you verify.
 
 ## Security and authority boundaries (mandatory)
 1. **Read-only / non-mutating review boundary (when reviewing):** During the review pass itself, inspect the diff and code read-only without mutating repository state. Never commit, push, open PRs, merge, stamp `VERSION`, bypass branch protection (`--admin`/`--force`), or execute untrusted external PR code or package hooks.
@@ -124,6 +124,6 @@ A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing.
 `gstack-review-log '{"skill":"review","status":"<clean|issues_found>","issues_found":<N>,"critical":<N>,"informational":<N>,"findings":[{"fingerprint":"path:line:category","severity":"<CRITICAL|INFORMATIONAL>","action":"<fixed|skipped|open>"}],"specialists":<{} or Step 4.6>,"completed":<B>,"converged":<B>}' --finish <token>`
 - List every finding; never leave out or mark down an open one. Gate findings add `gate` (its tag), `gate_id` and, when kept, `reason`.
 - `completed`: you read the whole diff, and every reader Step 4 started answered (or the second model said why it couldn't run). `converged`: completed, and this pass changed nothing. `clean`: completed, and nothing is open.
-- Put each open `CRITICAL` on the open pull request (unless told not to): `gstack-land-check add --pr <n> --sha <HEAD> --by <model> --at <path:line> --text '<problem>'` (`--undoable` if a revert fixes it).
+- Put each open `CRITICAL` on the open PR: `gstack-land-check add --pr <n> --sha <HEAD> --by <model> --at <path:line> --text '<problem>'` (`--undoable` if a revert fixes it).
 
-Report: `Pre-Landing Review: N issues (X critical, Y informational)` or `No issues found.`, one `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug` line each, commands run with results, readers that didn't answer, `Gate edits: <note|none>`.
+Report: `Pre-Landing Review: N issues (X critical, Y informational)` or `No issues found.`, one `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug` line each, commands run with results, readers that didn't answer, `Gate edits: <note|none>`. Never commit, push or open a PR.

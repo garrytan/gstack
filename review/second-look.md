@@ -60,7 +60,8 @@ Fix it, commit, push. Then close each finding by its ID:
 
 - **It can be undone:** `close --pr "$PR" --id <F-...> --by <you> --fixed <commit>`, or `--answer '<why it's no problem>'`.
 - **It can't be undone:** the same, plus one of these:
-  - `--test <file> --test-name '<name>' --failed-at <commit>`: a test that failed before the fix and passes now;
+  - `--test <file> --test-name '<name>' --failed-at <commit>`: a new or changed test that failed before the
+    fix and passes now;
   - `--confirmed-by <someone else>`;
   - `--accepted-by <the owner> --words '<their exact words>'`.
   - Nothing to type when a fresh reader says it's closed (next step).

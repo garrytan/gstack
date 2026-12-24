@@ -24,6 +24,7 @@ import { resolveStateRoot } from '../lib/state-root';
 const HELP = `gstack-land-check — what gstack asks before a merge
 
   --pr <n> --sha <commit>       ask: LAND_CHECK: yes|no pr=<n> commit=<sha>, then one line per question; exit 0 only for yes
+                                --tests-checked leaves out the first question, for a caller that asks CI itself
   brief --pr <n> --sha <commit> --out <file> [--since <commit>] [--attack] [--skip <glob>]...
                                 write what a reader reads: the change (after a fix, only the change since --since), the
                                 findings still open and how to answer; --skip names files and leaves their lines out
@@ -74,9 +75,8 @@ function main(): number {
   if (cmd === 'check') {
     const commit = need('--sha', 'the full commit hash').toLowerCase();
     if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) throw new Usage('--sha needs the full commit hash');
-    git(repoRoot, ['fetch', '-q', 'origin', ctx.base]);
     for (const line of shareHoldsWithPr(repoRoot, pr)) process.stderr.write(`gstack-land-check: ${line}\n`);
-    const r = landCheck(ctx, pr, commit);
+    const r = landCheck(ctx, pr, commit, { testsChecked: args.includes('--tests-checked') });
     say([`LAND_CHECK: ${r.ok ? 'yes' : 'no'} pr=${pr} commit=${commit}`, ...r.lines, ...(r.ok ? [] : [`reason: ${r.reason}`, ...(r.fix ? [`fix: ${r.fix}`] : [])])].join('\n'));
     return r.ok ? 0 : 1;
   }
@@ -106,7 +106,7 @@ function main(): number {
       '## The change', '', shown.length ? commits.diff(from, at, '--irreversible-delete', '--', ...shown) : '(nothing)', '',
     ].join('\n');
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, text);
+    fs.writeFileSync(out, text, { mode: 0o600 });
     say(`BRIEF: ${out} (${text.length} characters, ${shown.length} file(s)${skipped.length ? `, ${skipped.length} named without their lines` : ''}, ${open.length} finding(s) open)`);
     return 0;
   }
@@ -114,7 +114,7 @@ function main(): number {
   if (isLabSession(process.env)) { process.stderr.write(`gstack-land-check ${cmd}: a lab session writes nothing to a real pull request\n`); return 1; }
   const visibility = repoVisibility(repoRoot);
   /** Words that may be public. On a repository gh doesn't report private they stay on this machine, and so does anything that looks like a key. */
-  const mayShow = (text: string | undefined): string | undefined => (text && visibility === 'private' && !scan(text).findings.some(f => f.severity === 'HIGH') ? text : undefined);
+  const mayShow = (text: string | undefined): string | undefined => (text && visibility === 'private' && !publicReceiptLeaks(text).length && !scan(text).findings.some(f => f.severity === 'HIGH') ? text : undefined);
   const inRepo = (f: Finding): Finding => { if (!f.file) return f; const rel = f.file.startsWith(`${repoRoot}/`) ? f.file.slice(repoRoot.length + 1) : f.file; const { file: _, ...rest } = f; return path.isAbsolute(rel) ? { ...rest, text: `${f.file}: ${f.text ?? ''}` } : { ...f, file: rel }; };
   const keep = (findings: Finding[]): Finding[] => findings.map(inRepo).map(f => {
     fs.mkdirSync(path.dirname(words(f.id)), { recursive: true, mode: 0o700 });
@@ -127,11 +127,10 @@ function main(): number {
     if (leaks.length || scan(JSON.stringify(e)).findings.some(f => f.severity === 'HIGH')) throw new Usage(`this would put ${leaks.join(', ') || 'what looks like a key'} on the pull request; say it without that`);
     const body = renderEntry(e, [heading, ...lines].join('\n'));
     if (hostPublishes()) {
-      const r = gh(['repo', 'view', '--json', 'nameWithOwner,url']);
-      let at: { nameWithOwner?: string; url?: string } = {};
-      try { at = JSON.parse(r.out); } catch {}
-      if (!r.ok || !at.nameWithOwner || !at.url) throw new CannotCheck(`cannot read which repository #${pr} is in (${r.err.trim().slice(0, 160)})`);
-      process.stdout.write(handOff({ op: 'pr-comment', target: pr, repo: at.nameWithOwner, host: new URL(at.url).host, parts: [['body', body]] }));
+      const r = gh(['pr', 'view', pr, '--json', 'url']);
+      const at = /"url":\s*"https:\/\/([^/"]+)\/([^"]+)\/pull\/\d+"/.exec(r.out);
+      if (!r.ok || !at) throw new CannotCheck(`cannot read which repository #${pr} is in (${r.err.trim().slice(0, 160)})`);
+      process.stdout.write(handOff({ op: 'pr-comment', target: pr, repo: at[2]!, host: at[1]!, parts: [['body', body]] }));
       if (!trustedAccounts(gh, ctx.base).length) say(`NOT_COUNTED_YET: ${TRUST_FILE} on ${ctx.base} names no trusted account, so an entry your host posts under its own account doesn't count; add {"trusted_accounts": ["<that account>"]} there`);
       return;
     }
@@ -185,7 +184,11 @@ function main(): number {
     };
     const problem = closingProblem(commits, listed, close, info.headRefOid, author);
     if (problem) { process.stderr.write(`gstack-land-check close: ${id} stays open: ${problem}\n`); return 1; }
-    if (close.reason && !listed.finding.undo && !mayShow(close.reason)) close.reason = 'given, on the machine that closed it';
+    if (close.reason && !mayShow(close.reason)) {
+      fs.mkdirSync(path.dirname(words(id)), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(words(`${id}-answer`), close.reason, { mode: 0o600 });
+      close.reason = 'given, on the machine that closed it';
+    }
     if (accepted && !mayShow(accepted.words)) close.accepted = { by: accepted.by };
     post(close, `**Closed** \`${id}\` by ${by}: ${close.how === 'fixed' ? `fixed at ${close.commit.slice(0, 12)}` : close.reason}`, [
       ...(close.test ? [`- test: \`${close.test.file}\`, "${close.test.name}", failed at ${close.test.failed.slice(0, 12)}`] : []),

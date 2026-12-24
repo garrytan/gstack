@@ -155,7 +155,7 @@ export function readEntries(gh: Gh, pr: string, base: string, skipped: string[] 
   for (const c of marked) if (!canPush(c.login)) {
     const e: any = parse(c.body);
     const kinds = strangers.get(c.login) ?? new Set();
-    strangers.set(c.login, kinds.add(NAMES[e?.k === 'look' && e.findings?.length ? 'found' : e?.k] ?? 'entry'));
+    strangers.set(c.login, kinds.add((e?.k === 'look' && e.findings?.length ? NAMES.found : Object.hasOwn(NAMES, String(e?.k)) ? NAMES[e.k] : undefined) ?? 'entry'));
   }
   for (const [login, kinds] of strangers) skipped.push(`${login} wrote on this list (${[...kinds].join(', ')}), and it doesn't count: ${login} can't push here. If it's right, add it yourself with gstack-land-check, or name ${login} under trusted_accounts in ${TRUST_FILE} on ${base}`);
   return marked.filter(c => canPush(c.login)).sort((a, b) => a.id - b.id).map(c => {
