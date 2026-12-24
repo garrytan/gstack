@@ -231,7 +231,6 @@ const SCREEN_MS = 1_000;
 /** Scroll the page through both sizes and keep one viewport picture per stop. */
 async function renderScreens(): Promise<number> {
   const budget = spec.timeoutMs ?? 120_000;
-  const deadline = Date.now() + budget;
   const failed = (r: { engine?: string; error?: string; stdout: string }): number => {
     const after = r.engine ? null : pickEngine();
     console.log(after && !after.engine ? after.probe.reason : `ENGINE=${r.engine ?? engine.engine}`);
@@ -249,8 +248,7 @@ async function renderScreens(): Promise<number> {
   const lasts = SCREENS.map(({ height }, s) => Math.max(0, heights[s]! - height));
   const counts = SCREENS.map(({ height }, s) => 1 + Math.ceil(lasts[s]! / (height - SCREEN_OVERLAP)));
   const pictures = counts.reduce((a, b) => a + b, 0);
-  const left = deadline - Date.now();
-  if (pictures * SCREEN_MS > left) return failed({ ...measured, error: `the page is ${Math.max(...heights)} pixels tall and needs ${pictures} pictures, more than fit in ${Math.round(budget / 1000)} seconds. Shorten it for the check (fewer rows), or raise --timeout` });
+  if (pictures * SCREEN_MS > budget) return failed({ ...measured, error: `the page is ${Math.max(...heights)} pixels tall and needs ${pictures} pictures, more than fit in ${Math.round(budget / 1000)} seconds. Shorten it for the check (fewer rows), or raise --timeout` });
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-screens-'));
   const steps: RenderStep[] = SCREENS.flatMap(({ name, width, height }, s) => {
@@ -259,7 +257,7 @@ async function renderScreens(): Promise<number> {
       { kind: 'screenshot', width, height, fullPage: false, out: path.join(dir, `${name}-${n + 1}.png`) },
     ]).flat();
   });
-  const result = await render({ ...spec, timeoutMs: left, strictTimeout: true, steps });
+  const result = await render({ ...spec, timeoutMs: budget, strictTimeout: true, steps });
   if (!result.ok) {
     fs.rmSync(dir, { recursive: true, force: true });
     return failed(result);
