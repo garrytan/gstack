@@ -82,6 +82,8 @@ export function fingerprintAliases(fp: string): string[] {
 /** A ruling row's source: `relayed:<owner ref>` for a relayed ruling and `not-security` for a red-team finding the owner ruled not security class. */
 export const ruledNoteSource = (o: { ownerRef?: string; notSecurity?: boolean }) => [o.ownerRef ? `relayed:${o.ownerRef}` : '', o.notSecurity ? 'not-security' : ''].filter(Boolean).join(' ') || undefined;
 
+/** Who a ruling a test made names, where a person's names the person. */
+export const BY_TEST = 'a test';
 /** The source of a ruling a test made (lib/fix-proof.ts): the test's file and name. */
 export const proofSource = (file: string, name: string) => `test:${encodeURIComponent(file)}::${encodeURIComponent(name)}`;
 const proofOf = (source: readonly string[]): RuledNote['proof'] => {
@@ -90,26 +92,22 @@ const proofOf = (source: readonly string[]): RuledNote['proof'] => {
 };
 /** How runners join a suite's name and a test's. */
 export const NESTED = / [>›] /;
-/** What can keep a test from running: a skip, a filter, a condition, or an opened comment or block of text (an odd backtick opens one too). */
-const MAY_SKIP = /skip|todo|only|ignore|disable|xfail|\bx(?:it|test|describe)\b|\bif\b|\/\*|"""|'''|^=begin|<</i;
-/** Whether a test file has the test a runner prints as `name`: its whole name, or its suites' and its own, on lines nothing keeps from running. */
+/** Whether a test file names the test a runner prints as `name`: its whole name, or its suites' and its own, outside a comment. */
 export const hasTest = (text: string, name: string): boolean => {
-  const lines = text.split('\n');
+  const lines = text.split('\n').filter(l => !/^\s*(?:\/\/|#|\*)/.test(l));
   return name.split(NESTED).every(part => {
-    const whole = new RegExp(`(?<![\\w ])${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?! ?\\w)|\\b(?:def|func|fn|void|it|test) ${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
-    return lines.some(l => whole.test(l) && !/^\s*(?:\/\/|#|\*)/.test(l) && !MAY_SKIP.test(l.replace(part, '')));
+    const spelled = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), whole = new RegExp(`(?<![\\w ])${spelled}(?! ?\\w)|\\b(?:def|func|fn|void|it|test) ${spelled}\\b`);
+    return lines.some(l => whole.test(l));
   });
 };
 /**
- * Whether a ruling still speaks for `head`. A person's does. A test's does while `head` still holds that test, which CI runs there, and nothing
- * added to its file since could keep it from running.
+ * Whether a ruling still speaks for `head`. A person's does. A test's does while its file is unchanged, since CI runs that test there. Nobody
+ * can tell from its text whether a changed one still runs, so its author proves the fix again.
  */
 export function rulingHolds(cwd: string, n: Pick<RuledNote, 'head' | 'proof'>, head: string): boolean {
   if (!n.proof || n.head === head) return true;
-  const { file, name } = n.proof;
-  const git = (...args: string[]) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? String(r.stdout) : null; };
-  const now = git('cat-file', 'blob', `${head}:${file}`), diff = git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', `${n.head}:${file}`, `${head}:${file}`);
-  return now !== null && diff !== null && hasTest(now, name) && !diff.split('\n').some(l => /^\+(?!\+\+ )/.test(l) && (MAY_SKIP.test(l.slice(1).replace(name, '')) || l.split('`').length % 2 === 0));
+  const [then, now] = [n.head, head].map(at => { const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${at}:${n.proof!.file}`], { cwd, encoding: 'utf8', timeout: 30_000 }); return r.status === 0 ? String(r.stdout).trim() : ''; });
+  return !!then && then === now;
 }
 
 /** The approved ruling rows, one per finding and head (the newest wins). */

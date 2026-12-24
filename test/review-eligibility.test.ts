@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { withHoldMarkers } from '../lib/owner-hold';
-import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecordIds } from '../lib/branch-review-rounds';
+import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecordIds, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { checkReviewSummary, evaluateReviewRun, releaseReviewProblem, saveFinishReviewContext } from '../lib/review-eligibility';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
@@ -697,6 +697,10 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         written(later, p);
         expect(p.text()).toContain('"the size is two" in worker.test.ts fails at');
         p.verify();
+        const next = f.repo.git('commit-tree', later.tree, '-p', later.head, '-m', 'next'), nextTree = f.repo.git('rev-parse', `${next}^{tree}`);
+        const counted = placeRunEntry('', stopMarker({ head: next, tree: nextTree, run: 'counted', reason: 'REVIEW_STOPPED', review_loop: { passes: 1, blocking_found: 2, deferred: 0, rounds: 1 } }));
+        const stop = unresolvedCapStopAt(f.work, { ...process.env, ...f.repo.env }, { head: next, tree: nextTree, body: counted, base: 'main' });
+        expect(stop).toMatchObject({ blocked: true, reason: expect.stringContaining('unresolved stop record') });
         critical(later);
         p.refusesToLand('worker.ts:1:logic');
       }

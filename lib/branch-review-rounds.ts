@@ -29,7 +29,7 @@ import { readPersistedReviewState, validatePersistedConvergenceState } from './r
 import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, printedReason, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
-import { fingerprintAliases, isGstackActor, readRuledNotes, rulingHolds, shiftedFinding, type RuledNote } from './ruled-notes';
+import { BY_TEST, fingerprintAliases, isGstackActor, readRuledNotes, rulingHolds, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
@@ -3660,7 +3660,8 @@ export function unresolvedCapStopAt(
     }
     const stopAtHead = runs.filter(r => r.mark === 'stop' && typeof r.head === 'string' && r.head.toLowerCase() === head).at(-1);
     if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
-      const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head));
+      // A person who ruled saw the stop. A test speaks for one finding, and a stop that only counts its findings doesn't say which.
+      const hasRuled = [...(current?.ruled_notes ?? []), ...getRuled().filter(n => isAncestor(cwd, n.head, head))].some(n => n.by !== BY_TEST);
       const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head
         && (current.review_loop?.blocking_found ?? 0) === 0 && current.run !== stopAtHead.run;
       if (!hasRuled && !hasCleanReceiptAtHead && (!summary || !summary.evidence.valid || summary.evidence.head.toLowerCase() !== head)) {

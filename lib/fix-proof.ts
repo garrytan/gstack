@@ -34,10 +34,12 @@ const git = (cwd: string, args: string[]) => {
 const commitOf = (cwd: string, ref: string) => git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
 const entryOf = (cwd: string, commit: string, file: string) => git(cwd, ['--literal-pathspecs', 'ls-tree', '--full-tree', commit, '--', file]);
 
+/** What a runner prints after a test's name: nothing, how long it took, how far it got, or, in pytest's summary, why it failed. */
+const AFTER_NAME = /^\s*(?:$|[[(]\s*[\d.]+\s*(?:m?s|%)\s*[\])]|\.{3}|[\d.]+\s*m?s\b)/;
 /** Whether a line of output is about the test `name` and no other whose name only holds it. */
 const isAbout = (line: string, name: string) => {
-  const rest = line.replace(/\b(?:PASS(?:ED)?|FAIL(?:ED)?|SKIP(?:PED)?)\b/g, ' '), at = rest.indexOf(name);
-  return at >= 0 && /(?:^|[^\w\s]\s*|^test )$/.test(rest.slice(0, at)) && !/^ ?\w/.test(rest.slice(at + name.length).replace(/^ {2,}/, '|'));
+  const rest = line.replace(/\b(?:PASS(?:ED)?|FAIL(?:ED)?|SKIP(?:PED)?)\b/g, ' '), at = rest.indexOf(name), after = rest.slice(at + name.length);
+  return at >= 0 && /(?:^|[^\w\s]\s*|^test )$/.test(rest.slice(0, at)) && (AFTER_NAME.test(after) || (/^(?:FAILED|ERROR) \S+::/.test(line) && after.startsWith(' - ')));
 };
 
 /** Runs `command` at `before`, with the test files of HEAD, and at HEAD. It proves the fix when `name` fails on the first and nothing fails on the second. */
@@ -51,8 +53,9 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
   if (before === head || git(root, ['merge-base', '--is-ancestor', before, head]) === null) return no(`--before ${before.slice(0, 12)} is not an earlier commit of this branch; name one that still has the bug`);
   if (!/ blob /.test(entryOf(root, head, file) ?? '')) return no(`${file} is not in the current commit; commit the test first`);
   if (!hasTest(git(root, ['cat-file', 'blob', `${head}:${file}`]) ?? '', name)) return no(`${file} has no test "${name}" that runs; give the name as it stands in that file`);
-  const twin = (git(root, ['-c', 'core.quotePath=false', 'grep', '-lF', '--full-name', '-e', name.split(NESTED).at(-1)!, head]) ?? '').split('\n').map(l => l.slice(head.length + 1)).find(f => f && f !== file && isTestCode(f));
-  if (twin && !o.command.some(a => a.includes(file))) return no(`${twin} has "${name}" too, so nobody can tell which of the two ran; name ${file} in the command`);
+  const own = name.split(NESTED).at(-1)!;
+  const twin = (git(root, ['-c', 'core.quotePath=false', 'grep', '-lF', '--full-name', '-e', own, head]) ?? '').split('\n').map(l => l.slice(head.length + 1)).find(f => f && f !== file && isTestCode(f));
+  if (twin) return no(`${twin} has "${own}" too, so nobody can tell which of the two ran; give the test a name of its own`);
   const changed = (filter: string) => git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', `--diff-filter=${filter}`, before, head])?.split('\n').filter(f => f && isTestCode(f));
   const added = changed('AMT'), gone = changed('D');
   if (!added || !gone) return no(`git could not list what changed since ${before.slice(0, 12)}`);
@@ -77,6 +80,7 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
     if (old.status === 0) return no(`the test passes at ${before.slice(0, 12)} too, so it does not show the bug; name an earlier commit, or a test that fails on the bug`);
     const failure = old.lines.find(l => isAbout(l, name) && !NO_FAILURE.test(l) && FAILED.test(l.replace(name, '')));
     if (!failure) return no(`"${name}" never ran at ${before.slice(0, 12)}, so nothing shows that it fails on the bug: the command exited ${old.status} and printed no failure with that name (last line: ${last(old.lines)}). A file or function the old commit does not have is no failing test; write the test so that it runs there, or have someone else confirm the fix`);
+    if (old.lines.some(l => isAbout(l, name) && PASSED.test(l.replace(name, '')) && !FAILED.test(l.replace(name, '')))) return no(`"${name}" fails and passes at ${before.slice(0, 12)}, so nobody can tell which run is the test's; give the test a name of its own, or run only that one`);
     const now = run('now', head, []);
     if (typeof now === 'string') return no(now);
     const skipped = now.lines.find(l => isAbout(l, name) && SKIPPED.test(l.replace(name, '')));

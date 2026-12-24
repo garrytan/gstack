@@ -86,25 +86,29 @@ describe('a finding closed by its test', () => {
     f.put('test/more.test.ts', spec('keeps every row', 'expect(1).toBe(1);'));
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);'));
     f.commit('two tests of one name');
-    expect(why(f.prove({ command: ['bun', 'test'] }))).toContain('has "keeps every row" too');
-    expect(why(f.prove())).toBe('proven');
+    for (const command of [['bun', 'test'], RUN]) expect(why(f.prove({ command }))).toContain('has "keeps every row" too');
+    fs.rmSync(path.join(f.repo.work, 'test/more.test.ts'));
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(1).toBe(1);') + "test('keeps every row: in order', () => { expect(keep([1, 2])).toEqual([1, 2]); });\n");
+    f.commit('another test fails on the bug');
+    expect(why(f.prove())).toContain('is no failing test');
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);') + "test('keeps every row', () => {});\n");
+    f.commit('one name, two results');
+    expect(why(f.prove())).toContain('fails and passes');
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([2, 1]);'));
     f.commit('a test that still fails');
     expect(why(f.prove())).toContain('still open');
   });
 
-  // Value: protects=a finding that comes back after its test closed it; fails_when=the closing outlives its test, ends with an unrelated edit, or
+  // Value: protects=a finding that comes back after its test closed it; fails_when=the closing outlives its test, ends with an edit of other files, or
   //   survives a later review that raises the finding again; seam=none (real approval record and review log); no_claim=a review logged under another fingerprint
   test('it lasts while the code holds the test and no review raises the finding again', () => {
     const f = lossy();
     expect(f.fixed('--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN).status).toBe(0);
     const [note] = f.notes();
     f.put('rows.ts', 'export const keep = (rows: number[]) => [...rows];\n');
-    f.put('test/rows.test.ts', '// moved\n' + spec('keeps every row', 'expect(keep([1])).toEqual([1]);'));
     expect(rulingHolds(f.repo.work, note!, f.commit('another way'))).toBe(true);
-    for (const gone of [() => f.put('test/rows.test.ts', spec('something else', '')), () => f.put('test/rows.test.ts', spec('keeps every row', '').replace('\ntest(', '\ntest.skip(')), () => f.put('test/rows.test.ts', spec('something else', '') + "// test('keeps every row')\n"), () => f.put('test/rows.test.ts', spec('keeps every row twice', '')),
-      () => f.put('test/rows.test.ts', `${spec('keeps every row', '').replace('\ntest(', '\ntest.skip(\n  ')}`), () => f.put('test/rows.test.ts', `${spec('keeps every row', '').replace('\ntest(', "\ndescribe.skip('rows', () => {\ntest(")}});\n`), () => f.put('test/rows.test.ts', `const old = \`\n${spec('keeps every row', '')}\`;\n`),
-      () => f.put('test/rows.test.ts', `"""\n${spec('keeps every row', '')}"""\n`), () => fs.rmSync(path.join(f.repo.work, 'test/rows.test.ts'))]) {
+    for (const gone of [() => f.put('test/rows.test.ts', spec('something else', '')), () => f.put('test/rows.test.ts', spec('keeps every row', '').replace('\ntest(', '\nfalse && test(')),
+      () => fs.rmSync(path.join(f.repo.work, 'test/rows.test.ts'))]) {
       f.repo.git('reset', '-q', '--hard', f.head);
       gone();
       expect(rulingHolds(f.repo.work, note!, f.commit('drop the test'))).toBe(false);

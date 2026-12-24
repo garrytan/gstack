@@ -356,6 +356,8 @@ describe('GST-986 item 5: fix-check passes and their findings count from the led
     expect(again).toMatchObject({ blocking_found: 2, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
     const lowered = count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, { severity: 'INFORMATIONAL', blocking: false })]));
     expect(lowered).toMatchObject({ blocking_found: 2, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
+    const gated = { ...voices('open'), findings: [found(LOSS, 1, 'open'), { ...found(ROWS, 2, 'open'), gate: 'data-migration' }] };
+    expect(count(gated, review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, { evidence, ledger_id: 'p1/outside-voice#2' })]))).toMatchObject({ blocking_found: 2, fixed: 1, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
     const twins = branchWith([{ ...voices('open'), findings: [found(LOSS, 1, 'open'), found(LOSS, 2, 'open')] }, review(10, 1, []), review(20, 2, [answer(LOSS)])]);
     const vague = summary(twins, '--no-ledger');
     expect([vague.status, vague.err.includes('fits more than one open finding')], vague.err).toEqual([EXIT.refused, true]);
