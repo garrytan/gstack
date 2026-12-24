@@ -1680,8 +1680,12 @@ if [ -x "$SETTINGS_HOOK" ]; then
   if "$SETTINGS_HOOK" remove-source --source gstack-timeline-stop | grep -q "removed [1-9]"; then
     REMOVED+=("timeline Stop hook")
   fi
-  # Verification stop hook (opt-in via README; user-registered, ours to sweep).
+  # Verification stop hook (connected once a repo's check is trusted). Uninstalling
+  # is not turning it off: with --keep-state a reinstall connects it again.
   if "$SETTINGS_HOOK" remove-source --source verify-gate | grep -q "removed [1-9]"; then
+    for _vg_record in "$RESOLVED_ROOT"/verify-gate-hook/*; do
+      [ ! -f "$_vg_record" ] || echo uninstalled > "$_vg_record"
+    done
     REMOVED+=("verification Stop hook")
   fi
   # Memorable recall bridge (opt-in via bin/gstack-memorable; user-registered,
