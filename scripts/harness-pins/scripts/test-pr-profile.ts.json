@@ -1,1 +1,1 @@
-{"blob":"c7fe772820754c73a7f7560226ca7133bc425b7c","since":11,"nonBehavioral":"Removes the cases whose files were deleted and names the new /review section headings; every other case launches and is judged as before"}
+{"blob":"c242ff76b2e55079ff19299ed6ffd7cd4c4edbba","since":11,"nonBehavioral":"Adds one comment-documented path to the free-only file list; no eval runner, prompt or judge changes"}
