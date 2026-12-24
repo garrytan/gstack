@@ -954,6 +954,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         [3, 'findings.jsonl', '{"severity":"CRITICAL","summ'],
         [3, 'reply.md', '[CRITICAL] worker.ts:1 — Deletes the rows\n\nREVIEW_VERDICT: blocking=1 at=worker.ts:1\n'],
         [0, 'notes', 'Nothing yet\n'],
+        [0, 'reply.md', '[INFORMATIONAL] worker.ts:1 — A longer name reads better\n\nREVIEW_VERDICT: blocking=0\n'],
+        [0, 'findings.json', '[]\n'],
+        [3, 'findings.json', '[\n  { "severity": "CRITICAL", "summary": "Deletes the rows" }\n]\n'],
         [3, 'findings.ndjson', '{"severity":"INFORMATIONAL","summary":"A longer name"}\n{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
         [3, 'findings', '{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
       ] as const) {

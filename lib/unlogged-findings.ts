@@ -104,8 +104,10 @@ function blockersIn({ reader, text, answered, gone }: SavedReply): Reported[] {
 
 /** Whether a file saved beside a review holds a serious finding: JSON lines, as the review log reads them whatever the file is called, or a reply. Lines nobody can read count as holding one. */
 const holdsSerious = (name: string, text: string): boolean => {
-  if (!/^\s*[{[]/.test(text) && !name.endsWith('.jsonl')) return blockersIn({ reader: name, text, answered: false, top: '' }).length > 0;
-  const whole = asObject(text), rows = Object.keys(whole).length ? [whole] : text.split('\n').filter(line => line.trim()).map(asObject);
+  let whole: unknown;
+  try { whole = JSON.parse(text); } catch { /* JSON lines, or a reply */ }
+  if (!whole && !/^\s*\{/.test(text) && !name.endsWith('.jsonl')) return blockersIn({ reader: name, text, answered: false, top: '' }).length > 0;
+  const rows = whole ? [whole].flat().map(f => asObject(JSON.stringify(f))) : text.split('\n').filter(line => line.trim()).map(asObject);
   return rows.some(row => !Object.keys(row).length || findingBlocks(row));
 };
 
