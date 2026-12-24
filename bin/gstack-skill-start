@@ -386,7 +386,7 @@ for _RF in CLAUDE.md AGENTS.md; do
   _RT="$(grep -oE '((^|[^[:alnum:]_./-])/(gstack-)?(qa|qa-only|design-review))+([^[:alnum:]_/-]|$)' "$_RF" 2>/dev/null)"
   for _RN in ${_RT//[^a-z-]/ }; do
     case "$_RSAID" in *" $_RN "*) continue ;; esac
-    for _RM in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${CODEX_HOME:-$HOME/.codex}" "$HOME/.agents" "$HOME/.gemini" "$HOME/.config/opencode" "$HOME/.kiro" .claude .agents .codex .opencode .kiro; do
+    for _RM in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${CODEX_HOME:-$HOME/.codex}" "$HOME/.config/opencode" "$HOME/.gemini/antigravity-cli" .github {"$HOME/",}.{claude,agents,codex,gemini,kiro,opencode,cursor,factory,copilot}; do
       if [ -f "$_RM/skills/$_RN/SKILL.md" ] || [ -f "$_RM/commands/$_RN.md" ] || [ -f "$_RM/command/$_RN.md" ]; then continue 2; fi
     done
     case "$_RN" in

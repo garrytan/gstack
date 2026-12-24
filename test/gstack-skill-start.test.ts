@@ -130,7 +130,7 @@ describe('gstack-skill-start contract', () => {
     for (const text of ['Use /ios-qa on the phone.\n', 'See docs/qa/plan.md and /qa/README.md.\n', 'Run /qa-suite.\n', '/review only\n']) {
       expect(removed('CLAUDE.md', text), text).toEqual([]);
     }
-    for (const own of ['.claude/skills/qa/SKILL.md', '.claude/commands/qa.md', '.agents/skills/qa/SKILL.md', '.opencode/command/qa.md', '.kiro/skills/qa/SKILL.md']) {
+    for (const own of ['.claude/skills/qa/SKILL.md', '.claude/commands/qa.md', '.agents/skills/qa/SKILL.md', '.opencode/command/qa.md', '.kiro/skills/qa/SKILL.md', '.gemini/skills/qa/SKILL.md', '.github/skills/qa/SKILL.md']) {
       expect(removed('CLAUDE.md', 'Run /qa first.\n', own), own).toEqual([]);
     }
     expect(removed('CLAUDE.md', 'Run /qa-only first.\n', '.claude/commands/qa-only.md')).toEqual([]);

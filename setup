@@ -2224,6 +2224,8 @@ _prune_stale_generated() {
     _skill_source_exists "$gstack_dir" "$n" && continue
     for host in "$@"; do
       [ -n "$host" ] && { [ -e "$host/$n" ] || [ -L "$host/$n" ]; } || continue
+      # A checkout Codex loads as its own install links to nothing: this is the render itself, handled below.
+      if [ ! -L "$host/$n" ] && [ "$host/$n" -ef "$gen_dir/$n" ]; then continue; fi
       # A real dir with no SKILL.md and no marker: an older cleanup stranded
       # it with only our links left, such as sections/ (GST-3999).
       if [ -d "$host/$n" ] && [ ! -L "$host/$n" ] && [ ! -e "$host/$n/SKILL.md" ] && [ ! -L "$host/$n/SKILL.md" ] && [ ! -f "$host/$n/.gstack-owned" ]; then
@@ -2247,11 +2249,16 @@ _prune_stale_generated() {
       fi
     done
     # The host link led into this render, so it may hold the only copy of a user's edits or files.
+    # The rename first means nothing more is saved there while a move to another disk copies it.
+    label=""
     if [ -d "$gen_dir/$n" ] && [ ! -L "$gen_dir/$n" ]; then
-      label="${gen_dir%/*}"; label="${label##*/}_render"
-      if ! _backup_skill_md "$gen_dir/$n" "$label" "$n"; then echo "  kept $gen_dir/$n: could not move it to the backup folder" >&2; continue; fi
+      label="${gen_dir%/*}"; label="${label##*/}_render"; d="$gen_dir/.$n.$$"
+      if ! { mv "$gen_dir/$n" "$d" 2>/dev/null && _backup_skill_md "$d" "$label" "$n"; }; then
+        [ ! -d "$d" ] || mv "$d" "$gen_dir/$n" 2>/dev/null || true
+        echo "  kept $gen_dir/$n: could not move it to the backup folder" >&2; continue
+      fi
     fi
-    log "  pruned retired skill: $n"
+    log "  pruned retired skill: $n${label:+ (moved to $_SKILL_BACKUP_ROOT/$label/$n)}"
   done
 }
 

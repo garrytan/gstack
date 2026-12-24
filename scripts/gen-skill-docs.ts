@@ -989,7 +989,7 @@ function processExternalHost(
 
 /** sections/preamble.md: the shared preamble with the same host rewrites as a section file. */
 /** Moves a stale render to the backup folder and returns where: host links lead into it, so it may hold the only copy of a user's edits or files. */
-function backUpRender(dir: string, host: Host): string {
+export function backUpRender(dir: string, host: Host): string {
   const root = path.join(resolveStateRoot(), 'backups', 'skills');
   mkdirpSync(root);
   const stamp = new Date().toISOString().replace(/[-:]|\..*/g, '');
@@ -999,8 +999,16 @@ function backUpRender(dir: string, host: Host): string {
     fs.renameSync(dir, to);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-    fs.cpSync(dir, to, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Another disk: rename first, so nothing more is saved there through a host link while the copy runs.
+    const aside = path.join(path.dirname(dir), `.${path.basename(dir)}.${process.pid}`);
+    fs.renameSync(dir, aside);
+    try {
+      fs.cpSync(aside, to, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+    } catch (copyError) {
+      fs.renameSync(aside, dir);
+      throw copyError;
+    }
+    fs.rmSync(aside, { recursive: true, force: true });
   }
   return to;
 }

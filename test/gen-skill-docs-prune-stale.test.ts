@@ -10,11 +10,12 @@
  * never in ANOTHER host's skills/ dir (a `--host codex` run has no rendered
  * set for factory, so it has no basis to judge factory's entries).
  */
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, spyOn } from 'bun:test';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { backUpRender } from '../scripts/gen-skill-docs';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BANNER = '<!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->';
@@ -142,6 +143,44 @@ describe('gen-skill-docs stale-render prune', () => {
       fs.rmSync(out, { recursive: true, force: true });
     }
   }, 380_000);
+
+  // Value: protects=a file saved while a render is copied to a backup folder on another disk isn't lost, nor the render when that copy fails;
+  //   fails_when=the render stays in place during the copy and is deleted after it; why_new=the case above moves on one disk;
+  //   seam=rename fails with EXDEV as it does across disks; no_claim=a program that already had the file open
+  test('across disks a render leaves its place before the copy, and comes back when the copy fails', () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-prune-exdev-'));
+    const dir = path.join(out, 'skills', 'gstack-retired-zzz');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'notes.md'), 'my notes\n');
+    const stateRoot = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = path.join(out, 'state');
+    const rename = fs.renameSync, copy = fs.cpSync;
+    let full = true, lateSaves = 0;
+    const renamed = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).startsWith(path.join(out, 'state'))) throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+      rename(from, to);
+    });
+    const copied = spyOn(fs, 'cpSync').mockImplementation((from, to, options) => {
+      try { fs.writeFileSync(path.join(dir, 'late.md'), 'late\n'); lateSaves++; } catch { /* the folder is gone, so the save fails where its writer sees it */ }
+      if (full) throw new Error('disk full');
+      copy(from, to, options);
+    });
+    try {
+      expect(() => backUpRender(dir, 'codex')).toThrow('disk full');
+      expect(fs.readdirSync(path.dirname(dir))).toEqual(['gstack-retired-zzz']);
+      expect(fs.readFileSync(path.join(dir, 'notes.md'), 'utf-8')).toBe('my notes\n');
+      full = false;
+      const to = backUpRender(dir, 'codex');
+      expect(fs.readFileSync(path.join(to, 'notes.md'), 'utf-8')).toBe('my notes\n');
+      expect(fs.readdirSync(path.dirname(dir))).toEqual([]);
+      expect(lateSaves).toBe(0);
+    } finally {
+      renamed.mockRestore();
+      copied.mockRestore();
+      if (stateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = stateRoot;
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
 
   test('a failed host render keeps generated directories outside its partial inventory', () => {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-prune-failed-'));

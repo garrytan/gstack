@@ -71,7 +71,7 @@ function mk(t: string) {
   return { src, gen, host, elsewhere };
 }
 
-function runPrune(src: string, gen: string, host?: string) {
+function runPrune(src: string, gen: string, host?: string, extra = '') {
   const script = [
     'set -e',
     'log() { echo "$@"; }',
@@ -88,6 +88,7 @@ function runPrune(src: string, gen: string, host?: string) {
     extractFn('_owned_for_windows_refresh'),
     extractFn('_skill_source_exists'),
     extractFn('_prune_stale_generated'),
+    extra,
     `_prune_stale_generated "${src}" "${gen}" ${host ? `"${host}"` : ''}`,
   ].join('\n');
   return spawnSync('bash', ['-c', script], { encoding: 'utf-8', timeout: 30_000 });
@@ -206,10 +207,45 @@ describe('setup: _prune_stale_generated', () => {
       expectAll(old);
 
       fs.unlinkSync(path.join(t, 'backup'));
-      const r = runPrune(src, gen, host);
+      // Something saves through the host link just as the move to the backup starts: it must fail, not vanish.
+      const late = `mv() { case "\${!#}" in "${t}/backup/"*/gstack-oldskill) if (echo late > "${old}/late.md") 2>/dev/null; then echo "LATE SAVE LOST"; fi ;; esac; command mv "$@"; }`;
+      const r = runPrune(src, gen, host, late);
       expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).not.toContain('LATE SAVE LOST');
+      expect(fs.readdirSync(gen).filter(f => f.includes('oldskill'))).toEqual([]);
+      const moved = path.join(t, 'backup', `${path.basename(path.dirname(gen))}_render`, 'gstack-oldskill');
+      expect(r.stdout).toContain(`pruned retired skill: gstack-oldskill (moved to ${moved})`);
+      expectAll(moved);
+    } finally {
+      fs.rmSync(t, { recursive: true, force: true });
+    }
+  });
+
+  // Value: protects=a user's edits when Codex loads the checkout's own render, so the installed folder and the render are one;
+  //   fails_when=the host cleanup compares the render with itself and deletes it before the backup; why_new=every other case has two folders;
+  //   seam=setup's real prune, sourced alone; no_claim=dev-setup
+  test('a render that is also the host folder is backed up whole, and stays when it can\'t', () => {
+    const t = fs.mkdtempSync(path.join(os.tmpdir(), 'prune-'));
+    try {
+      const { src, gen } = mk(t);
+      const old = path.join(gen, 'gstack-oldskill');
+      const text = fs.readFileSync(path.join(old, 'SKILL.md'), 'utf-8');
+      fs.writeFileSync(path.join(old, 'notes.md'), 'my notes\n');
+      fs.symlinkSync(gen, path.join(t, 'alias'));
+      const expectBoth = (dir: string) => {
+        expect(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf-8')).toBe(text);
+        expect(fs.readFileSync(path.join(dir, 'notes.md'), 'utf-8')).toBe('my notes\n');
+      };
+      fs.writeFileSync(path.join(t, 'backup'), 'a file where the folder goes\n');
+      for (const host of [gen, path.join(t, 'alias')]) {
+        const blocked = runPrune(src, gen, host);
+        expect(blocked.status, blocked.stderr).toBe(0);
+        expectBoth(old);
+      }
+      fs.unlinkSync(path.join(t, 'backup'));
+      expect(runPrune(src, gen, gen).status).toBe(0);
       expect(fs.existsSync(old)).toBe(false);
-      expectAll(path.join(t, 'backup', `${path.basename(path.dirname(gen))}_render`, 'gstack-oldskill'));
+      expectBoth(path.join(t, 'backup', `${path.basename(path.dirname(gen))}_render`, 'gstack-oldskill'));
     } finally {
       fs.rmSync(t, { recursive: true, force: true });
     }
