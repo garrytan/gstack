@@ -57,7 +57,7 @@ export function recordSection(text: string, name: string): string[] | undefined 
   return lines.slice(at, end < 0 ? lines.length : end);
 }
 
-/** The ship sections each step reads (ship/sections/manifest.json); conditional ones (apple-release, measure, greptile, shared-code-reuse, handoff) load only when their trigger fires. */
+/** The ship sections each step reads (ship/sections/manifest.json); conditional ones (apple-release, test-bootstrap, measure, greptile, shared-code-reuse, handoff) load only when their trigger fires. */
 const STEP_SECTIONS: Record<string, string[]> = {
   '0.9': ['preflight'], '1': ['preflight'], '2': ['preflight'], '3': ['preflight'],
   '4': ['tests'], '5': ['tests'], '6': ['tests'], '6.5': ['greptile-early'], '7': ['test-coverage'], '8': ['plan-completion'], '9': ['review-army'],
