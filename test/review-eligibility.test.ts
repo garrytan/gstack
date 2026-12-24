@@ -953,6 +953,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         [3, 'findings.jsonl', '{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
         [3, 'findings.jsonl', '{"severity":"CRITICAL","summ'],
         [3, 'reply.md', '[CRITICAL] worker.ts:1 — Deletes the rows\n\nREVIEW_VERDICT: blocking=1 at=worker.ts:1\n'],
+        [0, 'notes', 'Nothing yet\n'],
+        [3, 'findings.ndjson', '{"severity":"INFORMATIONAL","summary":"A longer name"}\n{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
+        [3, 'findings', '{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
       ] as const) {
         fs.rmSync(saved, { recursive: true });
         fs.mkdirSync(saved);
@@ -961,6 +964,22 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         const wrote = unreviewed(f, p, ...undo);
         expect(wrote.status, `${text}: ${wrote.err}`).toBe(status);
       }
+      const inside = path.join(f.work, 'inside');
+      fs.mkdirSync(inside);
+      fs.writeFileSync(p.body, body);
+      expect(runBin(f.repo, 'gstack-ship-receipt', ['stub', '--body', p.body, '--run', 'second', '--void'], {}, inside).status).toBe(0);
+      expect(receiptRuns(p.text()).at(-1)).toMatchObject({ review_loop: { blocking_found: 1 } });
+
+      const sent = fixture(), there = pipeline(sent);
+      dispatch(sent);
+      const token = sent.start();
+      sent.ok('review-dispatch', 'mark', '--manifest', path.join(sent.primary, 'pass-manifest.json'), '--log-start', 'pass:review#2', '--token', token);
+      const free = unreviewed(sent, there, ...undo);
+      expect(free.status, free.err).toBe(0);
+      fs.mkdirSync(path.dirname(saved).replace(f.root, sent.root) + `/${token}`, { recursive: true });
+      write(path.join(path.dirname(saved), token, 'findings.jsonl').replace(f.root, sent.root), { severity: 'CRITICAL', summary: 'Deletes the rows' });
+      fs.writeFileSync(there.body, body);
+      expect(unreviewed(sent, there, ...undo).status).toBe(3);
     }, 240_000);
 
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {

@@ -2453,10 +2453,11 @@ function cmdStop(rest: string[]): number {
  * pull request's branch, and on the checked-out one when it is at `head`, so another machine sees them. Records nobody can read count as one.
  */
 function withOpenFindings(loop: ReviewLoopReceipt, at: { base?: string; head: string }, open = 0, branch?: string): ReviewLoopReceipt {
+  const top = git(['rev-parse', '--show-toplevel']) ?? process.cwd();
   const here = [...(branch && git(['rev-parse', 'HEAD'])?.toLowerCase() !== at.head ? [] : [undefined]), ...(branch ? [branch] : [])].map(b => {
     try {
-      const summary = readBranchRoundSummary(process.cwd(), process.env, { ...at, ...(b ? { branch: b } : {}) }), found = openFindingsOf(summary, new Set());
-      return Math.max(found ? found.blockers.length || 1 : 0, seriousUnjudged(process.cwd(), process.env, summary, at) ? 1 : 0);
+      const summary = readBranchRoundSummary(top, process.env, { ...at, ...(b ? { branch: b } : {}) }), found = openFindingsOf(summary, new Set());
+      return Math.max(found ? found.blockers.length || 1 : 0, seriousUnjudged(top, process.env, summary, at) ? 1 : 0);
     } catch { return 1; }
   });
   return { ...loop, blocking_found: Math.max(seriousFound(loop), open, ...here) };

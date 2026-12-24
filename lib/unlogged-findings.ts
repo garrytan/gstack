@@ -11,6 +11,7 @@ import { isReadableShipRow, resolveRowFindingsIfDerived } from './branch-review-
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { canonicalRemote } from './remote-identity';
 import { checkReviewedTree, promptHash } from './review-brief-check';
+import { reviewFindingsDirForToken } from './review-evidence';
 import { findingBlocks, findingId } from './review-finding-state';
 import { ledgerBlockers, type LedgerEvent, lineLocus, parseReply, rank, readLedger, saysNoFindings, stated, unchangedOutput, unreadReplies } from './review-ledger';
 import { parseVerdict } from './review-verdict';
@@ -101,14 +102,26 @@ function blockersIn({ reader, text, answered, gone }: SavedReply): Reported[] {
   return unread && !answered ? [...found, { id: `${reader}/unread`, locus: null, reported: text }] : found;
 }
 
-/** Whether the files saved for a review that began and was never logged hold a serious finding. A file nobody can read counts as holding one. */
-export function savedSerious(dir: string): boolean {
+/** Whether a file saved beside a review holds a serious finding: JSON lines, as the review log reads them whatever the file is called, or a reply. Lines nobody can read count as holding one. */
+const holdsSerious = (name: string, text: string): boolean => {
+  if (!/^\s*[{[]/.test(text) && !name.endsWith('.jsonl')) return blockersIn({ reader: name, text, answered: false, top: '' }).length > 0;
+  const whole = asObject(text), rows = Object.keys(whole).length ? [whole] : text.split('\n').filter(line => line.trim()).map(asObject);
+  return rows.some(row => !Object.keys(row).length || findingBlocks(row));
+};
+
+/**
+ * Whether a review of this branch that began and was never logged saved a serious finding in its own folder, whichever checkout began it and
+ * whether or not it sent its readers out. `tokens` are the starts it took over from an earlier branch. A folder nobody can read counts as holding one.
+ */
+export function savedByUnlogged(stateRoot: string, slug: string, branch: string, env: Record<string, string | undefined>, tokens: readonly string[]): boolean {
   try {
-    return ifThere(() => fs.readdirSync(dir), []).some(name => {
-      const file = path.join(dir, name), text = /\.(?:jsonl|md|txt)$/.test(name) && isFile(file) ? fs.readFileSync(file, 'utf8') : '';
-      if (!name.endsWith('.jsonl')) return blockersIn({ reader: name, text, answered: false, top: '' }).length > 0;
-      return text.split('\n').some(line => line.trim() && (!Object.keys(asObject(line)).length || findingBlocks(asObject(line))));
-    });
+    const dir = path.join(stateRoot, 'projects', slug, '.review-starts');
+    const mine = ifThere(() => fs.readdirSync(dir), []).filter(n => n.endsWith('.json')).filter(n => {
+      const start = asObject(ifThere(() => fs.readFileSync(path.join(dir, n), 'utf8'), ''));
+      return isAuthoritativeForChannel(start, env) && (!start.branch || start.branch === branch);
+    }).map(n => n.replace(/(?:\.aborting)?\.json$/, ''));
+    return [...new Set([...mine, ...tokens])].map(t => reviewFindingsDirForToken(stateRoot, t)).some(d => ifThere(() => fs.readdirSync(d, { recursive: true }) as string[], []).map(n => path.join(d, n))
+      .some(file => isFile(file) && holdsSerious(path.basename(file), fs.readFileSync(file, 'utf8'))));
   } catch { return true; }
 }
 

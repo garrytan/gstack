@@ -41,8 +41,7 @@ import { readRunRecord, withGateLock } from './ship-run-record';
 import { evaluateTaskContinuity, formatTaskContinuityLine, hasSecret, inspectBoundContinuityOutsideRepo, isValidActor, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
-import { reviewFindingsDirForToken } from './review-evidence';
-import { LOGGED_REVIEWS, savedSerious, unloggedFindings, type UnloggedFinding } from './unlogged-findings';
+import { LOGGED_REVIEWS, savedByUnlogged, unloggedFindings, type UnloggedFinding } from './unlogged-findings';
 import { classifyPath } from './review-depth';
 import { isCountOnlyStopReason } from './review-stop-policy';
 import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
@@ -3389,7 +3388,7 @@ export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] =>
  * A row that counts findings and says nothing of how serious they are counts as having one.
  */
 export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at: { base?: string; head: string }): boolean {
-  if (summary?.stopped_on?.length || summary?.unconsumed_starts.some(s => savedSerious(reviewFindingsDirForToken(resolveStateRoot(env), s.token)))) return true;
+  if (summary && (summary.stopped_on?.length || savedByUnlogged(resolveStateRoot(env), summary.slug, summary.branch, env, summary.unconsumed_starts.map(s => s.token)))) return true;
   const branchId = createHash('sha256').update(summary?.branch ?? '').digest('hex'), outside = at.base ? makeLazyOutsideDiff(cwd, at.base, env, at.head) : undefined;
   return reviewRecords(summary).some(({ row, own }) => {
     const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
