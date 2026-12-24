@@ -171,9 +171,9 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-packs.sh parity 
   });
 
   test('gstack_packs_merge_includes deduplicates, normalizes leading slashes, and preserves order', () => {
-    const merged = runShTwin('gstack_packs_merge_includes "$2" "codex,retro" "/digital-twin,codex, qa-only"');
+    const merged = runShTwin('gstack_packs_merge_includes "$2" "codex,retro" "/digital-twin,codex, skillify"');
     expect(merged.status, merged.stderr).toBe(0);
-    expect(merged.stdout.trim()).toBe('codex,retro,digital-twin,qa-only');
+    expect(merged.stdout.trim()).toBe('codex,retro,digital-twin,skillify');
 
     const emptyBase = runShTwin('gstack_packs_merge_includes "$2" "" "digital-twin"');
     expect(emptyBase.status, emptyBase.stderr).toBe(0);
@@ -522,17 +522,16 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(fs.readFileSync(checklist, 'utf-8')).toBe('never delete user checklist\n');
   }, 120_000);
 
-  test('gstack-config set skill_includes qa-only links sections/ runtime assets onto a fresh Core install', () => {
+  test('gstack-config set skill_includes retro links sections/ runtime assets onto a fresh Core install', () => {
     const f = makeSetupFixture();
-    fs.cpSync(path.join(ROOT, 'qa-only', 'sections'), path.join(f.installDir, 'qa-only', 'sections'), { recursive: true });
+    fs.cpSync(path.join(ROOT, 'retro', 'sections'), path.join(f.installDir, 'retro', 'sections'), { recursive: true });
     expect(f.runSetup(['--no-prefix']).status).toBe(0);
-    expect(fs.existsSync(path.join(f.skillsDir, 'qa-only'))).toBe(false);
+    expect(fs.existsSync(path.join(f.skillsDir, 'retro'))).toBe(false);
 
-    const r = f.runConfig(['set', 'skill_includes', 'qa-only']);
+    const r = f.runConfig(['set', 'skill_includes', 'retro']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(fs.existsSync(path.join(f.skillsDir, 'qa-only', 'SKILL.md'))).toBe(true);
-    expect(fs.existsSync(path.join(f.skillsDir, 'qa-only', 'sections', 'exploratory.md'))).toBe(true);
-    expect(fs.existsSync(path.join(f.skillsDir, 'qa-only', 'sections', 'reporting.md'))).toBe(true);
+    expect(fs.existsSync(path.join(f.skillsDir, 'retro', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(f.skillsDir, 'retro', 'sections', 'report-format.md'))).toBe(true);
   }, 120_000);
 
   test('_link_runtime_dists copies scripts/external-skill-names.ts so copied host runtimes can run gstack-harness', () => {

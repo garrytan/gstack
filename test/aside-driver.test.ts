@@ -38,7 +38,7 @@ const setupProbe = setup.match(/```bash\n([\s\S]*?)```/)![1];
 const BARE_ASIDE_EXEC = /^\s*aside exec "/m;
 
 /** Skills whose generated docs must drive the browser through Aside, with the `$B` fallback. */
-const BROWSING_SKILLS = ['browse', 'qa', 'qa-only', 'design-review', 'scrape', 'benchmark', 'canary', 'land-and-deploy', 'devex-review', 'design-consultation'];
+const BROWSING_SKILLS = ['browse', 'design-review', 'scrape', 'benchmark', 'canary', 'land-and-deploy', 'devex-review', 'design-consultation'];
 
 /** Skills that inline no scripts of their own and therefore carry the cookbook too. */
 const COOKBOOK_SKILLS = ['browse', 'devex-review'];
@@ -516,15 +516,6 @@ describe('browser consolidation tripwires', () => {
   test('every browsing skill carries the Aside contract followed by the $B fallback', () => {
     for (const skill of BROWSING_SKILLS) {
       let md = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
-      if (skill === 'qa' || skill === 'qa-only') {
-        expect(md).toContain('sections/browser-setup.md');
-        expect(md).not.toContain('## BROWSER SETUP (Aside');
-        if (skill === 'qa-only') {
-          expect(md).toContain('Read `sections/browser-setup.md` relative to the installed `qa`');
-          expect(fs.existsSync(path.join(ROOT, skill, 'sections/browser-setup.md'))).toBe(false);
-        }
-        md += fs.readFileSync(path.join(ROOT, 'qa/sections/browser-setup.md'), 'utf8');
-      }
       if (skill === 'land-and-deploy') {
         expect(md).toContain('sections/canary.md');
         expect(md).not.toContain('## BROWSER SETUP (Aside');
@@ -549,9 +540,6 @@ describe('browser consolidation tripwires', () => {
       'design-review/SKILL.md',
       'devex-review/SKILL.md',
       'land-and-deploy/sections/canary.md',
-      'qa/sections/browser-setup.md',
-      'qa/sections/qa-patterns.md',
-      'qa/sections/worst-case.md',
       'scrape/SKILL.md',
     ];
     for (const rel of generated) {

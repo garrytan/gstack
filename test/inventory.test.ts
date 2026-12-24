@@ -315,7 +315,7 @@ describe('docs/cut-skills.md', () => {
   const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, LEDGER_PATH), 'utf8'));
 
   test('every deleted skill is really gone, has no ledger row, and links its gstack-evals result', () => {
-    expect(rows.map(r => /`\/([a-z-]+)`/.exec(r)![1])).toEqual(['cso', 'investigate']);
+    expect(rows.map(r => /`\/([a-z-]+)`/.exec(r)![1])).toEqual(['qa', 'qa-only', 'cso', 'investigate']);
     for (const row of rows) {
       const name = /`\/([a-z-]+)`/.exec(row)![1]!;
       expect(fs.existsSync(path.join(ROOT, name)), name).toBe(false);

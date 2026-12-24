@@ -1409,7 +1409,7 @@ _resolve_active_skill_packs() {
   fi
   if ! gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "$_EFFECTIVE_SKILL_PACKS" "$_EFFECTIVE_SKILL_INCLUDES"; then
     echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (10 skills)." >&2
-    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
+    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship careful freeze unfreeze "
   fi
   _EFFECTIVE_SKILL_PACKS="$GSTACK_SELECTED_PACKS"
   _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SELECTED_INCLUDES"
@@ -4230,8 +4230,8 @@ link_claude_skill_dirs() {
       if [ "$_pre_exists" -eq 0 ] || [ -f "$target/.gstack-owned" ]; then _write_owned_marker "$target" "$gstack_dir"; fi
       # Link every runtime asset the skill ships next to its SKILL.md (#2317,
       # #2454): sections/ for carved skills, review's greptile-triage.md +
-      # specialists/, qa's templates/ + references/, gstack-upgrade's
-      # migrations/, careful/freeze's bin/, ... Without this, only SKILL.md
+      # specialists/, gstack-upgrade's migrations/, careful/freeze's bin/, ...
+      # Without this, only SKILL.md
       # landed and /review could not open its own files
       # on every fresh Claude install. Routes through _link_or_copy so Windows
       # gets real copies refreshed on every ./setup.
@@ -4513,7 +4513,7 @@ create_agents_sidecar() {
 
   # Sidecar directories that skills reference at runtime. bin scripts import
   # shared modules via ../lib, so bin and lib must always travel together.
-  for asset in bin lib browse review qa; do
+  for asset in bin lib browse review; do
     local src="$SOURCE_GSTACK_DIR/$asset"
     local dst="$agents_gstack/$asset"
     if [ -d "$src" ] || [ -f "$src" ]; then

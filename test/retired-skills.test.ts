@@ -3,7 +3,7 @@
  * each as a disabled skill that config cannot re-enable (GSTACK_RETIRED_SKILLS),
  * so an existing gstack-owned entry is removed on the next setup or upgrade and
  * a user's own same-name skill stays. /investigate is retired (GST-1717), and
- * so is /cso (GST-3920).
+ * so are /cso (GST-3920), /qa and /qa-only.
  * /plan-eng-review was retired in GST-1698 and came back in GST-2726: every host
  * registers it again.
  */
@@ -24,7 +24,7 @@ test('setup and gstack-relink retire the same skills as the generator', () => {
   const r = spawnSync('bash', ['-c', '. "$1" && printf %s "$GSTACK_RETIRED_SKILLS"', '_', REGISTRY], { encoding: 'utf8', timeout: 10_000 });
   expect(r.status, r.stderr).toBe(0);
   expect(r.stdout.split(/\s+/).filter(Boolean)).toEqual(RETIRED_SKILLS);
-  expect(RETIRED_SKILLS.join(' ')).toBe('investigate verify cso');
+  expect(RETIRED_SKILLS.join(' ')).toBe('investigate verify cso qa qa-only');
 });
 
 describe('gstack-relink after an upgrade removed /investigate (GST-1717)', () => {
@@ -81,6 +81,35 @@ describe('gstack-relink after an upgrade removed /investigate (GST-1717)', () =>
     const again = relink();
     expect(again.status, again.stderr).toBe(0);
     expect(fs.readFileSync(path.join(skills, 'cso', 'SKILL.md'), 'utf8')).toBe(own);
+  });
+
+  // Value: protects=upgrading past the /qa removal takes out every gstack-made qa and qa-only entry, says so, and keeps a user's own skill and saved plans;
+  //   fails_when=an old link stays and answers "/qa" from a file that is gone, the removal is silent, or a user's skill or saved test plan is deleted;
+  //   why_new=the cso case above checks one name and no message; seam=none; no_claim=external hosts (setup's prune tests below)
+  test("the dangling qa and qa-only entries are removed and named, a user's own qa skill and saved plans stay", () => {
+    const plan = path.join(tmp, 'state', 'projects', 'me-app', 'me-main-test-plan-20261201-120000.md');
+    fs.mkdirSync(path.dirname(plan), { recursive: true });
+    fs.writeFileSync(plan, 'plan\n');
+    for (const name of ['qa', 'qa-only']) {
+      fs.mkdirSync(path.join(skills, name));
+      fs.symlinkSync(path.join(install, name, 'SKILL.md'), path.join(skills, name, 'SKILL.md'));
+      fs.writeFileSync(path.join(skills, name, '.gstack-owned'), `${install}\n`);
+      fs.symlinkSync(path.join(install, name), path.join(skills, `gstack-${name}`));
+    }
+    const r = relink();
+    expect(r.status, r.stderr).toBe(0);
+    for (const name of ['qa', 'qa-only', 'gstack-qa', 'gstack-qa-only']) {
+      expect(fs.lstatSync(path.join(skills, name), { throwIfNoEntry: false }), name).toBeUndefined();
+      expect(r.stdout, name).toContain(`removed /${name}: gstack no longer has it (what to do instead: docs/cut-skills.md)`);
+    }
+    fs.mkdirSync(path.join(skills, 'qa'));
+    const own = '---\nname: qa\ndescription: mine\n---\nmy own test checklist\n';
+    fs.writeFileSync(path.join(skills, 'qa', 'SKILL.md'), own);
+    const again = relink();
+    expect(again.status, again.stderr).toBe(0);
+    expect(again.stdout).not.toContain('removed /');
+    expect(fs.readFileSync(path.join(skills, 'qa', 'SKILL.md'), 'utf8')).toBe(own);
+    expect(fs.readFileSync(plan, 'utf8')).toBe('plan\n');
   });
 
   test("a user's own investigate skill is left alone", () => {

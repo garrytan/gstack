@@ -112,7 +112,7 @@ describe('calibrated defaults, tail framing, and gate thresholds', () => {
     expect(DEFAULT_BM25_ROUTER_CONFIG).toEqual({
       minScore: 0.56,
       minMetaTerms: 2,
-      minIdf: 5.2,
+      minIdf: 6.3,
       minMargin: 1.22,
       k1: 1.2,
     });

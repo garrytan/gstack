@@ -297,7 +297,7 @@ describe('red-head replay', () => {
   const caseFile = (id: string) => files[id] ?? null;
 
   test('judges always count; touchfiles, unbound shards by file, and canary cases only when the canary set is added', () => {
-    expect(screenHit({ caseId: 'qa/SKILL.md workflow', kind: 'judge' }, selection([], false), caseFile)).toBe('judge');
+    expect(screenHit({ caseId: 'review/SKILL.md workflow', kind: 'judge' }, selection([], false), caseFile)).toBe('judge');
     expect(screenHit({ caseId: 'judge x', kind: 'rule' }, selection([], false), caseFile)).toBe('judge');
     expect(screenHit({ caseId: 'case-a', kind: 'rule' }, selection(['case-a'], false), caseFile)).toBe('touchfiles');
     expect(screenHit({ caseId: 'test/skill-e2e-demo.test.ts', kind: 'rule' }, selection(['case-a'], false), caseFile)).toBe('touchfiles');

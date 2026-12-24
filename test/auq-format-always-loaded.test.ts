@@ -118,8 +118,6 @@ const EXPECTED_INTERACTIVE = [
   'office-hours',
   'ship',
   'review',
-  'qa',
-  'qa-only',
   'codex',
   'autoplan',
   'retro',

@@ -627,7 +627,7 @@ export async function handleSnapshot(
           // is the AMBIGUITY FALLBACK only, and every fallback use is counted
           // so first-match annotation is never silent. Before this, ONE such
           // ref aborted the entire annotated screenshot (see the catch below) —
-          // which silently cost /qa, /canary and /land-and-deploy the
+          // which silently cost /design-review, /canary and /land-and-deploy the
           // screenshots their reports reference.
           let locator = entry.locator;
           const matchCount = await locator.count();

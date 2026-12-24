@@ -1269,7 +1269,7 @@
     "test/qa-deadline.test.ts": 24063,
     "test/qa-functional-observer-atomic.test.ts": 197,
     "test/qa-health-rubric.test.ts": 50,
-    "test/qa-supervision-selection.test.ts": 36,
+    "test/pty-supervision-selection.test.ts": 36,
     "test/qid-marker.test.ts": 16,
     "test/qm-edition.test.ts": 336,
     "test/quarantine.test.ts": 891,

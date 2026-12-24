@@ -232,7 +232,7 @@ describe('gstack-doctor', () => {
       for (const m of scrubbed.matchAll(/gstack-[a-z]/g)) expect(/<(BIN|OTHER)>\/$/.test(scrubbed.slice(0, m.index)), fix).toBe(true);
     }
     expect(r.row('browse bundle').state).toBe('warn');
-    expect(r.row('browse bundle').detail).toContain('/browse, /qa, /qa-only, /design-review, /make-pdf, /pair-agent');
+    expect(r.row('browse bundle').detail).toContain('/browse, /design-review, /make-pdf, /pair-agent');
   });
 
   test('usage errors exit 2', () => {

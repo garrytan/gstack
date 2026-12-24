@@ -25,7 +25,7 @@ const prTemplate = readTemplate('ship/sections/pr-body.md.tmpl');
 
 test('ship reports plan checks under their own PR heading, and leaves exploring to /qa', () => {
   const ship = compact(readShip());
-  expectTokens(ship, ['`## Verification Results`', 'exploring the product is `/qa`\'s job'], 'ship QA reporting');
+  expectTokens(ship, ['`## Verification Results`', 'exploring the product is a separate task'], 'ship QA reporting');
   expectAbsent(ship, ['## Exploratory QA'], 'ship QA reporting');
 });
 

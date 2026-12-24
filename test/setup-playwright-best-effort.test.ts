@@ -97,7 +97,7 @@ describe('setup: Chromium bootstrap static invariants', () => {
   test('the final summary names the affected skills and the reason', () => {
     const tail = SETUP_SRC.slice(SETUP_SRC.indexOf('Chromium bootstrap summary'));
     expect(tail).toContain('Browser unavailable');
-    for (const skill of ['/qa', '/design-review', '/browse', 'make-pdf', '/pair-agent']) {
+    for (const skill of ['/design-review', '/browse', 'make-pdf', '/pair-agent']) {
       expect(tail).toContain(skill);
     }
     expect(tail).toContain('$_PW_FAIL_REASON');
@@ -567,7 +567,7 @@ describe('setup: Chromium bootstrap summary block executes', () => {
     const timeout = runSummary('chromium-install-timeout', 'ok');
     expect(timeout.status).toBe(0);
     expect(timeout.stdout).toContain('Browser unavailable: Chromium bootstrap did not complete (chromium-install-timeout)');
-    for (const skill of ['/qa', '/qa-only', '/design-review', '/browse', 'make-pdf', '/pair-agent']) {
+    for (const skill of ['/design-review', '/browse', 'make-pdf', '/pair-agent']) {
       expect(timeout.stdout).toContain(skill);
     }
     expect(timeout.stdout).toContain('GSTACK_PLAYWRIGHT_INSTALL_TIMEOUT=1800');

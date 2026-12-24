@@ -41,7 +41,7 @@ CLAUDE.md: its opt-in prompt-routing hook (`./setup --skill-routing`, or
 `gstack-config set skill_routing on` followed by `./setup`) can name matching skills instead
 ([skill-routing-and-contracts.md](skill-routing-and-contracts.md)). If an older
 gstack added that section, gstack never edits it, so it stays as you left it
-whatever this setting says. Trim it to match (the core four are /office-hours,
+whatever this setting says. Trim it to match (the core three are /office-hours,
 /review and /gstack-ship), or delete it.
 
 Skill descriptions cannot change with the setting, so they are written for the

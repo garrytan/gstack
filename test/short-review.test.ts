@@ -82,7 +82,7 @@ test('no shipped skill or resolver names a review file that is not there', () =>
   const list = (dir: string): string[] => fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true, recursive: true })
     .filter(e => e.isFile() && /\.(md|tmpl|ts|json)$/.test(e.name)).map(e => path.relative(ROOT, path.join(e.parentPath, e.name)));
   const missing: string[] = [];
-  for (const rel of [...list('review'), ...list('ship'), ...list('qa'), ...list('scripts/resolvers')]) {
+  for (const rel of [...list('review'), ...list('ship'), ...list('scripts/resolvers')]) {
     for (const m of read(rel).matchAll(/(?<![\w-])review\/(?:[\w-]+\/)?[\w-]+\.md\b/g)) if (!fs.existsSync(path.join(ROOT, m[0]))) missing.push(`${rel}: ${m[0]}`);
   }
   expect(missing).toEqual([]);

@@ -53,15 +53,6 @@ describe('generator artifact and dry-run contract', () => {
         kind: 'asset' as const, host,
       })),
       { relativePath: 'packs/opt-in-manifest.json', kind: 'asset' as const, host: 'claude' as const },
-      ...ALL_HOST_NAMES.filter(host => includesSkill(getHostConfig(host), 'qa')).map(host => ({
-        relativePath: host === 'claude' ? 'qa/templates/functional-report-template.md'
-          : `${getHostConfig(host).hostSubdir}/skills/gstack-qa/templates/functional-report-template.md`,
-        kind: 'asset' as const, host,
-      })),
-      ...ALL_HOST_NAMES.filter(host => host !== 'claude' && includesSkill(getHostConfig(host), 'qa')).map(host => ({
-        relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack-qa/references/worst-case-values.md`,
-        kind: 'asset' as const, host,
-      })),
       ...ALL_HOST_NAMES.filter(host => host !== 'claude' && includesSkill(getHostConfig(host), 'design-shotgun')).map(host => ({
         relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack-design-shotgun/assets/variant-switcher.js`,
         kind: 'asset' as const, host,

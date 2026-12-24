@@ -33,13 +33,12 @@ import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
-const EXPECTED_CORE_10 = [
+const EXPECTED_CORE = [
   'office-hours',
   'autoplan',
   'plan-ceo-review',
   'plan-eng-review',
   'review',
-  'qa',
   'ship',
   'careful',
   'freeze',
@@ -56,7 +55,7 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(registry.schema_version).toBe(1);
     expect(registry.default_pack).toBe(DEFAULT_PACK);
     expect(registry.routing).toBe('explicit-opt-in');
-    expect(registry.packs.core?.skills).toEqual(EXPECTED_CORE_10);
+    expect(registry.packs.core?.skills).toEqual(EXPECTED_CORE);
   });
 
   test('all existing repo skill source directories remain intact and are covered by full', () => {
@@ -77,7 +76,7 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     const def = resolveSkillPacks({ registry });
     expect(def.coreOnly).toBe(true);
     expect(def.isFull).toBe(false);
-    expect([...def.enabledSkills].sort()).toEqual([...EXPECTED_CORE_10].sort());
+    expect([...def.enabledSkills].sort()).toEqual([...EXPECTED_CORE].sort());
 
     const withDesign = resolveSkillPacks({ packs: 'design', registry });
     expect(withDesign.coreOnly).toBe(false);
@@ -106,16 +105,16 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(withInclude.enabledSkills.has('codex')).toBe(true);
     expect(withInclude.enabledSkills.has('gstack-upgrade')).toBe(true);
     expect(withInclude.enabledSkills.has('retro')).toBe(true);
-    expect(withInclude.enabledSkills.size).toBe(13);
+    expect(withInclude.enabledSkills.size).toBe(12);
 
     const withDisabled = resolveSkillPacks({
       packs: 'core',
-      disabled: ['qa', 'gstack-ship'],
+      disabled: ['autoplan', 'gstack-ship'],
       registry,
     });
-    expect(withDisabled.enabledSkills.has('qa')).toBe(false);
+    expect(withDisabled.enabledSkills.has('autoplan')).toBe(false);
     expect(withDisabled.enabledSkills.has('ship')).toBe(false);
-    expect(withDisabled.enabledSkills.size).toBe(8);
+    expect(withDisabled.enabledSkills.size).toBe(7);
 
     expect(isSkillEnabled('gstack', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('_gstack-command', withDisabled.enabledSkills)).toBe(true);
@@ -143,10 +142,10 @@ describe('opt-in manifest for gskills (packs/opt-in-manifest.json)', () => {
     expect(manifest.source).toBe('garrytan/gstack');
     expect(manifest.routing).toBe('explicit-opt-in');
     expect(manifest.default_pack).toBe('core');
-    expect(manifest.core_skills).toEqual(EXPECTED_CORE_10);
-    expect(manifest.skills.length).toBe(allSkills.size - EXPECTED_CORE_10.length);
+    expect(manifest.core_skills).toEqual(EXPECTED_CORE);
+    expect(manifest.skills.length).toBe(allSkills.size - EXPECTED_CORE.length);
 
-    const coreSet = new Set(EXPECTED_CORE_10);
+    const coreSet = new Set(EXPECTED_CORE);
     for (const entry of manifest.skills) {
       expect(coreSet.has(entry.dir)).toBe(false);
       expect(entry.name.length).toBeGreaterThan(0);

@@ -1,1 +1,1 @@
-{"blob":"c75862e469feb4f31c9f465c28edff3dbd74157f","since":11,"nonBehavioral":"Removes the cases whose files were deleted and names the new /review section headings; every other case launches and is judged as before"}
+{"blob":"54f2f6df6f9ef178a6068a0cfe910fd20b874ef5","since":11,"nonBehavioral":"The /qa and /qa-only cases left the registry with the skills; the remaining cases, prompts, runners and verdict rules are unchanged, so no remaining verdict can change"}

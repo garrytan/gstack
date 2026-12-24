@@ -48,13 +48,12 @@ import {
   tree,
 } from './helpers/install-fixture';
 
-const EXPECTED_CORE_10 = [
+const EXPECTED_CORE = [
   'office-hours',
   'autoplan',
   'plan-ceo-review',
   'plan-eng-review',
   'review',
-  'qa',
   'ship',
   'careful',
   'freeze',
@@ -264,13 +263,13 @@ function listInstalledClaudeGstackSkills(skillsDir: string, ignore: Set<string>)
 }
 
 function expectedCoreInstalledNames(): string[] {
-  const names = new Set<string>(EXPECTED_CORE_10.map(s => (s === 'ship' ? 'gstack-ship' : s)));
+  const names = new Set<string>(EXPECTED_CORE.map(s => (s === 'ship' ? 'gstack-ship' : s)));
   names.add('gstack-upgrade');
   return [...names].sort();
 }
 
 function expectedCodexCoreInstalledNames(): string[] {
-  const names = new Set<string>(EXPECTED_CORE_10.map(s => `gstack-${s}`));
+  const names = new Set<string>(EXPECTED_CORE.map(s => `gstack-${s}`));
   names.add('gstack-upgrade');
   return [...names].sort();
 }
@@ -468,9 +467,9 @@ describe('gskills coexistence: core +0 passive token & manifest contract', () =>
     expect(registry.routing).toBe('explicit-opt-in');
     expect(registry.packs.core?.default).toBe(true);
     expect(registry.packs.core?.includes_packs).toBeUndefined();
-    expect(registry.packs.core?.skills).toEqual([...EXPECTED_CORE_10]);
+    expect(registry.packs.core?.skills).toEqual([...EXPECTED_CORE]);
     expect([...resolveSkillPacks({ packs: DEFAULT_PACK, registry }).enabledSkills].sort()).toEqual(
-      [...EXPECTED_CORE_10].sort(),
+      [...EXPECTED_CORE].sort(),
     );
 
     // Acyclicity check across includes_packs graph (DFS).
@@ -1177,9 +1176,9 @@ describe(
       expect(registry.schema_version).toBe(1);
       expect(registry.default_pack).toBe('core');
       expect(registry.routing).toBe('explicit-opt-in');
-      expect(registry.packs.core?.skills).toEqual([...EXPECTED_CORE_10]);
+      expect(registry.packs.core?.skills).toEqual([...EXPECTED_CORE]);
       expect(optIn.source).toBe('garrytan/gstack');
-      expect(optIn.core_skills).toEqual([...EXPECTED_CORE_10]);
+      expect(optIn.core_skills).toEqual([...EXPECTED_CORE]);
       expect(optIn.skills.length).toBeGreaterThanOrEqual(50);
 
       // Strictly read-only: manifest files untouched.

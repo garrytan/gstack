@@ -11,7 +11,7 @@
   },
   "entries": [
     {
-      "file": "test/skill-e2e-qa-workflow.test.ts#qa-fix-loop",
+      "file": "test/skill-e2e-design.test.ts#design-review-fix",
       "slice": 1,
       "status": "planned",
       "estimatedMs": 403953

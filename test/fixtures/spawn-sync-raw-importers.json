@@ -51,7 +51,6 @@
     "lib/pregate/runtime.ts",
     "lib/pregate/supervise.ts",
     "lib/qa-deadline.ts",
-    "lib/qa-evidence.ts",
     "lib/repo-state-clean.ts",
     "lib/review-selection.ts",
     "lib/review-sweep.ts",

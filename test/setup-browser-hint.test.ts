@@ -182,7 +182,7 @@ describe('setup: Chromium bootstrap summary is Aside-aware', () => {
     const out = runSummary({ aside: false, reason: 'chromium-install' });
     expect(out).toContain('Browser unavailable: Chromium bootstrap did not complete (chromium-install)');
     expect(out).toContain('Skills that need it:');
-    for (const skill of ['/qa', '/qa-only', '/design-review', '/browse', 'make-pdf', '/pair-agent']) {
+    for (const skill of ['/design-review', '/browse', 'make-pdf', '/pair-agent']) {
       expect(out).toContain(skill);
     }
     expect(out).not.toContain('Aside is installed');

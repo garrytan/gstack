@@ -259,7 +259,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const router = join(f.home, '.codex/skills/gstack/SKILL.md');
     rmSync(router);
     symlinkSync(join(src, '.agents/skills/gstack/SKILL.md'), router);
-    rmSync(join(src, '.agents/skills/gstack-qa/sections/fix-loop-and-report.md'));
+    rmSync(join(src, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'));
     const status = runSetup(f, join(src, 'setup'), ['--status']);
     // A1: broken section links make --status exit 1 instead of always 0.
     expect(status.status).toBe(1);
@@ -276,13 +276,14 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.dir, 'gstack'));
     expect(runSetup(f, join(src, 'setup'), ['--host', 'claude']).status).toBe(0);
-    const sections = join(f.home, '.claude/skills/qa/sections');
+    const sections = join(f.home, '.claude/skills/plan-ceo-review/sections');
     expect(lstatSync(sections).isSymbolicLink(), sections).toBe(true);
-    expect(readFileSync(join(f.home, '.claude/skills/qa/SKILL.md'), 'utf8')).toContain('sections/fix-loop-and-report.md');
-    rmSync(join(src, 'qa/sections/fix-loop-and-report.md'));
+    expect(readFileSync(join(f.home, '.claude/skills/plan-ceo-review/SKILL.md'), 'utf8')).toContain('sections/review-sections.md');
+    // The skill names this section twice: once by full path, once as a bare `sections/` pointer. Both must count.
+    rmSync(join(src, 'plan-ceo-review/sections/review-sections.md'));
     const status = runSetup(f, join(src, 'setup'), ['--status']);
     expect(status.status, status.stdout + status.stderr).toBe(1);
-    expect(status.stdout).toMatch(/claude global: [^\n]*section links: [1-9]\d* of \d+ broken \(first: qa\/SKILL\.md names sections\/fix-loop-and-report\.md\)/);
+    expect(status.stdout).toMatch(/claude global: [^\n]*section links: 2 of \d+ broken \(first: plan-ceo-review\/SKILL\.md names \S*sections\/review-sections\.md\)/);
   }, 60_000);
 
   test('--status resolves relative sibling section pointers in a --prefix Claude install (#4164)', () => {

@@ -290,7 +290,7 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       const fallback = loadSkillPackCatalog(tmp);
       expect(fallback.source).toBe("built-in core fallback");
       expect(fallback.coreSkills.has("ship")).toBe(true);
-      expect(fallback.coreSkills.size).toBe(10);
+      expect(fallback.coreSkills.size).toBe(9);
 
       const packsDir = path.join(tmp, "packs");
       fs.mkdirSync(packsDir, { recursive: true });
@@ -447,16 +447,16 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
     expect(normalizeSkillKey("gstack-upgrade")).toBe("gstack-upgrade");
     withTempDir("context-bill-prefixed-", (tmp) => {
       writeSkill(tmp, "gstack-review", "Review body.\n");
-      writeSkill(tmp, "gstack-qa", "QA body.\n");
+      writeSkill(tmp, "gstack-autoplan", "Plan body.\n");
       writeSkill(tmp, "gstack-upgrade", "Upgrade body.\n");
       writeSkill(tmp, "_gstack-command", "Router body.\n", { fmName: "gstack" });
       const { ledger } = loadMeasuredLedger(ROOT);
       const data = buildContextBillTableData(buildBill(tmp), { measured: ledger });
       expect(data.rootRouter?.displayName).toBe("/gstack");
-      expect(data.rows.map((r) => r.id).sort()).toEqual(["gstack-qa", "gstack-review", "gstack-upgrade"]);
+      expect(data.rows.map((r) => r.id).sort()).toEqual(["gstack-autoplan", "gstack-review", "gstack-upgrade"]);
       expect(data.rows.find((r) => r.id === "gstack-review")?.pack).toBe("core");
       expect(data.rows.find((r) => r.id === "gstack-review")?.measured?.status).toBe("counted");
-      expect(data.rows.find((r) => r.id === "gstack-qa")?.pack).toBe("core");
+      expect(data.rows.find((r) => r.id === "gstack-autoplan")?.pack).toBe("core");
       expect(data.rows.find((r) => r.id === "gstack-upgrade")?.pack).toBe("opt-in");
       expect(data.coreSummary.count).toBe(2);
       expect(data.optInSummary.count).toBe(1);

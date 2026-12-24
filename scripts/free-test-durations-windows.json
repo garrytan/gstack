@@ -688,7 +688,7 @@
     "test/qa-deadline-publication-observer.test.ts": 49,
     "test/qa-deadline.test.ts": 25688,
     "test/qa-health-rubric.test.ts": 180,
-    "test/qa-supervision-selection.test.ts": 56,
+    "test/pty-supervision-selection.test.ts": 56,
     "test/qid-marker.test.ts": 39,
     "test/question-tuning-registry-path.test.ts": 42,
     "test/r116-model-defaults.test.ts": 46,

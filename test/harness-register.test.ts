@@ -76,7 +76,7 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     fs.writeFileSync(path.join(skills, 'mine', 'SKILL.md'), '---\nname: mine\ndescription: my own\n---\nmine\n');
     const r = register(opts(d, 'openclaw', { mode: 'router', env: { OPENCLAW_STATE_DIR: path.join(d, 'oc') } }));
     expect(r.mode).toBe('router');
-    expect(r.skills).toBe(12);
+    expect(r.skills).toBe(11);
     expect(fs.readdirSync(skills).sort()).toEqual(['gstack', 'mine']);
     const router = fs.readFileSync(path.join(skills, 'gstack', 'SKILL.md'), 'utf8');
     expect(router).toContain('description: ' + ROUTER_DESCRIPTION);
@@ -158,7 +158,7 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     const state = path.join(d, 'state');
     fs.mkdirSync(state, { recursive: true });
     const coreNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state }).map(s => s.name);
-    expect(coreNames).toHaveLength(11);
+    expect(coreNames).toHaveLength(10);
     expect(coreNames).toContain('gstack-upgrade');
     const fullNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state, GSTACK_SKILL_PACKS: 'full' }).map(s => s.name);
     expect(fullNames.length).toBeGreaterThan(50);
@@ -170,12 +170,12 @@ describe('gstack-harness register and unregister (skill folders)', () => {
     expect(incNames).not.toContain('retro');
     fs.writeFileSync(path.join(state, 'config.yaml'), 'skill_packs: nonexistent-pack\n');
     const fallbackNames = sourceSkills(TARGETS.dots, ROOT, d, { GSTACK_STATE_ROOT: state }).map(s => s.name);
-    expect(fallbackNames).toHaveLength(11);
+    expect(fallbackNames).toHaveLength(10);
     expect(fallbackNames).toContain('gstack-upgrade');
 
     // OpenClaw --skills all must retain the root gstack router under both core and --pack full
     const ocAllCore = register(opts(d, 'openclaw', { mode: 'all', skillsDir: path.join(d, 'oc-all-core'), env: { GSTACK_STATE_ROOT: state, GSTACK_SKILL_PACKS: 'core' } }));
-    expect(ocAllCore.skills).toBe(12);
+    expect(ocAllCore.skills).toBe(11);
     expect(fs.existsSync(path.join(d, 'oc-all-core', 'gstack', 'SKILL.md'))).toBe(true);
     const ocAllFull = register(opts(d, 'openclaw', { mode: 'all', skillsDir: path.join(d, 'oc-all-full'), env: { GSTACK_STATE_ROOT: state, GSTACK_SKILL_PACKS: 'full' } }));
     expect(ocAllFull.skills).toBeGreaterThan(50);
@@ -276,7 +276,7 @@ describe('GSTA-135: registered skills get used', () => {
 
   test('router lines lead with each skill\'s trigger, within 160 chars; the router description leads with task verbs', () => {
     expect(ROUTER_DESCRIPTION.length).toBeLessThanOrEqual(ROUTER_DESCRIPTION_MAX);
-    for (const verb of ['review', 'test', 'plan', 'ship']) expect(ROUTER_DESCRIPTION.slice(0, 200), verb).toContain(verb);
+    for (const verb of ['review', 'plan', 'ship']) expect(ROUTER_DESCRIPTION.slice(0, 200), verb).toContain(verb);
     const d = tmp();
     for (const [target, mode] of [['openclaw', 'router'], ['dots', 'router']] as const) {
       const r = register(opts(d, target, { mode, skillsDir: path.join(d, target) }));

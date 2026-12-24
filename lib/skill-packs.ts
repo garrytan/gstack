@@ -179,8 +179,8 @@ export function validateSkillPacksRegistry(root = ROOT): string[] {
   }
 
   const core = registry.packs[DEFAULT_PACK];
-  if (!core || !Array.isArray(core.skills) || core.skills.length !== 10) {
-    problems.push(`pack "core" must contain exactly 10 skills (got ${core?.skills?.length ?? 0})`);
+  if (!core || !Array.isArray(core.skills) || core.skills.length !== 9) {
+    problems.push(`pack "core" must contain exactly 9 skills (got ${core?.skills?.length ?? 0})`);
   }
 
   const seen = new Map<string, string>();

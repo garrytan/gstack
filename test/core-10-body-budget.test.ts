@@ -90,24 +90,6 @@ const SLIMMED_CORE_SKILLS: readonly CoreSkillBudgetSpec[] = [
     mustContainSections: ['sections/review-sections.md'],
   },
   {
-    name: 'qa',
-    codexRelPath: '.agents/skills/gstack-qa/SKILL.md',
-    mustContainSkeleton: [
-      '## Setup',
-      'gstack-test-plan-find',
-      '## Test',
-      '## Report',
-      '## Fix',
-      'sections/fix-loop-and-report.md',
-    ],
-    mustContainSections: [
-      'sections/scope.md',
-      'sections/browser-setup.md',
-      'sections/exploratory.md',
-      'sections/fix-loop-and-report.md',
-    ],
-  },
-  {
     name: 'review',
     codexRelPath: '.agents/skills/gstack-review/SKILL.md',
     exclPreambleByteBudget: REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
@@ -219,11 +201,4 @@ describe('core progressive-disclosure body budget (<=2,000 core tokens)', () => 
       }
     });
   }
-
-  test('qa worst-case mode replaces the test and still reaches the report and the fix rules', () => {
-    const qaSkill = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf8');
-    expect(qaSkill).toMatch(/\*\*Worst-case data\*\* \(only when asked; replaces the test above\): `sections\/worst-case\.md`/);
-    expect(qaSkill.indexOf('sections/worst-case.md`.')).toBeLessThan(qaSkill.indexOf('\n## Report'));
-  });
-
 });

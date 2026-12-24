@@ -14,13 +14,7 @@
         "design-review-detector-shim-dom",
         "design-review-fix",
         "diagram-authoring-quality",
-        "diagram-triplet",
-        "qa-b6-static",
-        "qa-b7-spa",
-        "qa-b8-checkout",
-        "qa-fix-loop",
-        "qa-only-no-fix",
-        "qa-quick"
+        "diagram-triplet"
       ],
       "llmJudge": []
     },

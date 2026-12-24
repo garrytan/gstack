@@ -369,7 +369,7 @@ describe('real-skill pins: section lists used by E2E fixtures', () => {
 });
 
 describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
-  test.each(['qa-only', 'skillify', 'context-save', 'context-restore'])(
+  test.each(['retro', 'skillify', 'context-save', 'context-restore'])(
     'extractSkillBody(%s) preserves the complete real H1 introduction', (skill) => {
       const file = path.join(ROOT, skill, 'SKILL.md');
       const full = fs.readFileSync(file, 'utf8');
@@ -427,7 +427,7 @@ describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
 
   // The union of skills installed by the routing + opus-47 discovery fixtures.
   const HEAD_EXTRACTED_SKILLS = [
-    '', 'qa', 'qa-only', 'ship', 'review', 'plan-ceo-review', 'plan-eng-review',
+    '', 'ship', 'review', 'plan-ceo-review', 'plan-eng-review',
     'plan-design-review', 'design-review', 'design-consultation', 'retro',
     'document-release', 'investigate', 'office-hours', 'browse',
     'setup-browser-cookies', 'gstack-upgrade', 'humanizer',
@@ -457,7 +457,7 @@ test('routing catalog contains installed project names without a request-to-skil
   const installed = new Map<string, string>([
     [path.join(ROOT, 'SKILL.md'), '---\nname: gstack\ndescription: Route project workflows.\n---\n'],
     [path.join(ROOT, 'review/SKILL.md'), '---\nname: review\ndescription: Deliberately unrelated photography text.\n---\n'],
-    [path.join(ROOT, 'qa/SKILL.md'), '---\nname: qa\ndescription: Test browser flows.\n---\n'],
+    [path.join(ROOT, 'browse/SKILL.md'), '---\nname: browse\ndescription: Test browser flows.\n---\n'],
   ]);
   const writes = new Map<string, string>();
   const fixtureRoot = path.join(os.tmpdir(), 'routing-catalog-no-files-written');
@@ -473,7 +473,7 @@ test('routing catalog contains installed project names without a request-to-skil
   const instructions = writes.get(path.join(fixtureRoot, 'CLAUDE.md'))!;
   expect(instructions).toContain(readShippedSkillRouting().instruction);
   expect(instructions).not.toContain('→ invoke');
-  expect(instructions).toContain('installed gstack skills: gstack, qa, review.');
+  expect(instructions).toContain('installed gstack skills: gstack, review, browse.');
   expect(instructions).not.toContain('photography');
   expect(instructions).not.toContain('code-review');
   expect(instructions).not.toContain('ship');

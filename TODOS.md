@@ -218,7 +218,7 @@ Contributor PRs closed as "later" during the Oct 8 triage. Each is a reasonable 
 - **Outside voice and Codex** — a reasoning-effort knob in the model-tier config from v1.91.45.0 instead of new env vars (#2934), cross-host plugin distribution (#2723), Review Army on Codex behind a paid quality eval (#2648), the /investigate falsification prompt as a Codex outside voice (#2535), Codex install paths moving to `~/.agents/skills` as a planned migration (#2123), Codex CLI freshness in gstack-doctor's Codex row (#1861). **Priority:** P3.
 - **Memory and learnings** — signal-gated learnings capture with helpful/harmful counters (#2030), semantic dedup folded into `/learn prune` (#2029), docs-aware gbrain sync on the current orchestrator (#2438), a registry-independent plan-tune autonomy signal after fixing signal keys vs logged labels (#2625). **Priority:** P3.
 - **Ship and review** — a pre-PR upstream duplicate audit as an opt-in (#1696), preview deploy plus browser check before PR creation as a designed section (#685), the header-derived-gate testing bullet (#2860). **Priority:** P3.
-- **QA, design and other skills** — accessibility review folded into /design-review or /qa (#2476), per-finding QA evidence layout (#1484), a cognitive-load checklist item in the shared design checklist (#696), local-model benchmarking via an Ollama adapter (#1495), measured context-bill benefit estimates (#3021), a REMOTE_CONTROL trigger for the AskUserQuestion prose fallback if the host bug persists (#459). **Priority:** P3.
+- **QA, design and other skills** — accessibility review folded into /design-review (#2476), a cognitive-load checklist item in the shared design checklist (#696), local-model benchmarking via an Ollama adapter (#1495), measured context-bill benefit estimates (#3021), a REMOTE_CONTROL trigger for the AskUserQuestion prose fallback if the host bug persists (#459). **Priority:** P3.
 
 ### P2/P3: Oct 7 fix-wave follow-ups (filed 2026-10-07)
 
@@ -1456,12 +1456,12 @@ bugs it found and left alone because fixing them changes behavior:
 ### QA logged-in-evidence path via Aside (Phase 2)
 
 **Landed (Aside-first):** `aside repl` is now the PRIMARY evidence source for
-/qa, /qa-only, and /browse whenever Aside is installed and running; gstack's own
+/browse and the design skills whenever Aside is installed and running; gstack's own
 browser (with cookie import) is the automatic fallback when it is not. Kept for
 the rationale; the remaining loose ends are under "Aside-first follow-ups".
 
-**What:** Consent-gated `aside repl` as the evidence source in /qa, /qa-only,
-and /browse for sessions a headless browser could never reach (SSO,
+**What:** Consent-gated `aside repl` as the evidence source in /browse
+for sessions a headless browser could never reach (SSO,
 device-bound auth, Safari-side logins Chromium export can't see).
 
 **Why:** Fills the exact gap `docs/designs/CHROME_VS_CHROMIUM_EXPLORATION.md`
