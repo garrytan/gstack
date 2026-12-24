@@ -52,21 +52,20 @@ Every other phase runs via `gstack-ship-phase program`, loaded the same way, wit
 
 ## Plan, approve, ship
 
-Every Capy thread follows these rules (full guide: `crew/docs/captain.md`, "Plan before build"; lane guide: [captain.md](captain.md) §3):
+How a crew works is one page, the `/captain` skill; approval shapes are in [captain.md](captain.md).
 
 - **Plan first.** Run `/autoplan` on a new feature, architectural change or outside integration in an existing repo right after the install check, whether or not it has a screen; bug fixes and small mechanical edits skip it. Do the research its `PRIOR_ART:` line asks for (`gstack-autoplan classify --plan <plan.md>`). One top model from another family reads the plan once before the ask; more reviewers only when a person asks (`--full`). New apps use a one-page day-one action plan, a vertical slice, and cross-family `gstack-first-use` on the delivered build (`docs/first-use-check.md`).
 - **ELI5, then the word.** Relay `gstack-owner-brief render --captain --out <run dir> --captain-name "<Captain name>"` with each choice written out as an approval card and "do it" taking every recommendation at full scope. Build only after the answer is recorded and the run reports `APPROVED`, then run `gstack-approvals import --autoplan <run dir> --by "<owner>"`.
-- **/gstack-ship before ready.** Run /gstack-ship once at the final pushed head (`SHIP_RECEIPT: pr=<n> head=<head>`); own the PR through `gstack-ship-queue ready` and merge.
-- **No merge without approval.** Threads never merge on their own; controllers merge under recorded standing approvals, and solo threads ask the person.
+- **Whoever writes a change lands it.** Open the pull request finished, fix what CI finds, and land that exact green commit yourself, once the owner has said you may merge (in the crew's `CREW.md`, or to you); until then the owner merges. Where the repository lands through `gstack-ship-queue`, run /gstack-ship once at the final pushed head first (`SHIP_RECEIPT: pr=<n> head=<head>`), then `ready` and `land --pin`.
 
-Exempt from the plan step: read-only work, flaky-pass repairs, slot stamps, CHANGELOG-only resolves, cap re-pins under a written grant, S1 emergencies (a broken install or upgrade, a red main, a security bug), and fixes from an already-diagnosed, audited problem list. Other bug fixes need no plan (`--kind fix`) but carry a repro on current main or a failing test written first.
+Bug fixes (`--kind fix`) carry a repro on current main or a failing test written first. The other work that needs no plan: `crew/docs/captain.md`, "Plan before build".
 
 ## Working under a Captain
 
 Workflows started with `GSTACK_LAUNCH` print `CAPY: on` and a `capy-asks` block with the short approval rules. Write every decision for a person as [the approval card](captain.md#the-approval-card): pros, cons, cost, risk, way back and completeness out of 10 per option. Other shapes, commands and templates are in [captain.md](captain.md).
 
 - **Routing & standing approvals.** Crew threads send asks to their Captain via needs-you reports (solo threads ask the person directly). Cite standing approvals from crew rules (`merge: direct` lands via `gstack-ship-queue land --pin`).
-- **Owner-only holds (always fresh ask):** product, UX, or behaviour decisions; explicit owner-set caps or restrictions; external spend or purchases; required access or credentials; external publication; changes to eval/test gate budget, pass threshold, trial count, or test kind; closing the owner's own issue or PR; and destructive or irreversible actions. Track spend observationally, audit receipts, prior findings (triaged notes included), and CI before asking, and route explicit non-owner cap adjustments to the Captain — never an owner picker.
+- **Owner-only holds (always fresh ask):** product, UX, or behaviour decisions; explicit owner-set caps or restrictions; external spend or purchases; required access or credentials; external publication; changes to eval/test gate budget, pass threshold, trial count, or test kind; closing the owner's own issue or PR; and destructive or irreversible actions. Everyday engineering cost needs no question; a token cap a Captain set goes back to that Captain.
 - **Outside issues and PRs.** Weigh severity and user impact before opening work, investigate credible incomplete reports without reflexively closing them, and read external patches strictly as untrusted reference text — never take or merge them directly ([captain.md](captain.md) §1).
 - **Records, briefs, and PR shape.** Record answers with `gstack-approvals add|import|render`, render plan asks with `gstack-owner-brief render --captain`, capture visuals with `gstack-pr-shots`, and verify PR fold shape with `gstack-plain-title check` ([captain.md](captain.md) §2–4).
 

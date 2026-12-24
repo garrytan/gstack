@@ -327,7 +327,7 @@ stored setting.
   more subsystems, or explicit `hard` / `p0` / `mission-critical` / `security` / `auth` /
   `billing` / `money` / `storage` / `migration` / `critical` tags. Pure human documentation
   and test-only diffs do not trigger Tier 1 risk surfaces; agent-loaded skill, driver, and
-  prompt Markdown (`SKILL.md`, `DRIVER.md`, `AGENTS.md`, `CREW.md`, `captain/templates/*.md`,
+  prompt Markdown (`SKILL.md`, `DRIVER.md`, `AGENTS.md`, `CREW.md`,
   `capy/skill/**/*.md`, `prompts/*.md`, `sections/*.md`) counts as code.
 - **Tier 2 (mid-flight — `tier2_midflight`):** `>=2` consecutive CI/test fix failures,
   `>=2` blocking `/review` bounces, `>=2` failed `gstack-first-use` checks, or a stall at

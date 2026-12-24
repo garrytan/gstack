@@ -69,7 +69,7 @@ export interface GateList { schema_version: 1; run: string; gate_rev: number; it
   first_version?: boolean;
   /** The one-reviewer check of an unreviewed post-cap delta before a carry (lib/autoplan-carry.ts). */
   carry_check?: { attempt: string; model: string; verdict: 'passed' | 'failed' | 'unavailable'; max_severity: string; findings: number; at: string } }
-/** The captain approvals shape (crew/docs/captain.md § Approvals), section text taken from the reviewed plan; '' when absent. */
+/** The captain approvals shape (capy/skill/gstack/captain.md § 3), section text taken from the reviewed plan; '' when absent. */
 export interface GateEli5 { summary: string; before_after: string; why: string; cause: string; decisions: string; plan_file_sha256: string }
 export interface GateDisclosures { alternatives: string; trade_offs: string; cannot_undo: string; uncertain: string }
 export const DISCLOSURE_FIELDS = [['alternatives', 'Alternatives'], ['trade_offs', 'Trade-offs'], ['cannot_undo', "What can't be undone"], ['uncertain', "What's still uncertain"]] as const;

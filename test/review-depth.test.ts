@@ -23,7 +23,7 @@ describe('classifyPath: agent-read markdown is code', () => {
   test.each([
     ['README.md', 'docs'], ['CHANGELOG.md', 'docs'], ['docs/howto-x.md', 'docs'], ['TODOS.md', 'docs'],
     ['ship/SKILL.md.tmpl', 'code'], ['review/SKILL.md', 'code'], ['ship/sections/review-army.md', 'code'], ['scripts/resolvers/review-army.ts', 'code'],
-    ['docs/review-policy.md', 'code'], ['autoplan/DRIVER.md.tmpl', 'code'], ['captain/templates/brief.md', 'code'], ['AGENTS.md', 'code'], ['review/specialists/security.md', 'code'],
+    ['docs/review-policy.md', 'code'], ['autoplan/DRIVER.md.tmpl', 'code'], ['captain/SKILL.md.tmpl', 'code'], ['AGENTS.md', 'code'], ['review/specialists/security.md', 'code'],
     ['test/review-depth.test.ts', 'tests'], ['src/a.test.ts', 'tests'], ['pkg/x_test.go', 'tests'], ['test/fixtures/a.json', 'tests'],
     ['lib/review-depth.ts', 'code'], ['package.json', 'code'],
   ])('%s -> %s', (p, c) => expect(classifyPath(p)).toBe(c as any));

@@ -57,7 +57,7 @@ Nothing was written.
 **Fix.** Relay the ruling with `--owner-ref`: `gstack-approvals rule --finding <fp>
 --head <stop head> --reason <why> --words "<exact words>" --by "<who ruled>"
 --owner-ref <thread code>:<message id or timestamp>`. On Capy, the owner and a
-Captain/controller are distinct roles ([captain.md](captain.md#roles)), and neither has a
+Captain/controller are distinct roles, and neither has a
 session on the lane's checkout: shipping past a genuine blocking finding (or anything
 outside delegated crew policy) is a cited owner approval, so `--words`, `--by` and
 `--owner-ref` cite the owner's message; a Captain/controller may rule under its own `--by`
@@ -4657,7 +4657,7 @@ may record a ruled note directly only where the repository's or crew's policy
 explicitly delegates that ruling, while shipping past a genuine blocker (or
 anything touching owner-only boundaries) requires a cited owner approval relayed
 with `--words`, `--by` and `--owner-ref`
-([ruled notes](../../docs/ship-policy.md#ruled-notes), [captain.md](captain.md#roles)).
+([ruled notes](../../docs/ship-policy.md#ruled-notes)).
 
 <a id="stop-unbound"></a>
 ### `STOP_UNBOUND`

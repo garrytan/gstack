@@ -156,7 +156,7 @@ Put the lines that apply into every brief you write:
 - **One wait.** Register one `wait` on every pending operation (`return_when: "all"` when you need them all).
   Subagent completions wake you on their own: never add a wait or a poll for them.
 - **Quiet wakes.** A wake with nothing to decide ends with `end_turn`. No acknowledgment, "working" or progress
-  message to a parent or Captain: send a READY, a decision you need, a blocker or the final report.
+  message to a parent or Captain: send a decision you need, a blocker or the final report.
 - **Compact returns.** A program returns only the lines the next step needs; big output goes to a file under
   ~/.capy/work and you read the part you need.
 - **/gstack-ship runs in the PR's own thread.** The thread follows `ship/DRIVER.md` itself and starts only the reviewers as

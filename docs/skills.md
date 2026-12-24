@@ -93,7 +93,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/digital-twin`](#digital-twin) | untested | **Digital Twin E2E** | Headless end-to-end tests for external APIs, webhooks, OAuth, billing, email, and workers using local contract-checked fakes, loopback-only `BASE_URL` guards, and mandatory `bin/gstack-e2e-receipt` verification. |
 | [`/landing-report`](../landing-report/SKILL.md) | untested | **Ship Queue Dashboard** | Read-only snapshot of the workspace-aware ship queue. Which version slots are claimed, which sibling workspaces have WIP. |
 | [`/merge-queue`](merge-queue.md) | untested | **Merge readiness** | See what can land, who can unblock the rest, and where finished work waited. Read-only inventory, dry-run drain preview, and retro. Install with `./setup --add-include merge-queue` (or `./setup --pack release`). |
-| [`/captain`](#captain) | untested | **Crew Controller** (Capy only: [crew/](../crew/README.md)) | Run many coding agents from one controller. Lanes build and send a READY block; the controller validates it, merges through trains (stamp on call, verify, merge with the expected head, verify again; `train land` per slot under `changelog_fragments`), keeps the digest, relays approvals in three fixed shapes and runs a daily flaky-fix pass. Also answers to `/crew`. |
+| [`/captain`](#captain) | untested | **Crew Controller** (Capy only: [crew/](../crew/README.md)) | Run a crew of coding agents on one page of rules. A daily spending limit decides how many workers run, and each worker lands its own change. Also answers to `/crew`. |
 | [`/benchmark-models`](../benchmark-models/SKILL.md) | untested | **Model Benchmark** | Side-by-side cross-model benchmark for skills (Claude vs GPT vs Gemini, plus particle-1 and DeepSeek V4.1 Flash through OpenRouter). Latency, tokens, cost, optional LLM-judged quality. |
 | [`/eval-plan`](#eval-plan) | untested | **Eval Planner** | Try a private experiment within the approved budget or check an eval before publishing numbers. |
 | | | | |
@@ -814,7 +814,7 @@ A lot of branches die when the interesting work is done and only the boring rele
 3. **`## Blast radius`**: what else the change touches and the one fact that makes that safe, with the evidence-ladder rung that fact reached (a test that exercises the shared path, a grep over every caller, a measured run). A change to a shared helper, a generated file, a selection list or a policy default always has one; a leaf fix says so in one line.
 `## Approvals`, the output of `gstack-approvals render` verbatim, goes inside Agent notes. On a private repository that is the table; on a public repository, or one whose visibility gh cannot read, it is only `Approved: yes|no (record <id>)`, because GitHub keeps every earlier version of a PR description. The table shows each local path in Asked, Covers and Still pending as `…/<file name>`, so the home directory, user name and Drive folder in those paths stay out of the body; Exact words stays verbatim, and `gstack-approvals list` keeps the full path. For a private repository that may go public, `render --redacted` prints the public form, byte for byte; `--redacted` with `--full` is refused.
 
-Before the body is composed, `gstack-prose-lint` reads the Why, What changed and Blast radius drafts (`--sections 'Why,What changed,Blast radius'`) and the CHANGELOG entry (`--base origin/<base>`), and each `PROSE:` line names a sentence to rewrite. These are warnings: wording never stops a ship. The Captain's merge-ask template (`captain/templates/merge-ask.md`) carries the same sections, so a READY report and its PR say the same thing.
+Before the body is composed, `gstack-prose-lint` reads the Why, What changed and Blast radius drafts (`--sections 'Why,What changed,Blast radius'`) and the CHANGELOG entry (`--base origin/<base>`), and each `PROSE:` line names a sentence to rewrite. These are warnings: wording never stops a ship.
 
 ### Versions: where `/gstack-ship` looks, and when it ships without one
 
@@ -1587,38 +1587,21 @@ Remove the `/freeze` boundary that applies to this session, allowing edits every
 
 ## `/captain`
 
-One controller, many lanes. `/captain` (also `/crew`) teaches a coordinating agent the
-operating model that keeps dozens of worker threads merging into one base branch without
-turning it red. `./setup` installs it only on a Capy machine; see [crew/README.md](../crew/README.md).
+One agent, the Captain, starts workers and answers to you. `/captain` (also `/crew`) is one page
+of eight rules, most important first: whoever writes a change lands it; finish before you start;
+a daily limit first, and the number of workers follows from it; fix what hits a real user;
+review only what can't be undone; long conversations don't wait; rules fit on one page; one
+coordinator, few managers. It asks for your daily limit before the first worker starts, and a
+short program refuses to start one that the day's money no longer covers. Workers already
+running may finish. `./setup` installs it only on a Capy machine; see
+[crew/README.md](../crew/README.md).
 
 ```text
 You: /captain
-You: /captain ready 42        # validate a lane's READY block before it enters a train
-You: /captain train           # build, read the verdict, call slots, verify, merge, verify
-You: /captain digest          # rewrite Needs you / New / In progress
 ```
 
-The rules: lanes never merge and their job ends at an unstamped **READY** (the block
-`gstack-ship-queue ready` prints, plus the full head SHA, the screen choice, the ship
-receipt at the pin and the logged flaky cases); a green PR page or a cheap test tier is
-never merge evidence. The controller batches READY pins into a **merge train**, reads one
-full gate on the train head (an in-run flaky rerun once; a case that failed twice is
-real), then merges slot by slot: slot call, lane stamps on call with a commit that holds
-only tool output, `verify --train`, `gh pr merge --match-head-commit`, verify again. Under
-`changelog_fragments` there is no slot call: `train land` publishes each slot's stamped
-prefix and merges it. A red
-train is bisected on its red cases and rebuilt at most once; a backstop gate on every
-base push freezes the queue when a tree no train covered lands. Approvals have three
-shapes (the per-thread record, the plan ask with before → after and a "do it" reply, the
-merge ask with captioned before/after images). The digest is Needs you / New / In
-progress with ages. A daily flaky-fix pass reads the gate runs' flake records and the free
-suites' retries into a ledger and fixes causes, never thresholds. Where crews that run
-this model disagree (squash or merge, who stamps, gate-ahead, the severe race, a gate run
-id in the READY), the skill ships both as options for the crew rules file.
-
-Templates (CREW.md, AGENTS.md, NOTES.md, DIGEST.md, the flaky ledger, the lane report,
-the READY block, the slot call, the lane brief, the plan and merge asks, the daily automation prompt)
-live in `captain/templates/`; the team setup guide for Capy is [crew/docs/captain.md](../crew/docs/captain.md).
+The commands behind it (landing, merge trains, the archive check) are in
+[crew/docs/captain.md](../crew/docs/captain.md).
 
 ## `/gstack-upgrade`
 

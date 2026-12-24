@@ -201,7 +201,8 @@ PR stamped after the flip if its base predates it.
 
 `gstack-ship-queue` strings `gstack-restamp`, `gstack-tree-receipt` and the
 ship receipt into the coordinator protocol, so nobody proves a stamp diff by
-hand. Lanes own their PRs and never merge; the coordinator owns the order and
+hand. It is for crews that merge in a set order; without it, whoever wrote a PR
+lands it ([/captain](../captain/SKILL.md)). Here the coordinator owns the order and
 every merge. Each step ends in a line the other side acts on, then
 `GSTACK_RESULT: skill=ship-queue status=complete|refused run=<path>`. Nothing
 here pushes, except `ready` under `changelog_fragments` (its READY receipt goes
@@ -2103,8 +2104,7 @@ construction:
    named (path, severity, problem): the PR either parks or ships with its open notes once each open non-gate blocker
    has a [ruled note](#ruled-notes) (`gstack-approvals rule`) and any open gate
    finding has a [gate disposition](#gate-dispositions) (`gstack-approvals gate`,
-   since `rule` never closes a gate finding). Under crew policy
-   ([captain.md](../crew/docs/captain.md#roles)), the lane's Captain decides whether
+   since `rule` never closes a gate finding). Under crew policy, the lane's Captain decides whether
    to park or ship with explicit disposition once the run stops, and may record a ruled note directly only where the repository's or
    crew's policy delegates that ruling; shipping past a genuine blocking finding
    is otherwise a cited owner approval relayed in the owner's words with
@@ -2168,8 +2168,7 @@ two findings ruled with the same reason in one reply get two rows, and a ruling 
 a later head is a new row. Its `by` is the ruler and its `recorded_at` the time.
 
 **Who may rule vs. what `gstack-approvals rule` enforces.** The repository
-**owner** and a crew's **Captain/controller** are distinct roles
-([captain.md](../crew/docs/captain.md#roles)). Under crew policy, shipping past
+**owner** and a crew's **Captain/controller** are distinct roles. Under crew policy, shipping past
 a genuine blocking finding (or anything touching owner-only boundaries such as
 product/behaviour, security exposure, or explicit owner-set caps and external spend) is a **cited owner approval**:
 the controller asks the owner and relays the owner's exact words (`--words`),
@@ -3581,20 +3580,19 @@ stamp-at-merge `land` and from `train land` keep the rules in
 #### The revert drill: proof a repository can undo a bad land fast
 
 A low-risk PR may land on its own green head without being re-tested when main moves
-([the drain lanes](../crew/docs/captain.md#drain-the-queue)) only in a repository that
+only in a repository that
 has shown it can undo a bad land quickly: if main goes red, its culprit is reverted
 within 30 minutes. The drill proves that once, with a clock:
 
 1. Open a harmless one-line docs PR (a sentence nothing depends on), /gstack-ship it, and land
    it the normal way: `gstack-ship-queue land --pr <n> --pin <head>`.
 2. Make its revert on a fresh branch from main (`git revert --no-edit <merge sha>`),
-   open the PR, /gstack-ship it and send it READY. Start the clock at that READY.
+   open the PR, /gstack-ship it and run `gstack-ship-queue ready`. Start the clock there.
 3. Land the revert with `land --pin`, then wait for main's push checks at its merge
    commit with `gstack-ship-queue verify --post-merge <merge sha>` until it prints
    `POST_MERGE: green`. Stop the clock.
-4. Report both PRs, both merge commits, the READY time, the green time and the minutes
-   between to the Captain, which records the drill in its notes. Under 30 minutes opens
-   the low-risk lane. Over 30 minutes, the repository keeps re-testing every land until
+4. Report both PRs, both merge commits, the start time, the green time and the minutes
+   between, and record the drill in the crew's notes. Under 30 minutes, low-risk PRs may land this way. Over 30 minutes, the repository keeps re-testing every land until
    the slow step is fixed and a new drill passes.
 
 <a id="direct-freeze"></a>
