@@ -396,7 +396,7 @@ export const RELEASE_RESULT_CODES = {
   // Fix wave W5 (GSTA-31): pregate regen without installed dependencies.
   REGEN_DEPS_MISSING: {
     anchor: 'regen-deps-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a regen command exited 0 with different outputs while package.json declares dependencies and node_modules is missing, so the outputs were not verified',
+    summary: 'a regen command exited 0 with different outputs while package.json declares dependencies and node_modules is missing, or differed or failed while a nested package it names has no install, so the outputs were not verified',
     fix: 'install the dependencies (the printed command, such as bun install), then rerun the check',
   },
   // The /ship review loop's finding scope (gstack-review-scope) and the receipt carry (gstack-ship-receipt carry).

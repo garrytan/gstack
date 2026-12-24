@@ -1,5 +1,5 @@
 import { describe, test, expect, afterAll } from 'bun:test';
-import { validateSkill, extractRemoteSlugPatterns, extractWeightsFromTable } from './helpers/skill-parser';
+import { validateSkill, extractRemoteSlugPatterns } from './helpers/skill-parser';
 import { ALL_COMMANDS, COMMAND_DESCRIPTIONS, READ_COMMANDS, WRITE_COMMANDS, META_COMMANDS } from '../browse/src/commands';
 import { SNAPSHOT_FLAGS } from '../browse/src/snapshot';
 import * as fs from 'fs';
@@ -441,50 +441,17 @@ describe('QA skill structure validation', () => {
   // qa/sections/qa-patterns.md — validate the skeleton+sections union.
   const qaContent = readSkillUnion('qa');
 
-  test('has all four QA modes defined', () => {
-    const modes = [
-      'Diff-aware',
-      'Full',
-      'Quick',
-      'Regression',
-    ];
-    for (const mode of modes) {
+  test('has every QA mode and fix tier defined', () => {
+    for (const mode of ['--quick', '--regression', '--exhaustive', '**Quick:**', '**Standard:**', '**Exhaustive:**']) {
       expect(qaContent).toContain(mode);
     }
-
-    // Mode triggers/flags
-    expect(qaContent).toContain('--quick');
-    expect(qaContent).toContain('--regression');
+    expect(qaContent).toMatch(/what the branch changed/);
   });
 
-  test('health score weights sum to 100%', () => {
-    const weights = extractWeightsFromTable(qaContent);
-    expect(weights.size).toBeGreaterThan(0);
-
-    let sum = 0;
-    for (const pct of weights.values()) {
-      sum += pct;
-    }
-    expect(sum).toBe(100);
-  });
-
-  test('health score has all 8 categories', () => {
-    const weights = extractWeightsFromTable(qaContent);
-    const expectedCategories = [
-      'Console', 'Links', 'Visual', 'Functional',
-      'UX', 'Performance', 'Content', 'Accessibility',
-    ];
-    for (const cat of expectedCategories) {
-      expect(weights.has(cat)).toBe(true);
-    }
-    expect(weights.size).toBe(8);
-  });
-
-  test('output structure references report directory layout', () => {
-    expect(qaContent).toContain('qa-report-');
-    expect(qaContent).toContain('baseline.json');
-    expect(qaContent).toContain('screenshots/');
-    expect(qaContent).toContain('.gstack/qa-reports/');
+  test('reports have one place and never replace an earlier one', () => {
+    expect(qaContent).toContain('qa-report-{target}-{YYYY-MM-DD}.md');
+    expect(qaContent).toContain('.gstack/qa-reports');
+    expect(qaContent).toMatch(/Never overwrite an earlier run/);
   });
 });
 
@@ -930,9 +897,7 @@ describe('Test Bootstrap ({{TEST_BOOTSTRAP}}) integration', () => {
   test('TEST_BOOTSTRAP does NOT appear in qa-only/SKILL.md', () => {
     const content = fs.readFileSync(path.join(ROOT, 'qa-only', 'SKILL.md'), 'utf-8');
     expect(content).not.toContain('Test Framework Bootstrap');
-    // But should have the recommendation note
-    expect(content).toContain('No test framework detected');
-    expect(content).toContain('Run `/qa` to bootstrap');
+    expect(content).toMatch(/set up a test framework/);
   });
 
   test('bootstrap includes framework knowledge table', () => {
@@ -968,26 +933,16 @@ describe('Test Bootstrap ({{TEST_BOOTSTRAP}}) integration', () => {
   });
 });
 
-// --- Phase 8e.5 regression test validation ---
+// --- Regression test validation ---
 
-describe('Phase 8e.5 regression test generation', () => {
-  test('qa/SKILL.md contains Phase 8e.5', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
-    expect(content).toContain('8e.5. Regression Test');
-    expect(content).toContain('test(qa): regression test');
-    expectMentions(content, [['do not', 'test-only', 'commits']], 'content');
-  });
-
-  test('qa/SKILL.md Rule 13 is amended for regression tests', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
-    expectMentions(content, [['only', 'codification', 'authorized']], 'content');
-    expectMentions(content, [['never', 'configuration', 'existing']], 'content');
-    expect(content.indexOf('### 8a.5. Regression test before repair')).toBeLessThan(content.indexOf('### 8b. Fix'));
-    expectMentions(content, [['before', 'detected', 'command']], 'content');
+describe('regression tests for browser fixes', () => {
+  test('/qa writes a test that fails for the bug before it repairs anything', () => {
+    const content = readSkillUnion('qa');
+    const fix = content.slice(content.indexOf('# Fix what you found'));
+    expect(fix.indexOf('**Write a regression test and see it fail**')).toBeLessThan(fix.indexOf('**Make the smallest fix.**'));
+    expectMentions(fix, [["repository's own test command"], ['never', 'configuration', 'existing test']], 'fix');
     const exploratory = fs.readFileSync(path.join(ROOT, 'qa', 'sections', 'exploratory.md'), 'utf-8').replace(/\s+/g, ' ');
-    expectMentions(exploratory, [['before', 'regression', 'verified']], 'exploratory');
-    expectMentions(exploratory, [['before', 'command/request', 'failing']], 'exploratory');
-    expectMentions(exploratory, [['not', 'regression', 'another']], 'exploratory');
+    expectMentions(exploratory, [['before', 'regression', 'verified'], ['before', 'command/request', 'failing'], ['not', 'regression', 'another']], 'exploratory');
   });
 
   test('design-review has CSS-aware Phase 8e.5 variant', () => {
@@ -995,13 +950,6 @@ describe('Phase 8e.5 regression test generation', () => {
     expect(content).toContain('8e.5. Regression Test (design-review variant)');
     expect(content).toContain('CSS-only');
     expect(content).toContain('test(design): regression test');
-  });
-
-  test('regression test includes full attribution comment format', () => {
-    const content = readSkillUnion('qa');
-    expect(content).toContain('// Regression: ISSUE-NNN');
-    expect(content).toContain('// Found by /qa on');
-    expect(content).toContain('// Report: .gstack/qa-reports/');
   });
 
 });
@@ -1105,18 +1053,6 @@ describe('Retro test health tracking', () => {
     expect(content).toContain('test_health');
     expect(content).toContain('total_test_files');
     expect(content).toContain('regression_test_commits');
-  });
-});
-
-// --- QA report template regression tests section ---
-
-describe('QA report template', () => {
-  test('qa-report-template.md has Regression Tests section', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'qa', 'templates', 'qa-report-template.md'), 'utf-8');
-    expect(content).toContain('## Regression Tests');
-    expect(content).toContain('committed / deferred / skipped');
-    expect(content).toContain('### Deferred Tests');
-    expect(content).toContain('**Precondition:**');
   });
 });
 

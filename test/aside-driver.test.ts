@@ -328,7 +328,6 @@ describe('browser fallback ({{BROWSE_FALLBACK}})', () => {
       const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
       expect({ file, nonReady: text.includes('any non-READY') }).toEqual({ file, nonReady: true });
     }
-    expect(RESOLVERS.QA_METHODOLOGY(ctx)).toContain('Reuse the caller\'s BROWSER SETUP and owned artifact paths: Aside READY, otherwise `$B`');
     const consultation = fs.readFileSync(path.join(ROOT, 'design-consultation/SKILL.md.tmpl'), 'utf8');
     expectMentions(consultation, [['do not', 'build', 'offer']], 'consultation');
     expect(consultation.indexOf('The browser is optional here.')).toBeLessThan(consultation.indexOf('{{BROWSE_FALLBACK}}'));
@@ -562,11 +561,10 @@ describe('browser consolidation tripwires', () => {
     }
   });
 
-  test('all 9 Aside HOOK recipes use a CSP-safe idempotent arrow function, catch commit-time redirects, and re-install after load', async () => {
+  test('all 8 Aside HOOK recipes use a CSP-safe idempotent arrow function, catch commit-time redirects, and re-install after load', async () => {
     const sources = [
       { rel: 'browse/SKILL.md', expected: 2 },
       { rel: 'design-review/SKILL.md', expected: 2 },
-      { rel: 'qa/sections/qa-patterns.md', expected: 1 },
       { rel: 'canary/SKILL.md', expected: 2 },
       { rel: 'land-and-deploy/sections/canary.md', expected: 1 },
       { rel: 'scrape/SKILL.md', expected: 1 },
@@ -580,7 +578,7 @@ describe('browser consolidation tripwires', () => {
       expect({ rel, count: scripts.length }).toEqual({ rel, count: expected });
       scripts.forEach((script, i) => extracted.push({ label: `${rel}#${i + 1}`, script }));
     }
-    expect(extracted).toHaveLength(9);
+    expect(extracted).toHaveLength(8);
 
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const runHookScript = async (script: string, redirectOnCommit: boolean) => {

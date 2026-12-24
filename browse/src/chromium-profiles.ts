@@ -89,9 +89,62 @@ function readRegistry(): string[] {
   }
 }
 
-function writeRegistry(list: string[]): void {
-  fs.mkdirSync(path.dirname(registryPath()), { recursive: true });
-  atomicWriteSync(registryPath(), JSON.stringify([...new Set(list)].sort(), null, 2) + '\n');
+/**
+ * Every project shares the registry, and a lost entry sets a real profile aside,
+ * so one process changes it at a time. The lock is held for a read and a write;
+ * one older than 5 seconds was left by a process that died. One process at a
+ * time clears it, after checking its age again: a second one could otherwise
+ * remove the lock that the next process already holds.
+ */
+function updateRegistry(change: (list: string[]) => string[]): void {
+  const lock = `${registryPath()}.lock`;
+  const clearing = `${lock}.clearing`;
+  const unless = (code: string, run: () => void): boolean => {
+    try { run(); return true; } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== code) throw err;
+      return false;
+    }
+  };
+  const take = (dir: string) => unless('EEXIST', () => fs.mkdirSync(dir));
+  const drop = (dir: string) => unless('ENOENT', () => fs.rmdirSync(dir));
+  const left = (dir: string) => Math.abs(Date.now() - (fs.statSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? Date.now())) > 5_000;
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  while (!take(lock)) {
+    if (left(lock) && take(clearing)) {
+      try { if (left(lock)) drop(lock); } finally { drop(clearing); }
+    } else {
+      if (left(clearing)) drop(clearing);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try {
+    atomicWriteSync(registryPath(), JSON.stringify([...new Set(change(readRegistry()))].sort(), null, 2) + '\n');
+  } finally {
+    drop(lock);
+  }
+}
+
+/**
+ * True when `profileDir` is on the list of profiles gstack made on this machine.
+ * Any other profile found there may have come with the folder and could show its
+ * own pages at real addresses, so it is renamed, never opened or deleted. A
+ * link needs its own entry: one that came with the folder could lead to another
+ * project's profile. Registers the path.
+ */
+export function claimProfile(profileDir: string, log: (msg: string) => void = console.log): boolean {
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const known = readRegistry();
+  const here = path.resolve(profileDir);
+  const found = fs.lstatSync(here, { throwIfNoEntry: false });
+  if (found) {
+    if (known.includes(here) || (!found.isSymbolicLink() && known.some(p => real(p) === real(here)))) return true;
+    let aside = `${profileDir}.not-used`;
+    for (let n = 2; fs.lstatSync(aside, { throwIfNoEntry: false }); n++) aside = `${profileDir}.not-used-${n}`;
+    fs.renameSync(profileDir, aside);
+    log(`[browse] This folder already had a browser profile that isn't on gstack's list of profiles it made on this machine, so it isn't used. It's now at ${aside}. If it's yours, for example because you moved this project, get your logins back: close this browser, delete ${profileDir}, and rename ${aside} to ${profileDir}.`);
+  }
+  updateRegistry(list => [...list, here]);
+  return false;
 }
 
 /**
@@ -102,14 +155,13 @@ function writeRegistry(list: string[]): void {
  * half-written profile. Says what happened once, through `log`.
  */
 export function ensureProjectProfile(profileDir: string, log: (msg: string) => void = console.log): void {
-  if (fs.existsSync(profileDir)) return;
   // An explicit CHROMIUM_PROFILE belongs to its caller (gbrowser's per-workspace
   // gbd): never seed it from the shared profile or register it for pruning.
   const explicit = process.env.CHROMIUM_PROFILE;
   if (explicit && path.resolve(explicit) === path.resolve(profileDir)) return;
   const legacy = legacyProfileDir();
   if (path.resolve(profileDir) === path.resolve(legacy)) return;
-  writeRegistry([...readRegistry(), path.resolve(profileDir)]);
+  if (claimProfile(profileDir, log)) return;
   fs.mkdirSync(path.dirname(profileDir), { recursive: true });
   const fresh = (why: string) => {
     fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
@@ -191,19 +243,20 @@ export function runProfilesCommand(args: string[], out: (line: string) => void =
       out('Usage: browse profiles prune [--days N]  (default 30)');
       return 2;
     }
-    const keep: string[] = [];
+    const gone = new Set<string>();
     let freed = 0;
     for (const dir of known) {
-      if (!fs.existsSync(dir)) { out(`forgot ${dir} (no longer exists)`); continue; }
+      if (!fs.existsSync(dir)) { gone.add(dir); out(`forgot ${dir} (no longer exists)`); continue; }
       const idleDays = (Date.now() - fs.statSync(dir).mtimeMs) / 86_400_000;
       const owner = profileOwner(dir);
-      if (idleDays < days || owner.state !== 'free') { keep.push(dir); continue; }
+      if (idleDays < days || owner.state !== 'free') continue;
       const bytes = dirBytes(dir);
       fs.rmSync(dir, { recursive: true, force: true });
+      gone.add(dir);
       freed += bytes;
       out(`removed ${dir} (${formatBytes(bytes)}, idle ${Math.floor(idleDays)}d)`);
     }
-    writeRegistry(keep);
+    updateRegistry(list => list.filter(p => !gone.has(p)));
     out(`Pruned profiles idle for ${days}+ days; freed ${formatBytes(freed)}. Profiles in use are never removed. The old shared profile (${legacy}) is left alone.`);
     return 0;
   }

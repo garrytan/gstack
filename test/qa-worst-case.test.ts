@@ -21,10 +21,9 @@ describe('worst-case data pass wiring', () => {
     const qaOnly = read('qa-only/SKILL.md');
     const manifest = JSON.parse(read('qa/sections/manifest.json')).sections.map((s: { id: string }) => s.id);
     expect(manifest).toContain('worst-case');
-    expect(qa).toContain('**Worst-case mode only** (other runs skip this pointer)');
-    expect(qa).toMatch(/STOP\.\*\* Before running a worst-case data pass[^\n]*Read `sections\/worst-case\.md`/);
+    expect(qa).toMatch(/\*\*Worst-case data\*\* \(only when asked; replaces the test above\): `sections\/worst-case\.md`/);
     expect(qa).toContain('  - worst-case data\n');
-    expect(qaOnly).toMatch(/## Worst-case data \(conditional\)[\s\S]*Read `sections\/worst-case\.md` relative to the installed `qa`/);
+    expect(qaOnly).toMatch(/\*\*Worst-case data\*\* \(only when asked; replaces the test above\): Read `sections\/worst-case\.md` relative to the installed `qa`/);
     expect(qaOnly).toContain('the tree must not change');
   });
 

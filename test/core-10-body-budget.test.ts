@@ -94,13 +94,11 @@ const SLIMMED_CORE_SKILLS: readonly CoreSkillBudgetSpec[] = [
     codexRelPath: '.agents/skills/gstack-qa/SKILL.md',
     mustContainSkeleton: [
       '## Setup',
-      'Test Plan Context',
-      '## Phases 1-6: QA Baseline',
-      '## Phase 7: Triage',
-      '## Phase 8: Fix Loop',
-      '### 8f. Self-Regulation',
+      'gstack-test-plan-find',
+      '## Test',
+      '## Report',
+      '## Fix',
       'sections/fix-loop-and-report.md',
-      '## Additional Rules (qa-specific)',
     ],
     mustContainSections: [
       'sections/scope.md',
@@ -222,12 +220,10 @@ describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () 
     });
   }
 
-  test('qa worst-case mode routes to Phase 7 instead of falling through into exploratory baseline', () => {
+  test('qa worst-case mode replaces the test and still reaches the report and the fix rules', () => {
     const qaSkill = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf8');
-    expect(qaSkill).toContain('replaces baseline below → Phase 7 (skip exploratory)');
-    expect(qaSkill).toContain('**Other runs:** Follow the shared section\'s ordered preparation');
-    const bv = fs.readFileSync(path.join(ROOT, 'qa', 'sections', 'browser-verify.md'), 'utf8');
-    expect(bv).toContain('for worst-case runs');
+    expect(qaSkill).toMatch(/\*\*Worst-case data\*\* \(only when asked; replaces the test above\): `sections\/worst-case\.md`/);
+    expect(qaSkill.indexOf('sections/worst-case.md`.')).toBeLessThan(qaSkill.indexOf('\n## Report'));
   });
 
 });

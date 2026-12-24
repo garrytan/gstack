@@ -589,6 +589,6 @@ UI, flag code that doesn't match DESIGN.md.
 
 After shipping DESIGN.md, if the session produced screen-level mockups or page layouts
 (not just system-level tokens), suggest:
-"Want to see this design system as working Pretext-native HTML? Run /design-html."
+"Want to see this design system as a finished page? Run /design-html."
 
 ---

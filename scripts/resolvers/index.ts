@@ -45,17 +45,17 @@ import { generateRedactInvocationBlock } from './redact-doc';
 import { generateFreeTextFile } from './free-text-file';
 import { FOREGROUND_DISPATCH_NOTE, codexSelect } from './constants';
 import { generateThirdPartyActions } from './third-party-actions';
-import { generateAsideSetup, generateAsideCookbook, generateAsideResearch, generateUntrustedContentWarning, asideExecPrelude, asideResearchSend } from './aside';
+import { ASIDE_LOCAL_HOST_RULE, generateAsideSetup, generateAsideCookbook, generateAsideResearch, generateUntrustedContentWarning, asideExecPrelude, asideResearchSend } from './aside';
 import { generateCommandReference, generateSnapshotFlags, generateBrowseSetup, generateBrowseFallback } from './browse';
 import { generateDesignDocDiscovery } from './design-doc-discovery';
 import { generateSharedLibsRubric, generateSafeGitPath } from './shared-libs';
 import { generateTestValueBar, generateTestValueMessage } from './test-value';
 import { generateImplementerDispatchRules } from './dispatch-rules';
 import { generatePlanRealityRows } from './plan-reality';
-import { generateCoordinatorContract } from './coordinator-contract';
+import { generateCoordinatorContract, generateSpecWorker } from './coordinator-contract';
 import { generateAutoplanDisclosures, generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
 import { generateShipDriverStops } from './ship-driver';
-import { generateQAScope, generateQAExploratory, generateQAFunctional, generateQAResource, generateQAMethodReads } from './qa';
+import { generateQAScope, generateQAExploratory, generateQASectionPath, generateQAFunctional, generateQAResource, generateQAMethodReads } from './qa';
 import { generateVoiceTriggerRouting } from './voice-triggers';
 import { generateTranscriptDiscovery, generateTranscriptSources } from './transcripts';
 import { generateContractDoneMeans } from './contract-done-means';
@@ -103,6 +103,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   BROWSE_FALLBACK: generateBrowseFallback,
   PREAMBLE: generateSkillPreamble,
   ASIDE_SETUP: generateAsideSetup,
+  LOCAL_HOST_RULE: () => ASIDE_LOCAL_HOST_RULE,
   ASIDE_COOKBOOK: generateAsideCookbook,
   ASIDE_RESEARCH: generateAsideResearch,
   ASIDE_EXEC_PRELUDE: asideExecPrelude,
@@ -112,6 +113,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   QA_METHODOLOGY: generateQAMethodology,
   QA_SCOPE: generateQAScope,
   QA_EXPLORATORY: generateQAExploratory,
+  QA_SECTION_PATH: generateQASectionPath,
   QA_FUNCTIONAL: generateQAFunctional,
   QA_RESOURCE: generateQAResource,
   QA_METHOD_READS: generateQAMethodReads,
@@ -192,6 +194,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   BRAIN_WRITE_BACK: generateBrainWriteBack,
   TASKS_SECTION_EMIT: generateTasksSectionEmit,
   COORDINATOR_CONTRACT: generateCoordinatorContract,
+  SPEC_WORKER: generateSpecWorker,
   AUTOPLAN_DISCLOSURES: generateAutoplanDisclosures,
   AUTOPLAN_DRIVER_PHASES: generateAutoplanDriverPhases,
   AUTOPLAN_DRIVER_COMMANDS: generateAutoplanDriverCommands,

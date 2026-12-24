@@ -602,7 +602,7 @@ Use AskUserQuestion to confirm before saving.
 
 Write `approved.json` to `$_DESIGN_DIR/` (handled by the loop above). When the variants
 varied archetype, then add the chosen variant's `archetype` id and `sections` (its outline
-as an array of section names) to it with the Edit tool; /design-html takes them as given.
+as an array of section names) to it with the Edit tool; /design-html reads them.
 
 If invoked from another skill: return the structured feedback for that skill to consume.
 The calling skill reads `approved.json` and resolves the approved image with
@@ -612,7 +612,7 @@ If standalone, offer next steps via AskUserQuestion:
 
 > "Design direction locked in. What's next?
 > A) Iterate more — refine the approved variant with specific feedback
-> B) Finalize — generate production Pretext-native HTML/CSS with /design-html
+> B) Finalize — build the finished page with /design-html
 > C) Save to plan — add this as an approved mockup reference in the current plan
 > D) Done — I'll use this later"
 

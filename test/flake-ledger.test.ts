@@ -5,6 +5,7 @@
  * into a failure on the only required lane.
  */
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -57,8 +58,19 @@ describe('flake ledger', () => {
     // Without the env override, the default lives under the PROJECT dir
     // (sibling worktrees of different repos must not interleave one series);
     // tmpdir is only the last-resort fallback when slug detection fails.
-    const local = flakeLedgerPath({} as NodeJS.ProcessEnv);
-    expect(local).toMatch(/flake-ledger\.jsonl$/);
-    expect(local.includes(path.join('.gstack', 'projects')) || local.startsWith(os.tmpdir())).toBe(true);
+    // Looked up under a temporary HOME, because the lookup itself writes there.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flake-ledger-home-'));
+    const lookup = `import { flakeLedgerPath } from ${JSON.stringify(path.resolve(import.meta.dir, '../scripts/test-free-shards'))}; process.stdout.write(flakeLedgerPath({ HOME: process.env.HOME }));`;
+    const local = () => {
+      const r = spawnSync(process.execPath, ['-e', lookup], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home } });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+    expect(local()).toBe(path.join(home, 'gstack-flake-ledger.jsonl'));
+    const bin = path.join(home, '.claude', 'skills', 'gstack', 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'gstack-slug'), '#!/bin/sh\necho SLUG=acme-widget\n', { mode: 0o755 });
+    expect(local()).toBe(path.join(home, '.gstack', 'projects', 'acme-widget', 'flake-ledger.jsonl'));
+    fs.rmSync(home, { recursive: true, force: true });
   });
 });

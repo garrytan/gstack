@@ -83,14 +83,14 @@ describe('planReview asks for no targeted reader', () => {
   const plan = (o: Partial<PlanInput>) => planReview({ paths: ['src/a.ts'], scope: {}, gateTagged: 0, diffLines: 5, numbers: scanNumbers({}), history: { fullPasses: 0, last: 'none' }, ...o } as PlanInput);
   const roles = (p: ReturnType<typeof plan>) => p.dispatches.map(d => `${d.role} ${d.effort}`);
   const both = ['red-team full', 'outside-voice host'];
-  test('a class hit keeps both readers at light, standard and full depth, and the red team on the full pass a below-floor fix earns (GST-3562 A)', () => {
+  test('a class hit keeps both readers at light, standard and full depth, and on the full pass a below-floor fix earns (GST-3562 A)', () => {
     const standard = { diffLines: 80, perPath: [{ path: 'src/a.ts', lines: 80, binary: false }], targeted: { classes: ['secret'] }, floor: 'standard' } as Partial<PlanInput>;
     for (const [depth, o] of [['light', { targeted: { classes: ['money'] } }], ['standard', standard], ['full', { gateTagged: 1, targeted: { classes: ['gate'] } }]] as [string, Partial<PlanInput>][]) {
       const p = plan(o);
       expect<unknown>([p.depth, roles(p)]).toEqual([depth, both]);
     }
     const below = plan({ targeted: { classes: ['money'] }, adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBelow: true } });
-    expect([below.next.step, roles(below)]).toEqual(['full', ['red-team full']]);
+    expect([below.next.step, roles(below)]).toEqual(['full', ['red-team full', 'outside-voice host']]);
     expect(below.next.reason).toContain('GST-3562 A');
     expect(plan({ targeted: { classes: ['money'] }, history: { fullPasses: 1, last: 'full' } }).dispatches).toEqual([]);
   });
@@ -141,8 +141,8 @@ const DEPTH: Record<string, string> = {
 const field = (out: string, prefix: string, key: string) => new RegExp(`^${prefix}.* ${key}=(\\S+)`, 'm').exec(out)?.[1];
 
 describe('gstack-review-plan dispatches the two readers on the targeted fixtures', () => {
-  // Value: protects=every risk, gate and plain code diff is read by the red team and the outside voice, and a repeat after Step 11 ran by
-  //   the red team; fails_when=any fixture loses one, plans another reader or drops from full depth; seam=bin/gstack-review-plan end to end
+  // Value: protects=every risk, gate and plain code diff is read by the red team and the outside voice, a repeat after Step 11 ran
+  //   included; fails_when=any fixture loses one, plans another reader or drops from full depth; seam=bin/gstack-review-plan end to end
   test('every fixture keeps its depth and both readers; docs keep none', () => {
     expect(Object.keys(DEPTH).sort()).toEqual(Object.keys(FIXTURES).sort());
     for (const [name, f] of Object.entries(FIXTURES)) {
@@ -150,7 +150,7 @@ describe('gstack-review-plan dispatches the two readers on the targeted fixtures
       expect(r.status, `${name}: ${r.stderr}`).toBe(0);
       expect(r.stdout, name).toContain(`REVIEW_DEPTH: ${DEPTH[name]} `);
       const got = r.stdout.split('\n').filter(l => l.startsWith('DISPATCH: ')).map(l => l.split(' ')[1]);
-      expect(got, name).toEqual(name === 'none-docs' ? [] : name === 'gate-repeat' ? ['red-team'] : ['red-team', 'outside-voice']);
+      expect(got, name).toEqual(name === 'none-docs' ? [] : ['red-team', 'outside-voice']);
       expect(field(r.stdout, 'TARGETED:', 'classes'), name).toBe('none');
     }
   }, 180_000);

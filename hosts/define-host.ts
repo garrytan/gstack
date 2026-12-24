@@ -85,7 +85,7 @@ export function preambleToolGlossary(glossary: string): Record<string, string> {
 export function sharedRuntimeRoot(extraSymlinks: string[] = []): HostConfig['runtimeRoot'] {
   return {
     globalSymlinks: ['bin', 'lib', 'browse/dist', 'browse/bin', 'design/dist', 'design/assets', 'make-pdf/dist', 'freeze/bin', 'careful/bin',
-      'review/specialists', 'design-html/vendor', 'extension', 'gstack-upgrade', 'ETHOS.md', 'VERSION', 'BROWSER.md', '.source-path', ...extraSymlinks],
+      'review/specialists', 'extension', 'gstack-upgrade', 'ETHOS.md', 'VERSION', 'BROWSER.md', '.source-path', ...extraSymlinks],
     globalFiles: {
       'review': ['greptile-triage.md', 'TODOS-format.md'],
       'scripts': ['jargon-list.json', 'question-registry.ts'],

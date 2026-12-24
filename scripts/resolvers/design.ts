@@ -2,7 +2,6 @@ import { outsideVoiceFailurePolicy, outsideVoiceFor, outsideVoiceInvocation, out
 import { type TemplateContext, quoteSafePath, toShellPath } from './types';
 import { FREE_TEXT_WRITE_RULE, freeTextFileBash } from './free-text-file';
 import { binaryAssignment } from './runtime-root';
-import { usesLazySections } from './sections';
 import { AI_SLOP_BLACKLIST, OPENAI_HARD_REJECTIONS, OPENAI_LITMUS_CHECKS, CC_BACKGROUND_DEFAULT_SINCE, FOREGROUND_IF_AVAILABLE, BACKGROUND_RECOVERY } from './constants';
 import { CODEX_SUBAGENT_CALL } from '../../hosts/codex';
 import { OVERUSED_FONTS_DISPLAY, BANNED_FONTS, FONTS_BODY_UI_OK, FONTS_MONO_OK, FONTS_VERIFIED_FREE, HANDOFF_COMMANDS, selectCatalog, catalogEntries, renderCatalog, detectorSlopEntries, judgmentTellEntries } from '../../lib/design-catalog';
@@ -709,9 +708,8 @@ ${isDesignConsultation ? 'Keep the historical skill identifier. Historical sourc
 }
 
 // ─── Design detector (impeccable engine the user installed; gstack never installs it) ───
-// {{DESIGN_DETECTOR}}        probe block + how to read every sentinel (design-review, design-html)
+// {{DESIGN_DETECTOR}}        probe block + how to read every sentinel (design-review)
 // {{DESIGN_DETECTOR:phase0}} design-review's "Phase 0: mechanical scan" (mode rule, source scan, DOM deferral)
-// {{DESIGN_DETECTOR:gate}}   design-html's slop gate (fix and rescan until nothing is left or a fix changes nothing)
 // Sentinel strings come from lib/design-detect-contract.ts so prose and bin cannot drift.
 export function generateDesignDetector(ctx: TemplateContext, args?: string[]): string {
   const bin = `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ${toShellPath(ctx.paths.binDir)}/gstack-design-detect.ts`;
@@ -760,25 +758,7 @@ ${bin} install --host ${ctx.host}
 
 On **B**, continue without scans. On **C**, run \`~/.claude/skills/gstack/bin/gstack-config set design_detector_install_prompted true\`. On **D**, run \`~/.claude/skills/gstack/bin/gstack-config set design_detector off\`. Never pass \`--sha256\` or \`--base\` yourself: they exist for maintainers and mirrors. If the user also wants the \`/impeccable\` skill and its hook, they run \`npx impeccable install\` themselves; gstack never does.`;
   }
-  if (mode === 'gate') {
-    return `### Slop Gate
-
-If the Setup probe printed \`${SENTINEL.READY}\`, scan the finalized page before the screenshots:
-
-\`\`\`bash
-_DJ=$(mktemp "\${TMPDIR:-/tmp}/gstack-detect.XXXXXX"); ${bin} scan --format gstack --host ${ctx.host} <finalized.html> > "$_DJ"${DETECT_EXIT_ECHO}; echo "${SENTINEL.DETECT_JSON}=$_DJ"
-\`\`\`
-
-Exit 2 → fix the non-advisory rules in the \`${SENTINEL.DETECT_TOP}\` block surgically and scan again. Stop when none is left, a fix changes nothing (the rescan prints the same findings), or the user decides. Present the page with every remaining finding listed, still open or accepted-with-reason: a pattern the approved mockup contains, a value DESIGN.md's tokens bless or a pattern its Decisions Log or Do's and Don'ts records as intentional, or an inline \`<!-- impeccable-disable <rule>: <reason> -->\` the user agreed to. With one still open, never report DONE. Any other first line from the probe: skip, no ceremony.`;
-  }
-  // The consent brief is ~2 KB of prose. design-review is not carved (eager budget
-  // only), so it carries the brief inline; every other skill keeps its skeleton
-  // small and reads sections/detector-install-offer.md only when the probe printed
-  // the offer (a carved section costs nothing until it is read).
-  // External hosts do not carve design-html, so the section file is never installed there: inline it.
-  const offer = ctx.skillName === 'design-review' || !usesLazySections(ctx.host, ctx.skillName)
-    ? generateDesignDetector(ctx, ['offer'])
-    : `**Install offer (one question, asked once).** If the probe printed \`${SENTINEL.INSTALL_OFFER}\`, Read \`${ctx.paths.skillRoot}/${ctx.skillName}/sections/detector-install-offer.md\` and follow it before any other step; otherwise skip it.`;
+  const offer = generateDesignDetector(ctx, ['offer']);
   return `**Design detector (optional, deterministic):** gstack runs impeccable's engine when one is installed under the user's home directory. gstack never runs impeccable's installer, its launcher, or \`npx impeccable\`; the one download it can make is the engine binary itself, only after the user says yes to the offer below, verified against a checksum pinned in gstack.
 
 \`\`\`bash

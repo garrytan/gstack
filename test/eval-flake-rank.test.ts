@@ -24,6 +24,9 @@ import { TRIAL_OUTCOME_SCHEMA, formatTrialOutcomes } from './helpers/eval-store'
 import { storedZip } from './helpers/stored-zip';
 import { isPooledTrialRun, isWeeklyHistoryRun } from '../scripts/lib/ci-history';
 
+/** Names the free-suite ledger outright: looking up the default one writes in ~/.gstack. */
+const CLI_ENV = { ...process.env, GSTACK_FLAKE_LEDGER: path.join(os.tmpdir(), 'eval-flake-rank-no-such-ledger.jsonl') };
+
 const entry = (name: string, passed: boolean, attempt: number) => ({
   name, suite: 's', tier: 'e2e', passed, attempt, duration_ms: 1000, cost_usd: 0.1,
 });
@@ -47,7 +50,7 @@ describe('eval-flake-rank aggregate', () => {
     expect(series).toMatchObject({ runs: 1, passes: 1, fails: 0, manualAccepted: 1,
       retriedPasses: 0, totalAttempts: 2 });
     const display = spawnSync(process.execPath, [path.resolve(import.meta.dir, '../scripts/eval-flake-rank.ts'), '--dir', dir],
-      { encoding: 'utf8', timeout: 10_000 });
+      { encoding: 'utf8', timeout: 10_000, env: CLI_ENV });
     expect(display.status, display.stderr).toBe(0);
     // pass-rates view: the retired cookie judge is no longer a registered case,
     // so its historical records are listed as unattributed, never guessed into a series.
@@ -819,7 +822,7 @@ describe('pass-rates history fetch (injected, no network)', () => {
 
 describe('pass-rates CLI', () => {
   const cli = (args: string[]) => spawnSync(process.execPath, [path.resolve(import.meta.dir, '../scripts/eval-flake-rank.ts'), ...args],
-    { encoding: 'utf8', timeout: 20_000 });
+    { encoding: 'utf8', timeout: 20_000, env: CLI_ENV });
 
   test('--dir prints per-case pass rates; --gate fails only on ACTION REQUIRED', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-cli-'));

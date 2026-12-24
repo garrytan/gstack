@@ -59,10 +59,10 @@ describe('gstack-modules install', () => {
     const qa = fs.readFileSync(path.join(root, 'qa/SKILL.md'), 'utf-8');
     expect(qa).toContain(`gstack-skill-start --skill "qa" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '${FULL_ROOT}'`);
     expect(qa).toContain(`${root}/qa/sections/`);
-    for (const rel of ['qa/templates/qa-report-template.md', 'qa/templates/functional-report-template.md', 'qa/references/issue-taxonomy.md', 'qa/sections/manifest.json', 'gstack/SKILL.md']) {
+    for (const rel of ['qa/templates/functional-report-template.md', 'qa/references/worst-case-values.md', 'qa/sections/manifest.json', 'gstack/SKILL.md']) {
       expect(fs.existsSync(path.join(root, rel))).toBe(true);
     }
-    expect(fs.readFileSync(path.join(root, 'qa/templates/qa-report-template.md'))).toEqual(fs.readFileSync(path.join(ROOT, 'qa/templates/qa-report-template.md')));
+    expect(fs.readFileSync(path.join(root, 'qa/templates/functional-report-template.md'))).toEqual(fs.readFileSync(path.join(ROOT, 'qa/templates/functional-report-template.md')));
     expect(fs.existsSync(path.join(root, 'qa/SKILL.md.tmpl'))).toBe(false);
     expect(fs.readFileSync(path.join(root, 'gstack/SKILL.md'))).toEqual(fs.readFileSync(path.join(root, 'SKILL.md')));
     const landing = fs.readFileSync(path.join(root, 'land-and-deploy/SKILL.md'), 'utf-8');

@@ -14,8 +14,8 @@ The rules are ported from [Nutlope/hallmark](https://github.com/Nutlope/hallmark
 `sloplint` (MIT; see NOTICE.md and licenses/MIT-hallmark.txt), rewritten in
 gstack's voice and mapped onto gstack's severity words. The copy tier is
 the content-realism and ship-floor check adapted from Elaya's design skills
-(MIT; see NOTICE.md), each tell at its line. /design-html runs the lint on
-every finalized page and /design-review on each audited page.
+(MIT; see NOTICE.md), each tell at its line. /design-review runs the lint on
+each audited page.
 
 ## Usage
 
@@ -492,8 +492,7 @@ inside error text are redacted by pattern, and a value runs to the next `&`,
 
 ## Token names the rules read
 
-Several rules key on hallmark's token names, which are also the names
-`/design-html` writes: `--color-paper` (the ground; `cream-palette`,
+Several rules key on hallmark's token names: `--color-paper` (the ground; `cream-palette`,
 `cyan-on-dark` and the dark-paper checks read it), `--color-accent`
 (`accent-footprint`, `cream-palette`), `--font-display` / `--font-heading` /
 `--font-title` / `--font-hero` (`overused-font`), `--space-*` (`raw-spacing`,

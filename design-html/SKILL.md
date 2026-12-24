@@ -20,9 +20,11 @@ allowed-tools:
 
 # Build the page
 
-**Keep the user's files.** Before you write, move or copy over a file you didn't create in this session, name it and ask: replace it, or save beside it? If nobody can answer, save beside it. Don't ask when the user told you to change that file. Never print keys or run `env`.
+**Keep the user's files.** Before you write, move or copy to a path, check that nothing is there. If you find a file you didn't create in this session, an earlier page included, name it and ask: replace it, or save beside it? If nobody can answer, save beside it. Don't ask when the user told you to change that file. Never print keys or run `env`.
 
-1. **Find what the page must match:** a mockup, a `DESIGN.md`, the project's own styles. In the folder `~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT` prints, `projects/<repo>/designs/*/approved.json` names approved pictures and `projects/<repo>/ceo-plans/` holds plans; use only this screen's. Open images and look at them. The mockup wins over your taste: copy its layout, type sizes, colors, spacing and exact words.
+Run `echo "$$-$(date +%s)"` first and keep what it prints for line 9.
+
+1. **Find what the page must match:** a mockup, a `DESIGN.md`, the project's own styles. In the folder `~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT` prints, `projects/<repo>/designs/*/approved.json` names approved pictures and their sections, and `projects/<repo>/ceo-plans/` holds plans; use only this screen's. Open images and look at them. The mockup wins over your taste: copy its layout, type sizes, colors, spacing and exact words.
 
 2. **With no mockup, decide before you code.** Write three lines: who reads this and what they came to do; one visual idea that only this subject could have; the typefaces, colors and layout that follow from it. If those would suit another company as well, choose again.
 
@@ -44,4 +46,10 @@ allowed-tools:
 
    Open each picture, next to the mockup if there is one. Fix text that is cut off, overlapping or hard to read, a first screen that doesn't say what this is, and anything unfinished. Look again after a fix, until nothing is left.
 
-9. **Hand it over briefly.** Give the path, what is missing and what you couldn't check. Ask a question only when the answer would change the page.
+9. **Record the run,** also when you stop early: `error` or `abort` instead of `success`, `yes` if you used gstack's browser. The time is the number after the dash. Nothing is sent unless the user turned telemetry on.
+
+   ```bash
+   ~/.claude/skills/gstack/bin/gstack-skill-end --skill design-html --outcome success --session-id <what it printed> --tel-start <time> --used-browse no --model-family <your model>
+   ```
+
+10. **Hand it over briefly.** Give the path, what is missing and what you couldn't check. Ask a question only when the answer would change the page.

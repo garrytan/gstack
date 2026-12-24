@@ -1,5 +1,5 @@
 /**
- * gstack's free design lint: the deterministic gates behind /design-html and
+ * gstack's free design lint: the deterministic gates behind
  * /design-review. The static tier reads HTML, CSS and component files and runs
  * in well under a second; the render tier (--render) measures the page in
  * gstack's own browser. One contract for both:

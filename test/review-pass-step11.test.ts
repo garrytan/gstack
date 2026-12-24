@@ -31,6 +31,32 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(Object.keys(m.log_starts ?? {}).sort()).toEqual(['pass:review', 'voices:adversarial-review']);
   }, 240_000);
 
+  // Value: protects=ship/DRIVER.md's Phase 3 on Capy: the pass and Step 11 take turns on one manifest with both readers open; fails_when=Step 11's program waits for or refuses
+  //   beside a running Red Team, a reader starts twice, or one reader's failure loses the other's answer; why_new=the driver ran Step 11 after the pass; seam=fake host, real bins; no_claim=time saved
+  test('the pass and Step 11 take turns with both readers open, and one failing keeps the other\'s answer', async () => {
+    const models = { 'outside-voice': { model_id: 'google/gemini-4-neon' } };
+    const status = (h: ReturnType<typeof host>, role: string) => [...h.subs.values()].filter(s => s.title.endsWith(role)).map(s => s.status);
+    for (const fails of ['', 'outside-voice', 'red-team']) {
+      const { dir, env } = repo();
+      const out = path.join(dir, '.state/run/p1');
+      const h = host(dir, env, { pollsToFinish: 4, fail: t => !!fails && t.endsWith(fails) });
+      const base = { base: 'main', out, pass: 'x31p1', planFlags: ['--depth-floor', 'full'] };
+      const voicesInput = { ...base, stage: 'voices', models };
+      const first = await runPass(h, { ...base, logStart: ['review'], budgetMs: 1 });
+      expect(first).toContain('DISPATCHED: red-team');
+      expect(first).toContain('NEXT: poll');
+      expect(await runPass(h, { ...voicesInput, budgetMs: 1 })).toContain('DISPATCHED: outside-voice');
+      expect([status(h, 'red-team'), status(h, 'outside-voice')]).toEqual([['working'], ['working']]);
+      const pass = await runPass(h, { ...base, logStart: ['review'] });
+      const voices = await runPass(h, voicesInput);
+      expect(voices).toContain('NEXT: judge the voices');
+      expect(voices).toContain(`"outside_status":"${fails === 'outside-voice' ? 'unavailable' : 'completed'}"`);
+      if (fails === 'red-team') expect(pass).toMatch(/STOP: red-team \(subagent \d+\) failed; its review is incomplete/);
+      else expect(pass).toContain('OUTPUT: red-team');
+      expect(h.creates.length).toBe(2);
+    }
+  }, 240_000);
+
   // Value: protects=Step 11 on its own --out (the head moved after a fix round) renders and sends only the voices, so its ledger verifies clean; fails_when=pass renders the plan's first and specialists stages for a voices-only program, leaving BRIEF red-team NOT_SENT in the ledger;
   //   why_new=GST-1368 (gstack-evals#208 at fb407fb: VERIFY: dirty briefs=4 outputs=3); seam=none; no_claim=which plan flags Step 11 takes
   test('Step 11 on a fresh --out renders only the voices, and its ledger verifies clean', async () => {

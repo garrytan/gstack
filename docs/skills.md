@@ -58,7 +58,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/design-review`](#design-review) | untested | **Designer Who Codes** | Live-site visual audit + fix loop. 80-item audit, then fixes what it finds. Atomic commits, before/after screenshots. |
 | [`/design-shotgun`](#design-shotgun) | untested | **Design Explorer** | Generate multiple AI design variants, open a comparison board in your browser, and iterate until you approve a direction. Taste memory biases toward your preferences. |
 | [`/design-taste`](../design-taste/SKILL.md) | untested | **Taste Extractor** | Measure a reference URL or screenshot into an interactive specimen canvas (`taste-canvas.js`), verify palette/font/token fidelity with `gstack-design-measure.ts check`, and optionally emit `DESIGN.md`. |
-| [`/design-html`](#design-html) | untested | **Design Engineer** | Generates production-quality Pretext-native HTML. Works with approved mockups, CEO plans, design reviews, or from scratch. Text reflows on resize, heights adjust to content. Smart API routing per design type. Framework detection for React/Svelte/Vue. Previews render through your Aside browser. |
+| [`/design-html`](#design-html) | untested | **Design Engineer** | Builds the finished page from an approved mockup, a plan or a description: a component in a framework project, otherwise one HTML file. Copies the mockup, makes up no facts, and checks the page on phone and desktop screens. |
 | [`/design-motion`](#design-motion) | untested | **Motion Designer** | Turns an approved design into a showcase loop: rebuilds the exact frame, loads it from empty, one story per visual, then an MP4 for X, a website GIF and an 800×500 GIF after seam, rest and overflow checks. |
 | [`/qa`](#qa) | untested | **QA Lead** | Explore browser and functional behavior (APIs, CLIs, jobs, workers, webhooks), reproduce defects, prove regressions fail before repair, then fix and re-verify. |
 | [`/qa-only`](#qa) | untested | **QA Reporter** | Explore the same surfaces and propose regression cases with evidence, without changing product code or tests. |
@@ -551,61 +551,29 @@ Claude: Approved Variant A. Saved to ~/.gstack/projects/myapp/designs/
 
 This is my **design-to-code mode**.
 
-Every AI code generation tool produces static CSS. Hardcoded heights. Text that overflows on resize. Breakpoints that snap instead of flowing. The output looks right at exactly one viewport size and breaks at every other.
+It turns a mockup, a plan or a description into a finished page. The skill is one page of instructions, because the models now know how to write HTML. What is left is what they skip:
 
-`/design-html` fixes this. It generates HTML using [Pretext](https://github.com/chenglou/pretext) by Cheng Lou (ex-React core, Midjourney frontend). Pretext is a 15KB library that computes text layout without DOM measurement. Text reflows. Heights adjust to content. Cards size themselves. Chat bubbles shrinkwrap. All sub-millisecond, all dynamic.
+- **It finds what the page must match.** An approved mockup from `/design-shotgun`, a plan from `/plan-ceo-review`, your `DESIGN.md`, or the project's own styles. A mockup is copied, not improved on. With no mockup, it decides who the page is for and what it should look like before it writes code.
+- **It doesn't make up facts.** A missing price or quote stays out, or is marked, like `[price]`.
+- **Every control works, or it isn't there.**
+- **It fits where it will live.** A component in a React, Svelte or Vue project, otherwise one HTML file with no build step.
+- **It looks at the result.** Screenshots at 390 and 1440 pixels wide, next to the mockup, and it fixes what it sees.
+- **It keeps your files.** It asks before it replaces a file it didn't make, or saves the page beside it if nobody can answer.
 
-It works with multiple input sources: an approved mockup from `/design-shotgun`, a CEO plan from `/plan-ceo-review`, design review context from `/plan-design-review`, a PNG you provide, or just a description of what you want. It detects what context exists and asks how you want to proceed.
-
-### Smart API routing
-
-Not every page needs the full Pretext engine. The skill reads the design and picks the right tools:
-
-- **Simple layouts** (landing, marketing): `prepare()` + `layout()` for resize-aware heights
-- **Card grids** (dashboard, listing): `prepare()` + `layout()` for self-sizing cards
-- **Chat UIs**: `walkLineRanges()` for tight-fit bubbles with zero wasted pixels
-- **Editorial layouts**: `layoutNextLine()` for text flowing around obstacles
-- **Complex editorial**: Full engine with `layoutWithLines()` for manual line rendering
-
-### The refinement loop
-
-1. Reads the approved mockup from `approved.json`, plus any page archetype and section outline you picked on the board, which it builds as given instead of asking again
-2. Extracts an implementation spec (colors, typography, layout) with the provider's vision model (OpenAI gpt-5.5, or Gemini when only a Gemini key is set; `GSTACK_DESIGN_MODEL` overrides)
-3. Generates self-contained HTML with Pretext inlined (15KB, zero network dependency)
-4. Spins up a live-reload server so you see changes instantly
-5. Screenshots at 3 viewports (mobile, tablet, desktop) to verify layout
-6. AskUserQuestion: what needs to change?
-7. Surgical edits via the Edit tool (not full regeneration)
-8. Repeat until you say "done"
-
-**Slop gate.** If you have [impeccable](https://impeccable.style) installed, the finalized page is scanned with its engine before the verification screenshots: it fixes the non-advisory findings and scans again until none is left, a fix changes nothing, or you decide. Whatever remains is listed, still open or accepted-with-reason (the approved mockup contains it, `DESIGN.md` blesses it, or you agreed to an inline `impeccable-disable` comment). Without impeccable the step is skipped silently. The skill's never-include list carries the same rule ids the detector reports, from `lib/design-catalog.ts`.
-
-### Framework detection
-
-If your project uses React, Svelte, or Vue (detected from `package.json`), the skill offers to generate a framework component instead of vanilla HTML. Framework output uses `npm install @chenglou/pretext` instead of inline vendoring.
+To change something, say so in the chat. It edits the page it made.
 
 ### Example
 
 ```
 You:   /design-html
 
-Claude: Found approved mockup: variant-A.png (hero section)
-        Design type: simple layout → using prepare() + layout()
+Claude: Built index.html from the approved mockup, variant A.
+        Checked at 390 and 1440 pixels wide.
+        Missing: the price of the Team plan, marked [price].
 
-        [Generates HTML with Pretext, opens live-reload server]
-        [Screenshots at 375px, 768px, 1440px — all verified]
+You:    Make the headline bigger and add more spacing below the button
 
-        The HTML is live at localhost:3456. Resize your browser.
-        Text reflows dynamically. What needs to change?
-
-You:    Make the headline bigger and add more spacing below the CTA
-
-Claude: [Edits font-size and margin, browser auto-reloads]
-        Updated. Two changes applied.
-
-You:    Done
-
-Claude: Saved to ~/.gstack/projects/myapp/designs/hero-20260330/finalized.html
+Claude: Done, in the same file. Checked both sizes again.
 ```
 
 ---
@@ -616,7 +584,7 @@ This is my **showcase mode**.
 
 A launch post on X wants the product moving, not a static mockup. Screen-recording a page in real time gives you dropped frames, a loop that jumps at the seam, and a card that drifts out of its container halfway through.
 
-`/design-motion` takes an approved mockup from `/design-shotgun`, a `finalized.html` from `/design-html`, or a URL. It rebuilds the exact frame as one self-contained page, starts it from an empty state, loads it in with a soft rise-and-resolve, and gives each visual one story: a chart gets read, a list receives a new item, a prompt retypes itself. Then it dissolves and repeats.
+`/design-motion` takes an approved mockup from `/design-shotgun`, a page from `/design-html`, or a URL. It rebuilds the exact frame as one self-contained page, starts it from an empty state, loads it in with a soft rise-and-resolve, and gives each visual one story: a chart gets read, a list receives a new item, a prompt retypes itself. Then it dissolves and repeats.
 
 Nothing is recorded in real time. `bin/gstack-motion-capture.ts` drives the page on Playwright's fake clock in whole-millisecond steps that average 1000/60, so frame N is always the same pixels. `bin/gstack-motion-encode check` then proves the loop with ffmpeg's PSNR: the first frame equals the frame one cycle later (seam), the empty beat equals the frame before the start (no JS state left over), the last frame before the dissolve equals the still design (every story came home), and nothing moves outside the containers (overflow). Only then does `export` write an MP4 for X, a 960 px website GIF and an 800×500 GIF.
 
@@ -733,48 +701,46 @@ It asks once before running any repo command (`gstack-checks trust`) and asks ag
 
 This is my **QA lead mode**.
 
-`/browse` gives the agent eyes. `/qa` gives it a testing methodology.
+It uses your app the way a person would, reports the bugs it saw happen, then fixes them.
 
-The most common use case: you're on a feature branch, you just finished coding, and you want to verify everything works. Just say `/qa` — it uses your request, repository contracts, test plan and diff to select browser, functional (API, CLI, job, worker or webhook), or mixed surfaces. No URL or manual test plan is required. Browser targets still open affected pages in Aside tabs (or gstack's fallback browser); functional-only targets use documented native commands and isolated local fixtures without starting a browser.
+The most common use: you're on a feature branch, you just finished coding, and you want to know what broke. Say `/qa`. It works out what to test from your request, the repository and the branch's diff, so you don't need a URL or a test plan. For a web app it opens the pages in Aside, or in gstack's own browser. For an API, CLI, background job, worker or webhook it uses the documented commands on isolated local data and starts no browser.
 
-Choose Full, Quick or Regression depth; diff-aware selects what to test:
+What you can ask for:
 
-- **Diff-aware** (automatic on feature branches) — selects changed and adjacent behavior. Standalone `/qa` first resolves a dirty working tree through its commit/stash/abort question; it tests the resulting checkout. For browser targets it identifies affected pages and tests them specifically.
-- **Full** — browser QA systematically explores the entire app (typically 5-15 minutes, documenting 5-10 well-evidenced issues); functional QA covers applicable documented contracts and reports blocked or untested ones separately.
-- **Quick** (`--quick`) — browser QA keeps its 30-second homepage + top-five-navigation smoke; functional QA checks a successful operation and the highest-risk changed edge, marking other contracts not run.
-- **Regression** (`--regression <previous-report-or-baseline>`) — browser QA runs full mode and diffs against a previous `baseline.json`; functional QA requires a readable prior functional report and replay evidence, repeats its failed probes against the intended contract, then checks changed adjacent behavior. A browser-only baseline is not a functional baseline.
+- **Nothing in particular:** it tests the whole app, or on a branch, what the branch changed and what depends on it. If your working tree has uncommitted changes, it first asks whether to commit them, stash them or stop.
+- **`--quick`:** main flows only, about 3 minutes, and it fixes only critical and high findings.
+- **`--exhaustive`:** also fixes cosmetic findings.
+- **`--regression <previous-report>`:** repeats each finding in that report first, then tests as usual.
+- **"Don't fix anything", or `/qa-only`:** the report and nothing else.
 
-Exploration retains a written trail: before each next discovery probe, QA saves an
-`exploration-NNN.json` checkpoint in its owned report directory with the previous
-command and result, the hypothesis and the next exact command. The final report
-links those files. `/qa-only` and the bounded review/ship pass use the same evidence
-contract without gaining permission to edit product code or tests.
+How it tests a web app:
 
-Time limits include checkpoint and evidence work; unfinished probes remain untested.
-New runs preserve prior reports and baselines, using a fresh owned run directory when
-the selected output directory already contains artifacts. Mixed runs put browser and
-functional results in separate sections of one report; browser scores never apply to
-functional coverage. Conflicting Quick/Regression requests are resolved before probing.
+1. It reads the code to learn what each page and button should do, and where a bug might be.
+2. It writes a few long browser scripts that try every page, every control, every action that saves, empty and extreme values, slow and failed requests, double clicks and a second tab.
+3. It reports only what it saw happen in the running app. Something that only looks wrong in the code is never a finding.
+
+Each run writes one report in `.gstack/qa-reports/` and never overwrites an earlier one. The report says what broke and how to repeat it, what worked, what it didn't test, what it simulated and which test data it left behind.
+
+Without a browser, `/qa` keeps a written trail instead: each command's output is saved, with an `exploration-NNN.json` note saying why the next one was chosen. [QA without a webpage](qa-without-a-webpage.md) shows it.
 
 ### Automatic regression tests
 
-For a reproduced defect, `/qa` writes a native regression test when infrastructure is available and proves it fails for that defect before the repair; CSS-only defects may use browser evidence instead. After the root-cause repair, it requires the original probe, adjacent happy path and native regression when available to pass before calling the fix verified. Tests trace back to the QA report. `/qa-only` can propose the case and retain replayable evidence but never changes product code or tests; missing native test infrastructure remains an explicit coverage limit, not permission to install a new framework for functional QA.
+For each bug it fixes, `/qa` first writes a test that fails because of the bug, using your project's own test setup. Then it makes the smallest fix, checks that the test, the original steps and a nearby normal flow all work, and commits the fix with its test. A CSS-only fix can rely on the browser check instead. If a web app has no test framework, it asks before installing one. `/qa-only` can suggest a test but never writes one.
 
 ### Example
 
 ```
 You:   /qa https://staging.myapp.com
 
-Claude: [Explores 12 pages, fills 3 forms, tests 2 flows]
+Claude: I tested every page and found 3 bugs: 1 critical, 1 high and 1 medium.
 
-        QA Report: staging.myapp.com — Health Score: 72/100
+        1. CRITICAL: Checkout submits with an empty address.
+        2. HIGH: After you rename a customer, the invoice list shows
+           the old name until you reload.
+        3. MEDIUM: On a phone, the menu stays open after you pick an item.
 
-        Top 3 Issues:
-        1. CRITICAL: Checkout form submits with empty required fields
-        2. HIGH: Mobile nav menu doesn't close after selecting an item
-        3. MEDIUM: Dashboard chart overlaps sidebar below 1024px
-
-        [Full report with screenshots saved to .gstack/qa-reports/]
+        Not tested: real card payments.
+        Full report: .gstack/qa-reports/qa-report-staging-2026-12-23.md
 ```
 
 **Testing authenticated pages:** with Aside, nothing to set up. Aside is your browser, so `/qa` already has your sessions; if it hits a sign-in wall, sign in inside Aside and tell it you're done — it re-runs the step. It never types a password for you. On the fallback browser, run `/setup-browser-cookies` first to import your real sessions, or log in once in headed mode.
@@ -1562,7 +1528,7 @@ You can override any MEDIUM warning. Three catastrophic shapes are hard-denied i
 
 ### `/freeze`
 
-Restrict all file edits to a single directory. When you're debugging a billing bug, you don't want Claude accidentally "fixing" unrelated code in `src/auth/`. `/freeze src/billing` blocks all Edit, Write and NotebookEdit (Jupyter notebook) operations outside that path.
+Restrict all file edits to a single directory. When you're debugging a billing bug, you don't want Claude accidentally "fixing" unrelated code in `src/auth/`. `/freeze src/billing` blocks all Edit, Write and NotebookEdit (Jupyter notebook) operations outside that path. The boundary is this session's own: your other sessions aren't restricted.
 
 ```
 You:   /freeze src/billing
@@ -1583,7 +1549,7 @@ Full safety mode — combines `/careful` + `/freeze` in one command. Destructive
 
 ### `/unfreeze`
 
-Remove the `/freeze` boundary, allowing edits everywhere again. The hooks stay registered for the session — they just allow everything. Run `/freeze` again to set a new boundary.
+Remove the `/freeze` boundary that applies to this session, allowing edits everywhere again. Other sessions keep theirs. The hooks stay registered for the session — they just allow everything. Run `/freeze` again to set a new boundary.
 
 ---
 

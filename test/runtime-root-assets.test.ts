@@ -7,7 +7,7 @@
  * bin/, lib/ and the compiled tools, but not the files the shared preamble and
  * several skills read on demand: the jargon list and question registry, the
  * AskUserQuestion split and CJK docs, the DX Hall of Fame, the test-value bar,
- * VERSION, design-html's vendored pretext.js and plan-design-review/SKILL.md.
+ * VERSION and plan-design-review/SKILL.md.
  * Those reads failed silently on every non-Claude host.
  *
  * This test renders every host, builds each runtime root with setup's own

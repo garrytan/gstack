@@ -107,7 +107,7 @@ describe('gstack-review-plan', () => {
   });
   test('a below-floor fix after pass 1 plans the full pass on the range, never a fix-check (GST-3562 A)', () => {
     const r = run(repo({ 'src/a.ts': 'export const a = 1;\n' }), ['--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran']);
-    expect(r.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=1 .*reason="below-floor fixes changed code: full pass on the range, never a fix-check \(GST-3562 A\)"$/m);
+    expect(r.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 .*reason="below-floor fixes changed code: full pass on the range, never a fix-check \(GST-3562 A\)"$/m);
     expect(r.stdout).toContain('DISPATCH: red-team red-team effort=full');
     expect(r.stdout).not.toContain('DISPATCH: fix-check');
   });
@@ -145,7 +145,7 @@ describe('gstack-review-plan', () => {
     expect(spawnSync(BIN, [], { encoding: 'utf8', timeout: 10_000 }).status).toBe(2);
     expect(run(repo({ 'a.md': 'x' }), ['--last', 'later']).status).toBe(2);
   });
-  test('scratch under .gstack/tmp/ is ignored, a subdirectory run plans the whole repository, and --adversarial-ran drops the repeat outside voice but keeps the red team', () => {
+  test('scratch under .gstack/tmp/ is ignored, a subdirectory run plans the whole repository, and --adversarial-ran drops the repeat outside voice only when no code changed, and keeps the red team', () => {
     const r = repo({ 'docs/a.md': '# a\n' });
     fs.mkdirSync(path.join(r.dir, '.gstack', 'tmp'), { recursive: true });
     fs.writeFileSync(path.join(r.dir, '.gstack', 'tmp', 'fix-check-list.ts'), 'export const x = 1;\n');
@@ -157,7 +157,12 @@ describe('gstack-review-plan', () => {
     const code = repo({ 'src/a.ts': Array.from({ length: 80 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n' });
     const repeat = ['--pass', '1', '--last', 'full', '--fixed-blocking'];
     expect(run(code, repeat).stdout).toContain('DISPATCH: outside-voice outside-voice effort=host');
-    const ran = run(code, [...repeat, '--adversarial-ran']).stdout;
+    expect(run(code, [...repeat, '--adversarial-ran']).stdout).toContain('DISPATCH: outside-voice outside-voice effort=host');
+    const git = (...a: string[]) => spawnSync('git', a, { cwd: code.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const read = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(code.dir, 'notes.md'), '# notes\n');
+    git('add', '.'); git('commit', '-qm', 'docs only');
+    const ran = run(code, [...repeat, '--adversarial-ran', '--range-base', read]).stdout;
     expect(ran).not.toContain('DISPATCH: outside-voice');
     expect(ran).toContain('SKIP: outside-voice (it already read this change');
     expect(ran).toContain('DISPATCH: red-team red-team effort=full');
@@ -218,10 +223,10 @@ describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6
   }
   const pass2 = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--pass1-depth', 'standard'];
   const full1 = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--pass1-depth', 'full'];
-  test('--range-base with a small fix range plans a full pass 2 with the Red Team and no fix-check', () => {
+  test('--range-base with a small fix range plans a full pass 2 with both reviewers and no fix-check', () => {
     const { r, rangeBase } = fixed(24);
     const out = run(r, [...pass2, '--range-base', rangeBase]).stdout;
-    expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=1 /m);
+    expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 /m);
     expect(out).toContain(`FIX_RANGE: runtime_lines=24 base=${rangeBase}`);
     expect(out).toMatch(/^NEXT: full \(a blocking finding was fixed on a light diff with 24 runtime lines in the fix range: full pass on the range, never a scoped pass, so every reader is in the pass record \(GST-3562\)\)$/m);
     expect(out).not.toContain('DISPATCH: fix-check');
@@ -398,7 +403,7 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
 });
 
 describe('gstack-review-plan: small non-security/non-gate bugfixes stay light', () => {
-  test('a <100L non-security/non-gate bugfix plans light (2 dispatches, 1 on pass 2, under any panel), while a <100L gate/security fix plans full', () => {
+  test('a <100L non-security/non-gate bugfix plans light (2 dispatches, 2 on pass 2, under any panel), while a <100L gate/security fix plans full', () => {
     const smallFix = {
       'src/util.ts': 'export function add(a: number, b: number) {\n  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;\n  return a + b;\n}\n',
       'test/util.test.ts': "import { expect, test } from 'bun:test';\nimport { add } from '../src/util';\ntest('add', () => expect(add(1, 2)).toBe(3));\n",
@@ -412,9 +417,9 @@ describe('gstack-review-plan: small non-security/non-gate bugfixes stay light', 
 
     const pass2 = run(r, ['--pass', '1', '--last', 'full', '--fixed-below', '--pass1-depth', 'light', '--adversarial-ran']);
     expect(pass2.status, pass2.stderr).toBe(0);
-    expect(pass2.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=1 /m);
+    expect(pass2.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 /m);
     expect(pass2.stdout).toContain('DISPATCH: red-team');
-    expect(pass2.stdout).not.toContain('DISPATCH: outside-voice');
+    expect(pass2.stdout).toContain('DISPATCH: outside-voice');
 
     const leanRepo = repo(smallFix);
     const git = (...a: string[]) => spawnSync('git', a, { cwd: leanRepo.dir, encoding: 'utf8', timeout: 10_000 });

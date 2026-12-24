@@ -31,10 +31,8 @@ for (const id of ids) test.each(['complete section', 'additional trailing policy
         calls.push(options);
         const actual = fs.readFileSync(path.join(options.workingDirectory, 'BROWSER-SETUP.md'), 'utf8');
         expect(actual).toBe(section);
-        expect(actual.indexOf('## Browser access decision')).toBeLessThan(actual.indexOf('## BROWSER SETUP'));
-        expect(actual).toContain('Unknown caller: use report-only authority');
-        expect(actual).toContain('## Browser fallback');
-        expect(actual).toContain('Invocation does not authorize external mutations');
+        expect(actual.indexOf('## BROWSER SETUP')).toBeLessThan(actual.indexOf('## Browser fallback'));
+        expect(actual).toContain('**Where you may change data.**');
         expect(options.testName).toBe(id);
         expect(options.prompt).toContain('read BROWSER-SETUP.md in this directory and follow it exactly');
         throw stopped;
