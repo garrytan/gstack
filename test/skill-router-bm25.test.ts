@@ -112,7 +112,7 @@ describe('calibrated defaults, tail framing, and gate thresholds', () => {
     expect(DEFAULT_BM25_ROUTER_CONFIG).toEqual({
       minScore: 0.56,
       minMetaTerms: 2,
-      minIdf: 5.2,
+      minIdf: 6.6,
       minMargin: 1.22,
       k1: 1.2,
     });
@@ -182,7 +182,7 @@ describe('calibrated defaults, tail framing, and gate thresholds', () => {
 describe('catalog loading and YAML frontmatter parsing', () => {
   test('loads live unique catalog skills including block-scalar descriptions and disable-model-invocation flags', () => {
     const catalog = loadSkillCatalog(REPO_ROOT);
-    expect(catalog.length).toBeGreaterThanOrEqual(65);
+    expect(catalog.length).toBeGreaterThanOrEqual(64);
     expect(LIVE_INDEX.size).toBe(catalog.length);
 
     for (const skill of ['design-taste', 'eval-plan', 'port', 'review', 'gstack-ship']) {
@@ -301,7 +301,7 @@ describe('catalog loading and YAML frontmatter parsing', () => {
     const oneTerm = evaluateSkillRoute(idx, 'invoice', { modelId: 'particle-1' });
     expect(oneTerm.rejectedReason).toBe('below_meta_terms');
 
-    const tied = evaluateSkillRoute(idx, 'audit invoice ledgers and inspect schema migrations', { modelId: 'particle-1' });
+    const tied = evaluateSkillRoute(idx, 'audit invoice ledgers and inspect schema migrations', { modelId: 'particle-1', config: { minIdf: 5.2 } });
     expect(tied.match).toBeNull();
     expect(tied.rejectedReason).toBe('below_margin');
   });

@@ -94,7 +94,7 @@ version and OS to gstack's Supabase. Turn the check off with
 
 **Outside reviews (on by default; the first one prints a notice).** Plan
 reviews, `/autoplan --full`, `/review` and `/gstack-ship` adversarial passes, `/gstack-ship`'s design
-check, `/design-review`, `/design-consultation`, `/office-hours`,
+check, `/design-consultation`, `/office-hours`,
 `/document-release` and `/spec` can
 ask a second model for an independent review: Codex under Claude Code, Claude
 Code under Codex. That sends the review prompt and the relevant code, diff or

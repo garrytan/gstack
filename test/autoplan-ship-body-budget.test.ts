@@ -39,7 +39,7 @@ function measureExclPreambleBytes(content: string, skillName: string) {
   return { totalBytes, preambleBytes, exclPreambleBytes, estTokens: Math.ceil(exclPreambleBytes / 4) };
 }
 
-describe('Core-10 Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () => {
+describe('core Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () => {
   let renderedCodexDir = '';
 
   beforeAll(() => {

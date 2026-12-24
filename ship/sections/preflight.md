@@ -259,7 +259,7 @@ VERDICT: {CLEARED or NOT CLEARED} — {reason}
 An outside review with status `unverified` or `unavailable` is missing coverage, never a pass.
 
 Over 200 lines, `DIFF:` recommends `/plan-eng-review` or `/autoplan`. `SCOPE: frontend=true` (from
-`gstack-diff-scope <base>`) (Lit or htm templates in .ts/.js count) with no design review: mention "Design Review: none — consider /design-review on a served page for a visual audit."
+`gstack-diff-scope <base>`) (Lit or htm templates in .ts/.js count) with no design review: mention "Design Review: none — open the changed pages at desktop and phone width before you merge."
 
 Continue to Step 2 without asking; Step 9 applies the review gates.
 

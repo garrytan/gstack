@@ -165,7 +165,7 @@ _skills_removed_text() {
     else packs="$packs, /$n"; count=$((count + 1))
     fi
   done
-  [ -z "$gone" ] || out="$out; ${gone#, } (no longer part of gstack)"
+  [ -z "$gone" ] || out="$out; ${gone#, } (no longer part of gstack; what to do instead: gstack's docs/cut-skills.md)"
   [ -z "$off" ] || out="$out; ${off#, } (turned off in your settings)"
   if [ "$count" -gt 5 ]; then out="$out; ${packs#, } (not in the skill packs you chose; for every skill: $(_skill_upgrade_command) --pack full)"
   elif [ "$count" -gt 0 ]; then out="$out; ${packs#, } (not in the skill packs you chose; to bring back: $(_skill_upgrade_command) --add-include $(printf '%s' "${packs#, /}" | sed 's|, /|,|g'))"
@@ -271,7 +271,7 @@ EOF_BEFORE
     # No release before December 1, 2026 had packs, so an install that old had every skill.
     touch -t 202612010000 "$stamp"
     if [ "$seen" -ot "$stamp" ]; then
-      if _skill_missing design-review; then lost="the design skills (/design-review)"; fi
+      if _skill_missing design-html; then lost="the design skills (/design-html)"; fi
       if _skill_missing browse; then lost="${lost:+$lost and }the browser skills (/browse)"; fi
     fi
     what="removed skills you had, such as $lost"

@@ -56,7 +56,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # Docs: https://github.com/garrytan/gstack
 #
 # ─── Behavior ────────────────────────────────────────────────────────
-# proactive: core           # core = auto-invoke only /office-hours, /review, /qa and /gstack-ship
+# proactive: core           # core = auto-invoke only /office-hours, /review and /gstack-ship
 #                           # when your request matches one; every other skill waits
 #                           # for you to type it. all = auto-invoke any matching skill.
 #                           # off = only run skills you type explicitly.
@@ -87,10 +87,10 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           # main   = every merge to main (docs/releases.md)
 #
 # ─── Skill naming ────────────────────────────────────────────────────
-# skill_prefix: false       # true = namespace skills as /gstack-qa, /gstack-ship
-#                           # false = short names /qa, /gstack-ship
+# skill_prefix: false       # true = namespace skills as /gstack-review, /gstack-spec
+#                           # false = short names /review, /spec
 # skill_packs: core         # comma-separated skill packs to install (packs/skill-packs.json):
-#                           # core (default 10 skills), design, ios, browser, release, ops,
+#                           # core (default 9 skills), design, ios, browser, release, ops,
 #                           # dev-tools, gbrain, or full (all skills).
 # skill_includes:           # comma-separated individual opt-in skills on top of skill_packs
 # disabled_skills:          # comma-separated skills to leave unregistered,
@@ -269,8 +269,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   design skills to download the impeccable engine with
 #                           #   "never ask again"; flip back to false to be asked again.
 # design_detector: auto     # Deterministic design pre-pass through a user-installed
-#                           #   impeccable engine (/design-review, /review, /gstack-ship,
-#                           #   /design-html). auto = use the engine when the probe
+#                           #   impeccable engine (/design-html). auto = use the engine when the probe
 #                           #   finds one (gstack never installs or downloads it);
 #                           #   off = no probe, no scan, no hint, no /impeccable
 #                           #   handoff lines. An invalid value is REJECTED (existing
@@ -351,13 +350,13 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # AND the env override is not set. Keep in sync with the CONFIG_HEADER comments.
 lookup_default() {
   case "$1" in
-    proactive) echo "core" ;; # core | all | off (true = all, false = off); core suggests only /office-hours, /review, /qa, /gstack-ship
+    proactive) echo "core" ;; # core | all | off (true = all, false = off); core suggests only /office-hours, /review, /gstack-ship
     telemetry) echo "off" ;;
     auto_upgrade) echo "false" ;;
     update_check) echo "true" ;;
     update_channel) echo "auto" ;; # auto | stable | main — bin/gstack-update-channel.sh resolves auto (docs/releases.md)
     skill_prefix) echo "false" ;;
-    skill_packs) echo "core" ;; # packs/skill-packs.json names: core (default 10 skills), design, ios, browser, release, ops, dev-tools, gbrain, full
+    skill_packs) echo "core" ;; # packs/skill-packs.json names: core (default 9 skills), design, ios, browser, release, ops, dev-tools, gbrain, full
     skill_includes) echo "" ;; # comma-separated extra opt-in skills on top of skill_packs
     explain_level) echo "default" ;;
     plan_mode_preamble) echo "on" ;; # on | off — off drops the plan-mode preamble on the next ./setup (#3168)

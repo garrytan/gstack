@@ -1,54 +1,6 @@
 {
-  "source": "Step and phase headings of the judged workflow skills, derived on 2026-10-04 from the generated Claude SKILL.md and sections (templates at the integration head). qa-only lists its template's own top-level headings. C1 calibration showed the workflow judges pass a bundle with a required step removed, so missing-step coverage lives here.",
+  "source": "Step and phase headings of the judged workflow skills, derived on 2026-10-04 from the generated Claude SKILL.md and sections (templates at the integration head). C1 calibration showed the workflow judges pass a bundle with a required step removed, so missing-step coverage lives here.",
   "skills": {
-    "qa": {
-      "SKILL.md": [
-        "## Step 0: Detect platform and base branch",
-        "## Setup",
-        "## Test",
-        "## Report",
-        "## Fix"
-      ],
-      "sections/exploratory.md": [
-        "## 1. Charter and preflight",
-        "## 2. Probe loop",
-        "## 3. Parent handoff",
-        "## 4. Final report"
-      ],
-      "sections/qa-patterns.md": [
-        "## 1. Work out what it should do",
-        "## 2. Use it like a person, in long scripts",
-        "## 3. Report what you saw"
-      ],
-      "sections/worst-case.md": [
-        "## 1. Data safety comes first",
-        "## 2. Map every rendered value",
-        "## 3. Build the fixture and states",
-        "## 4. Check every state",
-        "## 5. Report",
-        "## 6. After the report"
-      ]
-    },
-    "qa-only": {
-      "SKILL.md": [
-        "## Request Parameters",
-        "## Test",
-        "## Report"
-      ],
-      "sections/exploratory.md": [
-        "## 0. Preparation gate",
-        "## 1. Charter and preflight",
-        "## 2. Probe loop",
-        "## 3. Parent handoff",
-        "## 4. Final report"
-      ],
-      "sections/reporting.md": [
-        "## 1. Establish each finding once",
-        "## 2. Fill timing fields from their actual boundaries",
-        "## 3. Assemble and check every repetition before writing",
-        "## 4. Capture permitted notes, then write the report"
-      ]
-    },
     "review": {
       "SKILL.md": [
         "## Step 1: Find the diff",

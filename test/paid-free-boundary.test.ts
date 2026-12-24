@@ -220,7 +220,7 @@ describe('paid/free dependency boundary', () => {
     expect(result.coverage?.unknownFiles).toEqual([]);
     expect(result.selection.e2e).toEqual([...PR_PROFILE_CASE_IDS].sort());
     expect(result.selection.judges).toEqual(Object.keys(LLM_JUDGE_TOUCHFILES).sort());
-    expect(result.coverage?.deferred.some(item => item.id === 'qa-only-no-fix')).toBe(true);
+    expect(result.coverage?.deferred.some(item => item.id === 'review-base-branch')).toBe(true);
     expect(result.coverage?.needsFullValidation).toBe(false);
   });
 

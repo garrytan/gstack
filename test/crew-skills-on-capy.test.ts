@@ -156,7 +156,7 @@ describe('the harness registrar registers /captain only on Capy', () => {
     expect(hermes).not.toContain('gstack-captain');
   }, 120_000);
 
-  test('on Capy both renders carry captain under --pack full and exclude it under default Core-10', () => {
+  test('on Capy both renders carry captain under --pack full and exclude it under default core', () => {
     const core = sourceNames({ CAPY_MACHINE_CONFIG: '/etc/capy/machine.json' });
     expect(core.dots).not.toContain('captain');
     expect(core.hermes).not.toContain('gstack-captain');

@@ -70,13 +70,13 @@ for=<skill>` or `gstack: fail <ids>`. The install is about 30 seconds cold
 and prints the `GSTACK_LAUNCH:` assignments every later command needs
 ([docs/capy-install.md](../../docs/capy-install.md)). A thread that runs `/gstack-ship` installs
 with `--for ship`; a planning-only verdict (`SKIP pins (planning-only)`) does
-not admit `/gstack-ship`, `/review` or `/qa`.
+not admit `/gstack-ship` or `/review`.
 
 Two things the first week taught every crew:
 
 - **Most threads never install.** The rule installs right before the first
-  workflow, so a thread that does not plan one never gets `/review` or
-  `/qa` either. If most threads in a project run a workflow, bake
+  workflow, so a thread that does not plan one never gets `/review`
+  either. If most threads in a project run a workflow, bake
   gstack into the project's Capy Setup snapshot instead
   ([capy-install.md#bake-into-a-capy-snapshot](../../docs/capy-install.md#bake-into-a-capy-snapshot)):
   each session then pays only the check.
@@ -380,8 +380,8 @@ harness on it as of that date, with the workaround the crews use.
   fresh machine spends 30 seconds to a few minutes on it, and crews with nine
   shard subagents per run pay it nine times. Workaround: bake gstack into the
   project Setup snapshot.
-- Threads that plan no workflow never install, so `/review` and
-  `/qa` go unused. Workaround: a crew rule that names the workflow
+- Threads that plan no workflow never install, so `/review`
+  goes unused. Workaround: a crew rule that names the workflow
   each thread will run, or the snapshot.
 - gstack versions drift between machines in one thread (`behind=1` on one,
   current on another); every minimum bump was a crew-wide broadcast (eight in

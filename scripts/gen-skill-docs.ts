@@ -16,7 +16,6 @@ import { generateLlmsTxt } from './gen-llms-txt';
 import { generateAgentsDigest, DIGEST_RELPATH, DIGEST_BYTE_BUDGET } from './gen-agents-digest';
 import { DOCTOR_COMPONENTS_RELPATH } from './gen-doctor-components';
 import { renderDoctorComponentsSh } from '../lib/doctor-components';
-import { DOM_DUMP_SCRIPT, DOM_DUMP_FILE } from '../lib/dom-dump-script';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Host, TemplateContext } from './resolvers/types';
@@ -1286,16 +1285,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         emit(result.outputPath, result.content, 'skill', host);
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
         if (result.preamble) emit(result.preamble.outputPath, result.preamble.content, 'preamble', host);
-        if (skillDir === 'qa') {
-          const report = fs.readFileSync(path.join(ROOT, 'qa', 'templates', 'functional-report-template.md'), 'utf-8');
-          emit(path.join(path.dirname(result.outputPath), 'templates', 'functional-report-template.md'),
-            (host === 'claude' ? '' : GENERATED_HEADER.replace('{{SOURCE}}', 'qa/templates/functional-report-template.md')) + report, 'asset', host);
-          if (host !== 'claude') {
-            const values = fs.readFileSync(path.join(ROOT, 'qa', 'references', 'worst-case-values.md'), 'utf-8');
-            emit(path.join(path.dirname(result.outputPath), 'references', 'worst-case-values.md'),
-              GENERATED_HEADER.replace('{{SOURCE}}', 'qa/references/worst-case-values.md') + values, 'asset', host);
-          }
-        }
         const assetsDir = path.join(ROOT, skillDir, 'assets');
         if (host !== 'claude' && fs.existsSync(assetsDir)) {
           for (const name of fs.readdirSync(assetsDir).sort()) {
@@ -1323,9 +1312,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
 
       // Claude owns these catalog-derived runtime assets. Use the same host
       // inclusion rule and compare-or-write path as every other artifact.
-      if (host === 'claude' && includesSkill(hostConfig, 'review')) {
-        emit(path.join(options.outputRoot, DOM_DUMP_FILE), DOM_DUMP_SCRIPT + '\n', 'asset', host);
-      }
       if (host === 'claude' && includesSkill(hostConfig, 'autoplan') && templates.some(t => t.tmpl === 'autoplan/SKILL.md.tmpl')) {
         emit(path.join(options.outputRoot, AUTOPLAN_DRIVER_RELPATH), renderAutoplanDriver(options), 'asset', host);
       }

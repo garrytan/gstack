@@ -95,7 +95,7 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     expect(entry!.description).toContain('Use when testing or verifying external APIs, webhooks');
   });
 
-  test('is opt-in under dev-tools pack with +0 B added to default Core-10 installs', () => {
+  test('is opt-in under dev-tools pack with +0 B added to default core installs', () => {
     const registry = loadSkillPacks(ROOT);
     expect(registry.packs.core?.skills).not.toContain('digital-twin');
     expect(registry.packs['dev-tools']?.skills).toContain('digital-twin');
@@ -131,7 +131,7 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     expect(meta).toContain('gstack-e2e-receipt');
   });
 
-  test('routePrompt routes webhook/API/twin E2E prompts to digital-twin when installed without hijacking unit tests or Core-10', () => {
+  test('routePrompt routes webhook/API/twin E2E prompts to digital-twin when installed without hijacking unit tests or core', () => {
     expect(ROUTED_SKILLS).toContain('digital-twin');
     const allRouted = scanInstalledSkills(ROOT).skills.filter((s) => ROUTED_SKILLS.includes(s.name));
     const coreOnly = allRouted.filter((s) => s.name !== 'digital-twin');
@@ -150,7 +150,7 @@ describe('/digital-twin skill budget, trigger coverage, receipt gate, and public
     ];
     for (const p of positivePrompts) {
       expect(routePrompt(p, allRouted).route?.skill, p).toBe('digital-twin');
-      // Default Core-10 installs omit digital-twin, so Core-10 never routes to it.
+      // Default core installs omit digital-twin, so core never routes to it.
       expect(routePrompt(p, coreOnly).route?.skill, `core-only: ${p}`).not.toBe('digital-twin');
     }
 

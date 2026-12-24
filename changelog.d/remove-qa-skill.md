@@ -1,0 +1,9 @@
+### Removed
+- **`/qa` and `/qa-only` are gone, because asking your agent directly does about as well for less money.** With Claude Opus 5.6 on six small apps, `/qa` found as many planted bugs as Claude Code without gstack (57 of 60 each) for about twice the time and cost. It found more real bugs nobody had planted, 46 against 38, but two plain runs at about the same total cost together found about as many. To test your app, ask your agent: "Test <address or command> like a user would. Report what you saw happen; don't fix anything yet."
+- **`/design-review` is gone, because the same request without it gave better pages for less money.** On 16 pages, two runs each, with Claude Opus 5.6, the skill won 4, lost 15, and 13 were too close to call. A session cost $1.45 against $0.94. To fix how a page looks, ask your agent: "Open <address> at desktop and phone width. Fix what looks wrong, and show me before and after screenshots." `/plan-design-review`, `/design-html`, `/ios-design-review` and `gstack-design-lint` stay.
+- **Upgrading removes these three skills on every host.** A skill of your own with one of those names stays, a copy you edited moves to `~/.gstack/backups/skills/`, and your saved test plans, reports and design files stay where they are. If your CLAUDE.md or AGENTS.md still names one of them, gstack points that out. The numbers, what to ask instead and how to get a skill back are in [Skills we deleted](docs/cut-skills.md).
+- **The preview tool only `/design-review` used is gone too.** That is `gstack-design-build` and `/design-review --build`.
+
+### Changed
+- **The default install is nine skills instead of ten.** Unless you ask for more, gstack now suggests only `/office-hours`, `/review` and `/gstack-ship` by itself.
+- **`/gstack-ship` no longer writes a test plan file for `/qa`.** `/plan-eng-review` still writes one, and `gstack-test-plan-find` prints it.

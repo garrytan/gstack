@@ -155,8 +155,7 @@ test('native launch plumbing without a model', async () => {
       expect(artifactName).toBe(`native-captures-${runId}`);
       expect(artifactName).not.toMatch(/^(paid-slice|gate-census)-[0-9]/);
       const patterns = captures.with.path.trim().split('\n').map((pattern: string) => containerPath(step, pattern));
-      expect(patterns).toEqual(['~/.gstack/projects/*/e2e-runs', '~/.gstack/projects/*/evals/qa-callers',
-        '~/.gstack-dev/e2e-runs', '~/.gstack-dev/evals/qa-callers']);
+      expect(patterns).toEqual(['~/.gstack/projects/*/e2e-runs', '~/.gstack-dev/e2e-runs']);
       const uploaded = patterns.flatMap((pattern: string) => [...new Bun.Glob(`${pattern.replace(/^~\//, '')}/**/*`)
         .scanSync({ cwd: home, absolute: true, dot: true, onlyFiles: true })]);
       expect(uploaded).toContain(result.docs);

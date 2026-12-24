@@ -4,7 +4,7 @@ import { DESIGN_SLOP_CATALOG } from '../../lib/design-catalog';
 import { newestModel } from '../../lib/model-families';
 
 /**
- * gstack's AI slop anti-patterns — shared between DESIGN_METHODOLOGY and DESIGN_HARD_RULES.
+ * gstack's AI slop anti-patterns — rendered into DESIGN_HARD_RULES.
  *
  * Derived from the typed catalog in lib/design-catalog.ts: the 11 entries flagged
  * `legacyBlacklist`, prose verbatim, in catalog order. Overused fonts live there

@@ -20,18 +20,6 @@
       "what": "a login and profile form"
     },
     {
-      "path": "browse/test/fixtures/qa-eval-checkout.html",
-      "within": "body",
-      "waitFor": "body",
-      "what": "a checkout form"
-    },
-    {
-      "path": "browse/test/fixtures/qa-eval-spa.html",
-      "within": "body",
-      "waitFor": "body",
-      "what": "a single-page app shell"
-    },
-    {
       "path": "browse/test/fixtures/states.html",
       "within": "body",
       "waitFor": "body",

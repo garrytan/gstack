@@ -567,7 +567,7 @@ describe('bounded YAML, runs-on classification, stable fingerprints, exit codes,
     expect(lastLine).toMatch(/^CI_AUDIT: status=pass critical=0 high=0 medium=0 unverified=0 coverage=static rates_as_of=\d{4}-\d{2}-\d{2}$/);
   });
 
-  test('opt-in packaging keeps Core-10 byte-identical and skill docs cover static, diff, run, and --billing-csv', () => {
+  test('opt-in packaging keeps core byte-identical and skill docs cover static, diff, run, and --billing-csv', () => {
     const registry = loadSkillPacks(ROOT);
     expect(registry.packs.core?.skills).not.toContain('ci-audit');
     expect(registry.packs.ops?.skills).toContain('ci-audit');

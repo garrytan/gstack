@@ -74,7 +74,7 @@ git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gsta
 cd ~/.claude/skills/gstack && ./setup --team
 ```
 
-Default install includes the Core-10 skills (such as /review, /qa, and /gstack-ship); your AI coding tool lists installed skills automatically.
+Default install includes the core skills (such as /review and /gstack-ship); your AI coding tool lists installed skills automatically.
 If the optional browser pack is installed (`./setup --pack browser`), use /browse for web browsing (Aside first, the bundled gstack browser as fallback). Use ~/.claude/skills/gstack/... for gstack file paths.'
 else
   SNIPPET='## gstack (REQUIRED — global install)
@@ -101,8 +101,8 @@ If GSTACK_MISSING: STOP. Do not proceed. Tell the user:
 
 Do not skip skills, ignore gstack errors, or work around missing gstack.
 
-Using gstack skills: Default install includes the Core-10 skills (such as
-/review, /qa, and /gstack-ship); your AI coding tool lists installed skills
+Using gstack skills: Default install includes the core skills (such as
+/review and /gstack-ship); your AI coding tool lists installed skills
 automatically. If the optional browser pack is installed
 (`./setup --pack browser`), use /browse for web browsing (Aside first, the
 bundled gstack browser as fallback).

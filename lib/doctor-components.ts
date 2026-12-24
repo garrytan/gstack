@@ -142,9 +142,6 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   ship: PLANNING,
   codex: { requires: ['claude', 'codex', 'patch', 'codex-cli'], optional: [] },
   browse: BROWSER,
-  qa: BROWSER,
-  'qa-only': BROWSER,
-  'design-review': BROWSER,
   'design-consultation': BROWSER,
   'design-html': BROWSER,
   'design-motion': BROWSER,
@@ -206,7 +203,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
  * Planning-only workflows: they read and review a plan but never run the
  * target repository's tests, so a repo test-pin mismatch is reported as
  * `SKIP pins (planning-only; ...)` for `--for <skill>` instead of failing.
- * Workflows that run the repo's tests (ship, review, qa, pregate) keep `pins`
+ * Workflows that run the repo's tests (ship, review, pregate) keep `pins`
  * required.
  */
 export const PINS_ADVISORY_SKILLS: readonly string[] = [

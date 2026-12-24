@@ -1,6 +1,6 @@
 # gstack + Capy: the software factory
 
-gstack is a set of engineering skills: plan reviews, `/gstack-ship`, `/review`, `/qa`,
+gstack is a set of engineering skills: plan reviews, `/gstack-ship`, `/review`,
 evals. Capy runs agents in the cloud. It gives each thread its own machine, and it
 adds Captains that direct a crew of threads, a shared Drive, and automations. Put together, one
 person runs a team of agent engineers across several repositories, and the work

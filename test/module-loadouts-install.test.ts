@@ -34,7 +34,7 @@ const run = (...args: string[]) => {
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 };
 const digest = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const committed = ['qa/SKILL.md', 'land-and-deploy/SKILL.md', 'SKILL.md'];
+const committed = ['review/SKILL.md', 'land-and-deploy/SKILL.md', 'SKILL.md'];
 
 describe('gstack-modules install', () => {
   test('explicit --loadout lite publishes and reuses a tree while default models serve the lean root untouched', () => {
@@ -51,19 +51,19 @@ describe('gstack-modules install', () => {
     expect(run('install', '--loadout', 'lite', '--full-root', FULL_ROOT, '--store', store).stdout).toContain(`reused=yes\nSKILL_ROOT: ${root}\n`);
     expect(fs.readdirSync(store)).toEqual([path.basename(root)]);
     expect(committed.map(rel => digest(path.join(ROOT, rel)))).toEqual(before);
-    expect(fs.readFileSync(path.join(ROOT, 'qa/SKILL.md'), 'utf-8')).not.toContain('--loadout');
+    expect(fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf-8')).not.toContain('--loadout');
   }, 240_000);
 
   test('the lite tree is a complete skill tree: lite sections, baked start lines, runtime assets and the router', async () => {
     const { root, lock } = await installLoadout({ selection: lite, boundModel: 'claude-opus-5-5', fullRoot: FULL_ROOT, store: path.join(tmp, 'tree') });
-    const qa = fs.readFileSync(path.join(root, 'qa/SKILL.md'), 'utf-8');
-    expect(qa).toContain(`gstack-skill-start --skill "qa" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '${FULL_ROOT}'`);
-    expect(qa).toContain(`${root}/qa/sections/`);
-    for (const rel of ['qa/templates/functional-report-template.md', 'qa/references/worst-case-values.md', 'qa/sections/manifest.json', 'gstack/SKILL.md']) {
+    const review = fs.readFileSync(path.join(root, 'review/SKILL.md'), 'utf-8');
+    expect(review).toContain(`gstack-skill-start --skill "review" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '${FULL_ROOT}'`);
+    expect(review).toContain(`${root}/review/sections/`);
+    for (const rel of ['review/greptile-triage.md', 'review/specialists/cross-cutting.md', 'review/sections/manifest.json', 'gstack/SKILL.md']) {
       expect(fs.existsSync(path.join(root, rel))).toBe(true);
     }
-    expect(fs.readFileSync(path.join(root, 'qa/templates/functional-report-template.md'))).toEqual(fs.readFileSync(path.join(ROOT, 'qa/templates/functional-report-template.md')));
-    expect(fs.existsSync(path.join(root, 'qa/SKILL.md.tmpl'))).toBe(false);
+    expect(fs.readFileSync(path.join(root, 'review/greptile-triage.md'))).toEqual(fs.readFileSync(path.join(ROOT, 'review/greptile-triage.md')));
+    expect(fs.existsSync(path.join(root, 'review/SKILL.md.tmpl'))).toBe(false);
     expect(fs.readFileSync(path.join(root, 'gstack/SKILL.md'))).toEqual(fs.readFileSync(path.join(root, 'SKILL.md')));
     const landing = fs.readFileSync(path.join(root, 'land-and-deploy/SKILL.md'), 'utf-8');
     const litePreamble = fs.readFileSync(path.join(root, 'land-and-deploy/sections/preamble.md'), 'utf-8');
@@ -85,8 +85,8 @@ describe('gstack-modules install', () => {
     const b = await installLoadout({ selection: lite, boundModel: 'claude-opus-5-5', fullRoot: '/other/skills', store });
     const c = await installLoadout({ selection: lite, boundModel: null, fullRoot: FULL_ROOT, store });
     expect(new Set([a.root, b.root, c.root]).size).toBe(3);
-    const explicit = fs.readFileSync(path.join(c.root, 'qa/SKILL.md'), 'utf-8');
-    expect(explicit).toContain('--skill "qa" --model "claude"\n');
+    const explicit = fs.readFileSync(path.join(c.root, 'review/SKILL.md'), 'utf-8');
+    expect(explicit).toContain('--skill "review" --model "claude"\n');
     expect(explicit).not.toContain('--loadout');
   }, 240_000);
 
@@ -101,10 +101,10 @@ describe('gstack-modules install', () => {
       return r.stdout.match(/^SKILL_ROOT: (.+)$/m)![1];
     };
     const plain = install();
-    fs.writeFileSync(path.join(state, 'config.yaml'), 'disabled_skills: qa\n');
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'disabled_skills: retro\n');
     const onlyDisabled = install();
     expect(onlyDisabled).not.toBe(plain);
-    fs.writeFileSync(path.join(state, 'config.yaml'), 'disabled_skills: "/qa, gstack-qa gstack-upgrade"\n');
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'disabled_skills: "/retro, gstack-retro gstack-upgrade"\n');
     expect(install()).toBe(onlyDisabled);
     fs.writeFileSync(path.join(state, 'gbrain-detection.json'), JSON.stringify({ gbrain_local_status: 'ok' }));
     const set = install();
@@ -112,7 +112,7 @@ describe('gstack-modules install', () => {
     const officeHours = (root: string) => fs.readFileSync(path.join(root, 'office-hours/SKILL.md'), 'utf-8');
     expect(officeHours(set).split('gbrain').length).toBeGreaterThan(officeHours(plain).split('gbrain').length);
     const router = fs.readFileSync(path.join(set, 'SKILL.md'), 'utf-8');
-    expect(router).toContain('Disabled on this install (never invoke or suggest them): `/qa`.');
+    expect(router).toContain('Disabled on this install (never invoke or suggest them): `/retro`.');
     expect(fs.readFileSync(path.join(plain, 'SKILL.md'), 'utf-8')).not.toContain('Disabled on this install');
   }, 240_000);
 
@@ -121,7 +121,7 @@ describe('gstack-modules install', () => {
     const [x, y] = await Promise.all([1, 2].map(() => installLoadout({ selection: lite, boundModel: 'claude-opus-5-5', fullRoot: FULL_ROOT, store })));
     expect(x.root).toBe(y.root);
     expect(fs.readdirSync(store)).toEqual([path.basename(x.root)]);
-    fs.appendFileSync(path.join(x.root, 'qa/SKILL.md'), 'tampered\n');
+    fs.appendFileSync(path.join(x.root, 'review/SKILL.md'), 'tampered\n');
     await expect(installLoadout({ selection: lite, boundModel: 'claude-opus-5-5', fullRoot: FULL_ROOT, store })).rejects.toThrow(/RENDER_DEST_NOT_OWNED/);
   }, 240_000);
 

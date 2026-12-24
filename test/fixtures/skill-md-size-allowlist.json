@@ -3,11 +3,11 @@
   "limit": 100000,
   "pins": {
     "agy/gstack-plan-devex-review": 105297,
-    "codex/gstack-plan-design-review": 100583,
+    "codex/gstack-plan-design-review": 100570,
     "codex/gstack-plan-devex-review": 104668,
     "copilot/gstack-plan-devex-review": 104839,
     "cursor/gstack-plan-devex-review": 104119,
-    "factory/gstack-plan-design-review": 101202,
+    "factory/gstack-plan-design-review": 101189,
     "factory/gstack-plan-devex-review": 107465,
     "gemini/gstack-plan-devex-review": 104677,
     "kiro/gstack-plan-devex-review": 104001,

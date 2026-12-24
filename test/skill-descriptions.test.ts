@@ -14,7 +14,7 @@ import { HOST_PATHS } from '../scripts/resolvers/types';
  */
 
 const ROOT = join(import.meta.dir, '..');
-const SKILLS = ['review', 'qa', 'build-check'];
+const SKILLS = ['review', 'build-check'];
 // splitCatalogDescription cuts a longer Claude lead with "...", which drops the end of the when-clause.
 const LEAD_CAP = 200;
 // test/catalog-budget.test.ts PER_SKILL_BYTE_CAP: name + Claude description bytes.
@@ -84,8 +84,7 @@ describe('discovery-target descriptions (GST-1088)', () => {
     ['review this PR', 'review'],
     ['can you look over my diff', 'review'],
     ['review my changes before I merge', 'review'],
-    ['test the site and fix what you find', 'qa'],
-    ['can you qa test this page', 'qa'],
+    ['test the site and fix what you find', null],
     ['run the checks and make it green', 'build-check'],
     ['make the tests pass', 'build-check'],
   ];
