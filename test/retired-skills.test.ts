@@ -107,7 +107,7 @@ describe('gstack-relink after an upgrade removed /investigate (GST-1717)', () =>
     fs.writeFileSync(path.join(skills, 'qa', 'SKILL.md'), own);
     const again = relink();
     expect(again.status, again.stderr).toBe(0);
-    expect(again.stdout).not.toContain('removed /');
+    expect(again.stdout + again.stderr).not.toMatch(/removed \/|skipped qa|foreign entr/); // nothing to say: gstack no longer wants the name
     expect(fs.readFileSync(path.join(skills, 'qa', 'SKILL.md'), 'utf8')).toBe(own);
     expect(fs.readFileSync(plan, 'utf8')).toBe('plan\n');
   });

@@ -380,7 +380,9 @@ _entry_is_ours() {
 FOREIGN_SKIPPED=()
 _report_foreign() {
   # Same wording and bare name as setup's own line, so setup can dedupe when it
-  # forwards relink's output.
+  # forwards relink's output. A name gstack no longer uses blocks nothing, so the
+  # user's own skill there needs no line.
+  [ "${_RETIRED_PASS:-0}" -eq 0 ] || return 0
   echo "  skipped ${1##*/}: existing entry is not gstack-managed (foreign skill with the same name) — left untouched" >&2
   FOREIGN_SKIPPED+=("${1##*/}")
 }
@@ -685,6 +687,7 @@ done
 # never reaches the loop above, so its old gstack-owned entries go here, plain
 # and prefixed. "files": a stale render of the retired skill must not pass for
 # live source and let a marked directory be deleted with the user's files in it.
+_RETIRED_PASS=1
 for skill in ${GSTACK_RETIRED_SKILLS:-}; do
   for name in "$skill" "gstack-$skill"; do
     { [ -e "$SKILLS_DIR/$name" ] || [ -L "$SKILLS_DIR/$name" ]; } || continue
@@ -692,6 +695,7 @@ for skill in ${GSTACK_RETIRED_SKILLS:-}; do
     { [ -e "$SKILLS_DIR/$name/SKILL.md" ] || [ -L "$SKILLS_DIR/$name/SKILL.md" ]; } || echo "  removed /$name: gstack no longer has it (what to do instead: docs/cut-skills.md)"
   done
 done
+_RETIRED_PASS=0
 
 # Patch SKILL.md name: fields to match prefix setting. When a gbrain render
 # is active the loop above links SKILL.md from RENDER_DIR — the file the host
