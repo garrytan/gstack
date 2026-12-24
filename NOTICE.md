@@ -179,6 +179,24 @@ bold label that restates its line, arrows and dropped articles) are written in g
 words, scoped to the CHANGELOG entry and PR body /ship writes, and report-only elsewhere.
 No sentence is copied, so no license text is carried; this entry is a courtesy.
 
+## pstack (verification skill) — Copyright Lauren Tan — MIT License
+
+https://github.com/cursor/plugins (`pstack/skills/create-verification-skill`,
+`pstack/skills/maintain-verification-skill` and
+`pstack/skills/principle-prove-it-works`, at 200f8312). Ideas, not text: the
+`/write-verify-skill` skill (`write-verify-skill/SKILL.md.tmpl` and its generated
+`SKILL.md`) and its three sections, `write-verify-skill/sections/create.md.tmpl`,
+`write-verify-skill/sections/maintain.md.tmpl` and
+`write-verify-skill/sections/feature-map.md.tmpl` (and the generated `sections/*.md`), rewrite
+the create pass (ask the repo, write the skill, seed the feature map, run it once
+before handover), the maintain pass (a source read and a live drive for every
+feature, corrections only inside the verify skill's folder) and the feature map
+contract in gstack's words, with the map's headings renamed and both passes joined
+to `bin/gstack-evidence` and `bin/gstack-e2e-receipt`. The rule that a skill nobody
+has run is a draft follows prove-it-works. Each section names its source in a
+first-line comment. No sentence is copied, so no license text is carried; this
+entry is a courtesy.
+
 ## ibelick/skills — Copyright (c) 2026 Julien Thibeaut — MIT License
 
 https://github.com/ibelick/skills (pinned commit aa3806d9). License text:
