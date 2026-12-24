@@ -4,6 +4,8 @@
 a later `NEXT: scoped` or `NEXT: voices` plan. A `NEXT: done` plan after a clean pass doesn't cancel it. Without that line print
 `ADVERSARIAL: skipped (review plan)` and take decision 3 of Finish the adversarial phase. Never start another reviewer here.
 
+**Step 9.1 starts it beside the Red Team,** through Persist the review result below. When it already ran there, don't start it again: go to Finish the adversarial phase.
+
 - **Record it.** Collect the outside voice with `--native-model <your model id>`, and add `--outside-voice-out .gstack/tmp/outside-voice.json` to every `verify`, for the receipt's `--outside-voice`.
 - **Under a token cap,** reserve it (`gstack-ship-budget check --next dispatch:outside-voice`) BEFORE calling `pass --voices` (if `pass --voices` refuses, free the unused reservation via `gstack-ship-budget release`) and add `--reservation <id>` to the `--start adversarial-review` call below.
 - **Dispatch it** through `gstack-review-dispatch` (Step 9 item 1's reader loop): run `pass --voices` (or reuse Step 9's `pass-manifest.json`) BEFORE taking `--start adversarial-review` (early `adversarial-review` starts cannot be recovered via `--abort-start`), and bind the token via `gstack-review-dispatch mark --manifest <pass-manifest.json> --log-start voices:adversarial-review --token <token>` (`voices:adversarial-review#2` for a rerun, since `mark` keeps the first token per key) before `stage --stage voices` so `stage` does not refuse with `AMBIGUOUS_REVIEW_START`.

@@ -48,7 +48,9 @@ function generateRedTeam(ctx: TemplateContext): string {
   return `## Step ${isShip ? '9.1: Red Team' : '4: Cross-cutting review'}${isShip ? ' (on \`DISPATCH: red-team\`)' : ''}
 
 One subagent reads the whole diff (from pass 2 on, the fix range) for harm the tests would miss.
-Launch it ${dispatchNote(ctx)}.
+${isShip ? `**Start the outside voice at the same time.** When it is planned too, Read \`sections/adversarial.md\` now, start it in the background,
+then launch this one without waiting for its answer. Neither waits for CI. If one fails, still collect the other.
+` : ''}Launch it ${dispatchNote(ctx)}.
 ${isShip ? `Its prompt is the brief file on its \`READER:\` line, unchanged. That brief also lists every finding still
 open, whoever raised it, and the reply answers each one.` : `Its prompt is the text below, with the checklist path \`${ctx.paths.skillRoot}/review/specialists/cross-cutting.md\`.
 With no earlier findings, write \`none\` for the findings summary.
@@ -59,7 +61,7 @@ ${redTeamPrompt(ctx)}`}
 - A timeout does not prove the subagent stopped. Wait, or check its status; if you cannot confirm it stopped, stop without editing.
 - A failed, stopped or unusable reply leaves the review incomplete, never clean, and no other reviewer stands in for it. Run it again
   only once you have fixed what stopped it; otherwise stop and ask, naming the blocked reviewer and the repair it needs.
-- Edit nothing until ${isShip ? 'the Red Team has returned. The outside voice reads later, in Step 11' : 'every reader you started has returned'}.`;
+- Edit nothing until ${isShip ? 'both reviewers have returned and the outside voice\'s record is saved (Step 11)' : 'every reader you started has returned'}.`;
 }
 
 function generateFindingsMerge(ctx: TemplateContext): string {

@@ -332,10 +332,10 @@ describe('round 2 after a small blocker fix is a full pass in the manifest (GST-
     expect(again.stdout).toContain(`readers=${s.m.readers.length} resumed`);
   }, 120_000);
 
-  test('after Step 11 ran (--adversarial-ran), the driver\'s --diff-base RANGE_BASE stages the Red Team alone on the fix range', () => {
+  test('after Step 11 ran (--adversarial-ran), the driver\'s --diff-base RANGE_BASE stages both readers on the fix range', () => {
     const s = round2(['--adversarial-ran'], 'range');
     expect(s.m.diff_base).toBe(s.rangeBase);
-    expect(s.m.readers.map(r => [r.reader, r.diff_base ?? null])).toEqual([['red-team', null], ['audit/plan', null]]);
+    expect(s.m.readers.map(r => [r.reader, r.diff_base ?? null])).toEqual([['red-team', null], ['outside-voice', null], ['audit/plan', null]]);
   }, 120_000);
 
   // Value: protects=an explicit --diff-base reaches every reader, the Red Team included; fails_when=a round 2 asked to read the whole branch still stages its Red Team on the fix range; why_new=GST-738 (outside voice); seam=none; no_claim=none
