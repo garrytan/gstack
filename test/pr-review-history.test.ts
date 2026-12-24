@@ -156,6 +156,14 @@ describe('prReviewHistory', () => {
     expect(receiptRuns(post(legacy)).map(r => r.run)).toEqual(['r1', 'r3']);
     expect(receiptRuns(post(post(legacy))).map(r => r.run)).toEqual(['r1', 'r3', 'r2']);
     expect(post(legacy).match(/```gstack-receipt-runs/g)).toHaveLength(1);
+    const quiet = placeRunEntry(old, { head: sha('d'), run: 'r4', status: 'started', review_loop: loop({ passes: 1, rounds: 1 }) });
+    for (const added of [{ run: 'r5' }, { run: 'r5', schema_version: 2 as const, undo: 'revert' }]) {
+      const onTop = withAgentNotes(`${renderReceiptBlock(receipt(sha('d'), {}, added))}\n## Summary\nnew prose\n`, 'Extra notes');
+      const swapped = foldSections(mergeBodySections(unfoldSections(foldSections(quiet)), unfoldSections(foldSections(onTop))).body);
+      expect(extractReceipt(swapped).receipt?.run).toBe('r5');
+      expect(receiptRuns(swapped).map(r => r.run)).toEqual(['r4', 'r1']);
+      expect(swapped.match(/```gstack-(?:ship-receipt|receipt-runs)/g)).toHaveLength(2);
+    }
     const damaged = withAgentNotes('## Summary\nnew prose\n', '```gstack-ship-receipt\nnot json\n```');
     expect(receiptRuns(mergeBodySections(old, damaged).body).map(r => r.run)).toEqual(['r1']);
   });

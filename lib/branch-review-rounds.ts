@@ -41,7 +41,7 @@ import { readRunRecord, withGateLock } from './ship-run-record';
 import { evaluateTaskContinuity, formatTaskContinuityLine, hasSecret, inspectBoundContinuityOutsideRepo, isValidActor, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
-import { LOGGED_REVIEWS, savedByUnlogged, unloggedFindings, type UnloggedFinding } from './unlogged-findings';
+import { LOGGED_REVIEWS, savedByUnlogged, savedSerious, unloggedFindings, type UnloggedFinding } from './unlogged-findings';
 import { classifyPath } from './review-depth';
 import { isCountOnlyStopReason } from './review-stop-policy';
 import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
@@ -3384,11 +3384,11 @@ export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] =>
 /**
  * Whether a review on record found something serious that openFindingsOf does not judge: a fix check's, answered since or not; one in a row
  * it takes no findings from, such as a late deferral or an outside voice's row without its source; one a row counts and does not list; one
- * only a stop at earlier code still names; or one saved by a review that began and was never logged.
+ * only a stop at earlier code still names; or one a review saved in its own folder and never logged, whether or not it logged a row.
  * A row that counts findings and says nothing of how serious they are counts as having one.
  */
 export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at: { base?: string; head: string }): boolean {
-  if (summary && (summary.stopped_on?.length || savedByUnlogged(resolveStateRoot(env), summary.slug, summary.branch, env, summary.unconsumed_starts.map(s => s.token)))) return true;
+  if (summary && (summary.stopped_on?.length || savedByUnlogged(resolveStateRoot(env), summary.slug, [summary.branch, ...(summary.carried_lineage_logs ?? []).map(l => l.branch)], env))) return true;
   const branchId = createHash('sha256').update(summary?.branch ?? '').digest('hex'), outside = at.base ? makeLazyOutsideDiff(cwd, at.base, env, at.head) : undefined;
   return reviewRecords(summary).some(({ row, own }) => {
     const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
@@ -3397,6 +3397,7 @@ export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSumma
     const listed = found.filter(f => f && typeof f === 'object' && findingBlocks(f)).length, failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim());
     const most = (...counts: unknown[]) => Math.max(...counts.map(n => Number(n) || 0)), open = most(row.critical, row.critical_gaps, row.blocking_count, row.unrecorded), counted = most(open, row.blocking_found);
     const total = most(row.issues_found, row.issues_open, row.findings_open, row.unresolved, row.findings_total, typeof row.findings === 'number' ? row.findings - most(row.findings_fixed) : 0);
+    if (row.review_binding?.token && savedSerious(resolveStateRoot(env), String(row.review_binding.token)) > most(listed, counted)) return true;
     const unsaid = !found.length && total > 0 && !String(row.gate ?? '').trim() && ![row.critical, row.critical_gaps, row.blocking_count].some(n => typeof n === 'number');
     if (row.skill === 'review-fix-check') return read.failed || failed || listed > 0 || counted > 0 || unsaid;
     const judged = LOGGED_REVIEWS.includes(row.skill) && (row.via !== 'ship' || isReadableShipRow(row));

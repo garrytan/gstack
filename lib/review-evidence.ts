@@ -544,8 +544,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // A narrowed pass on unchanged content never carries start_wtree/end_wtree,
   // so Step 11.5 cannot bind it and it never becomes CURRENT; only a later full pass can.
   rec.review_binding = narrowed && (state === 'incomplete' || state === 'verified')
-    ? { state: 'fix-range', fix_base: rec.fix_base, range_start_wtree: start.wtree, range_end_wtree: end, started_at: start.started_at, ...branchId }
-    : { state, start_wtree: start?.wtree, end_wtree: end, started_at: start?.started_at, ...branchId };
+    ? { state: 'fix-range', fix_base: rec.fix_base, range_start_wtree: start.wtree, range_end_wtree: end, started_at: start.started_at, token, ...branchId }
+    : { state, start_wtree: start?.wtree, end_wtree: end, started_at: start?.started_at, ...(start ? { token } : {}), ...branchId };
   const verified = rec.review_binding.state === 'verified';
   if (verified) rec.wtree = end;
   // A /review finish that consumed its own start also fingerprints the checkout as it stands now, so the Stop hook can

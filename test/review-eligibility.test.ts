@@ -956,6 +956,10 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         [0, 'notes', 'Nothing yet\n'],
         [0, 'reply.md', '[INFORMATIONAL] worker.ts:1 — A longer name reads better\n\nREVIEW_VERDICT: blocking=0\n'],
         [0, 'findings.json', '[]\n'],
+        [0, 'reply.md', '{"severity":"INFORMATIONAL","summary":"A longer name reads better"}\n\nREVIEW_VERDICT: blocking=0\n'],
+        [3, 'classified.json', '{"findings":[{"severity":"CRITICAL","summary":"Deletes the rows"}]}\n'],
+        [3, 'reply.md', '{"type":"result","result":"[CRITICAL] worker.ts:1 — Deletes the rows\\n\\nREVIEW_VERDICT: blocking=1 at=worker.ts:1"}\n'],
+        [3, 'findings.json', '{\n  "findings": [\n    {\n      "severity": "CRITICAL",\n      "summary": "Del'],
         [3, 'findings.json', '[\n  { "severity": "CRITICAL", "summary": "Deletes the rows" }\n]\n'],
         [3, 'findings.ndjson', '{"severity":"INFORMATIONAL","summary":"A longer name"}\n{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
         [3, 'findings', '{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
@@ -980,9 +984,26 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const free = unreviewed(sent, there, ...undo);
       expect(free.status, free.err).toBe(0);
       fs.mkdirSync(path.dirname(saved).replace(f.root, sent.root) + `/${token}`, { recursive: true });
-      write(path.join(path.dirname(saved), token, 'findings.jsonl').replace(f.root, sent.root), { severity: 'CRITICAL', summary: 'Deletes the rows' });
+      const serious = { fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, summary: 'Deletes the rows' };
+      write(path.join(path.dirname(saved), token, 'findings.jsonl').replace(f.root, sent.root), serious);
       fs.writeFileSync(there.body, body);
       expect(unreviewed(sent, there, ...undo).status).toBe(3);
+
+      sent.ok('review-continuity', 'snapshot', '--task', 'T1', '--base', 'main');
+      sent.repo.git('checkout', '-qb', 'moved');
+      sent.ok('review-continuity', 'transition', '--task', 'T1', '--from', branch, '--to', 'moved', '--base', 'main');
+      fs.writeFileSync(there.body, body);
+      expect(unreviewed(sent, there, ...undo).status).toBe(3);
+      sent.repo.git('checkout', '-q', branch);
+
+      const rows = fs.readFileSync(sent.log, 'utf8'), empty = { ...pass, via: undefined, completed: false, converged: false, status: 'incomplete', findings: [] };
+      sent.ok('review-log', '--finish', token, JSON.stringify(empty));
+      fs.writeFileSync(there.body, body);
+      expect(unreviewed(sent, there, ...undo).status).toBe(3);
+      fs.writeFileSync(sent.log, rows + JSON.stringify({ ...lines(sent.log).at(-1), completed: true, status: 'clean', findings: [{ ...serious, action: 'fixed' }] }) + '\n');
+      fs.writeFileSync(there.body, body);
+      const answered = unreviewed(sent, there, ...undo);
+      expect(answered.status, answered.err).toBe(0);
     }, 240_000);
 
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {

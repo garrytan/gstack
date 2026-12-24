@@ -350,7 +350,7 @@ function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSp
     const kept = extractReceipt(own).receipt, prior = kept ? undefined : extractReceipt(current).receipt;
     const line = prior && !isNotReviewed(prior) ? JSON.stringify(receiptRun(prior)) : "";
     const read = receiptSource(current), section = current.slice(notesAt(current));
-    const blocks: string[] = (section.includes(read) ? section : `${read}\n${section}`).match(READER_RUNS_RE) ?? [];
+    const blocks: string[] = (kept ? receiptSource(placeReceipt(current, kept)) : section.includes(read) ? section : `${read}\n${section}`).match(READER_RUNS_RE) ?? [];
     if (line) blocks[0] = blocks[0]?.replace(/\r?\n```[ \t]*(?:\r?\n)?$/, () => `\n${line}\n\`\`\`\n`) ?? `\`\`\`${RUNS_FENCE}\n${line}\n\`\`\`\n`;
     if (!blocks.length) return { ...m, body: own };
     const base = kept ? placeReceipt(own, kept) : own;

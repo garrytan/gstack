@@ -102,29 +102,40 @@ function blockersIn({ reader, text, answered, gone }: SavedReply): Reported[] {
   return unread && !answered ? [...found, { id: `${reader}/unread`, locus: null, reported: text }] : found;
 }
 
-/** Whether a file saved beside a review holds a serious finding: JSON lines, as the review log reads them whatever the file is called, or a reply. Lines nobody can read count as holding one. */
-const holdsSerious = (name: string, text: string): boolean => {
-  let whole: unknown;
-  try { whole = JSON.parse(text); } catch { /* JSON lines, or a reply */ }
-  if (!whole && !/^\s*\{/.test(text) && !name.endsWith('.jsonl')) return blockersIn({ reader: name, text, answered: false, top: '' }).length > 0;
-  const rows = whole ? [whole].flat().map(f => asObject(JSON.stringify(f))) : text.split('\n').filter(line => line.trim()).map(asObject);
-  return rows.some(row => !Object.keys(row).length || findingBlocks(row));
-};
-
 /**
- * Whether a review of this branch that began and was never logged saved a serious finding in its own folder, whichever checkout began it and
- * whether or not it sent its readers out. `tokens` are the starts it took over from an earlier branch. A folder nobody can read counts as holding one.
+ * The serious findings in something saved beside a review: a reply, JSON lines, or JSON holding findings or a reply at any depth, whatever
+ * the file is called. JSON cut off in the middle counts as serious when it starts a line or says so.
  */
-export function savedByUnlogged(stateRoot: string, slug: string, branch: string, env: Record<string, string | undefined>, tokens: readonly string[]): boolean {
+function seriousIn(saved: unknown): number {
+  if (Array.isArray(saved)) return saved.reduce<number>((n, one) => n + seriousIn(one), 0);
+  if (saved && typeof saved === 'object') return findingBlocks(saved) ? 1 : 'severity' in saved ? 0 : seriousIn(Object.values(saved));
+  if (typeof saved !== 'string') return 0;
+  const parsed = (text: string): unknown => { try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : undefined; } catch { return undefined; } };
+  const whole = parsed(saved);
+  if (whole) return seriousIn(whole);
+  const rows = saved.split('\n').filter(line => /^\s*(?:\{\s*"|\[\s*\{)|"severity"\s*:\s*"(?:critical|p0)"|"blocking"\s*:\s*true/i.test(line)).map(line => { const row = parsed(line); return row ? seriousIn(row) : 1; });
+  return Math.max(blockersIn({ reader: 'saved', text: saved, answered: false, top: '' }).length, rows.reduce((n, r) => n + r, 0));
+}
+
+/** The most serious findings one file holds in the folder a review got when it began, which its log row or its start names. A folder nobody can read counts as holding more than any row lists. */
+export function savedSerious(stateRoot: string, token: string): number {
   try {
-    const dir = path.join(stateRoot, 'projects', slug, '.review-starts');
-    const mine = ifThere(() => fs.readdirSync(dir), []).filter(n => n.endsWith('.json')).filter(n => {
+    const dir = reviewFindingsDirForToken(stateRoot, token), files = ifThere(() => fs.readdirSync(dir, { recursive: true }) as string[], []).map(n => path.join(dir, n));
+    return Math.max(0, ...files.filter(isFile).map(file => seriousIn(fs.readFileSync(file, 'utf8'))));
+  } catch { return Infinity; }
+}
+
+/** Whether a review of one of these branches that began and was never logged saved a serious finding, whichever checkout began it and whether or not it sent its readers out. */
+export function savedByUnlogged(stateRoot: string, slug: string, branches: readonly string[], env: Record<string, string | undefined>): boolean {
+  const dir = path.join(stateRoot, 'projects', slug, '.review-starts');
+  let mine: string[];
+  try {
+    mine = ifThere(() => fs.readdirSync(dir), []).filter(n => n.endsWith('.json')).filter(n => {
       const start = asObject(ifThere(() => fs.readFileSync(path.join(dir, n), 'utf8'), ''));
-      return isAuthoritativeForChannel(start, env) && (!start.branch || start.branch === branch);
+      return isAuthoritativeForChannel(start, env) && (!start.branch || branches.includes(start.branch));
     }).map(n => n.replace(/(?:\.aborting)?\.json$/, ''));
-    return [...new Set([...mine, ...tokens])].map(t => reviewFindingsDirForToken(stateRoot, t)).some(d => ifThere(() => fs.readdirSync(d, { recursive: true }) as string[], []).map(n => path.join(d, n))
-      .some(file => isFile(file) && holdsSerious(path.basename(file), fs.readFileSync(file, 'utf8'))));
   } catch { return true; }
+  return mine.some(t => savedSerious(stateRoot, t) > 0);
 }
 
 /** Findings `collect` took. One whose reader was sent other code than this review's, in a checkout that isn't this project's, is passed on without its text. */
