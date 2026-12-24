@@ -51,8 +51,8 @@ printf 200
     const [folder, id] = sh(first.replaceAll('~/.claude/skills/gstack/bin', path.join(ROOT, 'bin'))).split('\n') as [string, string];
     expect(path.dirname(folder)).toBe(path.join(tmp, 'projects'));
     expect(path.basename(folder)).not.toBe('projects');
-    sh(last.replace('~/.claude/skills/gstack/bin', path.join(ROOT, 'bin')).replace('<run id>', id)
-      .replace('<time>', id.split('-')[1]!).replace('<your model>', 'claude-opus-5-6'));
+    sh(last.replace('~/.claude/skills/gstack/bin', path.join(ROOT, 'bin')).replace(' ID ', ` ${id} `)
+      .replace(' TS ', ` ${id.split('-')[1]!} `).replace(' YN ', ' no ').replace(' MODEL_FAMILY', ' claude-opus-5-6'));
     const waits = telemetry === 'off' ? 15 : 100;
     for (let n = 0; n < waits && !fs.existsSync(sent); n++) await Bun.sleep(100);
     return fs.existsSync(sent) ? fs.readFileSync(sent, 'utf-8').split('\n').filter(Boolean).flatMap((body) => JSON.parse(body)) : [];

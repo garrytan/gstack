@@ -20,5 +20,5 @@ test('the rule comes before the first step: check the path, ask, or save beside 
 
 test('its screenshot command names no file to write, so it cannot land on one', () => {
   const commands = [...SKILL.matchAll(/^.*gstack-render\.ts (.+)$/gm)].map((m) => m[1]);
-  expect(commands).toEqual(['<page.html or address> --screens']);
+  expect(commands).toEqual(['"PAGE" --screens']);
 });
