@@ -1367,6 +1367,20 @@ sure nothing uses it.
 when no browser is using it; otherwise it starts fresh and prints how to import.
 `browse profiles` lists them, `browse profiles prune --days 30` removes idle ones.
 
+<a id="browse-profile-not-used"></a>
+### `[browse] This folder already had a browser profile that isn't on gstack's list ...`
+
+**Meaning.** Browse opens only profiles it made here (listed in
+`~/.gstack/browse-profiles.json`). This one isn't listed, so browse renamed it
+and started a new one. Nothing was deleted. You see this when the profile came
+with the folder, after you move or rename a project, and once per project after
+an update if you use `BROWSE_EXTENSIONS_DIR`, whose profiles weren't listed
+before.
+
+**Fix.** If the profile is yours, close the browser, delete the new
+`chromium-profile` and rename the old one back, as the message says. Otherwise
+delete the renamed folder.
+
 <a id="browse-blocked-address"></a>
 ### `Blocked: <host> is a cloud metadata or link-local address` / `... resolves to a cloud metadata or link-local address`
 
