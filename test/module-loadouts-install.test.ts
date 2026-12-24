@@ -62,7 +62,7 @@ describe('gstack-modules install', () => {
     for (const rel of ['qa/templates/functional-report-template.md', 'qa/references/worst-case-values.md', 'qa/sections/manifest.json', 'gstack/SKILL.md']) {
       expect(fs.existsSync(path.join(root, rel))).toBe(true);
     }
-    expect(fs.readFileSync(path.join(root, 'qa/templates/qa-report-template.md'))).toEqual(fs.readFileSync(path.join(ROOT, 'qa/templates/qa-report-template.md')));
+    expect(fs.readFileSync(path.join(root, 'qa/templates/functional-report-template.md'))).toEqual(fs.readFileSync(path.join(ROOT, 'qa/templates/functional-report-template.md')));
     expect(fs.existsSync(path.join(root, 'qa/SKILL.md.tmpl'))).toBe(false);
     expect(fs.readFileSync(path.join(root, 'gstack/SKILL.md'))).toEqual(fs.readFileSync(path.join(root, 'SKILL.md')));
     const landing = fs.readFileSync(path.join(root, 'land-and-deploy/SKILL.md'), 'utf-8');

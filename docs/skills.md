@@ -732,48 +732,46 @@ It asks once before running any repo command (`gstack-checks trust`) and asks ag
 
 This is my **QA lead mode**.
 
-`/browse` gives the agent eyes. `/qa` gives it a testing methodology.
+It uses your app the way a person would, reports the bugs it saw happen, then fixes them.
 
-The most common use case: you're on a feature branch, you just finished coding, and you want to verify everything works. Just say `/qa` — it uses your request, repository contracts, test plan and diff to select browser, functional (API, CLI, job, worker or webhook), or mixed surfaces. No URL or manual test plan is required. Browser targets still open affected pages in Aside tabs (or gstack's fallback browser); functional-only targets use documented native commands and isolated local fixtures without starting a browser.
+The most common use: you're on a feature branch, you just finished coding, and you want to know what broke. Say `/qa`. It works out what to test from your request, the repository and the branch's diff, so you don't need a URL or a test plan. For a web app it opens the pages in Aside, or in gstack's own browser. For an API, CLI, background job, worker or webhook it uses the documented commands on isolated local data and starts no browser.
 
-Choose Full, Quick or Regression depth; diff-aware selects what to test:
+What you can ask for:
 
-- **Diff-aware** (automatic on feature branches) — selects changed and adjacent behavior. Standalone `/qa` first resolves a dirty working tree through its commit/stash/abort question; it tests the resulting checkout. For browser targets it identifies affected pages and tests them specifically.
-- **Full** — browser QA systematically explores the entire app (typically 5-15 minutes, documenting 5-10 well-evidenced issues); functional QA covers applicable documented contracts and reports blocked or untested ones separately.
-- **Quick** (`--quick`) — browser QA keeps its 30-second homepage + top-five-navigation smoke; functional QA checks a successful operation and the highest-risk changed edge, marking other contracts not run.
-- **Regression** (`--regression <previous-report-or-baseline>`) — browser QA runs full mode and diffs against a previous `baseline.json`; functional QA requires a readable prior functional report and replay evidence, repeats its failed probes against the intended contract, then checks changed adjacent behavior. A browser-only baseline is not a functional baseline.
+- **Nothing in particular:** it tests the whole app, or on a branch, what the branch changed and what depends on it. If your working tree has uncommitted changes, it first asks whether to commit them, stash them or stop.
+- **`--quick`:** main flows only, about 3 minutes, and it fixes only critical and high findings.
+- **`--exhaustive`:** also fixes cosmetic findings.
+- **`--regression <previous-report>`:** repeats each finding in that report first, then tests as usual.
+- **"Don't fix anything", or `/qa-only`:** the report and nothing else.
 
-Exploration retains a written trail: before each next discovery probe, QA saves an
-`exploration-NNN.json` checkpoint in its owned report directory with the previous
-command and result, the hypothesis and the next exact command. The final report
-links those files. `/qa-only` and the bounded review/ship pass use the same evidence
-contract without gaining permission to edit product code or tests.
+How it tests a web app:
 
-Time limits include checkpoint and evidence work; unfinished probes remain untested.
-New runs preserve prior reports and baselines, using a fresh owned run directory when
-the selected output directory already contains artifacts. Mixed runs put browser and
-functional results in separate sections of one report; browser scores never apply to
-functional coverage. Conflicting Quick/Regression requests are resolved before probing.
+1. It reads the code to learn what each page and button should do, and where a bug might be.
+2. It writes a few long browser scripts that try every page, every control, every action that saves, empty and extreme values, slow and failed requests, double clicks and a second tab.
+3. It reports only what it saw happen in the running app. Something that only looks wrong in the code is never a finding.
+
+Each run writes one report in `.gstack/qa-reports/` and never overwrites an earlier one. The report says what broke and how to repeat it, what worked, what it didn't test, what it simulated and which test data it left behind.
+
+Without a browser, `/qa` keeps a written trail instead: each command's output is saved, with an `exploration-NNN.json` note saying why the next one was chosen. [QA without a webpage](qa-without-a-webpage.md) shows it.
 
 ### Automatic regression tests
 
-For a reproduced defect, `/qa` writes a native regression test when infrastructure is available and proves it fails for that defect before the repair; CSS-only defects may use browser evidence instead. After the root-cause repair, it requires the original probe, adjacent happy path and native regression when available to pass before calling the fix verified. Tests trace back to the QA report. `/qa-only` can propose the case and retain replayable evidence but never changes product code or tests; missing native test infrastructure remains an explicit coverage limit, not permission to install a new framework for functional QA.
+For each bug it fixes, `/qa` first writes a test that fails because of the bug, using your project's own test setup. Then it makes the smallest fix, checks that the test, the original steps and a nearby normal flow all work, and commits the fix with its test. A CSS-only fix can rely on the browser check instead. If a web app has no test framework, it asks before installing one. `/qa-only` can suggest a test but never writes one.
 
 ### Example
 
 ```
 You:   /qa https://staging.myapp.com
 
-Claude: [Explores 12 pages, fills 3 forms, tests 2 flows]
+Claude: I tested every page and found 3 bugs: 1 critical, 1 high and 1 medium.
 
-        QA Report: staging.myapp.com — Health Score: 72/100
+        1. CRITICAL: Checkout submits with an empty address.
+        2. HIGH: After you rename a customer, the invoice list shows
+           the old name until you reload.
+        3. MEDIUM: On a phone, the menu stays open after you pick an item.
 
-        Top 3 Issues:
-        1. CRITICAL: Checkout form submits with empty required fields
-        2. HIGH: Mobile nav menu doesn't close after selecting an item
-        3. MEDIUM: Dashboard chart overlaps sidebar below 1024px
-
-        [Full report with screenshots saved to .gstack/qa-reports/]
+        Not tested: real card payments.
+        Full report: .gstack/qa-reports/qa-report-staging-2026-12-23.md
 ```
 
 **Testing authenticated pages:** with Aside, nothing to set up. Aside is your browser, so `/qa` already has your sessions; if it hits a sign-in wall, sign in inside Aside and tell it you're done — it re-runs the step. It never types a password for you. On the fallback browser, run `/setup-browser-cookies` first to import your real sessions, or log in once in headed mode.

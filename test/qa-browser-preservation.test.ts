@@ -168,7 +168,8 @@ describe('/qa browser testing keeps the rules that protect data and honest repor
     const skill = read('qa/SKILL.md.tmpl');
     expectMentions(skill, [['git status --porcelain', 'stop', 'askuserquestion'], ['only', "user's choice", 'before continuing'], ['critical or high', 'never say done']], 'skill');
     for (const choice of ['Commit all current changes with a descriptive message', 'Stash changes, run QA, then pop the stash', 'Abort for manual cleanup']) expect(skill).toContain(choice);
-    expect(skill).toMatch(/Before the first edit, Read `sections\/fix-loop-and-report\.md`/);
+    expect(skill).toContain('{{SECTION:fix-loop-and-report}}');
+    expect(read('qa/SKILL.md')).toMatch(/Before the first edit, Read `sections\/fix-loop-and-report\.md`/);
     const fix = read('qa/sections/fix-loop-and-report.md.tmpl');
     expectOrdered(fix, ['**Find the cause.**', '**Write a regression test and see it fail**', '**Make the smallest fix.**', '**Test again:**', '**Commit**'], 'fix');
     expectMentions(fix, [
