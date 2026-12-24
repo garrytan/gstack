@@ -22,9 +22,13 @@ allowed-tools:
 
 **Keep the user's files.** Before you write, move or copy to a path, check that nothing is there. If you find a file you didn't create in this session, an earlier page included, name it and ask: replace it, or save beside it? If nobody can answer, save beside it. Don't ask when the user told you to change that file. Never print keys or run `env`.
 
-Run `echo "$$-$(date +%s)"` first and keep what it prints for line 9.
+**Run this first.** It prints the folder with this project's designs and plans, and an id for this run that line 9 needs:
 
-1. **Find what the page must match:** a mockup, a `DESIGN.md`, the project's own styles. In the folder `~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT` prints, `projects/<repo>/designs/*/approved.json` names approved pictures and their sections, and `projects/<repo>/ceo-plans/` holds plans; use only this screen's. Open images and look at them. The mockup wins over your taste: copy its layout, type sizes, colors, spacing and exact words.
+```bash
+echo "$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT)/projects/$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG)"; echo "$$-$(date +%s)"
+```
+
+1. **Find what the page must match:** a mockup, a `DESIGN.md`, the project's own styles. In the folder you just printed, `designs/*/approved.json` names approved pictures and their sections, and `ceo-plans/` holds plans; use only this screen's. Open images and look at them. The mockup wins over your taste: copy its layout, type sizes, colors, spacing and exact words.
 
 2. **With no mockup, decide before you code.** Write three lines: who reads this and what they came to do; one visual idea that only this subject could have; the typefaces, colors and layout that follow from it. If those would suit another company as well, choose again.
 
@@ -41,15 +45,21 @@ Run `echo "$$-$(date +%s)"` first and keep what it prints for line 9.
 8. **Look at it.** Take screenshots at 390 and 1440 pixels wide. With no browser of your own, use gstack's:
 
    ```bash
-   T=$(mktemp -d); bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts <page.html> --screenshot $T/phone.png --width 390 --screenshot $T/desktop.png --width 1440; echo $T
+   T=$(mktemp -d) && bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts <page.html> --screenshot "$T/phone.png" --width 390 --screenshot "$T/desktop.png" --width 1440 && echo "$T"
+   ```
+
+   For a component, run the project and use its address instead:
+
+   ```bash
+   T=$(mktemp -d) && B=~/.claude/skills/gstack/bin/../browse/dist/browse && "$B" goto <address> && "$B" responsive "$T/page" && echo "$T"
    ```
 
    Open each picture, next to the mockup if there is one. Fix text that is cut off, overlapping or hard to read, a first screen that doesn't say what this is, and anything unfinished. Look again after a fix, until nothing is left.
 
-9. **Record the run,** also when you stop early: `error` or `abort` instead of `success`, `yes` if you used gstack's browser. The time is the number after the dash. Nothing is sent unless the user turned telemetry on.
+9. **Record the run,** also when you stop early: `error` or `abort` instead of `success`, `yes` if you used gstack's browser. The time is the part of the run id after the dash. Nothing is sent unless the user turned telemetry on.
 
    ```bash
-   ~/.claude/skills/gstack/bin/gstack-skill-end --skill design-html --outcome success --session-id <what it printed> --tel-start <time> --used-browse no --model-family <your model>
+   ~/.claude/skills/gstack/bin/gstack-skill-end --skill design-html --outcome success --session-id <run id> --tel-start <time> --used-browse no --model-family <your model>
    ```
 
 10. **Hand it over briefly.** Give the path, what is missing and what you couldn't check. Ask a question only when the answer would change the page.

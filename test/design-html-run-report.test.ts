@@ -43,12 +43,14 @@ printf 200
       expect(run.stderr.toString()).toBe('');
       return run.stdout.toString().trim();
     };
-    const first = SKILL.match(/Run `(echo [^`]+)` first/)?.[1];
+    const first = SKILL.match(/\*\*Run this first\.\*\*[\s\S]*?```bash\n([\s\S]+?)\n```/)?.[1];
     const last = SKILL.match(/```bash\n\s*(\S+\/gstack-skill-end [^\n]+)\n/)?.[1];
     if (!first || !last) throw new Error('design-html/SKILL.md: the first command or the run report is missing');
     sh(`${ROOT}/bin/gstack-config set telemetry ${telemetry}`);
-    const id = sh(first);
-    sh(last.replace('~/.claude/skills/gstack/bin', path.join(ROOT, 'bin')).replace('<what it printed>', id)
+    const [folder, id] = sh(first.replaceAll('~/.claude/skills/gstack/bin', path.join(ROOT, 'bin'))).split('\n') as [string, string];
+    expect(path.dirname(folder)).toBe(path.join(tmp, 'projects'));
+    expect(path.basename(folder)).not.toBe('projects');
+    sh(last.replace('~/.claude/skills/gstack/bin', path.join(ROOT, 'bin')).replace('<run id>', id)
       .replace('<time>', id.split('-')[1]!).replace('<your model>', 'claude-opus-5-6'));
     return fs.existsSync(sent) ? fs.readFileSync(sent, 'utf-8').split('\n').filter(Boolean).flatMap((body) => JSON.parse(body)) : [];
   } finally {
@@ -68,5 +70,11 @@ describe.skipIf(process.platform === 'win32')('/design-html run report', () => {
 
   test('with telemetry off, nothing is sent', () => {
     expect(report('off')).toEqual([]);
+  });
+
+  test('every gstack command sits in a bash block, where hosts without a fixed install path get theirs set', () => {
+    const template = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md.tmpl'), 'utf-8');
+    expect(template).toContain('{{BIN_DIR}}');
+    expect(template.replace(/^ *```bash\n[\s\S]*?\n *```$/gm, '')).not.toContain('{{BIN_DIR}}');
   });
 });

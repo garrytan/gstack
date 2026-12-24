@@ -20,7 +20,7 @@ test('the rule comes before the first step: check the path, ask, or save beside 
 });
 
 describe.skipIf(process.platform === 'win32')('/design-html screenshots', () => {
-  test('leave the pictures in the current folder alone', () => {
+  const shoot = (check: (run: { exitCode: number; stdout: string; shots: string }) => void, mktemp?: string) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-design-html-keeps-'));
     try {
       const command = SKILL.match(/```bash\n\s*([^\n]*gstack-render\.ts [^\n]+)\n/)?.[1];
@@ -29,18 +29,32 @@ describe.skipIf(process.platform === 'win32')('/design-html screenshots', () => 
       const work = path.join(dir, 'work');
       fs.mkdirSync(bin);
       fs.mkdirSync(work);
-      fs.writeFileSync(path.join(bin, 'bun'), '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do [ "$1" = --screenshot ] && printf shot > "$2"; shift; done\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, 'bun'), '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do [ "$1" = --screenshot ] && { printf shot > "$2"; echo x >> "$CALLS"; }; shift; done\n', { mode: 0o755 });
+      if (mktemp) fs.writeFileSync(path.join(bin, 'mktemp'), mktemp, { mode: 0o755 });
       for (const name of ['phone.png', 'desktop.png']) fs.writeFileSync(path.join(work, name), 'mine');
       const run = Bun.spawnSync(['bash', '-c', command.replace('<page.html>', 'page.html')], {
-        cwd: work, timeout: 30_000, env: { PATH: `${bin}:${process.env.PATH}`, TMPDIR: dir },
+        cwd: work, timeout: 30_000, env: { PATH: `${bin}:${process.env.PATH}`, TMPDIR: dir, CALLS: path.join(dir, 'calls') },
       });
-      expect(run.exitCode, run.stderr.toString()).toBe(0);
-      const shots = run.stdout.toString().trim();
-      expect(fs.readdirSync(shots).sort()).toEqual(['desktop.png', 'phone.png']);
+      check({ exitCode: run.exitCode, stdout: run.stdout.toString().trim(), shots: fs.existsSync(path.join(dir, 'calls')) ? 'taken' : 'none' });
       expect(fs.readFileSync(path.join(work, 'phone.png'), 'utf-8')).toBe('mine');
       expect(fs.readFileSync(path.join(work, 'desktop.png'), 'utf-8')).toBe('mine');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  };
+
+  test('leave the pictures in the current folder alone', () => shoot(({ exitCode, stdout }) => {
+    expect(exitCode).toBe(0);
+    expect(fs.readdirSync(stdout).sort()).toEqual(['desktop.png', 'phone.png']);
+  }));
+
+  test('go to a temporary folder whose path has a space', () => shoot(({ exitCode, stdout }) => {
+    expect(exitCode).toBe(0);
+    expect(fs.readdirSync(stdout).sort()).toEqual(['desktop.png', 'phone.png']);
+  }, '#!/bin/sh\nmkdir -p "$TMPDIR/a folder" && echo "$TMPDIR/a folder"\n'));
+
+  test('are not taken when no temporary folder can be made', () => shoot(({ exitCode, shots }) => {
+    expect(exitCode).not.toBe(0);
+    expect(shots).toBe('none');
+  }, '#!/bin/sh\nexit 1\n'));
 });
