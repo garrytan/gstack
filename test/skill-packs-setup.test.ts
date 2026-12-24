@@ -566,6 +566,59 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(runHarness.status, runHarness.stdout + runHarness.stderr).toBe(0);
   }, 60_000);
 
+  // Value: protects=an upgrade takes the removed /qa out of the .agents sidecar, so Codex cannot still find it, without losing a user's file;
+  //   fails_when=the old link or the Windows copy stays, or a link or edited SKILL.md that is not gstack's is deleted;
+  //   why_new=the sidecar's own cleanup has no other test; seam=setup's real functions, sourced alone; no_claim=native Windows
+  test('create_agents_sidecar drops the /qa folder older versions put there and nothing of the user\'s', () => {
+    const tmp = mktemp('gstack-sidecar-qa-');
+    const src = path.join(tmp, 'gstack');
+    fs.mkdirSync(path.join(src, 'review'), { recursive: true });
+    const setupSrc = fs.readFileSync(path.join(ROOT, 'setup'), 'utf-8');
+    const extractFn = (name: string) => {
+      const start = setupSrc.indexOf(`\n${name}() {`);
+      const end = setupSrc.indexOf('\n}\n', start);
+      if (start < 0 || end < 0) throw new Error(`Could not locate ${name}() in setup`);
+      return setupSrc.slice(start + 1, end + 2);
+    };
+    const run = (repo: string, windows: 0 | 1) => {
+      const r = spawnSync('bash', ['-c', [
+        'set -euo pipefail',
+        `source "${path.join(ROOT, 'bin', 'gstack-path-spelling.sh')}"`,
+        `SOURCE_GSTACK_DIR="${src}"`, `GSTACK_STATE_ROOT="${path.join(tmp, 'state')}"`, `IS_WINDOWS=${windows}`,
+        '_sidecar_root_user_owned() { return 1; }', '_link_or_copy() { :; }', '_link_runtime_dists() { :; }',
+        `_backup_skill_md() { mkdir -p "${tmp}/backup/$2" && mv "$1" "${tmp}/backup/$2/SKILL.md"; }`,
+        ...['_gstack_link_target_abs', '_gstack_target_is_ours', '_cleanup_weak_dir', 'create_agents_sidecar'].map(extractFn),
+        `create_agents_sidecar "${repo}"`,
+      ].join('\n')], { encoding: 'utf-8', timeout: 30_000 });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+    };
+    const sidecarQa = (name: string) => {
+      const repo = path.join(tmp, name);
+      fs.mkdirSync(path.join(repo, '.agents/skills/gstack'), { recursive: true });
+      return { repo, qa: path.join(repo, '.agents/skills/gstack/qa') };
+    };
+
+    const ours = sidecarQa('ours');
+    fs.symlinkSync(path.join(src, 'qa'), ours.qa);
+    run(ours.repo, 0);
+    expect(fs.lstatSync(ours.qa, { throwIfNoEntry: false })).toBeUndefined();
+    run(ours.repo, 0);
+
+    const theirs = sidecarQa('theirs');
+    fs.mkdirSync(path.join(tmp, 'my-qa'));
+    fs.symlinkSync(path.join(tmp, 'my-qa'), theirs.qa);
+    run(theirs.repo, 0);
+    expect(fs.readlinkSync(theirs.qa)).toBe(path.join(tmp, 'my-qa'));
+
+    const copied = sidecarQa('copied');
+    fs.mkdirSync(copied.qa);
+    fs.writeFileSync(path.join(copied.qa, 'SKILL.md'), 'edited\n');
+    fs.writeFileSync(path.join(copied.qa, 'notes.md'), 'mine\n');
+    run(copied.repo, 1);
+    expect(fs.readdirSync(copied.qa)).toEqual(['notes.md']);
+    expect(fs.readFileSync(path.join(tmp, 'backup/sidecar_qa/SKILL.md'), 'utf-8')).toBe('edited\n');
+  }, 30_000);
+
   test('create_agents_sidecar never unlinks tracked references/preamble-full.md on self-hosted layout', () => {
     const tmp = mktemp('gstack-self-sidecar-');
     const src = path.join(tmp, 'repo');

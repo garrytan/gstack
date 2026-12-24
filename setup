@@ -4525,6 +4525,13 @@ create_agents_sidecar() {
     fi
   done
 
+  # /qa is gone (docs/cut-skills.md): older versions linked its folder here (copied it on Windows).
+  if [ -L "$agents_gstack/qa" ]; then
+    if _gstack_target_is_ours "$(_gstack_link_target_abs "$agents_gstack/qa")" "$SOURCE_GSTACK_DIR"; then rm -f "$agents_gstack/qa"; fi
+  elif [ -f "$agents_gstack/qa/SKILL.md" ]; then
+    _cleanup_weak_dir "$agents_gstack/qa" "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/qa/SKILL.md" qa sidecar_qa
+  fi
+
   # Sidecar files that skills reference at runtime
   if [ -f "$SOURCE_GSTACK_DIR/ETHOS.md" ]; then
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$agents_gstack/ETHOS.md" ] || [ ! -e "$agents_gstack/ETHOS.md" ]; then
