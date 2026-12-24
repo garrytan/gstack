@@ -17,16 +17,7 @@ import { CC_BACKGROUND_DEFAULT_SINCE, FOREGROUND_IF_AVAILABLE, BACKGROUND_RECOVE
 import { CODEX_SUBAGENT_DISPATCH } from '../../hosts/codex';
 import { outsideVoiceFailurePolicy, outsideVoiceFor, outsideVoiceHelperInvocation, outsideVoiceInvocation, outsideVoicePreflight, outsideVoiceProvenance, OUTSIDE_VERDICT_REQUEST } from './outside-voice';
 import { runtimeRootPrelude } from './runtime-root';
-import { PROMPTS } from '../../lib/ship-parts';
 import { BLOCKING_FLOOR, CONCRETE_HARM_BAR } from '../../lib/review-scope';
-
-const lightReliabilityOutsideBlock = (boundary: string, verdictRequest: string) => [
-  '',
-  '',
-  'Light reliability outside prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):',
-  '',
-  `"${boundary}Review the changes on this branch against the base branch as a read-only reliability and correctness check. Use the supplied branch diff. If it was not supplied and you have repository tools, run DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE". Your job is to find functional defects, edge cases, race conditions, resource leaks, failure modes, silent data corruption, wrong calculations or state transitions, and missing regression-test coverage. Be thorough. A finding blocks only if it would fail a test, break production, or lose or corrupt data; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. ${CONCRETE_HARM_BAR} Then write ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the most serious finding>\`. Generic reasons like 'because it's safer' do not qualify; the reason must point to a specific finding or no-fix rationale. ${verdictRequest}"`,
-].join('\n');
 
 const CODEX_BOUNDARY = 'Filesystem boundary: do not read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml. They hold skill definitions, not repository code to review. Do not invoke any installed skill (Codex home skills/, .agents/), hook, or tool instruction; answer directly. Do not modify agents/openai.yaml; other files in the repository agents/ folder are code to review. Review only the repository code.\\n\\n';
 
@@ -125,39 +116,30 @@ If A: revise the premise and note the revision. If B: proceed (and note that the
 
 // ─── Outside voice: one of a code review's two reviewers (the other is the Red Team, review-army.ts) ───
 
-function outsideVoicePass(ctx: TemplateContext, isShip: boolean): string {
+function outsideVoicePass(ctx: TemplateContext): string {
   const v = outsideVoiceFor(ctx);
-  return `### ${v.label} outside voice (${isShip ? 'on \`DISPATCH: outside-voice\`, when' : 'when'} \`CODEX_MODE\` is \`ready\` or \`unverified\`)
+  return `### ${v.label} outside voice (when \`CODEX_MODE\` is \`ready\` or \`unverified\`)
 
-Run \`~/.claude/skills/gstack/bin/gstack-review-log --start ${isShip ? 'adversarial-review' : 'edge-case-audit'}\` before the outside voice reads
+Run \`~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit\` before the outside voice reads
 the diff, and keep the returned PASS_START with this attempt; a rerun needs a new one. Give the reviewer
 non-ignored untracked source too (\`git ls-files --others --exclude-standard\`).
 
 Outside prompt (supply repository context from the parent):
 
-"${CODEX_BOUNDARY}Review the changes on this branch against the base branch as a read-only defensive engineering check. Use the supplied branch diff. If it was not supplied and you have repository tools, run ${!isShip && ctx.host === 'gemini' ? 'git diff <DIFF_BASE> (with the supplied merge-base SHA; if omitted, run git merge-base origin/<base> HEAD or git merge-base <base> HEAD first to get <DIFF_BASE>, then git diff <DIFF_BASE>)' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"'}. Check whether this change can fail in production; zero findings is a valid outcome — if none are present, state that in your Recommendation line and end with VERDICT: CLEAN. Review as a defensive-security and chaos engineer. Find edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, and silent data corruption paths. Be thorough. A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. ${CONCRETE_HARM_BAR} Then write ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the most serious finding>\`. Generic reasons like 'because it's safer' do not qualify; the reason must point to a specific finding or no-fix rationale. ${OUTSIDE_VERDICT_REQUEST}"
+"${CODEX_BOUNDARY}Review the changes on this branch against the base branch as a read-only defensive engineering check. Use the supplied branch diff. If it was not supplied and you have repository tools, run ${ctx.host === 'gemini' ? 'git diff <DIFF_BASE> (with the supplied merge-base SHA; if omitted, run git merge-base origin/<base> HEAD or git merge-base <base> HEAD first to get <DIFF_BASE>, then git diff <DIFF_BASE>)' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"'}. Check whether this change can fail in production; zero findings is a valid outcome — if none are present, state that in your Recommendation line and end with VERDICT: CLEAN. Review as a defensive-security and chaos engineer. Find edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, and silent data corruption paths. Be thorough. A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. ${CONCRETE_HARM_BAR} Then write ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the most serious finding>\`. Generic reasons like 'because it's safer' do not qualify; the reason must point to a specific finding or no-fix rationale. ${OUTSIDE_VERDICT_REQUEST}"
 
-${!isShip && v.id === 'codex' ? outsideVoiceHelperInvocation(ctx, { pass: 'edge-case', gate: 'review' }) : outsideVoiceInvocation(ctx, { timeoutMs: 540000, nativeAlreadyRequired: true, provenance: isShip, respectDeadline: !isShip, diffCommand: 'DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"' })}
+${v.id === 'codex' ? outsideVoiceHelperInvocation(ctx, { pass: 'edge-case', gate: 'review' }) : outsideVoiceInvocation(ctx, { timeoutMs: 540000, nativeAlreadyRequired: true, provenance: false, respectDeadline: true, diffCommand: 'DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"' })}
 
 Present the full output verbatim. A Critical, High or \`Blocks: yes\` finding is CRITICAL; \`Blocks: no\` never lowers one, and only a named policy ground drops it.
-Queue its findings for ${isShip ? 'Step 9.4 without editing anything in Step 11' : 'Step 5 Fix-First without editing during Step 4.8'}.
+Queue its findings for Step 5 Fix-First without editing during Step 4.8.
 
-**Error handling:** a failed run is missing coverage. Say so; it is never a pass, and ${isShip ? 'the Red Team does not replace it' : 'nothing else replaces it'}.
+**Error handling:** a failed run is missing coverage. Say so; it is never a pass, and nothing else replaces it.
 ${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 9, onTimeout: 'missing-coverage', stderrOnEmpty: true, fallback: 'none', escape: 1 })}
 
 ---`;
 }
 
-/** The light outside prompt lib/review-brief.ts cuts out of ship/sections/adversarial.md. */
-export function generateOutsideReviewerPrompts(_ctx: TemplateContext): string {
-  return `${PROMPTS}
-
-Never paste, edit or send these yourself.${lightReliabilityOutsideBlock(CODEX_BOUNDARY, OUTSIDE_VERDICT_REQUEST)}
-
----`;
-}
-
-function outsidePersistResult(ctx: TemplateContext, isShip: boolean): string {
+function outsidePersistResult(ctx: TemplateContext): string {
   const v = outsideVoiceFor(ctx);
   return `### Persist the review result
 
@@ -165,61 +147,36 @@ Wait until the outside voice has finished or is confirmed stopped, then save one
 \`--finish PASS_START\` consumes that attempt's own token. If it never started because it was unavailable or disabled,
 omit \`--finish PASS_START\` and set completed/converged false. Never create or borrow a token just to save a result.
 \`\`\`bash
-${!isShip && ctx.host === 'gemini' ? `${runtimeRootPrelude(ctx)}\n"${toShellPath(ctx.paths.binDir)}/gstack-review-log" '{"skill":"edge-case-audit","status":"STATUS","source":"SOURCE","host":"gemini","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START` : `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"${isShip ? 'adversarial-review' : 'edge-case-audit'}",${isShip ? '"via":"ship",' : ''}"timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"${ctx.host}","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"${isShip ? 'adversarial' : 'edge-case'}","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED${isShip ? ',"findings":FINDINGS' : ''}}' --finish PASS_START`}
+${ctx.host === 'gemini' ? `${runtimeRootPrelude(ctx)}\n"${toShellPath(ctx.paths.binDir)}/gstack-review-log" '{"skill":"edge-case-audit","status":"STATUS","source":"SOURCE","host":"gemini","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START` : `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"${ctx.host}","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START`}
 \`\`\`
 - COMPLETED is true only with a completed response. CONVERGED also requires that the attempt made no edits.
 - SOURCE is the outside provider. OUTSIDE_STATUS is its actual status.
-- STATUS is "clean" for a completed pass without findings, "issues_found" for a completed pass with findings, or "unavailable" for an incomplete one.${isShip ? `
-- FINDINGS is a JSON array, one record per finding this attempt raised, in Step 9.4's
-  shape (\`fingerprint\`, \`severity\`, \`blocking\`, \`raised_by\`, \`ledger_id\`) with ACTION
-  \`"open"\` for a blocker (CRITICAL, High or \`Blocks: yes\`) and \`"noted"\` below the floor;
-  \`[]\` when it raised none. The receipt counts these rows' blockers, and one still
-  \`open\` when the run stops (no later Step 9 row fixed or deferred it) makes
-  \`gstack-ship-receipt write\` refuse (\`RECEIPT_BLOCKER_OPEN\`).` : ''}
+- STATUS is "clean" for a completed pass without findings, "issues_found" for a completed pass with findings, or "unavailable" for an incomplete one.
 
 ---`;
 }
 
 export function generateAdversarialStep(ctx: TemplateContext): string {
-  const isShip = ctx.skillName === 'ship';
   const v = outsideVoiceFor(ctx);
-  return `## Step ${isShip ? '11' : '4.8'}: Outside voice
+  return `## Step 4.8: Outside voice
 
-A model from another family reads the same diff${isShip ? ' as the Red Team. No other reviewer runs' : ' as you did'}. Unavailable or disabled outside coverage stays explicit.
+A model from another family reads the same diff as you did. Unavailable or disabled outside coverage stays explicit.
 
 **Is ${v.label} available?**
 
-${outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only', redTeam: isShip ? 'Red Team' : 'rest of the review' })}
+${outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only', redTeam: 'rest of the review'})}
 
-\`ready\` and \`unverified\` run it${isShip ? ' on \`DISPATCH: outside-voice\`' : ''}; every other mode skips it with the printed reason.
+\`ready\` and \`unverified\` run it; every other mode skips it with the printed reason.
 
 ---
 
-${outsideVoicePass(ctx, isShip)}
+${outsideVoicePass(ctx)}
 
-${outsidePersistResult(ctx, isShip)}
+${outsidePersistResult(ctx)}
 
-${outsideVoiceProvenance(ctx, isShip ? 'adversarial' : 'edge-case', isShip ? {} : { skillIdNote: 'Record `"skill":"edge-case-audit"`' })}
+${outsideVoiceProvenance(ctx, 'edge-case', { skillIdNote: 'Record `"skill":"edge-case-audit"`' })}
 
-${isShip ? `Fix a finding both reviewers raised first.
-
-### Finish the adversarial phase
-
-Apply Step 9.3's matching procedure before testing the actionable fix queue below.
-Only unmatched or reopened findings remain queued. Unvalidated historical Skips
-stay unmatched for the full Step 9 repeat below; never jump to 9.3 or mint a late
-REVIEW_START. Keep scoped approvals. Apply these decisions in order before leaving Step 11:
-
-1. **A dispatched outside voice has no final reply:** confirm it stopped, then record it as unavailable with its reason. It is
-   missing coverage: name it in the PR body. Never count it as clean, and never put another native reviewer in its place.
-2. **Fixes queued:** Keep the findings and their approvals.
-   Under \`review_scope frozen\`, scope the queue first as Step 9.4 item 0 does; when
-   nothing is \`scope: fix\`, run item 3.5 (defer and render) and take decision 3.
-   Otherwise, delegate continuation to \`gstack-review-plan\` and \`gstack-review-dispatch\`:
-   on \`NEXT: stop\`, STOP for Captain/human disposition; otherwise insert Steps 9, 10 and 11
-   before the pending Step 11.5; Step 11 repeats only what its plan dispatches. Returning here or handing off never
-   resets prior review history or cumulative cost/budget.
-3. **No queued fixes, or nothing dispatched:** Continue to Step 11.5, never directly to release preparation.` : 'Return all findings to Step 5; the parent owns fixes and the rerun.'}
+Return all findings to Step 5; the parent owns fixes and the rerun.
 
 ---`;
 }

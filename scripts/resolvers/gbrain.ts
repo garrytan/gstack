@@ -46,7 +46,6 @@ const skillSaveMap: Record<string, SkillSaveMeta> = {
   'plan-design-review':   { slugPrefix: 'design-reviews',  title: 'Design Review',   tag: 'design-review' },
   'plan-devex-review':    { slugPrefix: 'devex-reviews',   title: 'Devex Review',    tag: 'devex-review' },
   'retro':                { slugPrefix: 'retros',          title: 'Retro',           tag: 'retro' },
-  'ship':                 { slugPrefix: 'releases',        title: 'Release',         tag: 'release' },
   'design-consultation':  { slugPrefix: 'design-systems',  title: 'Design System',   tag: 'design-system' },
 };
 

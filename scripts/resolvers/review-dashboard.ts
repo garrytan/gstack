@@ -8,7 +8,7 @@ import { type TemplateContext } from './types';
 export function generateReviewDashboard(ctx: TemplateContext): string {
   const result = `## Review Readiness Dashboard
 
-${ctx.skillName === 'ship' ? 'In pre-flight, read the review log and config to show readiness; Step 9 runs the new pre-landing review.' : 'After completing the review, read the review log and config to display the dashboard.'}
+After completing the review, read the review log and config to display the dashboard.
 
 \`\`\`bash
 ~/.claude/skills/gstack/bin/gstack-review-read
@@ -58,14 +58,15 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
 
 **3. Choose the historical verdict.** CLEARED requires the selected Eng Review
 to be \`clean\` and fresh under step 2. Otherwise report NOT CLEARED
-and its missing, stale or open-issue reason.${ctx.skillName === 'ship' ? ` With no Eng Review record, say "no saved Eng Review: run the \`PERSIST:\` line a read-only /plan-eng-review printed, or rerun it" (docs/troubleshooting.md#plan-eng-review-not-persisted).` : ''} If \`skip_eng_review\` is true, show
+and its missing, stale or open-issue reason. If \`skip_eng_review\` is true, show
 "SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
-${ctx.skillName === 'ship' ? 'This verdict never skips Step 9 or its finding, approval and convergence gates. Continue Step 1 even when history is NOT CLEARED.' : 'Eng Review is required by default; `gstack-config set skip_eng_review true` disables that requirement.'}
+Eng Review is required by default; \`gstack-config set skip_eng_review true\` disables that requirement.
 
 Other rows add context, not a substitute for Eng Review:
 - Recommend CEO Review for product/scope decisions, not routine fixes.
 - Recommend Design Review for UI/UX work, not backend, infrastructure or prompt-only work.
-${ctx.skillName === 'ship' ? '- A code review is the Red Team (Step 9.1) and the outside voice (Step 11).\n' : '- A code review is the Red Team and the outside voice, nothing else.\n'}- Outside Voice is the default-on plan review after CEO/Eng review. \`codex_reviews\`
+- A code review is the Red Team and the outside voice, nothing else.
+- Outside Voice is the default-on plan review after CEO/Eng review. \`codex_reviews\`
   disables that extra step. Provider failure uses native fallback and records
   missing outside coverage; this dashboard row never gates shipping.
 
@@ -73,15 +74,7 @@ ${ctx.skillName === 'ship' ? '- A code review is the Red Team (Step 9.1) and the
 explicitly, never as CLEAR. Display a fresh \`clean\` result as CLEAR and
 \`issues_open\` as ISSUES OPEN without changing the stored status.
 
-${ctx.skillName === 'ship' ? `**REVIEW READINESS DASHBOARD**
-
-Use one row for each entry in step 1. Only Eng Review is marked required.
-
-| Review | Runs | Last run | Status | Required |
-|---|---:|---|---|---|
-| {row and suffix} | {count} | {timestamp or —} | {actual status and reason} | {yes/no} |
-
-VERDICT: {CLEARED or NOT CLEARED} — {reason}` : `\`\`\`
+\`\`\`
 +====================================================================+
 |                    REVIEW READINESS DASHBOARD                       |
 +====================================================================+
@@ -95,7 +88,7 @@ VERDICT: {CLEARED or NOT CLEARED} — {reason}` : `\`\`\`
 +--------------------------------------------------------------------+
 | VERDICT: CLEARED — Eng Review passed                                |
 +====================================================================+
-\`\`\``}`;
+\`\`\``;
   return ctx.skillName === 'plan-eng-review' ? result.replaceAll('\\`', '`') : result;
 }
 

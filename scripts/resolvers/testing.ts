@@ -1,12 +1,12 @@
 import type { TemplateContext } from './types';
 import { ASIDE_PROMPT_FILE, asideResearchSend } from './aside';
 import { FREE_TEXT_WRITE_RULE, freeTextFileBash } from './free-text-file';
-import { generateTestValueBar, degradedMessage, REASON_CODES, SWEEP_POINTER, type TestValueBarMode } from './test-value';
+import { generateTestValueBar } from './test-value';
 
 export function generateTestBootstrap(ctx: TemplateContext): string {
   return `## Test Framework Bootstrap
 
-**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap.${ctx.skillName === 'ship' ? ' Unless \`.gstack/no-legacy-test-upgrade\` exists, check whether either file still carries the exact legacy B6/B7 lines (\`"100% test coverage is the key to great vibe coding"\`, \`"100% test coverage is the goal"\`, or \`"When writing new functions, write a corresponding test"\`): if so, offer the B6/B7 replacement once. Only auto-edit a target if it is a clean, tracked regular file (\`[ -f "$f" ] && [ ! -L "$f" ] && git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && [ -z "$(git status --porcelain -- "$f")" ]\`); if it is dirty, a symlink, or untracked/ignored, show the replacement as a suggestion only without editing or committing. On accept of an eligible file, commit only the updated doc files per B8; on decline, resolve the exclude path with \`git rev-parse --git-path info/exclude\` (never literal \`.git/info/exclude\`, which fails in linked worktrees/submodules); if that succeeds, create its parent dir, append \`/.gstack/no-legacy-test-upgrade\` if absent, and only then write \`.gstack/no-legacy-test-upgrade\`.' : ''} Skip the rest of bootstrap and use that command in Step 5.
+**Read the project's CLAUDE.md (and TESTING.md if present) FIRST.** If it documents a test command, the project already told you: no detection, no bootstrap. Skip the rest of bootstrap and use that command in Step 5.
 
 **Otherwise gather markers. Every marker below is EVIDENCE for the question you ask — never a command to run blind.** A marker names the ecosystem and the command to OFFER; it does not prove the command works. Never execute a candidate to "check" it: probing a runner the project never had fails loudly and teaches nothing.
 
@@ -59,13 +59,11 @@ Map the markers to the command you will OFFER — never to one you run on a gues
 
 **If ANY existing-test evidence appears** (a config file, a declared test script or make target, a nonzero \`TESTFILES:\` count, or \`TESTS:rust in-source\`): the project has tests. **Do NOT bootstrap.** Print "Existing tests detected: {the evidence}." Then get the command the same way Step 5 does — CLAUDE.md/TESTING.md if documented, otherwise AskUserQuestion offering the candidates from the table above plus "Other", and persist the answer to CLAUDE.md's \`## Testing\` section so it is never asked again. When the ecosystem ships a runner (Django, Go, Rust, Dart, Elixir, Maven/Gradle), that runner is the candidate — never install a second framework beside a working one.
 Read 2-3 existing test files to learn conventions (naming, imports, assertion style, setup patterns).
-Store conventions as prose context for use in ${ctx.skillName === 'ship' ? 'Step 7' : 'Phase 8e.5 or Step 7'}. **Skip the rest of bootstrap.**
+Store conventions as prose context for use in Phase 8e.5 or Step 7. **Skip the rest of bootstrap.**
 
 Absent config files and absent \`tests/\` directories are NOT evidence of "no tests": Django keeps tests in \`<app>/tests.py\`, Go in \`*_test.go\` beside the source, Rust in \`#[test]\` blocks inside \`src/\`.
 
-${ctx.skillName === 'ship'
-  ? '**If BOOTSTRAP_DECLINED** appears:\n- Step 5\'s explicit Add tests choice overrides that marker for this invocation only: continue to runtime detection and B2–B3, including framework approval.\n- Otherwise print "Test bootstrap previously declined — skipping" and **skip the rest of bootstrap**.'
-  : '**If BOOTSTRAP_DECLINED** appears: Print "Test bootstrap previously declined — skipping." **Skip the rest of bootstrap.**'}
+**If BOOTSTRAP_DECLINED** appears: Print "Test bootstrap previously declined — skipping." **Skip the rest of bootstrap.**
 
 **If NO ecosystem marker matched:** Use AskUserQuestion:
 "I couldn't detect your project's language. What runtime are you using?"
@@ -208,62 +206,19 @@ Only commit if there are changes. Stage the bootstrap's own files by name (confi
 // ─── Test Coverage Audit ────────────────────────────────────
 //
 // Shared methodology for codepath tracing, ASCII diagrams, and test gap analysis.
-// Two modes, one inner function; both embed the test value bar (test-value.ts):
-//
-//   {{TEST_COVERAGE_AUDIT_PLAN}}   → plan-eng-review: adds missing tests to the plan
-//   {{TEST_COVERAGE_AUDIT_SHIP}}   → ship: generates tests, coverage summary
-//   {{TEST_COVERAGE_GATE_SHIP}}    → ship: parent-owned coverage gate
-
-export type CoverageAuditMode = Extract<TestValueBarMode, 'plan' | 'ship'>;
-
-function generateBaseControl(ctx: TemplateContext): string {
-  return `**Red-first proof.** Apply the value bar's Regression proof to every regression test: the diff at HEAD is the pre-fix code, so run the new test at HEAD before any repair. Then, unless the parent says \`Base control: off\`, run this base control once per regression test in diff order, within a 3-minute total per /gstack-ship run (\`Base control budget:\` seconds per test, default 90). Past the total, record "base control unavailable: budget" and report "N of M regression tests got base control". The block is one shell invocation; it installs nothing and runs no build or postinstall.
-
-\`\`\`bash
-# Set: BASE = the base branch this /gstack-ship run resolved; TEST = the test file; FIXTURES = new
-# test-only fixtures it imports (repo-relative, may be empty); RUN = the detected
-# runner for one file (e.g. "bun test $TEST"); BUDGET = seconds for this run (default 90).
-ROOT=$(git rev-parse --show-toplevel)
-CTL_TMP=$(mktemp -d "\${TMPDIR:-/tmp}/gstack-base-control.XXXXXX")
-cleanup() { git -C "$ROOT" worktree remove --force "$CTL_TMP/wt" >/dev/null 2>&1; rm -r -- "$CTL_TMP" </dev/null; [ -e "$CTL_TMP" ] && echo "BASE_CONTROL_LEFTOVER: $CTL_TMP (run: git worktree prune)"; }
-trap cleanup EXIT INT TERM
-(
-  [ -f "$ROOT/package.json" ] || { echo "BASE_CONTROL: unavailable (ecosystem)"; exit 0; }
-  git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || { echo "BASE_CONTROL: unavailable (no base remote)"; exit 0; }
-  timeout 30 git -C "$ROOT" fetch --quiet origin "$BASE" || { echo "BASE_CONTROL: unavailable (base not fetched)"; exit 0; }
-  git -C "$ROOT" worktree add --quiet --detach "$CTL_TMP/wt" "origin/$BASE" >/dev/null 2>&1 || { echo "BASE_CONTROL: unavailable (worktree add failed)"; exit 0; }
-  for f in $(echo "$TEST $FIXTURES"); do mkdir -p "$CTL_TMP/wt/$(dirname "$f")" && cp "$ROOT/$f" "$CTL_TMP/wt/$f"; done
-  [ -d "$ROOT/node_modules" ] && ln -s "$ROOT/node_modules" "$CTL_TMP/wt/node_modules"
-  cd "$CTL_TMP/wt" && timeout "\${BUDGET:-90}" sh -c "$RUN" > "$CTL_TMP/out" 2>&1; rc=$?
-  tail -n 40 "$CTL_TMP/out"
-  if [ "$rc" -eq 0 ]; then echo "BASE_CONTROL: passes at base"
-  elif [ "$rc" -eq 124 ]; then echo "BASE_CONTROL: unavailable (budget)"
-  else echo "BASE_CONTROL: fails at base (exit $rc)"; fi
-)
-\`\`\`
-
-Classify "fails at base" from the output: a failure in the test's own assertion marks it invalid (correct once or drop it); an import, collection, missing generated artifact or dependency failure is "base control unavailable: collection error" and the test stays. Print each unavailable result as: ${degradedMessage(ctx, 'baseControlUnavailable')}
-
-Return \`"regression_proof":{"red_at_head":N,"base_green":N,"base_unavailable":N}\` counts in the JSON and each test's record line in the diagram.`;
-}
+// {{TEST_COVERAGE_AUDIT_PLAN}}: plan-eng-review adds missing tests to the plan. It embeds the test value bar (test-value.ts).
 
 const COVERAGE_GOAL = 'Coverage goal: every changed behavior is protected by a test that would catch a real regression. Test count is not a goal.';
 
-export function generateTestCoverageAuditInner(ctx: TemplateContext, mode: CoverageAuditMode, part: 'audit' | 'gate' = 'audit'): string {
+export function generateTestCoverageAuditPlan(ctx: TemplateContext): string {
   const sections: string[] = [];
-  const subheading = mode === 'plan' ? '####' : '###';
-  let gate = '';
 
-  // ── Intro (mode-specific) ──
-  if (mode === 'ship') {
-    sections.push(`${COVERAGE_GOAL} Evaluate what was ACTUALLY coded (from the diff), not what was planned.`);
-  } else {
-    sections.push(`${COVERAGE_GOAL} Identify the tests each planned codepath needs. Add required proof for an exact approved behavior without asking again; take new policies or optional verification depth through the decision gate before treating their tests as accepted work. Review the requirements here; do not build the proposed tests.`);
-  }
+  // ── Intro ──
+  sections.push(`${COVERAGE_GOAL} Identify the tests each planned codepath needs. Add required proof for an exact approved behavior without asking again; take new policies or optional verification depth through the decision gate before treating their tests as accepted work. Review the requirements here; do not build the proposed tests.`);
 
-  // ── Test framework detection (shared) ──
+  // ── Test framework detection ──
   sections.push(`
-${subheading} Test Framework Detection
+#### Test Framework Detection
 
 Before analyzing coverage, detect the project's test framework:
 
@@ -289,36 +244,17 @@ ls jest.config.* vitest.config.* playwright.config.* cypress.config.* .rspec pyt
 git ls-files | grep -cE '(^|/)(tests?|spec|__tests__)/|(^|/)tests?\\.py$|(^|/)test_[^/]+\\.py$|_test\\.(go|py|rb|ts|js|exs|dart)$|\\.(test|spec)\\.[jt]sx?$|_spec\\.rb$|Test\\.(java|kt)$' | sed 's/^/TESTFILES:/'
 \`\`\`
 
-3. **If no framework detected:**${mode === 'ship' ? ' use the bootstrap decision already made in Step 4; report diagram-only coverage if setup was declined. Do not restart bootstrap from this audit.' : ' State that the framework is unknown; continue the diagram and planned assertions. If proposing a new framework, settle that choice through Decision procedure in Test step 5. Reuse an exact prior approval; with no selection proposed, ask no framework question. Do not install a framework or write the proposed tests during this review.'}`);
+3. **If no framework detected:** State that the framework is unknown; continue the diagram and planned assertions. If proposing a new framework, settle that choice through Decision procedure in Test step 5. Reuse an exact prior approval; with no selection proposed, ask no framework question. Do not install a framework or write the proposed tests during this review.`);
 
-  // ── Before/after count (ship only) ──
-  if (mode === 'ship') {
-    sections.push(`
-**0. Before/after test count:**
+  // ── Codepath tracing methodology ──
+  const traceSource = `**Step 1. Trace every codepath in the plan:**
 
-\`\`\`bash
-# Count test files before any generation
-git ls-files 2>/dev/null | grep -E '(\\.test\\.|\\.spec\\.|_test\\.|_spec\\.)' | wc -l
-\`\`\`
+Read the plan document. For each new feature, service, endpoint, or component described, trace how data will flow through the code — don't just list planned functions, actually follow the planned execution:`;
 
-Store this number for the PR body.`);
-  }
-
-  // ── Codepath tracing methodology (shared, with mode-specific source) ──
-  const traceSource = mode === 'plan'
-    ? `**Step 1. Trace every codepath in the plan:**
-
-Read the plan document. For each new feature, service, endpoint, or component described, trace how data will flow through the code — don't just list planned functions, actually follow the planned execution:`
-    : `**1. Trace every codepath changed** using \`git diff origin/<base>\`:
-
-Read every changed file. For each one, trace how data flows through the code — don't just list functions, actually follow the execution:`;
-
-  const traceStep1 = mode === 'plan'
-    ? `1. **Read the plan.** For each planned component, see how it connects to existing code. When grounded in concrete source and test files, read them in a dedicated tool call before drawing the diagram (\`cat -n src/f && echo -- && cat -n test/f\`). Do not mix diff, grep, config, git or commentary into that read; use separate calls for context. Base the diagram on that read.`
-    : `1. **Read the diff.** For each changed file, read the full file (not just the diff hunk) to understand context.`;
+  const traceStep1 = `1. **Read the plan.** For each planned component, see how it connects to existing code. When grounded in concrete source and test files, read them in a dedicated tool call before drawing the diagram (\`cat -n src/f && echo -- && cat -n test/f\`). Do not mix diff, grep, config, git or commentary into that read; use separate calls for context. Base the diagram on that read.`;
 
   sections.push(`
-${mode === 'plan' ? `Definition: a **targeted audit** reviews named concrete source/test files or a
+Definition: a **targeted audit** reviews named concrete source/test files or a
 branch diff. A **prototype** is existing runnable code referenced by the plan,
 not a proposed future component.
 
@@ -327,25 +263,16 @@ Challenge and the Architecture/Code Quality reviews. Do not restart them.
 Within Test step 1, read concrete source/tests before tracing or diagramming;
 Test step 2 adds user flows. Future paths remain proposals, not runnable code.
 
-` : ''}${traceSource}
+${traceSource}
 
 ${traceStep1}
-${mode === 'plan' ? '' : `Definition: a **targeted audit** reviews named concrete source/test files or a
-branch diff. A **prototype** is existing runnable code referenced by the plan,
-not a proposed future component.
-
-When grounded in concrete source and test files, read them in a dedicated tool
-call before drawing the diagram. Finish this source read before tracing data
-flow in audit item 2 below; map user flows afterward. Do not mix diff, grep,
-package/config, git, or commentary into that read; use separate calls for
-context. Base the diagram on that read.
-`}2. **Trace data flow.** Starting from each entry point (route handler, exported function, event listener, component render), follow the data through every branch:
+2. **Trace data flow.** Starting from each entry point (route handler, exported function, event listener, component render), follow the data through every branch:
    - Where does input come from? (request params, props, database, API call)
    - What transforms it? (validation, mapping, computation)
    - Where does it go? (database write, API response, rendered output, side effect)
    - What can go wrong at each step? (null/undefined, invalid input, network failure, empty collection)
-3. **Diagram the execution.** For each ${mode === 'plan' ? 'existing or proposed component in the selected target' : 'changed file'}, draw an ASCII diagram showing:
-   - Every ${mode === 'plan' ? 'existing or proposed function/method in scope' : 'function/method that was added or modified'}
+3. **Diagram the execution.** For each existing or proposed component in the selected target, draw an ASCII diagram showing:
+   - Every existing or proposed function/method in scope
    - Every conditional branch (if/else, switch, ternary, guard clause, early return)
    - Every error path (try/catch, rescue, error boundary, fallback)
    - Every call to another function (trace into it — does IT have untested branches?)
@@ -353,11 +280,11 @@ context. Base the diagram on that read.
 
 This is the critical step — you're building a map of every line of code that can execute differently based on input. Every branch in this diagram needs coverage that would catch a real regression; the test value bar below decides whether that is a new test, an extension of an existing one, or already covered.`);
 
-  // ── User flow coverage (shared) ──
+  // ── User flow coverage ──
   sections.push(`
-**${mode === 'ship' ? '2' : 'Step 2'}. Map user flows, interactions, and error states:**
+**Step 2. Map user flows, interactions, and error states:**
 
-Code coverage isn't enough — you need to cover how real users interact with ${mode === 'plan' ? 'the selected target. For each existing or proposed feature' : 'the changed code. For each changed feature'}, think through:
+Code coverage isn't enough — you need to cover how real users interact with the selected target. For each existing or proposed feature, think through:
 
 - **User flows:** What sequence of actions does a user take that touches this code? Map the full journey (e.g., "user clicks 'Pay' → form validates → API call → success/failure screen"). Each step in the journey needs coverage.
 - **Interaction edge cases:** What happens when the user does something unexpected?
@@ -374,9 +301,9 @@ Code coverage isn't enough — you need to cover how real users interact with ${
 
 Add these to your diagram alongside the code branches. A user flow with no test is just as much a gap as an untested if/else.`);
 
-  // ── Check branches against tests + quality rubric (shared) ──
+  // ── Check branches against tests + quality rubric ──
   sections.push(`
-**${mode === 'ship' ? '3' : 'Step 3'}. Check each branch against existing tests:**
+**Step 3. Check each branch against existing tests:**
 
 Go through your diagram branch by branch — both code paths AND user flows. For each one, search for a test that exercises it:
 - Function \`processPayment()\` → look for \`billing.test.ts\`, \`billing.spec.ts\`, \`test/billing_test.rb\`
@@ -391,11 +318,11 @@ Quality scoring rubric:
 - ★★   Tests correct behavior, happy path only
 - ★    Smoke test / existence check / trivial assertion (e.g., "it renders", "it doesn't throw"); weak, never counts as coverage
 
-${generateTestValueBar(ctx, [mode])}`);
+${generateTestValueBar(ctx, ['plan'])}`);
 
-  // ── E2E test decision matrix (shared) ──
+  // ── E2E test decision matrix ──
   sections.push(`
-${subheading} E2E Test Decision Matrix
+#### E2E Test Decision Matrix
 
 When checking each branch, also determine whether a unit test or E2E/integration test is the right tool:
 
@@ -417,28 +344,16 @@ When checking each branch, also determine whether a unit test or E2E/integration
 - Single-function edge cases (null input, empty array) — never post-hoc internal white-box mock choreography asserting private helper call counts or sequences`);
 
   // ── Regression requirement; plan contracts need the review's approval gate ──
-  sections.push(mode === 'plan' ? `
-${subheading} REGRESSION RULE (mandatory)
+  sections.push(`
+#### REGRESSION RULE (mandatory)
 
 **IRON RULE:** When a planned change puts existing behavior at risk without regression coverage, that coverage is a critical requirement. Carry forward an exact approved regression contract; otherwise use one dedicated AskUserQuestion to settle it — behavior to preserve, intentional changes, and acceptance assertions — before adding the approved contract to the plan. Ask how to cover it, not whether to skip it. Do not silently include it under a different test-depth question.
 
-A proposed rewrite is a regression risk, not proof that running code already broke. Name the existing callers and behavior at risk; preserve unchanged behavior and explicitly identify intended differences. No skipping regression coverage.` : `
-${subheading} REGRESSION RULE (mandatory)
+A proposed rewrite is a regression risk, not proof that running code already broke. Name the existing callers and behavior at risk; preserve unchanged behavior and explicitly identify intended differences. No skipping regression coverage.`);
 
-**IRON RULE:** When the coverage audit identifies a REGRESSION — code that previously worked but the diff broke — a regression test is written immediately. No AskUserQuestion. No skipping. Regressions are the highest-priority test because they prove something broke.
-
-A regression is when:
-- The diff modifies existing behavior (not new code)
-- The existing test suite (if any) doesn't cover the changed path
-- The change introduces a new failure mode for existing callers
-
-When uncertain whether a change is a regression, err on the side of writing the test.
-
-${generateBaseControl(ctx)}`);
-
-  // ── ASCII coverage diagram (shared) ──
+  // ── ASCII coverage diagram ──
   sections.push(`
-**${mode === 'ship' ? '4' : 'Step 4'}. Output ASCII coverage diagram:**
+**Step 4. Output ASCII coverage diagram:**
 
 For targeted audits, start Test review output with the coverage diagram. In full
 plan reviews, put it inside the normal Test review section. Required outputs
@@ -472,12 +387,11 @@ Avoid bare \`[ ]\` or \`[x]\` in diagrams unless the block includes
 \`(headless)\` / \`(browser)\` qualifiers on diagram branch rows only (leave the
 Legend line unchanged).
 
-**Fast path:** All paths covered → "${mode === 'ship' ? 'Step 7' : 'Test review'}: All new code paths have test coverage ✓" ${mode === 'plan' ? 'Still check LLM/eval scope and produce the Test Plan Artifact below.' : 'Continue.'}`);
+**Fast path:** All paths covered → "Test review: All new code paths have test coverage ✓" Still check LLM/eval scope and produce the Test Plan Artifact below.`);
 
-  // ── Mode-specific action section ──
-  if (mode === 'plan') {
-    sections.push(`
-${subheading} LLM/eval scope
+  // ── LLM/eval scope and added tests ──
+  sections.push(`
+#### LLM/eval scope
 
 For LLM/prompt changes: check the "Prompt/LLM changes" file patterns listed in CLAUDE.md. If this plan touches ANY of those patterns, state which eval suites must be run, which cases should be added, and what baselines to compare against. Include unapproved eval scope among the choices resolved in Step 5.
 
@@ -496,9 +410,9 @@ Run the decision gate for this section's new or reopened choices. **STOP for eac
 
 Then write the Test Plan Artifact below, even while some choices are still unanswered (for example in a non-interactive run). Its approved requirements should be specific enough to implement alongside the feature code.`);
 
-    // ── Test plan artifact (plan + ship) ──
-    sections.push(`
-${subheading} Test Plan Artifact
+  // ── Test plan artifact ──
+  sections.push(`
+#### Test Plan Artifact
 
 After the Test review decision gate, record the approved test requirements in an artifact for \`/qa\` and \`/qa-only\`. Write it even when choices are still pending; list any unresolved choices separately as pending, not required implementation. Update this artifact if later approved decisions change the tests. Use the Review record and write policy above.
 
@@ -547,137 +461,6 @@ Repo: {owner/repo}
 Give each Edge Case and Critical Path entry its value card line. \`/test-audit\` reads \`## Tests to Retire\` from the newest artifact for the branch as seed candidates.
 
 This file is consumed by \`/qa\` and \`/qa-only\` as primary test input. Include only the information that helps a QA tester know **what to test and where** — not implementation details.`);
-  } else if (mode === 'ship') {
-    sections.push(`
-**5. Generate tests for uncovered paths:**
 
-If test framework detected (or bootstrapped in Step 4):
-- Apply the test value bar before writing each test. Extend an existing test (a new table row, fixture case or assertion) before creating a file. Record every proposal you decline in \`tests_rejected\` with a \`reason_code\` from \`${REASON_CODES.join(', ')}\`.
-- Never add a production seam for a test; a seam that is not \`none\` names its non-test callers: \`seam=<name> (non-test callers: N, via <search command>)\`.
-- Write the value card as a header comment in each generated or extended test.
-- Prioritize error handlers and edge cases first (happy paths are more likely already tested)
-- Read 2-3 existing test files to match conventions exactly
-- Generate the smallest native test for each path: fast behavior/invariant/security unit tests for logic (no post-hoc internal white-box mock choreography), mocking only unrelated services; integration points where mocking hides real failures go to [→E2E].
-- For paths marked [→E2E]: route API/webhook/CLI/RPC/worker flows (\`[→E2E] (headless)\`) to headless programmatic E2E with contract-backed local twins (use \`/digital-twin\` if installed in your gstack setup — Core-only installs can opt in with \`--add-include digital-twin\` when supported by gstack's installer — otherwise stand up the local twin directly without running project-local setup scripts), and use browser frameworks (Playwright, Cypress, Capybara) only for UI journeys (\`[→E2E] (browser)\`).
-- For paths marked [→EVAL]: generate eval tests using the project's eval framework, or flag for manual eval if none exists
-- Write tests that exercise the specific uncovered path with real assertions
-- Run each test. Passes → keep the change and report its path; the parent commits in Step 15.
-- Fails → diagnose whether the test/fixture is invalid or a declared product contract is broken. Correct a demonstrated test defect; preserve a valid red regression and route the reproduced product failure through the parent's fix/approval flow. Never delete or weaken it to manufacture green; retain unresolved coverage in the diagram.
-
-Caps: 30 code paths max; 5 tests per generation pass (code + user flow combined; the parent's \`Generation cap:\` overrides 5); an extension uses one slot and a rejection uses none; 2-min per-test exploration cap. List each remaining gap below the diagram (inside \`diagram\`) as a proposed test with its value card.
-
-Do not rate stars for tests you wrote in this pass: count them as unrated (weak, reason \`unrated\`). The parent's read-only rating dispatch rates them. Counts are disjoint, precedence extended > added > rejected: one gap lands in at most one of \`tests_extended\`, \`tests_added\`, \`tests_rejected\`.
-
-If no test framework AND user declined bootstrap → diagram only, no generation. Note: "Test generation skipped — no test framework configured."
-
-**Diff is test-only changes:** Return a skipped audit with null coverage, zero gaps, and "No new application code paths to audit."
-
-**6. After-count and coverage summary:**
-
-\`\`\`bash
-# Count test files after generation
-git ls-files 2>/dev/null | grep -E '(\\.test\\.|\\.spec\\.|_test\\.|_spec\\.)' | wc -l
-\`\`\`
-
-For PR body: \`Tests: {before} → {after} (+{delta} new)\`
-Coverage line: \`Test Coverage Audit: N new code paths. M covered (Y% any test, X% value-weighted). K tests generated, awaiting parent commit.\``);
-
-    gate = `
-**7. Coverage gate:**
-
-The parent owns this gate, including after inline fallback. Generated tests stay uncommitted until Step 15. The gate only asks; it never hard-fails. Generation follows Step 7's allowance; supply it and the remaining gaps to the same audit prompt. Once a pass added or extended no test, omit A's generation pass and recommend stopping; A then only lists proposals and the listed risk choices remain available.
-
-Read CLAUDE.md's \`## Test Coverage\` section for \`Minimum:\` and \`Target:\`; otherwise use defaults: Minimum = 60%, Target = 80%. Also read the optional \`Generation cap:\` (tests per pass, default 5), \`Base control:\` (\`auto\` default, or \`off\`), \`Base control budget:\` (seconds per run, default 90) and \`Star rating:\` (\`auto\` default, or \`off\`). Missing keys use the defaults.
-
-**Gate number X.** Take the first matching row; never substitute 0:
-
-| Step 7 result | Gate number | Print |
-|---|---|---|
-| Rating dispatch failed or timed out | skip the gate | ${degradedMessage(ctx, 'ratingUnavailable')} |
-| Zero paths, test-only diff, or \`coverage_pct\` null or unparseable | skip the gate | "Coverage gate: could not determine percentage — skipping." |
-| \`Star rating: off\` | \`coverage_pct\` | "Star rating off: gate uses coverage_pct; weak paths still listed." |
-| \`coverage_pct_value\` missing, not a number, or outside 0..100 | \`coverage_pct\` | ${degradedMessage(ctx, 'valueCoverageUnavailable')} |
-| \`coverage_pct_value\` > \`coverage_pct\` | \`coverage_pct\` (clamped) | ${degradedMessage(ctx, 'inconsistentCoverage')} |
-| Otherwise | \`coverage_pct_value\` | — |
-
-Y is \`coverage_pct\`; W is \`weak_gaps.length\`; N is \`gaps\`. Option A reads "A) Strengthen the existing ★ test for each weak path and generate tests for true gaps (up to {generation cap} per pass)"; once a pass added none it reads "A) List the remaining gaps as proposed tests in the PR body" and dispatches nothing.
-
-- **>= target:** Pass. "Coverage gate: PASS ({X}% value-weighted)." Continue; list weak paths in the PR body as proposed strengthening.
-- **>= minimum, < target:** Use AskUserQuestion:
-  - "Value-weighted coverage is {X}% ({Y}% including {W} weakly covered paths). {W} paths have only weak tests and {N} have none. Target is {target}%."
-  - RECOMMENDATION: Choose A because weakly covered and untested paths are where regressions slip through.
-  - Options:
-    A) (as above, recommended)
-    B) Ship anyway — I accept the coverage risk
-    C) These paths don't need tests — mark as intentionally uncovered. ${SWEEP_POINTER}
-  - If A and allowance remains: dispatch one generation pass with the weak paths and gaps, then re-evaluate here. Once a pass added none, offer only B/C or stop, plus A as the proposals list.
-  - If B: Continue. Include in PR body: "Coverage gate: {X}% — user accepted risk."
-  - If C: Continue. Include in PR body: "Coverage gate: {X}% — {N} paths intentionally uncovered."
-
-- **< minimum:** Use AskUserQuestion:
-  - "Value-weighted coverage is critically low ({X}%; {Y}% including {W} weakly covered paths). {N} of {M} code paths have no tests. Minimum threshold is {minimum}%."
-  - RECOMMENDATION: Choose A because less than {minimum}% means more behavior is unprotected than protected.
-  - Options:
-    A) (as above, recommended)
-    B) Override — ship with low coverage (I understand the risk)
-  - If A and allowance remains: dispatch one generation pass, then re-evaluate here. Once a pass added none, offer only B or stop, plus A as the proposals list.
-  - If B: Continue. Include in PR body: "Coverage gate: OVERRIDDEN at {X}%."
-
-**Spawned or non-interactive session** (the preamble echoed \`SESSION_KIND: spawned\` or \`headless\`): ask nothing. Take A restricted to true \`gaps\`, one pass after another while allowed; never edit tests for weak paths there. List weak paths in the PR body as proposed strengthening.
-
-**100% coverage:** "Coverage gate: PASS (100%)." Continue.`;
-
-    // ── Test plan artifact (ship mode) ──
-    sections.push(`
-${subheading} Test Plan Artifact
-
-After producing the coverage diagram, write a test plan artifact so \`/qa\` and \`/qa-only\` can consume it:
-
-\`\`\`bash
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "\${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
-RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || true)
-BRANCH_SOURCE="git-raw"; [ -n "$RAW_BRANCH" ] || { RAW_BRANCH="$BRANCH"; BRANCH_SOURCE="unverified"; }
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"
-USER=$(whoami)
-DATETIME=$(date +%Y%m%d-%H%M%S)
-echo "BRANCH_SLUG=$BRANCH RAW_BRANCH=$RAW_BRANCH BRANCH_SOURCE=$BRANCH_SOURCE"
-\`\`\`
-
-Write to \`<PROJECT_DIR>/{user}-{branch}-ship-test-plan-{datetime}.md\` (\`PROJECT_DIR\` and sanitized filename slug \`BRANCH\` printed above), setting \`Branch:\` to raw \`RAW_BRANCH\` (preserving slashes like \`feature/cart\`):
-
-\`\`\`markdown
-# Test Plan
-Generated by /gstack-ship on {date}
-Branch: {RAW_BRANCH}
-Branch-Source: {BRANCH_SOURCE}
-Repo: {owner/repo}
-
-## Affected Pages/Routes
-- {URL path} — {what to test and why}
-
-## Key Interactions to Verify
-- {interaction description} on {page}
-
-## Edge Cases
-- {edge case} on {page}
-
-## Critical Paths
-- {end-to-end flow that must work}
-\`\`\``);
-  }
-
-  return part === 'gate' ? gate : sections.join('\n');
-}
-
-export function generateTestCoverageAuditPlan(ctx: TemplateContext): string {
-  return generateTestCoverageAuditInner(ctx, 'plan');
-}
-
-export function generateTestCoverageAuditShip(ctx: TemplateContext): string {
-  return generateTestCoverageAuditInner(ctx, 'ship');
-}
-
-export function generateTestCoverageGateShip(ctx: TemplateContext): string {
-  return generateTestCoverageAuditInner(ctx, 'ship', 'gate');
+  return sections.join('\n');
 }

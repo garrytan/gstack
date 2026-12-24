@@ -171,7 +171,7 @@ If \`NEEDS_SETUP\`:
  * test/aside-driver.test.ts.
  */
 export function generateBrowseFallback(ctx: TemplateContext): string {
-  const qaCaller = ['qa', 'qa-only', 'review', 'ship'].includes(ctx.skillName);
+  const qaCaller = ['qa', 'qa-only', 'review'].includes(ctx.skillName);
   // Compact: the detection lines only. The one-time build (and bun install)
   // is ./setup's job — the full block lives in generateBrowseSetup for the
   // skills that render through $B directly.
