@@ -363,6 +363,10 @@ describe('GST-986 item 5: fix-check passes and their findings count from the led
     }
     const lost = count({ ...voices('open'), findings: [found(LOSS, 1, 'open'), found('?::', 2, 'open')] }, review(10, 1, []), review(20, 2, [answer(LOSS, { evidence: { ...evidence, verification_receipt: {} } }), answer('?::')]));
     expect(lost.open?.map((o: { id: string }) => o.id)).toEqual(expect.arrayContaining(['p1/outside-voice#1', 'p1/outside-voice#2']));
+    for (const more of [{ is_regression: true }, { action: 'open' }]) {
+      const reopened = count(voices('open'), fixed, review(20, 2, [answer(LOSS, { evidence, blocking: true, ...more })]));
+      expect([more, JSON.stringify(reopened.open)]).toEqual([more, expect.stringContaining(LOSS)]);
+    }
     const again = count(voices('open'), fixed, review(20, 2, [answer(LOSS), answer(ROWS)]), review(30, 3, [{ ...found(ROWS, 2, 'open') }]));
     expect(again).toMatchObject({ blocking_found: 2, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
     const lowered = count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, { severity: 'INFORMATIONAL', blocking: false })]));

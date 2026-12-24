@@ -663,7 +663,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       if (bareResolution?.kind === 'unbound') unbound.push(bareResolution.reason);
       const curFp = concreteFindingIdentity(f);
       // A reader's answer that an earlier finding is fixed is about that finding, never a new one, whichever reader of this run raised it.
-      const answers = typeof f.status === 'string' && f.status.trim().toLowerCase() === 'verified_closed';
+      const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: options?.outsideDiff });
+      const answers = typeof f.status === 'string' && f.status.trim().toLowerCase() === 'verified_closed' && !cs.isOpen && !cs.isReopened && !cs.isReg;
       const isSettled = ([, s]: [string, SeenFinding]) => s.disposed && s.action !== 'open';
       const answered = answers && !rawLedgerId && curFp && !curFp.startsWith('?:') ? [...seen].filter(([, s]) => !s.gate && s.fingerprint === curFp).sort((a, b) => Number(isSettled(a)) - Number(isSettled(b))) : [];
       // Two open findings can share a place. An answer that names neither settles neither.
@@ -679,7 +680,6 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         : answered[0]?.[0];
       const hasConcreteId = Boolean(resolvedLedgerId || curFp || same || unboundBareId);
       const baseAnon = findingIdentity(f);
-      const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: options?.outsideDiff });
       const verifiedGateClosed = cs.hasGate && rowGateDisposed(row, f);
       const csReopened = cs.isReopened || cs.isReg;
       const anonReopen = csReopened && (findingBlocks(f) || f.blocking !== false);

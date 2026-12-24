@@ -49,7 +49,7 @@ describe('a finding closed by its test', () => {
     const r = runBin(f.repo, 'gstack-approvals', ['fixed', '--finding', LOSS, '--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN], { GIT_DIR: path.join(f.repo.work, '.git'), GIT_WORK_TREE: f.repo.work });
     expect([r.status, r.err]).toEqual([0, '']);
     expect(fs.readFileSync(path.join(f.repo.work, 'test/rows.test.ts'), 'utf8')).toContain('// not committed');
-    expect(f.notes()).toMatchObject([{ finding: LOSS, head: f.head, by: 'a test', proof: { file: 'test/rows.test.ts', name: 'keeps every row', logged: 0, run: expect.any(String) } }]);
+    expect(f.notes()).toMatchObject([{ finding: LOSS, head: f.head, by: 'a test', proof: { file: 'test/rows.test.ts', logged: 0, run: expect.any(String) } }]);
     expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toContain(`"keeps every row" in test/rows.test.ts fails at ${f.before.slice(0, 12)} and passes here`);
     expect(f.repo.git('worktree', 'list').split('\n')).toHaveLength(2);
     expect(fs.readFileSync(path.join(f.repo.work, 'rows.ts'), 'utf8')).toContain('not committed');
@@ -118,6 +118,7 @@ describe('a finding closed by its test', () => {
     f.put('test/rows.test.ts', spec('test', 'expect(keep([1, 2])).toEqual([1, 2]);'));
     f.commit('a test whose name is a subcommand');
     expect(why(f.prove({ test: 'test/rows.test.ts::test', command: [...RUN, '-t', 'test'] }))).toBe('proven');
+    expect(why(f.prove({ test: 'test/rows.test.ts::test' }))).toBe('proven');
     f.put('test/fixtures/rows.json', '[1]');
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(existsSync(new URL("./fixtures/rows.json", import.meta.url))).toBe(true);', "import { existsSync } from 'node:fs';"));
     f.commit('a test that only needs its new fixture');
@@ -218,14 +219,30 @@ describe('a finding closed by its test', () => {
       expect(told.filter(l => /a\.ts|p1\/outside-voice|keeps every row|rows\.test/.test(l))).toEqual([]);
     }
     fs.writeFileSync(record, approvals);
+    const long = 'x'.repeat(600);
+    expect([close(long).status !== 0, close(long).err.includes('cap')]).toEqual([true, true]);
     listed(bare('c.ts', 'logic'));
     expect([close('p1/outside-voice#1').err, closed()]).toEqual(['', ['c.ts:1:logic', 'p1/outside-voice#1', LOSS]]);
     fs.appendFileSync(log, JSON.stringify({ skill: 'review', findings: [{ ...bare('c.ts', 'logic'), line: 5, ledger_id: 'p2/outside-voice#1' }] }) + '\n');
     expect(closed()).toEqual([LOSS]);
     fs.writeFileSync(record, approvals);
     listed(one!);
-    for (const later of [{ ...one, action: 'fixed' }, two]) fs.appendFileSync(log, JSON.stringify({ skill: 'review', findings: [later] }) + '\n');
+    for (const next of [{ ...one, action: 'fixed' }, two]) fs.appendFileSync(log, JSON.stringify({ skill: 'review', findings: [next] }) + '\n');
     expect([close('p1/red-team#2').err, closed()]).toEqual(['', [LOSS, 'rows.ts:9:logic']]);
+    const later = (more: object) => fs.appendFileSync(log, JSON.stringify({ skill: 'review', findings: [more] }) + '\n');
+    for (const more of [{ status: 'reopened', action: 'open' }, { action: 'open' }, { severity: 'CRITICAL', action: 'open', fingerprint: 'moved.ts:3:logic' }, { is_regression: true }]) {
+      fs.writeFileSync(record, approvals);
+      listed(one!);
+      expect([close('rows.ts:9:logic').err, closed()]).toEqual(['', [LOSS, 'rows.ts:9:logic']]);
+      later({ ledger_id: 'p1/red-team#1', ...more });
+      expect([more, closed()]).toEqual([more, [LOSS]]);
+    }
+    for (const more of [{ status: 'reopened', action: 'open' }, { status: 'reopened', action: 'open', fingerprint: 'rows.ts:9:logic' }, { action: 'open', fingerprint: 'rows.ts:9:logic' }, { is_regression: true }]) {
+      listed(one!, two!);
+      later({ ...two, action: 'fixed' });
+      later({ ledger_id: 'p1/red-team#2', ...more });
+      expect([more, close('p1/red-team#1').err]).toEqual([more, expect.stringContaining('--finding p1/red-team#1,p1/red-team#2')]);
+    }
     fs.writeFileSync(record, approvals);
     listed(one!, { ...one, fingerprint: 'other.ts:2:security' });
     expect(close('p1/red-team#1').err).toContain('--finding rows.ts:9:logic or other.ts:2:security');

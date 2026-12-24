@@ -72,7 +72,7 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
   if (!marked) return no(`${file} has no test "${name}" that runs, or holds that name more than once; give the name as it stands in that file, and let it stand there only once`);
   // Only what names the test changes: the last argument that is just the name, or the name inside a longer one, but not a program, subcommand or option.
   const named = o.command.lastIndexOf(own), command = o.command.map((arg, i) => {
-    if (i === 0 || (arg === own && i !== named)) return arg;
+    if (i === 0 || (arg === own && (i === 1 || i !== named))) return arg;
     const option = /^-[^=]*(?:=|$)/.exec(arg)?.[0] ?? '';
     return option + arg.slice(option.length).split(file).map(part => part.replaceAll(own, () => mark)).join(file);
   }), plain = (l: string) => l.replaceAll(mark, () => own);

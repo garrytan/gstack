@@ -202,14 +202,15 @@ async function main(argv: string[]): Promise<number> {
       if (apart) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: `${finding} ${apart.length ? `doesn't name one finding; run fixed once for each, with --finding ${apart.join(' or ')}` : 'shares its ID with another finding, so a proof would close both; have someone else confirm the fix'}` });
       if (prints.some(p => p.startsWith('edit:'))) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a test closes a finding; it cannot rule on an edit' });
       if (missing.length) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: `a proof closes every open finding that goes by the same fingerprint or place, so name a test that covers them all, with --finding ${closes.join(',')}` });
-      const { proveFix } = await import('../lib/fix-proof');
+      const { proveFix } = await import('../lib/fix-proof'), run = randomUUID().slice(0, 8), [file = '', ...name] = flags['--test'].split('::');
+      const rowsFor = (head: string, before: string, failure: string) => prints.map(print => buildRow({ ...ruledNoteRow(print, head, `fixed: "${name.join('::').trim()}" in ${file} fails at ${before.slice(0, 12)} and passes here${closes.length > 1 ? ` (${closes.join(', ')})` : ''}`), words: `At ${before.slice(0, 12)}: ${failure}`, by: BY_TEST, source: proofSource(file, logged, run, secure) }, loc.branch));
+      // What can't be recorded is refused before the test runs, which can take long.
+      const unfit = rowsFor('0'.repeat(40), '0'.repeat(40), 'failed').find(r => 'code' in r);
+      if (unfit && 'code' in unfit) return fail(cmd, unfit);
       const res = proveFix(process.cwd(), { before: flags['--before'], test: flags['--test'], command });
       if (!res.ok) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: res.why });
-      const { proof } = res, run = randomUUID().slice(0, 8), short = proof.before.slice(0, 12);
-      const reason = `fixed: "${proof.name}" in ${proof.file} fails at ${short} and passes here${closes.length > 1 ? ` (${closes.join(', ')})` : ''}`;
       rows = [];
-      for (const print of prints) {
-        const built = buildRow({ ...ruledNoteRow(print, proof.head, reason), words: `At ${short}: ${res.failure}`, by: BY_TEST, source: proofSource(proof.file, proof.name, logged, run, secure) }, loc.branch);
+      for (const built of rowsFor(res.proof.head, res.proof.before, res.failure)) {
         if ('code' in built) return fail(cmd, built);
         rows.push(built);
       }

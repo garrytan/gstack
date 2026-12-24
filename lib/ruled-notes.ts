@@ -19,7 +19,7 @@ import { openRun, readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
 import { sanitizeSlug } from './bin-context';
 
-export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true; /** A test's note about a security finding, whatever name it goes by. */ security?: true; proof?: { file: string; name: string; logged?: number; run?: string } }
+export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true; /** A test's note about a security finding, whatever name it goes by. */ security?: true; proof?: { file: string; logged: number; run: string } }
 
 const SCOPE = /^ruled_note (\S+) ([0-9a-f]{40})$/;
 const ASK = /^ruled_note (\S+) at ([0-9a-f]{40}): (\S(?:.*\S)?)$/;
@@ -85,11 +85,11 @@ export const ruledNoteSource = (o: { ownerRef?: string; notSecurity?: boolean })
 
 /** Who a ruling a test made names, where a person's names the person. */
 export const BY_TEST = 'a test';
-/** The source of a ruling a test made (lib/fix-proof.ts): the test's file and name, how many lines the review log had when it ran, an id its rows share, and whether the finding is about security. */
-export const proofSource = (file: string, name: string, logged: number, run: string, secure = false) => `test:${encodeURIComponent(file)}::${encodeURIComponent(name)}@${logged} run:${run}${secure ? ' security' : ''}`;
+/** The source of a ruling a test made (lib/fix-proof.ts): the test's file, how many lines the review log had when it ran, an id its rows share, and whether the finding is about security. */
+export const proofSource = (file: string, logged: number, run: string, secure = false) => `test:${encodeURIComponent(file)}@${logged} run:${run}${secure ? ' security' : ''}`;
 const proofOf = (source: readonly string[]): RuledNote['proof'] => {
-  const m = source.map(t => /^test:([^:]*)::([^:@]*)(?:@(\d+))?$/.exec(t)).find(Boolean), run = source.find(t => t.startsWith('run:'))?.slice(4);
-  try { return m ? { file: decodeURIComponent(m[1]!), name: decodeURIComponent(m[2]!), ...(m[3] ? { logged: Number(m[3]) } : {}), ...(run ? { run } : {}) } : undefined; } catch { return undefined; }
+  const m = /^test:([^:@]*)@(\d+) run:(\w+)/.exec(source.join(' '));
+  try { return m ? { file: decodeURIComponent(m[1]!), logged: Number(m[2]), run: m[3]! } : undefined; } catch { return undefined; }
 };
 /** How runners join a suite's name and a test's. */
 export const NESTED = / [>›] /;
@@ -186,7 +186,11 @@ function branchRows(loc: StoreLocation, env: Env, cwd: string, lines = reviewLog
 /** What says two findings are the same one: their fingerprint, or their place in the code and category. One with no place (`?::`) is like no other. */
 const sameAs = (f: Record<string, any>) => [f.fingerprint, findingId({ ...f, fingerprint: undefined, id: undefined, ledger_id: undefined })].filter((n): n is string => typeof n === 'string' && !!n.trim() && !n.trim().startsWith('?:')).map(n => n.trim());
 /** Every name a check may know a finding by. */
-const namesOf = (f: Record<string, any>) => [...sameAs(f), ...[f.id, f.ledger_id].filter(id => typeof id === 'string' && id.trim()).map(id => id.trim())];
+const namesOf = (f: Record<string, any>) => [...sameAs(f), ...idsOf(f)];
+const idsOf = (f: Record<string, any>) => [f.id, f.ledger_id].filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim());
+const reopens = (f: Record<string, any>) => { const s = classifyFindingState(f, { mode: 'disposition' }); return s.isReopened || s.isReg; };
+/** Whether a row says a serious finding is open. A row that reopens one, or gives no severity, says so too. */
+const saysOpen = (f: Record<string, any>) => (findingBlocks(f) || reopens(f) || (f.severity === undefined && f.blocking !== false)) && classifyFindingState(f, { mode: 'disposition' }).isOpen;
 /**
  * What a proof of `asked` (one name, or several of one finding after commas) closes: every open finding with its fingerprint or place, and the
  * `prints` other checks know those by. Each has to be asked for (`missing` holds the others), since one test then covers them all. `apart` holds
@@ -196,12 +200,14 @@ const namesOf = (f: Record<string, any>) => [...sameAs(f), ...[f.id, f.ledger_id
 export function provenAs(loc: StoreLocation, asked: string, env: Env = process.env, cwd = process.cwd()): { prints: string[]; closes: string[]; missing: string[]; logged: number; secure: boolean; apart?: string[] } {
   const lines = reviewLogLines(loc, env), none = { prints: [], closes: [], missing: [], logged: lines.length, secure: false };
   const all = branchRows(loc, env, cwd, lines).flatMap(r => r.findings), has = (names: string[], n: string) => fingerprintAliases(n).some(a => names.includes(a));
-  const idOf = (f: Record<string, any>) => String(f.ledger_id ?? f.id ?? findingId(f)), isOpen = (f: Record<string, any>) => findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen;
+  const idOf = (f: Record<string, any>) => String(f.ledger_id ?? f.id ?? findingId(f)), closed = (f: Record<string, any>) => classifyFindingState(f, { mode: 'disposition' }).isClosed;
   const named = all.some(f => has(namesOf(f), asked)) ? [asked] : asked.split(',');
   const found = named.map(n => { const same = all.filter(f => has(sameAs(f), n)); return same.length ? same : all.filter(f => namesOf(f).includes(n)); }), group = new Set(found[0]!.slice(0, 1));
-  for (const f of group) for (const g of all) if (sameAs(g).some(n => has(sameAs(f), n))) group.add(g);
+  // A row that only has an ID, or reopens a finding, can stand for one of these without repeating its place.
+  const joins = (f: Record<string, any>, g: Record<string, any>) => sameAs(g).some(n => has(sameAs(f), n)) || (saysOpen(g) && (!sameAs(g).length || reopens(g)) && idsOf(g).some(id => idsOf(f).includes(id)));
+  for (const f of group) for (const g of all) if (joins(f, g)) group.add(g);
   if (found.flat().some(f => !group.has(f)) || (named.length > 1 && found.some(l => !l.length))) return { ...none, apart: [...new Set([...found.flat().map(f => sameAs(f)[0] ?? findingId(f)), ...named.filter((n, i) => n && !found[i]!.length)])] };
-  const open = [...group].filter(f => isOpen(f) && !all.slice(all.indexOf(f) + 1).some(g => idOf(g) === idOf(f) && group.has(g) && !isOpen(g)));
+  const open = [...group].filter(f => saysOpen(f) && !all.slice(all.indexOf(f) + 1).some(g => idOf(g) === idOf(f) && group.has(g) && closed(g)));
   const closes = [...new Set(open.map(idOf))], one = closes.length === 1 && open.some(f => named.some(n => has(namesOf(f), n)));
   const prints = [...(open.length ? open : group)].flatMap(f => [findingId(f), ...sameAs(f).slice(0, 1)]).filter(Boolean);
   if (all.some(f => !group.has(f) && prints.some(p => has(namesOf(f), p)))) return { ...none, apart: [] };
@@ -220,9 +226,9 @@ export function rulingsAt(loc: StoreLocation, env: Env = process.env, cwd = proc
   if (!notes.some(n => n.proof)) return notes;
   const rows = branchRows(loc, env, cwd);
   const raised = (n: RuledNote) => {
-    const keys = fingerprintAliases(n.finding).map(placeKey);
-    return rows.some(r => (r.line >= (n.proof?.logged ?? Infinity) || r.at > Date.parse(n.at) || (Number.isNaN(r.at) && n.proof?.logged === undefined)) && (r.failed || r.findings.some(f =>
-      namesOf(f).some(id => keys.includes(placeKey(id))) && (findingBlocks(f) || isReopenedFinding(f) || (f.severity === undefined && f.blocking !== false)) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
+    const place = fingerprintAliases(n.finding).map(placeKey), of = (f: Record<string, any>) => namesOf(f).map(placeKey);
+    const keys = [...place, ...rows.filter(r => r.line < n.proof!.logged).flatMap(r => r.findings).filter(f => of(f).some(k => place.includes(k))).flatMap(idsOf)];
+    return rows.some(r => (r.line >= n.proof!.logged || r.at > Date.parse(n.at)) && (r.failed || r.findings.some(f => saysOpen(f) && of(f).some(k => keys.includes(k)))));
   };
   // One proof can stand under several names, and ends under all of them at once.
   const run = (n: RuledNote) => JSON.stringify([n.head, n.proof]), ended = new Set(notes.filter(n => n.proof && raised(n)).map(run));
