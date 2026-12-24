@@ -83,6 +83,7 @@ case "$cmd" in
       'JSON.stringify(window.__gstackErrs || [])') echo "\${FAKE_PAGE_ERRS:-[]}" ;;
       '(() => { try { return !!('*) echo true ;;
       '(() => { window.__gstackErrs'*) echo undefined ;;
+      *'return document.scrollingElement.scrollHeight;'*) echo "$FAKE_PAGE_HEIGHT" ;;
       *)
         shift 2
         out=""
@@ -605,4 +606,55 @@ describe('gstack-render CLI: neither browser available', () => {
     const rv = spawnSync(BUN, [path.join(stage, 'bin/gstack-render.ts'), html, '--verify', '--eval', '1'], { encoding: 'utf8', env, timeout: TEST_TIMEOUT });
     expect(rv.status).toBe(2);
   }, TEST_TIMEOUT);
+});
+
+// ─── --screens ───────────────────────────────────────────────────────────────
+
+describe.skipIf(isWin)('gstack-render CLI: --screens', () => {
+  let f: Fixture;
+  beforeAll(() => { f = makeFixture(); });
+  afterAll(() => { fs.rmSync(f.dir, { recursive: true, force: true }); });
+
+  const shoot = async (input: string, height: string) => {
+    const r = await runCliAsync(f, [input, '--screens'], { env: { FAKE_PAGE_HEIGHT: height, TMPDIR: f.dir } });
+    const files = r.stdoutLines.filter((l) => l.startsWith('OK ')).map((l) => l.slice(3));
+    const log = argvLog(f);
+    return { r, files, log, stops: log.flatMap((l) => l.match(/scrollTo\(\{ top: (\d+),/)?.[1] ?? []).map(Number) };
+  };
+
+  test('a page of 2,000 pixels becomes one viewport picture per screen, in a new folder', async () => {
+    const { r, files, log, stops } = await shoot(f.html, '2000');
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(r.stdoutLines[0]).toBe('ENGINE=browse');
+    expect(files.map((p) => path.basename(p))).toEqual(['phone-1.png', 'phone-2.png', 'phone-3.png', 'desktop-1.png', 'desktop-2.png', 'desktop-3.png']);
+    expect(new Set(files.map((p) => path.dirname(p))).size).toBe(1);
+    expect(path.dirname(files[0]!)).not.toBe(path.dirname(f.html));
+    for (const p of files) expect(fs.existsSync(p)).toBe(true);
+    expect(stops).toEqual([0, 724, 1156, 0, 780, 1100]);
+    const shots = log.filter((l) => l.startsWith('screenshot '));
+    expect(shots).toHaveLength(6);
+    for (const l of shots) expect(l).toContain('--viewport');
+    expect(log).toContain('viewport 390x844 --tab-id 7');
+    expect(log).toContain('viewport 1440x900 --tab-id 7');
+  }, BATCH_TIMEOUT);
+
+  test('an http address is opened as it is, and a second run gets its own folder', async () => {
+    const one = await shoot('http://localhost:5173/borrow?x=1', '500');
+    const two = await shoot('http://localhost:5173/borrow?x=1', '500');
+    expect(one.log).toContain('goto http://localhost:5173/borrow?x=1 --tab-id 7');
+    expect(one.files.map((p) => path.basename(p))).toEqual(['phone-1.png', 'desktop-1.png']);
+    expect(path.dirname(one.files[0]!)).not.toBe(path.dirname(two.files[0]!));
+  }, BATCH_TIMEOUT);
+
+  test('a height it cannot read is an error, and other steps are refused', async () => {
+    const { r, files } = await shoot(f.html, 'undefined');
+    expect(r.status).toBe(1);
+    expect(files).toEqual([]);
+    expect(r.stderr).toContain('ERROR: could not measure the page height');
+    const both = runCli(f, [f.html, '--screens', '--screenshot', 'shot.png']);
+    expect(both.status).toBe(1);
+    expect(both.stderr).toContain('--screens is used on its own');
+    expect(argvLog(f)).toEqual([]);
+  }, BATCH_TIMEOUT);
 });

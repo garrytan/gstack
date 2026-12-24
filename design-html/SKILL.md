@@ -25,7 +25,8 @@ allowed-tools:
 **Run this first.** It prints the folder with this project's designs and plans, and an id for this run that line 9 needs:
 
 ```bash
-echo "$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT)/projects/$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG)"; echo "$$-$(date +%s)"
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+echo "$GSTACK_STATE_ROOT/projects/$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG)"; echo "$$-$(date +%s)"
 ```
 
 1. **Find what the page must match:** a mockup, a `DESIGN.md`, the project's own styles. In the folder you just printed, `designs/*/approved.json` names approved pictures and their sections, and `ceo-plans/` holds plans; use only this screen's. Open images and look at them. The mockup wins over your taste: copy its layout, type sizes, colors, spacing and exact words.
@@ -42,21 +43,15 @@ echo "$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT)/projec
 
 7. **Fit where it will live.** In a project with a framework, write a component for it. Otherwise write one HTML file that needs no build step.
 
-8. **Look at it.** Take screenshots at 390 and 1440 pixels wide. With no browser of your own, use gstack's:
+8. **Look at it.** Take screenshots at 390 and 1440 pixels wide. With no browser of your own, use gstack's. It takes the HTML file, or the address of the running project, and saves one picture per screen in a temporary folder:
 
    ```bash
-   T=$(mktemp -d) && bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts <page.html> --screenshot "$T/phone.png" --width 390 --screenshot "$T/desktop.png" --width 1440 && echo "$T"
-   ```
-
-   For a component, run the project and use its address instead:
-
-   ```bash
-   T=$(mktemp -d) && B=~/.claude/skills/gstack/bin/../browse/dist/browse && "$B" goto <address> && "$B" responsive "$T/page" && echo "$T"
+   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts <page.html or address> --screens
    ```
 
    Open each picture, next to the mockup if there is one. Fix text that is cut off, overlapping or hard to read, a first screen that doesn't say what this is, and anything unfinished. Look again after a fix, until nothing is left.
 
-9. **Record the run,** also when you stop early: `error` or `abort` instead of `success`, `yes` if you used gstack's browser. The time is the part of the run id after the dash. Nothing is sent unless the user turned telemetry on.
+9. **Record the run,** also when you stop early: `error` or `abort` instead of `success`, `yes` if you used gstack's browser. The time is the part of the run id after the dash. It sends no usage data unless the user turned telemetry on.
 
    ```bash
    ~/.claude/skills/gstack/bin/gstack-skill-end --skill design-html --outcome success --session-id <run id> --tel-start <time> --used-browse no --model-family <your model>

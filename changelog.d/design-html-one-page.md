@@ -4,3 +4,5 @@
 
 ### Fixed
 - `/design-html` asks before it replaces a file it didn't make, a page from an earlier run included, and saves beside it when nobody can answer. Before, a second page on the same day could replace the first one, and adding the text layout script could replace a file named `t` in the current folder.
+- Screenshots of a long page are readable. `/design-html` now takes one full-width picture per screen; a single tall picture was shrunk until the text couldn't be read. Other tools can do the same with `gstack-render <file or address> --screens`.
+- With usage reporting turned on, runs in Codex are counted. Codex stopped the report before it was written when it was the last thing a skill did, so many of its runs, from any skill, were missing.
