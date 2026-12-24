@@ -1747,10 +1747,13 @@ repository's `.gstack/ship-policy.json` before landing such a key.
 ### `PREGATE_SECRETS`
 
 **Meaning.** `gstack-redact` found a HIGH finding, or a MEDIUM finding in the
-`secret` category, in the lines this branch adds.
+`secret` category, in the lines this branch adds, or in a commit that isn't on
+origin yet. The row names the commit and the file; a commit is named even when
+a later one deleted the key, because the push publishes both.
 
-**Fix.** Rotate the credential, remove it from the added lines (history
-included), rerun. Not downgradable. A benign finding (a dummy token, a run id
+**Fix.** Take the credential out of every commit the row names: the row gives
+the git command. A new commit that deletes it is not enough. Rotate it if any
+of those commits was ever pushed. Then rerun. Not downgradable. A benign finding (a dummy token, a run id
 read as a phone number, a vendor's public key) is named in the policy's
 `allowlist` by finding id or non-secret category with a path glob or an
 anchored pattern and a reason ([docs/pregate.md](../../docs/pregate.md#allowlist));

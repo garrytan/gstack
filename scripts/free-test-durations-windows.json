@@ -932,7 +932,6 @@
     "test/strict-output-settlement.test.ts": 6023,
     "test/strict-output.test.ts": 40,
     "test/sync-gbrain-readiness-fixture.test.ts": 424,
-    "test/takes-fence-fallback.test.ts": 42,
     "test/task-class-routing-policy.test.ts": 94,
     "test/tasks-section-jq.test.ts": 165,
     "test/team-init-hook-shell-neutral.test.ts": 1468,

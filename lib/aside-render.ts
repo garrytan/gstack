@@ -381,7 +381,7 @@ export async function renderWithAside(spec: RenderSpec): Promise<RenderResult> {
 type PageTarget = { kind: 'url'; url: string } | { kind: 'file'; root: string; rel: string } | { kind: 'error'; error: string };
 
 function pageTarget(spec: RenderSpec): PageTarget {
-  if (/^https?:\/\//.test(spec.file)) return { kind: 'url', url: spec.file };
+  if (/^https?:\/\//i.test(spec.file)) return { kind: 'url', url: spec.file };
   const file = path.resolve(spec.file);
   if (!fs.existsSync(file)) return { kind: 'error', error: `HTML file not found: ${file}` };
   const root = path.resolve(spec.serveRoot ?? path.dirname(file));

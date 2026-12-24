@@ -5,7 +5,8 @@
  *   gstack/user-profile, gstack/product, gstack/goal, gstack/developer-persona,
  *   gstack/brand, gstack/competitive-intel, gstack/skill-run
  *
- * Plus the typed take kind gstack writes for Phase 2 calibration:
+ * Plus the take kind the removed calibration write-back wrote. It stays declared
+ * so pages already in a brain keep their type and are never archived:
  *   gstack/take (kind=bet, holder=<user>, with expected_resolution_date)
  *
  * Exports JSON consumed by `mcp__gbrain__schema_apply_mutations` at first
@@ -200,8 +201,8 @@ const SKILL_RUN: SchemaTypeDefinition = {
 const TAKE: SchemaTypeDefinition = {
   type: 'gstack/take',
   description:
-    'Typed predictions (kind=bet) written by planning skills (Phase 2 / E5). ' +
-    'Resolved bets feed the user-profile calibration. Never auto-archived.',
+    'Typed predictions (kind=bet) from the removed calibration write-back. ' +
+    'No skill writes new ones; existing pages are never auto-archived.',
   retention: 'never-archive',
   fields: [
     { name: 'type', type: 'string', required: true, description: 'gstack/take' },
@@ -209,7 +210,7 @@ const TAKE: SchemaTypeDefinition = {
     { name: 'kind', type: 'enum', required: true, values: ['bet', 'hunch', 'fact', 'event'], description: 'Take kind' },
     { name: 'holder', type: 'string', required: true, description: 'User identity (whoami / user-slug)' },
     { name: 'claim', type: 'string', required: true, description: 'The prediction text' },
-    { name: 'weight', type: 'number', required: false, description: '0-1 confidence (per-skill from SKILL_CALIBRATION_WEIGHTS)' },
+    { name: 'weight', type: 'number', required: false, description: '0-1 confidence' },
     { name: 'since_date', type: 'date', required: false, description: 'When the take was written' },
     { name: 'expected_resolution', type: 'date', required: false, description: 'Target resolution date' },
     { name: 'resolved_at', type: 'date', required: false, description: 'When marked resolved' },

@@ -228,16 +228,18 @@ const SCREEN_OVERLAP = 120;
 /** Scroll the page through both sizes and keep one viewport picture per stop. */
 async function renderScreens(): Promise<number> {
   const failed = (r: { engine?: string; error?: string; stdout: string }): number => {
-    console.log(`ENGINE=${r.engine ?? engine.engine}`);
+    const after = r.engine ? null : pickEngine();
+    console.log(after && !after.engine ? after.probe.reason : `ENGINE=${r.engine ?? engine.engine}`);
     console.error(`ERROR: ${r.error}`);
     if (!quiet) console.error(r.stdout.trim().split('\n').slice(-12).join('\n'));
     return 1;
   };
+  const pageHeight = '(document.scrollingElement ?? document.documentElement).scrollHeight';
   const at = (top: string, value: string) => `(async () => { await document.fonts.ready; window.scrollTo({ top: ${top}, behavior: 'instant' }); await new Promise((r) => setTimeout(r, 400)); return ${value}; })()`;
-  const measured = await render({ ...spec, steps: SCREENS.map(({ width, height }) => ({ kind: 'eval', width, height, expression: at('document.scrollingElement.scrollHeight', 'document.scrollingElement.scrollHeight') })) });
+  const measured = await render({ ...spec, steps: SCREENS.map(({ width, height }) => ({ kind: 'eval', width, height, expression: at(pageHeight, pageHeight) })) });
   if (!measured.ok) return failed(measured);
   const heights = SCREENS.map((_, s) => Number(measured.evals[s]));
-  if (heights.some((h) => !(h > 0))) return failed({ ...measured, error: 'could not measure the page height' });
+  if (heights.some((h) => !(Number.isFinite(h) && h > 0))) return failed({ ...measured, error: 'could not measure the page height' });
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-screens-'));
   const steps: RenderStep[] = SCREENS.flatMap(({ name, width, height }, s) => {
@@ -249,7 +251,10 @@ async function renderScreens(): Promise<number> {
     ]).flat();
   });
   const result = await render({ ...spec, steps });
-  if (!result.ok) return failed(result);
+  if (!result.ok) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    return failed(result);
+  }
   console.log(`ENGINE=${result.engine}`);
   for (const out of result.outputs) console.log(`OK ${out}`);
   const errs = result.stdout.match(/^PAGE_ERRORS=(.+)$/m)?.[1];

@@ -1285,7 +1285,7 @@ must pass steps 1–4 again.
 5. **Choose navigation.** Use Next Steps — Review Chaining; when it asks a question, wait for its answer.
    A substantive change follows
    **Recovery routing → Late change or missing work** before navigation resumes.
-6. **Finish.** Run Learning hooks, including gated Brain Calibration Write-Back;
+6. **Finish.** Run Learning hooks,
    then complete Section self-check and this section's read-only EXIT PLAN MODE GATE in
    every host mode below. Only after both pass, run success telemetry and cache refresh below;
    call ExitPlanMode only in host plan mode.
@@ -1661,36 +1661,6 @@ staleness detection: if those files are later deleted, the learning can be flagg
 already knows. A good test: would this insight save time in a future session? If yes, log it.
 
 
-
-**Calibration gate status:** No supported preamble/config produces `BRAIN_CALIBRATION_WRITEBACK`. Skip unless that source explicitly enables it. Personal trust/MCP availability cannot enable it; never set it yourself.
-
-## Brain Calibration Write-Back (gated)
-
-`BRAIN_CALIBRATION_WRITEBACK` is a reserved default-off gate; this runtime does not set it. Skip this section and continue the finish sequence. Do not enable it or infer permission from brain availability. The contract below is retained for future gated integration, not an instruction to write now.
-
-Skip unless `BRAIN_CALIBRATION_WRITEBACK` is set and the preamble/brain-health
-output or gstack config shows `brain_trust_policy@<endpoint-hash>=personal`.
-If unknown, skip. If both gates pass, record one durable
-typed prediction with `mcp__gbrain__takes_add`; if unavailable, use
-`mcp__gbrain__put_page` with a gstack:takes fence block.
-
-Take frontmatter:
-```yaml
-kind: bet
-holder: <user identity from whoami>
-claim: <one-line prediction the skill is making>
-weight: 0.7
-since_date: <today's date>
-expected_resolution: <date in 1-3 months depending on skill>
-source_skill: plan-eng-review
-```
-
-After write, invalidate affected digests:
-
-```bash
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
-  # (no per-skill invalidation targets configured)
-```
 
 ---
 

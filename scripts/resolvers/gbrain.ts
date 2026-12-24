@@ -6,12 +6,12 @@
  *
  * These resolvers are suppressed on hosts that don't support brain features
  * (via suppressedResolvers in each host config). For those hosts,
- * {{GBRAIN_CONTEXT_LOAD}}, {{GBRAIN_SAVE_RESULTS}}, {{BRAIN_PREFLIGHT}},
- * {{BRAIN_CACHE_REFRESH}}, and {{BRAIN_WRITE_BACK}} all resolve to empty string.
+ * {{GBRAIN_CONTEXT_LOAD}}, {{GBRAIN_SAVE_RESULTS}}, {{BRAIN_PREFLIGHT}}
+ * and {{BRAIN_CACHE_REFRESH}} all resolve to empty string.
  *
  * Compatible with GBrain >= v0.10.0 (search CLI, doctor --fast --json, entity enrichment).
  *
- * Brain-aware planning (T4 / v1.48 plan): adds three new resolvers powered by
+ * Brain-aware planning (T4 / v1.48 plan): adds two resolvers powered by
  * the bin/gstack-brain-cache CLI and scripts/brain-cache-spec.ts. The new
  * resolvers fire only for the 5 planning skills registered in
  * SKILL_DIGEST_SUBSETS (office-hours, plan-ceo-review, plan-eng-review,
@@ -20,10 +20,8 @@
 import type { TemplateContext } from './types';
 import {
   SKILL_DIGEST_SUBSETS,
-  SKILL_CALIBRATION_WEIGHTS,
   BRAIN_CACHE_ENTITIES,
   getSkillSubset,
-  getInvalidationTargets,
 } from '../brain-cache-spec';
 
 // Per-skill slug + title + tag metadata for SAVE_RESULTS. The full save
@@ -204,52 +202,4 @@ SLUG=$(${binDir}/gstack-slug --get SLUG 2>/dev/null) || true
 (${binDir}/gstack-brain-cache refresh --project "$SLUG" 2>/dev/null &) || true
 \`\`\`
 `;
-}
-
-/**
- * Renders the calibration write-back block. ONLY emits when the skill makes
- * typed decisions worth a kind=bet take AND the brain trust policy is
- * personal. Phase 2 / E5 cross-skill calibration.
- *
- * Gated behind BRAIN_CALIBRATION_WRITEBACK feature flag in the resolver
- * output — the flag stays false until upstream gbrain ships takes_add MCP
- * op (T8). When the flag flips, the existing skill templates pick up the
- * write-back behavior without any template changes.
- */
-export function generateBrainWriteBack(ctx: TemplateContext): string {
-  if (!isPreflightSkill(ctx.skillName)) return '';
-  const weight = SKILL_CALIBRATION_WEIGHTS[ctx.skillName];
-  if (weight == null) return '';
-  // List the cache digests this skill's writes should invalidate. Multiple
-  // skills write to multiple entities; the invalidation map captures this.
-  const invalidatesEntities = getInvalidationTargets(`/${ctx.skillName}`);
-  const invalidateBash = invalidatesEntities
-    .map((e) => `  ${ctx.paths.binDir}/gstack-brain-cache invalidate ${e} --project "$SLUG" 2>/dev/null || true`)
-    .join('\n');
-
-  return `## Brain Calibration Write-Back (gated)
-
-${ctx.skillName === 'plan-eng-review' ? '`BRAIN_CALIBRATION_WRITEBACK` is a reserved default-off gate; this runtime does not set it. Skip this section and continue the finish sequence. Do not enable it or infer permission from brain availability. The contract below is retained for future gated integration, not an instruction to write now.\n\n' : ''}Skip unless \`BRAIN_CALIBRATION_WRITEBACK\` is set and the preamble/brain-health
-output or gstack config shows \`brain_trust_policy@<endpoint-hash>=personal\`.
-If unknown, skip. If both gates pass, record one durable
-typed prediction with \`mcp__gbrain__takes_add\`; if unavailable, use
-\`mcp__gbrain__put_page\` with a gstack:takes fence block.
-
-Take frontmatter:
-\`\`\`yaml
-kind: bet
-holder: <user identity from whoami>
-claim: <one-line prediction the skill is making>
-weight: ${weight}
-since_date: <today's date>
-expected_resolution: <date in 1-3 months depending on skill>
-source_skill: ${ctx.skillName}
-\`\`\`
-
-After write, invalidate affected digests:
-
-\`\`\`bash
-SLUG=$(${ctx.paths.binDir}/gstack-slug --get SLUG 2>/dev/null) || true
-${invalidateBash || '  # (no per-skill invalidation targets configured)'}
-\`\`\``;
 }

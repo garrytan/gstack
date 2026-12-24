@@ -733,6 +733,17 @@ EOI
   fi
 fi
 
+# The gbrain calibration write-back was removed. Said once to whoever left it switched on.
+for _CAL_WB in "${BRAIN_CALIBRATION_WRITEBACK:-}" "${_gstack_cfg_b_brain_calibration_writeback:-}"; do
+  case "${_CAL_WB%%[[:space:]]*}" in ''|0|[Ff][Aa][Ll][Ss][Ee]|[Oo][Ff][Ff]|[Nn][Oo]) continue ;; esac
+  [ ! -f "$_GH/.calibration-writeback-removed-notice" ] || break
+  _emit_block calibration-writeback-removed <<EOI
+Say once as a heads-up (then continue): gstack no longer saves predictions to gbrain by itself, so your \`BRAIN_CALIBRATION_WRITEBACK\` setting does nothing and you can delete it. Your plans and reviews still go to gbrain as before. To save a prediction, ask for it and it goes in as a normal page.
+EOI
+  touch "$_GH/.calibration-writeback-removed-notice" 2>/dev/null || true
+  break
+done
+
 # Vendoring deprecation (interactive; slug-scoped marker).
 if [ "$_VENDORED" = "yes" ] && [ ! -f "$_GH/.vendoring-warned-${SLUG:-unknown}" ]; then
   _emit_block vendoring-deprecation <<EOI

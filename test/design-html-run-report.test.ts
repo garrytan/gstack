@@ -15,7 +15,7 @@ const SKILL = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8
 const COUNTED = fs.readFileSync(path.join(ROOT, 'supabase', 'migrations', '009_next_telemetry_fields.sql'), 'utf-8')
   .match(/event_type = 'skill_run' AND session_id ~ '([^']+)'/)![1]!;
 
-function report(telemetry: 'community' | 'off'): any[] {
+async function report(telemetry: 'community' | 'off'): Promise<any[]> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-design-html-report-'));
   try {
     const sent = path.join(tmp, 'sent');
@@ -33,7 +33,7 @@ done
 printf 200
 `, { mode: 0o755 });
     const sh = (command: string) => {
-      const run = Bun.spawnSync(['bash', '-c', `{ ${command.trim()}\n} | cat`], {
+      const run = Bun.spawnSync(['bash', '-c', command], {
         cwd: tmp, timeout: 30_000,
         env: {
           PATH: `${path.join(tmp, 'bin')}:${process.env.PATH}`, HOME: tmp, GSTACK_HOME: tmp, SENT: sent, CLAUDECODE: '1',
@@ -53,15 +53,17 @@ printf 200
     expect(path.basename(folder)).not.toBe('projects');
     sh(last.replace('~/.claude/skills/gstack/bin', path.join(ROOT, 'bin')).replace('<run id>', id)
       .replace('<time>', id.split('-')[1]!).replace('<your model>', 'claude-opus-5-6'));
+    const waits = telemetry === 'off' ? 15 : 100;
+    for (let n = 0; n < waits && !fs.existsSync(sent); n++) await Bun.sleep(100);
     return fs.existsSync(sent) ? fs.readFileSync(sent, 'utf-8').split('\n').filter(Boolean).flatMap((body) => JSON.parse(body)) : [];
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
 describe.skipIf(process.platform === 'win32')('/design-html run report', () => {
-  test('with telemetry on, one finished run is sent in the shape the server counts', () => {
-    const rows = report('community').filter((row) => row.event_type === 'skill_run');
+  test('with telemetry on, one finished run is sent in the shape the server counts', async () => {
+    const rows = (await report('community')).filter((row) => row.event_type === 'skill_run');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ skill: 'design-html', outcome: 'success', exit_reason: 'completed', used_browse: false, host: 'claude_code', model_family: 'claude_opus' });
     expect(rows[0].session_id).toMatch(new RegExp(COUNTED));
@@ -69,8 +71,8 @@ describe.skipIf(process.platform === 'win32')('/design-html run report', () => {
     expect(rows[0].duration_s).toBeLessThan(60);
   });
 
-  test('with telemetry off, nothing is sent', () => {
-    expect(report('off')).toEqual([]);
+  test('with telemetry off, nothing is sent', async () => {
+    expect(await report('off')).toEqual([]);
   });
 
   test('the row is still written when the agent kills the command\'s process group the moment it ends', async () => {

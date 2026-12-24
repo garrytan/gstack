@@ -83,7 +83,7 @@ case "$cmd" in
       'JSON.stringify(window.__gstackErrs || [])') echo "\${FAKE_PAGE_ERRS:-[]}" ;;
       '(() => { try { return !!('*) echo true ;;
       '(() => { window.__gstackErrs'*) echo undefined ;;
-      *'return document.scrollingElement.scrollHeight;'*) echo "$FAKE_PAGE_HEIGHT" ;;
+      *'return (document.scrollingElement ?? document.documentElement).scrollHeight;'*) echo "$FAKE_PAGE_HEIGHT" ;;
       *)
         shift 2
         out=""
@@ -652,6 +652,10 @@ describe.skipIf(isWin)('gstack-render CLI: --screens', () => {
     expect(r.status).toBe(1);
     expect(files).toEqual([]);
     expect(r.stderr).toContain('ERROR: could not measure the page height');
+    const broken = runCli(f, [f.html, '--screens'], { fail: 'screenshot', env: { FAKE_PAGE_HEIGHT: '500', TMPDIR: f.dir } });
+    expect(broken.status).toBe(1);
+    expect(broken.stdoutLines).toEqual(['ENGINE=browse']);
+    expect(broken.stderr).toContain('ERROR: browse screenshot failed:');
     const both = runCli(f, [f.html, '--screens', '--screenshot', 'shot.png']);
     expect(both.status).toBe(1);
     expect(both.stderr).toContain('--screens is used on its own');
