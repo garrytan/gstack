@@ -56,7 +56,7 @@ describe('install verdict (TypeScript)', () => {
     expect(checkInstallAdmission({ ...base, env: capy })).toMatchObject({ refuse: true, status: 'verdict', code: 'INSTALL_UNVERIFIED' });
     writeVerdict(sr);
     expect(checkInstallAdmission({ ...base, env: capy })).toMatchObject({ refuse: false, status: 'ok' });
-    expect(checkInstallAdmission({ ...base, skill: 'qa', env: capy })).toMatchObject({ refuse: true, status: 'verdict' });
+    expect(checkInstallAdmission({ ...base, skill: 'design-review', env: capy })).toMatchObject({ refuse: true, status: 'verdict' });
     writeVerdict(sr, { pins_planning_only: true });
     expect(checkInstallAdmission({ ...base, skill: 'ship', env: capy }).refuse).toBe(true);
     writeVerdict(sr, { head: 'f'.repeat(40) });

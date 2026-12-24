@@ -926,7 +926,7 @@ describe('setup --team / --no-team / -q', () => {
     };
     try {
       for (const rel of [
-        'setup', 'VERSION', 'SKILL.md', 'qa/SKILL.md', 'bin/gstack-config', 'bin/gstack-lock.sh', 'bin/gstack-patch-names',
+        'setup', 'VERSION', 'SKILL.md', 'review/SKILL.md', 'bin/gstack-config', 'bin/gstack-lock.sh', 'bin/gstack-patch-names',
         'bin/gstack-state-root.sh', 'bin/gstack-bun-version.sh', 'bin/gstack-path-spelling.sh', 'bin/gstack-skill-name.sh', 'bin/gstack-claude-root.sh', 'bin/gstack-install-registry.sh', 'bin/gstack-render-claude.sh', 'bin/gstack-host-renders.sh',
         'scripts/resolve-codex-generation-model.ts', 'scripts/models.ts', 'scripts/preflight-codex-overlap.ts',
         'scripts/discover-skills.ts', 'scripts/external-skill-names.ts', 'scripts/host-config.ts',
@@ -1020,7 +1020,7 @@ exec ${quote(realRm)} "$@"
       const result = runBashScript(`bash ${fixture.setup} --local -q 2>&1`, { cwd: fixture.cwd, env: fixture.env, timeout: 10000 });
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(result.stdout).toContain('deprecated');
-      expect(fs.realpathSync(path.join(fixture.cwd, '.claude/skills/qa/SKILL.md'))).toBe(path.join(fs.realpathSync(fixture.cwd), 'qa/SKILL.md'));
+      expect(fs.realpathSync(path.join(fixture.cwd, '.claude/skills/review/SKILL.md'))).toBe(path.join(fs.realpathSync(fixture.cwd), 'review/SKILL.md'));
     }),
     180_000,
   );
