@@ -1092,6 +1092,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(status()).toBe(0);
       const voice = { skill: 'adversarial-review' }, on = moved(alone), next = pipeline(on), after = (...rows: string[]) => { fs.writeFileSync(alone.log, before + rows.join('')); return unreviewed(on, next, ...undo).status; };
       expect(after(said(1, 'fixed'), said(1, 'open', { ...voice, completed: true, status: 'issues_found' }))).toBe(3);
+      expect(after(said(1, 'fixed'), said(1, 'open', { ...voice, pass: undefined, completed: true, status: 'issues_found' }))).toBe(3);
+      expect(after(said(1, 'fixed'), said(2, 'open', { ...voice, commit_full: undefined, commit: String(row.commit_full).slice(0, 7), completed: true, status: 'issues_found' }))).toBe(3);
+      expect(after(said(1, 'fixed'), said(1, 'open', { ...voice, completed: true, status: 'issues_found' }), JSON.stringify({ ...row, pass: 2, commit: 'd'.repeat(7), commit_full: 'd'.repeat(40), findings: [] }) + '\n')).toBe(3);
       expect(after(said(1, 'fixed'), said(1, 'fixed', { ...voice, completed: true, status: 'clean' }))).toBe(0);
       fs.writeFileSync(alone.log, before);
       const renamed = alone.start();

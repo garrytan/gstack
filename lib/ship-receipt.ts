@@ -21,7 +21,7 @@ import { stampFileKind, versionStampOnly } from './pregate/stamp-only';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 export { parseReviewLoop, type ReviewLoopReceipt } from './review-loop-receipt';
 import { parseReviewLoop, type ReviewLoopReceipt } from './review-loop-receipt';
-import { isUnsettledRun, NOT_REVIEWED, notReviewedErrors } from './not-reviewed';
+import { isUnsettledRun, seriousFound, NOT_REVIEWED, notReviewedErrors } from './not-reviewed';
 import { outsideVoiceProblem } from './outside-voice-record';
 import { receiptReviewProblem } from './review-eligibility';
 import { productPatchAgainstBase, productRules } from './ship-receipt-patch';
@@ -316,12 +316,14 @@ export function placeReceipt(body: string, receipt: ShipReceipt): string {
   const ex = extractReceipt(body), prior = ex.receipt, receiptLab = isLabOriginatedRecord(receipt);
   // The receipt the body already carries is no new one, so it settles none of the runs.
   const again = !!prior && JSON.stringify(orderReceipt(prior)) === JSON.stringify(orderReceipt(receipt));
-  // Nor does one that only words the same review differently.
-  const evidence = (r: ShipReceipt) => JSON.stringify([r.head, r.review_loop, r.reviews]), noNewReview = !!prior && evidence(prior) === evidence(receipt);
+  // Nor does one that only words the same review differently, or that already moved into the history.
+  const evidence = (r: ReceiptRun) => JSON.stringify([r.head, r.reviews ?? 0, Object.entries(r.review_loop ?? {}).filter(([, v]) => typeof v === 'number').sort()]);
+  const known = [...receiptRuns(body).filter(r => !r.status && !r.mark), ...(prior && prior.schema_version !== 2 ? [receiptRun(prior)] : [])], noNewReview = again || known.some(r => evidence(r) === evidence(receiptRun(receipt)));
   const runs = receiptRuns(body).filter(r => {
     if (again) return true;
     if (isLabOriginatedRecord(r) !== receiptLab) return true;
-    if ((receipt.schema_version === 2 || noNewReview) && isUnsettledRun(r)) return true;
+    // A receipt that finished this run counts everything serious the run had found by then.
+    if ((receipt.schema_version === 2 || noNewReview || seriousFound(receipt.review_loop) < seriousFound(r.review_loop)) && isUnsettledRun(r)) return true;
     if (r.status && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) return false;
     return !(!r.mark && !r.status && !r.carry_kind && !r.carried_from && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run));
   });

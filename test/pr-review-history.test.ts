@@ -161,9 +161,10 @@ describe('prReviewHistory', () => {
     for (const live of [onTop, `Opening.\n\n${onTop}`, placeReceipt('## Summary\nprose\n', first)]) {
       const again = placeRunEntry(live, { head: sha('b'), run: 'r1', status: 'voided', review_loop: loop(found) });
       expect(receiptRuns(again).some(isUnsettledRun)).toBe(true);
-      for (const file of [notes, onTop, `${renderReceiptBlock({ ...first, pr: 42 })}\n## Summary\nprose\n`, foldSections(placeReceipt('## Summary\nprose\n', first)), `${renderReceiptBlock(undone)}\n## Summary\nprose\n`]) {
+      for (const file of [notes, onTop, `${renderReceiptBlock({ ...first, pr: 42 })}\n## Summary\nprose\n`, `${renderReceiptBlock({ ...first, review_loop: Object.fromEntries(Object.entries(first.review_loop!).reverse()) as typeof first.review_loop })}\n## Summary\nprose\n`, foldSections(placeReceipt('## Summary\nprose\n', first)), `${renderReceiptBlock(undone)}\n## Summary\nprose\n`]) {
         const kept = foldSections(mergeBodySections(unfoldSections(foldSections(again)), unfoldSections(file)).body);
         expect(receiptRuns(kept).filter(isUnsettledRun), `${live}\n===\n${file}`).toHaveLength(1);
+        expect(receiptRuns(foldSections(mergeBodySections(unfoldSections(kept), unfoldSections(onTop)).body)).filter(isUnsettledRun), kept).toHaveLength(1);
         const cut = '{"head":"bbbb","run":"r1","review_loop":{"blocking_fo', broken = again.replace(/^\{"head".*"r1".*\n(?=```)/m, () => `${cut}\n`);
         expect(broken).toContain(cut);
         const still = foldSections(mergeBodySections(unfoldSections(foldSections(broken)), unfoldSections(file)).body);
