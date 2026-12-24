@@ -1520,6 +1520,8 @@ $_gstack_legacy_root"
     fi
     config_edit_commit
     config_unlock
+    # Packs chosen: a waiting "these skills were removed" notice (bin/gstack-skill-upgrade.sh) is out of date.
+    [ "$KEY" != "skill_packs" ] || rm -f "$STATE_DIR/skills-removed-notice"
     SAFE_VALUE="$VALUE"
     # Report only when another root still overrides the value just written.
     gstack_config_select "$KEY"
@@ -1682,6 +1684,9 @@ $_gstack_legacy_root"
       _GBRAIN_PROBE=unknown
     fi
     mv "$DETECTION_FILE.tmp.$$" "$DETECTION_FILE"
+    # Where that gbrain is, so gstack-gbrain-notice.sh sees when it is removed.
+    command -v gbrain >"$STATE_DIR/.gbrain-bin" 2>/dev/null || rm -f "$STATE_DIR/.gbrain-bin"
+    _GBRAIN_RENDER_FAILED=""
 
     # Summarize for the user with the first Python that runs, else grep. A
     # python3 on PATH may not run: on Windows it is often the Microsoft Store
@@ -1721,18 +1726,20 @@ $_gstack_legacy_root"
         # into TRACKED files of the global install checkout, so the checkout
         # stayed permanently dirty and every upgrade grew a redundant stash.
         # Guards (never mutate an arbitrary directory): the install must
-        # exist, not be a symlink (a symlinked install points at a dev
-        # worktree — bin/dev-setup owns that flow), and look like a real
+        # exist, not be a symlink to a dev worktree (bin/dev-setup owns that
+        # flow and leaves .claude/skills/gstack in it; a link ./setup made to
+        # a checkout elsewhere is a normal install), and look like a real
         # gstack clone.
         INSTALL_DIR="${_GBRAIN_INSTALL_DIR:-$HOME/.claude/skills/gstack}"
         RENDER_DIR="${_GBRAIN_RENDER_DIR:-${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}}"
         if [ ! -d "$INSTALL_DIR" ]; then
           echo "No global install at $INSTALL_DIR — nothing to render. (Dev workspaces get blocks via bin/dev-setup.)"
-        elif [ -L "$INSTALL_DIR" ]; then
-          echo "Skip: $INSTALL_DIR is a symlink (likely a dev worktree). Run bin/dev-setup in that worktree instead."
+        elif [ -L "$INSTALL_DIR" ] && [ -L "$INSTALL_DIR/.claude/skills/gstack" ]; then
+          echo "Skip: $INSTALL_DIR is a symlink to a dev worktree. Run bin/dev-setup in that worktree instead."
         elif [ ! -f "$INSTALL_DIR/VERSION" ] || [ ! -f "$INSTALL_DIR/package.json" ]; then
           echo "Skip: $INSTALL_DIR doesn't look like a gstack clone (missing VERSION/package.json) — refusing to modify it."
         elif ! command -v bun >/dev/null 2>&1; then
+          _GBRAIN_RENDER_FAILED=1
           echo "Skip: bun not on PATH — can't render. Install bun, then re-run 'gstack-config gbrain-refresh'."
         else
           # Render into a tmp dir and swap it in only on SUCCESS. Installed
@@ -1761,6 +1768,7 @@ $_gstack_legacy_root"
             echo "Rendered brain-aware blocks into $RENDER_DIR — now live across all your projects' Claude sessions."
             echo "The install checkout stays clean: upgrades no longer stash generated render dirt (#2569)."
           else
+            _GBRAIN_RENDER_FAILED=1
             rm -rf "$RENDER_TMP"
             echo "Warning: render failed — previous render (if any) left in place, links stay valid."
             echo "Run 'cd $INSTALL_DIR && bun run gen:skill-docs:user --host claude --out-dir $RENDER_DIR' manually to see the error."
@@ -1781,8 +1789,9 @@ $_gstack_legacy_root"
         INSTALL_DIR="${_GBRAIN_INSTALL_DIR:-$HOME/.claude/skills/gstack}"
         RENDER_DIR="${_GBRAIN_RENDER_DIR:-${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}}"
         if { [ -d "$RENDER_DIR" ] || "$0" has claude_overlay_model || [ -n "$_PLAN_MODE_ARG" ] || [ -n "$_OP_LEARN_ARG" ] || [ -n "$_LOADOUT_ARG" ]; } \
-          && [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && [ -f "$INSTALL_DIR/VERSION" ] && [ -f "$INSTALL_DIR/package.json" ]; then
+          && [ -d "$INSTALL_DIR" ] && { [ ! -L "$INSTALL_DIR" ] || [ ! -L "$INSTALL_DIR/.claude/skills/gstack" ]; } && [ -f "$INSTALL_DIR/VERSION" ] && [ -f "$INSTALL_DIR/package.json" ]; then
           if ! command -v bun >/dev/null 2>&1; then
+            _GBRAIN_RENDER_FAILED=1
             echo "Skip: bun not on PATH — the Claude render at $RENDER_DIR was not refreshed. Install bun, then re-run 'gstack-config gbrain-refresh'."
           else
             gstack_claude_overlay "$INSTALL_DIR" "$0"
@@ -1795,7 +1804,9 @@ $_gstack_legacy_root"
             fi
             # Per-install renders (--claude-install-root / --lab-mode) must never be deleted back to
             # committed ~/.claude/skills/gstack files: re-render plain with --install-root instead.
-            if [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] && [ "$_GSTACK_RENDER_ACTION" = remove ]; then
+            # GSTACK_RENDER_IN_USE (bin/gstack-gbrain-notice.sh): the skill running now reads
+            # its sections from the render, so replace it, never delete it under that skill.
+            if { [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] || [ -n "${GSTACK_RENDER_IN_USE:-}" ]; } && [ "$_GSTACK_RENDER_ACTION" = remove ]; then
               _GSTACK_RENDER_ACTION=plain
             fi
             if [ "$_GSTACK_RENDER_ACTION" = keep ]; then
@@ -1805,6 +1816,7 @@ $_gstack_legacy_root"
                 && gstack_claude_render_plain "$INSTALL_DIR" "$RENDER_DIR" "${_GBRAIN_INSTALL_ROOT_ARG:-}"; then
                 gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" rendered "$_GBRAIN_SETTLE_DEFAULT"
               else
+                _GBRAIN_RENDER_FAILED=1
                 gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" failed "$_GBRAIN_SETTLE_DEFAULT"
               fi
             else
@@ -1819,6 +1831,8 @@ $_gstack_legacy_root"
         fi
         ;;
     esac
+    # Only the background caller retries, so only it needs the exit code.
+    [ -z "${GSTACK_RENDER_IN_USE:-}" ] || [ -z "$_GBRAIN_RENDER_FAILED" ] || exit 1
     ;;
   *)
     echo "Usage: gstack-config {get|has|set|unset|list|defaults|endpoint-hash|resolve-user-slug|gbrain-refresh} [key] [value]"

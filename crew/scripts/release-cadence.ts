@@ -40,6 +40,8 @@ export interface DailyInput {
   candidate: string;
   /** When stable last moved (epoch ms); null when there is no stable yet. */
   stableMovedAt: number | null;
+  /** Set when stable carries no release tag: the last release behind it, which stableMovedAt dates and every span starts from. */
+  lastRelease?: string;
   /** The candidate is newer than stable. */
   gatedChanges: boolean;
   /** origin/main is ahead of stable, gated or not. */
@@ -60,7 +62,7 @@ export function decideDaily(i: DailyInput): DailyDecision {
   const grace = i.scheduled ? SCHEDULED_GRACE_HOURS : 0;
   const movedAt = i.stableMovedAt === null ? null : Math.min(i.stableMovedAt, i.now);
   const age = movedAt === null ? Infinity : (i.now - movedAt) / HOUR;
-  const since = movedAt === null ? 'no stable yet' : 'stable moved ' + age.toFixed(1) + ' h ago';
+  const since = movedAt === null ? 'no stable yet' : (i.lastRelease ? 'stable has no release tag and its last release, ' + i.lastRelease + ', went out ' : 'stable moved ') + age.toFixed(1) + ' h ago';
   const ungated = i.ungated.length ? ['IMPORTANT_UNGATED: ' + describe(i.ungated) + ' landed after the candidate; no green, gated commit holds it yet (the release gate runs every 8 h), so a later daily run picks it up'] : [];
   if (!i.gatedChanges && i.mainAhead && age >= FORCED_AFTER_HOURS - grace) {
     return { action: 'blocked', trigger: 'forced', lines: ['STABLE_STALE: stable is 7 days old (' + since + ') and main has moved, but no newer commit is green and gated; see why the release gate or the checks hold main', ...ungated] };

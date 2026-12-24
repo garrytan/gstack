@@ -128,7 +128,7 @@ Manual removal leaves gstack's hook entries behind in `~/.claude/settings.json`
 `_gstack_source` tag was stripped). Edit that file and delete every hook whose
 command path points into `.claude/skills/gstack/`: the SessionStart auto-update
 hook, the AskUserQuestion PreToolUse/PostToolUse hooks, the Stop hooks
-(session timeline, which is on by default, plus skill contracts and verify-gate if you opted in),
+(session timeline, which is on by default, plus skill contracts if you opted in and verify-gate once you trusted a check),
 the destructive-command PreToolUse hook (on by default), the skill-routing UserPromptSubmit hook
 if you opted in, and the
 /plan-ceo-review and /autoplan skill-gate hooks if you turned those on. Left in place, they error
