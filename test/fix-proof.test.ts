@@ -44,8 +44,10 @@ describe('a finding closed by its test', () => {
     const away = path.join(f.repo.root, 'away');
     f.repo.git('worktree', 'add', '-q', '--detach', away);
     fs.renameSync(away, `${away}-unmounted`);
-    const r = f.fixed('--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN);
+    fs.appendFileSync(path.join(f.repo.work, 'test/rows.test.ts'), '// not committed\n');
+    const r = runBin(f.repo, 'gstack-approvals', ['fixed', '--finding', LOSS, '--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN], { GIT_DIR: path.join(f.repo.work, '.git'), GIT_WORK_TREE: f.repo.work });
     expect([r.status, r.err]).toEqual([0, '']);
+    expect(fs.readFileSync(path.join(f.repo.work, 'test/rows.test.ts'), 'utf8')).toContain('// not committed');
     expect(f.notes()).toMatchObject([{ finding: LOSS, head: f.head, by: 'a test', proof: { file: 'test/rows.test.ts', name: 'keeps every row' } }]);
     expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toContain(`"keeps every row" in test/rows.test.ts fails at ${f.before.slice(0, 12)} and passes here`);
     expect(f.repo.git('worktree', 'list').split('\n')).toHaveLength(2);
@@ -57,9 +59,8 @@ describe('a finding closed by its test', () => {
   //   skipped now counts as proof; seam=none (real Git and test runner); no_claim=every runner's wording
   test('a test that shows nothing leaves the finding open and says what is missing', () => {
     const f = lossy();
-    expect(why(f.prove({ test: 'test/rows.test.ts::keeps' }))).toBe('proven');
-    expect(why(f.prove({ test: 'test/rows.test.ts::another test' }))).toContain('never ran');
-    expect(why(f.prove({ test: 'test/rows.test.ts::no such test', command: [...RUN, '-t', 'no such test'] }))).toContain('never ran');
+    expect(why(f.prove())).toBe('proven');
+    for (const name of ['keeps', 'another test']) expect(why(f.prove({ test: `test/rows.test.ts::${name}` }))).toContain('has no test');
     expect(why(f.prove({ before: 'HEAD' }))).toContain('not an earlier commit');
     expect(why(f.prove({ before: 'f'.repeat(40) }))).toContain('is no commit');
     expect(why(f.prove({ test: 'test/gone.test.ts::x' }))).toContain('not in the current commit');
@@ -76,12 +77,17 @@ describe('a finding closed by its test', () => {
     f.put('test/rows.test.ts', spec('failed rows are kept', 'expect(count).toBe(2);', "import { count } from '../count';"));
     f.commit('a test of code the old commit does not have');
     expect(why(f.prove({ test: 'test/rows.test.ts::failed rows are kept' }))).toContain('is no failing test');
-    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "(process.cwd().endsWith('before') ? test : test.skip)('keeps"));
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "const here = process.cwd().endsWith('before') ? test : test.skip;\nhere('keeps"));
     f.commit('a test that skips itself');
     expect(why(f.prove())).toContain('is skipped');
-    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "if (process.cwd().endsWith('before')) test('keeps") + "test('another', () => {});\n");
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "if (process.cwd().endsWith('before'))\n  test('keeps") + "test('another', () => {});\n");
     f.commit('a test that only the old commit has');
     expect(why(f.prove())).toContain('printed no pass with that name');
+    f.put('test/more.test.ts', spec('keeps every row', 'expect(1).toBe(1);'));
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);'));
+    f.commit('two tests of one name');
+    expect(why(f.prove({ command: ['bun', 'test'] }))).toContain('has "keeps every row" too');
+    expect(why(f.prove())).toBe('proven');
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([2, 1]);'));
     f.commit('a test that still fails');
     expect(why(f.prove())).toContain('still open');
@@ -96,7 +102,8 @@ describe('a finding closed by its test', () => {
     f.put('rows.ts', 'export const keep = (rows: number[]) => [...rows];\n');
     f.put('test/rows.test.ts', '// moved\n' + spec('keeps every row', 'expect(keep([1])).toEqual([1]);'));
     expect(rulingHolds(f.repo.work, note!, f.commit('another way'))).toBe(true);
-    for (const gone of [() => f.put('test/rows.test.ts', spec('something else', '')), () => f.put('test/rows.test.ts', spec('keeps every row', '').replace('\ntest(', '\ntest.skip(')), () => f.put('test/rows.test.ts', spec('something else', '') + "// test('keeps every row')\n"), () => fs.rmSync(path.join(f.repo.work, 'test/rows.test.ts'))]) {
+    for (const gone of [() => f.put('test/rows.test.ts', spec('something else', '')), () => f.put('test/rows.test.ts', spec('keeps every row', '').replace('\ntest(', '\ntest.skip(')), () => f.put('test/rows.test.ts', spec('something else', '') + "// test('keeps every row')\n"), () => f.put('test/rows.test.ts', spec('keeps every row twice', '')),
+      () => f.put('test/rows.test.ts', `${spec('keeps every row', '').replace('\ntest(', '\ntest.skip(\n  ')}`), () => f.put('test/rows.test.ts', `${spec('keeps every row', '').replace('\ntest(', "\ndescribe.skip('rows', () => {\ntest(")}});\n`), () => fs.rmSync(path.join(f.repo.work, 'test/rows.test.ts'))]) {
       f.repo.git('reset', '-q', '--hard', f.head);
       gone();
       expect(rulingHolds(f.repo.work, note!, f.commit('drop the test'))).toBe(false);
@@ -114,6 +121,12 @@ describe('a finding closed by its test', () => {
     row(60, 'open', { fingerprint: 'rows.ts:7:security' });
     expect(f.notes()).toHaveLength(1);
     row(90, 'open', { fingerprint: 'rows.ts:4:data-loss' });
+    expect(f.notes()).toEqual([]);
+
+    fs.writeFileSync(log, '');
+    row(60, 'open', { fingerprint: undefined, path: 'rows.ts', line: 1, category: 'data-loss' });
+    expect(f.notes()).toEqual([]);
+    fs.writeFileSync(log, JSON.stringify({ ...JSON.parse(fs.readFileSync(log, 'utf8')), timestamp: '2026-01-01', review_binding: { started_at: new Date(Date.now() + 60_000).toISOString() } }) + '\n');
     expect(f.notes()).toEqual([]);
 
     fs.writeFileSync(log, '');

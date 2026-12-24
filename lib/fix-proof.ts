@@ -6,6 +6,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { hasTest, NESTED } from './ruled-notes';
 import { spawnSync } from './spawn-sync';
 import { isTestCode } from './ship-patch';
 
@@ -24,12 +25,20 @@ const SKIPPED = /^\((?:skip|todo)\)|^[○↓] |\bSKIP(?:PED)?\b|\bskipped\b|\.\.
 /** Dependencies a checkout of its own does not have. */
 const DEPENDENCIES = ['node_modules', 'vendor', '.venv', 'venv'];
 
+/** This process's variables, without the ones that would point Git in a checkout of its own back at this one, or quiet a runner. */
+const ownEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !QUIET.includes(k) && !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|PREFIX)$/.test(k)));
 const git = (cwd: string, args: string[]) => {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: ownEnv() });
   return r.status === 0 ? String(r.stdout ?? '').trim() : null;
 };
 const commitOf = (cwd: string, ref: string) => git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
 const entryOf = (cwd: string, commit: string, file: string) => git(cwd, ['--literal-pathspecs', 'ls-tree', '--full-tree', commit, '--', file]);
+
+/** Whether a line of output is about the test `name` and no other whose name only holds it. */
+const isAbout = (line: string, name: string) => {
+  const rest = line.replace(/\b(?:PASS(?:ED)?|FAIL(?:ED)?|SKIP(?:PED)?)\b/g, ' '), at = rest.indexOf(name);
+  return at >= 0 && /(?:^|[^\w\s]\s*|^test )$/.test(rest.slice(0, at)) && !/^ ?\w/.test(rest.slice(at + name.length).replace(/^ {2,}/, '|'));
+};
 
 /** Runs `command` at `before`, with the test files of HEAD, and at HEAD. It proves the fix when `name` fails on the first and nothing fails on the second. */
 export function proveFix(cwd: string, o: { before: string; test: string; command: readonly string[] }): FixProofResult {
@@ -41,16 +50,22 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
   if (!before) return no(`--before ${o.before} is no commit in this repository`);
   if (before === head || git(root, ['merge-base', '--is-ancestor', before, head]) === null) return no(`--before ${before.slice(0, 12)} is not an earlier commit of this branch; name one that still has the bug`);
   if (!/ blob /.test(entryOf(root, head, file) ?? '')) return no(`${file} is not in the current commit; commit the test first`);
-  const changed = git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', '--diff-filter=AM', before, head]);
-  if (changed === null) return no(`git could not list what changed since ${before.slice(0, 12)}`);
-  const tests = [...new Set([file, ...changed.split('\n').filter(f => f && isTestCode(f))])];
+  if (!hasTest(git(root, ['cat-file', 'blob', `${head}:${file}`]) ?? '', name)) return no(`${file} has no test "${name}" that runs; give the name as it stands in that file`);
+  const twin = (git(root, ['-c', 'core.quotePath=false', 'grep', '-lF', '--full-name', '-e', name.split(NESTED).at(-1)!, head]) ?? '').split('\n').map(l => l.slice(head.length + 1)).find(f => f && f !== file && isTestCode(f));
+  if (twin && !o.command.some(a => a.includes(file))) return no(`${twin} has "${name}" too, so nobody can tell which of the two ran; name ${file} in the command`);
+  const changed = (filter: string) => git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', `--diff-filter=${filter}`, before, head])?.split('\n').filter(f => f && isTestCode(f));
+  const added = changed('AMT'), gone = changed('D');
+  if (!added || !gone) return no(`git could not list what changed since ${before.slice(0, 12)}`);
+  const tests = [...new Set([file, ...added])];
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gstack-fix-'));
   const run = (label: string, commit: string, overlay: readonly string[]): { status: number | null; lines: string[] } | string => {
     const wt = path.join(dir, label);
     if (git(root, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-q', '--detach', wt, commit]) === null) return `git could not check out ${commit.slice(0, 12)} beside this checkout`;
+    if (git(wt, ['rev-parse', '--show-toplevel']) !== wt) return `git does not work in the checkout of ${commit.slice(0, 12)} it just made`;
+    if (overlay.length) for (const f of gone) fs.rmSync(path.join(wt, f), { force: true });
     if (overlay.length && git(wt, ['--literal-pathspecs', 'checkout', '-q', head, '--', ...overlay]) === null) return `git could not put the current test files on ${commit.slice(0, 12)}`;
     for (const d of DEPENDENCIES) if (fs.existsSync(path.join(root, d)) && !fs.existsSync(path.join(wt, d))) fs.symlinkSync(path.join(root, d), path.join(wt, d));
-    const r = spawnSync(o.command[0]!, o.command.slice(1), { cwd: wt, encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !QUIET.includes(k))), NO_COLOR: '1' } });
+    const r = spawnSync(o.command[0]!, o.command.slice(1), { cwd: wt, encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, env: { ...ownEnv(), NO_COLOR: '1' } });
     if (r.error) return `${o.command[0]} did not run to its end: ${r.error.message}`;
     return { status: r.status, lines: `${r.stdout ?? ''}\n${r.stderr ?? ''}`.replace(/\x1b\[[0-9;]*m/g, '').split('\n').map(l => l.trim()).filter(Boolean) };
   };
@@ -59,13 +74,13 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
     const old = run('before', before, tests);
     if (typeof old === 'string') return no(old);
     if (old.status === 0) return no(`the test passes at ${before.slice(0, 12)} too, so it does not show the bug; name an earlier commit, or a test that fails on the bug`);
-    const failure = old.lines.find(l => l.includes(name) && !NO_FAILURE.test(l) && FAILED.test(l.replace(name, '')));
+    const failure = old.lines.find(l => isAbout(l, name) && !NO_FAILURE.test(l) && FAILED.test(l.replace(name, '')));
     if (!failure) return no(`"${name}" never ran at ${before.slice(0, 12)}, so nothing shows that it fails on the bug: the command exited ${old.status} and printed no failure with that name (last line: ${last(old.lines)}). A file or function the old commit does not have is no failing test; write the test so that it runs there, or have someone else confirm the fix`);
     const now = run('now', head, []);
     if (typeof now === 'string') return no(now);
-    const skipped = now.lines.find(l => l.includes(name) && SKIPPED.test(l.replace(name, '')));
+    const skipped = now.lines.find(l => isAbout(l, name) && SKIPPED.test(l.replace(name, '')));
     if (now.status !== 0 || skipped) return no(skipped ? `"${name}" is skipped at ${head.slice(0, 12)}: ${skipped.slice(0, 300)}` : `the test fails at ${head.slice(0, 12)}, so the finding is still open (last line: ${last(now.lines)})`);
-    if (!now.lines.some(l => l.includes(name) && !/^[$>] /.test(l) && PASSED.test(l.replace(name, '')))) return no(`nothing shows that "${name}" ran at ${head.slice(0, 12)}: the command passed and printed no pass with that name (last line: ${last(now.lines)}). Name the test as its runner prints it, and use the option that lists passing tests, such as --verbose or -v`);
+    if (!now.lines.some(l => isAbout(l, name) && !/^[$>] /.test(l) && PASSED.test(l.replace(name, '')))) return no(`nothing shows that "${name}" ran at ${head.slice(0, 12)}: the command passed and printed no pass with that name (last line: ${last(now.lines)}). Name the test as its runner prints it, and use the option that lists passing tests, such as --verbose or -v`);
     return { ok: true, proof: { before, head, file, name }, failure: failure.slice(0, 300) };
   } finally {
     for (const label of ['before', 'now']) git(root, ['worktree', 'remove', '--force', path.join(dir, label)]);

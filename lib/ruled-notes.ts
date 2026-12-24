@@ -11,7 +11,7 @@ import { branchKey, locate, readRecord, renderMode, repoVisibility, type Approva
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
-import { classifyFindingState, findingBlocks } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId } from './review-finding-state';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
 import { resolveRowFindingsIfDerived } from './branch-review-starts';
@@ -88,21 +88,28 @@ const proofOf = (source: readonly string[]): RuledNote['proof'] => {
   const m = source.map(t => /^test:([^:]*)::([^:]*)$/.exec(t)).find(Boolean);
   try { return m ? { file: decodeURIComponent(m[1]!), name: decodeURIComponent(m[2]!) } : undefined; } catch { return undefined; }
 };
-/** Whether a test file still has the test a runner prints as `name`, on lines that are neither a comment nor skip it. */
-const hasTest = (text: string, name: string): boolean => {
-  const lines = text.split('\n').filter(l => !/^\s*(?:\/\/|#|\*)/.test(l));
-  return name.split(/ [>›] /).every(part => lines.some(l => l.includes(part) && !/\b(?:skip|todo|ignore|disabled|xit|xtest|xdescribe)/i.test(l.replace(part, ''))));
+/** How runners join a suite's name and a test's. */
+export const NESTED = / [>›] /;
+/** What can keep a test from running: a skip, a filter, a condition or an opened comment. */
+const MAY_SKIP = /skip|todo|only|ignore|disable|\bx(?:it|test|describe)\b|\bif\b|\/\*/i;
+/** Whether a test file has the test a runner prints as `name`: its whole name, or its suites' and its own, on lines nothing keeps from running. */
+export const hasTest = (text: string, name: string): boolean => {
+  const lines = text.split('\n');
+  return name.split(NESTED).every(part => {
+    const whole = new RegExp(`(?<![\\w ])${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?! ?\\w)|\\b(?:def|func|fn|void|it|test) ${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+    return lines.some(l => whole.test(l) && !/^\s*(?:\/\/|#|\*)/.test(l) && !MAY_SKIP.test(l.replace(part, '')));
+  });
 };
 /**
- * Whether a ruling still speaks for `head`. A person's does; a test's does while `head` still holds that test, which CI runs there. A name
- * the test file does not spell out, such as one put together at run time, holds only while the file is unchanged.
+ * Whether a ruling still speaks for `head`. A person's does. A test's does while `head` still holds that test, which CI runs there, and nothing
+ * added to its file since could keep it from running.
  */
 export function rulingHolds(cwd: string, n: Pick<RuledNote, 'head' | 'proof'>, head: string): boolean {
   if (!n.proof || n.head === head) return true;
   const { file, name } = n.proof;
-  const text = (at: string) => { const r = spawnSync('git', ['cat-file', 'blob', `${at}:${file}`], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? String(r.stdout) : null; };
-  const now = text(head);
-  return now !== null && (hasTest(now, name) || now === text(n.head));
+  const git = (...args: string[]) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? String(r.stdout) : null; };
+  const now = git('cat-file', 'blob', `${head}:${file}`), diff = git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', `${n.head}:${file}`, `${head}:${file}`);
+  return now !== null && diff !== null && hasTest(now, name) && !diff.split('\n').some(l => /^\+(?!\+\+ )/.test(l) && MAY_SKIP.test(l.slice(1).replace(name, '')));
 }
 
 /** The approved ruling rows, one per finding and head (the newest wins). */
@@ -167,13 +174,14 @@ export function rulingsAt(loc: StoreLocation, env: Env = process.env, cwd = proc
       try { row = JSON.parse(l); } catch { return []; }
       if (!row || typeof row !== 'object') return [];
       const read = resolveRowFindingsIfDerived(row, { stateRoot, cwd });
-      return [{ at: Date.parse(row.timestamp), failed: read.failed && typeof row.findings !== 'number', findings: Array.isArray(read.row.findings) ? read.row.findings.filter((f: unknown) => f && typeof f === 'object') : [] }];
+      const begun = row.review_binding?.started_at;
+      return [{ at: Math.max(Date.parse(row.timestamp), begun === undefined ? -Infinity : Date.parse(begun)), failed: read.failed && typeof row.findings !== 'number', findings: Array.isArray(read.row.findings) ? read.row.findings.filter((f: unknown) => f && typeof f === 'object') : [] }];
     });
   } catch { /* no review log here */ }
   const raised = (n: RuledNote) => {
     const keys = fingerprintAliases(n.finding).map(placeKey);
     return rows.some(r => !(r.at <= Date.parse(n.at)) && (r.failed || r.findings.some(f =>
-      [f.fingerprint, f.id, f.ledger_id].some(id => typeof id === 'string' && keys.includes(placeKey(id))) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
+      [f.fingerprint, f.id, f.ledger_id, findingId({ ...f, fingerprint: undefined, id: undefined, ledger_id: undefined })].some(id => typeof id === 'string' && keys.includes(placeKey(id.trim()))) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
   };
   return notes.filter(n => !n.proof || !raised(n));
 }
