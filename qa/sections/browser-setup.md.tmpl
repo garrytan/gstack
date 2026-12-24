@@ -9,14 +9,14 @@ On `READY`, also Read `sections/browser-aside.md`: this is the user's real brows
 Say once which browser you use, then check that it's there:
 
 ```bash
-G=~/.claude/skills/gstack; "$G/bin/gstack-browser-ensure" && echo "NODE_PATH=$G/node_modules"
+G=~/.claude/skills/gstack; "$G/bin/gstack-browser-ensure" --run-with
 ```
 
 `BROWSER_UNAVAILABLE`: /qa asks the user and waits for a yes before it runs `cd <SKILL_DIR> && ./setup`; /qa-only never does. Without a browser, mark those checks blocked. Tests and curl can't replace them.
 
-Drive it with ordinary Playwright scripts, kept outside the repository: `NODE_PATH=<the printed path> node flow.cjs`, with `const { chromium } = require("playwright")`. That gives you several tabs, dialogs, downloads, and `page.route` for slow or failed requests.
+Drive it with ordinary Playwright scripts, kept outside the repository: `<the command after RUN_WITH> flow.cjs`, with `const { chromium } = require("playwright")`. That gives you several tabs, dialogs, downloads, and `page.route` for slow or failed requests.
 
-**The app needs a sign-in, or `BROWSE_PUBLIC_ONLY` is on:** use `$B` (`$G/browse/dist/browse`), which keeps the session. /setup-browser-cookies brings in the user's cookies (ask and wait for a yes; never in /qa-only), or the user signs in themselves between `$B handoff` and `$B resume`. `$B run-code --file flow.js` then runs a script on that session; `browse/SKILL.md` lists the commands.
+**The app needs a sign-in, or `BROWSE_PUBLIC_ONLY` is on:** use `$B` (`$G/browse/dist/browse`), which keeps the session. /setup-browser-cookies brings in the user's cookies (ask and wait for a yes; never in /qa-only), or the user signs in themselves between `$B handoff` and `$B resume`. `$B run-code --file flow.js` runs a script on that session, but not after a handoff: then use single `$B` commands. `browse/SKILL.md` lists them.
 
 ## Rules in every browser
 

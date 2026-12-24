@@ -121,7 +121,7 @@ mock.module(path.join(root, 'test/helpers/session-runner.ts'), () => ({
         expect(fs.readFileSync(path.join(cwd, relative), 'utf8')).toBe(fs.readFileSync(path.join(root, relative), 'utf8'));
       }
       expect(options.prompt).toContain('owned installed skill assets');
-      for (const directory of ['qa/sections', 'qa-only/sections', 'qa/templates']) expect(options.prompt).toContain(path.join(cwd, directory));
+      for (const directory of ['qa/sections', 'qa-only/sections', 'qa/templates']) expect(options.prompt).toContain(cwd + '/' + directory);
       expect(options.prompt).toContain('Do not discover or read an ambient skill installation');
       expect(options.prompt).toContain('Do not look for any other browser or installation');
       expect(options.prompt).toContain('Scope this run to homepage load and console health');

@@ -140,7 +140,7 @@ describe('/qa browser testing keeps the rules that protect data and honest repor
       ['/setup-browser-cookies', 'ask', 'yes', 'never in /qa-only'],
       ["can't replace", 'tests', 'curl'],
     ], 'setup');
-    expectTokens(setup, ['$B handoff', '$B resume', 'BROWSE_PUBLIC_ONLY', 'gstack-browser-ensure'], 'setup');
+    expectTokens(setup, ['$B handoff', '$B resume', 'BROWSE_PUBLIC_ONLY', 'gstack-browser-ensure" --run-with', 'RUN_WITH', 'not after a handoff'], 'setup');
     expect(setup.match(/cd [^\n`]*&& \.\/setup/g) ?? []).toHaveLength(1);
   });
 

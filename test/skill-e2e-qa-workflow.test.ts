@@ -30,7 +30,7 @@ const browserSelected = evalsEnabled && (asideAvailable() || fs.existsSync(brows
 // The skill's BROWSER SETUP decides Aside vs fallback; the prompt only tells the
 // agent where the fallback binary is (the hermetic HOME has no global install).
 const browserPrompt = (skillMd: string) =>
-  `Follow the browser setup that ${skillMd} names: it probes for Aside first and falls back to gstack's own browser. The gstack installation for this run is ${ROOT}: use it wherever the skill says ~/.claude/skills/gstack (G=${ROOT}, NODE_PATH=${path.join(ROOT, 'node_modules')}, browse binary ${browseBin}). Do not look for any other browser or installation.`;
+  `Follow the browser setup that ${skillMd} names: it probes for Aside first and falls back to gstack's own browser. The gstack installation for this run is ${ROOT}: use it wherever the skill says ~/.claude/skills/gstack (G=${ROOT}, browse binary ${browseBin}). Do not look for any other browser or installation.`;
 
 // --- B4: QA skill E2E ---
 
