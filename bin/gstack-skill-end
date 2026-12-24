@@ -113,6 +113,7 @@ fi
 # Local analytics (gated on telemetry setting; an opted-in Capy session sends
 # its one telemetry row below and still records no usage of its own).
 if [ "$_TEL" != "off" ] && [ "$_SESSION_KIND" != "unattended" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ]; then
+  [ -d "$_GH/analytics" ] || mkdir -p "$_GH/analytics" 2>/dev/null || true
   echo '{"skill":"'"$SKILL_NAME"'","duration_s":"'"$_TEL_DUR"'","outcome":"'"$OUTCOME"'","browse":"'"$USED_BROWSE"'","session":"'"$SESSION_ID"'","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"}' >> "$_GH/analytics/skill-usage.jsonl" 2>/dev/null || true
 fi
 

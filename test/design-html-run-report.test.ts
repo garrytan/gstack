@@ -2,7 +2,7 @@
  * /design-html has no preamble, so its page carries its own run report. This
  * runs the two commands as written. Network is stubbed; nothing leaves the box.
  *
- * Value: protects=a run is counted like every other skill's, and the same opt-out keeps it on the machine; fails_when=the session id misses the shape the server counts as a live run, the duration is lost, or a row is sent with telemetry off; why_new=no other skill builds its own session id; seam=curl; no_claim=whether a model runs the commands
+ * Value: protects=a run is counted like every other skill's, and the same opt-out keeps it on the machine; fails_when=the session id misses the shape the server counts as a live run, the duration is lost, the first run on a machine prints an error, or a row is sent with telemetry off; why_new=no other skill builds its own session id; seam=curl; no_claim=whether a model runs the commands
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
@@ -40,6 +40,7 @@ printf 200
         },
       });
       expect(run.exitCode, run.stderr.toString()).toBe(0);
+      expect(run.stderr.toString()).toBe('');
       return run.stdout.toString().trim();
     };
     const first = SKILL.match(/Run `(echo [^`]+)` first/)?.[1];
@@ -57,9 +58,9 @@ printf 200
 
 describe.skipIf(process.platform === 'win32')('/design-html run report', () => {
   test('with telemetry on, one finished run is sent in the shape the server counts', () => {
-    const rows = report('community').filter((row) => row.skill === 'design-html');
+    const rows = report('community').filter((row) => row.event_type === 'skill_run');
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ event_type: 'skill_run', outcome: 'success', exit_reason: 'completed', used_browse: false, host: 'claude_code', model_family: 'claude_opus' });
+    expect(rows[0]).toMatchObject({ skill: 'design-html', outcome: 'success', exit_reason: 'completed', used_browse: false, host: 'claude_code', model_family: 'claude_opus' });
     expect(rows[0].session_id).toMatch(new RegExp(COUNTED));
     expect(rows[0].duration_s).toBeGreaterThanOrEqual(0);
     expect(rows[0].duration_s).toBeLessThan(60);
