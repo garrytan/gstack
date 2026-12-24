@@ -137,9 +137,6 @@ export function takeOutOfCommits(tip: string, commits: readonly string[], run: D
 }
 
 function alreadyElsewhere(commits: readonly string[], remote: string, run: DiffRun): string {
-  for (const commit of new Set([commits.at(-1)!, ...commits.slice(0, 10)])) {
-    const on = outLines(['for-each-ref', '--format=%(refname:strip=2)', `--contains=${commit}`, 'refs/remotes/'], run).find(ref => !ref.startsWith(`${remote}/`) && !ref.endsWith('/HEAD'));
-    if (on) return ` But ${commit.slice(0, 12)} is already on ${on}. If that branch is public, don't rewrite the commit: bring ${remote}'s copy of the branch up to date first (for a fork, "Sync fork" on GitHub).`;
-  }
-  return '';
+  const elsewhere = [commits.at(-1)!, ...commits.slice(0, 10)].find(commit => outLines(['for-each-ref', '--format=%(refname:strip=2)', `--contains=${commit}`, 'refs/remotes/'], run).some(ref => !ref.startsWith(`${remote}/`)));
+  return elsewhere ? ` But ${elsewhere.slice(0, 12)} is already on another remote (\`git branch -r --contains ${elsewhere.slice(0, 12)}\` names the branch). If that branch is public, so is the key: replace it if it is yours, don't rewrite the commit, and update the repository you push to on its website first (for a fork, "Sync fork" on GitHub), because a push of that branch from here is refused too.` : '';
 }

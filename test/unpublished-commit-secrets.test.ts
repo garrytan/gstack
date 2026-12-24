@@ -214,7 +214,8 @@ for (const [name, check] of CHECKS) describe(`${name} reads every commit the rem
     r.commit({ mine: 'clean\n' });
     const found = check(r);
     expectRefusal(found, theirs, 'k.env');
-    expect(found.text).toContain(`${theirs.slice(0, 12)} is already on upstream/main`);
+    expect(found.text).toContain(`${theirs.slice(0, 12)} is already on another remote`);
+    expect(found.text).toContain('so is the key: replace it if it is yours');
     expect(found.text).toContain('Sync fork');
     r.git('push', '-q', r.origin, 'upstream/main:main');
     expect(check(r)).toMatchObject({ refused: false });
