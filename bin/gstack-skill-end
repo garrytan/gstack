@@ -182,7 +182,7 @@ if [ "$_TEL" != "off" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ] && [ -x "$_BIN/gstack-tel
     --used-browse "$USED_BROWSE" --session-id "$SESSION_ID" \
     --error-class "$_ERR_CLASS" \
     --host "$_HOST" --routing "$_ROUTING" --harness-session "$_HSESS" \
-    --exit-reason "$EXIT_REASON" --invoked "$INVOKED" --model-family "$MODEL_FAMILY" --checks "$CHECKS" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+    --exit-reason "$EXIT_REASON" --invoked "$INVOKED" --model-family "$MODEL_FAMILY" --checks "$CHECKS" & ) 2>/dev/null
 fi
 # The skill that just ended may have installed gbrain (/setup-gbrain): notice it
 # now, so the next planning skill already has its gbrain steps.
