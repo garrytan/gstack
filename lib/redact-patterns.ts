@@ -1509,6 +1509,10 @@ function isJsonKeyPath(span: string, match: RegExpExecArray, sourcePath: string 
   if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !LOWERCASE_KEY_PATH.test(span)) return false;
   if (!span.includes("/") && !span.includes(".")) return false;
   if (!span.split(/[/_.-]/).every((word) => /^[a-z]+$/.test(word) || word.length <= 4)) return false;
+  // Splitting the words back apart must not reassemble secret text: dotted
+  // random runs like "x7k2.m9q4.p8rt.kw7y" pass the per-word check but join
+  // into a mixed run, and they stay reported like the undivided form.
+  if (isSecretShapedValue(span.replace(/[/_.-]/g, ""))) return false;
   const { start, end } = spanBounds(match);
   return JSON_KEY_FIELD.test(match.input.slice(match.index, start)) && match.input[end] === '"' && !isSecretShapedValue(span);
 }

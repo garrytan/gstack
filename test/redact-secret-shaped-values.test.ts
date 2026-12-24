@@ -181,6 +181,8 @@ describe("env.kv: a JSON key path is a name; an environment-variable name as a v
       ['"key": "sources/' + S.toLowerCase() + '",', "test/fixtures/doctor.json"],
       ['"key": "sources/x7k2m9q4",', "test/fixtures/doctor.json"],
       ['"key": "settings.x7k2m9q4",', "test/fixtures/doctor.json"],
+      ['"key": "x7k2.m9q4.p8rt.kw7y",', "test/fixtures/doctor.json"],
+      ['"key": "a1b2.c3d4.e5f6.g7h8.i9j0.k1l2",', "test/fixtures/doctor.json"],
       ['"key": "Sources/VectorIndex9",', "test/fixtures/doctor.json"],
       ['"api_key": "sources/vector-index",', "test/fixtures/doctor.json"],
       ['"key": "sources/vector-index",', "src/config.ts"],
