@@ -122,6 +122,8 @@ export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
   for (const r of rows) {
     const scope = SCOPE.exec(r.scope), ask = ASK.exec(r.ask);
     if (r.outcome !== 'approved' || !scope || !ask || ask[1] !== scope[1] || ask[2] !== scope[2] || isGstackActor(r.by)) continue;
+    // Only a person lets an edit go unread; a test never does.
+    if (scope[1]!.startsWith('edit:') && r.by === BY_TEST) continue;
     const finding = scope[1]!, head = scope[2]!, key = `${finding} ${head}`;
     byFinding.delete(key);
     const source = r.source.split(' ');
@@ -186,23 +188,21 @@ const sameAs = (f: Record<string, any>) => [f.fingerprint, findingId({ ...f, fin
 /** Every name a check may know a finding by. */
 const namesOf = (f: Record<string, any>) => [...sameAs(f), ...[f.id, f.ledger_id].filter(id => typeof id === 'string' && id.trim()).map(id => id.trim())];
 /**
- * What a proof of `asked` (one name, or several after commas) closes: every open finding with the fingerprint or place of one it asks for, and
- * the `prints` other checks know those by. Each has to be asked for (`missing` holds the others), since one test then covers them all. An ID two
- * different findings have names neither: `unclear` holds their fingerprints.
+ * What a proof of `asked` (one name, or several of one finding after commas) closes: every open finding with its fingerprint or place, and the
+ * `prints` other checks know those by. Each has to be asked for (`missing` holds the others), since one test then covers them all. `apart` holds
+ * the findings that names of different ones, or an ID two of them have, stand for: each needs its own proof.
  */
-export function provenAs(loc: StoreLocation, asked: string, env: Env = process.env, cwd = process.cwd()): { prints: string[]; closes: string[]; missing: string[]; unclear: string[] } {
+export function provenAs(loc: StoreLocation, asked: string, env: Env = process.env, cwd = process.cwd()): { prints: string[]; closes: string[]; missing: string[]; apart?: string[] } {
   const all = branchRows(loc, env, cwd).flatMap(r => r.findings), has = (names: string[], n: string) => fingerprintAliases(n).some(a => names.includes(a));
-  const named = all.some(f => has(namesOf(f), asked)) ? [asked] : asked.split(',').filter(Boolean), group = new Set<Record<string, any>>(), unclear: string[] = [];
-  for (const n of named) {
-    const same = all.filter(f => has(sameAs(f), n)), byId = same.length ? [] : all.filter(f => namesOf(f).includes(n)), prints = [...new Set(byId.map(f => sameAs(f)[0] ?? findingId(f)))];
-    if (prints.length > 1) unclear.push(...prints);
-    for (const f of [...same, ...byId]) group.add(f);
-  }
-  for (const f of group) for (const g of all) if (!group.has(g) && sameAs(g).some(n => has(sameAs(f), n))) group.add(g);
-  const idOf = (f: Record<string, any>) => String(f.ledger_id ?? f.id ?? findingId(f)), open = [...group].filter(f => findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen);
+  const idOf = (f: Record<string, any>) => String(f.ledger_id ?? f.id ?? findingId(f)), isOpen = (f: Record<string, any>) => findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen;
+  const named = all.some(f => has(namesOf(f), asked)) ? [asked] : asked.split(',');
+  const found = named.map(n => { const same = all.filter(f => has(sameAs(f), n)); return same.length ? same : all.filter(f => namesOf(f).includes(n)); }), group = new Set(found[0]!.slice(0, 1));
+  for (const f of group) for (const g of all) if (sameAs(g).some(n => has(sameAs(f), n))) group.add(g);
+  if (found.flat().some(f => !group.has(f)) || (named.length > 1 && found.some(l => !l.length))) return { prints: [], closes: [], missing: [], apart: [...new Set([...found.flat().map(f => sameAs(f)[0] ?? findingId(f)), ...named.filter((n, i) => n && !found[i]!.length)])] };
+  const open = [...group].filter(f => isOpen(f) && !all.slice(all.indexOf(f) + 1).some(g => idOf(g) === idOf(f) && group.has(g) && !isOpen(g)));
   const closes = [...new Set(open.map(idOf))], one = closes.length === 1 && open.some(f => named.some(n => has(namesOf(f), n)));
-  const prints = [...(open.length ? open : group)].map(findingId).filter(Boolean);
-  return { prints: [...new Set(prints.length ? prints : named)], closes, missing: one ? [] : closes.filter(id => !named.includes(id)), unclear };
+  const prints = [...(open.length ? open : group)].flatMap(f => [findingId(f), ...sameAs(f).slice(0, 1)]).filter(Boolean);
+  return { prints: [...new Set(prints.length ? prints : named)], closes, missing: one ? [] : closes.filter(id => !named.includes(id)) };
 }
 
 /** A finding's file and category, whatever line it is on by now. */

@@ -664,10 +664,12 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const curFp = concreteFindingIdentity(f);
       // A reader's answer that an earlier finding is fixed is about that finding, never a new one, whichever reader of this run raised it.
       const answers = typeof f.status === 'string' && f.status.trim().toLowerCase() === 'verified_closed';
-      const answered = answers && !rawLedgerId && curFp ? [...seen].filter(([, s]) => !s.gate && s.fingerprint === curFp) : [];
+      const isSettled = ([, s]: [string, SeenFinding]) => s.disposed && s.action !== 'open';
+      const answered = answers && !rawLedgerId && curFp ? [...seen].filter(([, s]) => !s.gate && s.fingerprint === curFp).sort((a, b) => Number(isSettled(a)) - Number(isSettled(b))) : [];
       // Two open findings can share a place. An answer that names neither settles neither.
-      if (new Set(answered.flatMap(([, s]) => (s.disposed && s.action !== 'open' ? [] : [s.ledgerId ?? s.bareLedgerId]))).size > 1) { unbound.push(`${curFp}: an answer that it is fixed fits more than one open finding; log it with its ledger_id`); continue; }
-      const confirmed = answers && /^[0-9a-f]{7,64}$/i.test(String(f.evidence?.revision_sha ?? '').trim()) && /\S\s+\S/.test(String(f.evidence?.verification_receipt ?? ''));
+      if (new Set(answered.flatMap(a => (isSettled(a) ? [] : [a[1].ledgerId ?? a[1].bareLedgerId ?? a[0]]))).size > 1) { unbound.push(`${curFp}: an answer that it is fixed fits more than one open finding; log it with its ledger_id`); continue; }
+      const read = String(f.evidence?.revision_sha ?? '').trim().toLowerCase(), reviewed = String(row.commit_full ?? row.commit ?? '').toLowerCase();
+      const confirmed = answers && /^[0-9a-f]{7,64}$/.test(read) && (!reviewed || read.startsWith(reviewed) || reviewed.startsWith(read)) && /\S\s+\S/.test(String(f.evidence?.verification_receipt ?? ''));
       // Without the commit it read and what it checked, it leaves another reader's finding as it was, whatever action it names.
       if (answered.length && !confirmed) continue;
       const rowPass = positivePass(row.pass);
@@ -743,7 +745,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(fallbackLabel ? { fallbackLabel } : {}),
         ...(legacy ? { legacy } : {}),
       });
-      if (closedWithoutAction) for (const [k, s] of answered.slice(1)) { s.disposed = true; s.action = 'fixed'; fixed.add(k); }
+      if (closedWithoutAction || (disposedNow && !openForSummary)) for (const [k, s] of answered.slice(1)) { s.disposed = true; s.action = 'fixed'; fixed.add(k); }
       if (openForSummary || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted' && !openForSummary) noted.add(id);

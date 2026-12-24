@@ -106,6 +106,7 @@ describe('a finding closed by its test', () => {
     fs.rmSync(path.join(f.repo.work, 'check.js'));
     const prints = (...lines: string[]) => ['sh', '-c', `printf '${lines.map(l => `${l}\\n`).join('')}'; exit 1`];
     expect(why(f.prove({ command: prints('not ok 1 - keeps every row', '  failureType: hookFailed', '  code: ERR_ASSERTION') }))).toContain('in its setup');
+    expect(why(f.prove({ command: prints('✖ keeps every row (1.2ms)', 'AssertionError [ERR_ASSERTION]: 0 == 1', 'at TestHook.run (node:internal/test_runner/test:1402:25)') }))).toContain('in its setup');
     const FAILS = 'not ok 1 - keeps every row';
     for (const check of ["  code: 'ERR_ASSERTION'", '  AssertionError [ERR_ASSERTION]: 0 == 1', 'error: expect(received).toEqual(expected)', 'E       assert 0 == 1', 'k_test.go:3: got 0, want 1', 'assertion `left == right` failed', 'Expected: 1'])
       expect([check, why(f.prove({ command: prints(FAILS, check) }))]).toEqual([check, expect.stringContaining('still open')]);
@@ -185,10 +186,18 @@ describe('a finding closed by its test', () => {
     listed(one!, two!);
     fs.appendFileSync(log, JSON.stringify({ skill: 'adversarial-review', findings: [{ ledger_id: 'p1/outside-voice#1', path: 'rows.ts', line: 9, category: 'logic', severity: 'CRITICAL', action: 'open' }] }) + '\n');
     const every = 'p1/red-team#1,p1/red-team#2,p1/outside-voice#1';
+    for (const mixed of [`p1/red-team#1,${LOSS}`, `${LOSS},edit:rows.ts`, ',edit:rows.ts', 'edit:rows.ts', ',']) expect([mixed, runBin(f.repo, 'gstack-approvals', ['fixed', '--finding', mixed, '--before', f.before, '--test', 'x::y', '--', 'true']).err]).toEqual([mixed, expect.stringMatching(/doesn't name one finding|cannot rule|fixed needs/)]);
     for (const some of ['rows.ts:9:logic', 'p1/red-team#1', 'p1/red-team#1,p1/red-team#2']) expect(close(some).err).toContain(`--finding ${every}`);
     expect(closed()).toEqual([LOSS]);
     expect([close(every).err, closed()]).toEqual(['', ['p1/outside-voice#1', LOSS, 'rows.ts:9:logic']]);
     expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toContain(every.split(',').join(', '));
+    fs.writeFileSync(record, approvals);
+    listed({ id: 'R1', path: 'rows.ts', line: 9, category: 'logic', severity: 'CRITICAL', action: 'open' });
+    expect([close('R1').err, closed()]).toEqual(['', ['R1', LOSS, 'rows.ts:9:logic']]);
+    fs.writeFileSync(record, approvals);
+    listed(one!);
+    for (const later of [{ ...one, action: 'fixed' }, two]) fs.appendFileSync(log, JSON.stringify({ skill: 'review', findings: [later] }) + '\n');
+    expect([close('p1/red-team#2').err, closed()]).toEqual(['', [LOSS, 'rows.ts:9:logic']]);
     fs.writeFileSync(record, approvals);
     listed(one!, { ...one, fingerprint: 'other.ts:2:security' });
     expect(close('p1/red-team#1').err).toContain('--finding rows.ts:9:logic or other.ts:2:security');

@@ -355,6 +355,12 @@ describe('GST-986 item 5: fix-check passes and their findings count from the led
     for (const more of [{ action: 'fixed' }, { evidence: { revision_sha: 'unknown', verification_receipt: 'yes' } }]) {
       expect(count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, more)]))).toMatchObject({ blocking_found: 2, fixed: 1, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
     }
+    const at = (sha: string, more: object) => ({ ...review(20, 2, [answer(LOSS, { ...more, evidence: { ...evidence, revision_sha: sha } }), answer(ROWS)]), commit: 'e'.repeat(9) });
+    for (const more of [{}, { action: 'fixed' }]) {
+      expect(count(voices('open'), review(10, 1, []), at('e'.repeat(40), more))).toMatchObject({ blocking_found: 2, fixed: 2 });
+      expect(count(voices('open'), review(10, 1, []), at('a'.repeat(40), more))).toMatchObject({ blocking_found: 2, fixed: 1, open: [{ id: 'p1/outside-voice#1', fingerprint: LOSS }] });
+      expect(count({ ...voices('open'), findings: [found(LOSS, 1, 'fixed'), found(LOSS, 2, 'open')] }, review(10, 1, []), review(20, 2, [answer(LOSS, { evidence, ...more })]))).toMatchObject({ blocking_found: 2, fixed: 2 });
+    }
     const again = count(voices('open'), fixed, review(20, 2, [answer(LOSS), answer(ROWS)]), review(30, 3, [{ ...found(ROWS, 2, 'open') }]));
     expect(again).toMatchObject({ blocking_found: 2, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
     const lowered = count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, { severity: 'INFORMATIONAL', blocking: false })]));

@@ -29,7 +29,7 @@ const SKIPPED = /^\((?:skip|todo)\)|^[○↓] |\bSKIP(?:PED)?\b|\bskipped\b|\.\.
 const CHECK_FAILED = /^(?:error: |E +|\[?ERROR\]? +|thrown: ")?(?:[\w.$]*(?:AssertionError|AssertionFailedError|ComparisonFailure)\b|expect\(\S*\)\.|assertion\b.* failed\b)|^E +(?:assert\b|Failed: )|^expected(?:: | .* (?:to|but)\b)|^(?:code|name): '?(?:ERR_ASSERTION|AssertionError)\b|^\S+_test\.go:\d+: |^thread .* panicked at .*assertion\b.* failed\b/i;
 /** Any other error: the test stopped before a check could fail, most often because the old code lacks what it calls. */
 const STOPPED = /^(?:error: |E +|Uncaught +|\[?ERROR\]? +|(?:error|name): '|\[)?(?:[\w.$]*(?:Type|Reference|Syntax|Range|Name|Attribute|Import|ModuleNotFound|Key|Index|Value|FileNotFound|NoMethod|Argument|Load|Unbound\w*|Runtime|Zero\w+|OS|IO|Linkage|NoSuchMethod)(?:Error|Exception)\b(?! was)|panic: |runtime error: )|is not a function\b|Cannot find (?:module|package)\b|\bundefined: /;
-const SETUP_FAILED = /hookFailed|cancelledByParent|testAborted|testTimeoutFailure|["“](?:before|after) (?:each|all)["”] hook|\bERROR at (?:setup|teardown) of\b/i;
+const SETUP_FAILED = /hookFailed|cancelledByParent|testAborted|testTimeoutFailure|["“](?:before|after) (?:each|all)["”] hook|\bERROR at (?:setup|teardown) of\b|\bat (?:TestHook\.run|\w+\.runHook)\b/i;
 /** How runners total the tests that failed. */
 const TOTAL_FAILED = [/(?:^|[^\w.])(\d+)\s+fail(?:ed|ing|ures?|s)?\b/gi, /\bfail(?:ed|ures?|s)?:?\s+(\d+)\b/gi];
 /** A result line of a failed test, by the marks a test file's own line doesn't use. */

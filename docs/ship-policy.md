@@ -2186,7 +2186,8 @@ were counts as one finding with an ID such as `codex-review@3c96a65a3450-c336064
 answer closes the whole row, so name a test that covers all of it. When several open
 findings have the same fingerprint, or the same place and category, one proof closes
 them all, so the test has to cover each. The command lists their IDs and wants every
-one named, with commas between. A count with no ID,
+one named, with commas between. Findings with nothing in common each need their own
+proof. A count with no ID,
 such as one only the pull request's own run history holds, still needs a finished review.
 A gate finding needs its [gate disposition](#gate-dispositions).
 
