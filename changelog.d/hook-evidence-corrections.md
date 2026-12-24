@@ -1,0 +1,2 @@
+### Fixed
+- **Corrected the evidence behind two of gstack's helper hooks.** The 1.102.0.0 entry said a hook line got a skill loaded in 58 of 60 sessions, against 0 of 60 without it. That test used a line written by hand to name one skill. It didn't show that skill routing picks the right skill, and it didn't test the OpenClaw and Hermes start hook. `docs/hosts.md` now cites the start hook's own test. No setting or default changes, so there is nothing to do.
