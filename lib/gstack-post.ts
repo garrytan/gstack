@@ -38,7 +38,7 @@ import { agentNotesLines, splitAgentNotes, withAgentNotes } from "./agent-notes"
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
 import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
 import { isManagedReceiptFooterLine, removeReceiptFooter } from "./pr-receipt-footer";
-import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, receiptRun, receiptRuns, receiptSource, renderReceiptBlock, validateReceipt } from "./ship-receipt";
+import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, readRun, receiptRun, receiptSource, renderReceiptBlock, runsLines, validateReceipt } from "./ship-receipt";
 import { isNotReviewed, isUnsettledRun } from "./not-reviewed";
 import { placeRunEntry } from "./pr-review-history";
 import type { ShipReceipt } from "./headless-artifacts";
@@ -316,11 +316,16 @@ export function mergeBodySections(current: string, incoming: string): { body: st
   return { ...merged, body: keepUnanswered(current, merged.body) };
 }
 
-/** Puts back every run with an unanswered serious finding that the live body showed, that the merge lost and that no new receipt settles, wherever the receipt sits. */
+/** Puts back every line of the live body's history that a new receipt does not settle and the merge lost, wherever the receipt sits: a run with an unanswered serious finding, and a line nobody can read, since it can hold one. */
 function keepUnanswered(current: string, merged: string): string {
-  const receipt = extractReceipt(merged).receipt, live = extractReceipt(current).receipt, shown = new Set(receiptRuns(merged).map(r => JSON.stringify(r)));
-  const was = receipt ? receiptRuns(placeReceipt(current, receipt)) : [...receiptRuns(current), ...(live && !isNotReviewed(live) ? [receiptRun(live)] : [])];
-  return was.filter(r => isUnsettledRun(r) && !shown.has(JSON.stringify(r))).reduce(placeRunEntry, merged);
+  const receipt = extractReceipt(merged).receipt, live = extractReceipt(current).receipt;
+  const linesOf = (body: string) => runsLines(body).map(l => { const run = readRun(l); return run ? JSON.stringify(run) : l; }), shown = new Set(linesOf(merged));
+  const due = [...linesOf(receipt ? placeReceipt(current, receipt) : current), ...(!receipt && live && !isNotReviewed(live) ? [JSON.stringify(receiptRun(live))] : [])].filter(l => !shown.has(l));
+  const unread = due.filter(l => !readRun(l));
+  const body = due.flatMap(l => readRun(l) ?? []).filter(isUnsettledRun).reduce(placeRunEntry, merged);
+  if (!unread.length) return body;
+  const spot = { head: "0".repeat(40), run: "gstack-unread-lines", mark: "abandoned" as const };
+  return placeRunEntry(body, spot).replace(JSON.stringify(spot), () => unread.join("\n"));
 }
 
 function mergeSections(current: string, incoming: string): { body: string; replaced: string[]; kept: string[]; added: string[]; dropped: string[] } {

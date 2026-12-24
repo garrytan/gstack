@@ -268,8 +268,10 @@ export function keptRuns(runs: readonly ReceiptRun[]): ReceiptRun[] {
     return r;
   });
 }
-const readRun = (line: string): ReceiptRun | undefined => { try { const o = JSON.parse(line); return o && typeof o.head === 'string' ? o : undefined; } catch { return undefined; } };
+export const readRun = (line: string): ReceiptRun | undefined => { try { const o = JSON.parse(line); return o && typeof o.head === 'string' ? o : undefined; } catch { return undefined; } };
 const runLines = (block = ''): string[] => block.split('\n').filter(l => l.trim());
+/** Every line of the runs blocks a body's history can sit in, whether it reads back or not. */
+export const runsLines = (body: string): string[] => [...receiptSource(body).matchAll(new RegExp(RUNS_RE, 'g'))].flatMap(m => runLines(m[1]));
 export const receiptRuns = (body: string): ReceiptRun[] => runLines(RUNS_RE.exec(receiptSource(body))?.[1]).flatMap(l => readRun(l) ?? []);
 /**
  * A runs block of `kept`. It keeps the lines of the body's own block that do not read back as a run, since one can hold a finding, and

@@ -979,6 +979,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.writeFileSync(p.body, body);
       expect(runBin(f.repo, 'gstack-ship-receipt', ['stub', '--body', p.body, '--run', 'second', '--void'], {}, inside).status).toBe(0);
       expect(receiptRuns(p.text()).at(-1)).toMatchObject({ review_loop: { blocking_found: 1 } });
+      expect(runBin(f.repo, 'gstack-ship-receipt', ['abandoned', '--body', p.body, '--run', 'second', '--by', 'Sam', '--reason', 'machine gone']).status).toBe(0);
+      expect(receiptRuns(p.text()).at(-1)).toMatchObject({ mark: 'abandoned', review_loop: { blocking_found: 1 } });
 
       const sent = fixture(), there = pipeline(sent);
       dispatch(sent);
@@ -1033,6 +1035,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const answer = lines(alone.log).at(-1)!;
       fs.writeFileSync(alone.log, before + JSON.stringify({ ...answer, findings: two.slice(1) }) + '\n');
       expect(status()).toBe(3);
+      fs.appendFileSync(alone.log, JSON.stringify({ ...answer, findings: two.slice(1) }) + '\n');
+      expect(status()).toBe(3);
+      write(path.join(folderOf(pair), 'findings.jsonl'), { severity: 'CRITICAL', file: 'orders.ts', line: 1, summary: serious.summary });
+      expect(status()).toBe(3);
+      write(path.join(folderOf(pair), 'findings.jsonl'), { severity: 'CRITICAL', file: 'worker.ts', line: 1, summary: serious.summary });
+      expect(status()).toBe(0);
       fs.writeFileSync(alone.log, before);
       expect(status()).toBe(3);
       fs.rmSync(folderOf(pair), { recursive: true });
@@ -1043,6 +1051,15 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.mkdirSync(folderOf(detached), { recursive: true });
       write(path.join(folderOf(detached), 'findings.jsonl'), serious);
       expect(status()).toBe(3);
+      fs.rmSync(folderOf(detached), { recursive: true });
+      const renamed = alone.start();
+      fs.mkdirSync(folderOf(renamed), { recursive: true });
+      write(path.join(folderOf(renamed), 'findings.jsonl'), serious);
+      alone.repo.git('branch', '-m', 'renamed');
+      alone.ok('review-log', '--finish', renamed, JSON.stringify(empty));
+      expect(status()).toBe(3);
+      fs.rmSync(folderOf(renamed), { recursive: true });
+      expect(status()).toBe(0);
     }, 240_000);
 
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {

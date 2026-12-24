@@ -164,6 +164,11 @@ describe('prReviewHistory', () => {
       for (const file of [notes, onTop, foldSections(placeReceipt('## Summary\nprose\n', first)), `${renderReceiptBlock(undone)}\n## Summary\nprose\n`]) {
         const kept = foldSections(mergeBodySections(unfoldSections(foldSections(again)), unfoldSections(file)).body);
         expect(receiptRuns(kept).filter(isUnsettledRun), `${live}\n===\n${file}`).toHaveLength(1);
+        const cut = '{"head":"bbbb","run":"r1","review_loop":{"blocking_fo', broken = again.replace(/^\{"head".*"r1".*\n(?=```)/m, () => `${cut}\n`);
+        expect(broken).toContain(cut);
+        const still = foldSections(mergeBodySections(unfoldSections(foldSections(broken)), unfoldSections(file)).body);
+        expect(still.split(`\n${cut}\n`), `${broken}\n===\n${file}`).toHaveLength(2);
+        expect(still).not.toContain('gstack-unread-lines');
       }
     }
     const quiet = placeRunEntry(old, { head: sha('d'), run: 'r4', status: 'started', review_loop: loop({ passes: 1, rounds: 1 }) });

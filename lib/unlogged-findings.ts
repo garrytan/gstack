@@ -102,6 +102,9 @@ function blockersIn({ reader, text, answered, gone }: SavedReply): Reported[] {
   return unread && !answered ? [...found, { id: `${reader}/unread`, locus: null, reported: text }] : found;
 }
 
+/** `path:line`, under either name a finding gives its file. */
+const placeOf = (f: Row): string | null => { const file = f.path ?? f.file; return file && f.line ? `${bare(String(file))}:${f.line}` : null; };
+const sameText = (a: unknown, b: unknown) => { const text = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim(); return !!text(a) && text(a) === text(b); };
 /** A serious finding a review saved: its place in the code if it names one, its text, and the finding itself when it was JSON. */
 interface Saved { locus: string | null; text: string; f?: Row }
 /**
@@ -110,7 +113,7 @@ interface Saved { locus: string | null; text: string; f?: Row }
  */
 function seriousIn(saved: unknown): Saved[] {
   if (Array.isArray(saved)) return saved.flatMap(seriousIn);
-  if (saved && typeof saved === 'object') return findingBlocks(saved) ? [{ locus: lineLocus(JSON.stringify(saved)), text: String((saved as Row).summary ?? ''), f: saved }] : seriousIn(Object.values(saved).filter(v => !('severity' in saved) || typeof v === 'object'));
+  if (saved && typeof saved === 'object') return findingBlocks(saved) ? [{ locus: placeOf(saved) ?? lineLocus(JSON.stringify(saved)), text: String((saved as Row).summary ?? ''), f: saved }] : seriousIn(Object.values(saved).filter(v => !('severity' in saved) || typeof v === 'object'));
   if (typeof saved !== 'string') return [];
   const parsed = (text: string): unknown => { try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : undefined; } catch { return undefined; } };
   const whole = parsed(saved);
@@ -120,23 +123,27 @@ function seriousIn(saved: unknown): Saved[] {
 }
 
 /**
- * Whether a review of this change saved a serious finding that its own log row does not list as serious, in the folder it got when it began.
- * Every start counts, used or not, so it makes no difference whether a row was written, where, or whether readers were sent out. `isMine`
- * takes the branch a start names, and `rows` are the logged reviews by their start. A finding in the row answers one saved finding: the one
- * with its fingerprint, else one at its place or with its text. A folder nobody can read counts as holding one.
+ * Whether a review of this change saved a serious finding that its own log rows do not list as serious, in the folder it got when it began.
+ * Every start counts, used or not, and so does every review `rows` holds, so it makes no difference whether a row was written, where, or
+ * whether readers were sent out. `isMine` takes a start's token and the branch it names, and `rows` are the serious findings of the logged
+ * reviews, by their start. One of them answers one saved finding: the one with its fingerprint, else one at its place or with its text.
+ * A row logged again adds no answer. A folder nobody can read counts as holding one.
  */
-export function hasUnlistedSerious(stateRoot: string, slug: string, isMine: (branch: string) => boolean, rows: ReadonlyMap<string, readonly Row[]>, env: Record<string, string | undefined>): boolean {
-  const starts = path.join(stateRoot, 'projects', slug, '.review-starts');
-  const placeOf = (f: Row) => bare(`${f.path ?? f.file ?? ''}:${f.line ?? ''}`), idOf = (f?: Row) => String(f?.fingerprint ?? f?.ledger_id ?? f?.id ?? '').trim(), textOf = (s: string) => s.replace(/\s+/g, ' ').trim();
+export function hasUnlistedSerious(stateRoot: string, slug: string, isMine: (token: string, branch: string) => boolean, rows: ReadonlyMap<string, ReadonlyArray<readonly Row[]>>, env: Record<string, string | undefined>): boolean {
+  const starts = path.join(stateRoot, 'projects', slug, '.review-starts'), idOf = (f?: Row) => String(f?.fingerprint ?? f?.ledger_id ?? f?.id ?? '').trim();
+  const fileOf = (f?: Row) => bare(String(f?.path ?? f?.file ?? '')), keyOf = (f: Row) => idOf(f) || `${placeOf(f) ?? fileOf(f)}\n${f.summary ?? ''}`;
   try {
-    return [starts, path.join(starts, USED_STARTS)].some(dir => ifThere(() => fs.readdirSync(dir), []).filter(n => n.endsWith('.json')).some(n => {
-      const start = asObject(ifThere(() => fs.readFileSync(path.join(dir, n), 'utf8'), '')), token = n.replace(/(?:\.aborting)?\.json$/, '');
-      if (!isAuthoritativeForChannel(start, env) || (start.branch && !isMine(String(start.branch)))) return false;
-      const folder = reviewFindingsDirForToken(stateRoot, token), files = ifThere(() => fs.readdirSync(folder, { recursive: true }) as string[], []).map(f => path.join(folder, f)).filter(isFile);
-      const saved = [...new Map(files.flatMap(file => seriousIn(fs.readFileSync(file, 'utf8'))).map(s => [`${idOf(s.f) || s.locus}\n${textOf(s.text)}`, s])).values()];
-      const left = [...(rows.get(token) ?? [])], take = (fits: (l: Row) => boolean) => { const at = left.findIndex(fits); return at >= 0 && left.splice(at, 1).length > 0; };
-      return saved.filter(s => !idOf(s.f) || !take(l => idOf(l) === idOf(s.f))).some(s => (idOf(s.f) && s.f!.fingerprint) || !take(l => (s.locus ? placeOf(l) === bare(s.locus) || `${bare(String(l.fingerprint ?? ''))}:`.startsWith(`${bare(s.locus)}:`) : !!textOf(s.text) && textOf(s.text) === textOf(String(l.summary ?? '')))));
-    }));
+    const files = [starts, path.join(starts, USED_STARTS)].flatMap(dir => ifThere(() => fs.readdirSync(dir), []).filter(n => n.endsWith('.json')).map(n => path.join(dir, n)));
+    const begun = files.map(file => ({ token: path.basename(file).replace(/(?:\.aborting)?\.json$/, ''), start: asObject(ifThere(() => fs.readFileSync(file, 'utf8'), '')) }));
+    const own = begun.filter(({ token, start }) => isAuthoritativeForChannel(start, env) && (!start.branch || isMine(token, String(start.branch)))).map(b => b.token);
+    return [...new Set([...own, ...[...rows.keys()].filter(token => !begun.some(b => b.token === token) && isMine(token, ''))])].some(token => {
+      const folder = reviewFindingsDirForToken(stateRoot, token), inside = ifThere(() => fs.readdirSync(folder, { recursive: true }) as string[], []).map(f => path.join(folder, f)).filter(isFile);
+      const saved = [...new Map(inside.flatMap(file => seriousIn(fs.readFileSync(file, 'utf8'))).map(s => [`${idOf(s.f) || `${s.locus}\n${fileOf(s.f)}`}\n${s.text.replace(/\s+/g, ' ').trim()}`, s])).values()];
+      const left = [...new Map((rows.get(token) ?? []).flatMap(row => row.map((f, i) => [`${keyOf(f)}\n${row.slice(0, i).filter(o => keyOf(o) === keyOf(f)).length}`, f] as const))).values()];
+      const take = (fits: (l: Row) => boolean) => { const at = left.findIndex(fits); return at >= 0 && left.splice(at, 1).length > 0; };
+      const isAt = (s: Saved, l: Row) => (s.locus ? placeOf(l) === bare(s.locus) || `${bare(String(l.fingerprint ?? ''))}:`.startsWith(`${bare(s.locus)}:`) : sameText(s.text, l.summary) && (!fileOf(s.f) || !fileOf(l) || fileOf(s.f) === fileOf(l)));
+      return saved.filter(s => !idOf(s.f) || !take(l => idOf(l) === idOf(s.f))).some(s => (idOf(s.f) && s.f!.fingerprint) || !take(l => isAt(s, l)));
+    });
   } catch { return true; }
 }
 

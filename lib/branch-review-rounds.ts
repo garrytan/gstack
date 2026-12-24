@@ -3396,16 +3396,16 @@ const seriousListed = (row: Record<string, any>, env: Env, cwd: string): Array<R
 export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at: { base?: string; head: string }): boolean {
   if (!summary) return false;
   if (summary.stopped_on?.length) return true;
-  const records = reviewRecords(summary), listedBy = new Map<string, Array<Record<string, any>>>();
-  for (const { row } of records) if (row.review_binding?.token) listedBy.set(row.review_binding.token, [...(listedBy.get(row.review_binding.token) ?? []), ...seriousListed(row, env, cwd)]);
-  const branches = [summary.branch, ...(summary.carried_lineage_logs ?? []).map(l => l.branch)];
-  // A review begun on a detached checkout names its commit where a branch would be.
-  const isMine = (branch: string) => branches.includes(branch) || (SHA40.test(branch) && isAncestor(cwd, branch, at.head) && !(at.base && isAncestor(cwd, branch, git(cwd, ['merge-base', at.head, at.base]) ?? '')));
-  if (hasUnlistedSerious(resolveStateRoot(env), summary.slug, isMine, listedBy, env)) return true;
+  const records = reviewRecords(summary), listedBy = new Map<string, Array<Array<Record<string, any>>>>();
+  for (const { row } of records) if (row.review_binding?.token) listedBy.set(row.review_binding.token, [...(listedBy.get(row.review_binding.token) ?? []), seriousListed(row, env, cwd)]);
   const branchId = createHash('sha256').update(summary.branch).digest('hex'), outside = at.base ? makeLazyOutsideDiff(cwd, at.base, env, at.head) : undefined;
-  return records.some(({ row, own }) => {
-    const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
-    if (!isAuthoritativeForChannel(row, env) || (own && typeof branch === 'string' && branch.toLowerCase() !== branchId)) return false;
+  // Two branches can share a log file, so a row of the other one is not this branch's.
+  const isOurs = ({ row, own }: ReviewRecord) => { const branch = row.review_binding?.branch_id ?? row.logged_branch_id; return isAuthoritativeForChannel(row, env) && !(own && typeof branch === 'string' && branch.toLowerCase() !== branchId); };
+  const branches = [summary.branch, ...(summary.carried_lineage_logs ?? []).map(l => l.branch)], logged = new Set(records.filter(isOurs).map(r => r.row.review_binding?.token));
+  // A review begun on a detached checkout names its commit where a branch would be, and one begun before a rename names the old branch.
+  const isMine = (token: string, branch: string) => logged.has(token) || branches.includes(branch) || (SHA40.test(branch) && isAncestor(cwd, branch, at.head) && !(at.base && isAncestor(cwd, branch, git(cwd, ['merge-base', at.head, at.base]) ?? '')));
+  if (hasUnlistedSerious(resolveStateRoot(env), summary.slug, isMine, listedBy, env)) return true;
+  return records.filter(isOurs).some(({ row }) => {
     const read = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }), found: unknown[] = Array.isArray(read.row.findings) ? read.row.findings : [];
     const listed = seriousListed(row, env, cwd).length, failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim());
     const most = (...counts: unknown[]) => Math.max(...counts.map(n => Number(n) || 0)), open = most(row.critical, row.critical_gaps, row.blocking_count, row.unrecorded), counted = most(open, row.blocking_found);
