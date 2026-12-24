@@ -305,10 +305,9 @@ export async function trainReady(ctx: QueueContext, o: ReadyOptions): Promise<Tr
   const overlap = baseOverlap(ctx.repoRoot, ctx.base, baseSha, head, env.policy.policy);
   if (overlap.line) lines.push(overlap.line);
   if (overlap.conflicts && o.screen !== 'screen') {
-    // The fix follows the crew template (captain/templates/CREW.md rule 14): a lane merges the base into a READY PR only on
-    // the controller's word, so the refusal is reported and the merge waits for that word.
+    // Whoever wrote the PR merges the base and resolves it; a merge never becomes a rebase, which would void the receipt.
     return outRefused({ code: 'QUEUE_TRAIN_CONFLICT', message: `#${o.pr} conflicts with ${ctx.base}@${baseSha.slice(0, 12)} beyond the CHANGELOG and the stamp files (${overlap.conflicts.join(', ')}); the train would stop at this PR` },
-      lines, `report the conflict to the controller; on its word merge ${ctx.base} into the pin (never rebase), resolve, push, run /gstack-ship, then ${Q} ready --pr ${o.pr} --screen|--no-screen`, 'none');
+      lines, `merge ${ctx.base} into the pin (never rebase), resolve, push, run /gstack-ship, then ${Q} ready --pr ${o.pr} --screen|--no-screen`, 'none');
   }
   if (!loadReady(env.repo.keys, o.pr, head)) rebuildFromNotes(ctx.repoRoot, env.remote);
   const prior = loadReady(env.repo.keys, o.pr, head);

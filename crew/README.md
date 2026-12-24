@@ -9,16 +9,15 @@ without Capy ([docs/captain-without-capy.md](../docs/captain-without-capy.md)).
 
 ## What Capy users get on top of gstack
 
-- **Captains.** `/captain` runs many agent threads from one controller: lanes
-  send a READY block and never merge, the controller keeps the digest, relays
-  approvals in a fixed shape and runs a daily flaky-test pass
-  ([docs/captain.md](docs/captain.md)).
+- **Captains.** `/captain` is one page: a daily spending limit decides how many
+  workers run, and each one lands its own change ([captain/SKILL.md](../captain/SKILL.md);
+  the commands are in [docs/captain.md](docs/captain.md)).
 - **A merge queue.** `gstack-ship-queue` lands verified pull requests alone or
   in trains, checks the exact head before it merges, and stamps the version
   only at release time.
 - **Receipts.** `/gstack-ship` leaves a receipt for the head it checked, so the
-  controller can tell that a pull request was reviewed and tested at the commit
-  it merges.
+  landing command can tell that a pull request was checked at the commit it
+  merges.
 - **Budgets.** `/gstack-ship` and `/autoplan` meter their own spend against the cap a
   brief sets, and stop or hand off before they cross it
   ([docs/ship-budget.md](../docs/ship-budget.md)).
@@ -48,7 +47,7 @@ CI runs `crew/test/` with the rest of the free suite.
 | `lib/` | local worktree controller modules (`crew-local-types`, `crew-local-policy`, `crew-local-spend`, `crew-local-state`, `crew-local-worktree`, `crew-local-supervise`, `crew-local-runner`), merge trains and waves (`ship-queue-train*`, `ship-queue-wave`, the land lock, screens, rechecks), the release gate, version-gate trains and lane ownership |
 | `scripts/` | the release cut and its daily check (`release-cut`, `release-cadence`), and the paid-eval CI steps only our crews run (train gate and backstop, gate cost, gate reuse, receipt recovery, census arms, judge calibration configs) |
 | `test/` | their tests |
-| `docs/` | the manuals: [running a Captain crew](docs/captain.md), [the recommended harness](docs/recommended-harness.md), [crew troubleshooting](docs/troubleshooting.md), and the [release-cut runbook](docs/release-cut.md) |
+| `docs/` | the manuals: [Captain tools](docs/captain.md), [the recommended harness](docs/recommended-harness.md), [crew troubleshooting](docs/troubleshooting.md), and the [release-cut runbook](docs/release-cut.md) |
 
 The crew tooling moves here in stages. Code that no public skill calls comes
 first; the steps `/gstack-ship`, `/review` and `/autoplan` take only for crews move

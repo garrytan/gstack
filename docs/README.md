@@ -71,7 +71,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 
 | Page | Type | What it covers |
 |---|---|---|
-| [Running a Captain crew](captain.md) | reference | Pointer to the full Captain manual in [`crew/docs/captain.md`](../crew/docs/captain.md) and [`crew/`](../crew/README.md). |
+| [Running a Captain crew](captain.md) | reference | Pointer to the one-page [`/captain`](../captain/SKILL.md) skill and its tool lookup, [`crew/docs/captain.md`](../crew/docs/captain.md). |
 | [Running parallel agent workers locally without Capy](captain-without-capy.md) | how-to | Install and run `crew/bin/gstack-crew` locally with Claude Code or Codex CLI in git worktrees, with permission, spend, timeout, crash-recovery, and merge-queue bounds. |
 | [The recommended harness](recommended-harness.md) | reference | Pointer to the zero-to-merge-train Capy harness guide in [`crew/docs/recommended-harness.md`](../crew/docs/recommended-harness.md). |
 | [Installing gstack on a Capy cloud machine](capy-install.md) | reference | Three-layer bootstrapper, wrapper, and installer architecture for cloud worker machines. |
@@ -93,7 +93,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [Eval call plans](eval-calls.md) | reference | Commit and price paid-gate call plans (`gstack-eval-plan price-gate`) before approving spend. |
 | [Eval model rules (`.gstack/eval-models.json`)](eval-models.md) | reference | Repository allow/deny and model-family rules enforced across paid eval commands. |
 
-Also in `crew/` and `capy/`: [gstack + Capy: the software factory](../capy/README.md) · [gstack on Capy overview](../crew/README.md) · [Running a Captain crew](../crew/docs/captain.md) · [The recommended harness](../crew/docs/recommended-harness.md) · [Crew troubleshooting](../crew/docs/troubleshooting.md) · [Release-cut runbook](../crew/docs/release-cut.md).
+Also in `crew/` and `capy/`: [gstack + Capy: the software factory](../capy/README.md) · [gstack on Capy overview](../crew/README.md) · [Captain tools](../crew/docs/captain.md) · [The recommended harness](../crew/docs/recommended-harness.md) · [Crew troubleshooting](../crew/docs/troubleshooting.md) · [Release-cut runbook](../crew/docs/release-cut.md).
 
 ## Maintain gstack
 

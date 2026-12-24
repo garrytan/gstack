@@ -162,7 +162,7 @@
       "name": "captain",
       "dir": "captain",
       "pack": "ops",
-      "description": "Control a crew of coding agents (/crew): lanes send READY; controller merges trains, keeps the digest, and fixes flakes. Use for: captain, crew. (gstack)",
+      "description": "Run a crew of coding agents (/crew): one Captain starts workers under a daily spending limit, and each worker lands its own change. (gstack)",
       "path": "captain/SKILL.md",
       "template_path": "captain/SKILL.md.tmpl"
     },

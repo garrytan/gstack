@@ -1,1 +1,1 @@
-{"blob":"c242ff76b2e55079ff19299ed6ffd7cd4c4edbba","since":11,"nonBehavioral":"Adds one comment-documented path to the free-only file list; no eval runner, prompt or judge changes"}
+{"blob":"43f47a570ba8362bcb168a3916482664ee292c26","since":11,"nonBehavioral":"Removed one free-only glob for captain/templates, whose files no longer exist"}
