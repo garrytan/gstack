@@ -243,16 +243,16 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
       });
     }
 
-    it("resumes the saved page after a first Git call that took over two seconds", () => {
+    it("resumes the saved page after a first Git call that took over five seconds", () => {
       scanner("clean");
       const git = Bun.which("git")!;
-      writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ ! -e "$HOME/git-called" ]; then : > "$HOME/git-called"; sleep 2.5; fi\nexec "${git}" "$@"\n`, { mode: 0o700 });
+      writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ ! -e "$HOME/git-called" ]; then : > "$HOME/git-called"; sleep 5.5; fi\nexec "${git}" "$@"\n`, { mode: 0o700 });
       const path = source();
       interruptedStage();
       expect(existsSync(join(home, "git-called"))).toBe(true);
       expect(run(["--scan-secrets"]).status).toBe(0);
       expect(sessions()[path]).toBeDefined();
-    });
+    }, 60_000);
 
     it("refuses genuine resumed under-accounting without discarding the saved stage", () => {
       scanner("clean");
@@ -582,6 +582,90 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
     });
   }
 
+  describe("a session whose folder Git does not answer for waits for the next run", () => {
+    const REMOTE = "https://example.com/acme/widget.git";
+    let asked: string;
+    let preload: string;
+
+    /** A Git that runs `$HOME/git-hangs` while it exists, with the real limits recorded and cut to half a second. */
+    beforeEach(() => {
+      asked = join(home, "git-limits");
+      preload = join(home, "git-limit.cjs");
+      writeFileSync(join(bin, "git"), `#!/bin/sh\n[ -e "$HOME/git-hangs" ] && . "$HOME/git-hangs"\nexec "${Bun.which("git")}" "$@"\n`, { mode: 0o700 });
+      writeFileSync(preload, `
+const cp = require('child_process');
+const actual = cp.spawnSync;
+cp.spawnSync = function(file, args, options) {
+  if (file !== 'git' || !args.includes('get-url')) return actual(file, args, options);
+  require('fs').appendFileSync(${JSON.stringify(asked)}, options.timeout + '\\n');
+  return actual(file, args, { ...options, timeout: require('fs').existsSync(${JSON.stringify(join(home, "git-hangs"))}) ? 500 : options.timeout });
+};
+require('module').syncBuiltinESMExports();
+`);
+    });
+
+    const hang = (on: boolean, how = "exec sleep 20"): void => on ? writeFileSync(join(home, "git-hangs"), how) : rmSync(join(home, "git-hangs"));
+
+    /** A session started in its own repository, `name`. */
+    function sessionIn(name: string): string {
+      const repo = join(home, name);
+      for (const args of [["init", "-q", repo], ["-C", repo, "remote", "add", "origin", REMOTE]]) {
+        expect(spawnSync("git", args, { env: { ...env, PATH: process.env.PATH! }, cwd: home, timeout: 30000 }).status).toBe(0);
+      }
+      const path = source();
+      writeFileSync(path, readFileSync(path, "utf8").replace(JSON.stringify(home), JSON.stringify(repo)));
+      return path;
+    }
+
+    it("is not filed under no repository, and goes to its own once Git answers", () => {
+      const paths = [sessionIn("one"), sessionIn("two")];
+      hang(true);
+      const slow = run([], 30000, preload);
+      expect(slow.status, slow.stderr).toBe(0);
+      expect(slow.stderr).toContain("left 2 transcript(s) for the next run: Git did not answer for ");
+      expect(imported()).toEqual([]);
+      expect(sessions()).toEqual({});
+      expect(readFileSync(asked, "utf8")).toBe("30000\n5000\n");
+      const probe = run(["--probe"], 30000, preload);
+      expect(probe.stdout).toMatch(/New \(never ingested\):\s+0/);
+      expect(probe.stderr).toContain("left 2 transcript(s) for the next run");
+
+      hang(false);
+      expect(run([], 30000, preload).status).toBe(0);
+      expect(imported().map((f) => f.path.split("/").slice(0, 3).join("/"))).toEqual(["transcripts/codex/acme-widget", "transcripts/codex/acme-widget"]);
+      for (const path of paths) expect(sessions()[path]).toMatchObject({ source_id: expect.stringMatching(/^gstack-transcripts-widget-/) });
+    });
+
+    it.each([["hangs", "exec sleep 20"], ["is killed", "kill -KILL $$"]])("does not get past its repository's deny when Git %s", (_, how) => {
+      const path = sessionIn("one");
+      const denied = spawnSync("bash", [join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), "set", REMOTE, "deny"], { env: { ...env, PATH: process.env.PATH! }, encoding: "utf8", timeout: 30000 });
+      expect(denied.status, denied.stderr).toBe(0);
+      hang(true, how);
+      expect(run([], 30000, preload).stderr).toContain("left 1 transcript(s) for the next run");
+      expect(imported()).toEqual([]);
+      hang(false);
+      expect(run([], 30000, preload).stdout).toMatch(/skipped \(policy deny\):\s+1/);
+      expect(imported()).toEqual([]);
+      expect(sessions()[path]).toBeUndefined();
+    });
+
+    it("keeps an interrupted import's saved page until Git answers, then records it", () => {
+      scanner("clean");
+      const path = source();
+      const dir = interruptedStage();
+      rmSync(join(home, "imported.json"));
+      hang(true);
+      expect(run(["--scan-secrets"], 30000, preload).status).toBe(0);
+      expect(imported()).toEqual([]);
+      expect(existsSync(dir)).toBe(true);
+      hang(false);
+      expect(run(["--scan-secrets"], 30000, preload).status).toBe(0);
+      expect(imported()).toHaveLength(1);
+      expect(sessions()[path]).toBeDefined();
+      expect(existsSync(dir)).toBe(false);
+    });
+  });
+
   it("enforces the production 60-second detect contract with a short real timeout and retries after repair", async () => {
     scanner("timeout");
     const path = source();
@@ -623,12 +707,12 @@ require('module').syncBuiltinESMExports();
 const { execFileSync } = require('child_process');
 process.stdout.write(execFileSync('gitleaks', ['version'], { timeout: 60000, killSignal: 'SIGKILL' }));
 process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write("passthrough")'], { timeout: 60000, killSignal: 'SIGKILL' }));
-`], { env, cwd: home, encoding: "utf8", timeout: 5000 });
+`], { env, cwd: home, encoding: "utf8", timeout: 30000 });
     expect(passthrough.error).toBeUndefined();
     expect(passthrough.status, passthrough.stderr).toBe(0);
     expect(passthrough.stdout).toBe("8.30.1\npassthrough");
     expect(existsSync(observed)).toBe(false);
-    const r = run(["--scan-secrets"], 5000, preload);
+    const r = run(["--scan-secrets"], undefined, preload);
     const pid = Number(readFileSync(join(home, "scanner.pid"), "utf8"));
     expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
     expect(readFileSync(observed, "utf8").trim().split("\n").map((line) => JSON.parse(line))).toEqual([
