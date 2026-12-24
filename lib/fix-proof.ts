@@ -70,7 +70,12 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
   const own = name.split(NESTED).at(-1)!, mark = `${own}_gstack`, shown = name.slice(0, name.length - own.length) + mark;
   const marked = markTest(git(root, ['cat-file', 'blob', `${head}:${file}`]) ?? '', name, mark);
   if (!marked) return no(`${file} has no test "${name}" that runs, or holds that name more than once; give the name as it stands in that file, and let it stand there only once`);
-  const command = o.command.map(arg => arg.split(file).map(part => part.replaceAll(own, () => mark)).join(file)), plain = (l: string) => l.replaceAll(mark, () => own);
+  // Only what names the test changes: the last argument that is just the name, or the name inside a longer one, but not a program, subcommand or option.
+  const named = o.command.lastIndexOf(own), command = o.command.map((arg, i) => {
+    if (i === 0 || (arg === own && i !== named)) return arg;
+    const option = /^-[^=]*(?:=|$)/.exec(arg)?.[0] ?? '';
+    return option + arg.slice(option.length).split(file).map(part => part.replaceAll(own, () => mark)).join(file);
+  }), plain = (l: string) => l.replaceAll(mark, () => own);
   const changed = (filter: string) => git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', `--diff-filter=${filter}`, before, head])?.split('\n').filter(f => f && (isTestCode(f) || matchesAny(CARRY_TEST_GLOBS, f) || /(?:^|\/)(?:tests?|spec|fixtures|__fixtures__|testdata)\//.test(f)));
   const added = changed('AMT'), gone = changed('D');
   if (!added || !gone) return no(`git could not list what changed since ${before.slice(0, 12)}`);

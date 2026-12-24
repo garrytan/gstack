@@ -26,6 +26,7 @@
  * lib/approval-record.ts.
  */
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
@@ -204,12 +205,11 @@ async function main(argv: string[]): Promise<number> {
       const { proveFix } = await import('../lib/fix-proof');
       const res = proveFix(process.cwd(), { before: flags['--before'], test: flags['--test'], command });
       if (!res.ok) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: res.why });
-      const { proof } = res, short = proof.before.slice(0, 12);
-      // A public note hides the reason only under a name that shows the finding is about security, so its other names get one without details.
-      const reason = secure ? `fixed: its test fails at ${short} and passes here` : `fixed: "${proof.name}" in ${proof.file} fails at ${short} and passes here${closes.length > 1 ? ` (${closes.join(', ')})` : ''}`;
+      const { proof } = res, run = randomUUID().slice(0, 8), short = proof.before.slice(0, 12);
+      const reason = `fixed: "${proof.name}" in ${proof.file} fails at ${short} and passes here${closes.length > 1 ? ` (${closes.join(', ')})` : ''}`;
       rows = [];
       for (const print of prints) {
-        const built = buildRow({ ...ruledNoteRow(print, proof.head, reason), words: `At ${short}: ${res.failure}`, by: BY_TEST, source: proofSource(proof.file, proof.name, logged) }, loc.branch);
+        const built = buildRow({ ...ruledNoteRow(print, proof.head, reason), words: `At ${short}: ${res.failure}`, by: BY_TEST, source: proofSource(proof.file, proof.name, logged, run, secure) }, loc.branch);
         if ('code' in built) return fail(cmd, built);
         rows.push(built);
       }

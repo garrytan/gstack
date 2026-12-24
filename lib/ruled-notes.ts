@@ -12,14 +12,14 @@ import { branchKey, locate, readRecord, renderMode, repoVisibility, type Approva
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
-import { classifyFindingState, findingBlocks, findingId } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId, isReopenedFinding } from './review-finding-state';
 import { resolveRowFindingsIfDerived } from './row-findings';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
 import { sanitizeSlug } from './bin-context';
 
-export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true; proof?: { file: string; name: string; logged?: number } }
+export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true; /** A test's note about a security finding, whatever name it goes by. */ security?: true; proof?: { file: string; name: string; logged?: number; run?: string } }
 
 const SCOPE = /^ruled_note (\S+) ([0-9a-f]{40})$/;
 const ASK = /^ruled_note (\S+) at ([0-9a-f]{40}): (\S(?:.*\S)?)$/;
@@ -85,11 +85,11 @@ export const ruledNoteSource = (o: { ownerRef?: string; notSecurity?: boolean })
 
 /** Who a ruling a test made names, where a person's names the person. */
 export const BY_TEST = 'a test';
-/** The source of a ruling a test made (lib/fix-proof.ts): the test's file and name, and how many lines the review log had when it ran. */
-export const proofSource = (file: string, name: string, logged: number) => `test:${encodeURIComponent(file)}::${encodeURIComponent(name)}@${logged}`;
+/** The source of a ruling a test made (lib/fix-proof.ts): the test's file and name, how many lines the review log had when it ran, an id its rows share, and whether the finding is about security. */
+export const proofSource = (file: string, name: string, logged: number, run: string, secure = false) => `test:${encodeURIComponent(file)}::${encodeURIComponent(name)}@${logged} run:${run}${secure ? ' security' : ''}`;
 const proofOf = (source: readonly string[]): RuledNote['proof'] => {
-  const m = source.map(t => /^test:([^:]*)::([^:@]*)(?:@(\d+))?$/.exec(t)).find(Boolean);
-  try { return m ? { file: decodeURIComponent(m[1]!), name: decodeURIComponent(m[2]!), ...(m[3] ? { logged: Number(m[3]) } : {}) } : undefined; } catch { return undefined; }
+  const m = source.map(t => /^test:([^:]*)::([^:@]*)(?:@(\d+))?$/.exec(t)).find(Boolean), run = source.find(t => t.startsWith('run:'))?.slice(4);
+  try { return m ? { file: decodeURIComponent(m[1]!), name: decodeURIComponent(m[2]!), ...(m[3] ? { logged: Number(m[3]) } : {}), ...(run ? { run } : {}) } : undefined; } catch { return undefined; }
 };
 /** How runners join a suite's name and a test's. */
 export const NESTED = / [>›] /;
@@ -130,7 +130,7 @@ export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
     const relayed = source.find(t => t.startsWith('relayed:'))?.slice('relayed:'.length);
     const notSecurity = source.includes('not-security') && isRedTeamOnlyFinding(finding);
     const proof = proofOf(source);
-    byFinding.set(key, { finding, head, by: r.by, reason: ask[3]!, at: r.recorded_at, approval: r.id, ...(proof ? { proof } : {}), ...(relayed && OWNER_REF.test(relayed) ? { relayed } : {}), ...(notSecurity ? { not_security: true as const } : {}) });
+    byFinding.set(key, { finding, head, by: r.by, reason: ask[3]!, at: r.recorded_at, approval: r.id, ...(proof ? { proof } : {}), ...(proof && source.includes('security') ? { security: true as const } : {}), ...(relayed && OWNER_REF.test(relayed) ? { relayed } : {}), ...(notSecurity ? { not_security: true as const } : {}) });
   }
   return [...byFinding.values()];
 }
@@ -183,8 +183,8 @@ function branchRows(loc: StoreLocation, env: Env, cwd: string, lines = reviewLog
   });
 }
 
-/** What says two findings are the same one: their fingerprint, or their place in the code and category. */
-const sameAs = (f: Record<string, any>) => [f.fingerprint, findingId({ ...f, fingerprint: undefined, id: undefined, ledger_id: undefined })].filter((n): n is string => typeof n === 'string' && !!n.trim()).map(n => n.trim());
+/** What says two findings are the same one: their fingerprint, or their place in the code and category. One with no place (`?::`) is like no other. */
+const sameAs = (f: Record<string, any>) => [f.fingerprint, findingId({ ...f, fingerprint: undefined, id: undefined, ledger_id: undefined })].filter((n): n is string => typeof n === 'string' && !!n.trim() && !n.trim().startsWith('?:')).map(n => n.trim());
 /** Every name a check may know a finding by. */
 const namesOf = (f: Record<string, any>) => [...sameAs(f), ...[f.id, f.ledger_id].filter(id => typeof id === 'string' && id.trim()).map(id => id.trim())];
 /**
@@ -222,9 +222,11 @@ export function rulingsAt(loc: StoreLocation, env: Env = process.env, cwd = proc
   const raised = (n: RuledNote) => {
     const keys = fingerprintAliases(n.finding).map(placeKey);
     return rows.some(r => (r.line >= (n.proof?.logged ?? Infinity) || r.at > Date.parse(n.at) || (Number.isNaN(r.at) && n.proof?.logged === undefined)) && (r.failed || r.findings.some(f =>
-      namesOf(f).some(id => keys.includes(placeKey(id))) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
+      namesOf(f).some(id => keys.includes(placeKey(id))) && (findingBlocks(f) || isReopenedFinding(f) || (f.severity === undefined && f.blocking !== false)) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
   };
-  return notes.filter(n => !n.proof || !raised(n));
+  // One proof can stand under several names, and ends under all of them at once.
+  const run = (n: RuledNote) => JSON.stringify([n.head, n.proof]), ended = new Set(notes.filter(n => n.proof && raised(n)).map(run));
+  return notes.filter(n => !n.proof || !ended.has(run(n)));
 }
 
 /**
@@ -232,7 +234,7 @@ export function rulingsAt(loc: StoreLocation, env: Env = process.env, cwd = proc
  * A red-team finding the owner ruled not security class (gstack-evals #380: a statistics fix) shows its location and reason,
  * written without the `:red-team` fingerprint tail the public-text guards refuse.
  */
-export const publicRuledNote = (n: RuledNote): RuledNote => !isSecurityFinding(n.finding) ? n
+export const publicRuledNote = (n: RuledNote): RuledNote => n.security ? { ...n, finding: REDACTED_FINDING, reason: REDACTED_REASON } : !isSecurityFinding(n.finding) ? n
   : n.not_security && isRedTeamOnlyFinding(n.finding) ? { ...n, finding: n.finding.replace(RED_TEAM, ' (red-team, ruled not security class)') }
   : { ...n, finding: REDACTED_FINDING, reason: REDACTED_REASON };
 

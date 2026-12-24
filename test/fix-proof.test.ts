@@ -49,7 +49,7 @@ describe('a finding closed by its test', () => {
     const r = runBin(f.repo, 'gstack-approvals', ['fixed', '--finding', LOSS, '--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN], { GIT_DIR: path.join(f.repo.work, '.git'), GIT_WORK_TREE: f.repo.work });
     expect([r.status, r.err]).toEqual([0, '']);
     expect(fs.readFileSync(path.join(f.repo.work, 'test/rows.test.ts'), 'utf8')).toContain('// not committed');
-    expect(f.notes()).toMatchObject([{ finding: LOSS, head: f.head, by: 'a test', proof: { file: 'test/rows.test.ts', name: 'keeps every row', logged: 0 } }]);
+    expect(f.notes()).toMatchObject([{ finding: LOSS, head: f.head, by: 'a test', proof: { file: 'test/rows.test.ts', name: 'keeps every row', logged: 0, run: expect.any(String) } }]);
     expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toContain(`"keeps every row" in test/rows.test.ts fails at ${f.before.slice(0, 12)} and passes here`);
     expect(f.repo.git('worktree', 'list').split('\n')).toHaveLength(2);
     expect(fs.readFileSync(path.join(f.repo.work, 'rows.ts'), 'utf8')).toContain('not committed');
@@ -115,6 +115,9 @@ describe('a finding closed by its test', () => {
     for (const crash of [['  Error: no rows', '  at test/assert/rows.js:3'], ["  error: 'rows.assertRows is not a function'", "  name: 'TypeError'"], ['>       assert rows.tally() == 1', "E       AttributeError: no attribute 'tally'"],
       ['Failure/Error: expect(rows.tally).to eq(1)', 'NoMethodError: undefined method'], ['panic: assignment to entry in nil map', 'rows_test.go:5 +0x232'], ['index out of bounds: the len is 0'], ['AssertionError: 0 == 1', 'TypeError: rows.close is not a function']])
       expect([crash, why(f.prove({ command: prints(FAILS, ...crash) }))]).toEqual([crash, expect.stringContaining('no check in it did')]);
+    f.put('test/rows.test.ts', spec('test', 'expect(keep([1, 2])).toEqual([1, 2]);'));
+    f.commit('a test whose name is a subcommand');
+    expect(why(f.prove({ test: 'test/rows.test.ts::test', command: [...RUN, '-t', 'test'] }))).toBe('proven');
     f.put('test/fixtures/rows.json', '[1]');
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(existsSync(new URL("./fixtures/rows.json", import.meta.url))).toBe(true);', "import { existsSync } from 'node:fs';"));
     f.commit('a test that only needs its new fixture');
@@ -172,6 +175,11 @@ describe('a finding closed by its test', () => {
     expect(f.notes()).toHaveLength(1);
     row(90, 'open');
     expect(f.notes()).toEqual([]);
+    for (const more of [{ status: 'reopened' }, {}, { severity: 'INFORMATIONAL', blocking: false, is_regression: true }, { severity: 'INFORMATIONAL', blocking: false }]) {
+      fs.writeFileSync(log, '');
+      row(90, 'open', { severity: undefined, blocking: undefined, ...more });
+      expect([more, f.notes()]).toEqual([more, 'severity' in more && !('is_regression' in more) ? [note!] : []]);
+    }
     fs.writeFileSync(log, '\n');
     const dated = (id: object) => fs.writeFileSync(log, `{"skill":"review"}\n${JSON.stringify({ skill: 'review', timestamp: '2026-01-01', findings: [{ fingerprint: LOSS, severity: 'CRITICAL', action: 'open' }], ...id })}\n`);
     dated({ logged_branch_id: '0'.repeat(64) });
@@ -201,9 +209,19 @@ describe('a finding closed by its test', () => {
     listed(bare('a.ts', 'logic'), bare('b.ts', 'logic'));
     expect(close('p1/outside-voice#1').err).toContain('--finding a.ts:1:logic or b.ts:1:logic');
     expect([close('a.ts:1:logic').err.includes('shares its ID with another finding'), closed()]).toEqual([true, [LOSS]]);
-    listed(bare('a.ts', 'security'));
-    expect([close('p1/outside-voice#1').err, closed()]).toEqual(['', ['a.ts:1:security', 'p1/outside-voice#1', LOSS]]);
-    expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out.split('\n').filter(l => /p1\/outside-voice|a\.ts/.test(l) && /keeps every row|rows\.test/.test(l))).toEqual([]);
+    for (const secret of [bare('a.ts', 'security'), { ...bare('a.ts', 'xss'), specialist: 'security' }, { ...bare('a.ts', 'security'), fingerprint: 'a.ts:1:bypass' }]) {
+      fs.writeFileSync(record, approvals);
+      listed(secret);
+      expect([close('p1/outside-voice#1').err, closed().length > 1]).toEqual(['', true]);
+      const told = ['rulings', 'render'].map(cmd => runBin(f.repo, 'gstack-approvals', [cmd, ...(cmd === 'render' ? ['--full'] : [])]).out).join('\n').split('\n').filter(l => !l.includes(LOSS));
+      expect(told.join('\n')).toContain('details recorded privately');
+      expect(told.filter(l => /a\.ts|p1\/outside-voice|keeps every row|rows\.test/.test(l))).toEqual([]);
+    }
+    fs.writeFileSync(record, approvals);
+    listed(bare('c.ts', 'logic'));
+    expect([close('p1/outside-voice#1').err, closed()]).toEqual(['', ['c.ts:1:logic', 'p1/outside-voice#1', LOSS]]);
+    fs.appendFileSync(log, JSON.stringify({ skill: 'review', findings: [{ ...bare('c.ts', 'logic'), line: 5, ledger_id: 'p2/outside-voice#1' }] }) + '\n');
+    expect(closed()).toEqual([LOSS]);
     fs.writeFileSync(record, approvals);
     listed(one!);
     for (const later of [{ ...one, action: 'fixed' }, two]) fs.appendFileSync(log, JSON.stringify({ skill: 'review', findings: [later] }) + '\n');

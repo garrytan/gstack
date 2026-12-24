@@ -452,7 +452,7 @@ export function pathLabels(text: string): string {
 /** A ruled_note or gate_disposition row for a security-class finding, as the full table may show it: no fingerprint, reason or owner words (GST-3076). */
 function publicRow(r: ApprovalRow): ApprovalRow {
   const fp = /^(?:ruled_note|gate_disposition) (\S+) /.exec(r.scope)?.[1];
-  if (!fp || !isSecurityFinding(fp)) return r;
+  if (!fp || !(isSecurityFinding(fp) || (/^test:/.test(r.source) && r.source.endsWith(' security')))) return r;
   const ask = r.ask.indexOf(': ') < 0 ? r.ask : r.ask.slice(0, r.ask.indexOf(': '));
   return { ...r, ask: `${ask.replace(fp, REDACTED_FINDING)}: ${REDACTED_REASON}`, scope: r.scope.replace(fp, REDACTED_FINDING), words: REDACTED_WORDS };
 }
