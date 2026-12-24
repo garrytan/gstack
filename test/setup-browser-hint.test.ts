@@ -58,7 +58,7 @@ function runBash(lines: string[], env: Record<string, string> = {}): string {
 
 /** `skipAside` is the value GSTACK_SKIP_ASIDE carries in the environment;
  *  omitted means unset. Only the literal "1" is the opt-out. */
-type SiteOpts = { aside: boolean; reason: string; skipAside?: string };
+type SiteOpts = { aside: boolean; reason: string; skipAside?: string; platform?: string };
 
 function siteEnv(opts: SiteOpts): Record<string, string> {
   return opts.skipAside === undefined ? {} : { GSTACK_SKIP_ASIDE: opts.skipAside };
@@ -68,6 +68,7 @@ function runHint(opts: SiteOpts): string {
   return runBash([
     'set -e',
     'log() { echo "$@"; }',
+    `uname() { printf '%s\\n' "${opts.platform ?? 'Darwin'}"; }`,
     `ASIDE_PRESENT=${opts.aside ? 1 : 0}`,
     COMMAND_SHADOW,
     `_PW_FAIL_REASON=${JSON.stringify(opts.reason)}`,
@@ -118,9 +119,30 @@ describe('setup: _browser_hint', () => {
     expect(out).not.toContain('gstack browser is the fallback');
   });
 
-  test('Aside absent, bootstrap fine → bundled browser is the fallback, Aside suggested', () => {
+  test('macOS: Aside absent, bootstrap fine → bundled browser is fallback, Aside suggested', () => {
     const out = runHint({ aside: false, reason: '' });
     expect(out).toContain('browser: gstack browser (fallback). Install Aside for the primary path: aside.com (macOS 15+)');
+  });
+
+  test('Linux: successful bundled browser is reported without the macOS-only Aside suggestion', () => {
+    const out = runHint({ aside: false, reason: '', platform: 'Linux' });
+    expect(out.trim()).toBe('  browser: gstack browser');
+    expect(out).not.toContain('Aside');
+  });
+
+  test('Windows: successful bundled browser is reported without the macOS-only Aside suggestion', () => {
+    const out = runHint({ aside: false, reason: '', platform: 'MINGW64_NT-10.0' });
+    expect(out.trim()).toBe('  browser: gstack browser');
+    expect(out).not.toContain('Aside');
+  });
+
+  test('non-macOS failed or skipped bootstrap gives Chromium recovery steps without recommending Aside', () => {
+    for (const reason of ['chromium-install', 'skipped']) {
+      const out = runHint({ aside: false, reason, platform: 'Linux' });
+      expect(out).toContain('browser: none available');
+      expect(out).toContain('re-run ./setup');
+      expect(out).not.toContain('Aside');
+    }
   });
 
   test('Aside absent, bootstrap failed → no browser promised; reason and both remedies named', () => {
