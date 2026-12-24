@@ -620,44 +620,6 @@
         "capy/skill/gstack/factory.md (Capy context)"
       ],
       "note": "loads only in Capy sessions, which the claude_code preset fair test cannot reach yet; needs a Captain call on how to test it"
-    },
-    "ship-review-panel": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-1 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "prior": [
-        {
-          "ref": "gstack-evals #120 R1 blind re-judge (GEVA-113), wiki/board/2026-11-01-geva-113-r1-blind-rejudge-results",
-          "why": [
-            "stub",
-            "not-claude-code",
-            "unmasked"
-          ],
-          "note": "arm C minus none +56.9 points [40.5, 72.2]; the none arm ran on the stub, arm C in Capy at another gstack version, on a cohort mined from gstack's own catches"
-        },
-        {
-          "ref": "GSTA-48 review no-loss arm D (#77), wiki/board/2026-10-30-gsta-48-review-noloss-arm-how-to",
-          "why": [
-            "variant-only",
-            "not-claude-code"
-          ],
-          "note": "arm D vs pooled arm C, no no-gstack arm"
-        }
-      ],
-      "seed": "GEVA-2, 2026-11-02: ship: review panel (specialist, adversarial, targeted, outside voice, red team): untested (unfair test: none arm on the SDK stub; arms from different harnesses and gstack versions; cohort mined from gstack's own catches)",
-      "aliases": [
-        "ship: review panel (specialist, adversarial, targeted, outside voice, red team)"
-      ],
-      "note": "GST-2673 adds the per-PR round count to Step 9 (docs/review-policy.md#rounds-per-pull-request); its replay (docs/evals/pr-round-count-prereg.md) found a diff-only re-check caught 0 of 8 real faults, so re-checks are advice only and the merge head gets a full review. Owner GStack Minder (GSTA-36); measure by 2026-12-08"
-    },
-    "ship-docs-audit": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "folded into GEVA-2 registry row R56-4 (ship); proposed, not yet preregistered",
-      "seed": "GEVA-2, 2026-11-02: ship: docs audit (Step 14.5): untested (never measured)",
-      "aliases": [
-        "ship: docs audit (Step 14.5)"
-      ]
     }
   },
   "unmapped": [

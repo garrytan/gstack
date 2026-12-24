@@ -28,19 +28,14 @@ export const SHARED_PARTS: SharedPart[] = [
   { key: 'catalog', label: 'skill catalog (every skill\'s frontmatter)', load: 'every session', files: [] },
   { key: 'capy-skill', label: 'capy/skill/gstack/SKILL.md', load: 'every Capy session', files: ['capy/skill/gstack/SKILL.md'] },
   { key: 'capy-factory', label: 'capy/skill/gstack/factory.md', load: 'every Capy session', files: ['capy/skill/gstack/factory.md'] },
-  { key: 'ship-review-panel', label: '/gstack-ship second look (review-army and adversarial sections)', load: 'a /gstack-ship run whose change a revert won\'t undo', files: ['ship/sections/review-army.md', 'ship/sections/adversarial.md'] },
-  { key: 'ship-docs-audit', label: '/gstack-ship docs audit (Step 14.5)', load: 'every /gstack-ship run', files: ['ship/sections/documentation.md'] },
 ];
 export const SHARED_KEYS = SHARED_PARTS.map(p => p.key);
 
 export interface Dispatch { skill: 'ship' | 'autoplan'; what: string; count: string; file: string; quote: string }
 /** Paid dispatches per run, from the budget tables and docs that already state them (no new instrumentation). */
 export const DISPATCHES: Dispatch[] = [
-  { skill: 'ship', what: 'Step 9 and Step 11 review, pass 1, code or tests at any depth', count: '2 readers (the Red Team and the outside voice)', file: 'docs/review-policy.md', quote: '| **light**, runtime above 0 |' },
-  { skill: 'ship', what: 'Step 9 and Step 11 review, pass 1, docs only', count: 'none, or the outside voice when they publish numbers', file: 'docs/review-policy.md', quote: '| **light**, runtime 0 |' },
-  { skill: 'ship', what: 'audits (Steps 7, 8 and 14.5)', count: '3', file: 'lib/ship-budget-calibration.json', quote: 'each audit dispatch (Steps 7, 8, 14.5)' },
-  { skill: 'ship', what: 'measured: one /gstack-ship child (gstack-evals#31)', count: '10 review dispatches', file: 'lib/ship-budget-calibration.json', quote: 'its 10 review dispatches' },
-  { skill: 'ship', what: 'prior cost of one dispatch on the Capy meter', count: '7,430,000 tokens', file: 'lib/ship-budget-calibration.json', quote: '"per_dispatch": 7430000' },
+  { skill: 'ship', what: 'second look, only for a change a revert won\'t undo', count: '2 readers (the cross-cutting review and the second model)', file: 'ship/SKILL.md.tmpl', quote: 'start both of its readers' },
+  { skill: 'ship', what: 'any other change', count: 'none', file: 'ship/SKILL.md.tmpl', quote: 'Otherwise start no reviewer' },
   { skill: 'autoplan', what: 'with --full: voices per phase (native and outside)', count: '2', file: 'autoplan/DRIVER.md.tmpl', quote: 'per voice. Dispatch the native prompt to a subagent on your model and the outside prompt to' },
   { skill: 'autoplan', what: 'default run', count: '1 reader from another model family, or 0 when none can run', file: 'autoplan/DRIVER.md.tmpl', quote: 'One top model from another family reads the whole plan, once' },
   { skill: 'autoplan', what: 'with --full: review rounds per phase', count: 'no limit unless someone types --max-rounds', file: 'lib/autoplan-budget.ts', quote: 'never limited by default' },
