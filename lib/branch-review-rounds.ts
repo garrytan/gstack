@@ -3394,10 +3394,10 @@ export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSumma
     const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
     if (!isAuthoritativeForChannel(row, env) || (own && typeof branch === 'string' && branch.toLowerCase() !== branchId)) return false;
     const read = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }), found: unknown[] = Array.isArray(read.row.findings) ? read.row.findings : [];
-    const listed = found.filter(f => f && typeof f === 'object' && findingBlocks(f)).length, failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim());
+    const serious = found.filter((f): f is Record<string, any> => !!f && typeof f === 'object' && findingBlocks(f)), listed = serious.length, failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim());
     const most = (...counts: unknown[]) => Math.max(...counts.map(n => Number(n) || 0)), open = most(row.critical, row.critical_gaps, row.blocking_count, row.unrecorded), counted = most(open, row.blocking_found);
     const total = most(row.issues_found, row.issues_open, row.findings_open, row.unresolved, row.findings_total, typeof row.findings === 'number' ? row.findings - most(row.findings_fixed) : 0);
-    if (row.review_binding?.token && savedSerious(resolveStateRoot(env), String(row.review_binding.token)) > most(listed, counted)) return true;
+    if (row.review_binding?.token && savedSerious(resolveStateRoot(env), String(row.review_binding.token), serious).length) return true;
     const unsaid = !found.length && total > 0 && !String(row.gate ?? '').trim() && ![row.critical, row.critical_gaps, row.blocking_count].some(n => typeof n === 'number');
     if (row.skill === 'review-fix-check') return read.failed || failed || listed > 0 || counted > 0 || unsaid;
     const judged = LOGGED_REVIEWS.includes(row.skill) && (row.via !== 'ship' || isReadableShipRow(row));

@@ -156,6 +156,13 @@ describe('prReviewHistory', () => {
     expect(receiptRuns(post(legacy)).map(r => r.run)).toEqual(['r1', 'r3']);
     expect(receiptRuns(post(post(legacy))).map(r => r.run)).toEqual(['r1', 'r3', 'r2']);
     expect(post(legacy).match(/```gstack-receipt-runs/g)).toHaveLength(1);
+    for (const live of [`${renderReceiptBlock(receipt(sha('a'), {}, { run: 'r1' }))}\n## Summary\nprose\n`, placeReceipt('## Summary\nprose\n', receipt(sha('a'), {}, { run: 'r1' }))]) {
+      const again = placeRunEntry(live, { head: sha('b'), run: 'r1', status: 'voided', review_loop: loop(found) });
+      for (const file of [notes, foldSections(again).replace(/```gstack-receipt-runs[\s\S]*?```\n/, '')]) {
+        const kept = foldSections(mergeBodySections(unfoldSections(foldSections(again)), unfoldSections(file)).body);
+        expect(receiptRuns(kept).some(isUnsettledRun)).toBe(true);
+      }
+    }
     const quiet = placeRunEntry(old, { head: sha('d'), run: 'r4', status: 'started', review_loop: loop({ passes: 1, rounds: 1 }) });
     for (const added of [{ run: 'r5' }, { run: 'r5', schema_version: 2 as const, undo: 'revert' }]) {
       const onTop = withAgentNotes(`${renderReceiptBlock(receipt(sha('d'), {}, added))}\n## Summary\nnew prose\n`, 'Extra notes');

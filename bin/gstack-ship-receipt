@@ -2403,7 +2403,7 @@ function cmdStop(rest: string[]): number {
       process.stderr.write('RUN_STOP_REDACTED: --reason named a Capy thread or message id, and gh does not report this repository private, so the PR body says a private message in its place\n');
       stopMarkerReason = redactInternalIds(stopMarkerReason);
     }
-    const marker = stopMarker({ head: found.head, tree: found.tree, run, at: stopAt, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), review_loop: withOpenFindings(loop, { base: stopBase, head: found.head }, Math.max(stopOpen.length, stopUnlocated ? 1 : 0)) });
+    const marker = stopMarker({ head: found.head, tree: found.tree, run, at: stopAt, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), review_loop: withOpenFindings(loop, { base: stopBase, head: found.head }, Math.max(stopOpen.length, stopUnlocated ? 1 : 0), read.branch) });
     stopBodyToPost = removeReceiptFooter(placeRunEntry(nextStopBody, marker));
     const stopLeaks = [...publicReceiptLeaks({ stop: marker }), ...runsBlockLeaks(stopBodyToPost)];
     const stopVis = stopLeaks.length ? repoVisibility(repoRoot, process.env, flag(rest, '--repo')) : 'private';

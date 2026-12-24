@@ -934,6 +934,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         f.ok('ship-receipt', 'stub', '--pr', '42', '--head', f.head, '--run', 'second', '--void');
         expect(receiptRuns(fs.readFileSync(posted, 'utf8')).at(-1)).toMatchObject({ status: 'voided', review_loop: { blocking_found: 1 } });
       }
+      log('review', { ...clean, completed: true })(f);
+      f.ok('ship-receipt', 'stop', '--pr', '42', '--run', 'second', '--since', f.since);
+      expect(receiptRuns(fs.readFileSync(posted, 'utf8')).at(-1)).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
       f.repo.git('checkout', '-q', branch);
       f.repo.git('push', '-q', 'origin', 'main:refs/heads/clean');
       f.repo.git('branch', 'clean', 'main');
@@ -1000,10 +1003,24 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       sent.ok('review-log', '--finish', token, JSON.stringify(empty));
       fs.writeFileSync(there.body, body);
       expect(unreviewed(sent, there, ...undo).status).toBe(3);
+      fs.writeFileSync(sent.log, rows + JSON.stringify({ ...lines(sent.log).at(-1), findings: [{ ...serious, fingerprint: 'worker.ts:9:logic', action: 'fixed' }] }) + '\n');
+      fs.writeFileSync(there.body, body);
+      expect(unreviewed(sent, there, ...undo).status).toBe(3);
       fs.writeFileSync(sent.log, rows + JSON.stringify({ ...lines(sent.log).at(-1), completed: true, status: 'clean', findings: [{ ...serious, action: 'fixed' }] }) + '\n');
       fs.writeFileSync(there.body, body);
       const answered = unreviewed(sent, there, ...undo);
       expect(answered.status, answered.err).toBe(0);
+
+      const left = sent.start();
+      fs.mkdirSync(path.join(path.dirname(saved).replace(f.root, sent.root), left), { recursive: true });
+      write(path.join(path.dirname(saved).replace(f.root, sent.root), left, 'findings.jsonl'), serious);
+      sent.repo.git('checkout', '-q', 'moved');
+      sent.ok('review-log', '--finish', left, JSON.stringify(empty));
+      for (const at of ['moved', branch]) {
+        sent.repo.git('checkout', '-q', at);
+        fs.writeFileSync(there.body, body);
+        expect(unreviewed(sent, there, ...undo).status, at).toBe(3);
+      }
     }, 240_000);
 
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {

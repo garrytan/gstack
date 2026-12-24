@@ -102,27 +102,35 @@ function blockersIn({ reader, text, answered, gone }: SavedReply): Reported[] {
   return unread && !answered ? [...found, { id: `${reader}/unread`, locus: null, reported: text }] : found;
 }
 
+/** A serious finding a review saved: its place in the code if it names one, its text, and the finding itself when it was JSON. */
+interface Saved { locus: string | null; text: string; f?: Row }
 /**
  * The serious findings in something saved beside a review: a reply, JSON lines, or JSON holding findings or a reply at any depth, whatever
  * the file is called. JSON cut off in the middle counts as serious when it starts a line or says so.
  */
-function seriousIn(saved: unknown): number {
-  if (Array.isArray(saved)) return saved.reduce<number>((n, one) => n + seriousIn(one), 0);
-  if (saved && typeof saved === 'object') return findingBlocks(saved) ? 1 : 'severity' in saved ? 0 : seriousIn(Object.values(saved));
-  if (typeof saved !== 'string') return 0;
+function seriousIn(saved: unknown): Saved[] {
+  if (Array.isArray(saved)) return saved.flatMap(seriousIn);
+  if (saved && typeof saved === 'object') return findingBlocks(saved) ? [{ locus: lineLocus(JSON.stringify(saved)), text: String((saved as Row).summary ?? ''), f: saved }] : seriousIn(Object.values(saved).filter(v => !('severity' in saved) || typeof v === 'object'));
+  if (typeof saved !== 'string') return [];
   const parsed = (text: string): unknown => { try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : undefined; } catch { return undefined; } };
   const whole = parsed(saved);
   if (whole) return seriousIn(whole);
-  const rows = saved.split('\n').filter(line => /^\s*(?:\{\s*"|\[\s*\{)|"severity"\s*:\s*"(?:critical|p0)"|"blocking"\s*:\s*true/i.test(line)).map(line => { const row = parsed(line); return row ? seriousIn(row) : 1; });
-  return Math.max(blockersIn({ reader: 'saved', text: saved, answered: false, top: '' }).length, rows.reduce((n, r) => n + r, 0));
+  const lines = saved.split('\n').filter(line => /^\s*(?:\{\s*"|\[\s*\{)|"severity"\s*:\s*"(?:critical|p0)"|"blocking"\s*:\s*true/i.test(line));
+  return [...blockersIn({ reader: 'saved', text: saved, answered: false, top: '' }).map(b => ({ locus: b.locus, text: b.reported })), ...lines.flatMap(line => { const row = parsed(line); return row ? seriousIn(row) : [{ locus: null, text: line }]; })];
 }
 
-/** The most serious findings one file holds in the folder a review got when it began, which its log row or its start names. A folder nobody can read counts as holding more than any row lists. */
-export function savedSerious(stateRoot: string, token: string): number {
+/** The serious findings in the folder a review got when it began, which its log row or its start names, less those `listed` as serious in its row. A folder nobody can read counts as holding one. */
+export function savedSerious(stateRoot: string, token: string, listed: readonly Row[] = []): Saved[] {
+  const placeOf = (f: Row) => bare(`${f.path ?? f.file ?? ''}:${f.line ?? ''}`), names = (f: Row) => bare(String(f.fingerprint ?? ''));
+  const isIn = (s: Saved) => listed.some(l => {
+    const id = s.f && findingId(s.f), at = s.locus && bare(s.locus);
+    if (id && (s.f!.fingerprint || !at)) return id === findingId(l);
+    return at ? placeOf(l) === at || `${names(l)}:`.startsWith(`${at}:`) : !!s.text.trim() && s.text.trim() === String(l.summary ?? '').trim();
+  });
   try {
     const dir = reviewFindingsDirForToken(stateRoot, token), files = ifThere(() => fs.readdirSync(dir, { recursive: true }) as string[], []).map(n => path.join(dir, n));
-    return Math.max(0, ...files.filter(isFile).map(file => seriousIn(fs.readFileSync(file, 'utf8'))));
-  } catch { return Infinity; }
+    return files.filter(isFile).flatMap(file => seriousIn(fs.readFileSync(file, 'utf8'))).filter(s => !isIn(s));
+  } catch { return [{ locus: null, text: '' }]; }
 }
 
 /** Whether a review of one of these branches that began and was never logged saved a serious finding, whichever checkout began it and whether or not it sent its readers out. */
@@ -135,7 +143,7 @@ export function savedByUnlogged(stateRoot: string, slug: string, branches: reado
       return isAuthoritativeForChannel(start, env) && (!start.branch || branches.includes(start.branch));
     }).map(n => n.replace(/(?:\.aborting)?\.json$/, ''));
   } catch { return true; }
-  return mine.some(t => savedSerious(stateRoot, t) > 0);
+  return mine.some(t => savedSerious(stateRoot, t).length > 0);
 }
 
 /** Findings `collect` took. One whose reader was sent other code than this review's, in a checkout that isn't this project's, is passed on without its text. */
