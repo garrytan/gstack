@@ -2283,6 +2283,22 @@ those, each with its scope and its reason:
   without a path reports it too, and the pre-push hook scans Dart and Python
   files without one, so a Dart `const token = "<key>";` gets an `env.kv.rust`
   warning there.
+- Code reads: an unquoted value that is ordinary code, finished on its line,
+  no longer reports as `env.kv`. In a JavaScript, TypeScript, Rust or Go file,
+  that is a field that reads the same-named field of another object
+  (`owner_key: record.owner_key,`, `API_KEY: !!process.env.API_KEY,`,
+  `lock_token: (row.lock_token as string) || null,`). In a `.rs` file, it is
+  also a call on names alone after `:`
+  (`String::from_utf8_lossy(&k[prefix.len()..]),`, `(*item).into(),`) or
+  `format!` with a short namespace before one slot
+  (`format!("walk/{owner}"),`). In a JavaScript, TypeScript or `.sql` file, it
+  is a typed placeholder, alone or beside `now()` times
+  (`token=$2::uuid,expires_at=now(),`). A literal, a number in a call, a
+  comment, a fallback other than `null`, a second value, or a value that goes
+  on to the next line (`Some(AccessPolicy {`) still reports, and so does the
+  same text in a config file or a scan without a path. Known limit: a line
+  inside a string or block comment that reads exactly like one of these
+  passes.
 - File names git quotes (GST-3528): pregate and the pre-push hook read each
   file's name from the diff's `+++ ` header the way git writes it, so the
   rules that depend on a file's type also read a file whose name holds a

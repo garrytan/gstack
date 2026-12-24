@@ -1,0 +1,2 @@
+### Fixed
+- **The secret check no longer stops you on ordinary code such as `owner_key: record.owner_key,`.** `gstack-pregate` told you to rotate and remove a credential when a field only copied the same-named field of another object. That line now passes in JavaScript, TypeScript, Rust and Go files. So does a Rust call that holds only names, in a `.rs` file, and a SQL placeholder such as `token=$2::uuid`, in JavaScript, TypeScript and `.sql` files. A secret written in the same place, on the same line, or on the next line of the same value fails the check as before.
