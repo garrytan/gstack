@@ -156,6 +156,8 @@ export interface RenderSpec {
   steps: RenderStep[];
   /** Whole-script budget passed to the `aside repl` process. Aside caps a script at 120s. */
   timeoutMs?: number;
+  /** Start no browse call after `timeoutMs`. By default each late call still gets a second. */
+  strictTimeout?: boolean;
 }
 
 export type RenderEngine = 'aside' | 'browse';
@@ -579,12 +581,13 @@ function browserEnsureBin(bin: string): string | null {
 type BrowseRunner = { deadline: number; browseEnv: Record<string, string | undefined>; run: (args: string[]) => Promise<string> };
 
 /** browse CLI calls sharing one deadline. A failed call throws its most useful line, plus Chromium's own "No usable sandbox" line when the launch hit one. */
-function browseRunner(bin: string, log: string[], timeoutMs: number): BrowseRunner {
+function browseRunner(bin: string, log: string[], timeoutMs: number, strict = false): BrowseRunner {
   const browseEnv = { ...process.env, BROWSE_SESSION: '' };
   const b: BrowseRunner = {
     deadline: Date.now() + timeoutMs,
     browseEnv,
     run: async (args) => {
+      if (strict && Date.now() >= b.deadline) throw new Error(`browse ${args[0]} not started: the time limit of ${timeoutMs}ms is over`);
       const r = await runProc(bin, args, Math.max(1_000, Math.min(120_000, b.deadline - Date.now())), b.browseEnv);
       log.push(`$ browse ${args.join(' ').slice(0, 300)}\n${r.stdout}${r.stderr}`.trim());
       if (r.error || r.code !== 0) {
@@ -664,7 +667,7 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
   const sizeErr = validateStepSizes(spec.steps);
   if (sizeErr) return fail(sizeErr);
 
-  const b = browseRunner(bin, log, spec.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const b = browseRunner(bin, log, spec.timeoutMs ?? DEFAULT_TIMEOUT_MS, spec.strictTimeout);
   const run = b.run;
   const copyOut = (src: string, out: string, i: number) => {
     if (!fs.existsSync(src)) throw new Error(`step ${i} produced no artifact (${src})`);

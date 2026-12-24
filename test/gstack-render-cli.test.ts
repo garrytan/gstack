@@ -631,7 +631,7 @@ describe.skipIf(isWin)('gstack-render CLI: --screens', () => {
     expect(new Set(files.map((p) => path.dirname(p))).size).toBe(1);
     expect(path.dirname(files[0]!)).not.toBe(path.dirname(f.html));
     for (const p of files) expect(fs.existsSync(p)).toBe(true);
-    expect(stops).toEqual([0, 724, 1156, 0, 780, 1100]);
+    expect(stops).toEqual([0, 644, 1156, 0, 700, 1100]);
     const shots = log.filter((l) => l.startsWith('screenshot '));
     expect(shots).toHaveLength(6);
     for (const l of shots) expect(l).toContain('--viewport');
@@ -647,7 +647,8 @@ describe.skipIf(isWin)('gstack-render CLI: --screens', () => {
     expect(path.dirname(one.files[0]!)).not.toBe(path.dirname(two.files[0]!));
   }, BATCH_TIMEOUT);
 
-  test('a height it cannot read is an error, and other steps are refused', async () => {
+  test('a height it cannot read, a page too tall for the time limit and extra steps are refused, and nothing is left behind', async () => {
+    const pictureFolders = fs.readdirSync(f.dir).filter((n) => n.startsWith('gstack-screens-')).length;
     const { r, files } = await shoot(f.html, 'undefined');
     expect(r.status).toBe(1);
     expect(files).toEqual([]);
@@ -656,6 +657,16 @@ describe.skipIf(isWin)('gstack-render CLI: --screens', () => {
     expect(broken.status).toBe(1);
     expect(broken.stdoutLines).toEqual(['ENGINE=browse']);
     expect(broken.stderr).toContain('ERROR: browse screenshot failed:');
+    const tall = await shoot(f.html, '3200000');
+    expect(tall.r.status).toBe(1);
+    expect(tall.r.stderr).toContain('ERROR: the page is 3200000 pixels tall and needs');
+    expect(tall.stops).toEqual([]);
+    expect(tall.log.filter((l) => l.startsWith('screenshot '))).toEqual([]);
+    const late = runCli(f, [f.html, '--screens', '--timeout', '1'], { env: { FAKE_PAGE_HEIGHT: '500', TMPDIR: f.dir } });
+    expect(late.status).toBe(1);
+    expect(late.stderr).toContain('the time limit of 1ms is over');
+    expect(argvLog(f).filter((l) => l.startsWith('screenshot '))).toEqual([]);
+    expect(fs.readdirSync(f.dir).filter((n) => n.startsWith('gstack-screens-'))).toHaveLength(pictureFolders);
     const both = runCli(f, [f.html, '--screens', '--screenshot', 'shot.png']);
     expect(both.status).toBe(1);
     expect(both.stderr).toContain('--screens is used on its own');

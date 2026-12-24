@@ -30,6 +30,7 @@
  *
  *   --screens                 on its own: the whole page at phone (390x844) and desktop (1440x900)
  *                             size, one full-width picture per screen, in a new temporary folder.
+ *                             A page that needs more pictures than --timeout allows is an error.
  *                             A single picture of a long page is shrunk until nobody can read it.
  *
  * Output: `ENGINE=aside|browse` first (the engine that actually rendered — Aside
@@ -222,11 +223,15 @@ if (!engine.engine) {
 }
 
 const SCREENS = [{ name: 'phone', width: 390, height: 844 }, { name: 'desktop', width: 1440, height: 900 }];
-/** Neighbouring pictures share this many pixels, so a fixed header never hides a strip of the page. */
-const SCREEN_OVERLAP = 120;
+/** Neighbouring pictures share this many pixels, so a fixed header and a fixed bottom bar never hide a strip of the page. */
+const SCREEN_OVERLAP = 200;
+/** Time planned per picture; a page that needs more than the time limit is refused before the first one. */
+const SCREEN_MS = 1_000;
 
 /** Scroll the page through both sizes and keep one viewport picture per stop. */
 async function renderScreens(): Promise<number> {
+  const budget = spec.timeoutMs ?? 120_000;
+  const deadline = Date.now() + budget;
   const failed = (r: { engine?: string; error?: string; stdout: string }): number => {
     const after = r.engine ? null : pickEngine();
     console.log(after && !after.engine ? after.probe.reason : `ENGINE=${r.engine ?? engine.engine}`);
@@ -236,21 +241,25 @@ async function renderScreens(): Promise<number> {
   };
   const pageHeight = '(document.scrollingElement ?? document.documentElement).scrollHeight';
   const at = (top: string, value: string) => `(async () => { await document.fonts.ready; window.scrollTo({ top: ${top}, behavior: 'instant' }); await new Promise((r) => setTimeout(r, 400)); return ${value}; })()`;
-  const measured = await render({ ...spec, steps: SCREENS.map(({ width, height }) => ({ kind: 'eval', width, height, expression: at(pageHeight, pageHeight) })) });
+  const measured = await render({ ...spec, timeoutMs: budget, strictTimeout: true, steps: SCREENS.map(({ width, height }) => ({ kind: 'eval', width, height, expression: at(pageHeight, pageHeight) })) });
   if (!measured.ok) return failed(measured);
   const heights = SCREENS.map((_, s) => Number(measured.evals[s]));
   if (heights.some((h) => !(Number.isFinite(h) && h > 0))) return failed({ ...measured, error: 'could not measure the page height' });
 
+  const lasts = SCREENS.map(({ height }, s) => Math.max(0, heights[s]! - height));
+  const counts = SCREENS.map(({ height }, s) => 1 + Math.ceil(lasts[s]! / (height - SCREEN_OVERLAP)));
+  const pictures = counts.reduce((a, b) => a + b, 0);
+  const left = deadline - Date.now();
+  if (pictures * SCREEN_MS > left) return failed({ ...measured, error: `the page is ${Math.max(...heights)} pixels tall and needs ${pictures} pictures, more than fit in ${Math.round(budget / 1000)} seconds. Shorten it for the check (fewer rows), or raise --timeout` });
+
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-screens-'));
   const steps: RenderStep[] = SCREENS.flatMap(({ name, width, height }, s) => {
-    const last = Math.max(0, heights[s]! - height);
-    const count = 1 + Math.ceil(last / (height - SCREEN_OVERLAP));
-    return Array.from({ length: count }, (_, n): RenderStep[] => [
-      { kind: 'eval', width, height, expression: at(String(Math.min(last, n * (height - SCREEN_OVERLAP))), 'true') },
+    return Array.from({ length: counts[s]! }, (_, n): RenderStep[] => [
+      { kind: 'eval', width, height, expression: at(String(Math.min(lasts[s]!, n * (height - SCREEN_OVERLAP))), 'true') },
       { kind: 'screenshot', width, height, fullPage: false, out: path.join(dir, `${name}-${n + 1}.png`) },
     ]).flat();
   });
-  const result = await render({ ...spec, steps });
+  const result = await render({ ...spec, timeoutMs: left, strictTimeout: true, steps });
   if (!result.ok) {
     fs.rmSync(dir, { recursive: true, force: true });
     return failed(result);
