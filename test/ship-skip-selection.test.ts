@@ -36,8 +36,3 @@ test('scratch identity helper selects only the two native ship fixtures and pres
   expect(pr.coverage?.deferred.map(({ id }) => id).sort()).toEqual([...scratchIds].sort());
   expect(pr.coverage?.deferred.map(({ tier, reason }) => `${tier}: ${reason}`)).toEqual(scratchIds.map(() => 'gate: Broad gate census/release coverage; outside the fast PR profile'));
 });
-
-test.each(['test/helpers/qa-checkpoint-evidence.ts', 'test/fixtures/qa-only-charter-public.json'])
-  ('%s selects the native QA-only preparation gate', file => {
-    expect(selectTests([file], E2E_TOUCHFILES).selected).toContain('qa-only-no-fix');
-  });

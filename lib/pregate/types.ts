@@ -48,6 +48,8 @@ export interface PregateContext {
   configDigest?: string;
   /** The user-owned policy path looked for and absent under the defaults; recorded so verify can tell when one appears. */
   absentUserPolicy?: string;
+  /** Set with `absentUserPolicy` when a former bucket of this project (gstack-slug's FORMER_SLUGS) still holds a pregate.json this run does not read. */
+  formerUserPolicy?: { slug: string; path: string };
   registry: Registry;
   registryLabel: string;
   lanes: Lane[];

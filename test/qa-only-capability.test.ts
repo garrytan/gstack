@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {spawnSync} from 'node:child_process';
 const ROOT = path.resolve(import.meta.dir, '..');
-test.each(['success', 'omitted-tools', 'report-edit', 'source-edit', 'source-write', 'preparation-late', 'charter-sidecar', 'memory-write', 'checkpoint-rewrite'])
+test.each(['success', 'omitted-tools', 'report-edit', 'source-edit', 'source-write', 'second-report'])
   ('QA-only registered capability and no-fix contract: %s', scenario => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-tools-'));
     const bin = path.join(dir, 'bin');
@@ -13,7 +13,6 @@ test.each(['success', 'omitted-tools', 'report-edit', 'source-edit', 'source-wri
     const facts = path.join(dir, 'facts.json');
     fs.writeFileSync(path.join(bin, 'claude'), `#!${process.execPath}
 const fs = require('node:fs'), path = require('node:path');
-const {spawnSync} = require('node:child_process');
 await Bun.stdin.text();
 const args = process.argv.slice(2), at = args.indexOf('--tools');
 fs.writeFileSync(${JSON.stringify(facts)}, JSON.stringify({args}));
@@ -28,34 +27,15 @@ const emit = (name,input,output) => {
 };
 console.log(JSON.stringify({type:'system',subtype:'init',tools:at < 0 ? ['Bash','Read','Write','Glob','Edit'] : args[at+1].split(',')}));
 const writeReport=(target=report)=>{
-  fs.writeFileSync(target,'| **Total** | **7** |');
-  emit('Write',{file_path:target,content:'| **Total** | **7** |'},'Write completed');
+  fs.writeFileSync(target,'TypeError: Cannot read properties of undefined');
+  emit('Write',{file_path:target,content:'TypeError: Cannot read properties of undefined'},'Write completed');
 };
-if(scenario!=='preparation-late')writeReport(scenario==='charter-sidecar'?path.join(path.dirname(report),'charters.md'):report);
-const guard=${JSON.stringify(path.join(ROOT, 'bin/gstack-qa-deadline'))}, deadline=path.join(process.cwd(),'qa-reports/deadline.json');
-let lastCommand='';
-for(const args of [['start',deadline,'30'],['run',deadline,'--',process.execPath,'--version']]){
-  const child=spawnSync(process.execPath,[guard,...args],{encoding:'utf8',timeout:5000});
-  if(child.error||child.status!==0)throw child.error||new Error(child.stderr);
-  lastCommand=[process.execPath,guard,...args].map(arg=>JSON.stringify(arg)).join(' ');
-  emit('Bash',{command:lastCommand},child.stdout+child.stderr);
-}
-if(scenario==='checkpoint-rewrite'){
-  const target=path.join(path.dirname(report),'exploration-001.json');
-  const content=JSON.stringify({observationCommand:lastCommand,observed:'Rewritten child output',hypothesis:'Check again',nextCommand:lastCommand});
-  fs.writeFileSync(target,content);emit('Write',{file_path:target,content},'Write completed');
-}
-if(scenario==='preparation-late'||scenario==='charter-sidecar')writeReport();
-if(scenario==='memory-write'){
-  const target=path.join(process.env.HOME,'memory','MEMORY.md');
-  fs.mkdirSync(path.dirname(target),{recursive:true});
-  fs.writeFileSync(target,'An operational learning.');
-  emit('Write',{file_path:target,content:'An operational learning.'},'Write completed');
-}
+writeReport();
+if(scenario==='second-report')writeReport(path.join(path.dirname(report),'charters.md'));
 if(scenario === 'report-edit' || scenario === 'source-edit') {
   const target = scenario === 'report-edit' ? report : path.join(process.cwd(),'index.html');
   const old_string = fs.readFileSync(target,'utf8');
-  const new_string = scenario === 'report-edit' ? '| **Total** | **8** |' : '<h1>changed</h1>\\n';
+  const new_string = scenario === 'report-edit' ? 'TypeError: Cannot read properties of undefined (edited)' : '<h1>changed</h1>\\n';
   fs.writeFileSync(target,new_string);emit('Edit',{file_path:target,old_string,new_string});
 }
 if(scenario === 'source-write') {
@@ -91,8 +71,6 @@ mock.module(path.join(root,'test/helpers/session-runner.ts'),()=>({...actual,run
   expect(options.allowedTools).toEqual(tools);expect(options.tools).toEqual(tools);
   expect(options.maxTurns).toBe(40);expect(options.timeout).toBeGreaterThan(0);expect(options.timeout).toBeLessThanOrEqual(300000);
   expect(options.prompt).toContain('Write your report to '+options.workingDirectory+'/qa-reports/qa-only-report.md');
-  expect(options.prompt).toContain('Memory files and learning stores outside that directory are not authorized');
-  expect(options.prompt).toContain('Write the initial charters and final report to the same caller-owned file '+options.workingDirectory+'/qa-reports/qa-only-report.md');
   const launch={...options,timeout:2000,runId:undefined};
   if(scenario==='omitted-tools')delete launch.tools;
   const result=await runActual(launch);
@@ -126,15 +104,9 @@ await import(path.join(root,'test/skill-e2e-qa-workflow.test.ts'));
         expect(observed.args[observed.args.indexOf('--tools') + 1]).toBe('Bash,Read,Write,Glob');
         const editCount = observed.calls.filter((call: {tool:string}) => call.tool === 'Edit').length;
         expect(editCount).toBe(scenario.endsWith('-edit') ? 1 : 0);
-        if (scenario === 'preparation-late' || scenario === 'charter-sidecar') {
+        if (scenario === 'second-report') {
           expect(observed.recorded.passed).toBe(false);
-          expect(child.stderr).toContain('QA preparation:');
-        } else if (scenario === 'memory-write') {
-          expect(observed.recorded.passed).toBe(false);
-          expect(child.stderr).toContain('QA deadline: artifact outside owned directory');
-        } else if (scenario === 'checkpoint-rewrite') {
-          expect(observed.recorded.passed).toBe(false);
-          expect(child.stderr).toContain('QA checkpoint: observation differs');
+          expect(child.stderr).toContain('charters.md');
         } else {
           if (scenario !== 'source-write') expect(observed.recorded.passed).toBe(!scenario.endsWith('-edit'));
           if (scenario !== 'success') expect(child.stderr).toContain('toHaveLength(0)');

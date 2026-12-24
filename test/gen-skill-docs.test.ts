@@ -359,9 +359,9 @@ describe('gen-skill-docs', () => {
     // contract ({{ASIDE_SETUP}}); the browse binary is its fallback.
     const qaTmpl = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md.tmpl'), 'utf-8');
     expect(qaTmpl).not.toContain('{{ASIDE_SETUP}}');
-    expect(qaTmpl).toContain('{{SECTION:browser-setup}}');
+    expect(qaTmpl).toContain('sections/browser-setup.md');
     expect(fs.readFileSync(path.join(ROOT, 'qa/sections/browser-setup.md.tmpl'), 'utf8'))
-      .toContain('{{ASIDE_SETUP}}');
+      .toContain('{{ASIDE_SETUP:probe}}');
     expect(browseTmpl).toContain('{{ASIDE_SETUP}}');
   });
 
@@ -379,7 +379,7 @@ describe('gen-skill-docs', () => {
   });
 
   test('generated SKILL.md with LEARNINGS_LOG contains operational type', () => {
-    const content = readSkillUnion('qa');
+    const content = readSkillUnion('ship');
     expect(content).toContain('operational');
   });
 
@@ -593,76 +593,33 @@ describe('gen-skill-docs', () => {
     }
   });
 
-  test('qa and qa-only load the shared QA_METHODOLOGY through exploration', () => {
-    const qaSkeletonTmpl = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md.tmpl'), 'utf-8');
-    expect(qaSkeletonTmpl).toContain('{{SECTION:exploratory}}');
-    expect(qaSkeletonTmpl).not.toContain('{{QA_METHOD_READS}}');
-    expect(qaSkeletonTmpl).not.toContain('{{QA_METHODOLOGY}}');
-    const qaSectionTmpl = fs.readFileSync(path.join(ROOT, 'qa', 'sections', 'qa-patterns.md.tmpl'), 'utf-8');
-    expect(qaSectionTmpl).toContain('{{QA_METHODOLOGY}}');
-
-    const qaOnlyTmpl = fs.readFileSync(path.join(ROOT, 'qa-only', 'SKILL.md.tmpl'), 'utf-8');
-    expect(qaOnlyTmpl).not.toContain('{{QA_METHODOLOGY}}');
-    expect(qaOnlyTmpl).toContain('{{SECTION:exploratory}}');
-    expect(qaOnlyTmpl).not.toContain('{{QA_METHOD_READS}}');
-    expect(qaOnlyTmpl).toContain('Load the shared preparation gate now');
+  test('qa and qa-only send a browser app to one shared page and everything else to the functional loop', () => {
+    const template = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf-8');
+    expect(template('qa/sections/qa-patterns.md.tmpl')).toContain('{{QA_METHODOLOGY}}');
     for (const skill of ['qa', 'qa-only']) {
-      expect(fs.readFileSync(path.join(ROOT, skill, 'sections/exploratory.md.tmpl'), 'utf8'))
-        .toContain('{{QA_EXPLORATORY}}');
-      const entry = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf8');
-      const explorer = fs.readFileSync(path.join(ROOT, skill, 'sections/exploratory.md'), 'utf8');
-      const directoryRead = skill === 'qa'
-        ? 'Read `sections/scope.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory'
-        : "Use this host's installed `qa`/`gstack-qa` SKILL.md directory for these reads";
-      expect(entry).toContain('sections/exploratory.md');
-      expect(explorer).toContain(directoryRead);
-      for (const method of ['system-functional', 'qa-patterns']) {
-        const methodRead = `Read \`sections/${method}.md\` in full.`;
-        expect(entry).not.toContain(methodRead);
-        expect(explorer).toContain(methodRead);
-        expect(explorer.split(methodRead)).toHaveLength(2);
-        expect(explorer.indexOf(directoryRead)).toBeLessThan(explorer.indexOf(methodRead));
-        const directory = path.resolve(ROOT, skill, skill === 'qa-only' ? '../qa' : '.');
-        expect(fs.realpathSync(path.join(directory, 'sections', `${method}.md`)))
-          .toBe(path.join(ROOT, 'qa', 'sections', `${method}.md`));
-      }
-      expect(explorer).toContain('**Browser surfaces only:**\nRead `sections/qa-patterns.md` in full.');
-      expectMentions(explorer, [['before','complete','charters']], 'explorer');
-      expectMentions(explorer, [['do not','invocation','completed']], 'explorer');
-      expect(explorer.indexOf('Read `sections/qa-patterns.md`')).toBeLessThan(explorer.indexOf('Write a **charter**'));
+      const source = template(`${skill}/SKILL.md.tmpl`);
+      for (const token of ['{{QA_METHODOLOGY}}', '{{QA_METHOD_READS}}', '{{SECTION:browser-setup}}']) expect(source).not.toContain(token);
+      expect(template(`${skill}/sections/exploratory.md.tmpl`)).toContain('{{QA_EXPLORATORY}}');
+      const entry = template(`${skill}/SKILL.md`);
+      const browser = between(entry, '**Browser app:**', '**API, CLI, job, worker or webhook:**');
+      expect(browser).toContain('sections/browser-setup.md');
+      expect(browser).toContain('sections/qa-patterns.md');
+      expect(browser).not.toContain('sections/exploratory.md');
+      expect(between(entry, '**API, CLI, job, worker or webhook:**', '**Worst-case data**')).toContain('sections/exploratory.md');
+      expect(entry).not.toContain('# Testing an app in the browser');
+      const explorer = template(`${skill}/sections/exploratory.md`);
+      const reads = ['sections/scope.md', 'sections/system-functional.md', 'Write a **charter**'].map(text => explorer.indexOf(text));
+      expect(reads.every(position => position >= 0)).toBe(true);
+      expect(reads).toEqual([...reads].sort((a, b) => a - b));
+      expect(explorer.split('Read `sections/system-functional.md`')).toHaveLength(2);
+      expect(explorer).not.toContain('qa-patterns');
+      expectMentions(explorer, [['before', 'complete', 'charters'], ['do not', 'invocation', 'completed']], 'explorer');
     }
-  });
-
-  test('QA_METHODOLOGY is expanded in the shared resource referenced by qa and qa-only', () => {
-    const qaContent = readSkillUnion('qa'); // carved: methodology lives in qa/sections/qa-patterns.md
-    const qaOnlyUnion = readSkillUnion('qa-only');
-    expect(qaOnlyUnion).toContain("Use this host's installed `qa`/`gstack-qa` SKILL.md directory for these reads");
-    expect(qaOnlyUnion).toContain('**Browser surfaces only:**\nRead `sections/qa-patterns.md` in full.');
-    expect(qaOnlyUnion).not.toContain('Health Score Rubric');
-    const qaOnlyContent = qaOnlyUnion + fs.readFileSync(path.join(ROOT, 'qa/sections/qa-patterns.md'), 'utf8');
-
-    // Both should contain the health score rubric
-    expect(qaContent).toContain('Health Score Rubric');
-    expect(qaOnlyContent).toContain('Health Score Rubric');
-
-    // Both should contain framework guidance
-    expect(qaContent).toContain('Framework-Specific Guidance');
-    expect(qaOnlyContent).toContain('Framework-Specific Guidance');
-
-    // Both should contain the important rules
-    expect(qaContent).toContain('Important Rules');
-    expect(qaOnlyContent).toContain('Important Rules');
-
-    // Both should contain the 6 phases
-    expect(qaContent).toContain('Phase 1');
-    expect(qaOnlyContent).toContain('Phase 1');
-    expect(qaContent).toContain('Phase 6');
-    expect(qaOnlyContent).toContain('Phase 6');
   });
 
   test('qa-only has no-fix guardrails', () => {
     const qaOnlyContent = fs.readFileSync(path.join(ROOT, 'qa-only', 'SKILL.md'), 'utf-8');
-    expect(extractMarkdownSection(qaOnlyContent, '## Additional Rules (qa-only specific)')).toMatch(/never fix/i);
+    expectMentions(qaOnlyContent, [['never fix anything', 'product tests'], ["don't edit", 'code', 'tests', 'config', 'not even to put them back'], ['never commit', 'stash', 'install']], 'qa-only');
     // Should not have Edit, Glob, or Grep in allowed-tools.
     // Scope to frontmatter (between the first two --- lines) — the body can
     // legitimately mention these tool names in prose (e.g., Claude model
@@ -676,18 +633,14 @@ describe('gen-skill-docs', () => {
     expect(frontmatter).not.toMatch(/allowed-tools:[\s\S]*?- Grep/);
   });
 
-  test('qa has fix-loop tools and phases', () => {
+  test('qa has fix tools and reads the fix rules before the first edit', () => {
     const qaContent = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
     // Should have Edit, Glob, Grep in allowed-tools
     expect(qaContent).toContain('Edit');
     expect(qaContent).toContain('Glob');
     expect(qaContent).toContain('Grep');
-    // Should have fix-loop phases
-    expect(qaContent).toContain('Phase 7');
-    expect(qaContent).toContain('Phase 8');
-    expect(qaContent).toContain('Fix Loop');
-    expect(qaContent).toContain('Triage');
-    expect(qaContent).toMatch(/every 5 fixes/i);
+    expect(qaContent.indexOf('\n## Report')).toBeLessThan(qaContent.indexOf('\n## Fix'));
+    expectMentions(qaContent, [['read', 'sections/fix-loop-and-report.md', 'before the first edit']], 'qa');
   });
 });
 

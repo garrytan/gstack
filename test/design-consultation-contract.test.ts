@@ -102,10 +102,6 @@ test('optional browser research has one unavailable branch and reuses its readin
   const fallback = generateBrowseFallback(ctx);
   expectMentions(fallback, [['do not', 'offer', 'build']], 'fallback');
   expect(fallback).not.toContain('OK to proceed?');
-  const qaFallback = generateBrowseFallback(context('claude', 'qa'));
-  expectTokens(qaFallback, ['**Browser access decision**'], 'qaFallback');
-  expectMentions(qaFallback, [['no', 'cookie-import', 'authority']], 'qaFallback');
-  expect(qaFallback).not.toContain('OK to proceed?');
   expect(generateBrowseFallback(context('claude', 'browse'))).toContain('OK to proceed?');
   const root = readFileSync(new URL('../design-consultation/SKILL.md.tmpl', import.meta.url), 'utf8');
   expectMentions(root, [['do not', 'build', 'offer']], 'root');

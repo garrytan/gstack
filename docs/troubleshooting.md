@@ -264,7 +264,10 @@ system Chromium on Alpine/musl); offline or proxied machines need network access
 to the Playwright CDN; on Linux hosts that block unprivileged user namespaces
 (AppArmor / seccomp), prefer a Chromium-specific AppArmor profile or allow user
 namespaces, or export `GSTACK_CHROMIUM_NO_SANDBOX=1` for trusted pages only so
-it applies to both the readiness check and browser skill runs; then re-run
+it applies to both the readiness check and browser skill runs; in Codex,
+Chromium crashes at launch while the `workspace-write` sandbox has no network
+access, so set `network_access = true` under `[sandbox_workspace_write]` in
+`~/.codex/config.toml` and start a new session; then re-run
 `<checkout>/bin/gstack-browser-ensure`. `--with-browser` on the installer
 front-loads the install on machines that want it now.
 
@@ -2772,6 +2775,10 @@ a full preflight did until GST-3277).
 **What is kept.** Nothing ran: no lane, mapped or not, started. The pregate
 line above it is the pregate's own verdict.
 
+**The review doesn't wait for this.** Once the project's quick tests pass here, start
+Step 9's reviewers while CI runs. Landing still needs CI green at the exact commit. When
+the CI run already failed, the `NEXT:` line that says so is left out: fix it first.
+
 **Fix.** Follow the `NEXT:` lines. Commit and push the tree, dispatch the
 workflow they name (`gh workflow run <workflow> --ref <branch>`), wait with
 `gstack-ci-carry wait --base <base>`, and once it prints `CI_WAIT: green`
@@ -3183,6 +3190,18 @@ and re-imports the ones missing from your brain. That check needs a local gbrain
 ### `[memory-ingest] ERR: could not save ingest state <path>: <error>.`
 
 **Fix.** Fix permissions or free disk space under your gstack state root, then `/sync-gbrain`.
+
+<a id="memory-ingest-git-no-answer"></a>
+### `[memory-ingest] left N transcript(s) for the next run: Git did not answer for <folder>`
+
+**Meaning.** gstack asks Git which repository a session belongs to. Git took too
+long (30 seconds for the first such folder in a run, 5 for each one after it) or was
+killed, so gstack can't tell which source the session goes to, or whether you set
+its repository to `deny`. Nothing about those sessions was sent or recorded.
+
+**Fix.** Nothing to do if it happens once: the next `/sync-gbrain` asks again. If it
+names the same folder every time, run `git -C <folder> remote -v` there to see what
+Git waits for (a network drive that is offline, for example).
 
 <a id="memory-ingest-transcript-checkout"></a>
 ### `[memory-ingest] kept N transcript page(s) for <repo> on this machine: gbrain source <id> ...`

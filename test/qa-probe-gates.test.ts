@@ -14,25 +14,23 @@ function assertPreparation(text: string) {
   expectMentions(text, [['before', 'charters', 'writing']], 'text');
   expect(text).toMatch(/Await their results before the first probe, never in the same response\.|Await each successful Read result before continuing\./i);
   expectMentions(text, [['do not', 'completed', 'already']], 'text');
-  const stages = ['Read `sections/scope.md`', '**Functional surfaces:**', 'Read `sections/system-functional.md`',
-    '**Browser surfaces only:**', 'Read `sections/qa-patterns.md`', '## 1. Charter and preflight',
+  const stages = ['Read `sections/scope.md`', 'Read `sections/system-functional.md`', '## 1. Charter and preflight',
     startCommand(text), '1. First demonstrate success'];
   const positions = stages.map(stage => text.indexOf(stage));
   expect(positions.every(position => position >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  for (const section of ['scope', 'system-functional', 'qa-patterns']) {
+  for (const section of ['scope', 'system-functional']) {
     expect(text.split(`Read \`sections/${section}.md\``)).toHaveLength(2);
   }
 }
 
 function assertBoundsAndLayout(text: string) {
-  for (const contract of ['Browser Quick: SECONDS=180', 'Browser Full/Regression: SECONDS=900']) expect(text).toContain(contract);
   for (const rule of [
-    /functional full, quick and regression have no default total timer/i,
-    /shorter mode\/caller limit/i,
+    /full, quick and regression have no default total timer/i,
+    /SECONDS to the caller's limit/i,
     new RegExp(`without a total time limit, do not (?:start|create) ${qaProbeNames(text).deadline}`, 'i'),
     /finite command timeouts/i,
-    /mixed standalone runs use REPORT_DIR\/browser and REPORT_DIR\/functional/i,
+    /also tests a browser app, they use REPORT_DIR\/functional/i,
     /one final report at REPORT_DIR/i,
     /caller paths win/i,
   ]) expect(text).toMatch(rule);
@@ -70,7 +68,7 @@ describe('QA probe entry and checkpoint gates', () => {
         const text = generateQAExploratory({ host: host.name, skillName, tmplPath: '', paths: HOST_PATHS[host.name] });
         const stages = [...(skillName === 'qa-only' ? ['Classify the last result before copying it'] : []),
           'Check fields before publication', "--after PREV --hypothesis 'why' -- CMD",
-          'Browser checkpoints use Write', 'Wait for successful checkpoint publication', '3. Run that exact probe'];
+          'Wait for successful checkpoint publication', '3. Run that exact probe'];
         const positions = stages.map(stage => text.indexOf(stage));
         expect(positions.every(position => position >= 0)).toBe(true);
         expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -94,7 +92,6 @@ describe('QA probe entry and checkpoint gates', () => {
         'QA_DEADLINE receipts are not observations',
       ]) expect(text).toContain(contract);
       assertBoundsAndLayout(text);
-      expect(text.indexOf('Browser Quick: SECONDS=180')).toBeLessThan(text.indexOf(startCommand(text)));
     }
   });
 
@@ -132,7 +129,6 @@ describe('QA probe entry and checkpoint gates', () => {
       const n = qaProbeNames(text);
       for (const name of Object.values(n)) expect(name.length).toBeGreaterThan(3);
       expect(text).toContain(`bun ${n.guard} start ${n.deadline} SECONDS [EARLIER_UTC]`);
-      expect(text).toContain(`\`bun ${n.guard} run ${n.deadline} -- COMMAND ARGS\``);
       expect(text).toContain(`\`bun ${n.recorder} capture ${n.dir} NNN [--public] --deadline ${n.deadline} -- COMMAND ARGS\``);
       expect(text).toContain(`\`bun ${n.recorder} materialize ${n.dir} annotations.json\``);
       expect(text).toMatch(new RegExp(`never reset ${n.deadline}\\W+bypass ${n.guard}`, 'i'));
@@ -156,7 +152,7 @@ describe('QA probe entry and checkpoint gates', () => {
       text.replace(method, method + '\n' + method),
       '## 1. Charter and preflight\n' + text,
       text.replace('Do not repeat a Read already completed in this invocation', 'Repeat all Reads'),
-      text.replace('Read `sections/qa-patterns.md` in full.', '').replace('## 1. Charter and preflight', '## 1. Charter and preflight\nRead `sections/qa-patterns.md` in full.'),
+      text.replace('Read `sections/scope.md`', '').replace('## 1. Charter and preflight', '## 1. Charter and preflight\nRead `sections/scope.md` in full.'),
       // ci-36641820398-1-gate-census-7 ship-exploratory-small-cli dispatched its first probe with the resource Reads.
       text.replace(' Await their results before the first probe, never in the same response.', ''),
     ]) expect(() => assertPreparation(changed)).toThrow();
@@ -166,19 +162,18 @@ describe('QA probe entry and checkpoint gates', () => {
     const text = generateQAExploratory({ host: 'claude', skillName: 'qa', tmplPath: '', paths: HOST_PATHS.claude });
     assertBoundsAndLayout(text);
     for (const [before, after] of [
-      ['mixed standalone runs', 'all mixed runs'],
-      ['REPORT_DIR/browser and REPORT_DIR/functional', 'REPORT_DIR'],
+      ['use REPORT_DIR/functional', 'use REPORT_DIR'],
       ['with one final report at REPORT_DIR', 'write a final report per surface'],
       ['Caller paths win.', 'Surface paths win.'],
       ['finite command timeouts', 'unbounded command timeouts'],
-      ["shorter mode/caller limit", 'the mode duration regardless of caller'],
+      ["the caller's limit", 'any limit you like'],
     ]) expect(() => assertBoundsAndLayout(text.replace(before, after))).toThrow();
   });
 
   test('PROBE_DIR names its source line, and stopping goes to the final report steps', () => {
     for (const skillName of ['qa', 'qa-only']) {
       const text = generateQAExploratory({ host: 'claude', skillName, tmplPath: '', paths: HOST_PATHS.claude });
-      const layout = text.indexOf('mixed standalone runs use REPORT_DIR/browser and REPORT_DIR/functional');
+      const layout = text.indexOf('when the run also tests a browser app, they use REPORT_DIR/functional');
       const probeDir = text.indexOf("PROBE_DIR: this surface's owned probe directory per the line above.");
       expect(layout).toBeGreaterThan(-1);
       expect(probeDir).toBeGreaterThan(layout);

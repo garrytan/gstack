@@ -101,7 +101,7 @@ function questionList(mode: TestValueBarMode): string {
 function cardRules(mode: TestValueBarMode, skillName: string): string {
   const where = {
     plan: 'One card per Critical Path and Edge Case in the Test Plan Artifact.',
-      qa: skillName === 'qa-only' ? 'Put it under each proposed test.' : 'Put it in the 8e.5 record.',
+    qa: skillName === 'qa-only' ? 'Put it under each proposed test.' : 'Put it in the report.',
     audit: 'Read cards from test header comments when present.',
   }[mode];
   return `Value card: \`Value: protects=<...>; fails_when=<...>; why_new=<...>; seam=none; no_claim=<...>\` (seam: \`none\` or its name; \`no_claim\`: one sentence on what green does not prove and which fixtures or mocks stand in for what, e.g. \`no_claim=${NO_CLAIM_EXAMPLES[0]}\` or \`no_claim=${NO_CLAIM_EXAMPLES[1]}\`; it never waives a required live check); each field at most ${CARD_FIELD_MAX_BYTES} UTF-8 bytes here (clamp to 157 plus \`...\`; written JSON keeps full values). ${where} A missing upstream card never blocks: derive it; ignore unknown fields.

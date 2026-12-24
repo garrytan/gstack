@@ -481,6 +481,8 @@ export function brainSyncStageVerdict(
  * page refused. The counts decide: a failed page makes the row WARN, and a run
  * that imported nothing while pages failed is ERR. A source file that could not
  * be parsed is never retried as an import, so it is a note, not a failure.
+ * Sessions left for the next run because Git did not answer make the row WARN
+ * and name the folder, or a Git that hangs every time would go unseen.
  */
 export function memoryStageVerdict(
   status: number | null,
@@ -498,11 +500,13 @@ export function memoryStageVerdict(
   const parseFailed = typeof counts?.parse_failed === "number" ? counts.parse_failed : 0;
   const failed = Math.max(0, (typeof counts?.failed === "number" ? counts.failed : 0) - parseFailed);
   const unparsed = parseFailed > 0 ? `; ${parseFailed} source file(s) could not be parsed and were skipped` : "";
-  if (failed === 0) return { ok: true, summary: summary + unparsed };
+  const waiting = memLines.find((l) => l.includes("transcript(s) for the next run: Git did not answer"))?.replace(/^.*\[memory-ingest\]\s*/, "");
+  const waits = waiting ? `; ${waiting}` : "";
+  if (failed === 0) return { ok: true, ...(waiting ? { warn: true } : {}), summary: summary + (waiting === summary ? "" : waits) + unparsed };
   const written = typeof counts?.written === "number" ? counts.written : 0;
   const first = memLines.find((l) => l.includes("[memory-ingest] FAILED "));
   const cause = first ? `; first: ${first.replace(/^.*\[memory-ingest\] FAILED\s*/, "").slice(0, 240)}` : "";
-  const line = `${written} imported, ${failed} failed (retried next run; each failure: gstack-memory-ingest --incremental)${cause}${unparsed}`;
+  const line = `${written} imported, ${failed} failed (retried next run; each failure: gstack-memory-ingest --incremental)${cause}${waits}${unparsed}`;
   return written === 0 ? { ok: false, summary: line } : { ok: true, warn: true, summary: line };
 }
 

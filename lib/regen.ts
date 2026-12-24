@@ -93,8 +93,8 @@ export function parseRegistry(text: string): { registry: Registry; errors: Regis
   return { registry: { $schema: obj.$schema, entries: obj.entries.map(e => ({ id: e.id!, command: e.command ?? null, outputs: e.outputs!, inputs: e.inputs ?? [], note: e.note })) }, errors: [] };
 }
 
-function git(cwd: string, args: string[]): { ok: boolean; out: string; err: string } {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+function git(cwd: string, args: string[], input?: string): { ok: boolean; out: string; err: string } {
+  const r = spawnSync('git', args, { cwd, input, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   return { ok: r.status === 0, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() };
 }
 
@@ -128,12 +128,20 @@ export function selectEntries(registry: Registry, touched?: readonly string[]): 
   return registry.entries.filter(e => e.inputs.length === 0 || touched.some(t => matchesAny(e.inputs, t) || matchesAny(e.outputs, t)));
 }
 
-export interface Scratch { dir: string; wtree: string; remove: () => void }
+export interface Scratch {
+  dir: string; wtree: string;
+  /** Folders below the root that hold a package.json. */
+  packages: string[];
+  /** The node_modules links this worktree was given, repo-relative. */
+  linked: string[];
+  remove: () => void;
+}
 
 /**
  * A detached `git worktree` seeded from the working tree's content
  * fingerprint, with the repository's ignored node_modules linked in (a
- * symlink, never a copy). The caller removes it; a failure to create it is an
+ * symlink, never a copy): the root one and the one beside each nested
+ * package.json, so a package with its own install finds it. The caller removes it; a failure to create it is an
  * Error naming the step.
  */
 export function scratchWorktree(repoRoot: string, prefix = 'gstack-regen-'): Scratch {
@@ -147,11 +155,13 @@ export function scratchWorktree(repoRoot: string, prefix = 'gstack-regen-'): Scr
   const remove = () => { git(repoRoot, ['worktree', 'remove', '--force', dir]); fs.rmSync(dir, { recursive: true, force: true }); git(repoRoot, ['worktree', 'prune']); };
   const seed = git(dir, ['read-tree', '--reset', '-u', wtree]);
   if (!seed.ok) { remove(); throw new Error(`cannot seed the scratch worktree: ${seed.err}`); }
-  const nm = path.join(repoRoot, 'node_modules');
-  if (fs.existsSync(nm) && !fs.existsSync(path.join(dir, 'node_modules')) && git(repoRoot, ['check-ignore', '-q', 'node_modules']).ok) {
-    try { fs.symlinkSync(nm, path.join(dir, 'node_modules'), 'dir'); } catch { /* the command runs without deps */ }
+  const packages = git(dir, ['ls-files', '-z', '--', ':(glob)*/**/package.json']).out.split('\0').filter(Boolean).map(p => path.posix.dirname(p));
+  const installs = ['node_modules', ...packages.map(p => `${p}/node_modules`)].filter(p => fs.existsSync(path.join(repoRoot, p)) && !fs.existsSync(path.join(dir, p)));
+  const linked: string[] = [];
+  for (const rel of installs.length ? git(repoRoot, ['check-ignore', '-z', '--stdin'], installs.join('\0')).out.split('\0').filter(Boolean) : []) {
+    try { fs.symlinkSync(path.join(repoRoot, rel), path.join(dir, rel), 'dir'); linked.push(rel); } catch { /* the command runs without deps */ }
   }
-  return { dir, wtree, remove };
+  return { dir, wtree, packages, linked, remove };
 }
 
 export interface EntryResult {
@@ -164,16 +174,18 @@ export interface EntryResult {
   exit?: number | null; stderr?: string; ms: number;
   /** The exact command an author runs to refresh the entry. */
   fix: string;
+  /** `deps-missing`: the repo-relative node_modules that is not there. */
+  missing?: string;
   /** `check` with `prove`, on a fresh entry: the deleted outputs the proof run recreated byte-identically (an output it never writes, or a proof run that failed, proves nothing). */
   proven?: string[];
 }
 
-/** Working tree vs the seeded index in a scratch worktree: modified tracked files plus new untracked ones. */
-function changedPaths(dir: string): string[] {
+/** Working tree vs the seeded index in a scratch worktree: modified tracked files plus new untracked ones, never the node_modules links it was given. */
+function changedPaths({ dir, linked }: Scratch): string[] {
   const modified = git(dir, ['diff', '--name-only', '-z']).out.split('\0');
   const deleted = git(dir, ['ls-files', '--deleted', '-z']).out.split('\0');
   const untracked = git(dir, ['ls-files', '--others', '--exclude-standard', '-z']).out.split('\0');
-  return [...new Set([...modified, ...deleted, ...untracked])].filter(p => p && p !== 'node_modules').sort();
+  return [...new Set([...modified, ...deleted, ...untracked])].filter(p => p && p !== 'node_modules' && !linked.includes(p)).sort();
 }
 
 /** sha256 per tracked and untracked non-ignored file (write mode compares two of these). */
@@ -198,11 +210,42 @@ function diffSnapshots(a: Map<string, string>, b: Map<string, string>): string[]
  */
 export function missingDependencies(repoRoot: string): string | null {
   if (fs.existsSync(path.join(repoRoot, 'node_modules'))) return null;
-  let pkg: { dependencies?: Record<string, unknown>; devDependencies?: Record<string, unknown> };
-  try { pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) ?? {}; } catch { return null; }
-  if (!Object.keys(pkg.dependencies ?? {}).length && !Object.keys(pkg.devDependencies ?? {}).length) return null;
+  return declaredDependencies(repoRoot).length ? installCommand(repoRoot) ?? 'bun install' : null;
+}
+
+function declaredDependencies(dir: string): string[] {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) ?? {};
+    return [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
+  } catch { return []; }
+}
+
+function installCommand(dir: string): string | null {
   const lockfiles: Array<[string, string]> = [['bun.lock', 'bun install'], ['bun.lockb', 'bun install'], ['pnpm-lock.yaml', 'pnpm install'], ['yarn.lock', 'yarn install'], ['package-lock.json', 'npm install']];
-  return lockfiles.find(([file]) => fs.existsSync(path.join(repoRoot, file)))?.[1] ?? 'bun install';
+  return lockfiles.find(([file]) => fs.existsSync(path.join(dir, file)))?.[1] ?? null;
+}
+
+/**
+ * The first nested package this entry runs in, reads or writes whose declared
+ * dependencies are installed neither beside it nor in a folder above it (a
+ * hoisted workspace install, or Yarn's .pnp.cjs, counts). The install command
+ * runs where the nearest lockfile is. Packages the entry never names are left
+ * out: an example nobody installed says nothing about this entry.
+ */
+function missingNestedInstall(repoRoot: string, packages: string[], entry: RegenEntry, paths: string[]): { missing: string; install: string } | null {
+  const words = (entry.command ?? '').split(/[\s'"=;&|()]+/).map(w => w.replace(/^(\.\/)+/, ''));
+  const named = [...words, ...entry.inputs, ...entry.outputs, ...paths].map(p => `${p.replace(/\/+$/, '')}/`);
+  for (const dir of packages) {
+    if (!named.some(p => p.startsWith(`${dir}/`)) || fs.existsSync(path.join(repoRoot, dir, 'node_modules'))) continue;
+    const parts = dir.split('/');
+    const above = parts.map((_, i) => parts.slice(0, parts.length - i).join('/')).concat('');
+    if (above.some(d => fs.existsSync(path.join(repoRoot, d, '.pnp.cjs')))) continue;
+    if (declaredDependencies(path.join(repoRoot, dir)).every(name => above.some(d => fs.existsSync(path.join(repoRoot, d, 'node_modules', name))))) continue;
+    const at = above.find(d => installCommand(path.join(repoRoot, d))) ?? dir;
+    const install = installCommand(path.join(repoRoot, at)) ?? 'bun install';
+    return { missing: `${dir}/node_modules`, install: at ? `cd ${/^[\w@./-]+$/.test(at) ? at : `'${at.replace(/'/g, `'\\''`)}'`} && ${install}` : install };
+  }
+  return null;
 }
 
 function runCommand(cwd: string, command: string, env: NodeJS.ProcessEnv, timeoutMs: number): { exit: number | null; stderr: string } {
@@ -227,7 +270,8 @@ export interface RunRegenOptions {
  * entry with `command: null` is `listed` (its fix line names the outputs an
  * author refreshes by hand). A `check` whose outputs differ while the
  * repository's dependencies are not installed is `deps-missing`, not `stale`:
- * the generator may have run without them. Never runs a command the caller did not opt into:
+ * the generator may have run without them. So is one that differs or fails
+ * while a nested package the entry names has no install. Never runs a command the caller did not opt into:
  * the bin enforces --allow-repo-commands before calling this.
  */
 export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: string | null } {
@@ -245,17 +289,23 @@ export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: s
       const cwd = o.mode === 'check' ? scratch!.dir : o.repoRoot;
       const before = o.mode === 'write' ? snapshotFiles(o.repoRoot) : null;
       const run = runCommand(cwd, e.command, o.env ?? process.env, timeout);
-      const after = before ? diffSnapshots(before, snapshotFiles(o.repoRoot)) : changedPaths(cwd);
+      const after = before ? diffSnapshots(before, snapshotFiles(o.repoRoot)) : changedPaths(scratch!);
       const changed = after.filter(p => matchesAny(e.outputs, p));
       const outside = after.filter(p => !matchesAny(e.outputs, p) && !matchesAny(o.registry.entries.flatMap(x => x.outputs), p));
       const ms = Date.now() - started;
+      const differs = changed.length > 0 || outside.length > 0;
+      const nested = o.mode === 'check' && (run.exit === 0 ? differs : run.exit !== null) ? missingNestedInstall(o.repoRoot, scratch!.packages, e, after) : null;
+      const depsMissing = nested ?? (differs && run.exit === 0 && install ? { missing: 'node_modules', install } : null);
+      // Reset the scratch so the next entry's diff is its own; the links stay for that entry.
+      const reset = () => { git(cwd, ['checkout', '-q', '--', '.']); git(cwd, ['clean', '-fdq', ...scratch!.linked.flatMap(p => ['-e', `/${p.replace(/[\\*?[\]]/g, '\\$&')}`])]); };
+      if (depsMissing) {
+        reset();
+        results.push({ id: e.id, command: e.command, status: 'deps-missing', changed, outside, exit: run.exit, ...(run.exit !== 0 ? { stderr: run.stderr } : {}), ms, missing: depsMissing.missing, fix: `run ${depsMissing.install}, then rerun the check` });
+        continue;
+      }
       if (run.exit !== 0) { results.push({ id: e.id, command: e.command, status: 'failed', changed, outside, exit: run.exit, stderr: run.stderr, ms, fix: fixFor(e) }); continue; }
       if (o.mode === 'check') {
-        const differs = changed.length > 0 || outside.length > 0;
-        // Reset the scratch so the next entry's diff is its own.
-        const reset = () => { git(cwd, ['checkout', '-q', '--', '.']); git(cwd, ['clean', '-fdq']); };
         reset();
-        if (differs && install) { results.push({ id: e.id, command: e.command, status: 'deps-missing', changed, outside, exit: 0, ms, fix: `run ${install}, then rerun the check` }); continue; }
         // The proof is a second run apart from the verdict: each touched output deleted first, the ones recreated
         // byte-identically are proven, and a failure (a generator that reads its own output) proves nothing.
         const probe = differs ? [] : (o.prove ?? []).filter(p => matchesAny(e.outputs, p) && fs.existsSync(path.join(cwd, p)));
@@ -263,7 +313,7 @@ export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: s
         if (probe.length) {
           for (const p of probe) fs.rmSync(path.join(cwd, p), { force: true });
           const proof = runCommand(cwd, e.command, o.env ?? process.env, timeout);
-          const redo = changedPaths(cwd);
+          const redo = changedPaths(scratch!);
           proven = proof.exit === 0 ? probe.filter(p => !redo.includes(p)) : [];
           reset();
         }
@@ -282,7 +332,7 @@ export function renderEntry(r: EntryResult): string {
   if (r.status === 'fresh' || r.status === 'skipped') return head;
   if (r.status === 'listed') return `${head} — ${r.fix}`;
   if (r.status === 'failed') return `${head} — exit ${r.exit}: ${(r.stderr ?? '').split('\n').pop() ?? ''}; fix: run \`${r.command}\` and read its output (REGEN_COMMAND_FAILED)`;
-  if (r.status === 'deps-missing') return `${head} — dependencies missing (no node_modules); ${r.fix} — differs without them: ${[...r.changed, ...r.outside].join(' ')} (REGEN_DEPS_MISSING)`;
+  if (r.status === 'deps-missing') return `${head} — dependencies missing (no ${r.missing ?? 'node_modules'}); ${r.fix} — ${r.exit ? `fails without them: exit ${r.exit}: ${(r.stderr ?? '').split('\n').pop() ?? ''}` : `differs without them: ${[...r.changed, ...r.outside].join(' ')}`} (REGEN_DEPS_MISSING)`;
   const parts = [head];
   if (r.changed.length) parts.push(`stale: ${r.changed.join(' ')}`);
   if (r.outside.length) parts.push(`outside declared outputs: ${r.outside.join(' ')}`);

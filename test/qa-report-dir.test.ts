@@ -100,5 +100,5 @@ test('caller QA without a resolved REPORT_DIR (/review, /ship) falls back to rep
   const ctx: TemplateContext = { host: 'claude', skillName: 'qa', tmplPath: '', paths: HOST_PATHS.claude };
   expect(RESOLVERS.QA_EXPLORATORY(ctx)).toContain(line);
   expect(fs.readFileSync(path.resolve(import.meta.dir, '../qa/sections/exploratory.md'), 'utf8')).toContain(line);
-  expect(fs.readFileSync(path.resolve(import.meta.dir, '../qa/SKILL.md.tmpl'), 'utf8')).toContain('Use the directory as `REPORT_DIR`');
+  expect(fs.readFileSync(path.resolve(import.meta.dir, '../qa/SKILL.md.tmpl'), 'utf8')).toMatch(/\*\*Reports\*\* go to `REPORT_DIR`: the caller's path, else `\.gstack\/qa-reports`/);
 });

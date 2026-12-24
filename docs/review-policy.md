@@ -21,9 +21,10 @@ Tests, CI and every check done in code still run.
 **A change that a revert won't undo gets two more readers in both:** the **Red Team** (`/review`
 calls it the cross-cutting review) and the **outside voice** (a model from another family). Both
 commands use the same list of lasting harm (`LASTING_HARM` in the same file). You can also ask
-`/review` for either or both on any change. In `/gstack-ship`, after a fix, the Red
-Team alone reads the fix range and answers every open finding, whoever raised it; the outside
-voice runs again only if it never ran or published numbers changed.
+`/review` for either or both on any change. `/gstack-ship` starts both at the same time, and
+neither waits for CI. After a fix that changes code, both read only the fix range, and the Red
+Team answers every open finding, whoever raised it. After any other fix the outside voice runs
+again only if it never ran or published numbers changed.
 
 An open serious finding and a hold still block, whoever raised it, and so does a missing Red
 Team or outside voice result on a change that needs them. Where a later section names any other
@@ -715,10 +716,7 @@ counts and score, rate or speed claims (`NUMBERS: yes`). The claims' fingerprint
 (`fingerprint=`) is passed back as `--reviewed-numbers`; when a later fix changes a
 claim, only the outside voice reruns, on the numbers. It always reads the whole diff.
 
-**The outside voice runs in Step 11** (on the final tree), as the last full-pass plan lists
-it; after it ran, decision 2 passes `--adversarial-ran`. It runs again only when published
-numbers change. Step 11.5 binds a planned skip through the Step 9 record's `CURRENT`
-freshness instead of a native record.
+`/gstack-ship` starts the outside voice beside the Red Team, through `/review`, and only for a change a revert can't undo.
 An outside voice from the lane's own model family is never outside coverage:
 `gstack-review-dispatch collect` refuses it and records the family of every
 outside read, and on a clean ledger `verify` prints `OUTSIDE_VOICE_RECORD:` for the receipt

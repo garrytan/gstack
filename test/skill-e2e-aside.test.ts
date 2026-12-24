@@ -208,14 +208,14 @@ Your final message must include the DIFF and CONSOLE_ERRORS lines verbatim.`,
 qa is a carved skill: when SKILL.md tells you to Read ~/.claude/skills/gstack/qa/sections/<file>, read qa/sections/<file> in this working directory instead (same content, local copy).
 Also skip the clean-working-tree check and the test-framework bootstrap — this directory has no source code and nothing to fix, so run a report-only pass.
 Run a Quick-tier QA test on ${url}/basic.html.
-Output dir: ${dir}/qa-reports — write the report to ${dir}/qa-reports/qa-report.md (it must include the Health Score line) and copy every screenshot into ${dir}/qa-reports/screenshots/.`,
+Output dir: ${dir}/qa-reports — write the report to ${dir}/qa-reports/qa-report.md and copy every screenshot into ${dir}/qa-reports/screenshots/.`,
     check: (dir, result) => {
       // Thorough QA may run out of turns; the artifacts are the contract.
       expect(['success', 'error_max_turns']).toContain(result.exitReason);
       expectDroveAside(result);
       const report = path.join(dir, 'qa-reports', 'qa-report.md');
       expect(fs.existsSync(report)).toBe(true);
-      expect(fs.readFileSync(report, 'utf-8')).toMatch(/health score/i);
+      expect(fs.readFileSync(report, 'utf-8')).toMatch(/didn't test|not tested|untested/i);
       expect(filesIn(path.join(dir, 'qa-reports', 'screenshots')).length).toBeGreaterThan(0);
     },
   },

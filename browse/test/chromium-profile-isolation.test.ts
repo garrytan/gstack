@@ -369,6 +369,33 @@ describe.skipIf(process.platform === 'win32')('Chromium profile isolation (#2817
     expect(fs.existsSync(`${registry}.lock`)).toBe(false);
   }, 60_000);
 
+  test('a process that is slow to clear a left lock never removes the lock of the next one', async () => {
+    fs.writeFileSync(registry, '[]');
+    fs.mkdirSync(`${registry}.lock`);
+    fs.utimesSync(`${registry}.lock`, new Date(0), new Date(0));
+    const source = path.resolve(import.meta.dir, '../src/chromium-profiles.ts');
+    const seen = path.join(scratch, 'slow-saw-the-lock');
+    const holds = path.join(scratch, 'next-holds-the-lock');
+    const start = (name: string, patch: string) => {
+      const script = `const fs = require('fs');
+        const until = f => { while (!fs.existsSync(f)) Bun.sleepSync(5); };
+        ${patch}
+        (await import(${JSON.stringify(source)})).claimProfile(${JSON.stringify(path.join(scratch, 'order'))} + '/${name}');`;
+      const child = Bun.spawn([process.execPath, '-e', script], { env, stdout: 'ignore', stderr: 'pipe' });
+      children.push(child);
+      return child;
+    };
+    const slow = start('slow', `const stat = fs.statSync; let first = true;
+        fs.statSync = (...a) => { const r = stat(...a); if (first && String(a[0]).endsWith('.lock')) { first = false; fs.writeFileSync(${JSON.stringify(seen)}, ''); until(${JSON.stringify(holds)}); } return r; };`);
+    while (!fs.existsSync(seen) && slow.exitCode === null) await Bun.sleep(5);
+    const next = start('next', `const rename = fs.renameSync;
+        fs.renameSync = (...a) => { fs.writeFileSync(${JSON.stringify(holds)}, ''); Bun.sleepSync(500); return rename(...a); };`);
+    expect(await Promise.all([slow.exited, next.exited])).toEqual([0, 0]);
+
+    expect(JSON.parse(fs.readFileSync(registry, 'utf-8'))).toHaveLength(2);
+    expect(fs.readdirSync(path.dirname(registry)).filter(f => f.includes('.lock'))).toEqual([]);
+  }, 60_000);
+
   test('an extensions profile gstack has no record of is set aside, and the user is told', async () => {
     const extensions = path.join(path.dirname(projectProfile), 'extensions', 'chromium-profile');
     fs.mkdirSync(extensions, { recursive: true });
