@@ -145,7 +145,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<failing-test-file>': { grammar: PATH, what: 'test file path' },
   '<source-file-under-test>': { grammar: PATH, what: 'source file path' },
   '<only-changed-files>': { grammar: PATHS, what: 'space-separated file paths', list: true },
-  '<only-verified-source-and-regression-files>': { grammar: PATHS, what: 'space-separated file paths', list: true },
   '<scope>': { grammar: PATHS, what: 'path or glob', list: true },
 
   '<project eval command>': { grammar: /^[A-Za-z0-9._/@+:,%=~ -]+$/, what: 'the eval command the project documents (words and flags only)', list: true },
@@ -153,8 +152,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   // Quoted-only values: URLs, selectors, search words and commands.
   '<url>': { grammar: URL, what: 'http(s) URL', quoted: true },
   '<page-url>': { grammar: URL, what: 'http(s) URL', quoted: true },
-  '<base-url>': { grammar: URL, what: 'http(s) URL', quoted: true },
-  '<target-url>': { grammar: URL, what: 'http(s) URL', quoted: true },
   '<TARGET_URL>': { grammar: URL, what: 'http(s) URL', quoted: true },
   '<site>': { grammar: URL, what: 'http(s) URL', quoted: true },
   '<selector>': { grammar: QUOTED, what: 'CSS selector', quoted: true },

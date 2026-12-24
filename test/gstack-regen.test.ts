@@ -27,6 +27,27 @@ const DEPS_FIXTURE = {
   },
 };
 
+/** A repository whose nested packages have their own lockfile and install, with no workspace at the root (#5788). */
+const nestedFixture = (baseFiles: Record<string, string> = {}) => {
+  const gen = (dep: string, out: string) => `const {style}=require('${dep}');require('fs').writeFileSync('${out}',\`# api (\${style})\\n\`);\n`;
+  const pkg = (dep: string) => JSON.stringify({ name: 'fixture', version: '1.0.0', devDependencies: { [dep]: '1.0.0' } }, null, 2) + '\n';
+  return {
+    registry: { entries: [
+      { id: 'web', command: 'cd apps/web && node gen.js', outputs: ['apps/web/out/**'], inputs: ['src/version.js'] },
+      { id: 'web-again', command: 'cd apps/web && node gen.js', outputs: ['apps/web/out/**'], inputs: ['src/version.js'] },
+      { id: 'odd-name', command: "cd 'apps/[id]' && node gen.js", outputs: ['apps/*/out/**'], inputs: ['src/version.js'] },
+      { id: 'root', command: 'node root-gen.js', outputs: ['root-out.md'], inputs: ['src/version.js'] },
+    ] },
+    baseFiles: {
+      '.gitignore': 'node_modules/\n.gstack/tmp/\n',
+      'package.json': pkg('root-dep'), 'yarn.lock': '', 'root-gen.js': gen('root-dep', 'root-out.md'), 'root-out.md': '# api (fancy)\n',
+      'apps/web/package.json': pkg('web-dep'), 'apps/web/yarn.lock': '', 'apps/web/gen.js': gen('web-dep', 'out/api.md'), 'apps/web/out/api.md': '# api (fancy)\n',
+      'apps/[id]/package.json': pkg('web-dep'), 'apps/[id]/gen.js': gen('web-dep', 'out/api.md'), 'apps/[id]/out/api.md': '# api (fancy)\n',
+      ...baseFiles,
+    },
+  };
+};
+
 describe('validateRegistry (schema + containment, pure)', () => {
   test('the fixture registry validates; command null is a listed entry; inputs default to always', () => {
     expect(validateRegistry(BASE_REGISTRY)).toEqual([]);
@@ -197,6 +218,50 @@ describe('gstack-regen (bin)', () => {
     expect(stale.out).toContain('regen digest: stale');
     expect(stale.out).toContain('(REGEN_STALE)');
     expect(stale.out).not.toContain('REGEN_DEPS_MISSING');
+  });
+
+  test('a nested package with its own git-ignored install: every entry finds it, the links are never reported or removed, and the real installs are untouched', () => {
+    for (const ignore of ['node_modules/\n', 'node_modules\n']) {
+      const repo = fixture(nestedFixture({ '.gitignore': `${ignore}.gstack/tmp/\n` }));
+      write(repo.work, 'node_modules/root-dep/index.js', "exports.style = 'fancy';\n");
+      write(repo.work, 'apps/web/node_modules/web-dep/index.js', "exports.style = 'fancy';\n");
+      write(repo.work, 'apps/[id]/node_modules/web-dep/index.js', "exports.style = 'fancy';\n");
+      expect(repo.git('status', '--porcelain')).toBe('');
+      const r = runBin(repo, 'gstack-regen', ['check', '--base', 'main', '--allow-repo-commands', '--json']);
+      expect(JSON.parse(r.out).results.map((x: any) => [x.id, x.status, x.changed, x.outside])).toEqual([['web', 'fresh', [], []], ['web-again', 'fresh', [], []], ['odd-name', 'fresh', [], []], ['root', 'fresh', [], []]]);
+      expect(r.status).toBe(EXIT.ok);
+      for (const kept of ['node_modules/root-dep', 'apps/web/node_modules/web-dep', 'apps/[id]/node_modules/web-dep']) expect(fs.existsSync(path.join(repo.work, kept, 'index.js'))).toBe(true);
+      expect(repo.git('worktree', 'list').split('\n')).toHaveLength(1);
+
+      // With the install in place, a real difference is still stale and names only the output.
+      commit(repo, { 'apps/web/out/api.md': '# stale\n' });
+      const stale = runBin(repo, 'gstack-regen', ['check', '--base', 'main', '--allow-repo-commands', '--only', 'web']);
+      expect(stale.out).toMatch(/^regen web: stale \(\d+ ms\) — stale: apps\/web\/out\/api\.md — /m);
+    }
+  });
+
+  test('missing nested install: a generator that fails or differs without it is REGEN_DEPS_MISSING naming its folder; other packages and hoisted installs are not blamed', () => {
+    const repo = fixture(nestedFixture());
+    write(repo.work, 'node_modules/root-dep/index.js', "exports.style = 'fancy';\n");
+    write(repo.work, 'apps/[id]/node_modules/web-dep/index.js', "exports.style = 'fancy';\n");
+    const check = (...extra: string[]) => runBin(repo, 'gstack-regen', ['check', '--base', 'main', '--allow-repo-commands', ...extra]);
+    const failed = check('--only', 'web');
+    expect(failed.status).toBe(EXIT.fail);
+    expect(failed.out).toMatch(/^regen web: deps-missing \(\d+ ms\) — dependencies missing \(no apps\/web\/node_modules\); run cd apps\/web && yarn install, then rerun the check — fails without them: exit 1: .*\(REGEN_DEPS_MISSING\)$/m);
+    expect(failed.out).not.toContain('REGEN_COMMAND_FAILED');
+
+    commit(repo, { 'apps/web/gen.js': "let style='plain';try{style=require('web-dep').style;}catch{}require('fs').writeFileSync('out/api.md',`# api (${style})\\n`);\n" });
+    expect(check('--only', 'web').out).toContain('differs without them: apps/web/out/api.md (REGEN_DEPS_MISSING)');
+
+    // Not named by the entry: the root generator's own difference stays stale.
+    commit(repo, { 'root-out.md': '# stale\n' });
+    expect(check('--only', 'root').out).toMatch(/^regen root: stale /m);
+
+    // Hoisted into the root install: the package has no node_modules of its own and needs none.
+    write(repo.work, 'node_modules/web-dep/index.js', "exports.style = 'other';\n");
+    const hoisted = check('--only', 'web');
+    expect(hoisted.out).toMatch(/^regen web: stale /m);
+    expect(hoisted.out).not.toContain('REGEN_DEPS_MISSING');
   });
 
   test('missing dependencies: the install command follows the lockfile', () => {

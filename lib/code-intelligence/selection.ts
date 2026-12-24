@@ -126,9 +126,9 @@ const real = (p: string): string => {
 const git = (repoPath: string, ...args: string[]): string => gitAnswer(repoPath, args);
 
 /** Every URL of the origin, as Git contacts it and as configured (a `url.*.insteadOf` rule rewrites it): a policy or a "no" can hold any of them. */
-export function originUrls(repoPath: string): string[] {
-  const used = git(repoPath, "remote", "get-url", "--all", "origin");
-  return used ? [...new Set(`${used}\n${git(repoPath, "config", "--get-all", "remote.origin.url")}`.split("\n").filter(Boolean))] : [];
+export function originUrls(repoPath: string, timeout?: number): string[] {
+  const used = gitAnswer(repoPath, ["remote", "get-url", "--all", "origin"], timeout);
+  return used ? [...new Set(`${used}\n${gitAnswer(repoPath, ["config", "--get-all", "remote.origin.url"], timeout)}`.split("\n").filter(Boolean))] : [];
 }
 
 /** One name for a repository however its URL is written: with a login or without, over HTTPS or SSH, with SSH's user left to its config. */
@@ -345,7 +345,7 @@ function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessE
  */
 export function originLimit(repoPath: string, env: NodeJS.ProcessEnv = process.env, content = true): { url: string; limit: "error" | "deny" | "read-only" } | undefined {
   if (!hasRepoPolicyStore(env)) return undefined; // nothing was ever set: skip the git spawn too
-  return urlsLimit([repoPath, ...(content ? reposInside(real(repoPath)) : [])].flatMap(originUrls), env);
+  return urlsLimit([repoPath, ...(content ? reposInside(real(repoPath)) : [])].flatMap((at) => originUrls(at)), env);
 }
 
 /** The one of these URLs that a trust policy limits most. */

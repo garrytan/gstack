@@ -42,7 +42,7 @@ For `/gstack-ship` driven from Capy, read `ship/DRIVER.md` in the checkout (`~/.
 
 Run directories and scratch live under `~/.capy/work/<name>`, never `/tmp` (wiped on machine sleep).
 
-Capy checklist for `/autoplan`: drive `gstack-autoplan`, relay the gate as in "Plan, approve, ship", answer with `--by agent:<id> --owner-reply "<their words>"`, and set `GSTACK_AUTOPLAN_CHECKPOINT_DIR` to a private project-user Drive folder so `gstack-autoplan resume` survives machine replacement.
+Capy checklist for `/autoplan`: drive `gstack-autoplan`, relay the gate as in "Plan, approve, ship", answer with `--by agent:<id> --owner-reply "<their words>"`, and on a new machine `gstack-autoplan resume --from` the project-user folder's `autoplan-checkpoints/<run>` (`CHECKPOINT: unset`: set a private `GSTACK_AUTOPLAN_CHECKPOINT_DIR`).
 
 Token caps on /gstack-ship: there is no default token cap or agent-imposed dollar/token ceiling (`docs/ship-budget.md`); pass `--token-cap <n>` only when an owner or caller explicitly sets a delta allowance (a fresh run baselines at its start reading). Read `cost.tokens` and `cost.credits` from `tools.thread.get({ thread_id: "<your own jam id>" })` (the thread running /gstack-ship, its reviewers included) inside the same execute program as the `gstack-ship-budget` command (`--reading <n> --credits <c>`), never alone. `ship/DRIVER.md` starts `--mode observe`; on an explicit cap stop, audit receipts, prior findings (triaged notes included), CI, and remaining work first, and route explicit non-owner cap adjustments to the Captain (or person without one), never an owner picker.
 

@@ -500,6 +500,12 @@ if [ "$_HAS_GBRAIN" -eq 1 ] && [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG
   fi
 fi
 
+# gbrain installed or removed since the skills were rendered: re-render them in
+# the background. Costs no process while nothing changed.
+if [ "$_NO_HUMAN" != "yes" ] && [ "$_SS_LAB_ACTIVE" -eq 0 ] && . "$_BIN/gstack-gbrain-notice.sh" 2>/dev/null; then
+  gstack_gbrain_notice "$_BIN" "$_GH"
+fi
+
 if [ "$_CFG_LOADED" = "1" ]; then _BRAIN_SYNC_MODE="${_gstack_cfg_b_artifacts_sync_mode:-off}"
 else _BRAIN_SYNC_MODE=$("$_BRAIN_CONFIG_BIN" get artifacts_sync_mode 2>/dev/null || echo off); fi
 

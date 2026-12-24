@@ -182,4 +182,10 @@ if [ "$_TEL" != "off" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ] && [ -x "$_BIN/gstack-tel
     --host "$_HOST" --routing "$_ROUTING" --harness-session "$_HSESS" \
     --exit-reason "$EXIT_REASON" --invoked "$INVOKED" --model-family "$MODEL_FAMILY" --checks "$CHECKS" 2>/dev/null &
 fi
+# The skill that just ended may have installed gbrain (/setup-gbrain): notice it
+# now, so the next planning skill already has its gbrain steps.
+case "$_SESSION_KIND" in
+  unattended|spawned) ;;
+  *) if [ "$_SE_LAB_ACTIVE" -eq 0 ] && . "$_BIN/gstack-gbrain-notice.sh" 2>/dev/null; then gstack_gbrain_notice "$_BIN" "$_GH"; fi ;;
+esac
 echo "SKILL_END: recorded outcome=$OUTCOME duration_s=${_TEL_DUR:-unknown}"

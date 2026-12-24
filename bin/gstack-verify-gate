@@ -19,6 +19,9 @@
 # Exit 0 = allow the turn to end, one-line reason on stdout.
 # Exit 2 = block, Claude Code feeds stderr back to the agent.
 #
+# `--trust` also connects this hook to Claude Code, and ./setup does it (through
+# `--connect`) for a command trusted earlier. Neither connects it without a
+# trusted declaration, and once you remove it, it stays off.
 # Remove with: gstack-settings-hook remove-source --source verify-gate
 set -uo pipefail
 
@@ -120,6 +123,72 @@ _log_trust_grant() {
     "$ts" "$(_json_escape "$1")" "$2" "$(_json_escape "$3")" "$tty" >>"$log"
 }
 
+# True when some repo in the trust store still declares the command trusted there.
+_any_trusted_declaration() {
+  [ -f "$STORE" ] || return 1
+  local p h
+  while IFS="$TAB" read -r p h; do
+    ROOT="$p"
+    [ -f "$ROOT/CLAUDE.md" ] || continue
+    _extract_cmd
+    [ -z "$CMD" ] || [ "$(_sha256 "$CMD")" != "$h" ] || return 0
+  done <"$STORE"
+  return 1
+}
+
+# Register this Stop hook with Claude Code, at the stable install path only.
+# $1 is trust (the user just trusted a command) or setup. The record
+# verify-gate-hook/<sha256 of the settings file's path> says the hook was
+# registered in that file: a record without a registration means the user
+# removed it. Setup also reads that from a settings backup, for a hook added
+# and removed by hand before records existed. gstack-uninstall marks a record
+# `uninstalled`, so a reinstall connects again.
+_connect_hook() {
+  local lib settings record hook items out
+  lib="$(dirname "$_VG_TWIN")"
+  settings="${GSTACK_SETTINGS_FILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"
+  if [ -z "${GSTACK_SETTINGS_FILE:-}" ]; then
+    . "$lib/gstack-lab-env.sh" 2>/dev/null || return 0
+    if gstack_lab_active || [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then return 0; fi
+  fi
+  . "$lib/gstack-claude-root.sh" 2>/dev/null || return 0
+  hook="$(gstack_canonical_claude_root)/bin/gstack-verify-gate" || return 0
+  if [ ! -x "$hook" ]; then
+    [ "$1" = setup ] || echo "verify-gate: not connected: gstack is not installed for Claude Code ($hook is missing)."
+    return 0
+  fi
+  if ! items="$("$lib/gstack-settings-hook" list-items --event Stop --owned-by verify-gate 2>/dev/null)"; then
+    echo "verify-gate: not connected: cannot read $settings; fix it, then re-run ./setup."
+    return 0
+  fi
+  record="$GSTACK_STATE_ROOT/verify-gate-hook/$(_sha256 "$settings")"
+  if [ -z "$items" ]; then
+    if [ ! -f "$record" ] && [ "$1" = setup ] && grep -qs gstack-verify-gate "$settings".bak.*; then
+      mkdir -p "$(dirname "$record")" && echo registered >"$record"
+    fi
+    if [ -f "$record" ] && [ "$(cat "$record")" != uninstalled ]; then
+      if [ "$1" = trust ]; then
+        echo "verify-gate: you removed this hook from Claude Code earlier, so it stays off. Turn it on:"
+        echo "  '$lib/gstack-settings-hook' add-event --event Stop --command '$hook' --source verify-gate"
+      fi
+      return 0
+    fi
+    [ "$1" = trust ] || _any_trusted_declaration || return 0
+    case "${OSTYPE:-}" in msys*|cygwin*) hook="bash $hook" ;; esac
+    if ! out="$("$lib/gstack-settings-hook" ensure-event --event Stop --command "$hook" --source verify-gate 2>&1)"; then
+      echo "verify-gate: not connected: $(printf '%s\n' "$out" | head -1); re-run ./setup to try again."
+      return 0
+    fi
+    echo "verify-gate: connected. Claude Code ends a turn only when the check you trusted in that repo passes. Turn off: $lib/gstack-settings-hook remove-source --source verify-gate"
+  fi
+  mkdir -p "$(dirname "$record")" && echo registered >"$record"
+}
+
+if [ "${1:-}" = "--connect" ]; then
+  _connect_hook setup
+  exit 0
+fi
+
 if [ "${1:-}" = "--trust" ]; then
   _resolve_root
   if [ ! -f "$ROOT/CLAUDE.md" ]; then
@@ -136,6 +205,7 @@ if [ "${1:-}" = "--trust" ]; then
   _record_trust "$KEY" "$HASH"
   _log_trust_grant "$KEY" "$HASH" "$CMD"
   echo "verify-gate: trusted '$CMD' for $ROOT."
+  _connect_hook trust
   exit 0
 fi
 

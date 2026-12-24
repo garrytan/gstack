@@ -94,12 +94,12 @@ describe('test value bar render contract', () => {
     }
   });
 
-  test('qa mode names only the invoking skill\'s card location (/qa-only has no 8e.5 record)', () => {
+  test('qa mode names only the invoking skill\'s card location (/qa-only never writes the test)', () => {
     const forSkill = (skillName: string) => generateTestValueBar({ ...ctx, skillName }, ['qa']);
-    expect(forSkill('qa')).toContain('Put it in the 8e.5 record.');
+    expect(forSkill('qa')).toContain('Put it in the report.');
     expect(forSkill('qa')).not.toContain('proposed test');
     expect(forSkill('qa-only')).toContain('Put it under each proposed test.');
-    expect(forSkill('qa-only')).not.toContain('8e.5');
+    expect(forSkill('qa-only')).not.toContain('Put it in the report.');
   });
 
   test('plan and ship coverage audits render the bar at their call site', () => {

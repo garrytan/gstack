@@ -105,21 +105,17 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     const qaClaude = read('qa/SKILL.md');
     expect(Buffer.byteLength(qaClaude, 'utf8')).toBeLessThanOrEqual(10_500);
     expect(qaClaude).not.toContain('fail → 1 retry, else revert.');
-    expect(qaClaude).toContain('Rerun regression/probe/happy path; fail → diagnose; churn→revert.');
-    expect(qaClaude).toContain('### 8f. Self-Regulation');
 
     const qaCodex = readCodex('.agents/skills/gstack-qa/SKILL.md');
     expect(qaCodex).not.toContain('fail → 1 retry, else revert.');
-    expect(qaCodex).toContain('Rerun regression/probe/happy path; fail → diagnose; churn→revert.');
 
     for (const [label, text] of [
       ['qa fix-loop claude', read('qa/sections/fix-loop-and-report.md')],
       ['qa fix-loop codex', readCodex('.agents/skills/gstack-qa/sections/fix-loop-and-report.md')],
     ] as const) {
       const n = flat(text);
-      expect(n, label).toContain('### Re-test & Failure-as-Lead Rule (8c)');
-      expect(n, label).toContain('failing check/test count fails to shrink, or the same root cause recurs after testing its premise');
-      expect(n, label).toContain('never override an explicit user hold');
+      expect(n, label).toContain('If it still fails, find out why before you try again; undo a fix that isn\'t getting closer.');
+      expect(n, label).toContain('Never change CI configuration or weaken an existing test.');
     }
   });
 
