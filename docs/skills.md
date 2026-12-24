@@ -67,7 +67,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/canary`](#canary) | untested | **SRE** | Post-deploy monitoring loop. Watches for console errors, performance regressions, and page failures in your Aside browser. |
 | [`/benchmark`](#benchmark) | untested | **Performance Engineer** | Baseline page load times, Core Web Vitals, and resource sizes. Compare before/after on every PR. Track trends over time. |
 | [`/ubicloud`](#ubicloud) | untested | **Remote Runner** | Run a suite, build or eval on an ephemeral 4-vCPU Ubicloud VM (default `standard-4`): TTL-named VMs with reaper, owner-age sweep, quota preflight, hang watchdog and committed verify. |
-| [`/runaway-stopper`](#runaway-stopper) | untested | **Spend Warden** | Find runaway Capy threads and subagents, stop or rotate them at a clean point, and set the defaults that keep them from coming back. |
+| [`/runaway-stopper`](#runaway-stopper) | untested | **Spend Warden** | Notice when a crew spends money without landing work, tell its Captain the dollars and the fix, and start no new workers until it's better. On by default with `/captain`. |
 | [`/document-release`](#document-release) | untested | **Technical Writer** | Audit relevant docs on every ship before final verification; standalone runs can also update docs after a PR exists. Catches stale READMEs and reports unresolved gaps. |
 | [`/document-generate`](../document-generate/SKILL.md) | untested | **Technical Writer** | Generate Diataxis docs (tutorial / how-to / reference / explanation) for a feature from code. |
 | [`/retro`](#retro) | untested | **Eng Manager** | Team-aware weekly retro. Per-person breakdowns, shipping streaks, test health trends, growth opportunities. |
@@ -989,38 +989,22 @@ Claude: Benchmarking 5 pages (5 runs each)...
 
 This is my **Spend Warden**.
 
-A long-lived agent thread re-reads its whole history on every step, so its cost grows with every wake, even
-the ones that end with nothing to say. One Founderstar thread used 6.9B tokens in 13 days, about 4B of it its
-own context, and one of its /gstack-ship subagents reached 485M because it was reused for five /gstack-ship runs.
-`/runaway-stopper` finds that pattern from the host's own thread data, stops it where stopping is safe, and
-sets the defaults that keep it from coming back.
+A crew of agents can spend all day and land almost nothing: finished changes pile up faster than they merge, and every
+new worker makes the queue longer. `/runaway-stopper` notices that and says what it costs in dollars. It is one program
+with no model calls, `runaway-stopper/check.js`, which `/captain` runs before every worker start and a small standing
+thread runs once an hour while workers run. The first worker start switches it on.
 
-- **Detect.** One program fetches each crew thread (`tools.thread.get`, with its transcript) to files, then
-  `gstack-runaway scan --dir <dir>` prints a `RUNAWAY:` line per thread and a `FLAG:` line per limit crossed:
-  own tokens past 250M or active past 3 days (rotate, for a standing thread that wakes on every event; a crew
-  thread keeps its PR until it merges or closes and checks in with its Captain once past 500M, and no thread holding an
-  open PR rotates), a subagent past 50M (stop), empty wakes past 25% of the
-  last 40 turns (warm-wait check-ins are left out), and review rounds past 2 per PR (an advisory warning; rounds have no limit). Captains are reported, never rotated.
-  The `RUNAWAY:` line also prices the wakes it read: `cold_wakes` and `empty_wakes` are their shares by count,
-  `cold_extra_spend` the share of spend that cold model calls add over warm ones (a wake that starts after the
-  5-minute prompt cache lapsed, or a call after a tool that ran that long), and `empty_spend` the share the empty wakes cost. `scan --wakes` prints one `WAKE:` line per wake with its cost in warm model calls.
-- **Stop.** A live subagent past 50M is stopped with its reason. A standing thread is rotated at a clean point through
-  a handoff file and a successor brief (`runaway-stopper/templates/`), then archived by its own Captain once none of
-  its PRs is open, through `gstack-archive-check thread`. A thread
-  mid-/ship or mid-merge gets `DEFER:` and nothing happens until that work finishes.
-- **Prevent.** One wait on all pending operations, quiet wakes, compact program returns, /gstack-ship run in the pull
-  request's own thread rather than a subagent, review loops that end when a pass applies no edits, and a fresh thread per automation run.
+- **Three kinds of waste stop new workers.** Finished changes pile up while money goes out. Long conversations are stored
+  again on every wake. Changes are tested again and again, more than ten times for each one that lands. Each counts only
+  when a quarter of your daily limit went out in six hours. The Captain gets one message with the dollars, the threads and the way out. If it's still so
+  an hour later, no new worker starts until it's better, except for your own systems, a stuck release, data at risk or
+  your word.
+- **You hear it too, once,** in plain words: what is wasted, what the check did, what you can do. Also once a day when
+  your limit is used up while workers still run. While all is well it says nothing.
+- **It judges waste, never effort.** There is no limit on tokens, a thread's age or review rounds, and running work is
+  never cut off. It compares with your daily limit, never with what the crew usually spends.
 
-Sample scan output from an earlier threshold configuration (today only a thread marked standing gets `ROTATE`, past 250M; a crew thread past 500M gets `CHECK_IN`; a
-subagent past 50M gets `STOP` or `LOOK`; and a thread holding an open PR never rotates):
-
-```
-RUNAWAY: thread=PROJ-4 verdict=ROTATE own=4.04B(upper) total=6.90B credits=2299398 age_days=13.1 active=yes ...
-FLAG: ROTATE own_tokens 4.04B > 500M (upper bound)
-FLAG: LOOK subagent 40 "Run /gstack-ship on PR #442 (careless margin)" 485M > 100M (done)
-RUNAWAY: thread=PROJ-14 verdict=ROTATE own=2.02B(exact) total=2.54B ...
-RUNAWAY: thread=PROJ-71 verdict=ROTATE own=677M(exact) total=953M ...
-```
+It works through `/captain`'s start program: Capy has no hook that blocks a thread somebody starts another way.
 
 ---
 

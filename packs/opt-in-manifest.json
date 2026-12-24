@@ -479,7 +479,7 @@
       "name": "runaway-stopper",
       "dir": "runaway-stopper",
       "pack": "ops",
-      "description": "Observe Capy thread/subagent spend and stalls; stop or rotate stuck jobs safely. Use for: find runaway threads, stop runaway jobs. (gstack)",
+      "description": "See where a Capy crew's money goes without landing work, in dollars, and fix the cause. Use for: are we burning money, find runaway threads. (gstack)",
       "path": "runaway-stopper/SKILL.md",
       "template_path": "runaway-stopper/SKILL.md.tmpl"
     },

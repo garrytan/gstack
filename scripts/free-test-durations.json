@@ -1463,7 +1463,6 @@
     "test/run-in-background-guidance.test.ts": 1828,
     "test/run-manifest.test.ts": 14604,
     "test/run-shard-child.test.ts": 1241,
-    "test/runaway.test.ts": 764,
     "test/runtime-pins.test.ts": 71,
     "test/runtime-root-assets.test.ts": 6505,
     "test/safety-none-arm.test.ts": 49,
