@@ -92,23 +92,35 @@ function readRegistry(): string[] {
 /**
  * Every project shares the registry, and a lost entry sets a real profile aside,
  * so one process changes it at a time. The lock is held for a read and a write;
- * one older than 5 seconds was left by a process that died.
+ * one older than 5 seconds was left by a process that died. One process at a
+ * time clears it, after checking its age again: a second one could otherwise
+ * remove the lock that the next process already holds.
  */
 function updateRegistry(change: (list: string[]) => string[]): void {
   const lock = `${registryPath()}.lock`;
-  fs.mkdirSync(path.dirname(lock), { recursive: true });
-  for (;;) {
-    try { fs.mkdirSync(lock); break; } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  const clearing = `${lock}.clearing`;
+  const unless = (code: string, run: () => void): boolean => {
+    try { run(); return true; } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== code) throw err;
+      return false;
     }
-    const held = fs.statSync(lock, { throwIfNoEntry: false });
-    if (held && Math.abs(Date.now() - held.mtimeMs) > 5_000) fs.rmSync(lock, { recursive: true, force: true });
-    else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  };
+  const take = (dir: string) => unless('EEXIST', () => fs.mkdirSync(dir));
+  const drop = (dir: string) => unless('ENOENT', () => fs.rmdirSync(dir));
+  const left = (dir: string) => Math.abs(Date.now() - (fs.statSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? Date.now())) > 5_000;
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  while (!take(lock)) {
+    if (left(lock) && take(clearing)) {
+      try { if (left(lock)) drop(lock); } finally { drop(clearing); }
+    } else {
+      if (left(clearing)) drop(clearing);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
   }
   try {
     atomicWriteSync(registryPath(), JSON.stringify([...new Set(change(readRegistry()))].sort(), null, 2) + '\n');
   } finally {
-    fs.rmSync(lock, { recursive: true, force: true });
+    drop(lock);
   }
 }
 
