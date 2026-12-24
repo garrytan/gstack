@@ -110,6 +110,7 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
       'preflight.md',
       'apple-release.md',
       'tests.md',
+      'test-bootstrap.md',
       'test-coverage.md',
       'plan-completion.md',
       'review-army.md',

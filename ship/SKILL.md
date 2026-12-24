@@ -79,6 +79,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 | starting Steps 0–3 (pre-flight, dashboard, distribution, base merge) | `sections/preflight.md` |
 | App Store/TestFlight distribution for an Apple app (Step 0.9) | `sections/apple-release.md` |
 | running test and eval suites (Steps 4–6) | `sections/tests.md` |
+| Step 4 found no tests | `sections/test-bootstrap.md` |
 | opening the PR early for a parallel Greptile review after the free tests pass (Step 6.5) | `sections/greptile-early.md` |
 | a paid eval case or free shard failed (Steps 5–6) | `sections/measure.md` |
 | auditing test coverage of the diff (Step 7) | `sections/test-coverage.md` |
