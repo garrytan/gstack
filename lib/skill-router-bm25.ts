@@ -31,7 +31,7 @@ export interface Bm25RouterConfig {
 export const DEFAULT_BM25_ROUTER_CONFIG: Bm25RouterConfig = Object.freeze({
   minScore: 0.56,
   minMetaTerms: 2,
-  minIdf: 6.6,
+  minIdf: 7.2,
   minMargin: 1.22,
   k1: 1.2,
 });
