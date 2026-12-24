@@ -22,7 +22,7 @@ import { closeConnectProxies, connectProxy, type ConnectProxy } from './helpers/
 
 const TARGET = 'proxied.gstack-3440.test';
 const ENV_KEYS = [
-  'DISPLAY', 'WAYLAND_DISPLAY', 'BROWSE_HEADED', 'CHROMIUM_PROFILE', 'BROWSE_STATE_FILE', 'BROWSE_EXTENSIONS_DIR',
+  'DISPLAY', 'WAYLAND_DISPLAY', 'BROWSE_HEADED', 'CHROMIUM_PROFILE', 'BROWSE_STATE_FILE', 'BROWSE_EXTENSIONS_DIR', 'GSTACK_HOME',
   'BROWSE_PROXY_URL', 'BROWSE_PROXY_USER', 'BROWSE_PROXY_PASS', 'NO_PROXY', 'no_proxy',
   'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy',
 ] as const;
@@ -42,6 +42,7 @@ beforeEach(async () => {
   for (const k of ENV_KEYS) delete process.env[k];
   scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-proxy-direct-paths-'));
   process.env.BROWSE_STATE_FILE = path.join(scratch, 'state', 'browse.json');
+  process.env.GSTACK_HOME = path.join(scratch, 'gstack-home');
   process.env.CHROMIUM_PROFILE = path.join(scratch, 'profile');
   envProxy = await connectProxy();
   process.env.HTTPS_PROXY = envProxy.url;

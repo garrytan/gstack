@@ -500,6 +500,12 @@ if [ "$_HAS_GBRAIN" -eq 1 ] && [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG
   fi
 fi
 
+# gbrain installed or removed since the skills were rendered: re-render them in
+# the background. Costs no process while nothing changed.
+if [ "$_NO_HUMAN" != "yes" ] && [ "$_SS_LAB_ACTIVE" -eq 0 ] && . "$_BIN/gstack-gbrain-notice.sh" 2>/dev/null; then
+  gstack_gbrain_notice "$_BIN" "$_GH"
+fi
+
 if [ "$_CFG_LOADED" = "1" ]; then _BRAIN_SYNC_MODE="${_gstack_cfg_b_artifacts_sync_mode:-off}"
 else _BRAIN_SYNC_MODE=$("$_BRAIN_CONFIG_BIN" get artifacts_sync_mode 2>/dev/null || echo off); fi
 
@@ -621,6 +627,14 @@ if [ "$_NO_HUMAN" != "yes" ]; then
 if [ -n "$_UPD" ]; then
   _emit_block upgrade-flow <<EOI
 The update-check output above applies. If it shows \`UPGRADE_AVAILABLE <old> <new>\`: read \`$_ROOT_DIR/gstack-upgrade/SKILL.md\` and follow the "Inline upgrade flow" (auto-upgrade if configured, otherwise AskUserQuestion with 4 options, write snooze state if declined). If it shows \`JUST_UPGRADED <from> <to>\`: print "Running gstack v{to} (just updated!)". If \`SPAWNED_SESSION\` is true, skip feature discovery. After upgrade prompts, continue the workflow.
+EOI
+fi
+# Skills an upgrade removed (bin/gstack-skill-upgrade.sh). The rename claims
+# the notice, so one session passes it on and no later one repeats it.
+if [ "$_SESSION_KIND" = "interactive" ] && [ "$_SS_LAB_ACTIVE" -eq 0 ] && [ -f "$_GH/skills-removed-notice" ] \
+  && mv "$_GH/skills-removed-notice" "$_GH/.skills-removed-told" 2>/dev/null; then
+  _emit_block skills-removed <<EOI
+Tell the user this once, as written, then continue with their task: $(cat "$_GH/.skills-removed-told")
 EOI
 fi
 # Feature discovery (one prompt per session, marker-gated). These are
