@@ -197,7 +197,7 @@ For any non-READY BROWSER SETUP result or an explicit gstack-browser choice, use
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
 B="$HOME/.claude/skills/gstack/browse/dist/browse"
 [ ! -x "$B" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
-[ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" && echo "READY: $B" || echo "NEEDS_SETUP"
+[ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" --check && echo "READY: $B" || echo "NEEDS_SETUP"
 ```
 
 If `NEEDS_SETUP`: the browser is optional for this consultation. Do not offer or run a build. Say once that visual research is unavailable and skip Phase 2 Step 2; Step 1 still uses WebSearch when available. Continue with design knowledge for missing evidence; never substitute unit tests or curl for visual research.

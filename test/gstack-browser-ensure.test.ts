@@ -300,9 +300,10 @@ describe('browse preflight wiring (scripts/resolvers/browse.ts)', () => {
   test('every browser skill\'s $B detection runs gstack-browser-ensure from the install root before READY', () => {
     for (const host of ['claude', 'codex'] as const) {
       const fallback = generateBrowseFallback(ctxFor(host, 'browse'));
-      expect(fallback).toContain('[ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" && echo "READY: $B" || echo "NEEDS_SETUP"');
+      expect(fallback).toContain('[ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" --check && echo "READY: $B" || echo "NEEDS_SETUP"');
       const setup = generateBrowseSetup(ctxFor(host, 'pair-agent'));
-      expect(setup).toContain('if [ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure"; then');
+      expect(setup).toContain('if [ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" --check; then');
+      expect(setup).toContain('only probes Chromium availability; it never installs or downloads anything');
       expect(setup).toContain('BROWSER_UNAVAILABLE <reason>');
     }
   });
