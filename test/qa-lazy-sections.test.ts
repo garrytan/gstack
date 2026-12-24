@@ -277,7 +277,7 @@ describe('installed QA pointers', () => {
     expectMentions(source, [['does not', 'permission', 'invoking']], 'source');
     expectMentions(source, [['do not', 'forbidden', 'create']], 'source');
     expectMentions(source, [['unless', 'selected', 'surfaces']], 'source');
-    expectMentions(source, [['only', 'source/diff', 'changes']], 'source');
+    expectMentions(source, [['reading', 'source', 'allowed']], 'source');
     expectTokens(source, ['`TODOS.md`'], 'source');
     expect(source).toContain('defaulting to functional then browser');
     expectMentions(source, [['does not', 'switching', 'absolute']], 'source');

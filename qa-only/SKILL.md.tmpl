@@ -137,9 +137,8 @@ With its required Reads complete and report ownership resolved, Write the charte
 into the owned report and wait for the successful
 Write result before starting any probe clock or baseline. Use `REPORT_FILE`. State each expected result,
 risk, entrypoint, isolation and exit condition before probing; never invent the plan later.
-A failed baseline contract stays failed. Before browser probes, source/diff reads only
-map changes to pages and flows; read `TODOS.md` if present to identify known bugs.
-During browser discovery, observe behavior without reading source to diagnose it.
+A failed baseline contract stays failed. Before browser probes, map changes to pages and flows, and
+read `TODOS.md` if present to identify known bugs.
 
 ---
 
@@ -211,9 +210,8 @@ and materialize step, and, only when timed, `deadline.json`. Caller-fixed paths 
 
 ## Additional Rules (qa-only specific)
 
-1. **Never fix bugs or write product tests.** Find and document only. Necessary read-only
-    source discovery is allowed for functional targets, while browser discovery stays
-    black-box. Do not edit product code, tests, dependencies, config or tracked state
+1. **Never fix bugs or write product tests.** Find and document only. Reading
+    source is allowed. Do not edit product code, tests, dependencies, config or tracked state
     through any tool, including shell writes, renames, deletions and edit-then-restore.
     Never commit, stash or bootstrap. Proposed regressions belong in report artifacts.
 2. **During preflight, check documented native commands and test infrastructure.** For browser targets, inspect documentation only for this framework check, before discovery. If absent,
