@@ -664,7 +664,9 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const curFp = concreteFindingIdentity(f);
       // A reader's answer that an earlier finding is fixed is about that finding, never a new one, whichever reader of this run raised it.
       const answers = typeof f.status === 'string' && f.status.trim().toLowerCase() === 'verified_closed';
-      const answered = answers && !rawLedgerId && curFp ? [...seen].filter(([, s]) => !s.gate && s.fingerprint === curFp) : [];
+      const named = answers && !rawLedgerId && curFp ? [...seen].filter(([, s]) => !s.gate && s.fingerprint === curFp) : [];
+      // Two open findings can share a place. An answer that names neither settles neither.
+      const answered = new Set(named.flatMap(([, s]) => (s.disposed && s.action !== 'open' ? [] : [s.ledgerId]))).size > 1 ? [] : named;
       const confirmed = answers && [f.evidence?.verification_receipt, f.evidence?.revision_sha].every(v => typeof v === 'string' && v.trim());
       const rowPass = positivePass(row.pass);
       // A late defer re-logs a finding an earlier row holds; without a ledger_id it is that finding when the locus and reviewer agree (GBEV-3).
@@ -722,8 +724,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       seen.set(id, {
         locus: rowLocus(f) ?? prior?.locus ?? null,
         raiser: prior?.raiser ?? raiserOf(f.raised_by),
-        classified: classified || !!prior?.classified,
-        blocks: (blocksCanonical || (classified ? false : prior?.classified ? prior.blocks : !!prior?.blocks)) || reopenedNow,
+        classified: answers && prior ? prior.classified : classified || !!prior?.classified,
+        blocks: answers && prior ? prior.blocks : (blocksCanonical || (classified ? false : prior?.classified ? prior.blocks : !!prior?.blocks)) || reopenedNow,
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true || blocksCanonical || reopenedNow,
         disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow),
         action: verifiedGateClosed ? 'restored' : (openForSummary ? 'open' : (typeof f.action === 'string' ? f.action : (closedWithoutAction ? 'fixed' : prior?.action))),

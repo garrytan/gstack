@@ -14,6 +14,7 @@ import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security
 import { classifyFindingState, findingBlocks } from './review-finding-state';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
+import { resolveRowFindingsIfDerived } from './branch-review-starts';
 import { spawnSync } from './spawn-sync';
 import { sanitizeSlug } from './bin-context';
 
@@ -87,13 +88,21 @@ const proofOf = (source: readonly string[]): RuledNote['proof'] => {
   const m = source.map(t => /^test:([^:]*)::([^:]*)$/.exec(t)).find(Boolean);
   try { return m ? { file: decodeURIComponent(m[1]!), name: decodeURIComponent(m[2]!) } : undefined; } catch { return undefined; }
 };
-/** Whether a ruling still speaks for `head`. A person's does; a test's does while `head` still holds that test, which CI runs there. */
+/** Whether a test file still has the test a runner prints as `name`, on lines that are neither a comment nor skip it. */
+const hasTest = (text: string, name: string): boolean => {
+  const lines = text.split('\n').filter(l => !/^\s*(?:\/\/|#|\*)/.test(l));
+  return name.split(/ [>›] /).every(part => lines.some(l => l.includes(part) && !/\b(?:skip|todo|ignore|disabled|xit|xtest|xdescribe)/i.test(l.replace(part, ''))));
+};
+/**
+ * Whether a ruling still speaks for `head`. A person's does; a test's does while `head` still holds that test, which CI runs there. A name
+ * the test file does not spell out, such as one put together at run time, holds only while the file is unchanged.
+ */
 export function rulingHolds(cwd: string, n: Pick<RuledNote, 'head' | 'proof'>, head: string): boolean {
   if (!n.proof || n.head === head) return true;
   const { file, name } = n.proof;
   const text = (at: string) => { const r = spawnSync('git', ['cat-file', 'blob', `${at}:${file}`], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? String(r.stdout) : null; };
   const now = text(head);
-  return now !== null && (now.includes(name) || text(n.head)?.includes(name) === false);
+  return now !== null && (hasTest(now, name) || now === text(n.head));
 }
 
 /** The approved ruling rows, one per finding and head (the newest wins). */
@@ -138,19 +147,34 @@ function hasPossibleApprovalsStore(cwd: string, env: Env, explicitBranch?: strin
 export function readRuledNotes(cwd: string, env: Env = process.env, branch?: string): RuledNote[] {
   if (!hasPossibleApprovalsStore(cwd, env, branch)) return [];
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
-  return 'code' in loc ? [] : rulingsAt(loc, env);
+  return 'code' in loc ? [] : rulingsAt(loc, env, cwd);
 }
 
-/** A record's rulings. One a test made ends when a later review raises the finding again: that reader saw what the test doesn't. */
-export function rulingsAt(loc: StoreLocation, env: Env = process.env): RuledNote[] {
+/** A finding's file and category, whatever line it is on by now. */
+const placeKey = (id: string) => id.replace(/:[1-9]\d*:([^:\s]+)$/, ':$1');
+/**
+ * A record's rulings. One a test made ends when a later review raises the finding again, also on another line of that file: that reader saw
+ * what the test doesn't. A later review whose findings can't be read ends it too.
+ */
+export function rulingsAt(loc: StoreLocation, env: Env = process.env, cwd = process.cwd()): RuledNote[] {
   const notes = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
   if (!notes.some(n => n.proof)) return notes;
-  let rows: Array<Record<string, any>> = [];
+  const stateRoot = resolveStateRoot(env);
+  let rows: Array<{ at: number; failed: boolean; findings: Array<Record<string, any>> }> = [];
   try {
-    rows = fs.readFileSync(path.join(resolveStateRoot(env), 'projects', loc.slug, `${sanitizeSlug(loc.branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`), 'utf8').split('\n').flatMap(l => { try { const r = JSON.parse(l); return r && Array.isArray(r.findings) ? [r] : []; } catch { return []; } });
+    rows = fs.readFileSync(path.join(stateRoot, 'projects', loc.slug, `${sanitizeSlug(loc.branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`), 'utf8').split('\n').flatMap(l => {
+      let row: Record<string, any>;
+      try { row = JSON.parse(l); } catch { return []; }
+      if (!row || typeof row !== 'object') return [];
+      const read = resolveRowFindingsIfDerived(row, { stateRoot, cwd });
+      return [{ at: Date.parse(row.timestamp), failed: read.failed && typeof row.findings !== 'number', findings: Array.isArray(read.row.findings) ? read.row.findings.filter((f: unknown) => f && typeof f === 'object') : [] }];
+    });
   } catch { /* no review log here */ }
-  const raised = (n: RuledNote) => rows.some(r => !(Date.parse(r.timestamp) <= Date.parse(n.at)) && r.findings.some((f: any) =>
-    f && typeof f === 'object' && fingerprintAliases(n.finding).some(a => a === f.fingerprint || a === f.id || a === f.ledger_id) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen));
+  const raised = (n: RuledNote) => {
+    const keys = fingerprintAliases(n.finding).map(placeKey);
+    return rows.some(r => !(r.at <= Date.parse(n.at)) && (r.failed || r.findings.some(f =>
+      [f.fingerprint, f.id, f.ledger_id].some(id => typeof id === 'string' && keys.includes(placeKey(id))) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
+  };
   return notes.filter(n => !n.proof || !raised(n));
 }
 

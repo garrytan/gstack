@@ -699,7 +699,7 @@ function unruledOpenCount(root: string, openList: unknown[], base = 'main'): num
   let ruled: ReturnType<typeof rulingsAt> = [];
   try {
     const loc = locate({ cwd: root, env: process.env });
-    if ('file' in loc) ruled = rulingsAt(loc).filter(n => rulingHolds(root, n, head || 'HEAD'));
+    if ('file' in loc) ruled = rulingsAt(loc, process.env, root).filter(n => rulingHolds(root, n, head || 'HEAD'));
   } catch { /* fail closed: treat rulings as empty */ }
   const onHead = (ruledHead: string) => !!ruledHead && spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, head || 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0;
   const baseName = resolveValidatedBase(root, base);

@@ -16,6 +16,10 @@ const TIMEOUT_MS = 15 * 60_000;
 const FAILED = /\bfail(?:ed|ure)?\b|\bnot ok\b|^rspec |[✗✘×✕●]/i;
 /** A line that names a test and is no failure of it: a pass, a filter that matched nothing, or the command itself. */
 const NO_FAILURE = /^(?:\(pass\)|[✓√]|ok\b|PASS\b|--- PASS|[$>] )|\bmatched 0\b|\bno tests? /i;
+/** How a runner prints a named test that passed. */
+const PASSED = /^\(pass\)|[✓✔√]|\bPASS(?:ED)?\b|\bok\b/i;
+/** Variables that make a runner leave its passing tests out of the output. */
+const QUIET = ['CLAUDECODE', 'AGENT', 'REPL_ID'];
 const SKIPPED = /^\((?:skip|todo)\)|^[○↓] |\bSKIP(?:PED)?\b|\bskipped\b|\.\.\. ignored\b|# (?:skip|todo)\b/i;
 /** Dependencies a checkout of its own does not have. */
 const DEPENDENCIES = ['node_modules', 'vendor', '.venv', 'venv'];
@@ -46,7 +50,7 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
     if (git(root, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-q', '--detach', wt, commit]) === null) return `git could not check out ${commit.slice(0, 12)} beside this checkout`;
     if (overlay.length && git(wt, ['--literal-pathspecs', 'checkout', '-q', head, '--', ...overlay]) === null) return `git could not put the current test files on ${commit.slice(0, 12)}`;
     for (const d of DEPENDENCIES) if (fs.existsSync(path.join(root, d)) && !fs.existsSync(path.join(wt, d))) fs.symlinkSync(path.join(root, d), path.join(wt, d));
-    const r = spawnSync(o.command[0]!, o.command.slice(1), { cwd: wt, encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, NO_COLOR: '1' } });
+    const r = spawnSync(o.command[0]!, o.command.slice(1), { cwd: wt, encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !QUIET.includes(k))), NO_COLOR: '1' } });
     if (r.error) return `${o.command[0]} did not run to its end: ${r.error.message}`;
     return { status: r.status, lines: `${r.stdout ?? ''}\n${r.stderr ?? ''}`.replace(/\x1b\[[0-9;]*m/g, '').split('\n').map(l => l.trim()).filter(Boolean) };
   };
@@ -61,10 +65,10 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
     if (typeof now === 'string') return no(now);
     const skipped = now.lines.find(l => l.includes(name) && SKIPPED.test(l.replace(name, '')));
     if (now.status !== 0 || skipped) return no(skipped ? `"${name}" is skipped at ${head.slice(0, 12)}: ${skipped.slice(0, 300)}` : `the test fails at ${head.slice(0, 12)}, so the finding is still open (last line: ${last(now.lines)})`);
+    if (!now.lines.some(l => l.includes(name) && !/^[$>] /.test(l) && PASSED.test(l.replace(name, '')))) return no(`nothing shows that "${name}" ran at ${head.slice(0, 12)}: the command passed and printed no pass with that name (last line: ${last(now.lines)}). Name the test as its runner prints it, and use the option that lists passing tests, such as --verbose or -v`);
     return { ok: true, proof: { before, head, file, name }, failure: failure.slice(0, 300) };
   } finally {
     for (const label of ['before', 'now']) git(root, ['worktree', 'remove', '--force', path.join(dir, label)]);
     fs.rmSync(dir, { recursive: true, force: true });
-    git(root, ['worktree', 'prune']);
   }
 }

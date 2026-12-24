@@ -354,6 +354,11 @@ describe('GST-986 item 5: fix-check passes and their findings count from the led
     expect(bare).toMatchObject({ blocking_found: 2, fixed: 1, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
     const again = count(voices('open'), fixed, review(20, 2, [answer(LOSS), answer(ROWS)]), review(30, 3, [{ ...found(ROWS, 2, 'open') }]));
     expect(again).toMatchObject({ blocking_found: 2, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
+    const lowered = count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, { severity: 'INFORMATIONAL', blocking: false })]));
+    expect(lowered).toMatchObject({ blocking_found: 2, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
+    const twins = [found(LOSS, 1, 'open'), { ...found(LOSS, 2, 'open') }];
+    const vague = count({ ...voices('open'), findings: twins }, review(10, 1, []), review(20, 2, [answer(LOSS)]));
+    expect(vague.open.map((o: any) => o.id)).toEqual(expect.arrayContaining(['p1/outside-voice#1', 'p1/outside-voice#2']));
     const other = count(voices('open'), fixed, review(20, 2, [answer('lib/other.ts:3:data-loss', {})]));
     expect(other).toMatchObject({ blocking_found: 3, unrecorded: 1 });
   });

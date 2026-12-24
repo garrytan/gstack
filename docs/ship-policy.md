@@ -2163,13 +2163,13 @@ gstack-approvals fixed --finding '<the fingerprint the refusal prints>' \
 
 gstack runs the test on the `--before` commit, with today's test files, and it has
 to fail there under its own name. Then it runs it on the current commit, and it has
-to pass. Nobody's word is taken for either. It then records the finding as closed,
+to pass, and the runner has to print it as passed. Nobody's word is taken for either. It then records the finding as closed,
 and the pull request lists it as a `Ruled note:` line that names the test and both
 commits. If the test can't run on the old commit, that isn't a failure, and the
 command says what is missing ([FIX_NOT_PROVEN](../crew/docs/troubleshooting.md#fix-not-proven)).
 
-The finding opens again when the code no longer holds that test, or when a later
-review raises it. gstack can't tell whether the test is about the finding: the line
+The finding opens again when the code no longer holds that test or skips it, or when
+a later review raises it, also on another line of the same file. gstack can't tell whether the test is about the finding: the line
 in the pull request is there so a reader can.
 
 It works for any finding the refusal prints an ID for, also in a record an earlier

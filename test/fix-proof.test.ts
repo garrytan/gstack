@@ -41,11 +41,14 @@ describe('a finding closed by its test', () => {
     fs.writeFileSync(path.join(f.repo.work, 'rows.ts'), 'export const keep = () => { throw new Error("not committed"); };\n');
     fs.mkdirSync(path.join(f.repo.work, 'node_modules'));
     fs.writeFileSync(path.join(f.repo.work, 'node_modules', 'kept'), '');
+    const away = path.join(f.repo.root, 'away');
+    f.repo.git('worktree', 'add', '-q', '--detach', away);
+    fs.renameSync(away, `${away}-unmounted`);
     const r = f.fixed('--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN);
     expect([r.status, r.err]).toEqual([0, '']);
     expect(f.notes()).toMatchObject([{ finding: LOSS, head: f.head, by: 'a test', proof: { file: 'test/rows.test.ts', name: 'keeps every row' } }]);
     expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toContain(`"keeps every row" in test/rows.test.ts fails at ${f.before.slice(0, 12)} and passes here`);
-    expect(f.repo.git('worktree', 'list').split('\n')).toHaveLength(1);
+    expect(f.repo.git('worktree', 'list').split('\n')).toHaveLength(2);
     expect(fs.readFileSync(path.join(f.repo.work, 'rows.ts'), 'utf8')).toContain('not committed');
     expect(fs.existsSync(path.join(f.repo.work, 'node_modules', 'kept'))).toBe(true);
   });
@@ -76,6 +79,9 @@ describe('a finding closed by its test', () => {
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "(process.cwd().endsWith('before') ? test : test.skip)('keeps"));
     f.commit('a test that skips itself');
     expect(why(f.prove())).toContain('is skipped');
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "if (process.cwd().endsWith('before')) test('keeps") + "test('another', () => {});\n");
+    f.commit('a test that only the old commit has');
+    expect(why(f.prove())).toContain('printed no pass with that name');
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([2, 1]);'));
     f.commit('a test that still fails');
     expect(why(f.prove())).toContain('still open');
@@ -90,7 +96,7 @@ describe('a finding closed by its test', () => {
     f.put('rows.ts', 'export const keep = (rows: number[]) => [...rows];\n');
     f.put('test/rows.test.ts', '// moved\n' + spec('keeps every row', 'expect(keep([1])).toEqual([1]);'));
     expect(rulingHolds(f.repo.work, note!, f.commit('another way'))).toBe(true);
-    for (const gone of [() => f.put('test/rows.test.ts', spec('something else', '')), () => fs.rmSync(path.join(f.repo.work, 'test/rows.test.ts'))]) {
+    for (const gone of [() => f.put('test/rows.test.ts', spec('something else', '')), () => f.put('test/rows.test.ts', spec('keeps every row', '').replace('\ntest(', '\ntest.skip(')), () => f.put('test/rows.test.ts', spec('something else', '') + "// test('keeps every row')\n"), () => fs.rmSync(path.join(f.repo.work, 'test/rows.test.ts'))]) {
       f.repo.git('reset', '-q', '--hard', f.head);
       gone();
       expect(rulingHolds(f.repo.work, note!, f.commit('drop the test'))).toBe(false);
@@ -98,11 +104,25 @@ describe('a finding closed by its test', () => {
     }
     f.repo.git('reset', '-q', '--hard', f.head);
     const log = path.join(f.repo.home, 'projects', runBin(f.repo, 'gstack-slug', ['--get', 'SLUG']).out.trim(), 'feat-reviews.jsonl');
-    const row = (minutes: number, action: string) => fs.appendFileSync(log, JSON.stringify({ skill: 'review', timestamp: new Date(Date.now() + minutes * 60_000).toISOString(), findings: [{ fingerprint: LOSS, severity: 'CRITICAL', blocking: true, action }] }) + '\n');
+    const row = (minutes: number, action: string, more = {}) => fs.appendFileSync(log, JSON.stringify({ skill: 'review', timestamp: new Date(Date.now() + minutes * 60_000).toISOString(), findings: [{ fingerprint: LOSS, severity: 'CRITICAL', blocking: true, action, ...more }] }) + '\n');
     row(-60, 'open');
     row(60, 'fixed');
     expect(f.notes()).toHaveLength(1);
     row(90, 'open');
+    expect(f.notes()).toEqual([]);
+    fs.writeFileSync(log, '');
+    row(60, 'open', { fingerprint: 'rows.ts:7:security' });
+    expect(f.notes()).toHaveLength(1);
+    row(90, 'open', { fingerprint: 'rows.ts:4:data-loss' });
+    expect(f.notes()).toEqual([]);
+
+    fs.writeFileSync(log, '');
+    const saved = path.join(f.repo.home, 'again.jsonl');
+    fs.writeFileSync(saved, JSON.stringify({ fingerprint: LOSS, severity: 'CRITICAL', blocking: true, status: 'open', summary: 'Still loses a row' }) + '\n');
+    const logged = runBin(f.repo, 'gstack-review-log', ['--findings', saved, JSON.stringify({ skill: 'review', timestamp: new Date(Date.now() + 60_000).toISOString(), completed: true })]);
+    expect([logged.status, JSON.parse(fs.readFileSync(log, 'utf8')).findings], logged.err).toEqual([0, undefined]);
+    expect(f.notes()).toEqual([]);
+    fs.rmSync(saved);
     expect(f.notes()).toEqual([]);
   });
 });
