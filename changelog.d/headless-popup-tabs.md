@@ -1,0 +1,2 @@
+### Fixed
+- **New windows and pop-ups now show up as tabs in headless mode.** A link that opens a new window, or a page that calls `window.open()`, used to look like a click that did nothing: the window opened, but `browse tabs` never listed it. Now you can switch to it with `tab <id>`, act in it and return to the page that opened it. The opening page stays active, the pop-up belongs to the same session, and a pop-up that lands on a cloud metadata or link-local address is closed. (#5848)
