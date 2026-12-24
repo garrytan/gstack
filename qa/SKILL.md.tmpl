@@ -43,7 +43,7 @@ triggers:
 
 ## Setup
 
-- **Target:** a browser app, API, CLI, background job, worker or webhook, from the request, the repository or the branch's diff. A URL can be an API. If nothing is named, test what the branch changed and what depends on it. Use a test plan from this conversation, or the one `~/.claude/skills/gstack/bin/gstack-test-plan-find -- "<slug>" "<branch>"` prints.
+- **Target:** a browser app, API, CLI, background job, worker or webhook, from the request, the repository or the branch's diff. A URL can be an API. If nothing is named, test what the branch changed and what depends on it. Use a test plan from this conversation, or the one `~/.claude/skills/gstack/bin/gstack-test-plan-find -- "$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG)" "$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH)"` prints.
 - **Report only?** When the request says not to fix anything, stop after the report. Skip the clean-tree question and every fixing step.
 - **Clean tree** (fixing only): if `git status --porcelain` prints anything, **STOP** and use AskUserQuestion: A) Commit all current changes with a descriptive message (recommended), B) Stash changes, run QA, then pop the stash, C) Abort for manual cleanup. Execute only the user's choice before continuing.
 - **Whose data is it?** Production access, destroying data or any outside effect needs the user's permission naming the target and the effect. Running /qa is not permission.

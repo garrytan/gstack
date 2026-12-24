@@ -76,7 +76,7 @@ Read sections in full when directed; do not work from memory.
 | Scope | Selected target (or diff-scoped) | `Focus on duplicate webhook delivery` |
 | Worst-case | off | `worst-case the member row`: report-only worst-case data pass |
 
-Ask which one if both `--quick` and `--regression` are given. On a branch with nothing named, test what it changed and what depends on it. Use a test plan from this conversation, or the one `~/.claude/skills/gstack/bin/gstack-test-plan-find -- "$SLUG" "$BRANCH"` prints.
+Ask which one if both `--quick` and `--regression` are given. On a branch with nothing named, test what it changed and what depends on it. Use a test plan from this conversation, or the one `~/.claude/skills/gstack/bin/gstack-test-plan-find -- "$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG)" "$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH)"` prints.
 
 **Whose data is it?** Production access, destroying data or any outside effect needs the user's permission naming the target and the effect. Running /qa-only is not permission.
 

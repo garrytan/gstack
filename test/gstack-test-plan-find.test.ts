@@ -292,21 +292,22 @@ describe('gstack-test-plan-find', () => {
 });
 
 describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
-  const qaRendered = fs.readFileSync(path.join(ROOT, 'qa/sections/fix-loop-and-report.md'), 'utf8');
+  const qaRendered = fs.readFileSync(path.join(ROOT, 'qa/SKILL.md'), 'utf8');
   const qaOnlyRendered = fs.readFileSync(path.join(ROOT, 'qa-only/SKILL.md'), 'utf8');
   const testAuditRendered = fs.readFileSync(path.join(ROOT, 'test-audit/SKILL.md'), 'utf8');
 
-  const qaBlockMatch = qaRendered.match(/### Test Plan Context[\s\S]*?```bash\n([\s\S]*?)\n\s*```/);
-  const qaBlock = qaBlockMatch![1]!.replace(/^   /gm, '');
-  const qaOnlyCmdMatch = qaOnlyRendered.match(/`(~\/\.claude\/skills\/gstack\/bin\/gstack-test-plan-find[^`]*)`/);
-  const qaOnlyCmd = qaOnlyCmdMatch![1]!;
+  const lookup = /`(~\/\.claude\/skills\/gstack\/bin\/gstack-test-plan-find[^`]*)`/;
+  const qaCmd = lookup.exec(qaRendered)![1]!;
+  const qaOnlyCmd = lookup.exec(qaOnlyRendered)![1]!;
   const testAuditLine = testAuditRendered
     .split('\n')
     .find(l => l.includes('gstack-test-plan-find --kind eng-review'))!;
 
   test('all three rendered skill docs invoke bin/gstack-test-plan-find', () => {
-    expect(qaBlock).toContain('gstack-test-plan-find -- "$SLUG" "$BRANCH"');
-    expect(qaOnlyCmd).toContain('gstack-test-plan-find -- "$SLUG" "$BRANCH"');
+    for (const command of [qaCmd, qaOnlyCmd]) {
+      expect(command).toContain('gstack-slug --get SLUG)" "$(');
+      expect(command).toContain('gstack-slug --get BRANCH)"');
+    }
     expect(testAuditLine).toContain('gstack-test-plan-find --kind eng-review --branch-only -- "$SLUG" "$BRANCH"');
   });
 
@@ -348,19 +349,19 @@ describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
       const other = f.writePlan(tc.otherFile, tc.otherBranch, 10);
       const sanitizedBranch = tc.checkedOut.replace(/\//g, '-');
 
-      // 1. /qa rendered bash block (resolves SLUG + BRANCH via gstack-slug)
-      const qaHit = spawnSync('bash', ['-c', qaBlock], {
+      // 1. /qa rendered lookup command
+      const qaHit = spawnSync('bash', ['-c', qaCmd], {
         cwd: f.repo,
         env: f.env,
         encoding: 'utf8',
         timeout: 10_000,
       });
       expect(qaHit.status).toBe(0);
-      expect(qaHit.stdout.trim()).toBe(`TEST_PLAN: ${mine}`);
+      expect(qaHit.stdout.trim()).toBe(mine);
       expect(qaHit.stderr.trim()).toBe('');
 
       // 2. /qa-only rendered read-only lookup command
-      const qaOnlyHit = spawnSync('bash', ['-c', `SLUG=repo; BRANCH=${sanitizedBranch}; ${qaOnlyCmd}`], {
+      const qaOnlyHit = spawnSync('bash', ['-c', qaOnlyCmd], {
         cwd: f.repo,
         env: f.env,
         encoding: 'utf8',
@@ -397,17 +398,17 @@ describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
 
       // Remove ship plan so /qa and /qa-only also exercise fallback to `other`.
       fs.rmSync(shipPlan);
-      const qaFallback = spawnSync('bash', ['-c', qaBlock], {
+      const qaFallback = spawnSync('bash', ['-c', qaCmd], {
         cwd: f.repo,
         env: f.env,
         encoding: 'utf8',
         timeout: 10_000,
       });
       expect(qaFallback.status).toBe(0);
-      expect(qaFallback.stdout.trim()).toBe(`TEST_PLAN: ${other}`);
+      expect(qaFallback.stdout.trim()).toBe(other);
       expect(qaFallback.stderr).toContain(tc.expectedOtherLabel);
 
-      const qaOnlyFallback = spawnSync('bash', ['-c', `SLUG=repo; BRANCH=${sanitizedBranch}; ${qaOnlyCmd}`], {
+      const qaOnlyFallback = spawnSync('bash', ['-c', qaOnlyCmd], {
         cwd: f.repo,
         env: f.env,
         encoding: 'utf8',
