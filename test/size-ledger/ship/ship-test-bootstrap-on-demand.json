@@ -1,0 +1,4 @@
+{
+  "bytes": 577,
+  "why": "Framework setup moved from tests.md to its own file, read only in a project without tests; the growth is that file's header and pointers"
+}
