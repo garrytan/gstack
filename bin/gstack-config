@@ -1516,6 +1516,8 @@ $_gstack_legacy_root"
     fi
     config_edit_commit
     config_unlock
+    # Packs chosen: a waiting "these skills were removed" notice (bin/gstack-skill-upgrade.sh) is out of date.
+    [ "$KEY" != "skill_packs" ] || rm -f "$STATE_DIR/skills-removed-notice"
     SAFE_VALUE="$VALUE"
     # Report only when another root still overrides the value just written.
     gstack_config_select "$KEY"

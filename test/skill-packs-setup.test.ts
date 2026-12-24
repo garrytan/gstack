@@ -283,7 +283,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     fs.symlinkSync(path.join(f.installDir, 'ios-qa', 'SKILL.md'), path.join(mixedLinkedDir, 'SKILL.md'));
     fs.writeFileSync(path.join(mixedLinkedDir, 'local-checklist.md'), 'keep local checklist\n');
 
-    const r = f.runSetup();
+    const r = f.runSetup(['--pack', 'core']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     // Customized SKILL.md was removed from active skills AND backed up (never deleted)
     expect(fs.existsSync(path.join(customDir, 'SKILL.md'))).toBe(false);

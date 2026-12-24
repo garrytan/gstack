@@ -20,7 +20,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { RENAMED_SKILLS, unregisteredSkills } from '../scripts/discover-skills';
-import { loadSkillPacks, resolveSkillPacks } from './skill-packs';
+import { listAllPackSkills, loadSkillPacks, normalizeSkillName, resolveSkillPacks } from './skill-packs';
 import { bunIsolationArgs } from './bun-isolation';
 import { runBashSync } from './script-invocation';
 import { readConfigKey } from './state-root';
@@ -245,9 +245,14 @@ export function sourceSkills(target: Target, checkout: string, scratch: string, 
   const registryPath = path.join(checkout, 'packs', 'skill-packs.json');
   if (fs.existsSync(registryPath)) {
     const packs = (packsRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
-    const includes = (includesRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
+    let includes = (includesRaw ?? '').replace(/["']/g, '').split(/[\s,]+/).filter(Boolean);
     try {
       const registry = loadSkillPacks(checkout);
+      // A saved skill gstack has retired since is left out; it must not cost the user the others.
+      if (env.GSTACK_SKILL_INCLUDES === undefined) {
+        const known = listAllPackSkills(registry);
+        includes = includes.map(normalizeSkillName).map(n => RENAMED_SKILLS[n] ?? n).filter(n => known.has(n));
+      }
       try {
         const resolved = resolveSkillPacks({ registry, packs: packs.length ? packs : undefined, includes });
         allowedPackSkills = resolved.enabledSkills;
@@ -386,6 +391,7 @@ export interface RegisterOptions {
 export interface RegisterResult {
   id: string; target: TargetName; dest: string; mode: SkillsMode;
   status: 'installed' | 'updated' | 'unchanged'; written: number; skills: number; router: string | null; ledger: string; kept: string[];
+  removed: string[]; // skills the registration carried before this run and no longer does
   /** The start hook, for OpenClaw and Hermes; required: this run turned it on or was asked to, so anything but active is a failure. */
   hook?: HookResult & { required?: boolean; retried?: boolean };
 }
@@ -616,6 +622,13 @@ function finishHook(opts: RegisterOptions, hook: HookPlan | null, released: stri
   return { ...r, ...(detail ? { detail } : {}), profile: hook.profile, root: hook.root, required: fatal, retried: !fatal };
 }
 
+/** The skills a registration carries: a folder with a SKILL.md for each it copied, and every line of its router. */
+function carriedSkills(files: Iterable<string>, routerText: string): Set<string> {
+  const names = [...files].filter(p => path.basename(p) === 'SKILL.md').map(p => path.basename(path.dirname(p)));
+  names.push(...[...routerText.matchAll(/^- \*\*([a-z0-9-]+)\*\*:/gm)].map(m => m[1]));
+  return new Set(names.filter(n => n !== 'gstack').map(normalizeSkillName));
+}
+
 export function register(opts: RegisterOptions): RegisterResult {
   const t = opts.target;
   if (t.mechanism === 'verify-only' || t.mechanism === 'skill-pack-api') throw new HarnessError('HARNESS_UNKNOWN_TARGET', t.name + ' is not registered through files (use status for ' + t.name + ', or lib/harness-qm.ts for qm)');
@@ -636,6 +649,9 @@ export function register(opts: RegisterOptions): RegisterResult {
   try {
     const { files, router, visible, direct, skills } = planPayload(opts, dest, mode, scratch);
     const prevFiles = new Map((prev?.files ?? []).map(f => [f.path, f.sha]));
+    const now = carriedSkills(files.keys(), router ? files.get(router)!.toString('utf8') : '');
+    const oldRouter = prev?.meta.router ?? '';
+    const removed = prev ? [...carriedSkills(prevFiles.keys(), oldRouter && fs.existsSync(oldRouter) ? fs.readFileSync(oldRouter, 'utf8') : '')].filter(n => !now.has(n)).sort() : [];
     const topOf = (p: string) => path.join(dest, path.relative(dest, p).split(path.sep)[0]);
     const owned = new Set([...prevFiles.keys()].filter(p => p.startsWith(dest + path.sep)).map(topOf));
     for (const top of new Set([...files.keys()].map(topOf))) {
@@ -722,7 +738,7 @@ export function register(opts: RegisterOptions): RegisterResult {
     const active = hook?.on && (hookResult?.required || hookResult?.retried) ? ({ active: 'yes', disabled: 'disabled' } as Record<string, string>)[hookResult!.state] ?? 'no' : '';
     const saved = active ? readLedger(lfile) : null;
     if (saved && saved.meta.hook_active !== active) writeLedger(lfile, { ...saved, meta: { ...saved.meta, hook_active: active } });
-    return { id, target: t.name, dest, mode, status: !prev ? 'installed' : same ? 'unchanged' : 'updated', written, skills, router, ledger: lfile, kept, ...(hookResult ? { hook: hookResult } : {}) };
+    return { id, target: t.name, dest, mode, status: !prev ? 'installed' : same ? 'unchanged' : 'updated', written, skills, router, ledger: lfile, kept, removed, ...(hookResult ? { hook: hookResult } : {}) };
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
