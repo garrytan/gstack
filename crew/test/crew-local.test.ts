@@ -209,6 +209,16 @@ describe('validation and Phase 1 local-only bounds', () => {
 });
 
 describe('F1 permission allowlists, setting isolation and sandbox flags', () => {
+  test('normalizes Windows drive-letter worktree paths for Claude file scopes', () => {
+    const windows = buildClaudeWorktreePolicy('C:\\work\\lane');
+    expect(windows.allowedTools).toContain('Edit(//c/work/lane/**)');
+    expect(windows.allowedTools).toContain('Write(//c/work/lane/**)');
+
+    const posix = buildClaudeWorktreePolicy('/tmp/wt');
+    expect(posix.allowedTools).toContain('Edit(//tmp/wt/**)');
+    expect(posix.allowedTools).toContain('Write(//tmp/wt/**)');
+  });
+
   test('claude -p isolates setting sources, restricts built-in tools, scopes worktree allowlist and blocks git host escapes', () => {
     const wt = mkTemp('gstack-wt-claude-');
     const env = { ...process.env, GSTACK_CLAUDE_BIN: process.execPath, GSTACK_CLAUDE_BIN_ARGS: '["fake.ts"]' };

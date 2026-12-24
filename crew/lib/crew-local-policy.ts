@@ -242,14 +242,19 @@ export function buildClaudeWorktreePolicy(
   worktreePath: string,
   extraBash: readonly string[] = [],
 ): ClaudePermissionPolicy {
-  const resolved = path.resolve(worktreePath);
+  const resolved = /^[A-Za-z]:[\\/]/.test(worktreePath)
+    ? path.win32.resolve(worktreePath)
+    : path.resolve(worktreePath);
   if (UNSAFE_WORKTREE_CHARS_RE.test(resolved) || resolved.split(/[\\/]/).includes('..')) {
     throw new CrewValidationError(
       'UNSAFE_WORKTREE_PATH',
       `worktree path ${JSON.stringify(resolved)} contains glob, traversal, or delimiter characters that cannot be safely scoped in --allowedTools`,
     );
   }
-  const norm = forwardSlashes(resolved);
+  const norm = forwardSlashes(resolved).replace(
+    /^([A-Za-z]):\//,
+    (_match, drive: string) => `/${drive.toLowerCase()}/`,
+  );
   const fileScope = norm.startsWith('/') ? `/${norm}/**` : `//${norm}/**`;
   const scopedFileTools = [
     `Read(${fileScope})`,
