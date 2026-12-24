@@ -965,7 +965,7 @@ If the fix involved JS behavior and no test command is known yet (none in CLAUDE
 > **STOP.** Before writing a Phase 8e.5 regression test with no known test command (detect the framework, or offer to bootstrap one), Read `~/.claude/skills/gstack/design-review/sections/test-bootstrap.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
-Then follow /qa Phase 8e.5: study the existing test patterns, encode the exact bug condition, run it, commit on a pass (`test(design): regression test for FINDING-NNN`) or defer on a failure.
+Then study the existing test patterns, encode the exact bug condition, run it, commit on a pass (`test(design): regression test for FINDING-NNN`) or defer on a failure.
 
 ### 8f. Self-Regulation (STOP AND EVALUATE)
 

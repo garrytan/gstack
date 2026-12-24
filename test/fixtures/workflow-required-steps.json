@@ -4,20 +4,10 @@
     "qa": {
       "SKILL.md": [
         "## Step 0: Detect platform and base branch",
-        "## Phases 1-6: QA Baseline",
-        "## Phase 7: Triage",
-        "## Phase 8: Fix Loop",
-        "### 8a. Diagnose and reproduce",
-        "### 8a.5. Regression test before repair",
-        "### 8b. Fix",
-        "### 8c. Re-test",
-        "### 8d. Commit verified work",
-        "### 8e. Classify",
-        "### 8e.5. Regression Test record",
-        "### 8f. Self-Regulation (STOP AND EVALUATE)",
-        "## Phase 9: Final QA",
-        "## Phase 10: Report",
-        "## Phase 11: TODOS.md Update"
+        "## Setup",
+        "## Test",
+        "## Report",
+        "## Fix"
       ],
       "sections/exploratory.md": [
         "## 1. Charter and preflight",
@@ -26,12 +16,9 @@
         "## 4. Final report"
       ],
       "sections/qa-patterns.md": [
-        "### Phase 1: Initialize",
-        "### Phase 2: Authenticate (if needed)",
-        "### Phase 3: Orient",
-        "### Phase 4: Explore",
-        "### Phase 5: Document",
-        "### Phase 6: Wrap Up"
+        "## 1. Work out what it should do",
+        "## 2. Use it like a person, in long scripts",
+        "## 3. Report what you saw"
       ],
       "sections/worst-case.md": [
         "## 1. Data safety comes first",
@@ -45,13 +32,8 @@
     "qa-only": {
       "SKILL.md": [
         "## Request Parameters",
-        "## Test Plan Context",
-        "## Select Surfaces and Isolation",
-        "## Prepare Report Artifacts",
-        "## Browser Setup (conditional)",
-        "## Run the Selected Checks",
-        "## Output",
-        "## Additional Rules (qa-only specific)"
+        "## Test",
+        "## Report"
       ],
       "sections/exploratory.md": [
         "## 0. Preparation gate",

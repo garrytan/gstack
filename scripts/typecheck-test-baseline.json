@@ -210,7 +210,6 @@
     "test/helpers/plan-skill-question-hook-scope.ts\tTS18047\t'match' is possibly 'null'.": 1,
     "test/helpers/plan-skill-question-hook-scope.ts\tTS18048\t'saved' is possibly 'undefined'.": 2,
     "test/helpers/plan-skill-question-hook-scope.ts\tTS2345\tArgument of type 'string | null' is not assignable to parameter of type 'string'. Type 'null' is not assignable to type 'string'.": 1,
-    "test/helpers/qa-browser-deadline-evidence.ts\tTS18048\t'previous' is possibly 'undefined'.": 1,
     "test/helpers/qa-checkpoint-evidence.ts\tTS18048\t'row.producer' is possibly 'undefined'.": 1,
     "test/helpers/qa-functional-evidence.ts\tTS7006\tParameter 'request' implicitly has an 'any' type.": 2,
     "test/helpers/qa-functional-evidence.ts\tTS7006\tParameter 'row' implicitly has an 'any' type.": 2,

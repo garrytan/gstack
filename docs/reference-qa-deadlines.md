@@ -1,20 +1,13 @@
 # QA deadlines
 
 Bounded exploratory QA uses `bin/gstack-qa-deadline` from the installed gstack
-runtime. Browser Quick keeps its 30-second limit; browser Full/Regression uses the
-15-minute maximum of its 5–15-minute exploration window. Review/ship smoke keeps its
-5-minute or 12-probe limit, whichever comes first. The workflow enforces the probe
-count; the helper enforces elapsed time. Required plan checks are outside the smoke
-guard: run them after smoke with the same checkpoint sequence and finite command
-timeouts capped by the caller's remaining deadline. An expired caller deadline
-leaves checks not-run; never restart the smoke clock to run them.
-Functional Full/Quick/Regression has no default total exploration deadline; Quick
-limits scope to success plus the highest-risk changed edge. A caller's stricter
-duration or absolute deadline still bounds the run. Standalone mixed runs use
-owned `REPORT_DIR/browser` and `REPORT_DIR/functional` directories for their clocks
-and checkpoints, with one final report at `REPORT_DIR`. Create those directories
-before starting their clocks. Single-surface runs and review/ship smoke keep their
-clock and checkpoints at `REPORT_DIR`; fixed caller paths take precedence.
+runtime. It applies to APIs, CLIs, jobs, workers and webhooks; `/qa` tests a web app
+without a clock file or checkpoints. Full, Quick and Regression have no default total
+exploration deadline; Quick limits scope to success plus the highest-risk changed
+edge. A caller's duration or absolute deadline still bounds the run. When a run also
+tests a web app, the clock and checkpoints go in `REPORT_DIR/functional`, with one
+final report at `REPORT_DIR`; otherwise they stay at `REPORT_DIR`. Fixed caller paths
+take precedence.
 
 ## Command interface
 

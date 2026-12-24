@@ -455,10 +455,9 @@ test('all public callers directly require the functional method before explorati
     const file = `${skill}/SKILL.md`;
     const source = readFileSync(join(import.meta.dir, '..', file), 'utf8');
     expect(source).toContain('sections/exploratory.md');
-    expect(source).not.toMatch(/Functional surfaces[^\n]*\n[^\n]*Read[^\n]*system-functional\.md/);
+    expect(source).not.toMatch(/Read[^\n]*system-functional\.md/);
     const explorer = readFileSync(join(import.meta.dir, '..', skill === 'qa-only' ? 'qa-only' : 'qa', 'sections/exploratory.md'), 'utf8');
-    expect(explorer).toMatch(/Functional surfaces[^\n]*\n[^\n]*Read[^\n]*system-functional\.md/);
-    expect(explorer).toContain('Browser surfaces only');
+    expect(explorer).toMatch(/^2\. Read `sections\/system-functional\.md` in full/m);
     const stages = ['Read `sections/scope.md`', 'Read `sections/system-functional.md`',
       '## 1. Charter and preflight', '1. First demonstrate success'];
     const positions = stages.map(stage => explorer.indexOf(stage));

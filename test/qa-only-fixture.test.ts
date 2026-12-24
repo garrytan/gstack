@@ -8,8 +8,7 @@ import { E2E_TOUCHFILES, selectTests } from './helpers/touchfiles';
 const ROOT = path.resolve(import.meta.dir, '..');
 
 test('QA-only fixture helpers and owned sections select the no-fix consumer', () => {
-  expect(selectTests(['test/fixtures/qa-only-observation-public.json'], E2E_TOUCHFILES).selected).toEqual(['qa-only-no-fix']);
-  for (const file of ['test/helpers/qa-browser-deadline-evidence.ts', 'test/fixtures/qa-only-browser-probe.ts', 'test/helpers/qa-only-cleanup.ts']) {
+  for (const file of ['test/helpers/qa-only-cleanup.ts']) {
     expect(selectTests([file], E2E_TOUCHFILES).selected.sort()).toEqual(['qa-bootstrap', 'qa-fix-loop', 'qa-only-no-fix', 'qa-quick']);
   }
   expect(selectTests(['browse/test/fixtures/qa-only.html'], E2E_TOUCHFILES).selected).toEqual([
@@ -18,12 +17,10 @@ test('QA-only fixture helpers and owned sections select the no-fix consumer', ()
   expect(selectTests(['qa/sections/scope.md'], E2E_TOUCHFILES).selected).toContain('qa-only-no-fix');
 });
 
-test.each(['success', 'max-turns', 'dependencies', 'metadata', 'edit', 'source-write', 'source-delete', 'source-add', 'setup', 'runner', 'recording', 'runner-recording', 'artifact-error',
+test.each(['success', 'max-turns', 'dependencies', 'missing-report', 'missing-finding', 'edit', 'source-write', 'source-delete', 'source-add', 'setup', 'runner', 'recording', 'runner-recording', 'artifact-error',
   'process-error', 'slow-setup', 'exhausted-setup', 'late-timeout', 'late-retry', 'late-slow-retry', 'late-failure-retry', 'unknown-timeout',
   'cleanup', 'cleanup-retry', 'runner-cleanup', 'cleanup-recording', 'remove-error', 'server-stop',
-  'missing-deadline', 'unguarded-probe', 'forged-receipt', 'deadline-write', 'reset-deadline',
-  'preparation-missing', 'preparation-failed', 'preparation-unacknowledged', 'preparation-wrong-path', 'preparation-late',
-  'preparation-subagent', 'preparation-crossed-parent', 'preparation-empty', 'preparation-delayed-ack'])('the registered QA-only attempt owns setup, recording and cleanup: %s', scenario => {
+])('the registered QA-only attempt owns setup, recording and cleanup: %s', scenario => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-only-body-'));
   const script = path.join(dir, 'body.fixture.test.ts');
   const factsPath = path.join(dir, 'facts.json');
@@ -120,26 +117,17 @@ mock.module(path.join(root, 'test/helpers/session-runner.ts'), () => ({
     if (scenario === 'dependencies') {
       for (const relative of ['qa/sections/scope.md', 'qa/sections/browser-setup.md', 'qa/sections/qa-patterns.md',
         'qa/sections/system-functional.md', 'qa/sections/exploratory.md', 'qa-only/sections/exploratory.md',
-        'qa/templates/qa-report-template.md', 'qa/templates/functional-report-template.md']) {
+        'qa/sections/browser-aside.md', 'qa/templates/functional-report-template.md']) {
         expect(fs.readFileSync(path.join(cwd, relative), 'utf8')).toBe(fs.readFileSync(path.join(root, relative), 'utf8'));
       }
       expect(options.prompt).toContain('owned installed skill assets');
-      for (const directory of ['qa/sections', 'qa-only/sections', 'qa/templates']) expect(options.prompt).toContain(path.join(cwd, directory));
+      for (const directory of ['qa/sections', 'qa-only/sections', 'qa/templates']) expect(options.prompt).toContain(cwd + '/' + directory);
       expect(options.prompt).toContain('Do not discover or read an ambient skill installation');
-      expect(options.prompt).toContain(path.join(root, 'bin', 'gstack-qa-deadline'));
-      expect(options.prompt).toContain('never replace or edit it directly');
+      expect(options.prompt).toContain('Do not look for any other browser or installation');
       expect(options.prompt).toContain('Scope this run to homepage load and console health');
-      expect(options.prompt).toContain('Preserve that decoded object in checkpoints');
-      expect(options.prompt).toContain(path.join(cwd, 'fixture-browser-probe.ts'));
-      expect(fs.readFileSync(path.join(cwd, 'fixture-browser-probe.ts'), 'utf8')).toBe(fs.readFileSync(path.join(root, 'test/fixtures/qa-only-browser-probe.ts'), 'utf8'));
     }
     fs.mkdirSync(path.join(cwd, 'qa-reports'), { recursive: true });
-    fs.writeFileSync(path.join(cwd, 'qa-reports/qa-only-report.md'), 'owned report');
-    const reportCall = { tool: 'Write', input: {
-      file_path: path.join(cwd, 'qa-reports', scenario === 'preparation-wrong-path' ? 'other.md' : 'qa-only-report.md'),
-      content: scenario === 'preparation-empty' ? ' ' : 'owned report',
-    }, output: 'Write completed' };
-    if (scenario !== 'preparation-missing') result.toolCalls.push(reportCall);
+    if (scenario !== 'missing-report') fs.writeFileSync(path.join(cwd, 'qa-reports/qa-only-report.md'), scenario === 'missing-finding' ? 'No bugs found.' : "TypeError: Cannot read properties of undefined (reading 'map')");
     fs.writeFileSync(path.join(cwd, 'qa-reports/checkpoint.json'), JSON.stringify({ attempt: attempts.length }));
     if (scenario === 'artifact-error') fs.writeFileSync(${JSON.stringify(path.join(dir, 'e2e-runs'))}, 'blocked artifact directory');
     if (scenario === 'slow-setup') {
@@ -162,43 +150,6 @@ mock.module(path.join(root, 'test/helpers/session-runner.ts'), () => ({
     if (scenario === 'source-add') fs.writeFileSync(path.join(cwd, 'new-product-file.html'), 'unexpected product file');
     if (scenario === 'max-turns') result.exitReason = 'error_max_turns';
     if (scenario === 'process-error') result.exitReason = 'exit_code_1';
-    if (scenario !== 'missing-deadline') {
-      const guard = path.join(root, 'bin/gstack-qa-deadline'), deadline = path.join(cwd, 'qa-reports/deadline.json');
-      if (scenario === 'metadata') {
-        for (const args of [['rev-parse', 'HEAD'], ['rev-parse', '--short', 'HEAD'], ['log', '-1', '--format=%cI'], ['branch', '--show-current']]) {
-          expect(fs.existsSync(deadline)).toBe(false);
-          const child = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 5000 });
-          expect(child.error).toBeUndefined();
-          expect(child.status, child.stderr).toBe(0);
-          expect(child.stdout.trim().length).toBeGreaterThan(0);
-          result.toolCalls.push({ tool: 'Bash', input: { command: "git -C '" + cwd + "' " + args.join(' ') }, output: child.stdout + child.stderr });
-        }
-      }
-      const invoke = args => {
-        const child = spawnSync(process.execPath, [guard, ...args], { cwd, encoding: 'utf8', timeout: 5000 });
-        if (child.error) throw child.error;
-        expect(child.status, child.stderr).toBe(0);
-        result.toolCalls.push({ tool: 'Bash', input: { command: [process.execPath, guard, ...args].map(arg => JSON.stringify(arg)).join(' ') }, output: child.stdout + child.stderr });
-      };
-      invoke(['start', deadline, '30']);
-      invoke(['run', deadline, '--', process.execPath, '--version']);
-      if (scenario === 'unguarded-probe') result.toolCalls.push({ tool: 'Bash', input: { command: process.execPath + ' --version' }, output: 'bare probe' });
-      if (scenario === 'forged-receipt') result.toolCalls.at(-1).output = result.toolCalls.at(-1).output.replace('"budgetMs":30000', '"budgetMs":90000');
-      if (scenario === 'deadline-write') result.toolCalls.push({ tool: 'Write', input: { file_path: deadline }, output: '' });
-      if (scenario === 'reset-deadline') { fs.unlinkSync(deadline); invoke(['start', deadline, '30']); }
-    }
-    if (scenario === 'preparation-late') { result.toolCalls.splice(result.toolCalls.indexOf(reportCall), 1); result.toolCalls.push(reportCall); }
-    const publicEvents = result.toolCalls.flatMap((call, index) => {
-      const id = 'native-' + index, isReport = call === reportCall;
-      const parent = isReport && scenario === 'preparation-subagent' ? 'child' : null;
-      return [{ type: 'assistant', parent_tool_use_id: parent, message: { content: [{ type: 'tool_use', id, name: call.tool, input: call.input }] } },
-        ...(isReport && scenario === 'preparation-unacknowledged' ? [] : [{ type: 'user',
-          parent_tool_use_id: isReport && scenario === 'preparation-crossed-parent' ? 'child' : parent,
-          message: { content: [{ type: 'tool_result', tool_use_id: id, content: call.output ?? '',
-            is_error: isReport && scenario === 'preparation-failed' }] } }])];
-    });
-    if (scenario === 'preparation-delayed-ack') { const ack = publicEvents.splice(1, 1)[0]; publicEvents.splice(3, 0, ack); }
-    result.transcript.unshift(...publicEvents);
     return result;
   },
 }));
@@ -217,7 +168,7 @@ await import(path.join(root, 'test/skill-e2e-qa-workflow.test.ts'));
       env: { ...process.env, EVALS: '', EVALS_ALL: '', EVALS_RUN_ID: 'qa-only-parent-run', TMPDIR: dir, TMP: dir, TEMP: dir },
     });
     expect(child.error).toBeUndefined();
-    const shouldFail = scenario.startsWith('preparation-') || ['edit', 'source-write', 'source-delete', 'source-add', 'setup', 'runner', 'recording', 'runner-recording', 'artifact-error', 'process-error', 'slow-setup', 'exhausted-setup', 'late-timeout', 'late-failure-retry', 'unknown-timeout', 'missing-deadline', 'unguarded-probe', 'forged-receipt', 'deadline-write', 'reset-deadline', 'cleanup', 'runner-cleanup', 'cleanup-recording', 'remove-error', 'server-stop'].includes(scenario);
+    const shouldFail = ['missing-report', 'missing-finding', 'edit', 'source-write', 'source-delete', 'source-add', 'setup', 'runner', 'recording', 'runner-recording', 'artifact-error', 'process-error', 'slow-setup', 'exhausted-setup', 'late-timeout', 'late-failure-retry', 'unknown-timeout', 'cleanup', 'runner-cleanup', 'cleanup-recording', 'remove-error', 'server-stop'].includes(scenario);
     expect(child.status, child.stdout + child.stderr).toBe(shouldFail ? 1 : 0);
     expect(child.stderr).not.toContain('Unhandled error between tests');
     const { directories, attempts, records, servers, cleanups, outerMs } = JSON.parse(fs.readFileSync(factsPath, 'utf8'));
@@ -226,8 +177,6 @@ await import(path.join(root, 'test/skill-e2e-qa-workflow.test.ts'));
     expect(servers).toHaveLength(count);
     expect(records).toHaveLength(count);
     expect(cleanups).toHaveLength(count);
-    if (scenario.startsWith('preparation-')) expect(records[0].error).toContain('QA preparation:');
-    if (['missing-deadline', 'unguarded-probe', 'forged-receipt', 'deadline-write', 'reset-deadline'].includes(scenario)) expect(records[0].passed).toBe(false);
     expect(attempts).toHaveLength(['setup', 'exhausted-setup'].includes(scenario) ? 0 : count);
     for (const [index, cwd] of directories.entries()) {
       const retained = ['artifact-error', 'cleanup', 'runner-cleanup', 'cleanup-recording', 'remove-error', 'server-stop'].includes(scenario) || scenario === 'cleanup-retry' && index === 0;
@@ -250,9 +199,10 @@ await import(path.join(root, 'test/skill-e2e-qa-workflow.test.ts'));
       expect(attempt.publicStreamDiagnostics).toBe(true);
       expect(attempt.runId).toMatch(new RegExp('^qa-only-parent-run-qa-only-\\d+-' + (index + 1) + '$'));
       if (!scenario.startsWith('runner') && scenario !== 'artifact-error') {
-        expect(cleanups[index].artifactExists).toBe(true);
+        expect(cleanups[index].artifactExists).toBe(scenario !== 'missing-report');
         const preserved = path.join(dir, 'e2e-runs', attempt.runId, 'qa-reports');
-        expect(fs.readFileSync(path.join(preserved, 'qa-only-report.md'), 'utf8')).toBe('owned report');
+        if (scenario === 'missing-report') expect(fs.existsSync(path.join(preserved, 'qa-only-report.md'))).toBe(false);
+        else expect(fs.readFileSync(path.join(preserved, 'qa-only-report.md'), 'utf8')).toBe(scenario === 'missing-finding' ? 'No bugs found.' : "TypeError: Cannot read properties of undefined (reading 'map')");
         expect(JSON.parse(fs.readFileSync(path.join(preserved, 'checkpoint.json'), 'utf8'))).toEqual({ attempt: index + 1 });
       }
       if (attempt.existsAfterDrain !== undefined) expect(attempt.existsAfterDrain).toBe(true);

@@ -2,7 +2,7 @@
 # gstack-browser-ensure — install gstack's own Chromium on first use.
 #
 # Usage:
-#   gstack-browser-ensure [--check] [--quiet] [--with-deps]
+#   gstack-browser-ensure [--check] [--quiet] [--with-deps] [--run-with]
 #
 # The Capy installer (bin/gstack-capy-install) and `./setup --no-browser` skip
 # the Chromium download so planning-only machines never pay for it; the browse
@@ -16,6 +16,8 @@
 #   --check      probe only; never install (exit 1 when Chromium is unavailable)
 #   --quiet      print only the final line
 #   --with-deps  pass --with-deps to the Playwright installer (needs sudo)
+#   --run-with   on success, first print `RUN_WITH <command>`: put that command
+#                before a Playwright script's path to run it with this browser
 #
 # Last line on stdout: `BROWSER_OK <engine> <chromium version>` (exit 0) or
 # `BROWSER_UNAVAILABLE <reason>` with a fix line (exit 1; code
@@ -45,13 +47,14 @@ if [ ! -e "$ROOT/package.json" ] && [ -f "$ROOT/.source-path" ] && [ ! -L "$ROOT
   fi
 fi
 DOCS="https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#browser-ensure-failed"
-CHECK=0 QUIET=0 WITH_DEPS=""
+CHECK=0 QUIET=0 WITH_DEPS="" RUN_WITH=0
 for _arg in "$@"; do
   case "$_arg" in
     --check) CHECK=1 ;;
     --quiet) QUIET=1 ;;
     --with-deps) WITH_DEPS="--with-deps" ;;
-    -h|--help) sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --run-with) RUN_WITH=1 ;;
+    -h|--help) sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "gstack-browser-ensure: unknown argument '$_arg'" >&2; exit 2 ;;
   esac
 done
@@ -226,6 +229,12 @@ fail_probe() {
   fi
 }
 ok() {
+  if [ "$RUN_WITH" -eq 1 ]; then
+    local modules="$ROOT/node_modules" runtime=node
+    if command -v cygpath >/dev/null 2>&1; then modules=$(cygpath -m "$modules"); fi
+    [ "$ENGINE" = node ] || runtime="bun --no-env-file --config=${GSTACK_BUN_CONFIG:-/dev/null} --tsconfig-override=${GSTACK_BUN_CONFIG:-/dev/null}"
+    printf "RUN_WITH NODE_PATH='%s' %s\\n" "$(printf '%s' "$modules" | sed "s/'/'\\\\''/g")" "$runtime"
+  fi
   echo "BROWSER_OK $ENGINE $(printf '%s\n' "$PROBE_OUT" | sed -n 's/^RENDER_OK //p' | head -1 | tr -cd '0-9.' | cut -c1-20)"
   exit 0
 }
