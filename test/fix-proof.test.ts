@@ -48,7 +48,7 @@ describe('a finding closed by its test', () => {
     const r = runBin(f.repo, 'gstack-approvals', ['fixed', '--finding', LOSS, '--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN], { GIT_DIR: path.join(f.repo.work, '.git'), GIT_WORK_TREE: f.repo.work });
     expect([r.status, r.err]).toEqual([0, '']);
     expect(fs.readFileSync(path.join(f.repo.work, 'test/rows.test.ts'), 'utf8')).toContain('// not committed');
-    expect(f.notes()).toMatchObject([{ finding: LOSS, head: f.head, by: 'a test', proof: { file: 'test/rows.test.ts', name: 'keeps every row' } }]);
+    expect(f.notes()).toMatchObject([{ finding: LOSS, head: f.head, by: 'a test', proof: { file: 'test/rows.test.ts', name: 'keeps every row', logged: 0 } }]);
     expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toContain(`"keeps every row" in test/rows.test.ts fails at ${f.before.slice(0, 12)} and passes here`);
     expect(f.repo.git('worktree', 'list').split('\n')).toHaveLength(2);
     expect(fs.readFileSync(path.join(f.repo.work, 'rows.ts'), 'utf8')).toContain('not committed');
@@ -88,6 +88,15 @@ describe('a finding closed by its test', () => {
     f.commit('two tests of one name');
     for (const command of [['bun', 'test'], RUN]) expect(why(f.prove({ command }))).toContain('has "keeps every row" too');
     fs.rmSync(path.join(f.repo.work, 'test/more.test.ts'));
+    f.commit('one test of that name');
+    for (const from of ['test/more.test.ts', './test/more.test.ts']) expect(why(f.prove({ command: ['sh', '-c', `echo '${from}::keeps every row FAILED [100%]'; exit 1`] }))).toContain('is no failing test');
+    f.put('tests/test_rows.py', 'def test_keeps_rows():\n    pass\n');
+    for (const twin of ['test_other.py', 'checks.py']) {
+      f.put(twin, 'def test_keeps_rows():\n    assert keep([1, 2]) == [1, 2]\n');
+      f.commit(`the same test in ${twin}`);
+      expect(why(f.prove({ test: 'tests/test_rows.py::test_keeps_rows' }))).toContain(`${twin} has "test_keeps_rows" too`);
+      fs.rmSync(path.join(f.repo.work, twin));
+    }
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(1).toBe(1);') + "test('keeps every row: in order', () => { expect(keep([1, 2])).toEqual([1, 2]); });\n");
     f.commit('another test fails on the bug');
     expect(why(f.prove())).toContain('is no failing test');
@@ -103,6 +112,10 @@ describe('a finding closed by its test', () => {
   //   survives a later review that raises the finding again; seam=none (real approval record and review log); no_claim=a review logged under another fingerprint
   test('it lasts while the code holds the test and no review raises the finding again', () => {
     const f = lossy();
+    const log = path.join(f.repo.home, 'projects', runBin(f.repo, 'gstack-slug', ['--get', 'SLUG']).out.trim(), 'feat-reviews.jsonl');
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    const row = (minutes: number, action: string, more = {}) => fs.appendFileSync(log, JSON.stringify({ skill: 'review', timestamp: new Date(Date.now() + minutes * 60_000).toISOString(), findings: [{ fingerprint: LOSS, severity: 'CRITICAL', blocking: true, action, ...more }] }) + '\n');
+    row(-60, 'open');
     expect(f.fixed('--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN).status).toBe(0);
     const [note] = f.notes();
     f.put('rows.ts', 'export const keep = (rows: number[]) => [...rows];\n');
@@ -115,12 +128,15 @@ describe('a finding closed by its test', () => {
       expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toBe('RULED_NOTES: none\n');
     }
     f.repo.git('reset', '-q', '--hard', f.head);
-    const log = path.join(f.repo.home, 'projects', runBin(f.repo, 'gstack-slug', ['--get', 'SLUG']).out.trim(), 'feat-reviews.jsonl');
-    const row = (minutes: number, action: string, more = {}) => fs.appendFileSync(log, JSON.stringify({ skill: 'review', timestamp: new Date(Date.now() + minutes * 60_000).toISOString(), findings: [{ fingerprint: LOSS, severity: 'CRITICAL', blocking: true, action, ...more }] }) + '\n');
-    row(-60, 'open');
     row(60, 'fixed');
     expect(f.notes()).toHaveLength(1);
     row(90, 'open');
+    expect(f.notes()).toEqual([]);
+    fs.writeFileSync(log, '\n');
+    const dated = (id: object) => fs.writeFileSync(log, `{"skill":"review"}\n${JSON.stringify({ skill: 'review', timestamp: '2026-01-01', findings: [{ fingerprint: LOSS, severity: 'CRITICAL', action: 'open' }], ...id })}\n`);
+    dated({ logged_branch_id: '0'.repeat(64) });
+    expect(f.notes()).toHaveLength(1);
+    dated({});
     expect(f.notes()).toEqual([]);
     fs.writeFileSync(log, '');
     row(60, 'open', { fingerprint: 'rows.ts:7:security' });

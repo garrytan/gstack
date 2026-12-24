@@ -5,6 +5,7 @@
  * full sha of the stop head the owner ruled at; the row's `by` is the ruler and its `recorded_at` the time. A review-log field
  * never makes one, so the lane that logged a finding cannot close it.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env, type StoreLocation } from './approval-record';
@@ -18,7 +19,7 @@ import { openRun, readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
 import { sanitizeSlug } from './bin-context';
 
-export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true; proof?: { file: string; name: string } }
+export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true; proof?: { file: string; name: string; logged?: number } }
 
 const SCOPE = /^ruled_note (\S+) ([0-9a-f]{40})$/;
 const ASK = /^ruled_note (\S+) at ([0-9a-f]{40}): (\S(?:.*\S)?)$/;
@@ -84,11 +85,11 @@ export const ruledNoteSource = (o: { ownerRef?: string; notSecurity?: boolean })
 
 /** Who a ruling a test made names, where a person's names the person. */
 export const BY_TEST = 'a test';
-/** The source of a ruling a test made (lib/fix-proof.ts): the test's file and name. */
-export const proofSource = (file: string, name: string) => `test:${encodeURIComponent(file)}::${encodeURIComponent(name)}`;
+/** The source of a ruling a test made (lib/fix-proof.ts): the test's file and name, and how many lines the review log had when it ran. */
+export const proofSource = (file: string, name: string, logged: number) => `test:${encodeURIComponent(file)}::${encodeURIComponent(name)}@${logged}`;
 const proofOf = (source: readonly string[]): RuledNote['proof'] => {
-  const m = source.map(t => /^test:([^:]*)::([^:]*)$/.exec(t)).find(Boolean);
-  try { return m ? { file: decodeURIComponent(m[1]!), name: decodeURIComponent(m[2]!) } : undefined; } catch { return undefined; }
+  const m = source.map(t => /^test:([^:]*)::([^:@]*)(?:@(\d+))?$/.exec(t)).find(Boolean);
+  try { return m ? { file: decodeURIComponent(m[1]!), name: decodeURIComponent(m[2]!), ...(m[3] ? { logged: Number(m[3]) } : {}) } : undefined; } catch { return undefined; }
 };
 /** How runners join a suite's name and a test's. */
 export const NESTED = / [>›] /;
@@ -155,30 +156,33 @@ export function readRuledNotes(cwd: string, env: Env = process.env, branch?: str
   return 'code' in loc ? [] : rulingsAt(loc, env, cwd);
 }
 
+/** The lines of the review log a record's branch writes to. */
+export function reviewLogLines(loc: StoreLocation, env: Env = process.env): string[] {
+  try { return fs.readFileSync(path.join(resolveStateRoot(env), 'projects', loc.slug, `${sanitizeSlug(loc.branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`), 'utf8').split('\n').filter(l => l.trim()); } catch { return []; }
+}
+
 /** A finding's file and category, whatever line it is on by now. */
 const placeKey = (id: string) => id.replace(/:[1-9]\d*:([^:\s]+)$/, ':$1');
 /**
  * A record's rulings. One a test made ends when a later review raises the finding again, also on another line of that file: that reader saw
- * what the test doesn't. A later review whose findings can't be read ends it too.
+ * what the test doesn't. A later review whose findings can't be read ends it too. A row's place in the log shows it is later when its time doesn't.
  */
 export function rulingsAt(loc: StoreLocation, env: Env = process.env, cwd = process.cwd()): RuledNote[] {
   const notes = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
   if (!notes.some(n => n.proof)) return notes;
-  const stateRoot = resolveStateRoot(env);
-  let rows: Array<{ at: number; failed: boolean; findings: Array<Record<string, any>> }> = [];
-  try {
-    rows = fs.readFileSync(path.join(stateRoot, 'projects', loc.slug, `${sanitizeSlug(loc.branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`), 'utf8').split('\n').flatMap(l => {
-      let row: Record<string, any>;
-      try { row = JSON.parse(l); } catch { return []; }
-      if (!row || typeof row !== 'object' || !isAuthoritativeForChannel(row, env)) return [];
-      const read = resolveRowFindingsIfDerived(row, { stateRoot, cwd });
-      const begun = row.review_binding?.started_at;
-      return [{ at: Math.max(Date.parse(row.timestamp), begun === undefined ? -Infinity : Date.parse(begun)), failed: read.failed && typeof row.findings !== 'number', findings: Array.isArray(read.row.findings) ? read.row.findings.filter((f: unknown) => f && typeof f === 'object') : [] }];
-    });
-  } catch { /* no review log here */ }
+  const stateRoot = resolveStateRoot(env), branchId = createHash('sha256').update(loc.branch).digest('hex');
+  const rows = reviewLogLines(loc, env).flatMap((l, line) => {
+    let row: Record<string, any>;
+    try { row = JSON.parse(l); } catch { return []; }
+    // Two branches can share a log file, so a row of the other one is not this branch's.
+    const branch = row?.review_binding?.branch_id ?? row?.logged_branch_id;
+    if (!row || typeof row !== 'object' || !isAuthoritativeForChannel(row, env) || (typeof branch === 'string' && branch.toLowerCase() !== branchId)) return [];
+    const read = resolveRowFindingsIfDerived(row, { stateRoot, cwd }), begun = row.review_binding?.started_at, listed: unknown[] = Array.isArray(read.row.findings) ? read.row.findings : [];
+    return [{ line, at: Math.max(Date.parse(row.timestamp), begun === undefined ? -Infinity : Date.parse(begun)), failed: read.failed && typeof row.findings !== 'number', findings: listed.filter(f => f && typeof f === 'object') as Array<Record<string, any>> }];
+  });
   const raised = (n: RuledNote) => {
     const keys = fingerprintAliases(n.finding).map(placeKey);
-    return rows.some(r => !(r.at <= Date.parse(n.at)) && (r.failed || r.findings.some(f =>
+    return rows.some(r => (!(r.at <= Date.parse(n.at)) || r.line >= (n.proof?.logged ?? Infinity)) && (r.failed || r.findings.some(f =>
       [f.fingerprint, f.id, f.ledger_id, findingId({ ...f, fingerprint: undefined, id: undefined, ledger_id: undefined })].some(id => typeof id === 'string' && keys.includes(placeKey(id.trim()))) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
   };
   return notes.filter(n => !n.proof || !raised(n));

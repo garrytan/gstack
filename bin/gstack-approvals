@@ -31,7 +31,7 @@ import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { appendRows, branchExists, buildRow, importAutoplan, locate, readRecord, renderMode, renderRecord, repoVisibility, syncRecord, type RecordError, type StoreLocation } from '../lib/approval-record';
 import { isAuthoritativeForChannel } from '../lib/lab-provenance';
-import { isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, BY_TEST, proofSource, ruledNoteRow, ruledNoteSource, ruledNoteText, rulingHolds, rulingsAt } from '../lib/ruled-notes';
+import { isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, reviewLogLines, RULED_NOTE_SCOPE, BY_TEST, proofSource, ruledNoteRow, ruledNoteSource, ruledNoteText, rulingHolds, rulingsAt } from '../lib/ruled-notes';
 import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
@@ -197,11 +197,11 @@ async function main(argv: string[]): Promise<number> {
       if (!finding || /\s/.test(finding) || finding.startsWith('edit:') || !flags['--before'] || !flags['--test']) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: "fixed needs --finding <the finding's fingerprint, no spaces>, --before <an earlier commit that still has the bug>, --test '<test file>::<test name>' and, after --, the command that runs that test" });
       const checked = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', timeout: 10_000 });
       if (checked.status !== 0 || checked.stdout.trim() !== loc.branch) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: `fixed tests the checked-out commit, so check out ${loc.branch} first` });
-      const { proveFix } = await import('../lib/fix-proof');
+      const { proveFix } = await import('../lib/fix-proof'), logged = reviewLogLines(loc).length;
       const res = proveFix(process.cwd(), { before: flags['--before'], test: flags['--test'], command });
       if (!res.ok) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: res.why });
       const { proof } = res, short = proof.before.slice(0, 12);
-      const built = buildRow({ ...ruledNoteRow(finding, proof.head, `fixed: "${proof.name}" in ${proof.file} fails at ${short} and passes here`), words: `At ${short}: ${res.failure}`, by: BY_TEST, source: proofSource(proof.file, proof.name) }, loc.branch);
+      const built = buildRow({ ...ruledNoteRow(finding, proof.head, `fixed: "${proof.name}" in ${proof.file} fails at ${short} and passes here`), words: `At ${short}: ${res.failure}`, by: BY_TEST, source: proofSource(proof.file, proof.name, logged) }, loc.branch);
       if ('code' in built) return fail(cmd, built);
       rows = [built];
     } else if (cmd === 'rule') {

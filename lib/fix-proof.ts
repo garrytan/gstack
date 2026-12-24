@@ -9,6 +9,8 @@ import * as path from 'node:path';
 import { hasTest, NESTED } from './ruled-notes';
 import { spawnSync } from './spawn-sync';
 import { isTestCode } from './ship-patch';
+import { matchesAny } from './ship-policy';
+import { CARRY_TEST_CODE_GLOBS } from './ship-receipt';
 
 export interface FixProof { before: string; head: string; file: string; name: string }
 export type FixProofResult = { ok: true; proof: FixProof; failure: string } | { ok: false; why: string };
@@ -36,8 +38,10 @@ const entryOf = (cwd: string, commit: string, file: string) => git(cwd, ['--lite
 
 /** What a runner prints after a test's name: nothing, how long it took, how far it got, or, in pytest's summary, why it failed. */
 const AFTER_NAME = /^\s*(?:$|[[(]\s*[\d.]+\s*(?:m?s|%)\s*[\])]|\.{3}|[\d.]+\s*m?s\b)/;
-/** Whether a line of output is about the test `name` and no other whose name only holds it. */
-const isAbout = (line: string, name: string) => {
+/** Whether a line of output is about the test `name` and no other whose name only holds it, or one the line says is in another file. */
+const isAbout = (line: string, name: string, file: string) => {
+  const said = /(\S+\.\w+)::/.exec(line)?.[1];
+  if (said && !`/${file}`.endsWith(`/${said.replace(/^(?:\.?\/)+/, '')}`) && !said.endsWith(`/${file}`)) return false;
   const rest = line.replace(/\b(?:PASS(?:ED)?|FAIL(?:ED)?|SKIP(?:PED)?)\b/g, ' '), at = rest.indexOf(name), after = rest.slice(at + name.length);
   return at >= 0 && /(?:^|[^\w\s]\s*|^test )$/.test(rest.slice(0, at)) && (AFTER_NAME.test(after) || (/^(?:FAILED|ERROR) \S+::/.test(line) && after.startsWith(' - ')));
 };
@@ -54,7 +58,9 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
   if (!/ blob /.test(entryOf(root, head, file) ?? '')) return no(`${file} is not in the current commit; commit the test first`);
   if (!hasTest(git(root, ['cat-file', 'blob', `${head}:${file}`]) ?? '', name)) return no(`${file} has no test "${name}" that runs; give the name as it stands in that file`);
   const own = name.split(NESTED).at(-1)!;
-  const twin = (git(root, ['-c', 'core.quotePath=false', 'grep', '-lF', '--full-name', '-e', own, head]) ?? '').split('\n').map(l => l.slice(head.length + 1)).find(f => f && f !== file && isTestCode(f));
+  // A file counts by a test's name anywhere, or by declaring it in the same language: runners also take tests from files that don't look like any.
+  const holders = (...how: string[]) => (git(root, ['-c', 'core.quotePath=false', 'grep', '-l', '--full-name', ...how, head]) ?? '').split('\n').map(l => l.slice(head.length + 1)).filter(f => f && f !== file);
+  const twin = holders('-F', '-e', own).find(f => matchesAny(CARRY_TEST_CODE_GLOBS, f)) ?? holders('-E', '-e', `(def|func|fn|void|class)[[:space:]]+${own.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^[:alnum:]_]|$)`).find(f => path.extname(f) === path.extname(file));
   if (twin) return no(`${twin} has "${own}" too, so nobody can tell which of the two ran; give the test a name of its own`);
   const changed = (filter: string) => git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', `--diff-filter=${filter}`, before, head])?.split('\n').filter(f => f && isTestCode(f));
   const added = changed('AMT'), gone = changed('D');
@@ -78,14 +84,14 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
     const old = run('before', before, tests);
     if (typeof old === 'string') return no(old);
     if (old.status === 0) return no(`the test passes at ${before.slice(0, 12)} too, so it does not show the bug; name an earlier commit, or a test that fails on the bug`);
-    const failure = old.lines.find(l => isAbout(l, name) && !NO_FAILURE.test(l) && FAILED.test(l.replace(name, '')));
+    const failure = old.lines.find(l => isAbout(l, name, file) && !NO_FAILURE.test(l) && FAILED.test(l.replace(name, '')));
     if (!failure) return no(`"${name}" never ran at ${before.slice(0, 12)}, so nothing shows that it fails on the bug: the command exited ${old.status} and printed no failure with that name (last line: ${last(old.lines)}). A file or function the old commit does not have is no failing test; write the test so that it runs there, or have someone else confirm the fix`);
-    if (old.lines.some(l => isAbout(l, name) && PASSED.test(l.replace(name, '')) && !FAILED.test(l.replace(name, '')))) return no(`"${name}" fails and passes at ${before.slice(0, 12)}, so nobody can tell which run is the test's; give the test a name of its own, or run only that one`);
+    if (old.lines.some(l => isAbout(l, name, file) && PASSED.test(l.replace(name, '')) && !FAILED.test(l.replace(name, '')))) return no(`"${name}" fails and passes at ${before.slice(0, 12)}, so nobody can tell which run is the test's; give the test a name of its own, or run only that one`);
     const now = run('now', head, []);
     if (typeof now === 'string') return no(now);
-    const skipped = now.lines.find(l => isAbout(l, name) && SKIPPED.test(l.replace(name, '')));
+    const skipped = now.lines.find(l => isAbout(l, name, file) && SKIPPED.test(l.replace(name, '')));
     if (now.status !== 0 || skipped) return no(skipped ? `"${name}" is skipped at ${head.slice(0, 12)}: ${skipped.slice(0, 300)}` : `the test fails at ${head.slice(0, 12)}, so the finding is still open (last line: ${last(now.lines)})`);
-    if (!now.lines.some(l => isAbout(l, name) && !/^[$>] /.test(l) && PASSED.test(l.replace(name, '')))) return no(`nothing shows that "${name}" ran at ${head.slice(0, 12)}: the command passed and printed no pass with that name (last line: ${last(now.lines)}). Name the test as its runner prints it, and use the option that lists passing tests, such as --verbose or -v`);
+    if (!now.lines.some(l => isAbout(l, name, file) && !/^[$>] /.test(l) && PASSED.test(l.replace(name, '')))) return no(`nothing shows that "${name}" ran at ${head.slice(0, 12)}: the command passed and printed no pass with that name (last line: ${last(now.lines)}). Name the test as its runner prints it, and use the option that lists passing tests, such as --verbose or -v`);
     return { ok: true, proof: { before, head, file, name }, failure: failure.slice(0, 300) };
   } finally {
     for (const label of ['before', 'now']) git(root, ['worktree', 'remove', '--force', path.join(dir, label)]);
