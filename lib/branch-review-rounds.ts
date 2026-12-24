@@ -22,7 +22,8 @@ import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecor
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { isNotReviewed, NOT_REVIEWED } from './not-reviewed';
 import { remoteIdentity, remoteSlug } from './remote-identity';
-import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings, resolveRowFindingsIfDerived } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
+import { resolveRowFindingsIfDerived } from './row-findings';
 import { checkSpendCeilings, isTransientOrReversibleStop, unreadCostNote } from './review-convergence-bridge';
 import { readPersistedReviewState, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, printedReason, type RejectedShipHold } from './review-convergence-types';

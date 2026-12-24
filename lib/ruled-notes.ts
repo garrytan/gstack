@@ -11,7 +11,8 @@ import { branchKey, locate, readRecord, renderMode, repoVisibility, type Approva
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
-import { classifyFindingState, findingBlocks, findingId, resolveRowFindingsIfDerived } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId } from './review-finding-state';
+import { resolveRowFindingsIfDerived } from './row-findings';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';

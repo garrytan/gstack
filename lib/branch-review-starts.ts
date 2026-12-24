@@ -18,10 +18,11 @@ import { detectGitHost, parseRemoteUrl } from './git-host';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import {
   classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isOpenFinding,
-  isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM, resolveRowFindingsIfDerived,
-  rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers, stripNullVoiceCounts,
-  VOICE_ALL_COUNT_KEYS, VOICE_BLOCKER_COUNT_KEYS, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
+  isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
+  rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
+  VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
 } from './review-finding-state';
+import { resolveRowFindingsIfDerived, stripNullVoiceCounts, VOICE_ALL_COUNT_KEYS, VOICE_BLOCKER_COUNT_KEYS } from './row-findings';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 
 export {

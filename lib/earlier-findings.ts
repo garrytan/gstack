@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BranchRoundSummary } from './branch-review-rounds';
-import { resolveRowFindingsIfDerived } from './review-finding-state';
+import { resolveRowFindingsIfDerived } from './row-findings';
 import { isOfflineEnv } from './default-base';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { envOutsideVoiceDisabled, readStoredCodexReviews } from './outside-consent';
