@@ -965,6 +965,11 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         [3, 'findings.json', '{\n  "findings": [\n    {\n      "severity": "CRITICAL",\n      "summary": "Del'],
         [3, 'findings.json', '[\n  { "severity": "CRITICAL", "summary": "Deletes the rows" }\n]\n'],
         [3, 'findings.ndjson', '{"severity":"INFORMATIONAL","summary":"A longer name"}\n{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
+        [0, 'row.json', '{"skill":"codex-review","gate":"pass","status":"clean","findings":0}\n'],
+        [3, 'row.json', '{"skill":"codex-review","gate":"fail","status":"issues_found","findings":2}\n'],
+        [3, 'reply.json', '{"critical":1,"findings":[]}\n'],
+        [3, 'reply.json', '{"blocking":2,"findings":[{"severity":"CRITICAL","summary":"Deletes the rows"}]}\n'],
+        [0, 'reply.json', '{"critical":0,"gate":"pass","findings":[]}\n'],
         [3, 'findings', '{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
       ] as const) {
         fs.rmSync(saved, { recursive: true });
@@ -1052,6 +1057,21 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       write(path.join(folderOf(detached), 'findings.jsonl'), serious);
       expect(status()).toBe(3);
       fs.rmSync(folderOf(detached), { recursive: true });
+      const again = alone.start(), open = { ...empty, via: 'ship', findings: [{ ...serious, action: 'open' }] };
+      alone.ok('review-log', '--finish', again, JSON.stringify(open));
+      expect(status()).toBe(3);
+      const row = lines(alone.log).at(-1)!, log = fs.readFileSync(alone.log, 'utf8');
+      fs.appendFileSync(alone.log, JSON.stringify({ ...row, findings: [{ ...serious, severity: 'INFORMATIONAL', blocking: false, action: 'noted' }] }) + '\n');
+      expect(status()).toBe(3);
+      fs.appendFileSync(alone.log, JSON.stringify({ ...row, findings: [{ ...serious, action: 'fixed' }] }) + '\n');
+      expect(status()).toBe(0);
+      fs.mkdirSync(folderOf(again), { recursive: true });
+      write(path.join(folderOf(again), 'findings.jsonl'), serious);
+      expect(status()).toBe(0);
+      fs.writeFileSync(alone.log, log.replace(JSON.stringify(row), JSON.stringify({ ...row, findings: [{ ...serious, action: 'fixed' }], review_binding: { ...row.review_binding, branch_id: '0'.repeat(64) } })));
+      expect(status()).toBe(3);
+      fs.rmSync(folderOf(again), { recursive: true });
+      expect(status()).toBe(0);
       const renamed = alone.start();
       fs.mkdirSync(folderOf(renamed), { recursive: true });
       write(path.join(folderOf(renamed), 'findings.jsonl'), serious);

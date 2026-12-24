@@ -3387,25 +3387,40 @@ const seriousListed = (row: Record<string, any>, env: Env, cwd: string): Array<R
   return Array.isArray(findings) ? findings.filter(f => f && typeof f === 'object' && findingBlocks(f)) : [];
 };
 
+/** Whether a finding a row left open as serious is only a note in a later row, and none says how it was answered. The same pass logged again replaces its earlier row, so the open one is no longer read there. */
+function hasLoweredFinding(rows: ReadonlyArray<Record<string, any>>): boolean {
+  const open = new Set<string>(), lowered = new Set<string>();
+  for (const row of rows) {
+    const left = new Set(rowOpenBlockers(row));
+    for (const f of Array.isArray(row.findings) ? row.findings : []) {
+      const id = f && typeof f === 'object' ? findingId(f) : undefined;
+      if (!id) continue;
+      if (left.has(id)) { open.add(id); lowered.delete(id); } else if (findingBlocks(f)) { open.delete(id); lowered.delete(id); } else if (open.has(id)) lowered.add(id);
+    }
+  }
+  return lowered.size > 0;
+}
+
 /**
  * Whether a review on record found something serious that openFindingsOf does not judge: a fix check's, answered since or not; one in a row
  * it takes no findings from, such as a late deferral or an outside voice's row without its source; one a row counts and does not list; one
- * only a stop at earlier code still names; or one a review saved in its own folder and never logged, whether or not it logged a row.
+ * only a stop at earlier code still names; one a later row only calls a note; or one a review saved in its own folder and never logged, whether or not it logged a row.
  * A row that counts findings and says nothing of how serious they are counts as having one.
  */
 export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at: { base?: string; head: string }): boolean {
   if (!summary) return false;
   if (summary.stopped_on?.length) return true;
-  const records = reviewRecords(summary), listedBy = new Map<string, Array<Array<Record<string, any>>>>();
-  for (const { row } of records) if (row.review_binding?.token) listedBy.set(row.review_binding.token, [...(listedBy.get(row.review_binding.token) ?? []), seriousListed(row, env, cwd)]);
   const branchId = createHash('sha256').update(summary.branch).digest('hex'), outside = at.base ? makeLazyOutsideDiff(cwd, at.base, env, at.head) : undefined;
   // Two branches can share a log file, so a row of the other one is not this branch's.
-  const isOurs = ({ row, own }: ReviewRecord) => { const branch = row.review_binding?.branch_id ?? row.logged_branch_id; return isAuthoritativeForChannel(row, env) && !(own && typeof branch === 'string' && branch.toLowerCase() !== branchId); };
-  const branches = [summary.branch, ...(summary.carried_lineage_logs ?? []).map(l => l.branch)], logged = new Set(records.filter(isOurs).map(r => r.row.review_binding?.token));
+  const records = reviewRecords(summary).filter(({ row, own }) => { const branch = row.review_binding?.branch_id ?? row.logged_branch_id; return isAuthoritativeForChannel(row, env) && !(own && typeof branch === 'string' && branch.toLowerCase() !== branchId); });
+  const listedBy = new Map<string, Array<Array<Record<string, any>>>>();
+  for (const { row } of records) if (row.review_binding?.token) listedBy.set(row.review_binding.token, [...(listedBy.get(row.review_binding.token) ?? []), seriousListed(row, env, cwd)]);
+  const branches = [summary.branch, ...(summary.carried_lineage_logs ?? []).map(l => l.branch)];
   // A review begun on a detached checkout names its commit where a branch would be, and one begun before a rename names the old branch.
-  const isMine = (token: string, branch: string) => logged.has(token) || branches.includes(branch) || (SHA40.test(branch) && isAncestor(cwd, branch, at.head) && !(at.base && isAncestor(cwd, branch, git(cwd, ['merge-base', at.head, at.base]) ?? '')));
+  const isMine = (token: string, branch: string) => listedBy.has(token) || branches.includes(branch) || (SHA40.test(branch) && isAncestor(cwd, branch, at.head) && !(at.base && isAncestor(cwd, branch, git(cwd, ['merge-base', at.head, at.base]) ?? '')));
   if (hasUnlistedSerious(resolveStateRoot(env), summary.slug, isMine, listedBy, env)) return true;
-  return records.filter(isOurs).some(({ row }) => {
+  if (hasLoweredFinding(records.map(({ row }) => resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }).row))) return true;
+  return records.some(({ row }) => {
     const read = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }), found: unknown[] = Array.isArray(read.row.findings) ? read.row.findings : [];
     const listed = seriousListed(row, env, cwd).length, failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim());
     const most = (...counts: unknown[]) => Math.max(...counts.map(n => Number(n) || 0)), open = most(row.critical, row.critical_gaps, row.blocking_count, row.unrecorded), counted = most(open, row.blocking_found);

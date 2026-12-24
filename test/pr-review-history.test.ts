@@ -179,6 +179,9 @@ describe('prReviewHistory', () => {
       expect(receiptRuns(swapped).map(r => r.run)).toEqual(['r4', 'r1']);
       expect(swapped.match(/```gstack-(?:ship-receipt|receipt-runs)/g)).toHaveLength(2);
     }
+    const open = foldSections(started).replace(/(```gstack-receipt-runs\n[^`]*\n)```\n/, '$1');
+    expect(open).not.toBe(foldSections(started));
+    for (const file of [notes, `${renderReceiptBlock(undone)}\n## Summary\nprose\n`]) expect(() => mergeBodySections(unfoldSections(open), unfoldSections(file))).toThrow('has no closing fence');
     const damaged = withAgentNotes('## Summary\nnew prose\n', '```gstack-ship-receipt\nnot json\n```');
     expect(receiptRuns(mergeBodySections(old, damaged).body).map(r => r.run)).toEqual(['r1']);
   });

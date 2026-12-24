@@ -105,14 +105,23 @@ function blockersIn({ reader, text, answered, gone }: SavedReply): Reported[] {
 /** `path:line`, under either name a finding gives its file. */
 const placeOf = (f: Row): string | null => { const file = f.path ?? f.file; return file && f.line ? `${bare(String(file))}:${f.line}` : null; };
 const sameText = (a: unknown, b: unknown) => { const text = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim(); return !!text(a) && text(a) === text(b); };
+/** Where a review says how many serious findings it has. */
+const SERIOUS_COUNTS = ['critical', 'critical_gaps', 'blocking', 'blocking_count', 'blocking_found', 'unrecorded'];
 /** A serious finding a review saved: its place in the code if it names one, its text, and the finding itself when it was JSON. */
 interface Saved { locus: string | null; text: string; f?: Row }
 /**
  * The serious findings in something saved beside a review: a reply, JSON lines, or JSON holding findings or a reply at any depth, whatever
- * the file is called. JSON cut off in the middle counts as serious when it starts a line or says so.
+ * the file is called. A whole review counts for the findings it lists, and for one more when it says there are more. JSON cut off in the middle counts as serious when it starts a line or says so.
  */
 function seriousIn(saved: unknown): Saved[] {
   if (Array.isArray(saved)) return saved.flatMap(seriousIn);
+  if (saved && typeof saved === 'object' && !('severity' in saved)) {
+    const row = saved as Row, counts = SERIOUS_COUNTS.filter(k => typeof row[k] === 'number').map(k => Number(row[k]));
+    if (counts.length || 'findings' in row || typeof row.skill === 'string') {
+      const listed = seriousIn(Object.values(row)), counted = Math.max(/^fail(?:ed)?$/i.test(String(row.gate ?? '').trim()) ? 1 : 0, ...counts);
+      return listed.length < counted ? [...listed, { locus: null, text: JSON.stringify(row) }] : listed;
+    }
+  }
   if (saved && typeof saved === 'object') return findingBlocks(saved) ? [{ locus: placeOf(saved) ?? lineLocus(JSON.stringify(saved)), text: String((saved as Row).summary ?? ''), f: saved }] : seriousIn(Object.values(saved).filter(v => !('severity' in saved) || typeof v === 'object'));
   if (typeof saved !== 'string') return [];
   const parsed = (text: string): unknown => { try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : undefined; } catch { return undefined; } };
@@ -133,16 +142,17 @@ export function hasUnlistedSerious(stateRoot: string, slug: string, isMine: (tok
   const starts = path.join(stateRoot, 'projects', slug, '.review-starts'), idOf = (f?: Row) => String(f?.fingerprint ?? f?.ledger_id ?? f?.id ?? '').trim();
   const fileOf = (f?: Row) => bare(String(f?.path ?? f?.file ?? '')), keyOf = (f: Row) => idOf(f) || `${placeOf(f) ?? fileOf(f)}\n${f.summary ?? ''}`;
   try {
-    const files = [starts, path.join(starts, USED_STARTS)].flatMap(dir => ifThere(() => fs.readdirSync(dir), []).filter(n => n.endsWith('.json')).map(n => path.join(dir, n)));
+    const files = [starts, path.join(path.dirname(starts), USED_STARTS)].flatMap(dir => ifThere(() => fs.readdirSync(dir), []).filter(n => n.endsWith('.json')).map(n => path.join(dir, n)));
     const begun = files.map(file => ({ token: path.basename(file).replace(/(?:\.aborting)?\.json$/, ''), start: asObject(ifThere(() => fs.readFileSync(file, 'utf8'), '')) }));
     const own = begun.filter(({ token, start }) => isAuthoritativeForChannel(start, env) && (!start.branch || isMine(token, String(start.branch)))).map(b => b.token);
     return [...new Set([...own, ...[...rows.keys()].filter(token => !begun.some(b => b.token === token) && isMine(token, ''))])].some(token => {
       const folder = reviewFindingsDirForToken(stateRoot, token), inside = ifThere(() => fs.readdirSync(folder, { recursive: true }) as string[], []).map(f => path.join(folder, f)).filter(isFile);
-      const saved = [...new Map(inside.flatMap(file => seriousIn(fs.readFileSync(file, 'utf8'))).map(s => [`${idOf(s.f) || `${s.locus}\n${fileOf(s.f)}`}\n${s.text.replace(/\s+/g, ' ').trim()}`, s])).values()];
+      const saved = [...new Map(inside.flatMap(file => seriousIn(fs.readFileSync(file, 'utf8'))).map(s => [`${idOf(s.f)}\n${s.locus}\n${fileOf(s.f)}\n${s.text.replace(/\s+/g, ' ').trim()}`, s])).values()];
       const left = [...new Map((rows.get(token) ?? []).flatMap(row => row.map((f, i) => [`${keyOf(f)}\n${row.slice(0, i).filter(o => keyOf(o) === keyOf(f)).length}`, f] as const))).values()];
       const take = (fits: (l: Row) => boolean) => { const at = left.findIndex(fits); return at >= 0 && left.splice(at, 1).length > 0; };
-      const isAt = (s: Saved, l: Row) => (s.locus ? placeOf(l) === bare(s.locus) || `${bare(String(l.fingerprint ?? ''))}:`.startsWith(`${bare(s.locus)}:`) : sameText(s.text, l.summary) && (!fileOf(s.f) || !fileOf(l) || fileOf(s.f) === fileOf(l)));
-      return saved.filter(s => !idOf(s.f) || !take(l => idOf(l) === idOf(s.f))).some(s => (idOf(s.f) && s.f!.fingerprint) || !take(l => isAt(s, l)));
+      const agree = (s: Saved, l: Row) => !fileOf(s.f) || !fileOf(l) || fileOf(s.f) === fileOf(l);
+      const isAt = (s: Saved, l: Row) => (s.locus ? placeOf(l) === bare(s.locus) || `${bare(String(l.fingerprint ?? ''))}:`.startsWith(`${bare(s.locus)}:`) : sameText(s.text, l.summary) && agree(s, l));
+      return saved.filter(s => !idOf(s.f) || !take(l => idOf(l) === idOf(s.f) && (s.f!.fingerprint || agree(s, l)))).some(s => (idOf(s.f) && s.f!.fingerprint) || !take(l => isAt(s, l)));
     });
   } catch { return true; }
 }

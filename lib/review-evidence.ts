@@ -434,9 +434,9 @@ export function isCrossChannelReviewToken(token: string | undefined, env: NodeJS
 }
 
 /** A used start moves here, so what its review saved can still be found when no row was written, or one was written elsewhere. */
-export const USED_STARTS = 'used';
+export const USED_STARTS = '.review-starts-used';
 function retireStart(file: string): void {
-  const used = join(path.dirname(file), USED_STARTS);
+  const used = join(path.dirname(path.dirname(file)), USED_STARTS);
   mkdirSync(used, { recursive: true, mode: 0o700 });
   renameSync(file, join(used, path.basename(file)));
 }
