@@ -1,0 +1,161 @@
+/**
+ * The list of serious findings, second looks and holds a pull request carries. Each entry is one comment on the pull
+ * request that starts with a marker, so every machine reads the same list and two machines can't overwrite each other.
+ * A finding gets its ID when it's reported; everything later names that ID. Asked by lib/land-check.ts, written by
+ * bin/gstack-land-check.
+ */
+import { createHash } from 'node:crypto';
+import type { Gh } from './ship-queue';
+
+export interface Finding { id: string; undo: boolean; file?: string; line?: number; text?: string; /** Stands for the findings a reply counts and doesn't list. */ uncounted?: true }
+export interface Look {
+  k: 'look'; by: string; attack?: true; commit: string; /** Only the change since this commit was read. */ since?: string;
+  finished: boolean; /** How many serious findings the reply says it has. */ counted?: number;
+  findings: Finding[]; closed: Array<{ id: string; why?: string }>; kept: string[];
+}
+export interface Close {
+  k: 'close'; id: string; by: string; how: 'fixed' | 'answered'; commit: string; reason?: string;
+  test?: { file: string; name: string; failed: string }; confirmed?: string; accepted?: { by: string; words?: string };
+  /** A reader said so in a finished reply. */ reader?: true;
+}
+export type Entry = (Look | Close | { k: 'found'; by: string; commit: string; findings: Finding[] }
+  | { k: 'hold'; id: string; by: string; reason?: string } | { k: 'lift'; id: string; by: string; reason?: string });
+
+export class CannotCheck extends Error {}
+
+const OPEN = '<!-- gstack-land-check:1 ';
+const ANY_VERSION = '<!-- gstack-land-check:';
+const SHA = /^[0-9a-f]{40,64}$/;
+
+export const shortHash = (...parts: string[]) => createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 10);
+
+const NOBODY = /^(?:<.*>|(?:the |an? )?(?:outside voice|red team|attack(?:er| reader)?|(?:second |other )?(?:look|reader|model|person|review(?:er)?)|focused review|reviewed(?: by)?|author|agent|ai|llm|bot|someone|somebody|me|myself|self|unknown|nobody|none|tbd|yes|done|owner)|n\/?a|\W*)$/i;
+/** Whether a name says who it was: "red team" and "<who>" don't. */
+export const namesSomeone = (who: string | undefined): who is string => !!who && !NOBODY.test(who.trim());
+
+/** `src/a.ts:41` or `src/a.ts:41-50`; "-" or nothing is a finding about no file. */
+export function parsePlace(text: string): Pick<Finding, 'file' | 'line'> {
+  const place = text.trim().replace(/^`+|`+$/g, '').replace(/^\.\//, '');
+  if (!place || /^(?:-|none|n\/a)$/i.test(place)) return {};
+  const m = /^(.+?):(\d+)(?:[-:]\d+)*$/.exec(place);
+  return m ? { file: m[1]!, line: Number(m[2]) } : { file: place };
+}
+
+/**
+ * Read a reader's saved reply (ANSWER_FORMAT, which every brief carries). A reply is finished only when its END line
+ * is there and counts the serious findings it lists, so one that was cut off, or describes findings only in
+ * sentences, isn't a second look.
+ */
+export function parseReply(reply: string, by: string, commit: string, o: { attack?: boolean; since?: string } = {}): Look {
+  const look: Look = { k: 'look', by, ...(o.attack ? { attack: true as const } : {}), commit, ...(o.since ? { since: o.since } : {}), finished: false, findings: [], closed: [], kept: [] };
+  let odd = 0, ends = 0;
+  for (const raw of reply.split(/\r?\n/)) {
+    const line = raw.replace(/^[\s>*•-]+/, '').replace(/^[`*_]+|[`*_]+$/g, '').trim();
+    const [head = '', ...rest] = line.split('|').map(s => s.trim());
+    const word = head.replace(/[*_`:]+/g, '').toUpperCase();
+    if (word === 'SERIOUS' && rest.length >= 3) {
+      const undo = /^undoable$/i.test(rest[0]!);
+      const text = rest.slice(2).join(' | ');
+      look.findings.push({ id: `F-${shortHash(by, commit, reply, String(look.findings.length))}`, undo, ...parsePlace(rest[1]!), text });
+    } else if ((word === 'CLOSED' || word === 'STILL OPEN') && /^F-[0-9a-f]{10}$/.test(rest[0]?.replace(/`/g, '') ?? '')) {
+      const id = rest[0]!.replace(/`/g, '');
+      if (word === 'CLOSED') look.closed.push({ id, ...(rest[1] ? { why: rest.slice(1).join(' | ') } : {}) }); else look.kept.push(id);
+    } else if (word === 'END') {
+      ends++;
+      const n = /^serious:?\s*(\d+)$/i.exec(rest[0] ?? '');
+      if (n) look.counted = Number(n[1]);
+    } else if (/^(?:SERIOUS|CLOSED|STILL OPEN)\b/.test(head)) odd++;
+  }
+  look.closed = look.closed.filter(c => !look.kept.includes(c.id));
+  const listed = look.findings.length;
+  look.finished = ends === 1 && odd === 0 && look.counted === listed;
+  if ((look.counted ?? 0) > listed) look.findings.push({ id: `F-${shortHash(by, commit, reply, 'uncounted')}`, undo: false, uncounted: true, text: `the reply counts ${look.counted} serious finding(s) and lists ${listed}` });
+  return look;
+}
+
+export const ANSWER_FORMAT = `Answer with one line for each serious finding, in exactly this form, and nothing else on the line:
+
+SERIOUS | permanent | path/to/file.ts:41 | what goes wrong, for whom, and how
+SERIOUS | undoable | path/to/file.ts:41 | what goes wrong, for whom, and how
+
+"permanent" is harm that can't be undone: data lost or corrupted; a secret or private data reaching someone without access; money, messages, a release or published numbers that can't be taken back; people or hardware hurt; outside code we would trust. "undoable" is a real defect that breaks production or a test, and reverting the change puts it right. Write "-" when a finding is about no file. Two problems on one line of code are two findings.
+
+For each finding listed below as open, one line that says whether this commit settles it, and why:
+
+CLOSED | F-0123456789 | why
+STILL OPEN | F-0123456789 | why
+
+Anything smaller goes in ordinary sentences. A remark about how the code, a comment or the description is worded is never serious, unless the words give away a secret or something private.
+
+The very last line counts your SERIOUS lines. Without it the answer doesn't count:
+
+END | serious: <number>`;
+
+/** The comment that carries an entry: the marker with the data, then the same thing in words. */
+export function renderEntry(e: Entry, words: string): string {
+  const data = JSON.stringify(e).replace(/[<>]/g, c => (c === '<' ? '\\u003c' : '\\u003e')).replace(/--/g, '-\\u002d');
+  return `${OPEN}${data} -->\n${words}\n`;
+}
+
+const isFinding = (f: any): boolean => !!f && /^F-[0-9a-f]{10}$/.test(f.id) && typeof f.undo === 'boolean' && (f.file === undefined || typeof f.file === 'string') && (f.line === undefined || Number.isInteger(f.line));
+function valid(e: any): e is Entry {
+  if (!e || typeof e.by !== 'string' || !e.by) return false;
+  if (e.k === 'look') return SHA.test(e.commit) && (e.since === undefined || SHA.test(e.since)) && typeof e.finished === 'boolean' && Array.isArray(e.findings) && e.findings.every(isFinding) && Array.isArray(e.closed) && e.closed.every((c: any) => typeof c?.id === 'string') && Array.isArray(e.kept);
+  if (e.k === 'found') return SHA.test(e.commit) && Array.isArray(e.findings) && e.findings.every(isFinding);
+  if (e.k === 'close') return !e.reader && typeof e.id === 'string' && SHA.test(e.commit) && (e.how === 'fixed' || e.how === 'answered');
+  return (e.k === 'hold' || e.k === 'lift') && typeof e.id === 'string';
+}
+
+/**
+ * Every entry on the pull request, oldest first. Only comments from accounts that can push count: on a public
+ * repository anyone can comment, and a stranger's marker must not close a finding. A marker this version can't read
+ * throws, because "I couldn't check" is a no.
+ */
+export function readEntries(gh: Gh, pr: string): Entry[] {
+  const marked: Array<{ id: number; body: string; login: string }> = [];
+  for (let page = 1; ; page++) {
+    const r = gh(['api', `repos/{owner}/{repo}/issues/${pr}/comments?per_page=100&page=${page}`]);
+    let rows: any;
+    try { rows = r.ok ? JSON.parse(r.out) : null; } catch { rows = null; }
+    if (!Array.isArray(rows)) throw new CannotCheck(`cannot read the comments of #${pr} (${(r.err || r.out).trim().slice(0, 160) || 'no answer'})`);
+    for (const c of rows) if (typeof c?.body === 'string' && c.body.startsWith(ANY_VERSION)) marked.push({ id: Number(c.id), body: c.body, login: String(c.user?.login ?? '') });
+    if (rows.length < 100) break;
+  }
+  const trusted = new Map<string, boolean>();
+  const canPush = (login: string): boolean => {
+    if (!trusted.has(login)) {
+      const r = gh(['api', `repos/{owner}/{repo}/collaborators/${encodeURIComponent(login)}/permission`]);
+      let level = '';
+      try { level = r.ok ? String(JSON.parse(r.out).permission ?? '') : ''; } catch {}
+      if (!level && !/\b404\b|not a user/i.test(`${r.err ?? ''} ${r.out}`)) throw new CannotCheck(`cannot read whether ${login}, who wrote an entry of the list on #${pr}, can push here (${(r.err || r.out).trim().slice(0, 160)})`);
+      trusted.set(login, level === 'admin' || level === 'write' || level === 'maintain');
+    }
+    return trusted.get(login)!;
+  };
+  return marked.filter(c => canPush(c.login)).sort((a, b) => a.id - b.id).map(c => {
+    let e: unknown;
+    try { e = c.body.startsWith(OPEN) ? JSON.parse(c.body.slice(OPEN.length, c.body.indexOf(' -->'))) : null; } catch { e = null; }
+    if (!valid(e)) throw new CannotCheck(`cannot read comment ${c.id} on #${pr}: it was changed by hand, or a newer gstack wrote it (/gstack-upgrade)`);
+    return e;
+  });
+}
+
+export interface Listed { finding: Finding; commit: string; by: string; /** Every closing since a reader last said it's still open. */ closings: Close[] }
+
+/**
+ * Every finding on the list with what was said about it since. A later look that doesn't mention one changes nothing.
+ * The stand-in for unlisted findings goes once the same reader answers in full on that commit.
+ */
+export function listFindings(entries: readonly Entry[]): Listed[] {
+  const all = new Map<string, Listed>();
+  for (const e of entries) {
+    if (e.k === 'look' && e.finished) for (const [id, l] of all) if (l.finding.uncounted && l.by === e.by && l.commit === e.commit) all.delete(id);
+    if (e.k === 'look' || e.k === 'found') for (const f of e.findings) if (!all.has(f.id)) all.set(f.id, { finding: f, commit: e.commit, by: e.by, closings: [] });
+    if (e.k === 'close') all.get(e.id)?.closings.push(e);
+    if (e.k === 'look') {
+      for (const id of e.kept) { const l = all.get(id); if (l) l.closings = []; }
+      if (e.finished) for (const c of e.closed) all.get(c.id)?.closings.push({ k: 'close', id: c.id, by: e.by, how: 'fixed', commit: e.commit, reason: c.why, reader: true });
+    }
+  }
+  return [...all.values()];
+}
