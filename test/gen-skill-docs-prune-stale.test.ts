@@ -107,6 +107,31 @@ describe('gen-skill-docs stale-render prune', () => {
     }
   }, 200_000);
 
+  // Value: protects=a file the user saved through a host's link into the render survives regeneration after the skill is removed;
+  //   fails_when=the prune deletes the whole folder; why_new=the case above has a render with nothing of the user's; seam=none;
+  //   no_claim=setup, which moves the kept files to the backup folder
+  test('a stale render loses only the files gstack wrote', () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-prune-mine-'));
+    const stale = path.join(out, '.agents', 'skills', 'gstack-retired-zzz');
+    const files: Record<string, string> = {
+      'SKILL.md': staleRender('gstack-retired-zzz', 'stale'), 'sections/one.md': `${BANNER}\none\n`, 'agents/openai.yaml': 'interface: x\n',
+      'notes.md': 'my notes\n', 'sections/mine.md': 'my section\n', 'SKILL.copy.md': staleRender('gstack-retired-zzz', 'my copy'),
+    };
+    for (const [f, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(stale, f)), { recursive: true });
+      fs.writeFileSync(path.join(stale, f), text);
+    }
+    try {
+      const r = gen(out);
+      expect(r.status, r.stderr).toBe(0);
+      const left = fs.readdirSync(stale, { recursive: true }).map(String).sort();
+      expect(left).toEqual(['SKILL.copy.md', 'notes.md', 'sections', path.join('sections', 'mine.md')]);
+      for (const f of ['notes.md', 'sections/mine.md', 'SKILL.copy.md']) expect(fs.readFileSync(path.join(stale, f), 'utf-8')).toBe(files[f]);
+    } finally {
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  }, 200_000);
+
   test('a failed host render keeps generated directories outside its partial inventory', () => {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-prune-failed-'));
     const skills = path.join(out, '.agents', 'skills');

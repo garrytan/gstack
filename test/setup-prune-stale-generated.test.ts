@@ -184,4 +184,49 @@ describe('setup: _prune_stale_generated', () => {
       fs.rmSync(t, { recursive: true, force: true });
     }
   });
+
+  // Value: protects=a file the user saved through a host's link into gstack's render survives the skill's removal;
+  //   fails_when=the prune deletes the render with that file in it; why_new=mk's renders hold only gstack's files;
+  //   seam=setup's real prune, sourced alone; no_claim=native Windows
+  test('a file the user kept in a retired render moves to the backup folder; gstack\'s own files just go', () => {
+    const t = fs.mkdtempSync(path.join(os.tmpdir(), 'prune-'));
+    try {
+      const { src, gen, host } = mk(t);
+      const old = path.join(gen, 'gstack-oldskill');
+      for (const [f, text] of [['sections/one.md', `${BANNER}one\n`], ['agents/openai.yaml', 'interface: x\n']]) {
+        fs.mkdirSync(path.dirname(path.join(old, f)), { recursive: true });
+        fs.writeFileSync(path.join(old, f), text);
+      }
+      const extra = path.join(gen, 'gstack-extra');
+      fs.mkdirSync(path.join(extra, 'sections'));
+      fs.writeFileSync(path.join(extra, 'sections', 'mine.md'), 'my section\n');
+      const r = runPrune(src, gen, host);
+      expect(r.status, r.stderr).toBe(0);
+      for (const d of [old, extra]) expect(fs.existsSync(d)).toBe(false);
+      const files = fs.readdirSync(path.join(t, 'backup'), { recursive: true }).map(String);
+      expect(files.filter(f => f.includes('oldskill'))).toEqual([]);
+      const mine = files.find(f => f.endsWith('gstack-extra/sections/mine.md'))!;
+      expect(fs.readFileSync(path.join(t, 'backup', mine), 'utf-8')).toBe('my section\n');
+      expect(r.stderr).toContain('moved the files you kept in gstack-extra to ');
+    } finally {
+      fs.rmSync(t, { recursive: true, force: true });
+    }
+  });
+
+  // Value: protects=a user's own file in a shared host skills dir survives when gstack retires a skill of that name;
+  //   fails_when=the prune deletes a plain file gstack never installs there; why_new=every other case here is a directory or a link;
+  //   seam=setup's real prune, sourced alone; no_claim=native Windows
+  test('a plain file under a retired name is the user\'s and stays', () => {
+    const t = fs.mkdtempSync(path.join(os.tmpdir(), 'prune-'));
+    try {
+      const { src, gen, host } = mk(t);
+      fs.rmSync(path.join(host, 'gstack-gone'), { recursive: true, force: true });
+      fs.writeFileSync(path.join(host, 'gstack-gone'), 'my notes\n');
+      const r = runPrune(src, gen, host);
+      expect(r.status).toBe(0);
+      expect(fs.readFileSync(path.join(host, 'gstack-gone'), 'utf-8')).toBe('my notes\n');
+    } finally {
+      fs.rmSync(t, { recursive: true, force: true });
+    }
+  });
 });

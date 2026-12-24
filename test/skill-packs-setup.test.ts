@@ -587,7 +587,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
         `SOURCE_GSTACK_DIR="${src}"`, `GSTACK_STATE_ROOT="${path.join(tmp, 'state')}"`, `IS_WINDOWS=${windows}`,
         '_sidecar_root_user_owned() { return 1; }', '_link_or_copy() { :; }', '_link_runtime_dists() { :; }',
         `_backup_skill_md() { mkdir -p "${tmp}/backup/$2" && mv "$1" "${tmp}/backup/$2/SKILL.md"; }`,
-        ...['_gstack_link_target_abs', '_gstack_target_is_ours', '_cleanup_weak_dir', 'create_agents_sidecar'].map(extractFn),
+        ...['_gstack_link_target_abs', '_gstack_target_is_ours', '_gstack_generated_header', '_cleanup_weak_dir', 'create_agents_sidecar'].map(extractFn),
         `create_agents_sidecar "${repo}"`,
       ].join('\n')], { encoding: 'utf-8', timeout: 30_000 });
       expect(r.status, r.stdout + r.stderr).toBe(0);
@@ -612,11 +612,25 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
 
     const copied = sidecarQa('copied');
     fs.mkdirSync(copied.qa);
-    fs.writeFileSync(path.join(copied.qa, 'SKILL.md'), 'edited\n');
+    const edited = '<!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->\n<!-- Regenerate: bun run gen:skill-docs -->\nedited\n';
+    fs.writeFileSync(path.join(copied.qa, 'SKILL.md'), edited);
     fs.writeFileSync(path.join(copied.qa, 'notes.md'), 'mine\n');
     run(copied.repo, 1);
     expect(fs.readdirSync(copied.qa)).toEqual(['notes.md']);
-    expect(fs.readFileSync(path.join(tmp, 'backup/sidecar_qa/SKILL.md'), 'utf-8')).toBe('edited\n');
+    expect(fs.readFileSync(path.join(tmp, 'backup/sidecar_qa/SKILL.md'), 'utf-8')).toBe(edited);
+
+    const own = sidecarQa('own');
+    fs.mkdirSync(own.qa);
+    fs.writeFileSync(path.join(own.qa, 'SKILL.md'), 'my own\n');
+    run(own.repo, 1);
+    expect(fs.readFileSync(path.join(own.qa, 'SKILL.md'), 'utf-8')).toBe('my own\n');
+
+    const linked = sidecarQa('linked');
+    fs.mkdirSync(linked.qa);
+    fs.writeFileSync(path.join(tmp, 'my-qa/SKILL.md'), edited);
+    fs.symlinkSync(path.join(tmp, 'my-qa/SKILL.md'), path.join(linked.qa, 'SKILL.md'));
+    run(linked.repo, 0);
+    expect(fs.readlinkSync(path.join(linked.qa, 'SKILL.md'))).toBe(path.join(tmp, 'my-qa/SKILL.md'));
   }, 30_000);
 
   test('create_agents_sidecar never unlinks tracked references/preamble-full.md on self-hosted layout', () => {

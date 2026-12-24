@@ -988,6 +988,24 @@ function processExternalHost(
 }
 
 /** sections/preamble.md: the shared preamble with the same host rewrites as a section file. */
+/** Deletes the files gstack wrote from a stale render and returns the others: a host link into the render lets users keep their own files there. */
+function pruneRender(dir: string): string[] {
+  const kept: string[] = [];
+  const walk = (sub: string): void => {
+    for (const entry of fs.readdirSync(path.join(dir, sub), { withFileTypes: true })) {
+      const rel = path.posix.join(sub, entry.name);
+      const file = path.join(dir, rel);
+      if (entry.isDirectory()) walk(rel);
+      else if (entry.isFile() && (rel === 'agents/openai.yaml'
+        || (/^(SKILL\.md$|sections\/|templates\/|references\/)/.test(rel) && fs.readFileSync(file, 'utf-8').slice(0, 8192).includes('<!-- AUTO-GENERATED from')))) fs.unlinkSync(file);
+      else kept.push(rel);
+    }
+    if (fs.readdirSync(path.join(dir, sub)).length === 0) fs.rmdirSync(path.join(dir, sub));
+  };
+  walk('');
+  return kept;
+}
+
 function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, options: RenderOptions): string {
   let content = generateSharedPreambleFile(ctx);
   const preambleRefLinkRoot = (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null;
@@ -1388,8 +1406,8 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
             log(`  kept ${host} skills/${entry.name}: not a gstack render (no generated banner)`);
             continue;
           }
-          fs.rmSync(path.join(skillsRoot, entry.name), { recursive: true, force: true });
-          log(`  pruned stale ${host} render: ${entry.name}`);
+          const kept = pruneRender(path.join(skillsRoot, entry.name));
+          log(`  pruned stale ${host} render: ${entry.name}${kept.length ? ` (kept files gstack didn't write: ${kept.join(', ')})` : ''}`);
           if (entry.name === 'gstack-claude') {
             log('  /claude is now /claude-code. Run ./setup to migrate installed skill links; generation only updates render files.');
           }

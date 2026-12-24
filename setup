@@ -2058,6 +2058,7 @@ _claude_entry_owned_strongly() {
 _SKILL_BACKUP_ROOT=""
 _BACKED_UP_SKILL_MDS=()
 _backup_skill_md() {
+  # $1 = file, $2 = its folder in the backup, $3 = its name there (default SKILL.md).
   # Returns non-zero when the file could NOT be moved: the caller must then
   # leave the entry untouched (a failed backup is never a license to overwrite).
   local file="$1" name="$2"
@@ -2066,8 +2067,8 @@ _backup_skill_md() {
     _SKILL_BACKUP_ROOT="$(mktemp -d "$GSTACK_STATE_ROOT/backups/skills/$(date +%Y%m%dT%H%M%S).XXXXXX" 2>/dev/null)" || return 1
   fi
   mkdir -p "$_SKILL_BACKUP_ROOT/$name" 2>/dev/null || return 1
-  mv -f "$file" "$_SKILL_BACKUP_ROOT/$name/SKILL.md" 2>/dev/null || return 1
-  _BACKED_UP_SKILL_MDS+=("$name")
+  mv -f "$file" "$_SKILL_BACKUP_ROOT/$name/${3:-SKILL.md}" 2>/dev/null || return 1
+  [ -n "${3:-}" ] || _BACKED_UP_SKILL_MDS+=("$name")
   return 0
 }
 # _cleanup_weak_dir DIR — remove only what weak proof covers: the SKILL.md and
@@ -2184,12 +2185,13 @@ _owned_for_windows_refresh() {
 # render tree AND in each host dir, so a host entry is cleaned even when the
 # generator already removed its render.
 # $1 = install root, $2 = render tree, $3.. = host skills dirs (optional).
-# Ownership (#2119): a real render dir goes; a host symlink goes only when it
+# Ownership (#2119): a real render dir goes, once any file in it that gstack
+# didn't write has moved to the backup folder; a host symlink goes only when it
 # RESOLVES into gstack; a bannered REAL host dir is cleaned through
 # _cleanup_weak_dir (our SKILL.md, marker and links only) rather than deleted
-# whole; anything else is a user's own entry and is left alone. Symlinks in the
-# render tree are skipped: `rm -rf` on a slash-terminated link empties its
-# TARGET. Pinned by test/setup-prune-stale-generated.test.ts.
+# whole; anything else, a plain file included, is a user's own entry and is left
+# alone. Symlinks in the render tree are skipped: `rm -rf` on a slash-terminated
+# link empties its TARGET. Pinned by test/setup-prune-stale-generated.test.ts.
 _skill_source_exists() {
   # $1 = install root, $2 = rendered name (gstack-<x>). gen-skill-docs names a
   # render from the template's frontmatter `name:` when that differs from the
@@ -2202,7 +2204,7 @@ _skill_source_exists() {
   return 1
 }
 _prune_stale_generated() {
-  local gstack_dir="$1" gen_dir="$2" d n names="" host dest gen_real label
+  local gstack_dir="$1" gen_dir="$2" d n names="" host dest gen_real label theirs
   shift 2
   for d in "$gen_dir"/gstack-*; do
     [ -d "$d" ] && [ ! -L "$d" ] || continue
@@ -2239,14 +2241,28 @@ _prune_stale_generated() {
           "$gen_dir"/*|"$gen_real"/*) rm -f "$host/$n" ;;
           *) _gstack_target_is_ours "$dest" "$gstack_dir" && rm -f "$host/$n" ;;
         esac
-      elif [ ! -d "$host/$n" ]; then
-        rm -f "$host/$n"
-      else
+      elif [ -d "$host/$n" ]; then
         label="${host#"$HOME"/}"; label="${label#/}"
         _cleanup_weak_dir "$host/$n" "$gstack_dir" "$gen_dir/$n/SKILL.md" "$n" "${label//\//_}/$n"
       fi
     done
-    if [ -d "$gen_dir/$n" ] && [ ! -L "$gen_dir/$n" ]; then rm -rf "$gen_dir/$n"; fi
+    # The host link led into this render, so a file there gstack didn't write is the user's only copy.
+    if [ -d "$gen_dir/$n" ] && [ ! -L "$gen_dir/$n" ]; then
+      theirs=""
+      while IFS= read -r -d '' d; do
+        case "${d#"$gen_dir/$n"/}" in
+          agents/openai.yaml) continue ;;
+          SKILL.md|sections/*|templates/*|references/*)
+            if [ ! -L "$d" ]; then case "$(head -c 8192 "$d" 2>/dev/null | tr -d '\000')" in *'<!-- AUTO-GENERATED from'*) continue ;; esac; fi ;;
+        esac
+        theirs=1
+      done < <(find "$gen_dir/$n" ! -type d -print0)
+      label="${gen_dir%/*}"; label="${label##*/}_render"
+      if [ -z "$theirs" ]; then rm -rf "$gen_dir/$n"
+      elif _backup_skill_md "$gen_dir/$n" "$label" "$n"; then echo "  moved the files you kept in $n to $_SKILL_BACKUP_ROOT/$label/$n" >&2
+      else echo "  kept $gen_dir/$n: could not back up the files you kept there" >&2; continue
+      fi
+    fi
     log "  pruned retired skill: $n"
   done
 }
@@ -4528,7 +4544,7 @@ create_agents_sidecar() {
   # /qa is gone (docs/cut-skills.md): older versions linked its folder here (copied it on Windows).
   if [ -L "$agents_gstack/qa" ]; then
     if _gstack_target_is_ours "$(_gstack_link_target_abs "$agents_gstack/qa")" "$SOURCE_GSTACK_DIR"; then rm -f "$agents_gstack/qa"; fi
-  elif [ -f "$agents_gstack/qa/SKILL.md" ]; then
+  elif [ ! -L "$agents_gstack/qa/SKILL.md" ] && _gstack_generated_header "$agents_gstack/qa/SKILL.md"; then
     _cleanup_weak_dir "$agents_gstack/qa" "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/qa/SKILL.md" qa sidecar_qa
   fi
 

@@ -119,20 +119,23 @@ describe('gstack-skill-start contract', () => {
         return out.split('\n').filter(line => line.startsWith('REMOVED_SKILL:'));
       } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     };
-    for (const text of ['- Test the site → invoke /qa\n', 'Run `/qa-only` before a release.\n', '/gstack-qa\n']) {
-      expect(removed('CLAUDE.md', text), text).toEqual([expect.stringContaining('REMOVED_SKILL: CLAUDE.md names /qa, which gstack removed.')]);
+    for (const [text, name] of [['- Test the site → invoke /qa\n', 'qa'], ['Run `/qa-only` before a release.\n', 'qa-only'], ['/gstack-qa\n', 'gstack-qa']]) {
+      expect(removed('CLAUDE.md', text), text).toEqual([expect.stringContaining(`REMOVED_SKILL: CLAUDE.md names /${name}, which gstack removed.`)]);
     }
     expect(removed('CLAUDE.md', '- Visual polish → invoke /design-review\n')).toEqual([expect.stringContaining('REMOVED_SKILL: CLAUDE.md names /design-review, which gstack removed.')]);
-    expect(removed('CLAUDE.md', 'Run /qa, then /design-review.\n')).toHaveLength(2);
+    for (const text of ['Run /qa, then /design-review.\n', '/qa /design-review /qa\n']) expect(removed('CLAUDE.md', text), text).toHaveLength(2);
     expect(removed('CLAUDE.md', 'Use /plan-design-review or /ios-design-review.\n')).toEqual([]);
     expect(removed('CLAUDE.md', 'Run /design-review.\n', '.claude/skills/design-review/SKILL.md')).toEqual([]);
     expect(removed('AGENTS.md', 'Use /qa, then /review.\n')).toEqual([expect.stringContaining('AGENTS.md names /qa')]);
     for (const text of ['Use /ios-qa on the phone.\n', 'See docs/qa/plan.md and /qa/README.md.\n', 'Run /qa-suite.\n', '/review only\n']) {
       expect(removed('CLAUDE.md', text), text).toEqual([]);
     }
-    for (const own of ['.claude/skills/qa/SKILL.md', '.claude/commands/qa.md', '.agents/skills/qa/SKILL.md']) {
+    for (const own of ['.claude/skills/qa/SKILL.md', '.claude/commands/qa.md', '.agents/skills/qa/SKILL.md', '.opencode/command/qa.md', '.kiro/skills/qa/SKILL.md']) {
       expect(removed('CLAUDE.md', 'Run /qa first.\n', own), own).toEqual([]);
     }
+    expect(removed('CLAUDE.md', 'Run /qa-only first.\n', '.claude/commands/qa-only.md')).toEqual([]);
+    expect(removed('CLAUDE.md', 'Run /gstack-design-review first.\n', '.claude/skills/gstack-design-review/SKILL.md')).toEqual([]);
+    expect(removed('CLAUDE.md', 'Run /qa-only first.\n', '.claude/commands/qa.md')).toHaveLength(1);
   }, 60_000);
 
   test('emits every STATUS key the rendered prose references (hermetic HOME)', () => {

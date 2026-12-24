@@ -380,20 +380,23 @@ done
 echo "HAS_ROUTING: $_HAS_ROUTING"
 # /qa, /qa-only and /design-review are gone: a project whose instructions still name one
 # gets the answer here, unless the user or the project has its own skill or command of that name.
-while IFS='|' read -r _RM _RX _RN _RDO; do
-  for _RF in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${CODEX_HOME:-$HOME/.codex}" .claude .agents .codex; do
-    if [ -f "$_RF/skills/$_RM/SKILL.md" ] || [ -f "$_RF/commands/$_RM.md" ]; then continue 2; fi
+_RSAID=" "
+for _RF in CLAUDE.md AGENTS.md; do
+  [ -f "$_RF" ] || continue
+  _RT="$(grep -oE '((^|[^[:alnum:]_./-])/(gstack-)?(qa|qa-only|design-review))+([^[:alnum:]_/-]|$)' "$_RF" 2>/dev/null)"
+  for _RN in ${_RT//[^a-z-]/ }; do
+    case "$_RSAID" in *" $_RN "*) continue ;; esac
+    for _RM in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${CODEX_HOME:-$HOME/.codex}" "$HOME/.config/opencode" "$HOME/.kiro" .claude .agents .codex .opencode .kiro; do
+      if [ -f "$_RM/skills/$_RN/SKILL.md" ] || [ -f "$_RM/commands/$_RN.md" ] || [ -f "$_RM/command/$_RN.md" ]; then continue 2; fi
+    done
+    case "$_RN" in
+      *design-review) _RM="open the page yourself at desktop and phone width and fix what looks wrong" ;;
+      *) _RM="test the app yourself (run it, use it, report what you saw)" ;;
+    esac
+    echo "REMOVED_SKILL: $_RF names /$_RN, which gstack removed. Where it asks for that, $_RM, and tell the user once to change that line."
+    _RSAID="$_RSAID$_RN "
   done
-  for _RF in CLAUDE.md AGENTS.md; do
-    if [ -f "$_RF" ] && grep -qE "(^|[^[:alnum:]_./-])/(gstack-)?$_RX([^[:alnum:]_/-]|\$)" "$_RF" 2>/dev/null; then
-      echo "REMOVED_SKILL: $_RF names /$_RM, which gstack removed. Where it asks for $_RN, $_RDO, and tell the user once to change that line."
-      break
-    fi
-  done
-done <<'EOR'
-qa|qa(-only)?|/qa or /qa-only|test the app yourself (run it, use it, report what you saw)
-design-review|design-review|/design-review|open the page yourself at desktop and phone width and fix what looks wrong
-EOR
+done
 _VENDORED="no"
 if [ -d ".claude/skills/gstack" ] && [ ! -L ".claude/skills/gstack" ]; then
   if [ -f ".claude/skills/gstack/VERSION" ] || [ -d ".claude/skills/gstack/.git" ]; then
