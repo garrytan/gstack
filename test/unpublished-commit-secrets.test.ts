@@ -202,6 +202,28 @@ for (const [name, check] of CHECKS) describe(`${name} reads every commit the rem
     expect(r.git('for-each-ref')).toBe(before);
   });
 
+  test('a commit another remote already has still refuses, and says to update the fork rather than rewrite it', () => {
+    const r = repo();
+    const upstream = path.join(r.root, 'upstream.git');
+    r.git('clone', '-q', '--bare', r.origin, upstream);
+    r.git('remote', 'add', 'upstream', upstream);
+    const theirs = r.commit({ 'k.env': `T=${KEY}\n` });
+    r.commit({ 'k.env': 'T=\n' });
+    r.git('push', '-q', 'upstream', 'feat:main');
+    r.git('fetch', '-q', 'upstream');
+    r.commit({ mine: 'clean\n' });
+    const found = check(r);
+    expectRefusal(found, theirs, 'k.env');
+    expect(found.text).toContain(`${theirs.slice(0, 12)} is already on upstream/main`);
+    expect(found.text).toContain('Sync fork');
+    r.git('push', '-q', r.origin, 'upstream/main:main');
+    expect(check(r)).toMatchObject({ refused: false });
+    const mine = r.commit({ 'k.env': `T=${KEY}\n` });
+    const own = check(r);
+    expectRefusal(own, mine, 'k.env');
+    expect(own.text).not.toContain('is already on');
+  });
+
   test('a merged file git calls binary refuses when its name is not UTF-8, because its lines can\'t be asked for', () => {
     const r = repo();
     r.commit({ 'b.ts': 'b\n' });
@@ -255,6 +277,20 @@ describe('the pre-push hook', () => {
     fs.renameSync(r.origin, `${r.origin}.moved`);
     expectRefusal(r.hook(start), bad, 'k.env');
     expect(r.hook(bad)).toMatchObject({ refused: false });
+  });
+
+  test('a destination that can\'t be asked is named as the reason before anyone rewrites a commit it has', () => {
+    const r = repo();
+    r.commit({ 'k.env': `T=${KEY}\n` });
+    r.commit({ 'k.env': 'T=\n' });
+    r.git('push', '-q', 'origin', 'feat:main');
+    r.git('fetch', '-q', 'origin');
+    expect(r.hook()).toMatchObject({ refused: false });
+    fs.renameSync(r.origin, `${r.origin}.moved`);
+    const found = r.hook();
+    expect(found).toMatchObject({ refused: true });
+    expect(found.text).toContain("couldn't be asked which commits it already has");
+    expect(found.text).toContain("Don't rewrite those");
   });
 
   test('the committed allowlist covers a benign value in an older commit too', () => {

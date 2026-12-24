@@ -322,6 +322,7 @@ function commitsToPublish(localSha: string, remoteSha: string): string[] {
   if (target.kind === "unknown") return commitsBeyond(localSha, [...own, ...remotesExclusionArgs()], GIT_RUN);
   const url = process.argv[3];
   const found = url ? unpublishedCommits(localSha, { url, known: own, ...(target.kind === "remote" ? { remote: target.name } : {}) }, GIT_RUN, askDestination) : null;
+  targetNotAsked ||= !found;
   if (!found) return commitsBeyond(localSha, own, GIT_RUN);
   unfetchedBranches ||= found.unfetched;
   return found.commits;
@@ -329,6 +330,8 @@ function commitsToPublish(localSha: string, remoteSha: string): string[] {
 
 /** True once the push target reported a branch at a commit this clone has not fetched: that branch may already hold a commit the history scan names. */
 let unfetchedBranches = false;
+/** True once the push target couldn't be asked, so a commit it already has may have been read as new. */
+let targetNotAsked = false;
 const historyRead = new Set<string>();
 /**
  * The lines each commit this ref publishes adds. The net diff can't show a key
@@ -1042,12 +1045,14 @@ function main() {
 
   if (holding.size > 0) {
     const covered = new Set<string>();
+    const target = pushTarget();
     for (const { localSha, commits } of [...pushedCommits].sort((a, b) => b.commits.length - a.commits.length)) {
       const held = commits.filter((c) => holding.has(c));
       if (held.every((c) => covered.has(c))) continue;
       for (const c of held) covered.add(c);
-      process.stderr.write(`\n${takeOutOfCommits(localSha, held, GIT_RUN)}\n`);
+      process.stderr.write(`\n${takeOutOfCommits(localSha, held, GIT_RUN, target.kind === "remote" ? target.name : undefined)}\n`);
     }
+    if (targetNotAsked) process.stderr.write("The remote couldn't be asked which commits it already has, so commits it has may be named here. Don't rewrite those: make `git ls-remote` read this remote without a question (save its password or token, or `ssh-add` the SSH key), then push again.\n");
     if (unfetchedBranches) process.stderr.write("The remote has a branch this repository has not fetched. If it may already hold one of these commits, run `git fetch` and push again first.\n");
   }
 

@@ -121,9 +121,10 @@ function readAdded(flags: string[], commits: readonly string[], paths: string[],
 
 /**
  * How to take a key out of `commits` (newest first, as commitsBeyond lists them), all of them reachable from `tip`. A commit that
- * deletes the key leaves it in the ones before it, so the commits themselves have to be made again.
+ * deletes the key leaves it in the ones before it, so the commits themselves have to be made again. A commit another remote than
+ * `remote`, the one pushed to, had at the last fetch is somebody else's to rewrite (a fork that is behind the project it came from).
  */
-export function takeOutOfCommits(tip: string, commits: readonly string[], run: DiffRun): string {
+export function takeOutOfCommits(tip: string, commits: readonly string[], run: DiffRun, remote?: string): string {
   const named = commits.slice(0, 10).map(c => c.slice(0, 12)).join(', ') + (commits.length > 10 ? ` and ${commits.length - 10} more` : '');
   const oldest = commits.at(-1)!;
   const from = oldest.slice(0, 12);
@@ -132,5 +133,13 @@ export function takeOutOfCommits(tip: string, commits: readonly string[], run: D
   const how = oldest === tip ? 'delete it from the file, then run `git commit -a --amend`'
     : !parents || merges ? `run \`git rebase -i --rebase-merges ${parents ? `${from}^` : '--root'}\`, mark each of those commits "edit" (for a merge, add a "break" line after it), and delete it when git stops there`
       : `delete it from the files and \`git add\` them, run \`git reset --soft ${from}^\`, then commit again (one commit replaces ${from} and those after it); to keep separate commits, run \`git rebase -i ${from}^\` and mark each of those commits "edit"`;
-  return `Take the key out of every commit that holds it (${named}). A new commit that deletes it is not enough, because the older commit still gets published. To do that, ${how}.`;
+  return `Take the key out of every commit that holds it (${named}). A new commit that deletes it is not enough, because the older commit still gets published. To do that, ${how}.${remote ? alreadyElsewhere(commits, remote, run) : ''}`;
+}
+
+function alreadyElsewhere(commits: readonly string[], remote: string, run: DiffRun): string {
+  for (const commit of new Set([commits.at(-1)!, ...commits.slice(0, 10)])) {
+    const on = outLines(['for-each-ref', '--format=%(refname:strip=2)', `--contains=${commit}`, 'refs/remotes/'], run).find(ref => !ref.startsWith(`${remote}/`) && !ref.endsWith('/HEAD'));
+    if (on) return ` But ${commit.slice(0, 12)} is already on ${on}. If that branch is public, don't rewrite the commit: bring ${remote}'s copy of the branch up to date first (for a fork, "Sync fork" on GitHub).`;
+  }
+  return '';
 }

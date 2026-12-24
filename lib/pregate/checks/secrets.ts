@@ -388,7 +388,7 @@ export function firstPushFindings(repoRoot: string, head: string, branch: string
   const seen = new Set(each.found.map(sameLine));
   const found = [...each.found, ...whole.found.filter(f => !seen.has(sameLine(f)))];
   const holding = commitsBeyond(head, [], gitRun(scope)).filter(c => found.some(f => f.commit === c));
-  return { found: found.map(place), fix: holding.length ? takeOutOfCommits(head, holding, gitRun(scope)) : '' };
+  return { found: found.map(place), fix: holding.length ? takeOutOfCommits(head, holding, gitRun(scope), 'origin') : '' };
 }
 
 function run(ctx: PregateContext): CheckResult {
@@ -446,7 +446,7 @@ function run(ctx: PregateContext): CheckResult {
     const scanned = `${parts.length} file${parts.length === 1 ? '' : 's'}${binary ? ` (${binary} binary)` : ''}`;
     const lineCount = parts.reduce((n, p) => n + (p.keep?.length ?? (p.texts[0] ?? '').split('\n').length), 0);
     const repin = applied.stale.length ? `a pinned file's pin did not apply (the allowlist[…] pin lines): if its new bytes are intended, run gstack-pregate pin ${displayPath(applied.stale[0]!.finding.file)} --source "<upstream repository@commit and the command that built it>" --reason "<why its findings are benign>", land that entry on ${ctx.base} in its own PR first (it reads its policy from ${ctx.base}), then rerun; for an inert pin, fix the reason its line names first (docs/pregate.md#allowlist-pins). Otherwise ` : '';
-    const fail = (lines: string[], detail: string): CheckResult => ({ ...base, status: 'fail', cause: 'diff', lines: [...lines, ...allowLines], code: 'PREGATE_SECRETS', detail: `${detail}${allowNote}`, fix: `${repin}${holding.length ? takeOutOfCommits(tip, holding, gitRun(ctx)) : `${repin ? 'r' : 'R'}otate and remove the credential from the added lines (history included).`} Secrets cannot be downgraded (a benign finding is allowlisted by id, path and pattern in the policy, never env.value)` });
+    const fail = (lines: string[], detail: string): CheckResult => ({ ...base, status: 'fail', cause: 'diff', lines: [...lines, ...allowLines], code: 'PREGATE_SECRETS', detail: `${detail}${allowNote}`, fix: `${repin}${holding.length ? takeOutOfCommits(tip, holding, gitRun(ctx), 'origin') : `${repin ? 'r' : 'R'}otate and remove the credential from the added lines (history included).`} Secrets cannot be downgraded (a benign finding is allowlisted by id, path and pattern in the policy, never env.value)` });
     const notScanned = parts.filter(p => p.unscanned).map(p => `file not scanned: ${displayPath(p.file)} (${p.unscanned})`);
     for (const line of history.unsplit) unsplit.add(line);
     if (unsplit.size) return { ...base, status: 'fail', cause: 'diff', lines: [...[...unsplit].map(l => `line not scanned within 16 MiB: ${l}`), ...[...blocking, ...removed, ...advisory].map(render), ...allowLines], code: 'PREGATE_SECRETS', detail: `${unsplit.size} added line(s) cannot be scanned within gstack-redact's 16 MiB limit; a line is never cut for scanning, so it never passes${allowNote}`, fix: 'break the long lines into shorter ones (one record per line) or keep the file out of the branch; the secrets scan reads each line whole, beside 64K characters of the text before it, in parts of at most 16 MiB' };
