@@ -337,6 +337,10 @@ My advice: leave it stopped. If you want it to go on anyway, tell the Captain.`)
 describe('the pages around it', () => {
   const PAGES = ['captain/SKILL.md', 'crew/docs/captain.md', 'crew/docs/recommended-harness.md', 'crew/README.md', 'capy/README.md', 'capy/skill/gstack/SKILL.md', 'capy/skill/gstack/captain.md', 'capy/skill/gstack/lane-card.md', 'capy/skill/gstack/factory.md', 'docs/skills.md', 'docs/unattended.md', 'docs/ship-policy.md', 'README.md'];
 
+  test('the token and age flags the money check replaces are gone', () => {
+    for (const f of ['bin/gstack-runaway', 'lib/runaway.ts']) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(false);
+  });
+
   test('none still says a worker never merges, or asks for a READY form', () => {
     for (const f of PAGES) {
       expect(flat(f), f).not.toMatch(/lanes? never merges?\b(?! main)|lanes own their PRs and never merge|the controller merges|threads never merge on their own|merging is the controller's act|wake captains for `?READY|READY contract/i);
