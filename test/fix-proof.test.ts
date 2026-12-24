@@ -78,7 +78,7 @@ describe('a finding closed by its test', () => {
     f.put('test/rows.test.ts', spec('failed rows are kept', 'expect(count).toBe(2);', "import { count } from '../count';"));
     f.commit('a test of code the old commit does not have');
     expect(why(f.prove({ test: 'test/rows.test.ts::failed rows are kept' }))).toContain('is no failing test');
-    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "const here = process.cwd().endsWith('before') ? test : test.skip;\nhere('keeps"));
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "test.skipIf(!process.cwd().endsWith('before'))('keeps"));
     f.commit('a test that skips itself');
     expect(why(f.prove())).toContain('is skipped');
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "if (process.cwd().endsWith('before'))\n  test('keeps") + "test('another', () => {});\n");
@@ -106,7 +106,12 @@ describe('a finding closed by its test', () => {
     fs.rmSync(path.join(f.repo.work, 'check.js'));
     const prints = (...lines: string[]) => ['sh', '-c', `printf '${lines.map(l => `${l}\\n`).join('')}'; exit 1`];
     expect(why(f.prove({ command: prints('not ok 1 - keeps every row', '  failureType: hookFailed', '  code: ERR_ASSERTION') }))).toContain('in its setup');
-    expect(why(f.prove({ command: prints('not ok 1 - keeps every row', '  Error: no rows', '  at test/assert/rows.js:3') }))).toContain('no check in it did');
+    const FAILS = 'not ok 1 - keeps every row';
+    for (const check of ["  code: 'ERR_ASSERTION'", '  AssertionError [ERR_ASSERTION]: 0 == 1', 'error: expect(received).toEqual(expected)', 'E       assert 0 == 1', 'k_test.go:3: got 0, want 1', 'assertion `left == right` failed', 'Expected: 1'])
+      expect([check, why(f.prove({ command: prints(FAILS, check) }))]).toEqual([check, expect.stringContaining('still open')]);
+    for (const crash of [['  Error: no rows', '  at test/assert/rows.js:3'], ["  error: 'rows.assertRows is not a function'", "  name: 'TypeError'"], ['>       assert rows.tally() == 1', "E       AttributeError: no attribute 'tally'"],
+      ['Failure/Error: expect(rows.tally).to eq(1)', 'NoMethodError: undefined method'], ['panic: assignment to entry in nil map', 'rows_test.go:5 +0x232'], ['index out of bounds: the len is 0'], ['AssertionError: 0 == 1', 'TypeError: rows.close is not a function']])
+      expect([crash, why(f.prove({ command: prints(FAILS, ...crash) }))]).toEqual([crash, expect.stringContaining('no check in it did')]);
     f.put('test/fixtures/rows.json', '[1]');
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(existsSync(new URL("./fixtures/rows.json", import.meta.url))).toBe(true);', "import { existsSync } from 'node:fs';"));
     f.commit('a test that only needs its new fixture');
@@ -127,7 +132,14 @@ describe('a finding closed by its test', () => {
     expect(why(f.prove())).toContain('is no failing test');
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);') + "test('keeps every row', () => {});\n");
     f.commit('one name, two results');
-    expect(why(f.prove())).toContain('fails and passes');
+    expect(why(f.prove())).toContain('more than once');
+    expect(why(f.prove({ test: 'test/rows.test.ts::keeps', command: RUN }))).toContain('has no test');
+    f.put('test/rows.test.ts', spec('empty', "expect(['empty'].map(name => name.length)).toEqual([5]);"));
+    f.commit('a test whose input is its name');
+    expect(why(f.prove({ test: 'test/rows.test.ts::empty' }))).toContain('more than once');
+    f.put('test/rows.test.ts', "import { expect, test } from 'bun:test';\ntest.each([\n  'empty',\n])('%s', name => { expect(name.length).toBe(5); });\n");
+    f.commit('a test named by its input');
+    expect(why(f.prove({ test: 'test/rows.test.ts::empty' }))).toContain('has no test');
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([2, 1]);'));
     f.commit('a test that still fails');
     expect(why(f.prove())).toContain('still open');
@@ -171,9 +183,16 @@ describe('a finding closed by its test', () => {
     expect([close('p1/red-team#1').err, closed()]).toEqual(['', [LOSS, 'rows.ts:9:logic']]);
     fs.writeFileSync(record, approvals);
     listed(one!, two!);
-    expect(close('rows.ts:9:logic').err).toContain('--finding p1/red-team#1 and p1/red-team#2');
-    expect([close('p1/red-team#1').err, closed()]).toEqual(['', ['p1/red-team#1', LOSS]]);
-    expect([close('p1/red-team#2').err, closed()]).toEqual(['', ['p1/red-team#1', 'p1/red-team#2', LOSS, 'rows.ts:9:logic']]);
+    fs.appendFileSync(log, JSON.stringify({ skill: 'adversarial-review', findings: [{ ledger_id: 'p1/outside-voice#1', path: 'rows.ts', line: 9, category: 'logic', severity: 'CRITICAL', action: 'open' }] }) + '\n');
+    const every = 'p1/red-team#1,p1/red-team#2,p1/outside-voice#1';
+    for (const some of ['rows.ts:9:logic', 'p1/red-team#1', 'p1/red-team#1,p1/red-team#2']) expect(close(some).err).toContain(`--finding ${every}`);
+    expect(closed()).toEqual([LOSS]);
+    expect([close(every).err, closed()]).toEqual(['', ['p1/outside-voice#1', LOSS, 'rows.ts:9:logic']]);
+    expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toContain(every.split(',').join(', '));
+    fs.writeFileSync(record, approvals);
+    listed(one!, { ...one, fingerprint: 'other.ts:2:security' });
+    expect(close('p1/red-team#1').err).toContain('--finding rows.ts:9:logic or other.ts:2:security');
+    expect([close('other.ts:2:security').err, closed()]).toEqual(['', ['other.ts:2:security', LOSS]]);
     fs.writeFileSync(record, approvals);
     const kept = path.join(f.repo.home, 'kept.jsonl');
     fs.writeFileSync(kept, JSON.stringify({ ...one, path: 'rows.ts', line: 9 }) + '\n');

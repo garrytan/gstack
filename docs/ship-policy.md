@@ -2166,10 +2166,12 @@ fail there under its own name, and it has to be the only one that fails, because
 check in it failed. Then gstack runs it on the current commit, where it has to pass
 and be printed as passed. In both runs the test has a temporary name (yours with
 `_gstack` after it, also in your command), so a test of the same name in another
-file can't stand in for it.
+file can't stand in for it. The name may stand only once in the test's file, since
+elsewhere it could be the test's input.
+
 It then records the finding as closed, and the pull request lists it as a
-`Ruled note:` line that names the test and both commits. If the test can't run on the old commit, that isn't a failure, and the
-command says what is missing ([FIX_NOT_PROVEN](../crew/docs/troubleshooting.md#fix-not-proven)).
+`Ruled note:` line that names the test and both commits. If the test can't run on
+the old commit, that isn't a failure, and the command says what is missing ([FIX_NOT_PROVEN](../crew/docs/troubleshooting.md#fix-not-proven)).
 
 The finding opens again when that test's file changes, since a changed test may no
 longer run, or when a later review raises it, also on another line of the same file.
@@ -2181,8 +2183,10 @@ The line in the pull request is there so a reader can.
 It works for any finding the refusal prints an ID for, also in a record an earlier
 gstack wrote. An old review log row that only says how many serious findings there
 were counts as one finding with an ID such as `codex-review@3c96a65a3450-c336064c`, and one
-answer closes the whole row, so name a test that covers all of it. When one review
-lists several open findings with the same fingerprint, run the command for each ID. A count with no ID,
+answer closes the whole row, so name a test that covers all of it. When several open
+findings have the same fingerprint, or the same place and category, one proof closes
+them all, so the test has to cover each. The command lists their IDs and wants every
+one named, with commas between. A count with no ID,
 such as one only the pull request's own run history holds, still needs a finished review.
 A gate finding needs its [gate disposition](#gate-dispositions).
 

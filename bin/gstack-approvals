@@ -197,17 +197,16 @@ async function main(argv: string[]): Promise<number> {
       if (!finding || /\s/.test(finding) || finding.startsWith('edit:') || !flags['--before'] || !flags['--test']) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: "fixed needs --finding <the finding's fingerprint, no spaces>, --before <an earlier commit that still has the bug>, --test '<test file>::<test name>' and, after --, the command that runs that test" });
       const checked = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', timeout: 10_000 });
       if (checked.status !== 0 || checked.stdout.trim() !== loc.branch) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: `fixed tests the checked-out commit, so check out ${loc.branch} first` });
-      const { print, rest } = provenAs(loc, finding), byId = rest.length > 0 && finding !== print;
-      if (rest.length && !byId) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: `${rest.length} findings of one review go by ${finding}; run fixed once for each, with --finding ${rest.join(' and ')}` });
+      const { prints, closes, missing, unclear } = provenAs(loc, finding);
+      if (unclear.length) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: `different findings have the ID ${finding}; run fixed for one of them, with --finding ${unclear.join(' or ')}` });
+      if (missing.length) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: `a proof closes every open finding that goes by the same fingerprint or place, so name a test that covers them all, with --finding ${closes.join(',')}` });
       const { proveFix } = await import('../lib/fix-proof'), logged = reviewLogLines(loc).length;
       const res = proveFix(process.cwd(), { before: flags['--before'], test: flags['--test'], command });
       if (!res.ok) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: res.why });
       const { proof } = res, short = proof.before.slice(0, 12);
-      const row = (named: string) => buildRow({ ...ruledNoteRow(named, proof.head, `fixed: "${proof.name}" in ${proof.file} fails at ${short} and passes here`), words: `At ${short}: ${res.failure}`, by: BY_TEST, source: proofSource(proof.file, proof.name, logged) }, loc.branch);
-      const isProven = (id: string) => rulingsAt(loc).some(n => n.finding === id && n.proof && rulingHolds(process.cwd(), n, proof.head));
       rows = [];
-      for (const named of byId ? [finding, ...(rest.every(isProven) ? [print] : [])] : [print]) {
-        const built = row(named);
+      for (const print of prints) {
+        const built = buildRow({ ...ruledNoteRow(print, proof.head, `fixed: "${proof.name}" in ${proof.file} fails at ${short} and passes here${closes.length > 1 ? ` (${closes.join(', ')})` : ''}`), words: `At ${short}: ${res.failure}`, by: BY_TEST, source: proofSource(proof.file, proof.name, logged) }, loc.branch);
         if ('code' in built) return fail(cmd, built);
         rows.push(built);
       }

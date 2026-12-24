@@ -17,7 +17,7 @@ export interface FixProof { before: string; head: string; file: string; name: st
 export type FixProofResult = { ok: true; proof: FixProof; failure: string } | { ok: false; why: string };
 
 const TIMEOUT_MS = 15 * 60_000;
-const FAILED = /\bfail(?:ed|ure)?\b|\bnot ok\b|^rspec |[✗✘×✕●]/i;
+const FAILED = /\bfail(?:ed|ure)?\b|\bnot ok\b|^rspec |[✗✘✖×✕●]/i;
 /** A line that names a test and is no failure of it: a pass, a filter that matched nothing, or the command itself. */
 const NO_FAILURE = /^(?:\(pass\)|[✓√]|ok\b|PASS\b|--- PASS|[$>] )|\bmatched 0\b|\bno tests? /i;
 /** How a runner prints a named test that passed. */
@@ -25,16 +25,16 @@ const PASSED = /^\(pass\)|[✓✔√]|\bPASS(?:ED)?\b|\bok\b/i;
 /** Variables that make a runner leave its passing tests out of the output. */
 const QUIET = ['CLAUDECODE', 'AGENT', 'REPL_ID'];
 const SKIPPED = /^\((?:skip|todo)\)|^[○↓] |\bSKIP(?:PED)?\b|\bskipped\b|\.\.\. ignored\b|# (?:skip|todo)\b/i;
-/** What a runner prints when a check in a test failed, and when its setup did, or nothing ran it. A line of source it quotes says neither. */
-const CHECK_FAILED = /assert|ComparisonFailure|^(?:error: )?expect\(|^expected\b|^Failure\/Error: .*expect|_test\.go:\d+: /i;
+/** What runners print for a check that failed, at the start of its own line: no line of source they quote, and no path, reads like it. */
+const CHECK_FAILED = /^(?:error: |E +|\[?ERROR\]? +|thrown: ")?(?:[\w.$]*(?:AssertionError|AssertionFailedError|ComparisonFailure)\b|expect\(\S*\)\.|assertion\b.* failed\b)|^E +(?:assert\b|Failed: )|^expected(?:: | .* (?:to|but)\b)|^(?:code|name): '?(?:ERR_ASSERTION|AssertionError)\b|^\S+_test\.go:\d+: |^thread .* panicked at .*assertion\b.* failed\b/i;
+/** Any other error: the test stopped before a check could fail, most often because the old code lacks what it calls. */
+const STOPPED = /^(?:error: |E +|Uncaught +|\[?ERROR\]? +|(?:error|name): '|\[)?(?:[\w.$]*(?:Type|Reference|Syntax|Range|Name|Attribute|Import|ModuleNotFound|Key|Index|Value|FileNotFound|NoMethod|Argument|Load|Unbound\w*|Runtime|Zero\w+|OS|IO|Linkage|NoSuchMethod)(?:Error|Exception)\b(?! was)|panic: |runtime error: )|is not a function\b|Cannot find (?:module|package)\b|\bundefined: /;
 const SETUP_FAILED = /hookFailed|cancelledByParent|testAborted|testTimeoutFailure|["“](?:before|after) (?:each|all)["”] hook|\bERROR at (?:setup|teardown) of\b/i;
-/** A file's path, which can hold the word a failed check is known by. */
-const PATHS = /[^\s('"]*[\\/][^\s)'"]*|[^\s('"]+\.\w+:\d+/g;
 /** How runners total the tests that failed. */
 const TOTAL_FAILED = [/(?:^|[^\w.])(\d+)\s+fail(?:ed|ing|ures?|s)?\b/gi, /\bfail(?:ed|ures?|s)?:?\s+(\d+)\b/gi];
 /** A result line of a failed test, by the marks a test file's own line doesn't use. */
-const FAILED_TEST = /^(?:\(fail\)|not ok\b|--- FAIL:|[✗✘×✕] )|::\S.* FAILED\b|^test .* \.\.\. FAILED$/;
-const QUOTED = /^>?\s*\d+ ?\|/;
+const FAILED_TEST = /^(?:\(fail\)|not ok\b|--- FAIL:|[✗✘✖×✕] )|::\S.* FAILED\b|^test .* \.\.\. FAILED$/;
+const QUOTED = /^>?\s*\d+ ?\||^> /;
 /** Dependencies a checkout of its own does not have. */
 const DEPENDENCIES = ['node_modules', 'vendor', '.venv', 'venv'];
 
@@ -69,7 +69,7 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
   // renamed there: only a result under that new name is this test's.
   const own = name.split(NESTED).at(-1)!, mark = `${own}_gstack`, shown = name.slice(0, name.length - own.length) + mark;
   const marked = markTest(git(root, ['cat-file', 'blob', `${head}:${file}`]) ?? '', name, mark);
-  if (!marked) return no(`${file} has no test "${name}" that runs; give the name as it stands in that file`);
+  if (!marked) return no(`${file} has no test "${name}" that runs, or holds that name more than once; give the name as it stands in that file, and let it stand there only once`);
   const command = o.command.map(arg => arg.split(file).map(part => part.replaceAll(own, () => mark)).join(file)), plain = (l: string) => l.replaceAll(mark, () => own);
   const changed = (filter: string) => git(root, ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', `--diff-filter=${filter}`, before, head])?.split('\n').filter(f => f && (isTestCode(f) || matchesAny(CARRY_TEST_GLOBS, f) || /(?:^|\/)(?:tests?|spec|fixtures|__fixtures__|testdata)\//.test(f)));
   const added = changed('AMT'), gone = changed('D');
@@ -105,7 +105,8 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
     const totals = said.flatMap(l => TOTAL_FAILED.flatMap(re => [...l.replace(shown, '').matchAll(re)].map(m => Number(m[1]))));
     const beside = said.find(l => FAILED_TEST.test(l) && !isAbout(l, shown) && !(/^--- FAIL: (\S+)/.exec(l)?.[1] && shown.startsWith(`${/^--- FAIL: (\S+)/.exec(l)![1]}/`)));
     if (Math.max(0, ...totals) > 1 || (!totals.length && beside)) return no(`other tests fail at ${before.slice(0, 12)} too, so nobody can tell which check failed in "${name}"; run only that test, with your runner's option for a name`);
-    if (!said.some(l => CHECK_FAILED.test(l.replace(shown, '').replace(PATHS, ' ')))) return no(`"${name}" failed at ${before.slice(0, 12)} and no check in it did, so its setup or missing code may have stopped it (last line: ${last(old.lines)}). Write the test so that a check fails on the bug, or have someone else confirm the fix`);
+    const stopped = said.find(l => STOPPED.test(l.replace(shown, '')));
+    if (stopped || !said.some(l => CHECK_FAILED.test(l))) return no(`"${name}" failed at ${before.slice(0, 12)} and no check in it did, so its setup or missing code may have stopped it (${stopped ? `it says: ${plain(stopped).slice(0, 300)}` : `last line: ${last(old.lines)}`}). Write the test so that a check fails on the bug, or have someone else confirm the fix`);
     const now = run('now', head, []);
     if (typeof now === 'string') return no(now);
     if (elsewhere(now)) return no(elsewhere(now)!);

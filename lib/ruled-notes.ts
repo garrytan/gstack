@@ -93,14 +93,18 @@ const proofOf = (source: readonly string[]): RuledNote['proof'] => {
 };
 /** How runners join a suite's name and a test's. */
 export const NESTED = / [>›] /;
-/** `text` with the test a runner prints as `name` declared as `mark` instead, or nothing when no line outside a comment declares it. */
+/**
+ * `text` with the test a runner prints as `name` declared as `mark` instead. Nothing when no code declares it, or when the name stands anywhere
+ * else in the code: that can be the test's input, and a renamed input tests something else.
+ */
 export function markTest(text: string, name: string, mark: string): string | undefined {
-  const spelled = name.split(NESTED).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), own = spelled.pop()!, lines = text.split('\n');
-  const isCode = (l: string) => !/^\s*(?:\/\/|#|\*)/.test(l);
-  if (!spelled.every(suite => lines.some(l => isCode(l) && new RegExp(`["'\`]${suite}["'\`]|\\b(?:class|mod|func|describe|context) ${suite}\\b`).test(l)))) return undefined;
-  const declared = new RegExp(`((?:\\(\\s*|^\\s*|\\b(?:it|test|specify|example|scenario)\\s+)(["'\`]))${own}(?=\\2)|(\\b(?:def|func|fun|fn|void)\\s+)${own}\\b`, 'g');
-  const renamed = lines.map(l => isCode(l) ? l.replace(declared, (_, call, _quote, def) => `${call ?? def}${mark}`) : l).join('\n');
-  return renamed === text ? undefined : renamed;
+  const spelled = name.split(NESTED).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), own = spelled.pop()!;
+  const code = text.split('\n').map(l => /^\s*(?:\/\/|#|\*)/.test(l) ? ' '.repeat(l.length) : l).join('\n');
+  if (!spelled.every(suite => new RegExp(`["'\`]${suite}["'\`]|\\b(?:class|mod|func|describe|context) ${suite}\\b`).test(code))) return undefined;
+  const declared = [...code.matchAll(new RegExp(`(\\b(?:it|test|specify|example|scenario|Run)(?:\\.\\w+)*(?:\\(.*\\))?(?:\\s*\\(\\s*| +)(["'\`]))${own}\\2|(\\b(?:def|func|fun|fn|function|void)\\s+)${own}\\b`, 'g'))];
+  const at = declared[0], start = at && at.index + (at[1] ?? at[3])!.length, length = name.split(NESTED).at(-1)!.length;
+  const uses = [...code.matchAll(new RegExp(at?.[3] ? `\\b${own}\\b` : `(["'\`])${own}\\1`, 'g'))];
+  return start === undefined || declared.length > 1 || uses.length > 1 ? undefined : text.slice(0, start) + mark + text.slice(start + length);
 }
 /**
  * Whether a ruling still speaks for `head`. A person's does. A test's does while its file is unchanged, since CI runs that test there. Nobody
@@ -177,16 +181,28 @@ function branchRows(loc: StoreLocation, env: Env, cwd: string): LoggedReview[] {
   });
 }
 
+/** What says two findings are the same one: their fingerprint, or their place in the code and category. */
+const sameAs = (f: Record<string, any>) => [f.fingerprint, findingId({ ...f, fingerprint: undefined, id: undefined, ledger_id: undefined })].filter((n): n is string => typeof n === 'string' && !!n.trim()).map(n => n.trim());
+/** Every name a check may know a finding by. */
+const namesOf = (f: Record<string, any>) => [...sameAs(f), ...[f.id, f.ledger_id].filter(id => typeof id === 'string' && id.trim()).map(id => id.trim())];
 /**
- * The names a proof of `finding` goes by. A refusal can print a finding's ledger ID where other checks know only its fingerprint, so it is
- * saved under that. When one review lists several open findings with that fingerprint, each needs its own proof: `rest` holds the others' IDs.
+ * What a proof of `asked` (one name, or several after commas) closes: every open finding with the fingerprint or place of one it asks for, and
+ * the `prints` other checks know those by. Each has to be asked for (`missing` holds the others), since one test then covers them all. An ID two
+ * different findings have names neither: `unclear` holds their fingerprints.
  */
-export function provenAs(loc: StoreLocation, finding: string, env: Env = process.env, cwd = process.cwd()): { print: string; rest: string[] } {
-  const idOf = (f: Record<string, unknown>) => String(f.ledger_id ?? f.id ?? '');
-  const reviews = branchRows(loc, env, cwd).map(r => r.findings), named = reviews.flat().filter(f => idOf(f) === finding).map(findingId).filter(Boolean);
-  const print = new Set(named).size === 1 ? named[0]! : finding;
-  const rest = reviews.flatMap(findings => { const ids = [...new Set(findings.filter(f => findingId(f) === print && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen).map(idOf))]; return ids.length > 1 ? ids.filter(id => id !== finding) : []; });
-  return { print, rest: [...new Set(rest)] };
+export function provenAs(loc: StoreLocation, asked: string, env: Env = process.env, cwd = process.cwd()): { prints: string[]; closes: string[]; missing: string[]; unclear: string[] } {
+  const all = branchRows(loc, env, cwd).flatMap(r => r.findings), has = (names: string[], n: string) => fingerprintAliases(n).some(a => names.includes(a));
+  const named = all.some(f => has(namesOf(f), asked)) ? [asked] : asked.split(',').filter(Boolean), group = new Set<Record<string, any>>(), unclear: string[] = [];
+  for (const n of named) {
+    const same = all.filter(f => has(sameAs(f), n)), byId = same.length ? [] : all.filter(f => namesOf(f).includes(n)), prints = [...new Set(byId.map(f => sameAs(f)[0] ?? findingId(f)))];
+    if (prints.length > 1) unclear.push(...prints);
+    for (const f of [...same, ...byId]) group.add(f);
+  }
+  for (const f of group) for (const g of all) if (!group.has(g) && sameAs(g).some(n => has(sameAs(f), n))) group.add(g);
+  const idOf = (f: Record<string, any>) => String(f.ledger_id ?? f.id ?? findingId(f)), open = [...group].filter(f => findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen);
+  const closes = [...new Set(open.map(idOf))], one = closes.length === 1 && open.some(f => named.some(n => has(namesOf(f), n)));
+  const prints = [...(open.length ? open : group)].map(findingId).filter(Boolean);
+  return { prints: [...new Set(prints.length ? prints : named)], closes, missing: one ? [] : closes.filter(id => !named.includes(id)), unclear };
 }
 
 /** A finding's file and category, whatever line it is on by now. */
@@ -202,7 +218,7 @@ export function rulingsAt(loc: StoreLocation, env: Env = process.env, cwd = proc
   const raised = (n: RuledNote) => {
     const keys = fingerprintAliases(n.finding).map(placeKey);
     return rows.some(r => (r.line >= (n.proof?.logged ?? Infinity) || r.at > Date.parse(n.at) || (Number.isNaN(r.at) && n.proof?.logged === undefined)) && (r.failed || r.findings.some(f =>
-      [f.fingerprint, f.id, f.ledger_id, findingId({ ...f, fingerprint: undefined, id: undefined, ledger_id: undefined })].some(id => typeof id === 'string' && keys.includes(placeKey(id.trim()))) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
+      namesOf(f).some(id => keys.includes(placeKey(id))) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
   };
   return notes.filter(n => !n.proof || !raised(n));
 }

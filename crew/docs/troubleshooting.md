@@ -90,11 +90,14 @@ Exit 3. Nothing was written.
   that it runs there. If no test can, ask someone other than the author to read
   the fix, or ask the owner to rule on it with `gstack-approvals rule`.
 - *No check in it failed, or its setup did.* The test stopped before it got to the
-  bug. Write it so that a check, such as `expect` or `assert`, fails on the bug.
+  bug, for example because it calls what the old code doesn't have. Write it so that
+  a check, such as `expect` or `assert`, fails on the bug.
 - *Another file has a test of that name, or other tests fail too.* Run only the test
   you name, with your runner's option for a name.
-- *Several findings go by the fingerprint you gave.* Run `fixed` once for each ID the
-  line lists.
+- *The file has no such test, or holds the name more than once.* Declare the test with
+  its name written out, and use that name nowhere else in the file.
+- *A proof closes every open finding with the same fingerprint or place.* Read each
+  finding the line lists. If one test covers them all, pass the list to `--finding`.
 - *The test fails or is skipped on the current commit.* The fix isn't done.
 
 What the command counts as proof, and how long it lasts, is in
