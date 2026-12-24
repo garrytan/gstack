@@ -86,6 +86,7 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
     "cat notes.md | grep 'rm -rf ~' | wc -l",
     `cd docs && grep -c 'rm -rf ~' docs/"$B" ./* -- "$HOME/a.md" \${B} * 2>&1 || echo none`,
     "rg -g '*.md' 'rm -rf ~' src/*.md './'*",
+    "git log --format='%h [%an] {%s}' HEAD^ -- docs | grep 'terraform destroy'",
     "grep 'rm -rf ~' a.md; grep 'mkfs.ext4 /dev/sda' b.md\ngit log --oneline | grep 'terraform destroy'",
   ])('runs: %s', (command) => {
     expect(decision(command)).toBe('allow');
@@ -161,9 +162,12 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
     ["rg --regexp 'rm -rf ~' --regexp * .", 'deny'],
     ["grep 'rm -rf ~' notes.md | git diff --no-index --output=run.sh - /dev/null", 'deny'],
     ["grep 'rm -rf ~' notes.md; git show $OPTS", 'deny'],
-    ...['--{output=o,stat}', '--o{utput=o,}', '-{-output=o,p}', '--o*', '--?utput=o', '--[o]utput=o', '"--$OPT"'].map(word => [`grep 'rm -rf ~' notes.md | git diff --no-index ${word} - /dev/null`, 'deny']),
+    ...['--{output=o,stat}', '--o{utput=o,}', '-{-output=o,p}', '--o*', '--?utput=o', '--[o]utput=o', '"--$OPT"', '--output=o', '-S -- --output=o'].map(word => [`grep 'rm -rf ~' notes.md | git diff --no-index ${word} - /dev/null`, 'deny']),
     ["git grep 'rm -rf ~' *", 'deny'],
     ["git -C * grep 'rm -rf ~'", 'deny'],
+    ["git -C x* grep 'rm -rf ~'", 'deny'],
+    ["git -C x{,y} grep 'rm -rf ~'", 'deny'],
+    ["rg -g x* 'rm -rf ~' .", 'deny'],
     ["grep 'rm -rf ~' *", 'deny'],
     // A pattern that is not one plain quoted string.
     ['grep "rm -rf $HOME" notes.md', 'deny'],

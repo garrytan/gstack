@@ -22,9 +22,10 @@
 #     -O, ag --pager) is not listed.
 #   - No word can turn into an option when the shell expands it: a file can be
 #     named --pre=sh, and * passes it on. So before a --, no word of a search
-#     or of git starts with an unquoted * ? [ { ^ or a variable, or holds an
-#     unquoted variable. ./* and -- * are fine. This goes for grep too: some
-#     systems have ugrep under that name, whose --filter runs a command.
+#     starts with an unquoted * ? [ { ^ or a variable, or holds an unquoted
+#     variable, and an option's value is one word. ./* and -- * are fine. This
+#     goes for grep too: some systems have ugrep under that name, whose
+#     --filter runs a command. Another git command has nothing to expand.
 # The pattern must be one quoted string with no $ in "...": the first argument
 # that is not an option or its value, or the value of -e or --regexp.
 function bad() { exit 3 }
@@ -41,15 +42,20 @@ function end_word() {
   tail[nw] = (pieces == 1 && lastq && !var) ? qstart : 0
   bare[nw] = (pieces == 0 && !var)
   many[nw] = (glob || open)
-  risky[nw] = (many[nw] || (var && word ~ /^[$]/))
+  risky[nw] = (lead || open || (var && word ~ /^[$]/))
   inword = 0
 }
 function start_word() {
   if (inword) return
-  inword = 1; word = ""; var = 0; open = 0; glob = 0; start = i; pieces = 0; plain = 0; lastq = 0; qstart = 0
+  inword = 1; word = ""; var = 0; open = 0; glob = 0; lead = 0; start = i; pieces = 0; plain = 0; lastq = 0; qstart = 0
 }
 # add TEXT — unquoted text; add_quoted — the quoted string that starts at I.
-function add(t) { start_word(); if (word == "" && index("*?[{^", substr(t, 1, 1))) glob = 1; word = word t; plain = 1; lastq = 0; i += length(t) }
+function add(t) {
+  start_word()
+  if (index("*?[{", substr(t, 1, 1))) glob = 1
+  if (word == "" && (glob || t == "^")) lead = 1
+  word = word t; plain = 1; lastq = 0; i += length(t)
+}
 function add_quoted(    q, len, body, k) {
   start_word()
   q = substr(s, i, 1)
@@ -109,7 +115,7 @@ function git_command(    w) {
   if (text[w] == "grep") search(w + 1, "acEFGhHiIlLnoPqrvwWpz", "ABCm", "")
   else {
     if (!listed(text[w], " blame diff log ls-files rev-parse show status ")) bad()
-    for (w++; w <= nw && text[w] != "--"; w++) if (risky[w] || text[w] ~ /^--ou?(=|$)|^--out/ || (text[w] ~ /^-/ && (dyn[w] || text[w] ~ /[*?[{]/))) bad()
+    for (w++; w <= nw; w++) if (dyn[w] || many[w] || risky[w] || text[w] ~ /^--ou?(=|$)|^--out/) bad()
   }
 }
 # search W FLAGS NUMBERS VALUES — the arguments of a search from word W on.
