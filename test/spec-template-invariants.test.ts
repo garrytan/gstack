@@ -37,9 +37,13 @@
  *   spec-carve-shape        — skeleton STOP-reads the section; heavy body moved    [both]
  */
 import { describe, test, expect } from 'bun:test';
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { expectMentions } from './helpers/prompt-structure';
+import { generateSpecWorker } from '../scripts/resolvers/coordinator-contract';
+import type { TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -450,5 +454,41 @@ describe('/spec converse-requirement check (How to Ask Questions)', () => {
       fs.readFileSync(path.join(ROOT, 'packs', 'skill-packs.json'), 'utf-8'),
     ) as { packs: { core: { skills: string[] } } };
     expect(packs.packs.core.skills).not.toContain('spec');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('/spec --execute worker settings', () => {
+  const spawnWorker = (host: 'claude' | 'codex') => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-worker-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'spec.md'), '# the spec\n');
+      fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\necho "ARGS: $*"\ncat\n', { mode: 0o755 });
+      const start = SEC_TMPL.indexOf('CONTRACT=$(');
+      const lines = SEC_TMPL.slice(start, SEC_TMPL.indexOf('```', start))
+        .replace(/\{\{SPEC_WORKER:(\w+)\}\}/g, (_, part) => generateSpecWorker({ host } as TemplateContext, [part]))
+        .replaceAll('~/.claude/skills/gstack', ROOT);
+      const run = spawnSync('bash', ['-c', `${lines}\nwait`], {
+        encoding: 'utf-8', timeout: 30_000,
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ARCHIVE_PATH: path.join(dir, 'spec.md'), SPAWN_PATH: dir },
+      });
+      expect(run.status, run.stderr).toBe(0);
+      return run.stdout;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test('started from Claude Code, the worker runs as before', () => {
+    const out = spawnWorker('claude');
+    expect(out).toContain('ARGS: -p\n# the spec\n\n\n## Coordinator contract');
+    expect(out).not.toContain('settings');
+  });
+
+  test('started from another tool, the worker loads only the user settings and is told what that leaves out', () => {
+    const out = spawnWorker('codex');
+    expect(out).toContain('ARGS: -p --setting-sources user\n# the spec\n\n\n## Coordinator contract');
+    expect(out).toContain('read CLAUDE.md and AGENTS.md in this folder');
+    expect(out).toContain('Do not say or suggest that the work is done');
+    expect(out).toContain('~/.claude/settings.json');
   });
 });
