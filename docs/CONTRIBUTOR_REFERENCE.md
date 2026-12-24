@@ -130,7 +130,10 @@ determined leaker (a CHANGELOG line that does would fail a hostile screenshotter
   shapes (Stripe `pk_live_`, Google `AIza`, JWT, env `*_KEY=`) sit at MEDIUM.
 - **CLI:** `bin/gstack-redact` (exit 0 clean / 2 MEDIUM / 3 HIGH; `--json`,
   `--auto-redact`, `--repo-visibility`, `--from-file`). `bin/gstack-redact-prepush`
-  is the opt-in git hook. It and `gstack-ship-release push` also scan the
+  is the opt-in git hook. It reads the pushed diff and every commit the remote
+  doesn't have yet, so a key that was added and then deleted still blocks
+  (`lib/commit-additions.ts`; pregate's `secrets` check does the same). It and
+  `gstack-ship-release push` also scan the
   messages of the commits being pushed (`lib/commit-message-scan.ts`): a
   credential, HIGH or MEDIUM, refuses, and other private data warns. A named
   value without a digit (`auth: centralize logic`) warns too.
