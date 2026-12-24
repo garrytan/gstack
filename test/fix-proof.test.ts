@@ -106,7 +106,9 @@ describe('a finding closed by its test', () => {
     fs.rmSync(path.join(f.repo.work, 'check.js'));
     const prints = (...lines: string[]) => ['sh', '-c', `printf '${lines.map(l => `${l}\\n`).join('')}'; exit 1`];
     expect(why(f.prove({ command: prints('not ok 1 - keeps every row', '  failureType: hookFailed', '  code: ERR_ASSERTION') }))).toContain('in its setup');
-    expect(why(f.prove({ command: prints('✖ keeps every row (1.2ms)', 'AssertionError [ERR_ASSERTION]: 0 == 1', 'at TestHook.run (node:internal/test_runner/test:1402:25)') }))).toContain('in its setup');
+    for (const hook of ['at TestHook.run (node:internal/test_runner/test:1402:25)', 'at async TestHook.run (node:internal/test_runner/test:1409:7)', 'at async Suite.runHook (node:internal/test_runner/test:1289:9)', 'test did not finish before its parent and was cancelled', 'ℹ cancelled 1'])
+      expect([hook, why(f.prove({ command: prints('✖ keeps every row (1.2ms)', 'AssertionError [ERR_ASSERTION]: 0 == 1', hook) }))]).toEqual([hook, expect.stringContaining('in its setup')]);
+    expect(why(f.prove({ command: prints('✖ keeps every row (1.2ms)', 'AssertionError [ERR_ASSERTION]: 0 == 1', 'at async Test.run (node:internal/test_runner/test:1409:7)', 'ℹ cancelled 0') }))).toContain('still open');
     const FAILS = 'not ok 1 - keeps every row';
     for (const check of ["  code: 'ERR_ASSERTION'", '  AssertionError [ERR_ASSERTION]: 0 == 1', 'error: expect(received).toEqual(expected)', 'E       assert 0 == 1', 'k_test.go:3: got 0, want 1', 'assertion `left == right` failed', 'Expected: 1'])
       expect([check, why(f.prove({ command: prints(FAILS, check) }))]).toEqual([check, expect.stringContaining('still open')]);
@@ -194,6 +196,14 @@ describe('a finding closed by its test', () => {
     fs.writeFileSync(record, approvals);
     listed({ id: 'R1', path: 'rows.ts', line: 9, category: 'logic', severity: 'CRITICAL', action: 'open' });
     expect([close('R1').err, closed()]).toEqual(['', ['R1', LOSS, 'rows.ts:9:logic']]);
+    fs.writeFileSync(record, approvals);
+    const bare = (file: string, category: string) => ({ ledger_id: 'p1/outside-voice#1', path: file, line: 1, category, severity: 'CRITICAL', action: 'open' });
+    listed(bare('a.ts', 'logic'), bare('b.ts', 'logic'));
+    expect(close('p1/outside-voice#1').err).toContain('--finding a.ts:1:logic or b.ts:1:logic');
+    expect([close('a.ts:1:logic').err.includes('shares its ID with another finding'), closed()]).toEqual([true, [LOSS]]);
+    listed(bare('a.ts', 'security'));
+    expect([close('p1/outside-voice#1').err, closed()]).toEqual(['', ['a.ts:1:security', 'p1/outside-voice#1', LOSS]]);
+    expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out.split('\n').filter(l => /p1\/outside-voice|a\.ts/.test(l) && /keeps every row|rows\.test/.test(l))).toEqual([]);
     fs.writeFileSync(record, approvals);
     listed(one!);
     for (const later of [{ ...one, action: 'fixed' }, two]) fs.appendFileSync(log, JSON.stringify({ skill: 'review', findings: [later] }) + '\n');

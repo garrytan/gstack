@@ -170,9 +170,9 @@ export function reviewLogLines(loc: StoreLocation, env: Env = process.env): stri
 
 interface LoggedReview { line: number; at: number; failed: boolean; findings: Array<Record<string, any>> }
 /** The reviews a record's branch logged, with the findings a row keeps in a file of its own. */
-function branchRows(loc: StoreLocation, env: Env, cwd: string): LoggedReview[] {
+function branchRows(loc: StoreLocation, env: Env, cwd: string, lines = reviewLogLines(loc, env)): LoggedReview[] {
   const stateRoot = resolveStateRoot(env), branchId = createHash('sha256').update(loc.branch).digest('hex');
-  return reviewLogLines(loc, env).flatMap((l, line) => {
+  return lines.flatMap((l, line) => {
     let row: Record<string, any>;
     try { row = JSON.parse(l); } catch { return []; }
     // Two branches can share a log file, so a row of the other one is not this branch's.
@@ -190,19 +190,23 @@ const namesOf = (f: Record<string, any>) => [...sameAs(f), ...[f.id, f.ledger_id
 /**
  * What a proof of `asked` (one name, or several of one finding after commas) closes: every open finding with its fingerprint or place, and the
  * `prints` other checks know those by. Each has to be asked for (`missing` holds the others), since one test then covers them all. `apart` holds
- * the findings that names of different ones, or an ID two of them have, stand for: each needs its own proof.
+ * the findings that names of different ones, or an ID two of them have, stand for: each needs its own proof. It is empty when a check could take
+ * the proof for another finding's too. `logged` is how many lines of the review log this answer read.
  */
-export function provenAs(loc: StoreLocation, asked: string, env: Env = process.env, cwd = process.cwd()): { prints: string[]; closes: string[]; missing: string[]; apart?: string[] } {
-  const all = branchRows(loc, env, cwd).flatMap(r => r.findings), has = (names: string[], n: string) => fingerprintAliases(n).some(a => names.includes(a));
+export function provenAs(loc: StoreLocation, asked: string, env: Env = process.env, cwd = process.cwd()): { prints: string[]; closes: string[]; missing: string[]; logged: number; secure: boolean; apart?: string[] } {
+  const lines = reviewLogLines(loc, env), none = { prints: [], closes: [], missing: [], logged: lines.length, secure: false };
+  const all = branchRows(loc, env, cwd, lines).flatMap(r => r.findings), has = (names: string[], n: string) => fingerprintAliases(n).some(a => names.includes(a));
   const idOf = (f: Record<string, any>) => String(f.ledger_id ?? f.id ?? findingId(f)), isOpen = (f: Record<string, any>) => findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen;
   const named = all.some(f => has(namesOf(f), asked)) ? [asked] : asked.split(',');
   const found = named.map(n => { const same = all.filter(f => has(sameAs(f), n)); return same.length ? same : all.filter(f => namesOf(f).includes(n)); }), group = new Set(found[0]!.slice(0, 1));
   for (const f of group) for (const g of all) if (sameAs(g).some(n => has(sameAs(f), n))) group.add(g);
-  if (found.flat().some(f => !group.has(f)) || (named.length > 1 && found.some(l => !l.length))) return { prints: [], closes: [], missing: [], apart: [...new Set([...found.flat().map(f => sameAs(f)[0] ?? findingId(f)), ...named.filter((n, i) => n && !found[i]!.length)])] };
+  if (found.flat().some(f => !group.has(f)) || (named.length > 1 && found.some(l => !l.length))) return { ...none, apart: [...new Set([...found.flat().map(f => sameAs(f)[0] ?? findingId(f)), ...named.filter((n, i) => n && !found[i]!.length)])] };
   const open = [...group].filter(f => isOpen(f) && !all.slice(all.indexOf(f) + 1).some(g => idOf(g) === idOf(f) && group.has(g) && !isOpen(g)));
   const closes = [...new Set(open.map(idOf))], one = closes.length === 1 && open.some(f => named.some(n => has(namesOf(f), n)));
   const prints = [...(open.length ? open : group)].flatMap(f => [findingId(f), ...sameAs(f).slice(0, 1)]).filter(Boolean);
-  return { prints: [...new Set(prints.length ? prints : named)], closes, missing: one ? [] : closes.filter(id => !named.includes(id)) };
+  if (all.some(f => !group.has(f) && prints.some(p => has(namesOf(f), p)))) return { ...none, apart: [] };
+  const secure = [...group].some(f => isSecurityFinding(f) || sameAs(f).some(isSecurityFinding));
+  return { ...none, secure, prints: [...new Set(prints.length ? prints : named)], closes, missing: one ? [] : closes.filter(id => !named.includes(id)) };
 }
 
 /** A finding's file and category, whatever line it is on by now. */

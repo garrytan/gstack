@@ -745,7 +745,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(fallbackLabel ? { fallbackLabel } : {}),
         ...(legacy ? { legacy } : {}),
       });
-      if (closedWithoutAction || (disposedNow && !openForSummary)) for (const [k, s] of answered.slice(1)) { s.disposed = true; s.action = 'fixed'; fixed.add(k); }
+      if (closedWithoutAction || (disposedNow && !openForSummary)) for (const [k, s] of answered.slice(1)) if (!isSettled([k, s])) { s.disposed = true; s.action = 'fixed'; fixed.add(k); }
       if (openForSummary || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted' && !openForSummary) noted.add(id);
