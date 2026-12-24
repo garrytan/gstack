@@ -31,7 +31,7 @@ import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { appendRows, branchExists, buildRow, importAutoplan, locate, readRecord, renderMode, renderRecord, repoVisibility, syncRecord, type RecordError, type StoreLocation } from '../lib/approval-record';
 import { isAuthoritativeForChannel } from '../lib/lab-provenance';
-import { isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, reviewLogLines, RULED_NOTE_SCOPE, BY_TEST, proofSource, ruledNoteRow, ruledNoteSource, ruledNoteText, rulingHolds, rulingsAt } from '../lib/ruled-notes';
+import { fingerprintOf, isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, reviewLogLines, RULED_NOTE_SCOPE, BY_TEST, proofSource, ruledNoteRow, ruledNoteSource, ruledNoteText, rulingHolds, rulingsAt } from '../lib/ruled-notes';
 import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
@@ -200,8 +200,8 @@ async function main(argv: string[]): Promise<number> {
       const { proveFix } = await import('../lib/fix-proof'), logged = reviewLogLines(loc).length;
       const res = proveFix(process.cwd(), { before: flags['--before'], test: flags['--test'], command });
       if (!res.ok) return fail(cmd, { code: 'FIX_NOT_PROVEN', message: res.why });
-      const { proof } = res, short = proof.before.slice(0, 12);
-      const built = buildRow({ ...ruledNoteRow(finding, proof.head, `fixed: "${proof.name}" in ${proof.file} fails at ${short} and passes here`), words: `At ${short}: ${res.failure}`, by: BY_TEST, source: proofSource(proof.file, proof.name, logged) }, loc.branch);
+      const { proof } = res, named = fingerprintOf(finding, reviewLogLines(loc)), short = proof.before.slice(0, 12);
+      const built = buildRow({ ...ruledNoteRow(named, proof.head, `fixed: "${proof.name}" in ${proof.file} fails at ${short} and passes here`), words: `At ${short}: ${res.failure}`, by: BY_TEST, source: proofSource(proof.file, proof.name, logged) }, loc.branch);
       if ('code' in built) return fail(cmd, built);
       rows = [built];
     } else if (cmd === 'rule') {

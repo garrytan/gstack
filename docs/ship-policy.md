@@ -2161,10 +2161,11 @@ gstack-approvals fixed --finding '<the fingerprint the refusal prints>' \
   -- <the command that runs that test>
 ```
 
-gstack runs the test on the `--before` commit, with today's test files, and it has
-to fail there under its own name. Then it runs it on the current commit, and it has
-to pass, and the runner has to print it as passed. The test has to stand in the file
-you name, and no other test file may have one of the same name.
+gstack runs the test on the `--before` commit, with today's test files. It has to
+fail there under its own name, because a check in it failed, not its setup. Then
+gstack runs it on the current commit, where it has to pass and be printed as passed.
+Last, it runs your command on both commits without the file you name: a test of that
+name that still reports a result is in another file, so it proves nothing.
 It then records the finding as closed, and the pull request lists it as a
 `Ruled note:` line that names the test and both commits. If the test can't run on the old commit, that isn't a failure, and the
 command says what is missing ([FIX_NOT_PROVEN](../crew/docs/troubleshooting.md#fix-not-proven)).

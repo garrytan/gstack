@@ -352,6 +352,9 @@ describe('GST-986 item 5: fix-check passes and their findings count from the led
     expect(count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS)]))).toMatchObject({ blocking_found: 2, fixed: 2 });
     const bare = count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, {})]));
     expect(bare).toMatchObject({ blocking_found: 2, fixed: 1, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
+    for (const more of [{ action: 'fixed' }, { evidence: { revision_sha: 'unknown', verification_receipt: 'yes' } }]) {
+      expect(count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, more)]))).toMatchObject({ blocking_found: 2, fixed: 1, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
+    }
     const again = count(voices('open'), fixed, review(20, 2, [answer(LOSS), answer(ROWS)]), review(30, 3, [{ ...found(ROWS, 2, 'open') }]));
     expect(again).toMatchObject({ blocking_found: 2, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
     const lowered = count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, { severity: 'INFORMATIONAL', blocking: false })]));

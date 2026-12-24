@@ -3,7 +3,8 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { proveFix } from '../lib/fix-proof';
-import { readRuledNotes, rulingHolds } from '../lib/ruled-notes';
+import { branchKey } from '../lib/approval-record';
+import { fingerprintOf, readRuledNotes, rulingHolds } from '../lib/ruled-notes';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 setDefaultTimeout(120_000);
@@ -86,17 +87,24 @@ describe('a finding closed by its test', () => {
     f.put('test/more.test.ts', spec('keeps every row', 'expect(1).toBe(1);'));
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);'));
     f.commit('two tests of one name');
-    for (const command of [['bun', 'test'], RUN]) expect(why(f.prove({ command }))).toContain('has "keeps every row" too');
+    expect(why(f.prove({ command: ['bun', 'test', 'test/rows.test.ts', 'test/more.test.ts'] }))).toContain('fails and passes');
+    expect(why(f.prove())).toBe('proven');
     fs.rmSync(path.join(f.repo.work, 'test/more.test.ts'));
     f.commit('one test of that name');
-    for (const from of ['test/more.test.ts', './test/more.test.ts']) expect(why(f.prove({ command: ['sh', '-c', `echo '${from}::keeps every row FAILED [100%]'; exit 1`] }))).toContain('is no failing test');
-    f.put('tests/test_rows.py', 'def test_keeps_rows():\n    pass\n');
-    for (const twin of ['test_other.py', 'checks.py']) {
-      f.put(twin, 'def test_keeps_rows():\n    assert keep([1, 2]) == [1, 2]\n');
-      f.commit(`the same test in ${twin}`);
-      expect(why(f.prove({ test: 'tests/test_rows.py::test_keeps_rows' }))).toContain(`${twin} has "test_keeps_rows" too`);
-      fs.rmSync(path.join(f.repo.work, twin));
-    }
+    const other = "case $PWD in *before*) echo 'not ok 1 - keeps every row'; echo ERR_ASSERTION; exit 1;; esac; echo 'ok 1 - keeps every row'";
+    expect(why(f.prove({ command: ['sh', '-c', other] }))).toContain('without test/rows.test.ts');
+    f.put('check.js', "const { test } = require('node:test');\nconst { equal } = require('node:assert');\ntest('keeps every row', () => { equal(1, 2); });\n");
+    f.before = f.commit('the same test in a file that does not look like one');
+    f.put('check.js', "const { test } = require('node:test');\nconst { equal } = require('node:assert');\ntest('keeps every row', () => { equal(1, 1); });\n");
+    f.commit('only that one is changed');
+    expect(why(f.prove({ before: f.before, command: ['node', '--test', '--test-reporter=tap', 'check.js'] }))).toContain('without test/rows.test.ts');
+    fs.rmSync(path.join(f.repo.work, 'check.js'));
+    expect(why(f.prove({ command: ['sh', '-c', "printf 'not ok 1 - keeps every row\\n  failureType: hookFailed\\n  code: ERR_ASSERTION\\n'; exit 1"] }))).toContain('in its setup');
+    f.put('rows.ts', 'export const keep = (rows: number[]) => rows.slice();\nexport const tally = (rows: number[]) => rows.length;\n');
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(rows.tally([1, 2])).toBe(2);', "import * as rows from '../rows';"));
+    f.commit('a test that calls what the old code does not have');
+    expect(why(f.prove())).toContain('no check in it did');
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);'));
     f.put('test/rows.test.ts', spec('keeps every row', 'expect(1).toBe(1);') + "test('keeps every row: in order', () => { expect(keep([1, 2])).toEqual([1, 2]); });\n");
     f.commit('another test fails on the bug');
     expect(why(f.prove())).toContain('is no failing test');
@@ -138,6 +146,17 @@ describe('a finding closed by its test', () => {
     expect(f.notes()).toHaveLength(1);
     dated({});
     expect(f.notes()).toEqual([]);
+    const record = path.join(path.dirname(log), 'approvals', `${branchKey('feat')}.jsonl`), approvals = fs.readFileSync(record, 'utf8');
+    const listed = (...findings: object[]) => fs.writeFileSync(log, JSON.stringify({ skill: 'review', findings }) + '\n');
+    listed({ ledger_id: 'p1/red-team#1', fingerprint: LOSS }, { ledger_id: 'p1/red-team#2', fingerprint: 'rows.ts:9:logic' });
+    const lines = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+    expect(['p1/red-team#1', LOSS, 'p1/red-team#3'].map(id => fingerprintOf(id, lines()))).toEqual([LOSS, LOSS, 'p1/red-team#3']);
+    const byId = runBin(f.repo, 'gstack-approvals', ['fixed', '--finding', 'p1/red-team#2', '--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN]);
+    expect([byId.status, f.notes().some(n => n.finding === 'rows.ts:9:logic')], byId.err).toEqual([0, true]);
+    listed({ ledger_id: 'p1/red-team#1', fingerprint: LOSS }, { ledger_id: 'p1/red-team#2', fingerprint: LOSS });
+    expect(fingerprintOf('p1/red-team#1', lines())).toBe('p1/red-team#1');
+    fs.writeFileSync(record, approvals);
+
     fs.writeFileSync(log, '');
     row(60, 'open', { fingerprint: 'rows.ts:7:security' });
     expect(f.notes()).toHaveLength(1);

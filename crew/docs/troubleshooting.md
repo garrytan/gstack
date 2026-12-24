@@ -89,6 +89,10 @@ Exit 3. Nothing was written.
   function that didn't exist yet. That isn't a failing test. Write the test so
   that it runs there. If no test can, ask someone other than the author to read
   the fix, or ask the owner to rule on it with `gstack-approvals rule`.
+- *No check in it failed, or its setup did.* The test stopped before it got to the
+  bug. Write it so that a check, such as `expect` or `assert`, fails on the bug.
+- *The command still reports the test without its file.* Another file has a test of
+  that name. Run only the file you name, or rename one of the two.
 - *The test fails or is skipped on the current commit.* The fix isn't done.
 
 What the command counts as proof, and how long it lasts, is in

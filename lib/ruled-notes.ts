@@ -161,6 +161,14 @@ export function reviewLogLines(loc: StoreLocation, env: Env = process.env): stri
   try { return fs.readFileSync(path.join(resolveStateRoot(env), 'projects', loc.slug, `${sanitizeSlug(loc.branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`), 'utf8').split('\n').filter(l => l.trim()); } catch { return []; }
 }
 
+/** The fingerprint a refusal's ledger ID stands for: some checks know a finding only by that. Two findings can share one, and then the ID stays. */
+export function fingerprintOf(id: string, log: readonly string[]): string {
+  const named = log.flatMap(l => { try { const { findings } = JSON.parse(l); return Array.isArray(findings) ? findings.filter(f => f && typeof f === 'object') : []; } catch { return []; } });
+  const printOf = (f: Record<string, unknown>) => findingId({ ...f, id: undefined, ledger_id: undefined }), idOf = (f: Record<string, unknown>) => f.ledger_id ?? f.id;
+  const [print, ...more] = new Set(named.filter(f => idOf(f) === id).map(printOf));
+  return !print || more.length || named.some(f => idOf(f) && idOf(f) !== id && printOf(f) === print) ? id : print;
+}
+
 /** A finding's file and category, whatever line it is on by now. */
 const placeKey = (id: string) => id.replace(/:[1-9]\d*:([^:\s]+)$/, ':$1');
 /**

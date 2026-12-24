@@ -667,7 +667,9 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const answered = answers && !rawLedgerId && curFp ? [...seen].filter(([, s]) => !s.gate && s.fingerprint === curFp) : [];
       // Two open findings can share a place. An answer that names neither settles neither.
       if (new Set(answered.flatMap(([, s]) => (s.disposed && s.action !== 'open' ? [] : [s.ledgerId ?? s.bareLedgerId]))).size > 1) { unbound.push(`${curFp}: an answer that it is fixed fits more than one open finding; log it with its ledger_id`); continue; }
-      const confirmed = answers && [f.evidence?.verification_receipt, f.evidence?.revision_sha].every(v => typeof v === 'string' && v.trim());
+      const confirmed = answers && /^[0-9a-f]{7,64}$/i.test(String(f.evidence?.revision_sha ?? '').trim()) && /\S\s+\S/.test(String(f.evidence?.verification_receipt ?? ''));
+      // Without the commit it read and what it checked, it leaves another reader's finding as it was, whatever action it names.
+      if (answered.length && !confirmed) continue;
       const rowPass = positivePass(row.pass);
       // A late defer re-logs a finding an earlier row holds; without a ledger_id it is that finding when the locus and reviewer agree (GBEV-3).
       const same = !rawLedgerId && row.skill === LATE_DEFER_SKILL
@@ -716,7 +718,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const reopenedPreviouslyClosed = Boolean(hasConcreteId && prior?.disposed && prior.action !== 'open' && entryBlocks && isOpenNow && !hydratedInitialOpen);
       const reopenedNow = (entryBlocks && !verifiedGateClosed && csReopened) || reopenedPreviouslyClosed;
       const openForSummary = isOpenNow && !hydratedInitialOpen && (reopenedNow || cs.hasGate || hasAnyStateToken);
-      const closedWithoutAction = Boolean(((hydratedFile && !answered.length) || confirmed) && !prior?.gate && !hasActionToken && hasAnyStateToken && cs.isClosed);
+      const closedWithoutAction = Boolean((hydratedFile || confirmed) && !prior?.gate && !hasActionToken && hasAnyStateToken && cs.isClosed);
       const disposedNow = verifiedGateClosed || ((hasActionToken || closedWithoutAction) && !((actTok === 'fixed' || actTok === 'auto-fixed') && isOpenNow) && !(cs.hasGate && isOpenNow));
       const undisposedAnonAfterClosed = Boolean(!hasConcreteId && prior?.disposed && !disposedNow && entryBlocks);
       const unrecordedOpen = !disposedNow && (openForSummary || reopenedNow || undisposedAnonAfterClosed);
