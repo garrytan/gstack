@@ -340,6 +340,17 @@ describe('verify_before_commit (retired, #4593)', () => {
   });
 });
 
+describe('brain_calibration_writeback (removed)', () => {
+  // Value: protects=an old script that sets the removed key still works and is told it does nothing;
+  //   fails_when=set errors or stores the value silently; seam=none
+  test('set succeeds with a note and stores nothing', () => {
+    const r = spawnSync('bash', [CONFIG_BIN, 'set', 'brain_calibration_writeback', 'true'], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: STATE } });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain('brain_calibration_writeback was removed and has no effect');
+    expect(get('brain_calibration_writeback')).toEqual({ out: '', code: 1 });
+  });
+});
+
 describe('skill_routing and skill_contracts (on|off, default SWITCH_DEFAULT)', () => {
   test('get, list and defaults report SWITCH_DEFAULT for both', () => {
     for (const key of ['skill_routing', 'skill_contracts'] as const) expect(get(key)).toEqual({ out: SWITCH_DEFAULT[key], code: 0 });

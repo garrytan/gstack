@@ -4788,12 +4788,12 @@ the browse files with no "Ran N tests" summary. Receipts:
 These are the deferred cherry-picks (E2/E3/E4) from the v1.48 brain-aware
 planning plan at `~/.claude/plans/hm-interesting-well-why-dapper-eagle.md`.
 The foundation (Phase 0 entity model + Phase 0.5 cache + Phase 1 preflight
-+ Phase 1.5 trust policy + Phase 2 write-back scaffolding) ships in
++ Phase 1.5 trust policy) ships in
 v1.48.0.0. These follow-ups extend it.
 
 ### P2: /gstack-reflect nightly synthesis skill (E2)
 
-**What:** Scheduled skill that reads weekly `gstack/skill-run` + takes +
+**What:** Scheduled skill that reads weekly `gstack/skill-run` +
 `get_recent_salience` and synthesizes a `gstack/insight` page surfaced at
 next skill preflight.
 
@@ -4857,30 +4857,6 @@ bootstrap performance first; add dedicated skill if friction is real.
 
 **Depends on:** Inline bootstrap subcommand from v1.48.0.0
 
-### P2: Upstream gbrain takes_add + takes_resolve MCP ops
-
-**What:** Add `mcp__gbrain__takes_add` and `mcp__gbrain__takes_resolve`
-ops in `~/git/gbrain/src/core/operations.ts`. Extract the markdown-fence
-mirror logic from `commands/takes.ts:570` into a reusable
-`engine.resolveTake()` helper.
-
-**Why:** Unlocks Phase 2 calibration write-back without the fence-block
-fallback. ~150 LOC. Already on gbrain's v0.31.x roadmap.
-
-**Pros:** Clean Phase 2 path, removes the "fall back to put_page" smell.
-
-**Cons:** Lives in upstream gbrain repo, not helsinki — separate PR.
-
-**Context:** Phase 2 write-back is already wired in v1.48.0.0 behind the
-BRAIN_CALIBRATION_WRITEBACK feature flag (default off). Flag flips to
-true once upstream gbrain ships these ops. ~50 LOC follow-up in
-helsinki to swap the fallback for the preferred op.
-
-**Effort:** S (human ~1d, CC ~1h) in gbrain repo; trivial wire-up in
-helsinki.
-
-**Depends on:** None (parallel-track from v1.48.0.0)
-
 ### P3: Background-refresh hook supervision
 
 **What:** Codex outside-voice raised that "background refresh at skill END"
@@ -4895,30 +4871,6 @@ until users report stale digests where a background refresh silently
 failed.
 
 **Effort:** S (human ~2h, CC ~20min)
-
-### P2: Re-verify calibration takes when gbrain v0.42+ lands
-
-**What:** When upstream gbrain ships `takes_add` MCP op and we flip
-`BRAIN_CALIBRATION_WRITEBACK` from FALSE to TRUE, re-run the manual
-probe in `docs/gbrain-write-surfaces.md` against `/office-hours` and
-confirm `gbrain takes_list` surfaces a `kind=bet` entry with the
-expected weight (0.9 for office-hours, per
-`scripts/brain-cache-spec.ts:151-157`).
-
-**Why:** Today the calibration take path falls back to writing inside a
-`gbrain put` fence block because `takes_add` isn't available yet. Once
-v0.42+ ships, the agent will call `takes_add` directly — we should
-confirm the new path actually persists a queryable take.
-
-**Context:** v1.50.0.0 plan §"NOT in scope". The fence-block fallback
-test (`test/takes-fence-fallback.test.ts`) covers wiring for both paths;
-this TODO is about live verification of the preferred path when it
-becomes available.
-
-**Effort:** XS (human ~15min, CC ~5min)
-
-**Depends on:** Upstream gbrain v0.42+ release shipping `takes_add` MCP
-op (separate TODO above).
 
 ### P2: Extend brain-writeback E2E to the other 4 planning skills
 
