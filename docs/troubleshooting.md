@@ -2775,6 +2775,10 @@ a full preflight did until GST-3277).
 **What is kept.** Nothing ran: no lane, mapped or not, started. The pregate
 line above it is the pregate's own verdict.
 
+**The review doesn't wait for this.** Once the project's quick tests pass here, start
+Step 9's reviewers while CI runs. Landing still needs CI green at the exact commit. When
+the CI run already failed, the `NEXT:` line that says so is left out: fix it first.
+
 **Fix.** Follow the `NEXT:` lines. Commit and push the tree, dispatch the
 workflow they name (`gh workflow run <workflow> --ref <branch>`), wait with
 `gstack-ci-carry wait --base <base>`, and once it prints `CI_WAIT: green`

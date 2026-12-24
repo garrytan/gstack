@@ -716,28 +716,29 @@ describe('planReview', () => {
     const p = planReview(base({ diffLines: 900 }));
     expect([p.depth, roles(p)]).toEqual(['light', ['red-team:red-team:full', 'outside-voice:outside-voice:host']]);
   });
-  // Value: protects=after a fix the red team reads the range again and the outside voice is not repeated once it ran;
-  //   fails_when=a code or gate full pass after a fix drops the red team, repeats the outside voice with no changed
-  //   number, or skips an outside voice that never ran; seam=planReview
-  test('every full pass after a fix dispatches the red team; the outside voice joins only when it never ran', () => {
+  // Value: protects=after a fix that changes code both reviewers read the range, since both started on the code before it;
+  //   fails_when=a code or gate full pass after a fix drops either one, or a range with no runtime lines repeats the outside voice; seam=planReview
+  test('every full pass after a code fix dispatches the red team and the outside voice; a range with no runtime lines only the red team', () => {
     for (const o of [{}, { gateTagged: 1 }]) for (const fullPasses of [1, 2]) {
       const history = { fullPasses, last: 'full', fixedBlocking: true } as const;
       const ran = planReview(base({ ...o, adversarialRan: true, history }));
-      expect([ran.next.step, roles(ran)]).toEqual(['full', ['red-team:red-team:full']]);
-      expect(ran.skipped.some(s => s.startsWith('outside-voice (it already read this change'))).toBe(true);
+      expect([ran.next.step, roles(ran)]).toEqual(['full', ['red-team:red-team:full', 'outside-voice:outside-voice:host']]);
+      const quiet = planReview(base({ ...o, adversarialRan: true, history: { ...history, rangeRuntimeLines: 0 } }));
+      expect(roles(quiet)).toEqual(['red-team:red-team:full']);
+      expect(quiet.skipped.some(s => s.startsWith('outside-voice (it already read this change'))).toBe(true);
       expect(roles(planReview(base({ ...o, history })))).toEqual(['red-team:red-team:full', 'outside-voice:outside-voice:host']);
     }
   });
   test('below-floor fixes after pass 1 dispatch the full pass on the range, never a fix-check (GST-3562 A)', () => {
     const p = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBelow: true } }));
-    expect([p.next.step, roles(p)]).toEqual(['full', ['red-team:red-team:full']]);
+    expect([p.next.step, roles(p)]).toEqual(['full', ['red-team:red-team:full', 'outside-voice:outside-voice:host']]);
     expect(p.next.reason).toContain('GST-3562 A');
   });
-  test('changed numeric claims add the outside voice to the full pass on the range; unchanged ones do not', () => {
+  test('changed numeric claims add the outside voice to a range with no runtime lines; unchanged ones do not', () => {
     const numbers = scanNumbers({ 'docs/bench.md': ['3x faster'] });
-    const p = planReview(base({ numbers, reviewedNumbers: 'old', adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBelow: true } }));
+    const p = planReview(base({ numbers, reviewedNumbers: 'old', adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines: 0 } }));
     expect(roles(p)).toEqual(['red-team:red-team:full', 'outside-voice:outside-voice (numbers changed):host']);
-    expect(roles(planReview(base({ numbers, reviewedNumbers: numbers.fingerprint, adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBelow: true } })))).toEqual(['red-team:red-team:full']);
+    expect(roles(planReview(base({ numbers, reviewedNumbers: numbers.fingerprint, adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines: 0 } })))).toEqual(['red-team:red-team:full']);
   });
   test('code class pass 1 at standard: the red team at full effort, the outside voice at its own', () => {
     const p = planReview(base({ floor: 'standard' }));
@@ -752,9 +753,9 @@ describe('planReview', () => {
     expect(roles(planReview(base({ scope: { SCOPE_BACKEND: 'true', SCOPE_STATE_MACHINE: 'true' }, gated: ['state-machines'] })))).toEqual(both);
     expect(roles(planReview(base({ diffLines: 20 })))).toEqual(both);
   });
-  test('a gate-class pass 2 is read by the red team; the outside voice joins when it never ran', () => {
+  test('a gate-class pass 2 is read by the red team and the outside voice, whether or not it ran before', () => {
     const at = (adversarialRan: boolean) => planReview(base({ gateTagged: 1, adversarialRan, history: { fullPasses: 1, last: 'full', fixedBelow: true } }));
-    expect([at(true).next.step, at(true).class, roles(at(true))]).toEqual(['full', 'gate', ['red-team:red-team:full']]);
+    expect([at(true).next.step, at(true).class, roles(at(true))]).toEqual(['full', 'gate', ['red-team:red-team:full', 'outside-voice:outside-voice:host']]);
     expect(roles(at(false))).toEqual(['red-team:red-team:full', 'outside-voice:outside-voice:host']);
   });
   test('a pass 2 whose fix range changes no runtime lines keeps the earlier outside read; light docs and tests diffs without numbers never gain one (GST-4140)', () => {
@@ -867,10 +868,10 @@ describe('review depth: the matrix', () => {
     expect(p.depth).toBe('light');
     expect(p.dispatches).toEqual([{ role: 'outside-voice', name: 'outside-voice', effort: 'host', exclude: [] }]);
   });
-  test('a fixed blocker in light raises the next full step to standard, and the red team reads it', () => {
+  test('a fixed blocker in light raises the next full step to standard, and both reviewers read it', () => {
     const p = planReview(mixed({ perPath: per({ 'src/app.ts': 30 }), adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
     expect([p.depth, p.stepDepth]).toEqual(['light', 'standard']);
-    expect(roles(p)).toEqual(['red-team:red-team:full']);
+    expect(roles(p)).toEqual(['red-team:red-team:full', 'outside-voice:outside-voice:host']);
   });
   test('--depth-floor raises and never lowers', () => {
     expect(depthFor({ cls: 'code', runtimeLines: 10, errors: [], floor: 'full' })).toBe('full');
@@ -927,7 +928,7 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
   test('the #19 shape plans a full pass with the full-effort Red Team, never a fix-check', () => {
     const p = planReview(n19());
     expect(p.next).toMatchObject({ step: 'full', keepReader: true, rangeReaders: true, reason: expect.stringContaining('24 runtime lines in the fix range: full pass on the range, never a scoped pass') });
-    expect(roles(p)).toEqual(['red-team:red-team:full']);
+    expect(roles(p)).toEqual(['red-team:red-team:full', 'outside-voice:outside-voice:host']);
     expect(fixCheck(p)).toBe(false);
     expect(p.dispatches.some(d => d.role === 'red-team' && d.effort === 'full' && d.exclude.length === 0)).toBe(true);
   });
@@ -945,7 +946,7 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
   ])('%s keeps the full pass 2', (_n, o) => {
     const p = planReview(n19(o as Partial<PlanInput>));
     expect(p.next.step).toBe('full');
-    expect(roles(p)).toEqual(['red-team:red-team:full']);
+    expect(roles(p)).toEqual(['red-team:red-team:full', 'outside-voice:outside-voice:host']);
   });
   test('changed published numbers keep the outside voice', () => {
     const numbers = scanNumbers({ 'docs/bench.md': ['3x faster'] });
@@ -968,10 +969,10 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
     expect([docs.next.step, fixCheck(docs)]).toEqual(['full', false]);
     expect(roles(docs)).toEqual(['red-team:red-team:full']);
   });
-  test('a light diff with a fixed blocker gets the Red Team at standard', () => {
+  test('a light diff with a fixed blocker gets both reviewers at standard', () => {
     const p = planReview(mixed({ perPath: per({ 'src/app.ts': 30 }), history: fixed(12), adversarialRan: true }));
     expect([p.next.step, p.stepDepth, fixCheck(p)]).toEqual(['full', 'standard', false]);
-    expect(roles(p)).toEqual(['red-team:red-team:full']);
+    expect(roles(p)).toEqual(['red-team:red-team:full', 'outside-voice:outside-voice:host']);
   });
   test('an old scoped row still counts as a round', () => {
     const at = (m: number) => new Date(Date.UTC(2026, 9, 28, 10, m)).toISOString();

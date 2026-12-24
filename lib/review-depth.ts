@@ -1124,8 +1124,9 @@ export function planReview(i: PlanInput): ReviewPlan {
 }
 
 /**
- * Who reviews: the red team and the outside voice, whatever the change's size, risk or review.panel. After a fix the red team reads
- * the range and answers every open finding; the outside voice joins when it never ran or nothing shows it read the published numbers. A docs
+ * Who reviews: the red team and the outside voice, whatever the change's size, risk or review.panel. After a fix both read the range,
+ * because both started on the code before it, and the red team answers every open finding; a range with no runtime lines needs the outside
+ * voice only when it never ran or nothing shows it read the published numbers. A docs
  * diff below full depth keeps only the outside voice its numbers ask for, and the reader its fix needs.
  */
 function twoReaders(i: PlanInput, plan: ReviewPlan): ReviewPlan {
@@ -1140,13 +1141,14 @@ function twoReaders(i: PlanInput, plan: ReviewPlan): ReviewPlan {
   const planned = (role: Role) => plan.dispatches.find(d => d.role === role)?.name;
   const docs = plan.class === 'docs' && plan.depth !== 'full';
   const answers = i.history.fullPasses > 0 && !!(i.history.fixedBlocking || i.history.touchedGate || i.history.blockingOpen || i.criticalFound);
+  const codeFixed = step === 'full' && (plan.class === 'code' || plan.class === 'gate') && i.history.rangeRuntimeLines !== 0;
   const redTeam = step !== 'voices' && (!docs || answers || !!planned('red-team'));
-  const outside = !i.outsideOff && (docs ? !!planned('outside-voice') || numbersUnread : i.history.fullPasses === 0 || !i.adversarialRan || numbersUnread);
+  const outside = !i.outsideOff && (docs ? !!planned('outside-voice') || numbersUnread : i.history.fullPasses === 0 || !i.adversarialRan || numbersUnread || codeFixed);
   return {
     ...plan,
     next,
     dispatches: [...(redTeam ? [reader('red-team')] : []), ...(outside ? [reader('outside-voice', numbersChanged ? 'outside-voice (numbers changed)' : 'outside-voice')] : [])],
-    skipped: [RETIRED_SKIP, ...(outside ? [] : [i.outsideOff ? `outside-voice (${i.outsideOff}: no code is sent to another model, and the pull request must say this review is missing)` : docs ? 'outside-voice (docs class, no numeric claims)' : 'outside-voice (it already read this change; the red team reads the fix and answers what is open)'])],
+    skipped: [RETIRED_SKIP, ...(outside ? [] : [i.outsideOff ? `outside-voice (${i.outsideOff}: no code is sent to another model, and the pull request must say this review is missing)` : docs ? 'outside-voice (docs class, no numeric claims)' : 'outside-voice (it already read this change, and no code changed since; the red team reads the fix and answers what is open)'])],
   };
 }
 

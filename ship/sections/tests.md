@@ -241,12 +241,14 @@ suite too when the diff touches merge-check code: `lib/ship-*`, `lib/pregate/*`,
 `scripts/lib/shard-engine.ts`). In interactive or parent runs, push early so CI runs beside the review (unattended runs never push or open a new PR): commit, `gstack-ship-release push
 --branch <branch> --early` (sealed, secrets and guards first; no consent: Step 6.5 asks only for Greptile), open a draft PR
 (`gstack-post pr-create --base <base> --draft --title-file <f> --body-file <f>`), then `gstack-ci-carry wait` in
-the background; once it prints `CI_WAIT: green`, rerun `--tests-only` and the mapped lane is carried. A red
-run is a failed lane: triage it below. Before pushing again, wait for every review and CI
+the background; once it prints `CI_WAIT: green`, rerun `--tests-only` and the mapped lane is carried. **The review doesn't wait for
+CI:** once the pregate and the quick tests above pass, go on to Step 6 and start Step 9's reviewers while it runs. Landing still needs
+CI green at the exact commit. A red run is a failed lane: triage it below. If its fix changes code after the reviewers started, collect both answers
+first, then repeat Step 9 with `--fixed-blocking`, so both read only the changed part. Before pushing again, wait for every review and CI
 result you expect, fix them all, run the failed test files first (gstack: `bun run test:before-push <files>`), then
 push once. Only a fix for data loss or security goes sooner. `CI_CARRY: none
 label=<l> (<reason>)` names why a mapped lane did not carry; any preflight then stops with `STOP: SHIP_LANE_NOT_CARRIED` before
-any lane runs: dispatch CI and wait as its `NEXT:` lines say, or rerun with `--run-uncarried-here` to run the lane here. A docs-only change ([docs/pregate.md#docs-only](../../docs/pregate.md#docs-only)) owes no test lane: pregate runs
+any lane runs: dispatch CI and review while it runs, as its `NEXT:` lines say, or rerun with `--run-uncarried-here` to run the lane here. A docs-only change ([docs/pregate.md#docs-only](../../docs/pregate.md#docs-only)) owes no test lane: pregate runs
 the docs lane, and a mapped lane prints `LANE: <label> not owed: docs-only change …` from CI's skipped run. Any other lane that already passed at this
 tree, command and runtime is reused (`reused=<time>`). In Step 16, `finish` defers a mapped
 lane it cannot carry (`EVIDENCE: DEFERRED`); after Step 17's push, `gstack-ship-release accept --base <base>
