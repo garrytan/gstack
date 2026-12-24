@@ -16,7 +16,7 @@ Conventions:
 - [/browse](browse/SKILL.md): Drive a real browser via Aside: open pages, click flows, take screenshots, check console.
 - [/build-check](build-check/SKILL.md): Use when coding: run the checks and tests /gstack-ship picks until green.
 - [/canary](canary/SKILL.md): Post-deploy canary monitoring.
-- [/captain](captain/SKILL.md): Control a crew of coding agents (/crew): lanes send READY; controller merges trains, keeps the digest, and fixes flakes.
+- [/captain](captain/SKILL.md): Run a crew of coding agents (/crew): one Captain starts workers under a daily spending limit, and each worker lands its own change.
 - [/careful](careful/SKILL.md): Safety guardrails for destructive commands (not for general coding cautions).
 - [/ci-audit](ci-audit/SKILL.md): Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults.
 - [/codex](codex/SKILL.md): OpenAI Codex CLI wrapper: three modes.

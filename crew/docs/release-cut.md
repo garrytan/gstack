@@ -254,7 +254,7 @@ release.
 needs a release PR after it. The daily run never stamps or opens one: the
 Captain runs `gstack-release-stamp open` in the same turn it lands a PR whose
 fragment carries `important:`, and lands the release PR once its checks pass
-([captain.md](captain.md#direct-land-merge-direct)). When any trigger is due
+([captain.md](captain.md#direct-land)). When any trigger is due
 but the candidate's VERSION is already released on an older commit, the run is
 `NO_RELEASE_PR: important change waiting, no release PR: …` (or `stable is 7
 days old, no release PR`, or `regular cut due, no release PR`) and goes red

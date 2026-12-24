@@ -3528,20 +3528,6 @@ Linux cookie import shipped in v0.11.11.0 (Wave 3). Supports Chrome, Chromium, B
 
 ## Ship
 
-### Crew template rule 22: say when a lane picks `--screen` (GSTA-165 1a follow-up)
-
-**What:** Update the rule 22 text in `captain/templates/CREW.md` (and its `crew/docs/captain.md` home if it repeats the rule) so a lane picks `--screen` only when `gstack-ship-queue ready` recommends it: the paid selector's mode is `full-fallback` or it cannot select.
-
-**Why:** `gstack-ship-queue ready` now recommends `--no-screen` for every diff the selector can narrow, and unscreened PRs fill train seats. A crew instantiated from the template still reads the older screen guidance, so lanes can keep paying for screens the recommendation no longer asks for.
-
-**Context:** The GSTA-165 plan's PR 1 (D1) listed this doc change beside the code; PR #3619 shipped the code, `docs/ship-policy.md` and tests and left the template text out. Template rule 22 ("/ship before every READY") names the receipt and its homes but not the screen choice, and rule 6 names `--screen|--no-screen` without saying which to pick.
-
-Deferred from plan: /home/user/.capy/drive/captain-gstack-minder/plans/GSTA-165.md
-
-**Effort:** S
-**Priority:** P1
-**Depends on:** PR #3619
-
 ### Train records: attribute a red train to the PR that caused it (GSTA-165 v2 item 6)
 
 **What:** Add an attribution field to the merge-train record so each red train names the PR (or none, or infra) that caused it.

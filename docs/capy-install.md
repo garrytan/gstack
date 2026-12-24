@@ -657,10 +657,8 @@ prints its cost (`GATE_SPEND:`, `GATE_REC_COST:`; `autoplan/DRIVER.md` says how 
 them) and `GATE_WILL_REOPEN_REVIEW:`; on `yes` the brief refuses (`CAPTAIN_BRIEF_WILL_REOPEN`)
 until a `revise` runs the next round, or `--allow-reopen` relays a real product fork. The guide is
 [`capy/skill/gstack/captain.md`](../capy/skill/gstack/captain.md);
-`GSTACK_CAPY_ASKS=0` drops the block for one session. The controller's side (the
-READY contract, merge trains, the digest, the daily flaky pass, with templates for the
-crew rules file and the Captain's drive) is the `/captain` skill and
-[captain.md](../crew/docs/captain.md).
+`GSTACK_CAPY_ASKS=0` drops the block for one session. How a crew works is one page, the
+[`/captain`](../captain/SKILL.md) skill; its commands are in [captain.md](../crew/docs/captain.md).
 
 ## Raising the supported minimum
 

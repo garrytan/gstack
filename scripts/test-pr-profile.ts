@@ -240,7 +240,6 @@ export const FREE_ONLY_PR_FILES = [
   'openclaw/skills/**', // Standalone OpenClaw skills (openclaw/skills/*/SKILL.md): not gstack skills loaded from this checkout and read by no paid case; free test/openclaw-native-skills.test.ts covers them.
   'USING_GBRAIN_WITH_GSTACK.md', // The /setup-gbrain guide: README, docs/gbrain-quick-tour.md and free tests read it; no skill prompt or paid fixture does (GST-1027).
   'BROWSER.md', // Browser reference doc: only docs and free tests read it; no paid case or judge consumes it.
-  'captain/templates/**', // The /captain crew templates (CREW.md, merge-ask.md, slot-call.md, …): copied into a Captain's drive by people and Captains, read by no paid case; free test/captain-skill.test.ts covers them (#3499).
   'tsconfig.test.json', // Read only by `tsc -p tsconfig.test.json` (typecheck:test); Bun's runtime reads tsconfig.json.
   '.gitignore', // Changes which untracked files git reports, never tracked content a case reads.
   '.gstack/generated.json', // gstack's own regen registry: gstack-regen/gstack-pregate read it from origin/<base> of the repo they run in; paid cases run in fixture repos.

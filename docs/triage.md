@@ -25,11 +25,11 @@ amended 2026-11-05: "Oh you can leave comments on GitHub").
 ## Who runs triage and how often
 
 Outside issues get a first reply within 48 hours and a recorded verdict within
-7 days ([crew/docs/captain.md](../crew/docs/captain.md#contributions-from-outside-the-crew)),
-driven by a daily issue-intake sweep
-([captain/templates/automation-issue-intake.md](../captain/templates/automation-issue-intake.md))
-alongside any active lane or controller pass. On Capy, schedule that template
-once a day with the automation tool: comments post under `capy-ai[bot]` where a
+7 days ([crew/docs/captain.md](../crew/docs/captain.md#contributions-from-outside-the-crew)).
+Where many come in, a thread scheduled once a day does it: it reads this page and
+TODOS.md, takes the issues with no reply, no verdict, or new activity after the last
+verdict, checks each against current main, and records one verdict from the states
+below. On Capy, schedule it with the automation tool: comments post under `capy-ai[bot]` where a
 bot-identity tool covers the target (pull requests via `tools.pr.comment`), and
 for GitHub issues (where Capy has no bot-identity issue comment tool) the sweep
 leaves issue state and labels unchanged and writes both the comment draft and

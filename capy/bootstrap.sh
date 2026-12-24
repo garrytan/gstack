@@ -497,4 +497,4 @@ if [ "$merge_on_green" -eq 1 ]; then
 else
   printf '1. Ask the user ONE short question: do they want to opt into autonomous merge-on-green once required checks pass? (Default is safe ask-before-merge; if yes, re-run: %s --merge-on-green)\n' "$rerun_cmd"
 fi
-printf '2. Offer to create a Captain for their primary repository with a starter CREW.md (templates live in captain/templates/ with /captain; see crew/docs/recommended-harness.md).\n'
+printf '2. Offer to create a Captain for their primary repository with /captain: one page, and it asks for a daily spending limit first (setup: crew/docs/recommended-harness.md).\n'

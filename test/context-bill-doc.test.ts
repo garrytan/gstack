@@ -115,7 +115,7 @@ describe("docs/context-bill.md content & determinism", () => {
     expect(reviewRow.fullRunBytes).toBeGreaterThan(reviewRow.invokedBytes);
     expect(reviewRow.fullRunExtraRefs).toBeGreaterThan(0);
     const captainSkill = buildBill(ROOT).skills.find((s) => s.name === "captain")!;
-    expect(captainSkill.fullRunExtraRefs.map((r) => r.path)).toContain("templates/spend-ceiling.md");
+    expect(captainSkill.fullRunExtraRefs).toEqual([]);
     const makePdfRow = tableData.rows.find((r) => r.id === "make-pdf")!;
     expect(makePdfRow.fullRunBytes).toBe(makePdfRow.invokedBytes);
     const browseRow = tableData.rows.find((r) => r.id === "browse")!;

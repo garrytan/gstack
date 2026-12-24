@@ -52,10 +52,4 @@ describe('skill text fixes from user reports', () => {
       expect(text).not.toContain('.claude/skills/, or agents/');
     }
   });
-
-  test('Captain docs say crew threads read CREW.md, not the drive-root AGENTS.md (#4296)', () => {
-    expect(read('crew/docs/captain.md')).toContain('crew threads read `CREW.md` on every turn but never the drive-root `AGENTS.md`');
-    expect(read('crew/docs/captain.md')).not.toContain('apply to every thread in the crew, so a rule written there needs no relaying');
-    expect(read('captain/templates/AGENTS.md')).toContain("On Capy, crew threads don't read it; they read `CREW.md`.");
-  });
 });

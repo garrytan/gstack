@@ -85,7 +85,7 @@ const ranMs = (i: Item) => i.ms ?? (i.calls ?? []).reduce((s, c) => s + (c.durat
  * Wakes (turns) from transcript items: an inbound message starts one; end_turn, wait or a final/needs_you report
  * ends one, and so does more than CACHE_TTL_S idle before a call (its gap less its own run time): an unrecorded
  * platform event woke the thread. A wake is empty when it made no call beyond status reads, waits and "working"
- * reports to the parent; a send to another thread is action. A warm-wait check-in (crew/docs/captain.md, Warm waits;
+ * reports to the parent; a send to another thread is action. A warm-wait check-in (a 240-second timer re-issued on the same wait;
  * GST-1597) is not a wake: one whose only call re-issues a wait on the operations the previous wake waited on, or a
  * 240-second timer naming those operations or none, within 30 minutes of the wait that started the run. Any wake that
  * closes on such a wait keeps the run's start, so a status read between check-ins counts but never restarts the 30 minutes.

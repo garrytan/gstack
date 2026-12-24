@@ -1,1 +1,1 @@
-{"blob":"dbf90e51149194159c6b812487aae168b8de15bc","since":11,"nonBehavioral":"The /qa and /qa-only cases left the registry with the skills; the remaining cases, prompts, runners and verdict rules are unchanged, so no remaining verdict can change"}
+{"blob":"cb1094ca34963229b21a145e602caa6daa1f0206","since":11,"nonBehavioral":"The /qa and /qa-only cases left the registry with the skills, and one free-only glob for captain/templates, whose files no longer exist, is gone; the remaining cases, prompts, runners and verdict rules are unchanged, so no remaining verdict can change"}

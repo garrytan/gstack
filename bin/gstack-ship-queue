@@ -91,8 +91,8 @@ const HELP = `gstack-ship-queue — the shared merge queue's protocol steps (doc
                                            release; /ship and land it, which releases the lock
   land --census                            what land would do with every open PR (read-only)
   count [--authors <login,...>]            finished PRs waiting to land, from one gh call: QUEUE_COUNT (count, how many waited 24h
-                                           or more, the oldest wait), a FINISHED line each, and DRAIN when more than 6 wait or one
-                                           has waited 24h (docs/captain.md#drain-the-queue); finished = by an author (default
+                                           or more, the oldest wait), a FINISHED line each, and DRAIN when more than 10 wait or one
+                                           has waited 24h (crew/docs/captain.md#drain-the-queue); finished = by an author (default
                                            garrytan,capy-ai,garrytan-agents), on the base, not a draft or conflicting, green at its head
   train build|status|verdict|bisect|rebuild|watch|prune ...
                                            merge trains, when the base policy declares a train block (train --help;
