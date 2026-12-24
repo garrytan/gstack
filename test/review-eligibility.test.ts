@@ -934,6 +934,33 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         f.ok('ship-receipt', 'stub', '--pr', '42', '--head', f.head, '--run', 'second', '--void');
         expect(receiptRuns(fs.readFileSync(posted, 'utf8')).at(-1)).toMatchObject({ status: 'voided', review_loop: { blocking_found: 1 } });
       }
+      f.repo.git('checkout', '-q', branch);
+      f.repo.git('push', '-q', 'origin', 'main:refs/heads/clean');
+      f.repo.git('branch', 'clean', 'main');
+      write(view, { body, baseRefName: 'main', headRefName: 'clean' });
+      f.ok('ship-receipt', 'stub', '--pr', '42', '--head', f.repo.git('rev-parse', 'main'), '--run', 'second', '--void');
+      expect(receiptRuns(fs.readFileSync(posted, 'utf8')).at(-1)).toMatchObject({ status: 'voided', review_loop: { blocking_found: 0 } });
+    }, 240_000);
+
+    // Value: protects=a serious finding a review saved before it was cut off, with no log row and no dispatched reader; fails_when=only the
+    //   log and the readers' folders are read, or an empty start blocks; seam=none (real CLIs); no_claim=findings saved nowhere
+    test('a serious finding saved by a review that was never logged blocks a change that can be undone', () => {
+      const f = fixture(), p = pipeline(f), saved = path.join(f.repo.env.GSTACK_STATE_ROOT ?? f.repo.env.GSTACK_HOME!, 'review-runs', f.start());
+      expect(unreviewed(f, p, ...undo).status).toBe(0);
+      fs.mkdirSync(saved, { recursive: true });
+      for (const [status, name, text] of [
+        [0, 'findings.jsonl', '{"severity":"INFORMATIONAL","summary":"A longer name reads better"}\n'],
+        [3, 'findings.jsonl', '{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
+        [3, 'findings.jsonl', '{"severity":"CRITICAL","summ'],
+        [3, 'reply.md', '[CRITICAL] worker.ts:1 — Deletes the rows\n\nREVIEW_VERDICT: blocking=1 at=worker.ts:1\n'],
+      ] as const) {
+        fs.rmSync(saved, { recursive: true });
+        fs.mkdirSync(saved);
+        fs.writeFileSync(path.join(saved, name), text);
+        fs.writeFileSync(p.body, body);
+        const wrote = unreviewed(f, p, ...undo);
+        expect(wrote.status, `${text}: ${wrote.err}`).toBe(status);
+      }
     }, 240_000);
 
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {

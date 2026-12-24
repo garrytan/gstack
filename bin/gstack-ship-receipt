@@ -2450,10 +2450,10 @@ function cmdStop(rest: string[]): number {
 
 /**
  * An unfinished review's counts for the pull request: never fewer than the serious findings open here at `head` against `base`, on the
- * checked-out branch or the pull request's own, so another machine sees them. Records nobody can read count as one.
+ * pull request's branch, and on the checked-out one when it is at `head`, so another machine sees them. Records nobody can read count as one.
  */
 function withOpenFindings(loop: ReviewLoopReceipt, at: { base?: string; head: string }, open = 0, branch?: string): ReviewLoopReceipt {
-  const here = [undefined, ...(branch ? [branch] : [])].map(b => {
+  const here = [...(branch && git(['rev-parse', 'HEAD'])?.toLowerCase() !== at.head ? [] : [undefined]), ...(branch ? [branch] : [])].map(b => {
     try {
       const summary = readBranchRoundSummary(process.cwd(), process.env, { ...at, ...(b ? { branch: b } : {}) }), found = openFindingsOf(summary, new Set());
       return Math.max(found ? found.blockers.length || 1 : 0, seriousUnjudged(process.cwd(), process.env, summary, at) ? 1 : 0);

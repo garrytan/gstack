@@ -101,6 +101,17 @@ function blockersIn({ reader, text, answered, gone }: SavedReply): Reported[] {
   return unread && !answered ? [...found, { id: `${reader}/unread`, locus: null, reported: text }] : found;
 }
 
+/** Whether the files saved for a review that began and was never logged hold a serious finding. A file nobody can read counts as holding one. */
+export function savedSerious(dir: string): boolean {
+  try {
+    return ifThere(() => fs.readdirSync(dir), []).some(name => {
+      const file = path.join(dir, name), text = /\.(?:jsonl|md|txt)$/.test(name) && isFile(file) ? fs.readFileSync(file, 'utf8') : '';
+      if (!name.endsWith('.jsonl')) return blockersIn({ reader: name, text, answered: false, top: '' }).length > 0;
+      return text.split('\n').some(line => line.trim() && (!Object.keys(asObject(line)).length || findingBlocks(asObject(line))));
+    });
+  } catch { return true; }
+}
+
 /** Findings `collect` took. One whose reader was sent other code than this review's, in a checkout that isn't this project's, is passed on without its text. */
 function collectedBlockers(ledger: string, tree: string, cwd: string): Reported[] {
   const foreign = new Set(readLedger(ledger).filter(e => e.event === 'output' && typeof e.tree === 'string').flatMap(e => {

@@ -151,6 +151,11 @@ describe('prReviewHistory', () => {
     expect(extractReceipt(moved).receipt?.run).toBe('r2');
     expect(moved.match(/```gstack-ship-receipt/g)).toHaveLength(1);
     expect(post(moved)).toContain('"run":"r3"');
+    const legacy = withAgentNotes(started, 'Fixes #14');
+    expect(receiptRuns(legacy).map(r => r.run)).toEqual(['r1', 'r3']);
+    expect(receiptRuns(post(legacy)).map(r => r.run)).toEqual(['r1', 'r3']);
+    expect(receiptRuns(post(post(legacy))).map(r => r.run)).toEqual(['r1', 'r3', 'r2']);
+    expect(post(legacy).match(/```gstack-receipt-runs/g)).toHaveLength(1);
     const damaged = withAgentNotes('## Summary\nnew prose\n', '```gstack-ship-receipt\nnot json\n```');
     expect(receiptRuns(mergeBodySections(old, damaged).body).map(r => r.run)).toEqual(['r1']);
   });

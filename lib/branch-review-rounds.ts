@@ -41,7 +41,8 @@ import { readRunRecord, withGateLock } from './ship-run-record';
 import { evaluateTaskContinuity, formatTaskContinuityLine, hasSecret, inspectBoundContinuityOutsideRepo, isValidActor, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
-import { LOGGED_REVIEWS, unloggedFindings, type UnloggedFinding } from './unlogged-findings';
+import { reviewFindingsDirForToken } from './review-evidence';
+import { LOGGED_REVIEWS, savedSerious, unloggedFindings, type UnloggedFinding } from './unlogged-findings';
 import { classifyPath } from './review-depth';
 import { isCountOnlyStopReason } from './review-stop-policy';
 import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
@@ -3383,12 +3384,12 @@ export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] =>
 
 /**
  * Whether a review on record found something serious that openFindingsOf does not judge: a fix check's, answered since or not; one in a row
- * it takes no findings from, such as a late deferral or an outside voice's row without its source; one a row counts and does not list; or one
- * only a stop at earlier code still names.
+ * it takes no findings from, such as a late deferral or an outside voice's row without its source; one a row counts and does not list; one
+ * only a stop at earlier code still names; or one saved by a review that began and was never logged.
  * A row that counts findings and says nothing of how serious they are counts as having one.
  */
 export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at: { base?: string; head: string }): boolean {
-  if (summary?.stopped_on?.length) return true;
+  if (summary?.stopped_on?.length || summary?.unconsumed_starts.some(s => savedSerious(reviewFindingsDirForToken(resolveStateRoot(env), s.token)))) return true;
   const branchId = createHash('sha256').update(summary?.branch ?? '').digest('hex'), outside = at.base ? makeLazyOutsideDiff(cwd, at.base, env, at.head) : undefined;
   return reviewRecords(summary).some(({ row, own }) => {
     const branch = row.review_binding?.branch_id ?? row.logged_branch_id;

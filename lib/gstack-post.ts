@@ -38,7 +38,7 @@ import { agentNotesLines, splitAgentNotes, withAgentNotes } from "./agent-notes"
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
 import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
 import { isManagedReceiptFooterLine, removeReceiptFooter } from "./pr-receipt-footer";
-import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, receiptRun, renderReceiptBlock, validateReceipt } from "./ship-receipt";
+import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, receiptRun, receiptSource, renderReceiptBlock, validateReceipt } from "./ship-receipt";
 import { isNotReviewed } from "./not-reviewed";
 import type { ShipReceipt } from "./headless-artifacts";
 import { canonicalRemote } from "./remote-identity";
@@ -349,11 +349,12 @@ function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSp
     const own = m.body.slice(0, at) + m.body.slice(at).replace(READER_RUNS_RE, "");
     const kept = extractReceipt(own).receipt, prior = kept ? undefined : extractReceipt(current).receipt;
     const line = prior && !isNotReviewed(prior) ? JSON.stringify(receiptRun(prior)) : "";
-    const blocks: string[] = current.slice(notesAt(current)).match(READER_RUNS_RE) ?? [];
+    const read = receiptSource(current), section = current.slice(notesAt(current));
+    const blocks: string[] = (section.includes(read) ? section : `${read}\n${section}`).match(READER_RUNS_RE) ?? [];
     if (line) blocks[0] = blocks[0]?.replace(/\r?\n```[ \t]*(?:\r?\n)?$/, () => `\n${line}\n\`\`\`\n`) ?? `\`\`\`${RUNS_FENCE}\n${line}\n\`\`\`\n`;
     if (!blocks.length) return { ...m, body: own };
     const base = kept ? placeReceipt(own, kept) : own;
-    return { ...m, body: withAgentNotes(base, `${(splitAgentNotes(base).notes ?? "").trim()}\n\n${blocks.join("")}`) };
+    return { ...m, body: withAgentNotes(base, `${(splitAgentNotes(base).notes ?? "").replace(READER_RUNS_RE, "").trim()}\n\n${blocks.map(b => b.trim()).join("\n\n")}\n`) };
   }
   const notes = m.body.slice(at).replace(READER_RUNS_RE, "");
   const end = runs ? /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(notes) : null;
