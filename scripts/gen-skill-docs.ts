@@ -988,22 +988,21 @@ function processExternalHost(
 }
 
 /** sections/preamble.md: the shared preamble with the same host rewrites as a section file. */
-/** Deletes the files gstack wrote from a stale render and returns the others: a host link into the render lets users keep their own files there. */
-function pruneRender(dir: string): string[] {
-  const kept: string[] = [];
-  const walk = (sub: string): void => {
-    for (const entry of fs.readdirSync(path.join(dir, sub), { withFileTypes: true })) {
-      const rel = path.posix.join(sub, entry.name);
-      const file = path.join(dir, rel);
-      if (entry.isDirectory()) walk(rel);
-      else if (entry.isFile() && (rel === 'agents/openai.yaml'
-        || (/^(SKILL\.md$|sections\/|templates\/|references\/)/.test(rel) && fs.readFileSync(file, 'utf-8').slice(0, 8192).includes('<!-- AUTO-GENERATED from')))) fs.unlinkSync(file);
-      else kept.push(rel);
-    }
-    if (fs.readdirSync(path.join(dir, sub)).length === 0) fs.rmdirSync(path.join(dir, sub));
-  };
-  walk('');
-  return kept;
+/** Moves a stale render to the backup folder and returns where: host links lead into it, so it may hold the only copy of a user's edits or files. */
+function backUpRender(dir: string, host: Host): string {
+  const root = path.join(resolveStateRoot(), 'backups', 'skills');
+  mkdirpSync(root);
+  const stamp = new Date().toISOString().replace(/[-:]|\..*/g, '');
+  const to = path.join(fs.mkdtempSync(path.join(root, `${stamp}.`)), `${host}_render`, path.basename(dir));
+  mkdirpSync(path.dirname(to));
+  try {
+    fs.renameSync(dir, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+    fs.cpSync(dir, to, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return to;
 }
 
 function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, options: RenderOptions): string {
@@ -1406,8 +1405,13 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
             log(`  kept ${host} skills/${entry.name}: not a gstack render (no generated banner)`);
             continue;
           }
-          const kept = pruneRender(path.join(skillsRoot, entry.name));
-          log(`  pruned stale ${host} render: ${entry.name}${kept.length ? ` (kept files gstack didn't write: ${kept.join(', ')})` : ''}`);
+          try {
+            const to = backUpRender(path.join(skillsRoot, entry.name), host);
+            log(`  pruned stale ${host} render: ${entry.name} (moved to ${to})`);
+          } catch (error) {
+            log(`  kept stale ${host} render ${entry.name}: could not move it to the backup folder (${(error as Error).message})`);
+            continue;
+          }
           if (entry.name === 'gstack-claude') {
             log('  /claude is now /claude-code. Run ./setup to migrate installed skill links; generation only updates render files.');
           }

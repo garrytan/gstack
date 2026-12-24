@@ -2185,8 +2185,8 @@ _owned_for_windows_refresh() {
 # render tree AND in each host dir, so a host entry is cleaned even when the
 # generator already removed its render.
 # $1 = install root, $2 = render tree, $3.. = host skills dirs (optional).
-# Ownership (#2119): a real render dir goes, once any file in it that gstack
-# didn't write has moved to the backup folder; a host symlink goes only when it
+# Ownership (#2119): a real render dir moves whole to the backup folder,
+# since users reach it through the host link; a host symlink goes only when it
 # RESOLVES into gstack; a bannered REAL host dir is cleaned through
 # _cleanup_weak_dir (our SKILL.md, marker and links only) rather than deleted
 # whole; anything else, a plain file included, is a user's own entry and is left
@@ -2204,7 +2204,7 @@ _skill_source_exists() {
   return 1
 }
 _prune_stale_generated() {
-  local gstack_dir="$1" gen_dir="$2" d n names="" host dest gen_real label theirs
+  local gstack_dir="$1" gen_dir="$2" d n names="" host dest gen_real label
   shift 2
   for d in "$gen_dir"/gstack-*; do
     [ -d "$d" ] && [ ! -L "$d" ] || continue
@@ -2246,22 +2246,10 @@ _prune_stale_generated() {
         _cleanup_weak_dir "$host/$n" "$gstack_dir" "$gen_dir/$n/SKILL.md" "$n" "${label//\//_}/$n"
       fi
     done
-    # The host link led into this render, so a file there gstack didn't write is the user's only copy.
+    # The host link led into this render, so it may hold the only copy of a user's edits or files.
     if [ -d "$gen_dir/$n" ] && [ ! -L "$gen_dir/$n" ]; then
-      theirs=""
-      while IFS= read -r -d '' d; do
-        case "${d#"$gen_dir/$n"/}" in
-          agents/openai.yaml) continue ;;
-          SKILL.md|sections/*|templates/*|references/*)
-            if [ ! -L "$d" ]; then case "$(head -c 8192 "$d" 2>/dev/null | tr -d '\000')" in *'<!-- AUTO-GENERATED from'*) continue ;; esac; fi ;;
-        esac
-        theirs=1
-      done < <(find "$gen_dir/$n" ! -type d -print0)
       label="${gen_dir%/*}"; label="${label##*/}_render"
-      if [ -z "$theirs" ]; then rm -rf "$gen_dir/$n"
-      elif _backup_skill_md "$gen_dir/$n" "$label" "$n"; then echo "  moved the files you kept in $n to $_SKILL_BACKUP_ROOT/$label/$n" >&2
-      else echo "  kept $gen_dir/$n: could not back up the files you kept there" >&2; continue
-      fi
+      if ! _backup_skill_md "$gen_dir/$n" "$label" "$n"; then echo "  kept $gen_dir/$n: could not move it to the backup folder" >&2; continue; fi
     fi
     log "  pruned retired skill: $n"
   done
@@ -2614,6 +2602,8 @@ _OP_LEARN_ARG=""
 # entry for a disabled skill (a link, or a generated copy); anything else stays.
 _remove_disabled_host_entry() {
   { [ -e "$1" ] || [ -L "$1" ]; } || return 0
+  # A retired skill's entry may hold the user's files: _prune_stale_generated backs those up.
+  case " ${GSTACK_RETIRED_SKILLS:-} " in *" $(basename "$1" | sed 's/^gstack-//') "*) return 0 ;; esac
   if [ -L "$1" ] || { [ -d "$1" ] && _owned_for_windows_refresh "$1"; }; then
     rm -rf "$1"
   else

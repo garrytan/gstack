@@ -271,7 +271,7 @@ describe('setup prunes external-host entries for a retired skill whose source st
   };
 
   const pruneScript = (src: string, gen: string, host: string, retired?: string) => [
-    'set -e', 'log() { echo "$@"; }', `. "${REGISTRY}"`, ...(retired ? [`GSTACK_RETIRED_SKILLS="${retired}"`] : []),
+    'set -e', 'log() { echo "$@"; }', `. "${REGISTRY}"`, `_SKILL_BACKUP_ROOT="${path.join(path.dirname(src), 'backup')}"`, ...(retired ? [`GSTACK_RETIRED_SKILLS="${retired}"`] : []),
     ...['_gstack_link_target_abs', '_gstack_target_is_ours', '_gstack_generated_header', '_backup_skill_md', '_cleanup_weak_dir',
       '_owned_for_windows_refresh', '_skill_source_exists', '_prune_stale_generated'].map(extractFn),
     `_prune_stale_generated "${src}" "${gen}" "${host}"`,

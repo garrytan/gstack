@@ -134,6 +134,12 @@ describe('gstack-skill-start contract', () => {
       expect(removed('CLAUDE.md', 'Run /qa first.\n', own), own).toEqual([]);
     }
     expect(removed('CLAUDE.md', 'Run /qa-only first.\n', '.claude/commands/qa-only.md')).toEqual([]);
+    for (const folder of ['.agents', '.gemini']) {
+      const own = path.join(tmpHome, folder, 'skills', 'qa');
+      fs.mkdirSync(own, { recursive: true });
+      fs.writeFileSync(path.join(own, 'SKILL.md'), 'mine\n');
+      try { expect(removed('CLAUDE.md', 'Run /qa first.\n'), folder).toEqual([]); } finally { fs.rmSync(own, { recursive: true, force: true }); }
+    }
     expect(removed('CLAUDE.md', 'Run /gstack-design-review first.\n', '.claude/skills/gstack-design-review/SKILL.md')).toEqual([]);
     expect(removed('CLAUDE.md', 'Run /qa-only first.\n', '.claude/commands/qa.md')).toHaveLength(1);
   }, 60_000);

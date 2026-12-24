@@ -185,29 +185,56 @@ describe('setup: _prune_stale_generated', () => {
     }
   });
 
-  // Value: protects=a file the user saved through a host's link into gstack's render survives the skill's removal;
-  //   fails_when=the prune deletes the render with that file in it; why_new=mk's renders hold only gstack's files;
+  // Value: protects=an edit or a file the user saved through a host's link into gstack's render survives the skill's removal;
+  //   fails_when=the prune deletes the render, or goes on without a backup; why_new=mk's renders hold only gstack's files;
   //   seam=setup's real prune, sourced alone; no_claim=native Windows
-  test('a file the user kept in a retired render moves to the backup folder; gstack\'s own files just go', () => {
+  test('a retired render moves whole to the backup folder, and stays when it can\'t', () => {
     const t = fs.mkdtempSync(path.join(os.tmpdir(), 'prune-'));
     try {
       const { src, gen, host } = mk(t);
       const old = path.join(gen, 'gstack-oldskill');
-      for (const [f, text] of [['sections/one.md', `${BANNER}one\n`], ['agents/openai.yaml', 'interface: x\n']]) {
+      const files: Record<string, string> = { 'SKILL.md': `${BANNER}my edit\n`, 'sections/one.md': `${BANNER}one, edited\n`, 'sections/mine.md': 'my section\n' };
+      for (const [f, text] of Object.entries(files)) {
         fs.mkdirSync(path.dirname(path.join(old, f)), { recursive: true });
         fs.writeFileSync(path.join(old, f), text);
       }
-      const extra = path.join(gen, 'gstack-extra');
-      fs.mkdirSync(path.join(extra, 'sections'));
-      fs.writeFileSync(path.join(extra, 'sections', 'mine.md'), 'my section\n');
+      const expectAll = (dir: string) => { for (const [f, text] of Object.entries(files)) expect(fs.readFileSync(path.join(dir, f), 'utf-8'), f).toBe(text); };
+      fs.writeFileSync(path.join(t, 'backup'), 'a file where the folder goes\n');
+      const blocked = runPrune(src, gen, host);
+      expect(blocked.status, blocked.stderr).toBe(0);
+      expect(blocked.stderr).toContain(`kept ${old}: could not move it to the backup folder`);
+      expectAll(old);
+
+      fs.unlinkSync(path.join(t, 'backup'));
       const r = runPrune(src, gen, host);
       expect(r.status, r.stderr).toBe(0);
-      for (const d of [old, extra]) expect(fs.existsSync(d)).toBe(false);
-      const files = fs.readdirSync(path.join(t, 'backup'), { recursive: true }).map(String);
-      expect(files.filter(f => f.includes('oldskill'))).toEqual([]);
-      const mine = files.find(f => f.endsWith('gstack-extra/sections/mine.md'))!;
-      expect(fs.readFileSync(path.join(t, 'backup', mine), 'utf-8')).toBe('my section\n');
-      expect(r.stderr).toContain('moved the files you kept in gstack-extra to ');
+      expect(fs.existsSync(old)).toBe(false);
+      expectAll(path.join(t, 'backup', `${path.basename(path.dirname(gen))}_render`, 'gstack-oldskill'));
+    } finally {
+      fs.rmSync(t, { recursive: true, force: true });
+    }
+  });
+
+  // Value: protects=a user's notes in an installed copy of a retired skill survive the host linkers, which run after a backup failed;
+  //   fails_when=the disabled-skill cleanup removes a retired name's folder; why_new=every other case here drives the prune, not this helper;
+  //   seam=setup's real helper, sourced alone; no_claim=a skill the user turned off, which still goes
+  test('the disabled-skill cleanup leaves a retired skill\'s folder to the prune', () => {
+    const t = fs.mkdtempSync(path.join(os.tmpdir(), 'prune-'));
+    try {
+      const names = ['gstack-qa', 'design-review', 'gstack-canary'];
+      for (const n of names) {
+        fs.mkdirSync(path.join(t, n));
+        fs.writeFileSync(path.join(t, n, 'SKILL.md'), `${BANNER}copy\n`);
+        fs.writeFileSync(path.join(t, n, 'notes.md'), 'my notes\n');
+      }
+      const r = spawnSync('bash', ['-c', [
+        'set -e', 'log() { echo "$@"; }', `. "${path.join(import.meta.dir, '..', 'bin', 'gstack-install-registry.sh')}"`,
+        extractFn('_gstack_generated_header'), extractFn('_owned_for_windows_refresh'), extractFn('_remove_disabled_host_entry'),
+        ...names.map(n => `_remove_disabled_host_entry "${path.join(t, n)}"`),
+      ].join('\n')], { encoding: 'utf-8', timeout: 30_000 });
+      expect(r.status, r.stderr).toBe(0);
+      expect(fs.readdirSync(t).sort()).toEqual(['design-review', 'gstack-qa']);
+      for (const n of ['design-review', 'gstack-qa']) expect(fs.readFileSync(path.join(t, n, 'notes.md'), 'utf-8')).toBe('my notes\n');
     } finally {
       fs.rmSync(t, { recursive: true, force: true });
     }
