@@ -15,7 +15,7 @@
 import { isRetiredRole } from './code-reviewers';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { checkoutTree } from './review-brief';
+import { spawnSync } from './spawn-sync';
 import { activeBlocked, readLedger, readerKey, roleOf, verify, type LedgerEvent, type ReviewBlockedRecord, type VerifyRow } from './review-ledger';
 import { manifestPath, readManifest, type Manifest, type PassReader } from './review-pass';
 import { resolveBaseBranch } from './ship-policy';
@@ -42,6 +42,14 @@ export {
   type StageTreeCarryContext,
   type StageTreeCarryResult,
 };
+
+const realDir = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+/** The fingerprint a reply must report: "<HEAD^{tree}> <toplevel>". */
+function checkoutTree(dir: string): string | null {
+  const git = (a: string[]) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout: 30_000 });
+  const tree = git(['rev-parse', 'HEAD^{tree}']), top = git(['rev-parse', '--show-toplevel']);
+  return tree.status === 0 && top.status === 0 ? `${tree.stdout.trim()} ${realDir(top.stdout.trim())}` : null;
+}
 
 export function laneOfReader(reader: string, role?: string, hasTargetedClasses = false): StageLane {
   const r = role ?? roleOf(reader);
