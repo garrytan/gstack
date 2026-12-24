@@ -1562,7 +1562,7 @@ You can override any MEDIUM warning. Three catastrophic shapes are hard-denied i
 
 ### `/freeze`
 
-Restrict all file edits to a single directory. When you're debugging a billing bug, you don't want Claude accidentally "fixing" unrelated code in `src/auth/`. `/freeze src/billing` blocks all Edit, Write and NotebookEdit (Jupyter notebook) operations outside that path.
+Restrict all file edits to a single directory. When you're debugging a billing bug, you don't want Claude accidentally "fixing" unrelated code in `src/auth/`. `/freeze src/billing` blocks all Edit, Write and NotebookEdit (Jupyter notebook) operations outside that path. The boundary is this session's own: your other sessions aren't restricted.
 
 ```
 You:   /freeze src/billing
@@ -1583,7 +1583,7 @@ Full safety mode — combines `/careful` + `/freeze` in one command. Destructive
 
 ### `/unfreeze`
 
-Remove the `/freeze` boundary, allowing edits everywhere again. The hooks stay registered for the session — they just allow everything. Run `/freeze` again to set a new boundary.
+Remove the `/freeze` boundary that applies to this session, allowing edits everywhere again. Other sessions keep theirs. The hooks stay registered for the session — they just allow everything. Run `/freeze` again to set a new boundary.
 
 ---
 

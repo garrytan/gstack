@@ -54,14 +54,14 @@ export const PREFILTER_RULES: PrefilterRules = {
  * changing that script, re-check the rules above against it, extend test/helpers/hook-fuzz.ts with the new rule's
  * words, and update this value; test/hook-fast-paths.test.ts fails until they agree.
  */
-export const CHECK_CAREFUL_SHA256 = '73474ed9763dab6ef4141642b4d0a0cc20847a8d0116d72496a4a563c3be9c7d';
+export const CHECK_CAREFUL_SHA256 = '023625e5af5bc8f919da2ef27a6089ca666939a7b1d87d3d09836d7083bb9a63';
 
 /**
  * sha256 of the careful/bin/hook-extract.sh that check-careful.sh sources. The script asks about every command when it
  * cannot load that helper, so a helper with any other content (or one that cannot be read) passes nothing here either.
  * After changing hook-extract.sh, update this value.
  */
-export const HOOK_EXTRACT_SHA256 = '491342788a75dbf132aa52372337e656a411895fa40cad0a064f97137d7f12b1';
+export const HOOK_EXTRACT_SHA256 = 'e34b79be021489d48158f1080555ee826ac1b0dc6e740d285313b3dfda47cc58';
 
 const MAX_COMMAND_LENGTH = 1024;
 const MAX_SCRIPT_BYTES = 1048576;
