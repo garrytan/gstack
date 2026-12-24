@@ -61,7 +61,8 @@ export function proveFix(cwd: string, o: { before: string; test: string; command
   const run = (label: string, commit: string, overlay: readonly string[]): { status: number | null; lines: string[] } | string => {
     const wt = path.join(dir, label);
     if (git(root, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-q', '--detach', wt, commit]) === null) return `git could not check out ${commit.slice(0, 12)} beside this checkout`;
-    if (git(wt, ['rev-parse', '--show-toplevel']) !== wt) return `git does not work in the checkout of ${commit.slice(0, 12)} it just made`;
+    const top = git(wt, ['rev-parse', '--show-toplevel']);
+    if (!top || fs.realpathSync.native(top) !== fs.realpathSync.native(wt)) return `git does not work in the checkout of ${commit.slice(0, 12)} it just made`;
     if (overlay.length) for (const f of gone) fs.rmSync(path.join(wt, f), { force: true });
     if (overlay.length && git(wt, ['--literal-pathspecs', 'checkout', '-q', head, '--', ...overlay]) === null) return `git could not put the current test files on ${commit.slice(0, 12)}`;
     for (const d of DEPENDENCIES) if (fs.existsSync(path.join(root, d)) && !fs.existsSync(path.join(wt, d))) fs.symlinkSync(path.join(root, d), path.join(wt, d));
