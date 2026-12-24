@@ -23,9 +23,10 @@
 #   - No word can turn into an option when the shell expands it: a file can be
 #     named --pre=sh, and * passes it on. So before a --, no word of a search
 #     starts with an unquoted * ? [ { ^ or a variable, or holds an unquoted
-#     variable, and an option's value is one word. ./* and -- * are fine. This
-#     goes for grep too: some systems have ugrep under that name, whose
-#     --filter runs a command. Another git command has nothing to expand.
+#     variable, and a one-letter option and any option's value stay one word.
+#     ./* and -- * are fine. This goes for grep too: some systems have ugrep
+#     under that name, whose --filter runs a command. Another git command has
+#     nothing to expand.
 # The pattern must be one quoted string with no $ in "...": the first argument
 # that is not an option or its value, or the value of -e or --regexp.
 function bad() { exit 3 }
@@ -151,6 +152,7 @@ function search(w, flags, numbers, values,    first, ended, given, n, k, c, t, r
       } else if (!listed(t, flag_options)) bad()
       continue
     }
+    if (many[w]) bad()
     for (k = 2; k <= length(t); k++) {
       c = substr(t, k, 1); rest = substr(t, k + 1)
       if (index(flags, c)) continue

@@ -168,6 +168,8 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
     ["git -C x* grep 'rm -rf ~'", 'deny'],
     ["git -C x{,y} grep 'rm -rf ~'", 'deny'],
     ["rg -g x* 'rm -rf ~' .", 'deny'],
+    ["rg -g{x,} -g --pre=sh 'rm -rf ~' notes.md", 'deny'],
+    ["rg -e 'rm -rf ~' -e{x,} -g --pre=sh notes.md", 'deny'],
     ["grep 'rm -rf ~' *", 'deny'],
     // A pattern that is not one plain quoted string.
     ['grep "rm -rf $HOME" notes.md', 'deny'],
@@ -224,7 +226,7 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
       s => `if ${s}; then ${TEXT}; fi`, s => `sh -c '${TEXT}'; ${s}`, s => `${s} |& sh`,
     ];
     const commands = new Set<string>();
-    for (const words of ['*', '[-]*', '$OPTS', '"$OPTS"', 'notes.md $OPTS', '{notes.md,--pre=sh}', '-g * notes.md', '-- *', './*']) commands.add(`rg -e '${TEXT}' ${words}`);
+    for (const words of ['*', '[-]*', '$OPTS', '"$OPTS"', 'notes.md $OPTS', '{notes.md,--pre=sh}', '-g * notes.md', '-g{x,} -g --pre=sh notes.md', '-- *', './*']) commands.add(`rg -e '${TEXT}' ${words}`);
     while (commands.size < 150) {
       let line = pick(wrap)(search());
       if (rand() < 0.3) line = pick(wrap)(line);
