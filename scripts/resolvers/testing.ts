@@ -213,8 +213,6 @@ Only commit if there are changes. Stage the bootstrap's own files by name (confi
 //   {{TEST_COVERAGE_AUDIT_PLAN}}   → plan-eng-review: adds missing tests to the plan
 //   {{TEST_COVERAGE_AUDIT_SHIP}}   → ship: generates tests, coverage summary
 //   {{TEST_COVERAGE_GATE_SHIP}}    → ship: parent-owned coverage gate
-//
-// /review uses its static testing specialist (review/specialists/testing.md).
 
 export type CoverageAuditMode = Extract<TestValueBarMode, 'plan' | 'ship'>;
 
@@ -564,7 +562,7 @@ If test framework detected (or bootstrapped in Step 4):
 - For paths marked [→EVAL]: generate eval tests using the project's eval framework, or flag for manual eval if none exists
 - Write tests that exercise the specific uncovered path with real assertions
 - Run each test. Passes → keep the change and report its path; the parent commits in Step 15.
-- Fails → diagnose whether the test/fixture is invalid or a declared product contract is broken. Correct a demonstrated test defect once; preserve a valid red regression and route the reproduced product failure through the parent's fix/approval flow. Never delete or weaken it to manufacture green; retain unresolved coverage in the diagram.
+- Fails → diagnose whether the test/fixture is invalid or a declared product contract is broken. Correct a demonstrated test defect; preserve a valid red regression and route the reproduced product failure through the parent's fix/approval flow. Never delete or weaken it to manufacture green; retain unresolved coverage in the diagram.
 
 Caps: 30 code paths max; 5 tests per generation pass (code + user flow combined; the parent's \`Generation cap:\` overrides 5); an extension uses one slot and a rejection uses none; 2-min per-test exploration cap. List each remaining gap below the diagram (inside \`diagram\`) as a proposed test with its value card.
 
@@ -587,7 +585,7 @@ Coverage line: \`Test Coverage Audit: N new code paths. M covered (Y% any test, 
     gate = `
 **7. Coverage gate:**
 
-The parent owns this gate, including after inline fallback. Generated tests stay uncommitted until Step 15. The gate only asks; it never hard-fails. Use Step 7's remaining generation allowance; supply it and the remaining gaps to the same audit prompt. At the cap, omit A's generation pass and recommend stopping; A then only lists proposals and the listed risk choices remain available.
+The parent owns this gate, including after inline fallback. Generated tests stay uncommitted until Step 15. The gate only asks; it never hard-fails. Generation follows Step 7's allowance; supply it and the remaining gaps to the same audit prompt. Once a pass added or extended no test, omit A's generation pass and recommend stopping; A then only lists proposals and the listed risk choices remain available.
 
 Read CLAUDE.md's \`## Test Coverage\` section for \`Minimum:\` and \`Target:\`; otherwise use defaults: Minimum = 60%, Target = 80%. Also read the optional \`Generation cap:\` (tests per pass, default 5), \`Base control:\` (\`auto\` default, or \`off\`), \`Base control budget:\` (seconds per run, default 90) and \`Star rating:\` (\`auto\` default, or \`off\`). Missing keys use the defaults.
 
@@ -602,7 +600,7 @@ Read CLAUDE.md's \`## Test Coverage\` section for \`Minimum:\` and \`Target:\`; 
 | \`coverage_pct_value\` > \`coverage_pct\` | \`coverage_pct\` (clamped) | ${degradedMessage(ctx, 'inconsistentCoverage')} |
 | Otherwise | \`coverage_pct_value\` | — |
 
-Y is \`coverage_pct\`; W is \`weak_gaps.length\`; N is \`gaps\`. Remaining slots = 2 × generation cap − tests added or extended so far, and 0 once both passes are used. Option A reads "A) Strengthen the existing ★ test for each weak path and generate tests for true gaps ({slots} of {2 × cap} generation slots remaining)"; at 0 slots it reads "A) List the remaining gaps as proposed tests in the PR body" and dispatches nothing.
+Y is \`coverage_pct\`; W is \`weak_gaps.length\`; N is \`gaps\`. Option A reads "A) Strengthen the existing ★ test for each weak path and generate tests for true gaps (up to {generation cap} per pass)"; once a pass added none it reads "A) List the remaining gaps as proposed tests in the PR body" and dispatches nothing.
 
 - **>= target:** Pass. "Coverage gate: PASS ({X}% value-weighted)." Continue; list weak paths in the PR body as proposed strengthening.
 - **>= minimum, < target:** Use AskUserQuestion:
@@ -612,7 +610,7 @@ Y is \`coverage_pct\`; W is \`weak_gaps.length\`; N is \`gaps\`. Remaining slots
     A) (as above, recommended)
     B) Ship anyway — I accept the coverage risk
     C) These paths don't need tests — mark as intentionally uncovered. ${SWEEP_POINTER}
-  - If A and allowance remains: dispatch one generation pass with the weak paths and gaps, then re-evaluate here. At the cap, offer only B/C or stop, plus A as the proposals list; never another generation pass.
+  - If A and allowance remains: dispatch one generation pass with the weak paths and gaps, then re-evaluate here. Once a pass added none, offer only B/C or stop, plus A as the proposals list.
   - If B: Continue. Include in PR body: "Coverage gate: {X}% — user accepted risk."
   - If C: Continue. Include in PR body: "Coverage gate: {X}% — {N} paths intentionally uncovered."
 
@@ -622,10 +620,10 @@ Y is \`coverage_pct\`; W is \`weak_gaps.length\`; N is \`gaps\`. Remaining slots
   - Options:
     A) (as above, recommended)
     B) Override — ship with low coverage (I understand the risk)
-  - If A and allowance remains: dispatch one generation pass, then re-evaluate here. At the cap, offer only B or stop, plus A as the proposals list; never another generation pass.
+  - If A and allowance remains: dispatch one generation pass, then re-evaluate here. Once a pass added none, offer only B or stop, plus A as the proposals list.
   - If B: Continue. Include in PR body: "Coverage gate: OVERRIDDEN at {X}%."
 
-**Spawned or non-interactive session** (the preamble echoed \`SESSION_KIND: spawned\` or \`headless\`): ask nothing. Take A restricted to true \`gaps\` within the remaining slots; never edit tests for weak paths there. List weak paths in the PR body as proposed strengthening.
+**Spawned or non-interactive session** (the preamble echoed \`SESSION_KIND: spawned\` or \`headless\`): ask nothing. Take A restricted to true \`gaps\`, one pass after another while allowed; never edit tests for weak paths there. List weak paths in the PR body as proposed strengthening.
 
 **100% coverage:** "Coverage gate: PASS (100%)." Continue.`;
 

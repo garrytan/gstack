@@ -22,10 +22,10 @@ import { outsideVoiceFor, outsideVoiceGuard, outsideVoiceInvocation, outsideVoic
 // Domain modules
 import { generateSkillPreamble } from './preamble-hoist';
 import { generateTestFailureTriage } from './preamble';
-import { generateDesignMethodology, generateDesignHardRules, generateDesignOutsideVoices, generateDesignReviewLite, generateDesignSketch, generateDesignSetup, generateDesignMockup, generateDesignShotgunGeneration, generateDesignShotgunLoop, generateTasteProfile, generateUXPrinciples, generateOverusedFonts, generateDesignSlopBullets, generateDesignDetector, generateDesignMdCheck } from './design';
+import { generateDesignMethodology, generateDesignHardRules, generateDesignOutsideVoices, generateDesignSketch, generateDesignSetup, generateDesignMockup, generateDesignShotgunGeneration, generateDesignShotgunLoop, generateTasteProfile, generateUXPrinciples, generateOverusedFonts, generateDesignSlopBullets, generateDesignDetector, generateDesignMdCheck } from './design';
 import { generateTestBootstrap, generateTestCoverageAuditPlan, generateTestCoverageAuditShip, generateTestCoverageGateShip } from './testing';
 import { generateReviewDashboard, generatePlanFileReviewReport } from './review-dashboard';
-import { generatePlanReviewApprovalCheck, generateExitPlanModeGate, generatePlanCompletionAuditShip, generatePlanCompletionGateShip, generatePlanCompletionAuditReview, generatePlanVerificationExec } from './plan-gates';
+import { generatePlanReviewApprovalCheck, generateExitPlanModeGate, generatePlanCompletionAuditShip, generatePlanCompletionGateShip, generatePlanVerificationExec } from './plan-gates';
 import { generateAntiShortcutClause, generateSpecReviewLoop, generateBenefitsFrom } from './spec-review';
 import { generateCodexSecondOpinion, generateAdversarialStep, generateOutsideReviewerPrompts, generateCodexPlanReview, generateCodexDocReview } from './outside-voice-steps';
 import { generateImplementationModelHandoff } from './plan-review';
@@ -34,11 +34,11 @@ import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generate
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
 import { generateConfidenceCalibration } from './confidence';
 import { generateGateScanBlock } from './gate-scan';
-import { generateInvokeSkill, generateAutoplanReviewFile, generateAutoplanSnapshotTool, generateAutoplanPublicationHook, generateCeoModeHandoffHook } from './composition';
+import { generateInvokeSkill, generateCeoModeHandoffHook } from './composition';
 import { generateReviewArmy, generateReviewerPrompts } from './review-army';
 import { generateDxFramework, generateDxErrorCompact, generateDxErrorItems } from './dx';
 import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPreflight, generateBrainCacheRefresh, generateBrainWriteBack } from './gbrain';
-import { generateTasksSectionEmit, generateTasksSectionAggregate } from './tasks-section';
+import { generateTasksSectionEmit } from './tasks-section';
 import { SECTION, SECTION_INDEX } from './sections';
 import { DESIGN_CRAFT_RULE, DESIGN_MOTION_TABLE, DESIGN_PERSUADE_CHECKS } from './design-craft';
 import { generateRedactInvocationBlock } from './redact-doc';
@@ -52,19 +52,19 @@ import { generateSharedLibsRubric, generateSafeGitPath } from './shared-libs';
 import { generateTestValueBar, generateTestValueMessage } from './test-value';
 import { generateImplementerDispatchRules } from './dispatch-rules';
 import { generatePlanRealityRows } from './plan-reality';
-import { generateSidewaysSweep, generateFlakeFixNumber } from './sideways';
-import { generateCoordinatorContract } from './coordinator-contract';
-import { generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
+import { generateCoordinatorContract, generateSpecWorker } from './coordinator-contract';
+import { generateAutoplanDisclosures, generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
 import { generateShipDriverStops } from './ship-driver';
-import { generateQAScope, generateQAExploratory, generateQAFunctional, generateQAResource, generateQAReview, generateQAReviewPreflight, generateQAMethodReads } from './qa';
+import { generateQAScope, generateQAExploratory, generateQAFunctional, generateQAResource, generateQAMethodReads } from './qa';
 import { generateVoiceTriggerRouting } from './voice-triggers';
 import { generateTranscriptDiscovery, generateTranscriptSources } from './transcripts';
 import { generateContractDoneMeans } from './contract-done-means';
 import { generateRecoverableSpeed } from './reversibility';
+import { generateShortReview } from './short-review';
 import { generateFlowAudit } from './flow-audit';
+import { USER_TEXT_RULE } from '../../lib/user-text-rule';
 
 export const RESOLVERS: Record<string, ResolverFn> = {
-  AUTOPLAN_PUBLICATION_HOOK: generateAutoplanPublicationHook,
   CEO_MODE_HANDOFF_HOOK: generateCeoModeHandoffHook,
   OUTSIDE_SELF_GUARD: (ctx, args) => outsideVoiceGuard({ ...ctx, host: args?.[0] === 'claude-code' ? 'codex' : 'claude' }),
   OUTSIDE_VOICE_ROUTING: generateOutsideVoiceRouting,
@@ -73,13 +73,14 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   NATIVE_LABEL: (ctx) => outsideVoiceFor(ctx).nativeLabel,
   OUTSIDE_PROVIDER: (ctx) => outsideVoiceFor(ctx).id,
   HOST_ID: (ctx) => ctx.host,
+  USER_TEXT_RULE: () => USER_TEXT_RULE,
   NEWEST_MODEL: (_ctx, args) => {
     const entry = MODEL_FAMILIES.find(f => f.family === args?.[0]);
     if (!entry) throw new Error(`{{NEWEST_MODEL:<family>}} needs one of ${MODEL_FAMILIES.map(f => f.family).join(', ')}`);
     return entry.model;
   },
-  OUTSIDE_PREFLIGHT: (ctx, args) => outsideVoicePreflight(ctx, { disabledBehavior: args?.[0] === 'opt-in' ? 'opt-in' : 'codex-only', ...(args?.[0] === 'autoplan' || args?.[1] === 'plan-review' ? { role: 'plan-review' as const } : {}) }),
-  OUTSIDE_INVOCATION: (ctx, args) => outsideVoiceInvocation(ctx, { timeoutMs: args?.[0] === 'spec' ? 120000 : 540000, gate: args?.[0] === 'spec' ? 'spec' : 'review', reasoningEffort: args?.[0] === 'spec' ? 'medium' : 'high', ...(args?.[0] === 'autoplan' || args?.[0] === 'spec' ? { role: 'plan-review' as const } : {}) }),
+  OUTSIDE_PREFLIGHT: (ctx, args) => outsideVoicePreflight(ctx, { disabledBehavior: args?.[0] === 'opt-in' ? 'opt-in' : 'codex-only', ...(args?.[1] === 'plan-review' ? { role: 'plan-review' as const } : {}) }),
+  OUTSIDE_INVOCATION: (ctx, args) => outsideVoiceInvocation(ctx, { timeoutMs: args?.[0] === 'spec' ? 120000 : 540000, gate: args?.[0] === 'spec' ? 'spec' : 'review', reasoningEffort: args?.[0] === 'spec' ? 'medium' : 'high', ...(args?.[0] === 'spec' ? { role: 'plan-review' as const } : {}) }),
   OUTSIDE_PROVENANCE: (ctx, args) => outsideVoiceProvenance(ctx, args?.[0] ?? ctx.skillName),
   SLUG_EVAL: generateSlugEval,
   SLUG_SETUP: generateSlugSetup,
@@ -113,8 +114,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   QA_EXPLORATORY: generateQAExploratory,
   QA_FUNCTIONAL: generateQAFunctional,
   QA_RESOURCE: generateQAResource,
-  QA_REVIEW: generateQAReview,
-  QA_REVIEW_PREFLIGHT: generateQAReviewPreflight,
   QA_METHOD_READS: generateQAMethodReads,
   DESIGN_METHODOLOGY: generateDesignMethodology,
   DESIGN_HARD_RULES: generateDesignHardRules,
@@ -127,7 +126,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   DESIGN_PERSUADE_CHECKS,
   UX_PRINCIPLES: generateUXPrinciples,
   DESIGN_OUTSIDE_VOICES: generateDesignOutsideVoices,
-  DESIGN_REVIEW_LITE: generateDesignReviewLite,
   REVIEW_DASHBOARD: generateReviewDashboard,
   PLAN_FILE_REVIEW_REPORT: generatePlanFileReviewReport,
   EXIT_PLAN_MODE_GATE: generateExitPlanModeGate,
@@ -158,11 +156,8 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   CODEX_DOC_REVIEW: generateCodexDocReview,
   PLAN_COMPLETION_AUDIT_SHIP: generatePlanCompletionAuditShip,
   PLAN_COMPLETION_GATE_SHIP: generatePlanCompletionGateShip,
-  PLAN_COMPLETION_AUDIT_REVIEW: generatePlanCompletionAuditReview,
   PLAN_VERIFICATION_EXEC: generatePlanVerificationExec,
   PLAN_REALITY_ROWS: generatePlanRealityRows,
-  SIDEWAYS_SWEEP: generateSidewaysSweep,
-  FLAKE_FIX_NUMBER: generateFlakeFixNumber,
   CO_AUTHOR_TRAILER: generateCoAuthorTrailer,
   SETUP_COMMAND: generateSetupCommand,
   LEARNINGS_SEARCH: generateLearningsSearch,
@@ -170,10 +165,9 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   CONFIDENCE_CALIBRATION: generateConfidenceCalibration,
   GATE_SCAN_BLOCK: generateGateScanBlock,
   INVOKE_SKILL: generateInvokeSkill,
-  AUTOPLAN_REVIEW_FILE: generateAutoplanReviewFile,
-  AUTOPLAN_SNAPSHOT_TOOL: generateAutoplanSnapshotTool,
   CHANGELOG_WORKFLOW: generateChangelogWorkflow,
   REVIEW_ARMY: generateReviewArmy,
+  SHORT_REVIEW: generateShortReview,
   REVIEWER_PROMPTS: generateReviewerPrompts,
   CROSS_REVIEW_DEDUP: generateCrossReviewDedup,
   DX_FRAMEWORK: generateDxFramework,
@@ -197,8 +191,9 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   BRAIN_CACHE_REFRESH: generateBrainCacheRefresh,
   BRAIN_WRITE_BACK: generateBrainWriteBack,
   TASKS_SECTION_EMIT: generateTasksSectionEmit,
-  TASKS_SECTION_AGGREGATE: generateTasksSectionAggregate,
   COORDINATOR_CONTRACT: generateCoordinatorContract,
+  SPEC_WORKER: generateSpecWorker,
+  AUTOPLAN_DISCLOSURES: generateAutoplanDisclosures,
   AUTOPLAN_DRIVER_PHASES: generateAutoplanDriverPhases,
   AUTOPLAN_DRIVER_COMMANDS: generateAutoplanDriverCommands,
   AUTOPLAN_DRIVER_RESULT_FORMAT: generateAutoplanDriverResultFormat,

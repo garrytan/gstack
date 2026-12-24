@@ -23,7 +23,7 @@ const RISKY_WORDS = [
   'rm', 'git', 'find', 'rsync', 'shred', 'unlink', 'wipefs', 'cd', 'pushd', '/bin/rm', '/usr/bin/git', 'a/rm', 'x:-rm', 'dd', 'mkfs.ext4', 'mkfs', 'diskutil', 'eraseDisk', 'of=/dev/sda', 'if=/dev/zero',
   '/dev/sda', '/dev/nvme0n1', '-f', '--force', '-rf', '-r', '-R', '--recursive', '--hard', '-fd', '-fdx', '--delete', '-delete', '-exec', '-a', '--all', '--mirror', '--prune=now', '--expire=now', 'expire',
   'push', 'reset', 'checkout', 'restore', 'clean', 'stash', 'clear', 'drop', 'pop', 'worktree', 'remove', 'filter-repo', 'reflog', 'gc', 'origin', 'main', 'master', 'HEAD', '+main', ':feature', '.', '--',
-  '/', '/etc', '/var/data', '/usr', '/home', '/etc/passwd', '..', '../..', 'psql', 'mysql', 'sqlite3', 'DROP', 'TABLE', 'table', 'database', 'users', 'truncate', 'TRUNCATE', 'delete', 'from', 'schema',
+  '/', '/etc', '/var/data', '/usr', '/home', '/etc/passwd', '..', '../..', 'psql', 'mysql', 'sqlite3', 'DROP', 'TABLE', 'table', 'database', 'users', 'truncate', 'TRUNCATE', 'delete', 'from', 'where', 'merge', 'then', 'explain', 'schema',
   'kubectl', 'pod', 'docker', 'system', 'prune', 'volume', 'terraform', 'destroy', 'apply', '-destroy', 'pulumi', 'aws', 's3', 'rb', 'ec2', 'terminate-instances', 'gcloud', 'az', 'fly', 'apps', 'heroku',
   'pg:reset', 'apps:destroy', 'helm', 'uninstall', 'gh', 'repo', 'release', 'prisma', 'migrate', 'db', 'alembic', 'downgrade', 'base', 'supabase', 'rails', 'rake', 'db:reset', 'db:drop', 'manage.py', 'flush',
   'redis-cli', 'flushall', 'dropdb', 'bfg', '--strip-blobs-bigger-than', 'powershell', 'pwsh', 'cmd', '/c', 'rd', '/s', '-enc', 'abc', 'Remove-Item', '-Recurse', '-Force', 'Format-Volume', 'Clear-Disk', 'Clear-Content', 'Invoke-Expression', 'Start-Process', '[IO.Directory]::Delete',

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /** gstack-simple-review: the small review path (docs/simple-review.md). Off by default; /review and /ship do not call it. */
 import * as fs from 'node:fs';
 import { spawnGh } from '../lib/ci-gate';
@@ -38,6 +38,7 @@ async function main(): Promise<number> {
   if (command === 'plan') {
     const family = need('--family').toLowerCase(), stop = holds(cwd, v.branch, v.commit)[0] ?? spendStop(s) ?? (v.clean ? null : 'commit the changes first, so the review covers one exact commit');
     if (stop) { say(`REVIEW: not started. ${stop}`); return 1; }
+    if (s.unpriced && process.env.GSTACK_OBJECTIVE_MAX_COST_USD?.trim()) process.stderr.write(`NOTE: the spending limit cannot be fully enforced: ${s.unpriced} review(s) have no recorded cost; pass --cost when recording\n`);
     say(reviewerPrompt(v, modeFor(cwd, v, s, family), s, lastReview(s, v.risk.length ? family : undefined)?.commit));
     return 0;
   }

@@ -950,7 +950,7 @@ describe('path confinement, argument validation, and zero-dep --no-install smoke
       const spawner = writePosixShim(
         kaniShimDir,
         'spawn-grandchild',
-        `"${process.execPath}" --no-env-file --config=/dev/null -e "setTimeout(() => {}, 15000)" &\necho $! > "${childPidFile}"\nwait`,
+        `"${process.execPath}" --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "setTimeout(() => {}, 15000)" &\necho $! > "${childPidFile}"\nwait`,
       );
       const rTreeTimeout = runCli([
         'run',
@@ -982,7 +982,7 @@ describe('path confinement, argument validation, and zero-dep --no-install smoke
         [
           "const fs = require('node:fs');",
           "const { spawn } = require('node:child_process');",
-          `const bg = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: ['ignore', 1, 2] });`,
+          `const bg = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: ['ignore', 1, 2] });`,
           `fs.writeFileSync(${JSON.stringify(escapedPidFile)}, String(bg.pid));`,
           "bg.unref();",
           "setTimeout(() => {}, 15000);",
@@ -1580,7 +1580,7 @@ describe('soundness and security regressions (all 17 gate findings)', () => {
         [
           "const fs = require('node:fs');",
           "const { spawn } = require('node:child_process');",
-          "const worker = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '-e', \"process.on('SIGTERM', () => {}); setTimeout(() => {}, 15000);\"], { stdio: 'ignore' });",
+          "const worker = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '-e', \"process.on('SIGTERM', () => {}); setTimeout(() => {}, 15000);\"], { stdio: 'ignore' });",
           `fs.writeFileSync(${JSON.stringify(stubbornPidFile)}, String(worker.pid));`,
           "process.on('SIGTERM', () => process.exit(0));",
           "setTimeout(() => {}, 15000);",
@@ -1876,7 +1876,7 @@ describe('parser, probe, and fail-closed regressions (all 12 mechanical fixes)',
       [
         "const fs = require('node:fs');",
         "const { spawn } = require('node:child_process');",
-        "const child = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '-e', 'setTimeout(() => {}, 10000);'], { stdio: 'inherit' });",
+        "const child = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '-e', 'setTimeout(() => {}, 10000);'], { stdio: 'inherit' });",
         `fs.writeFileSync(${JSON.stringify(lingeringPidFile)}, String(child.pid));`,
         "console.log('PROVED');",
         "process.exit(0);",
@@ -2160,7 +2160,7 @@ describe('Pass 1 cross-family review regressions (all 16 fixes)', () => {
       [
         "const fs = require('node:fs');",
         "const { spawn } = require('node:child_process');",
-        "const w = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '-e', \"process.on('SIGTERM', () => {}); setTimeout(() => {}, 10000);\"], { stdio: 'ignore' });",
+        "const w = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '-e', \"process.on('SIGTERM', () => {}); setTimeout(() => {}, 10000);\"], { stdio: 'ignore' });",
         `fs.writeFileSync(${JSON.stringify(closedPipePidFile)}, String(w.pid));`,
         "console.log('PROVED');",
         "process.exit(0);",

@@ -24,7 +24,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/setup-gbrain/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/setup-gbrain/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/setup-gbrain/sections/preamble.md`
 
@@ -154,12 +154,13 @@ that case.
 
 You are INSIDE /setup-gbrain: the user asked for gbrain by name, so the
 provider question is already answered. NEVER ask it here, and never let this
-step delay or derail the actual setup. Record the choice best-effort, then
-continue immediately with Step 2:
+step delay or derail the actual setup. Record the choice best-effort, show the
+user the line it prints (the choice covers every repository, and how to keep
+one out), then continue immediately with Step 2:
 
 ```bash
 [ -f ~/.claude/skills/gstack/bin/gstack-code-intelligence ] \
-  && bun --no-env-file --config=/dev/null ~/.claude/skills/gstack/bin/gstack-code-intelligence select gbrain 2>/dev/null \
+  && bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null ~/.claude/skills/gstack/bin/gstack-code-intelligence select gbrain 2>/dev/null \
   || true
 ```
 
@@ -179,17 +180,19 @@ options). Even then:
   machine-wide question was already answered; apply it silently and continue.
 - `"offer": true` → present the returned options ONCE via AskUserQuestion:
   **GBrain** (recommended — semantic memory + code, sends repo content to
-  YOUR gbrain DB, per-repo consent), **Sourcebot** (self-hosted whole-repo
-  search, local when on localhost), **Graphify** (local tree-sitter graph,
-  nothing leaves the machine, user installs it), or **No indexing**. Record
+  YOUR gbrain DB), **Sourcebot** (self-hosted whole-repo search, local when on
+  localhost), **Graphify** (local tree-sitter graph, nothing leaves the
+  machine, user installs it), or **No indexing**. Say in the question that
+  the choice covers every repository on this machine and that
+  `gstack-code-intelligence consent <repo> no` keeps one out. Record
   the choice: `gstack-code-intelligence select <provider|none>` — `none`
   persists the decline so NO skill ever asks again, on any repo
   (re-enable: `gstack-code-intelligence select <provider>`). Local-compute
   and remote-send providers are separate consents — never bundle them.
-- Per-repo send consent (GBrain/Sourcebot) is recorded with
-  `gstack-code-intelligence consent <repo> yes|no` and is ALWAYS vetoed by a
-  `deny` tier in gstack-gbrain-repo-policy — the trust store is the single
-  authority for whether code leaves a repo.
+- Never ask again per repository: the first use in each prints one line naming
+  the provider and the command that keeps the repository out. A repository
+  marked `no`, or on the `deny` tier in gstack-gbrain-repo-policy, sends
+  nothing.
 
 If the user picked GBrain (or asked for this skill directly), continue below.
 If they picked Sourcebot/Graphify, run `gstack-code-intelligence index <repo>`
@@ -354,7 +357,7 @@ current_tier=$(~/.claude/skills/gstack/bin/gstack-gbrain-repo-policy get)
 
 Branches:
 - `read-write` → register and sync this repo's federated code source:
-  `bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts --code-only`
+  `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts --code-only`
   (never bare `gbrain import "$(pwd)" --no-embed` into `default`, which
   causes an `overlapping_path` collision when `/sync-gbrain` registers
   `gstack-code-<repo>-<hash>`). Step 9 starts any remaining backfill (`--repo` ends here, so it runs

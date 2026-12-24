@@ -6,7 +6,7 @@
  *   - Missing or below-floor Bun with --yes / GSTACK_INSTALL_BUN=1 installs
  *     into ~/.local/share/gstack-bun/<version>/ (never ~/.gstack or ~/.local/share/gstack), links
  *     ~/.local/bin/bun, never touches shell profiles, and passes a fresh-shell
- *     `#!/usr/bin/env -S bun --no-env-file --config=/dev/null` helper check
+ *     `#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null` helper check
  *     with zero system Bun on PATH.
  *   - Interactive TTY prompt installs on "y", declines cleanly on "n"
  *     (SETUP_BUN_DECLINED), and GSTACK_INSTALL_BUN=0 declines without prompting.
@@ -212,7 +212,7 @@ function createSetupFixture(opts: {
   }
 
   // Sentinel stops setup cleanly right after the Bun gate proves the installed
-  // Bun can execute a real TypeScript file with --no-env-file --config=/dev/null.
+  // Bun can execute a real TypeScript file with --no-env-file --config=/dev/null --tsconfig-override=/dev/null.
   fs.writeFileSync(
     path.join(repo, 'scripts', 'models.ts'),
     `import * as fs from 'node:fs';
@@ -326,7 +326,7 @@ describe.skipIf(process.platform === 'win32')('setup: checksum-verified Bun auto
     const helper = path.join(fx.base, 'fresh-helper.ts');
     fs.writeFileSync(
       helper,
-      '#!/usr/bin/env -S bun --no-env-file --config=/dev/null\nconsole.log("fresh-shell-bun-ok:" + process.argv.slice(2).join(","));\n',
+      '#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null\nconsole.log("fresh-shell-bun-ok:" + process.argv.slice(2).join(","));\n',
       { mode: 0o755 },
     );
     const fresh = await runAsync(['bash', '-c', `"${helper}" hello world`], {

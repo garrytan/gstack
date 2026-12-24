@@ -20,7 +20,7 @@ different things even when they mention the same skill.
 | Stochastic consistency and verbose/carved comparison | Independent captures, with separate stability and A/B oracles | One successful sample reused as three trials, or one prompt version standing in for the other |
 | Decisions, findings and report completion | Per-skill native workflow fixtures | The first question alone, screen text without native evidence, or a generic question count |
 | Offline deployment and canary report construction | The explicitly simulated workflow fixtures | A real GitHub merge, deployment, rollback or production health check |
-| Multi-phase ordering and hand-offs | The production phase-publication hook, pinned by the free `test/autoplan-publication-guard.test.ts`; no paid chain eval since the 2026-09 audit (TODOS: "No paid eval runs the full /autoplan chain") | A live model completing CEO → Design → DX → Eng |
+| Multi-phase ordering and hand-offs (`/autoplan --full`) | The runner's own state machine, pinned by the free `test/autoplan-*.test.ts` files | A live model completing CEO → Design → DX → Eng |
 | External reviewers, other model providers, browser engines and platform behavior | Their respective live integration fixtures | Prompt parity or a mock transport |
 
 Overlay efficacy experiments retain their full fixture/model/arm/trial matrix.
@@ -60,12 +60,11 @@ depends on measured duration or an explicit `QUICK_CORE` entry, not this table.
 | CLI/API/webhook QA without browser setup | `qa-functional-fixture`, `qa-functional-evidence`, `qa-lazy-sections` | `skill-e2e-qa-functional`: CLI and webhook report sessions | Linux/macOS free; selected PR gate; Windows only where curated |
 | Report-only preserves local and remote authority | `qa-only-capability`, `qa-functional-observer`, `qa-functional-observer-atomic`, `qa-caller-authority` | Independent report-only sessions with synthetic owned endpoints/auth | Linux kernel observation; free callback controls plus selected PR gate |
 | Repair reproduces the defect, adds a failing regression and rechecks adjacent behavior | `qa-fix-loop-fixture`, `qa-functional-evidence` | `skill-e2e-qa-functional-fix`: CLI and webhook repair sessions | Free controls plus selected PR gate |
-| Review and Ship actually explore | `qa-exploratory-callers`, `qa-caller-report-observer`, `qa-caller-review-plan`, `qa-checkpoint-evidence` | `skill-e2e-qa-callers`: actual Review/Ship callers | Free captures plus selected PR gate |
-| Smoke expiry preserves required plan checks | `qa-deadline`, `qa-deadline-selection`, `qa-browser-deadline-evidence` | `ship-exploratory-plan-checks` | Free deadline/dispatch controls plus selected PR gate |
-| Late changes invalidate affected results | `qa-deadline-publication-observer`, `shared-libs-revalidation-prompt` | `ship-exploratory-late-input` and the existing late-input documentation handoff | Free stale-input controls plus selected PR gate |
+| Smoke expiry preserves required plan checks | `qa-deadline`, `qa-deadline-selection`, `qa-browser-deadline-evidence` | none | Free deadline/dispatch controls |
+| Late changes invalidate affected results | `qa-deadline-publication-observer` | The late-input documentation handoff | Free stale-input controls plus selected PR gate |
 | Documentation completes before publication and respects protected files | `docsync-authority`, `docsync-atomic-writes`, `docsync-report-interface`, `docsync-lifecycle-interface` | `skill-e2e-ship-docsync`, `skill-e2e-docsync-spawned` | Free state/permission controls; registered gate/periodic scenarios retain their tiers |
 | Cancellation drains owned work before another attempt | `shared-libs-cancellation`, `session-runner-stream-lifecycle`, `agent-sdk-runner`, `paid-shard-settlement` | Existing actual shared-library/SDK caller scenarios | Free real-callback/process controls; registered live gate/periodic trials remain independent |
-| Missing tools or incomplete results never become verified coverage | `qa-probe-gates`, `qa-supervision-selection`, `test-free-shards`, `test-free-shards-capture`, `paid-shards` | `ship-exploratory-unavailable` and existing reporting-boundary sessions | Free negative controls plus selected PR gate; unsupported hosts remain unexecuted |
+| Missing tools or incomplete results never become verified coverage | `qa-probe-gates`, `qa-supervision-selection`, `test-free-shards`, `test-free-shards-capture`, `paid-shards` | Existing reporting-boundary sessions | Free negative controls plus selected PR gate; unsupported hosts remain unexecuted |
 
 Names without a suffix refer to `test/<name>.test.ts`. Keep missing, stale,
 duplicate, selected-but-unstarted, malformed/truncated and observer-overflow
@@ -206,7 +205,6 @@ Measured component comparisons:
 | Workload | Before | After | Coverage retained |
 | --- | ---: | ---: | --- |
 | Nine synthetic-terminal files, serial aggregate | 165.87s | 72.98s | 81 tests, 1,593 assertions, 42 PTY scenarios |
-| Publication guard and watchdog files, serial aggregate | 56.57s | 9.63s | 245 original tests; three additional clock controls |
 | Two live periodic AUQ files, same machine and runtime | 325.09s | 136.40s | Two tests, five independent captures, all original grading rules |
 
 Exact selectors for the synthetic-terminal comparison:
@@ -225,8 +223,7 @@ test/eng-test-plan-edit-approval.test.ts
 
 The quoted-frame selector was folded into `test/plan-count-file-permission.test.ts` in the 2026-09 audit.
 
-The publication/watchdog pair was `test/autoplan-publication-guard.test.ts` and
-a watchdog test since deleted with the skill it covered. The live pair is
+The live pair is
 `test/skill-e2e-auq-consistency.test.ts` and
 `test/skill-e2e-auq-verbose-vs-carved-ab.test.ts`, using the default three
 consistency samples plus the two A/B captures.
@@ -288,8 +285,8 @@ behavioral acceptance follows its separate freshness contract.
 
 ## Paid cases of the retired standalone /plan-eng-review (GST-1698)
 
-The skill's methodology still ships: `plan-eng-review/` is /autoplan's Phase 3
-methodology source, bound into each run by the methodology snapshot. Cases that
+When these cases were retired, `plan-eng-review/` was /autoplan's Phase 3
+methodology source. Cases that
 check that methodology or Phase 3's required outputs stay. Cases that checked
 the standalone interactive entry, which no longer ships, are retired. None was
 quarantined: `CASE_QUARANTINE` holds flaky cases that keep running, and these

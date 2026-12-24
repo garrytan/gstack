@@ -440,12 +440,13 @@ describe('the delta check before a carry', () => {
 });
 
 describe('the review estimate', () => {
-  test('the first next prints the most the review can reserve', () => {
+  test('the first next prints the most the review can reserve under a typed round limit, and unknown without one', () => {
     const dir = path.join(r.host.base, 'estimate');
     const out = path.join(dir, 'run');
-    const first = r.ap(['next', '--out', out, '--plan', writePlan(dir), '--no-ui']);
+    const first = r.ap(['next', '--out', out, '--plan', writePlan(dir), '--no-ui', '--max-rounds', '2']);
     expect(first.stdout).toMatch(/^REVIEW_ESTIMATE: phases=ceo,eng voices=2\+2 rounds<=2 attempts<=8 per_voice=5\.00 reservations<=40\.00 \(a reservation total, not a spend ceiling/m);
     expect(r.ap(['next', '--out', out]).stdout).not.toContain('REVIEW_ESTIMATE');
+    expect(r.ap(['next', '--out', path.join(dir, 'uncapped'), '--plan', writePlan(dir), '--no-ui']).stdout).toMatch(/^REVIEW_ESTIMATE: phases=ceo,eng voices=2\+2 rounds=uncapped attempts=4 per round, rounds uncapped per_voice=5\.00 reservations=unknown/m);
   });
 });
 

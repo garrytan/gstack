@@ -7,7 +7,7 @@
  *   - plan-ceo-review
  *   - plan-eng-review
  *   - qa
- *   - review (slimmed in #4994)
+ *   - review (2,500 tokens: its whole review is on this page, not in a section)
  *
  * Also checks the Codex generated output (<16 KB) and verifies each skeleton
  * retains its safety gates, core step contracts, and lazy section STOP pointers.
@@ -19,12 +19,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { REVIEW_EXCL_PREAMBLE_BYTE_BUDGET } from '../lib/review-precision';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
-const CORE_EXCL_PREAMBLE_BYTE_BUDGET = 8_000;
-const CORE_EST_TOKEN_BUDGET = 2_000;
-const CORE_TMPL_BYTE_BUDGET = 8_000;
+// pregate-literal: REVIEW_SKILL_BYTE_BUDGET=8_000 the other core skills' limit, not /review's
+const CORE_EXCL_PREAMBLE_BYTE_BUDGET = 8_000; // pregate-literal: REVIEW_EXCL_PREAMBLE_BYTE_BUDGET=8_000 the other core skills' limit, not /review's
+const CORE_TMPL_BYTE_BUDGET = CORE_EXCL_PREAMBLE_BYTE_BUDGET;
 const CODEX_TOTAL_BYTE_BUDGET = 16_000;
 
 const PREAMBLE_START_MARKER = '## Shared preamble (load first)';
@@ -33,6 +34,7 @@ const PREAMBLE_END_SENTINEL = 'Treat an unterminated block as ending at end-of-o
 interface CoreSkillBudgetSpec {
   readonly name: string;
   readonly codexRelPath: string;
+  readonly exclPreambleByteBudget?: number;
   readonly mustContainSkeleton: readonly string[];
   readonly mustContainSections: readonly string[];
 }
@@ -110,20 +112,16 @@ const SLIMMED_CORE_SKILLS: readonly CoreSkillBudgetSpec[] = [
   {
     name: 'review',
     codexRelPath: '.agents/skills/gstack-review/SKILL.md',
+    exclPreambleByteBudget: REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
     mustContainSkeleton: [
-      '## Step 0: Detect platform and base branch',
-      'Evidence-Backed Blocker Gate',
-      'Read-Only Sandbox Calibration',
-      'sections/full-workflow.md',
-      'sections/review-army.md',
-      '## Important Rules',
-    ],
-    mustContainSections: [
-      'sections/plan-completion.md',
-      'sections/full-workflow.md',
+      '## Step 1: Find the diff',
+      '## Security and authority boundaries (mandatory)',
       'sections/review-army.md',
       'sections/edge-case-audit.md',
-      'sections/shared-code-reuse.md',
+    ],
+    mustContainSections: [
+      'sections/review-army.md',
+      'sections/edge-case-audit.md',
     ],
   },
 ];
@@ -179,7 +177,9 @@ describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () 
   });
 
   for (const spec of SLIMMED_CORE_SKILLS) {
-    test(`${spec.name}/SKILL.md stays <= ${CORE_EST_TOKEN_BUDGET} est. core tokens (<=${CORE_EXCL_PREAMBLE_BYTE_BUDGET} B excl. preamble) on Claude and <${CODEX_TOTAL_BYTE_BUDGET} B on Codex`, () => {
+    const byteBudget = spec.exclPreambleByteBudget ?? CORE_EXCL_PREAMBLE_BYTE_BUDGET;
+    const tokenBudget = byteBudget / 4;
+    test(`${spec.name}/SKILL.md stays <= ${tokenBudget} est. core tokens (<=${byteBudget} B excl. preamble) on Claude and <${CODEX_TOTAL_BYTE_BUDGET} B on Codex`, () => {
       const tmplPath = path.join(ROOT, spec.name, 'SKILL.md.tmpl');
       const claudePath = path.join(ROOT, spec.name, 'SKILL.md');
       const codexPath = path.join(renderedCodexDir, spec.codexRelPath);
@@ -197,13 +197,13 @@ describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () 
 
       expect(
         exclPreambleBytes,
-        `${spec.name}/SKILL.md excl-preamble bytes (${exclPreambleBytes} B) exceed ${CORE_EXCL_PREAMBLE_BYTE_BUDGET} B`,
-      ).toBeLessThanOrEqual(CORE_EXCL_PREAMBLE_BYTE_BUDGET);
+        `${spec.name}/SKILL.md excl-preamble bytes (${exclPreambleBytes} B) exceed ${byteBudget} B`,
+      ).toBeLessThanOrEqual(byteBudget);
 
       expect(
         estTokens,
-        `${spec.name}/SKILL.md est. core tokens (${estTokens}) exceed ${CORE_EST_TOKEN_BUDGET}`,
-      ).toBeLessThanOrEqual(CORE_EST_TOKEN_BUDGET);
+        `${spec.name}/SKILL.md est. core tokens (${estTokens}) exceed ${tokenBudget}`,
+      ).toBeLessThanOrEqual(tokenBudget);
 
       expect(
         Buffer.byteLength(codex),
@@ -230,16 +230,4 @@ describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () 
     expect(bv).toContain('for worst-case runs');
   });
 
-  test('self-contained external autoplan plan-eng-review copy has no unresolved sections/review-sections.md read', () => {
-    const autoplanEng = fs.readFileSync(
-      path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/plan-eng-review.md'),
-      'utf8',
-    );
-    const startupLine = autoplanEng.split('\n').find((l) => l.startsWith('**Startup sequence**'));
-    expect(startupLine).toBeDefined();
-    expect(startupLine).not.toContain('sections/review-sections.md');
-    expect(startupLine).not.toContain('{{');
-    expect(startupLine).toContain('the `review-sections` section inlined in this SKILL.md');
-    expect(autoplanEng).not.toContain('Read `sections/review-sections.md`');
-  });
 });

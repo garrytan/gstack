@@ -298,21 +298,19 @@ Create a fresh review directory next to the design:
 ```bash
 mktemp -d "<design-path>.review.XXXXXX"
 ```
-Keep these evidence files with the design. Maximum 3 iterations total. Before EACH dispatch, generate the complete prompt using
+Keep these evidence files with the design. Reviews have no round limit. Before EACH dispatch, generate the complete prompt using
 all preceding valid round files in order (omit them for round 1):
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-office-hours-review prepare --design "<design-path>" --out-dir "<review-directory>" "<round-1.json if present>" "<round-2.json if present>"
+~/.claude/skills/gstack/bin/gstack-office-hours-review prepare --design "<design-path>" --out-dir "<review-directory>" "<round-1.json if present>" "<each later round.json, in order>"
 ```
 
-Omit absent arguments rather than passing placeholders. Users get 3 rounds; only
-when a caller sets a lower review round limit, add `--max-rounds <N>` with that
-same value to every prepare, check, and finalize command. The helper chooses the next
+Omit absent arguments rather than passing placeholders. The helper chooses the next
 round and writes `round-N.prompt.md`. It includes the full finding schema, all five
 review dimensions (Completeness, Consistency, Clarity, Scope, Feasibility), the
 office-hours coaching contract, and the COMPLETE preceding JSON verdict. It also
 saves the design as reviewed (`round-N.design.md`). Round 1 is a full review;
-rounds 2 and 3 are delta re-reviews of the exact design diff since the last round,
+later rounds are delta re-reviews of the exact design diff since the last round,
 so prepare every round in the same review directory and do not edit the design
 between prepare and its review.
 
@@ -334,42 +332,36 @@ receipt (a lone `OFFICE_HOURS_VERDICT` line; with a quote, backtick, `$` or `\` 
 malformed) and list every completed round in order:
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-office-hours-review check --receipt "<receipt line>" "<round-1.json>" "<round-2.json if present>" "<round-3.json if present>"
+~/.claude/skills/gstack/bin/gstack-office-hours-review check --receipt "<receipt line>" "<round-1.json>" "<each later round.json, in order>"
 ```
 
 A missing, malformed, or mismatched receipt fails the check: that attempt is a failed review.
 
-**Convergence guard and stopping rules:** Each finding is blocking or minor. Only
+**When the review ends:** Each finding is blocking or minor. Only
 blocking findings require another round. Read its stop reason:
 - PASS: no blocking findings remain. Any minor findings are recorded, not fixed,
   and never justify another round; proceed to Step 3.
-- CONVERGENCE: the reviewer explicitly marked a blocking prior obligation
-  persisting with a concrete prior/current finding pair and document evidence.
-  Stop even if new findings appear. Shared topic labels or new refinements alone
-  are insufficient.
-- MAX_ITERATIONS: round 3 completed (or the caller's lower round limit); stop.
 - CONTINUE: fix only the blocking findings in the design, then return to Step 1
   to prepare and dispatch the next review. Do not edit for minor findings
   mid-loop: they stay recorded for the user, and new text only gives the next
   diff more to review. Its reviewer checks every prior finding and raises new
-  blocking findings only for problems your changes introduced or exposed.
+  blocking findings only for problems your changes introduced or exposed. If a
+  blocking finding needs a decision only the user can make, ask, then continue.
+  If the design will not change, stop: `prepare` refuses a design that has not
+  changed since its last review, and the finalizer records it as UNCHANGED. If the
+  user ends the reviews after an edit, finalize with `--unreviewed "<their reason>"`.
 
-On a stop, do not fix again or re-dispatch. Run the finalizer before approval:
+On a stop, do not re-dispatch. Run the finalizer before approval:
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-office-hours-review finalize --design "<design-path>" "<round-1.json>" "<round-2.json if present>" "<round-3.json if present>"
+~/.claude/skills/gstack/bin/gstack-office-hours-review finalize --design "<design-path>" "<round-1.json>" "<each later round.json, in order>"
 ```
 
 It installs the complete `## Reviewer Concerns` section directly from the JSON.
 Recording concerns does not mark them fixed. Do not edit that generated section.
-At the cap (MAX_ITERATIONS or CONVERGENCE) it lists the unresolved blocking findings
-as numbered gaps. Never launch a fourth reviewer or re-review unchanged input. Either
-apply the listed fixes first and add `--fixes <fixes.json>`
-(`[{"id":"<finding id>","applied_text":"<verbatim new excerpt>"}]`): it records
-`issues verified: k of N` deterministically (new text present, snapshot lacks it),
-never a review verdict; or finalize without it and carry its
-`N fixes unconfirmed — decision: spec not re-verified` into the approval step, which
-stays blocked until the owner accepts it explicitly.
+On UNCHANGED it lists the unresolved blocking findings as numbered gaps. Carry its
+`Decision: spec not re-verified` into the approval step, which stays blocked until
+the owner accepts those findings explicitly.
 Then proceed to Step 3 and the existing user approval.
 
 If the subagent fails, times out, or is unavailable — stop the loop and present the
@@ -806,8 +798,7 @@ fi
 ```
 
 Replace DESIGN_DOC_PATH with that path, or with nothing if no doc was written. In host plan mode, set HOST_PLAN_PATH to the absolute path of the plan file holding this doc, else nothing; its edits are written through to the doc, the source of truth. After `PLAN_COPY: written through`, rewrite any repo copy from the doc (Phase 5 scan rule). OUTCOME is `success`
-only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`
-with FAILED_STEP `design_doc`.
+only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`.
 
 ---
 

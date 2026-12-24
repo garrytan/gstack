@@ -265,7 +265,7 @@ test("rendered /ship handles every version-source outcome the classifier emits",
   const prBody = readFileSync(join(import.meta.dir, "../ship/sections/pr-body.md"), "utf8");
   const step18 = prBody.slice(prBody.indexOf("### Prepare the title (Step 18)"), prBody.indexOf("## Step 19:")).replace(/\s+/g, " ");
   expect(step18.length).toBeGreaterThan(0);
-  const classifyCmd = step12.match(/bun --no-env-file --config=\/dev\/null run \S+gstack-version-bump classify --base <base>/);
+  const classifyCmd = step12.match(/bun --no-env-file --config=\/dev\/null --tsconfig-override=\/dev\/null run \S+gstack-version-bump classify --base <base>/);
   expect(classifyCmd).not.toBeNull();
   const bin = join(import.meta.dir, "../bin/gstack-version-bump");
   const fixtures: Record<string, Record<string, string>> = {
@@ -333,7 +333,7 @@ test("rendered Step 12 reruns, then asks, on an incomplete queue instead of trea
 test("rendered Step 12 write re-heads an existing [Unreleased] entry and leaves released entries alone", () => {
   const ship = readFileSync(join(import.meta.dir, "../ship/sections/release-prep.md"), "utf8");
   const step12 = ship.slice(ship.indexOf("## Step 12:"), ship.indexOf("## Step 14:"));
-  const cmd = step12.match(/bun --no-env-file --config=\/dev\/null run \S+\/bin\/gstack-version-bump write [^\n]+/)?.[0];
+  const cmd = step12.match(/bun --no-env-file --config=\/dev\/null --tsconfig-override=\/dev\/null run \S+\/bin\/gstack-version-bump write [^\n]+/)?.[0];
   expect(cmd).toContain("--changelog CHANGELOG.md");
   const bin = join(import.meta.dir, "../bin");
   const runnable = cmd!.replace(/\S+\/bin\/gstack-version-bump/, join(bin, "gstack-version-bump"));
@@ -352,7 +352,6 @@ test("rendered Step 12 write re-heads an existing [Unreleased] entry and leaves 
 // --- Queue-status blocks run without jq (Git for Windows default install) ---
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const REVIEW_QUEUE_HEADING = "## Step 3.4: Workspace-aware queue status";
 const SHIP_QUEUE_HEADING = "**Queue-aware pick:**";
 
 function extractQueueFence(relPath: string, heading: string): string {
@@ -492,14 +491,6 @@ const QUEUE_CASES: Array<[string, string | null, string]> = [
 ];
 
 for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
-  test(`/review Step 3.4 runs cleanly without jq for ${label}`, () => {
-    const block = extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING);
-    const res = runQueueFenceWithoutJq(block, queueOutput, "1.2.3.4");
-    expect(res.status).toBe(0);
-    expect(res.stderr).toBe("");
-    expect(res.stdout).toBe(expectedJson);
-    expect(res.args).toEqual(["--base", "main", "--bump", "patch", "--summary"]);
-  });
 
   test(`/gstack-ship queue-aware pick runs cleanly without jq for ${label}`, () => {
     const block = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/sections/release-prep.md", SHIP_QUEUE_HEADING)}`;
@@ -511,7 +502,7 @@ for (const [label, queueOutput, expectedJson] of QUEUE_CASES) {
   });
 }
 
-test("/review Step 3.4 and /gstack-ship Step 12.3 run end-to-end with real gstack-next-version without jq and redact sensitive fields", () => {
+test("/gstack-ship Step 12.3 runs end-to-end with real gstack-next-version without jq and redact sensitive fields", () => {
   const work = mkdtempSync(join(tmpdir(), "review-summary-e2e-"));
   try {
     const binDir = buildNoJqBinDir(work);
@@ -566,32 +557,7 @@ esac
       { mode: 0o755 },
     );
 
-    const block = extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING);
     const realNextVer = join(REPO_ROOT, "bin", "gstack-next-version");
-    const script = block
-      .replaceAll("<base>", "main")
-      .replace(/\S+\/bin\/gstack-next-version/g, realNextVer);
-    const res = spawnSync(join(binDir, "bash"), ["-c", script], {
-      cwd: repoDir,
-      env: { PATH: binDir, HOME: homeDir },
-      stdio: ["ignore", "pipe", "pipe"],
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-    expect(res.status, res.stderr).toBe(0);
-    expect(res.stderr).toBe("");
-    const parsed = JSON.parse(res.stdout);
-    expect(Object.keys(parsed).sort()).toEqual(["branch_version", "claimed_count", "offline", "version"]);
-    expect(parsed).toEqual({
-      branch_version: "1.0.1.0",
-      version: "1.0.3.0",
-      claimed_count: 1,
-      offline: false,
-    });
-    expect(res.stdout).not.toContain("secret-sibling-dir-4410");
-    expect(res.stdout).not.toContain("secret-sibling-branch-4410");
-    expect(res.stdout).not.toContain("CANARY_OTHER_PR_MALFORMED_4410");
-
     const shipBlock = `BUMP_LEVEL=patch\nBASE_VERSION=1.0.0.0\n${extractQueueFence("ship/sections/release-prep.md", SHIP_QUEUE_HEADING)}`;
     const shipScript = shipBlock
       .replaceAll("<base>", "main")
@@ -626,33 +592,13 @@ esac
   }
 });
 
-test("/review Step 3.4 documents the summary JSON fields and skip rule", () => {
-  const rules = between(
-    readFileSync(join(REPO_ROOT, "review/sections/full-workflow.md"), "utf8"),
-    REVIEW_QUEUE_HEADING,
-    "Compare versions numerically",
-  ).replace(/\s+/g, " ");
-  expectTokens(
-    rules,
-    ["BRANCH_VERSION", "`branch_version`", "NEXT_SLOT", "`version`", "CLAIMED_COUNT", "`claimed_count`"],
-    "review Step 3.4",
-  );
-  expectMentions(
-    rules,
-    [["skip", "offline", "false", "branch_version", "version", "dotted-number"]],
-    "review Step 3.4 skip rule",
-  );
-  expectAbsent(extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING), [/BRANCH_VERSION=/], "review Step 3.4 fence");
-});
-
 test("/gstack-ship Qualify first names CANDIDATE_VERSION from the printed JSON", () => {
   const ship = readFileSync(join(REPO_ROOT, "ship/sections/release-prep.md"), "utf8");
   const qualify = between(ship, "**Qualify first:**", "**Incomplete**").replace(/\s+/g, " ");
   expectTokens(qualify, ["CANDIDATE_VERSION", "`version`"], "ship Qualify first");
 });
 
-test("no /review or /gstack-ship queue block calls jq across generated docs and host goldens", () => {
-  expectAbsent(extractQueueFence("review/sections/full-workflow.md", REVIEW_QUEUE_HEADING), [/\bjq\b/], "review/sections/full-workflow.md Step 3.4");
+test("no /gstack-ship queue block calls jq across generated docs and host goldens", () => {
   expectAbsent(extractQueueFence("ship/sections/release-prep.md", SHIP_QUEUE_HEADING), [/\bjq\b/], "ship/sections/release-prep.md Step 12");
   for (const host of ["claude", "agy", "codex", "factory"]) {
     const golden = `test/fixtures/golden/${host}-ship-SKILL.md`;

@@ -23,6 +23,7 @@ import {
   formatTrialOutcomes,
   panelVerdict,
   parseTrialOutcomes,
+  recordedJudges,
   sanitizeTrialError,
   trialContextFromEnv,
   TRIAL_ERROR_MAX,
@@ -729,6 +730,63 @@ describe('compareEvalResults', () => {
     const result = compareEvalResults(before, after, 'a.json', 'b.json');
     expect(result.total_cost_delta).toBe(-0.50);
     expect(result.total_duration_delta).toBe(-15000);
+  });
+});
+
+// --- score series: a new reader or judge is never compared with the old one ---
+
+describe('score series', () => {
+  const scored = (judge: string | undefined, model: string, extra: Partial<EvalTestEntry> = {}) =>
+    makeEntry({ name: 'qa', model, detection_rate: 5, ...(judge ? { judge_model: judge } : {}), ...extra });
+  const compare = (before: EvalTestEntry, after: EvalTestEntry) => {
+    const run = (t: EvalTestEntry) => makeResult({ tests: [t], total_cost_usd: t.cost_usd, total_duration_ms: t.duration_ms });
+    return compareEvalResults(run(before), run(after), 'before.json', 'after.json');
+  };
+
+  test.each([
+    ['judge', scored('judge-old', 'reader-1', { cost_usd: 1 }), scored('judge-new', 'reader-1', { passed: false, detection_rate: 2, cost_usd: 9 })],
+    ['reader', scored('judge-old', 'reader-1', { cost_usd: 1 }), scored('judge-old', 'reader-2', { passed: false, detection_rate: 2, cost_usd: 9 })],
+    ['unrecorded judge', scored(undefined, 'reader-1', { cost_usd: 1 }), scored('judge-new', 'reader-1', { passed: false, detection_rate: 2, cost_usd: 9 })],
+    ['unrecorded reader', scored('judge-1', 'reader-1', { model: undefined, cost_usd: 1 }), scored('judge-1', 'reader-1', { passed: false, detection_rate: 2, cost_usd: 9 })],
+  ])('a changed %s starts a new series: named, with no old numbers, delta or regression', (_what, before, after) => {
+    const c = compare(before, after);
+    expect(c).toMatchObject({ regressed: 0, improved: 0, unchanged: 0, matched: 0, new_series: 1, total_cost_delta: 0, total_duration_delta: 0 });
+    expect(c.deltas).toHaveLength(1);
+    const text = formatComparison(c);
+    expect(text).toContain('new series, not compared: reader');
+    expect(text).toContain('NEW SERIES: 1 test(s) changed reader or judge');
+    expect(text).not.toMatch(/REGRESSION|5→2|NO BASELINE/);
+  });
+
+  test('the same reader and judge still regress, and a failure before the judge ran still compares', () => {
+    const before = scored('judge-1', 'reader-1');
+    expect(formatComparison(compare(before, scored('judge-1', 'reader-1', { passed: false, detection_rate: 2 })))).toContain('REGRESSION');
+    expect(compare(before, makeEntry({ name: 'qa', model: 'reader-1', passed: false }))).toMatchObject({ regressed: 1 });
+    expect(compare(before, makeEntry({ name: 'qa', model: undefined, passed: false }))).toMatchObject({ regressed: 0, new_series: 1 });
+    expect(compare(makeEntry({ name: 'qa', model: undefined }), makeEntry({ name: 'qa', model: 'reader-1', passed: false }))).toMatchObject({ regressed: 1 });
+  });
+
+  test('the baseline is the latest run that shares a series, else none', () => {
+    const write = (name: string, timestamp: string, t: EvalTestEntry) =>
+      fs.writeFileSync(path.join(tmpDir, name), JSON.stringify(makeResult({ timestamp, tests: [t] })));
+    write('current.json', '2026-03-15T10:00:00Z', scored('judge-new', 'reader-1'));
+    write('other-judge.json', '2026-03-14T10:00:00Z', scored('judge-old', 'reader-1'));
+    const previous = () => findPreviousRun(tmpDir, 'e2e', 'main', path.join(tmpDir, 'current.json'));
+    expect(previous()).toBeNull();
+    write('same-judge.json', '2026-03-13T10:00:00Z', scored('judge-new', 'reader-1'));
+    expect(previous()).toContain('same-judge.json');
+  });
+
+  test('trial records carry the judge, stay readable by v1 readers, and reject a malformed one', () => {
+    const record = { schema: TRIAL_OUTCOME_SCHEMA, case: 'qa', file: 'test/x.test.ts', tier: 'gate', kind: 'rule', trial: 1, panel: { n: 1, k: 1 }, attempt: 1,
+      outcome: 'passed', duration_ms: 1, cost_usd: 0, policy_version: 3, quarantined: false, execution: 'executed', source: 'junit',
+      ...recordedJudges([scored('judge-1', 'reader-1'), scored('judge-1', 'reader-1')]) } as TrialOutcomeRecord;
+    expect(record.judge_model).toBe('judge-1');
+    expect(recordedJudges([scored(undefined, 'reader-1')])).toEqual({ judge_model: 'unrecorded' });
+    expect(recordedJudges([makeEntry()])).toEqual({});
+    expect(parseTrialOutcomes(formatTrialOutcomes([record])).records[0]).toEqual(record);
+    expect(trialRecordProblemsV1(record)).toEqual([]);
+    expect(() => formatTrialOutcomes([{ ...record, judge_model: 7 as unknown as string }])).toThrow('judge_model invalid');
   });
 });
 

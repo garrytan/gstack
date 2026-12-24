@@ -195,6 +195,23 @@ EOF
   return 0
 }
 
+# gstack_packs_known_includes REGISTRY CSV — a saved skill_includes value with
+# each renamed skill under its new name and each retired one left out, so one
+# retired name never invalidates (and so removes) the others.
+gstack_packs_known_includes() {
+  local all tok norm r out=""
+  all=" $(gstack_packs_list_skills "$1") "
+  while IFS= read -r tok; do
+    [ -n "$tok" ] || continue
+    norm="$(gstack_packs_normalize_skill "$tok")"
+    for r in ${GSTACK_RENAMED_SKILLS:-}; do [ "$norm" = "${r%%:*}" ] && norm="${r#*:}"; done
+    case "$all" in *" $norm "*) out="${out:+$out,}$norm" ;; esac
+  done <<EOF
+$(printf '%s\n' "$2" | tr ', \t' '\n\n\n' | tr -d "\"'")
+EOF
+  printf '%s' "$out"
+}
+
 # gstack_packs_merge_includes REGISTRY BASE_CSV ADD_CSV — prints deduplicated normalized CSV.
 gstack_packs_merge_includes() {
   local file="$1" base_csv="$2" add_csv="$3" all tok norm out=""

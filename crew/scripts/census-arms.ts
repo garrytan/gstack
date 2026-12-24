@@ -1,9 +1,9 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * Gate census arms for evals-periodic.yml (GSTA-49 TM2). Each arm is one host
  * and model running the weekly gate census plan:
  *   - Monday cron (0 6 * * 1): claude-opus (the capture model, lib/eval-model.ts)
- *     and codex-sol (the newest Sol, lib/model-families.ts, on the Codex host,
+ *     and codex-astra (the OpenAI eval frontier on the Codex host,
  *     adapter cases only);
  *   - monthly cron (0 6 1 * *): claude-fable and codex-astra, census jobs only;
  *   - dispatch: `census_arms` runs only the census with the named arms; without
@@ -19,21 +19,20 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { EvalHost } from '../../test/helpers/e2e-hosts';
-import { newestModel } from '../../lib/model-families';
+import { CLAUDE_JUDGE_EVAL_MODEL, CODEX_EVAL_MODEL } from '../../lib/eval-model';
 
 export interface CensusArm { host: EvalHost; model?: string }
 
 export const CENSUS_ARMS: Readonly<Record<string, CensusArm>> = Object.freeze({
-  // No model: the Claude runners' capture default (newestModel('opus')).
+  // No model: the Claude runners' capture default.
   'claude-opus': { host: 'claude' },
-  'codex-sol': { host: 'codex', model: newestModel('sol') },
-  'claude-fable': { host: 'claude', model: newestModel('fable') },
-  'codex-astra': { host: 'codex', model: newestModel('astra') },
+  'claude-fable': { host: 'claude', model: CLAUDE_JUDGE_EVAL_MODEL },
+  'codex-astra': { host: 'codex', model: CODEX_EVAL_MODEL },
 });
 
 export const WEEKLY_CENSUS_SCHEDULE = '0 6 * * 1';
 export const MONTHLY_CENSUS_SCHEDULE = '0 6 1 * *';
-export const WEEKLY_CENSUS_ARMS: readonly string[] = ['claude-opus', 'codex-sol'];
+export const WEEKLY_CENSUS_ARMS: readonly string[] = ['claude-opus', 'codex-astra'];
 export const MONTHLY_CENSUS_ARMS: readonly string[] = ['claude-fable', 'codex-astra'];
 
 /** Which census arms run, and whether the periodic lane runs beside them. */

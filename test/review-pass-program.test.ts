@@ -29,7 +29,7 @@ describe('Capy pass program (fake host, real bins)', () => {
   test('one pass: the audit reader, then the Red Team; every prompt is the rendered brief; the ledger verifies clean', async () => {
     const { dir, env } = repo();
     const out = path.join(dir, '.state/run/p1');
-    const h = host(dir, env, { output: t => (t.endsWith('red-team') ? 'High: src/a.ts:3 the export is untested' : 'NO FINDINGS') });
+    const h = host(dir, env, { output: t => (t.endsWith('red-team') ? 'REVIEW_VERDICT: blocking=0\nHigh: src/a.ts:3 the export is untested' : 'NO FINDINGS') });
     const medium = { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'medium' };
     const res = await runPass(h, { base: 'main', out, pass: 'x1p1', planFlags: ['--depth-floor', 'full'], models: { 'red-team': medium }, extras: [{ ...audit(dir)[0]!, model: medium }] });
     expect(h.creates.every(c => JSON.stringify(c.model) === JSON.stringify(medium))).toBe(true);
@@ -655,16 +655,16 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rPersist1).toContain('existing active subagent(s) 1 left running');
       expect(hShim.stops).toEqual([]);
 
-      // PR_ROUND_CAP with mismatched pass id must NOT stop p1's running subagent (exercises manifestOwned false)
+      // REVIEW_STOPPED with mismatched pass id must NOT stop p1's running subagent (exercises manifestOwned false)
       fs.writeFileSync(
         shimPath,
         '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=3/2 (objective_cost_ceiling_reached)"; exit 3; fi\n'
+        + 'if [ "$1" = "pass" ]; then echo "REVIEW_STOPPED: branch=feat rounds=3 (objective_cost_ceiling_reached)"; exit 3; fi\n'
         + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
         { mode: 0o755 },
       );
       const rMismatchCap = await runPass(hShim, { base: 'main', out, pass: 'p9', planFlags: ['--depth-floor', 'full'] });
-      expect(rMismatchCap).toContain('STOP: PR_ROUND_CAP:');
+      expect(rMismatchCap).toContain('STOP: REVIEW_STOPPED:');
       expect(rMismatchCap).toContain('zero prompts or subagents dispatched');
       expect(hShim.stops).toEqual([]);
 
@@ -677,11 +677,11 @@ describe('Capy pass program (fake host, real bins)', () => {
       fs.writeFileSync(mfPath7, JSON.stringify(mf7));
       hShim.tools.subagent.list = (async () => ({ tasks: [] })) as never;
       const rUnres = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
-      expect(rUnres).toContain('STOP: PR_ROUND_CAP:');
+      expect(rUnres).toContain('STOP: REVIEW_STOPPED:');
       expect(rUnres).toContain('unresolved intent reader(s) red-team');
       expect(rUnres).not.toContain('zero prompts or subagents dispatched');
 
-      // Standalone AMBIGUOUS_REVIEW_START (rounds < cap, no PR_ROUND_CAP) preserves active subagents
+      // Standalone AMBIGUOUS_REVIEW_START (rounds < cap, no REVIEW_STOPPED) preserves active subagents
       sp7.state = 'created';
       sp7.path = '1';
       fs.writeFileSync(mfPath7, JSON.stringify(mf7));
@@ -714,20 +714,20 @@ describe('Capy pass program (fake host, real bins)', () => {
       fs.writeFileSync(
         shimPath,
         '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=fix/(PR_HISTORY_PERSIST_FAILED) rounds=2/2 dirty=false (objective_cost_ceiling_reached)"; exit 3; fi\n'
+        + 'if [ "$1" = "pass" ]; then echo "REVIEW_STOPPED: branch=fix/(PR_HISTORY_PERSIST_FAILED) rounds=2 dirty=false (objective_cost_ceiling_reached)"; exit 3; fi\n'
         + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
         { mode: 0o755 },
       );
       const rBadLedger = await runPass(hShim, { base: 'main', out, ledger: path.join(dir, '.state/other/review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
-      expect(rBadLedger).toContain('STOP: PR_ROUND_CAP:');
+      expect(rBadLedger).toContain('STOP: REVIEW_STOPPED:');
       expect(rBadLedger).toContain('zero prompts or subagents dispatched');
       expect(hShim.stops).toEqual([]);
 
-      // PR_ROUND_CAP-prefixed hosted-history and persist failures at rounds>=cap preserve active subagents (transient), while authoritative cap+ambig stops them
+      // REVIEW_STOPPED-prefixed hosted-history and persist failures preserve active subagents (transient), while a real refusal stops them
       for (const [label, script, wantStop, expectStopped] of [
-        ['cap+unavail', 'echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: 503)"; exit 3', 'STOP: PR_ROUND_CAP: hosted PR history check failed', false],
-        ['cap+persist', 'echo "PR_ROUND_CAP: branch=feat rounds=3/2 (discovered PR review history could not be persisted: EACCES)"; echo "gstack-review-dispatch pass: PR_HISTORY_PERSIST_FAILED (EACCES)" >&2; exit 3', 'STOP: PR_ROUND_CAP: discovered PR review history could not be persisted', false],
-        ['cap+ambig', 'printf "PR_ROUND_CAP: branch=feat rounds=3/2 (objective_cost_ceiling_reached)\\nAMBIGUOUS_REVIEW_START: stray start\\nSTOP_RECORD: branch=feat rounds=3 cap=2 reason=PR_ROUND_CAP\\n"; exit 3', 'STOP: PR_ROUND_CAP: branch two-round review cap reached', true],
+        ['cap+unavail', 'echo "REVIEW_STOPPED: branch=feat rounds=2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: 503)"; exit 3', 'STOP: REVIEW_STOPPED: hosted PR history check failed', false],
+        ['cap+persist', 'echo "REVIEW_STOPPED: branch=feat rounds=3 (discovered PR review history could not be persisted: EACCES)"; echo "gstack-review-dispatch pass: PR_HISTORY_PERSIST_FAILED (EACCES)" >&2; exit 3', 'STOP: REVIEW_STOPPED: discovered PR review history could not be persisted', false],
+        ['cap+ambig', 'printf "REVIEW_STOPPED: branch=feat rounds=3 (objective_cost_ceiling_reached)\\nAMBIGUOUS_REVIEW_START: stray start\\nSTOP_RECORD: branch=feat rounds=3 reason=REVIEW_STOPPED\\n"; exit 3', 'STOP: REVIEW_STOPPED: review stopped on this branch', true],
       ] as const) {
         const mfCap = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
         const spCap = mfCap.readers.find(x => x.stage === 'red-team')!;
@@ -766,7 +766,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       fs.writeFileSync(
         shimPath,
         '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then printf "PR_ROUND_CAP: branch=fix/reason=PR_HISTORY_PERSIST_FAILED rounds=2/2 dirty=false (objective_cost_ceiling_reached)\\nSTOP_RECORD: branch=fix/reason=PR_HISTORY_PERSIST_FAILED head=abc tree=def rounds=2 cap=2 reason=PR_ROUND_CAP\\n"; exit 3; fi\n'
+        + 'if [ "$1" = "pass" ]; then printf "REVIEW_STOPPED: branch=fix/reason=PR_HISTORY_PERSIST_FAILED rounds=2 dirty=false (objective_cost_ceiling_reached)\\nSTOP_RECORD: branch=fix/reason=PR_HISTORY_PERSIST_FAILED head=abc tree=def rounds=2 cap=2 reason=REVIEW_STOPPED\\n"; exit 3; fi\n'
         + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
         { mode: 0o755 },
       );
@@ -776,7 +776,7 @@ describe('Capy pass program (fake host, real bins)', () => {
         fs.chmodSync(locked, 0o000);
         try {
           const rLocked = await runPass(hShim, { base: 'main', out, ledger: path.join(locked, 'review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
-          expect(rLocked).toContain('STOP: PR_ROUND_CAP:');
+          expect(rLocked).toContain('STOP: REVIEW_STOPPED:');
           expect(rLocked).toContain('zero prompts or subagents dispatched');
           expect(hShim.stops).toEqual([]);
         } finally {
@@ -793,7 +793,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       fs.symlinkSync(out, symOut);
       await hShim.tools.subagent.create({ tasks: [{ title: 'ship p1 red-team', prompt: 'running' }], start: { machine: 'shared' } });
       const rSymMatch = await runPass(hShim, { base: 'main', out, ledger: path.join(symOut, 'review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
-      expect(rSymMatch).toContain('STOP: PR_ROUND_CAP:');
+      expect(rSymMatch).toContain('STOP: REVIEW_STOPPED:');
       expect(rSymMatch).toContain('stopped active subagent(s) 1');
       expect(hShim.stops).toEqual(['1']);
     }
@@ -817,7 +817,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       fs.writeFileSync(
         path.join(shimDir, 'gstack-review-dispatch'),
         '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (objective_cost_ceiling_reached)"; exit 3; fi\n'
+        + 'if [ "$1" = "pass" ]; then echo "REVIEW_STOPPED: branch=feat rounds=2 (objective_cost_ceiling_reached)"; exit 3; fi\n'
         + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
         { mode: 0o755 },
       );

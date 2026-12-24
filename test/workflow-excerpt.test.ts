@@ -87,11 +87,11 @@ describe('workflow judge excerpts', () => {
     const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules').replace(/\s+/g, ' ');
     expect(text).toContain('`5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5`');
     expect(text).toContain('must match, with `review_freshness` `CURRENT`');
-    expectMentions(text, [['does not', 'failed', 'probes']], 'text');
+    expectMentions(text, [['does not', 'failed', 'checks']], 'text');
     expectMentions(text, [['does not', 'coverage', 'bypass']], 'text');
     expectMentions(text, [['only', 'completion', 'audit']], 'text');
     expect(text).toContain('Step 8.1');
-    expect(text).toMatch(/Step 9 QA still runs/i);
+    expect(text).toMatch(/then Step 9\./);
     expect(text).not.toContain('Every listed change below is metadata:');
     expect(text).not.toContain('No plan file found:** Skip entirely');
   });
@@ -121,9 +121,9 @@ describe('workflow judge excerpts', () => {
     expect(flat).toContain('**No edits in this pass:**');
     expectMentions(flat, [['only', 'continue', 'clears']], 'flat');
     expect(flat).toMatch(/\*\*Dispatched reviewer output missing:\*\* stop\b/i);
-    expect(flat).toMatch(/\*\*Convergence or cap stop reached \([^)]*`CYCLES >= 2`[^)]*\):\*\* stop\b[^.]*`converged:false`/i);
+    expect(flat).toMatch(/\*\*Stop reached \(`NEXT: stop`\):\*\* stop\b[^.]*`converged:false`/i);
     expectMentions(flat, [['do not', 'another', 'fixing']], 'flat');
-    expectMentions(flat, [['block', 'failed/unavailable', 'continuation']], 'flat');
+    expectMentions(flat, [['blocks', 'failed', 'could not run', 'continuation']], 'flat');
   });
 
   test('ship approval gates stay outside the subagent prompts', () => {

@@ -10,8 +10,8 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { bunIsolationArgs, emptyBunConfig } from './bun-isolation';
-import { STAGE0_MIN_PAID_USD, type ReadRun } from './eval-plan-checks';
+import { bunProjectArgs, emptyBunConfig } from './bun-isolation';
+import type { ReadRun } from './eval-plan-checks';
 import { spawnSync } from './spawn-sync';
 import { parseLockManifestObject, verifyGraderLock, type LockedGraderFile } from './eval-grader-lock';
 export * from './eval-aa-noise';
@@ -19,7 +19,7 @@ export * from './eval-grader-lock';
 
 /**
  * Grandfathering cutoff ('2026-12-09', strictly >= STAGE0_CHECKS_SINCE) for
- * selftest and A/A noise-floor enforcement on $500+ counted runs. Every plan
+ * grader selftest enforcement on $500+ counted runs. Every plan
  * frozen before '2026-12-09' stays warning-only / exempt and never fails.
  */
 export const GATE_INTEGRITY_CHECKS_SINCE = '2026-12-09';
@@ -84,7 +84,7 @@ function installIsolatedBunShim(attemptRoot: string, parentPath: string | undefi
   if (!realBun) return null;
   const binDir = path.join(attemptRoot, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
-  const isoArgs = bunIsolationArgs();
+  const isoArgs = bunProjectArgs();
   if (process.platform === 'win32') {
     const shim = path.join(binDir, 'bun.cmd');
     const cfg = emptyBunConfig('win32');
@@ -715,9 +715,10 @@ function readExpectedLockManifestSha(file: string, readRun: ReadRun): { sha: str
   return { sha: parsed.manifest.manifest_sha256 };
 }
 
-/** Check selftest and A/A noise-floor declarations on a preregistration (grandfathered before GATE_INTEGRITY_CHECKS_SINCE). */
+/** Only the grader selftest can block a plan; report the A/A comparison independently. */
 export function checkGateIntegrity(opts: {
   paid: number | null;
+  quick?: boolean;
   frozen: string | null;
   stage0: string[] | null;
   gateIntegrity: string[] | null;
@@ -726,10 +727,10 @@ export function checkGateIntegrity(opts: {
   readRun?: ReadRun;
 }): GateIntegrityCheck {
   const kv = extractKeys([opts.stage0, opts.gateIntegrity]);
-  const selftestVal = kv.selftest ?? null;
+  const selftestVal = opts.quick ? null : kv.selftest ?? null;
   const aaVal = kv['aa-noise'] ?? null;
-  const lockVal = kv['grader-lock'] ?? null;
-  const required = opts.paid !== null && opts.paid >= STAGE0_MIN_PAID_USD;
+  const lockVal = opts.quick ? null : kv['grader-lock'] ?? null;
+  const required = opts.paid !== null && opts.paid >= 500;
   const grandfathered = gateIntegrityGrandfathered(opts.frozen);
   const issues: GateIntegrityIssue[] = [];
   const declaredMdd = parseDeclaredAA(opts.scoring, opts.bars);
@@ -749,23 +750,17 @@ export function checkGateIntegrity(opts: {
       if (err) issues.push({ check: 'selftest', code: 'EVAL_SELFTEST_FAILED', message: err });
     }
   }
-  if (required || aaVal !== null) {
-    if (!isFilled(aaVal ?? undefined)) {
-      issues.push({ check: 'aa-noise', code: 'EVAL_AA_FAILED', message: 'aa-noise: missing A/A noise-floor receipt (run `gstack-eval-plan aa-noise --out <file>`)' });
-    } else if (opts.readRun) {
-      const err = validateAANoiseReceipt(aaVal!, opts.readRun, declaredMdd);
-      if (err) issues.push({ check: 'aa-noise', code: 'EVAL_AA_FAILED', message: err });
-    }
-  }
-
-  const warnOnly = grandfathered;
+  const errors = grandfathered ? [] : issues;
+  const warnings = grandfathered ? issues : [];
+  const noise = !isFilled(aaVal ?? undefined) ? 'aa-noise: missing comparison of two identical arms'
+    : opts.readRun ? validateAANoiseReceipt(aaVal!, opts.readRun, declaredMdd) : null;
+  if (noise) warnings.push({ check: 'aa-noise', code: 'EVAL_AA_FAILED', message: noise });
   return {
-    ok: warnOnly || issues.length === 0,
+    ok: errors.length === 0,
     required,
     grandfathered,
     selftest: isFilled(selftestVal ?? undefined) ? selftestVal : null,
     aa_noise: isFilled(aaVal ?? undefined) ? aaVal : null,
-    errors: warnOnly ? [] : issues,
-    warnings: warnOnly ? issues : [],
+    errors, warnings,
   };
 }

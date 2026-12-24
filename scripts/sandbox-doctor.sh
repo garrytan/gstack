@@ -81,7 +81,7 @@ git config --global user.name >/dev/null 2>&1 || {
 
 # 7. Conductor git-shim exit-code bug
 if [ -f /conductor/bin/git ] && grep -q '^status=\$?' /conductor/bin/git 2>/dev/null; then
-  sudo python3 - <<'EOF'
+  sudo python3 -I - <<'EOF'
 import os
 p = '/conductor/bin/git'
 src = open(p).read()

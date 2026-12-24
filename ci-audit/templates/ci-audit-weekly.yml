@@ -29,7 +29,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - name: Install gstack CLI into RUNNER_TEMP
         env:
@@ -77,7 +77,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set +e
-          bun --no-env-file --config=/dev/null "$RUNNER_TEMP/gstack/bin/gstack-ci-audit" run \
+          bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$RUNNER_TEMP/gstack/bin/gstack-ci-audit" run \
             --repo "$GITHUB_REPOSITORY" \
             --root "$GITHUB_WORKSPACE" \
             --days 7 \

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * Generate SKILL.md files from .tmpl templates.
  *
@@ -9,15 +9,13 @@
  * Used by skill:check and CI freshness checks.
  */
 
-import { discoverTemplates, discoverSectionTemplates, includesSkill, AUTOPLAN_SIBLING_METHODOLOGIES, PREFIXED_SKILLS } from './discover-skills';
+import { discoverTemplates, discoverSectionTemplates, includesSkill, PREFIXED_SKILLS } from './discover-skills';
 import { externalSkillName, extractNameAndDescription } from './external-skill-names';
 export { extractNameAndDescription } from './external-skill-names';
 import { generateLlmsTxt } from './gen-llms-txt';
 import { generateAgentsDigest, DIGEST_RELPATH, DIGEST_BYTE_BUDGET } from './gen-agents-digest';
 import { DOCTOR_COMPONENTS_RELPATH } from './gen-doctor-components';
 import { renderDoctorComponentsSh } from '../lib/doctor-components';
-import { DEFAULT_DOC_REL_PATH as CONTEXT_BILL_RELPATH, generateContextBillDoc } from '../lib/context-bill';
-import { generateDesignChecklistMd } from './resolvers/design-checklist';
 import { DOM_DUMP_SCRIPT, DOM_DUMP_FILE } from '../lib/dom-dump-script';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -86,12 +84,11 @@ interface RenderOptions {
   planMode: boolean;
   operationalLearnings: boolean;
   modules: ModuleFilter | null;
-  forceInlineSections?: boolean;
 }
 
 export interface GeneratedArtifact {
   relativePath: string;
-  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'context-bill' | 'asset';
+  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'asset';
   host?: Host;
 }
 
@@ -689,34 +686,6 @@ function extractHookSafetyProse(tmplContent: string, hostConfig: HostConfig): st
 const GENERATED_HEADER = `<!-- AUTO-GENERATED from {{SOURCE}} — do not edit directly -->\n<!-- Regenerate: bun run gen:skill-docs -->\n`;
 
 /**
- * Apply a host's configured path + tool rewrites. Extracted so both SKILL.md
- * (via processExternalHost) and section files (via processSectionTemplate) get
- * identical per-host treatment — a section's cross-references must rewrite the
- * same way the parent skill's do, or external hosts get wrong paths.
- */
-export const GEMINI_REVIEW_LOCAL_REFS = [
-  'checklist.md',
-  'design-checklist.md',
-  'gate-integrity.md',
-  'greptile-triage.md',
-  'TODOS-format.md',
-] as const;
-
-function rewriteGeminiReviewLocalRefs(content: string): string {
-  let out = content;
-  for (const file of GEMINI_REVIEW_LOCAL_REFS) {
-    out = out
-      .replaceAll('~/.gemini/skills/gstack/review/' + file, 'references/' + file)
-      .replaceAll('$HOME/.gemini/skills/gstack/review/' + file, 'references/' + file)
-      .replaceAll('${HOME}/.gemini/skills/gstack/review/' + file, 'references/' + file)
-      .replaceAll('$GSTACK_ROOT/review/' + file, 'references/' + file)
-      .replaceAll('`review/' + file + '`', '`references/' + file + '`');
-  }
-  out = out.replace(/`review\/sections\/([A-Za-z0-9._-]+\.md)`/g, '`sections/$1`');
-  return out;
-}
-
-/**
  * Replace $(git rev-parse --show-toplevel) in Gemini review templates/sections
  * and shared sections/preamble.md with a POSIX-safe, ownership-checked (-O),
  * .git-bounded parent walk (no $(...) substitution, no traversal past .git).
@@ -724,16 +693,16 @@ function rewriteGeminiReviewLocalRefs(content: string): string {
 function rewriteGeminiRuntimeRoot(content: string): string {
   return content
     .replaceAll(
-      '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack\n[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/.gemini/skills/gstack',
-      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done\n[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||{ [ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&GSTACK_ROOT=$_r/$_d||GSTACK_ROOT=~/$_d; }',
+      '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/.gemini/skills/gstack\n[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack',
+      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done\n[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/$_d\n[ -d "$GSTACK_ROOT/bin" ]||{ [ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&GSTACK_ROOT=$_r/$_d||:; }',
     )
     .replaceAll(
-      '_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=~/.gemini/skills/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host gemini from your gstack checkout; ./setup --status shows it.">&2;exit 1;}',
-      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d||_r=~/$_d;[ -d "$_r/bin" ]||{ echo "gstack: no install found ($_r): ./setup --host gemini">&2;exit 1;}',
+      '_r=~/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host gemini from your gstack checkout; ./setup --status shows it.">&2;exit 1;}',
+      '_d=.gemini/skills/gstack;_r=~/$_d;[ -d "$_r/bin" ]||{ _r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d;}||{ echo "gstack: no install found: ./setup --host gemini">&2;exit 1;}',
     )
     .replaceAll(
-      '_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=~/.gemini/skills/gstack;',
-      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d||_r=~/$_d;',
+      '_r=~/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;',
+      '_d=.gemini/skills/gstack;_r=~/$_d;[ -d "$_r/bin" ]||{ _r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d||_r=~/$_d;};',
     );
 }
 
@@ -748,8 +717,7 @@ function rewriteGeminiReviewShellCommands(content: string): string {
       '`[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base> && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"` (offline: `GSTACK_OFFLINE=1`); `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`',
       '`~/.gemini/skills/gstack/bin/gstack-review-precision base-refresh <base>` (offline: `GSTACK_OFFLINE=1`) — prints `BASE_REFRESH:`, `DIFF_BASE:`, and `git diff --stat`',
     )
-    .replaceAll('gstack-review-precision select --diff-base "$DIFF_BASE" --markers', 'gstack-review-precision select --base <base> --markers')
-    .replaceAll('`gstack-gate-diff "$DIFF_BASE"`', 'then in the next shell call `gstack-gate-diff <DIFF_BASE>` using Step 1.2\'s printed `DIFF_BASE`')
+    .replaceAll(', then `gstack-gate-diff "$DIFF_BASE"`', ', then in the next shell call `gstack-gate-diff <DIFF_BASE>` with the `DIFF_BASE` item 1 printed')
     .replaceAll('gstack-gate-diff "$DIFF_BASE"', 'gstack-gate-diff <DIFF_BASE>')
     .replaceAll('Read `git diff "$DIFF_BASE"`', 'Read `git diff <DIFF_BASE>`')
     .replaceAll('gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"', 'gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
@@ -814,7 +782,13 @@ function encodeMaskPlaceholder(index: number, [open, close, d0, d1]: [string, st
   return open + index.toString(2).replace(/0/g, d0).replace(/1/g, d1) + close;
 }
 
-export function applyHostRewrites(content: string, hostConfig: HostConfig, installRoot: string | null = null): string {
+export /**
+ * Apply a host's configured path + tool rewrites. Extracted so both SKILL.md
+ * (via processExternalHost) and section files (via processSectionTemplate) get
+ * identical per-host treatment — a section's cross-references must rewrite the
+ * same way the parent skill's do, or external hosts get wrong paths.
+ */
+function applyHostRewrites(content: string, hostConfig: HostConfig, installRoot: string | null = null): string {
   const normalizedRoot = normalizeInstallRoot(installRoot);
   if (!normalizedRoot) return applyRawHostRewrites(content, hostConfig);
 
@@ -951,7 +925,6 @@ function buildContext(
     skillName, tmplPath, benefitsFrom, host, paths: HOST_PATHS[host],
     preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null && !options.implicitModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode, operationalLearnings: options.operationalLearnings,
     ...(options.modules ? { modules: options.modules } : {}),
-    ...(options.forceInlineSections ? { forceInlineSections: true } : {}),
   };
 }
 
@@ -1038,7 +1011,7 @@ function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, opti
   return finalContent;
 }
 
-function processTemplate(tmplPath: string, host: Host, options: RenderOptions): { outputPath: string; content: string; symlinkLoop?: boolean; metadata?: { outputPath: string; content: string }; preamble?: { outputPath: string; content: string }; autoplanSibling?: string } {
+function processTemplate(tmplPath: string, host: Host, options: RenderOptions): { outputPath: string; content: string; symlinkLoop?: boolean; metadata?: { outputPath: string; content: string }; preamble?: { outputPath: string; content: string } } {
   // Normalize to LF at the entry point. Templates may have CRLF on disk when
   // checked out on Windows with core.autocrlf=true. Downstream regexes
   // (processVoiceTriggers, transformFrontmatter) hardcode \n, so without
@@ -1116,17 +1089,14 @@ function processTemplate(tmplPath: string, host: Host, options: RenderOptions): 
   if (skillDir === '' || skillDir === '.') content = omitDisabledSkills(content, [...options.disabledSkills, ...excludedSkillDirs(options.modules)]);
   content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
   if (host === 'gemini' && skillDir === 'review') {
-    content = rewriteGeminiReviewShellCommands(rewriteGeminiReviewLocalRefs(content));
+    content = rewriteGeminiReviewShellCommands(content);
   }
   content = rewriteInstallRoot(content, currentHostConfig, options.installRoot);
 
   const preamble = hoistsPreamble(ctx) && tmplContent.includes('{{PREAMBLE}}') && !effectiveSuppressedResolvers(currentHostConfig, options).has('PREAMBLE')
     ? { outputPath: path.join(path.dirname(outputPath), 'sections', SHARED_PREAMBLE_FILE), content: renderSharedPreamble(ctx, currentHostConfig, options) }
     : undefined;
-  const autoplanSibling = host !== 'claude' && AUTOPLAN_SIBLING_METHODOLOGIES.includes(skillDir)
-    ? path.join(options.outputRoot, currentHostConfig.hostSubdir, 'skills', 'gstack-autoplan', `${skillDir}.md`)
-    : undefined;
-  return { outputPath, content, symlinkLoop, metadata, preamble, autoplanSibling };
+  return { outputPath, content, symlinkLoop, metadata, preamble };
 }
 
 /** autoplan/DRIVER.md (field wave item 13): one host-neutral render of autoplan/DRIVER.md.tmpl through the same resolvers. */
@@ -1190,7 +1160,7 @@ function processSectionTemplate(
   }
   content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
   if (host === 'gemini' && skillDir === 'review') {
-    content = rewriteGeminiRuntimeRoot(rewriteGeminiReviewLocalRefs(content));
+    content = rewriteGeminiRuntimeRoot(content);
   }
   content = rewriteInstallRoot(content, hostConfig, options.installRoot);
 
@@ -1314,19 +1284,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         }
         if (host !== 'claude') renderedNames.add(path.basename(path.dirname(result.outputPath)));
         emit(result.outputPath, result.content, 'skill', host);
-        if (result.autoplanSibling) {
-          const siblingDir = path.basename(path.dirname(result.outputPath));
-          const baseSibling = usesLazySections(host, skillDir)
-            ? processTemplate(path.join(ROOT, template.tmpl), host, { ...options, forceInlineSections: true }).content
-            : result.content;
-          const siblingContent = skillDir === 'plan-eng-review'
-            ? baseSibling
-            : baseSibling.replaceAll(
-                `installed \`${siblingDir}\` SKILL.md directory`,
-                'installed `gstack-autoplan` SKILL.md directory',
-              );
-          emit(result.autoplanSibling, siblingContent, 'skill', host);
-        }
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
         if (result.preamble) emit(result.preamble.outputPath, result.preamble.content, 'preamble', host);
         if (skillDir === 'qa') {
@@ -1337,30 +1294,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
             const values = fs.readFileSync(path.join(ROOT, 'qa', 'references', 'worst-case-values.md'), 'utf-8');
             emit(path.join(path.dirname(result.outputPath), 'references', 'worst-case-values.md'),
               GENERATED_HEADER.replace('{{SOURCE}}', 'qa/references/worst-case-values.md') + values, 'asset', host);
-          }
-        }
-        if (skillDir === 'review' && host !== 'claude') {
-          const refsDir = path.join(ROOT, 'review', 'references');
-          if (fs.existsSync(refsDir)) {
-            for (const name of fs.readdirSync(refsDir).sort()) {
-              if (!name.endsWith('.md')) continue;
-              const body = fs.readFileSync(path.join(refsDir, name), 'utf-8');
-              let renderedRef = applyHostRewrites(body, hostConfig, options.installRoot);
-              if (host === 'gemini') renderedRef = rewriteGeminiReviewLocalRefs(renderedRef);
-              renderedRef = rewriteInstallRoot(renderedRef, hostConfig, options.installRoot);
-              emit(path.join(path.dirname(result.outputPath), 'references', name),
-                GENERATED_HEADER.replace('{{SOURCE}}', `review/references/${name}`) + renderedRef, 'asset', host);
-            }
-          }
-          if (host === 'gemini') {
-            for (const name of GEMINI_REVIEW_LOCAL_REFS) {
-              const srcPath = path.join(ROOT, 'review', name);
-              if (!fs.existsSync(srcPath)) continue;
-              const body = fs.readFileSync(srcPath, 'utf-8').replace(/\r\n/g, '\n');
-              const renderedRef = rewriteInstallRoot(rewriteGeminiReviewLocalRefs(applyHostRewrites(body, hostConfig, options.installRoot)), hostConfig, options.installRoot);
-              emit(path.join(path.dirname(result.outputPath), 'references', name),
-                GENERATED_HEADER.replace('{{SOURCE}}', `review/${name}`) + renderedRef, 'asset', host);
-            }
           }
         }
         const assetsDir = path.join(ROOT, skillDir, 'assets');
@@ -1391,8 +1324,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
       // Claude owns these catalog-derived runtime assets. Use the same host
       // inclusion rule and compare-or-write path as every other artifact.
       if (host === 'claude' && includesSkill(hostConfig, 'review')) {
-        emit(path.join(options.outputRoot, 'review', 'design-checklist.md'),
-          generateDesignChecklistMd(), 'asset', host);
         emit(path.join(options.outputRoot, DOM_DUMP_FILE), DOM_DUMP_SCRIPT + '\n', 'asset', host);
       }
       if (host === 'claude' && includesSkill(hostConfig, 'autoplan') && templates.some(t => t.tmpl === 'autoplan/SKILL.md.tmpl')) {
@@ -1434,17 +1365,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           path.join(options.outputRoot, OPT_IN_MANIFEST_FILE),
           renderOptInManifestJson(ROOT),
           'asset',
-          host,
-        );
-      }
-      // Always bill canonical ROOT: --out-dir rewrites section paths to scratch
-      // roots, so the committed context-bill doc always describes the source tree.
-      // Skip per-user --install-root renders so ./setup does not write a stray doc.
-      if (host === 'claude' && !options.installRoot) {
-        emit(
-          path.join(options.outputRoot, CONTEXT_BILL_RELPATH),
-          generateContextBillDoc(ROOT),
-          'context-bill',
           host,
         );
       }

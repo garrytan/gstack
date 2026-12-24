@@ -125,7 +125,7 @@ export const RULES: Record<string, RuleMeta> = {
   'slow-ui-duration': { tier: 'ask', gate: 'motion', title: 'a control transition or animation longer than 300ms (dialogs, drawers, sheets and toasts excepted)', fix: '150 to 250ms' },
   'static-will-change': { tier: 'ask', gate: 'motion', title: 'will-change declared unconditionally outside interaction or active-animation states, or on a broad selector', fix: 'apply will-change only during active interaction or animation states, never statically or on broad selectors' },
   'continuous-blur-animation': { tier: 'ask', gate: 'motion', title: 'blur() or backdrop-filter animated continuously in an infinite animation', fix: 'pre-render static blur and animate opacity or transform instead of blurring every frame' },
-  'content-hidden-at-rest': { tier: 'blocks', gate: '62', title: 'a reveal class hiding content until JavaScript runs', fix: 'visible by default; hide only under a .js class, or animate from visible with @starting-style' },
+  'content-hidden-at-rest': { tier: 'blocks', gate: '62', title: 'a reveal class hiding content until JavaScript runs, or hiding it for good because the revealing rule is outranked', fix: 'visible by default; hide only under a .js class that the revealing rule repeats, or animate from visible with @starting-style' },
   // ── Assets and access ──
   'emoji-decoration': { tier: 'blocks', gate: '30a', title: 'an emoji standing in for an icon', fix: 'one icon library, custom SVG, or typography' },
   'two-icon-libraries': { tier: 'ask', gate: '30b', title: 'two icon libraries on one page', fix: 'one library' },

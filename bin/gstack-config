@@ -27,7 +27,7 @@
 # Docs: https://github.com/garrytan/gstack/blob/main/docs/state-root.md
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-bun_cmd() { bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$@"; }
+bun_cmd() { bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$@"; }
 
 [ -r "$(dirname "$0")/gstack-state-root.sh" ] && . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
@@ -222,7 +222,6 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   Absent = every gate keeps its effort. GSTACK_CODEX_EFFORT
 #                           #   overrides it per run, /codex --effort per request;
 #                           #   /spec keeps medium (120 s budget).
-# review_cap_mode: convergence # convergence | fixed2. convergence: default-ON evidence-gated unbounded convergence continuation (zero round-count stops/approvals while unique root causes fall under cost/elapsed/defect ceilings); fixed2: restore hard 2-round cap
 # review_effort_tiers: on   # on | off. on: audits, trail reviewers and watchers
 #                           #   (nothing that can block a ship) run at light effort on
 #                           #   the same model; every reviewer keeps full.
@@ -378,11 +377,10 @@ lookup_default() {
     artifacts_sync_removals) echo "off" ;; # on | off — publish removals of synced files gone from disk
     plan_tune_hooks) echo "prompt" ;; # prompt | yes | no — controls ./setup plan-tune hook install
     timeline_stop_hook) echo "yes" ;; # yes | no — controls ./setup timeline Stop hook registration (#2677)
-    skill_routing) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default skill_routing ;; # on | off — the skill-routing UserPromptSubmit hook; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
-    skill_contracts) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default skill_contracts ;; # on | off — the skill-contract Stop hook; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
-    destructive_guard) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default destructive_guard ;; # on | off — the destructive-command check (PreToolUse on Bash and PowerShell, /careful's check in every session); default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
-    ceo_review_gate) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default ceo_review_gate ;; # on | off — the /plan-ceo-review enforcement hooks; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-gates.md)
-    autoplan_gate) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default autoplan_gate ;; # on | off — the /autoplan stop gate; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-gates.md)
+    skill_routing) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default skill_routing ;; # on | off — the skill-routing UserPromptSubmit hook; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
+    skill_contracts) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default skill_contracts ;; # on | off — the skill-contract Stop hook; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
+    destructive_guard) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default destructive_guard ;; # on | off — the destructive-command check (PreToolUse on Bash and PowerShell, /careful's check in every session); default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
+    ceo_review_gate) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default ceo_review_gate ;; # on | off — the /plan-ceo-review enforcement hooks; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-gates.md)
 
     redact_repo_visibility) echo "" ;; # empty → fall through to gh/glab detection
     plan_record) echo "" ;; # empty → warn in a Capy session, else off; a tracked plan_record of warn or require wins (lib/plan-record.ts)
@@ -396,8 +394,8 @@ lookup_default() {
     #   brain_trust_policy@<endpoint-id>  — unset on fresh install; setup-gbrain
     #                                writes 'personal' for local engines,
     #                                asks the user for remote-ambiguous.
-    #   salience_allowlist          — empty falls through to
-    #                                SALIENCE_DEFAULT_ALLOWLIST (D9).
+    #   salience_allowlist          — empty: every page may appear in the
+    #                                recent-topics digest.
     #   user_slug_at_<endpoint-id>  — empty triggers resolve-user-slug
     #                                fallback chain (D4 A3) on first call.
     brain_trust_policy*) echo "unset" ;;
@@ -433,7 +431,6 @@ lookup_default() {
     agent_model) echo "" ;; # empty = host (agents keep their own model); gstack-models resolve --role agent
     ux_design_model) echo "" ;; # empty = falls back to agent_model (then host); gstack-models resolve --role ux_design
     codex_effort) echo "" ;; # empty = each gate's own effort; /codex --effort, then GSTACK_CODEX_EFFORT, win (gstack-codex-probe run-with-timeout --effort)
-    review_cap_mode) echo "convergence" ;; # convergence | fixed2 — default-ON convergence review continuation or hard 2-round cap opt-out
     review_effort_tiers) echo "on" ;; # on | off — gstack-review-plan effort tiers (docs/model-policy.md#reasoning-effort)
     persistent_guard) echo "on" ;; # on | off — interactive Codex Persistent-mode safety notice (docs/model-policy.md#persistent-mode-guardrail)
     harness_start_hook) echo "" ;; # on | off — empty = each harness registration keeps its saved choice, else on (docs/hosts.md#start-hook)
@@ -1273,10 +1270,6 @@ $_gstack_legacy_root"
     fi
     # codex_effort feeds model_reasoning_effort on paid Codex calls: reject a
     # typo instead of coercing it (the probe refuses an invalid stored value too).
-    if [ "$KEY" = "review_cap_mode" ] && [ "$VALUE" != "convergence" ] && [ "$VALUE" != "fixed2" ]; then
-      echo "Error: review_cap_mode '$VALUE' not recognized. Valid values: convergence, fixed2. Existing value left unchanged." >&2
-      exit 1
-    fi
     if [ "$KEY" = "review_effort_tiers" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
       echo "Error: review_effort_tiers '$VALUE' not recognized. Valid values: on, off. Existing value left unchanged." >&2
       exit 1
@@ -1523,6 +1516,8 @@ $_gstack_legacy_root"
     fi
     config_edit_commit
     config_unlock
+    # Packs chosen: a waiting "these skills were removed" notice (bin/gstack-skill-upgrade.sh) is out of date.
+    [ "$KEY" != "skill_packs" ] || rm -f "$STATE_DIR/skills-removed-notice"
     SAFE_VALUE="$VALUE"
     # Report only when another root still overrides the value just written.
     gstack_config_select "$KEY"
@@ -1616,8 +1611,8 @@ $_gstack_legacy_root"
                ship_measure_judge_outputs ship_measure_ask_per_trial_usd ship_measure_budget_usd \
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier auto_escalate model_frontier_claude model_frontier_openai \
-               model_smart_claude model_smart_openai codex_effort review_cap_mode review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
-               skill_routing skill_contracts destructive_guard ceo_review_gate autoplan_gate plan_record pr_receipt_footer; do
+               model_smart_claude model_smart_openai codex_effort review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
+               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record pr_receipt_footer; do
       gstack_config_select "$KEY"
       VALUE="$_gstack_cfg_value"
       SOURCE="default"
@@ -1642,8 +1637,8 @@ $_gstack_legacy_root"
                ship_measure_judge_outputs ship_measure_ask_per_trial_usd ship_measure_budget_usd \
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier auto_escalate model_frontier_claude model_frontier_openai \
-               model_smart_claude model_smart_openai codex_effort review_cap_mode review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
-               skill_routing skill_contracts destructive_guard ceo_review_gate autoplan_gate plan_record pr_receipt_footer; do
+               model_smart_claude model_smart_openai codex_effort review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
+               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record pr_receipt_footer; do
       printf '  %-24s %s\n' "$KEY:" "$(lookup_default "$KEY")"
     done
     ;;
@@ -1685,6 +1680,9 @@ $_gstack_legacy_root"
       _GBRAIN_PROBE=unknown
     fi
     mv "$DETECTION_FILE.tmp.$$" "$DETECTION_FILE"
+    # Where that gbrain is, so gstack-gbrain-notice.sh sees when it is removed.
+    command -v gbrain >"$STATE_DIR/.gbrain-bin" 2>/dev/null || rm -f "$STATE_DIR/.gbrain-bin"
+    _GBRAIN_RENDER_FAILED=""
 
     # Summarize for the user with the first Python that runs, else grep. A
     # python3 on PATH may not run: on Windows it is often the Microsoft Store
@@ -1694,8 +1692,8 @@ $_gstack_legacy_root"
     STATUS=""; VERSION=""
     for _py in python3 python; do
       command -v "$_py" >/dev/null 2>&1 || continue
-      STATUS=$("$_py" -c "import json,sys; d=json.load(sys.stdin); print(d.get('gbrain_local_status','unknown'))" < "$DETECTION_FILE" 2>/dev/null) \
-        && VERSION=$("$_py" -c "import json,sys; d=json.load(sys.stdin); print(d.get('gbrain_version') or 'unknown')" < "$DETECTION_FILE" 2>/dev/null) \
+      STATUS=$("$_py" -I -c "import json,sys; d=json.load(sys.stdin); print(d.get('gbrain_local_status','unknown'))" < "$DETECTION_FILE" 2>/dev/null) \
+        && VERSION=$("$_py" -I -c "import json,sys; d=json.load(sys.stdin); print(d.get('gbrain_version') or 'unknown')" < "$DETECTION_FILE" 2>/dev/null) \
         && break
       STATUS=""; VERSION=""
     done
@@ -1724,18 +1722,20 @@ $_gstack_legacy_root"
         # into TRACKED files of the global install checkout, so the checkout
         # stayed permanently dirty and every upgrade grew a redundant stash.
         # Guards (never mutate an arbitrary directory): the install must
-        # exist, not be a symlink (a symlinked install points at a dev
-        # worktree — bin/dev-setup owns that flow), and look like a real
+        # exist, not be a symlink to a dev worktree (bin/dev-setup owns that
+        # flow and leaves .claude/skills/gstack in it; a link ./setup made to
+        # a checkout elsewhere is a normal install), and look like a real
         # gstack clone.
         INSTALL_DIR="${_GBRAIN_INSTALL_DIR:-$HOME/.claude/skills/gstack}"
         RENDER_DIR="${_GBRAIN_RENDER_DIR:-${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}}"
         if [ ! -d "$INSTALL_DIR" ]; then
           echo "No global install at $INSTALL_DIR — nothing to render. (Dev workspaces get blocks via bin/dev-setup.)"
-        elif [ -L "$INSTALL_DIR" ]; then
-          echo "Skip: $INSTALL_DIR is a symlink (likely a dev worktree). Run bin/dev-setup in that worktree instead."
+        elif [ -L "$INSTALL_DIR" ] && [ -L "$INSTALL_DIR/.claude/skills/gstack" ]; then
+          echo "Skip: $INSTALL_DIR is a symlink to a dev worktree. Run bin/dev-setup in that worktree instead."
         elif [ ! -f "$INSTALL_DIR/VERSION" ] || [ ! -f "$INSTALL_DIR/package.json" ]; then
           echo "Skip: $INSTALL_DIR doesn't look like a gstack clone (missing VERSION/package.json) — refusing to modify it."
         elif ! command -v bun >/dev/null 2>&1; then
+          _GBRAIN_RENDER_FAILED=1
           echo "Skip: bun not on PATH — can't render. Install bun, then re-run 'gstack-config gbrain-refresh'."
         else
           # Render into a tmp dir and swap it in only on SUCCESS. Installed
@@ -1752,7 +1752,7 @@ $_gstack_legacy_root"
           rm -rf "$RENDER_TMP"
           _skill_prefix="$("$0" get skill_prefix 2>/dev/null || echo false)"
           if _gstack_config_plain_install_root "$INSTALL_DIR" "$RENDER_DIR" \
-            && ( cd "$INSTALL_DIR" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run gen:skill-docs:user --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" ${_GBRAIN_INSTALL_ROOT_ARG:+"--install-root" "$_GBRAIN_INSTALL_ROOT_ARG"} --model "$_GSTACK_OVERLAY" ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} >/dev/null 2>&1 \
+            && ( cd "$INSTALL_DIR" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" run gen:skill-docs:user --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" ${_GBRAIN_INSTALL_ROOT_ARG:+"--install-root" "$_GBRAIN_INSTALL_ROOT_ARG"} --model "$_GSTACK_OVERLAY" ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} >/dev/null 2>&1 \
             && "$INSTALL_DIR/bin/gstack-patch-names" "$RENDER_TMP" "$_skill_prefix" >/dev/null ); then
             gstack_render_lock "$RENDER_DIR"
             _swap_in_render "$RENDER_DIR" "$RENDER_TMP"
@@ -1764,6 +1764,7 @@ $_gstack_legacy_root"
             echo "Rendered brain-aware blocks into $RENDER_DIR — now live across all your projects' Claude sessions."
             echo "The install checkout stays clean: upgrades no longer stash generated render dirt (#2569)."
           else
+            _GBRAIN_RENDER_FAILED=1
             rm -rf "$RENDER_TMP"
             echo "Warning: render failed — previous render (if any) left in place, links stay valid."
             echo "Run 'cd $INSTALL_DIR && bun run gen:skill-docs:user --host claude --out-dir $RENDER_DIR' manually to see the error."
@@ -1784,8 +1785,9 @@ $_gstack_legacy_root"
         INSTALL_DIR="${_GBRAIN_INSTALL_DIR:-$HOME/.claude/skills/gstack}"
         RENDER_DIR="${_GBRAIN_RENDER_DIR:-${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}}"
         if { [ -d "$RENDER_DIR" ] || "$0" has claude_overlay_model || [ -n "$_PLAN_MODE_ARG" ] || [ -n "$_OP_LEARN_ARG" ] || [ -n "$_LOADOUT_ARG" ]; } \
-          && [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && [ -f "$INSTALL_DIR/VERSION" ] && [ -f "$INSTALL_DIR/package.json" ]; then
+          && [ -d "$INSTALL_DIR" ] && { [ ! -L "$INSTALL_DIR" ] || [ ! -L "$INSTALL_DIR/.claude/skills/gstack" ]; } && [ -f "$INSTALL_DIR/VERSION" ] && [ -f "$INSTALL_DIR/package.json" ]; then
           if ! command -v bun >/dev/null 2>&1; then
+            _GBRAIN_RENDER_FAILED=1
             echo "Skip: bun not on PATH — the Claude render at $RENDER_DIR was not refreshed. Install bun, then re-run 'gstack-config gbrain-refresh'."
           else
             gstack_claude_overlay "$INSTALL_DIR" "$0"
@@ -1798,7 +1800,9 @@ $_gstack_legacy_root"
             fi
             # Per-install renders (--claude-install-root / --lab-mode) must never be deleted back to
             # committed ~/.claude/skills/gstack files: re-render plain with --install-root instead.
-            if [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] && [ "$_GSTACK_RENDER_ACTION" = remove ]; then
+            # GSTACK_RENDER_IN_USE (bin/gstack-gbrain-notice.sh): the skill running now reads
+            # its sections from the render, so replace it, never delete it under that skill.
+            if { [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] || [ -n "${GSTACK_RENDER_IN_USE:-}" ]; } && [ "$_GSTACK_RENDER_ACTION" = remove ]; then
               _GSTACK_RENDER_ACTION=plain
             fi
             if [ "$_GSTACK_RENDER_ACTION" = keep ]; then
@@ -1808,6 +1812,7 @@ $_gstack_legacy_root"
                 && gstack_claude_render_plain "$INSTALL_DIR" "$RENDER_DIR" "${_GBRAIN_INSTALL_ROOT_ARG:-}"; then
                 gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" rendered "$_GBRAIN_SETTLE_DEFAULT"
               else
+                _GBRAIN_RENDER_FAILED=1
                 gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" failed "$_GBRAIN_SETTLE_DEFAULT"
               fi
             else
@@ -1822,6 +1827,8 @@ $_gstack_legacy_root"
         fi
         ;;
     esac
+    # Only the background caller retries, so only it needs the exit code.
+    [ -z "${GSTACK_RENDER_IN_USE:-}" ] || [ -z "$_GBRAIN_RENDER_FAILED" ] || exit 1
     ;;
   *)
     echo "Usage: gstack-config {get|has|set|unset|list|defaults|endpoint-hash|resolve-user-slug|gbrain-refresh} [key] [value]"

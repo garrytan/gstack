@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-archive-check — a Captain's pre-archive orphan check and the land
  * step's issue close (GST-2188; R86, R91). Logic: lib/archive-check.ts; how a
@@ -20,9 +20,15 @@ const HELP = `gstack-archive-check — refuse to archive a thread that still hol
 
   thread --thread <code> --reads <file.json> [--stub-out <file>] [--json]
         The reads file is what the Captain's execute program wrote: {"read_at": <ISO from now()>,
-        "thread": <tools.thread.get result>, "issues": <tools.issue.read({ assignee, status: "open" }).text>}.
+        "thread": <tools.thread.get result>, "issues": <tools.issue.read({ assignee, status: "open" }).text>,
+        "steps": [<each step the owner approved for this thread, going live included; [] when none>]}.
+        A step is closed ({"step", "closed": "delivered"|"handed back"|"dropped", "evidence"}), taken by a live thread
+        ({"step", "thread": <tools.thread.get result>, "accepted": <where it said so>, "starts": <date or what starts it>}),
+        or on an open issue of its own ({"step", "issue": <tools.issue.read({ issue }).text>, "told": <when its owner was told>,
+        "starts": <words from that issue; leave out when it has a due date>}). "going_live": true marks the step that puts it in use.
         Every PR the thread holds is re-read with gh pr view --repo <its repo>. Clean only when none is open
-        (R91: no successor makes an open PR OK) and no issue in a working state is still on the thread.
+        (R91: no successor makes an open PR OK), no issue in a working state is still on the thread, and every step is
+        closed or has a live owner. Once a PR merged, a non-empty list needs a going_live step.
         Prints ORPHAN and NOTE lines, a handoff stub, and last ARCHIVE_CHECK: clean|refused|unreadable.
         Reads older than ${MAX_READ_AGE_MS / 60_000} minutes, truncated or unparsable are refused.
   landed --pr <n> [--repo <owner/repo>] [--json]

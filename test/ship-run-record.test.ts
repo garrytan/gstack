@@ -197,7 +197,7 @@ describe('a /ship run stays open until a gstack command ends it (GST-3260)', () 
     const f = fx();
     const lib = path.resolve(import.meta.dir, '..', 'lib', 'ship-run-record.ts');
     const open = (id: string) => new Promise<string>(resolve => {
-      const child = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '-e', `const { changeRunRecord } = await import(${JSON.stringify(lib)}); process.stdout.write(JSON.stringify(changeRunRecord(process.cwd(), 'preflight', ${JSON.stringify(id)})));`], { cwd: f.work, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '-e', `const { changeRunRecord } = await import(${JSON.stringify(lib)}); process.stdout.write(JSON.stringify(changeRunRecord(process.cwd(), 'preflight', ${JSON.stringify(id)})));`], { cwd: f.work, stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '';
       child.stdout.on('data', d => { out += d; });
       child.on('close', () => resolve(out));

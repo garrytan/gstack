@@ -622,7 +622,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
         `  while (!fs.existsSync(${JSON.stringify(releaseFile)}) && Date.now() < cap) Atomics.wait(sab, 0, 0, 20);`,
         `});`,
       ].join('\n');
-      const holder = Bun.spawn(['bun', '--no-env-file', '--config=/dev/null', '-e', holderScript], {
+      const holder = Bun.spawn(['bun', '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '-e', holderScript], {
         cwd: fxLock.dir, env: fxLock.env as Record<string, string>, stdout: 'pipe', stderr: 'pipe',
       });
       const lockTestOut = path.join(mkTmp('cbc-lockout-'), 'p2');
@@ -656,8 +656,8 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
         `});`,
         `console.log(JSON.stringify({ ok: r.ok, reason: r.gate.reason ?? null }));`,
       ].join('\n');
-      const cHold = Bun.spawn(['bun', '--no-env-file', '--config=/dev/null', '-e', holdChildScript], { cwd: fxLock.dir, env: fxLock.env as Record<string, string>, stdout: 'pipe', stderr: 'pipe' });
-      const cAdm = Bun.spawn(['bun', '--no-env-file', '--config=/dev/null', '-e', admChildScript], { cwd: fxLock.dir, env: fxLock.env as Record<string, string>, stdout: 'pipe', stderr: 'pipe' });
+      const cHold = Bun.spawn(['bun', '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '-e', holdChildScript], { cwd: fxLock.dir, env: fxLock.env as Record<string, string>, stdout: 'pipe', stderr: 'pipe' });
+      const cAdm = Bun.spawn(['bun', '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '-e', admChildScript], { cwd: fxLock.dir, env: fxLock.env as Record<string, string>, stdout: 'pipe', stderr: 'pipe' });
       const [hExit, aExit, hOut, aOut] = await Promise.all([
         cHold.exited, cAdm.exited, new Response(cHold.stdout).text(), new Response(cAdm.stdout).text(),
       ]);

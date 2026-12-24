@@ -89,11 +89,12 @@ never run external lint scripts or extra checks on non-README runs.
 2. **Stage 2 — Cross-family cold-developer gate (major README rewrites or public releases):**
    - Standalone mode only (skip in ship-owned mode and for minor factual line edits).
    - **Pre-send leak gate (mandatory):** A local secret/private-path scan on the exact
-     `README.md` bytes (`~/.claude/skills/gstack/bin/gstack-redact --from-file README.md --json`
-     plus Stage 1's check) MUST pass cleanly **before** any external Stage 2 judge receives
-     them. If a secret or private-path leak is flagged, hard-block immediately and skip
-     Stage 2 so credential-bearing bytes are never sent to external judges; if no local
-     scanner can run, skip Stage 2 and record `Stage 2: unavailable (local leak scanner unavailable)`.
+     `README.md` bytes (`~/.claude/skills/gstack/bin/gstack-redact --from-file README.md --json --secrets-only`)
+     runs **before** any external Stage 2 judge receives them. Send them only when it exits 0 and prints its JSON report.
+     Exit 2 or 3 means a possible key or password, or a file too large to scan: skip Stage 2,
+     so credential-bearing bytes are never sent to external judges.
+     Any other exit, or no scanner: skip Stage 2 and record
+     `Stage 2: unavailable (local leak scanner unavailable)`.
    - **Privacy & consent gate:** Check stored consent fail-closed with
      `~/.claude/skills/gstack/bin/gstack-config get --stored codex_reviews` (treat anything
      other than `enabled` or `unset`, including unreadable/malformed config, as disabled) and
@@ -116,7 +117,8 @@ never run external lint scripts or extra checks on non-README runs.
      4. **Zero Slop & Scannability:** Plain declarative English, short paragraphs, concrete
         proof over adjectives, heavy reference detail in `docs/`.
    - **Target:** `>=7/10` on all 4 axes across both judges (advisory quality bar, never a
-     stall gate); at most 3 surgical rewrite notes per pass and at most 2 fix passes. Any
+     stall gate); at most 3 surgical rewrite notes per pass, until a pass has none or
+     changes nothing; list any left. Any
      non-factual narrative rewrite still follows Step 4's approval gate (never auto-rewritten
      silently in spawned mode), and never silently alter verified counts, measurements, or
      CLI flags.

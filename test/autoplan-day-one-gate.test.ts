@@ -302,7 +302,7 @@ describe('owner_quote downgrade, the day-one page requirement and the cost line'
     expect(order.cost).toBe('a is settled with revise --settle: no plan edit, no re-review');
     expect(applyGuidance({ changes: order.changes, item: order.id })).toBe(`no plan edit needed: revise --settle ${order.id}`);
     const lean = ownerContext({ ...state, lean: 'lean' as any }, []);
-    expect(proposalCost(lean, 'eng', 'scope')).toBe('a applies without re-review (lean run: one gate revision)');
+    expect(proposalCost(lean, 'eng', 'scope')).toBe('a edits the plan; no model reads the edit');
   });
 });
 

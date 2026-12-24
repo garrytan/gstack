@@ -12,7 +12,7 @@
  * the mirrored baseline (`runBaselineChecksOnEntry`, mirroring
  * test/breaker-and-dry-run.test.ts:526-574 while leaving that file unmodified),
  * run:
- *   bun --no-env-file --config=/dev/null test/helpers/run-dry-run-variant-calibration.ts
+ *   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null test/helpers/run-dry-run-variant-calibration.ts
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * Static skill-to-bin drift scanner (GSTA-133). Skills teach gstack's own bins;
  * when a template names a bin that is gone, or passes a flag the bin's parser

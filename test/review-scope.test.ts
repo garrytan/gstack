@@ -73,11 +73,10 @@ describe('hunk parsing and locus', () => {
   test('kind and the blocking floor: CRITICAL defects block; advisories, test gaps and INFORMATIONAL items never do', () => {
     expect(kindOf({ advisory: true, severity: 'INFORMATIONAL' })).toBe('advisory');
     expect(kindOf({ category: 'test-gap', severity: 'CRITICAL' })).toBe('test-gap');
-    // the Testing specialist's schema (review/specialists/testing.md) emits category "testing" for every finding it returns
+    // older review records from the retired Testing specialist carry category "testing"
     const real = { severity: 'CRITICAL', confidence: 7, path: 'src/auth.ts', line: 42, category: 'testing', summary: 'denied path has no test', fingerprint: 'src/auth.ts:42:testing', specialist: 'testing' };
     expect(kindOf(real)).toBe('test-gap');
     expect(isBlocking(real)).toBe(false);
-    expect(fs.readFileSync(path.join(ROOT, 'review/specialists/testing.md'), 'utf8')).toContain('\"category\":\"testing\"');
     expect(kindOf({ category: 'security', severity: 'CRITICAL' })).toBe('defect');
     expect(isBlocking({ category: 'security', severity: 'CRITICAL' })).toBe(true);
     expect(isBlocking({ category: 'security', severity: 'critical' })).toBe(true);
@@ -494,11 +493,10 @@ describe('GSTA-167 part 4b: untested state-matrix cells map below the floor per 
   });
 
   test('gstack-state-matrix findings prints the mapped output and the count on stderr; check still reads the raw file', () => {
-    const r = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'bin', 'gstack-state-matrix'), 'findings', FIXTURE], { encoding: 'utf8', timeout: 60_000 });
+    const r = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(ROOT, 'bin', 'gstack-state-matrix'), 'findings', FIXTURE], { encoding: 'utf8', timeout: 60_000 });
     expect(r.status).toBe(0);
     expect(r.stderr).toContain('STATE_MATRIX_FINDINGS: mapped=4');
     expect(r.stdout).toBe(mapStateMatrixOutput(fs.readFileSync(FIXTURE, 'utf8')).text);
-    expect(fs.readFileSync(path.join(ROOT, 'review', 'specialists', 'state-machines.md'), 'utf8')).toContain('- **Untested cell (CRITICAL; this rule\'s High tier).**');
   });
 });
 

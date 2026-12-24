@@ -22,7 +22,7 @@ triggers:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/plan-devex-review/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/plan-devex-review/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/plan-devex-review/sections/preamble.md`
 
@@ -264,9 +264,7 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
   ~/.claude/skills/gstack/bin/gstack-brain-cache get recent-decisions --project "$SLUG" 2>/dev/null || printf '_(no recent-decisions digest available yet)_\n'
   printf '\n### %s\n\n' "competitive-intel"
   ~/.claude/skills/gstack/bin/gstack-brain-cache get competitive-intel --project "$SLUG" 2>/dev/null || printf '_(no competitive-intel digest available yet)_\n'
-} > /tmp/.gstack-brain-context-$$.md 2>/dev/null
-[ -s /tmp/.gstack-brain-context-$$.md ] && cat /tmp/.gstack-brain-context-$$.md
-rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
+} 2>/dev/null
 ```
 
 **How to use this context:**
@@ -275,9 +273,6 @@ rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
 - If `recent-decisions` digest names a prior scope/architecture choice, flag if this plan contradicts.
 - If `competitive-intel` digest names peer products or workflow expectations, use them as comparison context.
 - If a digest is `(no X digest available yet)`, treat that section as cold; ask the user.
-
-**Privacy:** Salience digest is filtered by allowlist (D9 default: `projects/`,
-`gstack/`, `concepts/` only). Personal/family/therapy content never leaks here.
 
 
 Use brain digests to ground options, not as this user's confirmation. Skip a
@@ -385,8 +380,7 @@ output, report or final artifact first.
 
 ### 0A. Developer Persona Interrogation
 
-Before anything else, identify WHO the target developer is. Different developers have
-completely different expectations, tolerance levels, and mental models.
+Before anything else, identify WHO the target developer is.
 
 **Gather evidence first:** Read README.md for "who is this for" language. Check
 package.json description/keywords. Check design doc for user mentions. Check docs/

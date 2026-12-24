@@ -23,7 +23,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/sync-gbrain/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/sync-gbrain/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/sync-gbrain/sections/preamble.md`
 
@@ -87,7 +87,7 @@ the skill itself, not a dispatcher binary):
 - `/sync-gbrain --sources <types|all>` — memory types to ingest (env `GSTACK_MEMORY_INGEST_SOURCES`); by default, types a federated gstack source already indexes are skipped, and transcripts are skipped unless `transcript_ingest_mode` is `recent` or `all` (a list naming `transcript` overrides that for one run)
 - `/sync-gbrain --quiet` — suppress per-stage output
 - `/sync-gbrain --refresh-cache` — force-rebuild brain-aware planning cache. Skips code + memory stages; routes to `gstack-brain-cache refresh --project <slug>`.
-- `/sync-gbrain --audit` — emit summary of gstack-owned pages per project + sensitive-content audit. Read-only.
+- `/sync-gbrain --audit` — emit summary of gstack-owned pages per project. Read-only.
 
 Pass-through args go straight to the orchestrator at
 `~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts`.
@@ -100,10 +100,8 @@ memory + brain-sync stages are skipped. Useful when the user knows the
 brain has new info gstack should pick up before the next planning skill.
 
 **`--audit` short-circuit:** when this flag is present, the skill runs
-`gstack-brain-cache list --project <slug> --json`, summarizes by page
-type, then scans for any cached salience entries that ended up outside
-the SALIENCE_DEFAULT_ALLOWLIST (leak check). Read-only; no
-modifications to brain or cache.
+`gstack-brain-cache list --project <slug> --json` and summarizes by page
+type. Read-only; no modifications to brain or cache.
 
 ---
 
@@ -254,8 +252,8 @@ once. Count first (`--sources transcript` counts sessions that are not
 consented yet):
 
 ```bash
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-memory-ingest.ts --probe --sources transcript
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-memory-ingest.ts --probe --sources transcript --all-history
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-memory-ingest.ts --probe --sources transcript
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-memory-ingest.ts --probe --sources transcript --all-history
 ```
 
 If both report `Total files in window: 0`, ask yes/no: "Ingest coding-agent
@@ -303,7 +301,7 @@ lowercase memory types (or `all`). Any other value is not used: do not run the
 command; tell the user which value was rejected.
 
 ```bash
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts <user-args>
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts <user-args>
 ```
 
 The orchestrator runs three stages: code → memory → brain-sync. Each stage failure is non-fatal; subsequent stages
@@ -328,7 +326,7 @@ Report each stage row as printed, never better than it is:
 After the sync run, verify the cwd source registration and its page count:
 
 ```bash
-SOURCE_JSON=$(bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-read-capability.ts --source-only 2>/dev/null)
+SOURCE_JSON=$(bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-read-capability.ts --source-only 2>/dev/null)
 SOURCE_ID=$(printf '%s' "$SOURCE_JSON" | jq -er 'if .status=="source" then .source_id else empty end' 2>/dev/null)
 PAGES=$(printf '%s' "$SOURCE_JSON" | jq -er 'if .status=="source" and (.page_count | type)=="number" then .page_count else empty end' 2>/dev/null)
 echo "cwd source: $SOURCE_ID, page_count: $PAGES"
@@ -388,7 +386,7 @@ check, matching the cwd `SOURCE_ID` literally. `doctor --fast` skips the DB
 checks that carry it, so this reads `--scope=brain` (DB checks, no skill walk):
 
 ```bash
-SOURCE_JSON=$(bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-read-capability.ts --source-only 2>/dev/null)
+SOURCE_JSON=$(bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-read-capability.ts --source-only 2>/dev/null)
 SOURCE_ID=$(printf '%s' "$SOURCE_JSON" | jq -er 'if .status=="source" then .source_id else empty end' 2>/dev/null)
 CYCLE=unknown
 CYCLE_WHY=""
@@ -466,7 +464,7 @@ only that a cycle has run, not that edges exist (a non-code-aware pack reports
 Capability check:
 
 ```bash
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-read-capability.ts <user-args>
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-read-capability.ts <user-args>
 ```
 
 `<user-args>` are the same checked flags this /sync-gbrain invocation passed to

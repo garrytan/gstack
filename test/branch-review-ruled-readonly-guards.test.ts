@@ -1,5 +1,5 @@
 /**
- * Deterministic CLI and library regressions for six branch-review-rounds & receipt-guard invariants:
+ * Deterministic CLI and library regressions for five branch-review-rounds & receipt-guard invariants:
  *  1. Verified ruled-dispositioned Round 2 (issues_found with all concrete blockers closed via
  *     gstack-approvals rule/gate, unresolved=0) certifies exact-revision evidence, advances to
  *     Step 11 voices (stage --stage voices, resume, pass --voices), self-heals empty-blocker
@@ -15,20 +15,16 @@
  *  4. 0-reader pre-dispatch aborts (shared-machine cwd/reach guard before pass, pre-dispatch
  *     manifest failure, and gstack-review-dispatch cancel before any reader dispatch followed by
  *     HEAD advancing) burn 0 rounds; uncancelled passes and cancelled >=1-reader rounds stay counted.
- *  5. Captain-authorized planned readOnly: true final verification passes at rounds=2/2 admit one
- *     non-mutating full verification pass and bind a real ship receipt without incrementing fix-round
- *     churn; unauthorized calls, gstack self-actors, wrong-HEAD approvals, dirty trees, second
- *     read-only passes, forged manifests, code edits, and open blockers all fail closed.
- *  6. Orphaned start tokens closed as stopped/completed=false/movedCommit=true at a later HEAD do
+ *  5. Orphaned start tokens closed as stopped/completed=false/movedCommit=true at a later HEAD do
  *     not steal historical voice blockers onto that HEAD, and early --review-ledger tree carry
  *     passes targetedAtHead; active or unaddressed current-head voice blockers still block fail-closed.
  *
- * Value: protects=branch two-round review cap precision, ruled-dispositioned Round-2 advancement,
- * 0-reader abort hygiene, Captain-authorized read-only final verification, stub run-ID integrity,
+ * Value: protects=branch round counting, ruled-dispositioned Round-2 advancement,
+ * 0-reader abort hygiene, stub run-ID integrity,
  * and voice-blocker ownership across stopped/moved commits;
- * fails_when=any of the six false PR_ROUND_CAP deadlocks recurs or any fail-closed negative control
+ * fails_when=any of the five false REVIEW_STOPPED deadlocks recurs or any fail-closed negative control
  * bypasses enforcement;
- * why_new=exercises all six fixes and negative controls end-to-end across real CLI binaries;
+ * why_new=exercises all five fixes and negative controls end-to-end across real CLI binaries;
  * seam=lib/branch-review-rounds.ts, lib/branch-review-starts.ts, lib/pr-review-history.ts,
  * lib/capy-review-pass.js, bin/gstack-review-plan, bin/gstack-review-dispatch, bin/gstack-ship-receipt;
  * no_claim=live GitHub API or LLM providers.
@@ -49,7 +45,6 @@ import { productPatchAgainstBase, productRules } from '../lib/ship-receipt-patch
 import {
   branchRoundsPath,
   evaluateDispatchGate,
-  readAuthorizedReadOnlyReview,
   readBranchRoundSummary,
   recordCapRefusal,
   unresolvedCapStopAt,
@@ -194,7 +189,7 @@ function makeFixture(opts: { branch: string; kind?: 'code' | 'light' | 'money' }
         '  exit 0',
         'fi',
         'if [ "$1" = "pr" ] && [ "$2" = "view" ]; then',
-        `  BODY_FILE=${JSON.stringify(bodyFile)} bun --no-env-file --config=/dev/null -e 'console.log(JSON.stringify({ body: require("fs").readFileSync(process.env.BODY_FILE, "utf8") }))'`,
+        `  BODY_FILE=${JSON.stringify(bodyFile)} bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'console.log(JSON.stringify({ body: require("fs").readFileSync(process.env.BODY_FILE, "utf8") }))'`,
         '  exit 0',
         'fi',
         'if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then',
@@ -314,7 +309,7 @@ function logReviewRow(
   expect(fin.status, fin.out + fin.err).toBe(EXIT.ok);
 }
 
-describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-2, readOnly verification, 0-reader aborts, stub/pass normalization, and stopped/movedCommit voice guards', () => {
+describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-2, 0-reader aborts, stub/pass normalization, and stopped/movedCommit voice guards', () => {
   test('1. Ruled-dispositioned Round 2 (issues_found, unresolved=0) certifies evidence, advances Step 11 voices & receipt, self-heals empty-blocker cap-refusal, and keeps partial/unnormalized/dirty fail-closed', () => {
     const f = makeFixture({ branch: 'feat/ruled-r2-voices', kind: 'code' });
     const since = new Date(Date.now() - 5_000).toISOString();
@@ -362,7 +357,8 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       ],
     });
 
-    // Negative control: unruled Round 2 -> evidence invalid, stage voices refuses PR_ROUND_CAP
+    // Negative control: a recorded stop over the unruled blockers -> evidence invalid, stage voices refuses REVIEW_STOPPED
+    recordCapRefusal(f.dir, f.env, { reason: 'REVIEW_STOPPED' });
     expect(readBranchRoundSummary(f.dir, f.env)!.evidence.valid).toBe(false);
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']).status).toBe(EXIT.refused);
 
@@ -438,14 +434,12 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     logReviewRow(fUnnorm, 'review', { pass: 2, status: 'issues_found', issues_found: 0, critical: 0, informational: 1, findings: [{ fingerprint: 'src/app.ts:1:n', severity: 'INFORMATIONAL', action: 'noted' }] });
     expect(readBranchRoundSummary(fUnnorm.dir, fUnnorm.env)!.evidence.valid).toBe(false);
 
-    // Negative control: unfinished review (completed: false) with a ruled open finding MUST NOT certify evidence or admit Step 11 voices
+    // Negative control: unfinished review (completed: false) with a ruled open finding MUST NOT certify evidence
     const fInc = makeFixture({ branch: 'feat/incomplete-ruled-block', kind: 'money' });
     expect(runBin(fInc, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fInc.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logReviewRow(fInc, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:1:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     fInc.commitFile('src/billing.ts', 'export const v = 2;\n', 'fix: r1');
-    const incP2Out = path.join(fInc.workDir, 'p2');
-    expect(runBin(fInc, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', incP2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    const incP2Mf = path.join(incP2Out, 'pass-manifest.json');
+    expect(runBin(fInc, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fInc.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logReviewRow(fInc, 'review', {
       pass: 2,
       status: 'issues_found',
@@ -461,7 +455,6 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     ]);
     expect(incRule.status, incRule.out + incRule.err).toBe(EXIT.ok);
     expect(readBranchRoundSummary(fInc.dir, fInc.env)!.evidence.valid).toBe(false);
-    expect(runBin(fInc, 'gstack-review-dispatch', ['stage', '--manifest', incP2Mf, '--stage', 'voices']).status).toBe(EXIT.refused);
   }, 120_000);
 
   test('2. Non-canonical --pass pass-1 & bare --pass 1 normalization, extractPassNumber/isChangedStart backward compatibility, and (head, tree, pass) dedup without collapsing distinct passes', () => {
@@ -483,7 +476,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(extractPassNumber('run-pass-3')).toBe(3);
     expect(extractPassNumber('bypass-1')).toBeNull();
 
-    // Live CLI normalization: --pass pass-1 writes canonical p1 and reconciles to 1/2
+    // Live CLI normalization: --pass pass-1 writes canonical p1 and reconciles to one round
     const f = makeFixture({ branch: 'feat/pass-id-norm', kind: 'light' });
     const p1Out = path.join(f.workDir, 'p1');
     const p1 = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'pass-1', '--', '--gate-tagged', '0']);
@@ -496,7 +489,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     logReviewRow(f, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/app.ts:1:x', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(1);
 
-    // Pre-fix backward compatibility: mutate stored pass_id to 'pass-1' AND append a second identical (head, tree, pass=1) row -> still 1/2
+    // Pre-fix backward compatibility: mutate stored pass_id to 'pass-1' AND append a second identical (head, tree, pass=1) row -> still one round
     const loc = branchRoundsPath(f.dir, f.env);
     const rawLedger = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
     rawLedger.rounds[0].pass_id = 'pass-1';
@@ -508,7 +501,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     logReviewRow(f, 'review', { pass: 2, status: 'clean', findings: [] });
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
 
-    // Live bare numeric --pass 1 CLI normalization + pre-fix pass_id="1" with isChangedStart (review_binding.state="changed") self-heals to 1/2 with zero duplicate r2
+    // Live bare numeric --pass 1 CLI normalization + pre-fix pass_id="1" with isChangedStart (review_binding.state="changed") self-heals to one round with zero duplicate r2
     const fBare = makeFixture({ branch: 'feat/bare-pass-1-changed', kind: 'light' });
     const hStart = fBare.head();
     const tStart = fBare.tree();
@@ -548,7 +541,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(bareSum.records[0]!.status).toBe('stopped');
   }, 60_000);
 
-  test('3. gstack-ship-receipt stub validates/defaults --run, deduplicates sole mismatched started stub, self-heals poisoned external_prior_rounds, and keeps distinct runs fail-closed', () => {
+  test('3. gstack-ship-receipt stub validates/defaults --run, deduplicates sole mismatched started stub, self-heals poisoned external_prior_rounds, and keeps distinct runs counted', () => {
     const f = makeFixture({ branch: 'feat/stub-self-dedup', kind: 'light' });
     const leaseDir = path.join(f.workDir, 'leases');
     const h1 = f.head();
@@ -599,18 +592,18 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       tree: rev2.tree,
       rounds: 2,
       cap: 2,
-      reason: 'PR_ROUND_CAP: stale self-double-count from budget stub',
+      reason: 'REVIEW_STOPPED: stale self-double-count from budget stub',
       unresolved_blockers: [],
       evidence_paths: [],
       source: 'cap-refusal',
     });
     fs.writeFileSync(loc.file, JSON.stringify(poisoned, null, 2) + '\n');
 
-    // history reports rounds=1 (final, NOT read-only)
+    // history reports rounds=1
     const hist = runBin(f, 'gstack-ship-receipt', ['history', '--pr', '71', '--base', 'main'], pr.ghEnv);
     expect(hist.status, hist.out + hist.err).toBe(EXIT.ok);
     expect(hist.out).toContain('rounds=1');
-    expect(hist.out).toContain('PR_REVIEW_ROUTE: final');
+    expect(hist.out).toContain('PR_REVIEW_ROUTE: repeat');
 
     // Pass 2 self-heals external_prior_rounds from 1 -> 0, supersedes the stale cap-refusal, and dispatches cleanly
     const p2 = runBin(f, 'gstack-review-dispatch', [
@@ -678,12 +671,9 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     const priorAfterStub = readBranchRoundSummary(fPrior.dir, fPrior.env)!;
     expect(priorAfterStub.rounds).toBe(2);
     expect(JSON.parse(fs.readFileSync(priorLoc.file, 'utf8')).external_prior_rounds).toBe(2);
-    const blockedOrdinary = runBin(fPrior, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fPrior.workDir, 'ord-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
-    expect(blockedOrdinary.status).toBe(EXIT.refused);
-    expect(blockedOrdinary.out + blockedOrdinary.err).toContain('PR_ROUND_CAP');
   }, 90_000);
 
-  test('4. 0-reader pre-dispatch aborts (cwd/reach guard and cancel + HEAD advance) burn 0 rounds; uncancelled and >=1-reader cancelled rounds stay counted fail-closed', async () => {
+  test('4. 0-reader pre-dispatch aborts (cwd/reach guard and cancel + HEAD advance) burn 0 rounds; uncancelled and >=1-reader cancelled rounds stay counted', async () => {
     // 4a. Shared-machine worktree/cwd guard aborts BEFORE pass records any round
     const fWt = makeFixture({ branch: 'feat/cwd-guard-zero', kind: 'light' });
     const wtDir = path.join(fWt.workDir, 'wt-sibling');
@@ -715,7 +705,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       ]);
       expect(c.status, c.out + c.err).toBe(EXIT.ok);
     }
-    // Negative control: retired 0-reader cancelled manifest MUST refuse resume/stage/pass-reuse even below cap on the SAME tree (no uncounted reservation bypass)
+    // Negative control: retired 0-reader cancelled manifest MUST refuse resume/stage/pass-reuse on the SAME tree (no uncounted reservation bypass)
     const canMfPath = path.join(p1Out, 'pass-manifest.json');
     const firstCanReader = mf1.readers.find(x => x.file)!;
     const ledgerBeforeResume = fs.readFileSync(mf1.ledger, 'utf8');
@@ -783,148 +773,12 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     for (const r of mf2.readers.filter(x => x.file)) {
       expect(runBin(fDisp, 'gstack-review-dispatch', ['cancel', '--ledger', mf2.ledger, ...readerRoleArgs(r), '--reason', 'aborted after dispatch']).status).toBe(EXIT.ok);
     }
-    // Advance HEAD -> cancelled >=1-reader round stays counted -> 2/2 cap refuses Pass 3
+    // Advance HEAD -> cancelled >=1-reader round stays counted
     fDisp.commitFile('src/app.ts', 'export const r3 = 3;\n', 'feat: r3');
     expect(readBranchRoundSummary(fDisp.dir, fDisp.env)!.rounds).toBe(2);
-    const p3Blocked = runBin(fDisp, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fDisp.workDir, 'r3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(p3Blocked.status).toBe(EXIT.refused);
-    expect(p3Blocked.out + p3Blocked.err).toContain('PR_ROUND_CAP');
   }, 120_000);
 
-  test('5. Captain-authorized planned readOnly: true final verification pass at rounds=2/2 binds ship receipt without fix-round churn; all unauthorized/mutated/non-read-only controls fail closed', () => {
-    const f = makeFixture({ branch: 'feat/readonly-verify-cap', kind: 'money' });
-    // Round 1 fixed -> H2
-    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    logReviewRow(f, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:2:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
-    f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, cents * 100); }\n', 'fix: round 1');
-    // Round 2 fixed -> H3 (rounds=2/2, unreviewed H3)
-    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    logReviewRow(f, 'review', { pass: 2, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:2:r2', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
-    const h2Head = f.head();
-    const rev3 = f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, Math.round(cents * 100)); }\n', 'fix: round 2');
-    const t3 = checkoutTree(f.dir)!;
-
-    // Negative 5a: WITHOUT Captain authorization, plan and pass refuse PR_ROUND_CAP (writing prior cap-refusal stop at H3)
-    const unauthPlan = JSON.parse(runBin(f, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--json']).out);
-    expect(unauthPlan.next.step).toBe('stop');
-    expect(unauthPlan.branch_round_cap.blocked).toBe(true);
-    expect(unauthPlan.dispatches).toEqual([]);
-    const unauthPass = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'unauth-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(unauthPass.status).toBe(EXIT.refused);
-    expect(unauthPass.out + unauthPass.err).toContain('PR_ROUND_CAP');
-
-    // Negative 5b: gstack self-actor and wrong-HEAD approval rows are rejected
-    expect(runBin(f, 'gstack-approvals', [
-      'add', '--ask', `Authorize read-only final verification review at ${rev3.head}`,
-      '--scope', `read_only_review ${rev3.head}`,
-      '--words', 'Self-approved read-only', '--by', 'gstack',
-    ]).status).toBe(EXIT.ok);
-    expect(readAuthorizedReadOnlyReview(f.dir, f.env, 'feat/readonly-verify-cap', rev3.head)).toBeNull();
-    expect(runBin(f, 'gstack-approvals', [
-      'add', '--ask', `Authorize read-only final verification review at ${h2Head}`,
-      '--scope', `read_only_review ${h2Head}`,
-      '--words', 'Wrong head authorization', '--by', 'Captain Reviewer',
-    ]).status).toBe(EXIT.ok);
-    expect(readAuthorizedReadOnlyReview(f.dir, f.env, 'feat/readonly-verify-cap', rev3.head)).toBeNull();
-
-    // Positive 5c: Captain explicitly authorizes read-only final verification at exact H3
-    expect(runBin(f, 'gstack-approvals', [
-      'add', '--ask', `Authorize read-only final verification review at ${rev3.head}`,
-      '--scope', `read_only_review ${rev3.head}`,
-      '--words', 'Authorize one read-only final verification pass on exact H3',
-      '--by', 'Captain Reviewer',
-    ]).status).toBe(EXIT.ok);
-    expect(readAuthorizedReadOnlyReview(f.dir, f.env, 'feat/readonly-verify-cap', rev3.head)).not.toBeNull();
-
-    // Negative control: dirty working tree refuses even with Captain authorization
-    const billingFile = path.join(f.dir, 'src/billing.ts');
-    const savedBilling = fs.readFileSync(billingFile, 'utf8');
-    fs.writeFileSync(billingFile, savedBilling + '// dirty\n');
-    const dirtyGate = evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' });
-    expect(dirtyGate?.allowed).toBe(false);
-    // Negative control: non-readOnly dispatch refuses even with Captain authorization
-    fs.writeFileSync(billingFile, savedBilling);
-    const nonRoGate = evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: false, base: 'main' });
-    expect(nonRoGate?.allowed).toBe(false);
-
-    // Plan honors verified planned readOnly: true final verification
-    const roPlanRes = runBin(f, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--json']);
-    expect(roPlanRes.status, roPlanRes.err).toBe(EXIT.ok);
-    const roPlan = JSON.parse(roPlanRes.out);
-    expect(roPlan.next.step).toBe('full');
-    expect(roPlan.next.readOnly).toBe(true);
-    expect(roPlan.branch_round_cap.blocked).toBe(false);
-    expect(roPlan.branch_round_cap.mode).toBe('read-only-verify');
-    expect(roPlan.dispatches.length).toBeGreaterThan(0);
-
-    // Dispatch pass admits read-only manifest without incrementing fix-round count (stays 2/2)
-    const roOut = path.join(f.workDir, 'ro-verify');
-    const roPass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2',
-    ]);
-    expect(roPass.status, roPass.out + roPass.err).toBe(EXIT.ok);
-    expect(roPass.out).toContain('READ_ONLY_VERIFICATION: authorized');
-    expect(roPass.out).toContain('READ_ONLY:');
-    const roMfPath = path.join(roOut, 'pass-manifest.json');
-    expect(readManifest(roMfPath).read_only).toBe(true);
-    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
-
-    // While read-only pass is still in progress, prior cap-refusal stop is NOT yet cleared (fail-closed)
-    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head }).blocked).toBe(true);
-
-    // Negative control: forged read_only manifest at another out refuses PR_ROUND_CAP
-    const forgedOut = path.join(f.workDir, 'forged-ro');
-    fs.mkdirSync(forgedOut, { recursive: true });
-    const forgedMf = path.join(forgedOut, 'pass-manifest.json');
-    const cloned = JSON.parse(fs.readFileSync(roMfPath, 'utf8'));
-    cloned.out = forgedOut;
-    cloned.ledger = path.join(forgedOut, 'review-ledger.jsonl');
-    fs.writeFileSync(forgedMf, JSON.stringify(cloned));
-    expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', forgedMf, '--stage', 'voices']).status).toBe(EXIT.refused);
-
-    // Complete all stages of the admitted read-only verification pass 
-    completeReadersInStage(f, roMfPath, new Set(['first', 'specialists']), t3);
-    expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', roMfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
-    completeReadersInStage(f, roMfPath, new Set(['red-team']), t3);
-    expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', roMfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
-    completeReadersInStage(f, roMfPath, new Set(['voices']), t3);
-    const { stagesOut } = judgeAndVerify(f, roMfPath);
-    logReviewRow(f, 'review', { pass: 3, status: 'clean', findings: [] });
-    logReviewRow(f, 'adversarial-review', { pass: 3, status: 'clean', findings: [] });
-
-    // Clean completion certifies H3 evidence without incrementing fix-round churn (rounds === 2) and unblocks receipt write
-    const sumAfterRo = readBranchRoundSummary(f.dir, f.env)!;
-    expect(sumAfterRo.rounds).toBe(2);
-    expect(sumAfterRo.evidence.valid).toBe(true);
-    expect(sumAfterRo.evidence.head).toBe(rev3.head);
-    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head }).blocked).toBe(false);
-
-    const bodyFile = path.join(f.workDir, 'ro-body.md');
-    fs.writeFileSync(bodyFile, '## Summary\n\nVerified read-only final head.\n');
-    const wr = runBin(f, 'gstack-ship-receipt', [
-      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'ro-verify-run',
-      '--review-stages', '@' + stagesOut, '--review-ledger', path.join(roOut, 'review-ledger.jsonl'), '--review-manifest', roMfPath,
-      '--review-loop', JSON.stringify({ passes: 2, blocking_found: 2, deferred: 0, fixed: 2, noted: 0, rounds: 2 }),
-      '--body', bodyFile,
-    ]);
-    expect(wr.status, wr.out + wr.err).toBe(EXIT.ok);
-    expect(wr.out).toContain('```gstack-ship-receipt');
-
-    // Negative 5d: second read-only pass on H3 refuses, and code edit to H4 invalidates evidence & refuses PR_ROUND_CAP
-    const secondRo = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-verify-2'), '--pass', 'p4-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2',
-    ]);
-    expect(secondRo.status).toBe(EXIT.refused);
-    f.commitFile('src/billing.ts', savedBilling + 'export const afterRoEdit = 1;\n', 'feat: edit after read-only pass');
-    expect(readBranchRoundSummary(f.dir, f.env)!.evidence.valid).toBe(false);
-    const afterEditPass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-after-edit'), '--pass', 'p5-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2',
-    ]);
-    expect(afterEditPass.status).toBe(EXIT.refused);
-    expect(afterEditPass.out + afterEditPass.err).toContain('PR_ROUND_CAP');
-  }, 120_000);
-
-  test('6. Orphaned start closed as stopped/completed=false/movedCommit=true at H7 does not steal H5 voice blockers; early --review-ledger passes targetedAtHead; active H7 voice blocker still blocks fail-closed', () => {
+  test('5. Orphaned start closed as stopped/completed=false/movedCommit=true at H7 does not steal H5 voice blockers; early --review-ledger passes targetedAtHead; active H7 voice blocker still blocks fail-closed', () => {
     const f = makeFixture({ branch: 'feat/stopped-moved-voice', kind: 'money' });
     // H5: Round 1 completed review + sibling codex-review voice blocker (fixed in H6)
     const h5 = f.head();
@@ -976,7 +830,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       '--words', 'Ship edit:src/billing.ts as ruled edit with fresh targeted read',
       '--by', 'Captain Reviewer',
     ]).status).toBe(EXIT.ok);
-    recordCapRefusal(f.dir, f.env, { reason: 'PR_ROUND_CAP: prior stop before ruled edit' });
+    recordCapRefusal(f.dir, f.env, { reason: 'REVIEW_STOPPED: prior stop before ruled edit' });
 
     // Positive: H5 voice blocker stays on H5 (NOT stolen onto H7), so unresolved_blockers is empty and NEXT: targeted is allowed
     const sumH7 = readBranchRoundSummary(f.dir, f.env)!;
@@ -1026,7 +880,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     ]);
     expect(wrH7.status, wrH7.out + wrH7.err).toBe(EXIT.ok);
 
-    // Negative control: genuine active voice blocker on H7 MUST still block fail-closed
+    // Negative control: a recorded stop over a genuine active voice blocker on H7 MUST block fail-closed
     logReviewRow(f, 'codex-review', {
       pass: 2,
       status: 'issues_found',
@@ -1034,8 +888,9 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     });
     const sumBlocked = readBranchRoundSummary(f.dir, f.env)!;
     expect(sumBlocked.unresolved_blockers).toContain('src/billing.ts:2:h7-live-blocker');
-    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'targeted', base: 'main' })?.allowed).toBe(false);
     expect(unresolvedCapStopAt(f.dir, f.env, { head: rev7.head, base: 'main', reviewTargeted: freshTargeted }).blocked).toBe(true);
+    recordCapRefusal(f.dir, f.env, { reason: 'REVIEW_STOPPED' });
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'targeted', base: 'main' })?.allowed).toBe(false);
     expect(t5).toBeTruthy();
   }, 120_000);
 });

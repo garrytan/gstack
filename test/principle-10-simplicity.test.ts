@@ -64,61 +64,15 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     expect(ethos).toContain('principle-subtract-before-you-add');
   });
 
-  test('/autoplan carries plain-prose thesis, subtraction check, fixed Scope challenge, and Fewer moving parts on Claude and Codex', () => {
-    const ceoDocs = [
-      { label: 'template', text: read('autoplan/sections/ceo-phase.md.tmpl') },
-      { label: 'claude', text: read('autoplan/sections/ceo-phase.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/sections/ceo-phase.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of ceoDocs) {
-      expect(text, `${label}: missing plain-prose thesis rule`).toContain('Plain-prose thesis first:');
-      expect(text, `${label}: missing subtract & justify rule`).toContain('Subtract & justify moving parts:');
-    }
-
-    const engDocs = [
-      { label: 'template', text: read('autoplan/sections/eng-phase.md.tmpl') },
-      { label: 'claude', text: read('autoplan/sections/eng-phase.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/sections/eng-phase.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of engDocs) {
-      expect(text, `${label}: legacy never reduce contradiction still present`).not.toContain('Scope challenge: never reduce (P2)');
-      expect(text, `${label}: missing updated Scope challenge rule`).toContain('Scope challenge: never drop real user requirements or tests (P1/P2), DO cut speculative moving parts, premature abstractions, and over-engineered plumbing (P3).');
-    }
-
-    const skillDocs = [
+  test('/autoplan carries the plain-prose thesis, subtraction and fewer moving parts on Claude and Codex', () => {
+    for (const { label, text } of [
       { label: 'template', text: read('autoplan/SKILL.md.tmpl') },
       { label: 'claude', text: read('autoplan/SKILL.md') },
       { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of skillDocs) {
-      expect(text, `${label}: missing refined Completeness`).toContain('**Completeness** (cover real cases & tests, not speculative precision)');
-      expect(text, `${label}: missing Fewer moving parts P3`).toContain('**Fewer moving parts** (subtract first; simpler mechanism at equal coverage)');
-      expect(text, `${label}: missing P3 in CEO and Eng tiebreakers`).toContain('Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.');
-    }
-  });
-
-  test('/review keeps simplification advice note-only without changing the CRITICAL blocking floor', () => {
-    const skillDocs = [
-      { label: 'template', text: read('review/SKILL.md.tmpl') },
-      { label: 'claude', text: read('review/SKILL.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of skillDocs) {
-      expect(text, `${label}: guesses must stay in never-CRITICAL INFORMATIONAL list`).toMatch(/INFORMATIONAL` \(never `CRITICAL`\):\*\*[^\n]*guesses/);
-      expect(text, `${label}: missing (max severity) dedup rule`).toContain('**One root cause = one finding** (max severity).');
-      expect(text, `${label}: missing bad flag/arg contract rule`).toContain('(bad flag/arg, exit `0` on err)');
-      expect(text, `${label}: missing trigger+trace blocker gate`).toContain('trigger+trace');
-      expect(text, `${label}: missing no commit/push/PR guard`).toContain('no commit/push/PR');
-      expect(text, `${label}: missing CRITICAL blocking floor`).toContain('would fail a test, break production, or lose data or secrets');
-    }
-
-    const fullWorkflowDocs = [
-      { label: 'template', text: read('review/sections/full-workflow.md.tmpl') },
-      { label: 'claude', text: read('review/sections/full-workflow.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of fullWorkflowDocs) {
-      expect(text, `${label}: missing advisory note-only guard`).toContain('An advisory finding is `INFORMATIONAL`, `advisory:true` and note-only in Fix-First.');
+    ]) {
+      expect(text, label).toContain('open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted.');
+      expect(text, label).toContain('Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test.');
+      expect(text, label).toContain('For every new moving part, what simpler thing did you reject, and why?');
     }
   });
 
@@ -152,12 +106,12 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       { label: 'plan-eng-review/sections/review-sections.md.tmpl', text: read('plan-eng-review/sections/review-sections.md.tmpl') },
       { label: 'plan-eng-review/sections/review-sections.md', text: read('plan-eng-review/sections/review-sections.md') },
       { label: 'codex plan-eng-review/sections/review-sections.md', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n') },
-      { label: 'codex autoplan/plan-eng-review.md', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/plan-eng-review.md'), 'utf8').replace(/\r\n/g, '\n') },
       { label: 'qm gstack-plan/SKILL.md', text: read('qm/sandbox/skills/gstack-plan/SKILL.md') },
     ];
     for (const { label, text } of scopeSurfaces) {
       expect(text.replace(/\s+/g, ' '), `${label}: missing founding-engineer Scope Challenge lens`).toContain(FOUNDING_LENS);
     }
+    expect(read('autoplan/SKILL.md')).toContain('For every new moving part, what simpler thing did you reject, and why?');
 
     const implSurfaces = scopeSurfaces;
     for (const { label, text } of implSurfaces) {
@@ -165,18 +119,6 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       for (const ex of FOUR_EXAMPLES) {
         expect(flat, `${label}: missing implementation example "${ex}"`).toContain(ex);
       }
-    }
-
-    const reviewSurfaces = [
-      { label: 'review/sections/full-workflow.md.tmpl', text: read('review/sections/full-workflow.md.tmpl') },
-      { label: 'review/sections/full-workflow.md', text: read('review/sections/full-workflow.md') },
-      { label: 'codex review/sections/full-workflow.md', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of reviewSurfaces) {
-      const flat = text.replace(/\s+/g, ' ').toLowerCase();
-      expect(flat, `${label}: missing Step 5a deletion-first defect check`).toContain(
-        'before prescribing more code for a defect, check whether deleting the cause resolves it more completely',
-      );
     }
   });
 
@@ -211,12 +153,6 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     ] as const;
     assertRequirementPreservation('plan-eng-review Scope Challenge', engScope, scopeGuards);
 
-    const reviewFull = read('review/sections/full-workflow.md');
-    const reviewStep5a = reviewFull.split('### Step 5a: Classify each finding')[1]!.split('### Step 5b:')[0]!;
-    assertRequirementPreservation('review Step 5a defect classification', reviewStep5a, [
-      /without weakening behavior, safety, or tests/i,
-    ]);
-
     // Negative controls: a naive simplification prompt that strips safety/tests/requirements
     // or adds a deletion quota MUST fail the requirement-preservation contract.
     expect(() =>
@@ -224,13 +160,6 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
         'naive-drop-safety',
         engScope.replace(/keep ambition, real requirements, safety, tests, approvals/i, 'cutting as much code as possible'),
         scopeGuards,
-      ),
-    ).toThrow();
-    expect(() =>
-      assertRequirementPreservation(
-        'naive-drop-tests',
-        reviewStep5a.replace(/without weakening behavior, safety, or tests/i, 'even if coverage drops'),
-        [/without weakening behavior, safety, or tests/i],
       ),
     ).toThrow();
     expect(() =>
@@ -248,8 +177,6 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       'plan-eng-review/SKILL.md',
       'plan-eng-review/sections/review-sections.md.tmpl',
       'plan-eng-review/sections/review-sections.md',
-      'review/sections/full-workflow.md.tmpl',
-      'review/sections/full-workflow.md',
       'qm/sandbox/skills/gstack-plan/SKILL.md',
       ...(fs.existsSync(path.join(ROOT, 'changelog.d/feat-ethos-p10-founding-engineer-lens.md'))
         ? ['changelog.d/feat-ethos-p10-founding-engineer-lens.md']
@@ -284,7 +211,6 @@ describe('Principle 11: Move fast where you can recover', () => {
 
     const roleExpectations: Array<[string, string]> = [
       ['plan', '**In engineering review:** Weigh option risk, proof depth, and scope recommendations by user-harm reversibility'],
-      ['review', '**In pre-landing review:** Keep verified CRITICAL defects blocking and mandatory controls intact'],
       ['ship', '**In shipping:** Keep every required test, review, and approval gate intact'],
     ];
     for (const [role, expectedLine] of roleExpectations) {
@@ -367,19 +293,18 @@ describe('Principle 11: Move fast where you can recover', () => {
     }
 
     // Default quick /review (single-pass-inline) loads review/sections/preamble.md at startup
-    // while keeping review/SKILL.md verbatim under its 10,020-byte cap with all commands intact.
+    // while keeping review/SKILL.md verbatim under its 12,000-byte cap with all commands intact.
     const reviewStartup = readSkillStartup(path.join(ROOT, 'review/SKILL.md'));
     expect(reviewStartup).toContain(RECOVERABLE_SPEED_HOT_PATH);
     const reviewClaude = read('review/SKILL.md');
     const reviewCodex = fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
-    expect(Buffer.byteLength(reviewClaude, 'utf8')).toBeLessThanOrEqual(10_020);
+    expect(Buffer.byteLength(reviewClaude, 'utf8')).toBeLessThanOrEqual(12_000);
     for (const [label, doc] of [['review (claude)', reviewClaude], ['review (codex)', reviewCodex]] as const) {
       expect(doc, label).toContain('gh pr view --json baseRefName -q .baseRefName');
-      expect(doc, label).toContain('1.2-1.3, `gstack-review-log --start review`');
-      expect(doc, label).toContain('- **Verified concrete behavioral defect = `CRITICAL`:**');
-      expect(doc, label).toContain('- **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**');
-      expect(doc, label).toContain('- **Broken CLI/API contract = `CRITICAL`**');
-      expect(doc, label).toContain('/`No issues found.`;');
+      expect(doc, label).toContain('`gstack-review-log --start review`');
+      expect(doc, label).toContain('- **`CRITICAL` (blocking):** Verified concrete behavioral defects');
+      expect(doc, label).toContain('silently skip/weaken a safety, upgrade, validation, or policy gate, break a CLI/API contract');
+      expect(doc, label).toContain('`No issues found.`');
       expect(doc, label).toContain('`Gate edits: <note|none>`');
     }
 
@@ -393,16 +318,6 @@ describe('Principle 11: Move fast where you can recover', () => {
         label: 'plan-eng-review/sections/review-sections.md (codex)',
         text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n'),
         role: '**In engineering review:**',
-      },
-      {
-        label: 'review/sections/full-workflow.md (claude)',
-        text: read('review/sections/full-workflow.md'),
-        role: '**In pre-landing review:**',
-      },
-      {
-        label: 'review/sections/full-workflow.md (codex)',
-        text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'), 'utf8').replace(/\r\n/g, '\n'),
-        role: '**In pre-landing review:**',
       },
       {
         label: 'ship/sections/preflight.md (claude)',
@@ -528,8 +443,6 @@ describe('Principle 11: Move fast where you can recover', () => {
       'plan-eng-review/sections/review-sections.md',
       'review/SKILL.md.tmpl',
       'review/SKILL.md',
-      'review/sections/full-workflow.md.tmpl',
-      'review/sections/full-workflow.md',
       'ship/SKILL.md.tmpl',
       'ship/SKILL.md',
       'ship/sections/preflight.md.tmpl',

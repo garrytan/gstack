@@ -20,7 +20,7 @@ triggers:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/skillify/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/skillify/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/skillify/sections/preamble.md`
 
@@ -356,9 +356,9 @@ If the test fails:
 
 1. Read the test output. If the failure is a fixable parser bug,
    rewrite `script.ts` and `script.test.ts` (still inside the staged
-   dir) and retry — at most twice. Show the diff to the user before
+   dir) and retry. Show the diff to the user before
    each retry.
-2. If still failing after two retries, OR the failure is an
+2. If a rewrite changes nothing, OR the failure is an
    environmental issue (SDK import, daemon connection):
 
    ```ts

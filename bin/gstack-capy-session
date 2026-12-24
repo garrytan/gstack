@@ -331,7 +331,7 @@ eval_live() {
   [ -f "$lock" ] || return 1
   if command -v flock >/dev/null 2>&1; then ! flock -n "$lock" true 2>/dev/null
   elif command -v python3 >/dev/null 2>&1; then
-    ! python3 -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1], "a"), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$lock" 2>/dev/null
+    ! python3 -I -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1], "a"), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$lock" 2>/dev/null
   elif command -v perl >/dev/null 2>&1; then
     ! perl -e 'use Fcntl ":flock"; open(my $f, ">>", $ARGV[0]) or exit 1; flock($f, LOCK_EX | LOCK_NB) or exit 1' "$lock" 2>/dev/null
   fi

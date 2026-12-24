@@ -553,13 +553,6 @@
       "costUsd": 0,
       "costRuns": 110
     },
-    "autoplan-guard-pty": {
-      "observations": 7,
-      "withCommands": 0,
-      "commands": [],
-      "costUsd": 0,
-      "costRuns": 89
-    },
     "benchmark-workflow": {
       "observations": 179,
       "withCommands": 179,
@@ -1173,19 +1166,6 @@
       "costUsd": 0,
       "costRuns": 94
     },
-    "review-army-delivery-audit": {
-      "observations": 177,
-      "withCommands": 177,
-      "commands": [
-        "bin/gstack-diff-scope",
-        "bin/gstack-learnings-log",
-        "bin/gstack-learnings-search",
-        "bin/gstack-review-log",
-        "bin/gstack-specialist-stats"
-      ],
-      "costUsd": 0,
-      "costRuns": 95
-    },
     "review-army-json-findings": {
       "observations": 160,
       "withCommands": 160,
@@ -1273,23 +1253,6 @@
       "costUsd": 0,
       "costRuns": 91
     },
-    "review-exploratory-small-cli": {
-      "observations": 170,
-      "withCommands": 169,
-      "commands": [
-        "bin/gstack-codex-probe",
-        "bin/gstack-config",
-        "bin/gstack-diff-scope",
-        "bin/gstack-learnings-search",
-        "bin/gstack-qa-deadline",
-        "bin/gstack-qa-evidence",
-        "bin/gstack-review-log",
-        "bin/gstack-review-read",
-        "bin/gstack-specialist-stats"
-      ],
-      "costUsd": 1.9457,
-      "costRuns": 115
-    },
     "review-gate-integrity": {
       "observations": 0,
       "withCommands": 0,
@@ -1375,57 +1338,6 @@
         "browse/dist/browse"
       ],
       "costUsd": 0.786,
-      "costRuns": 92
-    },
-    "shared-libs-review-index-flags": {
-      "observations": 177,
-      "withCommands": 176,
-      "commands": [
-        "bin/gstack-review-log",
-        "bin/gstack-review-read"
-      ],
-      "costUsd": 2.4926,
-      "costRuns": 91
-    },
-    "shared-libs-review-lifecycle": {
-      "observations": 174,
-      "withCommands": 173,
-      "commands": [
-        "bin/gstack-egress-lib.sh",
-        "bin/gstack-review-log",
-        "bin/gstack-review-read"
-      ],
-      "costUsd": 2.4643,
-      "costRuns": 92
-    },
-    "shared-libs-review-path-eligibility": {
-      "observations": 171,
-      "withCommands": 170,
-      "commands": [
-        "bin/gstack-review-log",
-        "bin/gstack-review-read"
-      ],
-      "costUsd": 3.9227,
-      "costRuns": 91
-    },
-    "shared-libs-review-prior-coverage": {
-      "observations": 164,
-      "withCommands": 164,
-      "commands": [
-        "bin/gstack-review-log",
-        "bin/gstack-review-read"
-      ],
-      "costUsd": 2.517,
-      "costRuns": 91
-    },
-    "shared-libs-review-revalidation": {
-      "observations": 174,
-      "withCommands": 171,
-      "commands": [
-        "bin/gstack-review-log",
-        "bin/gstack-review-read"
-      ],
-      "costUsd": 4.8033,
       "costRuns": 92
     },
     "shared-libs-unsupported-git": {
@@ -1604,70 +1516,6 @@
       ],
       "costUsd": 0.5324,
       "costRuns": 110
-    },
-    "ship-exploratory-late-input": {
-      "observations": 168,
-      "withCommands": 167,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-diff-scope",
-        "bin/gstack-learnings-search",
-        "bin/gstack-qa-deadline",
-        "bin/gstack-qa-evidence",
-        "bin/gstack-review-log",
-        "bin/gstack-review-read",
-        "bin/gstack-specialist-stats"
-      ],
-      "costUsd": 2.1399,
-      "costRuns": 115
-    },
-    "ship-exploratory-plan-checks": {
-      "observations": 167,
-      "withCommands": 166,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-diff-scope",
-        "bin/gstack-learnings-search",
-        "bin/gstack-qa-deadline",
-        "bin/gstack-qa-evidence",
-        "bin/gstack-review-log",
-        "bin/gstack-review-read",
-        "bin/gstack-specialist-stats"
-      ],
-      "costUsd": 1.8717,
-      "costRuns": 115
-    },
-    "ship-exploratory-small-cli": {
-      "observations": 171,
-      "withCommands": 170,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-diff-scope",
-        "bin/gstack-learnings-search",
-        "bin/gstack-qa-deadline",
-        "bin/gstack-qa-evidence",
-        "bin/gstack-review-log",
-        "bin/gstack-review-read",
-        "bin/gstack-specialist-stats"
-      ],
-      "costUsd": 1.8332,
-      "costRuns": 115
-    },
-    "ship-exploratory-unavailable": {
-      "observations": 172,
-      "withCommands": 171,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-diff-scope",
-        "bin/gstack-learnings-search",
-        "bin/gstack-qa-deadline",
-        "bin/gstack-qa-evidence",
-        "bin/gstack-review-log",
-        "bin/gstack-review-read",
-        "bin/gstack-specialist-stats"
-      ],
-      "costUsd": 1.837,
-      "costRuns": 115
     },
     "ship-local-hook-preservation": {
       "observations": 161,

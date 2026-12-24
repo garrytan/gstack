@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { spawnSync } from './spawn-sync';
 import { atomicWriteSync } from './fs-atomic';
-import { bunIsolationArgs } from './bun-isolation';
+import { bunIsolationArgs, bunProjectArgs } from './bun-isolation';
 import { resolveSlug, sanitizeSlug } from './bin-context';
 import { resolveStateRoot } from './state-root';
 import {
@@ -222,7 +222,7 @@ function killProcessTree(pid: number | undefined, sig: 'SIGTERM' | 'SIGKILL'): v
 function prepareSpawnArgv(argv: string[]): string[] {
   const base = path.basename(argv[0]!).toLowerCase();
   if ((base === 'bun' || base === 'bun.exe') && !argv.includes('--no-env-file')) {
-    return [argv[0]!, ...bunIsolationArgs(), ...argv.slice(1)];
+    return [argv[0]!, ...bunProjectArgs(), ...argv.slice(1)];
   }
   return argv;
 }

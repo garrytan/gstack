@@ -94,9 +94,9 @@ Homes are paths in the gstack checkout the lane checked at session start.
 11. **Guards before paid work.** Clear `GUARD_CHECKS` first. Home: `crew/docs/captain.md`
     (Lane discipline).
 
-12. **Decisions for the owner** arrive in plain language, every option with what it is,
-    why it matters, what each answer does and the cost. Home: `crew/docs/captain.md`
-    (Approvals, shape B), `docs/unattended.md` (Owner brief).
+12. **Decisions for the owner** arrive as one approval card each: plain language, and pros,
+    cons, cost, risk, way back and completeness out of 10 for every option. Home:
+    `capy/skill/gstack/captain.md` (The approval card), `docs/unattended.md` (Owner brief).
 
 13. **Pregate on small machines.** Run `REMOTE_PREGATE` to clear the requires-remote
     obligation. Home: `docs/pregate.md` (Small machines and the remote gate).
@@ -143,8 +143,8 @@ Homes are paths in the gstack checkout the lane checked at session start.
     skills, scope knob `REVIEW_SCOPE`; record the pass count in your READY. Home: the
     `/gstack-ship` and `/review` skills.
 
-24. **Plan before build.** If you build something, a `/autoplan` run on your brief, sized
-    to the work, is your first act after the session-start check; send `CONTROLLER` the plan and its gate in plain
+24. **Plan before build.** If you build something, a `/autoplan` run on your brief
+    is your first act after the session-start check; send `CONTROLLER` the plan and its gate in plain
     language with the recommended reply named; build only after the owner's word is
     answered into the run and it reports `APPROVED`; record it with `gstack-approvals
     import --autoplan`. New scope taken on part-way gets the same. Exempt: read-only
@@ -152,7 +152,7 @@ Homes are paths in the gstack checkout the lane checked at session start.
     re-pins under a written grant, S1 emergencies (broken install or upgrade, red main,
     a security bug) and fixes from an already-diagnosed, audited problem list. Any other
     bug fix is exempt too (`gstack-autoplan next --kind fix`, R65) and carries a repro on
-    current main or a failing test written first in the PR; a feature gets the lean run (`--kind feature`), escalating to `--full` for high-risk areas (money, auth, secrets, security, data/migrations, merge gates), multi-area architectural rewrites, or one-way doors (the controller sets it in the brief and a lane may escalate on its own, starting a fresh `--out` directory if a lean run was already initialized). Open-ended product framing starts with an owner discussion (`/office-hours` or `/plan-ceo-review`) before writing a brief. Home: `crew/docs/captain.md` (Plan before build),
+    current main or a failing test written first in the PR; one top model from another family reads each plan once before the owner sees it, and more reviewers read it only when the owner asks (`--full`). Open-ended product framing starts with an owner discussion (`/office-hours` or `/plan-ceo-review`) before writing a brief. Home: `crew/docs/captain.md` (Plan before build),
     `captain/templates/brief.md`.
 
 

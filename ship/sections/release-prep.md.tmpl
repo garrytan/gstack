@@ -1,5 +1,7 @@
 ## Step 11.5: Bind the reviews
 
+When Step 9 started no reviewer there is no review to bind. Save the tree `~/.claude/skills/gstack/bin/gstack-wtree` prints and the merge base for Step 16, then go to Step 12.
+
 1. **Select the review.** Run `~/.claude/skills/gstack/bin/gstack-review-read`.
    Select this invocation's final Step 9 record (`skill:"review"`, `via:"ship"`), the Red Team's. Match it to its saved
    handle, original token and source; reject older records. Step 11's outside voice needs a record too, or its
@@ -8,9 +10,9 @@
    `review_binding.end_wtree` must match, with `review_freshness` `CURRENT`. A mismatch or missing record/field blocks release:
    report **Review records missing or mismatched** and insert `9 → 10 → 11 → 11.5`
    before Step 12. Bind new records at 11.5. Never attach new tokens to old work.
-3. **Preserve any QA exception.** A named probe-risk exception may leave Step 9.4's
+3. **Preserve any plan-check exception.** A named exception may leave Step 9.4's
    root `wtree` absent; item 2 still compares its start/end snapshots. Matching content
-   does not mean failed or unrun probes passed. Keep Step 9.4's incomplete flags
+   does not mean failed or unrun checks passed. Keep Step 9.4's incomplete flags
    and the user's exception.
 4. **Save the evidence.** Save the record and its **reviewed tree** for
    Step 16, with its merge base.
@@ -30,7 +32,7 @@ runs items 1 and 3–5; item commands serve only a `STOP:`, which names its reru
 
 1. **Classify state** — pure reader, never writes:
    ```bash
-   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-version-bump classify --base <base>
+   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-version-bump classify --base <base>
    ```
    Save the JSON `baseVersion` as `BASE_VERSION`, then read `state` and dispatch:
    - **FRESH** → use the recorded level or choose it in item 2, then check the queue and write.
@@ -59,7 +61,7 @@ runs items 1 and 3–5; item commands serve only a `STOP:`, which names its reru
 
 3. **Queue-aware pick:**
    ```bash
-   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version --base <base> --bump "$BUMP_LEVEL" --current-version "$BASE_VERSION" --ship-summary 2>/dev/null || echo '{"offline":true}'
+   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version --base <base> --bump "$BUMP_LEVEL" --current-version "$BASE_VERSION" --ship-summary 2>/dev/null || echo '{"offline":true}'
    ```
    **Qualify first:** read `CANDIDATE_VERSION` from the JSON's `version`; require successful utility output and a nonempty valid version.
    `offline:false` qualifies; `offline:true` qualifies only with `fallback:"git"`.
@@ -81,14 +83,14 @@ runs items 1 and 3–5; item commands serve only a `STOP:`, which names its reru
 
 4. **Write the bump** (FRESH, or an approved rebump):
    ```bash
-   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-version-bump write --version "$NEW_VERSION" --regen-digest --changelog CHANGELOG.md
+   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-version-bump write --version "$NEW_VERSION" --regen-digest --changelog CHANGELOG.md
    ```
    It writes VERSION, manifest and lockfiles, and moves `## [Unreleased]` under NEW_VERSION
    for Step 13. Exit 2 wrote nothing: show stderr, stop.
    Exit 3 is a half-write: reclassify and `repair` DRIFT_STALE_PKG.
 
    `--regen-digest` runs `scripts/gen-agents-digest.ts` only when it and a committed `agents-digest/gstack-AGENTS.md` exist; if `agentsDigest` is
-   false, run `bun --no-env-file --config=/dev/null scripts/gen-agents-digest.ts` and stage the digest with the bump. Before
+   false, run `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/gen-agents-digest.ts` and stage the digest with the bump. Before
    push, verify the committed digest matches generation for the selected VERSION.
 
 5. **Record the release decision after a version was written**, including

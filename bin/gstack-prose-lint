@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-prose-lint — the AI tells a regular expression can decide, over the
  * prose /ship writes (docs/troubleshooting.md#prose-lint-found).

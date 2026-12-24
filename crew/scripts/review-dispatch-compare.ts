@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * review-dispatch-compare — how many reviewers a /ship run and an /autoplan run dispatch under the
  * legacy policy and under docs/review-policy.md#review-depth, on fixed fixture diffs, with an input
@@ -39,10 +39,8 @@ interface Call { role: string; name?: string; effort: 'full' | 'medium' | 'light
 
 const fileBytes = (rel: string) => { try { return fs.statSync(path.join(ROOT, rel)).size; } catch { return 0; } };
 function promptBytes(role: string, name: string): number {
-  if (role === 'specialist') return fileBytes(`review/specialists/${name}.md`) + fileBytes('review/checklist.md') / 4;
-  if (role === 'red-team') return fileBytes('review/specialists/cross-cutting.md') || fileBytes('review/specialists/red-team.md');
+  if (role === 'red-team') return fileBytes('review/specialists/cross-cutting.md');
   if (role === 'adversarial-native' || role === 'outside-voice') return fileBytes('ship/sections/adversarial.md') / 2;
-  if (role === 'fix-check') return fileBytes('review/checklist.md') / 2;
   return 20_000;
 }
 

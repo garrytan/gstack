@@ -276,13 +276,13 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.dir, 'gstack'));
     expect(runSetup(f, join(src, 'setup'), ['--host', 'claude']).status).toBe(0);
-    const sections = join(f.home, '.claude/skills/autoplan/sections');
+    const sections = join(f.home, '.claude/skills/qa/sections');
     expect(lstatSync(sections).isSymbolicLink(), sections).toBe(true);
-    expect(readFileSync(join(f.home, '.claude/skills/autoplan/SKILL.md'), 'utf8')).toContain('Read `sections/unattended.md` and settle the gate');
-    rmSync(join(src, 'autoplan/sections/unattended.md'));
+    expect(readFileSync(join(f.home, '.claude/skills/qa/SKILL.md'), 'utf8')).toContain('sections/test-bootstrap.md');
+    rmSync(join(src, 'qa/sections/test-bootstrap.md'));
     const status = runSetup(f, join(src, 'setup'), ['--status']);
     expect(status.status, status.stdout + status.stderr).toBe(1);
-    expect(status.stdout).toMatch(/claude global: [^\n]*section links: [1-9]\d* of \d+ broken \(first: autoplan\/SKILL\.md names sections\/unattended\.md\)/);
+    expect(status.stdout).toMatch(/claude global: [^\n]*section links: [1-9]\d* of \d+ broken \(first: qa\/SKILL\.md names sections\/test-bootstrap\.md\)/);
   }, 60_000);
 
   test('--status resolves relative sibling section pointers in a --prefix Claude install (#4164)', () => {
@@ -500,7 +500,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     expect(claude).toContain(`\n${src}/bin/gstack-skill-start --skill "review" --model "claude"\n`);
     const codex = readFileSync(join(codexHome, 'skills/gstack-review/SKILL.md'), 'utf8');
     expect(codex).toContain(`"${codexHome}/skills/gstack/bin/gstack-skill-start" --skill "review"`);
-    expect(readFileSync(join(codexHome, 'skills/gstack-review/sections/full-workflow.md'), 'utf8')).toContain(`GSTACK_ROOT="${codexHome}/skills/gstack"`);
+    expect(readFileSync(join(codexHome, 'skills/gstack-review/sections/edge-case-audit.md'), 'utf8')).toContain(`GSTACK_ROOT="${codexHome}/skills/gstack"`);
     expect(realpathSync(join(codexHome, 'skills/gstack/bin'))).toBe(realpathSync(join(src, 'bin')));
     const rows = registryRows(f);
     expect(rows.map(r => [r[0], r[8].startsWith(join(f.home, '.gstack/render/installs/'))]).sort()).toEqual([['claude', true], ['codex', true]]);

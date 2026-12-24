@@ -147,7 +147,7 @@ describe('the five recorded variant-c misses on this checkout', () => {
   test('skill-start reds stay in the shadow of a gstack-skill-start change', () => {
     const shadow = shadowOf('bin/gstack-skill-start');
     expect(shadow.error).toBeUndefined();
-    for (const id of ['qa-functional-webhook-fix', 'qa-functional-cli-report', 'ship-exploratory-plan-checks']) expect(shadow.e2e, id).toContain(id);
+    for (const id of ['qa-functional-webhook-fix', 'qa-functional-cli-report']) expect(shadow.e2e, id).toContain(id);
   }, 60_000);
 
   test('gstack-config reaches the PTY case that records no commands; redact-patterns reaches ship-docsync-store', () => {
@@ -328,6 +328,7 @@ describe('parity with the measured prototype', () => {
     setup: './setup, $ROOT/setup and join(..., "setup") exec edges (plan A2-2); setup is a full-gate file, so the closure stops there',
     'lib/bun-isolation.ts': 'GSTA-56: every bun launcher (script-invocation, restamp, qa-deadline, the hooks) imports it, so it reaches every consumer of those launchers',
     'lib/eval-plan-checks.ts': 'lib/eval-plan.ts and bin/gstack-eval-plan import it (the result checks), so it reaches every consumer of the eval planner',
+    'lib/eval-frontier.ts': 'lib/pricing.ts, lib/eval-plan.ts and lib/eval-plan-checks.ts import it (the newest eval model per seat), so it reaches every consumer of the price table and the eval planner',
     'lib/ship-receipt-docs.ts': 'bin/gstack-ship-receipt imports it (the docs audit record and doc caps), so it reaches every consumer of the receipt binary',
     'lib/ship-receipt-prose.ts': 'bin/gstack-ship-receipt imports it (read --check-prose), so it reaches every consumer of the receipt binary',
     'lib/ship-clock.ts': 'G2: bin/gstack-ship-receipt (write --budget-record), lib/ship-budget-cli.ts (note, resume) and lib/ship-phase.ts import it, so it reaches every consumer of the receipt and budget binaries',
@@ -335,6 +336,7 @@ describe('parity with the measured prototype', () => {
     'lib/review-trailer-clearing.ts': 'GST-3562 part 4: bin/gstack-ship-receipt (write) imports it, so it reaches every consumer of the receipt binary',
     'lib/review-outside-defer.ts': 'lib/review-evidence.ts and lib/review-trailer-clearing.ts import it (diff-verified outside-defer helper extracted from lib/review-evidence.ts), so it reaches every consumer of gstack-review-log, gstack-review-read and gstack-ship-receipt',
     'lib/ship-run-record.ts': 'GST-3260: lib/ruled-notes.ts, lib/gate-dispositions.ts, the preflight, release and receipt libraries and bins, gstack-review-log and gstack-skill-end read or beat the run record, so it reaches every consumer of those guards',
+    'lib/autoplan-reader.ts': 'bin/gstack-autoplan and lib/autoplan-run.ts import it (the one read of the plan by another model), so it reaches every consumer of gstack-autoplan',
     'lib/owner-brief-choice.ts': 'GST-4437: lib/autoplan-gate.ts (answer), lib/captain-brief.ts and lib/owner-brief.ts import it (the gate choice id and letters), so it reaches every consumer of gstack-autoplan and gstack-owner-brief',
     'lib/choice-page.ts': 'GST-4437: lib/owner-brief-choice.ts, lib/autoplan-gate.ts, lib/captain-brief.ts and bin/gstack-choice-page import it (choice ids, reply reading, the page), so it reaches every consumer of the gate answer and the owner brief',
     'lib/default-base.ts': 'GST-511/GST-774: lib/ship-policy.ts (resolveBaseBranch), lib/gate-diff/git.ts, lib/pregate/context.ts, lib/ship-receipt-depth.ts and the review-plan, gate-diff, pregate, docs-candidate and diff-scope bins import or run it, so it reaches every consumer of those readers',

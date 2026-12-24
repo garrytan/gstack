@@ -16,7 +16,7 @@ test('ship stop lines block advancement while retaining the stated repair route'
   expectMentions(entry, [['never', 'authorization', 'decisions']], 'entry');
   const review = compact(read('ship/sections/review-army.md.tmpl'));
   expect(review).toMatch(/\*\*Dispatched reviewer output missing:\*\* stop\b/i);
-  expect(review).toMatch(/\*\*Convergence or cap stop reached \([^)]*`CYCLES >= 2`[^)]*\):\*\* stop\b/i);
+  expect(review).toMatch(/\*\*Stop reached \(`NEXT: stop`\):\*\* stop\b/i);
 });
 
 test('a new ship bootstrap choice overrides only the saved decline, not framework selection', () => {
@@ -44,9 +44,8 @@ test('an unverified item answered not done enters the existing decision before c
 test('docs reentry distinguishes the initial audit from same-invocation accepted evidence', () => {
   const docs = compact(read('ship/sections/documentation.md.tmpl'));
   const entry = docs.slice(0, docs.indexOf('## Prepare the candidate'));
-  expectMentions(entry, [['never', 'authorizes', 'reentry']], 'entry');
-  expect(docs).toMatch(/never a third attempt/i);
-  expectMentions(docs, [['never', 'invocations', 'across']], 'docs');
+  expectMentions(entry, [['reentry', 'prior', 'decides']], 'entry');
+  expectMentions(docs, [['risk decision', 'never', 'carries']], 'docs');
   expectMentions(docs, [['cannot', 'redaction/security', 'unauthorized']], 'docs');
 });
 

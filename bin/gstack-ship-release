@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-ship-release — /ship Step 12 (version), Steps 15-16 (finish) and Step 17 (push),
  * with STOP:/NEXT: lines wherever the agent must judge. Logic: lib/ship-release.ts.

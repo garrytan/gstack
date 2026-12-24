@@ -227,7 +227,7 @@ describe('whose earlier answer settles an owner-page item', () => {
   });
 
   test('a paired proposal is the agent\'s only when both reviewers name an ordering or packaging change', () => {
-    const ctx = { lean: false } as Parameters<typeof proposalItem>[0];
+    const ctx = { noRereview: false } as Parameters<typeof proposalItem>[0];
     const rows = (b?: string) => [{ ...ORDER, voice: 'native' }, { ...ORDER, id: 'R2O2', voice: 'outside', changes: b }] as unknown as Parameters<typeof proposalItem>[2];
     expect(proposalItem(ctx, 'ceo', rows('packaging'), { approved: true })).toMatchObject({ idKind: 'd', kind: 'auto' });
     expect(proposalItem(ctx, 'ceo', rows(undefined), { approved: true })).toMatchObject({ idKind: 'uc', kind: 'approval' });

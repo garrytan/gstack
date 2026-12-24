@@ -147,7 +147,7 @@ function makeFakeShipQueue(dir: string, outFile: string, exitCode = 0): string {
   const script = path.join(dir, `fake-ship-queue-${exitCode}.ts`);
   fs.writeFileSync(
     script,
-    `#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+    `#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 import * as fs from 'node:fs';
 fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }, null, 2));
 console.log('QUEUE_LAND: ${exitCode === 0 ? 'ok' : 'fail'}');

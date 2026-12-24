@@ -37,9 +37,13 @@
  *   spec-carve-shape        — skeleton STOP-reads the section; heavy body moved    [both]
  */
 import { describe, test, expect } from 'bun:test';
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { expectMentions } from './helpers/prompt-structure';
+import { generateSpecWorker } from '../scripts/resolvers/coordinator-contract';
+import type { TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -180,6 +184,17 @@ describe('/spec redaction at every sink (scan-at-sink, carved: gate-and-file sec
     expect(scanIdx).toBeGreaterThan(-1);
     expect(archIdx).toBeGreaterThan(scanIdx);
   });
+  test('text for pasting into a public issue and a shared archive get the full scan, not the reviewer one', () => {
+    const paste = SEC_GEN.slice(SEC_GEN.indexOf('If `gh` is not available'), SEC_GEN.indexOf('**Filing into another repository'));
+    expect(paste.indexOf('gstack-redact --from-file')).toBeGreaterThan(-1);
+    expect(paste.indexOf('gstack-redact --from-file')).toBeLessThan(paste.indexOf('issues/new'));
+    expect(paste).not.toContain('--secrets-only');
+    expect(paste.replace(/\s+/g, ' ')).toContain('Any other exit, or a report that is not complete JSON with a `findings` list: stop and show nothing for pasting.');
+    expect(SEC_GEN.indexOf('with or without `gh`')).toBeLessThan(SEC_GEN.indexOf('If `gh` is available and authenticated'));
+    const archive = SEC_GEN.slice(SEC_GEN.indexOf('Re-scan before archiving'), SEC_GEN.indexOf('ARCHIVE_PATH.tmp'));
+    expect(/`[^`]*gstack-redact --from-file[^`]*`/.exec(archive)![0]).not.toContain('--secrets-only');
+    expect(archive).toContain('`--sync-archive`, which shares the archive');
+  });
   test('D2: sanitized body lands in the archive', () => {
     expect(SEC_GEN).toMatch(/sanitized body[\s\S]{0,200}\$REDACT_FILE/i);
   });
@@ -224,6 +239,13 @@ describe('/spec Phase 4.5a semantic content review (carved: gate-and-file sectio
   test('emits a structurally-testable SEMANTIC_REVIEW marker', () => {
     expect(SEC_TMPL).toMatch(/SEMANTIC_REVIEW: clean/);
     expect(SEC_TMPL).toMatch(/SEMANTIC_REVIEW: flagged/);
+  });
+  test('flagged wording is asked about before the issue is filed, not before the outside reviewer', () => {
+    const ask = SEC_GEN.indexOf('If Phase 4.5a printed `SEMANTIC_REVIEW: flagged`, ask before filing');
+    expect(ask).toBeGreaterThan(SEC_GEN.indexOf('**Scoring outcomes:**'));
+    expect(SEC_GEN.indexOf('gstack-post issue-create --title-file "$TITLE_FILE"')).toBeGreaterThan(ask);
+    expect(SEC_GEN.slice(ask, ask + 400)).toContain('option B is disabled');
+    expect(SEC_GEN.slice(0, ask)).not.toContain('acknowledge and proceed, C) cancel');
   });
   test('lists all five semantic categories', () => {
     expect(SEC_TMPL).toMatch(/Unannounced internal strategy/i);
@@ -432,5 +454,41 @@ describe('/spec converse-requirement check (How to Ask Questions)', () => {
       fs.readFileSync(path.join(ROOT, 'packs', 'skill-packs.json'), 'utf-8'),
     ) as { packs: { core: { skills: string[] } } };
     expect(packs.packs.core.skills).not.toContain('spec');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('/spec --execute worker settings', () => {
+  const spawnWorker = (host: 'claude' | 'codex') => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-worker-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'spec.md'), '# the spec\n');
+      fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\necho "ARGS: $*"\ncat\n', { mode: 0o755 });
+      const start = SEC_TMPL.indexOf('CONTRACT=$(');
+      const lines = SEC_TMPL.slice(start, SEC_TMPL.indexOf('```', start))
+        .replace(/\{\{SPEC_WORKER:(\w+)\}\}/g, (_, part) => generateSpecWorker({ host } as TemplateContext, [part]))
+        .replaceAll('~/.claude/skills/gstack', ROOT);
+      const run = spawnSync('bash', ['-c', `${lines}\nwait`], {
+        encoding: 'utf-8', timeout: 30_000,
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ARCHIVE_PATH: path.join(dir, 'spec.md'), SPAWN_PATH: dir },
+      });
+      expect(run.status, run.stderr).toBe(0);
+      return run.stdout;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test('started from Claude Code, the worker runs as before', () => {
+    const out = spawnWorker('claude');
+    expect(out).toContain('ARGS: -p\n# the spec\n\n\n## Coordinator contract');
+    expect(out).not.toContain('settings');
+  });
+
+  test('started from another tool, the worker loads only the user settings and is told what that leaves out', () => {
+    const out = spawnWorker('codex');
+    expect(out).toContain('ARGS: -p --setting-sources user\n# the spec\n\n\n## Coordinator contract');
+    expect(out).toContain('read CLAUDE.md and AGENTS.md in this folder');
+    expect(out).toContain('Do not say or suggest that the work is done');
+    expect(out).toContain('~/.claude/settings.json');
   });
 });

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * W2 judge calibration harness (comparison 1: schema transport, prose unchanged).
  *
@@ -18,12 +18,17 @@
  *   bun run scripts/judge-calibration.ts run --config <id> --budget <usd> [--concurrency 6]
  *   bun run scripts/judge-calibration.ts resume --config <id> --budget <usd>   (only never-dispatched planned calls)
  *   bun run scripts/judge-calibration.ts analyze --config <id>
+ *
+ * A `historical` configuration names a finished run on an earlier judge: it can
+ * only be analyzed. Pricing, running and resuming it are refused. Its live
+ * successor reads the same corpus under its own id and directory.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import Anthropic from '@anthropic-ai/sdk';
-import { callJudge, JudgeRefusalError, type CallJudgeOptions, type JudgeResponseMeta } from '../test/helpers/llm-judge';
+import { DEFAULT_JUDGE_MAX_TOKENS } from '../lib/eval-model';
+import { callBenchmarkJudge, requireBenchmarkJudge } from '../test/helpers/benchmark-judge-call';
+import { JudgeRefusalError, type CallJudgeOptions, type JudgeResponseMeta } from '../test/helpers/llm-judge';
 import { JUDGE_MS } from '../test/helpers/eval-budgets';
 import { estimateCostUsd } from '../test/helpers/pricing';
 
@@ -51,6 +56,10 @@ export interface CalibrationConfig {
   /** Eval cases that send this request configuration. */
   cases: string[];
   model: string;
+  /** Set on a finished run's configuration: analysis only, never a new call. */
+  historical?: boolean;
+  /** The config id whose corpus this one reads, when not its own. */
+  corpus?: string;
   build(inputs: Record<string, string>): string;
   /** Today's request options. */
   oldOptions: CallJudgeOptions;
@@ -65,6 +74,8 @@ export interface CalibrationConfig {
 
 export interface SampleRecord {
   config: string;
+  /** The judge asked for the sample; absent on runs saved before 2026-12-22, whose result file names it. */
+  model?: string;
   item: string;
   split: CorpusItem['split'];
   phase: Phase;
@@ -91,6 +102,11 @@ export function loadCorpus(configId: string, root = CORPUS_ROOT): CorpusItem[] {
   }));
 }
 
+/** Refuses every new provider call, token counts included, for a historical configuration. */
+export function assertLive(config: CalibrationConfig): void {
+  if (config.historical) throw new Error(`${config.id} is the record of a finished ${config.model} run; it can be analyzed, never priced, run or resumed`);
+}
+
 export function classifyError(error: unknown): ErrorKind {
   if (error instanceof JudgeRefusalError) return 'refusal';
   const message = error instanceof Error ? error.message : String(error);
@@ -103,6 +119,29 @@ export function classifyError(error: unknown): ErrorKind {
 export function requestHash(config: CalibrationConfig, phase: Phase): string {
   const { onResponse: _ignored, signal: _signal, ...options } = phase === 'new' ? config.newOptions : config.oldOptions;
   return createHash('sha256').update(JSON.stringify({ model: config.model, options })).digest('hex');
+}
+
+/**
+ * The one judge a saved run was made with: every model its samples and result
+ * file name must agree, and a run that names none is refused. Samples from one
+ * judge never complete, re-label or certify another's.
+ */
+export function savedRunModel(records: SampleRecord[], result: { model?: string } | null): string {
+  const named = new Set([...records.flatMap(record => record.model ?? []), ...(result?.model ? [result.model] : [])]);
+  if (named.size !== 1 || (!result?.model && records.some(record => !record.model))) {
+    throw new Error(`the saved calibration run does not name one judge for every sample (named: ${[...named].join(', ') || 'none'})`);
+  }
+  return [...named][0]!;
+}
+
+/** Throws when a saved run was made with another judge or, where its result file records them, other request options. */
+export function assertSavedRun(config: CalibrationConfig, records: SampleRecord[], result: Pick<CalibrationResult, 'model' | 'request_hash'> | null): void {
+  if (records.some(record => record.config !== config.id)) throw new Error(`${config.id}: the saved run holds samples of another config`);
+  const model = savedRunModel(records, result);
+  if (model !== config.model) throw new Error(`${config.id}: saved run used ${model}, the config asks for ${config.model}; a new judge needs a new config id and run`);
+  if (result && (result.request_hash.old !== requestHash(config, 'old-a') || result.request_hash.new !== requestHash(config, 'new'))) {
+    throw new Error(`${config.id}: the config's request options changed since the saved run; a changed request needs a new config id and run`);
+  }
 }
 
 export interface PlannedCall { item: CorpusItem; phase: Phase; sample: number }
@@ -126,16 +165,27 @@ export function undispatched(calls: PlannedCall[], records: SampleRecord[]): Pla
   return calls.filter(call => !done.has(`${call.item.id}/${call.phase}/${call.sample}`));
 }
 
-export async function runSample(config: CalibrationConfig, planned: PlannedCall, call: JudgeCall = callJudge as JudgeCall,
-  clock: () => number = () => performance.now()): Promise<SampleRecord> {
+function prepareCall(config: CalibrationConfig, planned: PlannedCall) {
+  assertLive(config);
+  const prompt = config.build(planned.item.inputs);
+  const options = planned.phase === 'new' ? config.newOptions : config.oldOptions;
+  const input = Buffer.byteLength(JSON.stringify({ prompt, schema: options.jsonSchema })) + 256;
+  const reserve = estimateCostUsd({ input, output: options.max_tokens ?? DEFAULT_JUDGE_MAX_TOKENS }, config.model);
+  if (!Number.isFinite(reserve) || reserve <= 0) throw new Error(`Cannot price ${config.model}`);
+  return { prompt, options, reserve };
+}
+
+export async function runSample(config: CalibrationConfig, planned: PlannedCall, call: JudgeCall = callBenchmarkJudge,
+  clock: () => number = () => performance.now(), request = prepareCall(config, planned)): Promise<SampleRecord> {
+  assertLive(config);
   let meta: JudgeResponseMeta | null = null;
-  const options = { ...(planned.phase === 'new' ? config.newOptions : config.oldOptions), onResponse: (m: JudgeResponseMeta) => { meta = m; } };
-  const base = { config: config.id, item: planned.item.id, split: planned.item.split, phase: planned.phase, sample: planned.sample };
+  const options = { ...request.options, onResponse: (m: JudgeResponseMeta) => { meta = m; } };
+  const base = { config: config.id, model: config.model, item: planned.item.id, split: planned.item.split, phase: planned.phase, sample: planned.sample };
   const started = clock();
   let value: unknown;
   let failure: { kind: ErrorKind; message: string } | null = null;
   try {
-    value = await call(config.build(planned.item.inputs), config.model, options);
+    value = await call(request.prompt, config.model, options);
     try { config.validate(value); }
     catch (error) { failure = { kind: 'schema', message: error instanceof Error ? error.message : String(error) }; }
   } catch (error) {
@@ -144,7 +194,7 @@ export async function runSample(config: CalibrationConfig, planned: PlannedCall,
   const latency_ms = Math.round(clock() - started);
   const response = meta as JudgeResponseMeta | null;
   const usage = response?.usage ?? null;
-  const cost_usd = usage ? estimateCostUsd({ input: usage.input_tokens, output: usage.output_tokens }, config.model) : 0;
+  const cost_usd = usage ? estimateCostUsd({ input: usage.input_tokens, output: usage.output_tokens }, config.model) : request.reserve;
   const shared = { latency_ms, stop_reason: response?.stop_reason ?? null, usage, cost_usd };
   return failure
     ? { ...base, status: 'error', error_kind: failure.kind, error: failure.message.slice(0, 500), ...shared }
@@ -165,17 +215,22 @@ export interface RunOptions {
  * or after two consecutive transport failures (infrastructure, not a verdict).
  */
 export async function runCalls(config: CalibrationConfig, calls: PlannedCall[], opts: RunOptions): Promise<{ records: SampleRecord[]; stopped: string | null }> {
+  assertLive(config);
   const records: SampleRecord[] = [];
-  const perCall = estimateCostUsd({ input: 0, output: config.estimatedOutputTokens }, config.model);
-  let spent = 0, next = 0, consecutiveTransport = 0, inFlight = 0;
+  let spent = 0, next = 0, consecutiveTransport = 0, reserved = 0;
   let stopped: string | null = null;
   const worker = async () => {
     while (!stopped && next < calls.length) {
-      if (spent + (inFlight + 1) * perCall * 2 > opts.budgetUsd) { stopped = `budget: spent $${spent.toFixed(2)} of $${opts.budgetUsd.toFixed(2)}`; break; }
-      const planned = calls[next++]!;
-      inFlight++;
-      const record = await runSample(config, planned, opts.call, opts.clock);
-      inFlight--;
+      const planned = calls[next]!;
+      const request = prepareCall(config, planned);
+      if (!(spent + reserved + request.reserve <= opts.budgetUsd)) {
+        if (next === records.length) stopped = `budget: charged or reserved $${spent.toFixed(2)} of $${opts.budgetUsd.toFixed(2)}`;
+        return;
+      }
+      next++;
+      reserved += request.reserve;
+      const record = await runSample(config, planned, opts.call, opts.clock, request);
+      reserved -= request.reserve;
       spent += record.cost_usd;
       consecutiveTransport = record.error_kind === 'transport' ? consecutiveTransport + 1 : 0;
       records.push(record);
@@ -303,10 +358,11 @@ export interface ManifestEntry {
 /** Price every planned call before dispatch; count_tokens is free. */
 export async function priceManifest(configs: CalibrationConfig[], countTokens: (model: string, prompt: string) => Promise<number>,
   root = CORPUS_ROOT): Promise<ManifestEntry[]> {
+  configs.forEach(assertLive);
   const entries: ManifestEntry[] = [];
   for (const config of [...configs].sort((a, b) => a.priority - b.priority)) {
-    if (!fs.existsSync(path.join(root, config.id, 'corpus.json'))) continue;
-    const items = loadCorpus(config.id, root);
+    if (!fs.existsSync(path.join(root, config.corpus ?? config.id, 'corpus.json'))) continue;
+    const items = loadCorpus(config.corpus ?? config.id, root);
     let input = 0;
     for (const item of items) input += await countTokens(config.model, config.build(item.inputs)) * PHASES.length * PANEL_SAMPLES;
     const calls = items.length * PHASES.length * PANEL_SAMPLES;
@@ -322,46 +378,54 @@ function flag(args: string[], name: string): string | undefined {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
-/** The W2 per-judge table plus the arm benchmark's paired judge (run by --config only; the manifest prices the W2 table). */
+/** The per-diff judge table plus the arm benchmark's paired judge, each with its historical run and its live successor. */
 export async function loadCalibrationConfigs(): Promise<{ w2: CalibrationConfig[]; all: CalibrationConfig[] }> {
   // The per-judge table (builders, schemas, verdict rules) is committed separately from this harness.
   const { CALIBRATION_CONFIGS } = await import(path.join(import.meta.dir, '..', 'crew', 'scripts', 'judge-calibration-configs.ts')) as { CALIBRATION_CONFIGS: CalibrationConfig[] };
-  const { ARM_PAIR_CALIBRATION } = await import(path.join(import.meta.dir, '..', 'test', 'helpers', 'arm-pair-judge.ts')) as { ARM_PAIR_CALIBRATION: CalibrationConfig };
-  return { w2: CALIBRATION_CONFIGS, all: [...CALIBRATION_CONFIGS, ARM_PAIR_CALIBRATION] };
+  const { ARM_PAIR_CALIBRATION, ARM_PAIR_LIVE_CALIBRATION } = await import(path.join(import.meta.dir, '..', 'test', 'helpers', 'arm-pair-judge.ts')) as Record<'ARM_PAIR_CALIBRATION' | 'ARM_PAIR_LIVE_CALIBRATION', CalibrationConfig>;
+  return { w2: CALIBRATION_CONFIGS, all: [...CALIBRATION_CONFIGS, ARM_PAIR_CALIBRATION, ARM_PAIR_LIVE_CALIBRATION] };
 }
 
 async function main(args: string[]): Promise<void> {
-  const { w2: CALIBRATION_CONFIGS, all: configs } = await loadCalibrationConfigs();
+  const { all: configs } = await loadCalibrationConfigs();
   const command = args[0];
   if (command === 'manifest') {
-    const client = new Anthropic();
-    const entries = await priceManifest(CALIBRATION_CONFIGS, async (model, prompt) =>
-      (await client.messages.countTokens({ model, messages: [{ role: 'user', content: prompt }] })).input_tokens);
+    const entries = await priceManifest(configs.filter(config => !config.historical), async (_model, prompt) =>
+      Math.ceil(Buffer.byteLength(prompt) / 3));
     const budget = Number(flag(args, 'budget') ?? 90);
     let running = 0;
-    const manifest = { generated_at: new Date().toISOString(), budget_usd: budget,
+    const manifest = { generated_at: new Date().toISOString(), budget_usd: budget, input_estimate: '3 UTF-8 bytes per token, offline',
       entries: entries.map(entry => ({ ...entry, cumulative_usd: +(running += entry.estimated_cost_usd).toFixed(4), within_budget: running <= budget })) };
-    fs.writeFileSync(path.join(CORPUS_ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+    // One file per config: the root manifest.json is the record of the 2026-10 comparison.
+    for (const entry of manifest.entries) {
+      fs.mkdirSync(path.join(CORPUS_ROOT, entry.config), { recursive: true });
+      fs.writeFileSync(path.join(CORPUS_ROOT, entry.config, 'manifest.json'), JSON.stringify({ ...manifest, entries: [entry] }, null, 2) + '\n');
+    }
+    console.log(`Estimated input: ${manifest.input_estimate}`);
     console.table(manifest.entries);
     return;
   }
   const config = configs.find(candidate => candidate.id === flag(args, 'config'));
   if (!config) throw new Error(`unknown --config; expected one of ${configs.map(candidate => candidate.id).join(', ')}`);
-  const items = loadCorpus(config.id);
+  if (command === 'run' || command === 'resume') assertLive(config);
+  const items = loadCorpus(config.corpus ?? config.id);
   const runsDir = path.join(CORPUS_ROOT, config.id, 'runs');
   const samplesPath = path.join(runsDir, 'comparison-1.samples.jsonl');
   const resultPath = path.join(runsDir, 'comparison-1.result.json');
+  const savedResult = () => fs.existsSync(resultPath) ? JSON.parse(fs.readFileSync(resultPath, 'utf8')) as CalibrationResult : null;
   if (command === 'run' || command === 'resume') {
     // resume dispatches only planned calls a stop left undispatched; recorded samples are never redrawn.
     if (command === 'run' && fs.existsSync(samplesPath)) throw new Error(`${samplesPath} exists; calibration runs are never repeated`);
     if (command === 'resume' && !fs.existsSync(samplesPath)) throw new Error(`${samplesPath} is missing; nothing to resume`);
     const prior: SampleRecord[] = command === 'resume' ? fs.readFileSync(samplesPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
-    fs.mkdirSync(runsDir, { recursive: true });
+    if (command === 'resume') assertSavedRun(config, prior, savedResult());
     const budgetUsd = Number(flag(args, 'budget'));
     if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) throw new Error('--budget <usd> is required');
+    requireBenchmarkJudge(config.model);
+    fs.mkdirSync(runsDir, { recursive: true });
     const concurrency = Number(flag(args, 'concurrency') ?? 6);
     const onRecord = (record: SampleRecord) => fs.appendFileSync(samplesPath, JSON.stringify(record) + '\n');
-    let spent = 0, stopped: string | null = null;
+    let spent = prior.reduce((sum, sample) => sum + sample.cost_usd, 0), stopped: string | null = null;
     // Development items first; the held-out third is dispatched only after, with the same frozen requests.
     for (const split of ['dev', 'heldout'] as const) {
       const outcome = await runCalls(config, undispatched(planCalls(items, split), prior), { budgetUsd: budgetUsd - spent, concurrency, onRecord });
@@ -369,11 +433,13 @@ async function main(args: string[]): Promise<void> {
       console.log(`[calibration] ${config.id} ${split}: ${outcome.records.length} calls, $${spent.toFixed(2)} cumulative${outcome.stopped ? `, stopped: ${outcome.stopped}` : ''}`);
       if ((stopped = outcome.stopped)) break;
     }
+    if (!fs.existsSync(samplesPath)) throw new Error(stopped ?? 'No calibration samples dispatched');
     fs.writeFileSync(path.join(runsDir, 'comparison-1.stop.json'), JSON.stringify({ stopped }) + '\n');
   } else if (command !== 'analyze') {
     throw new Error(`unknown command ${command}; expected manifest, run, resume or analyze`);
   }
   const records: SampleRecord[] = fs.readFileSync(samplesPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assertSavedRun(config, records, savedResult());
   const stopPath = path.join(runsDir, 'comparison-1.stop.json');
   const stopped = fs.existsSync(stopPath) ? JSON.parse(fs.readFileSync(stopPath, 'utf8')).stopped : null;
   const result = analyze(config, items, records, stopped);

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * release-cut: tag the newest green commit on main as v<VERSION>, publish a
  * GitHub Release whose notes list that span's CHANGELOG changes (release-notes.ts), and
@@ -53,7 +53,10 @@
  * The floor: stable moves at most once per FLOOR_HOURS (72). The last move is
  * the annotated v<VERSION> tag pointing at stable, or its GitHub Release's
  * publish time when that is later; a cut inside the floor is REFUSED_FLOOR
- * with NEXT_ALLOWED, and a stable without that tag is FLOOR_UNKNOWN. A
+ * with NEXT_ALLOWED. A stable without that tag was moved by something else: the
+ * floor, the exceptions, the daily check and the notes then count from the
+ * newest published release behind it, so whatever reached stable unreleased is
+ * part of the next release; with no such release it is FLOOR_UNKNOWN. A
  * scheduled run (GITHUB_EVENT_NAME=schedule) gets SCHEDULED_GRACE_HOURS (3) of
  * slack for cron start jitter; nothing else does. Finishing a half-done cut is
  * not a new move. Two exceptions pass the floor, each with --ref and one per
@@ -64,11 +67,15 @@
  * release v<X> it worked in; see verifyRegression). Only a security cut passes
  * FLOOR_UNKNOWN. The reason and its evidence go into the tag message and the
  * notes, and a retry recovers them from the tag.
+ *
+ * Right before it pushes stable, a cut publishes the STABLE_CHECK check run on
+ * the commit it releases, for a branch rule that lets only this job move stable
+ * (crew/docs/release-cut.md#who-can-move-stable).
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from '../../lib/spawn-sync';
 import { FLOOR_HOURS, IMPORTANT_FLOOR_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, importantChanges, type DailyDecision, type ImportantChange, type Trigger } from './release-cadence';
 import { KIND_LABEL, NOTES_CAP, changeSources, changelogEntries, compareVersions, releaseKind, releaseName, releaseNotes, resolveRepoName } from './release-notes';
@@ -105,6 +112,8 @@ export const NEVER_GATING_WORKFLOWS: readonly string[] = [
 export const RETIRED_NEVER_GATING_WORKFLOWS: readonly string[] = [
   '.github/workflows/trunk-flaky-tests.yml', // retired detection-only Trunk JUnit uploader; historical runs never gated a release
 ];
+/** The check run a cut publishes on the commit it is about to push to stable. No workflow job may have this name: its own check run would pass for it (test/weekly-release-workflow.test.ts). */
+export const STABLE_CHECK = 'stable-release';
 const NOTES_LOCAL = 'refs/notes/gstack-trains-release';
 const RED = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 export const WINDOW_DAYS = 7;
@@ -275,39 +284,65 @@ export interface Exception { kind: 'security' | 'regression'; reason: string; ev
 
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
-/**
- * When stable last moved: the annotated v<VERSION> tag a cut made on it (VERSION
- * read at stable), or that tag's release publish time when later. Any other tag
- * on that commit is ignored, so a hand-made extra tag cannot date the move or
- * pin later runs to stable. published is false when the release does not exist
- * yet (a half-done cut, whose tag may predate the stable push); a release that
- * cannot be read leaves the move undated.
- */
-export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): { at: number; tag: string; published: boolean } | { at: null; why: string; unreadable?: boolean } {
-  const version = git(['show', stable + ':VERSION']);
+/** A dated release: its tag, when it moved stable, and whether its GitHub Release exists. `behind` is that release's commit when stable itself carries no release tag. */
+export type Moved = { at: number; tag: string; published: boolean; behind?: string } | { at: null; why: string; unreadable?: boolean; behind?: string };
+
+/** The release cut on `commit`: its annotated v<VERSION> tag, or that tag's release publish time when later. */
+function releaseOn(git: Git, gh: Gh, repo: string, commit: string): Moved & { draft?: boolean } {
+  const version = git(['show', commit + ':VERSION']);
   const tag = 'v' + (version.ok ? version.out.trim() : '<VERSION>');
-  const listed = version.ok ? git(['for-each-ref', '--points-at=' + stable, '--format=%(objecttype)%09%(creatordate:unix)', 'refs/tags/' + tag]) : null;
+  const listed = version.ok ? git(['for-each-ref', '--points-at=' + commit, '--format=%(objecttype)%09%(creatordate:unix)', 'refs/tags/' + tag]) : null;
   const [type, created] = listed?.ok && listed.out ? listed.out.split('\t') : [];
-  if (type !== 'tag') return { at: null, why: 'no annotated ' + tag + ' tag points at stable ' + stable.slice(0, 12) + ', so its last move cannot be dated' };
+  if (type !== 'tag') return { at: null, why: 'no annotated ' + tag + ' tag points at stable ' + commit.slice(0, 12) + ', so its last move cannot be dated' };
   const at = Number(created) * 1000;
   const view = gh(['release', 'view', tag, '--repo', repo, '--json', 'publishedAt']);
   if (view.status !== 0) {
     if (/not found|HTTP 404/i.test(view.stderr)) return { tag, at, published: false };
     return { at: null, unreadable: true, why: 'cannot read the release for ' + tag + ' (' + (view.stderr.trim().slice(0, 120) || 'gh exit ' + view.status) + '), so its last move cannot be dated' };
   }
-  const published = Date.parse(parseJson<{ publishedAt?: string }>(view)?.publishedAt ?? '');
-  return { tag, at: Number.isFinite(published) ? Math.max(at, published) : at, published: true };
+  const publishedAt = parseJson<{ publishedAt?: string | null }>(view)?.publishedAt;
+  const published = Date.parse(publishedAt ?? '');
+  return { tag, at: Number.isFinite(published) ? Math.max(at, published) : at, published: true, ...(publishedAt === null ? { draft: true } : {}) };
 }
+
+/**
+ * When stable last moved: the annotated v<VERSION> tag a cut made on it (VERSION
+ * read at stable), or that tag's release publish time when later. Any other tag
+ * on that commit is ignored, so a hand-made extra tag cannot date the move or
+ * pin later runs to stable. published is false when the release does not exist
+ * yet (a half-done cut, whose tag may predate the stable push); a release that
+ * cannot be read leaves the move undated. A stable no cut tagged is dated by the
+ * newest published release behind it, named in `behind`; when GitHub cannot say
+ * whether the newest tagged one was published, `behind` still names it and the
+ * move stays undated.
+ */
+export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): Moved {
+  const own = releaseOn(git, gh, repo, stable);
+  if (own.at !== null || own.unreadable) return own;
+  const tags = git(['for-each-ref', '--merged=' + stable, '--format=%(*objectname)', 'refs/tags/v[0-9]*']);
+  const line = git(['rev-list', '--first-parent', stable]);
+  if (!tags.ok || !line.ok) return own;
+  const tagged = new Set(tags.out.split('\n').filter(Boolean));
+  for (const commit of line.out.split('\n')) {
+    if (commit === stable || !tagged.has(commit)) continue;
+    const release = releaseOn(git, gh, repo, commit);
+    if (release.at === null ? release.unreadable : release.published && !release.draft) return { ...release, behind: commit };
+  }
+  return own;
+}
+
+/** The commit the last release shipped: stable, or the release behind a stable no cut tagged. */
+const lastReleased = (stable: string | null, moved: Moved | null) => moved?.behind ?? stable;
 
 /** The floor verdict for moving stable from prevStable to sha. A refusal carries the message and the NEXT_ALLOWED text. */
 export interface Floor { verdict: 'first' | 'finishing' | 'clear' | 'security' | 'regression' | 'refused' | 'unknown'; line: string; message?: string; next?: string }
 
 /** A regression cut passes only a dated floor; an undatable or unpublished stable stays security-only. */
-export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: string | null; sha: string; exception: Exception['kind'] | null; scheduled: boolean; now: number; floorHours?: number }): Floor {
+export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: string | null; sha: string; exception: Exception['kind'] | null; scheduled: boolean; now: number; floorHours?: number; moved?: Moved | null }): Floor {
   const floor = o.floorHours ?? FLOOR_HOURS;
   if (!o.prevStable) return { verdict: 'first', line: 'FLOOR: none (no stable yet; this cut creates it)' };
-  if (o.prevStable === o.sha) return { verdict: 'finishing', line: 'FLOOR: not applied (finishing the cut that already moved stable)' };
-  const moved = stableMovedAt(o.git, o.gh, o.repo, o.prevStable);
+  const moved = { ...(o.moved ?? stableMovedAt(o.git, o.gh, o.repo, o.prevStable)) };
+  if (o.prevStable === o.sha && !moved.behind) return { verdict: 'finishing', line: 'FLOOR: not applied (finishing the cut that already moved stable)' };
   if (moved.at === null) {
     if (o.exception === 'security') return { verdict: 'security', line: 'FLOOR: bypassed by the security exception (' + moved.why + ')' };
     return { verdict: 'unknown', line: 'FLOOR: unknown', message: moved.why + '; only a --security cut can move it until one does', next: 'none until an annotated v<VERSION> tag dates the release stable points at' };
@@ -318,7 +353,7 @@ export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: str
   // A tag dated in the future holds the floor from now, not from that date.
   moved.at = Math.min(moved.at, o.now);
   const need = floor - (o.scheduled ? SCHEDULED_GRACE_HOURS : 0);
-  const since = 'stable moved to ' + moved.tag + ' at ' + iso(moved.at) + ', ' + ((o.now - moved.at) / HOUR).toFixed(1) + ' h ago';
+  const since = (moved.behind ? 'stable ' + o.prevStable.slice(0, 12) + ' has no release tag; the last release behind it, ' + moved.tag + ', went out at ' : 'stable moved to ' + moved.tag + ' at ') + iso(moved.at) + ', ' + ((o.now - moved.at) / HOUR).toFixed(1) + ' h ago';
   const next = iso(moved.at + floor * HOUR) + ' for a hand-run cut; ' + iso(moved.at + (floor - SCHEDULED_GRACE_HOURS) * HOUR) + ' for a scheduled run';
   if (o.exception) return { verdict: o.exception, line: 'FLOOR: bypassed by the ' + o.exception + ' exception (' + since + ')' };
   const kind = o.scheduled ? 'a scheduled run needs ' + need + ' h (' + floor + ' h less ' + SCHEDULED_GRACE_HOURS + ' h cron grace)' : 'a hand-run cut needs ' + need + ' h';
@@ -429,6 +464,8 @@ export interface Plan {
   exception: Exception | null; floor: Floor; ridingAlong: number;
   name?: string;
   incidentRecord?: string;
+  /** The last release, when stable itself carries no release tag: what the floor, the exceptions and the notes count from. */
+  behind?: { tag: string; sha: string };
 }
 export type RefusalCode = 'NOTHING_NEW' | 'NO_GREEN_COMMIT' | 'NO_RELEASE_PR' | 'NOTES_MISSING' | 'REFUSED' | 'REFUSED_FLOOR' | 'FLOOR_UNKNOWN' | 'REFUSED_SECURITY' | 'REFUSED_REGRESSION';
 /** `sha` names the candidate on NO_RELEASE_PR and NOTES_MISSING, which come after the candidate was picked but before a plan exists. */
@@ -529,6 +566,9 @@ export function planRelease(o: PlanOptions): PlanResult {
   if (!fragDir.ok) return { ok: false, code: 'REFUSED', message: fragDir.error };
   const stable = git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/stable^{commit}']);
   const prevStable = stable.ok ? stable.out : null;
+  const moved = prevStable ? stableMovedAt(git, gh, repo, prevStable) : null;
+  const released = lastReleased(prevStable, moved);
+  const untagged = released !== prevStable;
   const trains = readTrainNotes(git, o.notesRef);
   if (!trains.ok) return { ok: false, code: 'REFUSED', message: trains.error };
   if (trains.freeze) return { ok: false, code: 'REFUSED', message: trains.freeze };
@@ -547,7 +587,6 @@ export function planRelease(o: PlanOptions): PlanResult {
   } else {
     // A cut that moved stable but never published its release is finished before stable moves again,
     // even after the 7-day commit scan window has passed with no new commits on main.
-    const moved = prevStable ? stableMovedAt(git, gh, repo, prevStable) : null;
     if (prevStable && moved && moved.at !== null && !moved.published) {
       candidates = [prevStable];
     } else {
@@ -591,7 +630,8 @@ export function planRelease(o: PlanOptions): PlanResult {
   // stable itself stays a candidate so a cut that stopped half-way (tag and
   // stable pushed, release missing) is finished; nothing older is looked at.
   // Candidates newer than stable that carry unstamped changelog fragments are
-  // rejected fail-closed so unlisted commits never ride into a release.
+  // rejected fail-closed so unlisted commits never ride into a release, as is
+  // a stable no cut tagged: it is unreleased like them.
   let sha: string | null = null;
   let via = '';
   let unstampedGreen: { sha: string; files: string[] } | null = null;
@@ -606,7 +646,7 @@ export function planRelease(o: PlanOptions): PlanResult {
       if (prevStable && c === prevStable) { skipped.push(c.slice(0, 12) + ': already stable; nothing newer is green'); break; }
       continue;
     }
-    if (fragDir.dir && (!prevStable || c !== prevStable)) {
+    if (fragDir.dir && (!released || c !== released)) {
       const frags = unstampedFragments(git, c, fragDir.dir);
       if (!frags.ok) return { ok: false, code: 'REFUSED', message: frags.error, skipped };
       if (frags.files.length > 0) {
@@ -639,15 +679,18 @@ export function planRelease(o: PlanOptions): PlanResult {
   // release PR landed (docs/ship-policy.md#release-stamp). Anywhere else, a version was stamped twice.
   if (tagExists === 'other' && git(['merge-base', '--is-ancestor', existing.out, sha]).ok) return { ok: false, code: 'NO_RELEASE_PR', sha, message: 'tag ' + tag + ' already names ' + existing.out.slice(0, 12) + ', an earlier commit, not ' + sha.slice(0, 12) + ': VERSION has not moved since that release, so no release PR landed; the Captain runs gstack-release-stamp open and lands it, then the cut runs' };
   if (tagExists === 'other') return { ok: false, code: 'REFUSED', message: 'tag ' + tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + sha.slice(0, 12) + '; a version is stamped once per merge, so this needs a look' };
+  // A cut pushes its tag and stable together, so a tag with stable elsewhere means stable was moved back from it.
+  if (tagExists === 'same' && prevStable !== sha) return { ok: false, code: 'REFUSED', sha, message: tag + ' was withdrawn: its tag is on ' + sha.slice(0, 12) + ' and stable is not, so it is never released again; land the fix under a new version (crew/docs/release-cut.md#rolling-stable-back)' };
   if (prevStable === sha && tagExists === 'same' && gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName']).status === 0) {
     if (unstampedGreen) return refuseUnstamped(unstampedGreen.sha, unstampedGreen.files);
     return { ok: false, code: 'NOTHING_NEW', message: 'origin/main ' + sha.slice(0, 12) + ' is already released as ' + tag + '; nothing newer is green' };
   }
 
   // The release this one follows: stable, or when stable already sits here
-  // (a cut that stopped half-way), the newest release tag behind it.
-  let before = prevStable;
-  if (prevStable === sha) {
+  // (a cut that stopped half-way), the newest release tag behind it. A stable
+  // no cut tagged was never released: the release before it counts.
+  let before = released;
+  if (prevStable === sha && !untagged) {
     const prior = git(['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', '--first-parent', sha + '^']);
     const resolved = prior.ok && prior.out ? git(['rev-parse', '--verify', '-q', prior.out + '^{commit}']) : null;
     before = resolved?.ok ? resolved.out : null;
@@ -657,7 +700,7 @@ export function planRelease(o: PlanOptions): PlanResult {
     const shown = git(['show', before + ':VERSION']);
     prevVersion = shown.ok ? shown.out.trim() || null : null;
     if (prevVersion && git(['rev-parse', '--verify', '-q', 'refs/tags/v' + prevVersion + '^{commit}']).ok) prevTag = 'v' + prevVersion;
-    if (prevStable && sha !== prevStable && prevVersion && /^\d+(\.\d+)+$/.test(prevVersion) && compareVersions(version, prevVersion) <= 0) {
+    if (prevStable && (sha !== prevStable || untagged) && prevVersion && /^\d+(\.\d+)+$/.test(prevVersion) && compareVersions(version, prevVersion) <= 0) {
       return { ok: false, code: 'REFUSED', message: 'stale version ' + version + ' at ' + sha.slice(0, 12) + ' does not advance past stable ' + prevVersion, skipped };
     }
   } else {
@@ -666,14 +709,10 @@ export function planRelease(o: PlanOptions): PlanResult {
     const older = git(['rev-list', '--first-parent', '-1', '--before=' + before, sha]);
     if (older.ok && older.out) prevVersion = git(['show', older.out + ':VERSION']).out.trim() || null;
   }
-  // Finishing an exception cut keeps the reason and evidence its tag recorded; a
-  // tag that recorded one but never moved stable needs that same kind verified again.
-  const recorded = tagExists === 'same' ? exceptionFromTag(git, tag) : null;
-  let exception: Exception | null = recorded && prevStable === sha ? recorded : null;
-  if (recorded && !exception && asked !== recorded.kind) return { ok: false, code: refusalFor(recorded.kind), message: 'tag ' + tag + ' records a ' + recorded.kind + ' cut that has not moved stable; run it again with --' + recorded.kind + ' and --ref ' + sha.slice(0, 12) + ' so the reason is verified' };
+  // Finishing an exception cut keeps the reason and evidence its tag recorded.
+  let exception: Exception | null = tagExists === 'same' ? exceptionFromTag(git, tag) : null;
   if (!exception && asked) {
     const reason = sanitizeReason((asked === 'security' ? o.security : o.regression)!);
-    if (recorded && recorded.reason !== reason) return { ok: false, code: refusalFor(asked), message: 'tag ' + tag + ' records the ' + asked + ' reason "' + recorded.reason + '"; run it again with that same reason so the tag and the notes agree' };
     const verified = asked === 'security' ? verifySecurity({ reason, git, gh, repo, from: before, to: sha }) : verifyRegression({ reason, git, gh, repo, from: before, to: sha, stable: prevStable });
     if (!verified.ok) return { ok: false, code: refusalFor(asked), message: verified.why };
     exception = { kind: asked, reason, evidence: verified.evidence };
@@ -686,42 +725,88 @@ export function planRelease(o: PlanOptions): PlanResult {
   if (!written.ok) return { ok: false, code: 'NOTES_MISSING', sha, message: written.why };
   if (incidentRecord && !incidentRecord.endsWith(' notes=' + createHash('sha256').update(written.body).digest('hex'))) return { ok: false, code: 'REFUSED', message: 'INCIDENT_PARTIAL: release notes differ from the annotated tag; crew/docs/release-cut.md#incident-partial' };
   const notes = written.body + (incidentRecord ? '\n\n' + incidentRecord + '\n' : '');
-  const floor = floorStatus({ git, gh, repo, prevStable, sha, exception: exception?.kind ?? null, scheduled: Boolean(o.scheduled), now: o.now?.() ?? Date.now(), floorHours: o.floorHours });
+  const floor = floorStatus({ git, gh, repo, prevStable, sha, exception: exception?.kind ?? null, scheduled: Boolean(o.scheduled), now: o.now?.() ?? Date.now(), floorHours: o.floorHours, moved });
   const ridingAlong = written.versions - 1;
-  const plan: Plan = { sha, version, tag, date, hotfix, via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, notes, skipped, exception, floor, ridingAlong, name, ...(incidentRecord ? { incidentRecord } : {}) };
+  const plan: Plan = { sha, version, tag, date, hotfix, via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, notes, skipped, exception, floor, ridingAlong, name, ...(incidentRecord ? { incidentRecord } : {}), ...(untagged ? { behind: { tag: 'v' + prevVersion, sha: released! } } : {}) };
   if (floor.verdict === 'refused' || floor.verdict === 'unknown') return { ok: false, code: floor.verdict === 'refused' ? 'REFUSED_FLOOR' : 'FLOOR_UNKNOWN', message: floor.message!, next: floor.next, plan };
   return { ok: true, plan };
 }
 
 export interface CutResult { ok: boolean; lines: string[] }
 
-/** Tag, push stable and create the release for a plan; each step is skipped when already done. */
-export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDir?: string; waiver?: string | null }): CutResult {
+const pushArgs = (p: Plan) => ['--force-with-lease=refs/tags/' + p.tag + ':', '--force-with-lease=refs/heads/stable:' + (p.prevStable ?? ''), 'origin', 'refs/tags/' + p.tag, p.sha + ':refs/heads/stable'];
+
+const PUSH_WAITS_MS = [5_000, 15_000, 30_000];
+/** GitHub refusing a push it would accept a moment later: a check run it has not indexed yet, or its own workflow-file lookup timing out. */
+const RETRY_PUSH = /required status checks? .*expected|due to timeout/i;
+
+/** How a cut shows GitHub that it may push stable: `backstop` names the gate's check run. */
+export interface StableChecks { backstop: string; runUrl?: string; sleep?: (ms: number) => void }
+
+function publishCheck(gh: Gh, repo: string, sha: string, name: string, title: string, runUrl?: string): { id: number } | { why: string } {
+  const r = gh(['api', '-X', 'POST', '-f', 'name=' + name, '-f', 'head_sha=' + sha, '-f', 'status=completed', '-f', 'conclusion=success', '-f', 'output[title]=' + title, '-f', 'output[summary]=' + title + ' (crew/docs/release-cut.md#who-can-move-stable)', ...(runUrl ? ['-f', 'details_url=' + runUrl] : []), 'repos/' + repo + '/check-runs']);
+  const id = parseJson<{ id?: number }>(r)?.id;
+  return typeof id === 'number' ? { id } : { why: r.stderr.replace(/\s+/g, ' ').trim().slice(0, 160) || 'gh exit ' + r.status };
+}
+
+/**
+ * Push stable with the check runs a branch rule may require: STABLE_CHECK, and the gate's own when only a note records
+ * that the commit passed it. A check that cannot be published never stops the push: the rule decides. STABLE_CHECK is
+ * good for this push only: once it is over, renaming the check run, neutral, takes the pass off the commit, so neither a
+ * failed cut nor a release rolled back later can reach stable through it. Neutral reads green to gateVerdict.
+ */
+function pushStable(p: Plan, git: Git, gh: Gh, repo: string, checks?: StableChecks): { ok: boolean; out: string; lines: string[] } {
+  const args = ['push', '--atomic', ...pushArgs(p)];
+  if (!checks) return { ...git(args), lines: [] };
+  const lines: string[] = [];
+  const publish = (name: string, title: string) => {
+    const made = publishCheck(gh, repo, p.sha, name, title, checks.runUrl);
+    lines.push('CHECK: ' + name + ('id' in made ? ' published on ' + p.sha.slice(0, 12) : ' not published (' + made.why + '); a rule on stable that requires it refuses the push'));
+    return 'id' in made ? made.id : null;
+  };
+  if (p.via !== checks.backstop) publish(checks.backstop, 'Gated by ' + p.via);
+  const id = publish(STABLE_CHECK, 'Released as ' + p.tag);
+  let push = git(args);
+  for (const ms of PUSH_WAITS_MS) {
+    if (push.ok || !RETRY_PUSH.test(push.out)) break;
+    lines.push('STABLE: GitHub refused the push (' + (RETRY_PUSH.exec(push.out)![0]) + '); trying again in ' + ms / 1000 + ' s');
+    (checks.sleep ?? Bun.sleepSync)(ms);
+    push = git(args);
+  }
+  if (id !== null) {
+    const outcome = push.ok ? 'released' : 'not released';
+    const back = gh(['api', '-X', 'PATCH', '-f', 'name=' + STABLE_CHECK + ' (' + outcome + ')', '-f', 'conclusion=neutral', '-f', 'output[title]=' + p.tag + ' ' + outcome, '-f', 'output[summary]=This run\'s push to stable is over (crew/docs/release-cut.md#who-can-move-stable)', 'repos/' + repo + '/check-runs/' + id]);
+    if (back.status !== 0) lines.push('CHECK: ' + STABLE_CHECK + ' could not be taken off ' + p.sha.slice(0, 12) + ' after the push (' + (back.stderr.replace(/\s+/g, ' ').trim().slice(0, 160) || 'gh exit ' + back.status) + '); a rule on stable would still let this commit through');
+  }
+  return { ...push, lines };
+}
+
+/** Push the tag and stable together, then create the release for a plan; each step is skipped when already done. */
+export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDir?: string; waiver?: string | null; checks?: StableChecks }): CutResult {
   const { git, gh } = o;
   const name = resolveRepoName(o.repo, git) ?? p.name ?? 'gstack';
   const lines: string[] = [];
   const existing = git(['rev-parse', '--verify', '-q', 'refs/tags/' + p.tag + '^{commit}']);
   if (p.incidentRecord && (!p.stableAt || !existing.ok)) return { ok: false, lines: ['INCIDENT_PARTIAL: unexpected tag state; crew/docs/release-cut.md#incident-partial'] };
   if (existing.ok && existing.out !== p.sha) return { ok: false, lines: ['TAG: ' + p.tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + p.sha.slice(0, 12)] };
+  if (existing.ok && !p.stableAt && git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/stable^{commit}']).out !== p.sha) return { ok: false, lines: ['TAG: ' + p.tag + ' already exists and stable is not on it, so it is not released'] };
+  if (!p.stableAt && p.prevStable && !git(['merge-base', '--is-ancestor', p.prevStable, p.sha]).ok) return { ok: false, lines: ['STABLE: refused: ' + p.sha.slice(0, 12) + ' does not descend from stable ' + p.prevStable.slice(0, 12)] };
   if (!existing.ok) {
-    const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '');
+    const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '') + '\n\nCut: ' + randomUUID();
     const t = git(['tag', '-a', p.tag, p.sha, '-m', message]);
-    if (!t.ok) return { ok: false, lines: [...lines, 'TAG: failed: ' + t.out] };
-    const push = git(['push', 'origin', 'refs/tags/' + p.tag]);
-    if (!push.ok) return { ok: false, lines: [...lines, 'TAG: push failed: ' + push.out] };
+    if (!t.ok) return { ok: false, lines: ['TAG: failed: ' + t.out] };
+    // Both or neither, so a tag without stable always means a withdrawn release. The leases pin what the plan read: no such tag on origin, and stable where the floor and the ancestry check saw it. Git skips a lease on a tag origin already holds byte for byte, so the Cut line makes every tag unique.
+    const push = p.stableAt ? { ...git(['push', 'origin', 'refs/tags/' + p.tag]), lines: [] } : pushStable(p, git, gh, o.repo, o.checks);
+    lines.push(...push.lines);
+    if (!push.ok) {
+      git(['tag', '-d', p.tag]);
+      return { ok: false, lines: [...lines, (p.stableAt ? 'TAG: push failed: ' : 'STABLE: push failed (stable moved or the tag appeared since this plan read them, or the push was rejected); the tag and stable move together or not at all: ') + push.out] };
+    }
     lines.push('TAG: ' + p.tag + ' -> ' + p.sha.slice(0, 12) + ' pushed');
   } else {
     lines.push('TAG: ' + p.tag + ' already names ' + p.sha.slice(0, 12));
   }
-  if (!p.stableAt) {
-    if (p.prevStable && !git(['merge-base', '--is-ancestor', p.prevStable, p.sha]).ok) return { ok: false, lines: [...lines, 'STABLE: refused: ' + p.sha.slice(0, 12) + ' does not descend from stable ' + p.prevStable.slice(0, 12)] };
-    // The lease pins origin's stable to the commit the floor and the ancestry check read; a move in between fails the push.
-    const push = git(['push', '--force-with-lease=refs/heads/stable:' + (p.prevStable ?? ''), 'origin', p.sha + ':refs/heads/stable']);
-    if (!push.ok) return { ok: false, lines: [...lines, 'STABLE: push failed (stable moved since this plan read it, or the push was rejected): ' + push.out] };
-    lines.push('STABLE: ' + (p.prevStable ? p.prevStable.slice(0, 12) : 'none') + ' -> ' + p.sha.slice(0, 12));
-  } else {
-    lines.push('STABLE: already at ' + p.sha.slice(0, 12));
-  }
+  lines.push(p.stableAt ? 'STABLE: already at ' + p.sha.slice(0, 12) : 'STABLE: ' + (p.prevStable ? p.prevStable.slice(0, 12) : 'none') + ' -> ' + p.sha.slice(0, 12));
   const view = gh(['release', 'view', p.tag, '--repo', o.repo, '--json', 'tagName']);
   if (p.incidentRecord && !canFinishIncident(p, git, gh, o.repo, view)) {
     return { ok: false, lines: ['INCIDENT_PARTIAL: cannot confirm publication-only state; crew/docs/release-cut.md#incident-partial'] };
@@ -729,6 +814,9 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   if (view.status === 0) {
     lines.push('RELEASE: ' + p.tag + ' already published');
   } else {
+    // stable may have been rolled back since the plan read it, and a published release can't be taken back.
+    const now = git(['ls-remote', 'origin', 'refs/heads/stable']);
+    if (!now.ok || !now.out.split('\n').includes(p.sha + '\trefs/heads/stable')) return { ok: false, lines: [...lines, 'RELEASE: ' + p.tag + ' not published: ' + (now.ok ? 'stable is no longer on it' : 'cannot read stable again: ' + now.out)] };
     const dir = o.notesDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-release-'));
     const file = path.join(dir, p.tag + '.md');
     fs.writeFileSync(file, p.notes);
@@ -756,7 +844,7 @@ export function describePlan(p: Plan, dryRun: boolean, repo?: string): string[] 
   const lines = [
     'CANDIDATE: ' + p.sha + ' (' + p.date + ')' + (p.hotfix ? ' [hotfix: --ref]' : '') + ' gated by ' + p.via,
     'VERSION: ' + p.version + ' -> tag ' + p.tag + (p.tagExists === 'same' ? ' (exists at this commit)' : ''),
-    'STABLE: ' + (p.stableAt ? 'already at ' + p.sha.slice(0, 12) + ' (finishing an earlier cut)' : (p.prevStable ? p.prevStable.slice(0, 12) + ' (v' + (p.prevVersion ?? '?') + ')' : 'none yet') + ' -> ' + p.sha.slice(0, 12)),
+    'STABLE: ' + (p.stableAt ? 'already at ' + p.sha.slice(0, 12) + (p.behind ? ' (no release tag; last release ' + p.behind.tag + ')' : ' (finishing an earlier cut)') : (p.prevStable ? p.prevStable.slice(0, 12) + (p.behind ? ' (no release tag; last release ' + p.behind.tag + ')' : ' (v' + (p.prevVersion ?? '?') + ')') : 'none yet') + ' -> ' + p.sha.slice(0, 12)),
     'NOTES: ' + p.notes.split('\n').filter(l => l.startsWith('- ')).length + ' change lines, ' + p.notes.length + ' chars',
     p.floor.line,
   ];
@@ -764,8 +852,8 @@ export function describePlan(p: Plan, dryRun: boolean, repo?: string): string[] 
   for (const s of p.skipped) lines.push('SKIPPED: ' + s);
   if (dryRun) {
     lines.push('DRY_RUN: nothing pushed, nothing created. The cut would run:',
-      '  git tag -a ' + p.tag + ' ' + p.sha + ' && git push origin refs/tags/' + p.tag,
-      '  git push --force-with-lease=refs/heads/stable:' + (p.prevStable ?? '') + ' origin ' + p.sha + ':refs/heads/stable',
+      '  git tag -a ' + p.tag + ' ' + p.sha,
+      '  git push --atomic ' + pushArgs(p).join(' '),
       '  gh release create ' + p.tag + ' --verify-tag --title "' + name + ' ' + p.tag + '" --notes-file <notes>');
   }
   return lines;
@@ -785,25 +873,26 @@ export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned
   const stable = git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/stable^{commit}']);
   const prev = stable.ok ? stable.out : null;
   const main = git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}']);
+  const moved = prev ? stableMovedAt(git, gh, repo, prev) : null;
+  const released = lastReleased(prev, moved);
   const noReleasePr = !planned.ok && planned.code === 'NO_RELEASE_PR';
   const sha = planned.ok ? planned.plan.sha
     : planned.code === 'REFUSED_FLOOR' ? planned.plan?.sha
     : noReleasePr || (!planned.ok && planned.code === 'NOTES_MISSING') ? planned.sha
-    : planned.code === 'NOTHING_NEW' ? prev ?? undefined
+    : planned.code === 'NOTHING_NEW' ? released ?? undefined
     : undefined;
   const fragResolved = resolveFragmentsDir(git, o.fragmentsDir);
   const effectiveFragDir = fragResolved.ok && fragResolved.dir ? fragResolved.dir : o.fragmentsDir;
-  const moved = prev ? stableMovedAt(git, gh, repo, prev) : null;
   if (!sha || !main.ok || (moved && moved.at === null)) {
-    const waiting = main.ok ? importantChanges(git, prev, main.out, effectiveFragDir) : [];
+    const waiting = main.ok ? importantChanges(git, released, main.out, effectiveFragDir) : [];
     const why = moved && moved.at === null ? moved.why : 'origin/main does not resolve';
     const held: PlanResult = planned.ok ? { ok: false, code: 'FLOOR_UNKNOWN', message: why + '; the daily check cannot pick a trigger, so nothing is cut', next: 'none until the next daily run can date stable', plan: planned.plan } : planned;
     return { planned: held, decision: null, lines: waiting.length ? ['IMPORTANT_UNGATED: ' + waiting.map(c => c.kind + ' in ' + (c.pr ? '#' + c.pr : c.commit.slice(0, 12))).join(', ') + ' is on main but no cut can run (below)'] : [], important: [] };
   }
-  if (planned.ok && planned.plan.stableAt) return { planned, decision: { action: 'cut', trigger: null, lines: ['DAILY: cut (finishing the cut that already moved stable)'] }, lines: [], important: [] };
-  const important = importantChanges(git, prev, sha, effectiveFragDir);
+  if (planned.ok && planned.plan.floor.verdict === 'finishing') return { planned, decision: { action: 'cut', trigger: null, lines: ['DAILY: cut (finishing the cut that already moved stable)'] }, lines: [], important: [] };
+  const important = importantChanges(git, released, sha, effectiveFragDir);
   const decision = decideDaily({
-    now: o.now?.() ?? Date.now(), scheduled: Boolean(o.scheduled), candidate: sha, stableMovedAt: moved?.at ?? null, gatedChanges: sha !== prev, mainAhead: main.out !== prev,
+    now: o.now?.() ?? Date.now(), scheduled: Boolean(o.scheduled), candidate: sha, stableMovedAt: moved?.at ?? null, gatedChanges: sha !== released, mainAhead: main.out !== released, ...(moved?.at != null && moved.behind ? { lastRelease: moved.tag } : {}),
     important, ungated: importantChanges(git, sha, main.out, effectiveFragDir), releasePr: !noReleasePr,
   });
   return { planned, decision, lines: [], important };
@@ -878,12 +967,12 @@ if (import.meta.main) {
   // BENCHMARK.hold on, a standing HOLD waits, goes red or refuses the cut as benchmarkGate says.
   const p = planned.plan;
   const waiver = waiverArg !== undefined ? sanitizeReason(waiverArg) : p.tagExists === 'same' ? waiverFromTag(git, p.tag) : null;
-  const benchOf = (read: Records) => benchmarkStatus({ read, git, candidate: p.sha, stable: p.prevStable, now: Date.now() });
+  const benchOf = (read: Records) => benchmarkStatus({ read, git, candidate: p.sha, stable: p.behind?.sha ?? p.prevStable, now: Date.now() });
   let bench: BenchmarkStatus;
   try { bench = benchOf(readRecords(runGh)); } catch (e) { bench = benchOf({ ok: false, why: 'the records could not be judged: ' + String(e).replace(/\s+/g, ' ').slice(0, 200) }); }
   const handFrag = trigger === 'hand' ? resolveFragmentsDir(git, options.fragmentsDir) : null;
   const handFragDir = handFrag?.ok && handFrag.dir ? handFrag.dir : options.fragmentsDir;
-  const gate = benchmarkGate(bench, { trigger: p.stableAt ? null : trigger, important: trigger === 'hand' ? importantChanges(git, p.prevStable, p.sha, handFragDir) : important, exception: p.exception?.kind ?? null, waiver });
+  const gate = benchmarkGate(bench, { trigger: p.floor.verdict === 'finishing' ? null : trigger, important: trigger === 'hand' ? importantChanges(git, p.behind?.sha ?? p.prevStable, p.sha, handFragDir) : important, exception: p.exception?.kind ?? null, waiver });
   const described = describePlan(p, dryRun && gate.action === 'pass', repo), at = described.findIndex(l => l.startsWith('DRY_RUN:'));
   described.splice(at < 0 ? described.length : at, 0, bench.line, ...(gate.line ? [gate.line] : []));
   emit(described);
@@ -892,7 +981,9 @@ if (import.meta.main) {
   if (summary) fs.appendFileSync(summary, '\n<details><summary>Release notes</summary>\n\n' + planned.plan.notes + '\n</details>\n');
   else console.log('--- notes ---\n' + planned.plan.notes);
   if (dryRun) process.exit(0);
-  const cut = cutRelease(planned.plan, { repo, git, gh: runGh, waiver: BENCHMARK.hold && bench.state === 'hold' ? waiver : null });
+  const run = process.env.GITHUB_RUN_ID;
+  const checks: StableChecks = { backstop: options.backstopCheck ?? BACKSTOP_CHECK, runUrl: run && process.env.GITHUB_SERVER_URL + '/' + repo + '/actions/runs/' + run };
+  const cut = cutRelease(planned.plan, { repo, git, gh: runGh, checks, waiver: BENCHMARK.hold && bench.state === 'hold' ? waiver : null });
   emit(cut.lines);
   process.exit(cut.ok ? 0 : 1);
 }

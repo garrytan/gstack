@@ -165,29 +165,20 @@ describe('required review checklists render inside the review boundary', () => {
       .toThrow(/checklist is empty/);
     expect(() => renderBrief('red-team', { diff_base: SHA, checklist: dirPath }, t))
       .toThrow(/checklist is not a file/);
-    expect(() => renderBrief('specialist-batched', { diff_base: SHA, checklists: ' , , ' }, t))
-      .toThrow(/missing slot checklists/);
-    expect(() => renderBrief('adversarial-native', { diff_base: SHA, checklists: ' , ' }, t))
-      .toThrow(/missing slot checklists/);
+    for (const role of ['specialist-batched', 'adversarial-native'] as const) {
+      expect(() => renderBrief(role, { diff_base: SHA, checklists: customFile }, t)).toThrow(/no longer a code reviewer/);
+    }
 
-    // Duplicate entries are deduplicated and embedded checklist tokens never trigger unfilled placeholders or slot leakage.
-    const dedup = renderBrief('specialist-batched', {
-      diff_base: SHA,
-      checklists: `${customFile},${customFile}`,
-      learnings: 'PRIVATE_LEARNING',
-    }, t);
-    expect([...dedup.matchAll(/^## Required checklist: custom$/gm)]).toHaveLength(1);
-    expect(dedup).toContain('Check origin/<base> and \u0000learnings\u0000 safely.');
-    expect(dedup.split('PRIVATE_LEARNING')).toHaveLength(2);
+    // Embedded checklist tokens never trigger unfilled placeholders or slot leakage.
+    const embedded = renderBrief('red-team', { diff_base: SHA, checklist: customFile }, t);
+    expect(embedded.match(/^## Required checklist: custom$/gm)).toHaveLength(1);
+    expect(embedded).toContain('Check origin/<base> and \u0000learnings\u0000 safely.');
 
     // CLI fails closed on an empty checklist file.
     const out = mkTmp('gstack-rb-badcli-');
     const badFile = runDispatch(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA, '--checklist', emptyFile], ROOT);
     expect(badFile.status).toBe(1);
     expect(badFile.stderr).toContain('BRIEF_RENDER_FAILED: checklist is empty');
-    const emptyFlag = runDispatch(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA, '--checklists', ''], ROOT);
-    expect(emptyFlag.status).toBe(1);
-    expect(emptyFlag.stderr).toContain('BRIEF_RENDER_FAILED: missing slot checklists');
 
     if (process.platform !== 'win32' && process.getuid?.() !== 0) {
       const unreadable = path.join(scratch, 'unreadable.md');

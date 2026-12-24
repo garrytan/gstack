@@ -115,6 +115,11 @@ CMD_LOWER=$(printf '%s' "$CMD" | tr '[:upper:]' '[:lower:]')
 # primitives as a reason to ask: they are vanishingly rare in commands a human
 # actually means to run unattended.
 if grep -qE '\$\{IFS\}|\$IFS|\$\(echo[^)]*base64[^)]*\)|base64[[:space:]]+(-d|--decode)[^|]*\|[[:space:]]*(sh|bash)' <<< "$CMD" 2>/dev/null; then
+  # Stopping here means the rest was not read, a force-push to main included.
+  if [ "${GSTACK_GUARD_RECOVERY:-0}" = 1 ]; then
+    gstack_hook_decision ask "[careful] The destructive-command check failed on this command (Bun is not on PATH, and shell obfuscation, IFS word-splitting or base64-to-shell, hides what it does), so it could not be checked. Approve only if you know what it does."
+    exit 0
+  fi
   gstack_hook_decision ask "[careful] Shell obfuscation detected (IFS word-splitting or base64-to-shell). Read the command carefully before approving."
   exit 0
 fi
@@ -189,6 +194,7 @@ _HI_DISK=0
 _RM_UNSAFE=0
 _OUTSIDE=0
 _PUSH_DENY=""
+_PUSH_UNREAD=0
 _PUSH_FORCE=0
 _PUSH_DELETE=0
 _HIST=0
@@ -1163,7 +1169,10 @@ _careful_default_branch() {
 }
 
 # A forced push (not --force-with-lease alone) that lands on main, master or
-# the default branch, named or as the current branch.
+# the default branch, named or as the current branch. The default branch is read
+# from what this checkout knows, so a push that is not denied may still hit it.
+# bin/gstack-guard-fallback.sh, whose sessions blocked every command before,
+# sets GSTACK_GUARD_RECOVERY=1 to count that as not checked.
 _careful_push_default() {
   local j=0 r hit="" def cur="" bare=0
   [ "$nr" -gt 0 ] || bare=1
@@ -1188,7 +1197,7 @@ _careful_push_default() {
       if [ -n "$cur" ] && { [ "$cur" = main ] || [ "$cur" = master ] || [ "$cur" = "$def" ]; }; then hit="$cur"; fi
     fi
   fi
-  [ -z "$hit" ] || _PUSH_DENY="$hit"
+  if [ -n "$hit" ]; then _PUSH_DENY="$hit"; elif [ "${GSTACK_GUARD_RECOVERY:-0}" = 1 ]; then _PUSH_UNREAD=1; fi
   return 0
 }
 
@@ -1610,6 +1619,10 @@ if [ "$_REDIR_OVER" -eq 1 ]; then
   gstack_hook_decision ask "[careful] This command writes to more than 64 folders under disk-like names, more than the destructive-command check looks up, so it could not be fully checked. Approve only if you know what it does."
   exit 0
 fi
+if [ "$_PUSH_UNREAD" -eq 1 ]; then
+  gstack_hook_decision ask "[careful] The destructive-command check failed on this command (Bun is not on PATH, and this force-push may hit the default branch), so it could not be checked. Use --force-with-lease on a feature branch. Approve only if you know what it does."
+  exit 0
+fi
 
 # --- Check for safe exceptions (one standalone rm of build artifacts) ---
 # Match the complete command. Parsing only the last rm is unsafe because shell
@@ -1999,8 +2012,9 @@ fi
 
 # SQL DROP and TRUNCATE ask only when the command runs a SQL client or a
 # database call; the words in a grep pattern, a comment or a test file don't.
-_RX_SQL_CLIENT="(^|[[:space:];&|(\"'/])(psql|mysql|mysqlsh|mariadb|sqlite3|pgcli|usql|wrangler[[:space:]]+d1[[:space:]]+execute|turso[[:space:]]+db[[:space:]]+shell|invoke-sqlcmd|clickhouse(-client)?|duckdb|sqlcmd|snowsql|bq[[:space:]]+query|cockroach[[:space:]]+sql|mongosh|cqlsh|supabase[[:space:]]+db|prisma[[:space:]]+db[[:space:]]+execute|rails[[:space:]]+(db|dbconsole)|manage\.py[[:space:]]+dbshell)([^[:alnum:]_/]|\$)|\.(execute(script|many)?|query|exec|raw)[[:space:]]*[(]|executeraw|\.sql[[:space:]]*[(]|(^|[^[:alnum:]_])(sqlalchemy|pymysql)([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])psycopg|(^|[^[:alnum:]_])sqlite3\.connect"
-_RX_DROP='drop[[:space:]]+(table|database)'
+_RX_SQL_CLI="(^|[[:space:];&|(\"'/])(psql|pg:psql|mysql|mysqlsh|mycli|mariadb|sqlite3|pgcli|usql|wrangler[[:space:]]+d1[[:space:]]+execute|turso[[:space:]]+db[[:space:]]+shell|invoke-sqlcmd|clickhouse(-client)?|duckdb|sqlcmd|snowsql|bq[[:space:]]+query|cockroach[[:space:]]+sql|mongosh|cqlsh|supabase[[:space:]]+db|prisma[[:space:]]+db[[:space:]]+execute|rails[[:space:]]+(db|dbconsole)|manage\.py[[:space:]]+dbshell)([^[:alnum:]_/]|\$)"
+_RX_SQL_CLIENT="${_RX_SQL_CLI}|\.(execute(script|many)?|query|exec|raw)[[:space:]]*[(]|executeraw|\.sql[[:space:]]*[(]|(^|[^[:alnum:]_])(sqlalchemy|pymysql)([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])psycopg|(^|[^[:alnum:]_])sqlite3\.connect"
+_RX_DROP='drop[[:space:]]+(table|database|partition|keyspace|owned)'
 if [ -z "$WARN" ] && [[ $CMD_MEDIUM_LOWER =~ $_RX_DROP ]] && [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then
   WARN="Destructive: SQL DROP detected. This permanently deletes database objects."
   PATTERN="drop_table"
@@ -2025,6 +2039,38 @@ if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *truncate*) true ;; *) false ;;
     WARN="Destructive: SQL TRUNCATE detected. This deletes all rows from a table."
     PATTERN="truncate"
   fi
+fi
+
+# SQL DELETE asks with or without a WHERE: a WHERE shows neither that the rows
+# are safe to lose nor that anyone meant to lose them. With a SQL client in the
+# command, DELETE a, b FROM, DELETE t WHERE and MERGE ... THEN DELETE count too.
+# SQL that is only searched for or printed asks as well. A plain EXPLAIN plans
+# the delete without running it, so it does not.
+_SQL_B="(^|[^[:alnum:]_]|[\\\\][nrt])"
+_SQL_G="([[:space:]]|[\\\\][nrt]|/[*]([^*]|[*]+[^*/])*[*]+/|--[^${_NL}]*${_NL})+"
+_SQL_T="(%s|[]\"[:alnum:]_.\$\\\\{}@#[${_BT}-]+)"
+_SQL_MOD="((low_priority|quick|ignore|top[[:space:]]*[(][^()]*[)])${_SQL_G})*"
+_SQL_LIST="(${_SQL_T}([.][*])?([[:space:]]*,[[:space:]]*${_SQL_T}([.][*])?)*${_SQL_G})?"
+_RX_DELETE="${_SQL_B}delete${_SQL_G}from${_SQL_G}(only${_SQL_G})?${_SQL_T}((${_SQL_G}(as${_SQL_G})?[[:alnum:]_]+)?${_SQL_G}(where|using|returning|order|limit)([^[:alnum:]_]|\$)|[[:space:]]*(;|\"|'|[)]|\$))"
+_RX_DELETE_ANY="${_SQL_B}delete${_SQL_G}${_SQL_MOD}${_SQL_LIST}from${_SQL_G}${_SQL_T}|${_SQL_B}delete${_SQL_G}${_SQL_MOD}(${_SQL_T}${_SQL_G})?where([^[:alnum:]_]|\$)|${_SQL_B}then${_SQL_G}delete([^[:alnum:]_]|\$)|[\"'][[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:space:]]*(;|\"|'|\$)"
+_RX_DELETE_BARE="(^|[\"';(${_NL}])[[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:blank:]]*(;|\"|'|${_NL}|\$)"
+_RX_EXPLAIN="(^|[\"';(${_NL}]|[\\\\][nrt])[[:space:]]*explain(${_SQL_G}(query${_SQL_G}plan|plan${_SQL_G}for|verbose|extended|format[[:blank:]]*=[[:blank:]]*[a-z_]+))*${_SQL_G}\$"
+if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *delete*) true ;; *) false ;; esac; then
+  _rx="$_RX_DELETE"
+  if [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then _rx="$_RX_DELETE_ANY"; fi
+  if [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLI ]]; then _rx="$_rx|$_RX_DELETE_BARE"; fi
+  _rest="$CMD_MEDIUM_LOWER"; _n=0
+  while [[ $_rest =~ $_rx ]]; do
+    _m="${BASH_REMATCH[0]}"; _n=$((_n + 1))
+    _S="${_rest%%"$_m"*}"
+    _rest="${_rest:$((${#_S} + ${#_m}))}"
+    _S="$_S${_m%%delete*}"
+    [ "${#_S}" -gt 500 ] && _S="x${_S:$((${#_S} - 500))}"
+    if [ "$_n" -le 20 ] && [[ $_S =~ $_RX_EXPLAIN ]]; then continue; fi
+    WARN="Destructive: SQL DELETE detected. This deletes rows, and a WHERE clause does not make that safe or intended. Check which rows match and what depends on them."
+    PATTERN="sql_delete"
+    break
+  done
 fi
 
 # git push --force / -f / +refspec / --force-with-lease, read from the push's

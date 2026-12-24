@@ -637,7 +637,7 @@ Rules for this section:
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ### Section 3: Security & Threat Model
-Concrete harms only (e.g. public exposure, unauthorized sends, secret leaks, authz/injection/DoS, data loss/destructive actions, account risks) — no vague/"policy not yet confirmed" holds; authorized analysis of own/internal records on already-configured AI model endpoints is not public exposure (still flag opt-outs or product code sending end-user data to unauthorized third parties).
+Concrete harms only (e.g. public exposure, unauthorized sends, secret leaks, authz/injection/DoS, data loss/destructive actions, account risks) — no vague/"policy not yet confirmed" holds.
 Evaluate:
 * Attack surface (endpoints, params, files, jobs) and input validation (nil, empty, wrong type, oversized, unicode, HTML/script).
 * Authorization (user/role scoping, IDOR) and secrets/credentials (env vars only, rotatable).
@@ -1003,8 +1003,8 @@ policy. If one fails, retain its diagnostic, show its actual unsaved fields and
 continue; do not claim that entry was recorded. Display the dashboard from saved
 history, clearly identifying this run as unlogged when its review-log write failed
 or was forbidden. This differs from 0H's required spec-metrics write.
-This payload omits the dashboard's optional `plan_sha256`: use age for freshness
-without claiming a content match when no hash was recorded.
+This payload omits the dashboard's optional `plan_sha256`: use the commit
+comparison for freshness without claiming a content match when no hash was recorded.
 
 Substitute these values from the Completion Summary before running the commands:
 - **TIMESTAMP**: current UTC ISO 8601 datetime

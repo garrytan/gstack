@@ -17,16 +17,13 @@ name: Periodic Evals
 # EVALS_ALL fails) makes both lanes census-health checks, not just test runs.
 # The gate census is a matrix of arms (crew/scripts/census-arms.ts): each arm is a
 # host and model with its own plan. Monday runs claude-opus (the capture
-# model) and codex-sol (the newest Sol on the Codex host, adapter cases only);
+# model) and codex-astra (the OpenAI eval frontier on the Codex host, adapter cases only);
 # the monthly cron runs only the census, with claude-fable and codex-astra.
 # eval-bg (scripts/eval-bg.ts) finds its dispatch by the nonce in the run name.
 run-name: ${{ inputs.nonce && format('Periodic Evals [eval-bg {0}]', inputs.nonce) || 'Periodic Evals' }}
 on:
   schedule:
     - cron: '0 6 * * 1'  # Monday 6 AM UTC; build-image below builds or reuses the CI image
-    # Daily, for autoplan-schema-canary alone (latest Claude Code vs the /autoplan
-    # guard's payload assumptions); every census job below skips this schedule.
-    - cron: '30 7 * * *'
     # Monthly, the census jobs alone with the claude-fable and codex-astra arms
     # (the 1st; never combined with a day of week, which cron would OR).
     - cron: '0 6 1 * *'
@@ -41,7 +38,7 @@ on:
         type: boolean
         default: false
       census_arms:
-        description: 'Run only the gate census, with these arms (comma-separated: claude-opus, codex-sol, claude-fable, codex-astra; crew/scripts/census-arms.ts). Empty keeps the periodic lane.'
+        description: 'Run only the gate census, with these arms (comma-separated: claude-opus, claude-fable, codex-astra; crew/scripts/census-arms.ts). Empty keeps the periodic lane.'
         type: string
         default: ''
       expected_sha:
@@ -52,17 +49,13 @@ on:
         description: 'eval-bg: dispatch nonce carried in the run name'
         type: string
         default: ''
-      schema_canary_only:
-        description: 'Run only autoplan-schema-canary (the daily latest-Claude-Code canary), not the census'
-        type: boolean
-        default: false
 
 # One group per ref AND event: a branch dispatch never cancels main's census,
 # and a manual main dispatch never cancels the scheduled one. A re-dispatch
 # runs in its own group so it never cancels the run that dispatched it; both
 # runs are reported.
 concurrency:
-  group: evals-periodic-${{ github.ref }}-${{ github.event_name }}${{ inputs.redispatch_of && format('-redispatch-{0}', inputs.redispatch_of) || '' }}${{ (github.event.schedule == '30 7 * * *' || inputs.schema_canary_only) && '-schema-canary' || '' }}${{ github.event.schedule == '0 6 1 * *' && '-monthly' || '' }}
+  group: evals-periodic-${{ github.ref }}-${{ github.event_name }}${{ inputs.redispatch_of && format('-redispatch-{0}', inputs.redispatch_of) || '' }}${{ github.event.schedule == '0 6 1 * *' && '-monthly' || '' }}
   cancel-in-progress: true
 
 env:
@@ -128,9 +121,6 @@ jobs:
   plan-slices:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The daily schedule and a canary-only dispatch run schema-canary alone;
-    # every census job needs this one, so they all skip with it.
-    if: ${{ github.event.schedule != '30 7 * * *' && !inputs.schema_canary_only }}
     permissions:
       contents: read
     outputs:
@@ -157,7 +147,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       # Census arms (crew/scripts/census-arms.ts): which host/model arms run the
       # gate census, and whether the periodic lane runs beside them.
@@ -221,54 +211,6 @@ jobs:
           name: gate-census-plan
           path: /tmp/gate-census-plan
           retention-days: 30
-
-  # autoplan-schema-canary: installs the latest published Claude Code with
-  # install scripts off, audits registry signatures, and checks the Agent and
-  # Read hook payloads against the journal with the /autoplan guard's own
-  # comparison. Daily, so a schema strip reds within a day of a release; the
-  # weekly census also runs it. Read-only token; the key's spend is capped by
-  # the case (one haiku session, about $0.02).
-  schema-canary:
-    runs-on: ubuntu-24.04
-    needs: build-image
-    if: ${{ github.event.schedule == '30 7 * * *' || inputs.schema_canary_only }}
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: read
-    container:
-      image: ${{ needs.build-image.outputs.image-tag }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: --user runner
-    env:
-      EVALS_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}-schema-canary
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Fix bun temp
-        uses: ./.github/actions/fix-bun-temp
-
-      - name: Restore deps
-        uses: ./.github/actions/restore-deps
-
-      - name: Run autoplan-schema-canary on the latest Claude Code
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GSTACK_EVAL_DIR: /tmp/schema-canary-results
-        run: EVALS_TIER=periodic bun run scripts/test-paid-shards.ts --tier periodic --case autoplan-schema-canary --trials 1
-
-      - name: Upload canary results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: schema-canary-a${{ github.run_attempt }}
-          path: /tmp/schema-canary-results
-          if-no-files-found: ignore
-          retention-days: 90
 
   eval-slices:
     runs-on: ubicloud-standard-8
@@ -696,7 +638,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.plan-slices.outputs.periodic_lane == 'true'
@@ -776,7 +718,14 @@ jobs:
         if: always()
         run: |
           for file in /tmp/paid-report/trial-outcomes.jsonl /tmp/gate-census-report/*/trial-outcomes.jsonl; do
-            if [ -f "$file" ]; then bun --no-install run scripts/eval-trial-series.ts "$file"; fi
+            [ -f "$file" ] || continue
+            arm_env=()
+            if [[ "$file" == /tmp/gate-census-report/* ]]; then
+              arm=$(basename "$(dirname "$file")")
+              mapfile -t arm_env < <(bun --no-install run crew/scripts/census-arms.ts --env "$arm")
+              [ "${#arm_env[@]}" -gt 0 ] || exit 1
+            fi
+            env "${arm_env[@]}" bun --no-install run scripts/eval-trial-series.ts "$file"
           done
 
       - name: Upload trial outcomes for pass-rate history

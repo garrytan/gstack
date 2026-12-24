@@ -117,15 +117,11 @@ test('the second and final factual read checks both docs, the full correction an
   const resolution = brief.match(/^.*CITATION_RESOLVED: .*$/m)![0]!.split('CITATION_RESOLVED: ')[1]!;
   const resume = ['resume', '--manifest', last.manifest, '--reader', 'outside-voice'];
   const snapshot = () => [last.ledger, last.manifest].map(file => fs.readFileSync(file, 'utf8'));
-  const preRefused = run('review-dispatch', ...pass(3).start);
-  expect(preRefused.status).toBe(3);
-  expect(preRefused.out + preRefused.err).toContain('PR_ROUND_CAP');
-  expect(fs.existsSync(pass(3).out)).toBe(false);
   const unsent = snapshot();
   ok('review-dispatch', ...resume);
   expect(snapshot()).toEqual(unsent);
   let pendingChecked = false;
-  last.execute(`CITATION_RESOLVED: ${resolution}\nRecommendation: approve because all timings match the source.\nVERDICT: CLEAN`, undefined, () => {
+  last.execute(`REVIEW_VERDICT: blocking=0\nCITATION_RESOLVED: ${resolution}\nRecommendation: approve because all timings match the source.\nVERDICT: CLEAN`, undefined, () => {
     pendingChecked = true;
     const pending = snapshot();
     expect(run('review-dispatch', ...resume).status).toBe(3);
@@ -148,11 +144,7 @@ test('the second and final factual read checks both docs, the full correction an
   ok('ship-receipt', ...args, '--ledger', last.ledger);
   expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt).toMatchObject({ head, review_loop: { passes: 0, rounds: 2 }, cleared_by_trailer: [{ id, commit: head, review: head }] });
   expect(ok('ship-receipt', 'history', '--body', body, '--pr', '98')).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
-  expect(ok('review-plan', '--base', 'main')).toContain('PR_ROUND_CAP:');
-  const postRefused = run('review-dispatch', ...pass(3).start);
-  expect(postRefused.status).toBe(3);
-  expect(postRefused.out + postRefused.err).toContain('PR_ROUND_CAP');
-  expect(fs.existsSync(pass(3).out)).toBe(false);
+  expect(ok('review-plan', '--base', 'main')).toContain('NEXT: full');
   repo.git('commit', '-q', '--allow-empty', '-m', 'new head with identical bytes');
   expect(run('review-scope', ...summary).status).not.toBe(0);
   expect(run('ship-receipt', ...args.slice(0, 2), repo.git('rev-parse', 'HEAD'), ...args.slice(3), '--ledger', last.ledger).status).not.toBe(0);
@@ -162,7 +154,7 @@ test('an unchanged 15-claim guide still requires the final reader to explicitly 
   const { ok, run, request, last, summary } = setup(15);
   expect(ok('review-dispatch', ...last.start, '--', ...request)).toContain('numbers=yes(15)');
   ok('review-dispatch', ...last.stage);
-  last.execute('Recommendation: approve because the guide reads well.\nVERDICT: CLEAN');
+  last.execute('REVIEW_VERDICT: blocking=0\nRecommendation: approve because the guide reads well.\nVERDICT: CLEAN');
   expect(run('review-scope', ...summary).err).toContain('explicit disposition');
 }, 90_000);
 
@@ -217,7 +209,7 @@ test('explicit clearance on the prior revision does not close the blocker on thi
   ok('review-dispatch', ...last.stage);
   const brief = fs.readFileSync(last.brief, 'utf8');
   const resolution = brief.match(/CITATION_RESOLVED: .+$/m)![0].replace(head, from);
-  last.execute(`${resolution}\nRecommendation: approve because the guide reads well.\nVERDICT: CLEAN`);
+  last.execute(`REVIEW_VERDICT: blocking=0\n${resolution}\nRecommendation: approve because the guide reads well.\nVERDICT: CLEAN`);
   expect(run('review-scope', ...summary).err).toContain('did not explicitly resolve');
 }, 90_000);
 

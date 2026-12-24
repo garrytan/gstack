@@ -20,7 +20,7 @@ import { resolveProxy, computeConfigHash, explicitDirect, ProxyConfigError, PROX
 import { publicOnlyFromEnv, PublicOnlyConfigError } from './public-only';
 import { redactProxyUrl } from './proxy-redact';
 import { spawnTerminalAgent, bunChildFlags } from './terminal-agent-control';
-import { profileOwner, ensureProjectProfile, runProfilesCommand } from './chromium-profiles';
+import { claimProfile, profileOwner, ensureProjectProfile, runProfilesCommand } from './chromium-profiles';
 // Zero side effects on import (documented invariant in token-registry.ts) —
 // safe to pull the shared pairing default into the CLI.
 import { DEFAULT_PAIR_SCOPES } from './token-registry';
@@ -213,11 +213,14 @@ interface ServerState {
 }
 
 // ─── State File ────────────────────────────────────────────────
+/** A port that isn't a whole number means no daemon; a pid that isn't a positive whole number means it isn't running. */
 function readState(): ServerState | null {
   assertTrustedRelocatedStateFile(config);
   try {
-    const data = fs.readFileSync(config.stateFile, 'utf-8');
-    return JSON.parse(data);
+    const state = JSON.parse(fs.readFileSync(config.stateFile, 'utf-8'));
+    if (!Number.isInteger(state?.port) || state.port < 0 || state.port > 65535) return null;
+    if (!Number.isSafeInteger(state.pid) || state.pid <= 0) delete state.pid;
+    return state;
   } catch {
     return null;
   }
@@ -863,6 +866,9 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
     ensureProjectProfile(chromiumProfileDir());
     await killOrphanChromium();
     cleanChromiumProfileLocks();
+  } else if (process.env.BROWSE_EXTENSIONS_DIR) {
+    // The daemon only writes to its log, so claim here, where the user sees it.
+    claimProfile(path.join(config.stateDir, 'extensions', 'chromium-profile'), console.error);
   }
 
   // Allow the caller to opt out of the parent-process watchdog by setting
@@ -2190,6 +2196,7 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
     // lock files so the launch is clean. Shared with the auto-restart path (#1781).
     // Also reap the lock-less headless child recorded in the state file before
     // deleting it — killOrphanChromium can't see it (#2709).
+    ensureProjectProfile(chromiumProfileDir());
     await killOrphanChromium();
     {
       const staleState = readState();

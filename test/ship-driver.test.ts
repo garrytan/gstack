@@ -93,7 +93,7 @@ describe('ship/DRIVER.md covers the skeleton', () => {
   });
 
   test('every gate the skeleton holds keeps a driver line: tests, pregate, receipt, push, queue, the budget stop', () => {
-    for (const line of ['ZERO-RUN', 'gstack-ship-release finish', 'gstack-pregate clear', 'One re-audit at most', 'gstack-ship-receipt docs-caps',
+    for (const line of ['ZERO-RUN', 'gstack-ship-release finish', 'gstack-pregate clear', 'Recheck what changed, as often as needed', 'gstack-ship-receipt docs-caps',
       'Step 14.5, every ship', 'never clean', 'gstack-ship-receipt write', '`SHIP_RECEIPT:`', 'gstack-ship-receipt result --pr <n>',
       'gstack-ship-queue ready --pr <n>', 'Never force-push', '--mode observe', 'the one stop check']) {
       expect(doc, line).toContain(line);
@@ -193,12 +193,12 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
     for (const text of [doc, capy]) expect(text).not.toMatch(/\b270 ?s\b|duration_seconds: 240|at most 240 s/);
   });
 
-  // Value: protects=the driver and the Capy skill give diffBase to a full repeat pass only, so the read-only final review reads the whole PR, and the driver plans no scoped repeat (every round 2 is full, GST-3562 part 3); fails_when=either text passes RANGE_BASE to every repeat pass again, or the driver names a scoped step again;
+  // Value: protects=the driver and the Capy skill give diffBase to a full repeat pass only, and the driver plans no scoped repeat (every round 2 is full, GST-3562 part 3); fails_when=either text passes RANGE_BASE to every repeat pass again, or the driver names a scoped step again;
   //   why_new=#3670 merge fix-check (row 454): an explicit --diff-base wins in pass() (GST-619); GST-3562 part 3 retired the scoped pass; seam=none; no_claim=the parent's adherence
-  test('the read-only final review passes no diffBase and no repeat pass is scoped, in the driver and the Capy skill', () => {
+  test('only a full repeat pass gets a diffBase and no repeat pass is scoped, in the driver and the Capy skill', () => {
     const f = flat(doc);
     const phase = f.slice(f.indexOf('`NEXT: stop` stops;'), f.indexOf('`fix-check` (only'));
-    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2`; `READ_ONLY:` auto-runs on exact HEAD)');
+    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only)');
     expect(phase).not.toContain('scoped');
     expect(phase).not.toMatch(/`diffBase`: RANGE_BASE;/);
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
@@ -211,7 +211,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('returns stay at or under 32 KB, a fix is one gated program, and unattended driver skips Step 17 push', () => {
     const f = flat(doc);
     for (const s of ['Returns: ≤32 KB per program; split longer reads at headings, each byte once, before first use',
-      'one program runs the failing test, fix, `--tests-only` and Phase 3, each gated', '(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2`',
+      'one program runs the failing test, fix, `--tests-only` and Phase 3, each gated', '(`diffBase` RANGE_BASE on `full` R2+ only)',
       'Unattended (`UNATTENDED_SHIP:`): skip Step 17 push and guard block', 'plus a keep-alive per 200 s waited']) expect(f).toContain(s);
     expect(f).not.toContain('push defers the pre-push offer');
     expect(flat(doc.slice(doc.indexOf('**Budget: start and close only.**')))).toContain('No note per program');
@@ -250,7 +250,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
     expect(capy).toContain('Step 14.5 (`step: "14.5"`) and, with a bound plan, Step 8 use `extras`');
     expect(capy).not.toMatch(/9\.2\.1[^.]*`extras`/);
-    expect(flat(read('ship/sections/review-army.md'))).toContain('### Step 9.2.1: Exploratory QA (before Fix-First) Only the parent runs report-only discovery.');
+    expect(flat(read('ship/sections/review-army.md'))).toContain('Step 9.2.1: Run the plan\'s checks (before any fix)');
   });
 
   // Value: protects=a driven /ship dispatches every blocking reader on its rendered brief file unchanged, checks it with `sent`, merges findings only through `collect`, gates judgment with `judge` and verifies the run before the bind; fails_when=the driver lets the model write or trim a brief again or merge findings in prose (round 4b: arm D lost 8 blockers with 75 of 112 briefs paraphrased);
@@ -306,22 +306,14 @@ describe('shape', () => {
     expect(capy).toContain('--mode observe');
   });
 
-  test('ship/DRIVER.md and review/SKILL.md stop voluntary local pre-PR multi-role review loops', () => {
+  test('ship/DRIVER.md stops voluntary local pre-PR multi-role review loops', () => {
     const driverTmpl = read('ship/DRIVER.md.tmpl');
-    const reviewTmpl = read('review/SKILL.md.tmpl');
-    const reviewDoc = read('review/SKILL.md');
     for (const [label, text] of [
       ['ship/DRIVER.md.tmpl', driverTmpl],
       ['ship/DRIVER.md', doc],
     ] as const) {
       expect(text, label).toContain('instead of looping repeated local pre-PR multi-role review passes');
       expect(text, label).toContain('run `/gstack-ship` once against live CI and PR review');
-    }
-    for (const [label, text] of [
-      ['review/SKILL.md.tmpl', reviewTmpl],
-      ['review/SKILL.md', reviewDoc],
-    ] as const) {
-      expect(text, label).toContain('Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.');
     }
   });
 });

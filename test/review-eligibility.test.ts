@@ -78,17 +78,17 @@ function fixture() {
 }
 
 type Fixture = ReturnType<typeof fixture>;
-function dispatch(f: Fixture, blockers = 0) {
+function dispatch(f: Fixture, blockers = 0, folder = 'p1', logged: object = {}, voicesFolder = `${folder}-voices`) {
   const { run, work, tree, ok } = f;
   const cli = (...args: string[]) => ok('review-dispatch', ...args);
   const notes: object[] = [];
   for (const voices of [false, true]) {
-    const dir = path.join(run, voices ? 'p1-voices' : 'p1');
+    const dir = path.join(run, voices ? voicesFolder : folder);
     const manifest = path.join(dir, 'pass-manifest.json');
     const ledger = path.join(dir, 'review-ledger.jsonl');
     const merged = path.join(dir, 'merged.jsonl');
     const judged = path.join(dir, 'judged.jsonl');
-    cli('pass', '--base', 'main', '--out', dir, '--pass', 'p1', ...(voices ? ['--voices'] : []),
+    cli('pass', '--base', 'main', '--out', dir, '--pass', folder, ...(voices ? ['--voices'] : []),
       '--', ...(voices ? ['--pass', '1', '--last', 'full'] : []), '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
     if (voices) cli('stage', '--manifest', manifest, '--stage', 'voices');
     for (const [i, role] of (voices ? ['outside-voice'] : ['red-team']).entries()) {
@@ -113,13 +113,13 @@ function dispatch(f: Fixture, blockers = 0) {
       const decisions = lines(merged).map(m => ({ id: m.id, severity: voices ? 'INFORMATIONAL' : 'CRITICAL', reason: 'size check' }));
       expect(decisions.length).toBe(voices ? 2 : blockers);
       fs.writeFileSync(judged, decisions.map(d => JSON.stringify(d) + '\n').join(''));
-      if (voices) notes.push(...decisions.map(d => ({ ...d, ledger_id: `p1-voices/${d.id}`, action: 'noted' })));
+      if (voices) notes.push(...decisions.map(d => ({ ...d, ledger_id: `${voicesFolder}/${d.id}`, action: 'noted' })));
     }
     cli('judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
     expect(cli('verify', '--ledger', ledger, ...(voices ? ['--outside-voice-out', path.join(run, 'voice.json')] : []))).toContain('VERIFY: clean');
   }
-  ok('review-log', '--finish', f.start(), ...(blockers ? [] : ['--findings', f.judged]), JSON.stringify(pass));
-  ok('review-log', '--finish', ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, skill: 'adversarial-review', review_scope: undefined, findings: notes }));
+  ok('review-log', '--finish', f.start(), ...(blockers ? [] : ['--findings', path.join(run, folder, 'judged.jsonl')]), JSON.stringify({ ...pass, ...logged }));
+  ok('review-log', '--finish', ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, ...logged, skill: 'adversarial-review', review_scope: undefined, findings: notes }));
 }
 
 function pipeline(f: Fixture) {
@@ -302,6 +302,92 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     fs.writeFileSync(p.body, placeRunEntry(renderReceiptBlock(original), { head: priorHead, run: 'prior', review_loop: unrecLoop }));
     p.verify('REVIEW_UNRECORDED_BLOCKERS');
   }, 180_000);
+
+  test('a wrong or missing round number changes nothing: the receipt is written and the change lands', () => {
+    for (const [folder, logged] of [['p2', { pass: 1 }], ['p1', { pass: 3 }], ['p4', { pass: 2 }]] as const) {
+      const f = fixture();
+      dispatch(f, 0, folder, logged);
+      const before = fs.readFileSync(f.log, 'utf8');
+      const p = pipeline({ ...f, ledger: path.join(f.run, folder, 'review-ledger.jsonl') });
+      const read = f.summarize();
+      expect(read.status, `${folder}: ${read.err}`).toBe(0);
+      expect(json(f.summary)).toMatchObject({ passes: 1, noted: 2, review_complete: true });
+      expect(read.err).not.toMatch(/REVIEW_ROWS_MISSING|REVIEW_SCOPE_UNBOUND/);
+      const issued = p.issue();
+      expect(issued.status, issued.err).toBe(0);
+      p.verify();
+      expect(fs.readFileSync(f.log, 'utf8')).toBe(before);
+      const receipt = extractReceipt(p.text()).receipt!;
+      for (const count of [undefined, 0, 7]) {
+        fs.writeFileSync(p.body, renderReceiptBlock({ ...receipt, review_loop: { ...receipt.review_loop!, passes: count as number } }));
+        p.verify();
+      }
+    }
+    const missing = fixture();
+    dispatch(missing, 0, 'p2');
+    missing.changeRow({ pass: undefined });
+    const p = pipeline({ ...missing, ledger: path.join(missing.run, 'p2', 'review-ledger.jsonl') });
+    expect(missing.summarize().status).toBe(0);
+    expect(p.issue().status).toBe(0);
+    p.verify();
+  }, 240_000);
+
+  test('with a wrong round number, a review of other code, a changed answer and an unlogged round are still refused', () => {
+    const f = fixture();
+    dispatch(f, 0, 'p2', { pass: 1 });
+    const p = pipeline({ ...f, ledger: path.join(f.run, 'p2', 'review-ledger.jsonl') });
+    expect(f.summarize().status).toBe(0);
+    const saved = lines(f.log)[1], log = fs.readFileSync(f.log, 'utf8');
+    const refused = () => {
+      const r = f.summarize();
+      expect(r.status, r.out).toBe(3);
+      expect(p.issue().status).toBe(3);
+    };
+    f.changeRow({ review_binding: { ...saved.review_binding, start_wtree: 'c'.repeat(40) } });
+    refused();
+    fs.writeFileSync(f.log, log);
+    const answer = path.join(f.run, 'p2', 'review-ledger.jsonl'), events = fs.readFileSync(answer, 'utf8');
+    fs.writeFileSync(answer, events.replaceAll(f.tree, 'd'.repeat(40)));
+    refused();
+    fs.writeFileSync(answer, events);
+    fs.cpSync(path.join(f.run, 'p2'), path.join(f.run, 'p3'), { recursive: true });
+    refused();
+    fs.rmSync(path.join(f.run, 'p3'), { recursive: true });
+    expect(f.summarize().status).toBe(0);
+  }, 240_000);
+
+  test('an outside voice saved under a number no other reader has does not hide a changed red-team answer', () => {
+    for (const [folder, voices] of [['p1', 'p2-voices'], ['p2', 'p1-voices']] as const) {
+      const f = fixture();
+      dispatch(f, 0, folder, {}, voices);
+      const p = pipeline({ ...f, ledger: path.join(f.run, folder, 'review-ledger.jsonl') });
+      for (const answer of [path.join(folder, 'red-team.md'), path.join(voices, 'outside-voice.md')]) {
+        const file = path.join(f.run, answer), saved = fs.readFileSync(file, 'utf8');
+        fs.writeFileSync(file, saved.replace(/\n/, '\nedited\n'));
+        const read = f.summarize();
+        expect(p.issue().status, `${folder} ${voices} ${answer}: ${read.err}`).toBe(3);
+        fs.writeFileSync(file, saved);
+      }
+      expect(f.summarize().status).toBe(0);
+      expect(p.issue().status).toBe(0);
+    }
+  }, 240_000);
+
+  for (const [earlier, folder, voices] of [['p2-voices', 'p3', 'p3-voices'], ['p2-voices', 'p2', 'p3-voices'], ['p2-voices', 'p2', 'p1-voices']] as const) {
+    test(`an earlier outside voice saved in ${earlier} does not refuse the next round in ${folder} with its voice in ${voices}`, () => {
+      const f = fixture();
+      dispatch(f, 0, 'p1', {}, earlier);
+      fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
+      f.repo.git('commit', '-qam', 'fix');
+      f.repo.git('push', '-q', 'origin', branch);
+      dispatch({ ...f, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') }, 0, folder, { pass: Number(folder.slice(1)) }, voices);
+      const read = f.summarize();
+      expect(read.status, read.err).toBe(0);
+      const answer = path.join(f.run, voices, 'outside-voice.md'), saved = fs.readFileSync(answer, 'utf8');
+      fs.writeFileSync(answer, saved.replace(/\n/, '\nedited\n'));
+      expect(f.summarize().status).toBe(3);
+    }, 240_000);
+  }
 
   test('four omitted judged blockers stop both post-review release commands and receipt write despite a completed voice', () => {
     const f = fixture();
@@ -531,15 +617,40 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       });
     }, 240_000);
 
-    test('a receipt that only counts more reviews than are on record is replaced after one full review of the commit', () => {
+    test('a receipt that only counts reviews is replaced once this machine has one full review of the commit, whatever the count', () => {
       const f = fixture();
-      const p = writtenBlind(f, 5);
+      const p = writtenBlind(f, 9);
       const refused = rewrite(f, p);
       expect(refused.status, refused.out).toBe(3);
-      expect(refused.err).toContain('counts 5 review passes and this machine has 1 on record');
+      expect(refused.err).toContain('this machine has no finished one of that code on record');
+      const worker = path.join(f.work, 'worker.ts'), committed = fs.readFileSync(worker, 'utf8');
+      fs.writeFileSync(worker, 'export const size = 7;\n');
+      log('review', clean)(f);
+      fs.writeFileSync(worker, committed);
+      expect(rewrite(f, p).err).toContain('this machine has no finished one of that code on record');
       dispatch(f);
+      const counted = p.text();
       expect(rewrite(f, p).status).toBe(0);
       p.verify();
+      const unread = (at: Fixture, body = counted) => {
+        const after = pipeline(at);
+        fs.writeFileSync(after.body, body);
+        const r = rewrite(at, after);
+        expect(r.status, r.out).toBe(3);
+        expect(r.err).toContain('this machine has no finished one of that code on record');
+      };
+      f.repo.git('checkout', '-qb', 'stack', 'main');
+      const stacked = moved(f, 'stacked.ts');
+      f.repo.git('push', '-q', 'origin', 'stack');
+      f.repo.git('checkout', '-q', branch);
+      f.repo.git('merge', '-q', '--no-edit', 'stack');
+      f.repo.git('push', '-q', 'origin', branch);
+      const at = () => ({ ...stacked, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') });
+      unread(at(), renderReceiptBlock({ ...extractReceipt(counted).receipt!, base: 'stack' }));
+      log('review', { ...pass, status: 'issues_found', completed: false, converged: false, issues_found: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }] })(at());
+      f.repo.git('commit', '-q', '--allow-empty', '-m', 'same code');
+      f.repo.git('push', '-q', 'origin', branch);
+      unread(at());
     }, 180_000);
 
     test('a docs-only change with no reviews lands on a machine with no log, and its receipt says none ran', () => {
@@ -640,7 +751,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         receipt({ reviews: ['0123456789abcdef'] });
         refused('the review records for this pull request are not all on this machine');
         receipt({ review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
-        refused("the pull request's receipt counts 1 review pass");
+        refused("the pull request's receipt shows a review and this machine has no finished one of that code on record");
         fresh();
         expect(rewrite(f, p, ...undo).status).toBe(0);
       });
@@ -836,7 +947,6 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const summary = readBranchRoundSummary(f.work, env(f), { base: 'main' })!;
       expect(summary.unresolved_blockers).toEqual(['worker.ts:1:logic']);
       expect(summary.evidence.valid).toBe(false);
-      expect(next(f)).toStartWith('NEXT: stop');
       const body = p.text();
       const again = p.issue();
       expect(again.status, again.out + again.err).toBe(3);
@@ -2069,6 +2179,25 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       { dirName: 'p3', events: [...rs('red-team', 's3', T3), cleanOut('red-team', T3)] },
     ], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
 
+    // A voice saved under another round's number answers for the round that read its code: a later answer clears an earlier refusal, never the other way round.
+    const timed = (at: string, events: Record<string, unknown>[]) => events.map(e => ({ ...e, at: `2026-12-17T${at}:00Z` }));
+    const refused = (sha: string, tree: string) => [...rs('outside-voice', sha, tree), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(tree), reported_tree: full(tree), tree_ok: true, ids: [] }];
+    const answered = (sha: string, tree: string) => [...rs('outside-voice', sha, tree), cleanOut('outside-voice', tree)];
+    const p3Red = { dirName: 'p3', events: [...rs('red-team', 's3', T3), cleanOut('red-team', T3)] };
+    expect(evalMulti([{ dirName: 'p1-voices', events: timed('10:10', refused('s2', T2)) }, { dirName: 'p2-voices', events: timed('10:01', answered('s1', T1)) }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evalMulti([{ dirName: 'p1-voices', events: timed('10:10', answered('s2', T2)) }, { dirName: 'p2-voices', events: timed('10:01', refused('s1', T1)) }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
+    expect(evalMulti([{ dirName: 'p1-voices', events: timed('10:10', answered('s2', T2)) }, { dirName: 'p2-voices', events: timed('10:01', [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }]) }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
+
+    const rerun = (first: string, second: string, dirName = 'p1-voices') => evalMulti([{ dirName, events: timed(first, refused('s1', T1)) }, { dirName: 'p2-voices', events: timed(second, answered('s2', T1)) }], [makeRow(1, T1)], T1);
+    expect(rerun('10:01', '10:05'), 'a later answer about the same code, saved under a number no round has').toEqual({ mode: 'strict' });
+    expect(rerun('10:01', '10:05', 'p1')).toEqual({ mode: 'strict' });
+    expect(rerun('10:05', '10:01')).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    const T4 = '4'.repeat(40);
+    const p4 = (first: string) => evalMulti([{ dirName: 'p4-voices', events: timed(first, answered('s1', T1)) }, { dirName: 'p2-voices', events: timed('10:10', refused('s2', T2)) }, { dirName: 'p4', events: [...rs('red-team', 's4', T4), cleanOut('red-team', T4)] }],
+      [makeRow(1, T1), makeRow(2, T2), makeRow(3, T1), makeRow(4, T4)], T4);
+    expect(p4('10:01'), 'an answer older than the refusal, although the code went back to what it read').toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(p4('10:15')).toEqual({ mode: 'strict' });
+
     // 5. Cross-pass slice guard: partial sliced p2 (even matching #2/2 without #1/2!), huge denominator, and malformed slices ALL fail closed; complete #1/2 + #2/2 clears.
     expect(evalMulti([
       { dirName: 'p1-voices', events: [...rs('outside-voice#2/2', 's1', T1), { event: 'output', reader: 'outside-voice#2/2', review: false, unavailable: 'timeout', ids: [] }] },
@@ -2869,29 +2998,12 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
           { id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: h1, tree: t1, wtree: t1, started_at: tRaise, completed_at: tRaise, status: 'issues_found', blocking_open: [fp], evidence_paths: [log] },
           { id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: h2, tree: t2, wtree: t2, started_at: tClean, completed_at: tClean, status: 'clean', blocking_open: [], evidence_paths: [log] },
         ],
-        stops: [{ at: new Date(Date.now() + 5_000).toISOString(), source: 'cap-refusal', head: h3, tree: t3, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [log] }],
+        stops: [{ at: new Date(Date.now() + 5_000).toISOString(), source: 'cap-refusal', head: h3, tree: t3, rounds: 2, cap: 2, reason: 'REVIEW_STOPPED', unresolved_blockers: [], evidence_paths: [log] }],
       }, null, 2) + '\n');
       const scopeOut = runBin(repo, 'gstack-review-scope', ['summary', '--json', '--base', 'main', '--since', since, '--no-ledger'], { GSTACK_STATE_ROOT: repo.home, GSTACK_HOME: repo.home });
       expect(scopeOut.err).toContain('REVIEW_ELIGIBILITY:');
       expect(scopeOut.err).not.toContain('REVIEW_CAP_STOP:');
       expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
-
-      // Empty-open unruled cap-refusal on an unruled commit still blocks.
-      fs.writeFileSync(path.join(work, 'unruled.ts'), 'export const unruled = 1;\n');
-      git('add', 'unruled.ts');
-      git('commit', '-qm', 'unruled commit past cap');
-      const h4 = git('rev-parse', 'HEAD');
-      const t4 = git('rev-parse', 'HEAD^{tree}');
-      fs.writeFileSync(ledgerPath, JSON.stringify({
-        v: 1, branch: 'sec-clear-elig', slug, updated_at: new Date().toISOString(), rounds: [
-          { id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: h1, tree: t1, wtree: t1, started_at: tRaise, completed_at: tRaise, status: 'issues_found', blocking_open: [fp], evidence_paths: [log] },
-          { id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: h2, tree: t2, wtree: t2, started_at: tClean, completed_at: tClean, status: 'clean', blocking_open: [], evidence_paths: [log] },
-        ],
-        stops: [{ at: new Date(Date.now() + 10_000).toISOString(), source: 'cap-refusal', head: h4, tree: t4, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [] }],
-      }, null, 2) + '\n');
-      const emptyOpenCapRes = checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger']);
-      expect(emptyOpenCapRes).toBeDefined();
-      expect(emptyOpenCapRes).toContain('REVIEW_UNRECORDED_BLOCKERS');
     } finally {
       if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
       if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevState;

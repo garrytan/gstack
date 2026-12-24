@@ -87,10 +87,11 @@ export function sharedRuntimeRoot(extraSymlinks: string[] = []): HostConfig['run
     globalSymlinks: ['bin', 'lib', 'browse/dist', 'browse/bin', 'design/dist', 'design/assets', 'make-pdf/dist', 'freeze/bin', 'careful/bin',
       'review/specialists', 'design-html/vendor', 'extension', 'gstack-upgrade', 'ETHOS.md', 'VERSION', 'BROWSER.md', '.source-path', ...extraSymlinks],
     globalFiles: {
-      'review': ['checklist.md', 'design-checklist.md', 'greptile-triage.md', 'TODOS-format.md'],
+      'review': ['greptile-triage.md', 'TODOS-format.md'],
       'scripts': ['jargon-list.json', 'question-registry.ts'],
       'docs': ['askuserquestion-split.md', 'askuserquestion-cjk.md', 'test-value-bar.md'],
       'plan-devex-review': ['dx-hall-of-fame.md'],
+      'autoplan': ['DRIVER.md'],
       'office-hours': ['SKILL.md'],
       'plan-design-review': ['SKILL.md'],
       'document-release': ['SKILL.md'],

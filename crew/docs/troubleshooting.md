@@ -164,13 +164,12 @@ but the text still says it is not ready.
 ### `gstack-owner-brief render --captain: ... (CAPTAIN_BRIEF_WILL_REOPEN)`
 
 **Meaning.** The gate is still pending, and taking its recommendations reopens review
-phases that have a round left under `max_rounds` (`GATE_WILL_REOPEN_REVIEW: yes` under
-`GATE:`). If you relay it now, the owner answers, the next round runs, and any new High or
+phases that can still run a round (`GATE_WILL_REOPEN_REVIEW: yes` under `GATE:`). If you relay it now, the owner answers, the next round runs, and any new High or
 Critical finding asks the owner a second time. Exit 1, and the brief is not printed or written.
 
 **Fix.** Fold the fixes that need no owner into draft 2 and run
 `gstack-autoplan revise --out <dir> --plan <draft 2>` while the gate is pending, loop `next`
-through the reopened phases, then relay the new gate: at the round cap it renders cleanly.
+through the reopened phases, then relay the new gate: once its recommendations reopen nothing, it renders cleanly.
 Pass `--allow-reopen` only when the gate holds a real product fork that would make the next
 round throwaway work, or when there is nothing to fold (every recommended change needs the
 owner, or the revise prints `reopened=none`); the warning still prints. The gate's Capy
@@ -556,16 +555,6 @@ hash) in `artifacts`.
 **Fix.** Finish the phase. A missing voice is missing coverage; the validator
 never fills it in as N/A.
 
-<a id="artifact-guard-line-missing"></a>
-### `ARTIFACT_GUARD_LINE_MISSING`
-
-**Meaning.** The run says `session_kind: unattended`, but its
-`review-record.md` does not carry the `GUARD_NOT_INSTALLED` line, so the
-record does not state that publication order was unverified.
-
-**Fix.** Start the run through `gstack-skill-start` (it prints the line) and
-keep the line in the review record.
-
 <a id="artifact-not-autoplan-run"></a>
 ### `ARTIFACT_NOT_AUTOPLAN_RUN`
 
@@ -597,36 +586,6 @@ revision at the same revision, or holds a journal the live one no longer begins 
 checkpoint (`gstack-autoplan resume --out <new dir> --from <checkpoint>`) or
 rerun it with gstack-autoplan; never edit `run.json` or `attempts.jsonl` by
 hand.
-
-<a id="guard-not-installed"></a>
-### `autoplan guard: not enforced by this host; publication order is unverified (GUARD_NOT_INSTALLED)`
-
-**Meaning.** The autoplan publication hook only executes inside Claude Code.
-On every other host (Capy, Codex and the other env-var hosts), or when the
-installed `autoplan/SKILL.md` does not declare the hook, it never runs, so
-phase publication order rests on the snapshot hashes recorded per phase
-rather than on the guard.
-
-**Fix.** Nothing on this host. The line is printed once per run and belongs
-in the review record; `gstack-artifact validate` requires it (or
-`GUARD_ENFORCED`) for an unattended run. On Claude Code a *missing* hook file
-still denies every guarded call (a broken install must not pass as an absent one).
-
-<a id="guard-enforced"></a>
-### `autoplan guard: enforced by Claude Code's /autoplan hook ... (GUARD_ENFORCED)`
-
-**Meaning.** `gstack-skill-start` runs inside Claude Code (`CLAUDECODE` is set
-and no other host is active) and the installed `autoplan/SKILL.md` declares
-the publication hook. Claude Code runs that hook whenever `/autoplan` was
-started as a skill (the slash command or the Skill tool), in an unattended
-session too: a phase-entry Read or reviewer dispatch is denied until the
-previous phase's report is published. A session that only reads SKILL.md
-with the Read tool does not register skill hooks.
-
-**Fix.** Nothing to change. Publish each phase report as visible message text
-(not reasoning) in a message whose only tool call is
-`true autoplan-published <phase>`; the denial codes are in
-[autoplan-guard-troubleshooting.md](../../docs/autoplan-guard-troubleshooting.md).
 
 <a id="review-status-mismatch"></a>
 ### `review-log: status mismatch ... (REVIEW_STATUS_MISMATCH)`
@@ -1175,7 +1134,7 @@ removing files under a pattern, pass that run's `--docs-post <audit-id>-post.jso
 ([ship-policy.md](../../docs/ship-policy.md#review-exclude-paths), GST-1429). When the run audited twice (a re-audit after a base merge),
 pass the last audit's pair; its post snapshot must carry the earlier audit (`--carry <earlier -post.json>`, GST-1616), or the
 earlier audit's files stay in the selection and write refuses as before. An earlier audit that stopped before its post snapshot
-is carried with `--carry-stopped <its Prepare snapshot>` instead: at the same HEAD its edits are what changed between the two Prepare snapshots, and across clean first-parent base merges whose branch diff and patch-id are unchanged it records empty prior edits so attempt-2 recovery binds cleanly (#5358), while non-ancestor or rebased heads, extra branch commits, conflicted or edited merges, dirty Prepare working trees, or base changes affecting the branch diff still fail closed. The last audit may have edited nothing: write still binds
+is carried with `--carry-stopped <its Prepare snapshot>` instead: at the same HEAD its edits are what changed between the two Prepare snapshots, and across clean first-parent base merges whose branch diff and patch-id are unchanged it records empty prior edits so the re-audit binds cleanly (#5358), while non-ancestor or rebased heads, extra branch commits, conflicted or edited merges, dirty Prepare working trees, or base changes affecting the branch diff still fail closed. The last audit may have edited nothing: write still binds
 through the audits it carries, ignores docs files only the merged base changed, and accepts a base policy that gained a pattern
 in that merge (GST-3260).
 
@@ -2259,12 +2218,13 @@ minutes in the future. Old reads can miss a PR or issue the thread picked up sin
 <a id="archive-reads-unparsed"></a>
 ### `ARCHIVE_READS_UNPARSED`
 
-**Meaning.** A part of the reads (named in the line: `reads`, `read_at`, `thread` or
-`issues`) is missing, empty, truncated or holds something the check does not know: no
+**Meaning.** A part of the reads (named in the line: `reads`, `read_at`, `thread`,
+`issues` or `steps`) is missing, empty, truncated or holds something the check does not know: no
 `States:` header in the issue text, no `pull_requests` array, `pull_requests_total`
 larger than the list, an issue list with neither a row nor `No issues match.`, an
 unrecognized line or a state the header does not name. An empty
-read looks like "no work", so the check refuses instead of guessing.
+read looks like "no work", so the check refuses instead of guessing. A reads file with no
+`steps` list is refused the same way.
 
 **Fix.** Write the tool results raw, unedited. When the issue list has more pages, read
 them all first, then rerun. A truncated PR list has no fix: `tools.thread.get` lists at
@@ -2436,6 +2396,17 @@ does not override it.
 **Fix.** Regenerate the plan file at HEAD for the exact gate command (the
 repo's own producer), commit it, and rerun `gstack-eval-plan price-gate`.
 
+<a id="plan-disclosures-missing"></a>
+### `PLAN_DISCLOSURES_MISSING`
+
+**Meaning.** The approval step always shows the owner four things, so the plan needs a
+non-empty section for each: `### Alternatives`, `### Trade-offs`, `### What can't be undone`
+and `### What's still uncertain`. The error names the one that is missing. Nothing was written.
+
+**Fix.** Write the section in the plan, then run the same command again. "Nothing: <why>" is a
+valid answer for the last two
+([what reads the plan](../../docs/unattended.md#what-reads-the-plan)).
+
 <a id="plan-sections-invalid"></a>
 ### `PLAN_SECTIONS_INVALID`
 
@@ -2572,7 +2543,7 @@ directory, and this one already holds files.
 
 **Meaning.** An agent answered the gate (`--by agent:<id>`) without recording
 what the owner actually said, or answered a `uc` item (a user challenge, a
-reviewer's proposal, a day-one or cut question, or a round-cap approval, which
+reviewer's proposal, a day-one or cut question, or an approval at a typed round limit, which
 only the owner settles) in its own words
 (`--words-by agent:<id>`). Nothing was applied.
 
@@ -2732,20 +2703,21 @@ edit `.gstack/eval-models.json` in a reviewed PR.
 ### `EVAL_MODEL_OLD_GENERATION`
 
 **Meaning.** One of two rules refused a model. R116: a preregistration's arm,
-judge, reader or simulator, or a dry-run or pilot arm, is gpt-4o (any variant or
+judge, reader or simulator, a dry-run or pilot arm, or a `price-gate` call row, is gpt-4o (any variant or
 snapshot), a model `lib/pricing.ts` marks `superseded_by`, or an unpriced id
-whose family has rows there and whose generation is older than the family's
+whose family has rows there and that is older than the family's
 current rows; the
 `MODEL_GENERATION:` line names the model, its role and the replacement. Or the
 eval model rules declare `families` (newest first), and an arm uses an id that
 is not the first one in its family.
 
 **Fix.** Use the replacement the `MODEL_GENERATION:` or `EVAL_MODEL:` line names.
-A competitor system tested as its vendor ships it keeps its built-in model with a
-`vendor-default: <model> <system>` line in `## Models`; the results must name it.
-A dry run applies those lines, and a `frozen:` date before 2026-11-21, only when
-you pass the plan with `dry-run --prereg <file>`; the date counts only when the
-plan's `## Arms` names every dry-run arm. If the `families` order is wrong, fix it in a reviewed PR.
+A new run has no exception, a vendor's official judge or built-in model included.
+A study already preregistered keeps its models: a `frozen:` date before 2026-12-23
+keeps older point releases and `vendor-default: <model> <system>` lines, and one
+before 2026-11-21 keeps every model. Pass that plan with `dry-run --prereg <file>`
+(the date counts only when its `## Arms` names every dry-run arm) or `price-gate
+--prereg <file>` (it keeps the models the plan names). If the `families` order is wrong, fix it in a reviewed PR.
 
 <a id="eval-model-generation-unresolved"></a>
 ### `EVAL_MODEL_GENERATION_UNRESOLVED`
@@ -2847,7 +2819,7 @@ origin cannot be reached, from its local stable ref and release tags.
 ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
 branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
 findings on a ready PR, sealed output, the early secrets scan, the pre-push
-guards, a secret in the branch name, or an invalid
+guards, a secret in the branch name or a commit message, or an invalid
 `.gstack/plain-titles.json`. Nothing was
 pushed. [The push line](../../docs/unattended.md#push-line).
 
@@ -4397,7 +4369,7 @@ through land. See [gate dispositions](../../docs/ship-policy.md#gate-disposition
 fix-check because findings no owner had ruled on still held it open. Fix-checks
 and their grants were removed in GST-3562 part 4, so finish no longer prints this.
 
-**Fix.** While below the two-round cap, run /gstack-ship again on the current head (once two rounds are recorded, dispatch stops with `PR_ROUND_CAP` instead of starting a third pass). A blocker the review leaves
+**Fix.** Run /gstack-ship again on the current head. A blocker the review leaves
 open goes to the lane's Captain to park or close via the approval record: an
 ordinary (non-gate) blocker takes a ruled note with
 `gstack-approvals rule --finding <fingerprint> --head <commit> --reason '<why>'
@@ -4427,11 +4399,8 @@ also trigger `RECEIPT_BLOCKER_OPEN` on `gstack-ship-receipt write` and on
 Gate findings keep their own path (an `open` gate finding makes the
 PR a draft) and are not counted here.
 
-**Fix.** While below the two-round cap, fix the finding, commit, and run
-/gstack-ship again on the new head so its Step 9 row records it `fixed`. Once
-two rounds are already recorded, editing invalidates clean credit without
-resetting round counts and dispatch stops with `PR_ROUND_CAP`, so unresolved
-blockers must be dispositioned or parked. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note
+**Fix.** Fix the finding, commit, and run /gstack-ship again on the new head so its
+Step 9 row records it `fixed`. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note
 (`gstack-approvals rule`): relay the owner's cited approval with `--owner-ref`
 for a genuine blocker or anything outside delegated crew policy (enforced while
 a /gstack-ship run is open and expected even after it ends), or record under the
@@ -4450,7 +4419,7 @@ drop the finding, and never write the receipt by hand
 same flag) refused and wrote nothing: the review-loop exception was removed with
 fix-check grants in GST-3562 part 4.
 
-**Fix.** Drop the flag. An open finding at the round cap ships only as a Ruled
+**Fix.** Drop the flag. An open finding ships only as a Ruled
 note: the owner records it with `gstack-approvals rule`, and write lists it
 ([ship-policy.md](../../docs/ship-policy.md#ruled-notes)).
 
@@ -4594,7 +4563,7 @@ route (Step 1.4)`.
 read for its own content (a gate path, gate tags, agent prose or a secret line),
 and that edit changed the review selection. Write's docs-audit exception binds
 only docs the reviewers never read, so this change needs one reader first
-(GST-3532). It is not a review round, so the round cap doesn't stop it.
+(GST-3532). It is not a review round.
 
 **Fix.** Give one reader the packet the refusal names. Save its clean verdict
 outside the worktree as `{"head", "paths", "reviewer", "verdict": "clean",
@@ -4622,9 +4591,7 @@ When base context also moved next to reviewed hunks in other paths, their
 scoped-review sections join the same packet (GST-1561), the caps count the
 whole packet, and the packet names its `range_base`.
 
-**Fix.** Run /gstack-ship on HEAD: while below the two-round cap its review plan
-gives the head a full review, and once two rounds are recorded the branch
-dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition
+**Fix.** Run /gstack-ship on HEAD: its review plan gives the head a full review
 ([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)).
 The packet (`.git/gstack/recheck-<head12>.md`; `--dry-run` writes none) is
 advice for that run, never a substitute: in the replay behind this rule a
@@ -4632,30 +4599,27 @@ diff-only re-check caught none of 8 real faults that full rounds had caught
 (GST-2673). `carry --recheck` is refused. In /gstack-ship Step 1,
 `gstack-ship-preflight` sends this head to Steps 2-16.
 
-<a id="pr-round-cap"></a>
-### `PR_ROUND_CAP`
+<a id="review-stopped"></a>
+### `REVIEW_STOPPED`
 
-**Meaning.** The durable branch round ledger
-(`<state root>/projects/<slug>/review-rounds/<branchKey>.json`, where
-`branchKey(branch)` in `lib/approval-record.ts` is the sanitized branch name
-plus a 10-hex SHA-256 hash suffix, reconciled with `<branch>-reviews.jsonl`)
-and/or PR receipt history found that this branch already used its two review
-rounds (R51), counted across every head, pre-PR restart, fresh `--run` ID,
-`review_scope`, and `/gstack-ship` run. `gstack-review-plan`,
-`gstack-review-dispatch` (`pass`, `render`, `stage`, `resume`), and
-`lib/capy-review-pass.js` mechanically refuse any third automated full review
-round before dispatch and print `PR_ROUND_CAP`, `STOP_RECORD`, `PRIOR_ROUNDS`,
-exact-revision `REVIEW_EVIDENCE:` status, `PRESERVED_EVIDENCE`,
-`UNRESOLVED_BLOCKERS`, and `HUMAN_DISPOSITION_REQUIRED`. Related branch-cap
+**Meaning.** gstack refused to start a review on this branch and names why in the
+parentheses. Rounds have no limit: a count
+never causes it. The reasons are a spending or time limit the user set, an owner's
+hold or rejected approval, a recorded stop that names something other than a count,
+open blocking findings with no new commit since they were found, or code that has
+not changed since its last review. `gstack-review-plan`, `gstack-review-dispatch`
+(`pass`, `render`, `stage`, `resume`) and `lib/capy-review-pass.js` print it with
+`STOP_RECORD`, `PRIOR_ROUNDS`, exact-revision `REVIEW_EVIDENCE:` status,
+`PRESERVED_EVIDENCE`, `UNRESOLVED_BLOCKERS` and `HUMAN_DISPOSITION_REQUIRED`. Related
 signals: `AMBIGUOUS_REVIEW_START` / `UNCONSUMED_STARTS` (an unconsumed
 unmatched `.review-starts/<token>.json` token blocks new dispatches and
 unrelated manifests while allowing only the original matching pass manifest to
 resume; standalone read-only pass-1 `gstack-review-plan` on an unchanged tree
 at 0 rounds prints `ACTIVE_REVIEW_START`), `ROUND_RETRY` (at most one retry of
 an incomplete failed/cancelled pass on the exact same
-`HEAD`/`HEAD^{tree}`/`wtree` without consuming an extra round),
+`HEAD`/`HEAD^{tree}`/`wtree` without adding a round),
 `REVIEW_CAP_STOP` (stderr warning emitted by `gstack-review-scope summary`,
-which merges cap blockers into the summary and still exits 0; fail-closed
+which merges the stop's blockers into the summary and still exits 0; fail-closed
 refusal happens at `gstack-ship-receipt write` (`RECEIPT_BLOCKER_OPEN`) and
 `gstack-ship-receipt verify` (`RECEIPT_BLOCKER_OPEN` on legacy receipts without
 `run_manifest`; `RECEIPT_INVALID: review_loop: …` on manifest-bearing
@@ -4663,32 +4627,22 @@ receipts)), and `CAP_STOP` (`gstack-ship-queue ready` fail-closed
 stop returning `QUEUE_NOT_READY`). Before a PR exists, `/gstack-ship` Step 1 prints no `PR_REVIEW_*` lines on
 normal success with 0 prior rounds and no unconsumed starts; once recorded
 branch rounds or unconsumed starts exist (`pr=none branch=…`), it prints
-`PR_REVIEW_HISTORY:`, `PR_REVIEW_FLAGS:`, and `PR_REVIEW_ROUTE:` as `final`
-(1 round), `capped` (2+ rounds), or `blocked` (unconsumed unmatched starts),
+`PR_REVIEW_HISTORY:`, `PR_REVIEW_FLAGS:`, and `PR_REVIEW_ROUTE:` as `open` or `blocked` (unconsumed unmatched starts),
 and prints `PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)` only
 when reading the branch round ledger throws. Once a PR is open,
-`gstack-ship-receipt history` prints `first|final|read-only` (`reviewRoute()`
+`gstack-ship-receipt history` prints `first|repeat` (`reviewRoute()`
 in `lib/pr-review-history.ts`), falling back to the branch ledger if history
-fails (or `first (history unavailable: …)` when neither has recorded rounds),
-where `read-only` is a historical PR-body route label only, not permission for
-a third automated review pass (still refused at dispatch with `PR_ROUND_CAP`
-without exact-HEAD owner authorization).
+fails (or `first (history unavailable: …)` when neither has recorded rounds).
 
-**Fix.** Do not restart `/gstack-ship` with a fresh `--run` ID or edit files
-to bypass the cap: editing after review invalidates exact-revision clean credit
-without resetting round counts. Escalate to the lane's Captain or owner to
-decide whether to park, authorize one non-mutating read-only final verification
-review of the exact clean committed `HEAD`, or ship with explicit disposition.
-There are no round grants (GST-3562 part 4), so this never triggers an owner ask
-for another fix round
-([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)). When
-a clean committed `HEAD` qualifies for read-only verification and lacks only
-owner authorization, `HUMAN_DISPOSITION_REQUIRED` prints the exact command:
-`gstack-approvals add --ask "Authorize one read-only final verification review at <HEAD>" --scope "read_only_review <HEAD>" --words "<owner exact words>" --by "<owner>" --outcome approved`.
-That approval admits one non-mutating full review bound to that exact `HEAD`
-and clean working tree without resetting fix-round counts (no fix round follows
-it; dirty trees, wrong-HEAD approvals, `--by gstack`, same-head unruled
-blockers, and hard permanent stop locks still fail closed). An open non-gate blocking finding still needs a ruled note via
+**Fix.** Clear what the reason names, then run `/gstack-ship` again: fix the open
+finding and commit, raise the limit you set, or have the owner lift the hold. If it
+says no reason was saved with the stop (`STOP_WITHOUT_REASON`), this branch's record
+kept only that an old pull request was stopped. Once the owner agrees, check out the
+branch and run `gstack-review-continuity lift-stop --by <owner> --reason <why>`. It reads
+the branch's pull requests first and lifts nothing while one of them still holds the stop,
+while they can't be read, while a finding is open, or in a repository inside another one, which shares
+the outer one's record. A stop that has a reason stays. Never
+use a fresh `--run` ID to get past it. An open non-gate blocking finding still needs a ruled note via
 `gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never
 closed by `rule` and requires `gstack-approvals gate` with the owner's words,
 [gate dispositions](../../docs/ship-policy.md#gate-dispositions)): the Captain
@@ -4785,7 +4739,7 @@ The digest binds the abandon to the bytes you inspected.
 **Meaning.** An older gstack's `gstack-ship-receipt claim` found the round or
 fix-check grant already spent. `claim` and grants were removed in GST-3562 part 4.
 
-**Fix.** The lane's Captain decides the stop as [`PR_ROUND_CAP`](#pr-round-cap) says.
+**Fix.** The lane's Captain decides: ship with the open notes (a blocker only as a ruled note) or park.
 
 <a id="grant-unknown"></a>
 ### `GRANT_UNKNOWN`
@@ -4878,23 +4832,22 @@ used, but this is a malformed reply, not a blocked audit.
 
 **Fix.** When the line's only fault is its shape (keys, types or the section;
 the line is still one JSON object with the right audit id and a consistent
-status), the command prints `FORMAT_REPAIR:` instead of a retry note. That is
-not an attempt: send `gstack-docs-candidate repair-prompt <output> --audit-id <id>`
+status), the command prints `FORMAT_REPAIR:` instead of a retry note:
+send `gstack-docs-candidate repair-prompt <output> --audit-id <id>`
 to one fresh agent with no tools (never the audit child, which can still edit), save its one-line
 reply and run `result <reply> --audit-id <id> --out-dir <dir> --repair-of <output>`.
 The reply passes only if every value the first line gave correctly is
 unchanged, and each audit gets one repair. Text after a JSON line that carries
-the audit id (`text follows the JSON result line`) gets the same free re-ask for
+the audit id (`text follows the JSON result line`) gets the same re-ask for
 the whole line, but only when every such line is free of content problems (a
-content problem counts as an attempt). A blocked status and its blockers on any
+content problem needs a new audit). A blocked status and its blockers on any
 such line must survive the reply, which may add blockers; nothing else from the
 earlier line is kept or accepted. The same holds when the last line is a JSON
 result that drops an earlier blocked status or blocker for the audit (`the last
 JSON line drops the blocked result an earlier line gave for this audit`): it is
-never accepted, and its re-ask must stay blocked. Otherwise run Step 14.5's one
-remaining re-audit with the printed `RETRY_NOTE:` text appended to its prompt,
-word for word; it quotes the exact keys. With no attempt left, Step 14.5 stops
-and reports this code and the keys it names
+never accepted, and its re-ask must stay blocked. Otherwise audit again
+with the printed `RETRY_NOTE:` text appended to its prompt,
+word for word; it quotes the exact keys
 ([ship/sections/documentation.md](../../ship/sections/documentation.md)).
 
 <a id="docs-run-folder-missing"></a>
@@ -4904,12 +4857,10 @@ and reports this code and the keys it names
 snapshot, was given an `--out` path whose folder does not exist yet,
 usually because the /ship run folder (the invocation record's directory) was not
 created before the docs audit. It refused before reading the repository or
-writing anything, and no audit child was launched, so it spends none of the
-step's two attempts (GSKI-1 #13; before, it died with a raw `ENOENT` that lanes
-counted as a failed launch).
+writing anything, and no audit child was launched (GSKI-1 #13).
 
 **Fix.** Create the run folder, or correct the path, and rerun the same
-snapshot. Keep the attempt count where it was
+snapshot
 ([ship/sections/documentation.md](../../ship/sections/documentation.md)).
 
 ## Eval plans, lane ownership, evidence verification, the owner brief
@@ -4937,16 +4888,14 @@ frozen before 2026-11-22) and `agreement:` of
 0.6 or more, and with two or more arms `paired: yes`, `interval: 95%` and
 `mdd:`. A `frozen:` date before 2026-11-15 exempts both
 ([docs/TESTING_INTERNALS.md](../../docs/TESTING_INTERNALS.md#result-checks)). The
-eval-loop checks add `## Pilot`, `## Cost`, `## Interim look` (a counted run
-above $500), the judge's `per-arm:` and `effort:` lines, a regression-test bar
+eval-loop checks add `## Cost`, the judge's `per-arm:` and `effort:` lines, a regression-test bar
 for a "smaller change" arm and an `answers:` line under held-out exposure; a
 `frozen:` date before 2026-11-21 exempts them, and a `kind: quick look` plan
 is checked for its three lines and a cap of $100 or less instead
 ([docs/TESTING_INTERNALS.md](../../docs/TESTING_INTERNALS.md#eval-loop-checks)).
 
-**Fix.** Fill the named sections before any priced call. A plan that cannot
-name its stop rule or its held-out exposure is not preregistered; the pilot
-refuses to start without a passing check.
+**Fix.** To avoid publishing scores chosen after the fact, fill the named
+sections before collecting the results. Private experiments do not need a plan.
 
 <a id="prereg-no-gstack-arm"></a>
 ### `PREREG_NO_GSTACK_ARM`
@@ -5066,12 +5015,12 @@ rule is in [docs/TESTING_INTERNALS.md](../../docs/TESTING_INTERNALS.md#result-ch
 ### `EVAL_STAGE0_UNPROVEN`
 
 **Meaning.** `gstack-eval-plan prereg --check` (or `results --check`) read a
-counted run paid $500 or more whose `## Stage 0` section is missing or fails:
+plan whose `## Stage 0` smoke check is missing or fails:
 the smoke check cost $25 or more, the part under test was used without being
 told to on fewer than 50% of its tasks, the arm without the change already
 passed 75% or more, or the `run:` file is missing, unreadable or disagrees
-with the section. A plan frozen before the check's start date gets the same
-lines as `PREREG_WARN:` warnings instead.
+with the section. This is a warning on every plan. Include the `RESULTS_WARN:`
+line or JSON `warnings` entry in the published record.
 
 **Fix.** Run a smoke check under $25 before freezing the plan, write its
 result as JSON (`{"spent_usd", "activation_pct", "baseline_pct", "tasks"}`)
@@ -5112,8 +5061,8 @@ missing fixture path, and rerun `gstack-eval-plan selftest`.
 **Meaning.** `gstack-eval-plan aa-noise` failed because identical A/A arms
 showed a statistically significant difference (`p < alpha`, false win) or
 measured noise floor met or exceeded the pre-declared MDD (`underpowered`); or
-`prereg --check` read a $500+ plan frozen on or after 2026-12-09 whose
-`aa-noise:` receipt is missing or did not pass.
+`prereg --check` or `results --check` found a missing or failed `aa-noise:`
+receipt. Both plan checks warn rather than refuse, regardless of date or cost.
 
 **Fix.** Fix harness bias or non-stationarity when A/A produces a false win, or
 increase sample size / lower variance until `noise_floor < mdd` before
@@ -5160,8 +5109,8 @@ with `kind: quick look`). A quick look costs at most $100, takes a day and only
 opens or closes a question, so it publishes no number.
 
 **Fix.** Record the quick look's answer as an opened or closed question. To
-publish a number, write a counted-run preregistration (`prereg --init`), pilot
-each arm and run it. The rule is in
+publish a number, write a counted-run preregistration (`prereg --init`), try
+a few development cases and run the comparison. The rule is in
 [docs/TESTING_INTERNALS.md](../../docs/TESTING_INTERNALS.md#eval-loop-checks).
 
 <a id="eval-arm-duplicate"></a>
@@ -5680,7 +5629,7 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 <a id="prior-art-check-failed"></a>
 ### `PRIOR_ART_CHECK_FAILED`
 
-**Meaning.** A Deep-tier `/autoplan` run (`next` or `revise`) detected invalid Phase 0.25 prior-art verification or Q4 attribution rows inside `## Prior art & build-vs-reuse` (for example a search snippet or failed fetch claimed `verified_live`, an unmerged/draft PR cited as a spec, a wrong-branch or missing `default_branch` license check, an invalid Q4 `Origin`, missing `Unchanged (justified)`, or headline/table count mismatch). **Fix.** Update the flagged rows inside `## Prior art & build-vs-reuse` (placed inside `## Implementation plan`), run `gstack-autoplan prior-art check --plan <file>` until `status=ok`, and rerun `gstack-autoplan next` or `revise`.
+**Meaning.** `gstack-autoplan next` or `revise` refused a plan that needs deep research, before writing anything, because of invalid rows inside `## Prior art & build-vs-reuse` (for example a search snippet or failed fetch claimed `verified_live`, an unmerged/draft PR cited as a spec, a wrong-branch or missing `default_branch` license check, an invalid `Origin`, missing `Unchanged (justified)`, or headline/table count mismatch). **Fix.** Update the flagged rows inside `## Prior art & build-vs-reuse` (placed inside `## Implementation plan`), run `gstack-autoplan prior-art check --plan <file>` until `status=ok`, and rerun `gstack-autoplan next` or `revise`.
 
 <a id="autoplan-internal"></a>
 ### `AUTOPLAN_INTERNAL`
@@ -5690,4 +5639,4 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 <a id="stage-resume-stale-tree"></a>
 ### `STAGE_RESUME_STALE_TREE`
 
-**Meaning.** `HEAD^{tree}` changed or tracked working-tree edits exist since prior review stages were bound. Single-stage `gstack-review-dispatch resume` always requires the exact unchanged tree; `gstack-review-scope summary` and `gstack-ship-receipt write` carry cleanly bound stages forward only across proven `behavior=0` pure base merges (byte-identical PR diff), release stamps (including valid post-review `changelog_fragments` entries when `product_patch_id` matches and secret/mode checks pass), and/or Step 14.5 plain-docs-only updates via `lib/review-stage-carry.ts` and `lib/ship-receipt-depth.ts`, and fail closed on any other tree edit or dirty working tree. **Fix.** Commit or revert tracked working-tree changes and, while below the two-round branch cap, start a fresh review pass on the current committed tree (once two rounds are already recorded, dispatch stops with `PR_ROUND_CAP` for Captain/owner disposition).
+**Meaning.** `HEAD^{tree}` changed or tracked working-tree edits exist since prior review stages were bound. Single-stage `gstack-review-dispatch resume` always requires the exact unchanged tree; `gstack-review-scope summary` and `gstack-ship-receipt write` carry cleanly bound stages forward only across proven `behavior=0` pure base merges (byte-identical PR diff), release stamps (including valid post-review `changelog_fragments` entries when `product_patch_id` matches and secret/mode checks pass), and/or Step 14.5 plain-docs-only updates via `lib/review-stage-carry.ts` and `lib/ship-receipt-depth.ts`, and fail closed on any other tree edit or dirty working tree. **Fix.** Commit or revert tracked working-tree changes and start a fresh review pass on the current committed tree.

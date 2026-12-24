@@ -117,7 +117,7 @@ const PR_3758 = ['CHANGELOG.md', 'VERSION', 'agents-digest/gstack-AGENTS.md', 'c
 const PR_3829 = ['CHANGELOG.md', 'VERSION', 'agents-digest/gstack-AGENTS.md', 'docs/review-policy.md', 'lib/review-collect.ts', 'lib/review-depth.ts',
   'lib/review-risk.ts', 'lib/review-targeted.ts', 'package.json', 'test/fixtures/review-risk/gbrain-evals-289.json', 'test/helpers/free-fixtures-data.ts',
   'test/review-packets-removed.test.ts', 'test/review-risk-linear.test.ts', 'test/review-risk-routing.test.ts'];
-const LINE_3829 = "        const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });";
+const LINE_3829 = "        const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });";
 
 /** Every file of a pull request with a neutral one-line edit, package.json as a version bump, plus the given lines. */
 function prRepo(files: string[], lines: Record<string, string> = {}) {
@@ -220,12 +220,12 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(run.env.GSTACK_FREE_JOBS).toBe('1');
     expect(run.env.GSTACK_FREE_RETRY_FLAKY).toBe('1');
     const cmdLine = run.run.split('\n').find((line: string) => line.includes('scripts/test-free-shards.ts'));
-    expect(cmdLine).toBe('bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/windows-scoped-files.txt" --wall-timeout 900');
+    expect(cmdLine).toBe('bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/windows-scoped-files.txt" --wall-timeout 1500');
     const cliArgs = cmdLine.trim().split(/\s+/).slice(3).map((token: string) => token.replace(/^"|"$/g, ''));
     const parsed = parseCliOptions(cliArgs);
     expect(parsed.filesFrom).toBe('$RUNNER_TEMP/windows-scoped-files.txt');
     expect(parsed.wallTimeoutExplicit).toBe(true);
-    expect(parsed.wallTimeoutMs).toBe(900_000);
+    expect(parsed.wallTimeoutMs).toBe(1_500_000);
     const { safe } = curateWindowsSafe(collectFreeTestFiles(ROOT), ROOT);
     const exclusivePhases = safe.some(file => file in TREE_MUTATING) ? 1 : 0;
     expect(exclusivePhases).toBe(0);

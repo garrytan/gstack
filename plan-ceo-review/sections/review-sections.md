@@ -240,9 +240,7 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
   ~/.claude/skills/gstack/bin/gstack-brain-cache get recent-decisions --project "$SLUG" 2>/dev/null || printf '_(no recent-decisions digest available yet)_\n'
   printf '\n### %s\n\n' "user-profile"
   ~/.claude/skills/gstack/bin/gstack-brain-cache get user-profile  2>/dev/null || printf '_(no user-profile digest available yet)_\n'
-} > /tmp/.gstack-brain-context-$$.md 2>/dev/null
-[ -s /tmp/.gstack-brain-context-$$.md ] && cat /tmp/.gstack-brain-context-$$.md
-rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
+} 2>/dev/null
 ```
 
 **How to use this context:**
@@ -251,9 +249,6 @@ rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
 - If `recent-decisions` digest names a prior scope/architecture choice, flag if this plan contradicts.
 - If `user-profile` digest carries calibration pattern statements ("tends to over-engineer security"), surface them when relevant.
 - If a digest is `(no X digest available yet)`, treat that section as cold; ask the user.
-
-**Privacy:** Salience digest is filtered by allowlist (D9 default: `projects/`,
-`gstack/`, `concepts/` only). Personal/family/therapy content never leaks here.
 
 
 
@@ -664,9 +659,9 @@ The subagent should return:
 
 - **Unavailable:** If launch or review fails, times out, or cannot review both complete inputs, stop the loop. Say "Spec review unavailable — presenting unreviewed doc." Preserve the failure and all prior findings. Continue to Step 3 to record the unavailable outcome; a successful reviewer result is not required.
 - **PASS:** Stop the loop.
-- **Issues:** Stop after the third review, or when consecutive reviews repeat the same unresolved issues (the same requirements and problems). Otherwise use 0D for new or reopened choices, amend the working plan and CEO summary under the storage policy, Keep both consistent, and re-dispatch with both updated inputs and the same instructions.
+- **Issues:** Use 0D for new or reopened choices, amend the working plan and CEO summary under the storage policy, keep both consistent, and re-dispatch with both updated inputs and the same instructions, for as many rounds as it takes. If nothing changed since the last review, stop.
 
-Make at most three reviewer launches. A missing score alone does not require another review. At the cap, list the unresolved issues as numbered gaps and never re-review unchanged input: verify each listed fix against the amended plan text and report `issues verified: k of N` (applied edits, not a verdict), or report `N fixes unconfirmed` and add a `spec not re-verified` decision to 0H. DONE_WITH_CONCERNS names the missing points next to the score.
+A missing score alone does not require another review. Never re-review unchanged input: when you stop with issues open, list them as numbered gaps and add a `spec not re-verified` decision to 0H. DONE_WITH_CONCERNS names the missing points next to the score.
 
 **Step 3: Report and persist metrics**
 
@@ -883,7 +878,7 @@ Rules for this section:
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ### Section 3: Security & Threat Model
-Concrete harms only (e.g. public exposure, unauthorized sends, secret leaks, authz/injection/DoS, data loss/destructive actions, account risks) — no vague/"policy not yet confirmed" holds; authorized analysis of own/internal records on already-configured AI model endpoints is not public exposure (still flag opt-outs or product code sending end-user data to unauthorized third parties).
+Concrete harms only (e.g. public exposure, unauthorized sends, secret leaks, authz/injection/DoS, data loss/destructive actions, account risks) — no vague/"policy not yet confirmed" holds.
 Evaluate:
 * Attack surface (endpoints, params, files, jobs) and input validation (nil, empty, wrong type, oversized, unicode, HTML/script).
 * Authorization (user/role scoping, IDOR) and secrets/credentials (env vars only, rotatable).
@@ -1191,7 +1186,7 @@ cat "$_OUTSIDE_TMP/text" 2>/dev/null || tail -n 20 "$_OUTSIDE_TMP/events"
 
 cat "$_OUTSIDE_TMP/stderr" >&2 || { [ "$_OUTSIDE_EXIT" -ne 0 ] || _OUTSIDE_EXIT=1; }
 _OUTSIDE_RC=0
-bun --no-env-file --config=/dev/null "$HOME/.claude/skills/gstack/lib/outside-review-result.ts" --label 'Codex outside review' --exit "$_OUTSIDE_EXIT" --stderr "$_OUTSIDE_TMP/stderr" --events "$_OUTSIDE_TMP/events" review "$_OUTSIDE_TMP/text" || _OUTSIDE_RC=$?
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$HOME/.claude/skills/gstack/lib/outside-review-result.ts" --label 'Codex outside review' --exit "$_OUTSIDE_EXIT" --stderr "$_OUTSIDE_TMP/stderr" --events "$_OUTSIDE_TMP/events" review "$_OUTSIDE_TMP/text" || _OUTSIDE_RC=$?
 case "$_OUTSIDE_RC" in
   0|3) ;;
   4) echo 'OUTSIDE_STATUS: unverified provider=codex host=claude'; exit 4 ;;
@@ -1620,8 +1615,8 @@ omit them only when no such phase applies. **VERDICT** is always present:
 
 **Unresolved-decisions status (MANDATORY):** This is the report's final content,
 after VERDICT. Count this review's open items from its ledger. For prior reviews,
-sum `unresolved` over the latest fresh row per skill (the dashboard's seven-day
-window), excluding the current skill so it is not counted twice.
+sum `unresolved` over the latest row per skill, excluding the current skill so it
+is not counted twice.
 
 - If both counts are zero, end with the exact unbolded line `NO UNRESOLVED DECISIONS`.
 - Otherwise use the bold label `**UNRESOLVED DECISIONS:**` (not a new heading),
@@ -1680,8 +1675,8 @@ policy. If one fails, retain its diagnostic, show its actual unsaved fields and
 continue; do not claim that entry was recorded. Display the dashboard from saved
 history, clearly identifying this run as unlogged when its review-log write failed
 or was forbidden. This differs from 0H's required spec-metrics write.
-This payload omits the dashboard's optional `plan_sha256`: use age for freshness
-without claiming a content match when no hash was recorded.
+This payload omits the dashboard's optional `plan_sha256`: use the commit
+comparison for freshness without claiming a content match when no hash was recorded.
 
 Substitute these values from the Completion Summary before running the commands:
 - **TIMESTAMP**: current UTC ISO 8601 datetime
@@ -1712,8 +1707,8 @@ After completing the review, read the review log and config to display the dashb
 ```
 
 **1. Choose the records to display.** Use the latest record for each row below.
-Do not use a record older than 7 days to clear a row, and never substitute an older
-success for a newer failure. Ship metrics are not review records.
+A record never expires because of its age. Never substitute an older success for a
+newer failure. Ship metrics are not review records.
 
 | Row | Choose the latest of | Status suffix |
 |---|---|---|
@@ -1745,8 +1740,8 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   Show recorded cycles, completed/converged fields and missing source/phase
   coverage. Unknown coverage is not a pass.
 - **Plan records** (plan-ceo-review, plan-eng-review, plan-design-review and
-  codex-plan-review) use the 7-day window, not the working-tree fingerprint.
-  If `plan_sha256` is set, compare the plan file and report a mismatch.
+  codex-plan-review) use the plan and commit checks below, not the working-tree fingerprint.
+  If `plan_sha256` is set, compare the plan file; a mismatch makes the record stale.
   Compare the recorded commit with `---HEAD---`; if different, run
   `git rev-list --count STORED_COMMIT..HEAD` and report
   "Note: {skill} review from {date} may be stale — {N} commits since review".
@@ -1754,7 +1749,7 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   suggest a re-run. Omit notes when all reviews are current.
 
 **3. Choose the historical verdict.** CLEARED requires the selected Eng Review
-to be `clean`, within 7 days and fresh under step 2. Otherwise report NOT CLEARED
+to be `clean` and fresh under step 2. Otherwise report NOT CLEARED
 and its missing, stale or open-issue reason. If `skip_eng_review` is true, show
 "SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
 Eng Review is required by default; `gstack-config set skip_eng_review true` disables that requirement.

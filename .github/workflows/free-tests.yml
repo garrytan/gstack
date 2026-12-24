@@ -118,7 +118,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
       - id: find
         name: Find a green run of this exact tree that this run's pull request cannot control
         env:
@@ -143,7 +143,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
       - id: scope
         uses: ./.github/actions/docs-scope
       # GST-4288 (docs/pregate.md#macos-scope): the base branch's gstack-macos-scope, run on the same merge commit,
@@ -176,7 +176,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
       - name: Install frozen dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Configure git identity (docs reader tests init temp repos)
@@ -254,7 +254,7 @@ jobs:
           filter: blob:none
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
       - id: plan
         name: Inventory and balance the complete free suite
         # Warns in the job summary when more than 5 files are unseeded.
@@ -314,7 +314,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Build browser prerequisites
@@ -343,7 +343,7 @@ jobs:
           resolved="$(realpath "$tmp")"
           echo "temp root: $tmp -> $resolved"
           test "$resolved" != "${tmp%/}"
-          files=(test/gstack-design-detect.test.ts browse/test/chromium-profile-isolation.test.ts test/plan-count-file-permission.test.ts test/spec-quality-gate-secret-sink.test.ts test/gstack-memory-ingest.test.ts test/regression-issue3024-zsh-sourced-helpers.test.ts test/codex-probe-subcommands.test.ts browse/test/proxy-env-daemon.test.ts browse/test/proxy-direct-launch-args.test.ts test/regression-issue3680-ubicloud-bsd-userland.test.ts test/regression-issue4981-bsd-mv-publish.test.ts)
+          files=(test/gstack-design-detect.test.ts browse/test/chromium-profile-isolation.test.ts test/plan-count-file-permission.test.ts test/spec-quality-gate-secret-sink.test.ts test/gstack-memory-ingest.test.ts test/regression-issue3024-zsh-sourced-helpers.test.ts test/codex-probe-subcommands.test.ts browse/test/proxy-env-daemon.test.ts browse/test/proxy-direct-launch-args.test.ts test/regression-issue3680-ubicloud-bsd-userland.test.ts test/regression-issue4981-bsd-mv-publish.test.ts test/hook-json-string.test.ts)
           for file in "${files[@]}"; do test -f "$file"; done
           bun test --timeout=30000 "${files[@]}"
       - name: Exercise native agent ownership and linked settings
@@ -365,7 +365,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Typecheck product code (zero errors)
@@ -373,10 +373,10 @@ jobs:
       - name: Test-code type-debt ratchet
         run: bun run typecheck:test
 
-  # Capy machines install GSTACK_BUN_DEFAULT (bin/gstack-bun-version.sh) when
-  # no project pin decides, above the 1.4.2 minimum every other lane pins, so
-  # the quick tier also runs on it. Its pin equals GSTACK_BUN_DEFAULT;
-  # test/bun-version-drift.test.ts checks this job exists and agrees.
+  # Every lane pins GSTACK_BUN_DEFAULT (bin/gstack-bun-version.sh), the Bun the
+  # installer picks. This job also runs the launch and hook tests on the
+  # supported minimum, GSTACK_BUN_TESTED; test/bun-version-drift.test.ts checks
+  # both pins.
   quick-bun-default:
     needs: [reuse, docs-scope]
     if: ${{ !cancelled() && (needs.reuse.result != 'success' || needs.reuse.outputs.reused != 'true') && !(needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true') }}
@@ -574,6 +574,13 @@ jobs:
           path: ${{ runner.temp }}/flake-ledger.jsonl
           if-no-files-found: ignore
           retention-days: 90
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.2
+      - name: Run the launch and hook tests on the minimum Bun
+        run: |
+          printf '%s\n' test/bun-isolation-launch.test.ts test/hook-fast-paths.test.ts > "$RUNNER_TEMP/minimum-bun-files.txt"
+          bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/minimum-bun-files.txt"
 
   free-suite:
     name: free-suite (${{ matrix.shard }})
@@ -602,7 +609,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -971,7 +978,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.route.outputs.skip != 'true'
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: steps.route.outputs.skip != 'true'
         with:

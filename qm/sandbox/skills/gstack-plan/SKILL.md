@@ -30,6 +30,7 @@ Complete these checks before proposing scope changes. Do not write findings into
 - **What already solves each sub-problem?** Inspect helpers, libraries, callers, and boundaries; cite sources and caller requirements.
 - **What minimum changes achieve the goal?** Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work (keep ambition, real requirements, safety, tests, approvals). Prefer one source of truth instead of sync, model valid states instead of flag combinations, remove unnecessary dependency before retry logic, and record events instead of reconstructing history.
 - **Complexity check:** Count selected work, not evidence files: changed/proposed files and new classes/services once (label estimates; fewest moving parts). At 8+ files or 2+ new classes or services, propose a smaller arrangement and ask before changing scope.
+  Only when the product relies on an LLM at runtime, which you decide by reading the project: name any planned hand-written rules that guess meaning, intent, relevance or tone, and ask whether that model should judge instead. Code stays for what has one right answer, or is too fast or frequent for a model call. Otherwise, don't mention this.
 - **Distribution check:** Verify build/publish, OS/arch, and install channels for new artifacts; deferrals go in "NOT in scope".
 
 ## Review Sections (after scope is agreed)
@@ -41,7 +42,7 @@ abbreviate or skip a section, including strategy/spec/infra plans.
 Evaluate:
 * System/component boundaries, dependencies and coupling.
 * Data flow, bottlenecks, scaling and single points of failure.
-* Security: auth, data access, API boundaries, and concrete harms (public exposure, unauthorized external sends, secret leaks, destructive actions, account risk); never invent holds on vague caution or treat sending the user's own/internal records to configured AI model endpoints for analysis as public exposure (still flag product code exposing private data publicly, leaking secrets, or sending end-user data to unauthorized third parties).
+* Security: auth, data access, API boundaries, and concrete harms (public exposure, unauthorized external sends, secret leaks, destructive actions, account risk); never invent holds on vague caution. Text a user wrote or imported reaching a model they configured is how the product works: never a finding, a higher severity, or a reason to hold or block. Still report code that ignores their exclusions or off switches, uses a provider or budget they didn't set, leaks a password or key, or shows one person's data to another.
 * Key flows needing ASCII diagrams in plans/code.
 * One realistic production failure per new path/integration; does the plan handle it?
 * **Distribution architecture:** New artifacts' build, publish and update paths; included or deferred CI/CD.

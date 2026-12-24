@@ -135,7 +135,7 @@ describe('mergeDeveloperProfiles (#3763)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-merge-'));
     try {
       const file = (name: string, body: string) => { fs.writeFileSync(path.join(dir, name), body); return path.join(dir, name); };
-      const cli = (...args: string[]) => spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'lib/developer-profile-merge.ts'), ...args], { encoding: 'utf-8', timeout: 30_000 });
+      const cli = (...args: string[]) => spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(ROOT, 'lib/developer-profile-merge.ts'), ...args], { encoding: 'utf-8', timeout: 30_000 });
       const broken = file('broken', '<<<<<<< HEAD\n{}\n=======\n');
       const [ours, theirs] = [file('ours', JSON.stringify({ sessions: [row(1)] })), file('theirs', JSON.stringify({ sessions: [row(2)] }))];
       expect(days(JSON.parse(cli(broken, ours, theirs).stdout))).toEqual([1, 2]);

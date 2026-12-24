@@ -29,15 +29,19 @@ export function seedListedReview(work: string, extra: Record<string, string | un
 }
 
 /**
- * Run a fixture's command with that review on record: before one that reads a receipt, and again when `gstack-ship-receipt write` refuses
+ * Run a fixture's command with that review on record: before one that reads a receipt, or writes one that counts a review when none is logged, and again when `gstack-ship-receipt write` refuses
  * only because no finished review of the change is on record. Every other refusal is returned as is, and a repo with `reviewed: false` never gets it.
  */
 export function withRecordedReview<T extends { status: number | null; stderr?: string | null }>(repo: { env: Record<string, string | undefined>; reviewed?: boolean }, name: string, args: readonly string[], extraEnv: Record<string, string | undefined>, cwd: string, run: () => T): T {
   const bin = path.basename(name), seed = () => seedListedReview(cwd, { ...repo.env, ...extraEnv });
+  const logged = () => {
+    const env = { ...process.env, ...repo.env, ...extraEnv }, branch = (spawnSync('git', ['branch', '--show-current'], { cwd, encoding: 'utf8', env, timeout: 30_000 }).stdout ?? '').trim();
+    return Boolean(branch) && fs.existsSync(branchRoundsPath(cwd, env, branch).reviewLog);
+  };
   if (repo.reviewed === false) return run();
-  if (bin === 'gstack-ship-queue' || (bin === 'gstack-ship-receipt' && ['result', 'carry', 'verify'].includes(args[0]!))) seed();
+  if (bin === 'gstack-ship-queue' || (bin === 'gstack-ship-receipt' && (['result', 'carry', 'verify'].includes(args[0]!) || (args[0] === 'write' && args.some(a => /"passes":\s*[1-9]/.test(a)) && !logged())))) seed();
   const first = run();
-  if (bin !== 'gstack-ship-receipt' || args[0] !== 'write' || !/(?:no review of this change is on record|every review on record for this change is unfinished|this receipt says).*REVIEW_RECORDS_MISSING/.test(String(first.stderr ?? ''))) return first;
+  if (bin !== 'gstack-ship-receipt' || args[0] !== 'write' || !/(?:no review of this change is on record|every review on record for this change is unfinished).*REVIEW_RECORDS_MISSING/.test(String(first.stderr ?? ''))) return first;
   seed();
   return run();
 }

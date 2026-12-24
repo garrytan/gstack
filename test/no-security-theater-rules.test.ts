@@ -1,8 +1,7 @@
 /**
  * Regression guard: planning, autoplan, security specialist, and Captain plan-gate docs
- * ban invented restrictions without concrete named harm, clarify that sending private or
- * internal records to already-configured AI model endpoints is not public exposure, forbid
- * hidden restrictive (recommended) defaults without named harm, and keep real security gates intact.
+ * ban invented restrictions without concrete named harm, carry the one rule that a user's own
+ * text may reach the model they set up (USER_TEXT_RULE), forbid hidden restrictive (recommended) defaults without named harm, and keep real security gates intact.
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -11,6 +10,8 @@ import { dayOneItems } from '../lib/autoplan-gate-items';
 import { ownerIndex, redactOwnerWords } from '../lib/autoplan-owner-words';
 import { RESULT_FORMAT } from '../lib/autoplan-prompts';
 import { SHADOW_PROMPT_VERSION } from '../lib/autoplan-shadow';
+import { sectionTexts } from '../lib/review-brief';
+import { USER_TEXT_RULE } from '../lib/user-text-rule';
 import { parseReply, type GateList } from '../lib/gate-list';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
@@ -19,7 +20,7 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const flat = (s: string) => s.replace(/\s+/g, ' ');
 
-// Value: protects=rules 1-4 (concrete harm only, internal data to configured AI endpoints is not public exposure,
+// Value: protects=rules 1-4 (concrete harm only, a user's own text may reach the model they configured,
 // no hidden restrictive defaults, real security gates intact) survive template regeneration across all target docs;
 // fails_when=a template edit drops any rule or removes an existing security gate; seam=real generated files;
 // no_claim=live LLM compliance (covered by the security-specialist replay and live evals)
@@ -27,31 +28,16 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
   test('generated /autoplan files encode all four rules', () => {
     const driver = flat(read('autoplan/DRIVER.md'));
     const skill = flat(read('autoplan/SKILL.md'));
-    const unattended = flat(read('autoplan/sections/unattended.md'));
-    const ceoPhase = flat(read('autoplan/sections/ceo-phase.md'));
-    const engPhase = flat(read('autoplan/sections/eng-phase.md'));
     const shadow = flat(read('autoplan/shadow-decider.md'));
     const resultFmt = flat(RESULT_FORMAT('eng', 'abc', '/tmp/r.md'));
 
-    for (const [name, text] of [
-      ['autoplan/DRIVER.md', driver],
-      ['autoplan/SKILL.md', skill],
-    ] as const) {
-      expect(text, name).toMatch(/concrete named harm/i);
-      expect(text, name).toMatch(/configured AI (?:model )?endpoints/i);
-      expect(text, name).toMatch(/not public exposure/i);
-      expect(text, name).toMatch(/results?(?:\/| or )coverage/i);
-      expect(text, name).toMatch(/public commits\/posts/i);
-      expect(text, name).toMatch(/(?:credential\/?)?secret leaks?|credential leaks?/i);
-      expect(text, name).toMatch(/destructive(?:\/irreversible)? actions?/i);
-    }
-
-    expect(unattended).toMatch(/never invent restrictions without concrete named harm/i);
-    expect(unattended).toMatch(/narrowing option recommended without named harm/i);
-    expect(ceoPhase).toMatch(/internal (?:data|records) to configured AI endpoints (?:is|are) not public exposure/i);
-    expect(ceoPhase).toMatch(/cost on narrowing options/i);
-    expect(engPhase).toMatch(/authorized internal records on configured AI endpoints with no opt-out are not a breach/i);
-    expect(engPhase).toMatch(/never default narrowing options/i);
+    expect(driver).toMatch(/concrete named harm/i);
+    expect(driver).toContain(USER_TEXT_RULE);
+    expect(driver).toMatch(/results?(?:\/| or )coverage/i);
+    expect(driver).toMatch(/public commits\/posts/i);
+    expect(driver).toMatch(/(?:credential\/?)?secret leaks?|credential leaks?/i);
+    expect(driver).toMatch(/destructive(?:\/irreversible)? actions?/i);
+    expect(skill).toContain('Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.');
 
     expect(SHADOW_PROMPT_VERSION).toBe(2);
     expect(shadow).toMatch(/concrete named harm/i);
@@ -59,8 +45,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(shadow).toMatch(/public commits or posts/i);
 
     expect(resultFmt).toMatch(/concrete named harm/i);
-    expect(resultFmt).toMatch(/already-configured AI model endpoints/i);
-    expect(resultFmt).toMatch(/not public exposure/i);
+    expect(resultFmt).toContain(USER_TEXT_RULE);
   });
 
   test('generated /plan-ceo-review and /plan-eng-review files encode all four rules and keep real security checks', () => {
@@ -69,13 +54,15 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     const engSkill = flat(read('plan-eng-review/SKILL.md'));
     const engSections = flat(read('plan-eng-review/sections/review-sections.md'));
 
+    // /plan-eng-review keeps the rule in its section file: its SKILL.md is at the size limit.
+    expect(ceoSkill).toContain(USER_TEXT_RULE);
+    expect(engSections).toContain(USER_TEXT_RULE);
+
     for (const [name, text] of [
       ['plan-ceo-review/SKILL.md', ceoSkill],
       ['plan-eng-review/SKILL.md', engSkill],
     ] as const) {
       expect(text, name).toMatch(/concrete (?:named )?harm/i);
-      expect(text, name).toMatch(/(?:already-)?configured AI model endpoints/i);
-      expect(text, name).toMatch(/not public exposure/i);
       expect(text, name).toMatch(/coverage/i);
       expect(text, name).toMatch(/never (?:be )?default `\(recommended\)`/i);
       expect(text, name).toMatch(/public commits\/posts/i);
@@ -83,7 +70,6 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     }
 
     expect(ceoSections).toMatch(/No hidden restrictive defaults/i);
-    expect(ceoSections).toMatch(/already-configured AI model endpoints is not public exposure/i);
     expect(ceoSections).toMatch(/Attack surface/i);
     expect(ceoSections).toMatch(/input validation/i);
     expect(ceoSections).toMatch(/Authorization/i);
@@ -91,8 +77,6 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
 
     expect(engSections).toMatch(/narrows requested scope, drops data sources, or adds an unrequested restriction/i);
     expect(engSections).toMatch(/never mark it `\(recommended\)` unless a concrete named harm/i);
-    expect(engSections).toMatch(/configured AI model endpoints for analysis as public exposure/i);
-    expect(engSections).toMatch(/sending end-user data to unauthorized third parties/i);
     expect(engSections).toMatch(/auth, data access, API boundaries/i);
   });
 
@@ -113,35 +97,17 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(shipOut).not.toMatch(/No invented scope\/data\/compliance restrictions/i);
   });
 
-  test('review/specialists/security.md distinguishes concrete harms from internal AI-endpoint analysis while keeping all security categories', () => {
-    const sec = flat(read('review/specialists/security.md'));
-    expect(sec).toMatch(/Scope Boundary — Concrete Harm Only/i);
-    expect(sec).toMatch(/concrete named harm/i);
-    expect(sec).toMatch(/already-configured AI model endpoints/i);
-    expect(sec).toMatch(/not public exposure/i);
-    expect(sec).toMatch(/denial of service or availability loss/i);
-    expect(sec).toMatch(/explicit owner\/user opt-out or disable flag/i);
-    expect(sec).toMatch(/end-user personal data from product code to an unauthorized third party/i);
-    expect(sec).toMatch(/policy not yet confirmed/i);
-    for (const heading of [
-      '### Input Validation at Trust Boundaries',
-      '### Auth & Authorization Boundary Enforcement',
-      '### Input Validation & Interpolation Safety (beyond SQL)',
-      '### Cryptographic Misuse',
-      '### Secrets Exposure',
-      '### XSS via Escape Hatches',
-      '### Deserialization',
-    ]) {
-      expect(sec, heading).toContain(heading);
-    }
+  test('the red team and the outside voice are told a user\'s own text may reach the model they set up', () => {
+    const briefs = sectionTexts(ROOT);
+    expect(briefs.redTeam).toContain(USER_TEXT_RULE);
+    expect(briefs.outside).toContain(USER_TEXT_RULE);
   });
 
   test('capy/skill/gstack/captain.md enforces rules 1-4 and verbatim bulk-approval relay', () => {
     const cap = flat(read('capy/skill/gstack/captain.md'));
     expect(cap).toMatch(/Never invent scope, data, or compliance restrictions/i);
-    expect(cap).toMatch(/already-configured AI model endpoints is not public exposure/i);
+    expect(cap).toMatch(/Text a user wrote or imported reaching a model they configured is how the product works/i);
     expect(cap).toMatch(/must never be option 1 \(the default recommendation\) unless a concrete named harm/i);
-    expect(cap).toMatch(/public commits\/posts, unauthorized third-party sends, credential leaks, destructive actions/i);
     expect(cap).toMatch(/When relaying a bulk approval \(`"do it"`\) across agents, quote the owner's exact words and what they were shown rather than hardening recommended options into mandated standing rules/i);
   });
 
@@ -149,7 +115,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     const items = dayOneItems({
       firstVersion: false,
       app: false,
-      lean: true,
+      noRereview: true,
       words: { status: 'none', quotes: [] },
       dayOne: { status: 'none', rows: [] },
       cuts: [
@@ -189,7 +155,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     const quoteItems = dayOneItems({
       firstVersion: true,
       app: false,
-      lean: true,
+      noRereview: true,
       words: {
         status: 'ok',
         quotes: [
@@ -233,7 +199,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
       const [item] = dayOneItems({
         firstVersion: false,
         app: false,
-        lean: true,
+        noRereview: true,
         words: { status: 'none', quotes: [] },
         dayOne: { status: 'none', rows: [] },
         cuts: [`Asked for: feature x; leave out: ${vague}`],
@@ -254,7 +220,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
       const [item] = dayOneItems({
         firstVersion: false,
         app: false,
-        lean: true,
+        noRereview: true,
         words: { status: 'none', quotes: [] },
         dayOne: { status: 'none', rows: [] },
         cuts: [`Asked for: forward ticket attachments; leave out: ${concreteHarm}`],
@@ -270,7 +236,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     const [adversarialInput] = dayOneItems({
       firstVersion: false,
       app: false,
-      lean: true,
+      noRereview: true,
       words: { status: 'none', quotes: [] },
       dayOne: { status: 'none', rows: [] },
       cuts: [`Asked for: feature x; leave out: ${'governance hold for now '.repeat(40)}x`],
@@ -279,8 +245,5 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     });
     expect(performance.now() - startMs).toBeLessThan(200);
     expect(adversarialInput!.recommended).toBe('b');
-
-    const engPhase = read('autoplan/sections/eng-phase.md');
-    expect(engPhase).toMatch(/authorized analysis of internal records on configured AI endpoints unless breaking an explicit owner\/user opt-out/i);
   });
 });

@@ -214,7 +214,10 @@ When fixing failures or preparing `/gstack-ship`, follow this order:
    identity; preserve literal text in excerpts and record the consumed inputs.
 8. Finish review fixes, generation, release metadata, and build before final
    acceptance. Freeze the code, then run `bun run test` once at the end. During
-   repair, focused checks replace a full-suite run before every commit. If final
+   repair, focused checks replace a full-suite run before every commit. Before
+   every push, run `bun run test:before-push`; after a red run, wait for every
+   review and CI result you expect, fix them all, name the failed files to that
+   command, then push once (a data-loss or security fix may go at once). If final
    acceptance unexpectedly fails, retain the failure, diagnose it narrowly, and
    report the changed validation plan before another full run; never retry it
    blindly or claim a pass from an older revision.
@@ -229,6 +232,7 @@ bun install              # install dependencies
 bun run typecheck        # strict tsc over product code; must report zero errors
 bun run typecheck:test   # test-code type-debt ratchet (new diagnostics fail; --write-baseline locks in fixes)
 bun run test:quick       # fast measured free subset for edit feedback (not acceptance)
+bun run test:before-push # quick tests plus this branch's related tests, about 10 minutes; name failed files to run them first
 bun run test             # complete free suite via the strict shard runner (no API spend)
 bun run eval:bg:pr       # changed live probes + selected judges; dispatches CI when HEAD is clean and pushed, else runs locally
 bun run eval:bg:release  # fresh complete gate + periodic live coverage (same backend choice)
@@ -265,6 +269,7 @@ Support tiers (full: macOS, Linux; minimal: Windows, Gemini models) are in
 
 ## Key conventions
 
+- **No review may be limited by round count** (the maintainer's decision, December 23, 2026). Never add a maximum, a default, a score, a budget or an approval that stops a review because of how many rounds have run or how many findings they closed. A loop ends when nothing serious is open or the code hasn't changed since its last review.
 - SKILL.md files are **generated** from `.tmpl` templates. Edit the template, not the output.
 - Run `bun run gen:skill-docs --host codex` to regenerate Codex-specific output.
 - Browser steps in skills are `aside repl` scripts per `scripts/resolvers/aside.ts` (Aside first), each with a `$B` equivalent for the fallback engine — `$B <command>` is the browse binary and is a legitimate tool when the Aside probe does not print `READY`. Local HTML renders through `bin/gstack-render.ts`, which picks the same way.
@@ -277,4 +282,4 @@ Support tiers (full: macOS, Linux; minimal: Windows, Gemini models) are in
 - Every Codex run's verdict goes through `lib/outside-review-result.ts`; its reason codes live in `lib/gate-outcomes.ts`, each with a `docs/troubleshooting.md` anchor.
 - `test/module-size-ratchet.test.ts` keeps refactored owner modules at or under 800 lines (150 per function) and residual files from growing.
 - The `claude` CLI binary resolves via `lib/claude-bin.ts` (re-exported from `browse/src/claude-bin.ts` for browse internals; `Bun.which()` + `GSTACK_CLAUDE_BIN` override). Set `GSTACK_CLAUDE_BIN=wsl` plus `GSTACK_CLAUDE_BIN_ARGS='["claude"]'` to run Claude through WSL on Windows.
-- Every Bun gstack starts ignores the working directory's `.env` files and `bunfig.toml`: bun shebangs are `#!/usr/bin/env -S bun --no-env-file --config=/dev/null`, skill prose passes `bun --no-env-file --config=/dev/null`, shipped shell files define `GSTACK_BUN_CONFIG` with the line in `test/bun-entry-isolation.test.ts` (`NUL` when `OSTYPE` is `msys` or `cygwin` and `cygpath` is on `PATH`, where native Bun cannot open `/dev/null`, #3415) and pass `bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}"`, TypeScript spawns use `bunIsolationArgs()` from `lib/bun-isolation.ts`, and `bun build --compile` adds `--no-compile-autoload-dotenv --no-compile-autoload-bunfig`. `test/bun-entry-isolation.test.ts` enforces all four.
+- Every Bun gstack starts ignores the working directory's `.env` files and `bunfig.toml`: bun shebangs are `#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null`, skill prose passes `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null`, shipped shell files define `GSTACK_BUN_CONFIG` with the line in `test/bun-entry-isolation.test.ts` (`NUL` when `OSTYPE` is `msys` or `cygwin` and `cygpath` is on `PATH`, where native Bun cannot open `/dev/null`, #3415) and pass `bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}"`, TypeScript spawns use `bunIsolationArgs()` from `lib/bun-isolation.ts`, and `bun build --compile` adds `--no-compile-autoload-dotenv --no-compile-autoload-bunfig`. `test/bun-entry-isolation.test.ts` enforces all four.

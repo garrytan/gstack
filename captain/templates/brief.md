@@ -24,15 +24,15 @@ Context: after the install check, read the gstack skill's lane-card.md (the chec
    and follow autoplan/DRIVER.md "On Capy" (launch file sourced, GSTACK_AUTOPLAN_CHECKPOINT_DIR
    set, run dir under ~/.capy/work). Write the plan with its ## ELI5, ## Before → after,
    ## Why it matters, ## What caused this work, ## Big decisions and ## Implementation plan
-   sections (placing ## Prior art & build-vs-reuse inside ## Implementation plan when
-   gstack-autoplan classify --plan <plan.md> prints PRIOR_ART: required=yes — UI/DX-independent
-   for substantive features), then run
-   gstack-autoplan next --out <run dir> --plan <plan.md> <scope flags> sized to this brief
-   (a feature: --kind feature, the lean run with one reviewer over the plan and the draft code;
-   bug fixes --kind fix and small mechanical <=5-file no-risk refactors skip cleanly:
-   Plan: exempt: bug fix (R65)).
+   sections, and its alternatives, trade-offs, what can't be undone and what's still uncertain
+   (when gstack-autoplan classify --plan <plan.md> prints PRIOR_ART: required=yes, research
+   first and add ### Prior art & build-vs-reuse inside ## Implementation plan), then run
+   gstack-autoplan next --out <run dir> --plan <plan.md> --native-model <your model> <scope flags>
+   and answer what the one model that reads the plan raises (autoplan/DRIVER.md; a bug fix or a
+   small mechanical change needs no plan run: Plan: exempt: bug fix (R65)).
    At the gate send me the output of
-   gstack-owner-brief render --captain --out <run dir> whole, as a needs-you report.
+   gstack-owner-brief render --captain --out <run dir> as a needs-you report, each lettered
+   choice written out as an approval card (capy/skill/gstack/captain.md in the checkout).
    Build nothing yet.
 2. Build after the word. I bring the owner's exact words back. Answer them into the run
    (gstack-autoplan answer --out <run dir> --gate-rev <n> --reply <tokens> --rec-hash <h>

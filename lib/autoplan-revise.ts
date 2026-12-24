@@ -22,7 +22,6 @@
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { exportRun } from './autoplan-export';
 import { applyRenames, approve, closeDraftDirections, finishGate, planReopen } from './autoplan-gate';
@@ -30,15 +29,14 @@ import { carryLines, keepPlanFile, voidPendingCheck } from './autoplan-carry';
 import { atCap, OWNER_RECS_AT_CAP, ownerTookRecs, pendingDeltas, roundCap, roundOf, unreviewedLine, unreviewedRevisions } from './autoplan-budget';
 import { isGstackActor, OWNER_REF, OWNER_REF_SHAPE } from './ruled-notes';
 import { diffStat, earlierRows, lineDiff } from './autoplan-confirm';
+import { planPartSha, readDisclosures } from './autoplan-direct';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';
 import { sectionHeadings } from '../bin/gstack-autoplan-snapshot';
 import { normalizeRevision, reviewHash, scaffold } from './autoplan-plan-text';
 import { parseScopeTokens } from './autoplan-scope';
 import { PHASES, detectScope, extractHeading, phaseOrder, type Phase, type ScopeFlags } from './autoplan-prompts';
 import { escalateCrossfirePlan, isOffline } from './autoplan-crossfire';
-import { captureDraft } from './autoplan-lean';
-import { classifyPriorArtNeed, escalatePriorArtPlan, formatPriorArtLine } from './autoplan-prior-art';
-import { formatPriorArtCheckLines, inspectPlanPriorArt } from './autoplan-prior-art-cli';
+import { groundPlan } from './autoplan-prior-art-cli';
 import { hasUnansweredCoverageDegradation } from './autoplan-gate-crossfire';
 import { FILES, RunError, allPhaseRows, journal, now, pendingAmendments, readDecisions, readJournal, readState, seatsOf, voiceRows, writeState, type RunState } from './autoplan-state';
 import { outsideConsent } from './outside-consent';
@@ -48,27 +46,13 @@ export interface ReviseResult { state: RunState; reopened: Phase[]; lines: strin
 
 const amendmentLine = (state: RunState) => `AMENDMENTS: pending=${pendingAmendments(state).map(a => a.decision).join(',') || 'none'}`;
 
-function probeReviseDraft(state: RunState, cwd: string): { diffText?: string; changedFiles?: string[] } {
-  if (!state.lean) return {};
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-rev-draft-'));
+/** The research the revised plan needs, never less than before; a refusal leaves the run as it was. */
+function groundRevision(state: RunState, detected: RunState['scope'], text: string, staging: string): void {
+  if (!state.crossfire && !state.direct) return;
+  const scope = { ...detected, ui: detected.ui || state.scope.ui, dx: detected.dx || state.scope.dx };
   try {
-    const d = captureDraft(cwd, tmp, state.out, state.lean.base);
-    return d.sha256 ? { diffText: fs.readFileSync(path.join(tmp, 'draft.diff'), 'utf8'), changedFiles: d.files } : {};
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-}
-
-function revalidatePriorArtOnRevise(state: RunState, detected: RunState['scope'], text: string, staging: string, filesCount?: number): void {
-  if (!state.crossfire) return;
-  const revScope = { ...detected, ui: detected.ui || state.scope.ui, dx: detected.dx || state.scope.dx };
-  const revPriorArt = escalatePriorArtPlan(state.prior_art, classifyPriorArtNeed({ kind: state.lean?.kind, scope: revScope, crossfire: state.crossfire, planText: text, filesCount }));
-  const revPriorArtCheck = revPriorArt.required ? inspectPlanPriorArt(text, revPriorArt) : undefined;
-  if (revPriorArtCheck?.status === 'invalid' && revPriorArt.tier === 'deep') {
-    fs.rmSync(staging, { recursive: true, force: true });
-    throw new RunError('PRIOR_ART_CHECK_FAILED', `Phase 0.25 prior-art check failed (${revPriorArtCheck.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(revPriorArt), ...formatPriorArtCheckLines(revPriorArtCheck)] });
-  }
-  state.prior_art = revPriorArt;
-  if (revPriorArtCheck) state.prior_art_check = revPriorArtCheck;
-  else delete state.prior_art_check;
+    Object.assign(state, groundPlan({ planText: text, scope, crossfire: state.crossfire, kind: state.lean?.kind, existing: state.prior_art }));
+  } catch (e) { fs.rmSync(staging, { recursive: true, force: true }); throw e; }
 }
 
 /** Whether the run's first plan had no section headings, so init reviewed it whole: the restore point holds its exact bytes. */
@@ -195,9 +179,15 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   const { text, added: scaffoldedHeading } = revisionText(state, file);
   let newHash: string;
   try { newHash = reviewHash(text); } catch (e: any) { throw new RunError('PLAN_SECTIONS_INVALID', `${file}: ${e.message}`, 3); }
-  const oldHash = reviewHash(fs.readFileSync(state.active_plan, 'utf8'));
-  if (incorporates.length && newHash === oldHash) {
-    throw new RunError('PLAN_AMEND_PENDING', `the Implementation plan did not change (${oldHash.slice(0, 12)}); incorporating ${incorporates.join(', ')} needs the edit in ${file}`, 3);
+  const active = fs.readFileSync(state.active_plan, 'utf8');
+  const oldHash = reviewHash(active);
+  if (state.direct) readDisclosures(text, file);
+  // A direct run's change can sit in any section the reader saw, and the plan can already hold it: the author folded the fix in before the owner answered.
+  const read = state.phases.plan?.snapshot, harmRead = state.phases.harm?.snapshot_plan_sha256;
+  const edited = !state.direct ? newHash !== oldHash
+    : planPartSha(text) !== planPartSha(active) || (read ? read !== planPartSha(active) : !!harmRead && harmRead !== oldHash);
+  if (incorporates.length && !edited) {
+    throw new RunError('PLAN_AMEND_PENDING', `the ${state.direct ? 'plan' : 'Implementation plan'} did not change (${oldHash.slice(0, 12)}); incorporating ${incorporates.join(', ')} needs the edit in ${file}`, 3);
   }
   if (settle.length && newHash !== oldHash && !incorporates.length) throw new RunError('AMENDMENT_NOT_SETTLEABLE', `the revised plan changes the Implementation plan (${oldHash.slice(0, 12)} -> ${newHash.slice(0, 12)}) and incorporates nothing; incorporate ${settle.join(', ')} instead of settling`, 3);
   const evidence = settle.length ? settleEvidence(state, settle, newHash) : undefined;
@@ -210,28 +200,26 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
 
   const flags = (state.scope_flags ?? (state.scope.cli_flags ? parseScopeTokens(state.scope.cli_flags, 'run.json') : { ui: state.scope.source === 'flags' ? state.scope.ui : undefined, developerTool: state.scope.developer_tool, agentPrimary: state.scope.agent_primary })) as ScopeFlags;
   const detected = detectScope(path.join(staging, FILES.active), o.cwd, flags, file);
-  // A lean run keeps its one phase: scope the revision adds becomes a lens, never another reviewer.
-  const order = state.lean ? state.phase_order : PHASES.filter(p => state.phase_order.includes(p) || phaseOrder(detected).includes(p));
+  // No edit starts a second read on a direct run; an older lean run keeps its one phase.
+  const direct = !!state.direct;
+  const order: Phase[] = direct || state.lean ? state.phase_order : PHASES.filter(p => state.phase_order.includes(p) || phaseOrder(detected).includes(p));
   const added = order.filter(p => !state.phase_order.includes(p));
   const opened = state.phase_order.filter(p => state.phases[p]?.snapshot);
   const changed = opened.filter(p => state.phases[p]!.snapshot !== newHash);
-  let touched = state.phase_order.filter(p => changed.includes(p) || (p === 'eng' && opened.includes('eng') && changed.length > 0));
-  const revDraft = probeReviseDraft(state, o.cwd);
+  let touched = direct ? [] : state.phase_order.filter(p => changed.includes(p) || (p === 'eng' && opened.includes('eng') && changed.length > 0));
   let crossfireEscalated = false;
   if (state.crossfire) {
     const offline = isOffline(process.env);
     const consent = state.crossfire.disabled_reason === 'no_outside' || state.crossfire.mode === 'off' ? undefined : outsideConsent({ userInvoked: false });
     const consentDenied = consent && !consent.allowed ? (offline ? 'offline' : 'consent_missing') : undefined;
-    const esc = escalateCrossfirePlan(state.crossfire, { planText: text, diffText: revDraft.diffText, changedFiles: revDraft.changedFiles, outsideAllowed: state.crossfire.disabled_reason !== 'no_outside', offline, consentDeniedReason: consentDenied });
+    const esc = escalateCrossfirePlan(state.crossfire, { planText: text, outsideAllowed: state.crossfire.disabled_reason !== 'no_outside', offline, consentDeniedReason: consentDenied });
     if (esc.escalated) {
       state.crossfire = esc.plan;
       crossfireEscalated = true;
       if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') { state.outside_enabled = true; delete state.outside_not_run; }
       else if (offline || consentDenied) { state.outside_enabled = false; state.outside_not_run = { reason: offline ? 'offline' : 'consent_missing', detail: consent && !consent.allowed ? consent.lines[0] : 'GSTACK_OFFLINE=1 disables external Crossfire seats' }; }
-      if (esc.plan.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
     }
   }
-  if (state.crossfire?.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
   const escalatedPhases = crossfireEscalated && state.crossfire
     ? opened.filter(p => {
         const ps = state.phases[p];
@@ -246,15 +234,13 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
     if (opened.includes('eng') && [...merged].some(p => p !== 'eng')) merged.add('eng');
     touched = state.phase_order.filter(p => merged.has(p));
   }
-  revalidatePriorArtOnRevise(state, detected, text, staging, revDraft.changedFiles?.length);
-  if (crossfireEscalated && state.crossfire) {
-    journal(out, { event: 'crossfire_escalated', k, size_risk: state.crossfire.size_risk, planned_seats: state.crossfire.planned_seats, risk_signals: state.crossfire.risk_signals });
-  }
+  groundRevision(state, detected, text, staging);
+  if (crossfireEscalated && state.crossfire) journal(out, { event: 'crossfire_escalated', k, size_risk: state.crossfire.size_risk, planned_seats: state.crossfire.planned_seats, risk_signals: state.crossfire.risk_signals });
   const highRiskNoQuiet = state.crossfire?.size_risk === 'high_risk_irreversible';
   // Below-High decisions only, every touched phase closed, nothing newly in scope (no added phase, docs-only still holds): the edit is theirs, so no re-review.
   const severities = incorporates.map(id => [id, decisionSeverity(state, id)] as const);
-  // A lean run has one gate revision (R65): the owner's accepted changes apply without re-review unless risk escalated to high_risk_irreversible.
-  const quiet = !highRiskNoQuiet && severities.length > 0 && (!!state.lean || severities.every(([, sev]) => BELOW_HIGH.includes(sev))) && touched.length > 0 && !added.length
+  // An older lean run has one gate revision: the owner's accepted changes apply without re-review unless risk escalated to high_risk_irreversible.
+  const quiet = !direct && !highRiskNoQuiet && severities.length > 0 && (!!state.lean || severities.every(([, sev]) => BELOW_HIGH.includes(sev))) && touched.length > 0 && !added.length
     && touched.every(p => state.phases[p]?.closed_at) && (!!state.lean || !(state.scope.docs_only && !detected.docs_only));
   // A phase that used its last round is not reopened: the delta becomes an owner gate item, so the cap neither loops nor hides it.
   const capped = quiet ? [] : touched.filter(p => atCap(state, p));
@@ -264,7 +250,8 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   journal(out, { event: 'revise_intent', k, staging: path.relative(out, staging), plan: file, old_plan_sha256: oldHash, new_plan_sha256: newHash, at_gate_rev: atGate ?? null, incorporates, withdraw, settle });
   voidPendingCheck(state, 'the plan was revised');
 
-  const renames = reopen.length ? planReopen(state, reopen, state.gate_rev ?? 0, `revise v${k}`) : [];
+  const regateDirect = direct && atGate !== undefined;
+  const renames = reopen.length || regateDirect ? planReopen(state, reopen, state.gate_rev ?? 0, `revise v${k}`) : [];
   const words = capped.length ? ownerTookRecs(state, [...incorporates, ...settle]) : undefined;
   const approved = words ? { decided_at: at, basis: OWNER_RECS_AT_CAP, decisions: [...incorporates, ...settle] } : {};
   for (const phase of capped) {
@@ -292,7 +279,7 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   if (amending) state.status = pendingAmendments(state).length ? 'amend_pending' : state.phase_order.some(p => !state.phases[p]?.closed_at) ? 'running' : (pendingDeltas(state).length || needsCoverageGate) ? 'gate_pending' : 'complete';
   else if (needsCoverageGate && state.status === 'complete') state.status = 'gate_pending';
   // A quiet revise or state transition that ends at gate_pending still has an earlier capped delta or unanswered high-risk coverage waiting.
-  const regate = (capped.length > 0 || quiet || (needsCoverageGate && (amending || crossfireEscalated || prevStatus === 'complete'))) && state.status === 'gate_pending';
+  const regate = (capped.length > 0 || regateDirect || quiet || (needsCoverageGate && (amending || crossfireEscalated || prevStatus === 'complete'))) && state.status === 'gate_pending';
   const committed = { event: 'plan_revised', k, plan: file, old_plan_sha256: oldHash, new_plan_sha256: newHash, source_file_sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex'), reopened: reopen, added, at_gate_rev: atGate ?? null, ...(inputFrom ? { plan_input_from: inputFrom } : {}) };
   fs.writeFileSync(path.join(staging, FILES.run), JSON.stringify({ state, renames, committed, settled }, null, 2) + '\n');
   publish(state, staging, renames, committed, settled);
@@ -300,12 +287,13 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   const lines = [`REVISED: plan=${newHash.slice(0, 12)} reopened=${reopen.join(',') || 'none'}${added.length ? ` added=${added.join(',')}` : ''}${capped.length ? ` capped=${capped.join(',')}` : ''}`, ...(crossfireEscalated && state.crossfire ? [`CROSSFIRE_ESCALATED: size_risk=${state.crossfire.size_risk} seats=${state.crossfire.planned_seats} signals=${state.crossfire.risk_signals.slice(0, 3).join(',') || 'none'}`] : []),
     ...(scaffoldedHeading ? [`SCAFFOLDED: added "${scaffoldedHeading}" (${state.scaffolded ? 'the run was scaffolded' : "the run's first plan had no section headings"}; copy at ${state.plan_source}; ${file} unchanged)`] : []),
     ...(inputFrom ? [`PLAN_INPUT: ${inputFrom} -> ${file} (drift checks and later revises read ${file}; pass --plan ${inputFrom} to go back)`] : []),
-    ...(quiet ? [`APPLIED: ${incorporates.join(',')} without re-review (${state.lean ? 'lean run: one gate revision' : 'below High'}; plan +${delta.added} -${delta.removed} lines)`] : []), amendmentLine(state)];
+    ...(quiet ? [`APPLIED: ${incorporates.join(',')} without re-review (${state.lean ? 'one gate revision' : 'below High'}; plan +${delta.added} -${delta.removed} lines)`] : []), ...(direct ? ['REVIEW: no model reads this edit'] : []), amendmentLine(state)];
   for (const phase of capped) lines.push(`CAPPED: ${phase} used round ${roundOf(state, phase)} of ${roundCap(state, phase)}: not reopened; ${words ? 'the owner already approved this delta (UNREVIEWED below)' : 'the gate asks the owner about the unreviewed delta'} (+${delta.added} -${delta.removed} lines)`);
   if (words) lines.push(unreviewedLine(state, k));
   let approvedByRegate = false;
   if (regate) {
-    lines.push(...approveOrRegate(state, at));
+    if (regateDirect) finishGate(state);
+    else lines.push(...approveOrRegate(state, at));
     approvedByRegate = state.status === 'complete';
     writeState(state);
   }

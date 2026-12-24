@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-review-scope — the finding scope of /ship's review loop (docs/ship-policy.md#review-scope).
  *
@@ -37,6 +37,7 @@ import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
+import { alignPassNumbers } from '../lib/review-pass-number';
 import { makeLazyOutsideDiff } from '../lib/branch-review-starts';
 import { readBranchRoundSummary, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
@@ -197,10 +198,10 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (!since || !Number.isFinite(Date.parse(since))) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--since <ISO-8601 timestamp> (the invocation\'s first Step 9 entry) is required');
   const read = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-review-read'), [], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (read.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `gstack-review-read failed: ${read.error?.message ?? (read.stderr ?? '').trim().split('\n')[0] ?? ''}`);
-  const rows: Record<string, unknown>[] = [];
+  const logRows: Record<string, unknown>[] = [];
   for (const line of (read.stdout ?? '').split('---CONFIG---')[0]!.split('\n')) {
     if (!line.trim() || line === 'NO_REVIEWS') continue;
-    try { const r = JSON.parse(line); if (isAuthoritativeForChannel(r, process.env)) rows.push(r); } catch { /* malformed row: gstack-review-read already warned */ }
+    try { const r = JSON.parse(line); if (isAuthoritativeForChannel(r, process.env)) logRows.push(r); } catch { /* malformed row: gstack-review-read already warned */ }
   }
   const files: string[] = [];
   for (let i = 0; i < rest.length; i++) {
@@ -219,6 +220,8 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (noLedger && files.length) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--no-ledger contradicts --run and --ledger');
   // The ledgers hold every reader's findings, the voices' too, before any row classifies them; a summary without them can undercount.
   if (!noLedger && !files.length) return refuse('summary', 'REVIEW_SCOPE_LEDGER', 'name the review\'s dispatch ledgers (--run <run dir> or --ledger <f>), or --no-ledger when no reader ran through gstack-review-dispatch');
+  let rows: Record<string, any>[];
+  try { rows = alignPassNumbers(logRows, files, since); } catch (e: any) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', e.message); }
   // A row's ledger_id and a fix trailer name a finding as <pass dir>/<merged id>: the ids restart in every pass's ledger.
   const keyOf = (file: string) => (id: string) => `${path.basename(path.dirname(path.resolve(file)))}/${id}`;
   let ledgers: LedgerBlocker[][];

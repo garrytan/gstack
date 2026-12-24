@@ -89,7 +89,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     expect(JSON.parse(moved.out).unrecorded).toBe(3);
   });
 
-  test('conflicting duplicate review rows fail closed and refuse REVIEW_EVIDENCE_AMBIGUOUS when unrecorded=0', () => {
+  test('a second row with the same number does not refuse for its number, and never hides an open blocker', () => {
     restoreBaseline();
     const dupStart = f.ok('review-log', '--start', 'review');
     f.ok('review-log', '--finish', dupStart, JSON.stringify({
@@ -108,8 +108,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
 
     const cleanRepo = makeMultiPassRepo('feat-conflict-dup-clean', repos);
     cleanRepo.dispatchPass({ passNum: 1, roles: FAST_ROLES, logMode: 'derived', converged: true });
-    const s2 = cleanRepo.ok('review-log', '--start', 'review');
-    cleanRepo.ok('review-log', '--finish', s2, JSON.stringify({
+    const logSameNumber = (fields: object) => cleanRepo.ok('review-log', '--finish', cleanRepo.ok('review-log', '--start', 'review'), JSON.stringify({
       skill: 'review',
       via: 'ship',
       pass: 1,
@@ -118,10 +117,14 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
       converged: true,
       status: 'clean',
       findings: [],
+      ...fields,
     }));
-    const ambig = cleanRepo.summarize();
-    expect(ambig.status).toBe(EXIT.refused);
-    expect(ambig.err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
+    logSameNumber({});
+    const sameNumber = cleanRepo.summarize();
+    expect(sameNumber.status, sameNumber.err).toBe(EXIT.ok);
+    expect(sameNumber.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
+    logSameNumber({ converged: false, status: 'issues_found', findings: [{ severity: 'CRITICAL', path: 'worker.ts', line: 1, summary: 'still broken', specialist: 'red-team', blocking: true, action: 'open' }] });
+    expect(JSON.parse(cleanRepo.summarize().out).open).toHaveLength(1);
   });
 
   test('narrowed review_scope, dropped role, docs_only downgrade, and light-reliability downgrade fail closed', () => {
@@ -238,7 +241,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
   test('same-tree rerun, pure base merge, and doc-only commit fail closed (no real PR code fix)', () => {
     const sameRepo = makeMultiPassRepo('feat-same-tree', repos);
     sameRepo.dispatchPass({ passNum: 1, roles: FAST_ROLES, blockersByRole: { 'red-team': 1 }, logMode: 'derived', converged: false });
-    sameRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
+    sameRepo.dispatchPass({ passNum: 2, newRun: true, roles: FAST_ROLES, logMode: 'derived', converged: true });
     expect(JSON.parse(sameRepo.summarize().out).unrecorded).toBe(2);
 
     const mergeRepo = makeMultiPassRepo('feat-pure-merge', repos);
@@ -373,7 +376,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const r1 = logRows.find((x: any) => x.skill === 'review' && x.pass === 1);
     delete r1.findings_sha256;
     writeJsonl(rejRepo.log, logRows);
-    rejRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
+    rejRepo.dispatchPass({ passNum: 2, newRun: true, roles: FAST_ROLES, logMode: 'derived', converged: true });
     const rejRes = rejRepo.summarize();
     expect(rejRes.status).toBe(EXIT.refused);
     expect(JSON.parse(rejRes.out).unrecorded).toBeGreaterThanOrEqual(1);

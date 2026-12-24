@@ -702,9 +702,8 @@ const MARKER_ONLY_PATTERN_IDS = new Set(["pem.private_key", "gcp.service_account
 
 /**
  * Replace EVERY finding's span with `<REDACTED-{id}>`, regardless of tier or
- * autoRedactable. For machine egress surfaces (telemetry error_message,
- * #1947) where structure preservation doesn't matter and fail-closed beats
- * fidelity. Returns null — caller must drop the whole payload — when:
+ * autoRedactable. For machine egress surfaces where structure preservation
+ * doesn't matter and fail-closed beats fidelity. Returns null — caller must drop the whole payload — when:
  *   - any finding's span cannot be located, or
  *   - any finding matched a marker-only pattern (PEM / GCP service-account
  *     JSON): their regexes capture the header, not the key material, so a
@@ -882,6 +881,18 @@ function lineContaining(body: string, offset: number): string {
 }
 
 // ── Exit-code helper for the CLI shim ─────────────────────────────────────────
+
+/** Text that names a password or key and gives a value for it, in words no pattern may recognize ("the password is …"). */
+export const NAMED_CREDENTIAL = /(?:pass(?:word|wd|phrase|code)|secret|token|api[ _-]?key|credentials?)["'`*]*\s*(?:is|[:=])\s*["'`*]*\S{8,}/i;
+
+/**
+ * Whether a MEDIUM finding may be a key or password, for text going to the user's own model or log. Their email, phone
+ * number or wording is not one, except beside a named password: that finding is then the only thing that stops it.
+ */
+export function mayHoldCredential(result: ScanResult, text: string): boolean {
+  const medium = result.findings.filter((f) => f.severity === "MEDIUM");
+  return medium.some((f) => f.category === "secret") || (medium.length > 0 && NAMED_CREDENTIAL.test(text));
+}
 
 /** 0 clean, 2 MEDIUM present (no HIGH), 3 HIGH present. WARN does not gate. */
 export function exitCodeFor(result: ScanResult): 0 | 2 | 3 {

@@ -1,9 +1,8 @@
 /**
  * GST-6852: Stop recursive review-of-review loops while preserving actual correctness checks.
  *
- * Part 1: Step 14.5 broad documentation audits cap at 1 pass per PR/branch across invocations,
- * auto-recorded by result and enforced by snapshot/broad-cap, with bounded direct verification
- * preserving prior freshness coverage.
+ * Part 1: a finished Step 14.5 documentation audit is reused while nothing it covered changed, and
+ * otherwise only what changed is rechecked, as often as needed: no count ever stops an audit.
  *
  * Part 2: Non-executable Markdown/text prose edits and non-billing review-ledger / round-cap
  * plumbing do not falsely trigger targeted (money) or invalidate a clean runtime targeted carry,
@@ -19,7 +18,7 @@ import { classifyDiff, depthOfCommitInput } from '../lib/review-depth';
 import { AGENT_SKILL_PROMPT_PATH, FINANCIAL_WORDS, isMoneyPath, matchRisk, NON_BILLING_REVIEW_FILES, NON_MONEY_LEDGER_QUALIFIERS, RISK_RULES } from '../lib/review-risk';
 import { TARGETED_RULES, targetedClasses, type TargetedInput } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
-import { admitBroadAudit, broadCompletionBlockReason, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, protectedDocsEdits, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult } from '../lib/ship-docs-result';
+import { broadCompletionBlockReason, docsVerifyPrompt, parseDocsResultFile, protectedDocsEdits, type DocsResult } from '../lib/ship-docs-result';
 import { docsChangeSince, parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { EXIT } from '../lib/headless-artifacts';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
@@ -71,229 +70,112 @@ const SAMPLE_PRIOR_RESULT: DocsResult = {
   documentation_section: 'Broad audit found one accuracy blocker in docs/guide.md.',
 };
 
-describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded direct verification (GST-6852)', () => {
-  // Value: protects=Step 14.5 broad audits cap at 1 pass per PR/branch across fresh invocation directories, auto-recorded by
-  //   result and enforced mechanically by snapshot/broad-cap; fails_when=a second broad snapshot is admitted in a new record dir
-  //   after result recorded completion, a corrupt cap file fails open, or --record succeeds with --kind verify; seam=gstack-docs-candidate
-  test('broad cap persists across fresh invocation directories, auto-records on result, and refuses a second broad snapshot', () => {
-    expect(DOCS_BROAD_AUDIT_CAP).toBe(1);
-    expect(admitBroadAudit(null, 'broad')).toEqual({ allowed: true, kind: 'broad' });
-
-    const repo = makeFixtureRepo({ prefix: 'gst6852-cap-' });
+describe('Part 1: Step 14.5 audits go by what changed, never by a count (GST-6852)', () => {
+  const auditRepo = (prefix: string) => {
+    const repo = makeFixtureRepo({ prefix });
     repos.push(repo);
-    commit(repo, { 'docs/guide.md': '# Guide\n', 'docs/api.md': '# API\n' }, 'seed docs');
+    commit(repo, { 'package.json': '{"name":"fixture","version":"1.0.0"}\n', 'app.ts': 'export const x = 1;\n', 'docs/guide.md': '# Guide\n', 'docs/api.md': '# API\n' }, 'seed docs');
     repo.git('push', '-q', 'origin', 'main');
     repo.git('checkout', '-q', '-b', 'feat');
-    commit(repo, { 'docs/guide.md': '# Guide\n\nUpdated guide.\n' }, 'branch change');
+    commit(repo, { 'app.ts': 'export const x = 2;\n', 'docs/guide.md': '# Guide\n\nUpdated guide.\n' }, 'branch change');
+    const at = (name: string) => path.join(repo.root, name);
+    const bin = (...args: string[]) => runBin(repo, 'gstack-docs-candidate', args);
+    const snapshot = (id: string, ...extra: string[]) => bin('snapshot', '--out', at(`${id}.json`), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', 'docs/guide.md,docs/api.md', ...extra);
+    const result = (id: string, fields: Partial<DocsResult> = {}, marker = 'SESSION_KIND: spawned\n') => {
+      fs.writeFileSync(at(`${id}.txt`), marker + JSON.stringify({ ...SAMPLE_PRIOR_RESULT, audit_id: id, status: 'current', blockers: [], ...fields }) + '\n');
+      const r = bin('result', at(`${id}.txt`), '--audit-id', id, '--out-dir', at('records'), '--candidate', at(`${id}.json`));
+      return r.out;
+    };
+    const write = (file: string, text: string) => fs.writeFileSync(path.join(repo.work, file), text);
+    const prior = () => { const r = bin('prior', '--base', 'main'); expect(r.status, r.err).toBe(0); return r.out; };
+    return { repo, at, bin, snapshot, result, write, prior };
+  };
 
-    const run1Dir = path.join(repo.root, 'ship-run-1');
-    const run2Dir = path.join(repo.root, 'ship-run-2');
-    fs.mkdirSync(run1Dir, { recursive: true });
-    fs.mkdirSync(run2Dir, { recursive: true });
-
-    const allowFirst = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--kind', 'broad']);
-    expect([allowFirst.status, allowFirst.out.trim()]).toEqual([0, 'DOCS_BROAD_CAP: allow kind=broad (0/1 broad audit used)']);
-
-    const snap1 = runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', path.join(run1Dir, 'docs-broad-1.json'), '--audit-id', 'docs-broad-1', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md,docs/api.md',
-    ]);
-    expect(snap1.status, snap1.err).toBe(0);
-
-    const childOut = path.join(run1Dir, 'child-1.txt');
-    fs.writeFileSync(childOut, 'SESSION_KIND: spawned\n' + JSON.stringify(SAMPLE_PRIOR_RESULT) + '\n');
-    const res1 = runBin(repo, 'gstack-docs-candidate', ['result', childOut, '--audit-id', 'docs-broad-1', '--out-dir', run1Dir]);
-    expect(res1.status, res1.err).toBe(0);
-    expect(res1.out).toContain('DOCS_RESULT: ok status=blocked');
-    expect(res1.out).toContain('DOCS_BROAD_CAP: recorded audit_id=docs-broad-1 status=blocked');
-    const priorResultFile = path.join(run1Dir, 'docs-broad-1-result.json');
-
-    const refusedCap = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--kind', 'broad']);
-    expect(refusedCap.status).toBe(3);
-    expect(refusedCap.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-    expect(refusedCap.out).toContain(`PRIOR_RESULT: ${priorResultFile}`);
-
-    const refusedSnap2 = runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', path.join(run2Dir, 'docs-broad-2.json'), '--audit-id', 'docs-broad-2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md,docs/api.md',
-    ]);
-    expect(refusedSnap2.status).toBe(3);
-    expect(refusedSnap2.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-    expect(fs.existsSync(path.join(run2Dir, 'docs-broad-2.json'))).toBe(false);
-
-    const allowVerify = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--kind', 'verify']);
-    expect(allowVerify.status, allowVerify.err).toBe(0);
-    expect(allowVerify.out).toContain('DOCS_BROAD_CAP: allow kind=verify (prior=docs-broad-1; bounded direct verification only)');
-
-    const badRecord = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--kind', 'verify', '--record', priorResultFile]);
-    expect(badRecord.status).toBe(1);
-    expect(badRecord.err).toContain('--record requires --kind broad');
-
-    const corrupt = path.join(repo.root, 'corrupt-broad-cap.json');
-    fs.writeFileSync(corrupt, '{not-json');
-    const corruptBroad = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', corrupt, '--kind', 'broad']);
-    expect(corruptBroad.status).toBe(3);
-    expect(corruptBroad.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-    const corruptVerify = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', corrupt, '--kind', 'verify']);
-    expect(corruptVerify.status).toBe(3);
-    expect(corruptVerify.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-
-    // Failed/invalid/stopped broad runs count persistently across fresh run dirs and stop after DOCS_BROAD_FAILURE_CAP (2)
-    expect(DOCS_BROAD_FAILURE_CAP).toBe(2);
-    const failRepo = makeFixtureRepo({ prefix: 'gst6852-fail-cap-' });
-    repos.push(failRepo);
-    commit(failRepo, { 'docs/guide.md': '# Guide\n' }, 'seed docs');
-    failRepo.git('push', '-q', 'origin', 'main');
-    failRepo.git('checkout', '-q', '-b', 'feat-fail');
-    commit(failRepo, { 'docs/guide.md': '# Guide\n\nChanged.\n' }, 'branch change');
-    const fDir1 = path.join(failRepo.root, 'run-f1');
-    const fDir2 = path.join(failRepo.root, 'run-f2');
-    const fDir3 = path.join(failRepo.root, 'run-f3');
-    for (const d of [fDir1, fDir2, fDir3]) fs.mkdirSync(d, { recursive: true });
-    const bad1 = path.join(fDir1, 'bad-1.md');
-    fs.writeFileSync(bad1, 'not valid json at all\n');
-    // Both attempt and result on the same output file deduplicate to 1 failure (leaving 1 retry)
-    expect(runBin(failRepo, 'gstack-docs-candidate', ['attempt', bad1, '--state', path.join(fDir1, 'att.json')]).out.trim()).toBe('ATTEMPT: counted');
-    const resBad1 = runBin(failRepo, 'gstack-docs-candidate', ['result', bad1, '--audit-id', 'b1', '--out-dir', fDir1]);
-    expect(resBad1.status).toBe(1);
-    expect(resBad1.out).toContain('(1/2 failed broad attempts recorded)');
-    // Retry #2 is still admitted
-    expect(runBin(failRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(fDir2, 'b2.json'), '--audit-id', 'b2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']).status).toBe(0);
-    const bad2 = path.join(fDir2, 'bad-2.md');
-    fs.writeFileSync(bad2, 'still broken\n');
-    const resBad2 = runBin(failRepo, 'gstack-docs-candidate', ['result', bad2, '--audit-id', 'b2', '--out-dir', fDir2]);
-    expect(resBad2.status).toBe(1);
-    expect(resBad2.out).toContain('(2/2 failed broad attempts recorded)');
-    // 3rd broad launch in a fresh run dir is refused with exit 3
-    const refusedBad3 = runBin(failRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(fDir3, 'b3.json'), '--audit-id', 'b3', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']);
-    expect(refusedBad3.status).toBe(3);
-    expect(refusedBad3.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-
-    // Detached HEAD stays stably keyed across commits (new detached commits do not reset broad cap)
-    const detRepo = makeFixtureRepo({ prefix: 'gst6852-detached-' });
-    repos.push(detRepo);
-    commit(detRepo, { 'docs/guide.md': '# Guide\n' }, 'seed');
-    detRepo.git('push', '-q', 'origin', 'main');
-    detRepo.git('checkout', '-q', '--detach', 'HEAD');
-    commit(detRepo, { 'docs/guide.md': '# Guide\n\nDetached 1.\n' }, 'detached 1');
-    const detDir = path.join(detRepo.root, 'det-run');
-    fs.mkdirSync(detDir, { recursive: true });
-    const detOut = path.join(detDir, 'child.md');
-    fs.writeFileSync(detOut, 'SESSION_KIND: spawned\n' + JSON.stringify({ ...SAMPLE_PRIOR_RESULT, audit_id: 'det-1', files_reviewed: ['docs/guide.md'], blockers: ['fix'], decisions: [] }) + '\n');
-    expect(runBin(detRepo, 'gstack-docs-candidate', ['result', detOut, '--audit-id', 'det-1', '--out-dir', detDir]).status).toBe(0);
-    commit(detRepo, { 'docs/guide.md': '# Guide\n\nDetached 2.\n' }, 'detached 2');
-    const detRefused = runBin(detRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(detDir, 'det-2.json'), '--audit-id', 'det-2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']);
-    expect(detRefused.status).toBe(3);
-    expect(detRefused.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-
-    // result --broad-cap auto fails closed outside any git repo
-    const outsideOut = path.join(detRepo.root, 'outside-child.md');
-    fs.writeFileSync(outsideOut, JSON.stringify({ ...SAMPLE_PRIOR_RESULT, audit_id: 'out-1', files_reviewed: ['docs/guide.md'], blockers: ['fix'], decisions: [] }) + '\n');
-    const outsideAuto = runBin(detRepo, 'gstack-docs-candidate', ['result', outsideOut, '--audit-id', 'out-1', '--out-dir', path.join(detRepo.root, 'out-res'), '--broad-cap', 'auto'], {}, detRepo.root);
-    expect(outsideAuto.status).toBe(1);
-    expect(outsideAuto.err).toContain('--broad-cap auto requires running inside a git repository');
-
-    // Reusing audit_id cannot bypass DOCS_VERIFY_CAP or DOCS_BROAD_FAILURE_CAP
-    let vState: BroadAuditState | null = null;
-    vState = withVerifyLaunch(vState, 'same-v', 'b1').state;
-    vState = withVerifyLaunch(vState, 'same-v', 'b1').state;
-    expect(admitBroadAudit(vState, 'verify').allowed).toBe(false);
-    let bState: BroadAuditState | null = null;
-    bState = withBroadLaunch(bState, '/r1/out:sha1', 'DOCS_RESULT_INVALID', 'same-b').state;
-    bState = withBroadLaunch(bState, '/r2/out:sha2', 'DOCS_RESULT_INVALID', 'same-b').state;
-    expect(admitBroadAudit(bState, 'broad').allowed).toBe(false);
-
-    // 1. Direct broad snapshots WITHOUT prior broad-cap --kind broad exhaust DOCS_BROAD_FAILURE_CAP (Subagent 5 #1)
-    const toRepo = makeFixtureRepo({ prefix: 'gst6852-timeout-cap-' });
-    repos.push(toRepo);
-    commit(toRepo, { 'docs/guide.md': '# Guide\n' }, 'seed');
-    toRepo.git('push', '-q', 'origin', 'main');
-    toRepo.git('checkout', '-q', '-b', 'feat-to');
-    commit(toRepo, { 'docs/guide.md': '# Guide\n\nEdited.\n' }, 'edit');
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 't1.json'), '--audit-id', 't1', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']).status).toBe(0);
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 't2.json'), '--audit-id', 't2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']).status).toBe(0);
-    const toRefused = runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 't3.json'), '--audit-id', 't3', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md']);
-    expect(toRefused.status).toBe(3);
-    expect(toRefused.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-
-    // 2. Recurring install refusals across FRESH --state files cap at 1 branch-wide refund (Subagent 5 #2)
-    const refCap = path.join(toRepo.root, 'refusal-cap.json');
-    const refusalOut = path.join(toRepo.root, 'refusal.txt');
-    fs.writeFileSync(refusalOut, 'INSTALL: fail verdict\nGSTACK_RESULT: skill=document-release status=refused run=-\n');
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r1.json'), '--audit-id', 'r1', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]).status).toBe(0);
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', path.join(toRepo.root, 'att-1.json'), '--broad-cap', refCap]).status).toBe(0);
-    expect(JSON.parse(fs.readFileSync(refCap, 'utf8'))).toMatchObject({ broad_launches: [], install_refusal_refunds: 1 });
-    // Fresh invocation with fresh --state file AND no --audit-id (matching template call shape): refusal allowance spent -> exit 3, binds P_r2 once (not double-counted!), and r3 retry still admitted before r4 refuses (Subagent 6 #2 / Round 6)
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r2.json'), '--audit-id', 'r2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]).status).toBe(0);
-    const freshRefusal = runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', path.join(toRepo.root, 'att-2.json'), '--broad-cap', refCap]);
-    expect(freshRefusal.status).toBe(3);
-    expect(JSON.parse(fs.readFileSync(refCap, 'utf8')).broad_launches).toHaveLength(1);
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r3.json'), '--audit-id', 'r3', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]).status).toBe(0);
-    const refCapExhausted = runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'r4.json'), '--audit-id', 'r4', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', refCap]);
-    expect(refCapExhausted.status).toBe(3);
-    expect(refCapExhausted.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-
-    // 2b. Reused output path with identical non-JSON failure output across distinct audits hits DOCS_BROAD_FAILURE_CAP (Subagent 6 #1)
-    let reuseState: BroadAuditState | null = null;
-    const sameOutKey = '/r/out.md:deadbeef';
-    for (const id of ['d1', 'd2']) {
-      reuseState = withBroadLaunch(reuseState, `prepare:${id}`, 'SNAPSHOT_PREPARE', id).state;
-      reuseState = withBroadLaunch(reuseState, sameOutKey, 'ATTEMPT_COUNTED').state;
-      reuseState = withBroadLaunch(reuseState, sameOutKey, 'DOCS_RESULT_INVALID', id).state;
+  // Value: protects=any number of failed audits and rechecks still start, an unchanged finished audit is reused across runs and
+  //   detached commits, and saved counts from an older gstack block nobody; fails_when=a launch count, a saved limit or an
+  //   unreadable record refuses or skips an audit; seam=none
+  test('a third failed audit and a fifth recheck still start, and an unchanged finished audit is reused', () => {
+    const f = auditRepo('docs-audit-reuse-');
+    expect(f.prior()).toContain('DOCS_AUDIT: new');
+    for (const id of ['bad-1', 'bad-2', 'bad-3']) {
+      expect(f.snapshot(id).status, id).toBe(0);
+      fs.writeFileSync(f.at(`${id}.txt`), 'the child crashed\n');
+      expect(f.bin('result', f.at(`${id}.txt`), '--audit-id', id, '--out-dir', f.at('records'), '--candidate', f.at(`${id}.json`)).out).toContain('DOCS_RESULT_INVALID');
+      expect(f.prior()).toContain('DOCS_AUDIT: new');
     }
-    expect(reuseState?.broad_launches).toHaveLength(2);
-    expect(admitBroadAudit(reuseState, 'broad').allowed).toBe(false);
 
-    // 2c. Provenance guard (Subagent 7): bound SNAPSHOT_PREPARE slots never collapse across audits; post-refund wrong audit_id never double-counts or steals prior timed-out slot
-    let p2 = withBroadLaunch(withBroadLaunch(null, 'p:a1', 'SNAPSHOT_PREPARE', 'a1').state, 'p:a2', 'SNAPSHOT_PREPARE', 'a2').state;
-    p2 = withBroadLaunch(p2, '/o:1', 'ATTEMPT_COUNTED', 'a2').state;
-    p2 = withBroadLaunch(p2, '/o:1', 'DOCS_RESULT_INVALID', 'a1').state;
-    expect(p2.broad_launches).toHaveLength(2);
-    expect(admitBroadAudit(p2, 'broad').allowed).toBe(false);
+    expect(f.snapshot('full').status).toBe(0);
+    expect(f.result('full', { status: 'blocked', blockers: ['docs/guide.md:2 is outdated'] })).toContain('DOCS_AUDIT: finished audit_id=full status=blocked');
+    expect(f.prior()).toContain('DOCS_AUDIT: reuse audit_id=full status=blocked');
+    let last = 'full';
+    for (const n of [1, 2, 3, 4, 5]) {
+      f.write('docs/guide.md', `# Guide\n\nFix ${n}.\n`);
+      expect(f.prior()).toContain(`DOCS_AUDIT: recheck audit_id=${last} status=${n === 1 ? 'blocked' : 'current'} changed: "docs/guide.md"\nPRIOR_RESULT: ${f.at(`records/${last}-result.json`)}\n`);
+      const id = `recheck-${n}`;
+      const snap = f.bin('snapshot', '--out', f.at(`${id}.json`), '--audit-id', id, '--mode', 'edit', '--base', 'main', '--docs', 'docs/guide.md', '--verify-of', f.at(`records/${last}-result.json`));
+      expect(snap.status, snap.err).toBe(0);
+      expect(f.result(id, { files_reviewed: ['docs/guide.md'] })).toContain(`DOCS_AUDIT: finished audit_id=${id}`);
+      expect(f.prior()).toContain(`DOCS_AUDIT: reuse audit_id=${id} status=current`);
+      last = id;
+    }
+    commit(f.repo, {}, 'commit the audited docs');
+    expect(f.prior()).toContain('DOCS_AUDIT: reuse');
+    f.write('docs/api.md', '# API\n\nEdited after five rechecks.\n');
+    f.write('new.ts', 'export {};\n');
+    expect(f.prior()).toContain('changed: "docs/api.md" "new.ts"');
 
-    let rWrong = withoutPendingBroadPrepare(withBroadLaunch(null, 'p:a1', 'SNAPSHOT_PREPARE', 'a1').state).state;
-    rWrong = withBroadLaunch(rWrong, '/o:2', 'ATTEMPT_COUNTED', 'wrong').state;
-    rWrong = withBroadLaunch(rWrong, '/o:2', 'DOCS_RESULT_INVALID', 'a1').state;
-    expect(rWrong.broad_launches).toHaveLength(1);
-    expect(admitBroadAudit(rWrong, 'broad').allowed).toBe(true);
+    const [repoKey] = fs.readdirSync(path.join(f.repo.home, 'docs-audits'));
+    const [branchFile] = fs.readdirSync(path.join(f.repo.home, 'docs-audits', repoKey!));
+    const spent = JSON.stringify({ schema_version: 1, broad_completed: { audit_id: 'old', status: 'current', recorded_at: '' }, broad_launches: [1, 2].map(n => ({ key: `k${n}`, reason: 'DOCS_RESULT_INVALID', recorded_at: '' })), verify_launches: [1, 2].map(n => ({ audit_id: `v${n}`, verify_of: 'old', recorded_at: '' })), install_refusal_refunds: 1 });
+    for (const dir of ['docs-broad-cap', 'docs-audits']) {
+      for (const saved of [spent, '{not-json']) {
+        fs.mkdirSync(path.join(f.repo.home, dir, repoKey!), { recursive: true });
+        fs.writeFileSync(path.join(f.repo.home, dir, repoKey!, branchFile!), saved);
+        expect(f.prior(), dir).toContain(dir === 'docs-audits' ? 'DOCS_AUDIT: new' : 'DOCS_AUDIT: recheck');
+        expect(f.snapshot('after-old-counts').status, dir).toBe(0);
+        expect(f.bin('snapshot', '--out', f.at('v.json'), '--audit-id', 'v', '--mode', 'edit', '--base', 'main', '--docs', 'docs/api.md', '--verify-of', f.at('records/full-result.json')).status, dir).toBe(0);
+      }
+    }
 
-    let rTimed = withBroadLaunch(withBroadLaunch(null, 'p:y', 'SNAPSHOT_PREPARE', 'y').state, 'p:x', 'SNAPSHOT_PREPARE', 'x').state;
-    rTimed = withoutPendingBroadPrepare(rTimed).state;
-    rTimed = withBroadLaunch(rTimed, '/o:3', 'ATTEMPT_COUNTED', 'wrong').state;
-    rTimed = withBroadLaunch(rTimed, '/o:3', 'DOCS_RESULT_INVALID', 'y').state;
-    expect(rTimed.broad_launches).toHaveLength(2);
-    expect(admitBroadAudit(rTimed, 'broad').allowed).toBe(false);
+    f.repo.git('checkout', '-q', '-f', '--detach', 'HEAD');
+    expect(f.snapshot('detached').status).toBe(0);
+    expect(f.result('detached')).toContain('DOCS_AUDIT: finished');
+    commit(f.repo, { 'docs/guide.md': '# Guide\n\nDetached.\n' }, 'detached commit');
+    expect(f.prior()).toContain('DOCS_AUDIT: recheck audit_id=detached');
+  });
 
-    // 3. Timed-out launch Y + install-refusal-refunded launch X relaunched without snapshot cannot steal Y's prepare slot (Round 5)
-    const slotCap = path.join(toRepo.root, 'slot-cap.json');
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'y.json'), '--audit-id', 'audit-Y', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', slotCap]).status).toBe(0);
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'x.json'), '--audit-id', 'audit-X', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', slotCap]).status).toBe(0);
-    // X hits 1st install refusal -> refunds X only, keeping Y's slot intact
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', refusalOut, '--state', path.join(toRepo.root, 'x-att.json'), '--broad-cap', slotCap]).status).toBe(0);
-    expect(JSON.parse(fs.readFileSync(slotCap, 'utf8')).broad_launches.map((e: { audit_id?: string }) => e.audit_id)).toEqual(['audit-Y']);
-    // X relaunches without a new snapshot and produces an invalid result -> must count as 2/2 (NOT bind Y's slot!)
-    const xBadOut = path.join(toRepo.root, 'x-bad.txt');
-    fs.writeFileSync(xBadOut, 'not valid json output\n');
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', xBadOut, '--state', path.join(toRepo.root, 'x-att.json'), '--broad-cap', slotCap]).status).toBe(0);
-    const xRes = runBin(toRepo, 'gstack-docs-candidate', ['result', xBadOut, '--audit-id', 'audit-X', '--out-dir', path.join(toRepo.root, 'x-out'), '--broad-cap', slotCap]);
-    expect(xRes.status).toBe(1);
-    expect(xRes.out).toContain('(2/2 failed broad attempts recorded)');
-    const zRefused = runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'z.json'), '--audit-id', 'audit-Z', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', slotCap]);
-    expect(zRefused.status).toBe(3);
+  // Value: protects=only an audit that ran as the spawned child, stayed in its scope and saw current inputs is reused; fails_when=
+  //   a stale, unmarked, empty-blocked or out-of-scope audit is recorded as finished; seam=none
+  test('an audit that is stale, unmarked, empty or out of scope is never recorded as finished', () => {
+    const f = auditRepo('docs-audit-unfinished-');
+    const cases: Array<[string, Partial<DocsResult>, string, [string, string] | null, string]> = [
+      ['stale', {}, 'SESSION_KIND: spawned\n', ['app.ts', 'export const x = 3;\n'], 'stale or unreported changes=["app.ts"]'],
+      ['unmarked', {}, '', null, 'missing SESSION_KIND: spawned marker'],
+      ['prose-marker', {}, 'The start command echoed `SESSION_KIND: spawned`.\n', null, 'missing SESSION_KIND: spawned marker'],
+      ['empty', { status: 'blocked', files_reviewed: [], blockers: ['missing input'] }, 'SESSION_KIND: spawned\n', null, 'blocked before auditing any documentation file'],
+      ['protected', { status: 'updated', files_updated: ['package.json'] }, 'SESSION_KIND: spawned\n', ['package.json', '{"version":"9.9.9"}\n'], 'protected file edits'],
+      ['scope', { status: 'updated', files_updated: ['app.ts'] }, 'SESSION_KIND: spawned\n', ['app.ts', 'export const x = 4;\n'], 'outside permitted docs scope'],
+    ];
+    for (const [id, fields, marker, edit, why] of cases) {
+      expect(f.snapshot(id).status, id).toBe(0);
+      if (edit) f.write(...edit);
+      const out = f.result(id, fields, marker);
+      expect(out, id).toContain(`DOCS_AUDIT: unfinished audit_id=${id}`);
+      expect(out, id).toContain(why);
+      expect(f.prior(), id).toContain('DOCS_AUDIT: new');
+    }
+    expect(f.bin('result', f.at('stale.txt'), '--audit-id', 'stale', '--out-dir', f.at('records')).out).toContain('DOCS_AUDIT: not recorded (pass --candidate');
 
-    // 4. Format-repairable attempt 1 + attempt + failed result --repair-of counts as 1/2 (not 2/2), preserving retry (Subagent 5 #3)
-    const repCap = path.join(toRepo.root, 'repair-cap.json');
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'rep1.json'), '--audit-id', 'rep-1', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', repCap]).status).toBe(0);
-    const repOrig = path.join(toRepo.root, 'rep-orig.txt');
-    fs.writeFileSync(repOrig, JSON.stringify({ schema_version: 1, audit_id: 'rep-1', status: 'current', files_updated: [], files_reviewed: ['docs/guide.md'], blockers: [], decisions: [] }) + '\n');
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['attempt', repOrig, '--state', path.join(toRepo.root, 'rep-att.json'), '--broad-cap', repCap]).status).toBe(0);
-    const repCheck = runBin(toRepo, 'gstack-docs-candidate', ['result', repOrig, '--audit-id', 'rep-1', '--out-dir', path.join(toRepo.root, 'rep-out'), '--broad-cap', repCap]);
-    expect(repCheck.status).toBe(1);
-    expect(repCheck.out).toContain('FORMAT_REPAIR:');
-    const repReply = path.join(toRepo.root, 'rep-reply.txt');
-    fs.writeFileSync(repReply, 'not json repair reply\n');
-    const repFailed = runBin(toRepo, 'gstack-docs-candidate', ['result', repReply, '--audit-id', 'rep-1', '--out-dir', path.join(toRepo.root, 'rep-out'), '--repair-of', repOrig, '--broad-cap', repCap]);
-    expect(repFailed.status).toBe(1);
-    expect(repFailed.out).toContain('(1/2 failed broad attempts recorded)');
-    expect(runBin(toRepo, 'gstack-docs-candidate', ['snapshot', '--out', path.join(toRepo.root, 'rep2.json'), '--audit-id', 'rep-2', '--mode', 'read-only', '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', repCap]).status).toBe(0);
+    expect(f.snapshot('repaired').status).toBe(0);
+    const line = { ...SAMPLE_PRIOR_RESULT, audit_id: 'repaired', status: 'current', blockers: [] };
+    fs.writeFileSync(f.at('first.txt'), '`SESSION_KIND: spawned`\n' + JSON.stringify({ ...line, documentation_section: undefined }) + '\n');
+    fs.writeFileSync(f.at('reply.txt'), JSON.stringify(line) + '\n');
+    const repaired = f.bin('result', f.at('reply.txt'), '--repair-of', f.at('first.txt'), '--audit-id', 'repaired', '--out-dir', f.at('records'), '--candidate', f.at('repaired.json'));
+    expect(repaired.out).toContain('DOCS_AUDIT: finished audit_id=repaired status=current');
+
+    expect(protectedDocsEdits([
+      'review/references/blocker-gate.md', 'docs/file-lock.md', 'docs/clock.md', 'bun.lock', 'bun.lockb', 'pnpm-lock.yaml', 'package-lock.json', 'Cargo.lock', 'nested/yarn.lock',
+    ])).toEqual(['Cargo.lock', 'bun.lock', 'bun.lockb', 'nested/yarn.lock', 'package-lock.json', 'pnpm-lock.yaml']);
   });
 
   // Value: protects=bounded verification scopes the child prompt and verify_docs to fixed paths while preserving prior
@@ -306,7 +188,7 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       branch: 'fix/stop-recursive-review-loops',
       base: 'main',
     });
-    expect(prompt).toContain('BROAD AUDIT CAP (1 PASS)');
+    expect(prompt).toContain('Recheck only what changed after it.');
     expect(prompt).toContain('document-release/SKILL.md');
     expect(prompt).toContain('GSTACK_SESSION_KIND=spawned ');
     expect(prompt).toContain('SESSION_KIND: spawned');
@@ -336,7 +218,6 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       'verify-prompt', priorFile, '--audit-id', 'docs-verify-2', '--paths', 'docs/guide.md', '--mode', 'read-only',
     ]);
     expect(cliPrompt.status, cliPrompt.err).toBe(0);
-    expect(cliPrompt.out).toContain('BROAD AUDIT CAP (1 PASS)');
     expect(cliPrompt.out).toContain('- docs/guide.md');
 
     const unnarrowed = runBin(repo, 'gstack-docs-candidate', [
@@ -364,7 +245,7 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       '--select', 'docs/guide.md', '--docs', 'docs/guide.md', '--verify-of', priorFile,
     ]);
     expect(pre.status, pre.err).toBe(0);
-    expect(pre.out).toContain('AUDIT_KIND: verify (prior=docs-broad-1; bounded direct verification)');
+    expect(pre.out).toContain('AUDIT_KIND: verify (prior=docs-broad-1; rechecks only what changed)');
     const preJson = JSON.parse(fs.readFileSync(prePath, 'utf8'));
     expect(preJson).toMatchObject({ audit_kind: 'verify', verify_of: 'docs-broad-1', verify_docs: ['docs/guide.md'] });
     expect(preJson.docs).toContain('docs/api.md');
@@ -383,262 +264,6 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     const cmp = runBin(repo, 'gstack-docs-candidate', ['compare', postPath]);
     expect(cmp.status, cmp.err).toBe(0);
     expect(JSON.parse(cmp.out).content_changed).toContain('docs/api.md');
-
-    // Bounded verify launches are also finitely capped per branch (DOCS_VERIFY_CAP = 2)
-    expect(DOCS_VERIFY_CAP).toBe(2);
-    const pre2 = runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', path.join(repo.root, 'v3-pre.json'), '--audit-id', 'docs-verify-3', '--mode', 'read-only', '--base', 'main',
-      '--select', 'docs/guide.md', '--docs', 'docs/guide.md', '--verify-of', priorFile,
-    ]);
-    expect(pre2.status, pre2.err).toBe(0);
-    const refusedVerify3 = runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', path.join(repo.root, 'v4-pre.json'), '--audit-id', 'docs-verify-4', '--mode', 'read-only', '--base', 'main',
-      '--select', 'docs/guide.md', '--docs', 'docs/guide.md', '--verify-of', priorFile,
-    ]);
-    expect(refusedVerify3.status).toBe(3);
-    expect(refusedVerify3.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-  });
-
-  // Value: protects=stale or preflight-incomplete broad audits (stale-before/stale-after input drift or missing spawned
-  //   marker) do not burn broad_completed, allowing a fresh broad Attempt 2 while still enforcing the 2-attempt failure cap
-  //   and idempotent single-attempt accounting across result+attempt; fails_when=result burns broad_completed on stale/empty
-  //   attempts or double-counts one failed attempt; seam=bin/gstack-docs-candidate & lib/ship-docs-result.ts
-  test('stale or preflight-incomplete broad audits do not burn broad_completed and allow a fresh broad retry within the 2-attempt cap', () => {
-    const repo = makeFixtureRepo({ prefix: 'docs-broad-stale-' });
-    repos.push(repo);
-    commit(repo, { 'app.ts': 'export const format = "text";\n', 'docs/guide.md': '# Guide\n\nDefault format: text.\n' }, 'seed');
-    repo.git('push', '-q', 'origin', 'main');
-    repo.git('checkout', '-q', '-b', 'feat');
-    commit(repo, { 'app.ts': 'export const format = "text";\n// feat\n' }, 'feat change');
-
-    const cap = path.join(repo.root, 'stale-cap.json');
-    const c1 = path.join(repo.root, 'c1.json');
-    const snap1 = runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', c1, '--audit-id', 'ship-docs-a1', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', cap,
-    ]);
-    expect(snap1.status, snap1.err).toBe(0);
-
-    // Code drifts after snapshot 1 (models stale-before and stale-after)
-    fs.writeFileSync(path.join(repo.work, 'app.ts'), 'export const format = "json";\n');
-
-    const a1Raw = path.join(repo.root, 'a1-raw.txt');
-    fs.writeFileSync(a1Raw, 'SESSION_KIND: spawned\n' + JSON.stringify({
-      schema_version: 1, audit_id: 'ship-docs-a1', status: 'current',
-      files_updated: [], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Current for text.',
-    }) + '\n');
-
-    const res1 = runBin(repo, 'gstack-docs-candidate', [
-      'result', a1Raw, '--audit-id', 'ship-docs-a1',
-      '--out-dir', path.join(repo.root, 'out'), '--broad-cap', cap,
-    ]);
-    expect(res1.status, res1.err).toBe(0);
-    expect(res1.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=ship-docs-a1 reason=BROAD_STALE_OR_REJECTED');
-    expect(res1.out).not.toContain('DOCS_BROAD_CAP: recorded');
-
-    // Recording attempt on the same output after result must remain 1/2 (idempotent, not 2/2)
-    const att1 = runBin(repo, 'gstack-docs-candidate', [
-      'attempt', a1Raw, '--state', path.join(repo.root, 'att.json'), '--broad-cap', cap,
-    ]);
-    expect(att1.status, att1.err).toBe(0);
-    const stateAfter1 = JSON.parse(fs.readFileSync(cap, 'utf8'));
-    expect(stateAfter1.broad_completed).toBeUndefined();
-    expect(stateAfter1.broad_launches).toHaveLength(1);
-    expect(stateAfter1.broad_launches[0].reason).toBe('BROAD_STALE_OR_REJECTED');
-
-    // Fresh broad Attempt 2 is still allowed
-    expect(runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', cap, '--kind', 'broad']).status).toBe(0);
-    const c2 = path.join(repo.root, 'c2.json');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', c2, '--audit-id', 'ship-docs-a2', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', cap,
-    ]).status).toBe(0);
-
-    // Attempt 2 completes fresh -> consumes broad_completed and closes broad slot
-    const a2Raw = path.join(repo.root, 'a2-raw.txt');
-    fs.writeFileSync(a2Raw, 'SESSION_KIND: spawned\n' + JSON.stringify({
-      schema_version: 1, audit_id: 'ship-docs-a2', status: 'current',
-      files_updated: [], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Current for json.',
-    }) + '\n');
-    const res2 = runBin(repo, 'gstack-docs-candidate', [
-      'result', a2Raw, '--audit-id', 'ship-docs-a2', '--candidate', c2,
-      '--out-dir', path.join(repo.root, 'out'), '--broad-cap', cap,
-    ]);
-    expect(res2.status, res2.err).toBe(0);
-    expect(res2.out).toContain('DOCS_BROAD_CAP: recorded audit_id=ship-docs-a2 status=current');
-
-    const broadAfterDone = runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', cap, '--kind', 'broad']);
-    expect(broadAfterDone.status).toBe(3);
-    expect(broadAfterDone.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-
-    // Separate cap file: preflight-blocked result with empty files_reviewed (e.g. Missing spawned marker)
-    // must not consume broad_completed, and two incomplete attempts must still trip the 2-attempt cap.
-    const incCap = path.join(repo.root, 'incomplete-cap.json');
-    const ic1 = path.join(repo.root, 'ic1.json');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', ic1, '--audit-id', 'inc-a1', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', incCap,
-    ]).status).toBe(0);
-    const inc1Raw = path.join(repo.root, 'inc1.txt');
-    fs.writeFileSync(inc1Raw, JSON.stringify({
-      schema_version: 1, audit_id: 'inc-a1', status: 'blocked',
-      files_updated: [], files_reviewed: [],
-      blockers: ['Missing spawned marker'], decisions: [], documentation_section: 'Blocked: missing spawned marker before audit started.',
-    }) + '\n');
-    const incRes1 = runBin(repo, 'gstack-docs-candidate', [
-      'result', inc1Raw, '--audit-id', 'inc-a1', '--candidate', ic1,
-      '--out-dir', path.join(repo.root, 'inc-out'), '--broad-cap', incCap,
-    ]);
-    expect(incRes1.status, incRes1.err).toBe(0);
-    expect(incRes1.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=inc-a1 reason=BROAD_NOT_COMPLETED');
-
-    // Explicit broad-cap --record also refuses an empty preflight-blocked result
-    const explicitRec = runBin(repo, 'gstack-docs-candidate', [
-      'broad-cap', '--state', incCap, '--kind', 'broad', '--record', path.join(repo.root, 'inc-out', 'inc-a1-result.json'),
-    ]);
-    expect(explicitRec.status).toBe(1);
-    expect(explicitRec.err).toContain('preflight-blocked audits do not consume the 1-pass broad cap');
-
-    // Attempt 2 is allowed, and if it also fails preflight/stale, Attempt 3 is capped at exit 3
-    const ic2 = path.join(repo.root, 'ic2.json');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', ic2, '--audit-id', 'inc-a2', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', incCap,
-    ]).status).toBe(0);
-    const inc2Raw = path.join(repo.root, 'inc2.txt');
-    fs.writeFileSync(inc2Raw, JSON.stringify({
-      schema_version: 1, audit_id: 'inc-a2', status: 'blocked',
-      files_updated: [], files_reviewed: [],
-      blockers: ['Missing spawned marker'], decisions: [], documentation_section: 'Blocked again.',
-    }) + '\n');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'result', inc2Raw, '--audit-id', 'inc-a2', '--candidate', ic2,
-      '--out-dir', path.join(repo.root, 'inc-out'), '--broad-cap', incCap,
-    ]).status).toBe(0);
-    const ic3 = runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', path.join(repo.root, 'ic3.json'), '--audit-id', 'inc-a3', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', incCap,
-    ]);
-    expect(ic3.status).toBe(3);
-    expect(ic3.out).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-
-    // Absent SESSION_KIND marker on an otherwise valid current result must NOT consume broad_completed
-    const nmCap = path.join(repo.root, 'no-marker-cap.json');
-    const nm1 = path.join(repo.root, 'nm1.json');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', nm1, '--audit-id', 'nm-a1', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', nmCap,
-    ]).status).toBe(0);
-    const nm1Raw = path.join(repo.root, 'nm1.txt');
-    fs.writeFileSync(nm1Raw, JSON.stringify({
-      schema_version: 1, audit_id: 'nm-a1', status: 'current',
-      files_updated: [], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Current docs with omitted session marker.',
-    }) + '\n');
-    const nmRes = runBin(repo, 'gstack-docs-candidate', [
-      'result', nm1Raw, '--audit-id', 'nm-a1', '--candidate', nm1,
-      '--out-dir', path.join(repo.root, 'nm-out'), '--broad-cap', nmCap,
-    ]);
-    expect(nmRes.status, nmRes.err).toBe(0);
-    expect(nmRes.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=nm-a1 reason=BROAD_NOT_COMPLETED');
-    expect(nmRes.out).toContain('missing SESSION_KIND: spawned marker');
-    expect(runBin(repo, 'gstack-docs-candidate', ['broad-cap', '--state', nmCap, '--kind', 'broad']).status).toBe(0);
-
-    // Protected-file write (package.json) or out-of-scope write (app.ts), even when honestly reported in files_updated,
-    // must NOT consume broad_completed so a fresh broad retry remains available after reconciliation.
-    const protRepo = makeFixtureRepo({ prefix: 'docs-broad-protected-' });
-    repos.push(protRepo);
-    commit(protRepo, {
-      'package.json': '{"name":"fixture","version":"1.0.0"}\n',
-      'app.ts': 'export const x = 1;\n',
-      'docs/guide.md': '# Guide\n',
-    }, 'seed');
-    protRepo.git('push', '-q', 'origin', 'main');
-    protRepo.git('checkout', '-q', '-b', 'feat');
-    commit(protRepo, { 'app.ts': 'export const x = 2;\n' }, 'feat');
-
-    const protCap = path.join(protRepo.root, 'prot-cap.json');
-    const pc1 = path.join(protRepo.root, 'pc1.json');
-    expect(runBin(protRepo, 'gstack-docs-candidate', [
-      'snapshot', '--out', pc1, '--audit-id', 'prot-a1', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', protCap,
-    ]).status).toBe(0);
-    fs.writeFileSync(path.join(protRepo.work, 'package.json'), '{"name":"fixture","version":"9.9.9"}\n');
-    const protRaw = path.join(protRepo.root, 'prot1.txt');
-    fs.writeFileSync(protRaw, 'SESSION_KIND: spawned\n' + JSON.stringify({
-      schema_version: 1, audit_id: 'prot-a1', status: 'updated',
-      files_updated: ['package.json'], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Improperly touched package manifest.',
-    }) + '\n');
-    const protRes = runBin(protRepo, 'gstack-docs-candidate', [
-      'result', protRaw, '--audit-id', 'prot-a1', '--candidate', pc1,
-      '--out-dir', path.join(protRepo.root, 'prot-out'), '--broad-cap', protCap,
-    ]);
-    expect(protRes.status, protRes.err).toBe(0);
-    expect(protRes.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=prot-a1 reason=BROAD_STALE_OR_REJECTED');
-    expect(protRes.out).toContain('protected file edits');
-    expect(runBin(protRepo, 'gstack-docs-candidate', ['broad-cap', '--state', protCap, '--kind', 'broad']).status).toBe(0);
-
-    // Explicit broad-cap --record also refuses protected file edits
-    const protRec = runBin(protRepo, 'gstack-docs-candidate', [
-      'broad-cap', '--state', protCap, '--kind', 'broad', '--record', path.join(protRepo.root, 'prot-out', 'prot-a1-result.json'),
-    ]);
-    expect(protRec.status).toBe(1);
-    expect(protRec.err).toContain('protected file edits');
-
-    // Out-of-scope source edit (app.ts outside --docs) honestly listed in files_updated also does not consume broad_completed
-    const scopeCap = path.join(protRepo.root, 'scope-cap.json');
-    const sc1 = path.join(protRepo.root, 'sc1.json');
-    expect(runBin(protRepo, 'gstack-docs-candidate', [
-      'snapshot', '--out', sc1, '--audit-id', 'scope-a1', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', scopeCap,
-    ]).status).toBe(0);
-    fs.writeFileSync(path.join(protRepo.work, 'app.ts'), 'export const x = 3;\n');
-    const scopeRaw = path.join(protRepo.root, 'scope1.txt');
-    fs.writeFileSync(scopeRaw, 'SESSION_KIND: spawned\n' + JSON.stringify({
-      schema_version: 1, audit_id: 'scope-a1', status: 'updated',
-      files_updated: ['app.ts'], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Improperly edited non-doc source file.',
-    }) + '\n');
-    const scopeRes = runBin(protRepo, 'gstack-docs-candidate', [
-      'result', scopeRaw, '--audit-id', 'scope-a1', '--candidate', sc1,
-      '--out-dir', path.join(protRepo.root, 'scope-out'), '--broad-cap', scopeCap,
-    ]);
-    expect(scopeRes.status, scopeRes.err).toBe(0);
-    expect(scopeRes.out).toContain('DOCS_BROAD_CAP: not-recorded audit_id=scope-a1 reason=BROAD_STALE_OR_REJECTED');
-    expect(scopeRes.out).toContain('outside permitted docs scope');
-    expect(runBin(protRepo, 'gstack-docs-candidate', ['broad-cap', '--state', scopeCap, '--kind', 'broad']).status).toBe(0);
-
-    // Permitted docs whose basename contains "block"/"lock" (e.g. review/references/blocker-gate.md) are not lockfiles,
-    // while actual lockfiles remain protected.
-    expect(protectedDocsEdits([
-      'review/references/blocker-gate.md',
-      'docs/file-lock.md',
-      'docs/clock.md',
-      'bun.lock',
-      'bun.lockb',
-      'pnpm-lock.yaml',
-      'package-lock.json',
-      'Cargo.lock',
-      'nested/yarn.lock',
-    ])).toEqual(['Cargo.lock', 'bun.lock', 'bun.lockb', 'nested/yarn.lock', 'package-lock.json', 'pnpm-lock.yaml']);
-  });
-
-  // Value: protects=generated ship/sections/documentation.md publishes the 1-pass broad audit cap and bounded verification
-  //   contract alongside existing attempt-budget invariants; fails_when=template drift drops the cap; seam=ship/sections/documentation.md
-  test('ship/sections/documentation.md documents the 1-pass broad audit cap and bounded direct verification', () => {
-    const doc = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'documentation.md'), 'utf8');
-    expect(doc).toContain('Broad audit cap (1 pass)');
-    expect(doc).toContain('gstack-docs-candidate broad-cap');
-    expect(doc).toContain('--verify-of <prior-result.json>');
-    expect(doc).toContain('verify-prompt');
-    expect(doc).toContain('DOCS_BROAD_AUDIT_CAP_REACHED');
-    expect(doc).toContain('an initial audit plus ONE repair/re-audit');
-    expect(doc).toContain('never a third attempt');
-    expect(doc).toContain('stale inputs/base');
-    expect(doc).toContain('bare standalone line');
   });
 
   // Value: protects=broadCompletionBlockReason accepts bare and matching single-backticked standalone
@@ -712,155 +337,6 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       files_updated: [],
       blockers: ['Missing input'],
     })).toContain('blocked before auditing any documentation file');
-  });
-
-  // Value: protects=gstack-docs-candidate result accepts backticked standalone SESSION_KIND: spawned echoes on Attempt 1
-  //   and stops printing the misleading "retry may run" hint once 2/2 failed/stopped broad attempts are recorded;
-  //   fails_when=result rejects backticked standalone echoes or tells the caller a retry may run at 2/2;
-  //   seam=bin/gstack-docs-candidate
-  test('gstack-docs-candidate result accepts backticked standalone marker and prints truthful 2/2 cap-reached hints', () => {
-    const repo = makeFixtureRepo({ prefix: 'docs-backtick-cap-' });
-    repos.push(repo);
-    commit(repo, { 'app.ts': 'export const x = 1;\n', 'docs/guide.md': '# Guide\n' }, 'seed');
-    repo.git('push', '-q', 'origin', 'main');
-    repo.git('checkout', '-q', '-b', 'feat');
-    commit(repo, { 'app.ts': 'export const x = 2;\n' }, 'feat');
-
-    // 1. Backticked standalone echo records broad completion cleanly on Attempt 1
-    const okCap = path.join(repo.root, 'ok-cap.json');
-    const cOk = path.join(repo.root, 'c-ok.json');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', cOk, '--audit-id', 'bt-ok', '--mode', 'read-only',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', okCap,
-    ]).status).toBe(0);
-    const okRaw = path.join(repo.root, 'bt-ok.txt');
-    fs.writeFileSync(okRaw, '`SESSION_KIND: spawned`\n' + JSON.stringify({
-      schema_version: 1, audit_id: 'bt-ok', status: 'current',
-      files_updated: [], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Current docs.',
-    }) + '\n');
-    const okRes = runBin(repo, 'gstack-docs-candidate', [
-      'result', okRaw, '--audit-id', 'bt-ok', '--candidate', cOk,
-      '--out-dir', path.join(repo.root, 'out-ok'), '--broad-cap', okCap,
-    ]);
-    expect(okRes.status, okRes.err).toBe(0);
-    expect(okRes.out).toContain('DOCS_BROAD_CAP: recorded audit_id=bt-ok status=current');
-
-    // 2. BROAD_NOT_COMPLETED prints "retry may run" at 1/2, then truthful cap-reached hint at 2/2
-    const nmCap = path.join(repo.root, 'nm-cap.json');
-    const nm1 = path.join(repo.root, 'nm-1.json');
-    const nm2 = path.join(repo.root, 'nm-2.json');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', nm1, '--audit-id', 'nm-1', '--mode', 'read-only',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', nmCap,
-    ]).status).toBe(0);
-    const nm1Raw = path.join(repo.root, 'nm-1.txt');
-    fs.writeFileSync(nm1Raw, JSON.stringify({
-      schema_version: 1, audit_id: 'nm-1', status: 'current',
-      files_updated: [], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'No marker.',
-    }) + '\n');
-    const nmRes1 = runBin(repo, 'gstack-docs-candidate', [
-      'result', nm1Raw, '--audit-id', 'nm-1', '--candidate', nm1,
-      '--out-dir', path.join(repo.root, 'out-nm'), '--broad-cap', nmCap,
-    ]);
-    expect(nmRes1.status, nmRes1.err).toBe(0);
-    expect(nmRes1.out).toContain('1/2 failed/stopped broad attempts recorded — retry may run a fresh broad audit');
-
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', nm2, '--audit-id', 'nm-2', '--mode', 'read-only',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', nmCap,
-    ]).status).toBe(0);
-    const nm2Raw = path.join(repo.root, 'nm-2.txt');
-    fs.writeFileSync(nm2Raw, 'The start command echoed `SESSION_KIND: spawned`.\n' + JSON.stringify({
-      schema_version: 1, audit_id: 'nm-2', status: 'current',
-      files_updated: [], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Prose only.',
-    }) + '\n');
-    const nmRes2 = runBin(repo, 'gstack-docs-candidate', [
-      'result', nm2Raw, '--audit-id', 'nm-2', '--candidate', nm2,
-      '--out-dir', path.join(repo.root, 'out-nm'), '--broad-cap', nmCap,
-    ]);
-    expect(nmRes2.status, nmRes2.err).toBe(0);
-    expect(nmRes2.out).toContain('2/2 failed/stopped broad attempts recorded — broad retry cap reached (DOCS_BROAD_AUDIT_CAP_REACHED)');
-    expect(nmRes2.out).not.toContain('retry may run');
-
-    // 3. BROAD_STALE_OR_REJECTED (stale candidate and protected edits) also prints truthful cap-reached hint at 2/2
-    const staleCap = path.join(repo.root, 'stale-cap-hint.json');
-    const s1 = path.join(repo.root, 's-1.json');
-    const s2 = path.join(repo.root, 's-2.json');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', s1, '--audit-id', 's-1', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', staleCap,
-    ]).status).toBe(0);
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', s2, '--audit-id', 's-2', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', staleCap,
-    ]).status).toBe(0);
-    fs.writeFileSync(path.join(repo.work, 'app.ts'), 'export const x = 3;\n');
-    const s2Raw = path.join(repo.root, 's-2.txt');
-    fs.writeFileSync(s2Raw, '`SESSION_KIND: spawned`\n' + JSON.stringify({
-      schema_version: 1, audit_id: 's-2', status: 'current',
-      files_updated: [], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Stale docs.',
-    }) + '\n');
-    const staleRes = runBin(repo, 'gstack-docs-candidate', [
-      'result', s2Raw, '--audit-id', 's-2', '--candidate', s2,
-      '--out-dir', path.join(repo.root, 'out-stale'), '--broad-cap', staleCap,
-    ]);
-    expect(staleRes.status, staleRes.err).toBe(0);
-    expect(staleRes.out).toContain('reason=BROAD_STALE_OR_REJECTED');
-    expect(staleRes.out).toContain('2/2 failed/stopped broad attempts recorded — broad retry cap reached (DOCS_BROAD_AUDIT_CAP_REACHED)');
-    expect(staleRes.out).not.toContain('retry may run');
-
-    const protCap = path.join(repo.root, 'prot-cap-hint.json');
-    const p1 = path.join(repo.root, 'p-1.json');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', p1, '--audit-id', 'p-1', '--mode', 'edit',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', protCap,
-    ]).status).toBe(0);
-    const p2Raw = path.join(repo.root, 'p-2.txt');
-    fs.writeFileSync(p2Raw, '`SESSION_KIND: spawned`\n' + JSON.stringify({
-      schema_version: 1, audit_id: 'p-2', status: 'updated',
-      files_updated: ['CHANGELOG.md'], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Protected edit.',
-    }) + '\n');
-    const protRes = runBin(repo, 'gstack-docs-candidate', [
-      'result', p2Raw, '--audit-id', 'p-2',
-      '--out-dir', path.join(repo.root, 'out-prot'), '--broad-cap', protCap,
-    ]);
-    expect(protRes.status, protRes.err).toBe(0);
-    expect(protRes.out).toContain('reason=BROAD_STALE_OR_REJECTED');
-    expect(protRes.out).toContain('protected file edits');
-    expect(protRes.out).toContain('2/2 failed/stopped broad attempts recorded — broad retry cap reached (DOCS_BROAD_AUDIT_CAP_REACHED)');
-    expect(protRes.out).not.toContain('retry may run');
-
-    // 4. result --repair-of --broad-cap records broad completion from original backticked standalone marker
-    const repCap = path.join(repo.root, 'rep-cap.json');
-    const cRep = path.join(repo.root, 'c-rep.json');
-    expect(runBin(repo, 'gstack-docs-candidate', [
-      'snapshot', '--out', cRep, '--audit-id', 'bt-rep', '--mode', 'read-only',
-      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', repCap,
-    ]).status).toBe(0);
-    const repOrig = path.join(repo.root, 'bt-rep-orig.txt');
-    fs.writeFileSync(repOrig, '`SESSION_KIND: spawned`\n' + JSON.stringify({
-      schema_version: 1, audit_id: 'bt-rep', status: 'current',
-      files_updated: [], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [],
-    }) + '\n');
-    const repFixed = path.join(repo.root, 'bt-rep-fixed.txt');
-    fs.writeFileSync(repFixed, JSON.stringify({
-      schema_version: 1, audit_id: 'bt-rep', status: 'current',
-      files_updated: [], files_reviewed: ['docs/guide.md'],
-      blockers: [], decisions: [], documentation_section: 'Repaired section.',
-    }) + '\n');
-    const repRes = runBin(repo, 'gstack-docs-candidate', [
-      'result', repFixed, '--repair-of', repOrig, '--audit-id', 'bt-rep', '--candidate', cRep,
-      '--out-dir', path.join(repo.root, 'out-rep'), '--broad-cap', repCap,
-    ]);
-    expect(repRes.status, repRes.err).toBe(0);
-    expect(repRes.out).toContain('FORMAT_REPAIR: applied');
-    expect(repRes.out).toContain('DOCS_BROAD_CAP: recorded audit_id=bt-rep status=current');
   });
 });
 
@@ -962,7 +438,7 @@ describe('Part 2: Anti-recursion money/prose/carry classification with real corr
       'const capRefusedHere = ledger.stops.some(s => s.source === "cap-refusal" && s.head === head);',
       'function appendCapRefusalStop(ledger: BranchRoundLedger, cap: number) { ledger.stops.push({ cap }); }',
       'const msg = "PR_REVIEW_HISTORY: rounds=" + p.rounds + " cap=" + p.cap + " source=branch-ledger";',
-      'const note = "STOP_RECORD: pre-PR stop recorded in branch round ledger (crew/docs/troubleshooting.md#pr-round-cap)";',
+      'const note = "STOP_RECORD: pre-PR stop recorded in branch round ledger (crew/docs/troubleshooting.md#review-stopped)";',
     ];
     expect(targetedClasses(targetedInput(['lib/branch-review-rounds.ts'], {
       added: { 'lib/branch-review-rounds.ts': pr5373Lines },

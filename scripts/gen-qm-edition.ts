@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * Generate the QM edition (hosts/qm.ts) into qm/sandbox/skills/<id>/,
  * qm/sandbox/tools/<id>/ and qm/edition.json.
@@ -16,7 +16,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { QM_EDITION, QM_IMAGE_COMMANDS, QM_POSIX_COMMANDS, type QmPart, type QmSkill, type QmTool } from '../hosts/qm';
+import { USER_TEXT_RULE } from '../lib/user-text-rule';
 import { generateFlowAudit } from './resolvers/flow-audit';
+import { REVIEW_BOUNDARIES, REVIEW_CRITERIA } from '../lib/short-review';
 import type { TemplateContext } from './resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -105,6 +107,11 @@ function applyResolvers(text: string, where: string): string {
     if (name === 'FLOW_AUDIT') {
       return generateFlowAudit({ host: 'claude', skillName: where, paths: { binDir: '' } } as TemplateContext, arg !== undefined ? [arg] : undefined);
     }
+    if (name === 'SHORT_REVIEW') {
+      if (arg === 'boundaries') return REVIEW_BOUNDARIES;
+      if (arg === 'criteria') return REVIEW_CRITERIA;
+    }
+    if (name === 'USER_TEXT_RULE') return USER_TEXT_RULE;
     if (!QM_EDITION.dropResolvers.includes(name)) {
       throw new Error(`${where}: unmapped placeholder ${match}; add it to QM_EDITION.dropResolvers or drop its block`);
     }

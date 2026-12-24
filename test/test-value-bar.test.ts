@@ -60,8 +60,8 @@ const CONTRACT: Record<TestValueBarMode, { render: string; required: string[]; a
       "find \"${TMPDIR:-/tmp}\" -maxdepth 1 -name 'gstack-base-control.*'",
       'K = `tests_added.length`', 'R = `tests_rejected.length`', 'E = `tests_extended.length`', 'W = `weak_gaps.length`',
       'The gate only asks; it never hard-fails.', `C) These paths don't need tests — mark as intentionally uncovered. ${SWEEP_POINTER}`,
-      'generation slots remaining)', 'A) List the remaining gaps as proposed tests in the PR body',
-      'Take A restricted to true `gaps` within the remaining slots; never edit tests for weak paths there.',
+      '(up to {generation cap} per pass)', 'A) List the remaining gaps as proposed tests in the PR body',
+      'Take A restricted to true `gaps`, one pass after another while allowed; never edit tests for weak paths there.',
     ],
     absent: ['100% coverage is the goal', '20 tests generated max', '30-path/20-test'],
   },
@@ -212,19 +212,6 @@ describe('ship parent decision rules', () => {
   });
 });
 
-describe('static review specialist stays in sync', () => {
-  const specialist = read('review/specialists/testing.md');
-  test('questions, catalog, evidence fields, codes, pragma and caller search', () => {
-    const expected = [...QUESTIONS, ...CATALOG, ...REVIEW_EVIDENCE_FIELDS.map(field => `\`${field}\``), RETIREMENT_FIELDS.join(', '),
-      ...REASON_CODES.map(code => `\`${code}\``), `${PRAGMA} reason="<why>"`, CALLER_SEARCH_COMMAND, CALLER_SYMBOL_PATTERN, SWEEP_POINTER,
-      'never an auto-delete', 'stays a coverage gap at its existing severity', 'one INFORMATIONAL line', 'Regression test without red proof',
-      '`no_claim=...`',
-      `test-value-bar.md#${MESSAGES.callerCheckUnavailable.anchor}`];
-    const flat = specialist.replace(/\n/g, ' ').replace(/ +/g, ' ');
-    expect(expected.filter(text => !flat.includes(text.replace(/\n/g, ' '))), `review/specialists/testing.md is out of sync with scripts/resolvers/test-value.ts`).toEqual([]);
-  });
-});
-
 describe('template contracts', () => {
   test('consumers use their mode placeholder and both plan reviews state one contract', () => {
     expect(read('qa/sections/fix-loop-and-report.md.tmpl')).toContain('{{TEST_VALUE_BAR:qa}}');
@@ -307,7 +294,7 @@ describe('docs and registration', () => {
   test('every degraded-mode message has a docs anchor and every rendered pointer resolves', () => {
     const anchors = new Set([...docs.matchAll(/^### ([a-z0-9-]+)$/gm)].map(match => match[1]));
     expect(Object.values(MESSAGES).map(({ anchor }) => anchor).filter(anchor => !anchors.has(anchor))).toEqual([]);
-    const rendered = [shipSection, read('review/specialists/testing.md')].join('\n');
+    const rendered = shipSection;
     const pointers = [...rendered.matchAll(/test-value-bar\.md#([a-z0-9-]+)/g)].map(match => match[1]);
     expect(pointers.length).toBeGreaterThan(5);
     expect(pointers.filter(anchor => !anchors.has(anchor!))).toEqual([]);

@@ -58,10 +58,8 @@ export const CASE_SHARDED_FILES: readonly string[] = [
   'test/skill-e2e-design.test.ts',
   'test/skill-e2e-plan.test.ts',
   'test/skill-e2e-review-army.test.ts',
-  'test/skill-e2e-shared-libs-paths.test.ts',
   'test/skill-e2e-shared-libs.test.ts',
   'test/skill-e2e-ship-docsync.test.ts',
-  'test/skill-e2e-qa-callers.test.ts',
   // W5c: its gate cases (qa-quick, qa-only-no-fix, qa-bootstrap) no longer share one ~7-minute runner.
   'test/skill-e2e-qa-workflow.test.ts',
 ];
@@ -70,7 +68,6 @@ export const CASE_SHARDED_FILES: readonly string[] = [
 export const CASE_TEST_NAMES: Record<string, string> = {
   'plan-review-report': '/plan-eng-review writes GSTACK REVIEW REPORT to plan file',
   'auq-format-gate': "/plan-ceo-review's first AskUserQuestion is a compliant decision brief (7/7 + substance)",
-  'autoplan-dual-voice': 'both Claude + Codex voices produce output in Phase 1 (within timeout)',
   'plan-ceo-review-plan-mode': 'first terminal outcome is asked (Step 0 fires before any plan write)',
   'plan-eng-review-artifact': 'an interactive review writes one QA test plan about the reviewed change',
 };

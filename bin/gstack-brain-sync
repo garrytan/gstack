@@ -186,7 +186,7 @@ write_status() {
   local code="$1" msg="$2${ST_NOTE}" ts last_push=""
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
   [ -f "$LAST_PUSH_FILE" ] && last_push=$(head -1 "$LAST_PUSH_FILE" 2>/dev/null || echo "")
-  python3 - "$STATUS_FILE" "$code" "$msg" "$ts" "$last_push" "$ST_DRAINABLE" "$ST_HELD" "$ST_CASE_HELD" "$ST_CASE_NAMES" "$MERGE_ERR" <<'PYEOF' 2>/dev/null || true
+  python3 -I - "$STATUS_FILE" "$code" "$msg" "$ts" "$last_push" "$ST_DRAINABLE" "$ST_HELD" "$ST_CASE_HELD" "$ST_CASE_NAMES" "$MERGE_ERR" <<'PYEOF' 2>/dev/null || true
 import json, re, sys
 path, code, msg, ts, last_push, drainable, held, case_held, case_names, merge_error = sys.argv[1:11]
 try:
@@ -278,7 +278,7 @@ write_pull_status() {
   case "$epoch" in ''|*[!0-9]*) epoch=0 ;; esac
   tmp=$(mktemp "$GSTACK_HOME/.brain-pull-status.XXXXXX" 2>/dev/null || echo "$PULL_STATUS_FILE.tmp.$$")
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$tmp" "$phase" "$category" "$rc" "$ts" "$epoch" "$msg" <<'PYEOF' 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null && return 0
+    python3 -I - "$tmp" "$phase" "$category" "$rc" "$ts" "$epoch" "$msg" <<'PYEOF' 2>/dev/null && mv -f "$tmp" "$PULL_STATUS_FILE" 2>/dev/null && return 0
 import json, sys
 path, phase, category, rc, ts, epoch, msg = sys.argv[1:8]
 data = {
@@ -321,7 +321,7 @@ write_drain_status() {
 
 # merge_error from the last status write; empty when there was none.
 last_merge_error() {
-  python3 - "$STATUS_FILE" <<'PYEOF' 2>/dev/null || true
+  python3 -I - "$STATUS_FILE" <<'PYEOF' 2>/dev/null || true
 import json, sys
 with open(sys.argv[1]) as f:
     err = json.load(f).get("merge_error")
@@ -359,7 +359,7 @@ sync_active() {
 #                                               `git diff --name-only -z` names
 #                                               disagree
 secret_scan() {
-  python3 "$SCRIPT_DIR/gstack-brain-secret-scan.py" "$@"
+  python3 -I "$SCRIPT_DIR/gstack-brain-secret-scan.py" "$@"
 }
 
 # True (0) if the spool holds at least one record file.
@@ -381,7 +381,7 @@ spool_has_records() {
 # Unparseable lines migrate as-is; finalize_queue quarantines + warns on them.
 convert_legacy_file() {
   local legacy="$1"
-  python3 - "$legacy" "$QUEUE_DIR" <<'PYEOF' 2>/dev/null || true
+  python3 -I - "$legacy" "$QUEUE_DIR" <<'PYEOF' 2>/dev/null || true
 import os, sys, time
 
 legacy, spool = sys.argv[1:3]
@@ -478,7 +478,7 @@ compute_paths_to_stage() {
   local snapshot_file="${3:-}"
   local transcripts_ok="${4:-0}"
   local groups_file="${5:-}"
-  python3 - "$GSTACK_HOME" "$QUEUE_DIR" "$ALLOWLIST" "$PRIVACY_MAP" "$SKIP_FILE" "$mode" "$class_file" "$snapshot_file" "$transcripts_ok" "$groups_file" "$COUPLED_GROUPS" <<'PYEOF'
+  python3 -I - "$GSTACK_HOME" "$QUEUE_DIR" "$ALLOWLIST" "$PRIVACY_MAP" "$SKIP_FILE" "$mode" "$class_file" "$snapshot_file" "$transcripts_ok" "$groups_file" "$COUPLED_GROUPS" <<'PYEOF'
 import sys, json, os, fnmatch, glob, re
 
 gstack_home, spool_dir, allowlist_path, privacy_path, skip_path, mode, class_file, snapshot_file, transcripts_ok, groups_file, coupled = sys.argv[1:12]
@@ -748,7 +748,7 @@ PYEOF
 CONSENT_TS="$SCRIPT_DIR/../lib/transcript-consent.ts"
 transcript_policy() {
   command -v bun >/dev/null 2>&1 || return 2
-  GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run "$CONSENT_TS" "$@"
+  GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" run "$CONSENT_TS" "$@"
 }
 
 # 0 when staged transcript pages may sync at all.
@@ -876,7 +876,7 @@ preflight_repo_identity_merge() {
     fi
   done < "$pf_dir/target.z"
 
-  out=$(python3 - "$GSTACK_HOME" "$pf_dir" <<'PYEOF'
+  out=$(python3 -I - "$GSTACK_HOME" "$pf_dir" <<'PYEOF'
 import os, sys
 
 home, pf_dir = sys.argv[1:3]
@@ -1061,7 +1061,7 @@ merge_conflicted_profile() {
     RESOLVE_ERR="$file: bun is not on PATH to merge it"
     rc=1
   elif tmp=$(mktemp "$GSTACK_HOME/$file.tmp.XXXXXX") \
-    && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$SCRIPT_DIR/../lib/developer-profile-merge.ts" \
+    && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SCRIPT_DIR/../lib/developer-profile-merge.ts" \
       "$dir/base" "$dir/ours" "$dir/theirs" > "$tmp" 2> "$dir/err" \
     && [ -s "$tmp" ] && mv -f "$tmp" "$GSTACK_HOME/$file"; then
     "${lit[@]}" add -f -- "$file" >/dev/null 2>&1 || rc=1
@@ -1144,7 +1144,7 @@ resolve_conflicted_merge() {
       p="projects/$slug/decisions.jsonl"
       "${lit[@]}" cat-file -e ":0:$p" 2>/dev/null || return 1
       "${lit[@]}" diff --quiet -- "$p" 2>/dev/null || return 1
-      GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" \
         "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "$slug" >/dev/null 2>&1 || return 1
       "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
     done
@@ -1411,7 +1411,7 @@ finalize_queue() {
   # nothing-to-commit), but say so — a silent failure here would let the
   # subsequent "ok/idle" status claim a drain that did not happen.
   local finalized=1
-  python3 - "$QUEUE_DIR" "$snapshot_file" "$class_file" "$paths_file" "$GSTACK_HOME/.brain-sync-drops.json" <<'PYEOF' || { finalized=0; echo "BRAIN_SYNC: warning: queue finalize failed — entries retained; next run re-drains" >&2; }
+  python3 -I - "$QUEUE_DIR" "$snapshot_file" "$class_file" "$paths_file" "$GSTACK_HOME/.brain-sync-drops.json" <<'PYEOF' || { finalized=0; echo "BRAIN_SYNC: warning: queue finalize failed — entries retained; next run re-drains" >&2; }
 import json, os, sys, time
 spool_dir, snapshot_file, class_file, paths_file, drops_file = sys.argv[1:6]
 
@@ -1501,7 +1501,7 @@ PYEOF
   # dropped them; an early exit before finalize keeps them queued and must not
   # claim the drop.
   local drop_info rest malformed=0 embedded_n=0 embedded_paths=""
-  drop_info=$(python3 "$SCRIPT_DIR/gstack-brain-sync-index.py" --format-drops "$class_file" 2>/dev/null || echo "0|0|")
+  drop_info=$(python3 -I "$SCRIPT_DIR/gstack-brain-sync-index.py" --format-drops "$class_file" 2>/dev/null || echo "0|0|")
   drop_info="${drop_info%$'\r'}"
   case "$drop_info" in
     *'|'*'|'*)
@@ -1527,7 +1527,7 @@ PYEOF
 # Human-readable classification counts for status messages.
 queue_summary() {
   local class_file="$1"
-  python3 - "$class_file" <<'PYEOF' 2>/dev/null || echo ""
+  python3 -I - "$class_file" <<'PYEOF' 2>/dev/null || echo ""
 import json, sys
 try:
     with open(sys.argv[1]) as f:
@@ -1603,7 +1603,7 @@ reconcile_staged_embedded_git_drops() {
     return 1
   fi
   [ -s "$paths_file.staged" ] || return 0
-  if ! python3 - "$emb_file" "$paths_file.staged" "$paths_file.unstage_emb" <<'PYEOF'
+  if ! python3 -I - "$emb_file" "$paths_file.staged" "$paths_file.unstage_emb" <<'PYEOF'
 import sys
 emb = {p for p in open(sys.argv[1], "rb").read().split(b"\0") if p}
 staged = {p for p in open(sys.argv[2], "rb").read().split(b"\0") if p}
@@ -1652,7 +1652,7 @@ validate_outgoing_paths() {
     [ -n "$ST_CASE_NAMES" ] || ST_CASE_NAMES=${cached#*	}
     return 0
   fi
-  if ! out=$(python3 "$SCRIPT_DIR/gstack-brain-sync-index.py" --outgoing "$GSTACK_HOME"); then
+  if ! out=$(python3 -I "$SCRIPT_DIR/gstack-brain-sync-index.py" --outgoing "$GSTACK_HOME"); then
     ST_CASE_NAMES=${out%$'\r'}
     write_status "error" "outgoing artifact path validation refused: a local commit adds a path that differs only by letter case from a path on the remote; local commits and queue preserved. Repair: https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#artifact-case-collision"
     BRAIN_ADVANCE_ARMED=0
@@ -1669,7 +1669,7 @@ validate_outgoing_paths() {
 hold_case_collisions() {
   local paths_file="$1" out
   tr -d '\r' < "$paths_file" > "$paths_file.lf" && mv -f "$paths_file.lf" "$paths_file" || return 1
-  out=$(python3 "$SCRIPT_DIR/gstack-brain-sync-index.py" --hold "$GSTACK_HOME" "$paths_file" "$paths_file.case") || return 1
+  out=$(python3 -I "$SCRIPT_DIR/gstack-brain-sync-index.py" --hold "$GSTACK_HOME" "$paths_file" "$paths_file.case") || return 1
   out=${out%$'\r'}
   tr -d '\r' < "$paths_file.case" > "$paths_file.case.lf" && mv -f "$paths_file.case.lf" "$paths_file.case" || return 1
   ST_CASE_HELD=$(grep -c . "$paths_file.case" 2>/dev/null || true)
@@ -1691,7 +1691,7 @@ hold_case_collisions() {
 # all its staged members wait. Writes the held entries (JSON) to $5, the
 # paths to unstage to $6 and the waiting paths to $7.
 plan_holds() {
-  python3 - "$@" "$SELF_BIN" <<'PYEOF'
+  python3 -I - "$@" "$SELF_BIN" <<'PYEOF'
 import json, sys
 hits_path, groups_path, blobs_path, staged_path, held_out, unstage_out, wait_out, self_bin = sys.argv[1:9]
 
@@ -1794,7 +1794,7 @@ PYEOF
 # secret scan already flagged is held for that reason alone. One
 # `git cat-file --batch` reads the index blobs; a staged deletion has none.
 append_invalid_json_hits() {
-  python3 - "$1" "$2" "$1.json" <<'PYEOF' || return 1
+  python3 -I - "$1" "$2" "$1.json" <<'PYEOF' || return 1
 import sys
 names_path, hits_path, out_path = sys.argv[1:4]
 with open(names_path, "rb") as f:
@@ -1808,7 +1808,7 @@ with open(out_path, "w", encoding="utf-8", errors="surrogateescape", newline="\n
 PYEOF
   [ -s "$1.json" ] || return 0
   git -C "$GSTACK_HOME" cat-file --batch < "$1.json" > "$1.json.blobs" 2>/dev/null || return 1
-  python3 - "$1.json" "$1.json.blobs" "$2" <<'PYEOF'
+  python3 -I - "$1.json" "$1.json.blobs" "$2" <<'PYEOF'
 import json, sys
 batch_path, blobs_path, hits_path = sys.argv[1:4]
 with open(batch_path, encoding="utf-8", errors="surrogateescape") as f:
@@ -1863,7 +1863,7 @@ hold_flagged_paths() {
   # (case-insensitive indexes and assume-unchanged can both report success).
   # Reuse the scanner's name snapshot; refusal preserves the index and queue.
   local index_error index_detail
-  if [ "$rc" -eq 0 ] && ! index_error=$(python3 "$SCRIPT_DIR/gstack-brain-sync-index.py" "$GSTACK_HOME" "$paths_file" "$scan.names" 2>&1); then
+  if [ "$rc" -eq 0 ] && ! index_error=$(python3 -I "$SCRIPT_DIR/gstack-brain-sync-index.py" "$GSTACK_HOME" "$paths_file" "$scan.names" 2>&1); then
     index_detail=$(printf '%s\n' "$index_error" | sed -n 's/^BRAIN_SYNC: staged artifact validation refused: //p' | head -1)
     index_detail="${index_detail%$'\r'}"
     if [ -n "$index_detail" ]; then
@@ -1919,7 +1919,7 @@ hold_flagged_paths() {
 # and a coupled group only when every member is gone.
 removal_candidates() {
   git -C "$GSTACK_HOME" ls-files -d -z > "$1.gone" 2>/dev/null || { rm -f "$1.gone"; return 1; }
-  python3 - "$GSTACK_HOME" "$ALLOWLIST" "$COUPLED_GROUPS" "$1" <<'PYEOF'
+  python3 -I - "$GSTACK_HOME" "$ALLOWLIST" "$COUPLED_GROUPS" "$1" <<'PYEOF'
 import fnmatch, json, os, re, sys
 home, allowlist_path, coupled, out = sys.argv[1:5]
 try:
@@ -2075,11 +2075,11 @@ sync_advanced_brain_worktree() {
   [ "${GSTACK_BRAIN_NO_SYNC:-0}" != "1" ] || return 0
   command -v bun >/dev/null 2>&1 || return 0
   if [ "${GSTACK_RESPECT_ENV_DATABASE_URL:-0}" = "1" ]; then
-    GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+    GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" \
       "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
   else
     DATABASE_URL="" GSTACK_STATE_ROOT="$GSTACK_HOME" \
-      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" \
       "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
   fi
 }
@@ -2744,7 +2744,7 @@ subcmd_status() {
   local mode
   mode=$("$CONFIG_BIN" get artifacts_sync_mode 2>/dev/null || echo off)
   if [ -f "$PULL_STATUS_FILE" ] && command -v python3 >/dev/null 2>&1; then
-    python3 - "$queue_depth" "$last_push" "$mode" "$PULL_STATUS_FILE" <<'PYEOF' 2>/dev/null && return 0
+    python3 -I - "$queue_depth" "$last_push" "$mode" "$PULL_STATUS_FILE" <<'PYEOF' 2>/dev/null && return 0
 import json, sys
 q, last_push, mode, pull_path = sys.argv[1:5]
 out = {"queue_depth": int(q) if q.isdigit() else 0, "last_push": last_push.strip(), "mode": mode.strip()}
@@ -2918,7 +2918,7 @@ subcmd_discover_new() {
     exit 0
   fi
   # Walk allowlist globs; enqueue any file where mtime+size differs from cursor.
-  python3 - "$GSTACK_HOME" "$ALLOWLIST" "$DISCOVER_CURSOR" <<'PYEOF' 2>/dev/null || true
+  python3 -I - "$GSTACK_HOME" "$ALLOWLIST" "$DISCOVER_CURSOR" <<'PYEOF' 2>/dev/null || true
 import sys, os, json, fnmatch, time
 from datetime import datetime, timezone
 

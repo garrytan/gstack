@@ -56,8 +56,12 @@ export interface PhaseState {
   deferred?: DeferredClose;
   /** A confirm round (r > 1): the revision this phase last reviewed. */
   confirm?: { round: number; previous_sha256?: string; added: number; removed: number };
-  /** A lean run's draft code: the diff against the base hashed in snapshot_dir/draft.diff, or why there is none (lib/autoplan-lean.ts). */
-  draft?: import('./autoplan-lean').DraftInput;
+  /** The draft code a reader saw: the diff against the base hashed in snapshot_dir/draft.diff, or why there is none (lib/autoplan-draft.ts). */
+  draft?: import('./autoplan-draft').DraftInput;
+  /** The `plan` phase (lib/autoplan-direct.ts): answers to an earlier read already in the plan's Review record when this one started. */
+  earlier_answers?: string[];
+  /** An older run's `harm` phase: the plan hash its one reader saw. */
+  snapshot_plan_sha256?: string;
   /** Revisions bound to this phase without re-review: every incorporated decision was below High (lib/autoplan-revise.ts). */
   rebound?: Array<{ k: number; from: string; to: string; decisions: string[]; at: string }>;
 }
@@ -73,7 +77,7 @@ export interface RunState extends RunManifest {
   plan_input?: string; plan_heading?: string; scope_flags?: Record<string, boolean | string | undefined>; scaffolded?: boolean;
   plan_revision?: number; amendments?: Amendment[];
   plan_reality?: { plan_sha256: string; checker: string; verdict: string; line: string };
-  /** Review rounds per phase (null: uncapped); round_grants are the owner's per-phase raises at the gate. */
+  /** Review rounds per phase (null: no limit, the default; a number only from a typed --max-rounds); round_grants are the owner's per-phase raises at the gate. */
   max_rounds?: number | null; max_rounds_explicit?: boolean; round_grants?: Record<string, number>;
   stop?: RunStop; stops?: RunStop[]; capped_deltas?: CappedDelta[];
   /** Written by export from attempts.jsonl; est_input_tokens is dispatched prompt bytes / 4, a relative estimate only. Absent on older runs. */
@@ -82,8 +86,10 @@ export interface RunState extends RunManifest {
   carry_forward?: boolean; carry_check_cap_usd?: number; carry?: import('./autoplan-carry').CarryRecord;
   /** `next --ceo-only` (lib/autoplan-ceo-only.ts): the CEO phase alone, no gate, ends `reviewed`; never set by a scope marker. */
   ceo_only?: boolean;
-  /** The R65 lean run (lib/autoplan-lean.ts): eng alone, one merged native reviewer, one round, one gate revision; fixed at init. */
-  lean?: import('./autoplan-lean').LeanMode;
+  /** The default run (lib/autoplan-direct.ts): one model from another family reads the whole plan once; fixed at init. */
+  direct?: import('./autoplan-direct').DirectMode;
+  /** Older runs only: eng alone with one merged reviewer. No new run sets it. */
+  lean?: import('./autoplan-draft').LeanMode;
   /** Shadow mode (lib/autoplan-shadow.ts): fixed at init from GSTACK_AUTOPLAN_SHADOW or autoplan_shadow and never re-read; absent reads off. */
   shadow?: import('./autoplan-shadow').ShadowSwitch;
   /** Adaptive Crossfire policy and seat roster (lib/autoplan-crossfire.ts); absent on legacy runs written before Adaptive Crossfire. */
@@ -102,6 +108,9 @@ export function voiceTerminal(v: { status?: string } | undefined): boolean {
   return (TERMINAL_VOICE_STATUSES as readonly string[]).includes(String(v?.status));
 }
 export const pendingAmendments = (state: RunState): Amendment[] => (state.amendments ?? []).filter(a => a.status === 'pending');
+/** Accepted changes apply with no model reading them again: every direct run, and an older lean run that never escalated. */
+export const appliesWithoutRereview = (s: { direct?: unknown; lean?: unknown; crossfire?: { size_risk?: string } }): boolean =>
+  Boolean(s.direct || (s.lean && s.crossfire?.size_risk !== 'high_risk_irreversible'));
 export class RunError extends Error {
   /** `status`: the run status the refusal leaves (default refused); `lines`: what the command still reports on stdout. */
   constructor(public code: ResultCodeName, public detail: string, public exit: 1 | 3 = 1, public after: { status?: string; lines?: string[] } = {}) { super(`${code}: ${detail}`); }
@@ -130,6 +139,8 @@ export function readState(out: string): RunState {
   const file = path.join(out, FILES.run);
   if (!fs.existsSync(file)) throw new RunError('RUN_NOT_INITIALIZED', out, 3);
   const state = JSON.parse(fs.readFileSync(file, 'utf8')) as RunState;
+  // An older gstack saved a default limit here; only one someone typed counts.
+  if (!state.max_rounds_explicit) state.max_rounds = null;
   // The directory may have been moved or copied: paths inside it are re-rooted on every read.
   const previous = state.out;
   state.out = path.resolve(out);

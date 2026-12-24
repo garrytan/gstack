@@ -64,9 +64,9 @@ const dispatches = (stdout: string) => stdout.split('\n').filter(l => l.startsWi
 
 describe('gstack-review-plan is done when all changed paths are ruled even with --fixed-blocking', () => {
   // Value: protects=when every changed path carries a verified edit:<path> ruling, --fixed-blocking does not override ruledAll
-  //   into a PR_ROUND_CAP stop; negative controls keep --blocking-open
+  //   into a REVIEW_STOPPED stop; negative controls keep --blocking-open
   //   and unruled edits stopping; seam=bin/gstack-review-plan history.fixedBlocking and lib/review-targeted-delta.ts ruledCarries
-  test('ruled money edit with --fixed-blocking plans NEXT: done instead of stopping at PR_ROUND_CAP; --blocking-open still stops', () => {
+  test('ruled money edit with --fixed-blocking plans NEXT: done instead of stopping at REVIEW_STOPPED; --blocking-open still stops', () => {
     const { repo, passHead, head } = shipped({ 'src/billing.ts': MONEY_CODE.replace('25', '40') });
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'src/billing.ts', head).status).toBe(0);

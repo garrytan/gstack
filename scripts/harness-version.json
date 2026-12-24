@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "patterns": [
     "test/helpers/agent-sdk-runner.ts",
     "test/helpers/codex-session-runner.ts",

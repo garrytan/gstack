@@ -35,7 +35,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - name: Install gstack CLI into RUNNER_TEMP
         env:
@@ -57,7 +57,7 @@ jobs:
 
       - name: Check for new CI cost or hygiene regressions
         run: |
-          bun --no-env-file --config=/dev/null "$RUNNER_TEMP/gstack/bin/gstack-ci-audit" diff \
+          bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$RUNNER_TEMP/gstack/bin/gstack-ci-audit" diff \
             --root "$GITHUB_WORKSPACE" \
             --base "origin/${GITHUB_BASE_REF}" \
             --fail-on high \

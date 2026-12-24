@@ -16,9 +16,9 @@ import {
   recordExternalPrHistory,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
-import { formatCapEscalationLines, isSupersededCapRefusal } from '../lib/branch-review-starts';
+import { discoverOpenPrHistory, formatCapEscalationLines, isSupersededCapRefusal } from '../lib/branch-review-starts';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
-import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
+import { isReceiptStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { persist as persistQueueRecord, repoIdentity } from '../crew/lib/ship-queue-train-record';
 import { readLock, writeLock } from '../crew/lib/ship-queue-land-lock';
@@ -31,7 +31,6 @@ import {
   isHardPermanentStopLock,
   isMachineLocalRefusalReason,
   isMachineStopReason,
-  isPermanentReceiptStop,
   isPermanentStopLock,
   isPreservedMachineLocalStopReason,
   isShippingHoldScope,
@@ -115,7 +114,6 @@ function makeFixture(branch: string, opts: { withPolicy?: boolean } = {}): Fixtu
   delete env.GSTACK_STATE_DIR;
   delete env.GSTACK_PROJECT_SLUG;
   delete env.GSTACK_APPROVALS_DIR;
-  delete env.GSTACK_REVIEW_CAP_MODE;
 
   const git = (args: string[], cwd = repo): string => {
     const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout: 20_000 });
@@ -223,10 +221,10 @@ describePosix('tamper and integrity stops stay fail-closed across follow-up comm
   test('anti-hindsight and counter-reset stops remain hard permanent locks without explicit_human_stop', () => {
     const integrityReasons = [
       'stop_anti_hindsight_violation',
-      'PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))',
+      'REVIEW_STOPPED: branch=feat/x rounds=2/2 (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))',
       'anti_hindsight',
       'counter_reset_detected',
-      'PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_lineage_violation: counter_reset_detected))',
+      'REVIEW_STOPPED: branch=feat/x rounds=2/2 (convergence stopped (stop_lineage_violation: counter_reset_detected))',
       'stop_lineage_violation: counter_reset_detected,missing_supersedes_lineage',
       'cost_reset_detected',
       'elapsed_reset_detected',
@@ -241,8 +239,8 @@ describePosix('tamper and integrity stops stay fail-closed across follow-up comm
     }
 
     for (const [slug, reason] of [
-      ['anti-hindsight', 'PR_ROUND_CAP: convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation)'],
-      ['counter-reset', 'PR_ROUND_CAP: convergence stopped (stop_lineage_violation: counter_reset_detected)'],
+      ['anti-hindsight', 'REVIEW_STOPPED: convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation)'],
+      ['counter-reset', 'REVIEW_STOPPED: convergence stopped (stop_lineage_violation: counter_reset_detected)'],
     ] as const) {
       const f = makeFixture(`feat/integrity-${slug}`);
       const t1 = '2026-12-17T10:00:00.000Z';
@@ -466,23 +464,23 @@ describePosix('old persisted c1 machine-local refusals do not hard-lock fresh cl
     const cases: Array<{ name: string; stop: Record<string, unknown> }> = [
       {
         name: 'corrupt-json',
-        stop: { source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json', rounds: 1 },
+        stop: { source: 'cap-refusal', reason: 'REVIEW_STOPPED: convergence fail-closed: persisted_state_corrupt_json', rounds: 1 },
       },
       {
         name: 'derived-retroactive',
-        stop: { source: 'cap-refusal', reason: 'PR_ROUND_CAP: prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)', rounds: 1 },
+        stop: { source: 'cap-refusal', reason: 'REVIEW_STOPPED: prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)', rounds: 1 },
       },
       {
         name: 'churning',
-        stop: { source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_churning: closures_not_greater_than_new)', rounds: 1 },
+        stop: { source: 'cap-refusal', reason: 'REVIEW_STOPPED: convergence stopped (stop_churning: closures_not_greater_than_new)', rounds: 1 },
       },
       {
         name: 'cost-ceiling',
-        stop: { source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)', rounds: 1 },
+        stop: { source: 'cap-refusal', reason: 'REVIEW_STOPPED: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)', rounds: 1 },
       },
       {
         name: 'soft-stop-refusal',
-        stop: { source: 'stop', reason: 'PR_ROUND_CAP', rounds: 2, soft_stop_refusal: true },
+        stop: { source: 'stop', reason: 'REVIEW_STOPPED', rounds: 2, soft_stop_refusal: true },
       },
     ];
 
@@ -523,6 +521,16 @@ describePosix('old persisted c1 machine-local refusals do not hard-lock fresh cl
       expect(planRes.code, planRes.err).toBe(0);
       expect(planRes.out, tc.name).toMatch(/^NEXT: full /m);
     }
+  }, 60_000);
+
+  test('a stop saved only because a round found more than it closed does not hold the same commit either', () => {
+    const f = makeFixture('feat/trend-stop-same-commit');
+    f.writeLedger([], [{
+      at: '2026-12-17T10:00:00.000Z', head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, unresolved_blockers: [], evidence_paths: [],
+      source: 'cap-refusal', reason: 'REVIEW_STOPPED: convergence stopped (stop_churning: closures_not_greater_than_new)',
+    }]);
+    expect(evaluateDispatchGate(f.repo, f.env, { kind: 'pass', base: 'main' })).toMatchObject({ allowed: true });
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' }).blocked).toBe(false);
   }, 60_000);
 });
 
@@ -601,7 +609,7 @@ describePosix('protected shipping integrity checks and explicit holds remain fai
     // Protected hard stops survive c2 and --abort-start
     for (const [label, stopRow] of [
       ['explicit-human', { source: 'stop', reason: 'Hold for owner sign-off', explicit_human_stop: true, rounds: 1 }],
-      ['critical-defect', { source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_critical_defect: unresolved_critical_defect)', rounds: 2 }],
+      ['critical-defect', { source: 'cap-refusal', reason: 'REVIEW_STOPPED: convergence stopped (stop_critical_defect: unresolved_critical_defect)', rounds: 2 }],
     ] as const) {
       const fh = makeFixture(`feat/hard-hold-${label}`);
       const hc2 = fh.commit('src/app.ts', 'export const v = 2;\n', 'c2');
@@ -648,13 +656,13 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(run.reason).toContain('prior_r171_stop_locked');
     expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason: run.reason, review_loop: run.review_loop })).toBe(true);
     // Legacy propagated PR stop marker without prior_r171_stop_locked also stays permanent
-    expect(isPermanentReceiptStop({
+    expect(isReceiptStopPermanentWithLedger({
       mark: 'stop',
       reason: 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)',
       review_loop: { passes: 1 },
     })).toBe(true);
 
-    // 2. Dual cost + elapsed ceiling stays permanent; active-round corrupt JSON is machine-local while rollback stays permanent
+    // 2. Dual cost + elapsed ceiling stays permanent; active-round corrupt JSON is machine-local and a saved rollback holds nothing, while unreadable state stays permanent
     const dualReason = 'convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached,objective_elapsed_time_ceiling_reached)';
     expect(isPermanentStopLock({ source: 'cap-refusal', reason: dualReason, rounds: 2 })).toBe(true);
     expect(isHardPermanentStopLock({ source: 'cap-refusal', reason: dualReason, rounds: 2 })).toBe(true);
@@ -666,22 +674,196 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(isPermanentStopLock({ source: 'cap-refusal', reason: legacyActiveCorrupt, rounds: 2 })).toBe(false);
     expect(isMachineLocalRefusalReason(newActiveCorrupt)).toBe(true);
     expect(isPermanentStopLock({ source: 'cap-refusal', reason: newActiveCorrupt, rounds: 2 })).toBe(false);
-    expect(isPermanentStopLock({ source: 'cap-refusal', reason: activeRollback, rounds: 2 })).toBe(true);
+    expect(isPermanentStopLock({ source: 'cap-refusal', reason: activeRollback, rounds: 2 })).toBe(false);
+    expect(isPermanentStopLock({ source: 'cap-refusal', reason: activeRollback.replace('persisted_rollback_active', 'persisted_state_unreadable'), rounds: 2 })).toBe(true);
 
     // 3. Hosted PR mark:stop for cost ceiling stays permanent across machines while same-HEAD cap-refusal with blockers is never superseded
-    const costReason = 'PR_ROUND_CAP: branch=feat/x rounds=1/2 (convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached))';
-    expect(isPermanentReceiptStop({ mark: 'stop', reason: costReason, review_loop: { passes: 1 } })).toBe(true);
+    const costReason = 'REVIEW_STOPPED: branch=feat/x rounds=1/2 (convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached))';
+    expect(isReceiptStopPermanentWithLedger({ mark: 'stop', reason: costReason, review_loop: { passes: 1 } })).toBe(true);
     expect(isSupersededCapRefusal(
       { source: 'cap-refusal', head: f.c1.head, tree: f.c1.tree, at: t1, unresolved_blockers: ['src/auth.ts:42:security'], reason: costReason },
       { head: f.c1.head, tree: f.c1.tree },
-      { rounds: 1, cap: 2, records: [] },
+      { records: [] },
     )).toBe(false);
     expect(isSupersededCapRefusal(
       { source: 'cap-refusal', head: f.c1.head, tree: f.c1.tree, at: t1, unresolved_blockers: [], reason: costReason },
       { head: f.c1.head, tree: f.c1.tree },
-      { rounds: 1, cap: 2, records: [] },
+      { records: [] },
     )).toBe(false);
   }, 30_000);
+
+  type StoppedPr = { reason: string; typed?: true; broken?: true; from?: string; landed?: true };
+  const liftStop = (f: ReturnType<typeof makeFixture>, args: string[], prs: StoppedPr[] | null = [], env: NodeJS.ProcessEnv = {}, meanwhile = '') => {
+    const bin = path.join(f.root, 'gh-bin'), list = path.join(f.root, 'prs.json');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(list, JSON.stringify([{ number: 9, state: 'OPEN', body: 'New PR' }, ...(prs ?? []).map((pr, i) => ({
+      number: i + 1, state: 'CLOSED', ...(pr.from === undefined ? {} : { isCrossRepository: true, headRepository: pr.from ? { name: pr.from.split('/')[1] } : null, headRepositoryOwner: { login: pr.from.split('/')[0] } }),
+      body: '```gstack-receipt-runs\n' + JSON.stringify({ run: 'old', head: pr.landed ? f.git(['rev-parse', 'main']) : f.c1.head, mark: 'stop', reason: pr.reason, ...(pr.typed ? { explicit_human_stop: true } : {}) }) + (pr.broken ? '\n' : '\n```\n'),
+    }))]));
+    if (prs?.some(pr => pr.landed)) {
+      f.git(['update-ref', 'refs/remotes/origin/main', 'main']);
+      f.git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+    }
+    fs.writeFileSync(path.join(bin, 'gh'), prs ? `#!/bin/sh\n${meanwhile}\ncase "$GH_HOST $*" in "${env.OLD_STOP_AT ?? 'github.com pr list --repo example/old-stops '}"*) cat '${list}' ;; *) echo '[]' ;; esac\n` : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    f.git(['config', 'remote.origin.url', env.OLD_STOP_ORIGIN ?? 'https://github.com/example/old-stops.git']);
+    const run = f.runBin(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...args], { env: { ...f.env, GSTACK_OFFLINE: '', GSTACK_PROJECT_SLUG: f.slug, GH_REPO: 'someone/else', GH_HOST: 'ghe.example.com', PATH: `${bin}:${f.env.PATH ?? process.env.PATH ?? ''}`, ...env } });
+    f.git(['config', '--unset', 'remote.origin.url']);
+    return run;
+  };
+
+  test.each([true, undefined, false])('a stop saved without its reason (hard=%p) says so and names the command, and only the owner lifts it', (hard) => {
+    const f = makeFixture('feat/stop-without-reason');
+    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
+    fs.writeFileSync(f.ledgerPath, JSON.stringify({
+      v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-17T10:00:00.000Z',
+      external_prior_stop_locked: true, ...(hard === undefined ? {} : { external_prior_hard_stop_locked: hard }), rounds: [], stops: [],
+    }));
+    const command = 'gstack-review-continuity lift-stop --by <owner> --reason <why>';
+    const plan = () => f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
+    const lift = (by: string) => liftStop(f, ['--by', by, '--reason', 'the old pull request is closed'], [{ reason: 'PR_ROUND_CAP' }]);
+    const pass = () => f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', path.join(f.root, 'run', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
+    const landing = () => unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' });
+    for (const refused of [plan(), pass()]) {
+      expect(refused.out).toContain('no reason was saved with this stop');
+      expect(refused.out).toContain(command);
+    }
+    if (hard) {
+      expect(landing()).toMatchObject({ blocked: true, reason: expect.stringContaining(command) });
+      expect(checkOutsideRepoHoldsAndStops(f.root, { ...f.env, GSTACK_PROJECT_SLUG: f.slug }, { branch: f.branch })).toMatchObject({ blocked: true, reason: expect.stringContaining(command) });
+    }
+    expect(lift('gstack').code).toBe(3);
+    expect(plan().out).toMatch(/^NEXT: stop /m);
+    const refusals = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops;
+    expect(refusals.length).toBeGreaterThan(0);
+    const lifted = lift('Owner');
+    expect(lifted.code, lifted.err).toBe(0);
+    const led = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8'));
+    expect(led).toMatchObject({ stops: [], lifted_stops: [{ by: 'Owner', reason: 'the old pull request is closed', refusals }] });
+    expect(landing().blocked).toBe(false);
+    expect(plan().out).not.toMatch(/^NEXT: stop /m);
+    expect(lift('Owner').err).toContain('has no stop saved without a reason');
+  }, 120_000);
+
+  test('lifting a stop saved without its reason leaves a stop that has one', () => {
+    const f = makeFixture('feat/stop-with-reason');
+    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
+    const generated = 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+    const typed = { source: 'stop', reason: `the owner wants the design changed first (${generated})`, at: '2026-12-17T10:00:00.000Z', head: f.c1.head, tree: f.c1.tree, rounds: 1, evidence_paths: [], unresolved_blockers: [] };
+    fs.writeFileSync(f.ledgerPath, JSON.stringify({ v: 1, branch: f.branch, slug: f.slug, updated_at: typed.at, external_prior_stop_locked: true, external_prior_hard_stop_locked: true, rounds: [], stops: [typed] }));
+    expect(liftStop(f, ['--by', 'Owner', '--reason', 'the old pull request is closed']).code).toBe(0);
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' })).toMatchObject({ blocked: true, reason: expect.stringContaining(typed.reason) });
+    expect(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops).toEqual([typed]);
+  }, 60_000);
+
+  const why = 'the owner wants the design changed first';
+  const good = ['--by', 'Owner', '--reason', 'closed'];
+  const stopWithFinding = (name: string) => {
+    const f = makeFixture(`feat/${name}`);
+    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
+    const stop = { source: 'cap-refusal', reason: 'prior PR stop lock prohibits further review rounds (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)', at: '2026-12-17T10:00:00.000Z', head: f.c1.head, tree: f.c1.tree, rounds: 1, evidence_paths: [], unresolved_blockers: ['worker.ts:1:logic', '?::'] };
+    const saved = JSON.stringify({ v: 1, branch: f.branch, slug: f.slug, updated_at: stop.at, external_prior_stop_locked: true, external_prior_hard_stop_locked: true, rounds: [], stops: [stop] });
+    fs.writeFileSync(f.ledgerPath, saved);
+    return { f, stop, saved };
+  };
+
+  test('lifting a stop saved without its reason waits for its open finding and keeps it on the commit it was found on', () => {
+    const { f, stop, saved } = stopWithFinding('stop-with-finding');
+    expect(liftStop(f, good).err).toContain('open findings first (worker.ts:1:logic, one without a file and line)');
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+    f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
+    const lifted = liftStop(f, good, [{ reason: 'PR_ROUND_CAP' }, { reason: why, typed: true, from: 'stranger/old-stops' }]);
+    expect(lifted.code, lifted.err).toBe(0);
+    expect(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).lifted_stops[0].refusals).toEqual([stop]);
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' })).toMatchObject({ blocked: true, blockers: ['worker.ts:1:logic'] });
+  }, 60_000);
+
+  test('lifting a stop saved without its reason waits for a finding only /codex logged', () => {
+    const { f, saved } = stopWithFinding('stop-with-codex-finding');
+    f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
+    expect(f.runBin(REVIEW_LOG, [JSON.stringify({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, completed: true, converged: false })]).code).toBe(0);
+    expect(liftStop(f, good).err).toContain('open findings first (codex-review@');
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+  }, 60_000);
+
+  test.each<[string, string, StoppedPr[] | null, NodeJS.ProcessEnv?, string[]?]>([
+    ['gh fails', "cannot read this branch's pull requests", null],
+    ['a pull request has a damaged record', 'damaged gstack-receipt-runs block', [{ reason: why, typed: true, broken: true }]],
+    ['a closed pull request of origin gives the reason, whatever repository gh acts on', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }]],
+    ['a pull request of the repository gh acts on gives the reason', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }], { OLD_STOP_AT: 'ghe.example.com pr list --head ' }],
+    ['origin is a fork, and its pull request in the repository gh acts on gives the reason', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, from: 'Example/old-stops' }], { OLD_STOP_AT: 'ghe.example.com pr list --head ' }],
+    ['the commit of a closed pull request is on the base branch of this checkout', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, landed: true }]],
+    ['the repository a pull request came from is gone', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, from: '' }]],
+    ['the branch has more pull requests than one answer holds', 'too many to read them all', Array.from({ length: 1000 }, () => ({ reason: 'PR_ROUND_CAP' }))],
+    ['origin is not on a GitHub host it knows', 'origin is not a GitHub repository', [], { OLD_STOP_ORIGIN: 'https://code.example.com/a/b.git' }],
+    ['a lab session asks', 'a lab session cannot lift a stop', [], { GSTACK_LAB_ACTIVE: 'trial' }],
+    ['the owner is missing', 'once each', [], {}, ['--by', '--reason', 'closed']],
+    ['the reason is blank', 'once each', [], {}, ['--by', 'Owner', '--reason', ' ']],
+    ['a branch is named', 'once each', [], {}, [...good, '--branch', 'x']],
+    ['a value is missing', 'once each', [], {}, [...good, '--branch']],
+  ])('lifting a stop saved without its reason changes nothing when %s', (_when, message, prs, env = {}, args = good) => {
+    const { f, saved } = stopWithFinding('stop-that-stays');
+    f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
+    expect(liftStop(f, args, prs, env).err).toContain(message);
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+  }, 60_000);
+
+  test.each([['a short', 'other'], ['a very long', path.join('o'.repeat(140), 'p'.repeat(140), 'other')]])('lifting a stop saved without its reason from %s path never touches the stop of another repository with the same short name', (_what, otherDir) => {
+    const { f, saved } = stopWithFinding('stop-of-another-repository');
+    const { GSTACK_PROJECT_SLUG: _slug, ...env } = f.env;
+    const [mine, other] = [['mine', 'case/forms-ui'], [otherDir, 'case-forms/ui']].map(([dir, origin]) => {
+      const at = path.join(f.root, dir!);
+      f.git(['clone', '-q', f.repo, at]);
+      f.git(['config', 'remote.origin.url', `https://github.com/${origin}.git`], at);
+      return at;
+    }) as [string, string];
+    expect(spawnSync(SLUG_BIN, ['--get', 'REPO_SLUG'], { cwd: mine, encoding: 'utf8', timeout: 30_000, env }).stdout.trim()).toBe('case-forms-ui');
+    const theirs = path.join(path.dirname(path.dirname(path.dirname(f.ledgerPath))), 'case-forms-ui', 'review-rounds', path.basename(f.ledgerPath));
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    fs.writeFileSync(theirs, saved);
+    f.git(['commit', '-q', '--allow-empty', '-m', 'theirs'], other);
+    const bin = path.join(f.root, 'gh-none');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gh'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+    const run = spawnSync(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...good], { cwd: other, encoding: 'utf8', timeout: 30_000, env: { ...env, GSTACK_OFFLINE: '', PATH: `${bin}:${env.PATH ?? process.env.PATH ?? ''}` } });
+    expect(run.stderr).toContain('has no stop saved without a reason');
+    expect(fs.readFileSync(theirs, 'utf8')).toBe(saved);
+  }, 60_000);
+
+  test('lifting a stop saved without its reason from a repository inside another one refuses, because they share the record', () => {
+    const { f } = stopWithFinding('stop-of-the-outer-repository');
+    const { GSTACK_PROJECT_SLUG: _slug, ...env } = f.env;
+    const outer = path.join(f.root, 'outer'), inner = path.join(outer, 'vendor', 'inner');
+    for (const [at, origin] of [[outer, 'acme/outer'], [inner, 'vendor/inner']] as const) {
+      f.git(['clone', '-q', f.repo, at]);
+      f.git(['config', 'remote.origin.url', `https://github.com/${origin}.git`], at);
+    }
+    const theirs = path.join(path.dirname(path.dirname(path.dirname(f.ledgerPath))), 'acme-outer', 'review-rounds', path.basename(f.ledgerPath));
+    expect(spawnSync(SLUG_BIN, ['--get', 'REPO_SLUG'], { cwd: outer, encoding: 'utf8', timeout: 30_000, env }).stdout.trim()).toBe('acme-outer');
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    const saved = JSON.stringify({ v: 1, branch: f.branch, slug: 'acme-outer', updated_at: '2026-12-17T10:00:00.000Z', external_prior_stop_locked: true, external_prior_hard_stop_locked: true, rounds: [], stops: [] });
+    fs.writeFileSync(theirs, saved);
+    const bin = path.join(f.root, 'gh-none');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gh'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+    const run = spawnSync(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...good], { cwd: inner, encoding: 'utf8', timeout: 30_000, env: { ...env, GSTACK_OFFLINE: '', PATH: `${bin}:${env.PATH ?? process.env.PATH ?? ''}` } });
+    expect(fs.readFileSync(theirs, 'utf8')).toBe(saved);
+    expect(run.stderr).toContain("keeps its review record with another repository's");
+  }, 60_000);
+
+  test('reading every pull request of a branch refuses another checked-out branch', () => {
+    const f = makeFixture('feat/other-branch');
+    f.git(['config', 'remote.origin.url', 'https://github.com/example/old-stops.git']);
+    expect(discoverOpenPrHistory(f.repo, 'main', f.env, { allOf: 'feat/stopped' })?.hostedError).toContain('check out the stopped branch first');
+  }, 30_000);
+
+  test('lifting a stop saved without its reason keeps a stop recorded while it read the pull requests', () => {
+    const { f, stop, saved } = stopWithFinding('stop-meanwhile');
+    f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
+    const newer = path.join(f.root, 'newer.json');
+    fs.writeFileSync(newer, JSON.stringify({ ...JSON.parse(saved), stops: [stop, { ...stop, source: 'stop', reason: why, explicit_human_stop: true }] }));
+    expect(liftStop(f, good, [], {}, `cp '${newer}' '${f.ledgerPath}'`).err).toContain('changed meanwhile');
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(fs.readFileSync(newer, 'utf8'));
+  }, 60_000);
 
   test('non-authoritative hosted PR snapshot never downgrades fail-closed external_prior_hard_stop_locked', () => {
     const f = makeFixture('feat/non-auth-hosted-lock');
@@ -752,7 +934,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       base: 'main',
     });
     expect(blocked.ok).toBe(false);
-    expect(blocked.gate.liveShipHoldRefusal).toBe(true);
+    expect(blocked.gate.liveRefusal).toBe(true);
     // Approving the hold immediately clears dispatch and unresolvedCapStopAt with zero leftover cap-refusal poison
     const lift = f.runBin(APPROVALS, [
       'add', '--scope', 'ship_hold: stop_critical_defect', '--outcome', 'approved',
@@ -853,8 +1035,8 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     const planJson = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0', '--json']);
     expect(planJson.code, planJson.err).toBe(0);
     const parsedPlan = JSON.parse(planJson.out);
-    expect(parsedPlan.branch_round_cap?.blocked).toBe(true);
-    expect(parsedPlan.branch_round_cap?.live_ship_hold_refusal).toBe(true);
+    expect(parsedPlan.branch_review?.blocked).toBe(true);
+    expect(parsedPlan.branch_review?.live_refusal).toBe(true);
 
     const outDir = path.join(f.state, 'dispatch-hold-p1');
     const dispBlocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--', '--pass', '0', '--gate-tagged', '0']);
@@ -878,14 +1060,14 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     const t0 = '2026-12-17T09:59:00.000Z';
     const t1 = '2026-12-17T10:00:00.000Z';
     const t2 = '2026-12-17T10:01:00.000Z';
-    const costReason = 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
+    const costReason = 'REVIEW_STOPPED: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
     f.appendCleanReview(f.c1, 1, t0);
     f.writeLedger(
       [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: f.c1.head, tree: f.c1.tree, wtree: f.c1.tree, started_at: t0, completed_at: t0, status: 'clean', blocking_open: [], evidence_paths: [] }],
       [
-        { at: t0, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json', unresolved_blockers: [], evidence_paths: [] },
+        { at: t0, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'REVIEW_STOPPED: convergence fail-closed: persisted_state_corrupt_json', unresolved_blockers: [], evidence_paths: [] },
         { at: t1, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: costReason, unresolved_blockers: [], evidence_paths: [] },
-        { at: t2, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_stale_revision: head_changed)', transient_refusal: true, unresolved_blockers: [], evidence_paths: [] },
+        { at: t2, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'REVIEW_STOPPED: convergence stopped (stop_stale_revision: head_changed)', transient_refusal: true, unresolved_blockers: [], evidence_paths: [] },
       ],
     );
     const bodyPath = path.join(f.root, 'pr-body-cost.md');
@@ -895,7 +1077,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     const run = receiptRuns(fs.readFileSync(bodyPath, 'utf8')).at(-1)!;
     expect(run.reason).toContain('stop_objective_cost_ceiling');
     expect(run.reason).not.toContain('stop_stale_revision');
-    expect(isPermanentReceiptStop({ mark: 'stop', reason: run.reason, review_loop: run.review_loop })).toBe(true);
+    expect(isReceiptStopPermanentWithLedger({ mark: 'stop', reason: run.reason, review_loop: run.review_loop })).toBe(true);
 
     // Unprefixed bridge guard corrupt-JSON reason is a machine stop (never explicit_human_stop)
     const unprefixedCorrupt = 'persisted convergence corrupt state (persisted_state_corrupt_json); halting active convergence round';
@@ -906,13 +1088,13 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(isAttemptScopedStopReason(failClosedCost)).toBe(false);
     expect(isPreservedMachineLocalStopReason(failClosedCost)).toBe(true);
     expect(isPermanentStopLock({ source: 'cap-refusal', reason: failClosedCost, rounds: 1 })).toBe(false);
-    expect(isPermanentReceiptStop({ mark: 'stop', reason: failClosedCost, review_loop: { passes: 1 } })).toBe(true);
+    expect(isReceiptStopPermanentWithLedger({ mark: 'stop', reason: failClosedCost, review_loop: { passes: 1 } })).toBe(true);
 
     // Legacy PR mark:stop for a previously lifted ship hold does not permanently hard-lock
-    const legacyHoldStop = 'PR_ROUND_CAP: explicit rejected shipping authorization hold active on branch feat/x (scope=ship_hold)';
+    const legacyHoldStop = 'REVIEW_STOPPED: explicit rejected shipping authorization hold active on branch feat/x (scope=ship_hold)';
     expect(isPermanentStopLock({ source: 'stop', mark: 'stop', reason: legacyHoldStop, rounds: 1 })).toBe(false);
     expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason: legacyHoldStop, rounds: 1 })).toBe(false);
-    expect(isPermanentReceiptStop({ mark: 'stop', reason: legacyHoldStop, review_loop: { passes: 1 } })).toBe(false);
+    expect(isReceiptStopPermanentWithLedger({ mark: 'stop', reason: legacyHoldStop, review_loop: { passes: 1 } })).toBe(false);
 
     // Generated importAutoplan plan-decision rows are ignored, while explicit ship_hold rows with autoplan: source remain fail-closed
     const generatedAutoplanRej = activeRejectedShipHolds([
@@ -936,10 +1118,10 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(nanApp.map(h => h.id)).toEqual(['valid-rej']);
   }, 30_000);
 
-  test('same-HEAD preserved cost-ceiling blocks rounds < cap and Step-11 voices, deduplicates distinctly, and unblocks clean c2', () => {
+  test('same-HEAD preserved cost-ceiling blocks the next round and Step-11 voices, deduplicates distinctly, and unblocks clean c2', () => {
     const f = makeFixture('feat/same-head-preserved-cost');
     const t1 = '2026-12-17T10:00:00.000Z';
-    const costReason = 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
+    const costReason = 'REVIEW_STOPPED: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
     const outDir = path.join(f.state, 'p1-voices');
     fs.mkdirSync(outDir, { recursive: true });
     f.writeLedger(
@@ -947,7 +1129,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       [{ at: t1, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: costReason, unresolved_blockers: [], evidence_paths: [] }],
     );
 
-    // Same HEAD with rounds=1 < cap=2 MUST stay blocked for both dispatch and Step-11 voices_only
+    // Same HEAD MUST stay blocked for both dispatch and Step-11 voices_only
     const gate = evaluateDispatchGate(f.repo, f.env, { kind: 'pass', base: 'main', out: outDir, passId: 'p1', voicesOnly: true });
     expect(gate?.allowed).toBe(false);
     expect(gate?.reason).toContain('stop_objective_cost_ceiling');
@@ -969,7 +1151,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     // Recording an attempt-scoped refusal at same HEAD/run appends a distinct entry (not collapsed into preserved cost stop)
     recordCapRefusal(f.repo, f.env, {
       run: 'same-run',
-      reason: 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json',
+      reason: 'REVIEW_STOPPED: convergence fail-closed: persisted_state_corrupt_json',
       base: 'main',
     });
     const afterCorrupt = readBranchRoundSummary(f.repo, f.env, { base: 'main' });
@@ -1064,7 +1246,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(sanitizeStopReason(scopeHoldReason)).toContain('[scope=<redacted>]');
     expect(isPermanentStopLock({ source: 'stop', mark: 'stop', reason: scopeHoldReason, rounds: 2 })).toBe(false);
     expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason: scopeHoldReason, rounds: 2 })).toBe(false);
-    expect(isPermanentReceiptStop({ mark: 'stop', reason: scopeHoldReason, review_loop: { passes: 2 } })).toBe(false);
+    expect(isReceiptStopPermanentWithLedger({ mark: 'stop', reason: scopeHoldReason, review_loop: { passes: 2 } })).toBe(false);
     expect(isPermanentStopLock({ source: 'stop', mark: 'stop', reason: 'stop_objective_cost_ceiling alongside persisted_state_corrupt_json', rounds: 2 })).toBe(true);
     expect(isMachineStopReason('prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)')).toBe(true);
 
@@ -1093,11 +1275,11 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     const f = makeFixture('feat/p3-hardening');
     const t1 = '2026-12-17T10:00:00.000Z';
     const t2 = '2026-12-17T10:02:00.000Z';
-    const costReason = 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
+    const costReason = 'REVIEW_STOPPED: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
     expect(isSupersededCapRefusal(
       { source: 'cap-refusal', head: f.c1.head, tree: f.c1.tree, at: t1, unresolved_blockers: [], reason: costReason },
       { head: f.c1.head, tree: f.c1.tree },
-      { rounds: 2, cap: 2, records: [{ source: 'dispatch', head: f.c1.head, tree: f.c1.tree, started_at: t2, status: 'in_progress' }] },
+      { records: [{ source: 'dispatch', head: f.c1.head, tree: f.c1.tree, started_at: t2, status: 'in_progress' }] },
     )).toBe(false);
 
     const openOut = path.join(f.state, 'open-p1');
@@ -1135,7 +1317,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     fs.writeFileSync(ft.ledgerPath, JSON.stringify({ v: 1, branch: ft.branch, slug: ft.slug, updated_at: t1, rounds: [], stops: [], voice_slots: 'corrupt' }));
     expect(readBranchRoundSummary(ft.repo, ft.env)?.unconsumed_starts.map(s => s.token)).toEqual([tok]);
 
-    // 6. cmdStop without --reason preserves live ship_hold & corrupt-json as non-permanent (never reasonless PR_ROUND_CAP permanent lock), and never overwrites anti-hindsight diagnostic
+    // 6. cmdStop without --reason preserves live ship_hold & corrupt-json as non-permanent (never reasonless REVIEW_STOPPED permanent lock), and never overwrites anti-hindsight diagnostic
     const fsStop = makeFixture('feat/cmdstop-nonperm');
     fsStop.appendCleanReview(fsStop.c1, 1, t1);
     const rejHold = fsStop.runBin(APPROVALS, [
@@ -1149,7 +1331,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(stopHoldRes.code, stopHoldRes.err).toBe(0);
     const holdRun = receiptRuns(fs.readFileSync(bodyHold, 'utf8')).at(-1)!;
     expect(holdRun.reason).toContain('explicit rejected shipping authorization hold active');
-    expect(isPermanentReceiptStop({ mark: 'stop', reason: holdRun.reason, review_loop: holdRun.review_loop })).toBe(false);
+    expect(isReceiptStopPermanentWithLedger({ mark: 'stop', reason: holdRun.reason, review_loop: holdRun.review_loop })).toBe(false);
 
     // cmdResult refuses held PR
     const fRes = makeFixture('feat/result-hold');
@@ -1170,7 +1352,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(resultRes.out + resultRes.err).toContain('ship_hold');
   }, 60_000);
 
-  test('Pass 4 hardening: formatCapEscalationLines hold regex, standing state-matrix cells, unresolvedCapStopAt + manifest/bridge preserved stops, cmdStop soft/cleared handling, slug mismatch, detached-HEAD/empty headRefName, and legacy external lock preservation', () => {
+  test('Pass 4 hardening: formatCapEscalationLines hold regex, standing state-matrix cells, unresolvedCapStopAt + manifest preserved stops, cmdStop soft/cleared handling, slug mismatch, detached-HEAD/empty headRefName, and legacy external lock preservation', () => {
     const t1 = '2026-12-17T10:00:00.000Z';
     const t2 = '2026-12-17T10:02:00.000Z';
 
@@ -1183,21 +1365,19 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     const formattedHoldCap = formatCapEscalationLines({
       branch: 'feat/x',
       rounds: 2,
-      cap: 2,
       head: 'a'.repeat(40),
       tree: 'b'.repeat(40),
       wtree: 'b'.repeat(40),
       dirty: false,
-      evidenceValid: false,
       roundBrief: 'none',
       evidenceLine: 'REVIEW_EVIDENCE: none',
       preserved: 'none',
       unresolvedBlockers: [],
-      extraReason: bracketHoldReason,
+      reason: bracketHoldReason,
     })[0]!;
     expect(isPermanentStopLock({ source: 'stop', mark: 'stop', rounds: 2, reason: formattedHoldCap })).toBe(false);
     expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', rounds: 2, reason: formattedHoldCap })).toBe(false);
-    expect(isPermanentReceiptStop({ mark: 'stop', reason: formattedHoldCap, review_loop: { passes: 2, rounds: 2 } })).toBe(false);
+    expect(isReceiptStopPermanentWithLedger({ mark: 'stop', reason: formattedHoldCap, review_loop: { passes: 2, rounds: 2 } })).toBe(false);
 
     // 2. All 4 standing outcome state-matrix cells neither arm nor clear holds
     const standingStandalone = activeRejectedShipHolds([
@@ -1216,22 +1396,22 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     ], () => true);
     expect(standingDoesNotClear.map(h => h.id)).toEqual(['h-1']);
 
-    // 3. unresolvedCapStopAt blocks on same-HEAD preserved cost/churn stops regardless of rounds<cap, clean round, or trailing transient refusal
+    // 3. unresolvedCapStopAt blocks on same-HEAD preserved cost/churn stops regardless of a clean round or trailing transient refusal
     const f = makeFixture('feat/p4-preserved-cap');
-    const costReason = 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
+    const costReason = 'REVIEW_STOPPED: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
     f.appendCleanReview(f.c1, 1, t2);
     f.writeLedger(
       [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: f.c1.head, tree: f.c1.tree, wtree: f.c1.tree, started_at: t2, completed_at: t2, status: 'clean', blocking_open: [], evidence_paths: [] }],
       [
         { at: t1, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: costReason, unresolved_blockers: [], evidence_paths: [] },
-        { at: t2, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_stale_revision: head_changed)', transient_refusal: true, unresolved_blockers: [], evidence_paths: [] },
+        { at: t2, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'REVIEW_STOPPED: convergence stopped (stop_stale_revision: head_changed)', transient_refusal: true, unresolved_blockers: [], evidence_paths: [] },
       ],
     );
     const sameHeadBlocked = unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' });
     expect(sameHeadBlocked.blocked).toBe(true);
     if (sameHeadBlocked.blocked) expect(sameHeadBlocked.reason).toContain('stop_objective_cost_ceiling');
 
-    // 4. checkManifestGate blocks interrupted manifest with matching unconsumed start when same-HEAD preserved cost/churn stop exists, and checkActiveConvergenceGuard blocks too
+    // 4. checkManifestGate blocks interrupted manifest with matching unconsumed start when same-HEAD preserved cost/churn stop exists
     const fm = makeFixture('feat/p4-manifest-preserved');
     const startTok = fm.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
     const mfOut = path.join(fm.state, 'mf-p1');
@@ -1251,14 +1431,6 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     const mfGate = evaluateDispatchGate(fm.repo, fm.env, { kind: 'stage', manifestPath: mfPath, base: 'main', stage: 'specialists' });
     expect(mfGate?.allowed).toBe(false);
     expect(mfGate?.reason).toContain('stop_objective_cost_ceiling');
-    const fmSum = readBranchRoundSummary(fm.repo, fm.env)!;
-    const bridgeGuard = checkActiveConvergenceGuard(fm.repo, fm.env, {
-      summary: fmSum,
-      effectiveRound: 3,
-      cleanUnchangedTree: true,
-    });
-    expect(bridgeGuard.allowed).toBe(false);
-    expect(bridgeGuard.reason).toContain('stop_objective_cost_ceiling');
 
     // 5. cmdStop without --reason does NOT promote soft_stop_refusal / stop_retroactive_unlock_forbidden to permanent mark:stop, and does NOT resurrect a cleared hold reason
     const fsSoft = makeFixture('feat/p4-cmdstop-soft');
@@ -1584,7 +1756,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(directWrite.err).toContain('ship_hold');
   }, 60_000);
 
-  test('evaluateDispatchGate blocks nextStep=done on hard/preserved stops and matches unchanged-tree preserved stops with convergence guard & receipt', () => {
+  test('evaluateDispatchGate blocks nextStep=done on hard/preserved stops and matches unchanged-tree preserved stops with the next review & receipt', () => {
     const fx = makeFixture('feature/done-and-tree-parity');
     fx.writeLedger(
       [{
@@ -1604,7 +1776,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(doneAtC1?.allowed).toBe(false);
     expect(doneAtC1?.reason).toContain('stop_churning');
 
-    // Empty commit (unchanged tree: head2 !== c1, tree2 === tree1) MUST stay blocked across dispatch, convergence guard, and receipt
+    // Empty commit (unchanged tree: head2 !== c1, tree2 === tree1) MUST stay blocked across dispatch, the next review, and receipt
     fx.git(['commit', '--allow-empty', '-m', 'empty amend without tree change']);
     const c1Empty = fx.git(['rev-parse', 'HEAD']);
     const treeEmpty = fx.git(['rev-parse', 'HEAD^{tree}']);
@@ -1615,14 +1787,9 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(doneAtEmpty?.allowed).toBe(false);
     expect(doneAtEmpty?.reason).toContain('stop_churning');
 
-    const sumEmpty = readBranchRoundSummary(fx.repo, fx.env)!;
-    const convEmpty = checkActiveConvergenceGuard(fx.repo, fx.env, {
-      summary: sumEmpty,
-      effectiveRound: 2,
-      cleanUnchangedTree: true,
-    });
-    expect(convEmpty.allowed).toBe(false);
-    expect(convEmpty.reason).toContain('stop_churning');
+    const fullAtEmpty = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', nextStep: 'full', base: 'main' });
+    expect(fullAtEmpty?.allowed).toBe(false);
+    expect(fullAtEmpty?.reason).toContain('stop_churning');
 
     const receiptEmpty = unresolvedCapStopAt(fx.repo, fx.env, { head: c1Empty, tree: treeEmpty, base: 'main' });
     expect(receiptEmpty.blocked).toBe(true);
@@ -2399,7 +2566,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     const outSlug = fxOut.slug;
     const outEnv: NodeJS.ProcessEnv = { ...fxOut.env, GSTACK_PROJECT_SLUG: outSlug };
     recordCapRefusal(fxOut.repo, outEnv, {
-      reason: 'PR_ROUND_CAP: (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))',
+      reason: 'REVIEW_STOPPED: (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))',
     });
     const outHard = checkOutsideRepoHoldsAndStops(os.tmpdir(), outEnv, {
       branch: fxOut.branch, requireBranch: true, requireResolvedBranch: true, head: fxOut.c1.head, body: '',
@@ -2416,7 +2583,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(wCli.code, wCli.err).toBe(0);
     const outCliEnv: NodeJS.ProcessEnv = { ...fxOutCli.env, GSTACK_PROJECT_SLUG: fxOutCli.slug };
     recordCapRefusal(fxOutCli.repo, outCliEnv, {
-      reason: 'PR_ROUND_CAP: (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))',
+      reason: 'REVIEW_STOPPED: (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))',
     });
     const outCliBin = path.join(fxOutCli.root, 'fake-gh-out');
     fs.mkdirSync(outCliBin, { recursive: true });
@@ -2434,7 +2601,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     // Preserved same-HEAD & same-tree stops, corrupt JSON, and dangling symlink ledger fail closed outside repo
     const fxOutPres = makeFixture('feat/p8-outside-preserved');
     const presEnv: NodeJS.ProcessEnv = { ...fxOutPres.env, GSTACK_PROJECT_SLUG: fxOutPres.slug };
-    recordCapRefusal(fxOutPres.repo, presEnv, { reason: 'PR_ROUND_CAP: (stop_churning)' });
+    recordCapRefusal(fxOutPres.repo, presEnv, { reason: 'REVIEW_STOPPED: (stop_churning)' });
     const outSameTree = checkOutsideRepoHoldsAndStops(os.tmpdir(), presEnv, {
       branch: fxOutPres.branch, requireBranch: true, requireResolvedBranch: true, head: '0'.repeat(40), tree: fxOutPres.c1.tree, body: '',
     });
@@ -2611,7 +2778,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(wVer.code, wVer.err).toBe(0);
     const shortBodyText = fs.readFileSync(verBodyPath, 'utf8').replaceAll(fxVer.c1.head, fxVer.c1.head.slice(0, 12));
     fs.writeFileSync(verBodyPath, shortBodyText);
-    recordCapRefusal(fxVer.repo, fxVer.env, { reason: 'PR_ROUND_CAP: (stop_churning)' });
+    recordCapRefusal(fxVer.repo, fxVer.env, { reason: 'REVIEW_STOPPED: (stop_churning)' });
     const verShortBody = fxVer.runBin(SHIP_RECEIPT, ['verify', '--body', verBodyPath]);
     expect(verShortBody.code).not.toBe(0);
     expect(verShortBody.out + verShortBody.err).toContain('stop_churning');
@@ -2751,7 +2918,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       timestamp: '2026-12-17T10:00:00.000Z',
     }) + '\n');
     recordCapRefusal(fx.repo, fx.env, {
-      reason: 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json',
+      reason: 'REVIEW_STOPPED: convergence fail-closed: persisted_state_corrupt_json',
       base: 'main',
     });
     const bodyPath = path.join(fx.root, 'pr-corrupt.md');
@@ -2759,7 +2926,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     const stopRes = fx.runBin(SHIP_RECEIPT, [
       'stop', '--body', bodyPath, '--run', 'corrupt-stop-1',
       '--since', '2026-12-17T00:00:00Z',
-      '--reason', 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json',
+      '--reason', 'REVIEW_STOPPED: convergence fail-closed: persisted_state_corrupt_json',
     ]);
     expect(stopRes.code, stopRes.err).toBe(0);
     const bodyAfterStop = fs.readFileSync(bodyPath, 'utf8');

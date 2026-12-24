@@ -12,8 +12,9 @@
  *
  * Precedence: an exported `GSTACK_ROOT` that contains `bin/` and `lib/`; then,
  * on a per-install render, the literal install root (no git call); otherwise the
- * repo-local install, then the host's global root (`CODEX_HOME` on Codex). No
- * root prints one line naming what was tried and the setup command, and exits.
+ * host's global root (`CODEX_HOME` on Codex), then, only without one, the
+ * repo-local install. No root prints one line naming the last one tried and
+ * the setup command, and exits.
  * The skill-start fence differs (GST-882): an install-root render calls the
  * literal install root's start script and ignores an exported `GSTACK_ROOT`, and
  * with no root either render prints that line and lets the call fail.
@@ -46,7 +47,7 @@ function resolveRoot(ctx: TemplateContext): string {
   if (ctx.installRoot) {
     return `${exported}{ GSTACK_ROOT="${ctx.installRoot.replace(/\/+$/, '')}";[ -d "$GSTACK_ROOT/bin" ]||{ echo "gstack: no install found (tried $GSTACK_ROOT). ${fix}">&2;exit 1;};}`;
   }
-  return `${exported}{ _r=$(git rev-parse --show-toplevel 2>/dev/null)/${host.localSkillRoot};[ -d "$_r/bin" ]||_r=${globalRoot(ctx)};[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). ${fix}">&2;exit 1;};GSTACK_ROOT=$_r;}`;
+  return `${exported}{ _r=${globalRoot(ctx)};[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/${host.localSkillRoot};[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). ${fix}">&2;exit 1;};GSTACK_ROOT=$_r;}`;
 }
 
 const installFix = (ctx: TemplateContext) => `Fix: ./setup --host ${getHostConfig(ctx.host).name} from your gstack checkout; ./setup --status shows it.`;
@@ -74,8 +75,8 @@ export function skillStartLines(ctx: TemplateContext): { lookup: string; command
   }
   return {
     lookup: [
-      `[ -d "\${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/${getHostConfig(ctx.host).localSkillRoot}`,
-      `[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${globalRoot(ctx)}`,
+      `[ -d "\${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${globalRoot(ctx)}`,
+      `[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/${getHostConfig(ctx.host).localSkillRoot}`,
       `[ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). ${fix}">&2`,
     ].join('\n'),
     command: '"$GSTACK_ROOT/bin/gstack-skill-start"',
@@ -94,8 +95,8 @@ export function runtimeRootPrelude(ctx: TemplateContext): string {
  * Lines that assign `B` (browse), `D` (design) or `P` (make-pdf). BROWSE SETUP,
  * DESIGN SETUP, MAKE-PDF SETUP and the prelude all use this, so a later fence
  * runs the binary setup checked. Env-var hosts derive from `GSTACK_ROOT`, which
- * the prelude already points at the repo-local install when one exists; other
- * hosts keep their repo-local-first probe. make-pdf's binary is
+ * the prelude already resolved; other hosts probe the same way, the user's own
+ * install first and the repo-local one only without it. make-pdf's binary is
  * `make-pdf/dist/pdf`, and `MAKE_PDF_BIN` (a contributor dev build) wins on
  * every host.
  */
@@ -105,16 +106,15 @@ export function binaryAssignment(ctx: TemplateContext, tool: 'browse' | 'design'
     return `_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
 P=""
 [ -n "$MAKE_PDF_BIN" ] && [ -x "$MAKE_PDF_BIN" ] && P="$MAKE_PDF_BIN"
-[ -z "$P" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/${ctx.paths.localSkillRoot}/make-pdf/dist/pdf" ] && P="$_ROOT/${ctx.paths.localSkillRoot}/make-pdf/dist/pdf"
-[ -z "$P" ] && P="${toShellPath(ctx.paths.skillRoot)}/make-pdf/dist/pdf"`;
+[ -z "$P" ] && P="${toShellPath(ctx.paths.skillRoot)}/make-pdf/dist/pdf"
+[ ! -x "$P" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/${ctx.paths.localSkillRoot}/make-pdf/dist/pdf" ] && P="$_ROOT/${ctx.paths.localSkillRoot}/make-pdf/dist/pdf"`;
   }
   const v = tool === 'browse' ? 'B' : 'D';
   const dir = tool === 'browse' ? ctx.paths.browseDir : ctx.paths.designDir;
   if (getHostConfig(ctx.host).usesEnvVars) return `${v}=$GSTACK_ROOT/${tool}/dist/${tool}`;
   return `_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-${v}=""
-[ -n "$_ROOT" ] && [ -x "$_ROOT/${ctx.paths.localSkillRoot}/${tool}/dist/${tool}" ] && ${v}="$_ROOT/${ctx.paths.localSkillRoot}/${tool}/dist/${tool}"
-[ -z "$${v}" ] && ${v}="${toShellPath(dir)}/${tool}"`;
+${v}="${toShellPath(dir)}/${tool}"
+[ ! -x "$${v}" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/${ctx.paths.localSkillRoot}/${tool}/dist/${tool}" ] && ${v}="$_ROOT/${ctx.paths.localSkillRoot}/${tool}/dist/${tool}"`;
 }
 
 /** The prelude one fence needs, or '' when it needs none. */

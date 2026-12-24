@@ -14,14 +14,9 @@ name: Plain title
 # of bin/gstack-plain-title and of .gstack/plain-titles.json, so a PR cannot
 # change the rule it is checked against, and a title edit reruns the check.
 #
-# WHEN it runs: GitHub needs this check on every new commit, so it runs when a
-# PR opens, reopens or gets a push, and when an edit changes the title or the
-# base branch. An edit to the description alone starts no machine. GitHub cannot
-# filter that at the trigger, so the job skips, and a skipped run would count as
-# passing over a broken one if it carried the required name. The job's name is
-# therefore an expression that is "Plain title" only when the job runs. GitHub
-# lists a skipped job under the expression's own text, and the commit keeps its
-# last real "Plain title".
+# WHEN it runs: on every new commit and every edit, a description edit included.
+# Never add a job-level if:. When the newest run skips its job, GitHub stops
+# counting the commit's earlier "Plain title" and blocks the merge.
 #
 # WHY this is SAFE:
 #   - The job checks out the BASE repo (no ref:) and never runs PR code.
@@ -42,9 +37,7 @@ permissions:
 
 jobs:
   plain-title:
-    # The opposite of if:, so only a job that runs is called "Plain title".
-    name: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && 'Plain title not needed' || 'Plain title' }}
-    if: ${{ github.event.action != 'edited' || github.event.changes.title || github.event.changes.base }}
+    name: Plain title
     runs-on: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # A push cancels the older commit's run. Each edit gets its own group: two
@@ -71,7 +64,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - name: Write the PR fields to files
         env:

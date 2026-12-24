@@ -199,15 +199,6 @@ describe('SKILL.md command validation', () => {
     const result = validateSkill(skill);
     expect(result.snapshotFlagErrors).toHaveLength(0);
   });
-
-  test('autoplan section skip list includes the scope gate', () => {
-    // autoplan Step 3 reads plan-eng-review / plan-design-review SKILL.md
-    // verbatim; without this skip-list entry it ingests their scope gate — a
-    // hard-STOP AskUserQuestion that contradicts autoplan's auto-decide
-    // contract. Nothing else pins the skip-list contents.
-    const md = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf-8');
-    expect(md).toContain('- Scope gate (the plan under review is already the target)');
-  });
 });
 
 describe('Command registry consistency', () => {
@@ -419,8 +410,8 @@ describe('Cross-skill path consistency', () => {
   });
 
   test('every review-bot history write goes through the one writer (project and global rows: test/review-bots.test.ts)', () => {
-    // ship's bot handling moved into sections/greptile.md (T9 carve) and review's into sections/full-workflow.md.
-    for (const content of [readSkillUnion('review'), readShipUnion()]) {
+    // ship's bot handling moved into sections/greptile.md (T9 carve).
+    for (const content of [readShipUnion()]) {
       expect(content).toContain('History File Writes');
       expect(content).not.toContain('greptile-history (type:');
     }
@@ -509,11 +500,8 @@ describe('Greptile history format consistency', () => {
     expect(content).toContain('<category>');
   });
 
-  test('review/SKILL.md and ship/SKILL.md both reference greptile-triage.md for write details', () => {
-    const reviewContent = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+  test('ship references greptile-triage.md for write details', () => {
     const shipContent = readShipUnion();
-
-    expect(reviewContent.toLowerCase()).toContain('greptile-triage.md');
     expect(shipContent.toLowerCase()).toContain('greptile-triage.md');
   });
 
@@ -732,42 +720,6 @@ describe('office-hours skill structure', () => {
 
 // Contributor mode was removed in v0.13.10.0 — replaced by operational self-improvement.
 // Tests for contributor mode preamble structure are no longer applicable.
-
-describe('Enum & Value Completeness in review checklist', () => {
-  const checklist = fs.readFileSync(path.join(ROOT, 'review', 'checklist.md'), 'utf-8');
-
-  test('Enum & Value Completeness is classified as CRITICAL', () => {
-    // It should appear under Pass 1 — CRITICAL, not Pass 2
-    const pass1Start = checklist.indexOf('### Pass 1');
-    const pass2Start = checklist.indexOf('### Pass 2');
-    const enumStart = checklist.indexOf('Enum & Value Completeness');
-    expect(enumStart).toBeGreaterThan(pass1Start);
-    expect(enumStart).toBeLessThan(pass2Start);
-  });
-
-  test('Enum & Value Completeness is in the severity classification as CRITICAL', () => {
-    const gateSection = checklist.slice(checklist.indexOf('## Severity Classification'));
-    // The ASCII art has CRITICAL on the left and INFORMATIONAL on the right
-    // Enum & Value Completeness should appear on a line with the CRITICAL tree (├─ or └─)
-    const enumLine = gateSection.split('\n').find(l => l.includes('Enum & Value Completeness'));
-    expect(enumLine).toBeDefined();
-    // It's on the left (CRITICAL) side — starts with ├─ or └─
-    expect(enumLine!.trimStart().startsWith('├─') || enumLine!.trimStart().startsWith('└─')).toBe(true);
-  });
-
-  test('Fix-First Heuristic exists in checklist and is referenced by review + ship', () => {
-    expect(checklist).toContain('## Fix-First Heuristic');
-    expect(checklist).toContain('AUTO-FIX');
-    expect(checklist).toContain('ASK');
-
-    const reviewSkill = readSkillUnion('review');
-    const shipSkill = readShipUnion();
-    expect(reviewSkill).toContain('AUTO-FIX');
-    expect(reviewSkill).toContain('[AUTO-FIXED]');
-    expect(shipSkill).toContain('AUTO-FIX');
-    expect(shipSkill).toContain('[AUTO-FIXED]');
-  });
-});
 
 // --- Completeness Principle spot-check ---
 
@@ -1115,12 +1067,12 @@ describe('ship step numbering', () => {
 
   test('review/SKILL.md step numbers unchanged (regression guard for resolver conditionals)', () => {
     const skill = readSkillUnion('review');
-    // /review uses its own fractional numbering: 1.5, 2.5, 4.8, 4.9, 5.8
+    // /review uses its own fractional numbering: 4.6, 4.8, 5.8
     // If the ship-side renumber accidentally touched the review-side of resolver conditionals,
     // these would vanish. This test catches that.
-    expect(skill).toContain('## Step 1.5: Scope Drift Detection');
+    expect(skill).toContain('### Step 4.6: Collect and merge findings');
     expect(skill).toContain('## Step 4.8: Outside voice');
-    expect(skill).toContain('## Step 4.9: Judge the findings');
+    expect(skill).toContain('## Step 5.8: Record and report');
   });
 });
 
@@ -1269,7 +1221,7 @@ describe('Codex skill', () => {
 
     for (const content of [tmplUnion, readSkillUnion('codex')]) {
       expect(content).toContain('PYTHON_CMD=$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)');
-      expect(content).toContain('PYTHONUNBUFFERED=1 "$PYTHON_CMD" -u -c');
+      expect(content).toContain('"$PYTHON_CMD" -I -u -c');
       expect(content).not.toContain('PYTHONUNBUFFERED=1 python3 -u -c');
     }
   });
@@ -1278,9 +1230,8 @@ describe('Codex skill', () => {
     const content = readSkillUnion('review');
     expect(content).toContain('## Step 4.8: Outside voice');
     expect(content).toContain('Codex outside voice (when `CODEX_MODE` is `ready` or `unverified`)');
-    expect(content).toContain('Run no checklist, specialist, edge-case audit or second native reader');
     expect(content).toContain('command -v codex'); // install check kept literal
-    expect(content).toContain('Skip the outside voice. The cross-cutting review still runs.');
+    expect(content).toContain('Skip the outside voice. The rest of the review still runs.');
     expect(content).toContain('gstack-outside-voice" run --runner codex-cli --pass edge-case --gate review --effort high ');
     for (const gone of ['Claude edge-case audit', '--pass structured', 'Specialist Dispatch']) expect(content).not.toContain(gone);
   });
@@ -1296,11 +1247,8 @@ describe('Codex skill', () => {
     for (const gone of ['Claude adversarial subagent', 'DISPATCH: adversarial-native', 'DISPATCH: targeted', 'DISPATCH: specialist']) expect(content).not.toContain(gone);
   });
 
-  test('scope drift detection in /review and /ship', () => {
-    const reviewContent = readSkillUnion('review');
-    const shipContent = readShipUnion();
-    // Both should contain scope drift from the shared resolver
-    for (const content of [reviewContent, shipContent]) {
+  test('scope drift detection in /ship', () => {
+    for (const content of [readShipUnion()]) {
       expect(content).toContain('Scope Check:');
       expect(content).toContain('DRIFT DETECTED');
       expect(content).toContain('SCOPE CREEP');
@@ -1430,8 +1378,8 @@ describe('Codex skill', () => {
   test('/review persists a review-log entry for ship readiness', () => {
     const content = readSkillUnion('review');
     expect(content).toContain('"skill":"review"');
-    expect(content).toContain('"issues_found":N');
-    expect(content).toContain('Persist Eng Review result');
+    expect(content).toContain('"issues_found":<N>');
+    expect(content).toContain('## Step 5.8: Record and report');
   });
 
   test('Review Readiness Dashboard includes the outside voice row', () => {

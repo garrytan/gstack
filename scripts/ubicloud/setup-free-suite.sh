@@ -4,7 +4,7 @@
 # Runs as user `ubi` (passwordless sudo) from the synced checkout.
 set -euo pipefail
 
-BUN_VERSION=1.4.2
+BUN_VERSION=1.4.4
 NODE_VERSION=22.23.4
 NODE_SHA256=1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce
 
@@ -33,7 +33,7 @@ if [ ! -x "$HOME/.bun/bin/bun" ]; then
   bun_tmp=$(mktemp -d)
   curl --retry 5 --retry-delay 5 --retry-connrefused -fsSL \
     "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip" -o "$bun_tmp/bun.zip"
-  echo "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $bun_tmp/bun.zip" | sha256sum -c - >/dev/null
+  echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $bun_tmp/bun.zip" | sha256sum -c - >/dev/null
   unzip -q "$bun_tmp/bun.zip" -d "$bun_tmp"
   install -D -m 0755 "$bun_tmp/bun-linux-x64/bun" "$HOME/.bun/bin/bun"
   ln -sf bun "$HOME/.bun/bin/bunx"
@@ -51,7 +51,7 @@ git config --global --add safe.directory '*'
 bun install --frozen-lockfile
 bunx playwright install --with-deps chromium
 
-chrome=$(bun --no-env-file --config=/dev/null -e 'import { chromium } from "playwright"; import { realpathSync } from "node:fs"; console.log(realpathSync(chromium.executablePath()))')
+chrome=$(bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'import { chromium } from "playwright"; import { realpathSync } from "node:fs"; console.log(realpathSync(chromium.executablePath()))')
 sudo install -T -o root -g root -m 4755 "${chrome%/*}/chrome_sandbox" "${chrome%/*}/chrome-sandbox"
 
 {

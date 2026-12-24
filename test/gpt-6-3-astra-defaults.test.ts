@@ -171,7 +171,8 @@ describe('OpenAI frontier default resolution (openai/gpt-6.3-astra)', () => {
       cached_input_per_mtok: 0.4,
     });
     expect(hasPricing('gpt-6.2-astra')).toBe(true);
-    expect(currentReplacement('gpt-6.2-astra')).toBeNull();
+    expect(currentReplacement('gpt-6.2-astra')).toBe('gpt-6.3-astra');
+    expect(currentReplacement('gpt-6.2-astra', '2026-12-22')).toBeNull();
     expect(currentReplacement('gpt-6.3-astra')).toBeNull();
     expect(DEFAULT_CODEX_FALLBACK_MODEL).toBe('gpt-6.3-astra');
 

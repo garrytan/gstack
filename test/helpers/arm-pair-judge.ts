@@ -9,21 +9,22 @@
  * This file is separate so it selects only the three arm-benchmark cases
  * (llm-judge.ts is a touchfile for 95 cases).
  *
- * Calibration: ARM_PAIR_CALIBRATION runs through scripts/judge-calibration.ts
- * (`run --config arm-pair`) on paired items built from the arm corpus
+ * Calibration: ARM_PAIR_LIVE_CALIBRATION runs through scripts/judge-calibration.ts
+ * (`run --config arm-pair-fable-5-2`) on paired items built from the arm corpus
  * (test/fixtures/judge-calibration/arm-pair/corpus.json). pairCalibrationBar
- * is the bar test/fixtures/arm-benchmark/PREREG.md names; until it is met the
- * per-diff armJudge decides and the paired result is the diagnostic.
+ * is the bar test/fixtures/arm-benchmark/PREREG.md names; until the judge in use
+ * meets it, the per-diff armJudge decides and the paired result is the diagnostic.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  ARM_JUDGE_MODEL, ARM_JUDGE_SCHEMA, buildArmJudgePrompt, callJudge, parseArmJudgeResponse,
+  ARM_CALIBRATED_JUDGE_MODEL, ARM_JUDGE_MODEL, ARM_JUDGE_SCHEMA, armCalibrationId, buildArmJudgePrompt, callJudge, parseArmJudgeResponse,
   type ArmJudgeScore, type JudgeResponseMeta,
 } from './llm-judge';
 import { estimateCostUsd } from './pricing';
+import { callBenchmarkJudge } from './benchmark-judge-call';
 import { ARM_JUDGE_RESERVE_USD, metered } from './arm-benchmark-harness';
-import { CORPUS_ROOT, loadCorpus, type CalibrationConfig, type CorpusItem, type SampleRecord } from '../../scripts/judge-calibration';
+import { CORPUS_ROOT, loadCorpus, savedRunModel, type CalibrationConfig, type CorpusItem, type SampleRecord } from '../../scripts/judge-calibration';
 
 export const ARM_PAIR_JUDGE_MODEL = ARM_JUDGE_MODEL;
 export const ARM_PAIR_CALIBRATION_ID = 'arm-pair';
@@ -100,7 +101,7 @@ export interface PairVerdict { winner: 'x' | 'y' | 'tie'; orders: PairOrderResul
  */
 export async function armPairJudge(task: string, x: string, y: string, opts?: { call?: typeof callJudge }): Promise<PairVerdict> {
   if (!x.trim() && !y.trim()) return { winner: 'tie', orders: [], mean: { x: 0, y: 0 } };
-  const call = opts?.call ?? callJudge;
+  const call = opts?.call ?? callBenchmarkJudge;
   const judge = async (order: 'xy' | 'yx'): Promise<PairOrderResult> => {
     const [a, b] = order === 'xy' ? [x, y] : [y, x];
     const raw = await call<Record<string, unknown>>(buildArmPairPrompt(task, a, b), ARM_PAIR_JUDGE_MODEL, { jsonSchema: ARM_PAIR_SCHEMA });
@@ -124,7 +125,7 @@ export async function armPairJudge(task: string, x: string, y: string, opts?: { 
  * benchmark's spend ledger and settles to its priced usage (or to unknown,
  * kept at the reservation, when the response carried none).
  */
-export function meteredJudgeCall(spend: string, prefix: string, base: typeof callJudge = callJudge): typeof callJudge {
+export function meteredJudgeCall(spend: string, prefix: string, base: typeof callJudge = callBenchmarkJudge): typeof callJudge {
   let n = 0;
   return (async (prompt: string, model?: string, opts?: Parameters<typeof callJudge>[2]) => {
     const attempt = `${prefix}:judge${++n}`;
@@ -145,19 +146,26 @@ const majorityLabel = (labels: Array<'A' | 'B' | 'tie'>): 'A' | 'B' | 'tie' =>
  * The calibration request. Old and new options are identical, so the three
  * panels per item measure stability (old-vs-old flips) and agreement; the
  * harness verdict reads `pass` when diff A is preferred. The bar is
- * pairCalibrationBar, which combines both orders of each pair.
+ * pairCalibrationBar, which combines both orders of each pair. This is the
+ * finished Fable 5.1 run (analysis only); ARM_PAIR_LIVE_CALIBRATION draws the
+ * same corpus with today's judge under its own id.
  */
 export const ARM_PAIR_CALIBRATION: CalibrationConfig = {
   id: ARM_PAIR_CALIBRATION_ID,
   priority: 9,
   cases: ['arm-benchmark paired judge (skill-e2e-arm-benchmark.test.ts)'],
-  model: ARM_PAIR_JUDGE_MODEL,
+  model: ARM_CALIBRATED_JUDGE_MODEL,
+  historical: true,
   build: inputs => buildArmPairPrompt(inputs.task!.trimEnd(), inputs.diff_a ?? '', inputs.diff_b ?? ''),
   oldOptions: { jsonSchema: ARM_PAIR_SCHEMA },
   newOptions: { jsonSchema: ARM_PAIR_SCHEMA },
   validate: value => { parseArmPairResponse(value); },
   verdict: samples => (majorityLabel(samples.map(s => preferredLabel(parseArmPairResponse(s)))) === 'A' ? 'pass' : 'fail'),
   estimatedOutputTokens: 500,
+};
+export const ARM_PAIR_LIVE_CALIBRATION: CalibrationConfig = {
+  ...ARM_PAIR_CALIBRATION, id: armCalibrationId(ARM_PAIR_CALIBRATION_ID, ARM_PAIR_JUDGE_MODEL), corpus: ARM_PAIR_CALIBRATION_ID,
+  priority: 10, model: ARM_PAIR_JUDGE_MODEL, historical: false,
 };
 
 export interface PairCalibrationOutcome {
@@ -204,13 +212,20 @@ export function pairCalibrationBar(items: CorpusItem[], records: SampleRecord[],
   return out;
 }
 
-/** Which judge decides a run: the paired judge only once its committed calibration run meets the bar. */
-export function pairJudgeDecides(root = CORPUS_ROOT): { decides: boolean; reason: string } {
-  const samples = path.join(root, ARM_PAIR_CALIBRATION_ID, 'runs', 'comparison-1.samples.jsonl');
-  if (!fs.existsSync(samples)) return { decides: false, reason: 'paired judge not calibrated yet; per-diff armJudge decides' };
+/** Which judge decides a run: the paired judge only once that same model's own calibration run, in its own directory, meets the bar. */
+export function pairJudgeDecides(root = CORPUS_ROOT, judge: string = ARM_PAIR_JUDGE_MODEL): { decides: boolean; reason: string } {
+  const no = (why: string) => ({ decides: false, reason: `${why}; per-diff armJudge decides` });
+  const runs = path.join(root, armCalibrationId(ARM_PAIR_CALIBRATION_ID, judge), 'runs');
+  const samples = path.join(runs, 'comparison-1.samples.jsonl');
+  const result = path.join(runs, 'comparison-1.result.json');
+  if (!fs.existsSync(samples)) return no(`paired judge not calibrated on ${judge} yet`);
   const records: SampleRecord[] = fs.readFileSync(samples, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+  let calibrated: string;
+  try { calibrated = savedRunModel(records, fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, 'utf8')) : null); }
+  catch (err) { return no((err as Error).message); }
+  if (calibrated !== judge) return no(`paired judge calibrated on ${calibrated}, not ${judge}`);
   const bar = pairCalibrationBar(loadCorpus(ARM_PAIR_CALIBRATION_ID, root), records);
   return bar.met
     ? { decides: true, reason: `paired calibration met (${bar.correct.length}/${bar.pairs} pairs)` }
-    : { decides: false, reason: `paired calibration missed (${bar.correct.length}/${bar.pairs} correct, ${bar.reversed.length} reversed, ${bar.incomplete.length} incomplete); per-diff armJudge decides` };
+    : no(`paired calibration missed (${bar.correct.length}/${bar.pairs} correct, ${bar.reversed.length} reversed, ${bar.incomplete.length} incomplete)`);
 }

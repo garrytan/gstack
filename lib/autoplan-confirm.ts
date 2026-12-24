@@ -114,7 +114,7 @@ export const earlierRows = (state: RunState, phase: string): FindingRow[] =>
 
 type ChallengeRow = FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string; correlates?: string[]; resolves?: string };
 /**
- * Earlier rounds' challenges and `changes` findings in this phase that are still open (full runs; a lean run has one
+ * Earlier rounds' challenges and `changes` findings in this phase that are still open (an older lean run has one
  * round): not answered at a gate, not settled, and neither repeated (`correlates` on a challenge or settled row) nor marked
  * fixed (`resolves`) by a later round. A later round staying silent on one, or naming it only in an ordinary finding, never closes it.
  */

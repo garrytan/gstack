@@ -1,7 +1,7 @@
 /**
  * Source assertions for the opt-in /design-review --build loop: it routes
  * before the audit's clean-tree stop but after nothing that the browser setup
- * needs, never commits, stashes or asks, caps editing at three rounds, reads
+ * needs, never commits, stashes or asks, edits until a round is clean or changes nothing, reads
  * the lint verdict from JSON and leaves the one DESIGN_BUILD line to
  * gstack-design-build. The seven items live in one place, and each adoption
  * surface recommends the loop without making it a READY prerequisite.
@@ -44,12 +44,11 @@ describe('the build-loop section (T7, T8, T17, T18, T29, T37)', () => {
     expect(SECTION).toContain('never asks');
   });
 
-  test('preflight before any round, at most three editing rounds, then a read-only final pass bound by verify-start', () => {
+  test('preflight before any round, editing until clean or unchanged, then a read-only final pass bound by verify-start', () => {
     const at = (s: string) => { const i = SECTION.indexOf(s); expect([s, i >= 0]).toEqual([s, true]); return i; };
     expect(at('{{BIN_DIR}}/gstack-design-build preflight')).toBeLessThan(at('--run-dir "<run-dir>/round-N"'));
-    expect(at('### 3. Rounds (three at most)')).toBeLessThan(at('Stop\nediting after round 3'));
+    expect(at('### 3. Rounds')).toBeLessThan(at('Stop\nediting once a round is clean or its fixes change nothing.'));
     expect(at('{{BIN_DIR}}/gstack-design-build verify-start')).toBeLessThan(at('{{BIN_DIR}}/gstack-design-build receipt'));
-    expect(SECTION).toContain('There is no\nfourth editing round without a written grant.');
   });
 
   test('the verdict is read from the lint JSON, never its exit status, and DESIGN_BUILD is printed by gstack-design-build only', () => {

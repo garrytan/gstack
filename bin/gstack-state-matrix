@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-state-matrix — the round-trip matrix for proposal, hold and approval state machines (field list 2, W3).
  *
@@ -35,7 +35,7 @@ const HELP = `gstack-state-matrix — kind × owner action × resulting row for 
 
   detect [--base <ref>] [--diff-base <sha>]   SCOPE_STATE_MACHINE=true|false for the branch's added code lines
   check <file|-> [--repo <dir>] [--expect <json>] [--json]
-                                             gaps in the state-machines specialist's output (review/specialists/state-machines.md)
+                                             gaps in a written matrix: a cell with no resulting row, no test, or a test that is not there
   outfile                                    print a new empty private file for that output
   findings <file|->                          that output for the Step 9.3 merge, each untested cell mapped below the floor
 

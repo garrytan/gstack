@@ -11,7 +11,7 @@ The scope section's ownership rules apply even to LOCAL browser targets.
 
 Use the invoking workflow, not this file's /qa location, to select authority:
 
-- **Report-only (/qa-only, /review and /gstack-ship discovery):** do not run the fallback's setup/install or cookie-import workflow.
+- **Report-only (/qa-only):** do not run the fallback's setup/install or cookie-import workflow.
   Never bootstrap or invoke another skill. With missing tools/sessions,
   block only the affected browser probes; continue independent functional/static checks.
 - **Standalone /qa:** for `NEEDS_SETUP` or cookie import, ask for explicit approval; STOP and wait.
@@ -74,9 +74,8 @@ Applies to any non-READY BROWSER SETUP result (absent, stopped, timed-out, unava
 
 ```bash
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-B=""
-[ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
-[ -z "$B" ] && B="$HOME/.claude/skills/gstack/browse/dist/browse"
+B="$HOME/.claude/skills/gstack/browse/dist/browse"
+[ ! -x "$B" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
 [ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" && echo "READY: $B" || echo "NEEDS_SETUP"
 ```
 

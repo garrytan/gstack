@@ -3,7 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { generateAutoplanSnapshotTool } from '../scripts/resolvers/composition';
+import { runtimeRootPrelude } from '../scripts/resolvers/runtime-root';
+import { toShellPath } from '../scripts/resolvers/types';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { runBashScript } from './helpers/bash-script';
 import { cleanupFixtures, cleanupSeed, ROOT, owned, fixtureWriteFileSync, fixtureCopyFileSync, fixtureMkdirSync, fixtureUtimesSync, tree, fixture, install } from './helpers/install-fixture';
@@ -40,7 +41,7 @@ describe.skipIf(process.platform === 'win32')('setup Codex destination follows r
       expect(realpathSync(join(local, 'gstack-review/SKILL.md'))).toBe(join(f.source, '.agents/skills/gstack-review/SKILL.md'));
       expect(realpathSync(join(local, 'gstack/bin'))).toBe(join(f.source, 'bin'));
       const ctx = { host: 'codex', paths: HOST_PATHS.codex, skillName: 'autoplan', tmplPath: '' } as TemplateContext;
-      const command = generateAutoplanSnapshotTool(ctx).replace(/^```bash\n/, '').replace(/\n```$/, '');
+      const command = [runtimeRootPrelude(ctx), `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'console.log(require("fs").realpathSync(process.argv[1]))' "${toShellPath(ctx.paths.binDir)}/gstack-autoplan-snapshot.ts"`].join('\n');
       const resolved = runBashScript(command, { cwd: f.other, env: f.env, timeout: 10_000 });
       expect(resolved.status, resolved.stderr).toBe(0);
       expect(resolved.stdout.trim()).toBe(join(f.previous, 'bin/gstack-autoplan-snapshot.ts'));

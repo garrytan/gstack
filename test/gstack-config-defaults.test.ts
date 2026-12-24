@@ -178,6 +178,7 @@ function isReadInCorpus(arm: string, corpus: string): boolean {
     `(?:gstack-config|\\$\\{?[A-Z_]*CONF[A-Z_]*\\}?)["']?[ \\t]+(?:get|has)[ \\t]+["']?${k}`,
     `['"](?:get|has)['"]\\s*,\\s*['"]${k}`,
     `(?:readConfigKey|readConfigKeyWithRoot|readGstackConfigYamlKey|readSkillSwitch|configValue|configGet|gstack_read_config_key|gstack_config_select)\\(?[ \\t]*['"\`]?${k}`,
+    `parseConfigKey\\([^,()]+,[ \\t]*['"\`]${k}`,
     `\\^${k}${wildcard ? '' : ':'}`,
   ].join('|'));
   return re.test(corpus);
@@ -252,14 +253,15 @@ describe('gstack-config defaults (gate, free)', () => {
         "readConfigKey('key_four')",
         "readGstackConfigYamlKey('key_eight')",
         "readSkillSwitch('key_nine')",
+        "parseConfigKey(yaml, 'key_ten')",
         'grep -E "^key_five_${hash}:" "$F"',
       ].join('\n'));
       fs.writeFileSync(path.join(root, 'docs', 'prose.md'), 'gstack-config get key_six\n');
       fs.writeFileSync(path.join(root, 'skill.md.tmpl'), 'gstack-config get key_seven\n');
       const corpus = readerCorpus(root);
-      const read = ['key_one', 'key_two', 'key_three', 'key_four', 'key_five_*', 'key_six', 'key_seven', 'key_eight', 'key_nine', 'key_one_more']
+      const read = ['key_one', 'key_two', 'key_three', 'key_four', 'key_five_*', 'key_six', 'key_seven', 'key_eight', 'key_nine', 'key_ten', 'key_one_more']
         .filter((k) => isReadInCorpus(k, corpus));
-      expect(read).toEqual(['key_one', 'key_two', 'key_three', 'key_four', 'key_five_*', 'key_seven', 'key_eight', 'key_nine']);
+      expect(read).toEqual(['key_one', 'key_two', 'key_three', 'key_four', 'key_five_*', 'key_seven', 'key_eight', 'key_nine', 'key_ten']);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

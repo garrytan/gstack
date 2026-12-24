@@ -1,6 +1,6 @@
 /**
  * autoplan-prior-art-cli — operational CLI and Markdown plan inspection for
- * Phase 0.25 prior-art grounding (`bin/gstack-autoplan prior-art ...` and
+ * prior-art grounding (`bin/gstack-autoplan prior-art ...` and
  * automatic enforcement inside `lib/autoplan-run.ts` / `lib/autoplan-revise.ts`).
  *
  * Persists dual-ceiling research budget state to `<out>/prior-art.json` (and
@@ -12,8 +12,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { extractImplementationPlan, sectionHeadings } from '../bin/gstack-autoplan-snapshot';
-import { extractOriginalGoal, isOffline, nextFence, planCrossfire, type AmbitionLevel, type CrossfireMode } from './autoplan-crossfire';
-import { captureDraft, leanMode, type AutoplanKind } from './autoplan-lean';
+import { extractOriginalGoal, isOffline, nextFence, planCrossfire, type AmbitionLevel, type CrossfirePlan } from './autoplan-crossfire';
+import { captureDraft } from './autoplan-draft';
 import { scaffold, wrapBare } from './autoplan-plan-text';
 import {
   DECISION_ORIGINS,
@@ -33,7 +33,7 @@ import {
   type ResearchCallKind,
   type VerificationRecord,
 } from './autoplan-prior-art';
-import { detectScope, extractHeading } from './autoplan-prompts';
+import { detectScope, extractHeading, type Scope } from './autoplan-prompts';
 import { FILES, RunError, readState, writeState, type RunState } from './autoplan-state';
 import { EXIT } from './headless-artifacts';
 import { resultLine } from './result-codes';
@@ -366,6 +366,34 @@ export function formatPriorArtCheckLines(check: PriorArtCheckSummary): string[] 
   return lines;
 }
 
+interface ResearchInput { planText: string; scope: Scope; crossfire?: CrossfirePlan; kind?: 'fix' | 'feature'; existing?: PriorArtPlan; diffText?: string; changedFiles?: string[]; ambition?: AmbitionLevel }
+
+/** How much research a plan needs, never less than `existing`. Without `crossfire` (a run with no reviewers) its risk is read from the plan and nothing is dispatched. */
+export function researchNeed(o: ResearchInput): PriorArtPlan {
+  const ambitionMarker = o.scope.marker?.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined;
+  const crossfire = o.crossfire ?? planCrossfire({ planText: o.planText, goalText: extractOriginalGoal(o.planText), diffText: o.diffText, changedFiles: o.changedFiles, mode: 'off', ambitionFlag: o.ambition, ambitionMarker, outsideEnabled: false, offline: isOffline(process.env), docsOnly: o.scope.docs_only });
+  return escalatePriorArtPlan(o.existing, classifyPriorArtNeed({ kind: o.kind, scope: o.scope, crossfire, planText: o.planText, filesCount: o.changedFiles?.length }));
+}
+
+/**
+ * The research a plan needs and what its section says. A deep plan with a false claim in that section is refused
+ * (PRIOR_ART_CHECK_FAILED), so callers run this before they write.
+ */
+export function groundPlan(o: ResearchInput): { prior_art: PriorArtPlan; prior_art_check: PriorArtCheckSummary | undefined } {
+  const plan = researchNeed(o);
+  const check = plan.required ? inspectPlanPriorArt(o.planText, plan) : undefined;
+  if (check?.status === 'invalid' && plan.tier === 'deep') {
+    throw new RunError('PRIOR_ART_CHECK_FAILED', `the plan's prior-art section makes claims its own rows do not support (${check.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(plan), ...formatPriorArtCheckLines(check)] });
+  }
+  return { prior_art: plan, prior_art_check: check };
+}
+
+/** What the first `next` prints about the plan's research. */
+export function researchLines(state: RunState): string[] {
+  const { prior_art: plan, prior_art_runtime: runtime, prior_art_check: check } = state;
+  return [...(plan ? [formatPriorArtLine(plan)] : []), ...(runtime ? [formatPriorArtBudgetLine(runtime)] : []), ...(check && check.status !== 'missing' ? formatPriorArtCheckLines(check) : [])];
+}
+
 function assertRunMutable(outDir: string, checkPlanFile?: string): RunState | undefined {
   const runFile = path.join(outDir, FILES.run);
   if (!fs.existsSync(runFile)) return undefined;
@@ -391,7 +419,7 @@ function syncRunState(outDir: string, patch: { runtime?: PriorArtBudgetSummary; 
   writeState(state);
 }
 
-interface ClassifyPlanOpts { kind?: AutoplanKind; planHeading?: string; base?: string; docsOnly?: boolean; existingPriorArt?: PriorArtPlan; sessionKind?: string; outDir?: string }
+interface ClassifyPlanOpts { kind?: 'fix' | 'feature'; planHeading?: string; base?: string; docsOnly?: boolean; existingPriorArt?: PriorArtPlan; outDir?: string }
 
 function classifyPlanFile(planFile: string, opts: ClassifyPlanOpts = {}): { planText: string; priorArt: PriorArtPlan } {
   const abs = path.resolve(planFile);
@@ -408,22 +436,13 @@ function classifyPlanFile(planFile: string, opts: ClassifyPlanOpts = {}): { plan
     let scope;
     try { scope = detectScope(tmpPlan, process.cwd(), { ...(opts.docsOnly ? { docsOnly: true } : {}) }, abs); }
     catch (err: unknown) { throw new RunError('PLAN_SECTIONS_INVALID', err instanceof Error ? err.message : String(err), 3); }
-    const markerAmbition = scope.marker?.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined;
-    const markerCrossfire = scope.marker?.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined;
-    const lean = leanMode({ kind: opts.kind, base: opts.base, sessionKind: opts.sessionKind ?? 'unattended', env: process.env });
     let diffText: string | undefined, changedFiles: string[] | undefined;
-    if (opts.base || lean) {
-      const draft = captureDraft(process.cwd(), tmpDir, opts.outDir && fs.existsSync(opts.outDir) ? opts.outDir : tmpDir, opts.base ?? lean?.base);
-      if (opts.base && draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('PLAN_SECTIONS_INVALID', `--base ${opts.base}: ${draft.none}`, 3);
+    if (opts.base) {
+      const draft = captureDraft(process.cwd(), tmpDir, opts.outDir && fs.existsSync(opts.outDir) ? opts.outDir : tmpDir, opts.base);
+      if (draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('PLAN_SECTIONS_INVALID', `--base ${opts.base}: ${draft.none}`, 3);
       if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
     }
-    const crossfire = planCrossfire({
-      planText, goalText: extractOriginalGoal(planText), diffText, changedFiles,
-      mode: markerCrossfire ?? 'auto', ambitionMarker: markerAmbition, outsideEnabled: false,
-      offline: isOffline(process.env), docsOnly: scope.docs_only,
-    });
-    const computed = classifyPriorArtNeed({ kind: opts.kind, scope, crossfire, planText, filesCount: changedFiles?.length });
-    return { planText, priorArt: escalatePriorArtPlan(opts.existingPriorArt, computed) };
+    return { planText, priorArt: researchNeed({ planText, scope, diffText, changedFiles, kind: opts.kind, existing: opts.existingPriorArt }) };
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
 }
 
@@ -525,7 +544,7 @@ export function preparePriorArtCommand(rawArgs: string[]): { help?: boolean; usa
   return { outDir, mutates, json };
 }
 
-function handlePriorArtInit(parsed: ParsedPriorArtFlags, outDir: string, json: boolean, sessionKind: string): number {
+function handlePriorArtInit(parsed: ParsedPriorArtFlags, outDir: string, json: boolean): number {
   const planFile = parsed.vals.get('--plan')!;
   const existingState = assertRunMutable(outDir, planFile);
   const file = path.join(outDir, PRIOR_ART_FILE);
@@ -534,12 +553,11 @@ function handlePriorArtInit(parsed: ParsedPriorArtFlags, outDir: string, json: b
     return EXIT.refused;
   }
   const { priorArt } = classifyPlanFile(planFile, {
-    kind: parsed.vals.get('--kind') as AutoplanKind | undefined,
+    kind: parsed.vals.get('--kind') as 'fix' | 'feature' | undefined,
     planHeading: parsed.vals.get('--plan-heading'),
     base: parsed.vals.get('--base'),
     docsOnly: parsed.bools.has('--docs-only'),
     existingPriorArt: existingState?.prior_art,
-    sessionKind,
     outDir,
   });
   const tracker = new PriorArtBudgetTracker(priorArt.tier, { ceilings: priorArt.ceilings });
@@ -602,16 +620,15 @@ function handlePriorArtPass(parsed: ParsedPriorArtFlags, outDir: string, json: b
   return refused ? EXIT.refused : EXIT.ok;
 }
 
-function handlePriorArtCheck(parsed: ParsedPriorArtFlags, outDir: string | undefined, json: boolean, sessionKind: string): number {
+function handlePriorArtCheck(parsed: ParsedPriorArtFlags, outDir: string | undefined, json: boolean): number {
   const planFile = parsed.vals.get('--plan')!;
   const existingState = outDir ? assertRunMutable(outDir, planFile) : undefined;
   const { planText, priorArt } = classifyPlanFile(planFile, {
-    kind: parsed.vals.get('--kind') as AutoplanKind | undefined,
+    kind: parsed.vals.get('--kind') as 'fix' | 'feature' | undefined,
     planHeading: parsed.vals.get('--plan-heading'),
     base: parsed.vals.get('--base'),
     docsOnly: parsed.bools.has('--docs-only'),
     existingPriorArt: existingState?.prior_art,
-    sessionKind,
     outDir,
   });
   const check = inspectPlanPriorArt(planText, priorArt);
@@ -621,7 +638,7 @@ function handlePriorArtCheck(parsed: ParsedPriorArtFlags, outDir: string | undef
 }
 
 /** Operational CLI entrypoint for `bin/gstack-autoplan prior-art <init|record|pass|check|status>`. */
-export function runPriorArtCommand(rawArgs: string[], json: boolean, sessionKind = 'unattended'): number {
+export function runPriorArtCommand(rawArgs: string[], json: boolean): number {
   const prep = preparePriorArtCommand(rawArgs);
   if (prep.help) {
     process.stdout.write([
@@ -641,10 +658,10 @@ export function runPriorArtCommand(rawArgs: string[], json: boolean, sessionKind
   const sub = rawArgs[0]!;
   const parsed = parsePriorArtFlags(sub, rawArgs.slice(1));
   try {
-    if (sub === 'init') return handlePriorArtInit(parsed, prep.outDir!, json, sessionKind);
+    if (sub === 'init') return handlePriorArtInit(parsed, prep.outDir!, json);
     if (sub === 'record') return handlePriorArtRecord(parsed, prep.outDir!, json);
     if (sub === 'pass') return handlePriorArtPass(parsed, prep.outDir!, json);
-    if (sub === 'check') return handlePriorArtCheck(parsed, prep.outDir, json, sessionKind);
+    if (sub === 'check') return handlePriorArtCheck(parsed, prep.outDir, json);
     if (sub === 'status') {
       const summary = loadPriorArtRuntime(prep.outDir!);
       if (!summary) { process.stderr.write(`no prior-art.json in ${prep.outDir}\n`); return EXIT.refused; }

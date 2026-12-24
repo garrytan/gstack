@@ -129,7 +129,7 @@ if [ -z "$_locked_url" ] && [ -n "$GBRAIN_CONFIG" ] && [ -f "$GBRAIN_CONFIG" ]; 
   # we WARN (not silently swallow) so the user knows the URL lock fell back
   # to gbrain's own loadConfig (which would still read this same file).
   _py_err=$(mktemp "${TMPDIR:-/tmp}/wireup-pyerr.XXXXXX")
-  _cfg_info=$(GBRAIN_CONFIG_PATH="$GBRAIN_CONFIG" python3 -c '
+  _cfg_info=$(GBRAIN_CONFIG_PATH="$GBRAIN_CONFIG" python3 -I -c '
 import json, os, sys
 try:
     c = json.load(open(os.environ["GBRAIN_CONFIG_PATH"]))
@@ -261,7 +261,7 @@ ensure_worktree() {
 # is not JSON.
 source_local_path() {
   _run_gbrain sources list --json 2>/dev/null \
-    | GB_SOURCE_ID="$1" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    | GB_SOURCE_ID="$1" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
         const raw = await Bun.stdin.text();
         try {
           const s = (JSON.parse(raw).sources || []).find((x) => x.id === process.env.GB_SOURCE_ID);
@@ -338,7 +338,7 @@ sync_advanced_worktree() {
         export DATABASE_URL=""
         export GBRAIN_DATABASE_URL=""
       fi
-      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" \
         "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only
     ) 2>&1
   ); then
@@ -563,7 +563,7 @@ do_check_target() {
   fi
   echo "SOURCE_ID: $id"
   echo "URL_ENV: $_URL_ENV (a run with either set used that URL before and after the fix)"
-  CT_STATE="$state" CT_DEFAULT="$HOME/.gbrain/config.json" CT_NAMED="$GBRAIN_CONFIG" python3 -c '
+  CT_STATE="$state" CT_DEFAULT="$HOME/.gbrain/config.json" CT_NAMED="$GBRAIN_CONFIG" python3 -I -c '
 import json, os
 
 def read(p):

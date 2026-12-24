@@ -208,7 +208,7 @@ _PACKS_REG="$INSTALL_DIR/packs/skill-packs.json"
 if [ -f "$SCRIPT_DIR/gstack-skill-packs.sh" ] && [ -f "$_PACKS_REG" ]; then
   . "$SCRIPT_DIR/gstack-skill-packs.sh"
   _RELINK_PACKS="${GSTACK_SKILL_PACKS:-$("$GSTACK_CONFIG" get skill_packs 2>/dev/null || echo core)}"
-  _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)}"
+  _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$(gstack_packs_known_includes "$_PACKS_REG" "$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)")}"
   gstack_packs_resolve "$_PACKS_REG" "$_RELINK_PACKS" "$_RELINK_INCLUDES" || {
     echo "gstack-relink: invalid skill_packs/skill_includes; keeping Core-10 default." >&2
     gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
@@ -734,7 +734,7 @@ if [ -n "$_ROUTER" ] && { [ "$DISABLED" != " " ] || grep -q '^Disabled on this i
   [ "$_ROUTER_IS_RENDER" -eq 1 ] && _ROUTER_LINK_ARGS+=(--link-root "$RENDER_DIR")
   [ -n "$_ROUTER_INSTALL_ROOT_ARG" ] && _ROUTER_LINK_ARGS+=(--install-root "$_ROUTER_INSTALL_ROOT_ARG")
   if [ -n "$_ROUTER_TMP" ] && command -v bun >/dev/null 2>&1 \
-    && (cd "$_GEN_SRC" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/gen-skill-docs.ts --host claude --out-dir "$_ROUTER_TMP" ${_ROUTER_LINK_ARGS[@]+"${_ROUTER_LINK_ARGS[@]}"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} >/dev/null 2>&1) \
+    && (cd "$_GEN_SRC" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/gen-skill-docs.ts --host claude --out-dir "$_ROUTER_TMP" ${_ROUTER_LINK_ARGS[@]+"${_ROUTER_LINK_ARGS[@]}"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} >/dev/null 2>&1) \
     && [ -s "$_ROUTER_TMP/SKILL.md" ] && cp "$_ROUTER_TMP/SKILL.md" "$_ROUTER.tmp.$$" && mv "$_ROUTER.tmp.$$" "$_ROUTER"; then
     _link_root_skill_alias
     [ -n "$_DISABLED_CSV" ] && echo "Router: disabled skills left out of $_ROUTER"

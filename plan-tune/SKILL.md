@@ -26,7 +26,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/plan-tune/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/plan-tune/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/plan-tune/sections/preamble.md`
 
@@ -245,7 +245,7 @@ explicit.
    # Update declared dimensions atomically
    GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
    _PROFILE="$GSTACK_STATE_ROOT/developer-profile.json"
-   bun --no-env-file --config=/dev/null -e "
+   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
      const fs = require('fs');
      const p = JSON.parse(fs.readFileSync('$_PROFILE','utf-8'));
      p.declared = p.declared || {};
@@ -327,7 +327,7 @@ _LOG="$GSTACK_STATE_ROOT/projects/$SLUG/question-log.jsonl"
 if [ ! -f "$_LOG" ]; then
   echo "NO_LOG"
 else
-  bun --no-env-file --config=/dev/null -e "
+  bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
     const lines = require('fs').readFileSync('$_LOG','utf-8').trim().split('\n').filter(Boolean);
     const byId = {};
     for (const l of lines) {
@@ -421,7 +421,7 @@ is a trust boundary.
    ```bash
    GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
    _PROFILE="$GSTACK_STATE_ROOT/developer-profile.json"
-   bun --no-env-file --config=/dev/null -e "
+   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
      const fs = require('fs');
      const p = JSON.parse(fs.readFileSync('$_PROFILE','utf-8'));
      p.declared = p.declared || {};
@@ -470,7 +470,7 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 _LOG="$GSTACK_STATE_ROOT/projects/$SLUG/question-log.jsonl"
 if [ -f "$_LOG" ]; then
-  bun --no-env-file --config=/dev/null -e "
+  bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
     const lines = require('fs').readFileSync('$_LOG','utf-8').trim().split('\n').filter(Boolean);
     const events = [];
     for (const l of lines) { try { events.push(JSON.parse(l)); } catch {} }
@@ -491,7 +491,7 @@ if [ -f "$_LOG" ]; then
 else
   echo 'TOTAL_LOGGED: 0'
 fi
-~/.claude/skills/gstack/bin/gstack-developer-profile --profile | bun --no-env-file --config=/dev/null -e "
+~/.claude/skills/gstack/bin/gstack-developer-profile --profile | bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
   const p = JSON.parse(await Bun.stdin.text());
   const d = p.inferred?.diversity || {};
   console.log('SKILLS_COVERED: ' + (d.skills_covered ?? 0));
@@ -526,7 +526,7 @@ any that misfired via `always-ask`.
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 _LOG="$GSTACK_STATE_ROOT/projects/$SLUG/question-log.jsonl"
-[ ! -f "$_LOG" ] && echo 'NO_LOG' || bun --no-env-file --config=/dev/null -e "
+[ ! -f "$_LOG" ] && echo 'NO_LOG' || bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
   const lines = require('fs').readFileSync('$_LOG','utf-8').trim().split('\n').filter(Boolean);
   const auto = [];
   for (const l of lines) {
@@ -558,7 +558,7 @@ adoption: high-traffic unmarked questions are the next candidates to retrofit.
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 _LOG="$GSTACK_STATE_ROOT/projects/$SLUG/question-log.jsonl"
-[ ! -f "$_LOG" ] && echo 'NO_LOG' || bun --no-env-file --config=/dev/null -e "
+[ ! -f "$_LOG" ] && echo 'NO_LOG' || bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
   const lines = require('fs').readFileSync('$_LOG','utf-8').trim().split('\n').filter(Boolean);
   const counts = {};
   const summaries = {};

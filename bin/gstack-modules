@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 import { modulesMain } from '../scripts/modules-cli.ts';
 
 void modulesMain(process.argv.slice(2)).then(result => {

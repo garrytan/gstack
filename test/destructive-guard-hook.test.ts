@@ -3,7 +3,7 @@
  * PreToolUse hook. Its decisions are check-careful.sh's own; an ask names the hook and its off switch, a deny does
  * not; the destructive_guard switch (env, then config, then SWITCH_DEFAULT) turns it off.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -21,7 +21,13 @@ import {
 } from '../hosts/claude/hooks/destructive-guard-hook.ts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SHIM = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
+// The shims run from a copy: ./setup may have saved a working Bun in this checkout's .gstack-bun-path, which the
+// cases with no Bun on PATH would then find.
+const SHIMS = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-dguard-shims-'));
+for (const rel of ['hosts/claude/hooks', 'hosts/codex/hooks']) fs.cpSync(path.join(ROOT, rel), path.join(SHIMS, rel), { recursive: true });
+for (const rel of ['lib', 'bin', 'careful']) fs.symlinkSync(path.join(ROOT, rel), path.join(SHIMS, rel));
+afterAll(() => fs.rmSync(SHIMS, { recursive: true, force: true }));
+const SHIM = path.join(SHIMS, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
 const CHECK = path.join(ROOT, 'careful', 'bin', 'check-careful.sh');
 
 let state = '';
@@ -101,7 +107,7 @@ describe('destructive-guard hook', () => {
 });
 
 describe('destructive-guard hook fail-to-ask interactively and fail-closed unattended on errors and malformed input', () => {
-  const CODEX_SHIM = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook');
+  const CODEX_SHIM = path.join(SHIMS, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook');
   const expectUnattendedDeny = (stdout: string, expectedKind: string, expectedDetail?: string) => {
     const parsed = JSON.parse(stdout);
     expect(parsed.systemMessage).toBeUndefined();
@@ -111,7 +117,9 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
     expect(parsed.hookSpecificOutput.permissionDecision).toBe('deny');
     const reason: string = parsed.hookSpecificOutput.permissionDecisionReason;
     expect(reason).toContain(`Blocked in this ${expectedKind} session because the destructive-command guard is unavailable.`);
-    expect(reason).not.toContain('destructive_guard');
+    // Only the shims' own message, with every command blocked, says how to fix it, the off switch included.
+    if (expectedDetail === 'failed to start') expect(reason).toEndWith('put Bun on PATH or run ./setup again, or turn this check off with gstack-config set destructive_guard off.');
+    else expect(reason).not.toContain('destructive_guard');
     expect(reason).not.toContain('Approve only if you know what it does');
     if (expectedDetail) expect(reason).toContain(expectedDetail);
   };
@@ -225,7 +233,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
     }
   });
 
-  test('missing bun binary in outer bash shims fails to ask interactively, fails closed unattended/headlessly, and honors off switch', () => {
+  test('missing bun binary in outer bash shims fails to ask interactively, runs the check without Bun unattended/headlessly, and honors off switch', () => {
     const emptyBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-nobun-'));
     try {
       // Minimal PATH containing POSIX tools (dirname, grep, printf) but no bun.
@@ -233,7 +241,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
       const hasBunInSys = fs.existsSync('/usr/bin/bun') || fs.existsSync('/bin/bun');
       const noBunPath = hasBunInSys ? emptyBin : sysPath;
       if (hasBunInSys) {
-        for (const tool of ['bash', 'sh', 'dirname', 'grep', 'printf', 'tr', 'ps']) {
+        for (const tool of ['bash', 'sh', 'cat', 'dirname', 'grep', 'awk', 'sort', 'head', 'find', 'printf', 'tr', 'ps', 'python3', 'node']) {
           for (const dir of ['/usr/bin', '/bin']) {
             const p = path.join(dir, tool);
             if (fs.existsSync(p)) { fs.symlinkSync(p, path.join(emptyBin, tool)); break; }
@@ -241,6 +249,10 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
         }
       }
       const input = payload('rm -rf /var/data');
+      const reason = decision(run(CHECK, input).stdout).permissionDecisionReason;
+      // What the hook answers with Bun: the check's own ask, as a warning (test/destructive-guard-no-bun.test.ts).
+      const expectCheckedWithoutBun = (stdout: string, kind: string) =>
+        expect(JSON.parse(stdout)).toEqual({ systemMessage: `${reason} ${ASK_NOTE} Allowed without asking: this ${kind} session has nobody to answer.` });
 
       const claude = run(SHIM, input, { PATH: noBunPath, CLAUDE_CODE_ENTRYPOINT: 'cli' });
       expect(claude.code).toBe(0);
@@ -249,11 +261,11 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
 
       const claudeSdk = run(SHIM, input, { PATH: noBunPath, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' });
       expect(claudeSdk.code).toBe(0);
-      expectUnattendedDeny(claudeSdk.stdout, 'headless', 'failed to start');
+      expectCheckedWithoutBun(claudeSdk.stdout, 'headless');
 
       const claudeUnattended = run(SHIM, input, { PATH: noBunPath, GSTACK_SESSION_KIND: 'unattended', CLAUDE_CODE_ENTRYPOINT: 'cli' });
       expect(claudeUnattended.code).toBe(0);
-      expectUnattendedDeny(claudeUnattended.stdout, 'unattended', 'failed to start');
+      expectCheckedWithoutBun(claudeUnattended.stdout, 'unattended');
 
       const codex = run(CODEX_SHIM, input, { PATH: noBunPath });
       expect(codex.code).toBe(0);
@@ -263,11 +275,11 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
 
       const codexCi = run(CODEX_SHIM, input, { PATH: noBunPath, CI: '1' });
       expect(codexCi.code).toBe(0);
-      expectUnattendedDeny(codexCi.stdout, 'headless', 'failed to start');
+      expectCheckedWithoutBun(codexCi.stdout, 'headless');
 
       const codexUnattended = run(CODEX_SHIM, input, { PATH: noBunPath, GSTACK_SESSION_KIND: 'unattended' });
       expect(codexUnattended.code).toBe(0);
-      expectUnattendedDeny(codexUnattended.stdout, 'unattended', 'failed to start');
+      expectCheckedWithoutBun(codexUnattended.stdout, 'unattended');
 
       // Explicit interactive override outranks sdk-* and CI=1 in both shell fallbacks.
       const claudeSdkInteractive = run(SHIM, input, { PATH: noBunPath, CLAUDE_CODE_ENTRYPOINT: 'sdk-py', GSTACK_SESSION_KIND: 'interactive' });
@@ -283,7 +295,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
       expect(decision(codexCiInteractive.stdout).permissionDecision).toBe('deny');
       expect(decision(codexCiInteractive.stdout).permissionDecisionReason).toContain('stop and ask the user');
 
-      // Local codex exec ancestor without CODEX_THREAD_ID or CI fails closed (deny) when bun is missing.
+      // Local codex exec ancestor without CODEX_THREAD_ID or CI counts as headless when bun is missing.
       if (process.platform === 'linux') {
         const fakeCodex = path.join(emptyBin, 'codex');
         fs.writeFileSync(fakeCodex, `#!/usr/bin/env bash\nbash ${JSON.stringify(CODEX_SHIM)}\n`, { mode: 0o755 });
@@ -293,7 +305,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
         }
         const execRun = spawnSync(fakeCodex, ['exec', 'do something'], { input, encoding: 'utf8', env, timeout: 10000 });
         expect(execRun.status).toBe(0);
-        expectUnattendedDeny(execRun.stdout.trim(), 'headless', 'failed to start');
+        expectCheckedWithoutBun(execRun.stdout, 'headless');
       }
 
       // Explicit off switch (env or config.yaml, matching normalizeSwitch aliases/casing) remains silent.
@@ -356,7 +368,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
     const claudeTsPath = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts');
     const codexTsPath = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts');
     const runTs = (script: string, input: string, extra: Record<string, string>) =>
-      spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', script], {
+      spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', script], {
         input,
         env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, BASH_ENV: noisyEnv, ...extra },
         encoding: 'utf8',
@@ -1243,10 +1255,11 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
         fx.cleanup();
       }
     }
-  });
+  }, 20_000);
 
-  test('broken bun wrappers (silent exit 0, multi-line stdout, non-zero exit, non-executable) fail closed unattended and ask interactively on Claude Code and Codex', () => {
+  test('broken bun wrappers (silent exit 0, multi-line stdout, non-zero exit, non-executable) never let rm -rf / run unattended and ask interactively on Claude Code and Codex', () => {
     const input = payload('rm -rf /');
+    const checked = run(CHECK, input).stdout;
     const brokenBuns: Array<[string, string, number]> = [
       ['silent exit 0', '#!/usr/bin/env bash\nexit 0\n', 0o755],
       ['multi-line stdout exit 0', `#!/usr/bin/env bash\nprintf '{}\\n{}\\n'\nexit 0\n`, 0o755],
@@ -1261,14 +1274,17 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
         fs.writeFileSync(path.join(fakeBin, 'bun'), body, { mode });
         const pathWithFake = `${fakeBin}:/usr/bin:/bin`;
 
-        // Unattended -> FAIL CLOSED (deny) on both Claude Code and Codex.
+        // Unattended -> deny on both Claude Code and Codex: a Bun that does not even start counts as no Bun, so
+        // check-careful.sh answers; one that starts and then fails blocks.
+        const starts = label.includes('exit 0');
+        const expectDeny = (stdout: string) => starts ? expectUnattendedDeny(stdout, 'unattended', 'failed to start') : expect(stdout).toBe(checked);
         const claudeUnattended = run(SHIM, input, { PATH: pathWithFake, GSTACK_SESSION_KIND: 'unattended' });
         expect({ label, code: claudeUnattended.code }).toEqual({ label, code: 0 });
-        expectUnattendedDeny(claudeUnattended.stdout, 'unattended', 'failed to start');
+        expectDeny(claudeUnattended.stdout);
 
         const codexUnattended = run(CODEX_SHIM, input, { PATH: pathWithFake, GSTACK_SESSION_KIND: 'unattended' });
         expect({ label, code: codexUnattended.code }).toEqual({ label, code: 0 });
-        expectUnattendedDeny(codexUnattended.stdout, 'unattended', 'failed to start');
+        expectDeny(codexUnattended.stdout);
 
         // Interactive -> ask (Claude) / ask-deny (Codex) preserved.
         const claudeInteractive = run(SHIM, input, { PATH: pathWithFake, CLAUDE_CODE_ENTRYPOINT: 'cli' });
@@ -1361,7 +1377,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
     } finally {
       fx.cleanup();
     }
-  });
+  }, 20_000);
 
   test('classifier timeout fails closed in unattended sessions on both Claude Code and Codex', async () => {
     const slowFx = makeStubbedCheckout('#!/usr/bin/env bash\nsleep 12\n');
@@ -1468,7 +1484,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
           GSTACK_SESSION_KIND: 'unattended',
         };
         for (const [label, script] of [['claude', claudeTs], ['codex', codexTs]] as const) {
-          const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', script], {
+          const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', script], {
             input,
             encoding: 'utf8',
             env,

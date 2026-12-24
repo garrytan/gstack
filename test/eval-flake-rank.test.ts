@@ -24,6 +24,9 @@ import { TRIAL_OUTCOME_SCHEMA, formatTrialOutcomes } from './helpers/eval-store'
 import { storedZip } from './helpers/stored-zip';
 import { isPooledTrialRun, isWeeklyHistoryRun } from '../scripts/lib/ci-history';
 
+/** Names the free-suite ledger outright: looking up the default one writes in ~/.gstack. */
+const CLI_ENV = { ...process.env, GSTACK_FLAKE_LEDGER: path.join(os.tmpdir(), 'eval-flake-rank-no-such-ledger.jsonl') };
+
 const entry = (name: string, passed: boolean, attempt: number) => ({
   name, suite: 's', tier: 'e2e', passed, attempt, duration_ms: 1000, cost_usd: 0.1,
 });
@@ -47,7 +50,7 @@ describe('eval-flake-rank aggregate', () => {
     expect(series).toMatchObject({ runs: 1, passes: 1, fails: 0, manualAccepted: 1,
       retriedPasses: 0, totalAttempts: 2 });
     const display = spawnSync(process.execPath, [path.resolve(import.meta.dir, '../scripts/eval-flake-rank.ts'), '--dir', dir],
-      { encoding: 'utf8', timeout: 10_000 });
+      { encoding: 'utf8', timeout: 10_000, env: CLI_ENV });
     expect(display.status, display.stderr).toBe(0);
     // pass-rates view: the retired cookie judge is no longer a registered case,
     // so its historical records are listed as unattributed, never guessed into a series.
@@ -203,6 +206,39 @@ describe('pass-rates labels', () => {
     expect(c.current).toMatchObject({ identity: 'id-2', cli: '2.1.285', trials: 2 });
     expect(c.previous).toMatchObject({ identity: 'id-2', cli: '2.1.284', trials: 3 });
     expect(c.label).toBe('INCONCLUSIVE');
+  });
+});
+
+describe('pass-rates never mix readers or judges', () => {
+  const judged = (judge: string, passes: number, fails: number, extra: Partial<TrialRecord> = {}) => many('gate-c', passes, fails, { judge_model: judge, ...extra });
+
+  test('a new judge starts a new series and is never a regression from the old one', () => {
+    const report = analyze([...judged('judge-old', 10, 0), ...judged('judge-new', 0, 10, { series_identity: 'id-2' })]);
+    expect(report.cases[0]!.series.map(s => [s.judge, s.passes, s.trials])).toEqual([['judge-old', 10, 10], ['judge-new', 0, 10]]);
+    expect(report.alarms.map(a => a.kind)).not.toContain('regression');
+    expect(formatPassRates(report)).toContain('model-x / 2.1.284 / judge judge-new');
+    expect(analyze([...judged('judge-old', 10, 0), ...judged('judge-old', 0, 10, { series_identity: 'id-2' })]).alarms.map(a => a.kind)).toContain('regression');
+  });
+
+  test('a new reader, or new seats behind trials that recorded no model, is never a regression', () => {
+    const kinds = (before: Partial<TrialRecord>, after: Partial<TrialRecord>) =>
+      analyze([...many('gate-c', 10, 0, before), ...many('gate-c', 0, 10, { series_identity: 'id-2', ...after })]).alarms.map(a => a.kind);
+    expect(kinds({ model: 'reader-1' }, { model: 'reader-2' })).not.toContain('regression');
+    expect(kinds({ model: undefined, series_models: 'claude a' }, { model: undefined, series_models: 'claude b' })).not.toContain('regression');
+    expect(kinds({ model: undefined, series_models: 'claude a' }, { model: undefined, series_models: 'claude a' })).toContain('regression');
+  });
+
+  test('a failure before the judge joins its series\' one judge, so it still lowers that rate; between two judges it stays apart', () => {
+    const early = many('gate-c', 0, 2);
+    expect(analyze([...judged('judge-1', 8, 0), ...early]).cases[0]!.series.map(s => [s.judge, s.passes, s.trials])).toEqual([['judge-1', 8, 10]]);
+    expect(analyze([...judged('judge-1', 8, 0), ...judged('judge-2', 8, 0), ...early]).cases[0]!.series.map(s => [s.judge, s.trials]))
+      .toEqual([[null, 2], ['judge-1', 8], ['judge-2', 8]]);
+  });
+
+  test('the pre-policy column shows only the current reader and judge', () => {
+    const old = (model: string) => many('rule-a', 2, 20, { policy_version: 0, source: 'backfill', model });
+    expect(analyze([...old('model-old'), ...many('rule-a', 3, 0)]).cases[0]!.prePolicy).toBeNull();
+    expect(analyze([...old('model-old'), ...old('model-x'), ...many('rule-a', 3, 0)]).cases[0]!.prePolicy).toMatchObject({ model: 'model-x', trials: 22 });
   });
 });
 
@@ -786,7 +822,7 @@ describe('pass-rates history fetch (injected, no network)', () => {
 
 describe('pass-rates CLI', () => {
   const cli = (args: string[]) => spawnSync(process.execPath, [path.resolve(import.meta.dir, '../scripts/eval-flake-rank.ts'), ...args],
-    { encoding: 'utf8', timeout: 20_000 });
+    { encoding: 'utf8', timeout: 20_000, env: CLI_ENV });
 
   test('--dir prints per-case pass rates; --gate fails only on ACTION REQUIRED', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-cli-'));

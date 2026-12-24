@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-plain-title — check that a PR title, branch name, PR opening,
  * changelog entry and commit subjects read in everyday words (R76,

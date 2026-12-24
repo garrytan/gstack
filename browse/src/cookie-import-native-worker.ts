@@ -132,7 +132,7 @@ export async function superviseNativeCookieImport(
 }
 
 function startMember(request: NativeCookieRequest, jobName: string, mode = '--member'): NativeCookieMember {
-  const child = spawn(process.execPath, ['--no-env-file', '--no-install', '--no-macros', `--config=${emptyBunConfig()}`, import.meta.path, mode], {
+  const child = spawn(process.execPath, ['--no-env-file', '--no-install', '--no-macros', `--config=${emptyBunConfig()}`, `--tsconfig-override=${emptyBunConfig()}`, import.meta.path, mode], {
     env: nativeCookieEnvironment(process.env),
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * eval-pass-rates (alias: eval-flake-rank) — per-case trial pass rates.
  *
@@ -15,8 +15,8 @@
  *
  * A series is one case under one input identity (EVAL_POLICY v2: the bytes
  * the case owns plus HARNESS_VERSION, stamped by scripts/eval-trial-series.ts
- * caseSeriesIdentitiesV2), grouped by model and CLI version, per
- * policy_version. A new identity starts a new series; earlier
+ * caseSeriesIdentitiesV2), grouped by reader (model under test), judge and
+ * CLI version, per policy_version. A new identity starts a new series; earlier
  * series stay visible. Only trials of the current series under the reader's
  * own EVAL_POLICY.version feed the labels and alarms: an older policy's
  * trials are display-only, and a newer policy's trials (written by a later
@@ -33,7 +33,7 @@
  * The weekly gate (`--gate`) exits non-zero with ACTION REQUIRED when a
  * non-quarantined case meets the quarantine entry rule, a rule case behaves
  * like a behavior case, a blocking case's current-identity rate is
- * significantly below its previous identity (one-sided Fisher exact,
+ * significantly below its previous identity under the same reader and judge (one-sided Fisher exact,
  * Holm-controlled across cases), or a CASE_QUARANTINE entry has met its exit
  * rule, expired, or pushed its tier over the cap. History that cannot be
  * fetched fails the gate closed.
@@ -51,7 +51,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isPartialEval, isFinalizedEvalResultFile, evalEntryOutcome, failureClassOf, parseTrialOutcomes, sanitizeTrialError,
-  TRIAL_OUTCOME_SCHEMA, type EvalCaseKind, type EvalResult, type TrialOutcomeRecord } from '../test/helpers/eval-store';
+  recordedJudges, TRIAL_OUTCOME_SCHEMA, type EvalCaseKind, type EvalResult, type TrialOutcomeRecord } from '../test/helpers/eval-store';
 import { flakeLedgerPath, type FlakeLedgerEntry } from './test-free-shards';
 import { E2E_KINDS, E2E_TIERS, E2E_TOUCHFILES, GLOBAL_TOUCHFILES, LLM_JUDGE_TOUCHFILES } from '../test/helpers/touchfiles-data';
 import { CASE_QUARANTINE, EVAL_POLICY } from '../test/helpers/periodic-exclude-data';
@@ -242,7 +242,7 @@ export function backfillEvalFiles(files: string[], run?: { run_id: string; sha?:
         outcome, ...(outcome === 'failed' ? { failure_class: failureClassOf(entry) } : {}),
         exit_reason: entry.exit_reason, error: sanitizeTrialError(entry.error),
         duration_ms: Math.max(0, entry.duration_ms || 0), cost_usd: Math.max(0, entry.cost_usd || 0), ...(entry.cost_known === false ? { cost_known: false } : {}),
-        model: entry.model, cli_version: result.claude_cli_version, policy_version: 0, quarantined: false,
+        model: entry.model, ...recordedJudges([entry]), cli_version: result.claude_cli_version, policy_version: 0, quarantined: false,
         execution: entry.execution === 'reused' ? 'reused' : 'executed', source: 'backfill',
         run_id: run?.run_id ?? `local:${file}`, sha: run?.sha ?? result.git_sha, recorded_at: run?.timestamp ?? result.timestamp,
       });
@@ -315,6 +315,10 @@ export interface SeriesStats {
   key: string;
   identity: string;
   model: string;
+  /** Judge behind the series' scores; null when none was recorded. */
+  judge: string | null;
+  /** Configured reader and judge seats (series_models); null before they were stamped. */
+  seats: string | null;
   cli: string;
   policyVersion: number;
   passes: number;
@@ -381,13 +385,13 @@ export interface AnalyzeOptions {
 const at = (record: TrialRecord) => record.recorded_at ?? '';
 const runOf = (record: TrialRecord) => `${record.run_id ?? record.sha ?? 'local'}#${record.attempt}`;
 
-function seriesStats(key: string, records: TrialRecord[]): SeriesStats {
+function seriesStats(key: string, records: TrialRecord[], judge: string | undefined): SeriesStats {
   const scored = records.filter(record => record.outcome !== 'skipped');
   const passes = scored.filter(record => record.outcome === 'passed').length;
   const times = records.map(at).sort();
   const first = records[0]!;
   return {
-    key, identity: first.series_identity ?? 'unknown', model: first.model ?? 'unknown', cli: first.cli_version ?? 'unknown',
+    key, identity: first.series_identity ?? 'unknown', model: first.model ?? 'unknown', judge: judge ?? null, seats: first.series_models ?? null, cli: first.cli_version ?? 'unknown',
     policyVersion: first.policy_version, passes, trials: scored.length,
     infra: scored.filter(record => record.outcome === 'failed' && record.failure_class === 'infra').length,
     interval: wilsonInterval(passes, scored.length), firstSeen: times[0] ?? '', lastSeen: times[times.length - 1] ?? '',
@@ -440,6 +444,8 @@ export function quarantinePolicyProblems(quarantine: Record<string, QuarantineEn
   return problems;
 }
 
+const sameScorer = (a: SeriesStats, b: SeriesStats) => a.model === b.model && a.judge === b.judge && a.seats === b.seats;
+
 export function analyzePassRates(records: TrialRecord[], options: AnalyzeOptions = {}): PassRateReport {
   const registry = options.registry ?? LIVE_REGISTRY;
   const quarantine = options.quarantine ?? CASE_QUARANTINE;
@@ -458,9 +464,20 @@ export function analyzePassRates(records: TrialRecord[], options: AnalyzeOptions
   for (const [id, list] of [...byCase].sort(([a], [b]) => a.localeCompare(b))) {
     list.sort((a, b) => at(a).localeCompare(at(b)) || runOf(a).localeCompare(runOf(b)) || a.trial - b.trial);
     const groups = new Map<string, TrialRecord[]>();
-    const keyOf = (record: TrialRecord) => record.policy_version === 0 ? 'pre-policy'
+    const readerKey = (record: TrialRecord) => record.policy_version === 0 ? `pre-policy|${record.model ?? 'unknown'}`
       : [record.series_identity ?? 'unknown', record.model ?? 'unknown', record.cli_version ?? 'unknown', `v${record.policy_version}`].join('|');
     const pooled = (record: TrialRecord) => !!options.pooledRunIds?.has(record.run_id ?? '');
+    const judges = new Map<string, Set<string>>();
+    for (const record of list) if (record.judge_model && !pooled(record)) {
+      judges.set(readerKey(record), (judges.get(readerKey(record)) ?? new Set()).add(record.judge_model));
+    }
+    // A trial that failed before its judge names none: it belongs to its series' one judge, or stays apart when two judges scored it.
+    const judgeOf = (record: TrialRecord) => {
+      if (record.judge_model || (!record.series_identity && record.policy_version > 0)) return record.judge_model;
+      const known = judges.get(readerKey(record));
+      return known?.size === 1 ? [...known][0] : undefined;
+    };
+    const keyOf = (record: TrialRecord) => `${readerKey(record)}${judgeOf(record) ? `|judge ${judgeOf(record)}` : ''}`;
     const mainKeys = new Set(list.filter(record => !pooled(record)).map(keyOf));
     for (const record of list) {
       const key = keyOf(record);
@@ -469,7 +486,7 @@ export function analyzePassRates(records: TrialRecord[], options: AnalyzeOptions
       group.push(record);
       groups.set(key, group);
     }
-    const series = [...groups].map(([key, group]) => seriesStats(key, group))
+    const series = [...groups].map(([key, group]) => seriesStats(key, group, judgeOf(group[0]!)))
       .sort((a, b) => a.lastSeen.localeCompare(b.lastSeen));
     const post = series.filter(entry => entry.policyVersion === policy.version);
     const current = post[post.length - 1] ?? null;
@@ -491,7 +508,7 @@ export function analyzePassRates(records: TrialRecord[], options: AnalyzeOptions
       case: id, kind: registry.kinds[id] ?? list[0]!.kind, tier: caseTier(id, registry),
       quarantined: id in quarantine, label, current, previous,
       manualReviews: (options.manualReviews ?? []).filter(name => name === id).length,
-      prePolicy: series.find(entry => entry.policyVersion === 0) ?? null, series,
+      prePolicy: series.filter(entry => entry.policyVersion === 0 && (!current || (entry.model === current.model && entry.judge === current.judge))).at(-1) ?? null, series,
       latestRun: latestRun ? { runId: latestRun, passes: latest.filter(record => record.outcome === 'passed').length, trials: latest.length } : null,
     });
   }
@@ -511,13 +528,18 @@ export function analyzePassRates(records: TrialRecord[], options: AnalyzeOptions
         message: `${entry.case} passes ${current.passes}/${current.trials} (>= ${pct(policy.quarantine.exit.rate)}): remove its CASE_QUARANTINE entry` });
     }
   }
-  const tested = cases.filter(entry => BLOCKING_TIERS.includes(entry.tier) && entry.current && entry.previous
-    && entry.current.trials >= policy.drift.fisherMinPerSide && entry.previous.trials >= policy.drift.fisherMinPerSide);
-  const pValues = tested.map(entry => fisherOneSidedLower(entry.current!.passes, entry.current!.trials, entry.previous!.passes, entry.previous!.trials));
+  // The baseline is the latest earlier series with the same reader and judge: a model swap is never a regression.
+  const tested = cases.filter(entry => BLOCKING_TIERS.includes(entry.tier)).flatMap(entry => {
+    const current = entry.current;
+    const baseline = current && entry.series.filter(other => other !== current && other.policyVersion === policy.version && sameScorer(other, current)).at(-1);
+    return current && baseline && current.trials >= policy.drift.fisherMinPerSide && baseline.trials >= policy.drift.fisherMinPerSide
+      ? [{ case: entry.case, current, baseline }] : [];
+  });
+  const pValues = tested.map(entry => fisherOneSidedLower(entry.current.passes, entry.current.trials, entry.baseline.passes, entry.baseline.trials));
   for (const index of holmRejections(pValues, policy.drift.fisherAlpha)) {
     const entry = tested[index]!;
     alarms.push({ kind: 'regression', case: entry.case,
-      message: `${entry.case}: current identity ${entry.current!.passes}/${entry.current!.trials} is significantly below the previous ${entry.previous!.passes}/${entry.previous!.trials} (one-sided Fisher p=${pValues[index]!.toFixed(4)}, Holm over ${tested.length} cases)` });
+      message: `${entry.case}: current identity ${entry.current.passes}/${entry.current.trials} is significantly below the previous ${entry.baseline.passes}/${entry.baseline.trials} (one-sided Fisher p=${pValues[index]!.toFixed(4)}, Holm over ${tested.length} cases)` });
   }
   for (const [id, entry] of Object.entries(quarantine)) {
     const runs = quarantineRunsSince(entry.enteredAt, options.weeklyRuns, now);
@@ -551,7 +573,7 @@ export function formatPassRates(report: PassRateReport, options: { caseFilter?: 
   const cases = report.cases.filter(entry => !options.caseFilter || entry.case === options.caseFilter);
   lines.push('  label         kind      tier      current series                 pre-policy          manual  case');
   for (const entry of cases) {
-    const group = entry.current ? `  ${entry.current.model} / ${entry.current.cli}` : '';
+    const group = entry.current ? `  ${entry.current.model} / ${entry.current.cli}${entry.current.judge ? ` / judge ${entry.current.judge}` : ''}` : '';
     const reset = entry.previous ? '  (baseline reset)' : '';
     lines.push(`  ${entry.label.padEnd(12)}  ${entry.kind.padEnd(8)}  ${entry.tier.padEnd(8)}  ${formatStats(entry.current).padEnd(29)}  `
       + `${formatStats(entry.prePolicy).padEnd(18)}  ${String(entry.manualReviews).padStart(6)}  ${entry.case}${entry.quarantined ? ' [quarantined]' : ''}${group}${reset}`);

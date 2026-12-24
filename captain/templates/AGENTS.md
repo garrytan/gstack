@@ -28,10 +28,8 @@ again. Append; never rewrite an owner's words.
   ask; routine in-scope engineering adjustments within crew share stay with the controller.
 
 ## Asks to the owner (<owner>, <date>: "<words>")
-- The ask format (gstack crew/docs/captain.md), explained like I'm five: <Captain name>, then one
-  lettered line per decision: "A: <code> hit problem p, which happens when h. We could fix it
-  in these ways: 1) x; 2) y; 3) z. Recommendation: x because why. A1 to take recommendation."
-  "do it" takes every recommendation in the list at full scope, follow-ons included, no
+- One approval card per decision (gstack capy/skill/gstack/captain.md, The approval card), in plain
+  English. "do it" takes every recommendation in the list at full scope, follow-ons included, no
   further ask; a named option ("A2") takes that option instead.
 
 ## Parallelism (<owner>, <date>: "<words>")

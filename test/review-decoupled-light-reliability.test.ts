@@ -22,8 +22,9 @@ import { spawnSync } from '../lib/spawn-sync';
 import { EXIT } from '../lib/headless-artifacts';
 import { classifyDiff, planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
 import { isLightReliabilityScope, matchRisk } from '../lib/review-risk';
+import { promptHash } from '../lib/review-brief-check';
 import { BriefError, checkoutTree, renderBrief, sectionTexts, sectionTextsAll, sectionTextsWithLight } from '../lib/review-brief';
-import { checklistFile, readManifest } from '../lib/review-pass';
+import { readManifest } from '../lib/review-pass';
 import { evaluateReviewStages, evaluateRunStages } from '../lib/review-stages';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
 
@@ -200,17 +201,10 @@ describe('1. Zero-risk light reliability review (panel and lean modes)', () => {
     expect(fs.existsSync(receiptOut)).toBe(true);
   }, 30_000);
 
-  test('fail-closed guards reject light-reliability on security checklists, red-team, targeted, or targeted classes', () => {
+  test('fail-closed guards reject light-reliability on the red team and on security, gate or docs scopes', () => {
     const sections = sectionTextsWithLight(ROOT);
     const sha = 'a'.repeat(40);
-    expect(() => checklistFile(ROOT, 'security', { lightReliability: true })).toThrow(BriefError);
-    expect(() => checklistFile(ROOT, 'red-team', { lightReliability: true })).toThrow(BriefError);
-    expect(() => checklistFile(ROOT, 'cross-cutting', { lightReliability: true })).toThrow(BriefError);
     expect(() => renderBrief('red-team', { diff_base: sha, checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), specialists: '1', light_reliability: '1' }, sections)).toThrow(BriefError);
-    expect(() => renderBrief('targeted', { diff_base: sha, checklist: path.join(ROOT, 'review/specialists/targeted.md'), brief: 'x', classes: 'auth', light_reliability: '1' }, sections)).toThrow(BriefError);
-    expect(() => renderBrief('specialist', { name: 'security', diff_base: sha, checklist: path.join(ROOT, 'review/specialists/security.md'), light_reliability: '1' }, sections)).toThrow(BriefError);
-    expect(() => renderBrief('specialist-batched', { diff_base: sha, checklists: path.join(ROOT, 'review/specialists/security.md'), light_reliability: '1' }, sections)).toThrow(BriefError);
-    expect(() => renderBrief('adversarial-native', { diff_base: sha, classes: 'auth', checklist: path.join(ROOT, 'review/specialists/targeted.md'), brief: 'x', light_reliability: '1' }, sections)).toThrow(BriefError);
     expect(isLightReliabilityScope({ reviewClass: 'code', depth: 'light', risk: ['security'] })).toBe(false);
     expect(isLightReliabilityScope({ reviewClass: 'gate', depth: 'light', risk: [] })).toBe(false);
     expect(isLightReliabilityScope({ reviewClass: 'docs', depth: 'light', risk: [] })).toBe(false);
@@ -269,9 +263,9 @@ describe('2. Tightened security risk classification keeps depth=full and 100% se
     expect(hits.has('security')).toBe(true);
   });
 
-  test('sectionTexts() preserves all 6 defensive-security full-depth prompts unchanged', () => {
+  test("sectionTexts() keeps the red team's and the outside voice's defensive-security prompts", () => {
     const full = sectionTexts(ROOT);
-    expect(Object.keys(full)).toEqual(['specialist', 'framing', 'fixtures', 'redTeam', 'native', 'outside']);
+    expect(Object.keys(full)).toEqual(['framing', 'fixtures', 'redTeam', 'outside']);
     expect(full.outside).toContain('defensive-security');
     expect(full.framing).toContain('defensive-security');
   });
@@ -500,6 +494,50 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(report!.incomplete).toEqual([]);
     expect(report!.review_complete).toBe(true);
     expect(report!.bound.every(s => s.tree === tree2)).toBe(true);
+
+    const beside = [[p2Out, 'notes'], [p1Out, 'p1-voices']].map(([from, name]) => {
+      const to = path.join(path.dirname(p1Out), name!);
+      fs.cpSync(from!, to, { recursive: true });
+      return path.join(to, path.basename(m1.ledger));
+    });
+    expect(evaluateRunStages({ ledgers: beside, workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'an unnumbered folder never hides an outside voice').toBe(false);
+
+    const events = fs.readFileSync(m2.ledger, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+    const save = (name: string, rows: Record<string, unknown>[]) => {
+      const to = path.join(dir, '.state/numbers', name, path.basename(m1.ledger));
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to, rows.map(e => JSON.stringify(e)).join('\n') + '\n');
+      return to;
+    };
+    const voice = events.filter(e => String(e.reader).startsWith('outside-voice'));
+    const judged = events.filter(e => e.event === 'judge');
+    const olderAnswer = path.join(p2Out, 'older-voice.txt');
+    fs.writeFileSync(olderAnswer, fs.readFileSync(String(voice.find(e => e.event === 'output')!.file), 'utf8').replaceAll(tree2, tree1));
+    const earlier: Record<string, unknown>[] = [...voice.map(e => ({
+      ...e, reader: 'outside-voice#1/2', tree: tree1, at: '2026-12-01T00:00:00.000Z',
+      ...(e.event === 'output' ? { file: olderAnswer, sha256: promptHash(fs.readFileSync(olderAnswer, 'utf8')), reported_tree: tree1 } : {}),
+    })), ...judged];
+    const p2Red = events.filter(e => !voice.includes(e));
+    const numbered = [save('p1', fs.readFileSync(m1.ledger, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)), save('p2-voices', earlier), save('p2', p2Red), save('p3-voices', voice)];
+    expect(evaluateRunStages({ ledgers: numbered, workdir: dir, currentTree: tree2, workdirClean: true })!.stale, 'an earlier voice under the latest number').toEqual([]);
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.stale, 'it belongs to the review that read its code').toEqual([]);
+    save('p2-voices', earlier.filter(e => e.event !== 'judge'));
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'nobody judged what the earlier voice found').toBe(false);
+    save('p2-voices', earlier.filter(e => e.event !== 'output'));
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'nobody collected the earlier voice').toBe(false);
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.stale.map(e => e.reader)).toEqual(['outside-voice#1/2']);
+    expect(evaluateRunStages({ ledgers: numbered, workdir: dir, currentTree: tree2, workdirClean: true })!.incomplete, 'the latest review has another voice').toEqual([]);
+    for (const [reader, complete] of [['outside-voice', true], ['adversarial-native', false]] as const) {
+      const later = save('p1-voices', earlier.map(e => ({ ...e, reader, at: '2026-12-02T00:00:00.000Z' })));
+      expect(evaluateRunStages({ ledgers: [...numbered.slice(0, 3), later], workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, `a later ${reader} read the earlier code`).toBe(complete);
+    }
+    const p1Events = fs.readFileSync(numbered[0]!, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+    save('p1', [...earlier.map(e => ({ ...e, at: '2026-11-30T00:00:00.000Z' })), ...p1Events]);
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'only the red team ran later').toBe(false);
+    save('p1', p1Events);
+    save('p2-voices', earlier);
+    expect(evaluateRunStages({ ledgers: [numbered[0]!, save('p1-voices', earlier.filter(e => e.event !== 'output').map(e => ({ ...e, tree: tree2 }))), save('p2', events)], workdir: dir, currentTree: tree2, workdirClean: true })!.incomplete, 'the latest review has its own voice').toEqual([]);
+    expect(evaluateRunStages({ ledgers: numbered.slice(1, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.stale, 'the only voice read other code').not.toEqual([]);
   }, 30_000);
 
   test('planCyberRetry replacement supersedes the refused outside-voice reader across stage-status, verify, and receipt write', () => {
@@ -739,8 +777,6 @@ describe('5. Cross-PR integration with factual docs-only prompt and fail-closed 
   test('sectionTextsAll loads both docs-only and light-reliability briefs, and renderBrief refuses combining docs_only with light_reliability', () => {
     const all = sectionTextsAll(ROOT);
     expect(all.outsideDocs.length).toBeGreaterThan(50);
-    expect(all.specialistLight.length).toBeGreaterThan(50);
-    expect(all.nativeLight.length).toBeGreaterThan(50);
     expect(all.outsideLight.length).toBeGreaterThan(50);
 
     const diffBase = 'abcdef1';

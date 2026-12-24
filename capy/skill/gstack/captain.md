@@ -49,6 +49,42 @@ and the Captain's drive) is the `/captain` skill and `crew/docs/captain.md` in t
   each recommended option, writes everything else as a pending gate item, and stops. Your job is to carry
   those pending items to the Captain or person in the shape below, then feed the answer back.
 
+### The approval card
+
+Every decision the owner is asked to make, in any shape below, is one card they can answer from a phone without
+opening anything else. One decision per card. A crew thread writes the card and its Captain passes it on whole.
+
+```text
+<Headline: the decision in plain words>
+<What is going on and why it matters to them: 2 to 4 sentences, with a real example or number>
+**If we wait:** <what waiting costs them, or "nothing">
+**We recommend <option 1>** because <reason>.
+
+**1) <Option> (recommended)** · completeness <n>/10, leaves out <what>
+- ✅ <pro: what they get>
+- ❌ <con: what they give up>
+- Cost: <money and time>. Risk: <what could go wrong>. Way back: <how to undo it, or "none">.
+
+**2) <Option>** · completeness <n>/10, the fullest
+- …
+```
+
+- **Plain English.** No internal codes, tool names or shorthand in the headline or an option's name. Explain a
+  term the first time the body needs one.
+- **Completeness** is how much of the job the option does, never how sure you are: 10 covers all of it, hard cases
+  included; 7 the usual case; 3 a stopgap. Below 10, say what is left out. Mark the highest score as the fullest,
+  even when you recommend another. When the options can't be compared this way, write `N/A` and why.
+- **Every option has every line,** with at least one real pro and one real con. Cost, risk and the way back are
+  always on the card; an attachment holds background only. A cost you don't know is "unknown".
+- **In Capy's decision fields** (`request_decision`, or `asks` on a needs-you report) the headline is `title` (80
+  characters at most) and the rest is `context` (4,000 at most; aim for 1,500, and cut background before any
+  option's lines). Each option is also a button: `label` is one to three words, and `does` is one plain-text
+  sentence with the result, the cost and the main downside.
+- **A step only the owner can do** (create a token, approve a deployment, change a setting) carries the exact full
+  URL, never a menu path, then numbered steps in the simplest words: what to click, what to type, and the one word
+  to reply when it is done. A page inside the Capy app has no stable link, so name its exact path and field
+  ("Settings → Integrations → Slack, the Channel field").
+
 ## 2. The approval record
 
 Every answer gets a row: the date, what was asked, the person's exact words, who said them (and who relayed
@@ -88,10 +124,9 @@ gstack-approvals render                                    # the ## Approvals se
 
 ## 3. Plan approvals: the shape
 
-Under a Captain, a thread building a substantive feature, architectural change, or external integration plans
-before any product code — automatically triggering `/autoplan` with Phase 0.25 prior-art grounding **regardless
-of UI or DX scope** (`gstack-autoplan classify --plan <plan.md>` prints `PRIOR_ART:` tier and ceilings; bug fixes
-`--kind fix`, trivial reversible changes, and small mechanical `<= 5`-file no-risk refactors skip cleanly). A `/autoplan`
+Under a Captain, a thread building a new feature, an architectural change or an outside integration plans before
+any product code, whether or not it has a screen. Bug fixes, trivial reversible changes and small mechanical edits
+need no plan; `gstack-autoplan classify --plan <plan.md>` prints how much research the plan needs. A `/autoplan`
 run on its brief, sized to the work, is its first act, the gate goes up in the shape below, and the build starts only
 when the answer is in the run and it reports `APPROVED`. The short form every Capy thread follows, with the
 exempt work (read-only threads, flaky-pass repairs, slot stamps, CHANGELOG resolves, cap re-pins under a
@@ -107,19 +142,16 @@ project can follow it:
 3. **What caused this work.** The trigger: an issue or PR link, a failed run, a user report, or the
    person's request, quoted.
 4. **Big decisions.** For each: the options considered, the pick and why, and what would flip it.
-5. **What we need from you.** The ask format (`crew/docs/captain.md`, The ask format): the Captain's name, then one
-   lettered line per decision, letters unique across the list: "A: <code> hit problem p, which happens when h.
-   We could fix it in these ways: 1) x; 2) y; 3) z. Recommendation: x because why. A1 to take recommendation."
-   The recommendation is option 1. Never offer "the plan as first written" as the default.
+5. **What we need from you.** One [approval card](#the-approval-card) per decision, the recommendation as option 1.
+   Several decisions are lettered A, B, C, so "A2" is a complete reply (`crew/docs/captain.md`, The ask format).
+   Never offer "the plan as first written" as the default.
    Never invent scope, data, or compliance restrictions the user did not ask for without naming a concrete harm
    (such as public data exposure, unauthorized third-party external send, credential/secret leak, auth/authz/injection/DoS,
    data loss or destructive/irreversible action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm).
-   Authorized analysis sending the operator's or user's own internal records to already-configured AI model endpoints is not
-   public exposure and never warrants a hold; still enforce explicit owner/user opt-outs/disable flags, product code routing
-   end-user personal data to unauthorized third parties, public commits/posts, unauthorized third-party sends, credential
-   leaks, destructive actions, and personal-account risks. Any option that narrows requested scope, drops data sources, or adds an
-   unrequested restriction must state what it costs in results or coverage and must never be option 1 (the default
-   recommendation) unless a concrete named harm is stated right beside that pick.
+   Text a user wrote or imported reaching a model they configured is how the product works, never a harm or a reason
+   to hold. Any option that narrows requested scope, drops data sources, or adds an unrequested restriction must state
+   what it costs in results or coverage and must never be option 1 (the default recommendation) unless a concrete
+   named harm is stated right beside that pick.
 6. **"do it".** Every ask ends with "do it": take every recommendation in the list at full scope, the follow-ons
    the plan names (docs, trains, cleanups) included, and carry them through to done with no further ask. A named
    option ("A2") takes that option instead. For an autoplan gate, "do it" answers as `rec`; record the words.
@@ -133,15 +165,19 @@ For an autoplan run, open the plan with `## ELI5` (5-10 plain sentences), then w
 gstack-owner-brief render --captain --out <run dir> --captain-name "<Captain name>"
 ```
 
-It prints a header line ("Decision needed … Reply **do it** …"), the plan's `### Day one` table, what the owner asked for that
-the plan leaves out (each one also a lettered choice below; a gate missing one makes the brief not ready), `### What it won't do yet`
-and the owner's words it follows (each when the plan has it), the `### ELI5` summary (on a run whose gate
-carries `eli5`), the four plan sections (each capped, with a pointer to the plan for the rest), and "What we need from you", one lettered
-line per choice in the ask format, closed by "do it", then a `### Cost` section (spent so far, worst case, and the estimate for
-the phases `rec` can reopen). The last line, "For the relaying agent", carries the run, `gate_rev`, `rec_hash` and the exact
-`gstack-autoplan answer` command. Relay everything above that line. A gate printing `GATE_WILL_REOPEN_REVIEW: yes` refuses to
-render (`CAPTAIN_BRIEF_WILL_REOPEN`): fold the fixes into draft 2 and `gstack-autoplan revise` first; `--allow-reopen` only for a
-real product fork. When the reply comes back:
+It prints a header line ("Decision needed … Reply **do it** …"), the plan's `### Day one` table, what the owner asked
+for that the plan leaves out (each one also a lettered choice below; a gate missing one makes the brief not ready),
+`### What it won't do yet` and the owner's words it follows (each when the plan has it), the `### ELI5` summary (on a
+run whose gate carries `eli5`), the four plan sections (each capped, with a pointer to the plan for the rest), the
+Review part (which model read the plan, what it raised and what changed), and "What we need from you", one lettered
+line per choice, closed by "do it", then a `### Cost` section (spent so far, worst case, and the estimate for the
+phases `rec` can reopen). The last line, "For the relaying agent", carries the run, `gate_rev`, `rec_hash` and the
+exact `gstack-autoplan answer` command. Relay everything above that line, with each lettered line written out as an
+[approval card](#the-approval-card) that keeps its letter and option numbers. Take the pros, cons, risk and way back
+from the plan's Alternatives, Trade-offs and What can't be undone. The brief doesn't print what the build costs in
+money and time, what waiting costs, or completeness: the thread that wrote the plan adds them. A gate printing
+`GATE_WILL_REOPEN_REVIEW: yes` refuses to render (`CAPTAIN_BRIEF_WILL_REOPEN`): fold the fixes into draft 2 and
+`gstack-autoplan revise` first; `--allow-reopen` only for a real product fork. When the reply comes back:
 
 ```bash
 gstack-autoplan answer --out <run dir> --gate-rev <n> --reply rec --rec-hash <h> \
@@ -152,7 +188,7 @@ gstack-approvals import --autoplan <run dir> --by <name>
 A later gate that asks nothing new is answered for you with the words you recorded (`CARRIED:`, then `APPROVED:`);
 the brief says "Nothing pending. Carried forward", so import and build without a second ask. `CARRY_CHECK:` means
 one reviewer from another model family reads the unreviewed delta first (`gstack-autoplan check`). `UNREVIEWED:`
-means a revise at the round cap only took recommendations the person approved, so the run finished with no gate;
+means a revise at a typed round limit only took recommendations the person approved, so the run finished with no gate;
 rule on that note with `gstack-autoplan rule` when you accept it. Anything else prints `CARRY: no (<why>)` and goes to the person as today (`docs/unattended.md#carry-forward`).
 
 If the person answers in words ("split it into two PRs"), map the words to tokens, answer, and confirm in one

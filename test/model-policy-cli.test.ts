@@ -134,7 +134,7 @@ describe('gstack-models inspector', () => {
       status: 'selected',
       requestedModel: 'gemini-4-neon',
       catalog: null,
-      source: { kind: 'eval-default', verifiedAt: '2026-12-06' },
+      source: { kind: 'eval-default', verifiedAt: '2026-12-23' },
     });
     expect(google.doc.catalog.entries.some((e: { provider: string }) => e.provider === 'google')).toBe(false);
     const human = models(['resolve', '--role', 'eval-arms', '--provider', 'google'], env);
@@ -143,9 +143,15 @@ describe('gstack-models inspector', () => {
     const both = json(['resolve', '--role', 'eval-arms'], env);
     expect(both.code).toBe(0);
     expect(both.doc.selections.map((s: { provider: string; requestedModel: string; source: { kind: string } }) => [s.provider, s.requestedModel, s.source.kind])).toEqual([
-      ['anthropic', 'claude-opus-5-6', 'catalog'],
+      ['anthropic', 'claude-opus-5-6', 'eval-default'],
       ['google', 'gemini-4-neon', 'eval-default'],
     ]);
+    expect(json(['resolve', '--role', 'eval-arms', '--provider', 'openai'], env).doc.selections[0]).toMatchObject({
+      requestedModel: 'gpt-6.3-astra', catalog: null, source: { kind: 'eval-default' },
+    });
+    expect(json(['resolve', '--role', 'implementation', '--provider', 'openai'], env).doc.selections[0]).toMatchObject({
+      requestedModel: 'gpt-6.2-sol', source: { kind: 'catalog' },
+    });
     const badEval = json(['resolve', '--role', 'eval-arms', '--provider', 'xai'], env);
     expect(badEval.code).toBe(2);
     expect(badEval.doc.errors[0].problem).toContain("unknown provider 'xai': use anthropic, google or openai");

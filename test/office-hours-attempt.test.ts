@@ -407,6 +407,7 @@ mock.module(join(root, 'test/helpers/session-runner.ts'), () => ({
   },
 }));
 mock.module(join(root, 'test/helpers/llm-judge.ts'), () => ({
+  RECOMMENDATION_JUDGE_MODEL: 'fixture-judge',
   judgeRecommendation: () => { throw new Error('unexpected judge'); },
   judgePosture: async (mode, text, signal) => {
     const id = mode === 'forcing' ? 'office-hours-forcing-energy' : 'office-hours-builder-wildness';

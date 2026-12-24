@@ -1,13 +1,14 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * List eval runs from the project eval dir (~/.gstack/projects/<slug>/evals;
- * legacy fallback ~/.gstack-dev/evals)
+ * legacy fallback ~/.gstack-dev/evals). Runs with different readers (models
+ * under test) or judges print as separate tables.
  *
  * Usage: bun run eval:list [--branch <name>] [--tier e2e|llm-judge] [--limit N]
  */
 
 import * as fs from 'fs';
-import { evalEntryOutcome, getProjectEvalDir, listEvalJsonFiles } from '../test/helpers/eval-store';
+import { evalEntryOutcome, getProjectEvalDir, listEvalJsonFiles, recordedJudges, scoreSeriesLabel } from '../test/helpers/eval-store';
 
 const EVAL_DIR = getProjectEvalDir();
 
@@ -57,6 +58,7 @@ interface RunSummary {
   cost: number;
   duration: number;
   turns: number;
+  series: string;
 }
 
 const runs: RunSummary[] = [];
@@ -83,6 +85,7 @@ for (const file of files) {
       cost: data.total_cost_usd || 0,
       duration: data.total_duration_ms || 0,
       turns: totalTurns,
+      series: scoreSeriesLabel([...new Set((tests ?? []).map((t: any) => t.model).filter(Boolean))].sort().join(' + '), recordedJudges(tests ?? []).judge_model),
     });
   } catch { continue; }
 }
@@ -97,7 +100,7 @@ const displayed = runs.slice(0, limit);
 console.log('');
 console.log(`Eval History (${runs.length} total runs)`);
 console.log('═'.repeat(105));
-console.log(
+const columns =
   '  ' +
   'Date'.padEnd(17) +
   'Branch'.padEnd(25) +
@@ -106,11 +109,9 @@ console.log(
   'Cost'.padEnd(8) +
   'Turns'.padEnd(7) +
   'Duration'.padEnd(10) +
-  'Version'
-);
-console.log('─'.repeat(105));
+  'Version';
 
-for (const run of displayed) {
+function printRun(run: RunSummary): void {
   const date = run.timestamp.replace('T', ' ').slice(0, 16);
   const branch = run.branch.length > 23 ? run.branch.slice(0, 20) + '...' : run.branch.padEnd(25);
   const pass = `${run.passed}/${run.total}`.padEnd(8);
@@ -121,7 +122,14 @@ for (const run of displayed) {
   console.log(`  ${date.padEnd(17)}${branch}${run.tier.padEnd(12)}${pass}${cost}${turns}${dur}v${run.version}${manual ? `  ${manual}` : ''}`);
 }
 
-console.log('─'.repeat(105));
+const tables = [...new Set(displayed.map(run => run.series))];
+for (const series of tables) {
+  console.log(`  ${series}`);
+  console.log(columns);
+  console.log('─'.repeat(105));
+  displayed.filter(run => run.series === series).forEach(printRun);
+  console.log('─'.repeat(105));
+}
 
 const totalCost = runs.reduce((s, r) => s + r.cost, 0);
 const totalDur = runs.reduce((s, r) => s + r.duration, 0);

@@ -32,7 +32,6 @@ describe('gstack-doctor', () => {
     expect(r.row('codex probe').fix).toBe(`${bashPath(f.root)}/bin/gstack-doctor --live (one short paid Codex call)`);
     expect(r.row('artifacts sync').state).toBe('not configured');
     expect(r.row('claude code').detail).toContain('2.1.292');
-    expect(r.row('guard log').detail).toBe('no guard decisions logged');
     expect(probeCalls(f)).not.toContain('probe-model');
     expect(probeCalls(f)).toContain('select-model exec');
     expect(r.out).toMatch(/\d+ ok, \d+ warn, \d+ not configured, 0 fail/);
@@ -116,10 +115,10 @@ describe('gstack-doctor', () => {
 
   test('a hook shim that does not parse fails the hooks row', () => {
     const f = makeFixture();
-    write(path.join(f.root, 'autoplan/bin/phase-publication-hook'), '#!/bin/sh\nif then\n', 0o755);
+    write(path.join(f.root, 'plan-ceo-review/bin/mode-handoff-hook'), '#!/bin/sh\nif then\n', 0o755);
     const r = doctor(f);
     expect(r.row('hooks').state).toBe('fail');
-    expect(r.row('hooks').detail).toContain('autoplan/bin/phase-publication-hook');
+    expect(r.row('hooks').detail).toContain('plan-ceo-review/bin/mode-handoff-hook');
     expect(r.row('hooks').fix).toContain('./setup');
     expect(r.status).toBe(1);
   });
@@ -211,20 +210,10 @@ describe('gstack-doctor', () => {
     const project = path.join(f.home, '.claude/projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
     write(path.join(project, 'a.jsonl'), 'x'.repeat(1000));
     write(path.join(project, 'b.jsonl'), 'x'.repeat(3 * 1024 * 1024));
-
-    const line = (schema: unknown, code: string | null, decision = 'deny') =>
-      JSON.stringify({ schema, ts: '2026-10-07T00:00:00Z', decision, ...(code ? { reason_code: code } : {}), path: 'journal', cc_version: '2.1.292', disposition: 'hard' });
-    write(path.join(f.state, 'analytics/autoplan-guard.jsonl'), [
-      line(1, 'code_one'), line(2, 'future_schema'), line(1, 'code_two'), line(1, null, 'allow'), 'not json',
-      line(1, 'code_three'), line(1, 'code_four'), line('1', 'string_schema'), line(1, 'code_five'), line(1, 'code_six'),
-    ].join('\n') + '\n');
     const after = doctor(f);
     const journal = after.row('session journal');
     expect(journal.state).toBe('ok');
     expect(journal.detail).toBe('largest of 2: 3.0 MiB');
-    const guard = after.row('guard log');
-    expect(guard.state).toBe('ok');
-    expect(guard.detail).toBe('7 decisions (6 denied); last codes: code_two, code_three, code_four, code_five, code_six');
   });
 
   test('every fix line names gstack helpers by absolute install-root path', () => {

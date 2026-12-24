@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { discoverTemplates } from '../scripts/discover-skills';
 import { buildBill, contentClass, TOKEN_DIVISOR, TOKEN_DIVISORS } from './context-bill';
 import { CAPY_INSTALL_ROOT } from './doctor-components';
-import { newestModel } from './model-families';
+import { evalFrontier } from './eval-frontier';
 
 export const LEDGER_PATH = 'docs/inventory/evidence.json';
 export const DOC_PATH = 'docs/inventory.md';
@@ -30,7 +30,6 @@ export const SHARED_PARTS: SharedPart[] = [
   { key: 'capy-factory', label: 'capy/skill/gstack/factory.md', load: 'every Capy session', files: ['capy/skill/gstack/factory.md'] },
   { key: 'ship-review-panel', label: '/gstack-ship review panel (review-army and adversarial sections)', load: 'every /gstack-ship run, by depth', files: ['ship/sections/review-army.md', 'ship/sections/adversarial.md'] },
   { key: 'ship-docs-audit', label: '/gstack-ship docs audit (Step 14.5)', load: 'every /gstack-ship run', files: ['ship/sections/documentation.md'] },
-  { key: 'autoplan-phases', label: '/autoplan CEO, design, DX and eng phases', load: 'every /autoplan run, by scope', files: ['autoplan/sections/ceo-phase.md', 'autoplan/sections/design-phase.md', 'autoplan/sections/dx-phase.md', 'autoplan/sections/eng-phase.md'] },
 ];
 export const SHARED_KEYS = SHARED_PARTS.map(p => p.key);
 
@@ -42,10 +41,9 @@ export const DISPATCHES: Dispatch[] = [
   { skill: 'ship', what: 'audits (Steps 7, 8 and 14.5)', count: '3', file: 'lib/ship-budget-calibration.json', quote: 'each audit dispatch (Steps 7, 8, 14.5)' },
   { skill: 'ship', what: 'measured: one /gstack-ship child (gstack-evals#31)', count: '10 review dispatches', file: 'lib/ship-budget-calibration.json', quote: 'its 10 review dispatches' },
   { skill: 'ship', what: 'prior cost of one dispatch on the Capy meter', count: '7,430,000 tokens', file: 'lib/ship-budget-calibration.json', quote: '"per_dispatch": 7430000' },
-  { skill: 'autoplan', what: 'voices per phase (native and outside)', count: '2', file: 'autoplan/DRIVER.md.tmpl', quote: 'per voice. Dispatch the native prompt to a subagent on your model and the outside prompt to' },
-  { skill: 'autoplan', what: 'phases per round: CEO and Eng always, Design with UI scope, DX with developer-facing scope', count: '2 to 4, so 4 to 8 voice dispatches a round', file: 'autoplan/SKILL.md.tmpl', quote: 'Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if developer-facing' },
-  { skill: 'autoplan', what: 'CEO spec review loop', count: 'up to 3 launches', file: 'autoplan/sections/ceo-phase.md.tmpl', quote: 'three-launch cap' },
-  { skill: 'autoplan', what: 'review rounds per phase (new unattended runs)', count: 'up to 2', file: 'lib/autoplan-budget.ts', quote: 'export const DEFAULT_MAX_ROUNDS = 2;' },
+  { skill: 'autoplan', what: 'with --full: voices per phase (native and outside)', count: '2', file: 'autoplan/DRIVER.md.tmpl', quote: 'per voice. Dispatch the native prompt to a subagent on your model and the outside prompt to' },
+  { skill: 'autoplan', what: 'default run', count: '1 reader from another model family, or 0 when none can run', file: 'autoplan/DRIVER.md.tmpl', quote: 'One top model from another family reads the whole plan, once' },
+  { skill: 'autoplan', what: 'with --full: review rounds per phase', count: 'no limit unless someone types --max-rounds', file: 'lib/autoplan-budget.ts', quote: 'never limited by default' },
   { skill: 'autoplan', what: 'reserved per voice on Capy or under a spend cap', count: '$5', file: 'lib/autoplan-budget.ts', quote: 'export const DEFAULT_HOST_ESTIMATE_USD = 5;' },
 ];
 
@@ -53,7 +51,7 @@ export const STATUSES = ['helps', 'no-effect', 'hurts', 'untested', 'safety'] as
 export type Status = (typeof STATUSES)[number];
 export const R48_VERDICTS = ['KEEP', 'FIX-METHOD', 'CUT-CANDIDATE'] as const;
 /** R54: current frontier models under test (Opus 5.6 and Gemini 4 Neon); historical grandfathered rows with pre-cutoff Sol evidence stay accepted below. */
-export const FRONTIER_MODELS = [newestModel('opus'), newestModel('neon')];
+export const FRONTIER_MODELS = [evalFrontier('anthropic/opus'), evalFrontier('google/frontier')];
 /** Literal historical frontier IDs accepted only for grandfathered evidence dated before each model's retirement cutoff. */
 export const HISTORICAL_FRONTIER_MODELS = ['gpt-6.2-sol', 'gpt-6.1-sol', 'claude-opus-5-5'];
 const HISTORICAL_MODEL_CUTOFFS: Readonly<Record<string, string>> = {

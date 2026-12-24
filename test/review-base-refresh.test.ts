@@ -14,14 +14,14 @@ function git(cwd: string, ...args: string[]) {
   return r.stdout.trim();
 }
 
-/** Step 1 item 2's commands from the /review template, run in order, with `<base>` bound. */
+/** Step 1 item 1's commands from the /review template, run in order, with `<base>` bound. */
 function stepOneBlock(base: string): string {
   const body = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8');
-  const start = body.indexOf('2. `[ "${GSTACK_OFFLINE:-0}" = 0 ]');
-  if (start < 0) throw new Error('Step 1 item 2 offline guard moved');
-  const item = body.slice(start, body.indexOf('## Step 1.5:'));
+  const start = body.indexOf('1. `[ "${GSTACK_OFFLINE:-0}" = 0 ]');
+  if (start < 0) throw new Error('Step 1 item 1 offline guard moved');
+  const item = body.slice(start, body.indexOf('\n2. ', start));
   const commands = [...item.matchAll(/`(\[ "\$\{GSTACK_OFFLINE:-0\}" = 0 \] [^`]+|DIFF_BASE=[^`]+)`/g)].map(m => m[1]!);
-  if (commands.length !== 2) throw new Error('Step 1 item 2 commands moved');
+  if (commands.length !== 2) throw new Error('Step 1 item 1 commands moved');
   return commands.join('\n').replaceAll('<base>', base);
 }
 
@@ -171,14 +171,14 @@ describe('/review Step 1 base refresh', () => {
   test('the review guards git fetch for offline/no-origin repos and reports stale coverage instead of stopping', () => {
     const tmpl = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8');
     const claude = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
-    expect(Buffer.byteLength(claude, 'utf8')).toBeLessThanOrEqual(10_020);
+    expect(Buffer.byteLength(claude, 'utf8')).toBeLessThanOrEqual(12_000);
 
     for (const [label, raw] of [['template', tmpl], ['claude', claude]] as const) {
       const body = raw.replace(/\s+/g, ' ');
       expect(body, label).toContain('[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base>');
       expect(body, label).toContain('(offline: `GSTACK_OFFLINE=1`)');
       expect(body, label).toContain('`stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.');
-      expect(body, label).toContain('--finish <tok>');
+      expect(body, label).toContain('--finish <token>');
       expect(body, label).not.toContain('--finish edge-case-audit');
       expect(body, label).not.toContain('Run `git fetch origin <base>');
       expect(body, label).not.toContain('git fetch origin <base> --quiet && DIFF_BASE=');

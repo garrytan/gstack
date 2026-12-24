@@ -29,7 +29,7 @@ export const QA_ASSET_BLOCKER = 'If missing or unreadable, report a QA setup blo
  * render would exceed SKILL_BYTE_CEILING inlined (C4, #2777), design-review,
  * whose on-demand craft audit stays out of every skeleton (GSTA-92), and
  * learn, whose on-demand taste section stays out of external skeletons. */
-const CARVED_ON_EVERY_HOST = ['qa', 'qa-only', 'ship', 'plan-ceo-review', 'plan-eng-review', 'office-hours', 'design-review', 'review', 'autoplan', 'learn'];
+const CARVED_ON_EVERY_HOST = ['qa', 'qa-only', 'ship', 'plan-ceo-review', 'plan-eng-review', 'office-hours', 'design-review', 'review', 'learn'];
 
 /** Hosts read at most this many UTF-8 bytes of one SKILL.md (~40K tokens). */
 export const SKILL_BYTE_CEILING = 160_000;
@@ -49,7 +49,7 @@ export function rewriteCarvedSectionRefs(content: string, ctx: TemplateContext):
   // The root arrives as $GSTACK_ROOT or as the host's literal ~/$HOME/${HOME}/<globalRoot> (path rewrites).
   return content.replace(/`(?:\$GSTACK_ROOT|(?:~|\$HOME|\$\{HOME\})\/[\w./-]*?skills\/gstack)\/([a-z0-9-]+)\/sections\/([A-Za-z0-9._-]+)`/g, (match, skill: string, file: string) => {
     if (!fs.existsSync(path.join(ROOT, skill, 'sections', `${file}.tmpl`))) return match;
-    if (usesLazySections(ctx.host, skill) && !(ctx.forceInlineSections && skill === ctx.skillName)) return `\`sections/${file}\` relative to the installed \`gstack-${skill}\` SKILL.md directory`;
+    if (usesLazySections(ctx.host, skill)) return `\`sections/${file}\` relative to the installed \`gstack-${skill}\` SKILL.md directory`;
     const entry = loadManifest(skill).sections.find(e => e.file === file);
     const inlined = skill === ctx.skillName && entry && fs.readFileSync(path.join(ROOT, skill, 'SKILL.md.tmpl'), 'utf-8').includes(`{{SECTION:${entry.id}}}`);
     return inlined ? `the \`${file.replace(/\.md$/, '')}\` section inlined in this SKILL.md` : match;
@@ -113,7 +113,7 @@ export const SECTION: ResolverFn = (ctx: TemplateContext, args?: string[]): stri
     return `> Not loaded in the ${ctx.modules!.name} loadout: skip ${entry.trigger}. Do not offer it, and treat it as not run.`;
   }
 
-  if (usesLazySections(ctx.host, ctx.skillName) && !ctx.forceInlineSections) {
+  if (usesLazySections(ctx.host, ctx.skillName)) {
     if (ctx.skillName === 'qa' || ctx.skillName === 'qa-only') {
       return [
         `> **STOP.** Before ${entry.trigger}, Read ${sectionPath(ctx, ctx.skillName, id)} in full and follow it.`,
@@ -154,7 +154,7 @@ export function applySectionGuards(content: string, ctx: TemplateContext): strin
  */
 export const SECTION_INDEX: ResolverFn = (ctx: TemplateContext, args?: string[]): string => {
   const skill = args?.[0] ?? ctx.skillName;
-  if (!usesLazySections(ctx.host, skill) || (ctx.forceInlineSections && skill === ctx.skillName)) return '';
+  if (!usesLazySections(ctx.host, skill)) return '';
   const manifest = loadManifest(skill);
   const lines: string[] = [
     '## Section index — Read each section when its situation applies',
@@ -170,13 +170,7 @@ export const SECTION_INDEX: ResolverFn = (ctx: TemplateContext, args?: string[])
   for (const s of manifest.sections) {
     if (s.runner_only || ctx.modules?.excluded.has(`section:${skill}/${s.id}`)) continue;
     const reference = skill === 'qa' || skill === 'qa-only' ? sectionPath(ctx, skill, s.id) : `\`sections/${s.file}\``;
-    if (skill === 'review' && s.id === 'review-army') {
-      lines.push(`| Select surfaces and read QA methods | Inline in [Step 4](#step-4-cross-cutting-review); setup and probes run in Step 4.7 |`);
-    }
     lines.push(`| ${s.trigger} | ${reference} |`);
-    if (skill === 'ship' && s.id === 'review-army') {
-      lines.push(`| exploratory QA before Fix-First (Step 9.2.1) | Use the QA Read directive in ${reference} |`);
-    }
   }
   return lines.join('\n');
 };

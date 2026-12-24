@@ -26,7 +26,6 @@ import { runGeneration } from '../scripts/gen-skill-docs';
 import { selectModules } from '../scripts/modules';
 import { generateConfidenceCalibration } from '../scripts/resolvers/confidence';
 import { generateLearningsLog } from '../scripts/resolvers/learnings';
-import { generatePlanCompletionAuditReview } from '../scripts/resolvers/plan-gates';
 import { generatePreamble } from '../scripts/resolvers/preamble';
 import { generateCompletionStatus } from '../scripts/resolvers/preamble/generate-completion-status';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
@@ -77,7 +76,7 @@ describe('operational_learnings resolver unit checks', () => {
     expect(fullPreambleOff).toContain('## Telemetry (run last)');
   });
 
-  test('operationalLearnings=false suppresses {{LEARNINGS_LOG}}, calibration learning nudge, and plan-discrepancy learnings logging', () => {
+  test('operationalLearnings=false suppresses {{LEARNINGS_LOG}} and the calibration learning nudge', () => {
     expect(generateLearningsLog(makeCtx(true))).toContain(CAPTURE_HEADING);
     expect(generateLearningsLog(makeCtx(false))).toBe('');
 
@@ -85,9 +84,6 @@ describe('operational_learnings resolver unit checks', () => {
     expect(generateConfidenceCalibration(makeCtx(false, 'review'))).not.toContain('Calibration learning');
     expect(generateConfidenceCalibration(makeCtx(true, 'plan-eng-review'))).toContain('Calibration learning');
     expect(generateConfidenceCalibration(makeCtx(false, 'plan-eng-review'))).not.toContain('Calibration learning');
-
-    expect(generatePlanCompletionAuditReview(makeCtx(true, 'review'))).toContain('### Learnings Logging');
-    expect(generatePlanCompletionAuditReview(makeCtx(false, 'review'))).not.toContain('### Learnings Logging');
   });
 });
 
@@ -121,15 +117,6 @@ describe('gen-skill-docs --operational-learnings=off', () => {
     expect(refOff).not.toContain(OP_HEADING);
     expect(refOff).not.toContain('gstack-learnings-log');
     expect(refOff).toContain('## Telemetry (run last)');
-
-    const reviewWfOff = read(path.join(tmp, 'off'), 'review/sections/full-workflow.md');
-    expect(reviewWfOff).not.toContain(CAPTURE_HEADING);
-    expect(reviewWfOff).not.toContain('Calibration learning');
-    expect(reviewWfOff).not.toContain('gstack-learnings-log');
-
-    const reviewPlanOff = read(path.join(tmp, 'off'), 'review/sections/plan-completion.md');
-    expect(reviewPlanOff).not.toContain('### Learnings Logging');
-    expect(reviewPlanOff).not.toContain('gstack-learnings-log');
 
     const fullReviewEff = readSkillEffective(path.join(tmp, 'full-off', 'review/SKILL.md'));
     expect(fullReviewEff).not.toContain(OP_HEADING);
@@ -338,7 +325,7 @@ describe.skipIf(process.platform === 'win32')('gstack-config operational_learnin
 
   test('every installed-skill render call site carries --operational-learnings=off', () => {
     const OP_ARG = '${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}';
-    const GENERATOR = /(?:\bbun(?: --no-env-file --config=(?:\/dev\/null|"\$\{GSTACK_BUN_CONFIG:-\/dev\/null\}"))?|\bbun_cmd|_gstack_render_bun) run (?:gen:skill-docs(?::user)?|scripts\/gen-skill-docs\.ts) --[a-z]/;
+    const GENERATOR = /(?:\bbun(?: --no-env-file --config=(?:\/dev\/null|"\$\{GSTACK_BUN_CONFIG:-\/dev\/null\}") --tsconfig-override=(?:\/dev\/null|"\$\{GSTACK_BUN_CONFIG:-\/dev\/null\}"))?|\bbun_cmd|_gstack_render_bun) run (?:gen:skill-docs(?::user)?|scripts\/gen-skill-docs\.ts) --[a-z]/;
     const renders = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').split('\n')
       .filter(line => GENERATOR.test(line) && !/^\s*(#|echo\b|log\b)/.test(line));
     for (const rel of ['setup', 'bin/gstack-render-claude.sh', 'bin/gstack-config', 'bin/gstack-relink']) {
@@ -513,8 +500,6 @@ describe.skipIf(process.platform === 'win32')('./setup with operational_learning
     expect(resolvedFullRef).toBe(path.join(defaultRender(f), 'references/preamble-full.md'));
     const renderedRef = fs.readFileSync(resolvedFullRef, 'utf8');
     expect(renderedRef).not.toContain(OP_HEADING);
-    const renderedReviewWf = fs.readFileSync(path.join(defaultRender(f), 'review/sections/full-workflow.md'), 'utf8');
-    expect(renderedReviewWf).not.toContain(CAPTURE_HEADING);
 
     // Re-running ./setup (the path /gstack-upgrade invokes after fast-forwarding) keeps operational_learnings=off
     const rerun = setup(f, src);

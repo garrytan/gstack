@@ -109,6 +109,40 @@ describe('red ledger over the 8 wave censuses', () => {
   });
 });
 
+describe('red ledger keeps readers and judges apart', () => {
+  const red = { outcome: 'failed', failure_class: 'assertion' } as const;
+  test('both hosts count in a shared census, regardless of which artifact arrived first', () => {
+    const lane = 'gate/full census';
+    const codex = `${lane} on codex`;
+    const records = [
+      rec({ lane: codex, run_id: '1', model: 'old', ...red }),
+      rec({ lane, run_id: '2', model: 'claude' }),
+      rec({ lane: codex, run_id: '2', model: 'astra', ...red }),
+    ];
+    for (const order of [records, records.toReversed()]) {
+      const l = redLedger(order);
+      expect(l).toMatchObject({ otherSeries: 1, pooled: { verdicts: 2, reds: 1 }, perCase: [
+        { lane: codex, case: 'rule-a', verdicts: 1, reds: 1, rate: 0.6 },
+        { lane, case: 'rule-a', verdicts: 1, reds: 0, rate: 0.4 },
+      ] });
+      expect(l.allGreen!.p).toBeCloseTo(0.24, 10);
+    }
+  });
+  test.each([
+    ['reader', { model: 'a' }, { model: 'b' }], ['judge', { model: 'a', judge_model: 'j1' }, { model: 'a', judge_model: 'j2' }],
+    ['configured seats', { series_models: 'claude a' }, { series_models: 'claude b' }],
+  ])('verdicts under an earlier %s stay in their census and enter no rate', (_what, before, after) => {
+    const l = redLedger([rec({ run_id: '1', ...before, ...red }), rec({ run_id: '2', ...after }), rec({ run_id: '3', ...after })]);
+    expect(l).toMatchObject({ otherSeries: 1, pooled: { verdicts: 2, reds: 0 }, perCase: [{ case: 'rule-a', verdicts: 2, reds: 0 }] });
+    expect(l.censuses.map(c => [c.run, c.reds.length, c.otherSeries])).toEqual([['1', 1, 1], ['2', 0, 0], ['3', 0, 0]]);
+    expect(formatRedLedger(l).join('\n')).toContain('1 verdict(s) under a reader or judge their case no longer uses');
+  });
+  test('one reader and judge pool, a crash that recorded neither included', () => {
+    const l = redLedger([rec({ run_id: '1', model: 'a', judge_model: 'j' }), rec({ run_id: '2', ...red }), rec({ run_id: '3', model: 'a', judge_model: 'j' })]);
+    expect(l).toMatchObject({ otherSeries: 0, pooled: { verdicts: 3, reds: 1 } });
+  });
+});
+
 describe('triageRun (stub fetcher, no network)', () => {
   test('downloads only the slice a red names, reports an oversize slice, and shows values and history', () => {
     const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triage-'));

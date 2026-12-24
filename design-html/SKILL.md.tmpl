@@ -221,8 +221,8 @@ For **vanilla HTML output**, check for the vendored Pretext bundle:
 ```bash
 _PRETEXT_VENDOR=""
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-[ -n "$_ROOT" ] && [ -f "$_ROOT/.claude/skills/gstack/design-html/vendor/pretext.js" ] && _PRETEXT_VENDOR="$_ROOT/.claude/skills/gstack/design-html/vendor/pretext.js"
-[ -z "$_PRETEXT_VENDOR" ] && [ -f ~/.claude/skills/gstack/design-html/vendor/pretext.js ] && _PRETEXT_VENDOR=~/.claude/skills/gstack/design-html/vendor/pretext.js
+[ -f ~/.claude/skills/gstack/design-html/vendor/pretext.js ] && _PRETEXT_VENDOR=~/.claude/skills/gstack/design-html/vendor/pretext.js
+[ -z "$_PRETEXT_VENDOR" ] && [ -n "$_ROOT" ] && [ -f "$_ROOT/.claude/skills/gstack/design-html/vendor/pretext.js" ] && _PRETEXT_VENDOR="$_ROOT/.claude/skills/gstack/design-html/vendor/pretext.js"
 [ -n "$_PRETEXT_VENDOR" ] && echo "VENDOR: $_PRETEXT_VENDOR" || echo "VENDOR_MISSING"
 ```
 
@@ -296,7 +296,7 @@ After writing the HTML file, start a simple HTTP server for live preview:
 # Start a simple HTTP server in the output directory
 _OUTPUT_DIR=$(dirname <path-to-finalized.html>)
 cd "$_OUTPUT_DIR"
-python3 -m http.server 0 --bind 127.0.0.1 &
+python3 -I -m http.server 0 --bind 127.0.0.1 &
 _SERVER_PID=$!
 _PORT=$(lsof -i -P -n | grep "$_SERVER_PID" | grep LISTEN | awk '{print $(9)}' | cut -d: -f2 | head -1)
 echo "SERVER: http://localhost:$_PORT/finalized.html"
@@ -325,7 +325,7 @@ kill <PID> 2>/dev/null || true
 
 {{DESIGN_DETECTOR:gate}}
 
-Then, always: the craft section's lint, `{{BIN_DIR}}/gstack-design-lint <path-to-finalized.html> --render`, one fix pass and one rerun, as above.
+Then, always: the craft section's lint, `{{BIN_DIR}}/gstack-design-lint <path-to-finalized.html> --render`, fixing and rerunning by the same three reasons to stop, as above.
 
 ### Verification Screenshots
 
@@ -336,7 +336,7 @@ browser (the first output line, `ENGINE=aside` or `ENGINE=browse`, says which)
 — and captures each width:
 
 ```bash
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts <path-to-finalized.html> \
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts <path-to-finalized.html> \
   --screenshot /tmp/gstack-verify-mobile.jpg --width 375 --jpeg \
   --screenshot /tmp/gstack-verify-tablet.jpg --width 768 --jpeg \
   --screenshot /tmp/gstack-verify-desktop.jpg --width 1440 --jpeg
@@ -376,9 +376,6 @@ LOOP:
 
   8. Go to LOOP
 ```
-
-Maximum 10 iterations. If the user hasn't said "done" after 10, use AskUserQuestion:
-"We've done 10 rounds of refinement. Want to continue iterating or call it done?"
 
 ---
 

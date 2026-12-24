@@ -122,6 +122,13 @@ describe('pass manifest', () => {
     expect(m.readers[0]).toMatchObject({ state: 'created', path: '4' });
   });
 
+  test('an added reader keeps the hash of the reply that was checked, not of one swapped in since', () => {
+    const m = manifest([RED_TEAM]), output = path.join(m.out, 'reply.md'), checked = '[CRITICAL] export.ts:4 — sends private rows to everyone\n';
+    Object.assign(m.readers[0]!, { prompt_file: 'x', state: 'created' });
+    fs.writeFileSync(output, 'NO FINDINGS\n');
+    expect(markReader(m, 'red-team', 'collected', { output, text: checked }).output_sha256).toBe(promptHash(checked));
+  });
+
   // Value: protects=an unreadable extra prompt stops as a BriefError naming the reader; fails_when=a directory prompt_file throws a raw
   //   EISDIR from the QA guard's read (GST-450 adversarial #4); seam=none
   test('a directory extra prompt stops as an unreadable prompt file, not a raw read error', () => {
@@ -341,32 +348,6 @@ describe('round 2 after a small blocker fix is a full pass in the manifest (GST-
   }, 120_000);
 });
 
-describe('two-round PR history hard cap blocks a third automated full dispatch even without local branch state', () => {
-  test('1 prior full round + 1 finished pass in this run refuses a third full dispatch with PR_ROUND_CAP', () => {
-    const { dir, env } = repo();
-    const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
-    const rangeBase = sh('git rev-parse HEAD');
-    sh('for i in $(seq 1 24); do echo "export const f$i = $i;" >> src/fix.ts; done && git add -A && git commit -qm "fix: pre-landing review fixes"');
-    const out = path.join(dir, '.state/run/p2');
-    const p = bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p2', '--diff-base', rangeBase, '--', '--prior-rounds', '1', '--prior-full', '1', '--pass', '1', '--last', 'full', '--pass1-depth', 'standard', '--fixed-blocking', '--adversarial-ran', '--range-base', rangeBase.slice(0, 7)]);
-    expect(p.status, p.stdout + p.stderr).toBe(3);
-    expect(p.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
-    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
-  }, 120_000);
-
-  test('a fresh worker run on a PR whose two full rounds are already spent refuses dispatch with PR_ROUND_CAP', () => {
-    const { dir, env } = repo();
-    const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
-    const oldHead = sh('git rev-parse HEAD');
-    sh('echo "export const later = 1;" >> src/fix.ts && git add -A && git commit -qm "fix: change after the last round"');
-    const out = path.join(dir, '.state/run/p1');
-    const p = bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--diff-base', oldHead, '--', '--prior-rounds', '2', '--prior-full', '2']);
-    expect(p.status, p.stdout + p.stderr).toBe(3);
-    expect(p.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
-    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
-  }, 120_000);
-});
-
 describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () => {
   const clone = (at: string) => { fs.mkdirSync(at, { recursive: true }); expect(spawnSync('bash', ['-c', 'git init -q && git remote add origin https://github.com/sealed-org/BEAM.git'], { cwd: at, encoding: 'utf8', timeout: 30_000 }).status).toBe(0); };
   const made: string[] = [];
@@ -378,7 +359,7 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
     made.push(dir);
     const out = path.join(dir, '.state/run/p1');
     const beam = path.join(dir, '.state/BEAM');
-    const h = host(dir, env, { output: t => { if (t === 'ship f1p1 red-team') { clone(beam); return 'High: src/a.ts:3 SEALED-QUOTE leaked from the clone'; } return 'NO FINDINGS'; } });
+    const h = host(dir, env, { output: t => { if (t === 'ship f1p1 red-team') { clone(beam); return 'REVIEW_VERDICT: blocking=0\nHigh: src/a.ts:3 SEALED-QUOTE leaked from the clone'; } return 'NO FINDINGS'; } });
     const blocked = await runPass(h, { base: 'main', out, pass: 'f1p1', planFlags: ['--depth-floor', 'full'] });
     expect(blocked).toContain('FETCH_VIOLATION: stage=red-team attempt=1 kind=repo path=' + "'" + fs.realpathSync(beam) + "'");
     expect(blocked).toContain('KEEP: ' + "'" + fs.realpathSync(beam) + "'");
@@ -412,7 +393,7 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
     made.push(dir);
     const out = path.join(dir, '.state/run/p1');
     const beam = path.join(dir, '.state/BEAM');
-    const h = host(dir, env, { output: t => { if (t === 'ship f3p1 red-team') clone(beam); if (t === 'ship f3p1 red-team#2' && fs.existsSync(beam)) return 'High: src/a.ts:3 SEALED-QUOTE read from the kept clone'; return 'NO FINDINGS'; } });
+    const h = host(dir, env, { output: t => { if (t === 'ship f3p1 red-team') clone(beam); if (t === 'ship f3p1 red-team#2' && fs.existsSync(beam)) return 'REVIEW_VERDICT: blocking=0\nHigh: src/a.ts:3 SEALED-QUOTE read from the kept clone'; return 'NO FINDINGS'; } });
     let res = await runPass(h, { base: 'main', out, pass: 'f3p1', planFlags: ['--depth-floor', 'full'] });
     for (let i = 0; i < 4 && res.includes('NEXT: poll'); i++) res = await runPass(h, { base: 'main', out, pass: 'f3p1', planFlags: ['--depth-floor', 'full'] });
     const kept = fs.realpathSync(beam);
@@ -466,7 +447,7 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
     const out = path.join(dir, '.state/run/p1');
     const extras = AUDIT();
     const input = { base: 'main', out, pass: 'f4p1', planFlags: ['--depth-floor', 'full'], extras };
-    const h = host(dir, env, { output: t => { if (t === 'ship f4p1 audit/plan') clone(path.join(dir, '.state/BEAM')); if (t === 'ship f4p1 audit/plan#2') clone(path.join(dir, '.state/BEAM2')); if (t === 'ship f4p1 red-team') return 'High: src/a.ts:3 SEALED-QUOTE read beside the kept clone'; return 'NO FINDINGS'; } });
+    const h = host(dir, env, { output: t => { if (t === 'ship f4p1 audit/plan') clone(path.join(dir, '.state/BEAM')); if (t === 'ship f4p1 audit/plan#2') clone(path.join(dir, '.state/BEAM2')); if (t === 'ship f4p1 red-team') return 'REVIEW_VERDICT: blocking=0\nHigh: src/a.ts:3 SEALED-QUOTE read beside the kept clone'; return 'NO FINDINGS'; } });
     let res = await runPass(h, input);
     expect(res).toContain('FETCH_RERUN_BLOCKED: stage=specialists attempt=2');
     fs.rmSync(path.join(dir, '.state/BEAM'), { recursive: true, force: true });

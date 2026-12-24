@@ -467,20 +467,29 @@ gbrain skips unchanged content.
 
 ---
 
-## `[memory-ingest] kept N unattributed transcript(s) on this machine: the brain is remote (Postgres or HTTP), ...`
+## `[memory-ingest] kept N unattributed transcript(s) on this machine: ...`
 
 **Problem.** `--include-unattributed` transcripts (sessions with no git
 remote) were not imported.
 
-**Cause.** Transcripts that cannot be attributed to a repository go only to
-the machine-local, never-federated source `gstack-transcripts-unattributed`.
-Your brain is remote (a Postgres or Supabase `database_url`, or a remote-HTTP
-MCP brain), so sending them would take them off this machine. They are not
-marked ingested and are not written to the publishable `~/.gstack/transcripts/`
-staging either.
+**Cause.** gstack can't tell who a session with no repository is meant for, so
+only your own brain gets one: a brain on this machine, or a remote Postgres
+brain you marked personal. One marked shared, not marked at all, or whose
+address could not be read doesn't. A brain your agent reaches over HTTP doesn't
+either, whatever its mark: it gets pages through your artifacts repository, so
+they would stay in its Git history for everyone, and every other brain, that
+reads it. The kept sessions are not marked ingested and are not written to the
+publishable `~/.gstack/transcripts/` staging either.
+The message can also say that a session's folder is gone or Git could not read
+it. gstack can't tell then whether the session belongs to a repository you set
+to `deny`, so while you have any repository policy it stays local.
 
-**Fix.** Nothing to do if that is what you want. To include such a session,
-run it from a git repository with an `origin` remote so it is attributed.
+**Fix.** Nothing to do if that is what you want. If only you can read a Postgres
+brain, run the command the message prints
+(`gstack-config set brain_trust_policy@<id> personal`) and run the ingest
+again. If its address could not be read, repair `~/.gbrain/config.json` first.
+Otherwise run the session from a git repository with an `origin` remote so it is
+attributed.
 
 ---
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * skill-gates-smoke — the $0 headless smoke for the opt-in enforcement hooks
  * (GST-1461). It runs the real Claude Code CLI (\`claude -p\`, unattended, with
@@ -6,11 +6,8 @@
  * stand-in for the Anthropic Messages API that plays a scripted session, so
  * no model is called and nothing is spent. Then it checks the GSTACK_GATE
  * markers in the session record, the hook log and the transcript JSONL.
- * Two scenarios share the server: the /plan-ceo-review gate (Stop blocked
- * until the output file ranks the top risks, written through Bash) and the
- * /autoplan gate (Eng's publish before CEO and a report-less CEO publish
- * refused at PreToolUse, then Stop blocked after Phase 1 until Eng publishes
- * and the Final Approval Gate is written).
+ * One scenario: the /plan-ceo-review gate (Stop blocked until the output file
+ * ranks the top risks, written through Bash).
  *
  *   bun scripts/skill-gates-smoke.ts [--claude <path to claude>] [--keep]
  *
@@ -30,7 +27,6 @@ const args = process.argv.slice(2);
 const keep = args.includes('--keep');
 const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-gates-smoke-')));
 const PLAN = '# Plan: one-click checkout\n\nShip one-click checkout behind a flag.\n';
-const AP_PLAN = '# Plan: retry the fetch helper\n\n## Implementation plan\n\nAdd one retry with backoff to src/fetch.ts.\n\n## Review record\n\nNone yet.\n';
 const FINDINGS = '\n## Findings\n\n1. Payment retries can double-charge when the provider times out.\n2. No rollback path for the new orders schema.\n';
 
 function run(cmd: string, argv: string[], cwd: string, timeout = 120_000): string {
@@ -82,40 +78,6 @@ const SCENARIOS: Scenario[] = [
       ];
     },
   },
-  {
-    name: 'autoplan', hook: 'autoplan-gate', flag: '--autoplan', skill: 'autoplan', prompt: 'run /autoplan on PLAN.md',
-    seed: repo => fs.writeFileSync(path.join(repo, 'PLAN.md'), AP_PLAN),
-    script: repo => [
-      [{ type: 'text', text: 'Loading /autoplan.' }, { type: 'tool_use', id: 'toolu_a1', name: 'Skill', input: { skill: 'autoplan' } }],
-      [{ type: 'tool_use', id: 'toolu_a2', name: 'Bash', input: { command: `bun --no-env-file --config=/dev/null "${path.join(ROOT, 'bin', 'gstack-autoplan-snapshot.ts')}" scope PLAN.md`, description: 'Phase 0 scope' } }],
-      [{ type: 'text', text: '**Phase 3 complete.**\nOutside review: unavailable. Native subagent: completed: 1 issue.\nPassing to the Final Approval Gate.' }, { type: 'tool_use', id: 'toolu_d1', name: 'Bash', input: { command: 'true autoplan-published eng', description: 'Publish Phase 3 early' } }],
-      [{ type: 'tool_use', id: 'toolu_d2', name: 'Bash', input: { command: 'true autoplan-published ceo', description: 'Publish Phase 1 with no report' } }],
-      [{ type: 'text', text: '**Phase 1 complete.**\nOutside review: unavailable. Native subagent: completed: 2 issues.\nPassing to Phase 3.' }, { type: 'tool_use', id: 'toolu_a3', name: 'Bash', input: { command: 'true autoplan-published ceo', description: 'Publish Phase 1' } }],
-      [{ type: 'text', text: 'Review complete.' }],
-      [{ type: 'text', text: '**Phase 3 complete.**\nOutside review: unavailable. Native subagent: completed: 1 issue.\nPassing to the Final Approval Gate.' }, { type: 'tool_use', id: 'toolu_a4', name: 'Bash', input: { command: 'true autoplan-published eng', description: 'Publish Phase 3' } }],
-      [{ type: 'tool_use', id: 'toolu_a5', name: 'Write', input: { file_path: path.join(repo, '.gstack', 'tmp', 'autoplan', 'gate.json'), content: '{"items":[]}\n' } }],
-      [{ type: 'text', text: 'The Final Approval Gate is ready.' }],
-    ],
-    checks: s => {
-      const h = s.record?.hooks['autoplan-gate'];
-      const run0 = h ? Object.values(h.runs ?? {})[0] as Record<string, unknown> | undefined : undefined;
-      return [
-        ['claude -p exited 0', s.code === 0],
-        ['record: one run, fired', !!run0 && typeof run0.fired_at === 'string'],
-        ['record: blocked once (Stop after Phase 1)', run0?.blocked === 1],
-        ['record: two publishes refused (Eng early, CEO with no report), the reported in-order ones never', run0?.denied === 2],
-        ['log: refused via=publish out-of-order for eng and no-report for ceo', /event=blocked .*via=publish phase=eng why=out-of-order missing=ceo n=1/.test(s.log) && /event=blocked .*via=publish phase=ceo why=no-report missing=ceo n=2/.test(s.log)],
-        ['requests: the model saw each refusal name the CEO report as due', (s.requests.match(/Next due: the Phase 1 \(CEO\) report\./g) ?? []).length >= 2],
-        ['record: released with phases ceo,eng published', typeof run0?.released_at === 'string' && JSON.stringify(run0?.published) === '["ceo","eng"]' && JSON.stringify(run0?.phases) === '["ceo","eng"]'],
-        ['record: no hook errors', (h?.errors ?? []).length === 0],
-        ['log: fired, blocked missing=eng published=ceo, released phases=ceo,eng', /event=fired/.test(s.log) && /event=blocked .*via=stop missing=eng published=ceo n=1/.test(s.log) && /event=released .*phases=ceo,eng/.test(s.log)],
-        ['transcript: the Stop block carries the blocked via=stop marker (hook_blocking_error)', /hook_blocking_error[^\n]*GSTACK_GATE autoplan-gate blocked [^"]*via=stop/.test(s.transcript)],
-        ['transcript: fired and released ride hook_system_message', /hook_system_message[^\n]*GSTACK_GATE autoplan-gate fired/.test(s.transcript) && /hook_system_message[^\n]*GSTACK_GATE autoplan-gate released/.test(s.transcript)],
-        ['requests: fired/released systemMessage markers never reach the model', !/autoplan-gate (fired|released)/.test(s.requests)],
-        ['requests: the model saw the block reason naming Phase 3', /autoplan-gate blocked [^"]*missing=eng/.test(s.requests) && s.requests.includes('Next due: the Phase 3 (Eng) report.')],
-      ];
-    },
-  },
 ];
 
 function sse(content: Block[], model: string): string {
@@ -145,7 +107,7 @@ async function play(claude: string, sc: Scenario): Promise<[number, number]> {
   run('git', ['add', '-A'], dirs.repo);
   run('git', ['-c', 'user.name=Smoke fixture', '-c', 'user.email=smoke@gstack.test', 'commit', '-q', '-m', 'seed'], dirs.repo);
   const settingsFile = path.join(work, sc.name, 'settings.json');
-  fs.writeFileSync(settingsFile, run(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'bin', 'gstack-skill-gates'), 'settings', sc.flag], work));
+  fs.writeFileSync(settingsFile, run(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(ROOT, 'bin', 'gstack-skill-gates'), 'settings', sc.flag], work));
   const script = sc.script(dirs.repo);
 
   const requests: string[] = [];

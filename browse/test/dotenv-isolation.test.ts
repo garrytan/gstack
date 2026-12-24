@@ -131,7 +131,7 @@ describe('D0: project .env and bunfig.toml are ignored', () => {
     });
     // The shipped CLI is compiled without dotenv autoload; --no-env-file gives
     // the source CLI the same starting environment.
-    const cli = Bun.spawn([process.execPath, '--no-env-file', '--config=/dev/null', CLI, 'status'], { cwd: project, env, stdout: 'pipe', stderr: 'pipe' });
+    const cli = Bun.spawn([process.execPath, '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', CLI, 'status'], { cwd: project, env, stdout: 'pipe', stderr: 'pipe' });
     const timer = setTimeout(() => cli.kill('SIGKILL'), 40_000);
     const [code, stderr] = await Promise.all([cli.exited, new Response(cli.stderr).text()]);
     clearTimeout(timer);

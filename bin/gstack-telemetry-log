@@ -63,8 +63,6 @@ OUTCOME="unknown"
 USED_BROWSE="false"
 SESSION_ID=""
 ERROR_CLASS=""
-ERROR_MESSAGE=""
-FAILED_STEP=""
 EVENT_TYPE="skill_run"
 SOURCE=""
 # Security-event fields (populated only when --event-type attack_attempt)
@@ -90,8 +88,8 @@ while [ $# -gt 0 ]; do
     --used-browse)   USED_BROWSE="$2"; shift 2 ;;
     --session-id)    SESSION_ID="$2"; shift 2 ;;
     --error-class)   ERROR_CLASS="$2"; shift 2 ;;
-    --error-message) ERROR_MESSAGE="$2"; shift 2 ;;
-    --failed-step)   FAILED_STEP="$2"; shift 2 ;;
+    # Older skill text still passes these two. Free text is never recorded (docs/privacy.md).
+    --error-message|--failed-step) shift; [ $# -gt 0 ] && shift ;;
     --event-type)    EVENT_TYPE="$2"; shift 2 ;;
     --source)        SOURCE="$2"; shift 2 ;;
     # Security event fields — emitted by browse/src/security.ts logAttempt()
@@ -256,91 +254,9 @@ EVENT_TYPE="$(json_safe "$EVENT_TYPE")"
 REPO_SLUG="$(json_safe "$REPO_SLUG")"
 BRANCH="$(json_safe "$BRANCH")"
 
-# Escape null fields — sanitize ERROR_CLASS and FAILED_STEP via json_safe()
+# Escape null fields — sanitize ERROR_CLASS via json_safe()
 ERR_FIELD="null"
 [ -n "$ERROR_CLASS" ] && ERR_FIELD="\"$(json_safe "$ERROR_CLASS")\""
-
-# error_message goes through the redaction engine before it touches disk
-# (#1947): stack traces and failed-API errors can embed credentials, paths,
-# and hostnames. Every finding span becomes <REDACTED-{id}>; the rest of the
-# message survives for crash triage. The bun snippet emits a JSON-encoded
-# string (quotes included) ready to drop into the printf below. FAIL CLOSED:
-# if bun / the engine is unavailable, the scan errors, or the output does not
-# look like a JSON string, both fields become null — never raw.
-ERR_MSG_FIELD="null"
-STEP_FIELD="null"
-if [ -n "$ERROR_MESSAGE" ] || [ -n "$FAILED_STEP" ]; then
-  _REDACT_OUT="$(printf '%s\0%s' "$ERROR_MESSAGE" "$FAILED_STEP" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-const { redactFindingSpans } = await import(process.env.GSTACK_LIB_DIR + "/redact-engine.ts");
-const raw = await Bun.stdin.text();
-const nul = raw.indexOf("\0");
-const errIn = nul === -1 ? raw : raw.slice(0, nul);
-const stepIn = nul === -1 ? "" : raw.slice(nul + 1);
-const MARKER_RE = /^<REDACTED-[A-Za-z0-9._+-]+>$/;
-const ABS_PATH_RE = /<REDACTED-[A-Za-z0-9._+-]+>|"(?:(?:https?|file):\/\/|[A-Za-z]:[\\/]|\\\\|~\/|\.{1,2}[\\/]|\/[^"\r\n\/ ]+[\\/ ])[^"\r\n]+"|\x27(?:(?:https?|file):\/\/|[A-Za-z]:[\\/]|\\\\|~\/|\.{1,2}[\\/]|\/[^\x27\r\n\/ ]+[\\/ ])[^\x27\r\n]+\x27|(?:https?|file):\/\/(?:<REDACTED-[A-Za-z0-9._+-]+>|[^\s"\x27<>|])+|(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"\x27<>|]*(?: [^\s"\x27<>|\\/]*[\\/][^\s"\x27<>|]*)*|\\\\[^\s"\x27<>|\\/]+\\[^\s"\x27<>|]*(?: [^\s"\x27<>|\\/]*[\\/][^\s"\x27<>|]*)*|(?<![A-Za-z0-9_@.-])~\/[A-Za-z0-9._@+%,-]+(?:\/[A-Za-z0-9._@+%,-]+)*\/?|(?<![A-Za-z0-9_.\/])\/[A-Za-z0-9._@+%,-]+(?:\/[A-Za-z0-9._@+%,-]+)+\/?/g;
-const PATH_TOK_RE = /<REDACTED-[A-Za-z0-9._+-]+>|(?:\.{1,2}[\\/]|[\\/])?[A-Za-z0-9._@+%-]+(?:[\\/][A-Za-z0-9._@+%-]+)*[\\/]?/g;
-const SENSITIVE_SEG_RE = /^(?:\.env(?:\..+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|_netrc|\.pgpass|\.my\.cnf|\.htpasswd|\.git-credentials|\.dockercfg|\.ssh|\.aws|\.gnupg|\.kube|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|authorized_keys|known_hosts|kubeconfig|.*(?:credentials?|secrets?|passwd|password|private[_-]?key|service[_-]?account|api[_-]?key).*|.*\.(?:env|pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn))$/i;
-const SENSITIVE_BARE_RE = /^(?:\.env(?:\..+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|_netrc|\.pgpass|\.my\.cnf|\.htpasswd|\.git-credentials|\.dockercfg|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|authorized_keys|known_hosts|kubeconfig|[A-Za-z0-9._@+%-]+\.(?:env|pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn)|[A-Za-z0-9._@+%-]*(?:credentials?|secrets?|passwd|password|private[_-]?key|service[_-]?account|api[_-]?key)[A-Za-z0-9._@+%-]*\.[A-Za-z0-9]{1,8})$/i;
-const REL_FILE_EXT_RE = /[A-Za-z0-9_-]\.[A-Za-z][A-Za-z0-9]{0,7}$/;
-const isPathToken = (tok) => {
-  if (tok.includes("/") || tok.includes("\\")) {
-    const segs = tok.split(/[\\/]/);
-    if (segs.some((seg) => seg && SENSITIVE_SEG_RE.test(seg))) return true;
-    if (/^\.{1,2}[\\/]/.test(tok)) return true;
-    const nonEmpty = segs.filter(Boolean);
-    if (nonEmpty.length >= 3 && nonEmpty.some((seg) => /[A-Za-z]/.test(seg))) return true;
-    if (nonEmpty.length >= 2 && REL_FILE_EXT_RE.test(nonEmpty[nonEmpty.length - 1])) return true;
-    return false;
-  }
-  return SENSITIVE_BARE_RE.test(tok);
-};
-const scrubPaths = (s) =>
-  s
-    .replace(ABS_PATH_RE, (m) => {
-      if (MARKER_RE.test(m)) return m;
-      if ((m.startsWith("\"") && m.endsWith("\"")) || (m.startsWith("\x27") && m.endsWith("\x27"))) {
-        return m[0] + "<REDACTED-path>" + m[m.length - 1];
-      }
-      const trail = m.match(/[,;)\]}]+$/)?.[0] ?? "";
-      return "<REDACTED-path>" + trail;
-    })
-    .replace(PATH_TOK_RE, (tok) => {
-      if (MARKER_RE.test(tok)) return tok;
-      const trail = tok.match(/\.+$/)?.[0] ?? "";
-      const core = trail && tok !== "." && tok !== ".." && !tok.endsWith("/.") && !tok.endsWith("\\.") ? tok.slice(0, -trail.length) : tok;
-      const keepTrail = core !== tok ? trail : "";
-      return isPathToken(core) ? "<REDACTED-path>" + keepTrail : tok;
-    });
-const cap200 = (s) => {
-  if (s.length <= 200) return s;
-  const cut = s.slice(0, 200);
-  const last = cut.charCodeAt(199);
-  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, 199) : cut;
-};
-const redactField = (val) => {
-  if (!val) return "null";
-  const r = redactFindingSpans(val, { repoVisibility: "private" });
-  if (r === null) process.exit(1);
-  return JSON.stringify(cap200(scrubPaths(r)));
-};
-console.log(redactField(errIn));
-console.log(redactField(stepIn));
-' 2>/dev/null)" || _REDACT_OUT=""
-  if [ -n "$_REDACT_OUT" ]; then
-    _r_err=$(printf '%s\n' "$_REDACT_OUT" | sed -n '1p')
-    _r_step=$(printf '%s\n' "$_REDACT_OUT" | sed -n '2p')
-    case "$_r_err" in
-      *"
-"*) ;;
-      \"*\") ERR_MSG_FIELD="$_r_err" ;;
-    esac
-    case "$_r_step" in
-      *"
-"*) ;;
-      \"*\") STEP_FIELD="$_r_step" ;;
-    esac
-  fi
-fi
 
 # Integrity first: a non-numeric duration would splice raw text into the
 # JSON line ("duration_s":%s) and corrupt the whole JSONL stream — the range
@@ -412,9 +328,9 @@ case "$HARNESS_SESSION" in *[!0-9a-f]*|'') ;; *) [ ${#HARNESS_SESSION} -eq 16 ] 
 FROM_FIELD="null"
 if printf '%s' "$FROM_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$'; then FROM_FIELD="\"$FROM_VERSION\""; fi
 
-printf '{"v":1,"ts":"%s","event_type":"%s","skill":"%s","session_id":"%s","gstack_version":"%s","os":"%s","arch":"%s","duration_s":%s,"outcome":"%s","error_class":%s,"error_message":%s,"failed_step":%s,"used_browse":%s,"sessions":%s,"installation_id":%s,"source":"%s","security_url_domain":%s,"security_payload_hash":%s,"security_confidence":%s,"security_layer":%s,"security_verdict":%s,"host":%s,"model_family":%s,"invoked":%s,"exit_reason":%s,"checks":%s,"routing":%s,"harness_session_id":%s,"from_version":%s,"upgrade_error":%s,"_repo_slug":"%s","_branch":"%s"}\n' \
+printf '{"v":1,"ts":"%s","event_type":"%s","skill":"%s","session_id":"%s","gstack_version":"%s","os":"%s","arch":"%s","duration_s":%s,"outcome":"%s","error_class":%s,"used_browse":%s,"sessions":%s,"installation_id":%s,"source":"%s","security_url_domain":%s,"security_payload_hash":%s,"security_confidence":%s,"security_layer":%s,"security_verdict":%s,"host":%s,"model_family":%s,"invoked":%s,"exit_reason":%s,"checks":%s,"routing":%s,"harness_session_id":%s,"from_version":%s,"upgrade_error":%s,"_repo_slug":"%s","_branch":"%s"}\n' \
   "$TS" "$EVENT_TYPE" "$SKILL" "$SESSION_ID" "$GSTACK_VERSION" "$OS" "$ARCH" \
-  "$DUR_FIELD" "$OUTCOME" "$ERR_FIELD" "$ERR_MSG_FIELD" "$STEP_FIELD" \
+  "$DUR_FIELD" "$OUTCOME" "$ERR_FIELD" \
   "$BROWSE_BOOL" "${SESSIONS:-1}" \
   "$INSTALL_FIELD" "$SOURCE" \
   "$SEC_DOMAIN_FIELD" "$SEC_HASH_FIELD" "$SEC_CONF_FIELD" "$SEC_LAYER_FIELD" "$SEC_VERDICT_FIELD" \
@@ -429,7 +345,7 @@ if [ -n "$HAS_MANIFEST_FLAG" ]; then
   MANIFEST_FILE="$ANALYTICS_DIR/run-manifests.jsonl"
   printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s' \
     "$TS" "$SKILL" "$SESSION_ID" "$PROMPT_SHA" "$RESOLVED_MODEL" "$BASE_SHA" "$COST_USD" "$ISSUE_ID" "$PR_NUM" "$HEAD_SHA" \
-    | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_MANIFEST_FILE="$MANIFEST_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_MANIFEST_FILE="$MANIFEST_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
 const { appendTelemetryRunManifest } = await import(process.env.GSTACK_LIB_DIR + "/run-manifest.ts");
 const parts = (await Bun.stdin.text()).split("\0");
 appendTelemetryRunManifest(process.env.GSTACK_MANIFEST_FILE!, {

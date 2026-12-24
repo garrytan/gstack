@@ -246,6 +246,19 @@ describe('red lines carry their values, evidence and a one-case command (plan 0.
     expect(trialRecordProblemsV1(record)).toEqual([]);
   });
 
+  test('a recorded judge score names its judge on the red line and in history; an old record says unrecorded', () => {
+    const unnamed = report('periodic', addJudgeRed);
+    expect(unnamed.out).toContain('[judge unrecorded]');
+    const named = report('periodic', dir => {
+      addJudgeRed(dir);
+      const file = path.join(dir, 'paid-slice-1-a1', 'shards', 'llm-judge-recommendation', '1.91.19-x-llm-judge-2026-10-04-1129.json');
+      const run = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(file, JSON.stringify({ ...run, tests: run.tests.map((t: object) => ({ ...t, model: 'reader-1', judge_model: 'judge-1' })) }));
+    });
+    expect(named.out.split('\n').find(l => l.includes(`✗ ${JUDGE_CASE}`))).toContain('[judge judge-1]');
+    expect(named.history.find(x => x.case === JUDGE_CASE)).toMatchObject({ model: 'reader-1', judge_model: 'judge-1' });
+  });
+
   test('a behavior panel line names the failed trial\'s cause, values, slice artifact and an n-trial one-case command', () => {
     const verdict = panelVerdict({ case: 'plan-review-prosons-neutral-neg', kind: 'behavior', panel: { n: 3, k: 2 }, quarantined: false, trials: [
       { trial: 1, outcome: 'failed', failure_class: 'assertion', exit_reason: 'success', error: 'expect(received).not.toMatch(expected)',
@@ -290,7 +303,7 @@ describe('attributeJUnitCase', () => {
   const file = 'test/skill-e2e-review.test.ts';
 
   test('isolated and unselected in-lane cases are deselected; a selected skip is a case', () => {
-    expect(attributeJUnitCase(tc('review-design-lite', 'skipped'), { key: file, tier: 'periodic', excludeCases: ['review-design-lite'] }))
+    expect(attributeJUnitCase(tc('review-sql-injection', 'skipped'), { key: file, tier: 'gate', excludeCases: ['review-sql-injection'] }))
       .toEqual({ kind: 'deselected', reason: DESELECTION_REASONS.isolated });
     expect(attributeJUnitCase(tc('review-sql-injection', 'skipped'), { key: file, tier: 'gate', selection: { e2e: ['review-enum-completeness'], judges: null } }))
       .toEqual({ kind: 'deselected', reason: DESELECTION_REASONS.selection });
@@ -309,7 +322,7 @@ describe('attributeJUnitCase', () => {
   });
 
   test('a SKIPPED panel line names its reason and never calls a skipped trial an assertion', () => {
-    const verdict = panelVerdict({ case: 'review-design-lite', kind: 'behavior', panel: { n: 3, k: 2 },
+    const verdict = panelVerdict({ case: 'office-hours-phase4-fork', kind: 'behavior', panel: { n: 3, k: 2 },
       trials: [1, 2, 3].map(trial => ({ trial, outcome: 'skipped' as const })), quarantined: false });
     const line = formatPanelLine({ ...verdict, file: 'test/skill-e2e-review.test.ts', slices: {} }, 'periodic');
     expect(line).toContain('t1: skipped; t2: skipped; t3: skipped  [every trial skipped (no verdict credit)]');
