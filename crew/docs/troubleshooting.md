@@ -91,8 +91,10 @@ Exit 3. Nothing was written.
   the fix, or ask the owner to rule on it with `gstack-approvals rule`.
 - *No check in it failed, or its setup did.* The test stopped before it got to the
   bug. Write it so that a check, such as `expect` or `assert`, fails on the bug.
-- *The command still reports the test without its file.* Another file has a test of
-  that name. Run only the file you name, or rename one of the two.
+- *Another file has a test of that name, or other tests fail too.* Run only the test
+  you name, with your runner's option for a name.
+- *Several findings go by the fingerprint you gave.* Run `fixed` once for each ID the
+  line lists.
 - *The test fails or is skipped on the current commit.* The fix isn't done.
 
 What the command counts as proof, and how long it lasts, is in

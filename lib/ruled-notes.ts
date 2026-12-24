@@ -93,14 +93,15 @@ const proofOf = (source: readonly string[]): RuledNote['proof'] => {
 };
 /** How runners join a suite's name and a test's. */
 export const NESTED = / [>›] /;
-/** Whether a test file names the test a runner prints as `name`: its whole name, or its suites' and its own, outside a comment. */
-export const hasTest = (text: string, name: string): boolean => {
-  const lines = text.split('\n').filter(l => !/^\s*(?:\/\/|#|\*)/.test(l));
-  return name.split(NESTED).every(part => {
-    const spelled = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), whole = new RegExp(`(?<![\\w ])${spelled}(?! ?\\w)|\\b(?:def|func|fn|void|it|test) ${spelled}\\b`);
-    return lines.some(l => whole.test(l));
-  });
-};
+/** `text` with the test a runner prints as `name` declared as `mark` instead, or nothing when no line outside a comment declares it. */
+export function markTest(text: string, name: string, mark: string): string | undefined {
+  const spelled = name.split(NESTED).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), own = spelled.pop()!, lines = text.split('\n');
+  const isCode = (l: string) => !/^\s*(?:\/\/|#|\*)/.test(l);
+  if (!spelled.every(suite => lines.some(l => isCode(l) && new RegExp(`["'\`]${suite}["'\`]|\\b(?:class|mod|func|describe|context) ${suite}\\b`).test(l)))) return undefined;
+  const declared = new RegExp(`((?:\\(\\s*|^\\s*|\\b(?:it|test|specify|example|scenario)\\s+)(["'\`]))${own}(?=\\2)|(\\b(?:def|func|fun|fn|void)\\s+)${own}\\b`, 'g');
+  const renamed = lines.map(l => isCode(l) ? l.replace(declared, (_, call, _quote, def) => `${call ?? def}${mark}`) : l).join('\n');
+  return renamed === text ? undefined : renamed;
+}
 /**
  * Whether a ruling still speaks for `head`. A person's does. A test's does while its file is unchanged, since CI runs that test there. Nobody
  * can tell from its text whether a changed one still runs, so its author proves the fix again.
@@ -161,12 +162,31 @@ export function reviewLogLines(loc: StoreLocation, env: Env = process.env): stri
   try { return fs.readFileSync(path.join(resolveStateRoot(env), 'projects', loc.slug, `${sanitizeSlug(loc.branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`), 'utf8').split('\n').filter(l => l.trim()); } catch { return []; }
 }
 
-/** The fingerprint a refusal's ledger ID stands for: some checks know a finding only by that. Two findings can share one, and then the ID stays. */
-export function fingerprintOf(id: string, log: readonly string[]): string {
-  const named = log.flatMap(l => { try { const { findings } = JSON.parse(l); return Array.isArray(findings) ? findings.filter(f => f && typeof f === 'object') : []; } catch { return []; } });
-  const printOf = (f: Record<string, unknown>) => findingId({ ...f, id: undefined, ledger_id: undefined }), idOf = (f: Record<string, unknown>) => f.ledger_id ?? f.id;
-  const [print, ...more] = new Set(named.filter(f => idOf(f) === id).map(printOf));
-  return !print || more.length || named.some(f => idOf(f) && idOf(f) !== id && printOf(f) === print) ? id : print;
+interface LoggedReview { line: number; at: number; failed: boolean; findings: Array<Record<string, any>> }
+/** The reviews a record's branch logged, with the findings a row keeps in a file of its own. */
+function branchRows(loc: StoreLocation, env: Env, cwd: string): LoggedReview[] {
+  const stateRoot = resolveStateRoot(env), branchId = createHash('sha256').update(loc.branch).digest('hex');
+  return reviewLogLines(loc, env).flatMap((l, line) => {
+    let row: Record<string, any>;
+    try { row = JSON.parse(l); } catch { return []; }
+    // Two branches can share a log file, so a row of the other one is not this branch's.
+    const branch = row?.review_binding?.branch_id ?? row?.logged_branch_id;
+    if (!row || typeof row !== 'object' || !isAuthoritativeForChannel(row, env) || (typeof branch === 'string' && branch.toLowerCase() !== branchId)) return [];
+    const read = resolveRowFindingsIfDerived(row, { stateRoot, cwd }), begun = row.review_binding?.started_at, listed: unknown[] = Array.isArray(read.row.findings) ? read.row.findings : [];
+    return [{ line, at: Math.max(Date.parse(row.timestamp), begun === undefined ? -Infinity : Date.parse(begun)), failed: read.failed && typeof row.findings !== 'number', findings: listed.filter(f => f && typeof f === 'object') as Array<Record<string, any>> }];
+  });
+}
+
+/**
+ * The names a proof of `finding` goes by. A refusal can print a finding's ledger ID where other checks know only its fingerprint, so it is
+ * saved under that. When one review lists several open findings with that fingerprint, each needs its own proof: `rest` holds the others' IDs.
+ */
+export function provenAs(loc: StoreLocation, finding: string, env: Env = process.env, cwd = process.cwd()): { print: string; rest: string[] } {
+  const idOf = (f: Record<string, unknown>) => String(f.ledger_id ?? f.id ?? '');
+  const reviews = branchRows(loc, env, cwd).map(r => r.findings), named = reviews.flat().filter(f => idOf(f) === finding).map(findingId).filter(Boolean);
+  const print = new Set(named).size === 1 ? named[0]! : finding;
+  const rest = reviews.flatMap(findings => { const ids = [...new Set(findings.filter(f => findingId(f) === print && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen).map(idOf))]; return ids.length > 1 ? ids.filter(id => id !== finding) : []; });
+  return { print, rest: [...new Set(rest)] };
 }
 
 /** A finding's file and category, whatever line it is on by now. */
@@ -178,19 +198,10 @@ const placeKey = (id: string) => id.replace(/:[1-9]\d*:([^:\s]+)$/, ':$1');
 export function rulingsAt(loc: StoreLocation, env: Env = process.env, cwd = process.cwd()): RuledNote[] {
   const notes = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
   if (!notes.some(n => n.proof)) return notes;
-  const stateRoot = resolveStateRoot(env), branchId = createHash('sha256').update(loc.branch).digest('hex');
-  const rows = reviewLogLines(loc, env).flatMap((l, line) => {
-    let row: Record<string, any>;
-    try { row = JSON.parse(l); } catch { return []; }
-    // Two branches can share a log file, so a row of the other one is not this branch's.
-    const branch = row?.review_binding?.branch_id ?? row?.logged_branch_id;
-    if (!row || typeof row !== 'object' || !isAuthoritativeForChannel(row, env) || (typeof branch === 'string' && branch.toLowerCase() !== branchId)) return [];
-    const read = resolveRowFindingsIfDerived(row, { stateRoot, cwd }), begun = row.review_binding?.started_at, listed: unknown[] = Array.isArray(read.row.findings) ? read.row.findings : [];
-    return [{ line, at: Math.max(Date.parse(row.timestamp), begun === undefined ? -Infinity : Date.parse(begun)), failed: read.failed && typeof row.findings !== 'number', findings: listed.filter(f => f && typeof f === 'object') as Array<Record<string, any>> }];
-  });
+  const rows = branchRows(loc, env, cwd);
   const raised = (n: RuledNote) => {
     const keys = fingerprintAliases(n.finding).map(placeKey);
-    return rows.some(r => (!(r.at <= Date.parse(n.at)) || r.line >= (n.proof?.logged ?? Infinity)) && (r.failed || r.findings.some(f =>
+    return rows.some(r => (r.line >= (n.proof?.logged ?? Infinity) || r.at > Date.parse(n.at) || (Number.isNaN(r.at) && n.proof?.logged === undefined)) && (r.failed || r.findings.some(f =>
       [f.fingerprint, f.id, f.ledger_id, findingId({ ...f, fingerprint: undefined, id: undefined, ledger_id: undefined })].some(id => typeof id === 'string' && keys.includes(placeKey(id.trim()))) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen)));
   };
   return notes.filter(n => !n.proof || !raised(n));
