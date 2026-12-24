@@ -22,7 +22,7 @@ const HEADER = Buffer.from('\ndiff --');
 const STALE_MS = 60 * 60 * 1000;
 const sweptFallbacks = new Set<string>();
 
-export interface DiffRun { cwd: string; timeout: number; env?: NodeJS.ProcessEnv }
+export interface DiffRun { cwd: string; timeout: number; env?: NodeJS.ProcessEnv; /** Text for git's stdin; without it git gets none. */ input?: string }
 export type DiffRead = { ok: true } | { ok: false; why: string };
 export type DiffPatchId = { ok: true; patchId: string } | { ok: false; why: string };
 
@@ -86,7 +86,7 @@ function withDiffFile<T>(args: readonly string[], run: DiffRun, read: (file: str
     const file = path.join(dir, 'out.diff');
     const fd = fs.openSync(file, 'w', 0o600);
     let r: ReturnType<typeof spawnSync>;
-    try { r = spawnSync('git', [...args], { cwd: run.cwd, env: run.env, stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', timeout: run.timeout }); } finally { fs.closeSync(fd); }
+    try { r = spawnSync('git', [...args], { cwd: run.cwd, env: run.env, input: run.input, stdio: [run.input === undefined ? 'ignore' : 'pipe', fd, 'pipe'], encoding: 'utf8', timeout: run.timeout }); } finally { fs.closeSync(fd); }
     if (r.error || r.status !== 0) return { ok: false, why: spawnWhy(r) };
     return read(file);
   } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }

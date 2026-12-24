@@ -36,8 +36,8 @@ function refuses(f: Finding, line: string): boolean {
 }
 
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */
-function git(cwd: string, args: string[], input?: string): Buffer | null {
-  const r = spawnSync('git', ['--no-replace-objects', ...args], { cwd, input, maxBuffer: 1024 * 1024 * 1024, timeout: 300_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_GRAFT_FILE: os.devNull, GIT_NO_LAZY_FETCH: '1' } });
+function git(cwd: string, args: string[], input?: string, opts: { timeout?: number; env?: NodeJS.ProcessEnv } = {}): Buffer | null {
+  const r = spawnSync('git', ['--no-replace-objects', ...args], { cwd, input, maxBuffer: 1024 * 1024 * 1024, timeout: opts.timeout ?? 300_000, env: { ...process.env, ...opts.env, GIT_TERMINAL_PROMPT: '0', GIT_GRAFT_FILE: os.devNull, GIT_NO_LAZY_FETCH: '1' } });
   return r.status === 0 ? (r.stdout as unknown as Buffer) : null;
 }
 const lines = (out: Buffer | null) => (out?.toString('utf8') ?? '').split('\n').filter(Boolean);
@@ -45,16 +45,29 @@ const lines = (out: Buffer | null) => (out?.toString('utf8') ?? '').split('\n').
 /** Where `git push <remote>` sends: its push URLs, which can name another repository than the one it fetches. */
 export const pushUrls = (cwd: string, remote: string): string[] => lines(git(cwd, ['remote', 'get-url', '--push', '--all', remote]));
 
+export type DestinationRefs = (cwd: string, url: string) => Array<{ sha: string; ref: string }> | null;
+/** The branches and tags `url` reports; null when it can't be read, or a `url.*.insteadOf` rule would swap it for another repository when asked. */
+export const destinationRefs: DestinationRefs = (cwd, url) => askRefs(cwd, url);
+/** The same, for a check that must not stop to ask a question: SSH gets no answer to a passphrase or an unknown host, so the read fails. */
+export const destinationRefsUnprompted: DestinationRefs = (cwd, url) => askRefs(cwd, url, { timeout: 60_000, env: { SSH_ASKPASS: 'false', SSH_ASKPASS_REQUIRE: 'force' } });
+const askRefs = (cwd: string, url: string, opts?: Parameters<typeof git>[3]): ReturnType<DestinationRefs> => {
+  const out = lines(git(cwd, ['ls-remote', '--get-url', '--', url]))[0] === url ? git(cwd, ['ls-remote', '--heads', '--tags', '--', url], undefined, opts) : null;
+  return out && lines(out).map(l => { const [sha, ref] = l.split('\t'); return { sha: sha!, ref: ref ?? '' }; });
+};
+
+/** Which of `shas` are commits this clone holds. */
+export const heldCommits = (cwd: string, shas: readonly string[]): string[] =>
+  shas.length ? lines(git(cwd, ['cat-file', '--batch-check'], shas.join('\n') + '\n')).filter(l => l.split(' ')[1] === 'commit').map(l => l.split(' ')[0]!) : [];
+
 /**
  * The commits the push adds to `url`, newest first. Only what the destination itself reports counts as already there:
  * tracking refs can be stale, or describe the repository `origin` used to be. A destination that can't be read excludes nothing,
  * nor does one that a `url.*.insteadOf` rule would swap for another repository when asked.
  */
-function newCommits(cwd: string, localSha: string, url: string | null, remoteSha: string | null): string[] | null {
-  const asked = url && lines(git(cwd, ['ls-remote', '--get-url', '--', url]))[0] === url;
-  const tips = new Set(asked ? lines(git(cwd, ['ls-remote', '--heads', '--tags', '--', url])).map(l => l.split('\t')[0]!) : []);
+function newCommits(cwd: string, localSha: string, url: string | null, remoteSha: string | null, ask: DestinationRefs): string[] | null {
+  const tips = new Set((url && ask(cwd, url) || []).map(r => r.sha));
   if (remoteSha && !/^0+$/.test(remoteSha)) tips.add(remoteSha);
-  const here = tips.size ? lines(git(cwd, ['cat-file', '--batch-check'], [...tips].join('\n') + '\n')).filter(l => l.split(' ')[1] === 'commit').map(l => `^${l.split(' ')[0]}`) : [];
+  const here = heldCommits(cwd, [...tips]).map(sha => `^${sha}`);
   const out = git(cwd, ['rev-list', '--stdin'], [localSha, ...here].join('\n') + '\n');
   return out && lines(out);
 }
@@ -78,12 +91,12 @@ function rawCommits(cwd: string, commits: string[]): Array<{ commit: string; roo
 
 /**
  * Scans the messages of the commits a push of `localSha` adds to any of `urls`. `remoteSha` is a tip the destination is known
- * to hold. An unreadable or oversized message is an error, never a pass.
+ * to hold; `ask` lets a caller that already asked `urls` pass the answer on. An unreadable or oversized message is an error, never a pass.
  */
-export function scanPushedMessages(cwd: string, push: { localSha: string; urls: string[]; remoteSha?: string | null }): MessageScan | { error: string } {
+export function scanPushedMessages(cwd: string, push: { localSha: string; urls: string[]; remoteSha?: string | null; ask?: DestinationRefs }): MessageScan | { error: string } {
   const commits = new Set<string>();
   for (const url of push.urls.length ? push.urls : [null]) {
-    const added = newCommits(cwd, push.localSha, url, push.remoteSha ?? null);
+    const added = newCommits(cwd, push.localSha, url, push.remoteSha ?? null, push.ask ?? destinationRefs);
     if (!added) return { error: 'git could not list the commits being pushed' };
     for (const c of added) commits.add(c);
   }
