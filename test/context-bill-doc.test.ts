@@ -1,6 +1,6 @@
 /**
  * Deterministic per-skill context-bill Markdown generator,
- * Core-10 pack classification, multi-turn re-read math, and counted-only
+ * core pack classification, multi-turn re-read math, and counted-only
  * measured-delta ledger validation.
  */
 import { describe, expect, it } from "bun:test";
@@ -86,7 +86,7 @@ describe("docs/context-bill.md content & determinism", () => {
     expect(expectedDoc).not.toContain(ROOT);
   });
 
-  it("covers every authored top-level skill from skillCensus with exact Core-10 split and sum parity", () => {
+  it("covers every authored top-level skill from skillCensus with exact core split and sum parity", () => {
     const census = skillCensus(ROOT);
     expect(tableData.rows.map((r) => r.id).sort()).toEqual([...census.authoredSkills].sort());
     expect(tableData.coreSummary.count).toBe(DEFAULT_CORE_SKILLS.length);
@@ -130,7 +130,7 @@ describe("docs/context-bill.md content & determinism", () => {
     expect(readme).toContain("(context-bill.md)");
   });
 
-  it("README.md Core-10 passive frontmatter token counts stay synced with docs/context-bill.md", () => {
+  it("README.md core passive frontmatter token counts stay synced with docs/context-bill.md", () => {
     const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
     const upgradeRow = tableData.rows.find((r) => r.id === "gstack-upgrade" && r.pack === "opt-in");
     expect(upgradeRow).toBeDefined();
@@ -143,7 +143,7 @@ describe("docs/context-bill.md content & determinism", () => {
     const totalSkills = tableData.totalSummary.count;
 
     const match = readme.match(
-      /Core-10 currently loads ~([\d,]+) tokens of passive frontmatter at session start \(~([\d,]+) tokens including `\/gstack-upgrade`, cutting passive overhead by (\d+)% compared with all (\d+) shipped top-level skills/,
+      /core currently loads ~([\d,]+) tokens of passive frontmatter at session start \(~([\d,]+) tokens including `\/gstack-upgrade`, cutting passive overhead by (\d+)% compared with all (\d+) shipped top-level skills/,
     );
     expect(
       match,
@@ -285,12 +285,12 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
     });
   });
 
-  it("loads packs/skill-packs.json in object, nested, or array shapes and falls back to Core-10 when absent", () => {
+  it("loads packs/skill-packs.json in object, nested, or array shapes and falls back to core when absent", () => {
     withTempDir("context-bill-packs-", (tmp) => {
       const fallback = loadSkillPackCatalog(tmp);
-      expect(fallback.source).toBe("built-in Core-10 fallback");
+      expect(fallback.source).toBe("built-in core fallback");
       expect(fallback.coreSkills.has("ship")).toBe(true);
-      expect(fallback.coreSkills.size).toBe(10);
+      expect(fallback.coreSkills.size).toBe(9);
 
       const packsDir = path.join(tmp, "packs");
       fs.mkdirSync(packsDir, { recursive: true });
@@ -447,16 +447,16 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
     expect(normalizeSkillKey("gstack-upgrade")).toBe("gstack-upgrade");
     withTempDir("context-bill-prefixed-", (tmp) => {
       writeSkill(tmp, "gstack-review", "Review body.\n");
-      writeSkill(tmp, "gstack-qa", "QA body.\n");
+      writeSkill(tmp, "gstack-autoplan", "Plan body.\n");
       writeSkill(tmp, "gstack-upgrade", "Upgrade body.\n");
       writeSkill(tmp, "_gstack-command", "Router body.\n", { fmName: "gstack" });
       const { ledger } = loadMeasuredLedger(ROOT);
       const data = buildContextBillTableData(buildBill(tmp), { measured: ledger });
       expect(data.rootRouter?.displayName).toBe("/gstack");
-      expect(data.rows.map((r) => r.id).sort()).toEqual(["gstack-qa", "gstack-review", "gstack-upgrade"]);
+      expect(data.rows.map((r) => r.id).sort()).toEqual(["gstack-autoplan", "gstack-review", "gstack-upgrade"]);
       expect(data.rows.find((r) => r.id === "gstack-review")?.pack).toBe("core");
       expect(data.rows.find((r) => r.id === "gstack-review")?.measured?.status).toBe("counted");
-      expect(data.rows.find((r) => r.id === "gstack-qa")?.pack).toBe("core");
+      expect(data.rows.find((r) => r.id === "gstack-autoplan")?.pack).toBe("core");
       expect(data.rows.find((r) => r.id === "gstack-upgrade")?.pack).toBe("opt-in");
       expect(data.coreSummary.count).toBe(2);
       expect(data.optInSummary.count).toBe(1);

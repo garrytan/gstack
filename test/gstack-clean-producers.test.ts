@@ -45,7 +45,6 @@ const KEPT: Record<string, string> = {
   'base-red.json': '/ship base-red record',
   'review-*': '/ship review loop records',
   'tasks-*': 'gstack-tasks rows files (bin/gstack-tasks)',
-  'qa-reports': 'caller QA report runs from gstack-qa-evidence report-dir (lib/qa-evidence.ts)',
   'e2e-receipts': 'observed E2E receipt runs from bin/gstack-e2e-receipt --repo-tmp (lib/e2e-receipt-cli.ts)',
   'autoplan': 'autoplan phase artifacts (autoplan/SKILL.md.tmpl)',
   'price-gate': 'gstack-eval-plan price receipts',

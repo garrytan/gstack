@@ -15,7 +15,7 @@ The rules are ported from [Nutlope/hallmark](https://github.com/Nutlope/hallmark
 gstack's voice and mapped onto gstack's severity words. The copy tier is
 the content-realism and ship-floor check adapted from Elaya's design skills
 (MIT; see NOTICE.md), each tell at its line. /design-html runs the lint on
-every finalized page and /design-review on each audited page.
+every finalized page.
 
 ## Usage
 
@@ -519,7 +519,7 @@ theme are not read either.
 ## What the lint does not cover
 
 A clean `LINT_SUMMARY` is not the whole design checklist. These checklist and
-catalog items stay with the LLM pass in `/design-review` and are not rules
+catalog items are left to your agent's own eye and are not rules
 here: `!important` in new CSS (the parser drops the flag), an h1 past 6rem
 (`oversized-h1`), tracking below -0.04em (`extreme-negative-tracking`), body
 text under 16px in a static stylesheet (`tiny-text` here is hallmark's 12px

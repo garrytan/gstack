@@ -640,19 +640,6 @@ async function openBrowseTab(bin: string, b: BrowseRunner, log: string[]): Promi
   return tab;
 }
 
-/** The cheapest real launch of gstack's browser, for design-build preflight: open one tab, then close it. Null when it opened, else why it did not. */
-export async function launchBrowse(bin: string): Promise<string | null> {
-  const log: string[] = [];
-  const b = browseRunner(bin, log, DEFAULT_TIMEOUT_MS);
-  try {
-    const tab = await openBrowseTab(bin, b, log);
-    await runProc(bin, ['closetab', String(tab)], 15_000, b.browseEnv);
-    return null;
-  } catch (e) {
-    return (e as Error).message;
-  }
-}
-
 export async function renderWithBrowse(spec: RenderSpec, bin: string | null = resolveBrowseBin()): Promise<RenderResult> {
   const outputs: string[] = [];
   const evals: Record<number, string> = {};

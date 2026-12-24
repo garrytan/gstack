@@ -238,7 +238,7 @@ describe('Plan judgment guidance: speculative TODO cuts & precedent-first resear
     ).toThrow(/missing external research retention in Landscape Check/);
   });
 
-  test('scope guard: plan-eng-review SKILL.md skeleton stays untouched and within Core-10 body budget', () => {
+  test('scope guard: plan-eng-review SKILL.md skeleton stays untouched and within core body budget', () => {
     const engSkill = read('plan-eng-review/SKILL.md');
     expect(Buffer.byteLength(engSkill, 'utf8')).toBeLessThanOrEqual(10_500);
     const engTmpl = read('plan-eng-review/SKILL.md.tmpl');

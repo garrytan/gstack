@@ -73,7 +73,7 @@ if (evalsEnabled && process.env.EVALS_TIER) {
 function installSkills(tmpDir: string) {
   const skillDirs = [
     '', // root gstack SKILL.md
-    'qa', 'qa-only', 'ship', 'review', 'plan-ceo-review', 'plan-eng-review', 'autoplan',
+    'ship', 'review', 'plan-ceo-review', 'plan-eng-review', 'autoplan',
     'plan-design-review', 'design-review', 'design-consultation', 'retro',
     'document-release', 'office-hours', 'browse', 'setup-browser-cookies',
     'gstack-upgrade', 'humanizer',
@@ -337,46 +337,6 @@ export default app;
     }
   }, CAPTURE_MS);
 
-  testIfSelected('journey-qa', async () => {
-    const tmpDir = createRoutingWorkDir('qa');
-    try {
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'waitlist-app', scripts: { dev: 'next dev' } }, null, 2));
-      fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, 'src/index.html'), '<html><body><h1>Waitlist App</h1></body></html>');
-      spawnSync('git', ['add', '.'], { cwd: tmpDir, stdio: 'pipe', timeout: 5000 });
-      spawnSync('git', ['commit', '-m', 'initial'], { cwd: tmpDir, stdio: 'pipe', timeout: 5000 });
-
-      const testName = 'journey-qa';
-      const expectedSkill = 'qa';
-      const alternateSkills = ['qa-only', 'browse'];
-      const result = await runSkillTest({
-        prompt: "I think the app is mostly working now. Can you go through the site and test everything — find any bugs and fix them?",
-        workingDirectory: tmpDir,
-        // Turn/tool cap (2026-08 audit): only the FIRST Skill call is
-        // asserted, so 5 turns of Read/Bash/Glob/Grep was pure spend — the
-        // session ends at the routing decision, roughly halving each
-        // journey's cost.
-        maxTurns: 2,
-        allowedTools: ['Skill', 'Read'],
-        timeout: JUDGE_MS,
-        testName,
-        runId,
-      });
-
-      const skillCalls = result.toolCalls.filter(tc => tc.tool === 'Skill');
-      const actualSkill = skillCalls.length > 0 ? skillCalls[0]?.input?.skill : undefined;
-      const acceptable = [expectedSkill, ...alternateSkills];
-
-      logCost(`journey: ${testName}`, result);
-      recordRouting(testName, result, expectedSkill, actualSkill);
-
-      expect(skillCalls.length, `Expected Skill tool to be called but got 0 calls. Claude may have answered directly without invoking a skill. Tool calls: ${result.toolCalls.map(tc => tc.tool).join(', ')}`).toBeGreaterThan(0);
-      expect(acceptable, `Expected skill ${expectedSkill} but got ${actualSkill}`).toContain(actualSkill);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  }, CAPTURE_MS);
-
   testIfSelected('journey-code-review', async () => {
     const tmpDir = createRoutingWorkDir('code-review');
     try {
@@ -626,62 +586,6 @@ export default app;
       }));
       const routed = results.filter(r => r.actualSkill !== undefined);
       expect(routed.length, `negatives routed: ${routed.map(r => `${r.name}→${r.actualSkill}`).join(', ')}`).toBeLessThanOrEqual(1);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  }, CAPTURE_MS);
-
-  testIfSelected('journey-visual-qa', async () => {
-    const tmpDir = createRoutingWorkDir('visual-qa');
-    try {
-      const run = (cmd: string, args: string[]) =>
-        spawnSync(cmd, args, { cwd: tmpDir, stdio: 'pipe', timeout: 5000 });
-
-      fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, 'src/styles.css'), `
-body { font-family: sans-serif; }
-.header { font-size: 24px; margin: 20px; }
-.card { padding: 16px; margin: 8px; border: 1px solid #ccc; }
-.button { background: #007bff; color: white; padding: 10px 20px; }
-`);
-      fs.writeFileSync(path.join(tmpDir, 'src/index.html'), `
-<html>
-<head><link rel="stylesheet" href="styles.css"></head>
-<body>
-  <div class="header">Waitlist</div>
-  <div class="card">Party of 4 - Smith</div>
-  <div class="card">Party of 2 - Jones</div>
-</body>
-</html>
-`);
-      run('git', ['add', '.']);
-      run('git', ['commit', '-m', 'initial UI']);
-
-      const testName = 'journey-visual-qa';
-      const expectedSkill = 'design-review';
-      const result = await runSkillTest({
-        prompt: "Something looks off on the site. The spacing between sections is inconsistent and the font sizes don't feel right. Can you audit the visual design and fix anything that doesn't look polished?",
-        workingDirectory: tmpDir,
-        // Turn/tool cap (2026-08 audit): only the FIRST Skill call is
-        // asserted, so 5 turns of Read/Bash/Glob/Grep was pure spend — the
-        // session ends at the routing decision, roughly halving each
-        // journey's cost.
-        maxTurns: 2,
-        allowedTools: ['Skill', 'Read'],
-        timeout: JUDGE_MS,
-        testName,
-        runId,
-      });
-
-      const skillCalls = result.toolCalls.filter(tc => tc.tool === 'Skill');
-      const actualSkill = skillCalls.length > 0 ? skillCalls[0]?.input?.skill : undefined;
-
-      logCost(`journey: ${testName}`, result);
-      recordRouting(testName, result, expectedSkill, actualSkill);
-
-      expect(skillCalls.length, `Expected Skill tool to be called but got 0 calls. Claude may have answered directly without invoking a skill. Tool calls: ${result.toolCalls.map(tc => tc.tool).join(', ')}`).toBeGreaterThan(0);
-      const validSkills = ['design-review', 'qa', 'qa-only', 'browse'];
-      expect(validSkills, `Expected one of ${validSkills.join('/')} but got ${actualSkill}`).toContain(actualSkill);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -327,7 +327,6 @@ const GENERATED_WITH_GUIDANCE = [
   'ship/sections/greptile.md',
   // Sweep carriers (v1.79): every remaining synchronous Agent-dispatch site.
   'design-consultation/sections/proposal-and-preview.md',
-  'design-review/sections/outside-voices.md',
   'document-release/sections/release-body.md',
   'office-hours/sections/second-opinion.md',
   'office-hours/sections/design-and-handoff.md',

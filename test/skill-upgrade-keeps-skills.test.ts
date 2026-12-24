@@ -1,5 +1,5 @@
 /**
- * An upgrade never takes skills away. The Core-10 default is for new installs:
+ * An upgrade never takes skills away. The core default is for new installs:
  * an install made before skill packs existed keeps the skills it has, anything
  * setup does remove is named, and someone an earlier upgrade already cut down
  * to the core is told once. Exercised through the real ./setup.
@@ -85,8 +85,8 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-upgrade.sh', () 
       const out = w.setup('--refresh-registered');
       expect(w.skills()).toEqual(had);
       expect(out).toMatch(/kept the \d+ skills you already had/);
-      expect(out).toContain('removed /cso (no longer part of gstack)');
-      expect(w.config('get', 'skill_includes').split(',')).toEqual(expect.arrayContaining(['browse', 'design-review']));
+      expect(out).toContain("removed /cso (no longer part of gstack; what to do instead: gstack's docs/cut-skills.md)");
+      expect(w.config('get', 'skill_includes').split(',')).toEqual(expect.arrayContaining(['browse', 'design-html']));
       expect(readFileSync(mine, 'utf8')).toBe('mine\n');
 
       const again = w.setup('--refresh-registered');
@@ -107,7 +107,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-upgrade.sh', () 
 
       const out = w.setup('--refresh-registered');
       expect(existsSync(w.entry('retro'))).toBe(false);
-      expect(existsSync(w.entry('design-review'))).toBe(true);
+      expect(existsSync(w.entry('design-html'))).toBe(true);
       expect(readFileSync(join(w.entry('browse'), 'SKILL.md'), 'utf8')).toContain('My own browser notes.');
       expect(w.config('get', 'skill_includes').split(',')).not.toContain('browse');
       expect(out).not.toMatch(/removed \//);
@@ -118,16 +118,16 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-upgrade.sh', () 
       const w = world(host);
       w.beforePacks();
       const out = w.setup('--refresh-registered', '--pack', 'design');
-      expect(existsSync(w.entry('design-review'))).toBe(true);
+      expect(existsSync(w.entry('design-html'))).toBe(true);
       expect(existsSync(w.entry('browse'))).toBe(false);
       expect(out).toMatch(/removed .*\/browse/);
       expect(out).toMatch(/removed .*\/retro/);
-      expect(out).not.toMatch(/removed .*\/design-review/);
+      expect(out).not.toMatch(/removed .*\/design-html/);
       expect(out).toContain('--pack full');
 
       w.installedBy('1.106.1.0');
       w.setup('--refresh-registered');
-      expect(existsSync(w.entry('design-review'))).toBe(true);
+      expect(existsSync(w.entry('design-html'))).toBe(true);
       expect(existsSync(w.entry('browse'))).toBe(false);
       expect(w.start()).toBe('');
     }, 120_000);
@@ -138,7 +138,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-upgrade.sh', () 
     w.beforePacks();
     rmSync(w.entry('retro'), { recursive: true });
     w.setup('--refresh-registered', '--add-include', 'retro');
-    expect(w.skills()).toEqual(expect.arrayContaining(['retro', 'browse', 'design-review']));
+    expect(w.skills()).toEqual(expect.arrayContaining(['retro', 'browse', 'design-html']));
   }, 120_000);
 
   test('/ship, whose command changed in place, is named with its new name', () => {
@@ -193,7 +193,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-upgrade.sh', () 
         put(join(ledgers, n), readFileSync(join(ledgers, n), 'utf8').replace(/^meta\tversion\t.*$/m, 'meta\tversion\t1.106.1.0'));
       }
       const had = skills();
-      expect(had).toContain('design-review');
+      expect(had).toContain('design-html');
       expect(had).not.toContain('digital-twin');
       setup('--refresh-registered', '--host', harness, '--add-include', 'digital-twin');
       expect(skills()).toEqual([...had, 'digital-twin'].sort());
@@ -249,7 +249,7 @@ describe.skipIf(process.platform === 'win32')('someone an earlier upgrade alread
         expect(r.status, r.stderr).toBe(0);
       };
       git('init', '-q');
-      git('add', '-f', 'VERSION', 'setup', 'design-review', 'browse', 'retro', 'review', 'bin/gstack-relink');
+      git('add', '-f', 'VERSION', 'setup', 'design-html', 'browse', 'retro', 'review', 'bin/gstack-relink');
       git('commit', '-q', '-m', 'before packs');
       git('add', '-f', 'packs', 'spec');
       git('commit', '-q', '-m', 'packs');
@@ -262,7 +262,7 @@ describe.skipIf(process.platform === 'win32')('someone an earlier upgrade alread
 
       expect(w.start({ GSTACK_SESSION_KIND: 'spawned' })).toBe('');
       const told = w.start();
-      expect(told).toContain('An earlier gstack upgrade removed these skills you had: /browse, /design-review.');
+      expect(told).toContain('An earlier gstack upgrade removed these skills you had: /browse, /design-html.');
       expect(told).toContain(`cd ${w.src.replace(w.f.home, '~')} && ./setup --refresh-registered --pack full`);
       expect(told).not.toMatch(/\/retro|\/spec|\/review/);
       expect(w.start()).toBe('');
@@ -276,7 +276,7 @@ describe.skipIf(process.platform === 'win32')('someone an earlier upgrade alread
     lostSkills(w, '2026-11-01T00:00:00Z');
     w.setup('--refresh-registered');
     const told = w.start();
-    expect(told).toContain('such as the design skills (/design-review) and the browser skills (/browse)');
+    expect(told).toContain('such as the design skills (/design-html) and the browser skills (/browse)');
     expect(told).toContain('./setup --refresh-registered --pack full');
     expect(w.start()).toBe('');
   }, 120_000);

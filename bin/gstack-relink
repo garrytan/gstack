@@ -200,7 +200,7 @@ OFF="$DISABLED"
 [ -z "${GSTACK_UNREGISTERED_SKILLS:-}" ] || OFF="$(gstack_disabled_normalize "$GSTACK_UNREGISTERED_SKILLS $DISABLED")"
 DISABLED_COUNT=0
 
-# Active skill packs (packs/skill-packs.json): default core (10 skills).
+# Active skill packs (packs/skill-packs.json): default core (9 skills).
 # GSTACK_SKILL_PACKS / GSTACK_SKILL_INCLUDES env vars override saved config for one run.
 GSTACK_ENABLED_SKILLS=""
 _PACKS_REG="$INSTALL_DIR/packs/skill-packs.json"
@@ -210,8 +210,8 @@ if [ -f "$SCRIPT_DIR/gstack-skill-packs.sh" ] && [ -f "$_PACKS_REG" ]; then
   _RELINK_PACKS="${GSTACK_SKILL_PACKS:-$("$GSTACK_CONFIG" get skill_packs 2>/dev/null || echo core)}"
   _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$(gstack_packs_known_includes "$_PACKS_REG" "$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)")}"
   gstack_packs_resolve "$_PACKS_REG" "$_RELINK_PACKS" "$_RELINK_INCLUDES" || {
-    echo "gstack-relink: invalid skill_packs/skill_includes; keeping Core-10 default." >&2
-    gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
+    echo "gstack-relink: invalid skill_packs/skill_includes; keeping core default." >&2
+    gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship careful freeze unfreeze "
   }
 fi
 
@@ -380,7 +380,9 @@ _entry_is_ours() {
 FOREIGN_SKIPPED=()
 _report_foreign() {
   # Same wording and bare name as setup's own line, so setup can dedupe when it
-  # forwards relink's output.
+  # forwards relink's output. A name gstack no longer uses blocks nothing, so the
+  # user's own skill there needs no line.
+  [ "${_RETIRED_PASS:-0}" -eq 0 ] || return 0
   echo "  skipped ${1##*/}: existing entry is not gstack-managed (foreign skill with the same name) — left untouched" >&2
   FOREIGN_SKIPPED+=("${1##*/}")
 }
@@ -685,10 +687,15 @@ done
 # never reaches the loop above, so its old gstack-owned entries go here, plain
 # and prefixed. "files": a stale render of the retired skill must not pass for
 # live source and let a marked directory be deleted with the user's files in it.
+_RETIRED_PASS=1
 for skill in ${GSTACK_RETIRED_SKILLS:-}; do
-  _cleanup_skill_entry "$SKILLS_DIR/$skill" "$skill" files
-  _cleanup_skill_entry "$SKILLS_DIR/gstack-$skill" "$skill" files
+  for name in "$skill" "gstack-$skill"; do
+    { [ -e "$SKILLS_DIR/$name" ] || [ -L "$SKILLS_DIR/$name" ]; } || continue
+    _cleanup_skill_entry "$SKILLS_DIR/$name" "$skill" files
+    { [ -e "$SKILLS_DIR/$name/SKILL.md" ] || [ -L "$SKILLS_DIR/$name/SKILL.md" ]; } || echo "  removed /$name: gstack no longer has it (what to do instead: docs/cut-skills.md)"
+  done
 done
+_RETIRED_PASS=0
 
 # Patch SKILL.md name: fields to match prefix setting. When a gbrain render
 # is active the loop above links SKILL.md from RENDER_DIR — the file the host

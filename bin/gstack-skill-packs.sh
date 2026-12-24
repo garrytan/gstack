@@ -110,7 +110,7 @@ EOF
 #   GSTACK_ENABLED_SKILLS    space-padded canonical dirs (" office-hours ... ")
 #   GSTACK_ALL_PACK_SKILLS   space-padded canonical dirs of all 62 skills
 #   GSTACK_ENABLED_COUNT     integer count of enabled skills
-#   GSTACK_PACKS_IS_CORE_ONLY 1 if default Core-10 only, else 0
+#   GSTACK_PACKS_IS_CORE_ONLY 1 if default core only, else 0
 #   GSTACK_PACKS_IS_FULL     1 if full pack (all skills), else 0
 gstack_packs_resolve() {
   local file="$1" packs_csv="$2" includes_csv="$3"

@@ -2,10 +2,10 @@
 
 Overview of all 63 gstack skills — install packs, tiers, and evidence status — plus deep-dive guides for 47 skills below (4 sub-skills are covered inside `#qa` and `#browse`, and the remaining 12 link directly to their `SKILL.md` reference).
 
-## Default install (Core-10) and opt-in packs
+## Default install (core) and opt-in packs
 
-Running `./setup` installs the **Core-10** workflow pack plus the always-enabled `/gstack-upgrade` updater by default so your agent's skill catalog stays fast and focused:
-`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
+Running `./setup` installs the **core** workflow pack plus the always-enabled `/gstack-upgrade` updater by default so your agent's skill catalog stays fast and focused:
+`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
 
 The remaining 52 specialized skills stay in the repository and are grouped into opt-in packs in [`packs/skill-packs.json`](../packs/skill-packs.json) (with a machine-readable catalog at [`packs/opt-in-manifest.json`](../packs/opt-in-manifest.json)):
 
@@ -22,10 +22,10 @@ The README shows only the Core and Sprint tiers. Removed skills, such as `/inves
 
 | Tier | What it covers | Skills |
 |------|----------------|--------|
-| **Core** | Start here; enough to know if gstack is for you | `/office-hours`, `/review`, `/qa`, `/gstack-ship` |
+| **Core** | Start here; enough to know if gstack is for you | `/office-hours`, `/review`, `/gstack-ship` |
 | **Sprint** | The rest of a plan-build-ship sprint | `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review`, `/build-check`, `/careful`, `/land-and-deploy`, `/retro` |
-| **Review, test and safety** | Deeper reviews, second opinions, guards and post-ship checks | `/plan-devex-review`, `/devex-review`, `/qa-only`, `/digital-twin`, `/codex`, `/claude-code`, `/guard`, `/freeze`, `/unfreeze`, `/canary`, `/benchmark`, `/setup-deploy`, `/document-release`, `/spec` |
-| **Design** | Design systems, mockups, HTML, taste specimens and motion | `/design-consultation`, `/design-shotgun`, `/design-taste`, `/design-html`, `/design-review`, `/design-motion` |
+| **Review, test and safety** | Deeper reviews, second opinions, guards and post-ship checks | `/plan-devex-review`, `/devex-review`, `/digital-twin`, `/codex`, `/claude-code`, `/guard`, `/freeze`, `/unfreeze`, `/canary`, `/benchmark`, `/setup-deploy`, `/document-release`, `/spec` |
+| **Design** | Design systems, mockups, HTML, taste specimens and motion | `/design-consultation`, `/design-shotgun`, `/design-taste`, `/design-html`, `/design-motion` |
 | **Browser** | The browser every other browser skill stands on | `/browse`, `/open-gstack-browser`, `/setup-browser-cookies`, `/scrape`, `/skillify`, `/pair-agent` |
 | **iOS** | QA and fixes on a real iPhone or iPad | `/ios-qa`, `/ios-fix`, `/ios-design-review`, `/ios-clean`, `/ios-sync` |
 | **Docs and memory** | Documents, diagrams, saved context and GBrain | `/document-generate`, `/make-pdf`, `/diagram`, `/learn`, `/context-save`, `/context-restore`, `/setup-gbrain`, `/sync-gbrain` |
@@ -36,7 +36,7 @@ The README shows only the Core and Sprint tiers. Removed skills, such as `/inves
 
 | Building for... | Plan stage (before code) | Live audit (after shipping) |
 |-----------------|--------------------------|----------------------------|
-| **End users** (UI, web app, mobile) | `/plan-design-review` | `/design-review` |
+| **End users** (UI, web app, mobile) | `/plan-design-review` | ask your agent ([how](cut-skills.md#what-to-do-instead)) |
 | **Developers** (API, CLI, SDK, docs) | `/plan-devex-review` | `/devex-review` |
 | **Architecture** (data flow, perf, tests) | `/plan-eng-review` | `/review` |
 | **All of the above** | `/autoplan --full` (runs CEO → design → DX → eng, auto-detects which apply; eng always last) | — |
@@ -55,13 +55,10 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
 | [`/review`](#review) | helps | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Fixes what it proves. One reader, plus a red team and a second model when a revert won't undo the harm or you ask. |
 | [`/build-check`](#build-check) | untested | **Build Loop** | Run the repo's checks and the tests `/gstack-ship`'s pre-gate would pick for your change, fix, repeat until green, then hand off to `/gstack-ship`. Never green on an unmapped change. |
-| [`/design-review`](#design-review) | untested | **Designer Who Codes** | Live-site visual audit + fix loop. 80-item audit, then fixes what it finds. Atomic commits, before/after screenshots. |
 | [`/design-shotgun`](#design-shotgun) | untested | **Design Explorer** | Generate multiple AI design variants, open a comparison board in your browser, and iterate until you approve a direction. Taste memory biases toward your preferences. |
 | [`/design-taste`](../design-taste/SKILL.md) | untested | **Taste Extractor** | Measure a reference URL or screenshot into an interactive specimen canvas (`taste-canvas.js`), verify palette/font/token fidelity with `gstack-design-measure.ts check`, and optionally emit `DESIGN.md`. |
 | [`/design-html`](#design-html) | untested | **Design Engineer** | Generates production-quality Pretext-native HTML. Works with approved mockups, CEO plans, design reviews, or from scratch. Text reflows on resize, heights adjust to content. Smart API routing per design type. Framework detection for React/Svelte/Vue. Previews render through your Aside browser. |
 | [`/design-motion`](#design-motion) | untested | **Motion Designer** | Turns an approved design into a showcase loop: rebuilds the exact frame, loads it from empty, one story per visual, then an MP4 for X, a website GIF and an 800×500 GIF after seam, rest and overflow checks. |
-| [`/qa`](#qa) | untested | **QA Lead** | Explore browser and functional behavior (APIs, CLIs, jobs, workers, webhooks), reproduce defects, prove regressions fail before repair, then fix and re-verify. |
-| [`/qa-only`](#qa) | untested | **QA Reporter** | Explore the same surfaces and propose regression cases with evidence, without changing product code or tests. |
 | [`/scrape`](#browse) | untested | **Browser Data Extractor** | Pull structured data off a web page — tables, lists, prices — in your Aside browser with the page's real logged-in state. Same driver contract as `/browse`. On the fallback browser, a codified browser-skill answers a repeat intent in ~200ms. |
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
 | [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Sync main, run tests, explore changed behavior within a bound, audit coverage and docs before final verification, then push and open or update a PR. Bootstraps test frameworks when appropriate. |
@@ -318,7 +315,7 @@ Plan-file reviews use the commit comparison and an optional plan-hash comparison
 
 ### Plan-to-QA flow
 
-When `/plan-eng-review` finishes the test review section, it writes a test plan artifact to `~/.gstack/projects/`. When you later run `/qa` on the same branch, it picks up that branch's test plan automatically (plans from other branches or older unlabelled plans are only offered as labelled fallbacks) — your engineering review feeds directly into QA testing with no manual copy-paste.
+When `/plan-eng-review` finishes the test review section, it writes a test plan artifact to `~/.gstack/projects/`. `bin/gstack-test-plan-find <slug> <branch>` prints it, so you can hand it to the agent that tests the branch (plans from other branches or older unlabelled plans are only offered as labelled fallbacks).
 
 ---
 
@@ -363,11 +360,11 @@ Claude: Initial Design Rating: 4/10
         → Rewrote UI descriptions with specific, intentional alternatives
 
         Overall: 4/10 → 8/10 after fixes
-        "Plan is design-complete. Run /design-review after
-         implementation for visual QA."
+        "Plan is design-complete. After implementation, open
+         each page at desktop and phone width and fix what looks wrong."
 ```
 
-When you re-run it, sections already at 8+ get a quick pass. Sections below 8 get full treatment. For live-site visual audits post-implementation, use `/design-review`.
+When you re-run it, sections already at 8+ get a quick pass. Sections below 8 get full treatment. After implementation, ask your agent to open the live page and fix what looks wrong.
 
 ---
 
@@ -387,7 +384,7 @@ If you want, the agent will research what's already out there in your space — 
 
 After you agree on the system, it generates an interactive HTML preview page — not just swatches and font samples, but realistic product pages. If you are building a dashboard, you see a dashboard with a sidebar, data tables, and stat cards. If you are building a marketing site, you see a hero section with real copy and a CTA. Everything rendered in your design system, with your product name, in light and dark mode. You see what your product could feel like before a single line of production code is written.
 
-Then it writes `DESIGN.md` to your repo root — your project's design source of truth — and updates `CLAUDE.md` so every future Claude Code session respects the system. From that point on, `/design-review` can audit against it, and any agent working on your frontend knows the rules.
+Then it writes `DESIGN.md` to your repo root — your project's design source of truth — and updates `CLAUDE.md` so every future Claude Code session respects the system. From that point on, any agent working on your frontend knows the rules.
 
 The file is written in the open DESIGN.md format ([google-labs-code/design.md](https://github.com/google-labs-code/design.md)): every token in YAML front matter (`colors`, `typography`, `rounded`, `spacing`, `components`), the rationale in the spec's canonical sections, so impeccable, Google Stitch, and anything else that reads the format share one file. If you already have a legacy gstack `DESIGN.md`, the skill offers a conversion once (a backup is kept) and records your answer in the file so it never asks again. A `PRODUCT.md` in the repo root prefills the product questions instead of re-asking them.
 
@@ -455,52 +452,6 @@ Claude: Wrote DESIGN.md (typography, color, spacing, layout, motion).
         Updated CLAUDE.md with design system guidelines.
         All future sessions will respect these choices.
 ```
-
----
-
-## `/design-review`
-
-This is my **designer who codes mode**.
-
-`/plan-design-review` reviews your plan before implementation. `/design-review` audits and fixes the live site after.
-
-It runs an 80-item visual audit on your live site — in your Aside browser, so it sees exactly what a logged-in you sees — then enters a fix loop: for each design finding, it locates the source file, makes the minimal CSS/styling change, commits with `style(design): FINDING-NNN`, re-navigates to verify, and takes before/after screenshots. One commit per fix, fully bisectable.
-
-**`--build` (opt-in, for UI you are building).** `/design-review --build <preview url>` skips the clean-tree check and never commits: it lists the states your change can show, serves them on a loopback preview with canned API answers ([preview recipe](howto-preview-a-frontend.md)), lints each one with `gstack-design-lint --scope app` at 1440 and 375, screenshots them, fixes what fails until a round is clean or a fix changes nothing, then runs one read-only final pass. `gstack-design-build` turns that evidence into one `DESIGN_BUILD:` line (clean, waived, open, incomplete or unrendered); a skipped render, a state it could not reach or an API call the preview could not answer is never clean.
-
-It keeps fixing until nothing fixable is left or a fix changes nothing. After two reverts, or a revert and an edit to an unrelated file, it stops and asks.
-
-**Design detector.** When you have [impeccable](https://impeccable.style) installed, its engine runs first: on a URL the page's rendered DOM is dumped (linked styles inlined) and scanned; on a feature branch with no URL the changed frontend files are scanned (Dart, Swift, Interface Builder, string-catalog and asset-catalog files excepted: they count as frontend scope, but the engine reads web sources). Every mechanical finding arrives as a `FINDING-NNN` tagged with its rule id (`[nested-cards]`, `[low-contrast]`), and the report closes with `Detector: N → M`. gstack never runs impeccable's installer; when no engine is present it offers, once, to download the engine binary (checksum-pinned, logged in the egress ledger) and remembers the answer; without it the audit is unchanged. `gstack-config set design_detector off` disables the pre-pass.
-
-### Example
-
-```
-You:   /design-review https://myapp.com
-
-Claude: [Runs full 80-item visual audit on the live site]
-        Design Score: C  |  AI Slop Score: D
-        12 findings (4 high, 5 medium, 3 polish)
-
-        Fixing 9 design issues...
-
-        style(design): FINDING-001 — replace 3-column icon grid with asymmetric layout
-        style(design): FINDING-002 — add heading scale 48/32/24/18/16
-        style(design): FINDING-003 — remove gradient hero, use bold typography
-        style(design): FINDING-004 — add second font for headings
-        style(design): FINDING-005 — vary border-radius by element role
-        style(design): FINDING-006 — left-align body text, reserve center for headings
-        style(design): FINDING-007 — add hover/focus states to all interactive elements
-        style(design): FINDING-008 — add prefers-reduced-motion media query
-        style(design): FINDING-009 — set max content width to 680px for body text
-
-        Final audit:
-        Design Score: C → B+  |  AI Slop Score: D → A
-        9 fixes applied (8 verified, 1 best-effort). 3 deferred.
-
-        [Report with before/after screenshots saved to ~/.gstack/projects/<slug>/designs/design-audit-<date>/]
-```
-
-Nine commits, each touching one concern. The AI Slop score went from D to A because the three most recognizable patterns (gradient hero, 3-column grid, uniform radius) are gone.
 
 ---
 
@@ -713,7 +664,7 @@ I want the model imagining the production incident before it happens.
 
 `/investigate` was cut on 2026-11-07 after a preregistered eval found no gain. On 18 real bug-fix tasks that plain Opus 5.5 solves about half the time, 20 trials each, Opus told to use /investigate passed 50.0% of trials against 47.2% with no skill: +2.8 points (95% CI -5.8 to +11.4), below the 10-point lift the run could detect. A passing fix cost about 43% more with the skill. The evidence is published in [gstack-evals (c90ab277)](https://github.com/garrytan/gstack-evals/blob/c90ab277/wiki/board/2026-11-07-geva-380-r3c-results.md). It is listed with /cso in [Skills we deleted because a plain prompt beat them](cut-skills.md).
 
-The skill no longer installs, and `./setup` removes an existing gstack-owned `investigate` / `gstack-investigate` entry on every host, along with the opt-in /investigate gate's hooks. For a bug, just ask the model to fix it. gstack's router also stopped giving bug reports a fix-it-test-first rule on 2026-11-17, because a test on 26 hard real bugs found no clear gain from it: +3.8 points, with a 95% interval of -11.5 to +19.2. The CLAUDE.md routing block's bugs line now says only to check the cause once, then fix it; it dropped its failing-test-first step after gstack-evals#426. `/build-check` runs the repo's checks while you build, and `/qa` tests a running site, API or CLI and fixes what it finds.
+The skill no longer installs, and `./setup` removes an existing gstack-owned `investigate` / `gstack-investigate` entry on every host, along with the opt-in /investigate gate's hooks. For a bug, just ask the model to fix it. gstack's router also stopped giving bug reports a fix-it-test-first rule on 2026-11-17, because a test on 26 hard real bugs found no clear gain from it: +3.8 points, with a 95% interval of -11.5 to +19.2. The CLAUDE.md routing block's bugs line now says only to check the cause once, then fix it; it dropped its failing-test-first step after gstack-evals#426. `/build-check` runs the repo's checks while you build.
 
 ---
 
@@ -726,56 +677,6 @@ It asks once before running any repo command (`gstack-checks trust`) and asks ag
 `/build-check` was called `/verify` until this release. Claude Code ships its own `/verify` skill, which checks a change end to end by running your app, and an installed skill with the same name hid it. Since Claude Code 2.1.286 the name alone also made Claude Code run gstack's skill right before every commit (#4593). Upgrading removes gstack's old `verify` and `gstack-verify` entries on every host, but never a `verify` skill of your own, so `/verify` opens Claude Code's built-in again and the before-every-commit instruction goes away.
 
 `/build-check quick` (or `pre-commit`) runs a quick check-only pass instead of the loop: one `gstack-checks quick` call that runs the same checks and selected tests, edits nothing, adds no tests, asks nothing and skips gstack's startup steps, then ends with one line, `VERIFY PASS`, `VERIFY FAIL` or `VERIFY skipped: <reason>`. A check that runs out of time is a `FAIL` (`<check> TIMEOUT`). The checks share one `--timeout` budget, and the test stage starts with what is left. A skip (no pregate context, commands you haven't trusted yet, or nothing declared) lets the commit go ahead; when `origin/<base>` is unavailable on an offline or no-remote repository with commits, `gstack-checks quick` uses the local-manifest fallback above (`READY_LOCAL` in `status`, while `gstack-pregate` stays fail-closed). A `FAIL` makes the model stop and ask you before committing. Nothing starts this pass before a commit on its own any more, so the old `verify_before_commit` setting is retired: it does nothing, and a config file that still sets it keeps working. A `disabled_skills` entry of `verify` (or `gstack-verify`) is read as `build-check`, so a skill you turned off under its old name stays off after you upgrade.
-
----
-
-## `/qa`
-
-This is my **QA lead mode**.
-
-It uses your app the way a person would, reports the bugs it saw happen, then fixes them.
-
-The most common use: you're on a feature branch, you just finished coding, and you want to know what broke. Say `/qa`. It works out what to test from your request, the repository and the branch's diff, so you don't need a URL or a test plan. For a web app it opens the pages in Aside, or in gstack's own browser. For an API, CLI, background job, worker or webhook it uses the documented commands on isolated local data and starts no browser.
-
-What you can ask for:
-
-- **Nothing in particular:** it tests the whole app, or on a branch, what the branch changed and what depends on it. If your working tree has uncommitted changes, it first asks whether to commit them, stash them or stop.
-- **`--quick`:** main flows only, about 3 minutes, and it fixes only critical and high findings.
-- **`--exhaustive`:** also fixes cosmetic findings.
-- **`--regression <previous-report>`:** repeats each finding in that report first, then tests as usual.
-- **"Don't fix anything", or `/qa-only`:** the report and nothing else.
-
-How it tests a web app:
-
-1. It reads the code to learn what each page and button should do, and where a bug might be.
-2. It writes a few long browser scripts that try every page, every control, every action that saves, empty and extreme values, slow and failed requests, double clicks and a second tab.
-3. It reports only what it saw happen in the running app. Something that only looks wrong in the code is never a finding.
-
-Each run writes one report in `.gstack/qa-reports/` and never overwrites an earlier one. The report says what broke and how to repeat it, what worked, what it didn't test, what it simulated and which test data it left behind.
-
-Without a browser, `/qa` keeps a written trail instead: each command's output is saved, with an `exploration-NNN.json` note saying why the next one was chosen. [QA without a webpage](qa-without-a-webpage.md) shows it.
-
-### Automatic regression tests
-
-For each bug it fixes, `/qa` first writes a test that fails because of the bug, using your project's own test setup. Then it makes the smallest fix, checks that the test, the original steps and a nearby normal flow all work, and commits the fix with its test. A CSS-only fix can rely on the browser check instead. If a web app has no test framework, it asks before installing one. `/qa-only` can suggest a test but never writes one.
-
-### Example
-
-```
-You:   /qa https://staging.myapp.com
-
-Claude: I tested every page and found 3 bugs: 1 critical, 1 high and 1 medium.
-
-        1. CRITICAL: Checkout submits with an empty address.
-        2. HIGH: After you rename a customer, the invoice list shows
-           the old name until you reload.
-        3. MEDIUM: On a phone, the menu stays open after you pick an item.
-
-        Not tested: real card payments.
-        Full report: .gstack/qa-reports/qa-report-staging-2026-12-23.md
-```
-
-**Testing authenticated pages:** with Aside, nothing to set up. Aside is your browser, so `/qa` already has your sessions; if it hits a sign-in wall, sign in inside Aside and tell it you're done — it re-runs the step. It never types a password for you. On the fallback browser, run `/setup-browser-cookies` first to import your real sessions, or log in once in headed mode.
 
 ---
 
@@ -797,7 +698,7 @@ If your project doesn't have a test framework, `/gstack-ship` sets one up — de
 
 Every `/gstack-ship` run builds a code path map from your diff, searches for corresponding tests, and produces an ASCII coverage diagram with quality stars. Gaps get tests auto-generated. Your PR body shows the coverage: `Tests: 42 → 47 (+5 new)`. An unattended `/gstack-ship` ([ship/DRIVER.md](../ship/DRIVER.md)) skips this coverage reader, and with no plan it also skips the plan-completion audit.
 
-With a plan, `/gstack-ship` also runs the checks the plan names. It doesn't explore the product: that is `/qa`'s job.
+With a plan, `/gstack-ship` also runs the checks the plan names. It doesn't explore the product: ask your agent to test the app for that.
 
 ### Review gate
 
@@ -991,7 +892,7 @@ Opt-in (`dev-tools` pack; add without overwriting saved packs via `./setup --add
 
 ## `/test-audit`
 
-Find existing tests that cost more than they protect. `/review`, `/gstack-ship`, `/qa` and
+Find existing tests that cost more than they protect. `/review`, `/gstack-ship` and
 `/plan-eng-review` apply the same [test value bar](test-value-bar.md) to tests in a
 diff; `/test-audit` sweeps the tests that already exist.
 
@@ -1237,7 +1138,7 @@ This is my **QA engineer mode**.
 
 `/browse` is the skill that closes the loop. Before it, the agent could think and code but was still half blind. It had to guess about UI state, auth flows, redirects, console errors, empty states, and broken layouts. Now it can just go look.
 
-It drives the [Aside](https://aside.com) AI browser — your real browser, with your real logged-in sessions — through `aside repl` scripts: Playwright-style JavaScript that opens a tab, does the work, prints its evidence as labelled lines, and closes the tab. One flow per script, no state carried between calls, nothing to import. Every other browser skill (`/qa`, `/qa-only`, `/design-review`, `/canary`, `/benchmark`, `/scrape`) is built on the same contract. `/scrape` is the data-extraction flavor: point it at a page and it hands back the table, list, or prices as structured data.
+It drives the [Aside](https://aside.com) AI browser — your real browser, with your real logged-in sessions — through `aside repl` scripts: Playwright-style JavaScript that opens a tab, does the work, prints its evidence as labelled lines, and closes the tab. One flow per script, no state carried between calls, nothing to import. Every other browser skill (`/canary`, `/benchmark`, `/scrape`) is built on the same contract. `/scrape` is the data-extraction flavor: point it at a page and it hands back the table, list, or prices as structured data.
 
 ### Example
 
@@ -1303,7 +1204,7 @@ The browser preserves all state across the handoff, and after `resume` the agent
 
 ## `/setup-browser-cookies`
 
-This is my **session manager mode** — for the fallback browser. With Aside open, `/qa` and `/browse` already run in your real sessions and this skill has nothing to do.
+This is my **session manager mode** — for the fallback browser. With Aside open, `/browse` already runs in your real sessions and this skill has nothing to do.
 
 For authenticated testing on gstack's own browser, `/setup-browser-cookies` copies selected cookies from your daily browser. Sites may also need storage or a fresh login, so copying cookies is not proof that the session works.
 
@@ -1532,7 +1433,7 @@ Outside-review routing follows the harness, independently of the configured mode
 
 ## Proactive skill suggestions
 
-gstack can invoke a skill for you when your request matches one. By default (`proactive: core`) only `/office-hours`, `/review`, `/qa` and `/gstack-ship` auto-invoke; `all` frees every skill and `off` suggests nothing. See [docs/proactive.md](proactive.md).
+gstack can invoke a skill for you when your request matches one. By default (`proactive: core`) only `/office-hours`, `/review` and `/gstack-ship` auto-invoke; `all` frees every skill and `off` suggests nothing. See [docs/proactive.md](proactive.md).
 
 ## Safety & Guardrails
 
@@ -1616,7 +1517,7 @@ Claude: Current version: 0.7.4
         What's new:
         - Browser skills now drive your Aside browser
         - /codex multi-AI second opinion
-        - /qa always uses browser now
+        - /review reads callers now
         - Safety skills: /careful, /freeze, /guard
         - Proactive skill suggestions
 
@@ -1742,7 +1643,7 @@ Default minted tokens get `interact`. Higher tiers require explicit owner mint.
 
 Iron Law: no fix without a reproducing snapshot. The agent captures pre-bug state via `GET /state/snapshot`, writes the fix, rebuilds, redeploys, restores the snapshot, and verifies the bug is gone. The snapshot becomes a regression test fixture so the bug can't recur silently.
 
-Mirrors `/qa`'s find-bug → fix → re-verify loop for iOS.
+Finds a bug, fixes it and re-verifies it on iOS.
 
 ---
 

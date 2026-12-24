@@ -98,7 +98,7 @@ describe('every printable sentinel is mentioned somewhere the agent reads', () =
     const missing = Object.values(SENTINEL).filter(v => !selfDescribing.has(v) && !corpus.includes(v));
     expect(missing).toEqual([]);
     // self-describing ones are still contract-owned and still printed by the bin
-    for (const v of SELF_DESCRIBING_SENTINELS) expect(Object.values(SENTINEL)).toContain(v);
+    for (const v of SELF_DESCRIBING_SENTINELS) expect(Object.values<string>(SENTINEL)).toContain(v);
   });
 });
 

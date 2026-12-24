@@ -96,7 +96,7 @@ describe('PR profile paid-runner integration', () => {
   test('unknown dependencies restore full gate while missing prompt coverage fails before execution', () => {
     const fallback = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['SECURITY.md'] });
     expect(fallback.coverage?.mode).toBe('full-fallback');
-    expect(fallback.selection.e2e).toContain('qa-only-no-fix');
+    expect(fallback.selection.e2e).toContain('review-base-branch');
     expect(fallback.selection.e2e).not.toContain('autoplan-journal-drift');
     expect(fallback.coverage?.deferred.some(item => item.id === 'autoplan-journal-drift')).toBe(true);
     expect(() => computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['test/fixtures/context-bill/tree-a/alpha/SKILL.md'] })).toThrow('requires full validation');
@@ -172,9 +172,9 @@ describe('PR profile paid-runner integration', () => {
     const pick = (changedFiles: string[], cases = '') => computePaidCaseSelection({ profile: 'full', env: { EVALS_RERUN_FROM: 'a'.repeat(40), EVALS_CASES: cases }, changedFiles, packageVersionOnly: true }).selection.e2e;
     expect(pick([])).toEqual([]);
     expect(pick(['VERSION', 'CHANGELOG.md', 'package.json'])).toEqual([]);
-    expect(pick([], 'design-review-detector-shim-dom,no-such-case')).toEqual(['design-review-detector-shim-dom']);
-    const testOnly = pick(['test/skill-e2e-ship-hook-refresh.test.ts'], 'design-review-detector-shim-dom');
-    expect(testOnly).toEqual(['design-review-detector-shim-dom', 'ship-managed-hook-refresh']);
+    expect(pick([], 'plan-design-review-no-ui-scope,no-such-case')).toEqual(['plan-design-review-no-ui-scope']);
+    const testOnly = pick(['test/skill-e2e-ship-hook-refresh.test.ts'], 'plan-design-review-no-ui-scope');
+    expect(testOnly).toEqual(['plan-design-review-no-ui-scope', 'ship-managed-hook-refresh']);
     const product = pick(['plan-ceo-review/SKILL.md.tmpl'])!;
     const uses = gate.filter(id => E2E_TOUCHFILES[id]!.some(f => f.startsWith('plan-ceo-review/')));
     expect(uses.length).toBeGreaterThan(PR_PROFILE_CASE_IDS.filter(id => uses.includes(id)).length);
@@ -192,7 +192,7 @@ describe('PR profile paid-runner integration', () => {
     expect(() => parseRunManifest(JSON.stringify({ ...manifest, selection: undefined }))).toThrow('coverage/selection');
     expect(() => parseRunManifest(JSON.stringify({ ...manifest, prCoverage: { ...manifest.prCoverage, missingCoverage: ['missing/SKILL.md'] } }))).toThrow('full validation');
     const broad = structuredClone(manifest);
-    broad.selection!.e2e!.push('qa-only-no-fix'); broad.prCoverage!.e2e.push('qa-only-no-fix');
+    broad.selection!.e2e!.push('review-base-branch'); broad.prCoverage!.e2e.push('review-base-branch');
     expect(() => parseRunManifest(JSON.stringify(broad))).toThrow('broad-only');
     const injected = structuredClone(manifest);
     injected.entries.find(entry => entry.file.includes('skill-e2e-retro'))!.status = 'planned';

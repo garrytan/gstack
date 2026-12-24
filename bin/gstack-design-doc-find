@@ -16,8 +16,8 @@
 #      filename match), disclosed on stderr.
 #   4. Any other valid design doc in $GSTACK_STATE_ROOT/projects/<slug>,
 #      disclosed on stderr ("from branch ...").
-#      Never returns an office-hours decision memo (*-memo-*) or a
-#      /design-review audit summary (*-design-audit-*), unless "design-" follows
+#      Never returns an office-hours decision memo (*-memo-*) or an
+#      old /design-review audit summary (*-design-audit-*), unless "design-" follows
 #      that word because the branch name holds it (#4615).
 #   Repo docs under $TOP/docs/designs/*.md: exact-branch repo docs compete in
 #   tier 1; branch-unscoped repo docs win over a state-root doc when newer;

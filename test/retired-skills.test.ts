@@ -3,7 +3,7 @@
  * each as a disabled skill that config cannot re-enable (GSTACK_RETIRED_SKILLS),
  * so an existing gstack-owned entry is removed on the next setup or upgrade and
  * a user's own same-name skill stays. /investigate is retired (GST-1717), and
- * so is /cso (GST-3920).
+ * so are /cso (GST-3920), /qa, /qa-only and /design-review.
  * /plan-eng-review was retired in GST-1698 and came back in GST-2726: every host
  * registers it again.
  */
@@ -24,7 +24,7 @@ test('setup and gstack-relink retire the same skills as the generator', () => {
   const r = spawnSync('bash', ['-c', '. "$1" && printf %s "$GSTACK_RETIRED_SKILLS"', '_', REGISTRY], { encoding: 'utf8', timeout: 10_000 });
   expect(r.status, r.stderr).toBe(0);
   expect(r.stdout.split(/\s+/).filter(Boolean)).toEqual(RETIRED_SKILLS);
-  expect(RETIRED_SKILLS.join(' ')).toBe('investigate verify cso');
+  expect(RETIRED_SKILLS.join(' ')).toBe('investigate verify cso qa qa-only design-review');
 });
 
 describe('gstack-relink after an upgrade removed /investigate (GST-1717)', () => {
@@ -81,6 +81,41 @@ describe('gstack-relink after an upgrade removed /investigate (GST-1717)', () =>
     const again = relink();
     expect(again.status, again.stderr).toBe(0);
     expect(fs.readFileSync(path.join(skills, 'cso', 'SKILL.md'), 'utf8')).toBe(own);
+  });
+
+  // Value: protects=upgrading past the /qa and /design-review removal takes out every gstack-made entry for them, says so, and keeps a user's own skill, saved plans and design files;
+  //   fails_when=an old link stays and answers "/qa" from a file that is gone, the removal is silent, or a user's skill, saved test plan or design file is deleted;
+  //   why_new=the cso case above checks one name and no message; seam=none; no_claim=external hosts (setup's prune tests below)
+  test("the dangling qa, qa-only and design-review entries are removed and named, a user's own skill and saved plans and designs stay", () => {
+    const plan = path.join(tmp, 'state', 'projects', 'me-app', 'me-main-test-plan-20261201-120000.md');
+    fs.mkdirSync(path.dirname(plan), { recursive: true });
+    fs.writeFileSync(plan, 'plan\n');
+    const design = path.join(tmp, 'state', 'projects', 'me-app', 'designs', 'design-audit-20261201', 'report.md');
+    fs.mkdirSync(path.dirname(design), { recursive: true });
+    fs.writeFileSync(design, 'design\n');
+    for (const name of ['qa', 'qa-only', 'design-review']) {
+      fs.mkdirSync(path.join(skills, name));
+      fs.symlinkSync(path.join(install, name, 'SKILL.md'), path.join(skills, name, 'SKILL.md'));
+      fs.writeFileSync(path.join(skills, name, '.gstack-owned'), `${install}\n`);
+      fs.symlinkSync(path.join(install, name), path.join(skills, `gstack-${name}`));
+    }
+    const r = relink();
+    expect(r.status, r.stderr).toBe(0);
+    for (const name of ['qa', 'qa-only', 'design-review', 'gstack-qa', 'gstack-qa-only', 'gstack-design-review']) {
+      expect(fs.lstatSync(path.join(skills, name), { throwIfNoEntry: false }), name).toBeUndefined();
+      expect(r.stdout, name).toContain(`removed /${name}: gstack no longer has it (what to do instead: docs/cut-skills.md)`);
+    }
+    const own = (name: string) => `---\nname: ${name}\ndescription: mine\n---\nmy own checklist\n`;
+    for (const name of ['qa', 'design-review']) {
+      fs.mkdirSync(path.join(skills, name));
+      fs.writeFileSync(path.join(skills, name, 'SKILL.md'), own(name));
+    }
+    const again = relink();
+    expect(again.status, again.stderr).toBe(0);
+    expect(again.stdout + again.stderr).not.toMatch(/removed \/|skipped (qa|design-review)|foreign entr/); // nothing to say: gstack no longer wants the name
+    for (const name of ['qa', 'design-review']) expect(fs.readFileSync(path.join(skills, name, 'SKILL.md'), 'utf8'), name).toBe(own(name));
+    expect(fs.readFileSync(plan, 'utf8')).toBe('plan\n');
+    expect(fs.readFileSync(design, 'utf8')).toBe('design\n');
   });
 
   test("a user's own investigate skill is left alone", () => {
@@ -236,7 +271,7 @@ describe('setup prunes external-host entries for a retired skill whose source st
   };
 
   const pruneScript = (src: string, gen: string, host: string, retired?: string) => [
-    'set -e', 'log() { echo "$@"; }', `. "${REGISTRY}"`, ...(retired ? [`GSTACK_RETIRED_SKILLS="${retired}"`] : []),
+    'set -e', 'log() { echo "$@"; }', `. "${REGISTRY}"`, `_SKILL_BACKUP_ROOT="${path.join(path.dirname(src), 'backup')}"`, ...(retired ? [`GSTACK_RETIRED_SKILLS="${retired}"`] : []),
     ...['_gstack_link_target_abs', '_gstack_target_is_ours', '_gstack_generated_header', '_backup_skill_md', '_cleanup_weak_dir',
       '_owned_for_windows_refresh', '_skill_source_exists', '_prune_stale_generated'].map(extractFn),
     `_prune_stale_generated "${src}" "${gen}" "${host}"`,
@@ -471,6 +506,31 @@ describe('/cso stays removed (GST-3920)', () => {
     const stillRun = RUNNERS.flatMap(runner => {
       const text = fs.readFileSync(path.join(ROOT, runner), 'utf8');
       return REMOVED_SCRIPTS.filter(f => text.includes(path.basename(f))).map(f => `${runner}: ${f}`);
+    });
+    expect(stillRun).toEqual([]);
+  });
+});
+
+describe('/qa, /qa-only and /design-review stay removed', () => {
+  const REMOVED_FILES = [
+    'bin/gstack-design-build',
+    'bin/gstack-qa-evidence',
+    'design-review/templates/preview-fixtures.mjs',
+    'lib/design-build.ts',
+    'lib/dom-dump-script.ts',
+    'lib/dom-dump.js',
+    'lib/qa-evidence.ts',
+    'scripts/resolvers/qa.ts',
+  ];
+
+  test('their folders and helper files are gone, and no skill, setup step or build script still runs one', () => {
+    expect([...REMOVED_FILES, 'qa', 'qa-only', 'design-review'].filter(f => fs.existsSync(path.join(ROOT, f)))).toEqual([]);
+    const templates = fs.readdirSync(ROOT, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules')
+      .map(d => path.join(d.name, 'SKILL.md.tmpl')).filter(f => fs.existsSync(path.join(ROOT, f)));
+    expect(templates.length).toBeGreaterThan(20);
+    const stillRun = ['package.json', 'setup', 'scripts/build.sh', ...templates].flatMap(runner => {
+      const text = fs.readFileSync(path.join(ROOT, runner), 'utf8');
+      return REMOVED_FILES.filter(f => text.includes(path.basename(f))).map(f => `${runner}: ${f}`);
     });
     expect(stillRun).toEqual([]);
   });

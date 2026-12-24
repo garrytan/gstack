@@ -97,12 +97,6 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: design-motion: untested (never measured)"
     },
-    "design-review": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-9 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: design-review: untested (never measured)"
-    },
     "design-shotgun": {
       "status": "untested",
       "grandfathered": true,
@@ -404,18 +398,6 @@
       "grandfathered": true,
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: plan-tune: untested (never measured)"
-    },
-    "qa": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "none",
-      "seed": "GEVA-2, 2026-11-02: qa: untested (never measured)"
-    },
-    "qa-only": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "none",
-      "seed": "GEVA-2, 2026-11-02: qa-only: untested (never measured)"
     },
     "retro": {
       "status": "untested",

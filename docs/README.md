@@ -10,10 +10,10 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 
 | Page | Type | What it covers |
 |---|---|---|
-| [Tutorial: your first sprint with gstack](tutorial-first-sprint.md) | tutorial | End-to-end walkthrough from `./setup` (Core-10 default) through `/office-hours` → `/review` → `/qa` → `/gstack-ship`. |
+| [Tutorial: your first sprint with gstack](tutorial-first-sprint.md) | tutorial | End-to-end walkthrough from `./setup` (core default) through `/office-hours` → `/review` → `/gstack-ship`. |
 | [Tutorial: generate docs for a feature in 90 seconds](tutorial-document-generate.md) | tutorial | Guided walkthrough of `/document-generate` to produce a four-quadrant doc set and coverage map. |
 | [Why gstack, and how it works](why-gstack.md) | explanation | The story behind gstack, measured results with caveats, and how the skills map onto engineering failure modes. |
-| [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
+| [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/qa`, `/qa-only`, `/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
 | [On the LOC controversy](ON_THE_LOC_CONTROVERSY.md) | explanation | Essay unpacking the lines-of-code debate in AI-assisted engineering and what the numbers actually measure. |
 | [AI research and audits](research/README.md) | explanation | Public multi-agent engineering trace compendiums, factory audits, and empirical LLM harness surveys under `docs/research/`. |
 | [Install details](install.md) | reference | Setup requirements, timing, team mode, hooks registered by `./setup`, agent harness registration, and install help. |
@@ -37,20 +37,18 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Standalone binaries](standalone-binaries.md) | reference | Standalone `gstack-*` CLIs outside slash commands (`gstack-pr-wait`, egress auditor, context bill, model benchmark, ledgers, iOS daemon). |
 | [design-lint](design-lint.md) | reference | Free, deterministic static and rendered design lint (`gstack-design-lint`), CLI flags, tiers, rules, and waivers. |
 | [Build something new (UI loop)](howto-build-something-new.md) | how-to | Five-step UI workflow: explore live variants, add motion, stress-test worst-case data, check motion, and save taste rules. |
-| [Preview a frontend for /design-review --build](howto-preview-a-frontend.md) | how-to | Run a loopback preview with canned API fixtures and record a `gstack-design-build` receipt. |
 | [Diagrams and document formats](howto-diagrams-and-formats.md) | how-to | Embed offline Mermaid and Excalidraw diagrams in `/make-pdf` and `/diagram`, and export to PDF, HTML, or DOCX. |
 | [Document a feature before it ships](howto-document-a-shipped-feature.md) | how-to | Audit doc coverage with `/document-release` and fill Diataxis gaps with `/document-generate` before merging. |
 | [Bring up your first production deploy](howto-bring-up-a-first-deploy.md) | how-to | Walk through a first production deployment when `/setup-deploy` finds nothing deployed yet. |
 | [Test iOS apps with GStack iOS](howto-ios-testing-with-gstack.md) | how-to | Install the Swift debug bridge, connect an iPhone over USB, and run `/ios-qa` and the iOS companion CLIs. |
 | [Land a fix in someone else's repository](howto-land-a-fix-in-someone-elses-repo.md) | how-to | Follow a maintainer's rules, run their CI checks locally, keep diffs small, and respond cleanly to review comments. |
 | [Run a human playtest](howto-run-human-playtests.md) | how-to | Design and run human playtests for games and first-run app screens without order bias. |
-| [QA without a webpage](qa-without-a-webpage.md) | how-to | Run `/qa` and `/qa-only` against CLIs, APIs, background jobs, workers, and webhooks with no browser. |
 | [Headless E2E & local digital twins](digital-twin.md) | how-to | Build contract-checked local API fakes with `/digital-twin`, run `bin/gstack-e2e-receipt` with loopback-only URL guards, and opt into `.gstack/e2e.json`. |
 | [CI & GitHub Actions audit](ci-audit.md) | how-to | Run offline GitHub Actions workflow, runner pricing, concurrency, CI script, and VM default audits with `/ci-audit` and `bin/gstack-ci-audit`. |
 | [Complexity Killer (`/complexity-killer`)](complexity-killer.md) | how-to | Audit CI workflows, hooks, rules, and instructions read-only and rank safe simplifications in four crisp parts with code-enforced safety locks via `/complexity-killer` and `bin/gstack-complexity-killer`. |
 | [Incremental porting & rewrite orchestration](port.md) | how-to | Plan capped migration slices, gate slice PRs, track trunk drift, verify base syncs, and run isolated mutation audits with `/port` and `bin/gstack-port`. |
 | [Merge readiness, dry-run drain preview, and wait times (`/merge-queue`)](merge-queue.md) | how-to | Rank open pull requests by what can land and who can unblock the rest, preview a read-only drain order, and measure handoff-to-landing wait times with `/merge-queue` and `bin/gstack-merge-queue`. |
-| [QA deadlines](reference-qa-deadlines.md) | reference | Command interface, time budgets, and exit behavior for bounded exploratory QA (`gstack-qa-deadline`). |
+| [Command deadlines](reference-qa-deadlines.md) | reference | Command interface, time budgets and exit behavior of `gstack-qa-deadline`. |
 | [Domain skills (fallback browser)](domain-skills.md) | how-to | Save and reuse per-site markdown notes and raw CDP escape hatches in gstack's fallback `$B` browser engine across sessions. |
 | [Remote browser access](REMOTE_BROWSER_ACCESS.md) | how-to | Pair a remote agent with a live GStack Browser session via `/pair-agent`, including connection flow and scopes. |
 | [gstack and OpenClaw integration](OPENCLAW.md) | how-to | Integrate gstack skills and dispatch routing with OpenClaw's ACP runtime. |

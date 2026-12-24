@@ -2,7 +2,7 @@
 
 **gstack: ship agent-written code you can trust.** Review that catches blocking bugs, a guard that catches destructive commands, and a PR that carries its own evidence. gstack tests itself in public against the same model running without it, and deletes the skills that lose.
 
-Inside Claude Code, Codex CLI (`$` mentions), and other coding agents, gstack gives you slash-command roles: `/office-hours` pushes back on your idea, `/review` catches production bugs in your diff, `/qa` tests in a real browser, and `/gstack-ship` runs the review panel, tests, and opens the PR.
+Inside Claude Code, Codex CLI (`$` mentions), and other coding agents, gstack gives you slash-command roles: `/office-hours` pushes back on your idea, `/review` catches production bugs in your diff, and `/gstack-ship` runs the review panel, tests, and opens the PR.
 
 Start on any local diff with `/review`, or run `/gstack-ship` when ready to open a PR. Free and MIT-licensed, built by [Garry Tan](https://x.com/garrytan), President & CEO of [Y Combinator](https://www.ycombinator.com/), for daily use.
 
@@ -15,17 +15,13 @@ Start on any local diff with `/review`, or run `/gstack-ship` when ready to open
 - **Calibrated `/review --army` (a multi-agent specialist mode, since removed) caught blockers on 10 of 30 sealed held-out PRs vs 0 of 30 for two-pass plain Claude Opus 5.5 (Dec 5, 2026).** On 30 fresh sealed gstack PRs (graded deterministically at ≥50% per-PR blocking precision within ±25 lines), calibrated `/review --army` (`#5069` + `#5088`, commit `679b8829215f`, `--no-voice`, 3.67 specialists/PR) hit 33.33% (10/30) vs 0.00% (0/30) for two-pass plain Opus (+33.33 percentage points, 95% range +16.67 to +50.00, p = 0.00199; F1 31.33% vs 0.00%), at $2.95 vs $1.17/PR metered API cost ($1.26/PR settled) and 19.5% lower paired cost than the prior Dec 3 redesign ($2.92 vs $3.63/PR, n = 29). Caveats: this run measured `/review --army` (multi-agent specialist mode) before Dec 9 `#5231` switched standalone `/review` to a lean single-pass inline default (0 default subagents), which has not yet completed a counted 30-PR held-out confirmation on Claude Opus 5.5 or Gemini 4 Neon; automated false blockers rose to 0.63/PR (19 unmatched of 30 emitted; 36.7% micro precision) vs 0.03/PR plain and 0.20/PR for the prior redesign; all 30 PRs were from `garrytan/gstack` (19/30 shared blocker-file overlap with the bundle, though 0 of 4,815 audited tool calls loaded unauthorized files and the 11 zero-overlap PRs scored 36.36%); matching is deterministic severity/path/±25-line rather than human semantic verification; and `--no-voice` did not re-measure second-model execution in standalone `/review`. `/review` has since dropped `--army`, replaced its checklists with one page and runs two reviewers, which has not been measured on this panel. ([Dec 5 results](https://github.com/garrytan/gstack-evals/blob/fe84a7ba84aa23536609fe30ac16c8a4c0ba2889/wiki/board/2026-12-05-review-5088-heldout-confirmation-results/README.md) · [results table](https://github.com/garrytan/gstack-evals#results-at-a-glance))
 - **Prior `/review` baseline (Nov 4, 2026; follow-up pilot Nov 27, 2026):** On 42 known blocking bugs reviewed twice each, the earlier full procedure flagged 22 of 84 chances as blocking (26.2%) vs 3 of 84 (3.6%) for plain Claude Opus 5.5 (+22.6 percentage points, 95% range +11.0 to +33.7). Caveats: 41 of 42 bugs came from gstack-family reviews (home-field bias), 42 of 66 sessions ran specialists only after the Stop hook blocked, cost was 8.9x per session, the judge was checked against another model rather than people, and a Nov 27 pilot found 0 of 20 full-sequence completions and skipped the second-model reviewer before the Dec 1–5 redesign and calibration measured above. ([Nov 4 results](https://github.com/garrytan/gstack-evals/blob/917d212e1b5ea6d55d3c9e1d45220c5e0d3bd6b0/wiki/board/2026-11-04-geva-281-r2-after-pin-results-home-field.md) · [earlier checked results](https://github.com/garrytan/gstack-evals#earlier-independently-checked-results) · [Nov 27 pilot](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-11-27-geva-590-review-models-results/README.md))
 
-*Measurement currency: December 2026 runs re-measured passive Core-10 installs ([Dec 2 Opus 5.5 bug-fix confirmation](https://github.com/garrytan/gstack-evals/blob/072f8f40fcb88a6980d2ec55bc278adc221a39cd/wiki/board/2026-12-02-core10-h124-bugfix-confirmation-results/README.md): 82/120 Core-10 vs 83/120 plain after dropping a losing hook; [Dec 12 GPT-6.3 Astra](https://github.com/garrytan/gstack-evals/blob/7bbc62e58fa9baabd2c2e45e039815c6f22d6e65/wiki/board/2026-12-12-astra63-coding-and-review-results.md): 53/117 vs 51/117 passive coding, active `/review` incomplete with 5.27 vs 1.20 false blockers/PR) and the Dec 5 calibrated `/review --army` confirmation above. Not yet re-measured on counted held-out suites: the Dec 9 lean single-pass inline `/review` default (0 default subagents, no counted 30-PR held-out confirmation on Opus 5.5 or Gemini 4 Neon), standalone `/review` second-model execution (Dec 5 ran `--no-voice`), and current `/gstack-ship` convergence review-round logic (the Nov 23 panel test and Dec 14 `v1.111.1.0` Stage-0 stop predate current `main`).*
+*Measurement currency: December 2026 runs re-measured passive core installs ([Dec 2 Opus 5.5 bug-fix confirmation](https://github.com/garrytan/gstack-evals/blob/072f8f40fcb88a6980d2ec55bc278adc221a39cd/wiki/board/2026-12-02-core10-h124-bugfix-confirmation-results/README.md): 82/120 core vs 83/120 plain after dropping a losing hook; [Dec 12 GPT-6.3 Astra](https://github.com/garrytan/gstack-evals/blob/7bbc62e58fa9baabd2c2e45e039815c6f22d6e65/wiki/board/2026-12-12-astra63-coding-and-review-results.md): 53/117 vs 51/117 passive coding, active `/review` incomplete with 5.27 vs 1.20 false blockers/PR) and the Dec 5 calibrated `/review --army` confirmation above. Not yet re-measured on counted held-out suites: the Dec 9 lean single-pass inline `/review` default (0 default subagents, no counted 30-PR held-out confirmation on Opus 5.5 or Gemini 4 Neon), standalone `/review` second-model execution (Dec 5 ran `--no-voice`), and current `/gstack-ship` convergence review-round logic (the Nov 23 panel test and Dec 14 `v1.111.1.0` Stage-0 stop predate current `main`).*
 
 **We delete what loses.** `/investigate` was removed after a controlled eval found no measurable gain, and `/cso` was removed after a plain "audit this repo for security problems" request named more real security advisories in three tries. See the [cut list](docs/cut-skills.md) for the numbers and alternatives, or browse every eval plan and result in [gstack-evals](https://github.com/garrytan/gstack-evals).
 
 ## How it works
 
-![64-second rendered storyboard built from real /qa, /review, and /gstack-ship run artifacts on a demo billing app.](docs/images/hero-loop.gif)
-
-*64-second rendered storyboard built from real-run artifacts: `/qa` reproduces and fixes a browser bug, `/review` flags a payout race with a second model, and `/gstack-ship` opens a PR with its check record ([storyboard and source](docs/hero/README.md)).*
-
-![The gstack loop: /office-hours writes a design doc, /autoplan writes the plan and asks for your approval, your agent builds, /review flags blocking bugs, /qa reproduces and fixes bugs, and /gstack-ship opens a PR that shows what was checked. In Claude Code, a guard checks shell commands along the way.](docs/images/gstack-loop.svg)
+![The gstack loop: /office-hours writes a design doc, /autoplan writes the plan and asks for your approval, your agent builds, /review flags blocking bugs, your agent tests the app and fixes what breaks, and /gstack-ship opens a PR that shows what was checked. In Claude Code, a guard checks shell commands along the way.](docs/images/gstack-loop.svg)
 
 An illustrative end-to-end session (starting from a new idea; abridged):
 
@@ -40,8 +36,8 @@ You:    /autoplan
 You:    Approve plan. Build it.
 You:    /review
         [AUTO-FIXED] 2 issues. [ASK] Race condition → you approve the fix.
-You:    /qa https://staging.myapp.com
-        [opens a real browser, reproduces a bug, fixes it, adds a test]
+You:    Test https://staging.myapp.com like a user would. Fix the bugs you see.
+        [reproduces a bug, fixes it, adds a test]
 You:    /gstack-ship
         Tests: 42 → 51 (+9 new). PR opened with the tests and review results.
 ```
@@ -97,8 +93,8 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/
 Auto-detects your Capy Drive (`~/.capy/drive/user-*/`; pass `--scope org` for an org Drive or `--drive <path>` explicitly), installs `capy/skill/gstack/` into `<drive>/skills/gstack/` without overwriting an existing `preferences.yaml`, writes an idempotent starter `AGENTS.md` loader (safe ask-before-merge by default; opt in to autonomous merge-on-green with `--merge-on-green`), and runs `install.sh` to verify `gstack: ok` on the current machine. Full factory guide: [capy/README.md](capy/README.md) · [crew/docs/recommended-harness.md](crew/docs/recommended-harness.md).
 
 **What `./setup` changes on your machine:**
-- **Skills linked by default:** links the Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade` into `~/.claude/skills/` and compiles gstack's local tools inside `~/.claude/skills/gstack/`. Add opt-in packs anytime with `~/.claude/skills/gstack/setup --pack <name>` or `--pack full` ([packs](docs/skills.md#default-install-core-10-and-opt-in-packs)).
-- **Light footprint:** Core-10 currently loads ~1,819 tokens of passive frontmatter at session start (~1,893 tokens including `/gstack-upgrade`, cutting passive overhead by 78% compared with all 67 shipped top-level skills; per-skill table, updated at each release, in [docs/context-bill.md](docs/context-bill.md)).
+- **Skills linked by default:** links the core skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade` into `~/.claude/skills/` and compiles gstack's local tools inside `~/.claude/skills/gstack/`. Add opt-in packs anytime with `~/.claude/skills/gstack/setup --pack <name>` or `--pack full` ([packs](docs/skills.md#default-install-core-and-opt-in-packs)).
+- **Light footprint:** core currently loads ~1,705 tokens of passive frontmatter at session start (~1,779 tokens including `/gstack-upgrade`, cutting passive overhead by 79% compared with all 64 shipped top-level skills; per-skill table, updated at each release, in [docs/context-bill.md](docs/context-bill.md)).
 - **Hooks registered by default:** adds two hooks to `~/.claude/settings.json` non-interactively — the destructive-command guard (`PreToolUse` on Bash/PowerShell) and session timeline cleanup (`Stop`, fail-open) — plus an interactive prompt in terminals for `/plan-tune`'s three AskUserQuestion hooks (opt in non-interactively with `--plan-tune-hooks` or skip with `--no-plan-tune-hooks`; `--team` also adds a `SessionStart` auto-update hook). Optional hooks stay off by default unless you opt in: `--skill-contracts` (`Stop`, blocks once when a contract skill stops without its required outputs; `gstack-skill-contract check` also works offline), `--skill-routing` (`UserPromptSubmit`), and `--ceo-review-gate`. Turn off any default hook with `--no-destructive-guard` or `--no-timeline-stop-hook` ([hook reference](docs/skill-routing-and-contracts.md)).
 
 If you install the opt-in `browser` pack (`~/.claude/skills/gstack/setup --add-include browse`, or `~/.claude/skills/gstack/setup --pack browser` to set your active pack list), add the browsing rule to your project's `CLAUDE.md`:
@@ -120,7 +116,6 @@ New installs follow `stable`. Team mode, channels, platform notes and hook detai
 |-------|--------------|
 | `/review` | Start here on an existing diff. Reads your changes for bugs that pass CI and break production, fixes the obvious ones, and asks about the rest. |
 | `/gstack-ship` | Runs tests, the multi-reviewer panel (including a second model when configured), and a docs check, then opens a PR whose body shows what was checked. |
-| `/qa` | Tests your site, API, CLI, job or webhook. Reproduces bugs, fixes the cause, adds a regression test where it can and re-verifies. |
 | `/office-hours` | Start here for a new idea. Pushes back on your framing before you write code and writes a design doc the other skills read. |
 
 Stop there. You'll know if this is for you.
@@ -136,16 +131,16 @@ Turn on the opt-in [PR receipt footer](docs/pr-receipt.md) (`~/.claude/skills/gs
 
 ## The rest of the sprint
 
-`/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, and `/careful` (plus `/freeze` and `/unfreeze`) are installed by default in Core-10. `/plan-design-review`, `/build-check`, `/land-and-deploy`, `/retro`, and `/guard` are **not** installed by default — enable their opt-in packs or add them individually below.
+`/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, and `/careful` (plus `/freeze` and `/unfreeze`) are installed by default in core. `/plan-design-review`, `/build-check`, `/land-and-deploy`, `/retro`, and `/guard` are **not** installed by default — enable their opt-in packs or add them individually below.
 
 | Skill | Pack | What it does |
 |-------|------|--------------|
-| `/autoplan` | Core-10 (default) | Writes one plan and brings it to you in one plain-English approval step. One top model from another family reads it once first; you can ask for more. |
-| `/plan-ceo-review` | Core-10 (default) | Rethinks the problem and finds the better product inside the request. |
-| `/plan-eng-review` | Core-10 (default) | Locks architecture, data flow, edge cases and the test plan before code. |
+| `/autoplan` | core (default) | Writes one plan and brings it to you in one plain-English approval step. One top model from another family reads it once first; you can ask for more. |
+| `/plan-ceo-review` | core (default) | Rethinks the problem and finds the better product inside the request. |
+| `/plan-eng-review` | core (default) | Locks architecture, data flow, edge cases and the test plan before code. |
 | `/plan-design-review` | `design` (opt-in) | Rates each design dimension 0 to 10 and edits the plan to get there. |
 | `/build-check` | `release` (opt-in) | Runs the repo's typecheck, lint, build and the tests your change needs; fixes and reruns until green, or says why it could not verify. |
-| `/careful` | Core-10 (default) | Warns before destructive commands; on by default in Claude Code. `/guard` (`dev-tools`, opt-in) adds an edit lock. |
+| `/careful` | core (default) | Warns before destructive commands; on by default in Claude Code. `/guard` (`dev-tools`, opt-in) adds an edit lock. |
 | `/land-and-deploy` | `release` (opt-in) | Merges the PR, waits for CI and the deploy, and checks production health. |
 | `/retro` | `ops` (opt-in) | Weekly retro covering what shipped, streaks, test health and the [weekly digest](docs/weekly/). |
 

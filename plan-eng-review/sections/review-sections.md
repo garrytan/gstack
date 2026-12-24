@@ -938,7 +938,7 @@ Then write the Test Plan Artifact below, even while some choices are still unans
 
 #### Test Plan Artifact
 
-After the Test review decision gate, record the approved test requirements in an artifact for `/qa` and `/qa-only`. Write it even when choices are still pending; list any unresolved choices separately as pending, not required implementation. Update this artifact if later approved decisions change the tests. Use the Review record and write policy above.
+After the Test review decision gate, record the approved test requirements in an artifact for whoever tests the change (`gstack-test-plan-find` prints it). Write it even when choices are still pending; list any unresolved choices separately as pending, not required implementation. Update this artifact if later approved decisions change the tests. Use the Review record and write policy above.
 
 ```bash
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
@@ -984,7 +984,7 @@ Repo: {owner/repo}
 
 Give each Edge Case and Critical Path entry its value card line. `/test-audit` reads `## Tests to Retire` from the newest artifact for the branch as seed candidates.
 
-This file is consumed by `/qa` and `/qa-only` as primary test input. Include only the information that helps a QA tester know **what to test and where** — not implementation details.
+Include only the information that helps a tester know **what to test and where** — not implementation details.
 
 After **Add missing tests to the plan** resolves test/eval decisions and the Test Plan Artifact is saved or presented, report the Test review findings and their dispositions and continue to Performance review.
 
@@ -1599,7 +1599,7 @@ explicitly, never as CLEAR. Display a fresh `clean` result as CLEAR and
 **Filter by installed availability first.** Check your available-skills list
 before recommending or offering any next skill — never offer to run a skill that
 is not installed (for example, `/plan-design-review` is in the opt-in `design`
-pack and is absent on a default Core-10 install). When UI scope is present and
+pack and is absent on a default core install). When UI scope is present and
 `/plan-design-review` is not installed, omit it from the options and note how to
 add it without replacing saved packs:
 `./setup --add-include plan-design-review`.

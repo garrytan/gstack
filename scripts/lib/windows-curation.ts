@@ -104,14 +104,6 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'drives a POSIX shell stub project (`./evals.sh` with a shebang) that CreateProcess cannot exec; the measure runner itself is covered by ship-measure.test.ts with in-process fake runners',
   },
   {
-    file: 'test/qa-evidence-producer.test.ts',
-    reason: 'executes the registered Linux native actor and its inotify observer; portable capture and Windows job behavior are covered by qa-evidence.test.ts',
-  },
-  {
-    file: 'test/qa-functional-fixture.test.ts',
-    reason: 'executes graceful POSIX signal cancellation; Bun on Windows uses TerminateProcess and cannot run the fixture SIGTERM cleanup handler',
-  },
-  {
     file: 'test/qa-functional-observer-atomic.test.ts',
     reason: 'exercises real Linux inotify inode and directory watches through libc.so.6; Windows has no equivalent kernel interface',
   },
@@ -623,10 +615,6 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
   // (bun bins as Bun argv, bash bins through Git Bash); passed on windows-latest in the fix wave PR 5 windows-free-tests run.
   { file: 'test/gstack-regen.test.ts', reason: 'runs bin/gstack-regen through the fixture runBin (lib/script-invocation.ts) and its regen commands through the resolved Git Bash' },
   {
-    file: 'test/qa-evidence.test.ts',
-    reason: 'invokes the production helper through Bun argv and exercises native Windows job cleanup, private file captures and backpressured receipt output',
-  },
-  {
     file: 'test/e2e-receipt.test.ts',
     reason: 'invokes bin/gstack-e2e-receipt and the offline Stripe twin demo through Bun argv (never as a shebang) with os.tmpdir fixtures only',
   },
@@ -655,16 +643,8 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'exercises deterministic CI-10..CI-14 static/runtime speed checks, measured critical-path ranking, and git shallow-fetch controls in-process with os.tmpdir fixtures only',
   },
   {
-    file: 'test/qa-evidence-selection.test.ts',
-    reason: 'bin/ strings are literal dependency and Windows-selection assertions; no native actor or shebang command is launched',
-  },
-  {
     file: 'test/qa-deadline.test.ts',
     reason: 'launches the guard through Bun argv; mode assertions and POSIX signal cases are platform-gated, while Windows job cleanup must execute natively',
-  },
-  {
-    file: 'test/qa-deadline-selection.test.ts',
-    reason: 'bin/ strings are dependency-selection inputs; this suite never launches a shebang executable',
   },
   {
     file: 'test/claude-code-windows-job.test.ts',

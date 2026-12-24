@@ -1,8 +1,8 @@
 /**
- * Deterministic Core-10 progressive-disclosure body-budget guard (GST-4793 / B1.2c).
+ * Deterministic core progressive-disclosure body-budget guard (GST-4793 / B1.2c).
  *
  * Enforces the <=2,000 estimated core-token (<=8,000 byte excluding the shared
- * lean preamble block) budget on the slimmed Core-10 skills:
+ * lean preamble block) budget on the slimmed core skills:
  *   - office-hours
  *   - plan-ceo-review
  *   - plan-eng-review
@@ -90,24 +90,6 @@ const SLIMMED_CORE_SKILLS: readonly CoreSkillBudgetSpec[] = [
     mustContainSections: ['sections/review-sections.md'],
   },
   {
-    name: 'qa',
-    codexRelPath: '.agents/skills/gstack-qa/SKILL.md',
-    mustContainSkeleton: [
-      '## Setup',
-      'gstack-test-plan-find',
-      '## Test',
-      '## Report',
-      '## Fix',
-      'sections/fix-loop-and-report.md',
-    ],
-    mustContainSections: [
-      'sections/scope.md',
-      'sections/browser-setup.md',
-      'sections/exploratory.md',
-      'sections/fix-loop-and-report.md',
-    ],
-  },
-  {
     name: 'review',
     codexRelPath: '.agents/skills/gstack-review/SKILL.md',
     exclPreambleByteBudget: REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
@@ -153,7 +135,7 @@ function measureExclPreambleBytes(content: string, skillName: string): {
   };
 }
 
-describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () => {
+describe('core progressive-disclosure body budget (<=2,000 core tokens)', () => {
   let renderedCodexDir = '';
 
   beforeAll(() => {
@@ -219,11 +201,4 @@ describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () 
       }
     });
   }
-
-  test('qa worst-case mode replaces the test and still reaches the report and the fix rules', () => {
-    const qaSkill = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf8');
-    expect(qaSkill).toMatch(/\*\*Worst-case data\*\* \(only when asked; replaces the test above\): `sections\/worst-case\.md`/);
-    expect(qaSkill.indexOf('sections/worst-case.md`.')).toBeLessThan(qaSkill.indexOf('\n## Report'));
-  });
-
 });

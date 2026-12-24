@@ -9,7 +9,6 @@
     "plan-ceo-review",
     "plan-eng-review",
     "review",
-    "qa",
     "ship",
     "careful",
     "freeze",
@@ -18,12 +17,11 @@
   "packs": {
     "design": {
       "description": "Design systems, visual mockups, HTML/motion craft, and design reviews.",
-      "count": 7,
+      "count": 6,
       "skills": [
         "design-consultation",
         "design-html",
         "design-motion",
-        "design-review",
         "design-shotgun",
         "design-taste",
         "plan-design-review"
@@ -88,7 +86,7 @@
     },
     "dev-tools": {
       "description": "Second-opinion models, devex/spec reviews, diagrams, PDFs, skill authoring, and test audits.",
-      "count": 16,
+      "count": 15,
       "skills": [
         "claude-code",
         "codex",
@@ -102,7 +100,6 @@
         "plan-devex-review",
         "plan-tune",
         "port",
-        "qa-only",
         "spec",
         "test-audit",
         "write-skill"
@@ -237,14 +234,6 @@
       "description": "Design motion: animate UI in code, or loop an approved design as MP4/GIF. Use for: animate this component, animate this design. (gstack)",
       "path": "design-motion/SKILL.md",
       "template_path": "design-motion/SKILL.md.tmpl"
-    },
-    {
-      "name": "design-review",
-      "dir": "design-review",
-      "pack": "design",
-      "description": "Designer's eye QA: fixes live visual/spacing issues; --build checks UI while you build it (for plans, use /plan-design-review; not 1-line tweaks). (gstack)",
-      "path": "design-review/SKILL.md",
-      "template_path": "design-review/SKILL.md.tmpl"
     },
     {
       "name": "design-shotgun",
@@ -450,7 +439,7 @@
       "name": "plan-design-review",
       "dir": "plan-design-review",
       "pack": "design",
-      "description": "Designer's eye plan review (interactive; for live-UI visual fixes, use /design-review). Use for: design plan review, review ux plan. (gstack)",
+      "description": "Designer's eye plan review (interactive). Use for: design plan review, review ux plan. (gstack)",
       "path": "plan-design-review/SKILL.md",
       "template_path": "plan-design-review/SKILL.md.tmpl"
     },
@@ -477,14 +466,6 @@
       "description": "Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites. Use for /port. (gstack)",
       "path": "port/SKILL.md",
       "template_path": "port/SKILL.md.tmpl"
-    },
-    {
-      "name": "qa-only",
-      "dir": "qa-only",
-      "pack": "dev-tools",
-      "description": "Report browser/API/CLI/job/worker/webhook bugs without editing code (to fix bugs, use /qa). Use for: qa report only, just report bugs. (gstack)",
-      "path": "qa-only/SKILL.md",
-      "template_path": "qa-only/SKILL.md.tmpl"
     },
     {
       "name": "retro",

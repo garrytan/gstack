@@ -1,13 +1,8 @@
 # QA deadlines
 
-Bounded exploratory QA uses `bin/gstack-qa-deadline` from the installed gstack
-runtime. It applies to APIs, CLIs, jobs, workers and webhooks; `/qa` tests a web app
-without a clock file or checkpoints. Full, Quick and Regression have no default total
-exploration deadline; Quick limits scope to success plus the highest-risk changed
-edge. A caller's duration or absolute deadline still bounds the run. When a run also
-tests a web app, the clock and checkpoints go in `REPORT_DIR/functional`, with one
-final report at `REPORT_DIR`; otherwise they stay at `REPORT_DIR`. Fixed caller paths
-take precedence.
+`bin/gstack-qa-deadline` runs commands under one clock and stops them when time is
+up. `/devex-review` uses it when it captures a tool's errors. A caller's duration or
+absolute deadline bounds the run.
 
 ## Command interface
 
@@ -48,13 +43,6 @@ The configured probe budget is not the total session duration. Child launch/fini
 receipts measure guarded command spans; gaps between calls do not measure individual
 tool costs or establish how many probes can fit in another run.
 
-`/qa-only` loads its reporting section after probing stops and checks every repeated
-finding against the retained evidence before writing. Its in-progress report marks
-total session elapsed as unmeasured: the final Write and cleanup have not finished.
-Initial charters and final findings use the caller's same report file. Learning notes
-and automatic memory obey the same caller-authorized write destinations.
-An optional measured interval names its actual start/end receipts and excluded work,
-including later report Writes and cleanup; it is not a completed-session measurement.
 
 ## Exit and cleanup behavior
 

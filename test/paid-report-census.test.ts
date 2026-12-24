@@ -6,9 +6,9 @@
  * ac20ef1), whose report counted deselections as SKIPPED 82/282 and left
  * 72/24 testcases unattributed. Budget records follow the current declared
  * policy (plan-mode-no-op: 2,520,000 ms since its plan-eng-review member retired, GST-1698).
- * The periodic fixture is re-shaped to the current case shards: qa-workflow runs
- * as its qa-fix-loop case shard (its three gate-tier siblings become sibling
- * deselections) and the review carve runs as a case of the consolidated
+ * The periodic fixture is re-shaped to the current case shards: with /qa removed
+ * its fix-loop shard is re-shaped to the design-consultation-existing case shard
+ * (its ten skipped siblings are sibling deselections), and the review carve runs as a case of the consolidated
  * test/carve-section-loading.test.ts. With /cso removed (GST-3920), its
  * multi-case shard is re-shaped to test/skill-e2e-shared-libs-periodic.test.ts
  * (two in-lane cases) in the periodic fixture and test/skill-e2e-retro.test.ts
@@ -51,19 +51,18 @@ describe('census attribution from the 2026-10-03 artifacts', () => {
     expect(r.status, r.out).toBe(0);
     expect(r.out).toContain('  rule 7/7 · behavior 0/0 · judge 0/0 · quarantined 0 (0 failing the lane)');
     expect(r.out).toContain('  SKIPPED 0 · INFRA 0 · INCOMPLETE 0 · unattributed 0 · ACTION REQUIRED 0');
-    expect(r.out).toContain(`deselected testcases, zero credit (19):`);
-    expect(r.out).toContain(`    13  ${DESELECTION_REASONS.sibling}`);
+    expect(r.out).toContain(`deselected testcases, zero credit (22):`);
+    expect(r.out).toContain(`    20  ${DESELECTION_REASONS.sibling}`);
     expect(r.out).toContain('     2  gate-tier case (this lane runs periodic)');
-    expect(r.out).toContain(`     4  ${DESELECTION_REASONS.hook}`);
     expect(r.out).toContain('  ⚠ test/skill-e2e-test-value.test.ts (2 skipped — 2 gate-tier case (this lane runs periodic))');
     expect(r.out).not.toContain('UNATTRIBUTED');
     expect(r.history.map(record => `${record.case}:${record.outcome}`).sort()).toEqual([
       'benchmark-providers-live:passed', 'carve-section-loading-review:passed', 'codex-recommendation-substance:passed',
-      'design-consultation-core:passed', 'qa-fix-loop:passed', 'shared-libs-plan-callers:passed', 'shared-libs-pr-coverage:passed',
+      'design-consultation-core:passed', 'design-consultation-existing:passed', 'shared-libs-plan-callers:passed', 'shared-libs-pr-coverage:passed',
     ]);
     expect(r.history.find(record => record.case === 'benchmark-providers-live')).toMatchObject({ file: 'test/skill-e2e-benchmark-providers.test.ts', source: 'junit' });
-    expect(r.history.filter(record => record.file === 'test/skill-e2e-design.test.ts'))
-      .toEqual([expect.objectContaining({ case: 'design-consultation-core', outcome: 'passed', source: 'junit' })]);
+    expect(r.history.filter(record => record.file === 'test/skill-e2e-design.test.ts').sort((a, b) => a.case.localeCompare(b.case)))
+      .toEqual(['design-consultation-core', 'design-consultation-existing'].map(id => expect.objectContaining({ case: id, outcome: 'passed', source: 'junit' })));
     expect(r.history.some(record => record.outcome === 'skipped')).toBe(false);
   });
 
@@ -72,23 +71,23 @@ describe('census attribution from the 2026-10-03 artifacts', () => {
     expect(r.status, r.out).toBe(0);
     expect(r.out).toContain('  rule 2/2 · behavior 0/0 · judge 0/0 · quarantined 0 (0 failing the lane)');
     expect(r.out).toContain('  SKIPPED 0 · INFRA 0 · INCOMPLETE 0 · unattributed 0 · ACTION REQUIRED 0');
-    expect(r.out).toContain('    15  periodic-tier case (this lane runs gate)');
+    expect(r.out).toContain('    13  periodic-tier case (this lane runs gate)');
     expect(r.out).toContain(`     2  ${DESELECTION_REASONS.hook}`);
-    expect(r.out).toContain(`  ⚠ test/skill-e2e-qa-bugs.test.ts (5 skipped — 2 ${DESELECTION_REASONS.hook}; 3 periodic-tier case (this lane runs gate))`);
+    expect(r.out).toContain(`  ⚠ test/skill-e2e-aside.test.ts (5 skipped — 2 ${DESELECTION_REASONS.hook}; 3 periodic-tier case (this lane runs gate))`);
     expect(r.history.map(record => `${record.case}:${record.outcome}`).sort()).toEqual(['plan-mode-no-op:passed', 'retro-base-branch:passed']);
   });
 
   test('a selected in-lane case that skipped is SKIPPED with its reason; an unattributable testcase is listed by name', () => {
     const r = report('periodic', dir => {
-      const qa = junit(dir, 'skill-e2e-qa-workflow--qa-fix-loop');
-      fs.writeFileSync(qa, fs.readFileSync(qa, 'utf8').replace(/(<testcase name="qa-fix-loop"[^>]*?) \/>/, '$1><skipped /></testcase>'));
+      const review = junit(dir, 'skill-e2e-design--design-consultation-existing');
+      fs.writeFileSync(review, fs.readFileSync(review, 'utf8').replace(/(<testcase name="design-consultation-existing"[^>]*?) \/>/, '$1><skipped /></testcase>'));
       const libs = junit(dir, 'skill-e2e-shared-libs-periodic');
       fs.writeFileSync(libs, fs.readFileSync(libs, 'utf8').replace(/<\/testsuite>(\r?\n)<\/testsuites>/,
         '<testcase name="an unlabeled helper" classname="/deslop-shared-libs periodic" time="1" file="test/skill-e2e-shared-libs-periodic.test.ts" line="9" />$1</testsuite>$1</testsuites>'));
     });
     expect(r.status, r.out).toBe(0);
     expect(r.out).toContain('  SKIPPED 1 · INFRA 0 · INCOMPLETE 0 · unattributed 1 · ACTION REQUIRED 0');
-    expect(r.out).toContain(`[test:paid]   ◌ qa-fix-loop  test/skill-e2e-qa-workflow.test.ts#qa-fix-loop (qa-fix-loop): ${RUNTIME_SKIP_REASON}`);
+    expect(r.out).toContain(`[test:paid]   ◌ design-consultation-existing  test/skill-e2e-design.test.ts#design-consultation-existing (design-consultation-existing): ${RUNTIME_SKIP_REASON}`);
     expect(r.out).toContain('[test:paid]   ? test/skill-e2e-shared-libs-periodic.test.ts :: an unlabeled helper (passed)');
     const summary = fs.readFileSync(path.join(r.dir, 'report-summary.md'), 'utf8');
     expect(summary).toContain('**Skipped, deselected and unattributed testcases**');
@@ -106,10 +105,10 @@ describe('a case shard\'s result records are its one case\'s cost (2026-10-26 tr
     fs.writeFileSync(path.join(shard(dir, slug), 'e2e-2026-10-26.json'), JSON.stringify({ tests, total_cost_usd: tests.reduce((sum, t) => sum + Number(t.cost_usd), 0) }));
   const collector = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, 'collector-outcomes.json'), 'utf8'));
 
-  test('a record named by its display label ("/qa fix loop") belongs to the shard\'s only case, so the trial and the verdict carry its cost', () => {
-    const r = report('periodic', dir => results(dir, 'skill-e2e-qa-workflow--qa-fix-loop',
-      [{ name: '/qa fix loop', suite: 'QA skill E2E', tier: 'e2e', passed: true, duration_ms: 1000, cost_usd: 1.23 }]));
-    const trial = r.history.find(record => record.case === 'qa-fix-loop');
+  test('a record named by its display label ("/design-consultation existing") belongs to the shard\'s only case, so the trial and the verdict carry its cost', () => {
+    const r = report('periodic', dir => results(dir, 'skill-e2e-design--design-consultation-existing',
+      [{ name: '/design-consultation existing', suite: 'Design Consultation E2E', tier: 'e2e', passed: true, duration_ms: 1000, cost_usd: 1.23 }]));
+    const trial = r.history.find(record => record.case === 'design-consultation-existing');
     expect(trial).toMatchObject({ outcome: 'passed', cost_usd: 1.23 });
     expect(trial.cost_known).toBeUndefined();
     expect(collector(r.dir).verdict.costUsd).toBe(1.23);
@@ -130,11 +129,11 @@ describe('a case shard\'s result records are its one case\'s cost (2026-10-26 tr
     const ledger = (dir: string, slug: string, costs: number[]) => fs.writeFileSync(path.join(shard(dir, slug), 'session-ledger.jsonl'),
       costs.map(cost => JSON.stringify({ key: 'k', runner: 'agent-sdk', started_at: 't', elapsed_ms: 1, end: 'aborted', billed: false, streamed_cost_usd: cost })).join('\n') + '\n');
     const r = report('periodic', dir => {
-      ledger(dir, 'skill-e2e-qa-workflow--qa-fix-loop', [0.4, 0.25]);
+      ledger(dir, 'skill-e2e-design--design-consultation-existing', [0.4, 0.25]);
       results(dir, 'skill-e2e-benchmark-providers', [{ name: 'benchmark-providers-live', suite: 's', tier: 'e2e', passed: true, duration_ms: 1, cost_usd: 0.1 }]);
       ledger(dir, 'skill-e2e-benchmark-providers', [0.5]);
     });
-    expect(r.history.find(record => record.case === 'qa-fix-loop')).toMatchObject({ outcome: 'passed', cost_usd: 0.65 });
+    expect(r.history.find(record => record.case === 'design-consultation-existing')).toMatchObject({ outcome: 'passed', cost_usd: 0.65 });
     expect(r.history.find(record => record.case === 'benchmark-providers-live')).toMatchObject({ cost_usd: 0.6 });
     expect(collector(r.dir).verdict.costUsd).toBe(1.25);
     expect(r.out).toContain('cost $1.25 known + 5 of 7 trial(s) cost unknown');
@@ -155,17 +154,17 @@ describe('a case shard\'s result records are its one case\'s cost (2026-10-26 tr
   // existing_gap=both attribution rows above use passing records, so the failedRecord branch of the widened filter is unexercised; seam=none
   test('a failed display-labelled record in a case shard supplies the trial\'s failure class, exit reason and error, not a bare assertion', () => {
     const r = report('periodic', dir => {
-      const qa = junit(dir, 'skill-e2e-qa-workflow--qa-fix-loop');
-      fs.writeFileSync(qa, fs.readFileSync(qa, 'utf8').replace('failures="0"', 'failures="1"')
-        .replace(/(<testcase name="qa-fix-loop"[^>]*?) \/>/, '$1><failure type="AssertionError" message="qa-fix-loop: expected a fix commit" /></testcase>'));
-      results(dir, 'skill-e2e-qa-workflow--qa-fix-loop', [{ name: '/qa fix loop', suite: 'QA skill E2E', tier: 'e2e', passed: false, duration_ms: 1000, cost_usd: 2.5,
+      const review = junit(dir, 'skill-e2e-design--design-consultation-existing');
+      fs.writeFileSync(review, fs.readFileSync(review, 'utf8').replace('failures="0"', 'failures="1"')
+        .replace(/(<testcase name="design-consultation-existing"[^>]*?) \/>/, '$1><failure type="AssertionError" message="design-consultation-existing: expected a fix commit" /></testcase>'));
+      results(dir, 'skill-e2e-design--design-consultation-existing', [{ name: '/design-consultation existing', suite: 'Design Consultation E2E', tier: 'e2e', passed: false, duration_ms: 1000, cost_usd: 2.5,
         failure_class: 'timeout', exit_reason: 'timeout', timeout_at_turn: 7, error: 'no terminal outcome within 1800000ms\nsecond line' }]);
     });
     expect(r.status, r.out).toBe(1);
-    const trial = r.history.find(record => record.case === 'qa-fix-loop');
+    const trial = r.history.find(record => record.case === 'design-consultation-existing');
     expect(trial).toMatchObject({ outcome: 'failed', failure_class: 'timeout', exit_reason: 'timeout', error: 'no terminal outcome within 1800000ms', cost_usd: 2.5 });
     expect(trial.cost_known).toBeUndefined();
-    expect(r.out).toContain('✗ qa-fix-loop  rule  FAIL  timeout at turn 7 — no terminal outcome within 1800000ms');
+    expect(r.out).toContain('✗ design-consultation-existing  rule  FAIL  timeout at turn 7 — no terminal outcome within 1800000ms');
     expect(trialRecordProblemsV1(trial)).toEqual([]);
   });
 });
