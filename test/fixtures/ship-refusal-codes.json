@@ -145,6 +145,7 @@
     "REVIEW_HYBRID_FINDINGS_REFUSED": "R56: a safety guard (exempt from evidence): gstack-review-log refuses rows combining --findings <file> with inline findings at write time so hybrid rows never poison downstream convergence or receipt verification.",
     "QUEUE_WAVE_UNKNOWN": "R56: a safety guard (exempt from evidence): shared wave constituent hold verification refuses wave branches with missing wave records or empty constituent lists instead of silently skipping shipping-hold checks.",
     "QUEUE_WAVE_MOVED": "R56: a safety guard (exempt from evidence): shared wave constituent hold verification refuses superseded, released, conflicted, settled, closed, retargeted, or moved wave constituents before merge.",
-    "ARTIFACT_PATH_ESCAPE": "R56: safety guard (exempt from evidence): gstack-review-log refuses out-of-root and symlinked --findings paths at write time using the shared convergence containment check so invalid paths preserve the start token and never fail late at ship time."
+    "ARTIFACT_PATH_ESCAPE": "R56: safety guard (exempt from evidence): gstack-review-log refuses out-of-root and symlinked --findings paths at write time using the shared convergence containment check so invalid paths preserve the start token and never fail late at ship time.",
+    "FIX_NOT_PROVEN": "R56: a safety guard (exempt from evidence): a new command that lets a passing test close a serious finding refuses when that test does not fail on the code with the bug, so an unproven fix keeps blocking exactly as it did before the command existed."
   }
 }
