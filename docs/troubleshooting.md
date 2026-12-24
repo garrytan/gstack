@@ -264,7 +264,10 @@ system Chromium on Alpine/musl); offline or proxied machines need network access
 to the Playwright CDN; on Linux hosts that block unprivileged user namespaces
 (AppArmor / seccomp), prefer a Chromium-specific AppArmor profile or allow user
 namespaces, or export `GSTACK_CHROMIUM_NO_SANDBOX=1` for trusted pages only so
-it applies to both the readiness check and browser skill runs; then re-run
+it applies to both the readiness check and browser skill runs; in Codex,
+Chromium crashes at launch while the `workspace-write` sandbox has no network
+access, so set `network_access = true` under `[sandbox_workspace_write]` in
+`~/.codex/config.toml` and start a new session; then re-run
 `<checkout>/bin/gstack-browser-ensure`. `--with-browser` on the installer
 front-loads the install on machines that want it now.
 
