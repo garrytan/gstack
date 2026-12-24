@@ -116,8 +116,8 @@ interface Saved { locus: string | null; text: string; f?: Row }
 function seriousIn(saved: unknown): Saved[] {
   if (Array.isArray(saved)) return saved.flatMap(seriousIn);
   if (saved && typeof saved === 'object' && !('severity' in saved)) {
-    const row = saved as Row, counts = SERIOUS_COUNTS.filter(k => typeof row[k] === 'number').map(k => Number(row[k]));
-    if (counts.length || 'findings' in row || typeof row.skill === 'string') {
+    const row = saved as Row, counts = SERIOUS_COUNTS.filter(k => ['number', 'boolean'].includes(typeof row[k])).map(k => Number(row[k]));
+    if (counts.length && row.blocking !== true || 'findings' in row || typeof row.skill === 'string') {
       const listed = seriousIn(Object.values(row)), counted = Math.max(/^fail(?:ed)?$/i.test(String(row.gate ?? '').trim()) ? 1 : 0, ...counts);
       return listed.length < counted ? [...listed, { locus: null, text: JSON.stringify(row) }] : listed;
     }
@@ -128,14 +128,18 @@ function seriousIn(saved: unknown): Saved[] {
   const whole = parsed(saved);
   if (whole) return seriousIn(whole);
   const prose = saved.split('\n').filter(line => !parsed(line)).join('\n'), lines = saved.split('\n').filter(line => /^\s*(?:\{\s*"|\[\s*\{)|"severity"\s*:\s*"(?:critical|p0)"|"blocking"\s*:\s*true/i.test(line));
-  return [...blockersIn({ reader: 'saved', text: prose, answered: false, top: '' }).map(b => ({ locus: b.locus, text: b.reported })), ...lines.flatMap(line => { const row = parsed(line); return row ? seriousIn(row) : [{ locus: null, text: line }]; })];
+  const listed: Saved[] = lines.flatMap(line => { const row = parsed(line); return row ? seriousIn(row) : [{ locus: null, text: line }]; }), said = blockersIn({ reader: 'saved', text: prose, answered: false, top: '' }), verdict = parseVerdict(saved);
+  // The reply's own count covers its JSON lines too, so a finding it only counts is no other one when they hold it.
+  const isCounted = (b: Reported) => b.id === 'saved/unread' || b.reported.includes('REVIEW_VERDICT declared blocking='), real = said.filter(b => !isCounted(b)).length + listed.length;
+  const all = said.filter(b => !isCounted(b) || !(verdict.state === 'valid' && real >= verdict.blocking && (!b.locus || listed.some(l => l.locus === b.locus))));
+  return [...all.map(b => ({ locus: b.locus, text: b.reported })), ...listed];
 }
 
 /**
  * Whether a review of this change saved a serious finding that its own log rows do not list as serious, in the folder it got when it began.
  * Every start counts, used or not, and so does every review `rows` holds, so it makes no difference whether a row was written, where, or
  * whether readers were sent out. `isMine` takes a start's token and the branch it names, and `rows` are the serious findings of the logged
- * reviews, by their start. One of them answers one saved finding: the one with its fingerprint, else one at its place or with its text.
+ * reviews, by their start. One of them answers one saved finding: the one with its fingerprint or id, or, when one of the two has none, one at its place or with its text.
  * A row logged again adds no answer. A folder nobody can read counts as holding one.
  */
 export function hasUnlistedSerious(stateRoot: string, slug: string, isMine: (token: string, branch: string) => boolean, rows: ReadonlyMap<string, ReadonlyArray<readonly Row[]>>, env: Record<string, string | undefined>): boolean {
@@ -146,13 +150,17 @@ export function hasUnlistedSerious(stateRoot: string, slug: string, isMine: (tok
     const begun = files.map(file => ({ token: path.basename(file).replace(/(?:\.aborting)?\.json$/, ''), start: asObject(ifThere(() => fs.readFileSync(file, 'utf8'), '')) }));
     const own = begun.filter(({ token, start }) => isAuthoritativeForChannel(start, env) && (!start.branch || isMine(token, String(start.branch)))).map(b => b.token);
     return [...new Set([...own, ...[...rows.keys()].filter(token => !begun.some(b => b.token === token) && isMine(token, ''))])].some(token => {
-      const folder = reviewFindingsDirForToken(stateRoot, token), inside = ifThere(() => fs.readdirSync(folder, { recursive: true }) as string[], []).map(f => path.join(folder, f)).filter(isFile);
+      const folder = reviewFindingsDirForToken(stateRoot, token);
+      if (path.basename(folder) !== token) return false;
+      const inside = ifThere(() => fs.readdirSync(folder, { recursive: true }) as string[], []).map(f => path.join(folder, f)).filter(isFile);
       const saved = [...new Map(inside.flatMap(file => seriousIn(fs.readFileSync(file, 'utf8'))).map(s => [`${idOf(s.f)}\n${s.locus}\n${fileOf(s.f)}\n${s.text.replace(/\s+/g, ' ').trim()}`, s])).values()];
       const left = [...new Map((rows.get(token) ?? []).flatMap(row => row.map((f, i) => [`${keyOf(f)}\n${row.slice(0, i).filter(o => keyOf(o) === keyOf(f)).length}`, f] as const))).values()];
       const take = (fits: (l: Row) => boolean) => { const at = left.findIndex(fits); return at >= 0 && left.splice(at, 1).length > 0; };
+      // One id can carry the name of its pass and the other not: `p1/red-team#1` and `red-team#1`.
+      const isSame = (f: Row, l: Row) => idOf(l) === idOf(f) || (!f.fingerprint && [l.ledger_id, l.id].some(id => typeof id === 'string' && (id === idOf(f) || id.endsWith(`/${idOf(f)}`) || idOf(f).endsWith(`/${id}`))));
       const agree = (s: Saved, l: Row) => !fileOf(s.f) || !fileOf(l) || fileOf(s.f) === fileOf(l);
       const isAt = (s: Saved, l: Row) => (s.locus ? placeOf(l) === bare(s.locus) || `${bare(String(l.fingerprint ?? ''))}:`.startsWith(`${bare(s.locus)}:`) : sameText(s.text, l.summary) && agree(s, l));
-      return saved.filter(s => !idOf(s.f) || !take(l => idOf(l) === idOf(s.f) && (s.f!.fingerprint || agree(s, l)))).some(s => (idOf(s.f) && s.f!.fingerprint) || !take(l => isAt(s, l)));
+      return saved.filter(s => !idOf(s.f) || !take(l => isSame(s.f!, l) && (s.f!.fingerprint || agree(s, l)))).some(s => (idOf(s.f) && s.f!.fingerprint) || !take(l => !(idOf(s.f) && (l.ledger_id || l.id)) && isAt(s, l)));
     });
   } catch { return true; }
 }

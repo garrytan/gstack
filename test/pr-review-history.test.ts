@@ -161,7 +161,7 @@ describe('prReviewHistory', () => {
     for (const live of [onTop, `Opening.\n\n${onTop}`, placeReceipt('## Summary\nprose\n', first)]) {
       const again = placeRunEntry(live, { head: sha('b'), run: 'r1', status: 'voided', review_loop: loop(found) });
       expect(receiptRuns(again).some(isUnsettledRun)).toBe(true);
-      for (const file of [notes, onTop, foldSections(placeReceipt('## Summary\nprose\n', first)), `${renderReceiptBlock(undone)}\n## Summary\nprose\n`]) {
+      for (const file of [notes, onTop, `${renderReceiptBlock({ ...first, pr: 42 })}\n## Summary\nprose\n`, foldSections(placeReceipt('## Summary\nprose\n', first)), `${renderReceiptBlock(undone)}\n## Summary\nprose\n`]) {
         const kept = foldSections(mergeBodySections(unfoldSections(foldSections(again)), unfoldSections(file)).body);
         expect(receiptRuns(kept).filter(isUnsettledRun), `${live}\n===\n${file}`).toHaveLength(1);
         const cut = '{"head":"bbbb","run":"r1","review_loop":{"blocking_fo', broken = again.replace(/^\{"head".*"r1".*\n(?=```)/m, () => `${cut}\n`);

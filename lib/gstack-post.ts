@@ -318,7 +318,7 @@ export function mergeBodySections(current: string, incoming: string): { body: st
 
 /** Puts back every line of the live body's history that a new receipt does not settle and the merge lost, wherever the receipt sits: a run with an unanswered serious finding, and a line nobody can read, since it can hold one. */
 function keepUnanswered(current: string, merged: string): string {
-  const isCut = (body: string) => receiptSource(body).replace(READER_RUNS_RE, "").includes(`\`\`\`${RUNS_FENCE}`);
+  const isCut = (body: string) => new RegExp(`^\`\`\`${RUNS_FENCE}`, "m").test(receiptSource(body).replace(READER_RUNS_RE, ""));
   if (isCut(current) && !isCut(merged)) throw new UsageError(`the PR's run history (its ${RUNS_FENCE} block) has no closing fence, so posting would drop it with any unanswered finding it holds; nothing was posted. Close the block in the PR body with a line of three backticks, then post again`);
   const receipt = extractReceipt(merged).receipt, live = extractReceipt(current).receipt;
   const linesOf = (body: string) => runsLines(body).map(l => { const run = readRun(l); return run ? JSON.stringify(run) : l; }), shown = new Set(linesOf(merged));

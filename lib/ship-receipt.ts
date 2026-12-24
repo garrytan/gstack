@@ -316,15 +316,17 @@ export function placeReceipt(body: string, receipt: ShipReceipt): string {
   const ex = extractReceipt(body), prior = ex.receipt, receiptLab = isLabOriginatedRecord(receipt);
   // The receipt the body already carries is no new one, so it settles none of the runs.
   const again = !!prior && JSON.stringify(orderReceipt(prior)) === JSON.stringify(orderReceipt(receipt));
+  // Nor does one that only words the same review differently.
+  const evidence = (r: ShipReceipt) => JSON.stringify([r.head, r.review_loop, r.reviews]), noNewReview = !!prior && evidence(prior) === evidence(receipt);
   const runs = receiptRuns(body).filter(r => {
     if (again) return true;
     if (isLabOriginatedRecord(r) !== receiptLab) return true;
-    if (receipt.schema_version === 2 && isUnsettledRun(r)) return true;
+    if ((receipt.schema_version === 2 || noNewReview) && isUnsettledRun(r)) return true;
     if (r.status && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) return false;
     return !(!r.mark && !r.status && !r.carry_kind && !r.carried_from && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run));
   });
   if (prior && prior.schema_version !== 2 && typeof prior.head === 'string' && (!sameRunRetry(prior, receipt) || (receipt.schema_version === 2 && isUnsettledRun(receiptRun(prior))))) runs.push(receiptRun(prior));
-  const history = runsBlock(again ? runs : keptRuns(runs), body, again ? { ...receipt, schema_version: 2 } : receipt), block = renderReceiptBlock(receipt) + (history && '\n' + history);
+  const history = runsBlock(again ? runs : keptRuns(runs), body, noNewReview ? { ...receipt, schema_version: 2 } : receipt), block = renderReceiptBlock(receipt) + (history && '\n' + history);
   if (ex.found && splitAgentNotes(body).notes === null) {
     const rest = body.replace(BLOCK_RE, '').replace(RUNS_RE, '').replace(/^\s+/, '');
     return block + (rest ? '\n' + rest : '');

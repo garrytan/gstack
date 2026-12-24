@@ -959,6 +959,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         [0, 'notes', 'Nothing yet\n'],
         [0, 'reply.md', '[INFORMATIONAL] worker.ts:1 — A longer name reads better\n\nREVIEW_VERDICT: blocking=0\n'],
         [0, 'findings.json', '[]\n'],
+        [0, 'reply.md', '{"severity":"INFORMATIONAL","summary":"A longer name"}\n\nREVIEW_VERDICT: blocking=0\n'],
         [0, 'reply.md', '{"severity":"INFORMATIONAL","summary":"A longer name reads better"}\n\nREVIEW_VERDICT: blocking=0\n'],
         [3, 'classified.json', '{"findings":[{"severity":"CRITICAL","summary":"Deletes the rows"}]}\n'],
         [3, 'reply.md', '{"type":"result","result":"[CRITICAL] worker.ts:1 — Deletes the rows\\n\\nREVIEW_VERDICT: blocking=1 at=worker.ts:1"}\n'],
@@ -968,6 +969,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         [0, 'row.json', '{"skill":"codex-review","gate":"pass","status":"clean","findings":0}\n'],
         [3, 'row.json', '{"skill":"codex-review","gate":"fail","status":"issues_found","findings":2}\n'],
         [3, 'reply.json', '{"critical":1,"findings":[]}\n'],
+        [3, 'reply.json', '{"blocking":true,"findings":[]}\n'],
+        [3, 'reply.json', '{"blocking":true,"path":"worker.ts","line":1,"summary":"Deletes the rows"}\n'],
         [3, 'reply.json', '{"blocking":2,"findings":[{"severity":"CRITICAL","summary":"Deletes the rows"}]}\n'],
         [0, 'reply.json', '{"critical":0,"gate":"pass","findings":[]}\n'],
         [3, 'findings', '{"severity":"CRITICAL","summary":"Deletes the rows"}\n'],
@@ -1042,6 +1045,18 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(status()).toBe(3);
       fs.appendFileSync(alone.log, JSON.stringify({ ...answer, findings: two.slice(1) }) + '\n');
       expect(status()).toBe(3);
+      const [mine, other] = [1, 2].map(n => ({ ledger_id: `p1/red-team#${n}`, severity: 'CRITICAL', path: 'worker.ts', line: 1, summary: `Problem ${n}` }));
+      const logs = (...findings: object[]) => fs.writeFileSync(alone.log, before + JSON.stringify({ ...answer, findings }) + '\n');
+      write(path.join(folderOf(pair), 'findings.jsonl'), mine!);
+      logs({ ...other, action: 'fixed' });
+      expect(status()).toBe(3);
+      logs({ ...mine, action: 'fixed' });
+      expect(status()).toBe(0);
+      write(path.join(folderOf(pair), 'findings.jsonl'), { ...mine, ledger_id: undefined, id: 'red-team#1' });
+      expect(status()).toBe(0);
+      fs.writeFileSync(path.join(folderOf(pair), 'findings.jsonl'), `REVIEW_VERDICT: blocking=1 at=worker.ts:1\n${JSON.stringify({ ...mine, ledger_id: undefined })}\n`);
+      expect(status()).toBe(0);
+      logs(two[1]!);
       write(path.join(folderOf(pair), 'findings.jsonl'), { severity: 'CRITICAL', file: 'orders.ts', line: 1, summary: serious.summary });
       expect(status()).toBe(3);
       write(path.join(folderOf(pair), 'findings.jsonl'), { severity: 'CRITICAL', file: 'worker.ts', line: 1, summary: serious.summary });
@@ -1065,6 +1080,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(status()).toBe(3);
       fs.appendFileSync(alone.log, JSON.stringify({ ...row, findings: [{ ...serious, action: 'fixed' }] }) + '\n');
       expect(status()).toBe(0);
+      const said = (pass: number, action: string, more = {}) => JSON.stringify({ ...row, pass, findings: [{ ...serious, action }], ...more }) + '\n';
+      fs.writeFileSync(alone.log, log);
+      fs.appendFileSync(alone.log, said(1, 'fixed'));
       fs.mkdirSync(folderOf(again), { recursive: true });
       write(path.join(folderOf(again), 'findings.jsonl'), serious);
       expect(status()).toBe(0);
@@ -1072,15 +1090,19 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(status()).toBe(3);
       fs.rmSync(folderOf(again), { recursive: true });
       expect(status()).toBe(0);
+      const voice = { skill: 'adversarial-review' }, on = moved(alone), next = pipeline(on), after = (...rows: string[]) => { fs.writeFileSync(alone.log, before + rows.join('')); return unreviewed(on, next, ...undo).status; };
+      expect(after(said(1, 'fixed'), said(1, 'open', { ...voice, completed: true, status: 'issues_found' }))).toBe(3);
+      expect(after(said(1, 'fixed'), said(1, 'fixed', { ...voice, completed: true, status: 'clean' }))).toBe(0);
+      fs.writeFileSync(alone.log, before);
       const renamed = alone.start();
       fs.mkdirSync(folderOf(renamed), { recursive: true });
       write(path.join(folderOf(renamed), 'findings.jsonl'), serious);
       alone.repo.git('branch', '-m', 'renamed');
       alone.ok('review-log', '--finish', renamed, JSON.stringify(empty));
-      expect(status()).toBe(3);
+      expect(unreviewed(on, next, ...undo).status).toBe(3);
       fs.rmSync(folderOf(renamed), { recursive: true });
-      expect(status()).toBe(0);
-    }, 240_000);
+      expect(unreviewed(on, next, ...undo).status).toBe(0);
+    }, 480_000);
 
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {
       const f = fixture(), p = pipeline(f);

@@ -3387,24 +3387,26 @@ const seriousListed = (row: Record<string, any>, env: Env, cwd: string): Array<R
   return Array.isArray(findings) ? findings.filter(f => f && typeof f === 'object' && findingBlocks(f)) : [];
 };
 
-/** Whether a finding a row left open as serious is only a note in a later row, and none says how it was answered. The same pass logged again replaces its earlier row, so the open one is no longer read there. */
-function hasLoweredFinding(rows: ReadonlyArray<Record<string, any>>): boolean {
-  const open = new Set<string>(), lowered = new Set<string>();
-  for (const row of rows) {
-    const left = new Set(rowOpenBlockers(row));
-    for (const f of Array.isArray(row.findings) ? row.findings : []) {
-      const id = f && typeof f === 'object' ? findingId(f) : undefined;
-      if (!id) continue;
-      if (left.has(id)) { open.add(id); lowered.delete(id); } else if (findingBlocks(f)) { open.delete(id); lowered.delete(id); } else if (open.has(id)) lowered.add(id);
-    }
-  }
-  return lowered.size > 0;
+/**
+ * Whether a row left a finding open as serious that another row of the same pass and commit answers or only notes, and nothing since settled it.
+ * gstack reads the rows of one pass as one review, so the open one is not seen there. A later row that closes the finding settles it, and so does
+ * a finished review of later code.
+ */
+function hasMaskedFinding(records: readonly ReviewRecord[], rows: ReadonlyArray<Record<string, any>>, env: Env): boolean {
+  const states = rows.map(row => {
+    const left = new Set(rowOpenBlockers(row)), named = (Array.isArray(row.findings) ? row.findings : []).filter((f: unknown) => f && typeof f === 'object') as Array<Record<string, any>>;
+    const ids = (fits: (f: Record<string, any>) => boolean) => new Set(named.filter(fits).flatMap(f => findingId(f) ?? []).filter(id => !left.has(id)));
+    return { left, other: ids(() => true), closed: ids(f => findingBlocks(f)), code: String(row.commit_full ?? row.commit ?? ''), pass: String(row.pass ?? '') };
+  });
+  return states.some((s, i) => [...s.left].some(id =>
+    states.some((o, n) => n !== i && o.code === s.code && o.pass === s.pass && o.other.has(id))
+    && !states.some((o, n) => n > i && (o.closed.has(id) || (o.code !== s.code && isFinishedReview(records[n]!, env))))));
 }
 
 /**
  * Whether a review on record found something serious that openFindingsOf does not judge: a fix check's, answered since or not; one in a row
  * it takes no findings from, such as a late deferral or an outside voice's row without its source; one a row counts and does not list; one
- * only a stop at earlier code still names; one a later row only calls a note; or one a review saved in its own folder and never logged, whether or not it logged a row.
+ * only a stop at earlier code still names; one that another row of the same pass hides; or one a review saved in its own folder and never logged, whether or not it logged a row.
  * A row that counts findings and says nothing of how serious they are counts as having one.
  */
 export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at: { base?: string; head: string }): boolean {
@@ -3419,7 +3421,7 @@ export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSumma
   // A review begun on a detached checkout names its commit where a branch would be, and one begun before a rename names the old branch.
   const isMine = (token: string, branch: string) => listedBy.has(token) || branches.includes(branch) || (SHA40.test(branch) && isAncestor(cwd, branch, at.head) && !(at.base && isAncestor(cwd, branch, git(cwd, ['merge-base', at.head, at.base]) ?? '')));
   if (hasUnlistedSerious(resolveStateRoot(env), summary.slug, isMine, listedBy, env)) return true;
-  if (hasLoweredFinding(records.map(({ row }) => resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }).row))) return true;
+  if (hasMaskedFinding(records, records.map(({ row }) => resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }).row), env)) return true;
   return records.some(({ row }) => {
     const read = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }), found: unknown[] = Array.isArray(read.row.findings) ? read.row.findings : [];
     const listed = seriousListed(row, env, cwd).length, failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim());
