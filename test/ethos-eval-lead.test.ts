@@ -217,58 +217,22 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     expect(skillsDoc).not.toContain('It stops after five runs or when the same failure comes back twice');
     expect(skillsDoc).toContain('failing check/error count stops shrinking, or the same root cause recurs after testing its premise');
     expect(skillsDoc).not.toContain('rather than a subagent, two review rounds,');
-    expect(skillsDoc).toContain('an advisory warning; rounds have no limit');
-    expect(skillsDoc).toContain('review loops that end when a pass applies no edits');
+    expect(skillsDoc).toContain('There is no limit on tokens, a thread\'s age or review rounds');
   });
 
-  test('runaway-stopper aligns failed evaluations and stopped runs with Principle 12 while preserving observational-only telemetry', () => {
+  test('runaway-stopper treats a failed run as a lead and limits waste, never effort', () => {
     for (const [label, text] of [
       ['runaway-stopper tmpl', read('runaway-stopper/SKILL.md.tmpl')],
       ['runaway-stopper claude', read('runaway-stopper/SKILL.md')],
       ['runaway-stopper codex', readCodex('.agents/skills/gstack-runaway-stopper/SKILL.md')],
     ] as const) {
       const n = flat(text);
-      expect(n, label).not.toContain('a fresh subagent with the run directory picks the work up if it is still needed.');
-      expect(n, label).toContain('Treat a failed evaluation or stopped run as an engineering lead (ETHOS Principle 12)');
-      expect(n, label).toContain('Separate whether this attempt can ship or keep running from whether the goal is worth pursuing');
-      expect(n, label).toContain('Preserve the original failure record');
-      expect(n, label).toContain('**product bug**');
-      expect(n, label).toContain('**eval bug**');
-      expect(n, label).toContain('**wrong premise**');
-      expect(n, label).toContain('**missing evidence**');
-      expect(n, label).toContain('next informative test, simplification, or redesign');
-      expect(n, label).toContain(
-        'Never auto-abandon a valid goal, rerun an unchanged failure until green, weaken a check, ship unverified work prematurely, expand into unrelated refactors, or override an explicit human decision or hold.',
-      );
-      expect(n, label).toContain(
-        'Never rerun an unchanged failing run until green; preserve the original failure and diagnose product bug vs eval bug vs wrong premise vs missing evidence first.',
-      );
-
-      // Strictly preserve every heuristic-ceiling deletion from observational-only telemetry
-      expect(n, label).toContain('imposes no default token, age, empty-wake, or review-round stop ceilings');
-      expect(n, label).toContain('observational telemetry only (`verdict=OK`)');
-      expect(n, label).toContain('never on a token, age, or round count alone.');
-      expect(n, label).toContain('Raising an explicit brief `--token-cap` needs authorization.');
-      expect(n, label).toContain('no open or unknown PRs');
-      expect(n, label).toContain('Leave the old thread unarchived while it holds an open PR');
-      for (const banned of [
-        'FLAG: ROTATE',
-        'FLAG: CHECK_IN',
-        'FLAG: STOP',
-        'FLAG: WARN',
-        'FLAG: LOOK',
-        'FLAG: REPORT',
-        'DEFER:',
-        'past 250M',
-        'past 500M',
-        'past 50M',
-        'stop at 2 per PR',
-        'past 25%',
-        '3 days active',
-      ]) {
-        expect(n, `${label} must not re-introduce ${banned}`).not.toContain(banned);
-      }
+      expect(n, label).toContain('A failed run is a lead: find out whether the product, the test, the premise or the evidence was wrong before anything runs again, and never rerun it unchanged.');
+      expect(n, label).toContain("Review rounds, tokens and a thread's age have no limit here, and none may be added.");
+      expect(n, label).toContain('It never cuts off running work');
+      expect(n, label).toContain('never archive one with an open pull request');
     }
+    expect(read('runaway-stopper/check.js')).not.toMatch(/age_days|round_count|tokens?\s*>/i);
   });
 });
 

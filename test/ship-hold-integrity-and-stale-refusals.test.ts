@@ -2202,7 +2202,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         if (args[0] === 'pr' && args[1] === 'view' && args[2] === '40') {
           prViewCalls += 1;
           const r = spawnSync('gh', args, { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: holdEnv });
-          if (prViewCalls >= 2) {
+          if (readLock(fx.repo.work, 'origin').state === 'held') {
             const obj = JSON.parse(r.stdout);
             const withStop = String(obj.body ?? '').replace(
               /(```gstack-ship-receipt[\s\S]*?\n```)/,
@@ -2266,7 +2266,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
             if (args[0] === 'pr' && args[1] === 'view' && args[2] === '41') {
               directViewCalls += 1;
               const r = spawnSync('gh', args, { cwd: directFx.repo.work, encoding: 'utf8', timeout: 30_000, env: directEnv });
-              if (directViewCalls >= 2) {
+              if (readLock(directFx.repo.work, 'origin').state === 'held') {
                 const obj = JSON.parse(r.stdout);
                 const withStop = String(obj.body ?? '').replace(
                   /(```gstack-ship-receipt[\s\S]*?\n```)/,

@@ -18,21 +18,56 @@ const DAY = Date.parse('2026-12-24T18:00:00Z');
 const program = skill.match(/```js\n([^]*?)```/)![1]!;
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
-/** One run of the page's program. `file` is daily-limit.json's content, `total` the crew's spending so far. */
-async function run(o: { file?: string; total?: number; working?: number; waiting?: number; queued?: number; at?: number }) {
+const HOUR = 3600e3;
+type Item = { state: string; repo?: string; number?: number };
+interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[] }
+interface Run {
+  file?: string; total?: number; working?: number; waiting?: number; queued?: number; at?: number;
+  prs?: Item[] | 'unreadable'; merged?: number | 'unreadable'; args?: string; check?: string; asleepThreadGone?: boolean; noHourly?: boolean;
+  threads?: Thread[]; tested?: string;
+}
+
+const ago = (hours: number) => new Date(DAY - hours * HOUR).toISOString();
+const cost = (w: Thread) => ({ token_kinds: { cache_write: w.stored, cache_read: w.reread, uncached_input: 0, output: w.written ?? 0 }, routes: [{ kind: 'llm', dollars: `$${w.usd.toFixed(2)}` }, { kind: 'vm', dollars: '$1,000.00' }] });
+
+/** One run of the page's program with the real check. `file` is daily-limit.json's content, `total` the crew's spending so far. */
+async function run(o: Run) {
   let file = o.file;
-  const started: unknown[] = [];
+  const started: any[] = [], hourly: any[] = [], messages: any[] = [], archived: string[] = [], cancelled: string[] = [];
   const tools = {
     capy: {
-      bash: async () => ({ output: file ?? '{}\n' }),
-      write: async (a: { path: string; content: string }) => { expect(a.path).toBe(FILE); file = a.content; return {}; },
+      bash: async ({ command }: { command: string }) => {
+        if (command.startsWith('cp ')) return { output: o.check ?? read('runaway-stopper/check.js') };
+        if (command.startsWith('gh api graphql')) return { output: o.merged === 'unreadable' ? 'gh: down' : `${o.merged ?? 1}\n` };
+        if (command.startsWith('for r in acme/app;')) return { output: `${o.tested ?? '3 2'}\n` };
+        expect(command).toContain(FILE);
+        if (command.startsWith('cat ')) return { output: file ?? '{}\n' };
+        file = Buffer.from(command.split(' ')[1]!, 'base64').toString();
+        return { output: 'saved\n' };
+      },
     },
-    captain: { status: async () => ({ spend: { total_list_usd: o.total }, crew: { by_status: { working: o.working ?? 0, waiting: o.waiting ?? 0, queued_claude: 0, queued_worker: o.queued ?? 0 } } }) },
-    thread: { create: async (a: unknown) => { started.push(a); return { ok: true }; } },
+    captain: { status: async () => ({ captain: { code: 'CAP-1', name: 'Acme' }, spend: { total_list_usd: o.total }, crew: { by_status: { working: o.working ?? 0, waiting: o.waiting ?? 0, queued_claude: 0, queued_worker: o.queued ?? 0 } } }) },
+    thread: {
+      list: async () => { if (o.prs === 'unreadable') throw new Error('down'); return { items: [
+        { code: 'CAP-3', open_pull_requests: (o.prs ?? []).map(p => ({ repo: 'acme/app', ...p })) },
+        ...(o.threads ?? []).map(w => ({ code: w.code, open_pull_requests: (w.prs ?? []).map(number => ({ repo: 'acme/app', number, state: 'pending' })), cost: cost(w) })),
+      ], cursor: null }; },
+      get: async () => ({ owner: { user_id: 'user_1' }, cost: cost({ code: 'CAP-1', usd: 0, stored: 0, reread: 0 }) }),
+      create: async (a: any) => {
+        const isCheck = a.threads[0].title === 'Hourly money check';
+        if (isCheck && o.noHourly) throw new Error('no room');
+        (isCheck ? hourly : started).push(a.threads[0]);
+        return { threads: [{ code: isCheck ? 'CAP-9' : 'CAP-2' }] };
+      },
+      archive: async (a: any) => { archived.push(...a.threads); return {}; },
+    },
+    message: { agent: async (a: any) => { if (o.asleepThreadGone && a.to !== 'CAP-1') throw new Error('archived'); messages.push(a); return {}; } },
+    operation: { list: async () => ({ operations: [{ id: 'op:old', kind: 'wait' }, { id: 'op:build', kind: 'background' }] }), cancel: async (a: any) => { cancelled.push(a.operation_id); return {}; } },
   };
-  let error = '';
-  try { await new AsyncFunction('tools', 'now', program)(tools, async () => o.at ?? DAY); } catch (e) { error = (e as Error).message; }
-  return { started: started.length, error, file };
+  const code = o.args ? program.replace('{ dir: DIR, worker }', o.args) : program;
+  let error = '', result: any;
+  try { result = await new AsyncFunction('tools', 'now', code)(tools, async () => o.at ?? DAY); } catch (e) { error = (e as Error).message; }
+  return { started: started.length, error, file, result, hourly, messages, archived, cancelled, state: file?.startsWith('{') ? JSON.parse(file) : null };
 }
 const limit = (more: object = {}) => JSON.stringify({ limit_usd: 100, worker_usd: 10, ...more });
 
@@ -87,7 +122,7 @@ describe('/captain', () => {
       expect(await run({ file, total: 1 })).toMatchObject({ started: 0, error: 'NOT STARTED: no daily limit. Ask the owner for one.' });
     }
     const before = limit({ day: '2026-12-24', spent: 95, total: 5000 });
-    expect(await run({ file: before, total: undefined })).toEqual({ started: 0, error: "NOT STARTED: today's spending can't be read.", file: before });
+    expect(await run({ file: before, total: undefined })).toMatchObject({ started: 0, error: "NOT STARTED: today's spending can't be read.", file: before });
     expect((await run({ file: 'not json', total: 1 })).started).toBe(0);
   });
 
@@ -97,8 +132,214 @@ describe('/captain', () => {
   });
 });
 
+describe('the money check notices waste', () => {
+  const ready = (n: number): Item[] => Array.from({ length: n }, () => ({ state: 'ready' }));
+  const log = (e: object) => ({ at: new Date(DAY - 6.1 * HOUR).toISOString(), total: 5000, running: 3, ready: 5, ...e });
+  const OLD = new Date(DAY - HOUR).toISOString(), BEAT = new Date(DAY - 0.5 * HOUR).toISOString();
+  const wasteful = (more: object = {}) => limit({ day: '2026-12-24', spent: 0, total: 5000, repos: ['acme/app'], watch: 'CAP-9', beat: BEAT, born: BEAT, log: [log({})], ...more });
+  const HOURLY = '{ dir: DIR, hourly: true }';
+
+  test('a growing pile is told first, with its dollars and the fix, and the worker still starts', async () => {
+    const r = await run({ file: wasteful(), total: 5030, prs: ready(12) });
+    expect(r).toMatchObject({ started: 1, error: '' });
+    expect(r.result.money_check).toEqual([
+      '$30.00 went out in 6.1 hours while the finished changes that wait grew from 5 to 12 (CAP-3). Way out: start nothing new, test the waiting changes together in one run, and land each on the run it has when nothing new touches its files.',
+      "Still so in an hour: no new workers until it's better.",
+    ]);
+  });
+
+  test('still there an hour later, no worker starts, and it starts again once the pile is down', async () => {
+    const file = wasteful({ found: { pile: OLD } });
+    const r = await run({ file, total: 5030, prs: ready(12) });
+    expect(r.started).toBe(0);
+    expect(r.error).toStartWith('NOT STARTED: $30.00 went out');
+    const better = await run({ file: r.file, total: 5030, prs: ready(4) });
+    expect(better.started).toBe(1);
+    expect(better.state.found).toEqual({});
+  });
+
+  test('an exception starts it anyway', async () => {
+    const r = await run({ file: wasteful({ found: { pile: OLD } }), total: 5030, prs: ready(12), args: "{ dir: DIR, worker, exception: 'the release is stuck' }" });
+    expect(r).toMatchObject({ started: 1, error: '' });
+  });
+
+  test('an exception doesn\'t get past the daily limit', async () => {
+    expect((await run({ file: wasteful(), total: 5095, prs: [], args: "{ dir: DIR, worker, exception: 'x' }" })).started).toBe(0);
+  });
+
+  test('a pile that shrinks, or one that cost little, is no signal', async () => {
+    expect((await run({ file: wasteful({ log: [log({ ready: 20 })], found: { pile: OLD } }), total: 5030, prs: ready(12) })).result.money_check).toBeUndefined();
+    expect((await run({ file: wasteful({ found: { pile: OLD } }), total: 5010, prs: ready(12) })).started).toBe(1);
+  });
+
+  const snapshot = (hours: number, threads: object = { 'CAP-4': [0, 0, 0, 0] }) => ({ seen: { at: ago(hours), threads } });
+
+  test('storing long conversations again is told, then stops new workers while it goes on', async () => {
+    const cold = { code: 'CAP-4', usd: 30, stored: 4_000_000, reread: 1_000_000 };
+    const told = await run({ file: wasteful(snapshot(5)), total: 5010, threads: [cold] });
+    expect(told.started).toBe(1);
+    expect(told.result.money_check[0]).toStartWith('$29.41 in 5.0 hours went into storing long conversations again (CAP-4). Way out: ');
+    expect(told.state.seen.at).toBe(new Date(DAY).toISOString());
+    const goesOn = await run({ file: told.file, total: 5015, at: DAY + HOUR, threads: [{ ...cold, usd: 36, stored: 4_800_000 }] });
+    expect(goesOn.started).toBe(0);
+    expect(goesOn.error).toStartWith('NOT STARTED: $6.00 in 1.0 hours went into storing');
+    const fixed = await run({ file: told.file, total: 5015, at: DAY + HOUR, threads: [{ ...cold, usd: 36, stored: 4_100_000, reread: 30_000_000 }] });
+    expect(fixed.started).toBe(1);
+    expect(fixed.state.found).toEqual({});
+  });
+
+  test('a thread that works through a long conversation, a new one, or an old snapshot is no signal', async () => {
+    const warm = { code: 'CAP-4', usd: 60, stored: 1_000_000, reread: 30_000_000, written: 200_000 };
+    expect((await run({ file: wasteful(snapshot(5)), total: 5010, threads: [warm] })).result.money_check).toBeUndefined();
+    const cold = { code: 'CAP-4', usd: 60, stored: 4_000_000, reread: 0 };
+    expect((await run({ file: wasteful(snapshot(5, {})), total: 5010, threads: [cold] })).result.money_check).toBeUndefined();
+    const stale = await run({ file: wasteful(snapshot(20)), total: 5010, threads: [cold] });
+    expect(stale.result.money_check).toBeUndefined();
+    expect(stale.state.seen.at).toBe(new Date(DAY).toISOString());
+  });
+
+  test('changes tested again and again are told with the money and the threads; the first runs and small numbers are work', async () => {
+    const threads = [{ code: 'CAP-4', usd: 1, stored: 0, reread: 1, prs: [7] }];
+    const at = (tested: string, merged = 2) => run({ file: wasteful(), total: 5030, threads, merged, tested });
+    const r = await at('50 15 acme/app#7 acme/app#8');
+    expect(r.started).toBe(1);
+    expect(r.result.money_check[0]).toStartWith('$30.00 went out in 6.1 hours and 2 landed, while changes were tested again 35 times (most: CAP-4, acme/app#8). Way out: ');
+    expect(r.state.found).toHaveProperty('churn');
+    for (const [tested, merged] of [['50 21 acme/app#7', 0], ['50 15 acme/app#7', 4], ['', 2]] as const) expect((await at(tested, merged)).state.found, tested).toEqual({});
+  });
+
+  test('nothing landed is one line at the next worker start, and wakes nobody', async () => {
+    const start = await run({ file: wasteful(), total: 5030, merged: 0 });
+    expect(start.started).toBe(1);
+    expect(start.result.money_check).toEqual(['$30.00 went out in 6.1 hours and nothing landed.']);
+    expect((await run({ file: wasteful(), total: 5030, merged: 0, working: 1, waiting: 1, args: HOURLY })).messages).toEqual([]);
+  });
+
+  test('while all is well a start returns the new thread and nothing else, and the hourly run is silent', async () => {
+    expect((await run({ file: wasteful(), total: 5001 })).result).toEqual({ threads: [{ code: 'CAP-2' }] });
+    const hour = await run({ file: wasteful(), total: 5001, working: 1, waiting: 1, args: HOURLY });
+    expect(hour).toMatchObject({ messages: [], hourly: [], archived: [] });
+    expect(hour.result).toEqual({ wait: 3600 });
+  });
+
+  test('what it can\'t read never stops a start', async () => {
+    const r = await run({ file: wasteful({ found: { pile: OLD, nothing: OLD } }), total: 5030, prs: 'unreadable', merged: 'unreadable' });
+    expect(r).toMatchObject({ started: 1, error: '' });
+    expect(r.result.money_check).toBeUndefined();
+  });
+
+  test('the first start creates one hourly check on a small machine; the next ones leave it alone', async () => {
+    const first = await run({ file: limit({ total: 5000 }), total: 5000 });
+    expect(first.hourly).toHaveLength(1);
+    expect(first.hourly[0]).toMatchObject({ machine_size: 'small', model: { reasoning_mode: 'low' } });
+    expect(first.state).toMatchObject({ watch: 'CAP-9', asleep: false });
+    const second = await run({ file: first.file, total: 5001, waiting: 1, at: DAY + HOUR });
+    expect(second.hourly).toHaveLength(0);
+    expect(second.state.log.at(-1).running).toBe(0);
+  });
+
+  test('a sleeping check is woken, a silent or missing one replaced, a switched off one left off', async () => {
+    const asleep = await run({ file: wasteful({ asleep: true, beat: '2026-12-20T00:00:00Z' }), total: 5000 });
+    expect(asleep.hourly).toHaveLength(0);
+    expect(asleep.messages).toMatchObject([{ to: 'CAP-9', no_reply: true }]);
+    expect(asleep.state.asleep).toBe(false);
+    expect((await run({ file: wasteful({ asleep: true }), total: 5000, asleepThreadGone: true })).hourly).toHaveLength(1);
+    const silent = await run({ file: wasteful({ beat: new Date(DAY - 4 * HOUR).toISOString() }), total: 5000 });
+    expect(silent.hourly).toHaveLength(1);
+    expect(silent.archived).toEqual(['CAP-9']);
+    expect((await run({ file: wasteful({ born: undefined }), total: 5000 })).archived).toEqual(['CAP-9']);
+    const off = await run({ file: wasteful({ watch: 'off' }), total: 5000 });
+    expect(off).toMatchObject({ started: 1, hourly: [], messages: [] });
+    expect(off.result.money_check).toBeUndefined();
+  });
+
+  test('a check that can\'t be created is said out loud, and the worker still starts', async () => {
+    const r = await run({ file: limit({ total: 5000 }), total: 5000, noHourly: true });
+    expect(r).toMatchObject({ started: 1, error: '' });
+    expect(r.result.money_check.join()).toContain('The hourly money check is OFF');
+  });
+
+  test('the hourly run tells the Captain when a signal begins, never again while it lasts, keeps one alarm, and sleeps when nothing runs', async () => {
+    const r = await run({ file: wasteful(), total: 5030, working: 1, waiting: 2, prs: ready(12), args: HOURLY });
+    expect(r.started).toBe(0);
+    expect(r.messages).toHaveLength(1);
+    expect(r.messages[0]).toMatchObject({ to: 'CAP-1' });
+    expect(r.messages[0].text).toContain('$30.00 went out');
+    expect(r.messages[0].text.split('\n')).toHaveLength(2);
+    expect(r.cancelled).toEqual(['op:old']);
+    expect(r.result).toEqual({ wait: 3600 });
+    const again = await run({ file: r.file, total: 5031, working: 1, waiting: 2, prs: ready(12), args: HOURLY, at: DAY + HOUR });
+    expect(again.messages).toHaveLength(0);
+    const idle = await run({ file: r.file, total: 5031, working: 1, args: HOURLY });
+    expect(idle.result.wait).toBe(604800);
+    expect(idle.state.asleep).toBe(true);
+    expect((await run({ file: r.file, total: undefined, args: HOURLY })).result.wait).toBe(3600);
+  });
+
+  test('the owner hears it once when starts stop, in plain words with the dollars and what to do', async () => {
+    const begins = await run({ file: wasteful(), total: 5030, working: 2, prs: ready(12), args: HOURLY });
+    expect(begins.result.tell).toBeUndefined();
+    const stops = await run({ file: begins.file, total: 5031, working: 2, prs: ready(12), args: HOURLY, at: DAY + HOUR });
+    expect(stops.result.tell).toBe(`<@user_1> Your crew "Acme" may be wasting money. It spent $31 in the last 7 hours ($4 an hour) and landed 1 change, while finished changes that wait grew from 5 to 12.
+
+I've stopped new workers until that's better. Running work goes on.
+
+My advice: leave it stopped. If you want it to go on anyway, tell the Captain.`);
+    const lasts = await run({ file: stops.file, total: 5032, working: 2, prs: ready(12), args: HOURLY, at: DAY + 2 * HOUR });
+    expect(lasts.result.tell).toBeUndefined();
+    const back = JSON.stringify({ ...stops.state, stopped: false });
+    expect((await run({ file: back, total: 5032, working: 2, prs: ready(12), args: HOURLY, at: DAY + 3 * HOUR })).result.tell).toBeUndefined();
+  });
+
+  test('the owner hears once a day that the limit is used up while workers run', async () => {
+    const file = wasteful({ log: [] });
+    const r = await run({ file, total: 5101, working: 3, args: HOURLY });
+    expect(r.result.tell).toStartWith('<@user_1> Your crew "Acme" has used up today\'s limit: $101 of $100, with 2 workers still running.');
+    expect((await run({ file: r.file, total: 5102, working: 3, args: HOURLY, at: DAY + HOUR })).result.tell).toBeUndefined();
+    expect((await run({ file, total: 5101, working: 1, args: HOURLY })).result.tell).toBeUndefined();
+  });
+
+  test('the hourly thread hands over to a fresh one after a day, or once a run costs half as much again as its first', async () => {
+    const hour = (more: object, stored = 100_000) => run({ file: wasteful(more), total: 5001, working: 1, waiting: 1, args: HOURLY, threads: [{ code: 'CAP-9', usd: 0.1, stored, reread: 0 }] });
+    const old = await hour({ watch: 'CAP-8', born: ago(24) });
+    expect(old).toMatchObject({ archived: ['CAP-8'], state: { watch: 'CAP-9', born: ago(0), runs: null } });
+    expect(old.hourly).toHaveLength(1);
+    expect((await hour({})).state.runs).toEqual({ sofar: 125_000, first: 0 });
+    expect((await hour({ runs: { sofar: 25_000, first: 0 } })).state.runs).toEqual({ sofar: 125_000, first: 100_000 });
+    expect((await hour({ runs: { sofar: 25_000, first: 80_000 } })).hourly).toHaveLength(0);
+    expect((await hour({ runs: { sofar: 25_000, first: 60_000 } })).archived).toEqual(['CAP-9']);
+  });
+
+  test('the hourly thread\'s own program runs the check, and sets an alarm even when the check breaks', async () => {
+    const { hourly } = await run({ file: limit({ total: 5000 }), total: 5000 });
+    const own = hourly[0].prompt.match(/```js\n([^]*?)\n```/)![1];
+    for (const [output, seconds] of [['return { wait: args.hourly && args.dir ? 77 : 0 };', 77], ['throw new Error("broken")', 3600]] as const) {
+      const waits: any[] = [];
+      await new AsyncFunction('tools', 'now', 'waitFor', 'console', own)({ capy: { bash: async () => ({ output }) } }, async () => DAY, async (a: any) => waits.push(a), { log() {} });
+      expect(waits).toEqual([{ timeout_seconds: seconds }]);
+    }
+    const waits: any[] = [], printed: string[] = [];
+    await new AsyncFunction('tools', 'now', 'waitFor', 'console', own)({ capy: { bash: async () => ({ output: 'return { wait: 60, tell: "hello" };' }) } }, async () => DAY, async (a: any) => waits.push(a), { log: (x: string) => printed.push(x) });
+    expect(waits).toEqual([]);
+    expect(printed).toEqual(['{"wait":60,"tell":"hello"}']);
+    expect(hourly[0].prompt).toContain('word for word and with nothing added');
+  });
+
+  test('looking changes nothing, and a missing check starts nothing', async () => {
+    const file = wasteful();
+    const look = await run({ file, total: 5030, prs: ready(12), args: '{ dir: DIR }' });
+    expect(look).toMatchObject({ started: 0, error: '', file, messages: [], hourly: [] });
+    expect(Object.keys(look.result.signals)).toContain('pile');
+    expect(await run({ file, total: 5000, check: '' })).toMatchObject({ started: 0, error: 'NOT STARTED: the money check is missing.' });
+  });
+});
+
 describe('the pages around it', () => {
   const PAGES = ['captain/SKILL.md', 'crew/docs/captain.md', 'crew/docs/recommended-harness.md', 'crew/README.md', 'capy/README.md', 'capy/skill/gstack/SKILL.md', 'capy/skill/gstack/captain.md', 'capy/skill/gstack/lane-card.md', 'capy/skill/gstack/factory.md', 'docs/skills.md', 'docs/unattended.md', 'docs/ship-policy.md', 'README.md'];
+
+  test('the token and age flags the money check replaces are gone', () => {
+    for (const f of ['bin/gstack-runaway', 'lib/runaway.ts']) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(false);
+  });
 
   test('none still says a worker never merges, or asks for a READY form', () => {
     for (const f of PAGES) {

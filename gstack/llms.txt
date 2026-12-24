@@ -63,7 +63,7 @@ Conventions:
 - [/port](port/SKILL.md): Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites.
 - [/retro](retro/SKILL.md): Weekly engineering retrospective.
 - [/review](review/SKILL.md): Use when you review a diff before it lands: local changes, a branch or a PR.
-- [/runaway-stopper](runaway-stopper/SKILL.md): Observe Capy thread/subagent spend and stalls; stop or rotate stuck jobs safely.
+- [/runaway-stopper](runaway-stopper/SKILL.md): See where a Capy crew's money goes without landing work, in dollars, and fix the cause.
 - [/scrape](scrape/SKILL.md): Pull data from a web page through the Aside browser (your real, already signed-in sessions).
 - [/setup-browser-cookies](setup-browser-cookies/SKILL.md): Import cookies from your real Chromium browser into the headless browse session.
 - [/setup-deploy](setup-deploy/SKILL.md): Configure deployment settings for /land-and-deploy.

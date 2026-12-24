@@ -528,10 +528,10 @@
     "runaway-stopper": {
       "status": "untested",
       "plan": "docs/evals/runaway-stopper-prereg.md",
-      "reason": "detector is unit-tested offline against real thread readings; whether the skill's actions and prevention defaults reduce spend is not measured yet",
+      "reason": "the money check is tested offline and was replayed on past weeks; its effect on live crews is not measured yet",
       "owner": "gstack maintainers",
-      "measure_by": "2026-12-16",
-      "note": "Extended from 2026-11-24 because the paid evaluation has not been run yet. Before claiming evidence, lock docs/evals/runaway-stopper-prereg.md and run its masked 3-trial offline snapshot evaluation (skill vs plain no-gstack control across frontier models, >=90% action accuracy and >=20 points over control with zero decoy stops or rotations) plus two-week before/after weekly sweep token-growth and empty-wake tracking."
+      "measure_by": "2027-01-31",
+      "note": "2.0.0 replaced the token and age scan with a check that compares spending with the owner's daily limit and with what lands."
     },
     "write-skill": {
       "status": "untested",

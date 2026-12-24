@@ -135,7 +135,7 @@ Five subdirectories under `docs/` hold public AI research ([`docs/research/`](re
 | [particle-1 model panel (2026-10)](evals/particle-1-2026-10.md) | reference | October 2026 model-panel evaluation notes for `particle-1`. |
 | [PR round count preregistration](evals/pr-round-count-prereg.md) | reference | Preregistration comparing a scoped re-check reader against a full review round. |
 | [PR round count results](evals/pr-round-count-results.md) | reference | Replay results for per-PR review rounds. |
-| [Runaway stopper preregistration](evals/runaway-stopper-prereg.md) | reference | Preregistration draft testing whether `/runaway-stopper` reduces runaway spend. |
+| [Runaway stopper preregistration](evals/runaway-stopper-prereg.md) | reference | Plan for showing that `/runaway-stopper`'s money check stops new starts in a runaway and leaves healthy days alone. |
 | [Ship conductor fold preregistration](evals/ship-conductor-fold-prereg.md) | reference | Preregistration testing whether `/gstack-ship` needs its conductor subagent. |
 | [Ship conductor fold results](evals/ship-conductor-fold-results.md) | reference | Results from the `/gstack-ship` conductor subagent evaluation. |
 | [Ship panel vs plain reads preregistration](evals/ship-panel-plain-reads-prereg.md) | reference | Preregistration comparing the `/gstack-ship` review panel against plain reads at equal spend. |
