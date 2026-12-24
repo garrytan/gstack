@@ -7,11 +7,11 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isReadableShipRow, resolveRowFindingsIfDerived } from './branch-review-starts';
+import { isReadableShipRow } from './branch-review-starts';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { canonicalRemote } from './remote-identity';
 import { checkReviewedTree, promptHash } from './review-brief-check';
-import { findingBlocks, findingId } from './review-finding-state';
+import { findingBlocks, findingId, resolveRowFindingsIfDerived } from './review-finding-state';
 import { ledgerBlockers, type LedgerEvent, lineLocus, parseReply, rank, readLedger, saysNoFindings, stated, unchangedOutput, unreadReplies } from './review-ledger';
 import { parseVerdict } from './review-verdict';
 import { spawnSync } from './spawn-sync';

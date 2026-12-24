@@ -103,7 +103,8 @@ describe('a finding closed by its test', () => {
     f.put('test/rows.test.ts', '// moved\n' + spec('keeps every row', 'expect(keep([1])).toEqual([1]);'));
     expect(rulingHolds(f.repo.work, note!, f.commit('another way'))).toBe(true);
     for (const gone of [() => f.put('test/rows.test.ts', spec('something else', '')), () => f.put('test/rows.test.ts', spec('keeps every row', '').replace('\ntest(', '\ntest.skip(')), () => f.put('test/rows.test.ts', spec('something else', '') + "// test('keeps every row')\n"), () => f.put('test/rows.test.ts', spec('keeps every row twice', '')),
-      () => f.put('test/rows.test.ts', `${spec('keeps every row', '').replace('\ntest(', '\ntest.skip(\n  ')}`), () => f.put('test/rows.test.ts', `${spec('keeps every row', '').replace('\ntest(', "\ndescribe.skip('rows', () => {\ntest(")}});\n`), () => fs.rmSync(path.join(f.repo.work, 'test/rows.test.ts'))]) {
+      () => f.put('test/rows.test.ts', `${spec('keeps every row', '').replace('\ntest(', '\ntest.skip(\n  ')}`), () => f.put('test/rows.test.ts', `${spec('keeps every row', '').replace('\ntest(', "\ndescribe.skip('rows', () => {\ntest(")}});\n`), () => f.put('test/rows.test.ts', `const old = \`\n${spec('keeps every row', '')}\`;\n`),
+      () => f.put('test/rows.test.ts', `"""\n${spec('keeps every row', '')}"""\n`), () => fs.rmSync(path.join(f.repo.work, 'test/rows.test.ts'))]) {
       f.repo.git('reset', '-q', '--hard', f.head);
       gone();
       expect(rulingHolds(f.repo.work, note!, f.commit('drop the test'))).toBe(false);
@@ -128,6 +129,11 @@ describe('a finding closed by its test', () => {
     expect(f.notes()).toEqual([]);
     fs.writeFileSync(log, JSON.stringify({ ...JSON.parse(fs.readFileSync(log, 'utf8')), timestamp: '2026-01-01', review_binding: { started_at: new Date(Date.now() + 60_000).toISOString() } }) + '\n');
     expect(f.notes()).toEqual([]);
+
+    fs.writeFileSync(log, '');
+    row(60, 'open');
+    fs.writeFileSync(log, JSON.stringify({ ...JSON.parse(fs.readFileSync(log, 'utf8')), tool_channel: 'lab', lab_name: 'try' }) + '\n');
+    expect(f.notes()).toHaveLength(1);
 
     fs.writeFileSync(log, '');
     const saved = path.join(f.repo.home, 'again.jsonl');

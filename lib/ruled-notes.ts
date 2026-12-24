@@ -11,10 +11,9 @@ import { branchKey, locate, readRecord, renderMode, repoVisibility, type Approva
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
-import { classifyFindingState, findingBlocks, findingId } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId, resolveRowFindingsIfDerived } from './review-finding-state';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
-import { resolveRowFindingsIfDerived } from './branch-review-starts';
 import { spawnSync } from './spawn-sync';
 import { sanitizeSlug } from './bin-context';
 
@@ -90,8 +89,8 @@ const proofOf = (source: readonly string[]): RuledNote['proof'] => {
 };
 /** How runners join a suite's name and a test's. */
 export const NESTED = / [>›] /;
-/** What can keep a test from running: a skip, a filter, a condition or an opened comment. */
-const MAY_SKIP = /skip|todo|only|ignore|disable|\bx(?:it|test|describe)\b|\bif\b|\/\*/i;
+/** What can keep a test from running: a skip, a filter, a condition, or an opened comment or block of text (an odd backtick opens one too). */
+const MAY_SKIP = /skip|todo|only|ignore|disable|xfail|\bx(?:it|test|describe)\b|\bif\b|\/\*|"""|'''|^=begin|<</i;
 /** Whether a test file has the test a runner prints as `name`: its whole name, or its suites' and its own, on lines nothing keeps from running. */
 export const hasTest = (text: string, name: string): boolean => {
   const lines = text.split('\n');
@@ -109,7 +108,7 @@ export function rulingHolds(cwd: string, n: Pick<RuledNote, 'head' | 'proof'>, h
   const { file, name } = n.proof;
   const git = (...args: string[]) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? String(r.stdout) : null; };
   const now = git('cat-file', 'blob', `${head}:${file}`), diff = git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', `${n.head}:${file}`, `${head}:${file}`);
-  return now !== null && diff !== null && hasTest(now, name) && !diff.split('\n').some(l => /^\+(?!\+\+ )/.test(l) && MAY_SKIP.test(l.slice(1).replace(name, '')));
+  return now !== null && diff !== null && hasTest(now, name) && !diff.split('\n').some(l => /^\+(?!\+\+ )/.test(l) && (MAY_SKIP.test(l.slice(1).replace(name, '')) || l.split('`').length % 2 === 0));
 }
 
 /** The approved ruling rows, one per finding and head (the newest wins). */
@@ -172,7 +171,7 @@ export function rulingsAt(loc: StoreLocation, env: Env = process.env, cwd = proc
     rows = fs.readFileSync(path.join(stateRoot, 'projects', loc.slug, `${sanitizeSlug(loc.branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`), 'utf8').split('\n').flatMap(l => {
       let row: Record<string, any>;
       try { row = JSON.parse(l); } catch { return []; }
-      if (!row || typeof row !== 'object') return [];
+      if (!row || typeof row !== 'object' || !isAuthoritativeForChannel(row, env)) return [];
       const read = resolveRowFindingsIfDerived(row, { stateRoot, cwd });
       const begun = row.review_binding?.started_at;
       return [{ at: Math.max(Date.parse(row.timestamp), begun === undefined ? -Infinity : Date.parse(begun)), failed: read.failed && typeof row.findings !== 'number', findings: Array.isArray(read.row.findings) ? read.row.findings.filter((f: unknown) => f && typeof f === 'object') : [] }];
