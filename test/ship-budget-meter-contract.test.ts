@@ -10,13 +10,9 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { METER_CONTRACTS } from '../lib/ship-budget';
 import { RESULT_CODES } from '../lib/result-codes';
 import { budgetHarness, type Harness } from './helpers/ship-budget-harness';
-
-const ROOT = path.resolve(import.meta.dir, '..');
-const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const OWN = 'tools.thread.get({ thread_id: "<this agent\'s own jam id>" }).cost.tokens';
 const harnesses: Harness[] = [];
 const fresh = () => { const h = budgetHarness(); harnesses.push(h); return h; };
@@ -29,19 +25,6 @@ describe('the Capy meter is the agent\'s own jam counter', () => {
     expect(METER_CONTRACTS.capy).toMatchObject({ meter: 'capy', unit: 'capy-tokens', host_field: OWN, scope: 'thread', descendants: true });
     expect(RESULT_CODES.BUDGET_READING_MISSING.fix).toContain("own jam id");
     expect(RESULT_CODES.BUDGET_READING_MISSING.fix).not.toContain('thread_id: "this"');
-  });
-
-  // Value: protects=every place that tells the agent how to read the meter names its own jam, so prose and contract agree; fails_when=a section, the Capy skill, docs/ship-budget.md or the troubleshooting fix still reads thread_id "this";
-  //   why_new=the contract test above reads only lib; seam=none; no_claim=the agent finds its jam id
-  test('the budget prose reads the agent\'s own jam counter, never thread_id "this"', () => {
-    for (const rel of ['ship/sections/budget-handoff.md.tmpl', 'capy/skill/gstack/SKILL.md', 'docs/ship-budget.md', 'crew/docs/troubleshooting.md']) {
-      const text = read(rel);
-      expect(text, rel).not.toContain('thread_id: "this"');
-      expect(text, rel).toMatch(/thread_id: "<(?:this agent's|your) own jam id>"/);
-    }
-    expect(read('docs/troubleshooting.md'), 'docs/troubleshooting.md').not.toContain('thread_id: "this"');
-    const capy = read('capy/skill/gstack/SKILL.md');
-    expect(capy.slice(capy.indexOf('Token caps on /gstack-ship'), capy.indexOf('/ship reviewers on Capy'))).toMatch(/own jam id/);
   });
 
   // Value: protects=a handoff child meters its own counter, which starts far below the parent's, and the parent charges the child's own delta; fails_when=verify-handoff baselines the child at the parent's reading (its own lower reading is rejected) or reconcile charges the parent's counter delta;

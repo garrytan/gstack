@@ -13,9 +13,7 @@ import { spawnSync } from '../lib/spawn-sync';
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN_DIR = path.join(ROOT, 'bin');
 const REVIEW_LOG = path.join(BIN_DIR, 'gstack-review-log');
-const REVIEW_READ = path.join(BIN_DIR, 'gstack-review-read');
 const SHIP_BUDGET = path.join(BIN_DIR, 'gstack-ship-budget');
-const REVIEW_DISPATCH = path.join(BIN_DIR, 'gstack-review-dispatch');
 const SLUG_BIN = path.join(BIN_DIR, 'gstack-slug');
 
 const cleanups: string[] = [];
@@ -155,69 +153,6 @@ function makePassDir(root: string, name: string, manifest: Record<string, unknow
 }
 
 describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
-  test('1. 0-reader orphan start after two rounds deadlocks before abort and a third round starts after it', () => {
-    const f = makeFixture('feat/orphan-third-round', 'two-clean');
-    const tok = f.startToken('review');
-    const savedStart = JSON.parse(fs.readFileSync(path.join(f.startsDir, `${tok}.json`), 'utf8'));
-    expect(savedStart.head).toBe(f.c3.head);
-    expect(savedStart.tree).toBe(f.c3.tree);
-
-    const outBlocked = path.join(f.root, 'out-blocked');
-    fs.mkdirSync(outBlocked);
-    const blocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outBlocked, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light']);
-    expect(blocked.code).toBe(3);
-    expect(blocked.out + blocked.err).toContain('AMBIGUOUS_REVIEW_START');
-
-    const aborted = f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'session failed before any reader dispatched']);
-    expect(aborted.code, aborted.err).toBe(0);
-    expect(aborted.out).toContain(`REVIEW_START_ABORTED: token=${tok}`);
-    expect(aborted.out).toContain('readers=0');
-    expect(aborted.out).toContain('resumed=false');
-    expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(false);
-
-    const auditRows = fs.readFileSync(f.reviewLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    expect(auditRows).toHaveLength(1);
-    expect(auditRows[0]).toMatchObject({
-      event: 'abort-start',
-      skill: 'review-start-abort',
-      aborted_skill: 'review',
-      status: 'aborted',
-      via: 'abort-start',
-      aborted_token: tok,
-      readers_dispatched: 0,
-      commit_full: f.c3.head,
-      tree: f.c3.tree,
-    });
-
-    const outRecovered = path.join(f.root, 'out-recovered');
-    fs.mkdirSync(outRecovered);
-    const recovered = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outRecovered, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light']);
-    expect(recovered.code, recovered.out + recovered.err).toBe(0);
-
-    const readRes = f.runBin(REVIEW_READ, []);
-    expect(readRes.code, readRes.err).toBe(0);
-    expect(readRes.out).not.toContain('"review_freshness"');
-  }, 30_000);
-
-  test('2. 0-reader orphan start at rounds=1/2 with prior blocker recovers cleanly without permanent lock', () => {
-    const f = makeFixture('feat/orphan-undercap', 'one-issues');
-    const tok = f.startToken('review');
-
-    const outBlocked = path.join(f.root, 'out-blocked');
-    fs.mkdirSync(outBlocked);
-    const blocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outBlocked, '--pass', 'p2', '--diff-base', f.c1.head, '--', '--pass', '1', '--last', 'full']);
-    expect(blocked.code).toBe(3);
-    expect(blocked.out + blocked.err).toContain('AMBIGUOUS_REVIEW_START');
-
-    const aborted = f.runBin(REVIEW_LOG, [`--abort-start=${tok}`, '--reason=under-cap orphan cleanup']);
-    expect(aborted.code, aborted.err).toBe(0);
-    expect(aborted.out).toContain('readers=0');
-
-    const outRecovered = path.join(f.root, 'out-recovered');
-    fs.mkdirSync(outRecovered);
-    const recovered = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outRecovered, '--pass', 'p2', '--diff-base', f.c1.head, '--', '--pass', '1', '--last', 'full']);
-    expect(recovered.code, recovered.out + recovered.err).toBe(0);
-  }, 30_000);
 
   test('3. allows abort when current-head dispatch was cancelled with 0 readers and has no superseded readers', () => {
     const f = makeFixture('feat/cancelled-zero', 'two-clean');
@@ -479,73 +414,6 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       fs.writeFileSync(sf, '{corrupt');
       expect(f.runBin(REVIEW_LOG, ['--abort-start', tok]).code).toBe(1);
       expect(fs.existsSync(sf)).toBe(true);
-    }
-  }, 30_000);
-
-  test('9. preserves genuine defect lock on HEAD, resumes crash idempotently, isolates multiple starts, and works from subdir or detached HEAD', () => {
-    {
-      const f = makeFixture('feat/genuine-defect', 'two-clean');
-      const ledger = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8'));
-      ledger.stops.push({
-        at: '2026-12-16T18:18:00Z', head: f.c3.head, tree: f.c3.tree, rounds: 2, cap: 2,
-        reason: 'REVIEW_STOPPED', unresolved_blockers: ['app.ts:9:real-defect'],
-        evidence_paths: [f.ledgerPath], source: 'cap-refusal',
-      });
-      f.writeLedger(ledger);
-
-      const tok = f.startToken('review');
-      expect(f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'clean orphan']).code).toBe(0);
-      const outDef = path.join(f.root, 'out-def');
-      fs.mkdirSync(outDef);
-      const blocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outDef, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light']);
-      expect(blocked.code).toBe(3);
-      expect(blocked.out + blocked.err).toContain('open blocking findings at this commit need a fix before another review (app.ts:9:real-defect)');
-    }
-
-    {
-      const f = makeFixture('feat/idempotent-crash', 'empty');
-      const tok = f.startToken('review');
-      const sf = path.join(f.startsDir, `${tok}.json`);
-      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
-      fs.writeFileSync(f.reviewLog, JSON.stringify({
-        event: 'abort-start', skill: 'review-start-abort', aborted_skill: sd.skill,
-        timestamp: '2026-12-16T19:05:00.000Z', status: 'aborted', via: 'abort-start',
-        completed: false, converged: false, aborted_token: tok, aborted_started_at: sd.started_at,
-        reason: 'pre-crash', readers_dispatched: 0, commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree,
-      }) + '\n');
-      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'retry after crash']);
-      expect(res.code, res.err).toBe(0);
-      expect(res.out).toContain('resumed=true');
-      expect(fs.existsSync(sf)).toBe(false);
-      const rows = fs.readFileSync(f.reviewLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-      expect(rows.filter((r: any) => r.aborted_token === tok)).toHaveLength(1);
-    }
-
-    {
-      const f = makeFixture('feat/multi-start', 'empty');
-      const sub = path.join(f.repo, 'nested');
-      fs.mkdirSync(sub);
-      const tok1 = f.startToken('review');
-      const tok2 = f.startToken('edge-case-audit');
-      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok1, '--reason', 'only first'], { cwd: sub });
-      expect(res.code, res.err).toBe(0);
-      expect(fs.existsSync(path.join(f.startsDir, `${tok1}.json`))).toBe(false);
-      expect(fs.existsSync(path.join(f.startsDir, `${tok2}.json`))).toBe(true);
-      const summary = readBranchRoundSummary(f.repo, f.env);
-      expect(summary?.unconsumed_starts.map(s => s.token)).toEqual([tok2]);
-    }
-
-    {
-      const f = makeFixture('feat/detached-abort', 'empty');
-      f.git(['checkout', '-q', '--detach', 'HEAD']);
-      const tok = f.startToken('review');
-      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'detached head zero-reader']);
-      expect(res.code, res.err).toBe(0);
-      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(false);
-      const headLog = path.join(f.projDir, 'HEAD-reviews.jsonl');
-      expect(fs.existsSync(headLog)).toBe(true);
-      expect(fs.readFileSync(headLog, 'utf8')).toContain(tok);
-      expect(f.runBin(REVIEW_READ, []).out).toContain(tok);
     }
   }, 30_000);
 

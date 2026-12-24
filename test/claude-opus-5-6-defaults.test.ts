@@ -8,7 +8,6 @@ import { modelsMain } from '../lib/model-policy-cli';
 import { parseAgentModel, selectCrossFamilyReviewers } from '../lib/agent-model';
 import { expandModelAlias, familyConflict, modelFamily } from '../lib/outside-voice-runner';
 import { outsideProvenance, outsideVoiceProblem, sameFamily } from '../lib/outside-voice-record';
-import { CYBER_RETRIES } from '../lib/review-pass';
 import { DEFAULT_SHADOW_MODEL } from '../lib/autoplan-shadow';
 import { EXACT_DEFAULT_MODEL } from '../lib/context-bill';
 import { recommendedVisualJudges } from '../lib/first-use-visual-gate';
@@ -78,9 +77,6 @@ describe('Anthropic Opus default resolution (anthropic/claude-opus-5-6)', () => 
 
     expect(expandModelAlias('opus')).toBe('claude-opus-5-6');
     expect(expandModelAlias('anthropic/opus')).toBe('anthropic/claude-opus-5-6');
-
-    const retryOpus = CYBER_RETRIES.find(r => r.name === 'opus-read-only');
-    expect(retryOpus?.model).toEqual({ model_id: 'anthropic/claude-opus-5-6', reasoning_mode: 'high' });
 
     expect(recommendedVisualJudges('google')).toEqual(['anthropic/claude-opus-5-6', 'openai/gpt-6.3-astra']);
     expect(recommendedVisualJudges('openai')).toEqual(['google/gemini-4-carbon', 'anthropic/claude-opus-5-6']);

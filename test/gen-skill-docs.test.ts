@@ -1805,16 +1805,6 @@ describe('CHANGELOG_WORKFLOW resolver', () => {
     expect(shipContent).toContain('git log origin/<base>..HEAD --oneline');
   });
 
-  test('template uses {{CHANGELOG_WORKFLOW}} placeholder', () => {
-    // Post-carve (T9): the skeleton points to the changelog section, which carries
-    // the resolver. Neither should inline the old changelog content.
-    const skel = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md.tmpl'), 'utf-8') + '\n' + fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'release-prep.md.tmpl'), 'utf-8');
-    const changelogSection = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'changelog.md.tmpl'), 'utf-8');
-    expect(skel).toContain('{{SECTION:changelog}}');
-    expect(changelogSection).toContain('{{CHANGELOG_WORKFLOW}}');
-    expect(skel + changelogSection).not.toContain('Group commits by theme');
-  });
-
   test('changelog workflow includes keep-changelog format', () => {
     expect(shipContent).toContain('### Added');
     expect(shipContent).toContain('### Fixed');
@@ -3310,7 +3300,7 @@ describe('setup script validation', () => {
     expect(fnBody).toContain('browse/bin');
     expect(fnBody).toContain('_link_codex_skill_refs "$agents_dir" "$codex_gstack"');
     const refs = setupContent.slice(setupContent.indexOf('_link_codex_skill_refs() {'), setupContent.indexOf('\n}\n', setupContent.indexOf('_link_codex_skill_refs() {')));
-    expect(refs).toContain('for s in gstack-upgrade office-hours plan-design-review document-release browse; do');
+    expect(refs).toContain('for s in gstack-upgrade office-hours plan-design-review document-release review browse; do');
     expect(refs).toContain('_link_or_copy');
     expect(fnBody).toContain('_link_runtime_dists "$gstack_dir" "$codex_gstack"');
     expect(fnBody).not.toContain('_link_or_copy "$gstack_dir" "$codex_gstack"');

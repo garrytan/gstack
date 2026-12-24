@@ -789,32 +789,19 @@ Once I have decided what to build, nailed the technical plan, and run a serious 
 
 This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer: sync with main, run the right tests, make sure the branch state is sane, update changelog or versioning if the repo expects it, push, and create or update the PR.
 
-### Test bootstrap
+One short page does it, in seven steps:
 
-If your project doesn't have a test framework, `/gstack-ship` sets one up — detects your runtime, researches the best framework, installs it, writes 3-5 real tests for your actual code, sets up CI/CD (GitHub Actions), and creates TESTING.md with behavior-first rules: test observable behavior, invariants and contracts rather than internal implementation details. If an existing TESTING.md or CLAUDE.md still carries the old 100%-coverage boilerplate, `/gstack-ship` offers once to replace it, and only edits a clean, tracked file.
+1. **Start.** Find the base branch, commit what belongs to the change and merge the base.
+2. **Finish the change.** Read the whole diff, correct the docs it makes wrong, and update the version and changelog if the project keeps them.
+3. **Test.** Run the project's own tests on the merged code. A failure this branch caused stops the ship. A failure the base branch has too goes at the top of the pull request.
+4. **Can a revert undo it?** For most changes it can, and no reviewer starts. A change that could lose data, expose private data or access, send money or messages, publish something permanent, hurt someone or trust outside code gets a second look: both readers of [`/review`](#review). An open serious finding stops the ship.
+5. **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
+6. **Pull request.** At most three plain lines on what changes for the person using it, then how it was tested and how to undo it. [writing-prs.md](writing-prs.md) has the full shape.
+7. **Finish.** It lands the change only if you asked, and only the exact commit whose tests passed.
 
-### Coverage audit
-
-Every `/gstack-ship` run builds a code path map from your diff, searches for corresponding tests, and produces an ASCII coverage diagram with quality stars. Gaps get tests auto-generated. Your PR body shows the coverage: `Tests: 42 → 47 (+5 new)`. An unattended `/gstack-ship` ([ship/DRIVER.md](../ship/DRIVER.md)) skips this coverage reader, and with no plan it also skips the plan-completion audit.
-
-With a plan, `/gstack-ship` also runs the checks the plan names. It doesn't explore the product: that is `/qa`'s job.
-
-### Review gate
-
-`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question; it does not replace or waive the current pre-landing review. Step 9 still runs the gate scan, the Red Team and the plan's checks, with its existing approval and completion gates.
+It adds no coverage audit, plan audit or docs audit of its own, and it doesn't set up a test framework: if the project has no tests, the pull request says so. Exploring the product is `/qa`'s job.
 
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
-
-### The PR body
-
-`/gstack-ship` writes the PR body from the diff, the receipt and the review, and a reader who was not in the session decides the merge from it. The front is for people and the end is for machines: the body opens with at most three plain lines (600 characters) saying what changed for someone using the project, why (the README goal it serves) and what the reader has to do, every other section sits under a `## ` heading that `gstack-post` folds into a collapsed section ([writing-prs.md](writing-prs.md)), and it ends with one collapsed **Agent notes** section (`<!-- gstack:agent-notes -->` then `<details><summary>Agent notes</summary>`) that holds the ship receipt, the approval and Plan lines, issue codes and the review-loop lines gstack's tools read. The title follows the same shape: plain words first, an issue code only at the end (`Stop gstack from hitting GitHub's rate limit while it waits on PRs (PROJ-123)`), checked by `gstack-plain-title` (see [Plain titles](ship-policy.md#plain-titles)). On Capy (`CAPY_PR: on`) the opening is followed by three sections, in this order, before the standard sections (Documentation, Tests and the rest); `## What changed` holds the pictures, then the template's themes:
-
-1. **`## What changed`**: one to three captioned before/after images from `gstack-pr-shots` or a UI screenshot, highest-signal first, with a collapsed text version under each.
-2. **`## Why`**: two or three sentences. The first states the problem in the person's words (the issue, the message, the failing run), then the cause and the user-visible effect.
-3. **`## Blast radius`**: what else the change touches and the one fact that makes that safe, with the evidence-ladder rung that fact reached (a test that exercises the shared path, a grep over every caller, a measured run). A change to a shared helper, a generated file, a selection list or a policy default always has one; a leaf fix says so in one line.
-`## Approvals`, the output of `gstack-approvals render` verbatim, goes inside Agent notes. On a private repository that is the table; on a public repository, or one whose visibility gh cannot read, it is only `Approved: yes|no (record <id>)`, because GitHub keeps every earlier version of a PR description. The table shows each local path in Asked, Covers and Still pending as `…/<file name>`, so the home directory, user name and Drive folder in those paths stay out of the body; Exact words stays verbatim, and `gstack-approvals list` keeps the full path. For a private repository that may go public, `render --redacted` prints the public form, byte for byte; `--redacted` with `--full` is refused.
-
-Before the body is composed, `gstack-prose-lint` reads the Why, What changed and Blast radius drafts (`--sections 'Why,What changed,Blast radius'`) and the CHANGELOG entry (`--base origin/<base>`), and each `PROSE:` line names a sentence to rewrite. These are warnings: wording never stops a ship. The Captain's merge-ask template (`captain/templates/merge-ask.md`) carries the same sections, so a READY report and its PR say the same thing.
 
 ### Versions: where `/gstack-ship` looks, and when it ships without one
 
@@ -834,7 +821,7 @@ It does the same, with the reason, when release-please, Changesets or semantic-r
 
 ### Third-party web actions (v1.72.0.0+)
 
-Sometimes the release work leaves the terminal: registering an API key, creating a vendor account, wiring a webhook or OAuth app. Instead of handing you a manual step list, `/gstack-ship` (and `/spec`, `/office-hours`, `/land-and-deploy`, `/setup-deploy`) offers to drive the browser for you. Aside first — it acts across your real logged-in sessions, which is exactly what vendor dashboards need. No Aside? gstack's own visible browser (headed `$B` with handoff for sign-in) is the fallback on every platform, with one pointer to aside.com (macOS 15+) per task.
+Sometimes the release work leaves the terminal: registering an API key, creating a vendor account, wiring a webhook or OAuth app. Instead of handing you a manual step list, `/spec`, `/office-hours`, `/land-and-deploy` and `/setup-deploy` offer to drive the browser for you. Aside first — it acts across your real logged-in sessions, which is exactly what vendor dashboards need. No Aside? gstack's own visible browser (headed `$B` with handoff for sign-in) is the fallback on every platform, with one pointer to aside.com (macOS 15+) per task.
 
 The consent rules are strict and pin-tested: one explicit question per task naming the exact site and actions, no standing permission, no auto-install ever (on a Mac without Aside you get one download pointer — aside.com, macOS 15+ — once per task). Passwords, payment, CAPTCHAs, and identity verification stay yours; Apple credential creation is never a drive target in any skill. A captured secret never appears in chat — it lands in an owner-only file and gets verified with one read-only API call before gstack claims success.
 

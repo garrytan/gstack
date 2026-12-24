@@ -11,22 +11,11 @@ import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
-const POINTER = 'docs/unattended.md#what-an-unattended-session-may-do';
-const slug = (heading: string) => heading.toLowerCase().replace(/[^a-z0-9 -]/g, '').trim().replace(/ /g, '-');
 
 describe('the unattended grant and the /ship handoff pointer to it', () => {
   const docs = read('docs/unattended.md');
   const grantStart = docs.indexOf('\n## What an unattended session may do\n');
   const grant = docs.slice(grantStart + 1, (i => i === -1 ? docs.length : i)(docs.indexOf('\n## ', grantStart + 1)));
-
-  test('the handoff section points at a heading that exists, in the template and its render', () => {
-    expect(grantStart).toBeGreaterThan(0);
-    const heading = grant.slice(3, grant.indexOf('\n'));
-    expect(`docs/unattended.md#${slug(heading)}`).toBe(POINTER);
-    expect(read('ship/sections/handoff.md.tmpl')).toContain(`What an\nunattended run may do is ${POINTER}.`);
-    expect(read('ship/sections/handoff.md')).toContain(POINTER);
-    expect(grant).toContain('`/gstack-ship`\'s handoff section (`ship/sections/handoff.md`) points here');
-  });
 
   test('the grant names each rule once: merge never, a pinned-lease force-push on its own branch, named test methods, own-eyes proof', () => {
     const flat = grant.replace(/\s+/g, ' ');

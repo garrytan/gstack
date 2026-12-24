@@ -349,20 +349,6 @@ describe('GST-544: the consumer scan reads only files that can match, under one 
     const got = grepConsumers(r.dir, ['rows.json'], '', () => true, Date.now() + 30_000);
     expect(Array.isArray(got) && got.filter(Boolean).length).toBe(1_100_000);
   }, 30_000);
-  // Value: protects=a slow scan ends in its own fail-closed consumer_scan_failed, not in the parent killing gstack-review-plan,
-  //   and every caller that bounds the plan reads the one limit GSTACK_REVIEW_PLAN_TIMEOUT_MS raises; fails_when=the scan deadline
-  //   reaches the plan's default limit, or a caller bounds the plan with its own literal again (GST-3398: render and preflight
-  //   held 180 s while the pass and the plan read the variable); seam=caller source
-  test('the default scan deadline leaves a minute of the plan timeout, and every plan caller reads the shared limit', () => {
-    const read = (f: string) => fs.readFileSync(path.join(import.meta.dir, '..', f), 'utf8');
-    const callers = { 'bin/gstack-review-dispatch': read('bin/gstack-review-dispatch'), 'lib/ship-preflight.ts': read('lib/ship-preflight.ts'), 'bin/gstack-review-plan': read('bin/gstack-review-plan') };
-    for (const [f, src] of Object.entries(callers)) {
-      expect(src, f).toMatch(/import \{[^}]*\breviewPlanTimeoutMs\b[^}]*\} from '\.\.?\/(?:lib\/)?review-collect'/);
-      expect(src, f).not.toMatch(/\bREVIEW_PLAN_TIMEOUT_MS\b/);
-      expect([...src.matchAll(/gstack-review-plan'[^\n]*?(?:timeout: |\], )\d/g)].map(m => m[0]), f).toEqual([]);
-    }
-    expect(CONSUMER_SCAN_TIMEOUT_MS).toBeLessThanOrEqual(REVIEW_PLAN_TIMEOUT_MS - 60_000);
-  });
   // Value: protects=the one parser every plan caller shares keeps its bounds: a whole number of at least 1 ms sets the limit,
   //   and anything else keeps 180 s; fails_when=an empty, zero, negative or non-numeric value sets a limit, or the default moves;
   //   why_new=GST-3398 (large repositories raise it); seam=reviewPlanTimeoutMs with the variable set per case; no_claim=caller wiring

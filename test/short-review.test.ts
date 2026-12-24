@@ -20,14 +20,14 @@ describe('the short review page', () => {
     expect(createHash('sha256').update(REVIEW_BOUNDARIES).digest('hex')).toBe('55bf31530ec62ebc4df568c620dbc0e6fb9926ac2a219048920c6cce5b74f3a4');
   });
 
-  test.each(['review/SKILL.md', 'ship/sections/review-army.md', 'qm/sandbox/skills/gstack-review/SKILL.md'])('%s carries every boundary and criterion', rel => {
+  test.each(['review/SKILL.md', 'qm/sandbox/skills/gstack-review/SKILL.md'])('%s carries every boundary and criterion', rel => {
     const text = read(rel);
     expect(text).toContain(REVIEW_BOUNDARIES);
     expect(text).toContain(REVIEW_CRITERIA);
   });
 
   test('where gstack code decides what ships, one sentence settles boundary 3; QM has no such code and no such sentence', () => {
-    for (const rel of ['review/SKILL.md', 'ship/sections/review-army.md']) expect(read(rel).split(BOUNDARY_PRECEDENCE)).toHaveLength(2);
+    expect(read('review/SKILL.md').split(BOUNDARY_PRECEDENCE)).toHaveLength(2);
     expect(read('qm/sandbox/skills/gstack-review/SKILL.md')).not.toContain(BOUNDARY_PRECEDENCE);
   });
 
@@ -59,7 +59,7 @@ describe('/review', () => {
   test('a cross-cutting review and a second model start for harm a revert won\'t undo or when asked, and the Stop check waits for neither', () => {
     at(`Write the worst harm a revert won't undo, in one line. ${LASTING_HARM}: start both a cross-cutting review and a second model (the outside voice).`);
     at('The person can ask for either or both on any review, by these names or any other; a "full" or "deep" review isn\'t asking. Otherwise go to Step 5.');
-    expect(read('ship/sections/change-check.md'), 'both skills use the same list').toContain(`${LASTING_HARM}: this change gets the second look.`);
+    expect(read('ship/SKILL.md'), 'both skills use the same list').toContain(`${LASTING_HARM}: this change gets the second look.`);
     expect(read('land-and-deploy/sections/readiness-gate.md'), 'and so does the merge check').toContain(LASTING_HARM);
     at('`completed`: you read the whole diff, and every reader Step 4 started answered');
     const contract = skill.slice(0, skill.indexOf('\n---\n', 4));

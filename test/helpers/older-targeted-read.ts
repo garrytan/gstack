@@ -2,7 +2,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { checkoutTree } from '../../lib/review-brief';
 import { promptHash } from '../../lib/review-brief-check';
 import { appendEvent } from '../../lib/review-ledger';
 import { TARGETED_RULES, parseClassList, targetedBriefSha, targetedPatchId } from '../../lib/review-targeted';
@@ -18,6 +17,6 @@ export function olderTargetedRender(work: string, out: string, classes: string, 
   const sha256 = promptHash(text), bytes = Buffer.byteLength(text);
   fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(file, text);
-  appendEvent(ledger, { event: 'rendered', reader: 'targeted', role: 'targeted', name: null, file, sha256, bytes, workdir, tree: checkoutTree(workdir)!, verdict: 1, classes: list, rules: TARGETED_RULES, brief_sha: targetedBriefSha(), diff_base: diffBase, patch_id: targetedPatchId(work, diffBase), head: git(['rev-parse', 'HEAD']), ...more });
+  appendEvent(ledger, { event: 'rendered', reader: 'targeted', role: 'targeted', name: null, file, sha256, bytes, workdir, tree: `${git(['rev-parse', 'HEAD^{tree}'])} ${workdir}`, verdict: 1, classes: list, rules: TARGETED_RULES, brief_sha: targetedBriefSha(), diff_base: diffBase, patch_id: targetedPatchId(work, diffBase), head: git(['rev-parse', 'HEAD']), ...more });
   return { file, ledger, sha256, bytes };
 }

@@ -1859,7 +1859,7 @@ _link_runtime_dists() {
     done
   fi
   for f in VERSION BROWSER.md scripts/jargon-list.json scripts/question-registry.ts \
-    scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
+    scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
     packs/skill-packs.json packs/opt-in-manifest.json \
@@ -1875,12 +1875,12 @@ _link_runtime_dists() {
 
 # _copy_runtime_skill_refs RENDER_SKILLS ROOT — skills that read another
 # skill's instructions as "$GSTACK_ROOT/<skill>/SKILL.md" get that host's
-# rendered copy there: plan-eng-review's inline office-hours step (#2449) and
-# the plan-design-review sections. Real-file copies, like every SKILL.md in a
+# rendered copy there: plan-eng-review's inline office-hours step (#2449), the
+# plan-design-review sections and /gstack-ship's second look (review). Real-file copies, like every SKILL.md in a
 # runtime root, and only the SKILL.md, never the skill's source directory.
 _copy_runtime_skill_refs() {
   local s
-  for s in office-hours plan-design-review document-release browse; do
+  for s in office-hours plan-design-review document-release review browse; do
     [ -f "$1/gstack-$s/SKILL.md" ] || continue
     mkdir -p "$2/$s"
     _copy_skill_md "$1/gstack-$s/SKILL.md" "$2/$s/SKILL.md"
@@ -1895,12 +1895,13 @@ _copy_runtime_skill_refs() {
 # links: each skill is listed once and the paths other skills read still resolve.
 _link_codex_skill_refs() {
   local s
-  for s in gstack-upgrade office-hours plan-design-review document-release browse; do
+  for s in gstack-upgrade office-hours plan-design-review document-release review browse; do
     [ -f "$1/gstack-${s#gstack-}/SKILL.md" ] || continue
     # On Windows _link_or_copy writes a real copy that Codex discovers, which
     # would leak /browse on Core or duplicate it on --pack browser; /setup-browser-cookies
-    # resolves browse/SKILL.md via .source-path there instead.
-    if [ "$s" = "browse" ] && [ "$IS_WINDOWS" -eq 1 ]; then continue; fi
+    # resolves browse/SKILL.md via .source-path there instead. /review is on Core, so
+    # /gstack-ship finds the listed skill by name there.
+    if { [ "$s" = "browse" ] || [ "$s" = "review" ]; } && [ "$IS_WINDOWS" -eq 1 ]; then continue; fi
     mkdir -p "$2/$s"
     _link_or_copy "$1/gstack-${s#gstack-}/SKILL.md" "$2/$s/SKILL.md"
   done

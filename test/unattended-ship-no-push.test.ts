@@ -107,18 +107,6 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
     expect(ghCalls(ghLog).some(c => c.startsWith('pr edit 42 --title='))).toBe(true);
   });
 
-  test('gstack-greptile-early detect stays off and open refuses unattended with zero gh calls', () => {
-    const { f, ghLog, titleFile } = setupFixture({ hookConfig: 'disabled-prompted', greptile: true, hostedOnly: true });
-    const d = f.run(path.join(BIN, 'gstack-greptile-early'), ['detect'], { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
-    const o = f.run(path.join(BIN, 'gstack-greptile-early'), ['open', '--base', 'main', '--title-file', titleFile], { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
-    expect(d.status).toBe(0);
-    expect(d.stdout).toContain('GREPTILE_EARLY: off');
-    expect(d.stdout).toContain('UNATTENDED_SHIP: no push, no new PR');
-    expect(o.status).toBe(1);
-    expect(o.stderr).toContain('UNATTENDED_SHIP: no push, no new PR');
-    expect(ghCalls(ghLog)).toEqual([]);
-  });
-
   test('gstack-ship-release finish NEXT lines (deferred-CI and normal) never prescribe gstack-ship-release push', () => {
     const dFx = setupFixture({ deferredCi: true });
     const dReviewed = dFx.f.run(path.join(BIN, 'gstack-wtree'), []).stdout.trim();
@@ -208,18 +196,5 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
     expect(uaBody.stdout).toContain('HOST_PUBLISH: pr-body 42 repo=fx/fx ');
     expect(uaTitle.stdout).toContain('HOST_PUBLISH: pr-title 42 repo=fx/fx ');
     expect(ghCalls(ghLog).some(c => c.startsWith('pr edit '))).toBe(false);
-  });
-
-  test('cross-surface consistency: driver, ship sections, and docs agree with UNATTENDED_SHIP', () => {
-    const driver = fs.readFileSync(path.join(ROOT, 'ship/DRIVER.md'), 'utf8');
-    const verify = fs.readFileSync(path.join(ROOT, 'ship/sections/verify-and-push.md'), 'utf8');
-    const testsSec = fs.readFileSync(path.join(ROOT, 'ship/sections/tests.md'), 'utf8');
-    const uaDoc = fs.readFileSync(path.join(ROOT, 'docs/unattended.md'), 'utf8');
-    expect(driver).not.toContain('push defers the pre-push offer');
-    expect(driver).not.toContain('gstack-ship-release push --branch');
-    expect(driver).toContain('skip Step 17 push');
-    expect(verify.slice(verify.indexOf('## Step 17: Push'), verify.indexOf('## Step 18:'))).toContain('UNATTENDED_SHIP:');
-    expect(testsSec).toContain('unattended runs never push or open a new PR');
-    expect(uaDoc).toContain('never inside an unattended');
   });
 });

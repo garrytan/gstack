@@ -23,36 +23,6 @@ function rendered(rel: string): string {
 
 describe('content-binding template drift', () => {
 
-  test('ship eval selection scopes the Rails example below the project-native path', () => {
-    const text = rendered('ship/sections/tests.md');
-    const native = text.indexOf('**Project-native path:**');
-    const rails = text.indexOf('**Rails example only');
-    expect(native).toBeGreaterThan(-1);
-    expect(rails).toBeGreaterThan(native);
-    expect(text).not.toContain('**If no matches:**');
-    expect(text).toContain('If any eval fails');
-  });
-
-  test('ship historical readiness does not replace the current pre-landing gate', () => {
-    const text = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md');
-    expectMentions(text, [['never', 'convergence', 'approval']], 'text');
-  });
-
-  test('ship Step 16 carries the evidence check (mechanized IRON LAW)', () => {
-    const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
-    expect(ship).toMatch(/gstack-evidence check --label tests --expect-cmd '[^']+' --label vitest --expect-cmd '[^']+' --max-age 24 --allow-paths CHANGELOG\.md,VERSION,package\.json/);
-    expect(ship.replace(/\s+/g, ' ')).toContain("| STALE/MISSING: changed content, command or age, or no proven run | Run `~/.claude/skills/gstack/bin/gstack-evidence run --label <lane> -- '<command>'`, read the result and recheck once");
-    expect(ship.replace(/\s+/g, ' ')).toContain("**New, changed or unwaived test failure:** STOP publication. Run Steps 5–15, starting with Step 5's triage, then return to Step 16 stage 1");
-    expect(ship).toContain('return to Step 16 stage 1');
-  });
-
-  test('ship Step 5 lanes run wrapped with per-lane labels', () => {
-    const tests = rendered('ship/sections/tests.md');
-    expect(tests).toContain('gstack-ship-preflight --tests-only --base <base> --lane <label>=<command>');
-    expect(tests).toContain('Each lane runs as `gstack-evidence run --label <label> -- \'<command>\'`');
-    expect(tests).toContain('use the same lane labels and exact commands again in Step 16');
-  });
-
   test('land-and-deploy grades staleness content-first (wtree rule) and checks evidence', () => {
     // Carved (prompt-token-load-reduction): Step 3.5 moved out of the skeleton
     // into the on-demand readiness-gate section — the grading rules live there.
@@ -66,11 +36,11 @@ describe('content-binding template drift', () => {
 
   test('the review dashboard staleness rule is wtree-first for diff-scoped rows', () => {
     // The dashboard text is generated into every skill that embeds
-    // {{REVIEW_DASHBOARD}}; ship is the canonical carrier.
-    const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
-    expect(ship).toContain('---WTREE---');
-    expect(ship).toContain('Content-first rule');
-    expect(ship).toContain('A failed command means UNKNOWN, treated as stale');
+    // {{REVIEW_DASHBOARD}}; plan-eng-review is the canonical carrier.
+    const plan = rendered('plan-eng-review/sections/review-sections.md');
+    expect(plan).toContain('---WTREE---');
+    expect(plan).toContain('Content-first rule');
+    expect(plan).toContain('A failed command means UNKNOWN, treated as stale');
   });
 
   test('the diff-scoped row list is IDENTICAL in both grading surfaces (no drift)', () => {
@@ -79,14 +49,14 @@ describe('content-binding template drift', () => {
     // Rendered dashboards escape backticks (template-literal origin), so match
     // structurally: the three row names in order inside the rule sentence.
     const rowList = /Content-first rule[\s\S]{0,80}?`review`[\s\S]{0,80}?`adversarial-review`[\s\S]{0,80}?`codex-review`[\s\S]{0,80}?ship-stage (?:entries|reviews)[\s\S]{0,80}?`design-review-lite`/;
-    expect(rendered('ship/sections/preflight.md')).toMatch(rowList);
+    expect(rendered('plan-eng-review/sections/review-sections.md')).toMatch(rowList);
     // land-and-deploy's copy of the row list lives in the carved readiness-gate
     // section (Step 3.5a), not the skeleton.
     expect(rendered('land-and-deploy/sections/readiness-gate.md')).toMatch(rowList);
   });
 
   test('both grading surfaces reject missing capture instead of falling back to HEAD', () => {
-    for (const file of ['ship/sections/preflight.md', 'land-and-deploy/sections/readiness-gate.md']) {
+    for (const file of ['plan-eng-review/sections/review-sections.md', 'land-and-deploy/sections/readiness-gate.md']) {
       const text = rendered(file);
       expect(text).toContain('review_freshness');
       expect(text).toContain('UNVERIFIED');
@@ -102,14 +72,6 @@ describe('content-binding template drift', () => {
     expect(review.indexOf('gstack-review-log --start review')).toBeLessThan(review.indexOf('Read `git diff "$DIFF_BASE"`'));
     expect(review).toContain('--finish <token>');
     expect(review).toContain('"completed":<B>,"converged":<B>');
-    const army = rendered('ship/sections/review-army.md');
-    expect(army).toContain('Capture `REVIEW_START` before reading the diff, in this exact order');
-    expect(army).toContain('--finish REVIEW_START');
-    expect(army.replace(/\s+/g, ' ')).toContain('Complete items 5–6 exactly once with the original REVIEW_START');
-    expect(army).toContain('fixes also require `converged:false`');
-    const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
-    expect(army.replace(/\s+/g, ' ')).toContain('**Stop reached (`NEXT: stop`):** STOP and report recurring or unresolved findings with `converged:false`; do not run another fixing cycle past a stop');
-    expectMentions(ship.replace(/\s+/g, ' '), [['never', 'approvals', 'expands']], 'ship.replace(/\s+/g,  )');
     const codex = rendered('codex/sections/review-mode.md');
     const starts = [...codex.matchAll(/gstack-review-log --start codex-review/g)];
     expect(starts).toHaveLength(1);
@@ -123,19 +85,17 @@ describe('content-binding template drift', () => {
     expect(codex).toContain('--finish CODEX_REVIEW_START');
     expect(codex).toContain('"completed":COMPLETED,"converged":CONVERGED');
     expectMentions(codex, [['until', 'genuine', 'fixes']], 'codex');
-    for (const skill of ['ship', 'review']) {
-      const adversarial = rendered(`${skill}/sections/${skill === 'review' ? 'edge-case-audit.md' : 'adversarial.md'}`);
-      expect(adversarial).toContain(skill === 'review' ? '--start edge-case-audit' : '--start adversarial-review');
-      expect(adversarial).toContain('--finish PASS_START');
-      expectMentions(adversarial.replace(/\s+/g, ' '), [['before', 'outside voice', 'reads']], `${skill} outside voice`);
-      expect(adversarial).toContain('a rerun needs a new one');
-    }
+    const audit = rendered('review/sections/edge-case-audit.md');
+    expect(audit).toContain('--start edge-case-audit');
+    expect(audit).toContain('--finish PASS_START');
+    expectMentions(audit.replace(/\s+/g, ' '), [['before', 'outside voice', 'reads']], 'outside voice');
+    expect(audit).toContain('a rerun needs a new one');
   });
 
-  test('dashboard selection and freshness precede a verdict without replacing the live ship gate', () => {
+  test('dashboard selection and freshness precede a verdict on every host', () => {
     for (const host of ALL_HOST_CONFIGS) {
-      const text = generateReviewDashboard({ host: host.name, skillName: 'ship',
-        tmplPath: 'ship/SKILL.md.tmpl', paths: HOST_PATHS[host.name] }).replace(/\s+/g, ' ');
+      const text = generateReviewDashboard({ host: host.name, skillName: 'plan-eng-review',
+        tmplPath: 'plan-eng-review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] }).replace(/\s+/g, ' ');
       const positions = ['**1. Choose the records', '**2. Check freshness',
         '**3. Choose the historical verdict', '**4. Display the dashboard'].map(marker => text.indexOf(marker));
       expect(positions.every(position => position >= 0)).toBe(true);

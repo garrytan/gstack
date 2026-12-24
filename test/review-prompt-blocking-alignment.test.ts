@@ -21,9 +21,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { BLOCKING_FLOOR } from '../lib/review-scope';
 import { generateConfidenceCalibration } from '../scripts/resolvers/confidence';
-import { generateReviewArmy } from '../scripts/resolvers/review-army';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, runSetup } from './helpers/install-fixture';
 
@@ -98,8 +96,8 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
     cleanupSeed();
   });
 
-  test('confidence resolver aligns ship and plan-eng-review with non-veto reversible bugs and protected hard blockers', () => {
-    for (const skillName of ['ship', 'plan-eng-review'] as const) {
+  test('confidence resolver aligns plan-eng-review with non-veto reversible bugs and protected hard blockers', () => {
+    for (const skillName of ['plan-eng-review'] as const) {
       const ctx: TemplateContext = {
         skillName,
         tmplPath: `${skillName}/SKILL.md.tmpl`,
@@ -139,10 +137,8 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
     expect(resumedGen.status, resumedGen.stderr || resumedGen.stdout).toBe(0);
 
     const renderedTargets = [
-      path.join(ROOT, 'ship/sections/review-army.md'),
       path.join(ROOT, 'plan-eng-review/sections/review-sections.md'),
       path.join(ROOT, 'review/SKILL.md'),
-      path.join(freshOutDir, '.agents/skills/gstack-ship/sections/review-army.md'),
       path.join(freshOutDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'),
       path.join(freshOutDir, '.agents/skills/gstack-review/SKILL.md'),
     ];
@@ -153,8 +149,6 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
       assertNoContradictoryPhrases(doc, filePath);
       if (filePath.endsWith('SKILL.md')) {
         assertCompactReviewSkillHardBlockFloor(doc, filePath);
-      } else if (filePath.endsWith(path.join('ship', 'sections', 'review-army.md'))) {
-        assertShipReviewStepKeepsBlockers(doc, filePath);
       } else {
         assertProtectedHardBlockLanguage(doc, filePath);
         assertReversibleNonVetoLanguage(doc, filePath);
@@ -178,10 +172,8 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
 
       const installedPaths = [
         path.join(f.home, '.claude/skills/review/SKILL.md'),
-        path.join(f.home, '.claude/skills/gstack-ship/sections/review-army.md'),
         path.join(f.home, '.claude/skills/plan-eng-review/sections/review-sections.md'),
         path.join(f.home, '.codex/skills/gstack-review/SKILL.md'),
-        path.join(f.home, '.codex/skills/gstack-ship/sections/review-army.md'),
         path.join(f.home, '.codex/skills/gstack-plan-eng-review/sections/review-sections.md'),
       ];
 
@@ -194,8 +186,6 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
         assertNoContradictoryPhrases(doc, `fresh ${filePath}`);
         if (filePath.endsWith('SKILL.md')) {
           assertCompactReviewSkillHardBlockFloor(doc, `fresh ${filePath}`);
-        } else if (filePath.endsWith(path.join('ship', 'sections', 'review-army.md'))) {
-          assertShipReviewStepKeepsBlockers(doc, `fresh ${filePath}`);
         } else {
           assertProtectedHardBlockLanguage(doc, `fresh ${filePath}`);
           assertReversibleNonVetoLanguage(doc, `fresh ${filePath}`);
@@ -216,8 +206,6 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
         assertNoContradictoryPhrases(doc, `resumed ${filePath}`);
         if (filePath.endsWith('SKILL.md')) {
           assertCompactReviewSkillHardBlockFloor(doc, `resumed ${filePath}`);
-        } else if (filePath.endsWith(path.join('ship', 'sections', 'review-army.md'))) {
-          assertShipReviewStepKeepsBlockers(doc, `resumed ${filePath}`);
         } else {
           assertProtectedHardBlockLanguage(doc, `resumed ${filePath}`);
           assertReversibleNonVetoLanguage(doc, `resumed ${filePath}`);

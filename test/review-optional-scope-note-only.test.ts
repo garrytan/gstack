@@ -11,18 +11,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { evaluateBlockerGate, type CandidateFinding } from '../lib/review-precision';
-import { sectionTexts } from '../lib/review-brief';
-import {
-  CONCRETE_HARM_BAR,
-  isBlocking,
-  isOptionalNitCategory,
-  OPTIONAL_NIT_CATEGORIES,
-  parseHunks,
-  renderDeferredSection,
-  scopeFindings,
-  scopeLine,
-  type ScopedFinding,
-} from '../lib/review-scope';
+import { isBlocking, isOptionalNitCategory, OPTIONAL_NIT_CATEGORIES, parseHunks, renderDeferredSection, scopeFindings, scopeLine, type ScopedFinding } from '../lib/review-scope';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -226,13 +215,6 @@ describe('optional nits and advisory suggestions stay note-only while real defec
     }
     expect(reviewSkill).toContain('An unjustified loosened check gets its own question (`<gstack-qid:review-gate-disposition>`, never auto-decided)');
     expect(shipArmy).toContain('Never auto-edit or open an interactive ASK for `scope: note` items');
-  });
-
-  test('both reviewer briefs, the merge step and the policy carry the concrete-harm bar', () => {
-    const briefs = sectionTexts(ROOT);
-    for (const seat of ['redTeam', 'outside'] as const) expect(briefs[seat]).toContain(CONCRETE_HARM_BAR);
-    const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
-    for (const rel of ['docs/review-policy.md', 'review/sections/review-army.md', 'review/sections/edge-case-audit.md', 'ship/sections/review-army.md', 'ship/sections/adversarial.md']) expect(read(rel), rel).toContain(CONCRETE_HARM_BAR);
   });
 });
 

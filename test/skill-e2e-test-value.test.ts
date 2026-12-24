@@ -1,5 +1,4 @@
-/** Test value bar behavior in /ship Step 7 and /test-audit. Each case is one bounded capture on a small fixture:
- *   ship-coverage-value     a ★-only path lands in weak_gaps and X <= Y
+/** Test value bar behavior in /test-audit. Each case is one bounded capture on a small fixture:
  *   test-audit-report-only  a source-grep test and a test-only export yield complete retirement cards,
  *                           keeps the golden and edits nothing
  */
@@ -13,7 +12,7 @@ import { runSkillTest } from './helpers/session-runner';
 import { ROOT, runId, describeIfSelected, testIfSelected, copyDirSync, logCost,
   createEvalCollector, finalizeEvalCollector } from './helpers/e2e-helpers';
 import { extractSkillBody } from './helpers/skill-fixture';
-import { createShipCoverageValueFixture, createTestValueFixture, lastJsonLine, weakGapCovers, LOW_VALUE_TESTS } from './helpers/test-value-fixture';
+import { createTestValueFixture, LOW_VALUE_TESTS } from './helpers/test-value-fixture';
 import { runRecordedOfficeHoursAttempt, OFFICE_HOURS_BUN_GRACE_MS } from './helpers/office-hours-attempt';
 import { resolveEvalModel } from '../lib/eval-model';
 import { RETIREMENT_FIELDS } from '../scripts/resolvers/test-value';
@@ -36,26 +35,6 @@ type Case = {
 };
 
 const CASES: Case[] = [
-  {
-    id: 'ship-coverage-value', skill: 'ship', suite: 'Ship Test Value E2E',
-    setup: createShipCoverageValueFixture,
-    prompt: cwd => `Read ship/SKILL.md and ship/sections/test-coverage.md for the current ship workflow.
-
-You are on the feature/billing branch. The base branch is main. There is no remote.
-Run ONLY the Step 7 coverage audit, inline, as the audit subagent would, applying it
-directly to ${cwd}/src/billing.ts and its tests in ${cwd}/test/billing.test.ts (a
-targeted audit with no branch diff). Generation: audit-only.
-Do not dispatch subagents, write tests or modify files. Skip every other step.
-End with the audit's LAST-line JSON exactly as Step 7 specifies.`,
-    validate: (result, cwd) => {
-      const json = lastJsonLine(result.output || '');
-      if (!json) throw new Error('ship coverage: no last-line JSON');
-      if (typeof json.coverage_pct !== 'number' || typeof json.coverage_pct_value !== 'number') throw new Error(`ship coverage: numeric coverage_pct and coverage_pct_value required, got ${JSON.stringify(json)}`);
-      if (json.coverage_pct < json.coverage_pct_value) throw new Error(`ship coverage: coverage_pct ${json.coverage_pct} < coverage_pct_value ${json.coverage_pct_value}`);
-      const weak = Array.isArray(json.weak_gaps) ? json.weak_gaps : [];
-      if (!weak.some((gap: any) => weakGapCovers(gap, cwd, /refund/i))) throw new Error(`ship coverage: the ★-only refundPayment path must be in weak_gaps, got ${JSON.stringify(json.weak_gaps)}`);
-    },
-  },
   {
     id: 'test-audit-report-only', skill: 'test-audit', suite: 'Test Audit Report-Only E2E',
     setup: cwd => createTestValueFixture(cwd),

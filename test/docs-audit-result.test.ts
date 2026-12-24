@@ -550,7 +550,7 @@ describe('an earlier blocked line for the same audit carries into the last line'
 // Value: protects=a Prepare snapshot whose --out folder does not exist yet (--run is only a name) fails fast with DOCS_RUN_FOLDER_MISSING before
 //   any audit runs, and writes nothing (GSKI-1 #13);
 //   fails_when=snapshot dies with a raw ENOENT after reading the repository, which the lane counted as a failed launch;
-//   seam=bin/gstack-docs-candidate snapshot and ship/sections/documentation.md
+//   seam=bin/gstack-docs-candidate snapshot
 describe('GSKI-1 #13: a missing run folder refuses the snapshot before any audit', () => {
   test('snapshot into a run folder that does not exist yet refuses, writes nothing, and the same snapshot succeeds once it exists', () => {
     const root = scratch();
@@ -586,8 +586,5 @@ describe('GSKI-1 #13: a missing run folder refuses the snapshot before any audit
     const ok = snapshot(['--out', path.join(runDir, 'docs-1.json'), '--run', path.join(runDir, 'record.md')]);
     expect(ok.status, ok.stderr).toBe(0);
     expect(fs.readdirSync(runDir)).toEqual(['docs-1.json']);
-    const section = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'documentation.md'), 'utf8');
-    expect(section).toContain('`DOCS_RUN_FOLDER_MISSING`');
-    expect(section).toMatch(/refuses[^.]*launched nothing: create the folder/);
   });
 });

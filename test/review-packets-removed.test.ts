@@ -10,7 +10,6 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { sectionTexts } from '../lib/review-brief';
 import { mergePinEdits, type PinMerge } from './helpers/pin-merge-fixture';
 
 const ROOT = path.join(import.meta.dir, '..');
@@ -132,22 +131,6 @@ const unadmitted = (pins: Pins) => [
 const PINNED = readPins(PINS);
 
 describe('reviewer briefs stay at their no-loss-tested bytes (GSTA-167)', () => {
-  // Value: protects=the GST-986 repin of ship/sections/adversarial.md admits only a lead-instruction edit: every brief a reviewer
-  //   reads renders byte-identical to the no-loss-tested bodies; fails_when=an edit inside a cut span changes a brief while the
-  //   section pin moves; seam=sectionTexts, the function every render uses; no_claim=the checklists (pinned by file hash below)
-  test('every reviewer brief cut from the ship sections is byte-identical to its pinned body', () => {
-    const hashes = (root: string) => Object.fromEntries(Object.entries(sectionTexts(root)).map(([k, v]) => [k, createHash('sha256').update(v).digest('hex')]));
-    expect(hashes(ROOT)).toEqual(PINNED.bodies);
-    const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-bodies-'));
-    try {
-      fs.cpSync(path.join(ROOT, 'ship', 'sections'), path.join(copy, 'ship', 'sections'), { recursive: true });
-      const adversarial = path.join(copy, 'ship', 'sections', 'adversarial.md');
-      fs.writeFileSync(adversarial, fs.readFileSync(adversarial, 'utf8').replace('Recommendation:', 'Recommendation (short):'));
-      expect(hashes(copy)).not.toEqual(PINNED.bodies);
-    } finally {
-      fs.rmSync(copy, { recursive: true, force: true });
-    }
-  });
 
   test('every pinned reviewer brief, checklist and depth rule hashes to its pin', () => {
     expect(PINNED.malformed).toEqual([]);

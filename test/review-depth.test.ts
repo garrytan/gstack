@@ -5,8 +5,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { classifyDiff, classifyPath, dataCandidate, PREREG_PATH, depthFor, gateScanNeeded, depthOfCommitInput, diffCommand, isGatePath, nextStep, planReview, planReviewAt, reviewPlanLine, scanNumbers, DEPTH_RULES, ROLE_EFFORT, SCOPED_RANGE_LINES, type DepthError, type PlanInput } from '../lib/review-depth';
 import { summarizeReviewLoop } from '../lib/review-scope';
-import { sectionTexts } from '../lib/review-brief';
-import { USER_TEXT_RULE } from '../lib/user-text-rule';
 import { createHash } from 'node:crypto';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
@@ -163,82 +161,6 @@ function asMainBeforeGst3187(input: PlanInput, p: ReturnType<typeof planReview>)
   expect(main.next).toEqual({ step: 'done', reason: 'the step applied no edits' });
   return { plan: main, changed: p.next.step };
 }
-const MAIN_PLANS = '9d13d6bae86bfc9207ce7e0cec8da5b33db2518c1653e8e009160a98b0f04c89';
-const R51_CASES = 28;
-/**
- * GST-3562 A (the Captain's rule-15 ruling of 2026-11-23, approval a-6ec01c09edf8: "Only B removes a reader that can block a
- * merge. A replaces narrow re-checks with full rounds…"): asMainBeforeGst3562 (test/helpers/gst3562-replay.ts) replans each
- * grid case with main's transition table at 0408128, checks that every case the branch changes is an allowed kind, and reads it
- * back as main's plan before the GST-3187 and R51 adapters run. On this grid: (a) 20 fix-checks become a full pass on the
- * range, (d) 10 cases main left done with an unread below-floor fix get their review, and (e) 60 stops (or voices before a stop)
- * after a fixed blocker or a gate edit become a full pass; (b) 96 cases keep main's step and change only its reason; (h) the 480 cases whose last
- * step was a fix-check are histories gstack-review-plan no longer accepts (GST-3562 part 4) and read back as main's plan.
- */
-const GST3562_967_CASES = { a: 20, b: 96, d: 10, e: 60, h: 480 };
-/**
- * GST-4140 adds readers and drops none (test/helpers/gst4140-replay.ts): after Step 11 ran, a full pass at standard or full depth
- * on code or gate class lists the outside voice again.
- */
-const GST4140_967_CASES = { 'gate:outside': 38, 'light:outside': 28, 'standard:outside': 38 };
-/* HARN-92 adds readers and drops none (test/helpers/harn92-replay.ts): on gate class before Step 11 ran, a loop main left done plans Step 11's voices first; each such case reads back as main's done. */
-const MAIN_SECTIONS = '5ef5241c21fc5ae71edab06b4b88e8dcdfa6ef683b886fe6bf6213e33a56beff';
-describe('GST-967 dispatch-superset no-loss check', () => {
-  // Value: protects=the no-loss rule for review-depth changes: GST-967 drops, renames and re-efforts no reviewer main dispatches on any grid case, changes no brief body, and GST-3562 A changes only the kinds its replay allows; fails_when=a non-stop plan changes outside those kinds, a voices step appears off gate class or after Step 11, it dispatches anything but the three voices, or a brief body moves;
-  //   why_new=GST-967; seam=planReview, sectionTexts; no_claim=what the added voices find (they only add coverage)
-  test('the grid matches main except gate-class stops before Step 11, which add only the three voices; brief bodies are main\'s', () => {
-    const sha = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
-    const fixtures: Record<string, Partial<PlanInput>> = {
-      light: { paths: ['src/app.ts'], scope: { SCOPE_BACKEND: 'true', SCOPE_STATE_MACHINE: 'false' }, gateTagged: 0, diffLines: 120 },
-      standard: { paths: ['src/app.ts'], scope: { SCOPE_BACKEND: 'true', SCOPE_STATE_MACHINE: 'false' }, gateTagged: 0, diffLines: 120, floor: 'standard' },
-      gate: { paths: ['src/app.ts'], scope: { SCOPE_BACKEND: 'true' }, gateTagged: 1, diffLines: 120, targeted: { classes: ['gate'] } },
-      docs: { paths: ['README.md'], scope: {}, gateTagged: null, diffLines: 30 },
-      tests: { paths: ['test/a.test.ts'], scope: { SCOPE_TESTS: 'true' }, gateTagged: 0, diffLines: 40 },
-    };
-    const rows: unknown[] = [];
-    let voices = 0;
-    let r51 = 0;
-    const gst3187: Record<string, number> = {};
-    const gst3562: Record<string, number> = {};
-    const gst4140: Record<string, number> = {};
-    const harn92: Record<string, number> = {};
-    const lightSplit: Record<string, number> = {};
-    for (const [name, f] of Object.entries(fixtures)) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
-      const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
-      const input = { ...f, numbers: none, history, adversarialRan } as PlanInput;
-      const { plan: harn, added: h92 } = asMainBeforeHarn92(input, planTable(input));
-      if (h92) harn92[name] = (harn92[name] ?? 0) + 1;
-      const { plan: branch, kind } = asMainBeforeGst3562(input, harn);
-      if (kind) gst3562[kind] = (gst3562[kind] ?? 0) + 1;
-      const { plan: main0408128, kind: added } = asMainBeforeGst4140(input, branch);
-      if (added) gst4140[`${name}:${added}`] = (gst4140[`${name}:${added}`] ?? 0) + 1;
-      const { plan: preLight, changed } = asMainBeforeGst3187(input, main0408128);
-      if (changed) gst3187[`${name}:${changed}`] = (gst3187[`${name}:${changed}`] ?? 0) + 1;
-      const { plan: p, split } = asMainBeforeLightSplit(input, preLight);
-      if (split) lightSplit[name] = (lightSplit[name] ?? 0) + 1;
-      let { step, reason } = p.next;
-      const back = asMainBeforeR51(p);
-      if (back.added) r51++;
-      let dispatches = back.dispatches;
-      if (step === 'voices') {
-        voices++;
-        expect([p.class, adversarialRan, dispatches.map(d => `${d.role}:${d.effort}`)]).toEqual(['gate', false, ['adversarial-native:full', 'outside-voice:host', 'targeted:full']]);
-        [step, reason, dispatches] = ['stop', reason.slice(reason.indexOf('--adversarial-ran (') + '--adversarial-ran ('.length, -1), []];
-      }
-      rows.push({ name, fullPasses, last, bits, adversarialRan, class: p.class, step, reason, dispatches, skipped: back.skipped });
-    }
-    expect([rows.length, voices, r51, sha(rows)]).toEqual([1440, 71, R51_CASES, MAIN_PLANS]);
-    expect(gst3187).toEqual({
-      'docs:full': 4, 'docs:stop': 2, 'gate:full': 4, 'gate:stop': 1, 'gate:voices': 1, 'light:full': 4, 'light:stop': 2, 'standard:full': 4, 'standard:stop': 2, 'tests:full': 4, 'tests:stop': 2,
-    });
-    expect(gst3562).toEqual(GST3562_967_CASES);
-    expect(gst4140).toEqual(GST4140_967_CASES);
-    expect(harn92).toEqual({ gate: 6 });
-    expect(Object.keys(lightSplit)).toEqual(['light']);
-    expect(lightSplit.light).toBeGreaterThan(0);
-    const bodies = Object.entries(sectionTexts(ROOT)).map(([k, text]) => [k, text.replaceAll(` ${USER_TEXT_RULE}`, '')]);
-    expect(sha(Object.fromEntries(bodies))).toBe(MAIN_SECTIONS);
-  });
-});
 
 describe('GST-972 follow-up: review-exclude and default-base are gate paths; harness pins are code', () => {
   // Value: protects=full review on edits to what reviewers never see (review-exclude) and to the diff base (default-base), and code-class review on harness pin edits; fails_when=either module plans light depth with no gate class, or a scripts/harness-pins file classifies as tests or as unconsumed data;

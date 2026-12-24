@@ -70,31 +70,10 @@ describe('under-codex detection bash (#2519)', () => {
 });
 
 describe('under-codex wiring renders (#2519)', () => {
-  test('rendered adversarial section carries the probe + repair notice', () => {
-    const rendered = fs.readFileSync(
-      path.join(ROOT, 'ship', 'sections', 'adversarial.md'),
-      'utf-8',
-    );
-    expect(rendered).toContain('CODEX_THREAD_ID');
-    expect(rendered).toContain('setup --host codex');
-    expect(rendered).toContain('under_codex');
-    expect(rendered).toContain('Missing coverage');
-  });
 
   test('rendered codex skill stops with the one-line notice when under codex', () => {
     const rendered = fs.readFileSync(path.join(ROOT, 'codex', 'SKILL.md'), 'utf-8');
     expect(rendered).toContain('harness mismatch');
     expect(rendered).toContain('setup --host codex');
-  });
-
-  test('all three codexPreflight consumers render the probe', () => {
-    for (const file of [
-      path.join(ROOT, 'ship', 'sections', 'adversarial.md'),
-      path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'),
-      path.join(ROOT, 'document-release', 'sections', 'release-body.md'),
-    ]) {
-      const rendered = fs.readFileSync(file, 'utf-8');
-      expect(rendered).toContain('under_codex');
-    }
   });
 });

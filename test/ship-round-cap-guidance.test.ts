@@ -12,12 +12,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CAPY_RESULT_CODES } from '../lib/result-codes-capy';
-import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordCapRefusal } from '../lib/branch-review-rounds';
+import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary } from '../lib/branch-review-rounds';
 import { placeRunEntry, prExternalPriorRounds, priorMarker, runStub } from '../lib/pr-review-history';
-import { changeRunRecord } from '../lib/ship-run-record';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import { checkSpendCeilings } from '../lib/review-convergence-bridge';
-import { EXIT } from '../lib/headless-artifacts';
 import { locate as locateApprovals } from '../lib/approval-record';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
 
@@ -219,24 +217,6 @@ describe('a release commit after two review rounds', () => {
     expect(fin.stdout).toContain('plan that Step 9 with gstack-review-plan --post-review (stage 2.1)');
   }, 60_000);
 
-  test('a third review starts with no approval, and finishing it clears the route', () => {
-    const c = cloneSnapshot(baseline, 'clone-third-review');
-    const disp = runBin('gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(c.work, 'p3'), '--pass', 'p3', '--', '--post-review', '--adversarial-ran',
-    ], c.repo, c.env);
-    expect(disp.status, disp.stderr || disp.stdout).toBe(0);
-    expect(disp.stdout).toContain('NEXT: full');
-    logReview(c.repo, c.env, 'review', { pass: 3, status: 'clean', findings: [] });
-    const fin = runBin('gstack-ship-release', [
-      'finish', '--base', 'main',
-      '--reviewed-tree', baseline.h4.tree,
-      '--reviewed-base', baseline.mb,
-      '--docs-post', c.docsPost,
-      '--no-lanes-approved',
-    ], c.repo, c.env);
-    expect(fin.stdout).toContain(`ROUTE: reviewed=${baseline.h4.tree.slice(0, 12)} current=${baseline.h4.tree.slice(0, 12)} behavior=0`);
-  }, 90_000);
-
   test('a rejected review stays refused after an approval of another commit or by gstack itself', () => {
     const c = cloneSnapshot(baseline, 'clone-rejected');
     for (const [head, by, outcome] of [[baseline.h4.head, 'Owner', 'rejected'], [baseline.h3.head, 'Owner', 'approved'], [baseline.h4.head, 'gstack', 'approved']] as const) {
@@ -248,19 +228,6 @@ describe('a release commit after two review rounds', () => {
     expect(plan.status).toBe(0);
     expect(plan.stdout).toContain('NEXT: stop (');
     expect(plan.stdout).toContain('Captain rejected read_only_review for this HEAD');
-  }, 60_000);
-
-  test('open blockers at the reviewed commit refuse another review and ask for a ruling', () => {
-    const c = cloneSnapshot(baseline, 'clone-same-head');
-    expect(sh('git', ['reset', '--hard', baseline.h2.head], c.repo, c.env).status).toBe(0);
-    fs.rmSync(path.join(c.state, 'projects', 'baseline-two-rounds-remote', 'approvals'), { recursive: true });
-    const p = runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(c.work, 'same'), '--pass', 'p3', '--', '--adversarial-ran', '--pass', '2', '--last', 'full', '--fixed-blocking'], c.repo, c.env);
-    expect(p.status).toBe(EXIT.refused);
-    const hdr = p.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
-    expect(hdr).toContain('gstack-approvals rule --finding');
-    const post = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], c.repo, c.env);
-    expect(post.stdout).toContain('NEXT: stop (');
-    expect(post.stdout).toContain('open blocking findings at this commit need a fix before another review');
   }, 60_000);
 
   test('a stop recorded with every finding ruled does not hold a later commit', () => {
@@ -520,47 +487,6 @@ describe.skipIf(process.platform === 'win32')('what still refuses a review after
   const REJECTED_HERE = 'Captain rejected read_only_review for this HEAD';
   const REJECTED_SINCE = 'Captain rejected read_only_review after the latest reviewed commit';
 
-  test('a limit or a rejection refuses at render, at the voices pass and at each voices stage', () => {
-    const fx = buildTwoRoundBranch('limits-every-door');
-    const p3Out = path.join(fx.work, 'p3');
-    const disp = runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3Out, '--pass', 'p3', '--', '--gate-tagged', '0'], fx.repo, fx.env);
-    expect(disp.status, disp.stderr || disp.stdout).toBe(0);
-    const render = { kind: 'render', out: p3Out, role: 'red-team' } as const;
-    expect(refusal(fx, fx.env, render)).toBeNull();
-    expect(refusal(fx, { ...fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '0.00001' }, render)).toStartWith('time limit reached:');
-
-    logReview(fx.repo, fx.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
-    const overCost = { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '75' };
-    const voices = { kind: 'pass', voicesOnly: true, nextStep: 'voices' } as const;
-    const sharedStage = { kind: 'stage', manifestPath: path.join(p3Out, 'pass-manifest.json'), stage: 'voices' } as const;
-    expect(refusal(fx, fx.env, voices)).toBeNull();
-    expect(refusal(fx, fx.env, sharedStage)).toBeNull();
-    const voicesOut = path.join(fx.work, 'voices');
-    const voicesPass = runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', voicesOut, '--pass', 'p3-voices', '--voices', '--', '--gate-tagged', '0'], fx.repo, fx.env);
-    expect(voicesPass.status, voicesPass.stderr || voicesPass.stdout).toBe(0);
-    const doors = [voices, sharedStage, { kind: 'stage', manifestPath: path.join(voicesOut, 'pass-manifest.json'), stage: 'voices' } as const];
-    for (const door of doors) expect(refusal(fx, overCost, door)).toStartWith('spending limit reached:');
-    decide(fx, fx.h3.head, 'rejected');
-    for (const door of doors) expect(refusal(fx, fx.env, door)).toBe(REJECTED_HERE);
-  }, 120_000);
-
-  test('a rejection survives an amend, a new commit and an approval of that commit, until the rejected commit is approved', () => {
-    const fx = buildTwoRoundBranch('rejection-sticks');
-    decide(fx, fx.h3.head, 'rejected');
-    expect(refusal(fx)).toBe(REJECTED_HERE);
-    const pass = runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fx.work, 'p3'), '--pass', 'p3', '--', '--pass', '2', '--last', 'full', '--fixed-below', '--gate-tagged', '0'], fx.repo, fx.env);
-    expect(pass.status).toBe(EXIT.refused);
-    expect(pass.stdout + pass.stderr).toContain(REJECTED_HERE);
-    fx.git(['commit', '--amend', '--no-edit', '--date', '2026-12-21T03:00:00Z']);
-    expect(refusal(fx)).toStartWith(REJECTED_SINCE);
-    const h4 = fx.commit({ 'src/app.ts': 'export const h4 = 4;\n' }, 'fix: h4');
-    expect(refusal(fx)).toStartWith(REJECTED_SINCE);
-    decide(fx, h4.head, 'approved');
-    expect(refusal(fx)).toStartWith(REJECTED_SINCE);
-    decide(fx, fx.h3.head, 'approved', new Date(Date.now() + 60_000).toISOString());
-    expect(refusal(fx)).toBeNull();
-  }, 90_000);
-
   test('only an approval lifts a rejection: pending and standing rows neither refuse nor clear one', () => {
     for (const [name, pick] of [['head', 'h3'], ['last-reviewed', 'h2'], ['earlier', 'h1']] as const) {
       const fx = buildTwoRoundBranch(`decision-rows-${name}`);
@@ -763,18 +689,6 @@ describe.skipIf(process.platform === 'win32')('what still refuses a review after
     expect(refusal(fx, fx.env, { nextStep: 'done' })).toStartWith('OPEN_BLOCKERS_REMAIN:');
   }, 60_000);
 
-  test('an unreadable saved state refuses, and removing it is enough to go on', () => {
-    const fx = buildTwoRoundBranch('corrupt-saved-state');
-    const file = writeSavedState(fx, '{corrupt json');
-    const args = (n: string) => ['pass', '--base', 'main', '--out', path.join(fx.work, n), '--pass', n, '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0'];
-    const refused = runBin('gstack-review-dispatch', args('p3'), fx.repo, fx.env);
-    expect(refused.status).toBe(EXIT.refused);
-    expect(refused.stdout + refused.stderr).toContain('persisted_state_corrupt_json');
-    fs.rmSync(file);
-    const after = runBin('gstack-review-dispatch', args('p4'), fx.repo, fx.env);
-    expect(after.status, after.stderr || after.stdout).toBe(0);
-  }, 60_000);
-
   test('a user\'s spending or time limit, given or saved, refuses once reached or when it is not a number', () => {
     const fx = buildTwoRoundBranch('limits-matrix');
     const sum = readBranchRoundSummary(fx.repo, fx.env)!;
@@ -794,49 +708,6 @@ describe.skipIf(process.platform === 'win32')('what still refuses a review after
     expect(check('100')).toStartWith('spending limit reached:');
     expect(check('50', undefined, '1')).toStartWith('time limit reached:');
     expect(check('50', undefined, 'bogus')).toContain('invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS');
-  }, 60_000);
-
-  test('a saved permanent stop refuses every door, survives an approval and is recorded as permanent', () => {
-    const fx = makeRepo('permanent-stop');
-    const h1 = fx.commit({ 'src/app.ts': 'export const v = 101;\n' }, 'feat: r1');
-    const out = path.join(fx.work, 'p1');
-    const disp = runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0'], fx.repo, fx.env);
-    expect(disp.status, disp.stderr || disp.stdout).toBe(0);
-    const manifestPath = path.join(out, 'pass-manifest.json');
-    const doors = [{ kind: 'stage', manifestPath, stage: 'red-team' }, { kind: 'render', manifestPath, role: 'red-team' }, { kind: 'pass', postReview: true }] as const;
-    expect(refusal(fx, fx.env, doors[0])).toBeNull();
-    writeSavedState(fx, JSON.stringify({ lineage: { prior_r171_stop_locked: true } }));
-    for (const door of doors) expect(refusal(fx, fx.env, door)).toContain('prior_r171_stop_locked');
-    decide(fx, h1.head, 'approved');
-    for (const door of doors) expect(refusal(fx, fx.env, door)).toContain('prior_r171_stop_locked');
-
-    const gate = evaluateDispatchGate(fx.repo, fx.env, { base: 'main', nextStep: 'full', ...doors[2] })!;
-    expect(gate.reason).toContain('stop_retroactive_unlock_forbidden');
-    expect(gate.softStopOnly).toBeUndefined();
-    recordCapRefusal(fx.repo, fx.env, { reason: gate.reason, softStopOnly: gate.softStopOnly === true, base: 'main' });
-    expect(JSON.parse(fs.readFileSync(branchRoundsPath(fx.repo, fx.env).file, 'utf8')).stops.at(-1)?.soft_stop_refusal).toBeUndefined();
-  }, 60_000);
-
-  test('a finished third round is not counted again from the PR body, and a round from another machine is', () => {
-    const fx = buildTwoRoundBranch('third-round-pr-body');
-    expect(changeRunRecord(fx.repo, 'preflight', 'ship-run-1', {}, { env: fx.env }).ok).toBe(true);
-    const disp = runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fx.work, 'p3'), '--pass', 'p3', '--', '--gate-tagged', '1'], fx.repo, fx.env);
-    expect(disp.status, disp.stderr || disp.stdout).toBe(0);
-    logReview(fx.repo, fx.env, 'review', {
-      pass: 3, status: 'issues_found', issues_found: 1, blocking_count: 1,
-      findings: [{ fingerprint: 'src/app.ts:1:cross-cutting', severity: 'HIGH', blocking: true, action: 'open', path: 'src/app.ts', line: 1, summary: 'found in round 3' }],
-    });
-    expect(refusal(fx, fx.env, { nextStep: 'voices', blockingOpen: true })).toBeNull();
-
-    const file = branchRoundsPath(fx.repo, fx.env).file;
-    const external = (body: string) => {
-      expect(reconcileExternalPrHistoryFromBody(fx.repo, fx.env, body, { activeRun: 'ship-run-1', authoritative: true }).ok).toBe(true);
-      return JSON.parse(fs.readFileSync(file, 'utf8')).external_prior_rounds ?? 0;
-    };
-    const stub = (head: string, run: string, rounds: number) => runStub({ head, run, status: 'started', loop: { passes: rounds, rounds, blocking_found: 0, deferred: 0 } });
-    const own = placeRunEntry('PR body', stub(fx.h3.head, 'ship-run-1', 3));
-    expect(external(own)).toBe(0);
-    expect(external(placeRunEntry(own, stub('a'.repeat(40), 'other-machine', 1)))).toBe(1);
   }, 60_000);
 
   test('PR rounds are matched to local records once, and an old read-only record never stands in for a fix round', () => {

@@ -4,14 +4,14 @@
  * controls are test/fixtures/review-ledger/verdict-controls.json: the GSTA-521 probe lines, FOUN-298's native reply
  * (founderstar#926), #3901's verdict line and CAPY-1's fix-check (qm #3567) and red-team (qm #3589) summaries.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
-import { BRIEF_ROLES, promptHash, VERDICT_ASK, withWorkspace } from '../lib/review-brief';
-import { appendEvent, collect, judge, parseFindings, parseReply, rank, readJsonl, recordJudgment, recordSent, statesNoBlocks, verify, type MergedLine } from '../lib/review-ledger';
+import { parseFindings, parseReply, rank, statesNoBlocks } from '../lib/review-ledger';
 import { parseVerdict, withoutVerdictLines } from '../lib/review-verdict';
 
+/** Every reader role a saved ledger can name; all but the red team and the outside voice are retired. */
+const BRIEF_ROLES = ['specialist', 'specialist-batched', 'red-team', 'adversarial-native', 'outside-voice', 'fix-check', 'targeted'] as const;
 const ROOT = path.resolve(import.meta.dir, '..');
 const CONTROLS = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/review-ledger/verdict-controls.json'), 'utf8')) as { probes: string[]; outputs: Record<string, string> };
 const TREE = `REVIEWED_TREE: ${'a'.repeat(40)} /workspace/app`;
@@ -30,14 +30,6 @@ describe('the REVIEW_VERDICT line', () => {
     for (const bad of ['REVIEW_VERDICT: blocking=two', 'REVIEW_VERDICT: blocking=0 at=lib/a.ts:3', 'REVIEW_VERDICT: blocking=100', 'REVIEW_VERDICT: none',
       'REVIEW_VERDICT: blocking=1 at=somewhere', 'REVIEW_VERDICT: blocking=0\nREVIEW_VERDICT: blocking=1', 'review_verdict: blocking=0 trailing words']) expect(parseVerdict(bad).state, bad).toBe('malformed');
     expect(withoutVerdictLines('a\nREVIEW_VERDICT: blocking=0\n```\nREVIEW_VERDICT: blocking=9\n```')).toBe('a\n```\nREVIEW_VERDICT: blocking=9\n```');
-  });
-
-  test('the ask: every blocking role\'s brief carries it after the fingerprint step and in the closing paragraph; an audit reader\'s does not', () => {
-    const w = withWorkspace('BODY', '/work/repo', undefined, { verdict: true });
-    expect(w.split('\n\n')[0]).toContain(VERDICT_ASK);
-    expect(w.endsWith('gstack checks that count against your findings, so do not repeat it.')).toBe(true);
-    expect(withWorkspace('BODY', '/work/repo')).not.toContain('REVIEW_VERDICT');
-    expect(BRIEF_ROLES.length).toBe(7);
   });
 });
 
@@ -149,64 +141,5 @@ describe('a finding line that names REVIEW_VERDICT is never stripped', () => {
     expect(m.verdict?.state).toBe('malformed');
     expect(blocking(m.findings)).toBe(blocking(parseFindings('specialist/testing', reply(malformed))));
     expect(blocking(m.findings)).toBeGreaterThanOrEqual(1);
-  });
-});
-
-describe('a ledger round trip', () => {
-  const dirs: string[] = [];
-  afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
-  const run = (verdict: boolean, outputs: string[]) => {
-    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'review-verdict-')); dirs.push(d);
-    const ledger = path.join(d, 'review-ledger.jsonl'), merged = path.join(d, 'merged.jsonl');
-    fs.writeFileSync(merged, '');
-    for (const [k, out] of outputs.entries()) {
-      const brief = path.join(d, `brief${k}.md`), text = `brief ${k}`;
-      fs.writeFileSync(brief, text);
-      appendEvent(ledger, { event: 'rendered', reader: 'adversarial-native', role: 'adversarial-native', name: null, file: brief, sha256: promptHash(text), bytes: text.length, ...(verdict ? { verdict: 1 } : {}) });
-      recordSent(ledger, 'adversarial-native', text);
-      const file = path.join(d, `out${k}.md`);
-      fs.writeFileSync(file, out);
-      collect(ledger, 'adversarial-native', out, merged, file);
-    }
-    const rows = readJsonl<MergedLine>(merged);
-    const judged = rows.map(m => ({ id: m.id, severity: m.label }));
-    fs.writeFileSync(path.join(d, 'judged.jsonl'), judged.map(j => JSON.stringify(j)).join('\n') + '\n');
-    recordJudgment(ledger, rows, judged, path.join(d, 'judged.jsonl'), merged);
-    return { ledger, merged, rows, v: verify(ledger) };
-  };
-  const declared = reply('1. **Cache key (key.ts:3).** FIXABLE: key on the tree. Severity: Low. Blocks: no.', 'REVIEW_VERDICT: blocking=1');
-
-  test('re-rendered twice: ids keep the per-output prefix, synthetic rows survive verify, and verify counts the verdicts', () => {
-    const { rows, v } = run(true, [declared, declared]);
-    expect(rows.map(r => r.id)).toEqual(['adversarial-native#1', 'adversarial-native#v1', 'adversarial-native#2.1', 'adversarial-native#2.v1']);
-    expect(v.rows.filter(r => r.kind !== 'VERDICT').map(r => r.status).every(s => s === 'MATCH' || s === 'OK')).toBe(true);
-    expect(v.clean).toBe(true);
-    expect(v.verdicts).toEqual({ asked: 2, agree: 0 });
-  });
-
-  test('an edited summary flag or verdict makes verify dirty; a render that never asked ignores the line', () => {
-    const capy = CONTROLS.outputs.capy1_fix_check!.replace(/^(REVIEWED_TREE: .*)$/m, '$1\nREVIEW_VERDICT: blocking=0');
-    const a = run(true, [capy]);
-    expect(a.rows.map(r => r.summary_candidate ?? false)).toEqual([false, true]);
-    fs.writeFileSync(a.merged, a.rows.map(r => JSON.stringify({ ...r, summary_candidate: undefined })).join('\n') + '\n');
-    expect(verify(a.ledger).clean).toBe(false);
-    const b = run(false, [declared]);
-    expect(b.rows.map(r => r.id)).toEqual(['adversarial-native#1']);
-    expect(b.v.verdicts).toEqual({ asked: 0, agree: 0 });
-  });
-
-  test('a summary flag edited onto a real CRITICAL makes verify dirty even when the render never asked', () => {
-    const c = run(false, [reply('1. CRITICAL: token leak in auth.ts:3. Blocks: yes')]);
-    expect(c.v.clean).toBe(true);
-    expect(c.rows.map(r => [r.label, r.summary_candidate ?? false])).toEqual([['CRITICAL', false]]);
-    fs.writeFileSync(c.merged, c.rows.map(r => JSON.stringify({ ...r, summary_candidate: true })).join('\n') + '\n');
-    expect(verify(c.ledger).clean).toBe(false);
-  });
-
-  test('lead judgment lowers a verdict summary candidate only with a reason', () => {
-    const rows = run(true, [CONTROLS.outputs.capy1_red_team!.replace(/^(REVIEWED_TREE: .*)$/m, '$1\nREVIEW_VERDICT: blocking=0')]).rows;
-    const lower = (reason?: string) => judge(rows, rows.map(m => ({ id: m.id, severity: m.summary_candidate ? 'INFORMATIONAL' : m.label, ...(reason ? { reason } : {}) })));
-    expect(lower('the reader\'s own verdict line says nothing blocks').dismissed).toEqual([rows[1]!.id]);
-    expect(lower().downgraded).toEqual([rows[1]!.id]);
   });
 });

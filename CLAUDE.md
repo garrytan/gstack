@@ -89,10 +89,6 @@ in [docs/test-value-bar.md](docs/test-value-bar.md) ("Prompt-byte contract",
 `expectTokens`, `expectAbsent`, `expectOrdered`, `expectMentions`) for
 template/SKILL.md checks: tokens and order exactly, safety rules as
 case-insensitive keyword co-occurrence in one sentence.
-Projects tune `/gstack-ship`'s coverage gate with optional CLAUDE.md `## Test Coverage`
-keys, all absent by default: `Minimum:`, `Target:`, `Generation cap:` (default 5),
-`Base control:` (`auto` or `off`), `Base control budget:` (seconds, default 90) and
-`Star rating:` (`auto` or `off`).
 
 ## Project structure
 

@@ -3586,30 +3586,6 @@ Deferred from plan: /home/user/.capy/drive/captain-gstack-minder/plans/GSTA-165.
 
 *Priority raised P2 → P1 by the v1.79.0.0 adversarial review: the spawned trust chain is agent-self-asserted (the echo exists because the agent typed the env prefix a prompt told it to), so instruction text read before the preamble can convert an interactive run to full-auto. Prose cannot close this; the hook can.*
 
-### Structural ship-mode for document-release
-
-**What:** A capability-narrowed dispatch mode for /document-release (cannot bump VERSION, run review passes, or push) instead of narrowing the full workflow through prose in /ship's dispatch prompt; the parent /ship owns all git operations.
-
-**Why:** The v1.79.0.0 scope guard works by telling the subagent what not to do; a structural mode makes the forbidden operations unavailable rather than discouraged. Codex outside voice (v1.79.0.0 eng review) called the current shape "runs a large workflow and then disables half of it through prose" — correct long-term, wrong to fold into a regression fix.
-
-**Context:** Redesigns the #2733 JSON contract (files_updated/commit_sha/pushed/documentation_section/decisions), so it needs its own PR with bake time. Start from `ship/sections/pr-body.md.tmpl` Step 18 and `document-release/SKILL.md.tmpl`'s spawned contract; decide whether the mode is a dispatch-prompt parameter or a `GSTACK_DOC_RELEASE_MODE` env the preamble echoes.
-
-**Effort:** L (human) / M (CC)
-**Priority:** P3
-**Depends on:** None
-
-### Cross-host dispatch semantics audit
-
-**What:** Audit every subagent-dispatch site's rendering on non-Claude hosts (codex, factory, openclaw, hermes) and decide per host: rewrite to the host's native delegation primitive, inline-execute the step, or skip it.
-
-**Why:** The codex-host ship render inlines Step 18 instructing an Agent-tool dispatch that Codex cannot perform (no Agent tool, no run_in_background). Pre-existing (predates v1.79.0.0), surfaced by the eng-review outside voice. Host rewrites currently key on the exact string 'use the Agent tool', which none of the ship dispatch openers match, so Claude-specific instructions pass through verbatim.
-
-**Context:** See `hosts/define-host.ts:55`, `hosts/factory.ts:34`, `hosts/hermes.ts:15` for the existing rewrite mechanism, and `test/fixtures/golden/codex-ship-SKILL.md` for what codex actually receives today. The v1.79.0.0 `{{FOREGROUND_DISPATCH_NOTE}}` resolver is a natural place to start host-branching.
-
-**Effort:** M (human) / S (CC)
-**Priority:** P3
-**Depends on:** None
-
 ### /ship Step 12 test harness should exec the actual template bash, not a reimplementation
 
 **What:** `test/ship-version-sync.test.ts` currently reimplements the bash from `ship/SKILL.md.tmpl` Step 12 inside template literals. When the template changes, both sides must be updated — exactly the drift-risk pattern the Step 12 fix is meant to prevent, applied to our own testing strategy. Replace with a helper that extracts the fenced bash blocks from the template at test time and runs them verbatim (similar to the `skill-parser.ts` pattern).
@@ -3963,46 +3939,6 @@ Shipped as v0.5.0 on main. Includes `/plan-design-review` (report-only design au
 **Effort:** S
 **Priority:** P3
 **Depends on:** #2733 fix (GSTACK_SESSION_KIND=spawned marker) landing.
-
-### Auto-invoke /document-release from /ship — SHIPPED
-
-Shipped in v0.8.4; redesigned twice since. Current design (v0.18.2.0+, carved in
-v1.54.0.0): `/ship` Step 18 (`ship/sections/pr-body.md`) dispatches
-`/document-release` as a general-purpose subagent AFTER Step 17 (push) and
-BEFORE Step 19 (PR creation); the subagent's JSON contract (`files_updated`,
-`commit_sha`, `pushed`, `documentation_section`, `decisions` since v1.76.0.0)
-is baked into the initial PR body — except `decisions`, which prints to the
-ship console and never enters PR markdown. Since v1.76.0.0 (#2733) the dispatch
-marks the subagent `GSTACK_SESSION_KIND=spawned` so its interactive gates
-auto-choose the recommended option. Subagent failure is non-blocking. The
-skeleton names "the /document-release subagent" at three touchpoints
-(section-index trigger + STOP pointer, Step 17 handoff, hoisted doc-sync
-invariant). Pinned by `test/ship-document-release-dispatch.test.ts` +
-carve-guards anchors; behavior proven by the `ship-docsync` gate E2E
-(`test/skill-e2e-ship-docsync.test.ts`) and the spawned-dispatch gate E2E
-(`test/skill-e2e-docsync-spawned.test.ts`).
-
-### Machine-checkable Step 18 dispatch receipt in /ship's Section self-check
-
-**What:** Make ship's "Section self-check" verify a document-release dispatch
-actually occurred (a machine-checkable marker/receipt), instead of relying on
-prompt-level invariants alone.
-
-**Why:** Prompt wording deters skipping but can't prove the dispatch happened.
-Two residual gaps from the v1.69 review are folded into this scope: (1) an
-agent invoking `/document-release` inline via the Skill tool bypasses the
-fresh-context subagent + JSON contract and no test can see it; (2) the ship
-RE-RUN path names document-release in the re-run list but no test asserts
-doc-sync on re-run.
-
-**Context:** The `ship-docsync` E2E asserts the dispatch tool-call on the
-primary path; this TODO is the enforcement layer beyond wording. Start from
-ship's Section self-check (ship/SKILL.md.tmpl) and the Step 18 parent
-processing in ship/sections/pr-body.md.tmpl.
-
-**Effort:** M (human) → S (CC+gstack)
-**Priority:** P3
-**Depends on:** ship-docsync E2E landed
 
 ### Apply the dispatch-pin + E2E pattern to /land-and-deploy → /canary
 

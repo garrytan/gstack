@@ -637,7 +637,6 @@ describe('codex review-mode section Step 2A: PROMPT + --base mutual exclusion gu
 describe('codex timeout wrapper: /review + /ship diff passes', () => {
   const WRAPPED_SITES = [
     'scripts/resolvers/outside-voice-steps.ts', // generator (source of truth), /ship render
-    'ship/sections/adversarial.md', // ship section source
   ];
 
   // Outer Bash gate for the wrapped passes. The wrapper must be strictly

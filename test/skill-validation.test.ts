@@ -866,15 +866,6 @@ describe('gstack-slug', () => {
 // --- Test Bootstrap validation ---
 
 describe('Test Bootstrap ({{TEST_BOOTSTRAP}}) integration', () => {
-  test('TEST_BOOTSTRAP resolver produces valid content', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'ship/sections/tests.md'), 'utf8');
-    expect(content).toContain('Test Framework Bootstrap');
-    expect(content).toContain('RUNTIME:ruby');
-    expect(content).toContain('RUNTIME:node');
-    expect(content).toContain('RUNTIME:python');
-    expect(content).toContain('no-test-bootstrap');
-    expect(content).toContain('BOOTSTRAP_DECLINED');
-  });
 
   test('TEST_BOOTSTRAP appears in qa/SKILL.md', () => {
     const content = readSkillUnion('qa');
@@ -1615,13 +1606,6 @@ describe('Bug reports: the router has no bug-fix route, other surfaces keep thei
     expect(bugRule).toBe('- Bugs/errors → fix them directly: one read-only check of the cause, then fix it');
     expect(bugRule).not.toContain('/investigate');
     expect(fs.readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf-8').split('\n')).toContain(bugRule!);
-  });
-
-  test('/ship fixes a pre-existing failure through the same bounded triage', () => {
-    const tests = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'tests.md'), 'utf-8');
-    const fixNow = tests.slice(tests.indexOf('**If "Investigate and fix now":**'), tests.indexOf('**If "Add as P0 TODO":**'));
-    expect(fixNow).toContain('- One read-only root-cause pass. If the cause is still unclear, reproduce it with a focused failing test and trace it to the root cause before the fix.');
-    expect(fixNow).not.toContain('/investigate');
   });
 });
 

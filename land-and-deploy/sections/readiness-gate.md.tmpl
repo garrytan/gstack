@@ -25,8 +25,8 @@ adversarial-review, codex-plan-review):
    certifies a completed clean pass whose start/end `wtree` still matches
    `---WTREE---`, regardless of commit count, rebase, or amend.
    **STALE** or **UNVERIFIED** (including legacy log-only rows, missing start
-   captures, incomplete/nonconverged passes, and unresolved findings) is a
-   review warning when 3.5a-bis asks for a review; an open finding always is. If `review_freshness` is missing, grade UNVERIFIED.
+   captures, incomplete/nonconverged passes, and unresolved findings) is a red
+   review warning. If `review_freshness` is missing, grade UNVERIFIED.
    Never fall back to commit distance for a diff row, even at HEAD/0 commits;
    skip steps 3-4 for ALL diff rows. Show `cycles`, `completed`, `converged`, and
    per-source/phase missing coverage when present; an unknown value is not a pass.
@@ -47,23 +47,35 @@ adversarial-review, codex-plan-review):
 - rev-list failed → UNKNOWN (treat as STALE)
 - No review found → NOT RUN
 
+**Critical check:** Look at what changed AFTER the last review. Run:
+```bash
+git log --oneline STORED_COMMIT..HEAD
+```
+If any commits after the review contain words like "fix", "refactor", "rewrite",
+"overhaul", or touch more than 5 files — flag as **STALE (significant changes
+since review)**. The review was done on different code than what's about to merge.
 (Diff rows already have their computed grade; commit history cannot upgrade it.)
+
+**Also check for adversarial review (`codex-review`).** If codex-review has been run
+and is CURRENT, mention it in the readiness report as an extra confidence signal.
+If not run, note as informational (not a blocker): "No outside voice on record."
 
 ### 3.5a-bis: Missing review
 
-`/gstack-ship` starts no reviewer for a change a revert undoes, so a missing or old review of one is
-no warning: write "NOT RUN: can be undone" in the report and ask nothing.
+**We are extra careful about deploys.** If engineering review is STALE, UNVERIFIED,
+UNKNOWN, or NOT RUN, say so before proceeding.
 
-Write the worst harm a revert won't undo, in one line. {{SHORT_REVIEW:harm}}, with no CURRENT
-engineering review: that is a warning. Use AskUserQuestion:
-- **Re-ground:** "Nobody has reviewed this code since it last changed, and a mistake here can't be undone: {the harm}."
-- **RECOMMENDATION:** Choose A.
-- A) Stop and run `/review` first: the cross-cutting review and the outside voice read the diff
+Use AskUserQuestion:
+- **Re-ground:** "{Review is stale / no review was run}. This code may reach production after merge, so I recommend checking the current diff first."
+- **RECOMMENDATION:** Choose A when a mistake here could not be undone (lost data, exposed private data or access, an outside action). Otherwise choose B.
+- A) Stop and run `/review` first: the Red Team and the outside voice read the diff
 - B) Continue without a review: tests and CI are the check
 
-**If A:** **STOP.** "Run `/review`, then run `/land-and-deploy` again and I'll pick up where we left off."
+**If A:** **STOP.** "Good call — run `/review` for a thorough pre-landing review. When that's done, run `/land-and-deploy` again and I'll pick up right where we left off."
 
-**If B:** Tell the user: "Continuing without a review." Log that choice; never record it as a review.
+**If B:** Tell the user: "Understood, continuing without a review." Log that choice; never record it as a review.
+
+**If review is CURRENT:** Skip this sub-step entirely — no question asked.
 
 ### 3.5b: Test results
 
@@ -263,7 +275,7 @@ Use AskUserQuestion:
 - C) Merge anyway — I understand the warnings and want to proceed (Completeness: 3/10)
 
 If the user chooses B: **STOP.** Give specific next steps:
-- If 3.5a-bis asked for a review: "Run `/review` to review the current code, then `/land-and-deploy` again."
+- If reviews are stale: "Run `/review` to review the current code, then `/land-and-deploy` again."
 - If E2E not run: "Run your E2E tests to make sure nothing is broken, then come back."
 - If docs not updated: "Run `/document-release` to update CHANGELOG and docs."
 - If PR body stale: "The PR description doesn't match what's actually in the diff — update it on GitHub."

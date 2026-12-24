@@ -485,8 +485,7 @@ Add to the standard template:
   {{IMPLEMENTATION_MODEL_HANDOFF}}
 - **`/gstack-ship` integration:** when `/gstack-ship` opens a PR for a worktree that contains
   a `/spec` archive (frontmatter `spec_issue_number: <N>`) AND the PR delivers
-  the full spec (acceptance criteria checked off per `/gstack-ship`'s existing
-  plan-completion gate), `/gstack-ship` adds `Closes #<N>` to the PR body so merging
+  the full spec, `/gstack-ship` adds `Closes #<N>` to the PR body so merging
   auto-closes the source issue. Conditional — partial PRs do not auto-close, and
   the source issue is never inferred from the branch name.
 

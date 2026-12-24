@@ -56,7 +56,6 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
 const REVIEW_LOG = path.join(BIN, 'gstack-review-log');
 const REVIEW_PLAN = path.join(BIN, 'gstack-review-plan');
-const REVIEW_DISPATCH = path.join(BIN, 'gstack-review-dispatch');
 const SHIP_RECEIPT = path.join(BIN, 'gstack-ship-receipt');
 const APPROVALS = path.join(BIN, 'gstack-approvals');
 const SLUG_BIN = path.join(BIN, 'gstack-slug');
@@ -711,39 +710,6 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     return run;
   };
 
-  test.each([true, undefined, false])('a stop saved without its reason (hard=%p) says so and names the command, and only the owner lifts it', (hard) => {
-    const f = makeFixture('feat/stop-without-reason');
-    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
-    fs.writeFileSync(f.ledgerPath, JSON.stringify({
-      v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-17T10:00:00.000Z',
-      external_prior_stop_locked: true, ...(hard === undefined ? {} : { external_prior_hard_stop_locked: hard }), rounds: [], stops: [],
-    }));
-    const command = 'gstack-review-continuity lift-stop --by <owner> --reason <why>';
-    const plan = () => f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
-    const lift = (by: string) => liftStop(f, ['--by', by, '--reason', 'the old pull request is closed'], [{ reason: 'PR_ROUND_CAP' }]);
-    const pass = () => f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', path.join(f.root, 'run', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
-    const landing = () => unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' });
-    for (const refused of [plan(), pass()]) {
-      expect(refused.out).toContain('no reason was saved with this stop');
-      expect(refused.out).toContain(command);
-    }
-    if (hard) {
-      expect(landing()).toMatchObject({ blocked: true, reason: expect.stringContaining(command) });
-      expect(checkOutsideRepoHoldsAndStops(f.root, { ...f.env, GSTACK_PROJECT_SLUG: f.slug }, { branch: f.branch })).toMatchObject({ blocked: true, reason: expect.stringContaining(command) });
-    }
-    expect(lift('gstack').code).toBe(3);
-    expect(plan().out).toMatch(/^NEXT: stop /m);
-    const refusals = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops;
-    expect(refusals.length).toBeGreaterThan(0);
-    const lifted = lift('Owner');
-    expect(lifted.code, lifted.err).toBe(0);
-    const led = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8'));
-    expect(led).toMatchObject({ stops: [], lifted_stops: [{ by: 'Owner', reason: 'the old pull request is closed', refusals }] });
-    expect(landing().blocked).toBe(false);
-    expect(plan().out).not.toMatch(/^NEXT: stop /m);
-    expect(lift('Owner').err).toContain('has no stop saved without a reason');
-  }, 120_000);
-
   test('lifting a stop saved without its reason leaves a stop that has one', () => {
     const f = makeFixture('feat/stop-with-reason');
     fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
@@ -1023,37 +989,6 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(carryNext.code).not.toBe(0);
     expect(carryNext.out + carryNext.err).toContain('merge_hold');
   }, 30_000);
-
-  test('review-dispatch live ship_hold refusal leaves zero cap-refusal poison and lifts cleanly', () => {
-    const f = makeFixture('feat/dispatch-live-hold');
-    const rej = f.runBin(APPROVALS, [
-      'add', '--scope', 'ship_hold: stop_critical_defect', '--outcome', 'rejected',
-      '--by', 'Owner', '--ask', 'Hold release?', '--words', 'hold until verified',
-    ]);
-    expect(rej.code, rej.err).toBe(0);
-
-    const planJson = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0', '--json']);
-    expect(planJson.code, planJson.err).toBe(0);
-    const parsedPlan = JSON.parse(planJson.out);
-    expect(parsedPlan.branch_review?.blocked).toBe(true);
-    expect(parsedPlan.branch_review?.live_refusal).toBe(true);
-
-    const outDir = path.join(f.state, 'dispatch-hold-p1');
-    const dispBlocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--', '--pass', '0', '--gate-tagged', '0']);
-    expect(dispBlocked.code).toBe(3);
-    expect(dispBlocked.err).toContain('ship_hold');
-    const summaryWhileHeld = readBranchRoundSummary(f.repo, f.env);
-    expect(summaryWhileHeld?.stops ?? []).toEqual([]);
-
-    const lift = f.runBin(APPROVALS, [
-      'add', '--scope', 'ship_hold: stop_critical_defect', '--outcome', 'approved',
-      '--by', 'Owner', '--ask', 'Release hold?', '--words', 'approved to ship',
-    ]);
-    expect(lift.code, lift.err).toBe(0);
-    const dispAfterLift = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--', '--pass', '0', '--gate-tagged', '0']);
-    expect(dispAfterLift.code, dispAfterLift.err).toBe(0);
-    expect(dispAfterLift.out).toContain('MANIFEST:');
-  }, 60_000);
 
   test('cmdStop preserves same-HEAD cost ceiling past trailing transient stops and --reason downgrades; unprefixed corrupt JSON is machine-stop', () => {
     const f = makeFixture('feat/cmdstop-preserve-cost');

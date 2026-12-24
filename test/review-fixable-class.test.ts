@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -54,30 +53,6 @@ describe('native FIXABLE by review class (GST-987)', () => {
       expect(parseFindings('outside-voice', '### 1. P2 race in a.ts:3\n\nP0: also data loss in b.ts:9\n\nSeverity: Medium', raises).map(f => f.label)).toEqual(['P2', 'P0']);
       expect(parseFindings('outside-voice', '### 1. P2 race in a.ts:3\n\nBody.\n\nP1: second issue in b.ts:9', raises).map(f => f.label)).toEqual(['P2', 'P1']);
     }
-  });
-  test('collect reads the class from --manifest and defaults to the gate class without one', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gst987-'));
-    const out = path.join(dir, 'native.txt');
-    fs.writeFileSync(out, NATIVE + '\n');
-    const manifest = path.join(dir, 'pass-manifest.json');
-    const ledger = path.join(dir, 'ledger.jsonl');
-    fs.writeFileSync(manifest, JSON.stringify({ version: 1, ledger, plan_lines: CODE, readers: [] }));
-    const foreign = path.join(dir, 'foreign.json');
-    fs.writeFileSync(foreign, JSON.stringify({ version: 1, ledger: path.join(dir, 'other.jsonl'), plan_lines: CODE, readers: [] }));
-    let n = 0;
-    const labels = (extra: string[]) => {
-      fs.rmSync(ledger, { force: true });
-      const merged = path.join(dir, `${n++}.merged.jsonl`);
-      const r = spawnSync(path.join(ROOT, 'bin/gstack-review-dispatch'), ['collect', '--ledger', ledger, '--role', 'adversarial-native', '--output', out, '--merged', merged, ...extra], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
-      expect(r.stderr).toBe('');
-      return fs.readFileSync(merged, 'utf8').trim().split('\n').map(l => JSON.parse(l).label);
-    };
-    expect(labels(['--manifest', manifest])).toEqual(['Medium', 'Low']);
-    expect(fs.readFileSync(ledger, 'utf8')).toContain('"fixable_raises":false');
-    expect(labels([])).toEqual(['Medium', 'Low']);
-    expect(fs.readFileSync(ledger, 'utf8')).not.toContain('fixable_raises');
-    expect(labels(['--manifest', foreign])).toEqual(['Medium', 'Low']);
-    fs.rmSync(dir, { recursive: true, force: true });
   });
   test('verify re-derives a code-class collect with the class it was collected under', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gst987v-'));

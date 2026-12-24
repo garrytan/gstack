@@ -39,49 +39,6 @@ function fixture(merge: boolean, revert = false) {
 
 const run = (bin: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, input?: string) =>
   spawnSync(path.join(BIN, bin), args, { cwd, env, encoding: 'utf8', input, timeout: 180_000 });
-type Manifest = { diff_base: string; readers: Array<{ reader: string; diff_base?: string }> };
-const round2 = (f: ReturnType<typeof fixture>) => {
-  const out = path.join(f.work, '.state-run');
-  const r = run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p2', '--diff-base', f.r1, '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', f.r1, '--gate-tagged', '0'], f.work, f.env);
-  expect(r.status, r.stdout + r.stderr).toBe(0);
-  const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
-  return { r, m, bases: [m.diff_base, ...m.readers.map(x => x.diff_base ?? m.diff_base)] };
-};
-const changed = (f: ReturnType<typeof fixture>, base: string) => f.sh(f.work, `git diff --name-only ${base}`).split('\n').filter(Boolean);
-
-describe('round 2 after a merge of the base branch reads only the PR (GST-4280)', () => {
-  // Value: protects=a clean merge of origin/<base> between rounds never sends the base's own commits to round 2's readers;
-  //   fails_when=gstack-review-dispatch pass keeps --diff-base <round-1 head> after the merge moved the merge base, so every
-  //   reader's \`git diff\` lists up/*.ts from main; why_new=GBRA-946 paid a second-model reviewer to flag 7 blockers in
-  //   master files outside the PR's 9-file diff; seam=gstack-review-dispatch pass; no_claim=what the readers find
-  test('the manifest and every reader take the current merge base, and the diff holds only the PR\'s own files', () => {
-    const f = fixture(true);
-    const mb = f.sh(f.work, 'git merge-base origin/main HEAD');
-    expect(changed(f, f.r1)).toContain('up/u1.ts');
-    const { r, bases } = round2(f);
-    expect(r.stdout).toContain(`RANGE_BASE_MOVED: ${f.r1.slice(0, 12)}`);
-    for (const b of bases) expect(b).toBe(mb);
-    expect(changed(f, mb)).toEqual(['src/a.ts', 'src/h.ts']);
-  }, 240_000);
-
-  // Value: protects=hold: with no merge of the base since round 1, round 2 still reads only the range since the round-1 head;
-  //   fails_when=the fix widens every round 2 to the whole PR; seam=gstack-review-dispatch pass; no_claim=none
-  test('without a merge of the base, round 2 keeps the range since the round-1 head', () => {
-    const f = fixture(false);
-    const { r, m } = round2(f);
-    expect(r.stdout).not.toContain('RANGE_BASE_MOVED');
-    expect(m.diff_base).toBe(f.r1);
-  }, 240_000);
-
-  // Value: protects=a --diff-base git cannot resolve is not reported as a base merge and silently swapped for the merge base;
-  //   fails_when=any non-zero exit of merge-base --is-ancestor (128 for an unknown commit) counts as "not an ancestor";
-  //   seam=gstack-review-dispatch pass; no_claim=how the pass then fails
-  test('an unknown --diff-base is no base merge', () => {
-    const f = fixture(true);
-    const r = run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.work, '.state-run'), '--pass', 'p2', '--diff-base', 'deadbeef'.repeat(5), '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', f.r1, '--gate-tagged', '0'], f.work, f.env);
-    expect(r.stdout + r.stderr).not.toContain('RANGE_BASE_MOVED');
-  }, 240_000);
-});
 
 describe('review-scope classify across a merge of the base branch (GST-4280)', () => {
   const findings = (f: ReturnType<typeof fixture>) => JSON.stringify([

@@ -386,20 +386,6 @@ describe("THIRD_PARTY_ACTIONS contract pins", () => {
   });
 });
 
-describe("apple-release credential ban (must survive the Aside integration)", () => {
-  const BAN = "no agentic browser of any kind, for any password, key, or token, under any framing";
-
-  test("ban sentence pinned in the template source", () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, "ship", "sections", "apple-release.md.tmpl"), "utf-8");
-    expect(tmpl).toContain(BAN);
-  });
-
-  test("ban sentence pinned in the generated section", () => {
-    const generated = fs.readFileSync(path.join(ROOT, "ship", "sections", "apple-release.md"), "utf-8");
-    expect(generated).toContain(BAN);
-  });
-});
-
 describe("repo-wide generated output: Aside anti-drift tripwires", () => {
   test("aside command allowlist across ALL generated skill docs", () => {
     for (const file of generatedSkillDocs()) {

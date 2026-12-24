@@ -7,15 +7,14 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { classifyDiff, planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
 import { raisedBy, summarizeReviewLoop } from '../lib/review-scope';
 import { TARGETED_RULES, targetedBriefSha, targetedClasses, type TargetedClass, type TargetedInput } from '../lib/review-targeted';
-import { carryReceipt, extractReceipt, renderReceiptBlock } from '../lib/ship-receipt';
-import { bindShippedReceipt, parseReviewTargeted, receiptTargetedVerdict } from '../lib/ship-receipt-depth';
+import { carryReceipt } from '../lib/ship-receipt';
+import { parseReviewTargeted, receiptTargetedVerdict } from '../lib/ship-receipt-depth';
 import type { ShipReceipt } from '../lib/headless-artifacts';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
@@ -165,56 +164,6 @@ describe('gstack-review-plan dispatches the two readers on the targeted fixtures
     repo.write({ 'src/charge.ts': 'export const spend_cap_usd = 50;\n' });
     expect(field(repo.run([]).stdout, 'TARGETED:', 'targeted_patch_id')).not.toBe(patch);
   }, 60_000);
-});
-
-describe('an older targeted record end to end on a fixture repository', () => {
-  // Value: protects=a receipt written with an older targeted record still parses, binds to its own product patch and is refused on a later
-  //   one, while a receipt without it is accepted; fails_when=write binds a stale record, or the queue asks for the retired reader;
-  //   seam=gstack-review-dispatch render, gstack-ship-receipt write, bindShippedReceipt, gstack-review-scope summary
-  test('render refuses the role; write binds the record; a later change refuses it; the queue asks for none', () => {
-    const repo = makeFixtureRepo({ prefix: 'targeted-e2e-' });
-    repos.push(repo);
-    repo.git('checkout', '-q', '-b', 'feat');
-    fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(repo.work, 'src', 'charge.ts'), 'export const spend_cap_usd = 5;\n');
-    repo.git('add', '-A'); repo.git('commit', '-q', '-m', 'charge');
-    const head = repo.git('rev-parse', 'HEAD');
-    const render = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--diff-base', repo.git('merge-base', 'origin/main', 'HEAD'), '--out', path.join(repo.root, 'r')]);
-    expect(render.status).not.toBe(0);
-    expect(render.err).toContain('targeted is no longer a code reviewer');
-    const record = path.join(repo.root, 'targeted.json');
-    fs.writeFileSync(record, JSON.stringify({ classes: ['money'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), status: 'done', findings: 1, raised_by: 'targeted', head }));
-    const receiptArgs = ['write', '--base', 'main', '--session-kind', 'unattended'];
-    fs.writeFileSync(path.join(repo.work, 'src', 'charge.ts'), 'export const spend_cap_usd = 50;\n');
-    repo.git('commit', '-qam', 'later product change the reader never read');
-    const later = runBin(repo, 'gstack-ship-receipt', [...receiptArgs, '--review-targeted', `@${record}`, '--json']);
-    expect(later.status).not.toBe(0);
-    expect(later.err).toContain(`the targeted reader read ${head.slice(0, 12)}`);
-    repo.git('reset', '-q', '--hard', head);
-    const body = path.join(repo.root, 'body.md');
-    const write = runBin(repo, 'gstack-ship-receipt', [...receiptArgs, '--review-targeted', `@${record}`, '--body', body, '--json']);
-    expect(write.status, write.err).toBe(0);
-    const receipt = extractReceipt(fs.readFileSync(body, 'utf8')).receipt!;
-    expect(receipt.review_targeted).toEqual({ classes: ['money'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), product_patch_id: receipt.product_patch_id!, status: 'done', findings: 1, raised_by: 'targeted' });
-    const rebound = runBin(repo, 'gstack-ship-receipt', [...receiptArgs, '--review-targeted', JSON.stringify({ ...JSON.parse(fs.readFileSync(record, 'utf8')), product_patch_id: 'x' }), '--json']);
-    expect(rebound.status).not.toBe(0);
-    expect(rebound.err).toContain("write binds the pass to the receipt's product_patch_id");
-    const plain = runBin(repo, 'gstack-ship-receipt', [...receiptArgs, '--json']);
-    expect(plain.status, plain.err).toBe(0);
-
-    const slug = runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim();
-    const logDir = path.join(repo.home, 'projects', slug);
-    fs.mkdirSync(logDir, { recursive: true });
-    const row = { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-10-30T10:00:00Z', status: 'clean', review_scope: 'frozen', findings: [], dispatches: [{ role: 'specialist' }, { role: 'adversarial-native' }, { role: 'targeted' }] };
-    fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), JSON.stringify(row) + '\n');
-    const summary = runBin(repo, 'gstack-review-scope', ['summary', '--no-ledger', '--since', '2026-10-30T09:00:00Z', '--json']);
-    expect(summary.status, summary.err).toBe(0);
-    expect(JSON.parse(summary.out).dispatches).toEqual({ specialist: 1, 'adversarial-native': 1, targeted: 1 });
-
-    expect(bindShippedReceipt(repo.work, 'origin/main', fs.readFileSync(body, 'utf8'), undefined, [head])).toMatchObject({ ok: true });
-    const { review_targeted: _drop, ...legacy } = receipt;
-    expect(bindShippedReceipt(repo.work, 'origin/main', renderReceiptBlock(legacy as ShipReceipt), undefined, [head])).toMatchObject({ ok: true });
-  }, 180_000);
 });
 
 // Value: protects=a targeted record carries across a plain docs-only commit after the read, as docs/troubleshooting.md says

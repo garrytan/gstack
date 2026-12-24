@@ -125,55 +125,6 @@ describe('what review_exclude_paths excludes and keeps', () => {
     for (const f of ['data/manifest.json', 'data/package.json', 'docs/bench/run1/package.json']) expect(read.has(f)).toBe(true);
   }, 120_000);
 
-  // Value: protects=the Red Team and the outside voice read the same selection
-  //   as the plan, including through the fixture-handling command; fails_when=any brief's git diff command (or the embedded
-  //   outside-voice diff) shows an excluded file, or a kept file is unreachable from a brief; why_new=task 8 (the fixture
-  //   command had no exclude slot); seam=gstack-review-dispatch pass/stage/render and git; no_claim=what a model does with the brief
-  test('every brief\'s git diff commands leave excluded files out and reach the kept ones', () => {
-    const repo = census();
-    const out = path.join(repo.root, 'pass');
-    expect(runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    for (const stage of ['red-team', 'voices']) expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', path.join(out, 'pass-manifest.json'), '--stage', stage]).status).toBe(EXIT.ok);
-    const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8'));
-    const reader = m.readers.find((r: any) => r.role === 'red-team');
-    const mb = mergeBase(repo);
-    const slots = ['--base', 'main', '--diff-base', mb, '--exclude', reader.exclude, '--keep', ['--', ...reader.keep.map((k: string) => `'${k}'`)].join(' '), '--disclosure', m.disclosure];
-    for (const role of ['red-team', 'outside-voice']) {
-      const r = runBin(repo, 'gstack-review-dispatch', ['render', '--role', role, '--out', path.join(out, 'briefs'), ...slots]);
-      expect(r.status).toBe(EXIT.ok);
-    }
-    const briefs = fs.readdirSync(path.join(out, 'briefs')).filter(f => f.endsWith('.md')).map(f => fs.readFileSync(path.join(out, 'briefs', f), 'utf8'));
-    expect(briefs.length).toBe(2);
-    const cmds = [...new Set(briefs.flatMap(b => [...b.matchAll(/`[^`\n]*?(git diff [^`\n]*)`/g)].map(x => x[1]!)))];
-    expect(cmds.some(c => c.includes("'fixtures/*'"))).toBe(true);
-    const read = new Set(cmds.flatMap(c => pathsRead(repo, c, mb)));
-    for (const f of EXCLUDED) expect(read.has(f)).toBe(false);
-    for (const f of KEPT) expect(read.has(f)).toBe(true);
-    const outside = briefs.find(b => b.includes('## Branch diff'))!;
-    expect(outside).toContain(`git diff "$DIFF_BASE" -- . ${m.readers[0].policy_exclude} and git diff "$DIFF_BASE" -- '${reader.keep[0]}'`);
-    const diffFile = path.join(out, 'briefs', 'outside-voice.diff');
-    expect(outside).toContain(`The supplied branch diff is the file ${diffFile} `);
-    const supplied = fs.readFileSync(diffFile, 'utf8');
-    for (const f of EXCLUDED) expect(supplied).not.toContain(`diff --git a/${f}`);
-    expect(supplied).toContain('diff --git a/receipts/b/result.json');
-    for (const b of briefs) expect(b).toContain(`(selection ${m.review_exclude.digest})`);
-  }, 180_000);
-
-  // Value: protects=a standalone Red Team render cannot record a brief with no selection beside the pass's briefs; fails_when=render
-  //   without --disclosure writes a rendered event with no exclude digest, so verify sees mixed digests and never prints VERIFY: clean;
-  //   why_new=/ship review of the GST-508 wave (Red Team); seam=gstack-review-dispatch render
-  test('a standalone Red Team render under an active exclusion records the selection the pass recorded', () => {
-    const repo = census();
-    const out = path.join(repo.root, 'pass');
-    expect(runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', path.join(out, 'pass-manifest.json'), '--stage', 'red-team']).status).toBe(EXIT.ok);
-    const digest = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')).review_exclude.digest;
-    expect(runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'red-team', '--base', 'main', '--diff-base', mergeBase(repo), '--out', out]).status).toBe(EXIT.ok);
-    const rendered = fs.readFileSync(path.join(out, 'review-ledger.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.event === 'rendered');
-    expect(rendered.map(e => e.exclude)).toEqual([digest, digest]);
-    expect(runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', path.join(out, 'review-ledger.jsonl')]).out).not.toContain('mixed digests=');
-  }, 120_000);
-
   // Value: protects=excluded receipts cannot dispatch the outside voice or raise a risk class on lines no reader sees,
   //   and a credential line inside a matched file keeps it; fails_when=scanNumbers or the risk scan read excluded lines, or
   //   a secret-bearing data file is excluded; why_new=task 9; seam=bin/gstack-review-plan; no_claim=pregate's credential scan
@@ -335,46 +286,6 @@ describe('the receipt binds the selection the reviewers read', () => {
     const { exclude } = review;
     expect(exclude.state === 'active' ? exclude.record.digest : exclude.state).toBe(planned.digest);
   });
-  // Value: protects=a receipt names the selection the rendered briefs read, a base merge that leaves the policy alone still
-  //   carries, and a policy change on the base (adding or removing a pattern) needs a new review, not a write; fails_when=write
-  //   records a digest the briefs never named, carry compares the base sha, or a removed exclusion clears by writing the old
-  //   digest; why_new=tasks 2 and 7; seam=gstack-review-dispatch verify, gstack-ship-receipt write/carry, bindShippedReceipt;
-  //   no_claim=the merge train's own refusal wording
-  test('verify names the briefs\' digest; write binds it; a neutral base merge carries; a policy edit refuses write and carry', () => {
-    const repo = census();
-    const out = path.join(repo.root, 'pass');
-    expect(runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', path.join(out, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(EXIT.ok);
-    const v = runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', path.join(out, 'review-ledger.jsonl')]);
-    const digest = v.out.match(/^REVIEW_EXCLUDE_RECORD: digest=([0-9a-f]{64}) /m)?.[1];
-    expect(digest).toBe(JSON.parse(plan(repo, ['--json']).out).review_exclude.digest);
-    const body = path.join(repo.root, 'body.md');
-    const missing = writeReceipt(repo, body, []);
-    expect(missing.status).toBe(EXIT.fail);
-    expect(missing.err).toContain(`field=review_exclude expected=${digest} recorded=none source=origin/main@`);
-    expect(missing.err).toContain('gstack-review-dispatch verify --ledger <ledger>');
-    expect(fs.existsSync(body)).toBe(false);
-    expect(writeReceipt(repo, body, ['--review-exclude', digest!, ...targetedAtHead(repo)]).status).toBe(EXIT.ok);
-    expect(receiptIn(body).review_exclude).toMatchObject({ digest, excluded: EXCLUDED.length, kept: KEPT.length });
-
-    onBase(repo, { 'docs/other.md': '# other\n' });
-    const carried = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main']);
-    expect(carried.status).toBe(EXIT.ok);
-    expect(receiptIn(body).review_exclude!.digest).toBe(digest!);
-
-    onBase(repo, { '.gstack/ship-policy.json': policyText(['receipts/**', 'lib/**']) });
-    const refused = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main']);
-    expect(refused.status).toBe(EXIT.refused);
-    expect(refused.err).toContain(`review_exclude changed: recorded=${digest}`);
-    const head = repo.git('rev-parse', 'HEAD');
-    const queue = bindShippedReceipt(repo.work, 'origin/main', fs.readFileSync(body, 'utf8').replace(/head: \S+/, `head: ${head}`), undefined, [head]);
-    expect(queue.ok).toBe(false);
-
-    onBase(repo, { '.gstack/ship-policy.json': JSON.stringify({}) + '\n' });
-    const removed = writeReceipt(repo, path.join(repo.root, 'body2.md'), ['--review-exclude', digest!]);
-    expect(removed.status).toBe(EXIT.fail);
-    expect(removed.err).toContain(`field=review_exclude expected=none recorded=${digest}`);
-  }, 240_000);
 
   // Value: protects=every place that describes write --review-exclude says what it checks: the digest HEAD has under the base
   //   policy, not that a review read that selection; fails_when=the help, troubleshooting, ship-policy or the queue's refusal
@@ -1232,53 +1143,5 @@ describe('a branch cannot hide code under a base pattern', () => {
     const live = reviewExclude({ root: repo.work, baseSha, ref: 'origin/main', mergeBase: l.mergeBase!, perPath: l.perPath, added: l.added, classRoot: repo.work, gateTagged: new Set(), context: 'test' });
     expect(atHead.state === 'active' && [...atHead.excluded].filter(p => p.startsWith('receipts/big/')).sort()).toEqual(['receipts/big/a.dat', 'receipts/big/b.dat', 'receipts/big/c.dat']);
     expect(atHead.state === 'active' && live.state === 'active' && atHead.record.digest).toBe(live.state === 'active' ? live.record.digest : 'none');
-  }, 180_000);
-});
-
-
-describe('the gate scan keeps code but not run data under a pattern (GST-2006)', () => {
-  // Value: protects=a results PR whose model replies say "fit (" excludes its run data and stays under the reader ceiling, while
-  //   a focused or skipped test in code under the same pattern (a test file, a non-test module, a .jsonl renamed to .ts) is
-  //   still gate-tagged and kept; fails_when=RH-1 keeps main/turns.jsonl as gate-tagged (harness-evals#333 at a229e258:
-  //   reader diff 5,120,181 B, REVIEW_DIFF_TOO_LARGE) or a code file under the pattern loses its RH-1 keep; why_new=every other
-  //   exclusion test passes --gate-tagged 0 or plants no idiom in data; seam=gstack-review-plan and gstack-review-dispatch pass
-  //   running the real gate scan; no_claim=what reviewers do with the kept files
-  test('English "fit (" in turns.jsonl leaves the file excluded; code with focus and skip markers stays gate-tagged', () => {
-    const dir = 'docs/benchmarks/2026-11-06-qm-s1-edition/main';
-    const legacy = Array.from({ length: 12 }, (_, n) => JSON.stringify({ turn: n, role: 'user', text: `question ${n}` })).join('\n') + '\n';
-    const repo = makeFixtureRepo({ prefix: 'gstack-exclude-rh1-', baseFiles: { '.gstack/ship-policy.json': policyText(['docs/benchmarks/**/main/**']), [`${dir}/legacy.jsonl`]: legacy } });
-    repos.push(repo);
-    const replies = [
-      "The columns don't fit (the gap never drops below one space), so I widened the table.",
-      'Values past the limit should *not* fit (e.g. a 41-character name in a 40-character field).',
-    ];
-    const filler = 'x'.repeat(1_000);
-    const turns = Array.from({ length: 2_600 }, (_, n) => JSON.stringify({ turn: n, role: 'assistant', text: `${replies[n % 2]} ${filler}` })).join('\n') + '\n';
-    expect(Buffer.byteLength(turns)).toBeGreaterThan(2_500_000);
-    repo.git('mv', `${dir}/legacy.jsonl`, `${dir}/legacy.ts`);
-    commit(repo, {
-      [`${dir}/turns.jsonl`]: turns,
-      [`${dir}/trials/t1.json`]: '{"pass": true}\n',
-      [`${dir}/legacy.ts`]: legacy + "it.only('replays turn 3', () => {});\n",
-      [`${dir}/score.test.ts`]: "fit('scores turn 3', () => {});\n",
-      [`${dir}/report.mjs`]: "describe.skip('report', () => {});\n",
-    });
-    const p = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--json']).out);
-    expect(p.review_exclude.kept_files).toEqual([
-      { path: `${dir}/legacy.ts`, reason: 'gate-tagged' },
-      { path: `${dir}/report.mjs`, reason: 'gate-tagged' },
-      { path: `${dir}/score.test.ts`, reason: 'gate-tagged' },
-    ]);
-    expect(p.review_exclude).toMatchObject({ state: 'active', excluded: 3, content: { binary: 0, data: 3, docs: 0, log: 0 } });
-    const out = path.join(repo.root, 'pass');
-    const pass = runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1']);
-    expect({ status: pass.status, err: pass.err.split('\n').filter(l => l.includes('REVIEW_DIFF_TOO_LARGE')) }).toEqual({ status: EXIT.ok, err: [] });
-    const reader = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')).readers[0];
-    const mb = mergeBase(repo);
-    const read = spawnSync('bash', ['-c', `git diff "$DIFF_BASE" -- . ${reader.policy_exclude} && git diff "$DIFF_BASE" -- ${reader.keep.map((k: string) => `'${k}'`).join(' ')}`], { cwd: repo.work, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...repo.env, DIFF_BASE: mb } });
-    expect(read.status).toBe(0);
-    expect(read.stdout).not.toContain(`b/${dir}/turns.jsonl`);
-    expect(read.stdout).toContain(`b/${dir}/score.test.ts`);
-    expect(Buffer.byteLength(read.stdout)).toBeLessThan(2_000_000);
   }, 180_000);
 });

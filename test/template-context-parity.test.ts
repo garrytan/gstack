@@ -15,7 +15,6 @@
 import { describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { expectMentions } from './helpers/prompt-structure';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const SHIP_SECTIONS = path.join(ROOT, 'ship', 'sections');
@@ -31,28 +30,5 @@ describe('section TemplateContext parity (skillName pinned to parent)', () => {
       const unresolved = content.match(/\{\{[A-Z_]+(?::[^}]+)?\}\}/g);
       expect({ md, unresolved }).toEqual({ md, unresolved: null });
     }
-  });
-
-  test('adversarial section rendered the ADVERSARIAL_STEP resolver (proves ship ctx)', () => {
-    const content = readSection('adversarial.md');
-    // The codex filesystem-boundary line only appears when ADVERSARIAL_STEP resolves.
-    expectMentions(content, [['do not', 'execute', 'files']], 'content');
-    expect(content.length).toBeGreaterThan(500);
-  });
-
-  test('change-check and review-army rendered GATE_SCAN_BLOCK + REVIEW_ARMY (gated resolvers)', () => {
-    expect(readSection('change-check.md')).toContain('GATE_SUMMARY:');
-    expect(readSection('review-army.md')).toContain('## Step 9.1: Red Team');
-  });
-
-  test('tests section rendered TEST_BOOTSTRAP + TEST_FAILURE_TRIAGE', () => {
-    const content = readSection('tests.md');
-    expect(content).toContain('Test Failure Ownership Triage');
-  });
-
-  test('changelog section rendered CHANGELOG_WORKFLOW', () => {
-    const content = readSection('changelog.md');
-    expect(content).toContain('CHANGELOG');
-    expect(content.length).toBeGreaterThan(300);
   });
 });

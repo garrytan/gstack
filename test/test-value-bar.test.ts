@@ -9,14 +9,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
-import { generateTestBootstrap, generateTestCoverageAuditInner } from '../scripts/resolvers/testing';
-import {
-  CALLER_SEARCH_COMMAND, CALLER_SYMBOL_PATTERN, CARD_FIELD_MAX_BYTES, CATALOG, MESSAGES, PRAGMA, QUESTIONS, REASON_CODES,
-  RETENTION_ONE_LINER, RETIREMENT_FIELDS, REVIEW_EVIDENCE_FIELDS, SWEEP_POINTER, TEST_VALUE_BAR_MAX_BYTES, TEST_VALUE_BAR_MODES,
-  NO_CLAIM_EXAMPLES, VALUE_CARD_FIELDS, VALUE_CARD_OPTIONAL_FIELD,
-  WEAK_REASONS, clampCardField, generateTestValueBar, renderValueCard, type TestValueBarMode,
-} from '../scripts/resolvers/test-value';
-import { createShipCoverageValueFixture, weakGapCovers } from './helpers/test-value-fixture';
+import { generateTestBootstrap } from '../scripts/resolvers/testing';
+import { CALLER_SEARCH_COMMAND, CARD_FIELD_MAX_BYTES, MESSAGES, TEST_VALUE_BAR_MAX_BYTES, TEST_VALUE_BAR_MODES, NO_CLAIM_EXAMPLES, VALUE_CARD_FIELDS, VALUE_CARD_OPTIONAL_FIELD, clampCardField, generateTestValueBar, renderValueCard, type TestValueBarMode } from '../scripts/resolvers/test-value';
 import { between, expectAbsent, expectMentions, expectTokens } from './helpers/prompt-structure';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -24,69 +18,9 @@ const FIX = 'Fix: bun run gen:skill-docs && bun test test/test-value-bar.test.ts
 const read = (relative: string) => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 const ctx = { skillName: 'ship', tmplPath: '', host: 'claude', paths: HOST_PATHS.claude } as TemplateContext;
 const bar = (mode: TestValueBarMode) => generateTestValueBar(ctx, [mode]);
-
-const CARD_FORMAT = 'Value: protects=<...>; fails_when=<...>; why_new=<...>; seam=none; no_claim=<...>';
-const NO_CLAIM_EXAMPLE_TOKENS = NO_CLAIM_EXAMPLES.map(example => `no_claim=${example}`);
 const shipSection = read('ship/sections/test-coverage.md');
-const shipGate = generateTestCoverageAuditInner(ctx, 'ship', 'gate');
-
-const CONTRACT: Record<TestValueBarMode, { render: string; required: string[]; absent?: string[] }> = {
-  plan: {
-    render: generateTestCoverageAuditInner(ctx, 'plan'),
-    required: [
-      ...QUESTIONS, CARD_FORMAT, `at most ${CARD_FIELD_MAX_BYTES} UTF-8 bytes`, 'A missing upstream card never blocks',
-      'Coverage goal: every changed behavior is protected by a test that would catch a real regression. Test count is not a goal.',
-      'X = paths with a ★★/★★★ test / total paths', 'Y = paths with any test / total paths', RETENTION_ONE_LINER,
-      'unless exact output is the declared contract (goldens, prompt bytes, wire formats)',
-      'Its value card', 'Tests made obsolete by this plan', '## Tests to Retire',
-      'Value: protects={...}; fails_when={...}; why_new={...}; seam=none; no_claim={...}', ...NO_CLAIM_EXAMPLE_TOKENS,
-    ],
-    absent: ['100% coverage is the goal', 'Step 4.75'],
-  },
-  ship: {
-    render: shipSection,
-    required: [
-      ...QUESTIONS, CARD_FORMAT, 'Coverage goal: every changed behavior is protected by a test that would catch a real regression.',
-      `\`weak_gaps\` (reason \`${WEAK_REASONS.join('|')}\`), not \`gaps\``, 'zero skips the gate', RETENTION_ONE_LINER,
-      '5 tests per generation pass', 'an extension uses one slot and a rejection uses none', '30-path/5-tests-per-pass/2-minute per-test caps',
-      'precedence extended > added > rejected', REASON_CODES.join(', '),
-      '"coverage_pct":N,"gaps":N,"diagram":"<full markdown coverage diagram for PR body>","tests_added":["path",...],"coverage_pct_value":N,"weak_gaps":[',
-      'the four required fields non-empty plus\n   an optional `no_claim`', 'an older four-field card stays valid', '`incomplete_card`', 'a later duplicate is `duplicate_protects`', 'is `needs_seam`',
-      ...NO_CLAIM_EXAMPLE_TOKENS,
-      'No `tests_rejected` path may remain on disk as a new file', 'dispatch one read-only Agent', 'it uses no generation\n   pass',
-      'Regression proof — fails at HEAD: yes · passes at base: yes | unavailable (<reason>) | manual · passes after fix: yes | pending',
-      'base control unavailable: collection error', 'N of M regression tests got base control', 'worktree add --quiet --detach',
-      'trap cleanup EXIT INT TERM', 'timeout 30 git -C "$ROOT" fetch', 'within a 3-minute total per /gstack-ship run',
-      "find \"${TMPDIR:-/tmp}\" -maxdepth 1 -name 'gstack-base-control.*'",
-      'K = `tests_added.length`', 'R = `tests_rejected.length`', 'E = `tests_extended.length`', 'W = `weak_gaps.length`',
-      'The gate only asks; it never hard-fails.', `C) These paths don't need tests — mark as intentionally uncovered. ${SWEEP_POINTER}`,
-      '(up to {generation cap} per pass)', 'A) List the remaining gaps as proposed tests in the PR body',
-      'Take A restricted to true `gaps`, one pass after another while allowed; never edit tests for weak paths there.',
-    ],
-    absent: ['100% coverage is the goal', '20 tests generated max', '30-path/20-test'],
-  },
-  qa: {
-    render: bar('qa'),
-    required: [QUESTIONS[2], QUESTIONS[3], CARD_FORMAT, 'A missing upstream card never blocks'],
-    absent: [QUESTIONS[0], QUESTIONS[1]],
-  },
-  audit: {
-    render: bar('audit'),
-    required: [...QUESTIONS, ...CATALOG, RETIREMENT_FIELDS.map(field => `\`${field}\``).join(', '), CALLER_SEARCH_COMMAND, CALLER_SYMBOL_PATTERN,
-      'caller check unavailable: unsupported symbol', 'grep-only', 'typecheck/build or dead-code tool', PRAGMA, 'Never retire anything reachable from the package entrypoint'],
-  },
-};
 
 describe('test value bar render contract', () => {
-  for (const mode of TEST_VALUE_BAR_MODES) test(`${mode}: required contract strings and byte ceiling`, () => {
-    const { render, required, absent = [] } = CONTRACT[mode];
-    const missing = required.filter(text => !render.includes(text));
-    expect(missing, `${mode} render lacks contract text. ${FIX}`).toEqual([]);
-    expect(absent.filter(text => render.includes(text)), `${mode} render keeps retired text. ${FIX}`).toEqual([]);
-    const rendered = bar(mode);
-    expect(rendered.includes('Example: Value: protects=') && rendered.includes('Rejected (covered_elsewhere)'), `${mode} needs one good card and one rejected proposal`).toBe(true);
-    expect(Buffer.byteLength(rendered, 'utf8')).toBeLessThanOrEqual(TEST_VALUE_BAR_MAX_BYTES[mode]);
-  });
 
   test('the card clamp applies to card lines only; written JSON keeps full values (C2)', () => {
     for (const mode of TEST_VALUE_BAR_MODES) {
@@ -100,10 +34,6 @@ describe('test value bar render contract', () => {
     expect(forSkill('qa')).not.toContain('proposed test');
     expect(forSkill('qa-only')).toContain('Put it under each proposed test.');
     expect(forSkill('qa-only')).not.toContain('Put it in the report.');
-  });
-
-  test('plan and ship coverage audits render the bar at their call site', () => {
-    for (const mode of ['plan', 'ship'] as const) expect(generateTestCoverageAuditInner(ctx, mode)).toContain(bar(mode));
   });
 
   test('an unknown mode and an over-budget render fail generation with actionable text', () => {
@@ -146,28 +76,6 @@ describe('test value bar render contract', () => {
 });
 
 describe('ship parent decision rules', () => {
-  const rows = Object.fromEntries(shipGate.split('\n').filter(line => line.startsWith('| ') && !line.startsWith('| Step 7') && !line.startsWith('|---'))
-    .map(line => line.split(' | ')).map(cells => [cells[0]!.slice(2), cells.slice(1).join(' | ')]));
-  for (const [condition, uses, message] of [
-    ['Rating dispatch failed or timed out', 'skip the gate', MESSAGES.ratingUnavailable.message],
-    ['Zero paths, test-only diff', 'skip the gate', 'could not determine percentage'],
-    ['`Star rating: off`', '`coverage_pct`', 'weak paths still listed'],
-    ['`coverage_pct_value` missing, not a number, or outside 0..100', '`coverage_pct`', MESSAGES.valueCoverageUnavailable.message],
-    ['`coverage_pct_value` > `coverage_pct`', '`coverage_pct` (clamped)', MESSAGES.inconsistentCoverage.message],
-    ['Otherwise', '`coverage_pct_value`', ''],
-  ] as const) test(`${condition} -> ${uses}`, () => {
-    const row = Object.entries(rows).find(([key]) => key.startsWith(condition));
-    expect(row, `gate table lacks the row "${condition}"`).toBeDefined();
-    expect(row![1]).toStartWith(uses);
-    expect(row![1]).toContain(message);
-  });
-
-  test('gate never substitutes 0 and parent processing tolerates old or malformed output', () => {
-    expect(shipGate).toContain('never substitute 0');
-    expect(shipSection).toContain('A missing new key counts\n   as empty');
-    expect(shipSection).toContain(MESSAGES.malformedKey.message);
-    expect(shipSection).toContain(MESSAGES.allRejected.message);
-  });
 
   test('the rejection step removes new rejected files and reports tracked ones for a hunk revert', () => {
     const start = shipSection.indexOf('   REJECTED_FILE="$(git rev-parse');
@@ -317,35 +225,9 @@ describe('docs and registration', () => {
   });
 });
 
-describe('ship-coverage-value weak_gaps grader', () => {
-  // Run 42571575838, codex-sol gate arm, t1: the ★-only refund path as a bare file:line row.
-  const captured = { path: 'src/billing.ts:11', existing_test: 'test/billing.test.ts:16', reason: 'star_one' };
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-coverage-value-'));
-  createShipCoverageValueFixture(cwd);
-  const covers = (gap: unknown) => weakGapCovers(gap, cwd, /refund/i);
-
-  test('a star_one row inside refundPayment with its smoke test counts, as does a row naming refund', () => {
-    expect(/refund/i.test(JSON.stringify(captured))).toBe(false);
-    expect(covers(captured)).toBe(true);
-    expect(covers({ path: 'src/billing.ts:refundPayment', existing_test: 'test/billing.test.ts', reason: 'star_one' })).toBe(true);
-  });
-
-  test('processPayment rows, other reasons, empty rows and the processPayment test do not count', () => {
-    expect(covers({ ...captured, path: 'src/billing.ts:4' })).toBe(false);
-    expect(covers({ ...captured, reason: 'gate_failed' })).toBe(false);
-    expect([].some(covers)).toBe(false);
-    expect(covers({})).toBe(false);
-    expect(covers({ ...captured, existing_test: 'test/billing.test.ts:6' })).toBe(false);
-    expect(covers({ ...captured, path: 'src/billing.ts:40' })).toBe(false);
-  });
-
-  afterAll(() => fs.rmSync(cwd, { recursive: true, force: true }));
-});
-
 describe('behavior-first test bootstrap and headless E2E routing', () => {
   const bootstrapSources: [string, string][] = [
     ['generateTestBootstrap', generateTestBootstrap(ctx)],
-    ['ship/sections/{tests,test-bootstrap}.md', read('ship/sections/tests.md') + read('ship/sections/test-bootstrap.md')],
     ['design-review/sections/test-bootstrap.md', read('design-review/sections/test-bootstrap.md')],
   ];
 

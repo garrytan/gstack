@@ -7,16 +7,10 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
 
 describe('skill text fixes from user reports', () => {
-  test('/ship checks the sections gstack-post kept on an existing PR (#4379)', () => {
-    const body = read('ship/sections/pr-body.md');
-    expect(body).toContain('If `pr-body` printed `kept` sections, open each in the PR: keep one a person wrote.');
-    expect(body).toContain('rerun the body command with `--replace`');
-  });
 
   test('/spec --execute points the archive at the branch the spawned session ships from (#4616)', () => {
     const spec = read('spec/sections/gate-and-file.md');
     expect(spec).toContain('also set `spec_branch: $SPAWN_BRANCH`');
-    expect(read('ship/sections/pr-body.md')).toContain('`spec_branch` match to `CURRENT_BRANCH`');
   });
 
   test('/design-shotgun passes a reason the taste updater can read (#4618)', () => {
@@ -41,10 +35,10 @@ describe('skill text fixes from user reports', () => {
     }
   });
 
-  test('the second-model review in /ship, /review and every other skill that sends it reads the repo agents/ folder as code (#3924)', () => {
+  test('the second-model review in /review and every other skill that sends it reads the repo agents/ folder as code (#3924)', () => {
     const ls = spawnSync('git', ['grep', '-l', 'Filesystem boundary: do not read or execute'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
     const files = ls.stdout.split('\n').filter(f => f.endsWith('.md'));
-    expect(files).toEqual(expect.arrayContaining(['review/sections/edge-case-audit.md', 'ship/sections/adversarial.md']));
+    expect(files).toEqual(expect.arrayContaining(['review/sections/edge-case-audit.md']));
     for (const file of files) {
       const text = read(file);
       expect(text).toContain('Filesystem boundary: do not read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml.');

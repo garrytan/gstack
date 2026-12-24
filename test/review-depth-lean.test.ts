@@ -7,10 +7,7 @@ import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { matchRisk } from '../lib/review-risk';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
-import { renderBrief, sectionTexts, sliceDiff, sliceNote } from '../lib/review-brief';
 import { validatePolicy, DEFAULT_POLICY, REVIEW_POLICY_KEY_VERSION } from '../lib/ship-policy';
-
-const ROOT = path.join(import.meta.dir, '..');
 const none = scanNumbers({});
 const HEAD = 'a'.repeat(40);
 const lean = (o: Partial<ReviewShape> = {}): ReviewShape => ({ panel: 'risk', readerModel: 'lane', platform: 'off', head: HEAD, platformReview: null, ...o });
@@ -305,36 +302,6 @@ describe('R65 lean loop: every fix earns its round', () => {
   test('planReview marks the loop lean and round 2 dispatches both readers, never a fix-check (GST-3562 A)', () => {
     const p = planReview(base({ paths: ['lib/billing.ts'], adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true }, shape: lean({ panel: 'off' }) }));
     expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['red-team:red-team:full:-', 'outside-voice:outside-voice:host:-']]);
-  });
-});
-
-describe('C7 merged reader brief and the outside voice reading its diff from disk', () => {
-  const t = sectionTexts(ROOT);
-  const sha = 'c'.repeat(40);
-  test('past the cap the outside voice reads a path-scoped slice that names what it left out (FOUN-32 §3)', () => {
-    const sec = (p: string, n: number) => `diff --git a/${p} b/${p}\n+${'x'.repeat(n)}\n`;
-    const s = sliceDiff(sec('a.ts', 10) + sec('big.json', 500) + sec('b.ts', 10), 100);
-    expect([s.sliced, s.kept, s.files, s.left]).toEqual([true, 2, 3, ['big.json']]);
-    expect(s.text).toContain('b/b.ts');
-    expect(sliceNote(s, 100)).toMatch(/2 of 3 files.*big\.json/);
-    expect(sliceDiff(sec('a.ts', 10), 100).sliced).toBe(false);
-  });
-  // Value: protects=no file leaves the outside voice's slice unnamed (GSTA-258 L7 Addendum 1.2); fails_when=a git-quoted header
-  //   before the first plain one is dropped unlisted, or glued onto the file before it; seam=sliceDiff headers
-  test('a git-quoted or spaced filename is its own file in the slice and is named when left out', () => {
-    const quoted = (p: string, n: number) => `diff --git "a/${p}" "b/${p}"\n+${'x'.repeat(n)}\n`;
-    const sec = (p: string, n: number) => `diff --git a/${p} b/${p}\n+${'x'.repeat(n)}\n`;
-    const s = sliceDiff(quoted('t\\303\\251st.sql', 500) + sec('a.ts', 10) + quoted('tab\\there.ts', 10), 100);
-    expect([s.files, s.kept, s.left]).toEqual([3, 2, ['"t\\303\\251st.sql"']]);
-    expect(s.text).toContain('tab\\there.ts');
-    const spaced = sliceDiff(sec('my notes/big data.csv', 500) + sec('a.ts', 10), 100);
-    expect(spaced.left).toEqual(['my notes/big data.csv']);
-  });
-  test('the outside voice gets a path and a hash, not the pasted diff', () => {
-    const text = renderBrief('outside-voice', { diff_base: sha, diff_file: '/tmp/o/outside-voice.diff', diff_sha256: 'd'.repeat(64), diff_bytes: '1234' }, t);
-    expect(text).toContain('/tmp/o/outside-voice.diff');
-    expect(text).toContain('d'.repeat(64));
-    expect(text).not.toContain('```diff');
   });
 });
 

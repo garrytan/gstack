@@ -42,10 +42,6 @@ describe('budget-prompting guidance alignment', () => {
     'captain/templates/brief.md',
     'captain/templates/CREW.md',
     'captain/templates/spend-ceiling.md',
-    'ship/DRIVER.md',
-    'ship/DRIVER.md.tmpl',
-    'ship/sections/budget-handoff.md',
-    'ship/sections/budget-handoff.md.tmpl',
     'docs/ship-budget.md',
     'docs/ship-policy.md',
     'docs/review-policy.md',
@@ -94,7 +90,7 @@ describe('budget-prompting guidance alignment', () => {
     }
   });
 
-  test('audits existing valid evidence first, removes default agent caps from wrappers/driver, and avoids owner pickers for routine cost', () => {
+  test('audits existing valid evidence first, removes default agent caps from wrappers, and avoids owner pickers for routine cost', () => {
     const core = [
       'capy/skill/gstack/SKILL.md',
       'capy/skill/gstack/captain.md',
@@ -133,14 +129,13 @@ describe('budget-prompting guidance alignment', () => {
     expect(factoryFlat).toContain('docs/ship-policy.md');
     expect(factoryFlat).toContain('SKILL.md: Plan, approve, ship');
 
-    for (const rel of ['ship/sections/budget-handoff.md', 'docs/ship-budget.md', 'crew/docs/troubleshooting.md']) {
+    for (const rel of ['docs/ship-budget.md', 'crew/docs/troubleshooting.md']) {
       const text = flat(rel);
       expect(text, rel).toMatch(/receipts, prior findings/i);
       expect(text, rel).toMatch(/never (?:raise )?an owner picker/i);
       expect(text, rel).toContain('--approved-by <who> --words "<their words>"');
     }
 
-    expect(flat('ship/DRIVER.md')).toMatch(/No default cap;.*under explicit `--token-cap`, `verdict=stop`: the one stop check/i);
     expect(flat('docs/ship-policy.md')).toContain('explicit owner-set caps and external spend');
     expect(flat('docs/review-policy.md')).toContain('audit existing receipts, prior findings (including triaged or dismissed notes)');
   });

@@ -190,36 +190,6 @@ describe('a fix-range pass is never the last review', () => {
   });
 });
 
-describe('gstack-specialist-stats', () => {
-  test('fix-range passes do not count toward hit rates or gate candidacy', () => {
-    const entry = (scope?: string) => JSON.stringify({ ...(scope ? { scope } : {}), specialists: { testing: { dispatched: true, findings: 0 } } });
-    const slug = bin('gstack-slug', []).out.match(/^SLUG=(.+)$/m)![1]!;
-    const dir = path.join(root, 'state', 'projects', slug);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'feature-reviews.jsonl'), [...Array(9).fill(entry()), ...Array(5).fill(entry('fix-range'))].join('\n') + '\n');
-    const out = bin('gstack-specialist-stats', []).out;
-    expect(out).toContain('SPECIALIST_STATS: 9 reviews analyzed');
-    expect(out).toContain('testing: 9/9 dispatched, 0 findings (0%)');
-    expect(out).not.toContain('GATE_CANDIDATE');
-  });
-});
-
-describe('ship Step 9 instructions', () => {
-  // Harness lane E (issue row 1): the fix-range token's mandatory final full pass re-read the
-  // whole tree and found new neighbours every time. /ship now reads only the range since the
-  // previous pass (RANGE_BASE) under a full token, so the final record still binds the tree.
-  const army = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf8').replace(/\s+/g, ' ');
-  test('pass 2+ reads the range since the previous pass under a full token; the fix-range token is /review\'s alone', () => {
-    expect(army).toContain('Every entry saves `PASS_HEAD=$(git rev-parse HEAD)`; from pass 2 on, `RANGE_BASE` is the previous pass\'s PASS_HEAD.');
-    expect(army).toContain('`DIFF_BASE=<diff-base>`, the merge base on pass 1 and `RANGE_BASE` from pass 2 on.');
-    expect(army).toContain('A reviewer never sees your shell\'s `RANGE_BASE`; a variable left in a prompt re-reads the whole branch.');
-    expect(army).toContain('Every pass captures a full token (no `--fix-range`), so the record binds the whole tree even when reviewers read only the range.');
-    expect(army).not.toContain('--start review --fix-range');
-    expect(army).toContain('gstack-review-scope classify --base <base> --pass $PASS --range-base $RANGE_BASE');
-    expect(army).toContain('A pass whose only findings were deferred or noted applied no edits and continues here: the loop converges below the floor.');
-  });
-});
-
 describe('review Step 3/5.8 order against the real logger', () => {
   // /review's order on every pass: core start, Step 4.8 attempt start and finish, fixes in the working tree, core finish; never a commit.
   const reviewRow = (fields: Record<string, unknown>) => JSON.stringify({ skill: 'review', status: 'clean', issues_found: 0, critical: 0, informational: 0, ...fields });

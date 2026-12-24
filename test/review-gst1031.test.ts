@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { promptHash } from '../lib/review-brief';
+import { promptHash } from '../lib/review-brief-check';
 import { collect, judge, ledgerBlockers, parseFindings, readJsonl, recordJudgment, summaryCandidate, verify } from '../lib/review-ledger';
 import { isBlocking, summarizeReviewLoop } from '../lib/review-scope';
 

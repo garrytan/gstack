@@ -14,7 +14,6 @@ import { releaseReviewProblem } from '../lib/review-eligibility';
 import { sliceSelection, TEST_SPECS } from '../lib/review-slices';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
-import { bin as dispatchBin, host, repo as passRepo, runPass, treeLine } from './helpers/review-pass-harness';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
@@ -635,31 +634,6 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       fixed('specialist-batched', 2);
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
     }, 120_000);
-    test('resumes under the pass program without starting or waiting for a removed reader, and keeps an answer one already gave', async () => {
-      const { dir, env } = passRepo(), out = path.join(dir, '.state/run/p1'), manifest = path.join(out, 'pass-manifest.json');
-      const planned = dispatchBin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']);
-      expect(planned.status, planned.stderr).toBe(0);
-      olderSet(manifest, path.join(out, 'review-ledger.jsonl'), treeLine(dir).split('REVIEWED_TREE: ')[1]!.trim());
-      const m = json(manifest), h = host(dir, env);
-      for (const [i, role] of ['targeted', 'specialist-batched'].entries()) {
-        const r = m.readers.find((x: { role: string }) => x.role === role);
-        Object.assign(r, { state: 'created', path: String(i + 1) });
-        dispatchBin(dir, env, ['sent', '--ledger', m.ledger, '--role', role, '--sent', r.file]);
-        h.subs.set(String(i + 1), { title: r.title, prompt: '', status: i ? 'running' : 'done', polls: 0, ...(i ? {} : { summary: `${treeLine(dir)}High: src/a.ts:3 the export loses every row` }) });
-      }
-      fs.writeFileSync(manifest, JSON.stringify(m));
-      const twin = m.readers.find((x: { role: string }) => x.role === 'adversarial-native');
-      Object.assign(twin, { state: 'intent' });
-      fs.writeFileSync(manifest, JSON.stringify(m));
-      for (const i of ['8', '9']) h.subs.set(i, { title: twin.title, prompt: '', status: 'running', polls: 0 });
-      const first = await runPass(h, { base: 'main', out, pass: 'p1' });
-      expect(first).toContain('NEXT: judge (Phase 4)');
-      expect(first).toContain('REMOVED_READER_STOPPED: specialist-batched');
-      expect(h.stops).toEqual(['2']);
-      expect(fs.readFileSync(m.merged, 'utf8')).toContain('the export loses every row');
-      expect(await runPass(h, { base: 'main', out, pass: 'p1', stage: 'voices' })).toContain('NEXT: judge the voices');
-      expect(h.creates.map(c => c.title)).toEqual(['ship p1 red-team', 'ship p1 outside-voice']);
-    }, 180_000);
     test('a voices pass on its own still finishes with the outside voice alone', () => {
       const f = fixture({ 'bin/gstack-thing': big(20) }), out = path.join(f.run, 'p1-voices'), manifest = path.join(out, 'pass-manifest.json'), ledger = path.join(out, 'review-ledger.jsonl');
       f.ok('review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '1', '--pass', '1', '--last', 'full');

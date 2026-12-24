@@ -63,7 +63,6 @@
     "scripts/exercised-map.ts",
     "scripts/gen-ship-goldens.ts",
     "scripts/lib/free-ci-health.ts",
-    "scripts/size-ledger.ts",
     "scripts/test-free-shards.ts"
   ]
 }

@@ -12,10 +12,8 @@ import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { ruledOn } from '../lib/gate-dispositions';
 import { unruledOpenBlockers } from '../lib/ship-receipt';
-import { READ_ONLY_RETRY, renderBrief, sectionTexts } from '../lib/review-brief';
-import { bindReview, captureReviewStart, reviewFreshness } from '../lib/review-evidence';
-import { redTeamChecklist, resolveLegacyChecklistPath } from '../lib/review-pass';
 import { checkContract, lookupContract, parseTranscript } from '../lib/skill-contract';
+import { bindReview, captureReviewStart, reviewFreshness } from '../lib/review-evidence';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -214,28 +212,6 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     expect(fs.existsSync(path.join(codexReviewDir, 'sections/adversarial.md'))).toBe(false);
   });
 
-  test('all rendered reviewer briefs stay free of offensive trigger phrases while keeping structured markers', () => {
-    const t = sectionTexts(ROOT);
-    const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
-    const baseSlots = {
-      diff_base: sha,
-      stack: 'TypeScript',
-      test_fw: 'bun:test',
-      findings: '[CRITICAL] src/auth.ts:12 missing role check',
-      specialists: '2',
-      diff: '+const ok = true;',
-    };
-    const briefs: Array<[string, string]> = [
-      ['red-team', renderBrief('red-team', { ...baseSlots, checklist: path.join(ROOT, 'review/specialists/cross-cutting.md') }, t)],
-      ['outside-voice', renderBrief('outside-voice', baseSlots, t)],
-      ['outside-voice/read-only', renderBrief('outside-voice', { ...baseSlots, read_only: '1' }, t)],
-    ];
-    for (const [label, brief] of briefs) {
-      expect(findOffensiveFramingViolations(brief), label).toEqual([]);
-    }
-    expect(findOffensiveFramingViolations(READ_ONLY_RETRY)).toEqual([]);
-  });
-
   test('defensive reframing keeps both readers on security', () => {
     const crossCutting = read('review/specialists/cross-cutting.md');
     for (const required of [
@@ -384,41 +360,6 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     }
   });
 
-  test('checklist loader and skill-contract preserve legacy red-team and adversarial aliases', () => {
-    // Checklist resolver maps both names and legacy path to cross-cutting.md
-    const expectedChecklist = path.join(ROOT, 'review/specialists/cross-cutting.md');
-    expect(redTeamChecklist(ROOT)).toBe(expectedChecklist);
-    expect(resolveLegacyChecklistPath(path.join(ROOT, 'review/specialists/red-team.md'))).toBe(expectedChecklist);
-
-    // The contract installed before /review ran two reviewers accepts both neutral and legacy names
-    const olderFound = lookupContract('review', path.join(ROOT, 'review'), path.join(ROOT, 'test/fixtures/skill-contract/review-before-two-reviewers.md'));
-    if (!('contract' in olderFound)) throw new Error('the older review contract did not parse');
-    const older = olderFound.contract;
-
-    const mkRun = (specName: string, specPath: string, passName: string) => [
-      JSON.stringify({ type: 'user', message: { content: '<command-name>/review</command-name>' } }),
-      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 's1', name: 'Bash', input: { command: 'echo DIFF_LINES' } }] } }),
-      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'DIFF_LINES: 250' }] } }),
-      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `Dispatching 1 specialists: ${specName}.` }] } }),
-      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a1', name: 'Agent', input: { description: specName, prompt: `Read ${specPath}` } }] } }),
-      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a1', content: 'NO FINDINGS' }] } }),
-      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a2', name: 'Agent', input: { description: 'edge-case-audit', prompt: 'Review as a defensive-security and chaos engineer.' } }] } }),
-      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a2', content: 'Recommendation: Ship as-is because clean' }] } }),
-      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'v1', name: 'Bash', input: { command: `"bin/gstack-outside-voice" run --runner codex-cli --pass ${passName} --gate review --show` } }] } }),
-      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'v1', content: `OUTSIDE_STATUS: completed provider=codex-cli pass=${passName}` }] } }),
-      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Pre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE' }] } }),
-    ].join('\n');
-
-    const neutralCheck = checkContract(parseTranscript(mkRun('cross-cutting', 'review/specialists/cross-cutting.md', 'edge-case')), 'review', older);
-    expect(neutralCheck.met).toBe(true);
-
-    const legacyCheck = checkContract(parseTranscript(mkRun('red-team', 'review/specialists/red-team.md', 'adversarial')), 'review', older);
-    expect(legacyCheck.met).toBe(true);
-
-    const structuredCheck = checkContract(parseTranscript(mkRun('cross-cutting', 'review/specialists/cross-cutting.md', 'structured')), 'review', older);
-    expect(structuredCheck.missing).toContain('outside-voice');
-  });
-
   test('review readiness dashboard and land-and-deploy readiness gate accept edge-case-audit rows', () => {
     for (const rel of [
       'scripts/resolvers/review-dashboard.ts',
@@ -469,33 +410,33 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     }
   });
 
-  test.skipIf(process.platform === 'win32')('bin/gstack-specialist-stats merges legacy red-team and cross-cutting history', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stats-alias-'));
-    try {
-      const repo = path.join(tmpDir, 'repo');
-      const state = path.join(tmpDir, 'state');
-      fs.mkdirSync(repo, { recursive: true });
-      const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_STATE_ROOT: state, GSTACK_HOME: state, GSTACK_STATE_DIR: state };
-      delete env.CLAUDE_PLUGIN_DATA;
-      const rInit = spawnSync('git', ['init', '-q'], { cwd: repo, env, timeout: 30_000 });
-      expect(rInit.status).toBe(0);
-      const slugOut = spawnSync(path.join(ROOT, 'bin/gstack-slug'), [], { cwd: repo, env, encoding: 'utf8', timeout: 30_000 }).stdout;
-      const slug = slugOut.match(/^SLUG=(.+)$/m)![1]!;
-      const dir = path.join(state, 'projects', slug);
-      fs.mkdirSync(dir, { recursive: true });
-      const rows = [
-        ...Array(10).fill(JSON.stringify({ specialists: { 'red-team': { dispatched: true, findings: 0 } } })),
-        JSON.stringify({ specialists: { 'cross-cutting': { dispatched: true, findings: 1 } } }),
-      ];
-      fs.writeFileSync(path.join(dir, 'main-reviews.jsonl'), rows.join('\n') + '\n');
-      const out = spawnSync(path.join(ROOT, 'bin/gstack-specialist-stats'), [], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 });
-      expect(out.status, out.stderr).toBe(0);
-      expect(out.stdout).toContain('SPECIALIST_STATS: 11 reviews analyzed');
-      expect(out.stdout).toContain('cross-cutting: 11/11 dispatched, 1 findings (9%)');
-      expect(out.stdout).not.toContain('red-team:');
-      expect(out.stdout).not.toContain('GATE_CANDIDATE');
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
+  test('skill-contract preserves legacy red-team and adversarial aliases', () => {
+    // The contract installed before /review ran two reviewers accepts both neutral and legacy names
+    const olderFound = lookupContract('review', path.join(ROOT, 'review'), path.join(ROOT, 'test/fixtures/skill-contract/review-before-two-reviewers.md'));
+    if (!('contract' in olderFound)) throw new Error('the older review contract did not parse');
+    const older = olderFound.contract;
+
+    const mkRun = (specName: string, specPath: string, passName: string) => [
+      JSON.stringify({ type: 'user', message: { content: '<command-name>/review</command-name>' } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 's1', name: 'Bash', input: { command: 'echo DIFF_LINES' } }] } }),
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'DIFF_LINES: 250' }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `Dispatching 1 specialists: ${specName}.` }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a1', name: 'Agent', input: { description: specName, prompt: `Read ${specPath}` } }] } }),
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a1', content: 'NO FINDINGS' }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a2', name: 'Agent', input: { description: 'edge-case-audit', prompt: 'Review as a defensive-security and chaos engineer.' } }] } }),
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a2', content: 'Recommendation: Ship as-is because clean' }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'v1', name: 'Bash', input: { command: `"bin/gstack-outside-voice" run --runner codex-cli --pass ${passName} --gate review --show` } }] } }),
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'v1', content: `OUTSIDE_STATUS: completed provider=codex-cli pass=${passName}` }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Pre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE' }] } }),
+    ].join('\n');
+
+    const neutralCheck = checkContract(parseTranscript(mkRun('cross-cutting', 'review/specialists/cross-cutting.md', 'edge-case')), 'review', older);
+    expect(neutralCheck.met).toBe(true);
+
+    const legacyCheck = checkContract(parseTranscript(mkRun('red-team', 'review/specialists/red-team.md', 'adversarial')), 'review', older);
+    expect(legacyCheck.met).toBe(true);
+
+    const structuredCheck = checkContract(parseTranscript(mkRun('cross-cutting', 'review/specialists/cross-cutting.md', 'structured')), 'review', older);
+    expect(structuredCheck.missing).toContain('outside-voice');
   });
 });

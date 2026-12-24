@@ -2,26 +2,11 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateReviewArmy } from '../scripts/resolvers/review-army';
-import { generateCrossReviewDedup, generateSharedCodeReuse } from '../scripts/resolvers/review-scope';
-import { generatePlanCompletionAuditShip } from '../scripts/resolvers/plan-gates';
 import { generateConfidenceCalibration } from '../scripts/resolvers/confidence';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { expectMentions, expectOrdered } from './helpers/prompt-structure';
 
 const root = join(import.meta.dir, '..');
-
-test('Review audit and prior-Skip clarifications do not route Ship through Review steps', () => {
-  for (const host of Object.keys(HOST_PATHS) as TemplateContext['host'][]) {
-    const ctx: TemplateContext = { skillName: 'ship', tmplPath: '', host, paths: HOST_PATHS[host] };
-    const audit = generatePlanCompletionAuditShip(ctx);
-    expect(audit).toContain('Step 8.1/9');
-    expect(audit).not.toContain('Step 4.7');
-    const dedup = generateCrossReviewDedup(ctx);
-    expect(dedup).toContain('Step 9.3: Cross-review finding dedup');
-    expect(dedup).not.toContain('Step 5.0');
-    expect(dedup).not.toContain('For every combined finding');
-  }
-});
 
 test('a failed cross-cutting review is never clean', () => {
   const army = generateReviewArmy({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl',
@@ -79,21 +64,6 @@ for (const skillName of ['review', 'ship']) {
     expect(flat).toMatch(/never merge a defect with advice/i);
     for (const filter of [/no call site or input that reaches it/i, /documents otherwise/i, /another design with no failing case/i, /only naming and style/i]) expect(flat).toMatch(filter);
     expect(flat).toContain('max(0, 10 - (critical * 2 + informational * 0.5))');
-  });
-
-  test(`${skillName} clarity: shared-code reuse gives executable decisions and retains checker safeguards`, () => {
-    const reuse = generateSharedCodeReuse(ctx).replace(/\s+/g, ' ');
-    const markers = ['1. **Read the evidence.**', '2. **Run the checker.**',
-      '3. **Act on its result.**', '4. **Persist through the logger.**'];
-    const positions = markers.map(marker => reuse.indexOf(marker));
-    expect(positions.every(position => position >= 0)).toBe(true);
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
-    for (const token of ['--check-shared-libs REVIEW_START', "<<'GSTACK_SHARED_LIBS_REUSE_JSON'", 'literal JSON on stdin',
-      '`reusable: true`', 'sharedLibsFingerprint', 'explicit Skip', 'logger-versioned `snapshot_covered_paths`',
-      'canReuseSharedLibsAdvisory']) expect(reuse).toContain(token);
-    for (const rule of [/false, command failure or unreadable output[^.]*never suppression/i,
-      /do not supply your own snapshot, prior record or coverage/i, /unknown evidence fails closed/i,
-      /real defects retain normal Fix-First handling/i]) expect(reuse).toMatch(rule);
   });
 }
 

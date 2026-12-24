@@ -15,7 +15,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { IDENTIFIER_PLACEHOLDERS } from './helpers/placeholder-allowlist';
-import { generateTestFailureTriage } from '../scripts/resolvers/preamble';
 import { freeTextFileBash } from '../scripts/resolvers/free-text-file';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -204,49 +203,6 @@ describe('Greptile replies through the real review/greptile-triage.md blocks', (
     expect(r.stderr).toContain(`gstack-post reply 7 --to 123 --body-file ${file}`);
     expect(s.calls()).toEqual([]);
     expect(fs.existsSync(file)).toBe(true);
-  });
-});
-
-describe('test-failure issues through the real generated triage text', () => {
-  const text = generateTestFailureTriage();
-  const createBlock = fence(text, 'TITLE_FILE=$(mktemp');
-  const postBlock = fence(text, 'case "<platform>" in');
-
-  test('the generated ship section carries the same text, with no literal \\n or nested triple backticks', () => {
-    const section = fs.readFileSync(path.join(ROOT, 'ship/sections/tests.md'), 'utf8');
-    expect(section).toContain(postBlock);
-    expect(text).not.toContain('\\n\\n**Error:**');
-    expect(postBlock).not.toContain('```');
-    expect(text).toMatch(/\*\*Error:\*\*\n~~~\n<first 10 lines of the failure>\n~~~/);
-  });
-
-  for (const platform of ['github', 'gitlab'] as const) {
-    test(`${platform}: hostile title, error output and branch name post as data`, () => {
-      const s = sandbox(`issue-${platform}`);
-      const canary = path.join(s.dir, 'PWNED');
-      const title = `Pre-existing test failure: \`touch ${canary}-title\` $(touch ${canary}-t2) it's`;
-      const body = `Failing on x;touch ${canary}-branch; pre-existing.\n\n**Error:**\n~~~\n${hostile(canary)}~~~\n`;
-      const names = s.create(createBlock, { TITLE_FILE: `${title}\n`, BODY_FILE: body });
-      const r = s.run(postBlock.replaceAll('<title-file-name>', names.TITLE_FILE).replaceAll('<body-file-name>', names.BODY_FILE)
-        .replaceAll('<platform>', platform).replaceAll('<github-username>', 'octocat').replaceAll('<gitlab-username>', 'octo'));
-      expect(r.status, r.stderr).toBe(0);
-      const [call] = s.calls();
-      expect(call.title).toBe(title);
-      expect(call.body).toBe(platform === 'github' ? body : body.replace(/\n+$/, ''));
-      expect(call.args).toContain(platform === 'github' ? 'octocat' : 'octo');
-      expect(ranAnything(s.dir, canary)).toEqual([]);
-      expect(fs.readdirSync(path.join(s.repo, '.gstack/tmp'))).toEqual([]);
-    });
-  }
-
-  test('an unknown platform sends nothing and keeps the files', () => {
-    const s = sandbox('issue-unknown');
-    const names = s.create(createBlock, { TITLE_FILE: 't\n', BODY_FILE: 'b\n' });
-    const r = s.run(postBlock.replaceAll('<title-file-name>', names.TITLE_FILE).replaceAll('<body-file-name>', names.BODY_FILE).replaceAll('<platform>', 'unknown'));
-    expect(r.status).not.toBe(0);
-    expect(r.stderr).toContain('Not sent: no GitHub or GitLab remote');
-    expect(s.calls()).toEqual([]);
-    expect(fs.readdirSync(path.join(s.repo, '.gstack/tmp')).length).toBe(2);
   });
 });
 

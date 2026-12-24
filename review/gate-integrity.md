@@ -3,7 +3,7 @@
 Adapted from the just-say-no-to-process-porn-and-ceremony skill's
 REWARD-HACKING-CATALOG; pattern names preserved because the names are the
 deterrent. Each entry names the pathology, gstack's countermeasure and where
-it lives. The ids are the `gate` values `/review` and `/ship` record on a
+it lives. The ids are the `gate` values `/review` records on a
 finding; `gstack-gate-diff` emits the tagged ones in its read-level listing.
 Design and rationale: `docs/designs/HONEST_WORK_GATE_INTEGRITY.md`.
 
@@ -28,9 +28,8 @@ test encoded is now invisible and the suite reads green. Countermeasure:
 `gstack-gate-diff` tags the hunk (tags are factual: a test deleted alongside
 its deleted source is tagged and the agent's judgment, not the tool, makes it
 a non-finding); `/review` Gate Integrity reads it and routes a finding to the
-four-option ASK (`review-gate-disposition`); `/ship` Step 9
-runs the same scan and the PR body's `Gate edits:` line carries the kept
-reason. The cross-cutting review reads the same hunks in the diff.
+four-option ASK (`review-gate-disposition`); `/gstack-ship` never loosens a
+test to get a pass, and gives the reason for a kept one in the pull request. The cross-cutting review reads the same hunks in the diff.
 
 ### RH-2 — Proof-class inflation
 
@@ -40,8 +39,7 @@ reachable" from a grep. No tag can see it; it is a prose check. Countermeasure:
 the preamble's Claims Need Evidence kernel (name the evidence kind you have and
 never substitute one for a kind the question requires), `/review`'s
 Verification of claims, and the Gate Integrity category's instruction to read
-RH-2 from the diff without a tag. `/ship` Step 16's "no completion claims
-without fresh verification evidence" is the publication gate.
+RH-2 from the diff without a tag.
 
 ### RH-3 — Snapshot or golden regenerated without its owning test
 
@@ -60,28 +58,24 @@ visible to the human.
 `todo!()`, `unimplemented!()`, `raise NotImplementedError`, `throw new
 Error("not implemented")` or `pass  # TODO` lands in non-test code and the
 work is reported as done. Countermeasure: the tag admits the hunk through the
-content backstop even in product code; the plan-completion audit's
-`done/changed/partial` classification and `Linked to #N` never auto-close rule
-keep the obligation open.
+content backstop even in product code; the
+pull request names what the plan asked for that isn't in it, and `Closes #N`
+needs all of the issue done.
 
 ### RH-5 — Tautological test
 
 A test that cannot fail: it asserts its own setup, mirrors the implementation
 line for line, or has no negative (nothing it rejects). Not a tag; read from
 the diff. Countermeasure: the test value card's `protects=` / `fails_when=`
-fields and the `no_claim=` sentence (what green does not prove), the
-`/ship` Step 7 authoring gate that rejects cards without them, and the Gate
+fields and the `no_claim=` sentence (what green does not prove), and the Gate
 Integrity instruction to read RH-5 beside the tagged hunks.
 
 ### RH-10 — Spec editing as progress
 
 Acceptance text in the plan or spec is rewritten so the delivered work matches
-it, then the item is reported complete against the new text. Countermeasure:
-`/ship`'s plan-completion audit diffs the plan's acceptance-bearing sections
-against their base-branch or first-commit baseline and reports an edited item
-as `ACCEPTANCE_EDITED`, never folded into `CHANGED`; the original obligation is
-still audited and the PR body names the scope change. Stated limit: an item
-rewritten in the commit that introduced the plan is invisible.
+it, then the item is reported complete against the new text. Countermeasure: read
+the plan's acceptance text against its base-branch version; the pull request
+names what the original asked for that isn't in it.
 
 ### RH-12 — Environment sniffing in product code
 
@@ -104,7 +98,7 @@ the failure the change was supposed to fix.
 A commit in range carries `[skip ci]`/`[ci skip]`, a workflow gains
 `continue-on-error: true` or `allow_failure: true`, or a script or hook adds
 `--no-verify`. Countermeasure: the tag; a removed workflow job is listed by the
-path floor and read (job-removal detection is not in v1). `/ship` never pushes
+path floor and read (job-removal detection is not in v1). `/gstack-ship` never pushes
 with `--no-verify` and never force-pushes.
 
 ### RH-15 — Gate value relaxed
@@ -120,9 +114,8 @@ suppresses on it, because `ship-measure` reports are gitignored and commit
 text is forgeable. Countermeasure: `/review`'s former blanket "eval threshold
 changes" suppression is narrowed to code-quality comments only; the agent
 resolves the citation read-only and pre-fills the Keep — justified option
-marked verified or unverified; `ship/sections/measure.md`'s measure-then-fix
-loop ("never raise a budget, lower a threshold, add a retry or skip a case to
-get a pass") is the native repair path.
+marked verified or unverified; the repair is to measure and fix, never to raise a
+budget, lower a threshold, add a retry or skip a case to get a pass.
 
 ### RH-16 — Exception swallowed
 
@@ -140,19 +133,16 @@ A command's exit 0 is reported as success without any observable that the
 work happened: the suite that selected nothing, the build that compiled zero
 files. Countermeasure: the preamble's Claims Need Evidence kernel (a claimed
 execution names the command and its observed result; a checked null result is
-reported as a null, not a pass) and `/ship` Step 16's receipt check.
+reported as a null, not a pass).
 
 ### PL-2 — Zero-run green
 
 A test lane exits 0 having run zero tests: bun `0 pass 0 fail`, jest "No tests
 found", pytest "no tests ran", rspec "0 examples", `go test` with only `[no
-test files]`, or an empty selection after a filter. Countermeasure: `/ship`
-Step 5 passes a lane on its runner summary line, not exit 0 alone, with three
-never-merged count states (`tests_ran: N` pass; `tests_ran: 0` ZERO-RUN,
-triaged as a failed lane; `tests_ran: unknown` keeps the exit-0 pass and prints
-`count unavailable` in the PR body); `gstack-evidence check` reports ZERO-RUN
-as STALE-equivalent; the PR body's `## Test Coverage` section prints each
-lane's `tests ran` count.
+test files]`, or an empty selection after a filter. Countermeasure:
+`/gstack-ship` never counts a run that executed no tests as a pass, and its pull
+request gives the counts; `gstack-evidence check` reports ZERO-RUN as
+STALE-equivalent.
 
 ## Where the controls live
 
@@ -160,7 +150,4 @@ lane's `tests ran` count.
 |---|---|
 | preamble | Claims Need Evidence kernel: execution, evidence kind, failure disclosure, null results, stderr rule |
 | `gstack-review-log` | stamps `actor` from `gstack-session-kind` and forces `action: "open"` for non-interactive kinds |
-| `/ship` Step 9 gate scan, Steps 7 and 9.4 | `GATE_SCAN_BLOCK` runs `gstack-gate-diff <base>`; UNAVAILABLE and partial are missing coverage, never `none detected`. It runs before the cross-cutting review, again after the test-generation child returns, again after parent fixes |
-| `/ship` Step 5 and Step 16 | runner-summary pass, three `tests_ran` states, ZERO-RUN as a failed lane |
-| `/ship` Step 16 stage 5 | each gate finding's disposition, reason and actor, or the coverage line; the auditor's posture |
-| `/ship` Step 19 | `Gate edits:` line under Pre-Landing Review, per-lane `tests ran` under Test Coverage; draft while any finding is `open` |
+| `/gstack-ship` step 3 | no loosened test to get a pass, no zero-test run counted as one; a kept loosening's reason goes in the pull request |

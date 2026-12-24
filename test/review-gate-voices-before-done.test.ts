@@ -11,7 +11,6 @@ import * as path from 'node:path';
 import { nextStep, planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
 
 const PLAN = path.join(import.meta.dir, '..', 'bin', 'gstack-review-plan');
-const DISPATCH = path.join(import.meta.dir, '..', 'bin', 'gstack-review-dispatch');
 const none = scanNumbers({});
 const gate = (o: Partial<PlanInput>): PlanInput => ({ paths: ['src/app.ts'], scope: { SCOPE_BACKEND: 'true' }, gateTagged: 1, diffLines: 120, history: { fullPasses: 0, last: 'none' }, numbers: none, ...o });
 const roles = (p: ReturnType<typeof planReview>) => p.dispatches.map(d => `${d.role}:${d.name}:${d.effort}`);
@@ -33,7 +32,6 @@ function repo(): { dir: string; env: NodeJS.ProcessEnv; git: (...a: string[]) =>
   git('add', '.'); git('commit', '-qm', 'feat');
   return { dir, env: { ...process.env, GSTACK_STATE_ROOT: state }, git };
 }
-const harn92Flags = (head: string) => ['--pass', '3', '--last', 'full', '--pass1-depth', 'full', '--pr', '681', '--prior-rounds', '0', '--prior-full', '0', '--range-base', head];
 
 // Value: protects=a clean read-only final review on a gate-class diff, before Step 11 ran, plans Step 11's outside voice instead of done;
 //   fails_when=the table returns done (\"the step applied no edits\") ahead of the voices, so pass --voices stages nothing and the receipt still
@@ -58,24 +56,6 @@ describe('HARN-92: a clean gate-class pass before Step 11 plans the voices', () 
 //   the same flags stages them instead of PASS: none; --adversarial-ran then prints done; fails_when=the plan prints NEXT: done and the
 //   voices pass refuses (HARN-92); why_new=HARN-92; seam=bin/gstack-review-plan, bin/gstack-review-dispatch pass; no_claim=the readers' replies
 describe('HARN-92 through the bins', () => {
-  test('the plan and the voices pass agree on the clean gate-class head', () => {
-    const r = repo();
-    const head = r.git('rev-parse', 'HEAD');
-    const flags = ['--gate-tagged', '1', ...harn92Flags(head)];
-    const plan = spawnSync(PLAN, ['--base', 'main', ...flags], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: r.env });
-    expect(plan.status, plan.stderr).toBe(0);
-    expect(plan.stdout).toMatch(/^REVIEW_PLAN: class=gate pass=3 next=voices dispatches=1 /m);
-    expect(plan.stdout).toMatch(/^NEXT: voices \(gate class: Step 11's outside voice runs before the loop is done/m);
-    const out = path.join(r.dir, '.state/run/s11');
-    const pass = spawnSync(DISPATCH, ['pass', '--base', 'main', '--out', out, '--pass', 'harn92-s11', '--voices', '--', ...flags], { cwd: r.dir, encoding: 'utf8', timeout: 120_000, env: r.env });
-    expect(pass.status, pass.stderr).toBe(0);
-    expect(pass.stdout).not.toContain('PASS: none');
-    expect(pass.stdout).toMatch(/^MANIFEST: file=\S+ pass=harn92-s11 readers=1 first=0 specialists=0 red-team=0 voices=1$/m);
-    const after = spawnSync(PLAN, ['--base', 'main', ...flags, '--adversarial-ran'], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: r.env });
-    expect(after.stdout).toMatch(/^NEXT: done \(the step applied no edits\)$/m);
-    const docs = spawnSync(PLAN, ['--base', 'main', '--gate-tagged', '0', ...harn92Flags(head)], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: r.env });
-    expect(docs.stdout).toMatch(/^NEXT: done \(the step applied no edits\)$/m);
-  }, 120_000);
   test('a plain-docs commit after the read: the plan refuses to finish until the step names its fix, and then the outside voice stands', () => {
     const r = repo();
     const read = r.git('rev-parse', 'HEAD');

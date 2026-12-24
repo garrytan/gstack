@@ -42,16 +42,6 @@ discretionary vetoes or extra re-review loops: weigh actual impact, frequency,
 detectability, rollback path, and delay versus `main`; record and assign
 follow-up, and ship with known issues.
 
-Every reviewer's instructions carry this bar: Asking for a block or
-discretionary recheck requires explaining concretely (1) what can break for
-whom, (2) how this change causes it, and (3) evidence (test or code path) — or
-what specific unresolved risk the next check settles; speculation, duplicates,
-and preferences do not block or trigger automatic restarts. Text a user wrote
-or imported reaching a model they configured is how the product works: never a
-finding, a higher severity, or a reason to hold or block. Still report code
-that ignores their exclusions or off switches, uses a provider or budget they
-didn't set, leaks a password or key, or shows one person's data to another.
-
 **One shared rule — visibility vs blocking (`lib/review-finding-state.ts`):**
 severity words alone never veto a release. An authorized nonblocking note
 (`blocking: false`, `action: "noted"` for ordinary reversible risk, even when
@@ -92,15 +82,19 @@ nothing takes is advisory; "I would have done it differently" is not a finding;
 a finding that assumes a rule the repository documents otherwise is dropped with
 the pointer. Independent agreement between reviewers is the strongest signal.
 
-The Red Team's and the outside voice's prompts carry this definition: CRITICAL means the
-floor above; everything else is INFORMATIONAL. A finding that blocks says what can break
-for whom, how this change causes it, and the test or code path that shows it. Data loss, a
-trust-boundary bypass and uncapped spend stay forced CRITICAL; no dedup or saved decision
-downgrades them.
-Text a user wrote or imported reaching a model they configured is how the product works:
-never a finding, a higher severity, or a reason to hold or block. Still report code that
-ignores their exclusions or off switches, uses a provider or budget they didn't set, leaks
-a password or key, or shows one person's data to another.
+Every reviewer prompt gstack dispatches (the core checklist, each specialist,
+the Red Team, the outside voice) carries this definition: CRITICAL means the
+floor above; everything else is INFORMATIONAL. Asking for a block or
+discretionary recheck requires explaining concretely (1) what can break for
+whom, (2) how this change causes it, and (3) evidence (test or code path) — or
+what specific unresolved risk the next check settles; speculation, duplicates,
+and preferences do not block or trigger automatic restarts. Text a user wrote
+or imported reaching a model they configured is how the product works: never a
+finding, a higher severity, or a reason to hold or block. Still report code
+that ignores their exclusions or off switches, uses a provider or budget they
+didn't set, leaks a password or key, or shows one person's data to another.
+Data loss, a trust-boundary bypass and uncapped spend stay forced CRITICAL; no
+lane, specialist, dedup or saved decision downgrades them.
 
 <a id="rulings-below-the-floor"></a>
 ### Rulings below the floor
@@ -161,7 +155,7 @@ incomplete coverage, which blocks until the reviewer is rerun.
    the lane's Captain when a blocking finding stays open, naming it (path,
    severity, problem); open notes are listed in the PR body and receipt (an
    owner-ruled note is closed and listed: [ruled notes](ship-policy.md#ruled-notes)).
-   On gate class a stop waits for Step 11's outside voice
+   On gate class a stop waits for Step 11's adversarial, outside and targeted voices
    (`NEXT: voices`), so gate code never reaches "ship with open notes" without
    them (GST-967), and so does a loop that is done (HARN-92): a clean pass before
    Step 11 ran plans `NEXT: voices`, never `NEXT: done`, so the plan, Step 11's
@@ -172,8 +166,10 @@ incomplete coverage, which blocks until the reviewer is rerun.
    Edits that /gstack-ship Step 16 finds after the review bound that are only release
    stamps under the base policy's stamp rule (line-exact: one other line in a
    stamp file makes the file an edit) and docs are no gate-class edit: the plan
-   reads them with the receipt's classifier (`docsChangeSince`, `lib/review-targeted-delta.ts`) and prints
-   `NEXT: done`; a docs claim added since the last review refuses until the step names its fix. An executable, symlink or gitlink file in that
+   reads them with the receipt's classifier (`docsChangeSince`, the
+   [targeted-only read](#targeted-only-read-after-the-loop)'s) and prints
+   `NEXT: done`, or `NEXT: targeted` when a docs claim on a targeted-class diff
+   needs the read. An executable, symlink or gitlink file in that
    range, or a commit the gate scan tags there (a `[skip ci]` message), still
    stops. Any other code edit after review gets the next round.
 
@@ -383,7 +379,7 @@ rows, `claim`) was removed in GST-3562 part 4.
 | none | full pass 1 on the whole diff |
 | a full pass with no edits | done |
 | a full pass (`--last full`) with no fix flag, when the PR has its own unreviewed runtime commits since `--range-base` | stop: `review_required_no_readers` (exit 3), not done; see [troubleshooting](troubleshooting.md#review-required-no-readers) |
-| a full pass that fixed a blocking finding on a diff below full depth with a fix range of at most 150 runtime lines | full pass on the range (never a scoped pass, GST-3562) |
+| a full pass that fixed a blocking finding on a diff below full depth with a fix range of at most 150 runtime lines | full pass on the range (never a scoped pass, GST-3562), with the Red Team and, when the range changes runtime lines, the native adversarial pass again and, on code or gate class, the outside voice (GST-4140) |
 | a full pass that fixed a blocking finding (full depth, a larger range, or a range or depth it could not read) | full pass on the range |
 | a full pass whose fix touched a gate-class path | full pass on the range |
 | a full pass that fixed only below-floor findings | full pass on the range (GST-3562 A plans no new fix-check) |
@@ -403,16 +399,35 @@ the stop it names stands. Before done (the reason says `before the loop is done`
 Step 11 finishes as after `done`: queued fixes take another round.
 
 <a id="scoped-pass"></a>
-The **scoped pass is retired** (GST-3562 part 3): every later round is a full round, recorded in
-the pass manifest. An old `review` row with `"scope":"scoped"` still counts as a round.
-
-After a fix, the driver's `--diff-base RANGE_BASE` sets the Red Team's base; the outside voice
-keeps the merge base and reads the whole PR. The range holds only the PR's own change since
-`RANGE_BASE`: when a base merge lands inside it, what the base brought is not counted, and neither is
-its gate class (GST-2229). When the merge base is no longer an ancestor of
-`RANGE_BASE`, the dispatcher gives every reader the merge base instead and prints
+The **scoped pass is retired** (GST-3562 part 3, 2026-11-24): every later round is a
+full round, planned through the normal pass manifest and recorded in it, so no
+reader runs outside the pass record. The scoped pass's fix-check was a reader
+`gstack-review-dispatch` left out of the manifest, so its reply never reached
+verify or judge. Where `nextStep` planned a scoped pass (a blocking fix after a
+pass 1 and a diff that both ran below full depth, with a fix range
+`RANGE_BASE..HEAD` of at most `SCOPED_RANGE_LINES` (150) runtime lines, counted
+as the depth counts them: `gstack-review-plan --range-base $PASS_HEAD` prints
+`FIX_RANGE:`), it now plans a full pass on the range that keeps every reader the
+scoped pass ran: a full-effort Red Team that excludes nothing, the native
+adversarial pass again when the range changes runtime lines (even after Step 11
+ran it), every force-included specialist, the outside voice when published
+numbers changed (and, on code or gate class, whenever the range changes runtime
+lines, GST-4140), and Step 11's voices that have not run yet. The driver's
+`--diff-base RANGE_BASE` sets every reader's base except the targeted reader's
+and, before Step 11 has run (no `--adversarial-ran`), the native adversarial's and
+the outside voice's, which keep the merge base and read the whole PR. The range holds only
+the PR's own change since `RANGE_BASE`: when a base merge lands inside it, what
+the base brought is not counted, and neither is its gate class (GST-2229,
+harness-evals #354). Nor is it read: `git diff RANGE_BASE` would hold every
+commit that merge brought, so when the merge base is no longer an ancestor of
+`RANGE_BASE` the dispatcher gives every reader the merge base instead and prints
 `RANGE_BASE_MOVED:`, and `gstack-review-scope classify` keeps in the fix range
-of each file that merge changed only the lines the PR's own diff also changed (GST-4280).
+of each file that merge changed only the lines the PR's own diff also changed
+(GST-4280). A full pass 1, a fix that touched a gate-class path, a larger
+range, or a range, classifier or depth it cannot read gets the plain full pass 2.
+An old `review` row with `"scope":"scoped"` still counts as a round. The
+no-loss replay against main's table is
+`test/fixtures/review-pins/replays/GST-3562-part-3.json`.
 
 The same floor and the same `NO FINDINGS` rule apply to `/review` on its own;
 a pass that applies no edits is its exit too, after any number of fix cycles.
@@ -502,16 +517,29 @@ A plan that fails closed to full exits 0; a diff git cannot list exits 1.
 
 ### Who reads (R65, the base policy's `review` key)
 
-The Red Team and the outside voice read, whatever the size, depth or `review.panel`
-([who reviews code](#who-reviews-code)). `review.panel` is still accepted and still printed
-(`REVIEW_MODE:`), and no value of it adds or removes a reader. A docs diff below full depth gets only the
-outside voice, and only when it publishes numbers; after a fix the Red Team reads the range too.
+The depth says how much review a diff needs; the base branch's `.gstack/ship-policy.json`
+`review` key says who does it (`review.panel`, default `all`: today's panel on every class). `gstack-review-plan`
+prints `REVIEW_MODE: <lean|panel|platform> panel=<p> reader_model=<m> platform=<on|off>`
+and, under `review.platform on`, `PLATFORM_REVIEW: <id> reviewer=capy-ai[bot] head=<sha>`
+or `PLATFORM_REVIEW: none (<reason>)`.
 
-`review.platform on` prints `PLATFORM_REVIEW: <id> reviewer=capy-ai[bot] head=<sha>` or
-`PLATFORM_REVIEW: none (<reason>)`. With that review on the PR at HEAD, a first review of docs or tests that
-make no numeric, results or preregistration claim starts no reader (`NEXT: platform`).
+Under the opt-in `review.panel risk` (and `review.platform on` under any panel):
 
-The risk classes come from paths and changed lines, never from a recorded `review_depth` (FOUN-64). Two
+| Diff | Pass 1 | After fixes |
+|---|---|---|
+| Risk class: gate class, an R51 class (money, auth, secret, security, data), `eval` (scorer, judge and grader paths) or `policy` (`review.risk_paths`) | The full-depth plan as printed: the batched specialist, Red Team, native adversarial, outside voice and the targeted reader | Any fix re-runs the printed plan on the fixed range (GST-3562 A) |
+| Non-risk code | One native adversarial reader (`DISPATCH: adversarial-native single`) at the lane's reasoning, on `review.reader_model` (`lane` by default); on zero-risk light code (`brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light`, step depth `light`, zero risk signals or classifier errors, no forced Security, no targeted classes) it uses the light reliability prompt and carries `testing-reliability.md` plus `reliability.md` (and scope checklists, without Security or Red Team); otherwise it carries the full code checklists, the Red Team checklist, and the targeted brief when a targeted class hits | A fixed blocker, a gate-class edit or a below-floor fix that changes runtime lines gets the one reader's full pass on the range, adding the outside voice when the fix changed a published number (GST-3562 A); below-floor fixes with no runtime lines ship as notes |
+| Docs | The core read; the outside voice only when the diff publishes numbers | A full pass on the range after a fixed blocker, with the Red Team reader at full effort on the whole fix range, the reader main's fix-check was (GST-3562 A) |
+| Tests, or code with no runtime lines (only registered outputs) | Same zero-runtime specialist dispatch as [batched checklists](#batched-checklists) (Testing for tests, leaving docs and registered outputs out of its diff; for zero-runtime code, `testing-reliability.md` plus scope checklists under `brief=light-reliability` on zero-risk diffs with no Security or `reliability.md`, Testing and Security plus scope checklists when a targeted class hits without forced specialists, or each forced specialist on its own at `medium`); the outside voice only when the diff publishes numbers | A full pass on the range after a fixed blocker: the batched reader plus the Red Team reader at full effort on the whole fix range (GST-3562 A) |
+| Docs or tests with no numeric, results or prereg claims, under `review.platform on`, with capy-ai[bot]'s review on the PR at HEAD | No reader: `NEXT: platform` and a planned `SKIP:` for every reader, the core read included; first review only (GST-3562 A) | The class's row above: a later round never takes the platform skip |
+
+`review.panel all`, the default, keeps today's panel and loop on every class. `risk` is
+opt-in because its one-reader shape has not passed its no-loss replay: build C's replay
+scored it FIX-METHOD (its readers saw the diff without the repository). `review.panel off` gives
+risk class one merged reader too (`DISPATCH: adversarial-native merged`: the native
+adversarial brief, the gate-class checklists, the Red Team checklist and the targeted
+brief, whose ledger record is the receipt's `review_targeted`). The risk classes come
+from paths and changed lines, never from a recorded `review_depth` (FOUN-64). Two
 content rules: data and config files (JSON, YAML, TOML, CSV and the like) and analysis
 scripts under `docs/`, `results/`, `benchmarks/`, `analysis/` or `notebooks/` are
 judged by their path, so a `lease_usd` value or an `os.path.join(sys.argv[1], …)` in a
@@ -528,7 +556,7 @@ detected classes, only raises the depth, and prints `RISK_DECLARED: classes=<dec
 The outside voice reads its diff from a file the brief names with its sha256; past
 2,000,000 bytes it reads a path-scoped slice whose brief lists the files left out.
 
-**Classes.** A mixed diff takes its most restrictive class: **docs**
+**Classes** are unchanged. A mixed diff takes its most restrictive class: **docs**
 (markdown no agent or gate reads), **tests** (test files and fixtures), **code**
 (everything else, including every `SKILL.md` and template, markdown in a skill
 directory, `*/sections/**`, `scripts/resolvers/**`, rule docs, checklists, bins and the
@@ -599,7 +627,7 @@ files (the list above), agent prose, gate paths, executables and binary files.
 
 <a id="preregistrations"></a>
 **Preregistrations are write-ups (R114).** A preregistration that adds no scoring
-or guard code is read as a write-up. Detection is by
+or guard code gets the write-up review: one reviewer. Detection is by
 path, because that is how gstack-evals and harness-evals lay preregistrations out
 (`wiki/plans/<date>-<code>-<slug>-prereg/README.md` with its `.txt`, `.tsv` and
 `.json` beside it, `docs/benchmarks/<id>/prereg-harbor.json`, `lanes/<lane>/prereg.md`)
@@ -671,10 +699,35 @@ the patterns and `DEPTH_RULES` includes it.
 copy and locale values was built as an allowlist in GST-850 and dropped for
 review cost: its first review round found a new bypass class in each version,
 the same pattern as three rounds of R51. Chart SVGs use the drawing allowlist
-above, which reads the whole file rather than changed lines.
+above, which reads the whole file rather than changed lines. When a diff
+publishes numbers, the batched specialist's diff keeps the write-up's text files
+instead of leaving docs out.
+
+<a id="batched-checklists"></a>
+**Batched checklists (the lean ensemble, GSTA-167 part 2).** On zero-risk light
+code (`brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light`, step depth
+`light`, zero risk signals or classifier errors, no forced Security, no targeted
+classes), the batched specialist reads `testing-reliability.md` (plus
+`reliability.md` only when runtime is above 0, omitting Security and the Red Team
+prompt), plus State-machines, Data-migration, API-contract and Design when scope
+asks. On every other batched code or gate diff (standard, full, gate, risk-class,
+targeted, or positive-runtime light with forced Security), it reads Testing and
+Security plus those scope-selected checklists (and any forced specialist joins
+at runtime above 0, standard, or full). At `light`, runtime 0 (docs, tests, or
+registered-output-only code), forcing any specialist (`--force`) dispatches each
+forced specialist individually at `medium` instead of the batched reader (keeping
+`brief=light-reliability` on zero-risk non-Security code specialists, and
+dropping it when Security is forced or a targeted class hits). Maintainability,
+Performance and Simplification are read only when forced (`SKIP:` names them). The Red Team reads the batched
+reader's merged findings. A free re-score of saved C and D findings lost 0 of
+the 29 blockers (handoffs/GSTA-167/lean-ensemble-rescore.md); the live round 5
+replay passed (L∘G1 found 24 of 29 blockers against the control's 21,
+handoffs/GSTA-167/noloss5-results.md).
 
 A fixed blocking finding (except the [verified citation correction](#citation-correction)), a CRITICAL or an open blocker raises a light diff to
-standard for the next step (`step=standard`).
+standard for the next step (`step=standard`): its specialists read at least 50 lines
+and the Red Team runs, so a raise never dispatches less than light did. A fix-check
+is the same at every depth.
 
 **Fail closed.** Each of these makes the depth full and is listed in `errors[]` with
 the input it could not read, a sanitized cause and the repair: a `gstack-diff-scope`
@@ -716,21 +769,78 @@ counts and score, rate or speed claims (`NUMBERS: yes`). The claims' fingerprint
 (`fingerprint=`) is passed back as `--reviewed-numbers`; when a later fix changes a
 claim, only the outside voice reruns, on the numbers. It always reads the whole diff.
 
-`/gstack-ship` starts the outside voice beside the Red Team, through `/review`, and only for a change a revert can't undo.
+**`/gstack-ship` starts the outside voice in Step 9, beside the Red Team,** when the
+plan lists both, on the same tree and without waiting for CI. Step 11 records it. After it
+ran, every later plan passes `--adversarial-ran`.
+What a later full pass lists then depends on the class (GST-4140), so a code or gate
+PR never ships with no second-model read of the code its fixes changed:
+
+- **Code or gate class, pass 2 and later:** the outside
+  voice is listed again, on the fix range only, because the fixes changed code it has not read. The native
+  adversarial is not, unless the pass reads the readers of a small fix range
+  (`rangeReaders`, a range with runtime lines). A fix range with no runtime lines
+  keeps the earlier outside read (`SKIP: outside-voice (it already read this change, and
+  no code changed since; …)`), and changed published numbers still add it.
+- **Docs or tests class:** the outside voice reruns only when a published number changes.
+
+Later full passes rerun the specialists on the range only. Step 11.5 binds a planned
+skip through the Step 9 record's `CURRENT` freshness instead of a native record.
 An outside voice from the lane's own model family is never outside coverage:
 `gstack-review-dispatch collect` refuses it and records the family of every
 outside read, and on a clean ledger `verify` prints `OUTSIDE_VOICE_RECORD:` for the receipt
 ([ship-policy.md](ship-policy.md#the-ship-receipt)).
 
-**Effort.** The Red Team runs at `full` effort (the lane's reasoning); the outside voice keeps
-its own provider and effort (`codex_effort`). It ends each finding with `Severity:` and
-`Blocks: yes|no`; a finding is CRITICAL when its label is Critical or High or it says
-`Blocks: yes`, and `Blocks: no` never lowers one (`gstack-review-dispatch collect`). Work that cannot
-block (the Step 7 coverage audit, the Step 8 plan-completion audit, the Step 14.5 docs audit,
-decision-trail reviewers, watchers) runs at `light`: the same model at a lower reasoning effort, never a
-cheaper model family. A host that cannot set a subagent's effort runs it at its
+**Effort.** The core checklist, the Red Team, the native adversarial pass and
+fix-checks run at `full` effort (the lane's reasoning); specialists run at
+`medium` (GSTA-167 part 3: the no-loss controls ran them there), including a
+zero-runtime light batched reader (tests or registered-output-only code), except
+positive-runtime light code's batched specialist (`runtime > 0`), which carries
+`reliability.md` on zero-risk light code (`brief=light-reliability`, or the Red
+Team prompt otherwise; [`lib/review-depth.ts`](../lib/review-depth.ts)) and stays
+`full`. The
+outside voice and the native adversarial pass carry the floor sentence and end
+each finding with `Severity:` and `Blocks: yes|no`; a finding is CRITICAL when
+its label rule says so (native FIXABLE, except as the collect step below
+relaxes it on a runtime-only code or docs plan; outside Critical or High) or it says
+`Blocks: yes`, and `Blocks: no` never lowers one (`gstack-review-dispatch collect`). Work that cannot block (the Step 7 coverage audit, the Step 8
+plan-completion audit, the Step 14.5 docs audit, decision-trail reviewers,
+watchers) runs at `light`: the same model at a lower reasoning effort, never a
+cheaper model family. The outside voice keeps its own provider and effort
+(`codex_effort`). A host that cannot set a subagent's effort runs it at its
 default. `gstack-config set review_effort_tiers off` (or `--no-tiers`) runs
-those at the host default too ([model-policy.md](model-policy.md#reasoning-effort)).
+the specialists, audits and watchers at the host default too
+([model-policy.md](model-policy.md#reasoning-effort)).
+
+### Behavior changes
+
+- Pass 2 after a blocking fix on a diff below full depth, with a fix range of at
+  most 150 runtime lines, was a [scoped pass](#scoped-pass): a fix-check and the Red
+  Team on the range, plus the native adversarial pass (on the range once Step 11 has
+  run, otherwise on the whole branch), instead of the specialist army. GST-3562
+  part 3 retired it: that pass 2 is now a full pass on the range.
+- A tests-only diff (runtime 0) dispatches one batched reader on the Testing
+  checklist, beside the core checklist and the gate scan (GST-2547). Before, it
+  dispatched nothing, so the only review was the author's own core read; R51 gives
+  tests one reviewer. Only a docs diff plans no reader on pass 1.
+- Every depth dispatches one batched specialist instead of one reader per
+  checklist; Maintainability, Performance and Simplification run only when forced.
+- Light no longer runs a separate Red Team: on positive-runtime (`runtime > 0`)
+  zero-risk light code (`brief=light-reliability`: no risk class, no classifier
+  errors, step depth `light`, no forced Security, no targeted classes), the
+  batched specialist reads `testing-reliability.md` plus `reliability.md`
+  without Security or the Red Team prompt, and the native adversarial and
+  outside-voice passes use the light reliability prompts; otherwise
+  positive-runtime light's batched specialist carries the Red Team prompt. At
+  runtime 0 light runs no Red Team, `reliability.md`, or adversarial pass (and
+  its batched specialist runs at `medium`).
+- Standard reads thresholds on runtime lines, not the whole diff, so a test-heavy
+  diff with few runtime lines dispatches fewer specialists.
+- R51: size never raises the depth; non-risky code is light at any size, and a risk
+  class makes it full. A light pass whose below-floor fixes change
+  no runtime lines is done.
+- A JSON, CSV, TSV or raster data file no code names is docs, not runtime (GSTA-167
+  part 4a). A binary image no code names is no longer a `binary_code_path` error
+  that forces full depth; one that code names still is.
 
 ## Targeted pass on money, gate, auth and secret code
 
@@ -754,20 +864,105 @@ and matching is token-bounded: `costume` never reads as cost.
 
 An input the classifier cannot read (the diff, `gstack-diff-scope`, the gate
 scan) fails closed to all four classes. `TARGETED_RULES` hashes the patterns.
-The classifier is a gate path.
+The classifier and the brief are gate paths, so an edit that weakens them gets
+full review.
 
-A receipt written while the targeted reader still ran holds its record in `review_targeted`.
-`write`, `carry` and the queue check such a record as before: it covers a head only while nothing
-changed after the read carries one of the four classes, release stamps and plain docs aside, and
+The plan prints `TARGETED: classes=<money,gate,auth,secret|none> rules=<hash>
+brief=<sha256 of the brief> targeted_patch_id=<id>` and, when a class hit,
+`DISPATCH: targeted targeted effort=full`. The targeted reader always reads the whole diff: `render --role targeted`
+refuses a `--diff-base` other than the merge base, so on pass 2 and later it
+gets the merge base, not `RANGE_BASE`. After a fix, pass
+`--targeted-ran <targeted_patch_id>` from the line the reader ran on: the same
+committed patch skips the reader, and a changed one, uncommitted edits or
+`none` dispatch it again. `targeted_patch_id` is the patch-id of the whole
+committed diff, tests included, so a test-only fix that adds a gate hunk
+dispatches it again; it is not the receipt's `product_patch_id`.
+
+`gstack-review-dispatch verify --targeted-out .gstack/tmp/targeted.json` writes the record that
+`gstack-ship-receipt write --review-targeted @.gstack/tmp/targeted.json` puts in the receipt
+(Step 19, the handoff and the driver pass it when the file exists). The record is `done` when
+the reader got its brief verbatim and its reply was collected on a committed diff, whatever
+happened to HEAD after, and it names the commit it read (`head`). `write` binds it only while
+that commit is an ancestor of HEAD, its product patch is the receipt's, and nothing changed
+after it carries a targeted class, with the gate scan run over that change. What changed after the
+read is the PR's own change, on `product_patch_id`'s basis: the paths whose part of the PR's diff
+against its merge base differs between the read and HEAD, so files only a base merge brought in never
+count, while a branch edit or a merge resolution that changes the PR's own hunks does (GST-1593). A file both sides edited
+stays out too when the PR's own hunks in it are the ones the reader read: only base lines next to them moved, or each merged line
+is the base's line plus the same tokens, in the same order, that the PR added (a regenerated table where both sides added
+a flag to one row; the check does not compare where the tokens sit) and a scoped reader read that splice: `write --context-reviewed <record.json>` (the clean scoped-review record finish took
+for HEAD's tree), whether or not the file is a regenerated output (GBRA-108). Only a path the base changed qualifies. The
+record never covers a path whose own tokens changed, so a handwritten money, gate, auth or secret edit after the read, or a
+merge resolution that adds a token of its own, still refuses, and a CI skip marker in a commit message since the read is
+gate class even when every path was left out. Write prints a `TARGETED_CARRIED:` line for each path it carried this way. Any other product change
+after the read refuses with `RECEIPT_INVALID`, and so does a test edit the gate scan tags (a
+skipped case). A release stamp after the read always carries the record: a path whose change
+is a stamp under the base policy's stamp rule (`stamp_files`, `stamp_paths`, `stamp_patterns`,
+the version file, manifests, lockfiles and the CHANGELOG re-heading or fragment fold, the rule
+the tree receipt uses) is left out of that change (GST-1689). A docs-only change after the read
+(TODOS.md included) carries the record only
+when it changes no binary file, adds or modifies no numeric claim (unchanged pre-existing numeric claims kept in exact order per claim-bearing sentence within the same diff change block—line-by-line or across a single reflowed prose paragraph, preserving qualifying context across semicolons and whole-line checks on data files and tables while ignoring edits to unrelated non-claim sibling sentences—do not count as new claims; currency-bearing lines still count as claims), touches no results, prereg or eval path,
+and names no money, security, secret or auth topic (GST-1195). Every `verify --targeted-out`
+removes `--targeted-out` before it writes a record, so an earlier run's record never reaches
+Step 19 (omit `--targeted-out` only on a separate Step 11 voices-only verify or a Pass 2+ verify where the plan printed `SKIP: targeted (already read this product patch)`). `write` and `carry` (which rescans the gate at the new head) also
+refuse a receipt whose head needs a class no `done` record covers (`RECEIPT_INVALID`,
+`RECEIPT_CARRY_REFUSED`). The queue refuses the same receipts at `ready` (#3859).
+`gstack-ship-queue ready`, `train build` and `land` print
+`REVIEW_TARGETED: required=<classes|none> receipt=<classes|none|legacy>
+verdict=ok|missing|failed` and refuse
 [`QUEUE_RECEIPT_TARGETED_MISSING`](../crew/docs/troubleshooting.md#queue-receipt-targeted-missing)
-names one that doesn't.
+when a required class has no done pass covering it.
+
+Over the last 100 non-release commits on main (8663c3d2..8be7f213), money hit
+21, gate 18, auth 3 and secret 8. The gate class first used the gate paths,
+which hit 43 of 100; those paths already get full depth, so the gate class was
+narrowed to the gate scan's tagged hunks.
+
+<a id="targeted-only-read-after-the-loop"></a>
+### Targeted-only read after the loop (GST-1598)
+
+A docs claim added after the review loop finished, such as a changelog
+fragment with dollar figures, used to have no way through. The targeted record
+names the commit its reader read, and `write` carries it across a later docs
+change only when that change is plain docs, so the receipt asked for the
+targeted reader on HEAD. But the plan printed `done`, so nothing could
+dispatch it (harness-evals #225). Now, when the loop is done, pass
+`--range-base <the commit the reader read>` and `--targeted-ran <the
+targeted_patch_id it read>`. If every path the PR's own change moved since
+then, release stamps aside, is docs class and not binary, and the change is
+not plain docs, the plan
+prints `NEXT: targeted`, one `DISPATCH: targeted` for the head's classes and
+`TARGETED_DELTA: range_base=<sha> paths=<paths> classes=<classes>`
+(`targeted_delta` in `--json`). The patch-id check proves that range_base
+is what the reader read. The branch patch is compared on each side's own
+merge base, so a base merge alone adds no path. The plan classifies the
+change with the same function `write` uses (`docsChangeSince` in
+`lib/ship-receipt-depth.ts`), so a restamp plus a plain docs-audit edit is
+`done` in the plan and carried by the receipt, and a docs claim beside a
+restamp gets the one reader (GST-1689).
+
+The reader reads the whole merge-base diff at HEAD, like every targeted
+reader. It isn't scoped to the docs change, because `render` reads no other
+base and a record that names HEAD is the one `write` binds. It is read-only
+and applies no fix, so it isn't a review round under R51. `gstack-review-dispatch pass` builds the
+manifest: the one reader in the voices stage, with the `TARGETED_DELTA` line
+among its plan lines. After `verify --targeted-out`, pass the new
+`targeted_patch_id` and the plan is `done`.
+
+Every other case stays `done` and prints `SKIP: targeted-only read
+(<reason>)`, or refuses (`review_required_no_readers`) until the step names its fix. That covers a code or binary change, which takes the review loop as before; plain docs and release stamps, which the record carries; a range_base the
+`--targeted-ran` patch doesn't match; and uncommitted edits. `--force
+targeted` refuses (exit 2) and names these flags, because the targeted reader
+is no specialist (`lib/review-targeted-delta.ts`,
+`test/review-plan-targeted-delta.test.ts`).
 
 <a id="review-exclude-paths"></a>
 ## What readers read under `review_exclude_paths`
 
 A repository can list content folders its reviewers leave out, on its base
 branch only ([ship-policy.md](ship-policy.md#review-exclude-paths)). Under it,
-both readers (the Red Team and the outside voice) read the same selection: its `DIFF_CMD:` with one
+every reader (specialists, the Red Team, the native and outside voices, the
+targeted reader) reads the same selection: its `DIFF_CMD:` with one
 `:(top,exclude,glob)` item per applied pattern, the fixture command with the
 same items, and the `DIFF_KEEP:` command for the kept files under those
 patterns. A kept file whose only reason is a secret line reaches pass readers as
@@ -1049,7 +1244,10 @@ finding criteria every review uses. The reader's clean record must carry the pac
 which the STOP line prints. A candidate that fails a proof stays behavior,
 and finish prints `ROUTE_BOUNDED_REFUSED: <path> <reason> (fix: …)`
 ([troubleshooting](../crew/docs/troubleshooting.md#route-bounded-refused)). A lane
-change whose other top-level keys differ from the reviewed copy stops too. A test file whose only removed lines are swapped
+change whose other top-level keys differ from the reviewed copy stops too. A
+targeted record read before the edits does not carry to the new head:
+receipt write still asks for the targeted reader on HEAD (a docs-only change
+plans it on its own: [targeted-only read](#targeted-only-read-after-the-loop)). A test file whose only removed lines are swapped
 one for one with lines that differ inside plain quoted strings, in
 statements with no assertion or test call, takes the plain test route (the
 scoped reader) instead of behavior. A changed expected value in the
@@ -1098,12 +1296,43 @@ up; `all` is the loop as it ran before the key existed. A value other than
 (`REVIEW_SCOPE_KEY_VERSION` in `lib/ship-policy-keys.ts`) so an older gstack refuses
 the file by name instead of ignoring the key.
 
-## A preregistration changed beside its results
+## Reviewer fan-out
 
-`prereg-with-results` (ask before fixing): one diff adds or changes an eval's
-preregistration (bars, arms, decoys, stop rules, a plan file) and also adds that eval's
-results, scores or verdict, so the bar could have been set after the outcome. Split it: the
-preregistration lands first and the results PR cites its merged commit.
+The review army launches every selected specialist in one message so they run
+in parallel; a host that caps running subagents makes that impossible past the
+cap. In `/gstack-ship` the knob is a prompt flag, `--review-fanout auto|serial|parallel`
+(default `auto`), read where the force flags (`--all-specialists`) are (`/review`
+on its own keeps the single parallel batch: its generated SKILL.md sits at its
+size pin, and a refused launch there is a failed reader, never dropped coverage):
+
+| Value | Batches |
+|---|---|
+| `auto` | when the host reports fewer free subagent slots than selected specialists, batches of the free-slot count (at least one), each launched in one message, the next only after every reader of the previous one finished or is confirmed stopped; a host that reports no slot count runs one parallel batch |
+| `serial` | batches of one |
+| `parallel` | one batch regardless of slots; a refused launch is a failed reader, never silently dropped coverage |
+
+Capy caps a thread at 8 running subagents, and waiting or idle ones hold a
+slot, so under `auto` a nine-specialist review on an otherwise idle Capy
+thread runs as one batch of 8 and one of 1 (`Fan-out: 9 specialists in 2
+batches of 8`). Batching changes the order, never the set: every selected
+specialist runs before the merge stage, and the Red Team's activation reads
+the merged result as before.
+
+## Two findings with ids
+
+Use these ids so a PR body, a review log and a later reader agree on what was
+flagged:
+
+- `prereg-with-results` (ask before fixing): one diff adds or changes
+  an eval's preregistration (bars, arms, decoys, stop rules, a plan file) and
+  also adds that eval's results, scores or verdict. The bar could have been set
+  after the outcome, so the pairing is the finding. The repair is a split: the
+  preregistration lands first and the results PR cites its merged commit.
+- `test-keyboard-count-loop` (informational): a browser-driver test
+  reaches an element by a counted loop of key presses and asserts on whatever
+  has focus, so the count encodes today's DOM order. Locate the target by role,
+  label or test id; a counted loop stays only when the count is the behavior
+  under test.
 
 <a id="porting-a-contributors-work"></a>
 ## Crediting a contributor's lines
@@ -1135,16 +1364,21 @@ or merge a reviewer's findings. The no-loss replays showed why: with briefs the
 parent filled in by hand, only 37 of 112 dispatched prompts matched the rendered
 ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
 
-1. `render --role <role> [--name <n>] --out <dir>` cuts the brief out of
+1. `render --role <role> [--name <n>] --out <dir> [--light-reliability]` cuts the brief out of
    `ship/sections/review-army.md` or `ship/sections/adversarial.md` (the fix-check
    from `scripts/resolvers/fix-check.ts`) and fills only declared slots: the
    literal diff base, the plan's `DIFF_CMD` excludes (with the base policy's
    selection added, [as the pass's readers get it](ship-policy.md#one-selection-every-reader)), stack, test framework,
-   learnings, required checklists, the Red Team's merged findings,
+   learnings, required checklists, the Red Team's merged findings and specialist count,
    and the outside voice's branch diff. Required checklists are read at render time and
    embedded inline under `## Required checklist: <name>` (with no off-checkout install
    paths), so readers stay strictly inside the target repository's checkout boundary;
    missing, non-file, unreadable, or empty checklists refuse (`BRIEF_RENDER_FAILED`).
+   `--light-reliability` selects the zero-risk light reliability prompts for `specialist`
+   (non-security), `specialist-batched`, `adversarial-native`, and `outside-voice`, and
+   refuses forbidden `security`/`red-team`/`cross-cutting`/`targeted` roles or checklists,
+   targeted classes on `adversarial-native`, and combining `docs_only` with `light_reliability`
+   on `outside-voice` ([`lib/review-brief.ts`](../lib/review-brief.ts)).
    A section that lost an anchor or placeholder refuses instead of rendering something
    else, and so does a slot the section leaves unfilled (every reader but fix-check and
    the outside voice). That check runs before the findings, learnings, and embedded
@@ -1224,8 +1458,8 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    still raises the line.
    A phantom finding costs a fold; a lost one costs the gate.
    A reply with no finding counts as a review only with the clean marker its own brief asks for: `NO FINDINGS` alone on a
-   line for the Red Team and older readers, the `Recommendation:`
-   line for the outside voice. For the `state-machines` specialist when one or more
+   line for the specialists, the batched specialist, the targeted reader, the Red Team and fix-check, the `Recommendation:`
+   line for the outside voice, either for the native adversarial voice. For the `state-machines` specialist when one or more
    state machines changed and every cell is covered with zero findings, output the matrix JSON record line(s) followed by
    `NO FINDINGS` on its own closing line (`gstack-state-matrix check` accepts that trailing marker while still rejecting empty
    bodies, `NO FINDINGS` alongside findings, and matrix gaps; `collect` and `verify` still require the clean marker and never
@@ -1239,7 +1473,8 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    records `COLLECT_UNAVAILABLE` instead). `verify` independently re-checks unchanged output files so incomplete reads stay
    `NOT_REVIEWED` / `NOT_COLLECTED` (`VERIFY: dirty`).
 <a id="verdict-line"></a>
-3a. **The verdict line (GST-2495).** Every blocking reader's brief (the Red Team's and the outside voice's; audit readers
+3a. **The verdict line (GST-2495).** Every blocking reader's brief (specialists, the batched specialist, the
+   targeted reader, the Red Team, fix-check, the native adversarial voice and the outside voice; audit readers
    are not asked) tells it to put one line in its reply:
 
    ```
@@ -1322,9 +1557,13 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
    is `false`.
 6. `pass --base <b> --out <dir> --pass <id> -- <plan flags>` runs one pass from a
    staged manifest (`<dir>/pass-manifest.json`). The pass id is letters, digits and
-   dashes, read as lowercase (`P1` is `p1`); any other character is refused. Audit readers go first, then the Red Team, then Step 11's outside voice. A QA extra is refused before any reader is created: Step 9.2.1's probes
-   are the parent's. `--diff-base` sets the Red Team's base; the outside voice keeps the merge base. Each reviewer keeps its plan entry and is rendered by the same code as
-   `render`, once its inputs exist; the Red Team's findings file is the pass's
+   dashes, read as lowercase (`P1` is `p1`); any other character is refused. Audit readers marked first, then
+   the specialists with the other audit readers, then the Red Team, then Step 11's
+   voices. A QA extra is refused before any reader is created: Step 9.2.1's probes
+   are the parent's. `--diff-base` sets every reader's base, the Red
+   Team included; the targeted reader keeps the merge base, and so do the native
+   adversarial pass and the outside voice before Step 11 has run (no `--adversarial-ran`). Each reviewer keeps its plan entry and is rendered by the same code as
+   `render`, once its inputs exist; the Red Team's findings file is the specialists'
    `merged.jsonl` lines byte for byte. A brief leaves the bin in indexed chunks of at
    most 65,536 characters (`chunk`), so no tool output line carries a whole brief and a
    host's line or output cap cannot cut one. Each reader's intent is recorded before its
@@ -1407,10 +1646,10 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
 - `lib/review-brief.ts`, `lib/review-ledger.ts`, `lib/review-pass.ts`, `lib/review-stages.ts`, `lib/review-stages-validate.ts`, `lib/capy-review-pass.js`, `bin/gstack-review-dispatch`: [verbatim dispatch](#verbatim-dispatch), decoupled exact-tree stage tracking, single-stage resume, and fail-closed receipt stage validation (`test/review-dispatch.test.ts`, `test/review-pass*.test.ts`, `test/review-decoupled-light-reliability.test.ts`).
 - `lib/ship-parts.ts`, `bin/gstack-ship-parts`: the section text each /gstack-ship phase uses, returned once per run inside the phase program before it; `next --resend` sends an unreceived batch again (`test/ship-parts.test.ts`).
 
-- `scripts/resolvers/review-army.ts`: the floor and `NO FINDINGS` in the Red Team's prompt (rendered into `ship/sections/review-army.md`), and the lead judgment's "On record" line that turns a [ruled class](#rulings-below-the-floor) into a note.
-- `ship/sections/change-check.md` Step 9: whether the change does lasting harm, the gate scan, the plan checks and the required checks, on every run. `ship/sections/review-army.md` (Red Team) and `ship/sections/adversarial.md` Step 11 (outside voice) load only for lasting harm.
+- `scripts/resolvers/review-army.ts`: the floor and `NO FINDINGS` in every specialist and Red Team prompt (rendered into `review/sections/review-army.md` and `ship/sections/review-army.md`), and the lead judgment's "On record" line that turns a [ruled class](#rulings-below-the-floor) into a note; in `/gstack-ship` every specialist and Red Team prompt it renders carries its diff base as a literal sha the parent writes in (`DIFF_BASE=<diff-base>`: the merge base on pass 1, `RANGE_BASE` from pass 2 on) beside its plan's `DIFF_CMD` excludes, because a reviewer is its own process and never sees the parent's shell variables; the fan-out batches above.
+- `ship/sections/review-army.md` Step 9: the plan's `REVIEW_DEPTH`, `GATE_SCAN` and `--depth-floor` on every run, the depth fields of the review-log row, passes, `RANGE_BASE`, classify, defer, render, the stop check before any edit, the Step 11 late-defer row, scratch files under `.gstack/tmp/`, the stop decisions; `ship/sections/adversarial.md` Step 11: the outside voice reads the same range and scopes queued fixes the same way.
 - `lib/review-exclude.ts`: the base policy's `review_exclude_paths` (matched set, kept reasons, the kept-file argument bound, the digest the receipt, carry and the queue compare) and the 2,000,000-byte reader ceiling (`test/review-exclude.test.ts`).
-- `lib/review-targeted-delta.ts`: whether what changed after an older targeted read is plain docs (`test/review-plan-targeted-delta.test.ts`).
+- `lib/review-targeted-delta.ts`: the [targeted-only read after the loop](#targeted-only-read-after-the-loop) (`test/review-plan-targeted-delta.test.ts`).
 - `lib/review-depth.ts`, `bin/gstack-review-plan`: the diff class, the depth (`depthFor`, `DEPTH_RULES`, `depthOfCommitInput`), each dispatch's `exclude` pathspecs and `DIFF_CMD`, the transition table, the numeric-claim scan and each role's effort tier (`test/review-depth.test.ts`, `test/review-plan-cli.test.ts`).
 - `lib/review-collect.ts`: `collectCommit` (git objects only, from any checkout) and `collectLive` (the working tree), per-path lines and the base commit's registry (`test/review-collect.test.ts`).
 - `lib/review-scope.ts`, `bin/gstack-review-scope`: `classify`, `defer`, `render`, `summary` (with `fix_checks`, `dispatches`, `est_input_tokens`, `unrecorded`, `ledgers_read`); refusals are `REVIEW_SCOPE_INPUT`, `REVIEW_SCOPE_RANGE` and `REVIEW_SCOPE_LEDGER` ([troubleshooting.md](../crew/docs/troubleshooting.md#review-scope-input)).

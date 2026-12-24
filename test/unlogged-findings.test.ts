@@ -232,22 +232,6 @@ test('two findings logged as notes under one fingerprint stay two, and a later r
   expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [{ findings: [logged('p1/red-team#1')] }, { findings: [logged('', { ...low, ledger_id: undefined })] }])).toEqual(['export.ts:4:data']);
 });
 
-test('an added reply collected by a relative path is read from any folder, and one that is gone or changed leaves its review unread', () => {
-  expect(run([{ pass: 'p1', added: critical('export.ts:4') }], [], dir => fs.rmSync(path.join(dir, 'p1', 'old.md')))).toEqual(['p1/audit/old/unread']);
-  const read = `REVIEWED_TREE: ${T1} ${REPO}\n`;
-  for (const [top, status, swap] of [[read, 0], ['', 1], [read, 0, `${read}REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`], [read, 0, '']] as Array<[string, number, string?]>) {
-    expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking=0\n' }], [], dir => {
-      const manifest = path.join(dir, 'p1', 'pass-manifest.json');
-      fs.rmSync(path.join(dir, 'p1', 'old.md'));
-      fs.writeFileSync(manifest, JSON.stringify({ version: 1, pass: 'p1', next: 'full', readers: [{ reader: 'audit/old', stage: 'first', title: 'old', prompt_file: 'x', state: 'created', tree: `${T1} ${REPO}` }] }));
-      fs.writeFileSync(path.join(dir, 'result.md'), top + critical('export.ts:4'));
-      const r = spawnSync(process.execPath, [path.resolve(import.meta.dir, '../bin/gstack-review-dispatch'), 'mark', '--manifest', manifest, '--reader', 'audit/old', '--state', 'collected', '--output', 'result.md'], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
-      expect(r.status, r.stderr).toBe(status);
-      if (swap !== undefined) fs.writeFileSync(path.join(dir, 'result.md'), swap);
-    })).toEqual([swap === undefined ? 'export.ts:4:p1/audit/old#1' : 'p1/audit/old/unread']);
-  }
-}, 60_000);
-
 test('two runs whose folders end in the same names keep their findings apart', () => {
   const at = ['one', 'two'].map(name => path.join(root, name, 'run', 'p1')), log = path.join(root, 'same-names.jsonl');
   const folders = at.map(out => ({ out, head: '', tree: T1 }));

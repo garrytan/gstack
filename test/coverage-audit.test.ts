@@ -189,7 +189,6 @@ const { extractSkillBody } = await import(path.join(root, 'test/helpers/skill-fi
 const bodies = new Map(), records = [], observations = [], collectorTiers = [], registrations = [];
 const suites = {
   'plan-eng-coverage-audit': 'Plan Eng Review Coverage Audit E2E',
-  'ship-coverage-audit': 'Test Coverage Audit E2E',
 };
 let mode = 'pass', calls = 0, latest, latestCwd, lateResolve;
 const collector = { addTest(entry) { records.push(entry); } };
@@ -199,8 +198,8 @@ mock.module(path.join(root, 'test/helpers/e2e-helpers.ts'), () => ({
   ROOT: root, browseBin: path.join(root, 'browse/dist/browse'), runId: 'coverage-free', evalsEnabled: true, recordE2E,
   createEvalCollector: tier => { collectorTiers.push(tier); return collector; }, finalizeEvalCollector: async () => {}, logCost: () => {},
   describeIfSelected: (name, ids, body) => {
-    // Import the real workflow file without registering its unrelated setup,
-    // browser, upgrade or Codex cases in this isolated proof.
+    // Import the real file without registering its unrelated setup,
+    // cases in this isolated proof.
     if (ids.some(id => Object.hasOwn(suites, id))) { expect(ids).toHaveLength(1); expect(name).toBe(suites[ids[0]]); body(); }
   },
   testIfSelected: (id, body, cap) => { registrations.push({ id, cap, concurrent: false }); bodies.set(id, body); },
@@ -214,10 +213,9 @@ mock.module(path.join(root, 'test/helpers/session-runner.ts'), () => ({ runSkill
   expect(opts.allowedTools).toEqual(['Bash','Read','Write','Edit','Glob','Grep']);
   expect(opts.signal).toBeInstanceOf(AbortSignal);
   expect(opts.prompt).not.toContain('Step 4.75'); expect(opts.prompt).not.toContain('Step 3.4'); expect(opts.prompt).not.toContain('coverage-read-evidence:');
-  if (opts.testName !== 'ship-coverage-audit') expect(opts.prompt).toContain("Read those two files only after the skill files above, and read them the way the skill's own read step says.");
-  if (opts.testName === 'plan-eng-coverage-audit') { expect(opts.prompt).toContain('plan-eng-review/sections/review-sections.md'); expect(opts.prompt).toContain('3. Test review'); }
-  else { expect(opts.testName).toBe('ship-coverage-audit'); expect(opts.prompt).toContain('Step 7'); expect(opts.prompt).toContain('ship/sections/test-coverage.md'); }
-  const skill = opts.testName === 'plan-eng-coverage-audit' ? 'plan-eng-review' : 'ship';
+  expect(opts.prompt).toContain("Read those two files only after the skill files above, and read them the way the skill's own read step says.");
+  expect(opts.testName).toBe('plan-eng-coverage-audit'); expect(opts.prompt).toContain('plan-eng-review/sections/review-sections.md'); expect(opts.prompt).toContain('3. Test review');
+  const skill = 'plan-eng-review';
   expect(fs.readFileSync(path.join(opts.workingDirectory, skill, 'SKILL.md'), 'utf8')).toBe(extractSkillBody(path.join(root, skill)));
   if (mode === 'runner') throw new Error('runner failure');
   const paths = ['src/billing.ts', 'test/billing.test.ts'].map(file => path.join(opts.workingDirectory, file));
@@ -239,18 +237,16 @@ mock.module(path.join(root, 'test/helpers/session-runner.ts'), () => ({ runSkill
   return latest;
 } }));
 await import(path.join(root, 'test/skill-e2e-coverage-audit.test.ts'));
-await import(path.join(root, 'test/skill-e2e-workflow.test.ts'));
 test('canonical collectors and original case registrations', () => {
-  expect(collectorTiers).toEqual(['e2e', 'e2e']);
-  expect([...bodies.keys()]).toEqual(['plan-eng-coverage-audit','ship-coverage-audit']);
+  expect(collectorTiers).toEqual(['e2e']);
+  expect([...bodies.keys()]).toEqual(['plan-eng-coverage-audit']);
   expect(registrations).toEqual([
     { id: 'plan-eng-coverage-audit', cap: 300000, concurrent: false },
-    { id: 'ship-coverage-audit', cap: 300000, concurrent: true },
   ]);
 });
 const nonces = new Set();
 // Each real fixture gets its own unchanged default test deadline. Combining all
-// 21 scenarios makes their bounded Git processes share a single 5s Windows cap.
+// scenarios makes their bounded Git processes share a single 5s Windows cap.
 for (const [id, body] of bodies) for (const kind of ['pass','diagram','missing','exit','runner','setup','deadline']) {
   test('actual caller boundaries: ' + id + ' / ' + kind, async () => {
     mode = kind; calls = 0; records.length = 0; latest = undefined; latestCwd = undefined;
@@ -281,7 +277,7 @@ for (const [id, body] of bodies) for (const kind of ['pass','diagram','missing',
   });
 }
 test('all caller scenarios completed', () => {
-  expect(observations).toHaveLength(14);
+  expect(observations).toHaveLength(7);
   fs.writeFileSync(${JSON.stringify(facts)}, JSON.stringify(observations));
 });
 `);
@@ -289,6 +285,6 @@ test('all caller scenarios completed', () => {
       env: { ...process.env, EVALS: '', GSTACK_EVAL_DIR: path.join(dir, 'evals') }, stdout: 'pipe', stderr: 'pipe' });
     const [exit, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect({ exit, stdout, stderr }).toMatchObject({ exit: 0 });
-    expect(JSON.parse(fs.readFileSync(facts, 'utf8'))).toHaveLength(14);
+    expect(JSON.parse(fs.readFileSync(facts, 'utf8'))).toHaveLength(7);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);

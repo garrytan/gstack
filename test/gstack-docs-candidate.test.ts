@@ -246,25 +246,6 @@ describe('gstack-docs-candidate', () => {
     expect(Object.keys(third.earlier[1].edited)).toEqual(['handbook/two.md']);
   });
 
-  test('/ship records post-child hashes with the helper, so Step 16 compares instead of retyping', () => {
-    // ci-37198445662 gate-census-2: ship-docsync-completion/-store parents spent 45-78 s of model time
-    // retyping hash maps, child output and records into several artifacts after the child returned.
-    const gate = fs.readFileSync(path.resolve(import.meta.dir, '..', 'ship/sections/documentation.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
-    expect(gate).toContain('post-child hashes (rerun the Prepare `snapshot` with only `--out <audit-id>-post.json` changed and `--pre <its Prepare snapshot>` added, plus, on a re-audit, `--carry <the earlier audit\'s -post.json>`, or `--carry-stopped <its Prepare snapshot>` when it stopped before its post snapshot (each flag once), so receipt write resets both audits\' files; Step 16 `compare`s it; never type hashes)');
-    expect(gate).toContain('Save records once; cite files by path, never copying their content.');
-    const { dir, root, record } = repo();
-    const args = ['--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'handbook'];
-    expect(run(dir, 'snapshot', '--out', record, ...args).status).toBe(0);
-    fs.appendFileSync(path.join(dir, 'handbook', 'guide.md'), 'child edit\n');
-    expect(JSON.parse(run(dir, 'compare', record).stdout).content_changed).toEqual(['handbook/guide.md']);
-    const post = path.join(root, 'a1-post.json');
-    expect(run(dir, 'snapshot', '--out', post, ...args).status).toBe(0);
-    expect(JSON.parse(run(dir, 'compare', post).stdout)).toEqual({ audit_id: 'a1', head_changed: false, index_changed: false, content_changed: [], newly_dirty: [] });
-    fs.appendFileSync(path.join(dir, 'app.ts'), '// later edit\n');
-    fs.writeFileSync(path.join(dir, 'late.md'), 'late\n');
-    expect(JSON.parse(run(dir, 'compare', post).stdout)).toMatchObject({ content_changed: ['app.ts'], newly_dirty: ['late.md'] });
-  });
-
   function cleanRepo(appLines = 'export const a = 1;\n') {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docs-candidate-clean-')));
     roots.push(root);

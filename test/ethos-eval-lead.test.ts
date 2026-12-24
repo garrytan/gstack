@@ -119,7 +119,7 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     }
   });
 
-  test('completion status and test failure triage replace automatic abandonment and casual skip wording', () => {
+  test('completion status replaces automatic abandonment and casual skip wording', () => {
     for (const [label, text] of [
       ['preamble-full claude', read('references/preamble-full.md')],
       ['preamble-full codex', readCodex('.agents/skills/gstack/references/preamble-full.md')],
@@ -130,52 +130,9 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
       expect(text, label).toContain('never override a user hold');
     }
 
-    for (const [label, text] of [
-      ['ship tests tmpl', read('ship/sections/tests.md.tmpl')],
-      ['ship tests claude', read('ship/sections/tests.md')],
-      ['ship tests codex', readCodex('.agents/skills/gstack-ship/sections/tests.md')],
-    ] as const) {
-      expect(text, label).not.toContain('rerun once; park if a second run still fails');
-      expect(text, label).not.toContain('fixed, TODOed, assigned, skipped,');
-      expect(text, label).toContain('TODOed, assigned, or explicitly waived in T3/T4, **STOP and park**');
-      expect(text, label).toContain('failing scenario or violation count fails to shrink, or the same root cause recurs after testing its premise');
-      expect(text, label).toContain('treat the failure as an engineering lead');
-      expect(text, label).toContain('explicit user hold');
-    }
-
-    for (const [label, text] of [
-      ['ship tests claude', read('ship/sections/tests.md')],
-      ['ship tests codex', readCodex('.agents/skills/gstack-ship/sections/tests.md')],
-    ] as const) {
-      expect(text, label).toContain('### Step T2: Handle in-branch failures');
-      expect(text, label).toContain('### Step T3: Handle pre-existing failures');
-      expect(text, label).not.toContain('**STOP.** These are your failures.');
-      expect(text, label).not.toContain('Skip — ship anyway');
-      expect(text, label).not.toContain('Skip — I know about this, ship anyway');
-      expect(text, label).not.toContain('finish` still requires green lanes or verified `--base-red');
-      expect(text, label).toContain('Separate whether this version can ship from whether the goal is worth pursuing');
-      expect(text, label).toContain('re-run focused checks and the full Step 5 lanes until green (staging and committing only the verified fix files when ready)');
-      expect(text, label).toContain('**STOP and park** before Step 6');
-      expect(text, label).toContain('failing test count fails to shrink, or the same root cause recurs after testing its premise');
-      expect(text, label).toContain('Explicitly waive this verified pre-existing failure');
-      expect(text, label).toContain('gstack-ship-release finish` requires green/FRESH lanes');
-      expect(text, label).toContain('gstack-base-red classify --pause');
-    }
   });
 
-  test('ship measure, build-check, codex, eval-plan, and policy docs remove conflicting failure-path prose', () => {
-    for (const [label, text] of [
-      ['ship measure tmpl', read('ship/sections/measure.md.tmpl')],
-      ['ship measure claude', read('ship/sections/measure.md')],
-      ['ship measure codex', readCodex('.agents/skills/gstack-ship/sections/measure.md')],
-    ] as const) {
-      const n = flat(text);
-      expect(n, label).toContain('missing or truncated evidence');
-      expect(n, label).toContain('false assumption');
-      expect(n, label).toContain('Preserve the original failure record');
-      expect(n, label).toContain('never override an explicit user hold');
-    }
-
+  test('build-check, codex, eval-plan, and policy docs remove conflicting failure-path prose', () => {
     for (const [label, text] of [
       ['build-check tmpl', read('build-check/SKILL.md.tmpl')],
       ['build-check claude', read('build-check/SKILL.md')],

@@ -44,8 +44,7 @@ Context: after the install check, read the gstack skill's lane-card.md (the chec
 3. Ship. CHANGELOG entry under [Unreleased]; GUARD_CHECKS, pregate and /gstack-ship at the final
    head; one unstamped READY block (captain/templates/READY.md) to me; the PR body carries
    gstack-approvals render --plan "<this brief's Plan line>". Never merge; stamp only on my slot call.
-   Run /gstack-ship yourself, in this thread: follow ship/DRIVER.md phase by phase and start its
-   reviewers as your own subagents; never start a subagent to run /gstack-ship (a red check during
+   Run /gstack-ship yourself, in this thread, and start its reviewers as your own subagents; never start a subagent to run /gstack-ship (a red check during
    /gstack-ship waits for it to finish). /gstack-ship owns the receipt and the PREGATE line. After the
    receipt, read the PR's checks and comments once, run gstack-ship-queue ready
    --pr <n> --pregate <pregate.json> --screen|--no-screen at the pin (its notes on origin),
