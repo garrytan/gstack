@@ -1021,6 +1021,28 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         fs.writeFileSync(there.body, body);
         expect(unreviewed(sent, there, ...undo).status, at).toBe(3);
       }
+
+      const alone = fixture(), last = pipeline(alone), folderOf = (at: string) => path.join(path.dirname(saved).replace(f.root, alone.root), at);
+      const status = () => { fs.writeFileSync(last.body, body); return unreviewed(alone, last, ...undo).status; };
+      const pair = alone.start(), at = { severity: 'CRITICAL', path: 'worker.ts', line: 1 };
+      fs.mkdirSync(folderOf(pair), { recursive: true });
+      fs.writeFileSync(path.join(folderOf(pair), 'findings.jsonl'), [{ ...at, summary: 'Deletes the rows' }, { ...at, summary: 'Anyone can call this' }].map(x => JSON.stringify(x) + '\n').join(''));
+      const before = fs.readFileSync(alone.log, 'utf8'), two = [serious, { ...serious, fingerprint: 'worker.ts:1:security' }].map(x => ({ ...x, action: 'fixed' }));
+      alone.ok('review-log', '--finish', pair, JSON.stringify({ ...empty, completed: true, status: 'clean', findings: two }));
+      expect(status()).toBe(0);
+      const answer = lines(alone.log).at(-1)!;
+      fs.writeFileSync(alone.log, before + JSON.stringify({ ...answer, findings: two.slice(1) }) + '\n');
+      expect(status()).toBe(3);
+      fs.writeFileSync(alone.log, before);
+      expect(status()).toBe(3);
+      fs.rmSync(folderOf(pair), { recursive: true });
+      expect(status()).toBe(0);
+      alone.repo.git('checkout', '-q', '--detach');
+      const detached = alone.start();
+      alone.repo.git('checkout', '-q', branch);
+      fs.mkdirSync(folderOf(detached), { recursive: true });
+      write(path.join(folderOf(detached), 'findings.jsonl'), serious);
+      expect(status()).toBe(3);
     }, 240_000);
 
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {

@@ -156,11 +156,14 @@ describe('prReviewHistory', () => {
     expect(receiptRuns(post(legacy)).map(r => r.run)).toEqual(['r1', 'r3']);
     expect(receiptRuns(post(post(legacy))).map(r => r.run)).toEqual(['r1', 'r3', 'r2']);
     expect(post(legacy).match(/```gstack-receipt-runs/g)).toHaveLength(1);
-    for (const live of [`${renderReceiptBlock(receipt(sha('a'), {}, { run: 'r1' }))}\n## Summary\nprose\n`, placeReceipt('## Summary\nprose\n', receipt(sha('a'), {}, { run: 'r1' }))]) {
+    const first = receipt(sha('a'), {}, { run: 'r1' }), onTop = `${renderReceiptBlock(first)}\n## Summary\nprose\n`;
+    const undone = receipt(sha('c'), {}, { run: 'r2', schema_version: 2, undo: 'revert' });
+    for (const live of [onTop, `Opening.\n\n${onTop}`, placeReceipt('## Summary\nprose\n', first)]) {
       const again = placeRunEntry(live, { head: sha('b'), run: 'r1', status: 'voided', review_loop: loop(found) });
-      for (const file of [notes, foldSections(again).replace(/```gstack-receipt-runs[\s\S]*?```\n/, '')]) {
+      expect(receiptRuns(again).some(isUnsettledRun)).toBe(true);
+      for (const file of [notes, onTop, foldSections(placeReceipt('## Summary\nprose\n', first)), `${renderReceiptBlock(undone)}\n## Summary\nprose\n`]) {
         const kept = foldSections(mergeBodySections(unfoldSections(foldSections(again)), unfoldSections(file)).body);
-        expect(receiptRuns(kept).some(isUnsettledRun)).toBe(true);
+        expect(receiptRuns(kept).filter(isUnsettledRun), `${live}\n===\n${file}`).toHaveLength(1);
       }
     }
     const quiet = placeRunEntry(old, { head: sha('d'), run: 'r4', status: 'started', review_loop: loop({ passes: 1, rounds: 1 }) });

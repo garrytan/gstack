@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
@@ -433,6 +433,14 @@ export function isCrossChannelReviewToken(token: string | undefined, env: NodeJS
   }
 }
 
+/** A used start moves here, so what its review saved can still be found when no row was written, or one was written elsewhere. */
+export const USED_STARTS = 'used';
+function retireStart(file: string): void {
+  const used = join(path.dirname(file), USED_STARTS);
+  mkdirSync(used, { recursive: true, mode: 0o700 });
+  renameSync(file, join(used, path.basename(file)));
+}
+
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
   if (rec.skill === 'review-start-abort' || rec.via === 'abort-start') {
     throw new Error('review-log: review-start-abort rows are written only by gstack-review-log --abort-start');
@@ -495,7 +503,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   }
 
   class CrossChannelTokenError extends Error {}
-  let start, begun = false;
+  let start;
   if (/^[0-9a-f-]{36}$/.test(token)) {
     const file = join(env.GSTACK_REVIEW_DIR!, '.review-starts', `${token}.json`);
     try {
@@ -505,7 +513,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
         parsed = JSON.parse(saved);
       } catch (parseErr: any) {
         if (!isLabSession(env)) {
-          try { unlinkSync(file); } catch { /* ignore */ }
+          try { retireStart(file); } catch { /* ignore */ }
         }
         throw parseErr;
       }
@@ -513,9 +521,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
         // Cross-channel start token: never bind, unlink, or append a polluted row across channels.
         throw new CrossChannelTokenError(`gstack-review-log: refusing cross-channel review start token ${token}`);
       } else {
-        // A start of another branch stays, so what that review saved is still found there.
-        if (parsed.branch === env.GSTACK_REVIEW_BRANCH) unlinkSync(file);
-        begun = true;
+        retireStart(file);
         if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
             parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
       }
@@ -547,7 +553,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // so Step 11.5 cannot bind it and it never becomes CURRENT; only a later full pass can.
   rec.review_binding = narrowed && (state === 'incomplete' || state === 'verified')
     ? { state: 'fix-range', fix_base: rec.fix_base, range_start_wtree: start.wtree, range_end_wtree: end, started_at: start.started_at, token, ...branchId }
-    : { state, start_wtree: start?.wtree, end_wtree: end, started_at: start?.started_at, ...(begun ? { token } : {}), ...branchId };
+    : { state, start_wtree: start?.wtree, end_wtree: end, started_at: start?.started_at, ...(/^[0-9a-f-]{36}$/.test(token) ? { token } : {}), ...branchId };
   const verified = rec.review_binding.state === 'verified';
   if (verified) rec.wtree = end;
   // A /review finish that consumed its own start also fingerprints the checkout as it stands now, so the Stop hook can

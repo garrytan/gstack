@@ -38,8 +38,9 @@ import { agentNotesLines, splitAgentNotes, withAgentNotes } from "./agent-notes"
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
 import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
 import { isManagedReceiptFooterLine, removeReceiptFooter } from "./pr-receipt-footer";
-import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, receiptRun, receiptSource, renderReceiptBlock, validateReceipt } from "./ship-receipt";
+import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, receiptRun, receiptRuns, receiptSource, renderReceiptBlock, validateReceipt } from "./ship-receipt";
 import { isNotReviewed, isUnsettledRun } from "./not-reviewed";
+import { placeRunEntry } from "./pr-review-history";
 import type { ShipReceipt } from "./headless-artifacts";
 import { canonicalRemote } from "./remote-identity";
 import { parseChangelog } from "./changelog-check";
@@ -311,6 +312,18 @@ function splitSections(body: string): Section[] {
  * there instead of landing beside it while the old one still binds.
  */
 export function mergeBodySections(current: string, incoming: string): { body: string; replaced: string[]; kept: string[]; added: string[]; dropped: string[] } {
+  const merged = mergeSections(current, incoming);
+  return { ...merged, body: keepUnanswered(current, merged.body) };
+}
+
+/** Puts back every run with an unanswered serious finding that the live body showed, that the merge lost and that no new receipt settles, wherever the receipt sits. */
+function keepUnanswered(current: string, merged: string): string {
+  const receipt = extractReceipt(merged).receipt, live = extractReceipt(current).receipt, shown = new Set(receiptRuns(merged).map(r => JSON.stringify(r)));
+  const was = receipt ? receiptRuns(placeReceipt(current, receipt)) : [...receiptRuns(current), ...(live && !isNotReviewed(live) ? [receiptRun(live)] : [])];
+  return was.filter(r => isUnsettledRun(r) && !shown.has(JSON.stringify(r))).reduce(placeRunEntry, merged);
+}
+
+function mergeSections(current: string, incoming: string): { body: string; replaced: string[]; kept: string[]; added: string[]; dropped: string[] } {
   const now = splitSections(current);
   const next = splitSections(incoming).filter(n => !(n.key.startsWith("text:") && n.text.trim() === ""));
   const lone = next.find(n => n.key === "receipt");
@@ -326,9 +339,6 @@ export function mergeBodySections(current: string, incoming: string): { body: st
 
 const RUNS_BLOCK_RE = new RegExp("^```" + RUNS_FENCE + "[ \\t]*\\r?\\n[\\s\\S]*?\\r?\\n```[ \\t]*(?:\\r?\\n|$)", "m");
 
-/** A receipt that opens a body without an Agent notes section, and the runs block after it. */
-const TOP_RECEIPT_RE = /^(\s*```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))(?:\s*```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))?/;
-
 /** Every runs block the history reader (lib/ship-receipt.ts receiptRuns) would recognize, not only one at a line start. */
 const READER_RUNS_RE = new RegExp(RUNS_RE.source, "g");
 
@@ -340,24 +350,20 @@ const READER_RUNS_RE = new RegExp(RUNS_RE.source, "g");
  * back, once, right after the posted receipt; with no live history there is none, and gstack-ship-receipt history
  * counts the posted receipt alone. Notes with no receipt (a body between a Step 9 stub and the receipt write) end with
  * the live body's runs block, inside the section the history reader reads. A receipt they replace joins it, and one that opened the body moves in with it.
- * The live receipt posted again is no new receipt, so it settles none of the entries. A receipt that opens a body with no
- * Agent notes section keeps a history that holds an unanswered finding right below it.
+ * The live receipt posted again is no new receipt, so it settles none of the entries.
  */
 function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSplit>): ReturnType<typeof mergeSplit> {
   const notesAt = (body: string) => splitAgentNotes(body).notes === null ? 0 : splitAgentNotes(body).readable.length;
-  const hasNotes = next.some(n => n.key === NOTES_KEY), top = hasNotes ? null : TOP_RECEIPT_RE.exec(m.body);
-  if (!hasNotes && !(top && next.some(n => n.key === "receipt"))) return m;
+  if (!next.some(n => n.key === NOTES_KEY)) return m;
   const at = notesAt(m.body), notes = m.body.slice(at).replace(READER_RUNS_RE, ""), own = m.body.slice(0, at) + notes;
-  const receipt = extractReceipt(top ? m.body : own).receipt, live = extractReceipt(current).receipt;
-  const read = receiptSource(current), section = current.slice(notesAt(current)), isNew = receipt && JSON.stringify(receipt) !== JSON.stringify(live);
-  const blocks: string[] = ((isNew ? receiptSource(placeReceipt(current, receipt)) : section.includes(read) ? section : `${read}\n${section}`).match(READER_RUNS_RE) ?? []).map(b => b.trim() + "\n");
+  const receipt = extractReceipt(own).receipt, live = extractReceipt(current).receipt;
+  const read = receiptSource(current), section = current.slice(notesAt(current));
+  const blocks: string[] = ((receipt ? receiptSource(placeReceipt(current, receipt)) : section.includes(read) ? section : `${read}\n${section}`).match(READER_RUNS_RE) ?? []).map(b => b.trim() + "\n");
   if (!receipt && live && !isNotReviewed(live)) {
     const line = JSON.stringify(receiptRun(live));
     blocks[0] = blocks[0]?.replace(/\r?\n```\n$/, () => `\n${line}\n\`\`\`\n`) ?? `\`\`\`${RUNS_FENCE}\n${line}\n\`\`\`\n`;
   }
   const runs = blocks.join("\n");
-  if (top && !blocks.some(b => b.split("\n").slice(1, -2).some(line => { try { return isUnsettledRun(JSON.parse(line)); } catch { return line.trim() !== ""; } }))) return m;
-  if (top) return { ...m, body: `${top[1]}${runs && `\n${runs}`}${m.body.slice(top[0].length)}` };
   if (!runs) return { ...m, body: own };
   const end = next.some(n => n.key === NOTES_KEY && extractReceipt(n.text).found) ? /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(notes) : null;
   if (end) return { ...m, body: m.body.slice(0, at) + notes.slice(0, end.index + end[0].length) + "\n" + runs + notes.slice(end.index + end[0].length) };

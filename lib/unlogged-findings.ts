@@ -11,7 +11,7 @@ import { isReadableShipRow, resolveRowFindingsIfDerived } from './branch-review-
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { canonicalRemote } from './remote-identity';
 import { checkReviewedTree, promptHash } from './review-brief-check';
-import { reviewFindingsDirForToken } from './review-evidence';
+import { reviewFindingsDirForToken, USED_STARTS } from './review-evidence';
 import { findingBlocks, findingId } from './review-finding-state';
 import { ledgerBlockers, type LedgerEvent, lineLocus, parseReply, rank, readLedger, saysNoFindings, stated, unchangedOutput, unreadReplies } from './review-ledger';
 import { parseVerdict } from './review-verdict';
@@ -115,35 +115,29 @@ function seriousIn(saved: unknown): Saved[] {
   const parsed = (text: string): unknown => { try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : undefined; } catch { return undefined; } };
   const whole = parsed(saved);
   if (whole) return seriousIn(whole);
-  const lines = saved.split('\n').filter(line => /^\s*(?:\{\s*"|\[\s*\{)|"severity"\s*:\s*"(?:critical|p0)"|"blocking"\s*:\s*true/i.test(line));
-  return [...blockersIn({ reader: 'saved', text: saved, answered: false, top: '' }).map(b => ({ locus: b.locus, text: b.reported })), ...lines.flatMap(line => { const row = parsed(line); return row ? seriousIn(row) : [{ locus: null, text: line }]; })];
+  const prose = saved.split('\n').filter(line => !parsed(line)).join('\n'), lines = saved.split('\n').filter(line => /^\s*(?:\{\s*"|\[\s*\{)|"severity"\s*:\s*"(?:critical|p0)"|"blocking"\s*:\s*true/i.test(line));
+  return [...blockersIn({ reader: 'saved', text: prose, answered: false, top: '' }).map(b => ({ locus: b.locus, text: b.reported })), ...lines.flatMap(line => { const row = parsed(line); return row ? seriousIn(row) : [{ locus: null, text: line }]; })];
 }
 
-/** The serious findings in the folder a review got when it began, which its log row or its start names, less those `listed` as serious in its row. A folder nobody can read counts as holding one. */
-export function savedSerious(stateRoot: string, token: string, listed: readonly Row[] = []): Saved[] {
-  const placeOf = (f: Row) => bare(`${f.path ?? f.file ?? ''}:${f.line ?? ''}`), names = (f: Row) => bare(String(f.fingerprint ?? ''));
-  const isIn = (s: Saved) => listed.some(l => {
-    const id = s.f && findingId(s.f), at = s.locus && bare(s.locus);
-    if (id && (s.f!.fingerprint || !at)) return id === findingId(l);
-    return at ? placeOf(l) === at || `${names(l)}:`.startsWith(`${at}:`) : !!s.text.trim() && s.text.trim() === String(l.summary ?? '').trim();
-  });
+/**
+ * Whether a review of this change saved a serious finding that its own log row does not list as serious, in the folder it got when it began.
+ * Every start counts, used or not, so it makes no difference whether a row was written, where, or whether readers were sent out. `isMine`
+ * takes the branch a start names, and `rows` are the logged reviews by their start. A finding in the row answers one saved finding: the one
+ * with its fingerprint, else one at its place or with its text. A folder nobody can read counts as holding one.
+ */
+export function hasUnlistedSerious(stateRoot: string, slug: string, isMine: (branch: string) => boolean, rows: ReadonlyMap<string, readonly Row[]>, env: Record<string, string | undefined>): boolean {
+  const starts = path.join(stateRoot, 'projects', slug, '.review-starts');
+  const placeOf = (f: Row) => bare(`${f.path ?? f.file ?? ''}:${f.line ?? ''}`), idOf = (f?: Row) => String(f?.fingerprint ?? f?.ledger_id ?? f?.id ?? '').trim(), textOf = (s: string) => s.replace(/\s+/g, ' ').trim();
   try {
-    const dir = reviewFindingsDirForToken(stateRoot, token), files = ifThere(() => fs.readdirSync(dir, { recursive: true }) as string[], []).map(n => path.join(dir, n));
-    return files.filter(isFile).flatMap(file => seriousIn(fs.readFileSync(file, 'utf8'))).filter(s => !isIn(s));
-  } catch { return [{ locus: null, text: '' }]; }
-}
-
-/** Whether a review of one of these branches that began and was never logged saved a serious finding, whichever checkout began it and whether or not it sent its readers out. */
-export function savedByUnlogged(stateRoot: string, slug: string, branches: readonly string[], env: Record<string, string | undefined>): boolean {
-  const dir = path.join(stateRoot, 'projects', slug, '.review-starts');
-  let mine: string[];
-  try {
-    mine = ifThere(() => fs.readdirSync(dir), []).filter(n => n.endsWith('.json')).filter(n => {
-      const start = asObject(ifThere(() => fs.readFileSync(path.join(dir, n), 'utf8'), ''));
-      return isAuthoritativeForChannel(start, env) && (!start.branch || branches.includes(start.branch));
-    }).map(n => n.replace(/(?:\.aborting)?\.json$/, ''));
+    return [starts, path.join(starts, USED_STARTS)].some(dir => ifThere(() => fs.readdirSync(dir), []).filter(n => n.endsWith('.json')).some(n => {
+      const start = asObject(ifThere(() => fs.readFileSync(path.join(dir, n), 'utf8'), '')), token = n.replace(/(?:\.aborting)?\.json$/, '');
+      if (!isAuthoritativeForChannel(start, env) || (start.branch && !isMine(String(start.branch)))) return false;
+      const folder = reviewFindingsDirForToken(stateRoot, token), files = ifThere(() => fs.readdirSync(folder, { recursive: true }) as string[], []).map(f => path.join(folder, f)).filter(isFile);
+      const saved = [...new Map(files.flatMap(file => seriousIn(fs.readFileSync(file, 'utf8'))).map(s => [`${idOf(s.f) || s.locus}\n${textOf(s.text)}`, s])).values()];
+      const left = [...(rows.get(token) ?? [])], take = (fits: (l: Row) => boolean) => { const at = left.findIndex(fits); return at >= 0 && left.splice(at, 1).length > 0; };
+      return saved.filter(s => !idOf(s.f) || !take(l => idOf(l) === idOf(s.f))).some(s => (idOf(s.f) && s.f!.fingerprint) || !take(l => (s.locus ? placeOf(l) === bare(s.locus) || `${bare(String(l.fingerprint ?? ''))}:`.startsWith(`${bare(s.locus)}:`) : !!textOf(s.text) && textOf(s.text) === textOf(String(l.summary ?? '')))));
+    }));
   } catch { return true; }
-  return mine.some(t => savedSerious(stateRoot, t).length > 0);
 }
 
 /** Findings `collect` took. One whose reader was sent other code than this review's, in a checkout that isn't this project's, is passed on without its text. */
