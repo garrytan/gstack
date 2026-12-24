@@ -3,7 +3,7 @@
  * checks read every commit the remote doesn't have: pregate's `secrets` (which `gstack-ship-release push` runs before every
  * push) and bin/gstack-redact-prepush. Real repositories on disk, because the behavior under test is git's own.
  */
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -22,6 +22,13 @@ const ZERO = '0'.repeat(40);
 const KEY = ['ghp', 'Zq8Lm2Xv7Nc4Rt9Wy1Kp6Hd3Fs5Gb0Jx8Ue2'].join('_');
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true }); });
+
+/** pushSecrets runs gstack-pregate with this process's environment, which writes its records under these. */
+const STATE = ['HOME', 'GSTACK_HOME', 'GSTACK_STATE_ROOT'] as const;
+const saved = STATE.map(k => process.env[k]);
+let state = '';
+beforeAll(() => { state = fs.mkdtempSync(path.join(os.tmpdir(), 'unpublished-state-')); for (const k of STATE) process.env[k] = state; });
+afterAll(() => { STATE.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; }); fs.rmSync(state, { recursive: true, force: true }); });
 
 type Files = Record<string, string | Buffer | null>;
 interface Outcome { refused: boolean; text: string }
