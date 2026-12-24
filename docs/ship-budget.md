@@ -1,8 +1,12 @@
 # /gstack-ship token budget and fresh-context handoffs
 
+**Today's `/gstack-ship` doesn't use this.** From version 2.0.0 it runs in one thread, starts at most two
+readers and keeps no ledger. When you set a token or money limit, it stops before the step that would
+pass it. This page describes the helper and the ledgers that runs of an older version left behind.
+
 `/gstack-ship --token-cap 25M` (or `GSTACK_SHIP_TOKEN_CAP=25M`) bounds what one /gstack-ship run spends, and
 long runs hand their heavy segments to fresh-context children. The helper is
-`bin/gstack-ship-budget`; the skill's procedure is `ship/sections/budget-handoff.md`.
+`bin/gstack-ship-budget`.
 There is **no default token cap** and **no wall-clock stop**. Without an explicit caller- or
 owner-supplied `--token-cap` (or `GSTACK_SHIP_TOKEN_CAP`), `gstack-ship-budget` meters usage,
 credits, calls, and elapsed `CLOCK:` observationally (`admission_cap=none`, exit 0) and never
@@ -25,10 +29,10 @@ room for the receipt steps, and the stop overhead (calibrated) keeps room to sto
 the run has measured a step, the tail reserve scales with its measured step cost (a `--reserve`
 you set stays as given); the stop overhead never scales.
 
-## Observe mode (ship/DRIVER.md)
+## Observe mode
 
 `start --mode observe` turns the ledger into a record. No step or dispatch is admitted, reserved or
-delegated, so a run spends no call on the meter: each program the driver runs ends with
+delegated, so a run spends no call on the meter: each program ends with
 
     gstack-ship-budget note --run <id> --step <last step> [--label <what ran>] --reading <tokens> --credits <credits> \
       [--dispatched-at <tokens before the readers> --dispatched-credits <credits before> --readers <n>]
@@ -38,8 +42,7 @@ and the `BUDGET:` line. `calls=` is the calls since the previous note, counted f
 (below), so `BUDGET_TIMELINE:` shows where a run's calls went. Only an explicit caller-supplied cap stops on spend: a note (or a check) whose `used + unknown` is past
 `--token-cap` prints the stop block and exits 3. Elapsed time is observational only ([Observational elapsed clock](#the-100-minute-stop)) and never stops a run. No review-log marker
 is written, so `gstack-review-log --start` takes no `--reservation`, and `close` audits no
-unreserved dispatch. `close` prints `BUDGET_TIMELINE:`, one entry per note. The admission mode
-below is what `ship/SKILL.md` runs; it is unchanged.
+unreserved dispatch. `close` prints `BUDGET_TIMELINE:`, one entry per note.
 
 A dotted `--step` such as `9.1` records under its parent step (`9`) with the sub-step as its label,
 unless `--label` is given.
@@ -54,7 +57,7 @@ note), is a keep-alive, and a gap over 300 s between calls outlives the prompt c
 
 A Capy /gstack-ship helper cannot read its own transcript, so it counts from the call log instead:
 `gstack-ship-budget calls --run <id>|--record <path> [--log <file>] [--since <iso>] [--until <iso>]`. On Capy (`GSTACK_CAPY=1`, set by the
-launch file) every gstack-ship-* bin and `gstack-review-dispatch` append one row to `<state root>/ship-calls.jsonl` when they exit (a bin another
+launch file) every gstack-ship-* bin appends one row to `<state root>/ship-calls.jsonl` when they exit (a bin another
 one spawned writes none), so counting adds no call. The window is the run's start to its close, and the
 line is `CALLS: source=log calls= phase= pass= section= other= keepalive_est= total_est= pass_overhead_s=
 gaps_over_300s= max_gap_s= first= last=`, or `CALLS: unavailable source=log reason=no rows in the run window log=<file>`
@@ -93,72 +96,9 @@ minutes rather than `NaN`. Each observe-mode `note` prints an observational line
 
     CLOCK: active_min=<m> wall_min=<w> parked_min=<p> source=<log|wall>
 
-No `stop.json` is written for elapsed time, and `gstack-ship-phase run --record` never stops on elapsed time.
+No `stop.json` is written for elapsed time.
 Legacy ledgers that recorded a time stop under an earlier release can still clear it with `gstack-ship-budget resume`,
-which prints `CLOCK: restarted at <iso> (observational elapsed clock restarted)`. Admission mode (`ship/SKILL.md`) has no clock.
-
-### The phase runner
-
-`gstack-ship-phase run --dir <run dir> --phase <n> [--record <rec>] [--wait-s 200] -- '<command>'...` runs one
-driver phase's commands in order, each in the background with its output in `<run dir>/phases/<n>/<k>.log`, and
-prints only result lines (`CODE: …` lines and `gstack-<bin>: …` refusals): `RAN: <k>/<N> exit=<c>` per command,
-then `PHASE: <n> done`. A command still running after `--wait-s` keeps running; the run prints `WAITING:` and
-`NEXT: rerun`, and the same command resumes the wait. A failed command prints `STOP:` (exit 3); after the fix, the
-same command starts at it, because the journal (`phases/<n>/journal.json`) keeps each finished command by the
-sha256 of its text. A command a restart killed runs again. Outside Phase 2 a changed list stops a replaced command that still runs, then reruns from its first changed command.
-
-#### Recovering Phase 2 before review
-
-The journal tracks work, not clearance. Keep the same run, checkout, ledger and
-invocation record. A stopped ledger still requires the [documented resume](#stop-and-resume);
-if already resumed, do not restart the clock or the budget. A stopped run does
-not reconcile commands until admitted.
-
-1. Check the open run ID, bound budget ledger, branch, original preflight,
-   exact command list, journal, logs and exit files. Require one proven owner
-   and no other writer. Preserve the failed pregate and logs before retrying.
-   On `WAITING` use the identical list. An exit of 3 is a failure, not a retry:
-   the first call that consumes it stops. If a replacement arrives first,
-   Phase 2 refuses to terminate the pending command and reports any completed
-   failure before replacing it. Retries keep failed entries in `failures` and
-   use distinct log paths. Never edit the journal or signal a recorded PID.
-2. `--tests-only` neither fetches nor integrates. If current-base integration
-   is mandatory, first confirm **no review has started**, no prior pass, no
-   active reader, a clean repaired head descended from the original, no
-   unfinished Git operation and no open carry route. Fetch the authorized
-   base and pin its exact commit. Recheck the PR, diff, scope, distribution,
-   `gstack-ship-policy show-effective --base <base>` and `check-history --plan merge`.
-   Stop on uncertainty, `stamp-at-merge`, prohibited integration, changed scope
-   or unmet requirements. Keep stricter history rules even under `squash-ok`.
-3. Where native repair is permitted, merge the fetched target into the feature
-   branch with `git merge --no-ff --no-edit <target-sha>`. Stop on conflict.
-   Confirm the actual parents are the repaired head and target, in that order,
-   the branch diff is unchanged and the tree is clean. Recheck policy and all
-   affected obligations, including distribution and test selection. A simulated
-   merge is not integration. Steps 1–3 remain historical; do not reopen full
-   preflight, reset review counts or assume a new approval.
-4. Keep the budget start unchanged. Replace the failed test command with
-   `gstack-ship-preflight --tests-only --base <base>` plus every required lane
-   and the applicable timeouts. Pin the command to the actual head and base
-   (for example, prepend checks of both full object IDs joined with `&&`).
-   Phase 2 stops instead of replaying Step 5 if its pregate binding is missing
-   or stale. Independently verify the exact fetched target, ancestry, HEAD,
-   tree and policy again after the run. Require `gstack-pregate verify`, every
-   registered check and remote obligation, and `gstack-evidence check` with
-   each expected `--label` and `--expect-cmd`. Inspect actual counts and pins:
-   a tree-only pass does not establish the required head or base.
-
-If tests require isolation, verify it for every test process and descendant
-before starting. Pregate runs **before** the explicit lanes. Wrapping `--lane`
-commands does not cover the selected runner or tests invoked by regeneration
-or guards. Isolating only the program loader does not isolate subsequent
-shells. Use an already isolated host covering all required processes or stop.
-Do not alter logging, nesting markers, policy or coverage to make a run fit.
-
-On Capy one call runs a whole phase: `gstack-ship-phase program` prints the checked-in program
-`lib/capy-ship-phase.js`, loaded like the review pass program. It reads this jam's counter into
-`$GSTACK_SHIP_READING` and `$GSTACK_SHIP_CREDITS` for the commands, runs `gstack-ship-phase run`, then either the
-review pass program (`input.pass`) or the closing `note` with a fresh reading, then the next phase's section parts.
+which prints `CLOCK: restarted at <iso> (observational elapsed clock restarted)`.
 
 **Waits priced by length.** A warm keep-alive at a conductor's average 231k-token context costs about $0.05 and a
 cold re-cache about $1.16, so they break even at about 80 minutes of waiting (estimated). Keep the 200 s keep-alive

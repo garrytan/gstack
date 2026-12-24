@@ -563,9 +563,9 @@ after its rerun binds RED and is never reused. Train runs take the same
 ### Ship measure
 
 **Measure-then-fix: diagnostic trials are not verdicts** (`scripts/ship-measure.ts`).
-When a paid case goes red during /gstack-ship, /gstack-ship measures that case alone before it
-reruns the full gate: classify the red line, measure, fix at the cause,
-re-measure, then run the gate once (`ship/sections/measure.md`). The repeated
+When a paid case goes red, measure that case alone before you
+rerun the full gate: classify the red line, measure, fix at the cause,
+re-measure, then run the gate once. The repeated
 runs are **diagnostic measurement, not verdict retries**, so they fit the
 no-retry rule above: they never change the recorded verdict of the run that
 failed, every trial and measurement file says `"label": "diagnostic"` and

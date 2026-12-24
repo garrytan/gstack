@@ -49,9 +49,7 @@
     "preamble:completion-status",
     "preamble:evidence",
     "preamble:ground-rules",
-    "skill:autoplan",
-    "section:ship/review-army",
-    "section:ship/adversarial"
+    "skill:autoplan"
   ],
   "loadouts": {
     "lean": {

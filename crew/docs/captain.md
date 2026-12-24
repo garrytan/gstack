@@ -252,8 +252,7 @@ cheap:
   A status read in between counts and does not restart the 30 minutes. A wait expected to run
   longer sleeps on its operations alone. For short lane waits this overrides "waits go on
   operations, never on polling wakes" ([unattended.md](../../docs/unattended.md#report-length)). The
-  controller never warm-waits, and a lane running /gstack-ship follows the waits in `ship/DRIVER.md`
-  ([the lane's /gstack-ship sequence](#the-lanes-gstack-ship-sequence-before-ready)).
+  controller never warm-waits.
 - **Batched reads.** Independent reads (files, greps, pull request and thread state) go in
   one parallel program, not one call each. Each call returns 4k characters or less; long
   output (logs, test output, diffs) goes to a file under `~/.capy/work`, and the lane reads
@@ -664,8 +663,8 @@ a push included. The sequence that works unattended on Capy (steps 3 to 8 run in
 10. After the slot call, the stamp commit keeps the pin's receipt; re-READY with the same
     receipt, no second /gstack-ship.
 
-The lane runs /gstack-ship itself, in its own thread: one call per `ship/DRIVER.md` phase, with every
-reviewer started as the lane's own subagent. It never hands /gstack-ship to a subagent. gstack's trial of
+The lane runs /gstack-ship itself, in its own thread, with both
+readers started as the lane's own subagents when the change needs them. It never hands /gstack-ship to a subagent. gstack's trial of
 /gstack-ship without one (GST-3003, 30 paired runs on fresh threads, review and fix phases only) found no
 clear difference in cost or catches; its verdict rested on one scoring ruling, and the owner chose to
 drop the extra layer (A1, 2026-11-22). Lanes that reach /gstack-ship with a large context were not measured.

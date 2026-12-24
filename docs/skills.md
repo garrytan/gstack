@@ -64,7 +64,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/qa-only`](#qa) | untested | **QA Reporter** | Explore the same surfaces and propose regression cases with evidence, without changing product code or tests. |
 | [`/scrape`](#browse) | untested | **Browser Data Extractor** | Pull structured data off a web page — tables, lists, prices — in your Aside browser with the page's real logged-in state. Same driver contract as `/browse`. On the fallback browser, a codified browser-skill answers a repeat intent in ~200ms. |
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
-| [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Sync main, run tests, explore changed behavior within a bound, audit coverage and docs before final verification, then push and open or update a PR. Bootstraps test frameworks when appropriate. |
+| [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Merge the base, run the tests, look twice at a change that can't be undone, scan for keys, then push and open or update the PR. |
 | [`/land-and-deploy`](#land-and-deploy) | untested | **Release Engineer** | Merge the PR, wait for CI and deploy, verify production health. One command from "approved" to "verified in production." |
 | [`/modernize`](#modernize) | untested | **Stale-PR Maintainer** | Bring an aging PR onto its current base and decide whether it should still exist: MODERNIZE, REWORK or CLOSE. Reads what moved under the PR for conflicts in meaning, proves the rebase with `git range-diff`, pushes with a lease pinned to the observed head, and never closes a PR on its own. |
 | [`/canary`](#canary) | untested | **SRE** | Post-deploy monitoring loop. Watches for console errors, performance regressions, and page failures in your Aside browser. |
@@ -684,7 +684,7 @@ Both start on their own when a revert won't undo the harm: data lost, private da
 
 The **red team** (the command calls it the cross-cutting review) is a subagent that looks for harm the tests would miss: exposed private data or a skipped permission check, lost or damaged data, a bypassed confirmation, unlimited spend, and anything sent or published that can't be taken back. The **outside voice** is a model from another family (Codex from Claude Code, Claude Code from Codex) reading the same diff; when it can't run, the review says so. A "full" or "deep" review doesn't start either one.
 
-`/gstack-ship` starts no reviewer for a change you can undo: tests, CI and its other checks decide. It runs both of these on the same kinds of change.
+`/gstack-ship` starts no reviewer for a change you can undo: tests and CI decide. It runs both of these on the same kinds of change.
 
 There is no checklist, specialist panel, edge-case audit or second native reader, and no `--army` or `--deep`. The benchmark notes for `/review --army` in the README and [context-bill.md](context-bill.md) describe the earlier version.
 
@@ -1159,7 +1159,7 @@ Claude: UBICLOUD_API_KEY: set; UBI_OWNER=lane7
 
 This is my **technical writer mode**.
 
-On every `/gstack-ship` run, including reruns and existing-PR updates, a ship-owned `/document-release` audit checks relevant authored docs against committed and selected uncommitted changes before the final commit, verification and publication. Clear factual corrections join the checked change; the ship parent owns versioning, Git and PR publication. A blocked or incomplete audit requires recovery or explicit acceptance of the named documentation risk before shipping, and never silently becomes current. You can still invoke `/document-release` standalone after a PR exists; that workflow retains its own approval, commit and PR-body steps.
+`/gstack-ship` corrects the docs your change makes wrong as part of the same commit. Run `/document-release` when you want the full pass over every project doc; it keeps its own approval, commit and PR-body steps.
 
 ```
 You:   /document-release
@@ -1637,61 +1637,15 @@ Set `auto_upgrade: true` in `~/.gstack/config.yaml` to skip the prompt entirely 
 
 ### Setup
 
-Install Greptile on your GitHub repo at [greptile.com](https://greptile.com) — it takes about 30 seconds. Once it's reviewing your PRs, gstack picks up its comments automatically. No additional configuration.
+Install Greptile on your GitHub repo at [greptile.com](https://greptile.com) — it takes about 30 seconds. `/gstack-ship` then reads its comments. No additional configuration.
 
 ### How it works
 
-The problem with any automated reviewer is triage. Greptile is good, but not every comment is a real issue. Some are false positives. Some flag things you already fixed three commits ago. Without a triage layer, the comments pile up and you start ignoring them — which defeats the purpose.
+The problem with any automated reviewer is triage. Greptile is good, but not every comment is a real issue. Some are false positives. Some flag things you already fixed three commits ago.
 
-gstack solves this. `/gstack-ship` reads your review bots' comments (Greptile, CodeRabbit, Macroscope, or any bot you name), classifies each one, and takes action:
+`/gstack-ship` reads the open pull request's reviews and comments before it pushes, bot comments included. A serious finding that is still open stops the ship until it is fixed with a test, or closed as [the page](../ship/SKILL.md) says. It writes no replies for you.
 
-- **Valid issues** get added to the critical findings and fixed before shipping
-- **Already-fixed issues** get an auto-reply acknowledging the catch
-- **False positives** get pushed back — you confirm, and a reply goes out explaining why it's wrong
-
-The result is a two-layer review: Greptile catches things asynchronously on the PR, then `/gstack-ship` triages those findings as part of the normal workflow, so every bot comment gets a decision.
-
-### Learning from history
-
-Every false positive you confirm gets saved to `~/.gstack/review-bot-history.md`, tagged with the bot that made it. Future runs auto-skip that bot's known FP patterns for your codebase. And `/retro` tracks each bot's batting average over time — so you can see whether the signal-to-noise ratio is improving.
-
-### Choosing your bots
-
-The bots are the two lists `gstack-pr-wait` uses: `gstack-config set pr_wait_gating_bots greptile,macroscope` (waited for, then triaged) and `gstack-config set pr_wait_advisory_bots coderabbit,copilot` (triaged, never waited for). Set both to `none` to turn bot triage off. Greptile's early review (`/gstack-ship` opening the PR early) runs only while `greptile` is in one of the lists.
-
-### Example
-
-```
-You:   /gstack-ship
-
-Claude: [syncs main, runs tests, pre-landing review...]
-
-        Greptile found 3 comments on this PR:
-
-        [VALID] app/services/payment_service.rb:47 — Race condition:
-        concurrent charges can double-debit. Recommend DB-level advisory
-        lock around the charge block.
-
-        [ALREADY FIXED] app/models/user.rb:12 — Missing null check
-        on email before downcase.
-        → Already fixed in commit abc1234. Auto-replying.
-
-        [FALSE POSITIVE] lib/auth.rb:88 — "Token comparison should
-        use constant-time comparison." We already use
-        ActiveSupport::SecurityUtils.secure_compare here.
-
-        Fixing the race condition in payment_service.rb...
-
-        The auth token comment is a false positive.
-        Options: A) Reply to Greptile explaining  B) Fix anyway  C) Ignore
-
-You:    A
-
-Claude: Replied to Greptile. All tests pass.
-        PR: github.com/you/app/pull/42
-```
-
-Three Greptile comments. One real fix. One auto-acknowledged. One false positive pushed back with a reply. Total extra time: about 30 seconds.
+`gstack-pr-wait` waits for the bots you name: `gstack-config set pr_wait_gating_bots greptile,macroscope` (waited for) and `gstack-config set pr_wait_advisory_bots coderabbit,copilot` (never waited for). `/retro` reports each bot's batting average from `~/.gstack/review-bot-history.md` where that history exists.
 
 ---
 

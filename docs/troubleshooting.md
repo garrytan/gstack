@@ -2851,8 +2851,7 @@ plan; the audit is `not run`.
 a delegating agent keeps the reviewer read-only, so it cannot edit the plan it
 judges). The review completed: it ends `DONE` with `PERSISTED: no`, records
 telemetry `success`, and returns the full report and decision ledger in its
-reply. Nothing was saved, so /gstack-ship's readiness dashboard has no Eng Review
-record and reports NOT CLEARED with "no saved Eng Review". A real failure (a
+reply. Nothing was saved, so gstack's review records hold no Eng Review. A real failure (a
 permitted save that failed, stale evidence) still ends `BLOCKED`.
 
 **What is kept.** The reply holds the complete report; its last line is the

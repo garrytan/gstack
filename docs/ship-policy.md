@@ -993,25 +993,8 @@ commit after a `--no-commit` base merge can no longer drop the stamp (#3527). Th
 only while the moved version is older than the base's at the build, so the
 restamp, not the receipt, is what keeps the base's key in place.
 
-**Size caps compose; nothing re-pins at the slot.** Ship's union-size cap is a
-ledger, `test/size-ledger/ship/`: `base.json` plus one `<branch>.json` per
-branch that changed ship's union bytes (`{ "bytes": <signed>, "why": "…" }`),
-and the parity suite requires ship's union bytes to equal the base plus every
-entry, exactly. A lane records its own change once, before /gstack-ship, with `bun
---no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/size-ledger.ts record ship --why
-"<what changed>"`. The entry is a property of the branch's own diff, so it
-stays right across base merges, and each prefix carries the entries of the
-slots in it, so T<k> passes with no re-pin and the stamp commit stays the four
-files (a cap re-pinned at the slot would be a fifth file on a tree the gate
-never ran). A clean merge adds byte deltas exactly; overlapping hunks are a
-train conflict anyway, and two branches making an identical edit (git keeps
-one copy, both entries count) fail closed with the same record command as the
-fix. A branch that grows ship beyond its entry, or shrinks it without a
-negative one, fails on its own tree and on every prefix that includes it.
-`scripts/size-ledger.ts check ship` prints the ledger; `fold ship
---measured-at <tree>` moves the entries into `base.json` in a tidy-up PR,
-never in a stamp commit. Other skills keep their `maxSizeRatio` caps in
-`test/helpers/carve-guards.ts`.
+**Size caps.** Every carved skill, `/gstack-ship` included, has fixed caps in
+`test/helpers/carve-guards.ts`; nothing re-pins them at the slot.
 
 **A stacked child whose parent merged earlier.** When the pin was stacked on a
 PR that squash-merged in an earlier slot or train, the base merge conflicts

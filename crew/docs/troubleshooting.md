@@ -4851,8 +4851,7 @@ result that drops an earlier blocked status or blocker for the audit (`the last
 JSON line drops the blocked result an earlier line gave for this audit`): it is
 never accepted, and its re-ask must stay blocked. Otherwise audit again
 with the printed `RETRY_NOTE:` text appended to its prompt,
-word for word; it quotes the exact keys
-([ship/sections/documentation.md](../../ship/sections/documentation.md)).
+word for word; it quotes the exact keys.
 
 <a id="docs-run-folder-missing"></a>
 ### `DOCS_RUN_FOLDER_MISSING`
@@ -4864,8 +4863,7 @@ created before the docs audit. It refused before reading the repository or
 writing anything, and no audit child was launched (GSKI-1 #13).
 
 **Fix.** Create the run folder, or correct the path, and rerun the same
-snapshot
-([ship/sections/documentation.md](../../ship/sections/documentation.md)).
+snapshot.
 
 ## Eval plans, lane ownership, evidence verification, the owner brief
 

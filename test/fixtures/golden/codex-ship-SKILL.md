@@ -125,7 +125,7 @@ Open with at most three plain lines: what changes for the person using it, and w
 
 Read the pull request back: its head must be `<sha>`.
 
-**Land it only if the person asked you to.** Run `gstack-land-check --pr <n> --sha <sha>`. It says yes only when the required checks passed on that commit, no serious finding is open and a change that can't be undone had its second look. On yes, merge that exact commit: `gh pr merge <n> --match-head-commit <sha>`, or the way the ship policy names. On no, fix the reason it gives. A failing test listed in the pull request also stops the landing, unless the person saw it and said to land. A new commit starts again at step 3.
+**Land it only if the person asked you to.** Run `gstack-land-check --pr <n> --sha <sha>`. It says yes only when the required checks passed on that commit, no serious finding is open and a change that can't be undone had its second look. On yes, merge that exact commit: `gh pr merge <n> --match-head-commit <sha>`, or the way the ship policy names. On no, fix the reason it gives. In a project without required checks, a failing test listed in the pull request also stops the landing, unless the person saw it and said to land. A new commit starts again at step 3.
 
 **`SESSION_KIND: unattended`:** stop before step 5's push. Hand the parent the branch, the commit, the test results, the harm line and the pull request text.
 

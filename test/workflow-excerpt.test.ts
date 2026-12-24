@@ -47,97 +47,12 @@ function expectOutsideReviewControlFlow(text: string, promptHeading: string): vo
 }
 
 describe('workflow judge excerpts', () => {
-  test('expands ship sections in execution order, not alphabetical order', () => {
-    const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
-    const headings = ['## Step 3:', '## Step 4:', '## Step 7:', '## Step 8:', '## Step 9:', '## Step 10:', '## Step 11:', '## Step 11.5:', '## Step 12:', '## Step 13:', '## Step 14:'];
-    const indices = headings.map(heading => text.indexOf(heading));
-    expect(indices.every(index => index >= 0)).toBe(true);
-    expect(indices).toEqual([...indices].sort((a, b) => a - b));
-  });
-
-  test('ship uses project-native commands and never jumps over mandatory gates', () => {
-    const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
-    expect(text).toContain('**Project-native path:**');
-    expect(text).not.toMatch(/skipping evals[^\n]*Step 9/);
-    const reviewAndTriage = text.slice(text.indexOf('## Step 9:'), text.indexOf('## Step 11:'));
-    expect(reviewAndTriage.match(/continue to Step 12/i)).toBeNull();
-    expect(text).not.toContain('Steps 4-6:');
-    expect(text).toContain('`baseVersion` as `BASE_VERSION`');
-    expect(text).not.toContain('GIT_SEQUENCE_EDITOR');
-    expect(text).not.toContain("--exec 'true'");
-    expect(text).not.toContain('-X ours');
-    expect(text).toContain('````text\nYou are running a ship-workflow');
-  });
-
-  test('ship review shortcuts retain dedup and fixes repeat the whole review cycle', () => {
-    const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
-    const flat = text.replace(/\s+/g, ' ');
-    expect(text).toContain('## Step 9.4: Fix-First and persistence');
-    const cycle = flat.slice(flat.indexOf('Red Team (9.1)'));
-    const order = ['(9.1)', '(9.2.1)', '(9.3)', '(9.4)'].map(step => cycle.indexOf(step));
-    expect(order.every(index => index >= 0)).toBe(true);
-    expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(flat).toContain('**Fixes applied with continuation authorized:** Insert Step 5, affected Steps 6–8 and all of Step 9 before the pending Step 10');
-    const audit = text.slice(text.indexOf('## Step 7:'), text.indexOf('## Step 8:'));
-    expect(audit).not.toContain('Scope Challenge');
-    expect(flat).toContain('VERIFY_RESULT stays fail');
-  });
-
-  test('ship excerpt preserves readable detours, audit fallback and final input decisions', () => {
-    const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules').replace(/\s+/g, ' ');
-    expect(text).toContain('`5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5`');
-    expect(text).toContain('must match, with `review_freshness` `CURRENT`');
-    expectMentions(text, [['does not', 'failed', 'checks']], 'text');
-    expectMentions(text, [['does not', 'coverage', 'bypass']], 'text');
-    expectMentions(text, [['only', 'completion', 'audit']], 'text');
-    expect(text).toContain('Step 8.1');
-    expect(text).toMatch(/then Step 9\./);
-    expect(text).not.toContain('Every listed change below is metadata:');
-    expect(text).not.toContain('No plan file found:** Skip entirely');
-  });
 
   test('a sliced section is not appended again with its generated header', () => {
     const text = readWorkflowExcerpt('plan-design-review/SKILL.md', '## Review Sections', ASK_QUESTIONS_HEADING);
     expect(text.match(/## Review Sections/g)).toHaveLength(1);
     expect(text).not.toMatch(ASK_QUESTIONS_HEADING);
     expect(text).not.toContain('AUTO-GENERATED');
-  });
-
-  test('ship publishes existing PRs only after shared body composition and scan', () => {
-    const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
-    const publish = text.slice(text.indexOf('## Step 19:'), text.indexOf('## Step 20:'));
-    const compose = publish.indexOf('PR_BODY_FILE=$(mktemp');
-    // gstack-post owns the scan of the exact bytes it sends (Oct 7 wave B4).
-    const scan = publish.indexOf('`gstack-post` scans the exact title');
-    const edit = publish.indexOf('gstack-post pr-body <pr-number> --body-file');
-    expect(compose).toBeGreaterThan(0);
-    expect(scan).toBeGreaterThan(0);
-    expect(edit).toBeGreaterThan(compose);
-    expect(publish.indexOf('Print the existing URL')).toBeGreaterThan(edit);
-    expect(text).not.toContain('Phase 8e.5');
-    expectMentions(text, [['never', 'create', 'commit']], 'text');
-    const review = text.slice(text.indexOf('## Step 9:'), text.indexOf('## Step 10:'));
-    const flat = review.replace(/\s+/g, ' ');
-    expect(flat).toContain('**No edits in this pass:**');
-    expectMentions(flat, [['only', 'continue', 'clears']], 'flat');
-    expect(flat).toMatch(/\*\*Dispatched reviewer output missing:\*\* stop\b/i);
-    expect(flat).toMatch(/\*\*Stop reached \(`NEXT: stop`\):\*\* stop\b[^.]*`converged:false`/i);
-    expectMentions(flat, [['do not', 'another', 'fixing']], 'flat');
-    expectMentions(flat, [['blocks', 'failed', 'could not run', 'continuation']], 'flat');
-  });
-
-  test('ship approval gates stay outside the subagent prompts', () => {
-    const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
-    for (const [step, next, gate] of [[7, 8, '**7. Coverage gate:**'], [8, 9, '### Gate Logic']] as const) {
-      const section = text.slice(text.indexOf(`## Step ${step}:`), text.indexOf(`## Step ${next}:`));
-      const prompt = section.match(/````text\n([\s\S]*?)\n````/)![1];
-      expect(prompt).not.toContain(gate);
-      expect(prompt).not.toContain('Use AskUserQuestion:');
-      expect(prompt).not.toContain('commit as');
-      expect(section.indexOf(gate)).toBeGreaterThan(section.indexOf('\n````\n'));
-    }
-    expect(text).toContain('"partial":N,"not_done":N');
-    expect(text).toContain('"intentionally dropped"');
   });
 
   test('expands a body before the end marker in the skeleton', () => {
@@ -323,14 +238,5 @@ console.log(JSON.stringify({calls, results}));
       const actual = new Function(...Object.keys(timings), `return ${formula}`)(...Object.values(timings));
       expect(actual).toBe(expected);
     }
-  });
-
-  test('ship commits logical chunks without rewriting existing checkpoint commits', () => {
-    const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
-    const commit = text.slice(text.indexOf('## Step 15:'), text.indexOf('## Step 16:'));
-    expect(commit).toMatch(/bisectable commits/i);
-    expect(commit).toContain('continue to Step 16');
-    expect(commit).not.toMatch(/rebase|reset|squash|fixup|WIP_TODO|gstack-context/);
-    expect(text).not.toContain('Step 15.0');
   });
 });

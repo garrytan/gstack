@@ -153,25 +153,6 @@ describe('QA caller authority in pure host renders', () => {
       expect(body).not.toContain('address the findings. Re-run the same shared structured invocation');
       expect(flat).toMatch(/never a pass, and nothing else replaces it/i);
     });
-
-    test(`${host.name}: orchestration skips only history matching without user skips`, () => {
-      const body = RESOLVERS.CROSS_REVIEW_DEDUP(context(host.name, 'ship'));
-      const flat = body.replace(/\s+/g, ' ');
-      expect(body.indexOf('2. **Read decisions.**')).toBeLessThan(body.indexOf('3. **Match evidence.**'));
-      expect(flat).toMatch(/only explicit `skipped` actions qualify, never `fixed`, `auto-fixed` or unanswered questions/i);
-      expect(body).not.toContain('skip this step silently');
-    });
-
-    test(`${host.name}: orchestration follows the generation allowance at both coverage gates`, () => {
-      const body = RESOLVERS.TEST_COVERAGE_GATE_SHIP(context(host.name, 'ship'));
-      expect(body).toContain("Generation follows Step 7's allowance");
-      expect(body.match(/If A and allowance remains:/g)).toHaveLength(2);
-      expect(body).toMatch(/once a pass added none, offer only B\/C or stop/i);
-      expect(body).toMatch(/once a pass added none, offer only B or stop/i);
-      expect(body).toMatch(/once a pass added or extended no test, omit A's generation pass and recommend stopping/i);
-      expect(body).toContain('Minimum = 60%, Target = 80%');
-      expect(body).not.toMatch(/2 × |both passes|slots remaining/);
-    });
   }
 
   test('report-only never starts a repair, a setup or another skill', () => {
