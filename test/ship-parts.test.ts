@@ -48,9 +48,9 @@ describe('the parts manifest', () => {
       fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
       fs.copyFileSync(path.join(ROOT, f), path.join(root, f));
     }
-    const ra = path.join(root, 'ship/sections/review-army.md');
-    fs.writeFileSync(ra, fs.readFileSync(ra, 'utf8').replace('### Step 9.3: Cross-review finding dedup', '### Step 9.3: Dedup'));
-    expect(() => resolveParts(root)).toThrow('PARTS_MANIFEST: heading "### Step 9.3: Cross-review finding dedup" not found in ship/sections/review-army.md');
+    const plan = path.join(root, 'ship/sections/plan-completion.md');
+    fs.writeFileSync(plan, fs.readFileSync(plan, 'utf8').replace('## Step 8.1: Plan Verification', '## Step 8.1: Plan'));
+    expect(() => resolveParts(root)).toThrow('PARTS_MANIFEST: heading "## Step 8.1: Plan Verification" not found in ship/sections/plan-completion.md');
   });
 });
 
@@ -102,10 +102,10 @@ describe('gstack-ship-parts next under loss and odd inputs (PR #3670 review)', (
   test('the PARTS: and NEXT: parts trailer counts against --room, and the run dir is shell-quoted', () => {
     const dir = path.join(tmp(), "run with 'spaces' and $(x)");
     const room = Buffer.byteLength(block(parts[0]!)) + 10;
-    const r = run(['next', '--run', dir, '--phase', '3', '--room', String(room)]);
+    const r = run(['next', '--run', dir, '--phase', '4', '--room', String(room)]);
     expect(r.status, r.stderr).toBe(0);
     expect(Buffer.byteLength(r.stdout)).toBeLessThanOrEqual(room);
-    const cmd = r.stdout.match(/^NEXT: parts \(run `(.+)` alone before Phase 3\)$/m)![1]!;
+    const cmd = r.stdout.match(/^NEXT: parts \(run `(.+)` alone before Phase 4\)$/m)![1]!;
     const echo = spawnSync('bash', ['-c', cmd.replace('gstack-ship-parts next', 'printf "%s\\n"')], { encoding: 'utf8', timeout: 30_000 });
     expect(echo.stdout.split('\n')).toContain(dir);
   });

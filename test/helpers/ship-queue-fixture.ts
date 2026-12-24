@@ -91,7 +91,9 @@ export function ghQueueShim(repo: FixtureRepo, data: { prs: Record<string, unkno
   fs.writeFileSync(path.join(dir, 'data.json'), JSON.stringify(data));
   const js = [
     "const d = require(process.argv[2]); const a = process.argv.slice(3);",
-    "if (a[0] === 'pr' && a[1] === 'view') { const p = d.prs[a[2]]; if (!p) { console.error('no pull request found'); process.exit(1); } console.log(JSON.stringify(p)); process.exit(0); }",
+    "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
+    "{const m=a[0]==='api'&&/issues\\/(\\d+)\\/comments/.exec(a[1]||'');if(m){console.log(JSON.stringify((d.comments||{})[m[1]]||[]));process.exit(0)}}",
+    "if (a[0] === 'pr' && a[1] === 'view') { const p = d.prs[a[2]]; if (!p) { console.error('no pull request found'); process.exit(1); } console.log(JSON.stringify({ state: 'OPEN', headRefName: 'feature', author: { login: 'dev' }, ...p })); process.exit(0); }",
     "if (a[0] === 'pr' && a[1] === 'list') { if (!d.list) { console.error('gh shim: no pr list'); process.exit(1); } console.log(JSON.stringify(d.list)); process.exit(0); }",
     "const paged = (c, key, page) => { if (c.pages) return c.pages[page - 1] || { total_count: c.pages.reduce((n, p) => n + p[key].length, 0), [key]: [] }; const total = c.total_count ?? c[key].length; return page === 1 ? { total_count: total, ...c } : { total_count: total, [key]: [] }; };",
     "const latestOnly = (c, url) => /[?&]filter=all(&|$)/.test(url) || !c || !Array.isArray(c.check_runs) || !c.check_runs.some(r => r.earlier_attempt) ? c : { check_runs: c.check_runs.filter(r => !r.earlier_attempt) };",

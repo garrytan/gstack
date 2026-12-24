@@ -3167,31 +3167,14 @@ and sends a new READY; land that pin.
 <a id="queue-gate-disposition"></a>
 ### `QUEUE_GATE_DISPOSITION`
 
-**Meaning.** The approval store holds an owner gate disposition that applies at the
-pin, and `land --pin` or `verify --pin` wasn't told to accept it. Or an
-`--accept-gate-disposition` id names no disposition the store applies there. Or the
-receipt's `gate_dispositions`, or the PR body's `Gate disposition:` lines, differ
-from the store (`ready` refuses those too). Nothing was merged. The
-`GATE_DISPOSITION:` lines above the refusal are what the store holds at the pin;
-the receipt and the body aren't trusted for this, because the lane writes them.
-Land also reads the signed non-security rows `ready` copied into the READY note at
-the pin, under the same checks. A receipt id the store lacks usually means this
-lander reads another `GSTACK_STATE_ROOT` or approvals mirror than the owner recorded
-into (security-class rows never go in the note), or that the row was removed after
-the receipt was written. A pin missing from the clone, a shallow
-clone that can't prove whether a row's head is in the pin's history, and any other
-git error while checking a head also refuse here. In a full clone, a row whose head
-commit is gone after a rewrite and gc just doesn't apply.
+**Meaning.** An older gstack refused a merge because an owner's gate disposition
+wasn't accepted by whoever merged, or the receipt or description didn't match the
+approval store. Merging no longer asks for either.
 
-**Fix.** Read each `GATE_DISPOSITION:` line: the fingerprint, gate id, head, who
-recorded it, the reason and the owner's words. If the owner did approve that gate
-change, rerun with `--accept-gate-disposition <approval id>` for each one. If not,
-don't accept it; the lane restores the gate. When the store can't be read, or holds
-none while the receipt lists some, point `GSTACK_APPROVALS_DIR` at the directory the
-owner recorded into. In a shallow clone, run `git fetch --unshallow` and rerun.
-When the receipt or the body is what differs, the lane reruns
-/gstack-ship and `ready` at the pin. See
-[gate dispositions](../../docs/ship-policy.md#gate-disposition-acceptance).
+**Fix.** Upgrade gstack and rerun. When the owner accepts a serious finding that is on
+the pull request, record it there with `gstack-land-check close <id> --pr <n>
+--accepted-by <owner> --words "<their exact words>"`. See
+[the land check](../../docs/ship-policy.md#land-check).
 
 <a id="queue-land-checks"></a>
 ### `QUEUE_LAND_CHECKS`
@@ -4364,10 +4347,9 @@ row reads `CURRENT`, so the repeat decision has no `--blocking-open` for it, Ste
 leaves it out of `--gate-open` and the PR is no draft on its account. finish prints
 `GATE_DISPOSITION: …`, and the PR body carries the `Gate disposition: …` line
 `gstack-approvals dispositions` prints. When the owner did not approve it, restore
-the gate. The lander then accepts each disposition by its approval id:
-`gstack-ship-queue land --pr <n> --pin <sha> --accept-gate-disposition <id>`, or
-`gstack-ship-queue verify` with the same flags before a merge that doesn't go
-through land. See [gate dispositions](../../docs/ship-policy.md#gate-dispositions).
+the gate. Merging doesn't read dispositions: a serious finding on the pull request is
+closed there with `gstack-land-check close`. See
+[gate dispositions](../../docs/ship-policy.md#gate-dispositions).
 
 <a id="fix-check-open"></a>
 ### `FIX_CHECK_OPEN`

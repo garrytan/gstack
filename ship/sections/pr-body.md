@@ -84,8 +84,7 @@ the end is for machines (docs/writing-prs.md): the body opens with at most three
 characters, with no heading above them: what changed for someone using the project, why (the README goal it
 serves, or the user-visible benefit), and anything the reader has to do. Everything else goes under a `## `
 heading, which gstack-post folds into a collapsed section on publish, each thing said once, with long logs
-and review output linked rather than pasted. Tracker codes, receipts, approval and Plan lines, review-loop
-and gate lines and every other machine-read line go only in the closing Agent notes section, never above it,
+linked rather than pasted. Tracker codes, approval and Plan lines, gate lines and every other machine-read line go only in the closing Agent notes section, never above it,
 and so do in-house words such as the ones docs/writing-prs.md lists.
 
 ```
@@ -121,21 +120,16 @@ ZERO-RUN lane never reaches this body unresolved.>
 `~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize <verified-receipt.json> --head HEAD`
 bound to the verified Step 5 receipt path and digest (never re-resolved from a mutable pointer).>
 
-## Pre-Landing Review
-<Step 9's worst harm, in one line, or "none". When it started no reviewer, add `NOT REVIEWED: can be undone` and how to undo it, never "passed" or "clean".>
-<findings from Step 9 code review in plain words, or "No issues found."; link long review output instead of pasting it.>
-<In the Agent notes section, never here: Step 9.4's `REVIEW_LOOP:` line, each `Ruled note: …` line `gstack-approvals rulings` prints, verbatim: a finding the owner ruled a disclosed note,
-with its ruler and reason; each `Gate disposition: …` line `gstack-approvals dispositions` prints, verbatim; finish's `MECHANICAL: x` as `Mechanical retake: x` and its `UID_SIDECAR: x (beside y)` as `Godot UID sidecar: x (beside y)`. `gstack-ship-receipt write --body` refuses a body missing one.>
+## Undoing this
+<One line of its own, from Step 9, in one of these two forms:
+"This can be undone by <how>." or "Can't be undone: <the harm, in one line>".
+With the second form the second look below follows; its findings stay in the PR's comments, never here.>
 <Gate edits: in the Agent notes section, Step 9's latest `Gate edits:` line verbatim — `none detected (...)`,
 `N listed, M read, K findings — J kept, R restored, O open`, `partial (...)` or
 `UNAVAILABLE — ...`; never `none detected` for partial or UNAVAILABLE. Under it, each
 kept finding's `gate`, path and `reason`, and each open finding's `gate` and path.
 Identity and reason only; no hunk text.>
-<A security finding (category security, auth, secret or red-team) never appears anywhere in the body by path, line or reason, and on the gate line above a security gate finding shows only its `gate`: use the redacted line gstack prints ("security finding, details recorded privately") and put the details in your private report (docs/ship-policy.md#security-findings-stay-private).>
-<Outside review: its verdict; `unverified` or `unavailable` is listed as missing coverage with its reason, never as passed.>
-
-<Step 9.4's saved `## Deferred findings` and `## Review notes` sections, verbatim, as their own
-sections here; omit each when empty. References only: never a closing keyword.>
+<A security finding never appears anywhere in the body by path, line or reason, and on the gate line above a security gate finding shows only its `gate` (docs/ship-policy.md#security-findings-stay-private).>
 
 ## Eval Results
 <If evals ran: suite names, pass/fail counts, cost dashboard summary. If skipped: "No prompt-related files changed — evals skipped.">
@@ -181,8 +175,7 @@ A blocked audit shipped under a user exception has no section file: state its
 blocked status, scope and exception here and drop the block's `DOCS_SECTION_FILE` guard
 and its `cat -- "$DOCS_SECTION_FILE" && echo &&` step. The exception is one line,
 word for word as Step 14.5 saved it in `.gstack/tmp/docs-audit.json`:
-`Documentation exception: accepted by <accepted_by> <date> via <via>: <reason>`;
-the receipt write below refuses (`DOCS_AUDIT_BLOCKED`) when the body lacks it.>
+`Documentation exception: accepted by <accepted_by> <date> via <via>: <reason>`.>
 <Always include the status and reviewed scope: updated, current, or blocked with the actual user's named risk exception. Never omit this section or reuse another invocation's audit.>
 
 ## Tests
@@ -192,8 +185,7 @@ the receipt write below refuses (`DOCS_AUDIT_BLOCKED`) when the body lacks it.>
 <details><summary>Agent notes</summary>
 
 <Machine-read lines, last: "🤖 Generated with Claude Code", `Refs <issue codes>`, the `## Approvals` output (Capy) with its Plan line,
-and the Pre-Landing Review section's `REVIEW_LOOP:`, `Gate edits:`, `Ruled note:`, `Gate disposition:`, `Review-loop exception:`
-and exception lines. `gstack-ship-receipt write` adds the receipt here; never type it.>
+and the `Gate edits:` line with its findings.>
 
 </details>
 ```
@@ -238,57 +230,6 @@ BODY_REST_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/
 rm "$BODY_TOP_FILE" "$BODY_REST_FILE"
 echo "PR_BODY_FILE: $PR_BODY_FILE"
 ```
-
-Handoff record first (identifiers survive truncation). Write Step 16 stage 4's
-per-lane counts (`{"<lane>":{"pass":N,"fail":N,"skip":N}}`) to
-`.gstack/tmp/ship-gate.json` with your file-write tool, then:
-
-```bash
-rm .gstack/tmp/review-loop.json 2>/dev/null || true
-NS=$(~/.claude/skills/gstack/bin/gstack-no-stop list | sed -n 's/^NO_STOP_FILE: //p'); [ -s "$NS" ] || NS=
-~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --run .gstack/tmp/<SESSION_ID> --out .gstack/tmp/review-loop.json &&
-~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/outside-voice.json ] && echo --outside-voice @.gstack/tmp/outside-voice.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
-```
-
-When Step 9 started no reviewer, skip the review-loop summary, and in `write` replace `--review-loop` and `--outside-voice` with `--not-reviewed '<how to undo it>'`.
-
-`--outside-voice` binds the record a clean `verify --outside-voice-out` saved (crew/docs/troubleshooting.md#outside-voice-record-withheld).
-
-If write refuses `RECEIPT_DOCS_AUDIT_READ` (Step 14.5 edited a doc the review read), run its one scoped reader without asking:
-it is not a review round and needs no ruling. Give one reader the packet it names, save the clean record it prints the
-shape of outside the worktree, and write again with `--docs-audit-read <record>`; a finding goes to the lane's Captain.
-A Step 5 red-base pause adds `--base-red <pause file>` (a conditional receipt the queue
-refuses, `QUEUE_RECEIPT_CONDITIONAL`). `--docs` reads the record Step 14.5 saved (`{status, scope[, exception]}`): the
-receipt carries it as `docs`, and a `blocked` status without the owner's exception,
-or a body missing the exception line, is `DOCS_AUDIT_BLOCKED` with nothing written.
-There is no review-loop exception (GST-3562 part 4). A blocker that stays open goes to the lane's Captain,
-whose ruling is a ruled note (below); never a prose line under `REVIEW_LOOP:`.
-A finding the owner rules a disclosed note instead of a fix is closed only by the owner's
-`gstack-approvals rule`, recorded outside this run, never by this run or a review-log field
-(docs/ship-policy.md#ruled-notes); the receipt lists each one as `ruled_notes`.
-When `gstack-review-dispatch verify` printed `REVIEW_EXCLUDE_RECORD: digest=<d>`, add `--review-exclude <d>`
-and the last Step 14.5 audit's `--docs-post <audit-id>-post.json` and `--docs-pre <its Prepare snapshot>`; a digest that no longer matches HEAD is
-`RECEIPT_INVALID field=review_exclude`: rerun the review, not the write, unless only the docs audit's
-files under `review_exclude_paths` changed it, which `--docs-post` binds (`REVIEW_EXCLUDE_DOCS_AUDIT:`).
-
-The summary reads this branch's review log for the invocation's passes (its
-`REVIEW_LOOP:` line is the one the Pre-Landing Review section carries). Here every
-finding reaches a row through Step 9.4 or Step 11's own row; a blocker still `open` there
-makes write refuse (`RECEIPT_BLOCKER_OPEN`). `--run` names the directory Step 9's passes wrote
-(ship/DRIVER.md: its run dir); only a plan with no `DISPATCH:` line passes `--no-ledger`. The `&&`
-matters: a summary that refuses (no pass matched `REVIEW_SINCE`) must not let `write`
-record a stale or empty loop file.
-
-Add `--receipt .gstack/tmp/tree-receipt.json` only when Step 16 wrote it (gate-ahead).
-New PR/MR: omit `--pr`, then rerun with the number after creation and repost the body.
-Its `SHIP_RECEIPT:` line opens the completion message. The posted receipt is what
-`gstack-ship-queue ready`, `train build` and `verify --train` require (`QUEUE_RECEIPT_MISSING`,
-`QUEUE_RECEIPT_STALE`, no flag around them), so /gstack-ship runs before every READY and after any
-push. `RECEIPT_INVALID` names the bad
-field: fix that input file and rerun; nothing was written. `ISSUE_LINKS_MISSING`: add
-the named line under `## Issues` and rerun. `PREGATE_STALE` means rerun
-`gstack-pregate` on the stamped tree; `PREGATE_REMOTE_UNCLEARED` needs
-`gstack-pregate clear` with the run URL. Both stop publication.
 
 In each block below, restore the literal `PR_BODY_FILE` path and substitute Step 18's
 title file name; `gstack-post` detects GitHub or GitLab from the remote and the repo's
@@ -351,6 +292,12 @@ Branch on the exit code of either block:
   also say the gate edits were not disclosed and leave the Step 16 open-items report
   in the invocation record; never report the disclosure as done.
 - Any other exit errors: it blocks publication until its cause is fixed.
+
+#### The second look (only for harm a revert won't undo)
+
+When the body says `Can't be undone:`, read `~/.claude/skills/gstack/review/second-look.md` now, with this PR's number and
+the pushed commit, and follow it. The merge refuses until that look is done and no serious finding is open. A fix it asks for
+is a change like any other: insert `5 → 9 → 11.5 → 15 → 16 → 17` and come back here. Otherwise skip this; no reviewer reads the change.
 
 **Output the PR/MR URL** — then proceed to Step 20.
 

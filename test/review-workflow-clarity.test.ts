@@ -104,13 +104,3 @@ test('ship review clarity: parent settlement gate precedes classification and ca
   expectMentions(gate, [['stop', 'incomplete', 'through']], 'gate');
   expectMentions(gate, [['blocks', 'continuation', 'dispatched']], 'gate');
 });
-
-// INV-1 consumers: an outside review that reports `unverified` or
-// `unavailable` is missing coverage in /ship's readiness note and its PR body,
-// never a pass.
-test('ship counts unverified or unavailable outside reviews as missing coverage', () => {
-  const read = (rel: string) => readFileSync(join(import.meta.dir, '..', rel), 'utf-8').replace(/\s+/g, ' ');
-  for (const rel of ['ship/SKILL.md', 'ship/sections/pr-body.md']) {
-    expect(read(rel)).toMatch(/`unverified` or `unavailable` is (listed as )?missing coverage[^.]*never (as )?(a )?pass/i);
-  }
-});

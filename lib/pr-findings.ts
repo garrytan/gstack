@@ -9,7 +9,7 @@ import type { Gh } from './ship-queue';
 
 export interface Finding { id: string; undo: boolean; file?: string; line?: number; text?: string; /** Stands for the findings a reply counts and doesn't list. */ uncounted?: true }
 export interface Look {
-  k: 'look'; by: string; attack?: true; commit: string; /** Only the change since this commit was read. */ since?: string;
+  k: 'look'; by: string; attack?: true; commit: string; /** Only the change since this commit was read. */ since?: string; /** Where the change left its base when it was read. */ base?: string;
   finished: boolean; /** How many serious findings the reply says it has. */ counted?: number;
   findings: Finding[]; closed: Array<{ id: string; why?: string }>; kept: string[];
 }
@@ -100,7 +100,7 @@ export function renderEntry(e: Entry, words: string): string {
 const isFinding = (f: any): boolean => !!f && /^F-[0-9a-f]{10}$/.test(f.id) && typeof f.undo === 'boolean' && (f.file === undefined || typeof f.file === 'string') && (f.line === undefined || Number.isInteger(f.line));
 function valid(e: any): e is Entry {
   if (!e || typeof e.by !== 'string' || !e.by) return false;
-  if (e.k === 'look') return SHA.test(e.commit) && (e.since === undefined || SHA.test(e.since)) && typeof e.finished === 'boolean' && Array.isArray(e.findings) && e.findings.every(isFinding) && Array.isArray(e.closed) && e.closed.every((c: any) => typeof c?.id === 'string') && Array.isArray(e.kept);
+  if (e.k === 'look') return SHA.test(e.commit) && (e.since === undefined || SHA.test(e.since)) && (e.base === undefined || SHA.test(e.base)) && typeof e.finished === 'boolean' && Array.isArray(e.findings) && e.findings.every(isFinding) && Array.isArray(e.closed) && e.closed.every((c: any) => typeof c?.id === 'string') && Array.isArray(e.kept);
   if (e.k === 'found') return SHA.test(e.commit) && Array.isArray(e.findings) && e.findings.every(isFinding);
   if (e.k === 'close') return !e.reader && typeof e.id === 'string' && SHA.test(e.commit) && (e.how === 'fixed' || e.how === 'answered');
   return (e.k === 'hold' || e.k === 'lift') && typeof e.id === 'string';

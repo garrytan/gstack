@@ -26,24 +26,22 @@ missing** with the command, error and repair. Never invent a substitute command.
 ### 2. Choose the change route
 
 `finish` runs `git diff <reviewed-tree> <current-tree>` (`--reviewed-tree`, saved before Step 12
-by `~/.claude/skills/gstack/bin/gstack-wtree`) and prints `ROUTE:`. No saved tree: pass `review_binding.end_wtree` from Step 11.5's bound Step 9 record;
-with none, insert `9 → 10 → 11 → 11.5`.
+by `~/.claude/skills/gstack/bin/gstack-wtree`) and prints `ROUTE:`. No saved tree: insert `9 → 10 → 11.5`.
 
 Its `STOP:` names the route:
 
 1. **Behavior, tests or build inputs changed:** Prompts/templates count as behavior.
    Insert `5–11.5 → 12–14 → 16` before the pending Step 17. It excludes Step 14.5 (a rebuild
    can change generated docs; compare before stage 3) and Step 15 (`finish` STOPs on an uncommitted
-   non-release file: commit it per Step 15, rerun). Its Step 9 plans with `gstack-review-plan --post-review`.
-   A STOP naming a scoped-review packet
-   instead takes one reader (no round) and `--context-reviewed` rerun; a blocker is this item.
+   non-release file: commit it per Step 15, rerun). Harm a revert won't undo gets its second look at Step 19, on the pushed commit.
+   A STOP naming a scoped-review packet is this item too.
 2. **Only authored docs or release metadata changed:** Keep Step 8's original child
    report and counts. Recheck affected plan items by their recorded verification and
    log current evidence. If a classification is no
    longer supported, run Step 8's audit and decision gates only, then return to
    Step 16 stage 1; else rerun with `--docs-rechecked`. Never edit the child's counts yourself.
 3. **No changes, or the docs-only checks still support the plan:** `finish` continues to
-   stage 3 without a new code review.
+   stage 3.
 
 ### 3. Resolve documentation freshness
 
@@ -77,7 +75,7 @@ checks; report any that are unavailable.
 
 **Reuse a check when its inputs match.** Same consumed files, fixtures, dependencies
 and parameters (for a model judge, the complete expanded request and rubric); unknown means
-rerun. Cite the original command, result, timestamp and log; never resample. Mandatory reviews still run.
+rerun. Cite the original command, result, timestamp and log; never resample.
 
 **Check each test lane's receipt as well.** `finish` checks every `--lane` as
 `--label <lane> --expect-cmd '<exact Step 5 command>'`, like this example:
@@ -205,7 +203,7 @@ failure STOPs here. If one exists and is not a draft:
    Report the open gate findings (`gate`, path) and the PR/MR; no push, no
    publication claim. A later human dispositions them.
 2. Otherwise AskUserQuestion once: A) Resolve the open items now — insert `9 → 10 →
-   11 → 11.5 → 12 → 13 → 14 → 14.5 → 15 → 16` before Step 17; B) Publish ready with
+   11.5 → 12 → 13 → 14 → 14.5 → 15 → 16` before Step 17; B) Publish ready with
    the `Gate edits: N open` banner. Record B in the invocation record as a
    human-authorised publication; Step 19 reads it. Never convert a ready PR to a draft.
 
@@ -300,9 +298,9 @@ The marker or enabled question_tuning suppresses it; remove the marker to re-ena
 The last line printed is the result line a parent greps (docs/unattended.md):
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-ship-receipt result --pr <pr-number>   # handoff: --body .gstack/tmp/ship-receipt.md
+echo "GSTACK_RESULT: skill=ship status=complete head=$(git rev-parse HEAD) run=-"
 ```
 
-It binds the receipt to HEAD, writes the run record, prints `GSTACK_RESULT: skill=ship
-status=complete head=<sha> run=<dir>`; `QUEUE_RECEIPT_STALE`: HEAD moved past the receipt (rewrite,
-repost, rerun). A STOP before Step 19 publishes ends with `GSTACK_RESULT: skill=ship status=refused run=-`.
+Print it only when HEAD is the PR's pushed head (`gh pr view <pr-number> --json headRefOid`), or in a handoff the
+commit you name; otherwise go back to Step 16. A Step 5 red-base pause ends `SHIP_PAUSED` and
+`GSTACK_RESULT: skill=ship status=incomplete run=-` instead. A STOP before Step 19 publishes ends with `GSTACK_RESULT: skill=ship status=refused run=-`.

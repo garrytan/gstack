@@ -287,6 +287,7 @@ export function wavePlan(ctx: QueueContext, o: { trigger: number; min: number; m
     if ('error' in info) { unreadable.push(`#${r.pr} (${info.error})`); continue; }
     if (info.state !== 'OPEN' || info.headRefOid !== r.head || info.isCrossRepository || info.headRefName.startsWith('wave/')) continue;
     const refused = landRefusal(ctx, r.pr, r.head);
+    if (refused?.code === 'QUEUE_PROOF_MISSING') { unreadable.push(`#${r.pr} (${refused.message})`); continue; }
     if (refused) { lines.push(`HELD: #${r.pr} (${refused.message}; left out until that is settled)`); continue; }
     const ci = ciAtHead(ctx, r.head);
     if (ci.line.startsWith('unknown')) { unreadable.push(`#${r.pr} (CI ${ci.line})`); continue; }

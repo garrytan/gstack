@@ -11,6 +11,7 @@ import { git } from '../crew/lib/ship-queue-gate';
 import { repoVisibility } from '../lib/approval-record';
 import { ghSpawnSync } from '../lib/gh-poll';
 import { isLabSession } from '../lib/lab-provenance';
+import { shareHoldsWithPr } from '../lib/owner-hold';
 import { closingProblem, Commits, landCheck, openFindings, placeOf, readPullRequest } from '../lib/land-check';
 import { ANSWER_FORMAT, CannotCheck, listFindings, namesSomeone, parsePlace, parseReply, readEntries, renderEntry, shortHash, type Close, type Entry, type Finding } from '../lib/pr-findings';
 import { scan } from '../lib/redact-engine';
@@ -69,6 +70,7 @@ function main(): number {
     const commit = need('--sha', 'the full commit hash').toLowerCase();
     if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) throw new Usage('--sha needs the full commit hash');
     git(repoRoot, ['fetch', '-q', 'origin', ctx.base]);
+    for (const line of shareHoldsWithPr(repoRoot, pr)) process.stderr.write(`gstack-land-check: ${line}\n`);
     const r = landCheck(ctx, pr, commit);
     say([`LAND_CHECK: ${r.ok ? 'yes' : 'no'} pr=${pr} commit=${commit}`, ...r.lines, ...(r.ok ? [] : [`reason: ${r.reason}`, ...(r.fix ? [`fix: ${r.fix}`] : [])])].join('\n'));
     return r.ok ? 0 : 1;
@@ -143,6 +145,7 @@ function main(): number {
     const look = parseReply(reply, by, at, { attack: args.includes('--attack'), since });
     const words = look.findings.map(f => f.text ?? '');
     look.findings = keep(look.findings);
+    look.base = commits.base(at);
     look.closed = look.closed.map(c => { const why = mayShow(c.why); return { id: c.id, ...(why ? { why } : {}) }; });
     post(look, `**Second look** by ${by}${look.attack ? ', looking for attacks,' : ''} at ${at.slice(0, 12)}${since ? ` (the change since ${since.slice(0, 12)})` : ''}: ${look.finished ? `${look.findings.length} serious finding(s)` : 'not finished'}`,
       [...look.findings.map(shown), ...look.closed.map(c => `- \`${c.id}\` closed`), ...look.kept.map(id => `- \`${id}\` still open`)]);

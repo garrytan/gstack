@@ -32,10 +32,9 @@ import type { PregateFile } from './headless-artifacts';
 import { mirrorGap, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_OUT_REL } from './pregate/index';
 import { exceptionConsumerProblem, flakyExceptionLines } from './pregate/flaky-exception';
 import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
-import type { ResultCodeName } from './result-codes';
 import { findEvalsDispatchSuites, partitionAdvisoryChecks, type AdvisoryCheck } from './ci-advisory';
-import { extractReceipt, readyTailLines } from './ship-receipt';
 import { openQuestions } from './land-check';
+import { shareHoldsWithPr } from './owner-hold';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
 import { finishPlanLine, readyPlan } from './plan-record';
 import {
@@ -327,6 +326,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     return fail({ code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue ready from an experimental lab session (would write shared remote READY receipts); roll back to stable gstack first' }, [], 'none');
   }
   const run = PREGATE_OUT_REL;
+  for (const line of shareHoldsWithPr(ctx.repoRoot, o.pr)) process.stderr.write(`gstack-ship-queue ready: ${line}\n`);
   const unfetched = refreshBase(ctx);
   if (unfetched) return fail(unfetched, [], run);
   const policy = loadBasePolicy(ctx);
@@ -402,6 +402,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   const gate = policy.policy.full_e2e ? gateEvidence(ctx, o.pr, head, attempt, o.gateExit, o.gateLog) : null;
   if (gate) lines.push(gate.line);
   if (!ci.green) return fail({ code: 'QUEUE_NOT_READY', message: `CI is not green at ${head.slice(0, 12)}: ${ci.line}` }, lines, run);
+  if (!pregateOk) return fail({ code: 'QUEUE_NOT_READY', message: `the pregate result is not a current pass: ${pregateLine}` }, lines, run);
   if (gate && !gate.ok) return fail({ code: 'QUEUE_GATE_MISSING', message: `full_e2e is set and no passing gate is bound to ${head.slice(0, 12)}: ${gate.line}` }, lines, run);
   if (!questions.ok) return fail({ code: 'QUEUE_NOT_READY', message: questions.reason ?? 'not ready to land', ...(questions.fix ? { fix: questions.fix } : {}) }, lines, run);
   if (waveHold) return fail(waveHold, lines, run);

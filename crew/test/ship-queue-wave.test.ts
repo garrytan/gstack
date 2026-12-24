@@ -371,7 +371,7 @@ describe('ready and train build read the wave', () => {
     readyPr(fx, '3', { 'lib/ship-c.ts': 'export const c = 3;\n' }, true);
     const unread = queue(fx, ['wave', 'plan']);
     expect([unread.status, unread.err]).toEqual([EXIT.fail, expect.stringContaining('(QUEUE_PROOF_MISSING')]);
-    expect(unread.err).toContain('#3 (merge onto main unreadable: (git merge-tree failed');
+    expect(unread.err).toContain("#3 (couldn't check: ");
   }, 180_000);
 
   test('wave plan links a rename with an edit of the old path that conflicts with it, not with an edit that merges cleanly, and prints a cluster over --max as WAVE_OVERSIZE with no build command (GST-770 follow-up)', () => {

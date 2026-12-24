@@ -93,14 +93,10 @@ Not every workflow writes this line or a run directory today:
   record), not a run directory.
 - **A refused launch.** Any skill whose install check refuses it at startup
   prints `GSTACK_RESULT: skill=<name> status=refused run=-` and stops.
-- **`/gstack-ship`** ends with `gstack-ship-receipt result --pr <n>` (or `--body
-  .gstack/tmp/ship-receipt.md` after the handoff section), which binds the
-  receipt to the branch head, writes the run record and prints
-  `GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>`. That line and that
-  record are the machine-readable READY evidence; [What /gstack-ship leaves for a
-  parent](#ship-evidence) below is the whole contract (the refused and
-  incomplete lines, the one publication an unattended run may make, the
-  `review_loop` counters, the outside voice on Capy and the `CARRY:` lines).
+- **`/gstack-ship`** ends with
+  `GSTACK_RESULT: skill=ship status=complete head=<sha> run=-`. It writes no
+  run record: what a parent checks is on the pull request, and `gstack-land-check`
+  reads it ([What /gstack-ship leaves for a parent](#ship-evidence)).
 - **Every other workflow skill** (`/review`,
   `/spec`, `/land-and-deploy` and the rest) gets the session rules above (no
   prompts, approvals stay pending, nothing published), but has no step that
@@ -123,14 +119,7 @@ Not every workflow writes this line or a run directory today:
   `ERROR`). `/canary`'s report in `.gstack/canary-reports/<date>-canary.json`
   is written by the session itself, so read it for detail (its `status` is
   `HEALTHY`, `DEGRADED` or `BROKEN`, with the alerts behind it) rather than
-  as an independent check. For a `/gstack-ship` run from before the result
-  line, read the receipt instead: when the run did not push (an unattended run
-  must not), read the receipt file in the child's checkout with
-  `gstack-ship-receipt read --body .gstack/tmp/ship-receipt.md --json`;
-  use `gstack-ship-receipt read --pr <n> --json` only once a PR exists. In both
-  cases compare the receipt's `head` to the branch SHA (`git rev-parse HEAD` in
-  the child's checkout): `read` does not check that the receipt is current, so
-  an older PR's receipt reads as valid; `result` does.
+  as an independent check.
 
 Every workflow command shares one exit table: `0` ok, `1` fail, `2` usage,
 `3` refused or needs a flag. Error lines end with a result code in parentheses,
@@ -142,59 +131,44 @@ a `fix:` clause. Grep the code, not the prose.
 ## What /gstack-ship leaves for a parent
 
 One section for everything a parent (a Captain, a crew thread, a merge queue)
-reads after an unattended `/gstack-ship`: the READY evidence, the review loop's
-counters, the outside voice's record, and the carry across a base merge.
+reads after an unattended `/gstack-ship`: whether the pull request can merge, the
+push line, and what a stopped run leaves.
 
-### The READY evidence: `gstack-ship-receipt result`
+### Whether the pull request can merge: `gstack-land-check`
 
-`/gstack-ship` Step 22 runs `gstack-ship-receipt result --pr <n>` (or `--body
-.gstack/tmp/ship-receipt.md` after the handoff section). It binds the receipt
-in the PR body (or the handoff file) to HEAD, writes
-`<state root>/ship/runs/<utc>-<head12>/` and prints the terminal line:
+`/gstack-ship` Step 22 prints
 
 ```
-GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>
+GSTACK_RESULT: skill=ship status=complete head=<sha> run=-
 ```
 
-The run directory holds `ship-receipt.md` (the block, copied) and
-`ship-run.json` with `head`, `pr`, `base`, `version` (`"none"` for a
-repository with no version source, [ship-policy.md](ship-policy.md#ship-receipt)),
-`queue_mode`, `session_kind`, `receipt` (the copied block's path) and
-`receipt_source`. It is a /gstack-ship record, not the `run` v1 manifest below, so
-read it directly; `gstack-artifact validate` does not apply. A parent's merge
-check is then mechanical: take `run=` from the last result line, read
-`ship-run.json`, compare its `head` to the PR head, and quote the
-`SHIP_RECEIPT: pr=<n> head=<head12> …` line in the READY block.
-`gstack-ship-queue ready`, `train build` and `verify --train` make the same
-comparison from the PR body ([ship-policy.md](ship-policy.md#ship-before-ready)).
+Compare that `head` to the pull request's head, then ask the check, which reads
+everything from GitHub and the repository and nothing from the child's machine
+([ship-policy.md](ship-policy.md#land-check)):
 
-The other endings, each greppable: when gh cannot read the PR,
-`GSTACK_RESULT: skill=ship status=incomplete run=-` (exit 1); a receipt that is
-missing or names another head, `GSTACK_RESULT: skill=ship status=refused run=-`
-with `QUEUE_RECEIPT_MISSING` or `QUEUE_RECEIPT_STALE` on stderr (exit 3), the
-line a run that stops before publication prints itself; `result --pr <n>`
-refuses `QUEUE_RECEIPT_STALE` when HEAD is not the PR's pushed head; and a
-receipt with a `base_red` block (Step 5 paused on a red base) prints
-`SHIP_PAUSED: base-red …` on stderr, writes the run record and ends
-`GSTACK_RESULT: skill=ship status=incomplete run=<dir>` (exit 1): the lane is
-waiting on the base, not failed ([base_red](ship-policy.md#base-red)).
+```
+gstack-land-check --pr <n> --sha <head>
+```
 
-The one publication the unattended rules allow: when an open PR for the branch
-exists and HEAD is its pushed head, Step 18 takes the pr-body section's
-existing-PR path and posts the body (receipt in its Agent notes section) and title through
+A run that stops earlier prints `status=incomplete` or `status=refused` with
+`run=-`. Step 5 paused on a red base prints `SHIP_PAUSED: base-red …` and ends
+`status=incomplete`: the lane is waiting on the base, not failed
+([base_red](ship-policy.md#base-red)).
+
+The one publication the unattended rules allow: when an open pull request for the
+branch exists and HEAD is its pushed head, Step 19 posts the body and title through
 `gstack-post`. It never runs `pr-create`, never pushes a commit and never runs
-`gh pr ready`; a branch with no open PR, or whose PR head is not HEAD, takes
+`gh pr ready`; a branch with no open pull request, or whose head is not HEAD, takes
 the handoff section. When the run committed anything (a CHANGELOG entry,
-generated tests), the parent pushes those commits itself, then reruns the
-receipt write, the body post and `result` at the pushed head: a receipt for an
-unpushed head is `QUEUE_RECEIPT_STALE` to the queue. On Capy, sourcing
+generated tests), the parent pushes those commits itself. On Capy, sourcing
 `GSTACK_LAUNCH_FILE` exports `GSTACK_SESSION_KIND=unattended` only inside that
 shell, so unattended `/gstack-ship` commands stay fail-closed on `push`,
-`pr-create` and `greptile-early` while existing-PR `pr-body`/`pr-title` and
-`carry` still emit `HOST_PUBLISH:`; the parent performs its Step 2 or post-18-H
-push and PR-create handoff in a fresh shell (where `GSTACK_SESSION_KIND` is
-unset) or with `env -u GSTACK_SESSION_KIND` while keeping `PATH`,
-`GSTACK_STATE_ROOT` and `GSTACK_CAPY=1`.
+`pr-create` and `greptile-early`; the parent pushes and opens the pull request in a
+fresh shell (where `GSTACK_SESSION_KIND` is unset) or with
+`env -u GSTACK_SESSION_KIND` while keeping `PATH`, `GSTACK_STATE_ROOT` and
+`GSTACK_CAPY=1`. The second look, for a change that can't be undone, starts once
+the pull request is open, so in that handoff the parent runs it
+([review/second-look.md](../review/second-look.md)).
 
 <a id="push-line"></a>
 ### The push line: `PUSH:`
@@ -223,25 +197,6 @@ stdout (stderr for a usage error), and the exit status keeps its meaning: 0
 for `pushed` and `already_pushed`, 3 for a stop, 2 for a usage error. Match
 `^PUSH: (pushed|already_pushed) ` for "this run's branch is on the remote".
 
-### The review loop's counters
-
-The receipt's `review_loop` object, written from `gstack-review-scope summary
---since <REVIEW_SINCE>`, is the loop's machine-readable outcome: `passes`
-(how many full Step 9 passes this ship ran; there is no limit),
-`blocking_found` (every blocker the readers found, rows and dispatch ledgers
-both, [review-policy.md](review-policy.md#what-the-receipt-records)), `deferred`
-(blocking findings in unchanged code, kept on the PR and never filed as
-issues, Step 11's late defers included), `noted`, `fixed` and `scope`. The
-summary line a parent reads prints it as `passes=<n> blocking_found=<k>
-deferred=<m>`; the PR body lists the deferred findings under `## Deferred
-findings` and the below-floor items under `## Review notes`. A pass that finds
-nothing is `NO FINDINGS` from every reviewer and a pass with no edits, which
-is the loop's exit, never a failed review ([review-policy.md](review-policy.md)).
-Three counters appear only when the run recorded them: `fix_checks` (fix-check
-rows from before GST-3562, never passes), `dispatches` (reviewer dispatches by role) and
-`est_input_tokens` (prompt plus diff bytes the dispatches read, / 4, a relative
-estimate and never a bill).
-
 ### Report length
 
 A parent reads many lanes, so length is a cost it pays per lane. A completion report holds at
@@ -254,87 +209,14 @@ never on polling wakes.
 A parent bounds a /gstack-ship run with `--token-cap <n>` (or `GSTACK_SHIP_TOKEN_CAP`).
 It is an admission cap: /gstack-ship meters usage, reserves every step and dispatch
 batch before it starts, and stops `status=incomplete` with a `RECOVER:` line
-instead of starting work that would cross the cap. Long runs hand Steps 9–11.5
-and 12–22 to fresh-context children. There is no default token cap or agent-imposed dollar/token ceiling; pass `--token-cap <n>`
+instead of starting work that would cross the cap. Long runs hand Steps 9 and 12–22
+to fresh-context children. There is no default token cap or agent-imposed dollar/token ceiling; pass `--token-cap <n>`
 only when an owner or caller explicitly configures a run cap. On an explicit cap stop,
 audit existing receipts, prior findings (including triaged notes), CI, and remaining work
 first; under a crew, explicit non-owner cap adjustments belong to the Captain through the
 supported `resume --approved-by --words` command—never an owner picker—while explicit
 owner-set caps, external spend, and other owner-only holds remain with the owner. The flow, the BUDGET line and the
 result codes are in [ship-budget.md](ship-budget.md).
-
-### The outside voice on Capy
-
-Step 11's outside adversarial review prefers the Codex CLI. On a Capy machine
-the Codex CLI is normally absent (selecting a model in Capy installs and
-authenticates no CLI), and the accepted outside voice is then a subagent
-running a different model family from the parent: a full outside voice, not
-degraded coverage, as long as the model that reviewed is recorded. Its
-review-log row is the same row every Step 11 pass writes
-(`ship/sections/adversarial.md`): `skill: "adversarial-review"`,
-`phase: "adversarial"`, `source` naming the runner that actually reviewed
-(the outside provider that reviewed, with the model recorded, for the
-cross-family subagent; `codex` for completed Codex CLI output, as
-`ship/sections/adversarial.md` prescribes),
-`outside_provider` (on Capy, `host-subagent`, with `outside_model`, both copied
-from the pass program's `OUTSIDE_RECORD:` line; elsewhere the provider the
-generated prose names), `outside_status` (`completed` for a finished outside pass;
-`unavailable` when neither the CLI nor a subagent completed, the cause on the
-`gstack-outside-voice run:` stderr line and in `<out>.meta.json` rather than
-in the row; `disabled` under
-`codex_reviews: disabled`), `status`
-(`clean`, `issues_found` or `unavailable`), `completed`, `converged`, and the
-subagent's model recorded with the pass (`gstack-outside-voice run --runner
-host-subagent --result <file> --model <id> --prompt <file> --out <file>` binds
-it; the row's text names it where the host reports it). The native in-host adversarial
-subagent writes its own row with `source: "in-host"`; native completion never
-credits outside coverage. A parent reads the rows with
-`gstack-review-read` and treats `outside_status: unavailable` as missing
-coverage, not as a clean outside review.
-
-The pass program (`lib/capy-review-pass.js`) picks the outside voice's model
-when `input.models['outside-voice']` is empty and the lane model is
-`anthropic/`: `openai/gpt-6.2-sol` at medium reasoning, the current Sol since
-R116 (the no-loss rounds ran on `openai/gpt-6.1-sol` at medium, which a lane can
-still name explicitly). Any other lane must name a model. An outside voice from the same
-provider as the lane model or the native voice stops the pass (`STOP:`) before
-either voice is created, including on a rerun, and each outside voice prints an
-`OUTSIDE_VOICE:` line saying whether it is the default configuration. An
-outside voice still running with no output after `input.stuckMs` (20 minutes by
-default) is stopped, and one that stops or fails without leaving findings, or
-finishes empty, is collected as unavailable coverage (`COLLECT_UNAVAILABLE:`)
-instead of stopping the pass, so Step 11 goes on to judge the native voice. A
-stopped or failed outside voice whose reply holds findings is collected like any
-finished one, so its findings are kept; one whose reply holds none is unavailable. That outside voice then gets its own
-row (`source: "host-subagent"`, `status: "unavailable"`, `completed` and
-`converged` false, written without `--finish` before the native row), so a
-missing voice never reads as converged or as an unavailable Codex CLI.
-
-### The carry across a base merge or a test-only fix
-
-When the parent merges the base in or fixes a test after the receipt was
-written, it pushes that commit from its own non-unattended shell with `gstack-ship-release push --branch <branch-name> --early`
-(carry refuses an unpushed HEAD, `--dry-run` included), then runs
-`gstack-ship-receipt carry --pr <n> --base <base> --dry-run` instead of another
-/gstack-ship; on `CARRY: would carry` it commits and pushes any fix the same way, waits with
-`gstack-ci-carry wait --base <base>` (`CI_CARRY: none` is not a stop), runs `gstack-pregate --allow-repo-commands`
-at HEAD and reruns carry with `--pregate .gstack/tmp/pregate.json`, the order
-`gstack-ship-preflight`'s carry route prints. `CARRY: carried from <old> to <new> (<reason>)` plus the
-`GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>` line means the receipt
-now names HEAD with a `carry` object holding the `git range-diff` evidence, and
-`ship-run.json` gains `carried_from` and `carry_reason`; the `review_loop`
-counters are kept, because the reviewed product diff is unchanged or its only
-difference passed a scoped review. `CARRY: current` means nothing moved.
-`CARRY: refused (RECEIPT_CARRY_SCOPED_REVIEW)` means the base merge spliced
-lines into reviewed hunks (moved context next to unchanged hunks carries). Carry without `--dry-run` writes the packet the
-refusal names (a dry run writes none), one scoped reader reads it, and a
-clean record reruns carry with `--scoped-review <record.json>`
-([troubleshooting](../crew/docs/troubleshooting.md#receipt-carry-scoped-review)). `CARRY: refused (RECEIPT_CARRY_PRODUCT_CHANGED)`,
-`(RECEIPT_CARRY_TREE_MISMATCH)` or `(RECEIPT_CARRY_REFUSED)` with the refused
-result line means the product diff changed, or history was rewritten onto a
-tree no review saw, so /gstack-ship runs again;
-`(RECEIPT_GIT_TOO_OLD)` means the machine's git predates 2.39 and cannot run
-`patch-id --verbatim` ([ship-policy.md](ship-policy.md#receipt-carry)).
 
 ## The run directory
 
@@ -1199,8 +1081,7 @@ exactly this much, and the run asks for nothing beyond it. Anything outside the
 list is an approval item: appended to `decisions.jsonl` with `kind: "approval"`
 and `status: "pending"`, named in the handoff, never taken.
 
-- **Merge: never.** The run ends at a receipt bound to the pushed head
-  (`SHIP_RECEIPT`, [ship-policy.md#ship-before-ready](ship-policy.md#ship-before-ready))
+- **Merge: never.** The run ends at an open pull request or a handoff,
   or at a pending gate. Landing comes after it: whoever wrote the change lands that
   exact commit, once the owner has said the crew may merge
   ([/captain](../captain/SKILL.md)). "Never" also covers
@@ -1209,12 +1090,11 @@ and `status: "pending"`, named in the handoff, never taken.
 - **Force-push: its own branch only, after a rebase the plan named, with a
   pinned lease.** A base that moved is merged in, never rebased: a reviewed
   branch, a slot stamp and a gate-ahead lane all take a merge of the base
-  ([ship-policy.md](ship-policy.md#carrying-a-receipt-across-a-base-merge-or-a-test-only-fix)).
+  ([ship-policy.md](ship-policy.md#land-check)).
   The only rebase is one the plan or
   a `/modernize` disposition names before it happens, never one the run
   decides on its own, on a branch the run created or was handed in its
-  prompt, never the base. Rebasing a branch that already holds a receipt
-  costs a fresh /gstack-ship unless the receipt's tree carries; `git range-diff <old base>..<old head> <new base>..<new head>`
+  prompt, never the base. `git range-diff <old base>..<old head> <new base>..<new head>`
   runs before the push and its output goes in the handoff. The push is
   `git push --force-with-lease=<branch>:<sha observed before the rebase> origin <branch>`:
   a bare `--force-with-lease` protects only against commits this clone never

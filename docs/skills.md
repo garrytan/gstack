@@ -702,7 +702,7 @@ With a plan, `/gstack-ship` also runs the checks the plan names. It doesn't expl
 
 ### Review gate
 
-`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question; it does not replace or waive the current pre-landing review. Step 9 still runs the gate scan, the Red Team and the plan's checks, with its existing approval and completion gates.
+`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question. Step 9 runs the gate scan and the plan's checks. No reviewer starts: a change that can't be undone gets [its second look](../review/second-look.md) once the pull request is open.
 
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
 

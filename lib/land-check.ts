@@ -15,7 +15,7 @@ import { isTypedStop } from './review-stop-policy';
 import { receiptRuns } from './ship-receipt';
 import { ciAtHead, loadBasePolicy, type QueueContext } from './ship-queue';
 
-export interface Answer { ok: boolean; lines: string[]; reason?: string; fix?: string }
+export interface Answer { ok: boolean; lines: string[]; reason?: string; fix?: string; unread?: true }
 export interface LandCheck extends Answer { pr: string; commit: string }
 
 const TESTS = /(?:^|\/)(?:tests?|spec|__tests__|e2e|fixtures)\/|\.(?:test|spec)\.[^/]+$/i;
@@ -65,13 +65,14 @@ export class Commits {
   }
   names = (from: string, to: string): string[] => this.diff(from, to, '--name-only').split('\n').filter(Boolean);
   /** The lines a file adds and removes against the base, without their numbers: the same change reads the same after the base moved. */
-  own(sha: string, file: string): string {
-    return this.diff(this.base(sha), sha, '-U0', '--', file).split('\n').filter(l => /^(?:[-+]|old mode|new mode|deleted|new file)/.test(l)).join('\n');
+  own(sha: string, file: string, base = this.base(sha)): string {
+    return this.diff(base, sha, '-U0', '--', file).split('\n').filter(l => /^(?:[-+]|old mode|new mode|deleted|new file)/.test(l)).join('\n');
   }
-  /** Files where the pull request's own change differs between two commits; tests and documents only when asked. */
-  changedSince(from: string, to: string, everything = false): string[] {
-    if (from === to) return [];
-    return this.names(from, to).filter(f => (everything || !harmless(f)) && this.own(from, f) !== this.own(to, f));
+  /** Files where the pull request's own change differs between two commits; tests and documents only when asked. `read` is where the change left its base when `from` was read: a pull request moved to another base carries more than its reader saw. */
+  changedSince(from: string, to: string, everything = false, read?: string): string[] {
+    const files = from === to ? [] : this.names(from, to), base = this.base(to);
+    if (read && read !== base) { const mine = new Set(this.names(base, to)); files.push(...this.names(read, base).filter(f => mine.has(f))); }
+    return [...new Set(files)].filter(f => (everything || !harmless(f)) && this.own(from, f, read) !== this.own(to, f));
   }
 }
 
@@ -161,7 +162,7 @@ function openHolds(ctx: QueueContext, pr: string, info: PullRequest, entries: re
 
 /** Whether finished looks cover the change at `pin`: one that read all of it, plus one for each later change to the code. */
 function covering(c: Commits, looks: readonly Look[], pin: string, seen: ReadonlySet<Look> = new Set()): Look[] {
-  return looks.filter(l => !seen.has(l) && c.changedSince(l.commit, pin).length === 0 && (!l.since || covering(c, looks, l.since, new Set([...seen, l])).length > 0));
+  return looks.filter(l => !seen.has(l) && c.changedSince(l.commit, pin, false, l.base).length === 0 && (!l.since || covering(c, looks, l.since, new Set([...seen, l])).length > 0));
 }
 
 function secondLook(ctx: QueueContext, c: Commits, info: PullRequest, entries: readonly Entry[], pin: string): Answer {
@@ -185,8 +186,8 @@ function secondLook(ctx: QueueContext, c: Commits, info: PullRequest, entries: r
   const have = covering(c, finished, pin);
   if (have.length) return { ok: true, lines: [`second look: ${have.map(l => `${l.by}${l.attack ? ' (looking for attacks)' : ''} read ${l.since ? `the change since ${l.since.slice(0, 12)} at ` : ''}${l.commit.slice(0, 12)}`).join('; ')}`] };
   const last = finished.at(-1), cut = looks.filter(l => !l.finished).at(-1);
-  const since = last ? c.changedSince(last.commit, pin) : [];
-  const reason = last && since.length ? `${last.by} read ${last.commit.slice(0, 12)}, and the code changed since (${since.slice(0, 3).join(', ')}${since.length > 3 ? `, ${since.length - 3} more` : ''})`
+  const since = last ? c.changedSince(last.commit, pin, false, last.base) : [];
+  const reason = last && since.length ? `${last.by} read ${last.commit.slice(0, 12)}, and this isn't the change they read (${since.slice(0, 3).join(', ')}${since.length > 3 ? `, ${since.length - 3} more` : ''})`
     : last ? `${last.by} read only the change since ${last.since?.slice(0, 12)}, and nobody finished reading what came before it`
     : cut ? `${cut.by} didn't finish reading ${cut.commit.slice(0, 12)}` : 'nobody is named who read it, with the commit they read';
   return { ok: false, lines: [`second look: no, ${reason} (${why})`], reason: `no second look at ${pin.slice(0, 12)}: ${reason} (${why})`, fix: 'start the readers in review/second-look.md, or say in the description "Can be undone by <how>" when it can' };
@@ -212,7 +213,7 @@ export function readPullRequest(ctx: QueueContext, pr: string): PullRequest {
 
 const cannot = (e: unknown): Answer => {
   if (!(e instanceof Error)) throw e;
-  return { ok: false, lines: [`couldn't check: ${e.message}`], reason: `couldn't check: ${e.message}`, fix: 'fix what it could not read, then ask again; it never counts as a yes' };
+  return { ok: false, lines: [`couldn't check: ${e.message}`], reason: `couldn't check: ${e.message}`, fix: 'fix what it could not read, then ask again; it never counts as a yes', unread: true };
 };
 
 /** Questions 2 and 3, which `ready`, `verify`, `land` and the merge train ask again right before they act. */
@@ -244,7 +245,7 @@ export function openQuestions(ctx: QueueContext, pr: string, pin: string, read?:
 /** openQuestions as a refusal for a queue step that is about to merge, or null. */
 export function landRefusal(ctx: QueueContext, pr: string, pin: string): QueueFailure | null {
   const a = openQuestions(ctx, pr, pin);
-  return a.ok ? null : { code: 'QUEUE_NOT_READY', message: a.reason ?? 'the pull request is not ready to land', ...(a.fix ? { fix: a.fix } : {}) };
+  return a.ok ? null : { code: a.unread ? 'QUEUE_PROOF_MISSING' : 'QUEUE_NOT_READY', message: a.reason ?? 'the pull request is not ready to land', ...(a.fix ? { fix: a.fix } : {}) };
 }
 
 /** All three questions for one pull request at one exact commit. */

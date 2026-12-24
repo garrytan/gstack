@@ -27,7 +27,7 @@ const out=v=>{console.log(typeof v==='string'?v:JSON.stringify(v));process.exit(
 const no=m=>{console.error(m);process.exit(1)};
 if(d.offline)no('error connecting to api.github.com');
 if(a[0]==='repo'&&a[1]==='view')out(d.visibility);
-if(a[0]==='pr'&&a[1]==='view')out({state:'OPEN',headRefName:d.branch,headRefOid:g('rev-parse','refs/heads/'+d.branch),baseRefName:'main',body:d.body,author:{login:'writer'},latestReviews:d.reviews});
+if(a[0]==='pr'&&a[1]==='view')out({state:'OPEN',headRefName:d.branch,headRefOid:g('rev-parse','refs/heads/'+d.branch),baseRefName:d.base??'main',body:d.body,author:{login:'writer'},latestReviews:d.reviews});
 if(a[0]!=='api')no('gh shim: unsupported '+a.join(' '));
 const p=a.find(x=>x.startsWith('repos/'));let m;
 if(/\\/issues\\/1\\/comments/.test(p)){
@@ -169,7 +169,22 @@ describe('a change that can\'t be undone got its second look', () => {
     sha = fx.push({ 'src/purge.ts': DELETE.replace('old = 1', '1') });
     const r = fx.check(sha);
     expect(r.yes).toBe(false);
-    expect(r.out).toContain('the code changed since (src/purge.ts)');
+    expect(r.out).toContain('this isn\'t the change they read (src/purge.ts)');
+  });
+
+  test('a look at a pull request on top of another one doesn\'t cover the other one\'s code once both go to main', () => {
+    const fx = setup({ body: HARM, files: { 'src/purge.ts': DELETE } });
+    fx.repo.git('push', '-q', 'origin', 'HEAD:refs/heads/parent');
+    const child = fx.push({ 'src/child.ts': 'x\n' });
+    fx.set({ base: 'parent' });
+    fx.reply(child, CLEAN);
+    expect(fx.check(child).yes).toBe(true);
+    fx.set({ base: 'main' });
+    const r = fx.check(child);
+    expect(r.yes).toBe(false);
+    expect(r.out).toContain('this isn\'t the change they read (src/purge.ts)');
+    fx.repo.git('push', '-q', '-f', 'origin', `${fx.head}:refs/heads/main`);
+    expect(fx.check(child).yes).toBe(true);
   });
 
   test('after a fix, a look at just the change since the first one is enough, and only on top of a look at the rest', () => {
