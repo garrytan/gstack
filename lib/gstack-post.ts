@@ -335,7 +335,8 @@ const READER_RUNS_RE = new RegExp(RUNS_RE.source, "g");
  * runs block placeReceipt would write on the live body (earlier runs, started stubs and the replaced receipt) then goes
  * back, once, right after the posted receipt; with no live history there is none, and gstack-ship-receipt history
  * counts the posted receipt alone. Notes with no receipt (a body between a Step 9 stub and the receipt write) get the
- * live body's runs block in place of the first block they bring, so their stubs are kept and never replaced.
+ * live body's runs block in place of the first block they bring, or at their end when they bring none, so a stub or an
+ * owner's stop an older gstack put there is kept.
  */
 function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSplit>): ReturnType<typeof mergeSplit> {
   if (!next.some(n => n.key === NOTES_KEY)) return m;
@@ -347,7 +348,9 @@ function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSp
   if (!posted) {
     const live = RUNS_RE.exec(current.slice(notesAt(current)))?.[0] ?? "";
     let first = true;
-    return { ...m, body: m.body.slice(0, at) + m.body.slice(at).replace(READER_RUNS_RE, () => first ? (first = false, live) : "") };
+    let notes = m.body.slice(at).replace(READER_RUNS_RE, () => first ? (first = false, live) : "");
+    if (first && live) { const end = notes.lastIndexOf("</details>"); notes = end < 0 ? `${notes.trimEnd()}\n\n${live}` : `${notes.slice(0, end)}${live.trimEnd()}\n\n${notes.slice(end)}`; }
+    return { ...m, body: m.body.slice(0, at) + notes };
   }
   const notes = m.body.slice(at).replace(READER_RUNS_RE, "");
   const end = runs ? /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(notes) : null;

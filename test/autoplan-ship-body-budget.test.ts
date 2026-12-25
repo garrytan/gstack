@@ -77,7 +77,6 @@ describe('core Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () =>
       codexRelPath: '.agents/skills/gstack-ship/SKILL.md',
       mustContainSkeleton: [
         '# Ship:',
-        'only a finding that would fail a test, break production, or lose data or secrets',
         'gstack-ship-budget start',
         'sections/preflight.md',
         'sections/release-prep.md',
@@ -88,8 +87,7 @@ describe('core Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () =>
       mustContainSections: [
         'sections/preflight.md',
         'sections/tests.md',
-        'sections/review-army.md',
-        'sections/adversarial.md',
+        'sections/change-check.md',
         'sections/release-prep.md',
         'sections/changelog.md',
         'sections/documentation.md',

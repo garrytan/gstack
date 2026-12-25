@@ -1378,14 +1378,68 @@ A lane carries from a run at an earlier commit when git reads that commit's tree
 that changed no file); the LANE line names it as `from=<sha> (same tree as HEAD)`. See
 [same-tree commits](pregate.md#same-tree-commits).
 
-The ship receipt (`gstack-ship-receipt write … --body`) goes in the PR body's closing Agent notes
-section, written by the pr-body section of `/gstack-ship` after the body is composed. A body from before that
-layout keeps its receipt at the top. That receipt is still read while it opens the body, also after the
-body gains an Agent notes section with no receipt in it; once an edit or a post puts an opening paragraph
-above it, it is no longer read, and the pull request needs a fresh receipt. A receipt posted on its own
-with `gstack-post pr-body` to a body that has the section replaces the receipt inside it. In a body with
-the section, a receipt block quoted in the readable part stays where it is and is never read as the
-receipt; a body without the section is read whole, so there a quoted block can be read as the receipt.
+<a id="land-check"></a>
+## The land check: three questions before a merge
+
+`gstack-land-check --pr <n> --sha <commit>` answers whether a pull request can
+merge at one exact commit. It asks three things:
+
+1. **Did the tests pass on this commit?** Every check GitHub requires has to be
+   green there. A commit nobody ran them on is a no.
+2. **Is a serious finding, a hold or a rejected approval open?** Findings and holds
+   are comments on the pull request, so they stop it from any machine. A description
+   that holds what looks like a key is a no as well.
+3. **Did a change that can't be undone get its second look?** The author says which
+   it is in the description: `This can be undone by <how>.` or
+   `Can't be undone: <harm>`. A change that can be undone needs no reviewer. One
+   that can't needs somebody else, named, who read this code: a later commit that
+   changes only tests, documents or what came from the base keeps that look. If the
+   description says nothing about it and the change adds a statement that deletes stored
+   data, the check asks for one of the two lines.
+
+The first line is `LAND_CHECK: yes|no pr=<n> commit=<sha>`, then one line per
+question; a no ends with `reason:` and `fix:`. Exit 0 only for yes, 1 for no, 2 for a
+wrong command line. Anything it can't read (GitHub, git, a damaged comment) is a no,
+never a yes. It works in a checkout that holds only the newest commit.
+
+[review/second-look.md](../review/second-look.md) says who to ask, how to record what
+they found (`brief`, `record`, `add`) and what closes a finding (`close`). `hold` and
+`lift` set and lift a hold. There is no limit on how often a change is read. In a
+repository that isn't private, a comment names the file and line and an ID; what goes
+wrong stays on the machine that recorded it.
+
+Comments count when their account can push to the repository. The check takes their word
+for who read the code and which test failed: it catches a step somebody forgot, not a
+teammate who lies. To trust another account,
+an app that posts for your agents for example, name it in `.gstack/land-check.json` on
+the base branch:
+
+```json
+{ "trusted_accounts": ["capy-ai[bot]"] }
+```
+
+Name only accounts that nobody outside your team can make post here: such an account can
+close findings and lift holds. What any other account writes on the list doesn't count,
+and the check prints a `warning:` that names it.
+
+On Capy (`GSTACK_CAPY=1`) the command never comments through `gh`, which is signed in as
+the owner. It writes the comment to a file and prints a `HOST_PUBLISH:` line; post that
+file's exact text with Capy's own comment tool, then ask the check.
+
+`gstack-ship-queue ready`, `verify --pin`, `land` and the merge train ask the second
+and third question again right before they act, beside their own CI check. A release or a
+wave is asked like any other pull request: a wave that carries a deletion needs somebody
+to read the merged result. For a pull request from a fork, or by an author who
+can't push any more, the description can ask for a
+second look and can't stand in for one; record the look, or say so yourself in a comment
+with `gstack-land-check record`. The same goes for a pull request that was moved to
+another base after somebody read it.
+
+Older gstack versions kept receipts, review rounds and review logs. None of them
+blocks a merge any more, except a hold the owner typed. A finding an older gstack left
+open isn't on the list; when a description still carries a receipt, the check prints a
+note, and `gstack-land-check add` puts such a finding on the list. The check can't see a
+review that ran in a shell where gstack was never loaded.
 
 <a id="ship-receipt"></a>
 ## The ship receipt
@@ -2430,56 +2484,10 @@ blocking release; catastrophic/one-way, reopened, unclassified, in-diff deferred
 consumers (`lib/review-finding-state.ts`).
 
 <a id="gate-disposition-acceptance"></a>
-**Who authorizes a disposition.** A lane is a same-user agent, so it can still forge
-a well-formed disposition row in its own approval store. What authorizes a
-disposition is the lander's explicit acceptance: `gstack-ship-queue land --pin`
-merges one only when the lander passes `--accept-gate-disposition <approval id>`
-for it.
-
-Land works the dispositions out again at the pin from the PR branch's approval
-store: the local record and its mirror, plus the rows `ready` copied into the
-READY note. The store lives on the machine that recorded the row, often the
-/gstack-ship machine, so `ready` copies each disposition it applies at the head into the
-READY note on `refs/notes/gstack-trains`, signed and whole, and land on any
-machine reads those rows beside its own store under the same checks: the
-writer's fields, the digest, the PR's branch and the head in the pin's history.
-An edited note row counts for nothing, and the lander still accepts each one
-explicitly (#4581). A security-class disposition stays out of the note, because
-the notes ref is public, so for one of those a lander on another machine reads
-the mirror the owner recorded into: set `GSTACK_APPROVALS_DIR` to that directory
-when it isn't the default. Land counts every disposition whose head the pin
-contains. In a full clone, a row whose head commit is gone (the branch was
-rewritten and garbage-collected, or the name reused) doesn't apply, because the
-pin's history is all there and can't contain it. A pin missing from the clone
-refuses, and so does a shallow clone that can't prove a row's ancestry: deepen it
-with `git fetch --unshallow` and rerun. It never trusts the receipt or the PR body for this, because the lane
-writes both. It prints each one as a `GATE_DISPOSITION:` line, then
-`GATE_DISPOSITIONS: applied=<ids> accepted=<ids> store=<file>`. It refuses with
-[`QUEUE_GATE_DISPOSITION`](../crew/docs/troubleshooting.md#queue-gate-disposition), and merges
-nothing, when an applied disposition isn't accepted, an accepted id isn't applied,
-the receipt's `gate_dispositions` leave one out, change one or add one, or the PR
-body lacks its `Gate disposition:` line. The review rows stay on the lane's
-machine, so land can't tell which finding a disposition closed. It asks the lander
-to accept every disposition the store holds for the pin, which is never fewer.
-
-`gstack-ship-queue verify --pr <n> --pin <sha> [--accept-gate-disposition <id>]...`
-runs the same check read-only (`pinAcceptance`, the function land calls), for a
-lander that merges some other way, such as a REST merge pinned to the head. It
-exits 0 only when every disposition is accepted. `ready` prints the same lines and
-refuses the same receipt and body mismatches, but asks for no acceptance.
-`gstack-ship-receipt write` refuses to write a receipt while a disposition applies
-at HEAD unless `--body` carries each `Gate disposition:` line.
-
-The receipt always records `gate_dispositions`, as an empty list when none
-applies, and write refuses, writing nothing, when the store or git can't be read.
-Land, verify and ready refuse when the receipt's set and the store's set at the pin
-differ either way. A receipt id the store lacks usually means the lander reads
-another `GSTACK_STATE_ROOT` or approvals mirror than the owner recorded into, or
-that the row was removed. A git error while checking a head refuses too. A receipt
-with no `gate_dispositions` field was written before receipts recorded it, and it
-lands only when the store applies nothing. The receipt is written by the lane, like
-every other gate signal it carries. The lander's acceptance guards against a
-mistaken or missing store, not against a lane that falsifies its own receipt.
+**A disposition doesn't decide a merge.** The merge commands don't read dispositions.
+When the owner accepts a serious finding that is on the pull request, record it there:
+`gstack-land-check close <id> --pr <n> --accepted-by <owner> --words "<their exact words>"`
+([the land check](#land-check)).
 
 <a id="test-lane-exceptions"></a>
 **Test-lane exceptions (GST-1595).** A lane `accept` carries from CI refuses with
@@ -3394,7 +3402,7 @@ would land, so land tests that tree itself with the base policy's
 `changelog.d` fragment, VERSION stays where it is, and the
 [release PR](#release-stamp) stamps the version and folds the fragments. Land
 refuses, and merges nothing, unless all of these hold (a `release/<version>`
-head is checked by the release rules below instead of the receipt, READY and
+head is checked by the release rules below instead of the READY and
 release-file rows):
 
 | Check | Refusal |
@@ -3402,10 +3410,8 @@ release-file rows):
 | the base policy sets `merge: direct` | `QUEUE_NOT_READY` |
 | the PR is open, on the base, from this repository | `QUEUE_NOT_READY`, `QUEUE_TRAIN_UNTRUSTED` |
 | the PR head is the pin | [`QUEUE_LAND_PIN_MOVED`](../crew/docs/troubleshooting.md#queue-land-pin-moved) |
-| the PR body's /gstack-ship receipt is bound to the pin | `QUEUE_RECEIPT_MISSING`, `QUEUE_RECEIPT_STALE` |
-| the receipt's `base` is the queue's base | [`QUEUE_RECEIPT_BASE_MISMATCH`](../crew/docs/troubleshooting.md#queue-receipt-base-mismatch) |
-| every owner gate disposition the approval store applies at the pin is accepted with `--accept-gate-disposition <id>`, every accepted id is applied, and the receipt and PR body list exactly those ([gate dispositions](#gate-disposition-acceptance)) | [`QUEUE_GATE_DISPOSITION`](../crew/docs/troubleshooting.md#queue-gate-disposition) |
-| a READY note from `ready` exists at the pin | `QUEUE_NOT_READY` |
+| no serious finding, hold or rejected approval is open, and a change that can't be undone got its second look ([the land check](#land-check)) | `QUEUE_NOT_READY` |
+| with `full_e2e: true`, a READY note from `ready` exists at the pin | `QUEUE_NOT_READY` |
 | no freeze is active (with `--repair`: one is, and its repair slot is free or already this pin; a backstop freeze left from before `release_gate` only warns; see [direct freeze](#direct-freeze)) and no land lock is held | [`QUEUE_TRAIN_FROZEN`](../crew/docs/troubleshooting.md#queue-train-frozen), `QUEUE_NOT_READY`, `QUEUE_LAND_LOCKED` |
 | VERSION, the `package.json` version, the CHANGELOG and `.gstack/version-path` are unchanged since the merge base (a repository with neither `VERSION` nor `.gstack/version-path` at both refs has no version file to stamp) | [`QUEUE_LAND_STAMPED`](../crew/docs/troubleshooting.md#queue-land-stamped) |
 | every check at the pin is green with none pending, and each `changelog_fragments.required_checks` entry passed there | [`QUEUE_LAND_CHECKS`](../crew/docs/troubleshooting.md#queue-land-checks) |

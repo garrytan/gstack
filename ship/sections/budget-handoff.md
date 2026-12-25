@@ -24,35 +24,11 @@ note past an explicit caller-supplied cap stops.
 - Elsewhere: `--meter estimate` (printed `meter=estimate`), only when the owner accepts it.
 
 **Every boundary.** `gstack-ship-budget check --run <id> --step <done> --next <step> --reading <n>`.
-Before each dispatch batch, reserve the batch as one sum, one role per `DISPATCH:` line, then pass the printed id once
-(`READING` is the current counter reading; `RESERVATION_ID` is the check's `RESERVATION_ID:` line, copied whole):
-
-```bash
-~/.claude/skills/gstack/bin/gstack-ship-budget check --run <id> --step 9 --next dispatch:red-team --reading "$READING"
-~/.claude/skills/gstack/bin/gstack-review-dispatch pass --base <base> --out "$PASS_DIR" --pass <id>  # release reservation if pass refuses
-REVIEW_START=$(~/.claude/skills/gstack/bin/gstack-review-log --start review --reservation "$RESERVATION_ID")
-~/.claude/skills/gstack/bin/gstack-review-dispatch mark --manifest "$PASS_DIR/pass-manifest.json" --log-start pass:review --token "$REVIEW_START"
-```
-
-On `ADMIT: k of n (remaining=<roles>)`, dispatch only those k and re-check the remaining roles
-after they settle; `close` flags roles never re-checked. `--finish` settles the reservation and the pass's other dispatch reservations.
-
-**One program per review pass.** On Capy one execute program runs a whole pass, in order (elsewhere
-the same order): `gstack-review-plan` (its `DISPATCH:` lines), `check --step <n> --next dispatch:<roles>`,
-`gstack-review-dispatch pass` (or `pass --voices` in Step 11; release the reservation via `gstack-ship-budget release` if `pass` refuses),
-`gstack-review-log --start <skill> --reservation <id>` once per
-row the step logs, `gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start <key> --token <token>`
-(distinct key per token, e.g. `pass:review`, `voices:adversarial-review`, `voices:adversarial-review#2`), the reading `BEFORE`, the readers exactly as the step dispatches them (their
-prompts unchanged), the wait until the last settles (`done`, `failed` or a final summary; a fresh `idle`
-has not run), the reading `AFTER`, `gstack-ship-budget settle`;
-a later batch of the same pass (an ADMIT remainder) takes no start and repeats the
-rest (`--finish` settles it); last the collect, returning only the readers' final outputs. Step 11's
-voices and Step 14.5's audit (`dispatch:docs`, no start) are one program each.
-Settle each batch in the program that dispatched it: read the counter right before the readers
-start and right after the last one settles, then `gstack-ship-budget settle --run <id> --reservation <id>
---dispatched-at <before> --reading <after> --readers <n>` (`--unknown` when the meter cannot see it);
-`release` one that never ran. Only that pair is measured: `check --returned`, a settle from a later
-program (no `--dispatched-at`), `--finish` or a step change settles without measuring.
+Before Step 14.5's audit, reserve its reader (`check --next dispatch:docs`; `READING` is the current counter reading), then
+settle it in the program that ran it: read the counter right before the reader starts and right after it settles, then
+`gstack-ship-budget settle --run <id> --reservation <the RESERVATION_ID: line, whole> --dispatched-at <before> --reading <after> --readers 1`
+(`--unknown` when the meter cannot see it); `release` one that never ran. The second look's readers are reserved the same
+way, as `dispatch:red-team` and `dispatch:outside-voice`.
 
 **verdict=stop.** Print the STOP, RECOVER and GSTACK_RESULT lines as your last output and
 end status=incomplete. Audit existing receipts, prior findings (triaged notes included), CI,
@@ -64,7 +40,7 @@ ledger and record from the Drive checkpoint; a corrupt ledger takes `--rebuild-f
 
 **verdict=delegate.** The next segment (Steps 9–11.5, 12–22, or 1–22 at start) runs in a
 fresh child; you wait and advance only after reconciling it. Steps 7–8 stay with the parent: the
-Steps 9–11.5 child reads review-army.md and adversarial.md and takes their results from the record.
+Steps 9–11.5 child takes their results from the record.
 1. `gstack-ship-budget handoff --run <id> --from 9 --to 11.5 --base origin/<base> --reading <n>`
    (add `--reviewed-tree <t>`, `--trail <file> --trail-run <id>`). It prints `HANDOFF:` and `RETURN_FILE:`;
    the brief lists the child's `READ:` line ranges and names `--to` as its last step.

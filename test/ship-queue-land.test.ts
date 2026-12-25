@@ -3,9 +3,10 @@
  * lane clone) and a gh shim that answers pr view, check runs, statuses and a squash merge against the
  * bare origin. Covers the fold-and-merge happy path, two PRs from one base landing without a collision,
  * release-field-only conflict resolution that keeps a clean dependency edit, product-conflict refusal,
- * the lock, the base moving during CI (restamp under the last-pushed lease), a foreign push, a missing
- * receipt and drift after the merge.
+ * the lock, the base moving during CI (restamp under the last-pushed lease), a foreign push and
+ * drift after the merge.
  */
+import { compareLine } from './helpers/ship-queue-fixture';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -14,11 +15,9 @@ import { EXIT } from '../lib/headless-artifacts';
 import { BASE_POLICY, cleanup, makeFixtureRepo, readFile, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
 import { resolveReleaseConflicts } from '../lib/ship-queue-land';
-import { receiptDepthAtHead, receiptExclude, receiptReviewAtHead } from '../lib/ship-receipt-depth';
-import { mergePolicy, REVIEW_EXCLUDE_KEY_VERSION } from '../lib/ship-policy';
+import { mergePolicy, SHIP_QUEUE_KEYS_VERSION } from '../lib/ship-policy';
 import { persist, repoIdentity } from '../crew/lib/ship-queue-train-record';
 
-const ROOT = path.resolve(import.meta.dir, '..');
 const POLICY = { ...BASE_POLICY, release_tool: null, release_outputs: [], changelog_fragments: { dir: 'changelog.d' }, min_gstack_version: '1.91.336.0' };
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -38,6 +37,9 @@ function setup(policy: Record<string, unknown> = POLICY): Fx {
     "const d=JSON.parse(fs.readFileSync(D,'utf8'));const a=process.argv.slice(2);",
     "const g=(...x)=>execFileSync('git',['--git-dir',O,...x],{encoding:'utf8',timeout:30000}).trim();",
     "const save=()=>fs.writeFileSync(D,JSON.stringify(d));",
+    compareLine('O'),
+    "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
+    "{const m=a[0]==='api'&&/issues\\/(\\d+)\\/comments/.exec(a[1]||'');if(m){console.log(JSON.stringify((d.comments||{})[m[1]]||[]));process.exit(0)}}",
     "if(a[0]==='pr'&&a[1]==='view'){const p=d.prs[a[2]];if(!p){console.error('no pr');process.exit(1)}",
     "  let head='';try{head=g('rev-parse','refs/heads/'+p.headRefName)}catch{};",
     "  console.log(JSON.stringify({...p,headRefOid:head}));process.exit(0)}",
@@ -209,10 +211,8 @@ describe('land: lock, races and refusals', () => {
     expect(later.out).toMatch(/^BASE_MOVED: /m);
   }, 90_000);
 
-  test('a missing receipt refuses before the lock; a foreign push after the stamp is never overwritten', () => {
+  test('a foreign push after the stamp is never overwritten: land starts over from it', () => {
     const fx = setup();
-    openPr(fx, '6', { shipped: false });
-    expect(land(fx, ['--pr', '6']).err).toContain('(QUEUE_RECEIPT_MISSING)');
     openPr(fx, '8');
     expect(land(fx, ['--pr', '8']).status).toBe(EXIT.ok);
     fx.repo.git('fetch', '-q', 'origin');
@@ -221,19 +221,10 @@ describe('land: lock, races and refusals', () => {
     fx.repo.git('push', '-q', 'origin', 'HEAD:refs/heads/pr-8');
     const late = fx.repo.git('rev-parse', 'HEAD');
     const r = land(fx, ['--pr', '8', '--break-lock']);
-    expect(r.err).toMatch(/QUEUE_RECEIPT_STALE/);
-    expect(remote(fx, 'pr-8')).toBe(late);
+    expect(r.status, r.err).toBe(EXIT.ok);
+    expect(r.out).toContain(`pin=${late}`);
+    expect(fx.repo.git('merge-base', '--is-ancestor', late, remote(fx, 'pr-8'))).toBe('');
   }, 90_000);
-
-  test('the receipt check is the depth-checked one READY uses: a receipt whose writer records depth but which records none refuses', () => {
-    const fx = setup();
-    const head = openPr(fx, '31');
-    fx.write(d => { d.prs['31'].body = shippedBody('31', head, { gstack_version: '1.91.307.0' }); });
-    const r = land(fx, ['--pr', '31']);
-    expect(r.err).toContain('(QUEUE_RECEIPT_DEPTH_RAISED)');
-    expect(r.out).toMatch(/^REVIEW_DEPTH: receipt=none required=/m);
-    expect(remote(fx, 'pr-31')).toBe(head);
-  }, 60_000);
 
   test('drift: a merge outside land between the check and the squash fails loudly and keeps the lock', () => {
     const fx = setup();
@@ -250,9 +241,6 @@ describe('land: lock, races and refusals', () => {
     expect(rep.out).toContain('entry: changelog.d/repair-9.md names 1 outside commit(s)');
     const n = /REPAIR_PR: #(\d+) gstack-land-repair\/9 ([0-9a-f]{40})/.exec(rep.out)!;
     expect(show(fx, n[2] + ':changelog.d/repair-9.md')).toBe('- Changes merged outside land beside #9: outside merge');
-    expect(land(fx, ['--pr', n[1]!]).err).toContain('(QUEUE_RECEIPT_MISSING)');
-    fx.write(d => { d.prs[n[1]!].body = shippedBody(n[1]!, n[2]!); });
-    markReady(fx, n[1]!, n[2]!);
     const pushed = land(fx, ['--pr', n[1]!]);
     expect(pushed.out).toContain("LOCK: taking over #9's drift lock for its repair");
     const merged = land(fx, ['--pr', n[1]!]);
@@ -631,46 +619,15 @@ describe('land: one pass, base, lock and history', () => {
   }, 90_000);
 
   // Value: protects=a merge-only land interrupted after GitHub merged resumes to LANDED, though a true merge puts the pin inside
-  //   the base; fails_when=the receipt check refuses the merged pin as BASE_CONTAINS_HEAD, or its depth check reads the empty
-  //   range as a scope error and raises the depth, and the lock is never released; why_new=GST-774's base guard, and the shim
-  //   only squashed; seam=none; no_claim=GitHub's merge-commit shape beyond two parents
-  test('merge-only: a true merge that errored after GitHub merged resumes to LANDED with a depth-bearing receipt', () => {
+  //   the base; fails_when=the merged pin is refused and the lock is never released; no_claim=GitHub's merge-commit shape beyond two parents
+  test('merge-only: a true merge that errored after GitHub merged resumes to LANDED', () => {
     const fx = setup({ ...POLICY, history: 'merge-only' });
-    const head = openPr(fx, '14');
-    const depth = receiptDepthAtHead(fx.repo.work, 'main', path.join(ROOT, 'bin'), head);
-    expect(depth.depth).toBe('light');
-    fx.write(d => { d.prs['14'].body = shippedBody('14', head, { gstack_version: '1.91.400.0', review_depth: depth }); });
+    openPr(fx, '14');
     land(fx, ['--pr', '14']);
     fx.write(d => { d.trueMerge = true; d.mergeErrorAfter = true; });
     expect(land(fx, ['--pr', '14']).err).toContain('HTTP 502');
     const again = land(fx, ['--pr', '14']);
-    expect(again.out + again.err).not.toMatch(/BASE_CONTAINS_HEAD|QUEUE_RECEIPT_DEPTH_RAISED/);
-    expect(again.out).toMatch(/^REVIEW_DEPTH: receipt=light required=light /m);
-    expect(again.out).toContain('LANDED: ');
-  }, 90_000);
-
-  // Value: protects=the same merged resume when review_exclude_paths excluded files from the PR's range; fails_when=the queue
-  //   recomputes the exclusion over the merged (empty) range and refuses the receipt's digest as RECEIPT_INVALID; why_new=the
-  //   case above has no review_exclude_paths; seam=none; no_claim=GitHub's merge-commit shape beyond two parents
-  test('merge-only: a merged resume lands when review_exclude_paths excluded files from the range', () => {
-    const fx = setup({ ...POLICY, history: 'merge-only', review_exclude_paths: ['data/**'], min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION });
-    const head = openPr(fx, '15', { edit: work => { fs.mkdirSync(path.join(work, 'data', 'a'), { recursive: true }); fs.writeFileSync(path.join(work, 'data', 'a', 'result.json'), '{"ok": true}\n'); } });
-    fx.repo.git('checkout', '-q', '--detach', head);
-    const prior = process.env.GSTACK_STATE_ROOT;
-    process.env.GSTACK_STATE_ROOT = path.join(fx.repo.root, 'ready-state');
-    let review: ReturnType<typeof receiptReviewAtHead>;
-    try { review = receiptReviewAtHead(fx.repo.work, 'main', path.join(ROOT, 'bin'), head); }
-    finally { if (prior === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prior; }
-    const { depth, exclude } = review;
-    fx.repo.git('checkout', '-q', '--detach', 'origin/main');
-    const recorded = receiptExclude(exclude);
-    expect(recorded?.excluded).toBe(1);
-    fx.write(d => { d.prs['15'].body = shippedBody('15', head, { gstack_version: REVIEW_EXCLUDE_KEY_VERSION, review_depth: depth, review_exclude: recorded }); });
-    land(fx, ['--pr', '15']);
-    fx.write(d => { d.trueMerge = true; d.mergeErrorAfter = true; });
-    expect(land(fx, ['--pr', '15']).err).toContain('HTTP 502');
-    const again = land(fx, ['--pr', '15']);
-    expect(again.out + again.err).not.toMatch(/RECEIPT_INVALID|BASE_CONTAINS_HEAD|QUEUE_RECEIPT_DEPTH_RAISED/);
+    expect(again.out + again.err).not.toMatch(/BASE_CONTAINS_HEAD/);
     expect(again.out).toContain('LANDED: ');
   }, 90_000);
 });
@@ -773,13 +730,13 @@ describe('land: merged-after-error, live locks, repair recovery, legacy release 
 // GStack Minder ruling (2026-10-29, GSTA-154): standalone land checks the evidence ready enforces.
 describe('land: the READY receipt', () => {
   // Value: protects=land refuses a pin ready never accepted (pregate, full_e2e), before any lock or push; fails_when=land merges a head that skipped ready; why_new=every other case marks its PR ready; seam=none; no_claim=what ready itself checks (its own tests)
-  test('a pin with a /ship receipt but no READY receipt refuses, naming the ready command; nothing is locked or pushed', () => {
-    const fx = setup();
+  test('when the base policy asks for the full tests, a pin with no READY note refuses, naming the ready command; nothing is locked or pushed', () => {
+    const fx = setup({ ...POLICY, full_e2e: true, gate_command: 'bun run full-gate', min_gstack_version: '1.91.336.0' });
     const pin = openPr(fx, '28', { ready: false });
     for (const args of [['--pr', '28'], ['--pr', '28', '--dry-run']]) {
       const r = land(fx, args);
       expect(r.status).toBe(EXIT.refused);
-      expect(r.err).toMatch(/no READY receipt for #28 at the pin [0-9a-f]{12}.*fix: run gstack-ship-queue ready --pr 28 \(QUEUE_NOT_READY\)/);
+      expect(r.err).toMatch(/no READY note proves its gate for #28 at the pin [0-9a-f]{12}.*fix: run gstack-ship-queue ready --pr 28 \(QUEUE_NOT_READY\)/);
     }
     expect(remote(fx, 'pr-28')).toBe(pin);
     expect(fx.repo.git('ls-remote', 'origin', 'refs/notes/gstack-land')).toBe('');
