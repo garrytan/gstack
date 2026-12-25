@@ -52,14 +52,15 @@ Your call
 
 Checked on v1.115.0.0, December 25, 2026:
 
-- **It's small until you use it.** The default install adds nine skills and an updater. Together they add 710 tokens to a new Claude Code session. A skill's full instructions load when it runs.
+- **It's small until you use it.** The default install adds nine skills and an updater. Together they add 710 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
 - **The skills did what their instructions say** in all 79 release checks on Claude Opus 5.6, one of them on its second try ([test run](https://github.com/garrytan/gstack/actions/runs/51798067033)). That doesn't tell you whether they make your agent's work better.
 
 To find that out, we compare gstack with the same model working without it. We publish the losses too, and we delete what loses. This version's comparison on Claude Opus 5.6 is running now in [gstack-evals](https://github.com/garrytan/gstack-evals), so the answer is still open.
 
 | On Claude Opus 5.6 | Compared with no gstack |
 |---|---|
-| `/review`, `/gstack-ship`, the planning skills and the command guard | Being tested now |
+| `/review` and the command guard | Being tested now |
+| `/gstack-ship` and the planning skills | Next |
 | `/qa` | Tie: as many planted bugs found, at about twice the cost. **Removed.** |
 | `/design-review` | Loss: the plain request gave better pages for less money. **Removed.** |
 
@@ -95,8 +96,6 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/
 **In Claude Code, setup:**
 - links the nine core skills and `/gstack-upgrade` into `~/.claude/skills/`. Updates come from [tested releases](docs/install.md#which-updates-you-get);
 - adds two hooks to `~/.claude/settings.json`: the command check, and one that closes gstack's session log when you stop. `--no-destructive-guard` and `--no-timeline-stop-hook` turn them off ([all hooks](docs/install.md#hooks-that-setup-registers)).
-
-**Size, estimated from the files:** core currently loads ~1,704 tokens of passive frontmatter at session start (~1,778 tokens including `/gstack-upgrade`, cutting passive overhead by 79% compared with all 64 shipped top-level skills). This counts each skill's whole header, so it's higher than the 710 tokens we measured. [Every skill's size](docs/context-bill.md).
 
 **If you add the browser skills** (`~/.claude/skills/gstack/setup --add-include browse`), put this in your project's `CLAUDE.md`:
 
