@@ -1,51 +1,23 @@
 <!-- AUTO-GENERATED from release-prep.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
-## Step 11.5: Save the checked tree
+## Step 11.5: Bind the reviews
 
-Save the tree `~/.claude/skills/gstack/bin/gstack-wtree` prints and the merge base for Step 16.
+When Step 9 started no reviewer there is no review to bind. Save the tree `~/.claude/skills/gstack/bin/gstack-wtree` prints and the merge base for Step 16, then go to Step 12.
 
-## Capture Learnings
-
-If you discovered a non-obvious pattern, pitfall, or architectural insight during
-this session, log it for future sessions:
-
-```bash
-~/.claude/skills/gstack/bin/gstack-learnings-log '{"skill":"ship","type":"TYPE","key":"SHORT_KEY","insight":"DESCRIPTION","confidence":N,"source":"SOURCE","files":["path/to/relevant/file"]}'
-```
-
-**Types:** `pattern` (reusable approach), `pitfall` (what NOT to do), `preference`
-(user stated), `architecture` (structural decision), `tool` (library/framework insight),
-`operational` (project environment/CLI/workflow knowledge).
-
-**Sources:** `observed` (you found this in the code), `user-stated` (user told you),
-`inferred` (AI deduction), `cross-model` (both Claude and Codex agree).
-
-**Confidence:** 1-10. Be honest. An observed pattern you verified in the code is 8-9.
-An inference you're not sure about is 4-5. A user preference they explicitly stated is 10.
-
-**files:** Include the specific file paths this learning references. This enables
-staleness detection: if those files are later deleted, the learning can be flagged.
-
-**Only log genuine discoveries.** Don't log obvious things. Don't log things the user
-already knows. A good test: would this insight save time in a future session? If yes, log it.
-
-
-
-### Refresh learnings for the headline feature on this branch
-
-Step 8 used broad release terms. Before VERSION/CHANGELOG, search for versioning
-or changelog pitfalls tied to this branch's headline feature.
-
-Use ONE alphanumeric-or-hyphen noun naming the skill, module, feature or changed
-binary: `token-or-search`, not `feat: token-or search`.
-
-```bash
-{ _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --query "<your-keyword>" --limit 5 2>&1 >&3 3>&-); _LR=$?; } 3>&1
-[ "$_LR" = 0 ] || { _LE=${_LE%%$'\n'*}; echo "LEARNINGS: unavailable (${_LE:-exit $_LR})"; }
-```
-
-Name an applicable learning and its effect on the bump or CHANGELOG in
-one sentence, or continue without one.
+1. **Select the review.** Run `~/.claude/skills/gstack/bin/gstack-review-read`.
+   Select this invocation's final Step 9 record (`skill:"review"`, `via:"ship"`), the Red Team's. Match it to its saved
+   handle, original token and source; reject older records. Step 11's outside voice needs a record too, or its
+   printed reason for not running; it may describe an earlier tree, when nothing it had to read changed.
+2. **Compare its content.** The Step 9 record's `review_binding.start_wtree` and
+   `review_binding.end_wtree` must match, with `review_freshness` `CURRENT`. A mismatch or missing record/field blocks release:
+   report **Review records missing or mismatched** and insert `9 → 10 → 11 → 11.5`
+   before Step 12. Bind new records at 11.5. Never attach new tokens to old work.
+3. **Preserve any plan-check exception.** A named exception may leave Step 9.4's
+   root `wtree` absent; item 2 still compares its start/end snapshots. Matching content
+   does not mean failed or unrun checks passed. Keep Step 9.4's incomplete flags
+   and the user's exception.
+4. **Save the evidence.** Save the record and its **reviewed tree** for
+   Step 16, with its merge base.
 
 ## Step 12: Version bump (auto-decide)
 

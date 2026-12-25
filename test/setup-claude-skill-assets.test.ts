@@ -108,7 +108,6 @@ describe('link_claude_skill_dirs installs every runtime asset (#2317, #2454)', (
     for (const asset of [
       'greptile-triage.md',
       'TODOS-format.md',
-      'second-look.md',
       'specialists',
     ]) {
       expect(fs.existsSync(path.join(review, asset))).toBe(true);

@@ -193,7 +193,7 @@ anything the reader has to do), with Agent notes last.
 
 Under crew rules that let you merge, you own the pull request until it's on the base branch and works: hold its CI watch
 yourself, fix what turns red (one rerun for a flake), and land that exact commit. A check never needs to wake your
-Captain. Run /gstack-ship in your own thread, never in a subagent.
+Captain. Run /gstack-ship in your own thread, never in a subagent; only its reviewers are subagents.
 
 When /gstack-ship stops on a token cap that a person or your Captain set (`STOP: reason=budget_exhausted`), look at what the
 spend bought, then report the BUDGET and RECOVER lines. Resume only with the printed command

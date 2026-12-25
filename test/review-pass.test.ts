@@ -10,7 +10,7 @@ import { promptHash } from '../lib/review-brief';
 import { CHUNK_CHARS, chunkCount, chunkOf, markReader, renderStage, specialistFindings, type Manifest } from '../lib/review-pass';
 import type { Dispatch } from '../lib/review-depth';
 import { FIXTURE_MARKER } from '../lib/fixture-marker';
-import { ROOT, BIN, texts, SHA, tmp, manifest, collectAll, writeManifestFile, repo, treeLine, host, runPass, bin } from './helpers/review-pass-harness';
+import { ROOT, BIN, texts, SHA, tmp, manifest, collectAll, writeManifestFile, repo, treeLine, host, PROGRAM, AsyncFunction, runPass, bin } from './helpers/review-pass-harness';
 
 const RED_TEAM: Dispatch = { role: 'red-team', name: 'red-team', effort: 'full', exclude: [] };
 const AUDIT = () => { const f = path.join(tmp('rp-audit-'), 'plan.md'); fs.writeFileSync(f, 'Plan completion brief\n'); return [{ name: 'plan', prompt_file: f }]; };
@@ -260,6 +260,33 @@ describe('the pass resolves --base the way preflight does', () => {
     expect(fs.readFileSync(path.join(out, 'briefs/red-team.prompt.md'), 'utf8')).toBe(fs.readFileSync(path.join(dir, '.state/cli/red-team.prompt.md'), 'utf8'));
   }, 120_000);
 });
+
+describe('the Capy skill loader', () => {
+  // The loader is copied from capy/skill/gstack/SKILL.md with only its placeholders filled, so a drift in either breaks here.
+  test('runs the served program unchanged and the pass notes its readers in the budget', async () => {
+    const skill = fs.readFileSync(path.join(ROOT, 'capy/skill/gstack/SKILL.md'), 'utf8');
+    const at = skill.indexOf('one call to the checked-in pass program');
+    const open = skill.indexOf('(fill only `input`): `', at) + '(fill only `input`): `'.length;
+    const code = skill.slice(open, skill.indexOf('`', open));
+    const { dir, env } = repo();
+    const launch = path.join(dir, '.state/launch.env');
+    const rec = path.join(dir, '.state/rec.md');
+    fs.mkdirSync(path.dirname(launch), { recursive: true });
+    fs.writeFileSync(launch, '');
+    expect(spawnSync('bash', ['-c', 'gstack-ship-budget start --record "$1" --mode observe --reading 1000 --credits 1', '_', rec], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    const filled = code.split('<launch file>').join(launch).split('<base>').join('main').split('<run dir>/p<n>').join(path.join(dir, '.state/run/p1'))
+      .split('<run>-p<n>').join('x10p1').split('<jam id>').join('jam_test').split('<rec>').join(rec).split('<your model id>').join('anthropic/claude-opus-5-5').split('<repo>').join(dir);
+    expect(filled).not.toMatch(/<[a-z ]+>/);
+    const h = host(dir, env);
+    const res = await new AsyncFunction('tools', 'sleep', 'now', filled)(h.tools, h.sleep, h.now);
+    expect(res.split('\n')[0]).toBe('PROGRAM: v1 sha256=' + promptHash(PROGRAM) + ' bytes=' + Buffer.byteLength(PROGRAM));
+    expect(res).toMatch(/REVIEW_LOG_START: review token=\S+/);
+    expect(res).toMatch(/NOTE: \S+ used=\d+ credits=\S+ readers=\d+/);
+    expect(res).toContain('NEXT: judge (Phase 4)');
+    expect(h.creates.length).toBeGreaterThan(0);
+  }, 180_000);
+});
+
 
 describe('round 2 after a small blocker fix is a full pass in the manifest (GST-619, GST-3562 part 3)', () => {
   // Value: protects=the pass command plans the full round 2 gstack-review-plan writes after a small blocking fix, invoked as GEVA-2 ran it: every reader is in the manifest (the full-effort Red Team, the pending outside voice), no fix-check is named outside it, a resumed pass resumes them, and --diff-base reaches every reader; fails_when=pass plans a scoped step again, names a fix-check outside the manifest whose reply never reaches verify or judge, or a reader ignores --diff-base;

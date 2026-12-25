@@ -25,6 +25,9 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { awaitNonceRun, makeNonce } from '../../scripts/eval-bg';
 import { scriptInvocation } from '../../lib/script-invocation';
+import type { ShipReceipt } from '../../lib/headless-artifacts';
+import { extractReceipt, placeReceipt } from '../../lib/ship-receipt';
+import { bindShippedReceipt } from '../../lib/ship-receipt-depth';
 import type { CommandGate, TrainGate, WorkflowsGate } from '../../lib/ship-policy';
 import type { QueueContext } from '../../lib/ship-queue';
 import { git, type QueueFailure } from './ship-queue-gate';
@@ -53,6 +56,18 @@ export const gateUnits = (gates: readonly TrainGate[]): GateUnit[] =>
 export function gatedChain(nonce: string, prefixes: readonly TrainPrefix[], stamped?: ReadonlyArray<{ commit: string; tree: string }>): GatedPrefix[] {
   const chain = [prefixes[0]!, ...(stamped ?? prefixes.slice(1))];
   return chain.map((p, i) => ({ index: i, ref: `train-prefix/${nonce}/${stamped && i ? 's' : 't'}${i}`, commit: p.commit, tree: p.tree, outcome: null, red: [], detail: null }));
+}
+
+/**
+ * bindShippedReceipt for a train slot. A conditional receipt (its base_red block) binds only for a slot whose READY
+ * carried the condition (`ready --base-red --fixer`): the owner-exception and review-depth checks then run on the
+ * receipt without that block, so the condition is the READY's to carry and every other check still applies.
+ */
+export function bindTrainReceipt(root: string, baseRef: string, body: string, pr: string, accepted: readonly string[], conditional: boolean): ReturnType<typeof bindShippedReceipt> {
+  const b = bindShippedReceipt(root, baseRef, body, pr, accepted);
+  if (b.ok || b.code !== 'QUEUE_RECEIPT_CONDITIONAL' || !conditional) return b;
+  const { base_red: _, ...rest } = extractReceipt(body).receipt!;
+  return bindShippedReceipt(root, baseRef, placeReceipt(body, rest as ShipReceipt), pr, accepted);
 }
 
 /** Per-run price reservation of a command gate: its timeout plus overhead, at the list price. */

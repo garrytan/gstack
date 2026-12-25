@@ -68,7 +68,7 @@ describe('/review', () => {
 
   test('an edit is logged and reviewed again from the start, and only an unedited pass is clean', () => {
     at('After any edit, log this pass (Step 5.8), then restart at Step 1 with a new token.');
-    at('Only a pass that changed nothing can be recorded clean.');
+    at('Only a pass that changed nothing can be recorded clean and close an earlier serious finding.');
     at('never leave out or mark down an open one');
   });
 

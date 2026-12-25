@@ -37,8 +37,7 @@ import {
   sanitizeStopReason,
 } from '../lib/review-stop-policy';
 import { receiptRuns } from '../lib/ship-receipt';
-import { openQuestions } from '../lib/land-check';
-import { landDirect } from '../lib/ship-queue-land-direct';
+import { landDirect, pinAcceptance } from '../lib/ship-queue-land-direct';
 import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
 import { seedListedReview, withRecordedReview } from './helpers/recorded-review-fixture';
@@ -947,7 +946,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(afterLift?.allowed, afterLift?.reason).toBe(true);
   }, 30_000);
 
-  test('gstack-ship-receipt verify --pr from main and the land check enforce rejected ship holds', () => {
+  test('gstack-ship-receipt verify --pr from main and ship-queue pinAcceptance enforce rejected ship holds', () => {
     const f = makeFixture('feat/held-pr-verify');
     const t1 = '2026-12-17T10:00:00.000Z';
     f.appendCleanReview(f.c1, 1, t1);
@@ -963,7 +962,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     ]);
     expect(rej.code, rej.err).toBe(0);
 
-    // 1. The land check (used by verify --pin and land) refuses the held PR
+    // 1. pinAcceptance (used by verify --pin and land --pin) refuses the held PR with QUEUE_NOT_READY
     const prevStateRoot = process.env.GSTACK_STATE_ROOT;
     const prevApprovalsMirror = process.env.GSTACK_APPROVALS_MIRROR;
     const prevCapy = process.env.GSTACK_CAPY;
@@ -975,16 +974,17 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       process.env.GSTACK_CAPY = '0';
       delete process.env.GSTACK_PROJECT_SLUG;
       delete process.env.GSTACK_APPROVALS_DIR;
+      // Ensure origin/main exists for bindShippedReceipt
       f.git(['update-ref', 'refs/remotes/origin/main', 'main']);
-      const view = JSON.stringify({ state: 'OPEN', headRefOid: f.c1.head, headRefName: f.branch, baseRefName: 'main', body: prBody });
-      const compared = JSON.stringify({ merge_base_commit: { sha: f.git(['merge-base', 'main', f.c1.head]).trim() } });
-      const asked = openQuestions(
-        { repoRoot: f.repo, base: 'main', remote: 'origin', gh: (a: string[]) => ({ ok: true, out: a[0] === 'pr' ? view : a[1]?.includes('/compare/') ? compared : '[]', err: '' }) },
+      const pinRes = pinAcceptance(
+        { repoRoot: f.repo, base: 'main', remote: 'origin', gh: () => ({ ok: true, out: '', err: '' }) } as any,
+        { body: prBody, headRefName: f.branch },
         '42',
         f.c1.head,
+        [],
       );
-      expect(asked.ok).toBe(false);
-      expect(asked.reason).toContain('merge_hold');
+      expect(pinRes.failure?.code).toBe('QUEUE_NOT_READY');
+      expect(pinRes.failure?.message).toContain('merge_hold');
     } finally {
       if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
       if (prevApprovalsMirror === undefined) delete process.env.GSTACK_APPROVALS_MIRROR; else process.env.GSTACK_APPROVALS_MIRROR = prevApprovalsMirror;
@@ -1519,7 +1519,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(afterExt.external_prior_hard_stop_locked).not.toBe(false);
   }, 60_000);
 
-  test('Pass 4 hardening: wave constituent holds enforced in standard land (releasing lock on TOCTOU), and wave publish resume', () => {
+  test('Pass 4 hardening: wave constituent holds enforced in pinAcceptance, standard land (releasing lock on TOCTOU), and wave publish resume', () => {
     const fx = trainFixture({ ...TRAIN_POLICY, min_gstack_version: '1.112.0.0', changelog_fragments: { dir: 'changelog.d' } });
     const prevStateRoot = process.env.GSTACK_STATE_ROOT;
     const prevApprovalsMirror = process.env.GSTACK_APPROVALS_MIRROR;
@@ -1864,7 +1864,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         },
       } as any);
 
-      // 1. PR-body permanent stop (mark: 'stop' with stop_anti_hindsight_violation) blocks receipt result & same-head carry
+      // 1. PR-body permanent stop (mark: 'stop' with stop_anti_hindsight_violation) blocks pinAcceptance, landDirect, receipt result & same-head carry
       const pr20BodyOrig = JSON.parse(makeCtx().gh(['pr', 'view', '20', '--json', 'body']).out).body as string;
       const stopRun = '```gstack-receipt-runs\n' + JSON.stringify({
         run: 'stop-body-run-1',
@@ -1876,6 +1876,10 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         /(```gstack-ship-receipt[\s\S]*?\n```)/,
         '$1\n\n' + stopRun,
       );
+
+      const pinRes = pinAcceptance(makeCtx(), { body: pr20BodyWithStop, headRefName: 'pr-20' }, '20', aHead, []);
+      expect(pinRes.failure?.code).toBe('QUEUE_NOT_READY');
+      expect(pinRes.failure?.message).toContain('stop_retroactive_unlock_forbidden');
 
       const tmpBody = path.join(fx.repo.work, '.gstack', 'tmp', 'pr20-stop-body.md');
       fs.mkdirSync(path.dirname(tmpBody), { recursive: true });
@@ -1894,7 +1898,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       expect(carryStopped.stderr + carryStopped.stdout).toContain('stop_retroactive_unlock_forbidden');
       fx.repo.git('checkout', '-q', prevBranch || 'main');
 
-      // Direct-merge policy: landDirect enforces an active ship_hold
+      // Direct-merge policy: landDirect enforces BOTH PR-body permanent stop AND active ship_hold
       const directFx = trainFixture({ ...TRAIN_POLICY, merge: 'direct', min_gstack_version: '1.112.0.0', changelog_fragments: { dir: 'changelog.d' } } as any);
       try {
         const dHead = fragmentPr(directFx, '30', '- #30 direct test\n');
@@ -1910,15 +1914,35 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         delete directEnv.GSTACK_APPROVALS_DIR;
         process.env.GSTACK_STATE_ROOT = directFx.state;
         seedListedReview(directFx.repo.work, {});
-        const dCtx = () => ({
+        const dCtx = (extraGh?: (args: string[]) => { ok: boolean; out: string; err: string } | null) => ({
           repoRoot: directFx.repo.work,
           base: 'main',
           remote: 'origin',
           gh: (args: string[]) => {
+            if (extraGh) { const ov = extraGh(args); if (ov) return ov; }
             const r = spawnSync('gh', args, { cwd: directFx.repo.work, encoding: 'utf8', timeout: 30_000, env: directEnv });
             return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? '' };
           },
         } as any);
+        const dBodyOrig = JSON.parse(dCtx().gh(['pr', 'view', '30', '--json', 'body']).out).body as string;
+        const dBodyWithStop = dBodyOrig.replace(
+          /(```gstack-ship-receipt[\s\S]*?\n```)/,
+          '$1\n\n```gstack-receipt-runs\n' + JSON.stringify({
+            run: 'stop-direct-1', head: dHead, mark: 'stop',
+            reason: 'stop_anti_hindsight_violation: tamper in hosted PR history',
+          }) + '\n```',
+        );
+        const directStopRes = landDirect(dCtx(args => {
+          if (args[0] === 'pr' && args[1] === 'view' && args[2] === '30') {
+            const baseView = JSON.parse(spawnSync('gh', args, { cwd: directFx.repo.work, encoding: 'utf8', timeout: 30_000, env: directEnv }).stdout);
+            return { ok: true, out: JSON.stringify({ ...baseView, body: dBodyWithStop }), err: '' };
+          }
+          return null;
+        }), { pr: '30', pin: dHead, dryRun: true });
+        expect(directStopRes.ok).toBe(false);
+        expect(directStopRes.failure?.code).toBe('QUEUE_NOT_READY');
+        expect(directStopRes.failure?.message).toContain('stop_retroactive_unlock_forbidden');
+
         const addDirectHold = runScriptSync(APPROVALS, [
           'add', '--branch', 'pr-30', '--scope', 'ship_hold', '--outcome', 'rejected',
           '--by', 'Owner', '--ask', 'Hold #30?', '--words', 'hold direct PR',
@@ -1934,7 +1958,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         cleanupRestamp(directFx.repo);
       }
 
-      // 2. Active ship_hold on pr-20 -> wavePlan emits HELD: #20; landing refuses a wave branch with held constituent; publish() suggests retry (not --drop) on QUEUE_PROOF_MISSING
+      // 2. Active ship_hold on pr-20 -> wavePlan emits HELD: #20; pinAcceptance refuses wave branch with held constituent; publish() suggests retry (not --drop) on QUEUE_PROOF_MISSING
       const addHold20 = runScriptSync(APPROVALS, [
         'add', '--branch', 'pr-20', '--scope', 'ship_hold', '--outcome', 'rejected',
         '--by', 'Owner', '--ask', 'Hold #20?', '--words', 'hold pr-20',
@@ -1958,9 +1982,9 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       } as any], { remote: 'origin' });
 
       seedListedReview(fx.repo.work, {}, [waveBranch]);
-      const waveHeld = checkWaveConstituentHoldsForContext(makeCtx(), waveBranch, 'origin', repoId.keys);
-      expect(waveHeld?.code).toBe('QUEUE_NOT_READY');
-      expect(waveHeld?.message).toContain('wave wtest2: #20');
+      const wavePinRes = pinAcceptance(makeCtx(), { body: JSON.parse(makeCtx().gh(['pr', 'view', '21', '--json', 'body']).out).body, headRefName: waveBranch }, '21', bHead, []);
+      expect(wavePinRes.failure?.code).toBe('QUEUE_NOT_READY');
+      expect(wavePinRes.failure?.message).toContain('wave wtest2: #20');
 
       const transientPub = waveBuild(makeCtx(args => {
         if (args[0] === 'pr' && args[1] === 'view' && args[2] === '20') {
@@ -2147,7 +2171,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
 
       // 1. Wave constituent checks: requirePinnedHead refuses moved constituent (ready), land allows clean moved constituent (waveSettle) while blocking stopped frozen c.head and released/superseded/fork/retargeted waves
       const repoId = repoIdentity(fx.repo.work);
-      const frozenPin = fx.repo.git('rev-parse', 'origin/main').trim();
+      const frozenPin = 'a'.repeat(40);
       persistQueueRecord(fx.repo.work, [{
         schema: 1, kind: 'wave', repo_key: repoId.key, nonce: 'wmove1', base: 'main',
         base_sha: fx.repo.git('rev-parse', 'origin/main'), area: 'core', branch: 'wave/wmove1',
@@ -2203,7 +2227,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         if (args[0] === 'pr' && args[1] === 'view' && args[2] === '40') {
           prViewCalls += 1;
           const r = spawnSync('gh', args, { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: holdEnv });
-          if (readLock(fx.repo.work, 'origin').state === 'held') {
+          if (prViewCalls >= 2) {
             const obj = JSON.parse(r.stdout);
             const withStop = String(obj.body ?? '').replace(
               /(```gstack-ship-receipt[\s\S]*?\n```)/,
@@ -2218,7 +2242,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       expect(prViewCalls, JSON.stringify(landToctou)).toBeGreaterThanOrEqual(2);
       expect(mergeCalled).toBe(false);
       expect(landToctou.ok).toBe(false);
-      expect(landToctou.failure?.message).toContain('held: hold hold-');
+      expect(landToctou.failure?.message).toContain('stop_retroactive_unlock_forbidden');
       expect(readLock(fx.repo.work, 'origin').state).toBe('released');
 
       // 3. Pre-lock refusal in standalone land preserves an active 'pushing' lock (releases only 'waiting')
@@ -2267,7 +2291,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
             if (args[0] === 'pr' && args[1] === 'view' && args[2] === '41') {
               directViewCalls += 1;
               const r = spawnSync('gh', args, { cwd: directFx.repo.work, encoding: 'utf8', timeout: 30_000, env: directEnv });
-              if (readLock(directFx.repo.work, 'origin').state === 'held') {
+              if (directViewCalls >= 2) {
                 const obj = JSON.parse(r.stdout);
                 const withStop = String(obj.body ?? '').replace(
                   /(```gstack-ship-receipt[\s\S]*?\n```)/,
@@ -2285,7 +2309,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         expect(directViewCalls, JSON.stringify(directToctou)).toBeGreaterThanOrEqual(2);
         expect(directMergeCalled).toBe(false);
         expect(directToctou.ok).toBe(false);
-        expect(directToctou.failure?.message).toContain('held: hold hold-');
+        expect(directToctou.failure?.message).toContain('stop_retroactive_unlock_forbidden');
         expect(readLock(directFx.repo.work, 'origin').state).toBe('released');
       } finally {
         cleanupRestamp(directFx.repo);

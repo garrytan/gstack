@@ -1,17 +1,147 @@
 /**
- * Regression test for #5497: the order bin/gstack-review-dispatch and lib/branch-review-rounds.ts accept:
- * `pass`, then `gstack-review-log --start`, then `mark --log-start`, then the later stages. Taking --start
- * first, or omitting mark, refuses with AMBIGUOUS_REVIEW_START. /gstack-ship no longer runs these.
+ * Regression test for #5497: /gstack-ship Step 9 (and Step 11 / DRIVER) must document
+ * the exact executable order that bin/gstack-review-dispatch and lib/branch-review-rounds.ts
+ * accept:
+ *   1. gstack-review-dispatch pass (creates pass-manifest.json)
+ *   2. gstack-review-log --start <skill> (captures REVIEW_START / PASS_START)
+ *   3. gstack-review-dispatch mark --manifest <pass-manifest.json> --log-start <key> --token <token>
+ *   4. read diff / stage later stages (red-team, voices)
+ * Taking --start before pass refuses with AMBIGUOUS_REVIEW_START; omitting mark --log-start
+ * causes later stage calls on the same manifest to refuse with AMBIGUOUS_REVIEW_START.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import { sectionTexts } from '../lib/review-brief';
+import { between, compact, expectOrdered, expectTokens } from './helpers/prompt-structure';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN_DIR = path.join(ROOT, 'bin');
 const IS_WIN = process.platform === 'win32';
+
+const readRepo = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)', () => {
+  // Value: protects=ship/sections/review-army.md, ship/sections/adversarial.md, ship/DRIVER.md,
+  //   and Codex-rendered ship sections against regressing back to instructing --start before
+  //   gstack-review-dispatch pass or omitting mark --log-start; fails_when=Step 9 item 1, Step 11,
+  //   or DRIVER drops or reorders pass -> --start -> mark --log-start -> diff/stage;
+  //   seam=ship/sections/{review-army,adversarial}.md(.tmpl) + ship/DRIVER.md(.tmpl)
+  test('Step 9 item 1 orders pass -> --start review -> mark --log-start -> the readers on Claude and Codex', () => {
+    const claudeArmy = readRepo('ship/sections/review-army.md');
+    const claudeItem2 = compact(between(claudeArmy, '### Start the pass', '2. **Gate scan.**'));
+
+    expectOrdered(
+      claudeItem2,
+      [
+        'gstack-ship-budget check',
+        'gstack-review-dispatch pass --base <base> --out <dir> --pass <id>',
+        'gstack-review-log --start review',
+        'gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start pass:review --token "$REVIEW_START"',
+        'launch one subagent on that reader\'s brief file unchanged',
+      ],
+      'ship/sections/review-army.md Step 9 item 1',
+    );
+    expectTokens(
+      claudeItem2,
+      [
+        'AMBIGUOUS_REVIEW_START',
+        'gstack-review-log --abort-start "$REVIEW_START"',
+        'gstack-ship-budget release',
+        '--reservation <id>',
+      ],
+      'ship/sections/review-army.md Step 9 item 1',
+    );
+
+    const claudeAdv = readRepo('ship/sections/adversarial.md');
+    const claudeAdvIntro = compact(between(claudeAdv, /^/, '## Step 11: Outside voice'));
+    expectOrdered(
+      claudeAdvIntro,
+      [
+        'gstack-ship-budget check',
+        'gstack-ship-budget release',
+        'run `pass --voices`',
+        'BEFORE taking `--start adversarial-review`',
+        'gstack-review-dispatch mark --manifest <pass-manifest.json> --log-start voices:adversarial-review --token <token>',
+        'voices:adversarial-review#2',
+        'stage --stage voices',
+        'AMBIGUOUS_REVIEW_START',
+      ],
+      'ship/sections/adversarial.md Step 11 lead instructions',
+    );
+
+    const budgetHandoff = compact(between(readRepo('ship/sections/budget-handoff.md'), '**Every boundary.**', '**verdict=stop.**'));
+    expectOrdered(
+      budgetHandoff,
+      [
+        'gstack-ship-budget check --run <id> --step 9 --next dispatch:red-team --reading "$READING"',
+        'gstack-review-dispatch pass --base <base> --out "$PASS_DIR" --pass <id>',
+        'gstack-review-log --start review --reservation "$RESERVATION_ID"',
+        'gstack-review-dispatch mark --manifest "$PASS_DIR/pass-manifest.json" --log-start pass:review --token "$REVIEW_START"',
+      ],
+      'ship/sections/budget-handoff.md Every boundary',
+    );
+    expectOrdered(
+      budgetHandoff,
+      [
+        '`check --step <n> --next dispatch:<roles>`',
+        '`gstack-review-dispatch pass`',
+        '`gstack-ship-budget release`',
+        '`gstack-review-log --start <skill> --reservation <id>`',
+        '`gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start <key> --token <token>`',
+        'the reading `BEFORE`',
+      ],
+      'ship/sections/budget-handoff.md One program per review pass',
+    );
+
+    const driver = compact(between(readRepo('ship/DRIVER.md'), '**One program per pass.**', '## 1. Load: Step 0'));
+    expectOrdered(
+      driver,
+      [
+        '`gstack-review-dispatch pass`',
+        '`gstack-review-log --start <skill>` once per row the step logs',
+        '`mark --log-start`',
+        '(3) `BEFORE`',
+      ],
+      'ship/DRIVER.md One program per pass',
+    );
+
+    // Verify Codex-host fresh render preserves the exact same ordering with rewritten paths.
+    const tmpCodex = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-step9-codex-'));
+    try {
+      const gen = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', tmpCodex],
+        { cwd: ROOT, encoding: 'utf8', timeout: 120_000 },
+      );
+      expect(gen.status, gen.stderr).toBe(0);
+      const codexArmy = fs.readFileSync(path.join(tmpCodex, '.agents/skills/gstack-ship/sections/review-army.md'), 'utf8');
+      const codexItem2 = compact(between(codexArmy, '### Start the pass', '2. **Gate scan.**'));
+      expectOrdered(
+        codexItem2,
+        [
+          'gstack-ship-budget check',
+          'gstack-review-dispatch pass --base <base> --out <dir> --pass <id>',
+          'gstack-review-log --start review',
+          'gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start pass:review --token "$REVIEW_START"',
+          'launch one subagent on that reader\'s brief file unchanged',
+        ],
+        'codex ship/sections/review-army.md Step 9 item 1',
+      );
+      const codexAdv = fs.readFileSync(path.join(tmpCodex, '.agents/skills/gstack-ship/sections/adversarial.md'), 'utf8');
+      expect(codexAdv).toContain('gstack-review-dispatch mark --manifest <pass-manifest.json> --log-start voices:adversarial-review --token <token>');
+    } finally {
+      fs.rmSync(tmpCodex, { recursive: true, force: true });
+    }
+
+    // Sanity check: reviewer brief cuts remain intact.
+    const bodies = sectionTexts(ROOT);
+    expect(Object.keys(bodies).sort()).toEqual(['fixtures', 'framing', 'outside', 'redTeam']);
+  }, 120_000);
+});
 
 describe.skipIf(IS_WIN)('CLI contract backing Step 9 & Step 11 dispatch-before-start order (#5497)', () => {
   const roots: string[] = [];

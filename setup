@@ -1863,7 +1863,7 @@ _link_runtime_dists() {
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
     packs/skill-packs.json packs/opt-in-manifest.json \
-    review/greptile-triage.md review/TODOS-format.md review/second-look.md \
+    review/greptile-triage.md review/TODOS-format.md \
     plan-devex-review/dx-hall-of-fame.md autoplan/DRIVER.md; do
     [ -f "$1/$f" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$f" ] || [ ! -e "$2/$f" ]; then

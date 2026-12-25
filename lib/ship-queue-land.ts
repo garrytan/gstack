@@ -26,7 +26,8 @@ import { QUEUE_DIR_REL, git, writeJsonAtomic, type QueueFailure } from '../crew/
 import { landPlan } from './plan-record';
 import { landMessage, mergeArgs, messageLines } from './squash-message';
 import { withAgentNotes } from './agent-notes';
-import { landRefusal, openQuestions } from './land-check';
+import { unresolvedCapStopAt } from './branch-review-rounds';
+import { bindShippedReceipt } from './ship-receipt-depth';
 import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { TERMINAL_STATES, freezeLockCleared, loadReady, loadTrain, rebuildFromNotes, repoIdentity } from '../crew/lib/ship-queue-train-record';
 
@@ -353,11 +354,14 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
   const pin = j?.reviewed_pin ?? recovered ?? info.headRefOid;
   const lines = [`LAND: #${o.pr} branch=${info.headRefName} pin=${pin}${j ? ` (resuming at ${j.phase})` : recovered ? ` (the head ${info.headRefOid.slice(0, 12)} is land's stamp commit; restamping from its pin)` : ''}`, ...(reset ? [reset] : [])];
   if (!git(root, ['fetch', '-q', 'origin', ctx.base]).ok) return fail(lines, { code: 'QUEUE_BASE_UNFETCHED', message: `cannot fetch origin/${ctx.base}; land checks the receipt against the current base, never a ref it did not refresh`, fix: `fix the fetch (git fetch origin ${ctx.base}), then rerun land` }, run);
-  if (!policy.changelog_fragments) return fail(lines, { code: 'QUEUE_NOT_READY', message: 'the base policy has changelog_fragments off; land merges only under the key' }, run);
+  const receipt = bindShippedReceipt(root, `origin/${ctx.base}`, info.body ?? '', o.pr, [pin], mergedResume);
+  lines.push(receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : []));
+  if (!receipt.ok) return fail(lines, { code: receipt.code, message: receipt.message, fix: 'run /gstack-ship at the pinned head first' }, run);
+  if (!policy.changelog_fragments) return fail(lines, { code: 'QUEUE_NOT_READY', message: 'the base policy has changelog_fragments off; land merges only under the key, where ready records the READY receipt it checks' }, run);
   const keys = repoIdentity(root).keys;
   if (!loadReady(keys, o.pr, pin)) rebuildFromNotes(root, ctx.remote ?? 'origin');
   const readyNote = loadReady(keys, o.pr, pin);
-  if (!readyNote && policy.full_e2e) return fail(lines, { code: 'QUEUE_NOT_READY', message: `the base policy sets full_e2e and no READY note proves its gate for #${o.pr} at the pin ${pin.slice(0, 12)}`, fix: `run gstack-ship-queue ready --pr ${o.pr}` }, run);
+  if (!readyNote) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY receipt for #${o.pr} at the pin ${pin.slice(0, 12)}; ready checks the pregate and full_e2e evidence land merges on`, fix: `run gstack-ship-queue ready --pr ${o.pr}` }, run);
   if (!mergedResume) {
     const releaseOwnedPreLock = () => {
       if (o.dryRun) return;
@@ -369,18 +373,21 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
         lines.push('LOCK: released');
       }
     };
-    const asked = openQuestions(ctx, o.pr, pin);
-    lines.push(...asked.lines);
-    if (!asked.ok) {
+    const landStop = unresolvedCapStopAt(root, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
+    if (landStop.blocked) {
       releaseOwnedPreLock();
-      return fail(lines, { code: 'QUEUE_NOT_READY', message: asked.reason ?? 'not ready to land', ...(asked.fix ? { fix: asked.fix } : {}) }, run);
+      return fail(lines, {
+        code: 'QUEUE_NOT_READY',
+        message: landStop.reason,
+        fix: landStop.fix ?? 'resolve the active owner shipping hold or stop lock before merging',
+      }, run);
     }
     const waveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, ctx.remote ?? 'origin', keys);
     if (waveHold) {
       releaseOwnedPreLock();
       return fail(lines, waveHold, run);
     }
-    const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote?.plan, body: info.body ?? '' });
+    const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote.plan, body: info.body ?? '' });
     if (plan.line) lines.push(plan.line);
     if (plan.failure) return fail(lines, plan.failure, run);
   }
@@ -494,10 +501,10 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
         if (!driftOf) lock.release();
         return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${freshInfo.baseRefName}, not ${ctx.base}` }, run);
       }
-      const late = landRefusal(ctx, o.pr, j.reviewed_pin);
-      if (late) {
+      const postWaitStop = unresolvedCapStopAt(root, process.env, { branch: freshInfo.headRefName, requireBranch: true, head: j.reviewed_pin, body: freshInfo.body ?? '', base: ctx.base });
+      if (postWaitStop.blocked) {
         if (!driftOf) lock.release();
-        return fail(lines, late, run);
+        return fail(lines, { code: 'QUEUE_NOT_READY', message: postWaitStop.reason, fix: postWaitStop.fix ?? 'resolve the active owner shipping hold or stop lock before merging' }, run);
       }
       const postWaitWaveHold = checkWaveConstituentHoldsForContext(ctx, freshInfo.headRefName || j.branch, ctx.remote ?? 'origin', keys);
       if (postWaitWaveHold) {

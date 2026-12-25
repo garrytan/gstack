@@ -37,6 +37,7 @@ const KEPT: Record<string, string> = {
   'pregate-guards.lab.json': 'experimental lab gstack-pregate --stage guards result (bin/gstack-pregate PREGATE_LAB_GUARDS_OUT_REL)',
   'ship-queue': 'ship-queue state (crew/lib/ship-queue-gate.ts)',
   'ship-receipt.md': '/ship handoff receipt',
+  'ship-gate.json': '/ship handoff gate record',
   'issues.json': '/ship issue links',
   'docs-audit.json': '/ship documentation audit record',
   'outside-voice.json': '/ship second-model review record for the receipt (gstack-review-dispatch verify --outside-voice-out)',

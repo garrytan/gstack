@@ -64,7 +64,7 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           it closes that fingerprint and gate_id on a review row whose range_base..commit holds the head (a first pass: its
           commit), and gstack-review-read shows it kept;
           finish prints it, and the receipt, PR body and READY carry it; refused while any worktree holds an open /ship run on
-          the branch; merging doesn't read it: a serious finding on the pull request closes with gstack-land-check close --accepted-by
+          the branch; the lander accepts each one with gstack-ship-queue land|verify --accept-gate-disposition <id>
   dispositions                    the "Gate disposition: …" lines the Pre-Landing Review and the PR body carry
   lane-exception --head <the pushed head the owner granted at> --files <the uncovered inventory files, comma-separated>
           --reason <why, one line> --words <the owner's exact words> --by <who granted>

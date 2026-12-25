@@ -19,6 +19,7 @@ import { parseChangelog } from '../../lib/changelog-check';
 import { EXIT } from '../../lib/headless-artifacts';
 import { baseOverlap } from '../lib/ship-queue-train';
 import { TRAIN_HELP } from '../lib/ship-queue-train-cli';
+import { LISTED_REVIEW } from '../../test/helpers/recorded-review-fixture';
 import { BASE_POLICY, cleanup, runBin } from '../../test/helpers/restamp-fixture';
 import { coordinatorClone } from '../../test/helpers/ship-queue-fixture';
 import { publishMain, twoPrTrain } from '../../test/helpers/ship-queue-train-cases';
@@ -217,17 +218,27 @@ describe('ready under a train policy: the screen choice', () => {
     expect(fs.existsSync(path.join(fx.state, 'ship-queue', 'ready'))).toBe(false);
   }, 120_000);
 
-  test('READY asks for no /gstack-ship receipt, and refuses a change that can\'t be undone until its second look is on the pull request', () => {
+  test('rule 22: READY needs the /ship receipt for this head in the PR body; none or another head refuses before any receipt is written, with no flag around it', () => {
     const { fx, head, pregate } = readyFixture();
-    const ready = () => queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']);
-    setPrBody(fx, '1', "## What changed\n\nCan't be undone: it deletes stored rows\n");
-    const refused = ready();
-    expect(refused.status).toBe(EXIT.refused);
-    expect(refused.err).toContain('(QUEUE_NOT_READY)');
-    expect(refused.err).toContain('second look');
+    setPrBody(fx, '1', '## What changed\n\nno /ship ran\n');
+    const none = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']);
+    expect(none.status).toBe(EXIT.refused);
+    expect(none.out).toContain('SHIP_RECEIPT: none in the PR body');
+    expect(none.err).toMatch(/PR #1's body carries no ship receipt; fix: run \/gstack-ship on the branch .*there is no flag to skip this \(QUEUE_RECEIPT_MISSING\)/);
+    expect(next(none.out)).toBe('NEXT: fix the refusal, then gstack-ship-queue ready --pr 1 --screen|--no-screen');
+    const other = 'd'.repeat(40);
+    setPrBody(fx, '1', shippedBody('1', other));
+    const stale = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']);
+    expect(stale.status).toBe(EXIT.refused);
+    expect(stale.out).toContain(`SHIP_RECEIPT: pr=1 head=dddddddddddd version=- base=main`);
+    expect(stale.err).toMatch(new RegExp(`PR #1's ship receipt is for dddddddddddd, not the head ${head.slice(0, 12)} being merged; fix: rerun /gstack-ship .*\\(QUEUE_RECEIPT_STALE\\)`));
+    setPrBody(fx, '1', shippedBody('2', head));
+    expect(queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']).err).toMatch(/PR #1's ship receipt names pr=2, not this PR.*\(QUEUE_RECEIPT_STALE\)/);
     expect(fs.existsSync(path.join(fx.state, 'ship-queue', 'ready'))).toBe(false);
-    setPrBody(fx, '1', '## What changed\n\nThis can be undone by a revert.\n');
-    expect(ready().status).toBe(EXIT.ok);
+    setPrBody(fx, '1', shippedBody('1', head, { version: '1.2.4.0', session_kind: 'unattended' }));
+    const ok = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']);
+    expect(ok.status).toBe(EXIT.ok);
+    expect(line(ok.out, 'SHIP_RECEIPT:')).toBe(`SHIP_RECEIPT: pr=1 head=${head.slice(0, 12)} version=1.2.4.0 base=main session_kind=unattended`);
     expect(fs.existsSync(path.join(fx.state, 'ship-queue', 'ready', repoKey(fx), `1-${head}.json`))).toBe(true);
   }, 120_000);
 
@@ -254,7 +265,7 @@ describe('ready under a train policy: the screen choice', () => {
   // Value: protects=--screen never dispatches against a merge ref GitHub has not recomputed for the PR head (GSTA-95 on #3431: a stale ref made evals.yml plan 0 cases and report success): a lagging, missing or unfetchable ref is replaced by a scratch merge of the head onto current main (#3465), and an unreachable remote is still refused;
   // fails_when=the merge ref's parents are not compared with the PR head and current main, or the scratch merge is skipped; why_new=the --screen test above only sees a fresh merge ref; seam=none; no_claim=GitHub's real recompute timing (a bare origin stands in)
   test('--screen plans the screen on a scratch merge when refs/pull/<n>/merge lags the PR head, is missing or cannot be fetched; an unreachable remote is POLICY_SOURCE_UNAVAILABLE; a recomputed merge ref is used as is', () => {
-    const { fx, head } = readyFixture();
+    const { fx, head, pregate } = readyFixture();
     const { repo } = fx;
     fs.appendFileSync(path.join(repo.work, 'pr-1.txt'), 'pushed after the merge ref was computed\n');
     repo.git('commit', '-qam', 'more');
@@ -552,7 +563,7 @@ describe('train build', () => {
     expect(dispatches(fx, 'evals.yml').length).toBe(1);
   }, 180_000);
 
-  test('a pin with an open serious finding or no second look is refused by name before any write, push or dispatch, dry run included; no receipt is asked for', () => {
+  test('rule 22: a pin whose PR body has no current /ship receipt is refused by name before any write, push or dispatch, dry run included; the pinned-head receipt admits it', () => {
     const fx = make();
     const h1 = openPr(fx, '1');
     const h2 = openPr(fx, '2', { shipped: false });
@@ -560,27 +571,31 @@ describe('train build', () => {
     readyReceipt(fx, '2', h2);
     fx.write(d => { d.rules['evals.yml'] = GREEN_GATE; });
     const refsBefore = remoteRefs(fx);
-    const build = (...args: string[]) => queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, ...args]);
-    setPrBody(fx, '2', "Can't be undone: it deletes stored rows\n");
     for (const args of [['--dry-run'], []]) {
-      const r = build(...args);
+      const r = queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, ...args]);
       expect(r.status).toBe(EXIT.refused);
-      expect(r.err).toContain('second look');
-      expect(r.err).toContain('(QUEUE_NOT_READY)');
-      expect(next(r.out)).toBe(`NEXT: gstack-ship-queue train build --prs 1@${h1}`);
+      expect(r.err).toMatch(/PR #2's body carries no ship receipt; fix: run \/gstack-ship on the branch .*\(QUEUE_RECEIPT_MISSING\)/);
+      expect(r.out).toContain('SHIP_RECEIPT: none in the PR body');
+      expect(next(r.out)).toBe("NEXT: #2's lane runs /gstack-ship, then gstack-ship-queue ready --pr 2 --screen|--no-screen; then gstack-ship-queue train build --prs <pins>");
       expect(result(r.out)).toBe('GSTACK_RESULT: skill=ship-queue status=refused run=none');
     }
-    setPrBody(fx, '2', '');
-    const found = { k: 'found', by: 'a reader', commit: h2, findings: [{ id: 'F-0123456789', undo: false, file: 'lib/a.ts', line: 1, text: 'it drops rows' }] };
-    fx.write(d => { (d as any).comments = { 2: [{ id: 1, user: { login: 'dev' }, body: `<!-- gstack-land-check:1 ${JSON.stringify(found)} -->` }] }; });
-    expect(build('--dry-run').err).toContain('F-0123456789');
+    setPrBody(fx, '2', shippedBody('2', 'a'.repeat(40)));
+    const stale = queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, '--dry-run']);
+    expect(stale.status).toBe(EXIT.refused);
+    expect(stale.err).toMatch(new RegExp(`PR #2's ship receipt is for aaaaaaaaaaaa, not the head ${h2.slice(0, 12)} being merged.*\\(QUEUE_RECEIPT_STALE\\)`));
+    setPrBody(fx, '2', `\`\`\`gstack-ship-receipt\n{"schema_version":1,"reviews":["${LISTED_REVIEW}"]}\n\`\`\`\n`);
+    expect(queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, '--dry-run']).err).toMatch(/PR #2's ship receipt is invalid \(.*\).*\(QUEUE_RECEIPT_MISSING\)/);
+    setPrBody(fx, '2', shippedBody('1', h2));
+    expect(queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, '--dry-run']).err).toMatch(/PR #2's ship receipt names pr=1, not this PR.*\(QUEUE_RECEIPT_STALE\)/);
+    setPrBody(fx, '2', shippedBody('2', h2, { base: 'pr-1' }));
+    expect(queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, '--dry-run']).err).toMatch(/PR #2's ship receipt was reviewed against pr-1, not main.*\(QUEUE_RECEIPT_BASE_MISMATCH\)/);
     expect(remoteRefs(fx)).toBe(refsBefore);
     expect(dispatches(fx)).toEqual([]);
     expect(fs.existsSync(path.join(fx.state, 'ship-queue', 'trains'))).toBe(false);
-    fx.write(d => { (d as any).comments = {}; });
-    const ok = build();
+    setPrBody(fx, '2', shippedBody('2', h2));
+    const ok = queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`]);
     expect(ok.status).toBe(EXIT.ok);
-    expect(dispatches(fx).length).toBeGreaterThan(0);
+    expect(dispatches(fx).length).toBe(2);
   }, 180_000);
 
   test('free tests red, cancelled, missing or on another SHA refuse with QUEUE_TRAIN_FREE_RED before any paid dispatch', () => {

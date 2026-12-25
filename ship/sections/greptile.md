@@ -15,7 +15,7 @@ fi
 ```
 
 Only `PR: exists` dispatches. `PR: skip (<reason>)` → do not dispatch; record
-"Review bots: not run (<reason>); runs on the PR once it exists" and continue to Step 11.5.
+"Review bots: not run (<reason>); runs on the PR once it exists" and continue to Step 11.
 
 **Early PR (Step 6.5):** when the record holds `EARLY_PR` and `EARLY_PR_OPENED_AT`, first
 wait for Greptile's review of that PR, substituting both values:
@@ -52,13 +52,13 @@ total matching the comments array, a `bot` and integer `id` on every comment, `d
 unknown or missing status is unavailable, never an empty successful review.
 
 For `no_pr`, record "Review bots: not run (no PR, or both bot lists are none)"; for `complete` with zero comments,
-record "Review bots: fetched, zero comments". Both continue to Step 11.5.
+record "Review bots: fetched, zero comments". Both continue to Step 11.
 
 **Unavailable triage:** A returned `unavailable`, failed dispatch, invalid result,
 or missing completion after ~10 minutes takes this route. Stop a running child
 and confirm it stopped before continuing. Print `Review bot triage did not complete — review the PR comments manually`.
 Include `Review bot triage: UNAVAILABLE (dispatch failed)` and the actual reason in
-Step 19's review results; Step 20 has no triage field. Continue to Step 11.5 without
+Step 19's review results; Step 20 has no triage field. Continue to Step 11 without
 claiming zero comments or completed triage. This optional triage does not block ship.
 
 Otherwise, print one line per bot: `+ {n} {bot} comments ({valid_actionable} valid, {already_fixed} already fixed, {false_positive} FP)`.
@@ -88,8 +88,8 @@ For each comment in `comments`:
 **SUPPRESSED:** Skip silently — these are known false positives from previous triage.
 
 **After triage:** If fixes were approved, save their approvals and comment references.
-Make them, rerun Steps 5 and 9, then return here. Finish the saved replies
+Run Step 9's full review/fix loop, then return here. Finish the saved replies
 without asking again about completed fixes, and classify new comments.
-With no queued fixes, continue to Step 11.5.
+With no queued fixes, continue to Step 11.
 
 ---

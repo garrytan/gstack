@@ -1,7 +1,7 @@
 ---
 name: gstack-ship
 description: |
-  Ship it: merge the base, run tests, check the diff, bump VERSION and CHANGELOG,
+  Ship it: merge the base, run tests, review the diff, bump VERSION and CHANGELOG,
   push and create a PR. Use when asked to "ship", "ship it", "push to main",
   "create a PR" or "open a pull request". Deploying is /land-and-deploy.
   Proactively invoke this skill (do NOT push/PR directly) when the user says code
@@ -50,9 +50,9 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 STOP blocks advancement until the stated repair/resume route clears; answer AskUserQuestion before continuing. Routine authorization never waives those gates or their required user decisions. Routine edits/bump/CHANGELOG/commits/TODOs/fixes need no ask; Step 15 commits those tests.
 
-**Route:** integrate (1–3) → test and check (4–10) → prepare the release (11.5–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16; 12/17/19 dedupe, not verify. Keep one private Markdown record outside tree.
+**Route:** integrate (1–3) → test and review (4–11.5) → prepare the release (12–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16 unless Step 1 carry binds HEAD; 12/17/19 dedupe, not verify. Keep one private Markdown record outside tree.
 
-**Policy:** a change that can be undone gets tests and CI, no reviewer; harm a revert won't undo gets a second look once the PR is open. Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop: use one `wait`. Escalation (opt-in): `gstack-models classify --git-diff --base origin/<base>` (honor `--cap-usd`; no default caps). **Budget:** `--token-cap`/`--resume`/`--continue` → `gstack-ship-budget start`, `check` (`verdict=`), `close`, `sections/budget-handoff.md`.
+**Policy:** only a finding that would fail a test, break production, or lose data or secrets blocks (`NO FINDINGS` = done). Follow `gstack-review-plan` `DISPATCH:` (`<100L` non-security/non-gate = `light`). Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop: use one `wait`. `gstack-ship-receipt write` & `gstack-ship-queue ready --no-screen` are idempotent at same head. An outside review reporting `unverified` or `unavailable` is listed as missing coverage, never a pass. Escalation (opt-in): `gstack-models classify --git-diff --base origin/<base>` (honor `--cap-usd`; no default caps). Advisory convergence (`docs/review-policy.md`): narrow rechecks; recurring root cause+exceptions (4-6): rethink w/ tests; >10 challenge unless risks shrink; count alone never forces review/rewrite/merge. **Budget:** `--token-cap`/`--resume`/`--continue` → `gstack-ship-budget start`, `check` (`verdict=`), `close`, `sections/budget-handoff.md`.
 
 **Recoverable speed:** can harm be undone?
 
@@ -71,9 +71,11 @@ sections. Read a section in full before doing its step; do not work from memory.
 | a paid eval case or free shard failed (Steps 5–6) | `sections/measure.md` |
 | auditing test coverage of the diff (Step 7) | `sections/test-coverage.md` |
 | auditing plan completion, verification, and scope drift (Step 8) | `sections/plan-completion.md` |
-| checking the change, on every ship (Step 9) | `sections/change-check.md` |
+| pre-landing review (Step 9) | `sections/review-army.md` |
+| reusing explicitly skipped shared-code advice (Step 9.3) | `sections/shared-code-reuse.md` |
 | addressing review bot comments on an open PR (Step 10) | `sections/greptile.md` |
-| preparing the release (Steps 11.5, 12, 14, 14.5, 15) | `sections/release-prep.md` |
+| outside voice and learnings capture (Step 11) | `sections/adversarial.md` |
+| binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15) | `sections/release-prep.md` |
 | writing the CHANGELOG entry (Step 13) | `sections/changelog.md` |
 | auditing docs on every ship (Step 14.5) | `sections/documentation.md` |
 | Step 16 Verification Gate, Step 17 Push, Step 18 lookup, Steps 20–22 | `sections/verify-and-push.md` |
@@ -87,7 +89,7 @@ If the ask is App Store/TestFlight distribution for an Apple app, read `sections
 > **STOP.** Before starting Steps 0–3 (pre-flight, dashboard, distribution, base merge), Read `sections/preflight.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
-## Steps 4–10: Tests, Coverage, Plan & Checks
+## Steps 4–11: Tests, Coverage, Plan & Reviews
 > **STOP.** Before running test and eval suites (Steps 4–6), Read `sections/tests.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before opening the PR early for a parallel Greptile review after the free tests pass (Step 6.5), Read `sections/greptile-early.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
@@ -96,14 +98,16 @@ If the ask is App Store/TestFlight distribution for an Apple app, read `sections
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before auditing plan completion, verification, and scope drift (Step 8), Read `sections/plan-completion.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before checking the change, on every ship (Step 9), Read `sections/change-check.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
+> **STOP.** Before pre-landing review (Step 9), Read `sections/review-army.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before addressing review bot comments on an open PR (Step 10), Read `sections/greptile.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
+> **STOP.** Before outside voice and learnings capture (Step 11), Read `sections/adversarial.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
 
-## Steps 11.5–15: Release Prep & Docs Audit
+## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit
 Step 14.5 dispatches the /document-release subagent before push. No documentation writer runs after push.
-> **STOP.** Before preparing the release (Steps 11.5, 12, 14, 14.5, 15), Read `sections/release-prep.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
+> **STOP.** Before binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15), Read `sections/release-prep.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Steps 16–22: Verification Gate, Push, PR & Terminal Line
