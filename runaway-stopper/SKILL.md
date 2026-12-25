@@ -60,7 +60,7 @@ DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome
 
 Needs Capy's thread tools; without them, say so and stop. The check is `runaway-stopper/check.js`, one program with no
 model calls. `/captain` runs it before every worker start. The first start also creates "Hourly money check", a small
-thread on a cheap model that runs it once an hour while workers run, so there is nothing to set up.
+thread on a cheap model that runs it once an hour, so there is nothing to set up. Once no thread has done anything for a day, it looks once a day.
 
 ## What it looks at
 

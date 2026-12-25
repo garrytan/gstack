@@ -992,7 +992,7 @@ This is my **Spend Warden**.
 A crew of agents can spend all day and land almost nothing: finished changes pile up faster than they merge, and every
 new worker makes the queue longer. `/runaway-stopper` notices that and says what it costs in dollars. It is one program
 with no model calls, `runaway-stopper/check.js`, which `/captain` runs before every worker start and a small standing
-thread runs once an hour while workers run. The first worker start switches it on.
+thread runs once an hour, or once a day after the crew has rested for a day. The first worker start switches it on.
 
 - **Three kinds of waste stop new workers.** Finished changes pile up while money goes out. Long conversations are stored
   again on every wake. Changes are tested again and again, more than ten times for each one that lands. Each counts only

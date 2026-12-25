@@ -21,7 +21,7 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
 const HOUR = 3600e3;
 type Item = { state: string; repo?: string; number?: number };
-interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[] }
+interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[]; active?: string }
 interface Run {
   file?: string; total?: number; working?: number; waiting?: number; queued?: number; at?: number;
   prs?: Item[] | 'unreadable'; merged?: number | 'unreadable'; args?: string; check?: string; asleepThreadGone?: boolean; noHourly?: boolean;
@@ -57,7 +57,7 @@ async function run(o: Run) {
     thread: {
       list: async () => { if (o.prs === 'unreadable') throw new Error('down'); return { items: [
         { code: 'CAP-3', open_pull_requests: (o.prs ?? []).map(p => ({ repo: 'acme/app', ...p })) },
-        ...(o.threads ?? []).map(w => ({ code: w.code, open_pull_requests: (w.prs ?? []).map(number => ({ repo: 'acme/app', number, state: 'pending' })), cost: cost(w) })),
+        ...(o.threads ?? []).map(w => ({ code: w.code, last_activity_at: w.active, open_pull_requests: (w.prs ?? []).map(number => ({ repo: 'acme/app', number, state: 'pending' })), cost: cost(w) })),
       ], cursor: null }; },
       get: async (a: any) => a.transcript ? (() => {
         looks++;
@@ -284,9 +284,25 @@ describe('the money check notices waste', () => {
     const again = await run({ file: r.file, total: 5031, working: 1, waiting: 2, prs: ready(12), args: HOURLY, at: DAY + HOUR });
     expect(again.messages).toHaveLength(0);
     const idle = await run({ file: r.file, total: 5031, working: 1, args: HOURLY });
-    expect(idle.result.wait).toBe(604800);
+    expect(idle.result.wait).toBe(86400);
     expect(idle.state.asleep).toBe(true);
     expect((await run({ file: r.file, total: undefined, args: HOURLY })).result.wait).toBe(3600);
+  });
+
+  const calm = limit({ day: '2026-12-24', spent: 0, total: 5000, watch: 'CAP-9', beat: BEAT, born: BEAT, log: [] });
+
+  test('a worker that rested is woken by a message: the check is still awake and sees it', async () => {
+    const at = (hours: number, more: Partial<Run>, active: string, file = calm) => run({ file, total: 5000, args: HOURLY, at: DAY + hours * HOUR, threads: [
+      { code: 'CAP-9', usd: 0.1, stored: 1000, reread: 0, active: new Date(DAY + hours * HOUR).toISOString() },
+      { code: 'CAP-4', usd: 5, stored: 1000, reread: 0, active },
+    ], ...more });
+    const rests = await at(0, { waiting: 1 }, ago(0.1));
+    expect(rests).toMatchObject({ result: { wait: 3600 }, state: { asleep: false } });
+    const works = await at(1, { waiting: 1, working: 1, total: 5120 }, ago(-0.9), rests.file);
+    expect(works.result).toMatchObject({ wait: 3600, tell: expect.stringContaining('used up today\'s limit') });
+    const day = await at(26, {}, ago(-1.5), works.file);
+    expect(day).toMatchObject({ result: { wait: 86400 }, state: { asleep: true } });
+    expect((await at(0, { prs: 'unreadable' }, ago(0.1))).result.wait).toBe(3600);
   });
 
   test('the owner hears it once when starts stop, in plain words with the dollars and what to do', async () => {
@@ -353,7 +369,6 @@ My advice: leave it stopped. If you want it to go on anyway, tell the Captain.`)
   });
   const by = (...m: Heard[][]) => m.flat().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const ask = 'Two changes for tonight.\n\n- **Move the release** to 20:00.', report = 'The release is out since 20:00, and all tests passed.';
-  const calm = limit({ day: '2026-12-24', spent: 0, total: 5000, watch: 'CAP-9', beat: BEAT, born: BEAT, log: [] });
 
   test('two Captains that both give orders are told to the owner once, in plain words, and nothing stops', async () => {
     const at = drives('captain-acme', 'captain-other', 'user-owner');
