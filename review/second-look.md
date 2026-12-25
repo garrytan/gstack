@@ -48,7 +48,7 @@ attacks. A person who knows the code is as good as a model. Push first: they rea
    ```
    On Capy it prints `HOST_PUBLISH:` with a file instead of posting. Put that file's exact text on the pull request with
    Capy's comment tool. GitHub can take some seconds to show it, so before you ask in step 5, see that
-   `gh pr view "$PR" --json comments --jq '.comments[-1].body'` prints what you just posted.
+   `gh pr view "$PR" --json comments --jq '.comments[].body'` holds what you just posted.
 
    It prints each serious finding with an ID. `LOOK: not finished` means the answer was cut off or didn't count its
    findings; what it did find still stands. Ask that reader again.
