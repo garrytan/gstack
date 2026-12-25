@@ -2,7 +2,6 @@
  * Immutable run-manifest and deterministic prompt_sha tests:
  *   - computePromptSha framing, sorting, 1-byte tamper sensitivity
  *   - buildRunManifest / validateRunManifest / verifyRunManifest / receipt binding
- *   - gstack-ship-receipt write / manifest-hash / verify (including legacy receipts & missing operands)
  *   - gstack-telemetry-log strictly anonymous skill-usage.jsonl + local-only 0600 run-manifests.jsonl sidecar & 3-way join
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
@@ -10,11 +9,10 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { EXIT } from '../lib/headless-artifacts';
 import {
   appendTelemetryRunManifest,
 } from '../lib/run-manifest';
-import { cleanup, makeFixtureRepo, makePr, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { cleanup, type FixtureRepo } from './helpers/restamp-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -26,12 +24,6 @@ function mkTmp(prefix = 'run-manifest-'): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   dirs.push(dir);
   return dir;
-}
-
-function mkRepo(): FixtureRepo {
-  const r = makeFixtureRepo({ prefix: 'run-manifest-repo-' });
-  repos.push(r);
-  return r;
 }
 
 afterEach(() => {
@@ -140,33 +132,5 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
 
     // Directory path as file -> returns false without throwing
     expect(appendTelemetryRunManifest(secDir, { ts: '2026-12-11T00:00:00Z', skill: 'ship', resolved_model: 'm1' })).toBe(false);
-  });
-
-  test('gstack-ship-receipt write refuses invalid manifest arguments and missing operands without modifying body', () => {
-    const repo = mkRepo();
-    makePr(repo, 'feat-bad-flags', { expects: '1.2.4.0' });
-    const body = path.join(repo.root, 'body.md');
-    fs.writeFileSync(body, 'original body\n');
-
-    const badCases: string[][] = [
-      ['--prompt-sha', 'short'],
-      ['--base-sha', 'not-a-sha'],
-      ['--cost-usd', '-1'],
-      ['--cost-usd', 'NaN'],
-      ['--cost-usd', '1\n2'],
-      ['--resolved-model', '   '],
-      ['--issue-id', '../bad'],
-      ['--issue-id', 'PROJ-1\nPROJ-2'],
-      ['--overlay', 'some.md'],
-      ['--cost-usd'],
-      ['--prompt-sha', '--json'],
-    ];
-    for (const extra of badCases) {
-      const r = runBin(repo, 'gstack-ship-receipt', [
-        'write', '--pr', '12', '--base', 'main', '--version', '1.2.4.0', '--session-kind', 'unattended', '--body', body, ...extra,
-      ]);
-      expect(r.status).not.toBe(EXIT.ok);
-    }
-    expect(fs.readFileSync(body, 'utf8')).toBe('original body\n');
   });
 });

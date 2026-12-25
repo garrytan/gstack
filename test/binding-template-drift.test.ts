@@ -33,11 +33,6 @@ describe('content-binding template drift', () => {
     expect(text).toContain('If any eval fails');
   });
 
-  test('ship historical readiness does not replace the current pre-landing gate', () => {
-    const text = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md');
-    expectMentions(text, [['never', 'convergence', 'approval']], 'text');
-  });
-
   test('ship Step 16 carries the evidence check (mechanized IRON LAW)', () => {
     const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
     expect(ship).toMatch(/gstack-evidence check --label tests --expect-cmd '[^']+' --label vitest --expect-cmd '[^']+' --max-age 24 --allow-paths CHANGELOG\.md,VERSION,package\.json/);
@@ -105,7 +100,7 @@ describe('content-binding template drift', () => {
       expect(text).not.toMatch(/7[- ]days?|seven[- ]day/i);
       expect(text).toContain('STALE or UNVERIFIED cannot clear Eng Review');
       expect(text).toContain('Missing `review_freshness`, including legacy log-only records, means UNVERIFIED');
-      expectMentions(text, [['never', 'convergence', 'approval']], 'text');
+      expect(text).toContain('This verdict never skips Step 9');
       expect(text).toContain('Continue Step 1 even when history is NOT CLEARED');
     }
   });

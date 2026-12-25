@@ -87,7 +87,7 @@ describe('inventory_uncovered names the bun import pattern (GST-1595)', () => {
 describe('an owner-granted test-lane exception (GST-1595)', () => {
   // Value: protects=a granted exception at the pushed head lets the lane carry after a local preflight of exactly those files, and nothing about
   //   it is hidden: accept, the ledger, the receipt and the PR body all carry it; fails_when=the grant is ignored, the preflight is skipped, or the
-  //   receipt writes without the body line; why_new=#240 had no exception path at all; seam=record-ci, accept, gstack-ship-receipt write
+  //   receipt writes without the body line; why_new=#240 had no exception path at all; seam=record-ci, accept
   test('a grant at the head with a passing preflight binds, and the next step names its line for the PR body', () => {
     const { f, head } = fx();
     expect(grant(f, head).status).toBe(0);
