@@ -26,7 +26,7 @@ const g=(...x)=>execFileSync('git',['--git-dir',O,...x],{encoding:'utf8',timeout
 const out=v=>{console.log(typeof v==='string'?v:JSON.stringify(v));process.exit(0)};
 const no=m=>{console.error(m);process.exit(1)};
 if(d.offline)no('error connecting to api.github.com');
-if(a[0]==='repo'&&a[1]==='view')out(d.visibility);
+if(a[0]==='repo'&&a[1]==='view')out((d.visibilityOf??{})[a[2]]??d.visibility);
 if(a[1]==='repos/{owner}/{repo}/contents/.gstack/land-check.json?ref=main'){if(d.trust===undefined)no('HTTP 404: Not Found');out({content:Buffer.from(d.trust).toString('base64')})}
 if(a[0]==='pr'&&a[1]==='view')out({state:'OPEN',headRefName:d.branch,headRefOid:g('rev-parse','refs/heads/'+d.branch),baseRefName:d.base??'main',isCrossRepository:!!d.fork,url:'https://github.com/o/r/pull/1',body:d.body,author:{login:'writer'},latestReviews:d.reviews});
 if(a[0]!=='api')no('gh shim: unsupported '+a.join(' '));
@@ -41,6 +41,8 @@ if(/actions\\/runs/.test(p))out({total_count:0,workflow_runs:[]});
 if((m=/commits\\/([0-9a-f]+)\\/(check-runs|status)/.exec(p))){
   if(m[2]==='status')out({total_count:0,statuses:[]});
   const c=d.checks[m[1]]??d.check;const runs=c?[{id:1,name:'free-tests',status:c==='pending'?'in_progress':'completed',conclusion:c==='pending'?null:c}]:[];out({total_count:runs.length,check_runs:runs})}
+if((m=/git\\/ref\\/heads\\/(.+)$/.exec(p)))out({object:{sha:g('rev-parse','refs/heads/'+m[1])}});
+if(/issues\\/1\\/events/.test(p))out(d.moved?'base_ref_changed':'');
 if((m=/commits\\/([0-9a-f]+)$/.exec(p)))out({sha:g('rev-parse',m[1])});
 no('gh shim: unsupported '+a.join(' '));
 `;
@@ -255,6 +257,42 @@ describe('a change that can\'t be undone got its second look', () => {
     expect(fx.check(fx.push({ 'src/purge.ts': src(false) })).yes).toBe(false);
   });
 
+  test('moving it between two places that look alike needs a new look, also when the base moved', () => {
+    const block = (wipe: boolean) => `  audit('one');\n  audit('two');\n  audit('three');\n${wipe ? '  db.wipe();\n' : ''}  audit('four');\n  audit('five');\n  audit('six');\n`;
+    const src = (at: 0 | 1 | null, top = '') => `${top}export function purge(db) {\n${block(at === 0)}  if (!db.ok) return;\n${block(at === 1)}}\n// end\n`;
+    const fx = setup({ body: HARM, files: { 'src/purge.ts': src(0) }, base: { 'src/purge.ts': src(null) } });
+    fx.reply(fx.head, CLEAN);
+    expect(fx.check(fx.push({ 'src/purge.ts': src(1) })).yes).toBe(false);
+    fx.push({ 'src/purge.ts': src(0) });
+    fx.push({ 'src/purge.ts': src(null, '// top\n') }, true);
+    fx.repo.git('merge', '-q', '--no-edit', 'origin/main');
+    fx.repo.git('push', '-q', 'origin', 'HEAD:refs/heads/work');
+    expect(fx.check(fx.repo.git('rev-parse', 'HEAD')).yes).toBe(true);
+    expect(fx.check(fx.push({ 'src/purge.ts': src(1, '// top\n') })).yes).toBe(false);
+  });
+
+  test('a look named only in the description doesn\'t count once the pull request moved to another base', () => {
+    const fx = setup({ body: HARM });
+    fx.set({ body: `${HARM}Second look: Sam Reader at ${fx.head}\n` });
+    expect(fx.check(fx.head).yes).toBe(true);
+    fx.set({ moved: true });
+    expect(fx.check(fx.head).out).toContain('moved to another base');
+    fx.reply(fx.head, CLEAN);
+    expect(fx.check(fx.head).yes).toBe(true);
+  });
+
+  test('a checkout whose origin is behind, or a fork that already has the change, hides nothing', () => {
+    const fx = setup({ body: '', files: { 'src/purge.ts': DELETE } });
+    const fork = path.join(fx.repo.root, 'fork.git'), at = path.join(fx.repo.root, 'at-fork');
+    const git = (...a: string[]) => { const r = spawnSync('git', a, { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...fx.repo.env } }); if (r.status !== 0) throw new Error(r.stderr); };
+    git('clone', '-q', '--bare', fx.repo.origin, fork);
+    git('--git-dir', fork, 'update-ref', 'refs/heads/main', fx.head);
+    git('clone', '-q', fork, at);
+    const r = fx.check(fx.head, { cwd: at });
+    expect(r.yes).toBe(false);
+    expect(r.out).toContain('it deletes stored data (src/purge.ts)');
+  });
+
   test('a release or a wave branch, a fork and a description that names the author get no pass', () => {
     for (const branch of ['release/1.2.3', 'wave/ab12']) {
       const fx = setup({ body: HARM });
@@ -263,8 +301,8 @@ describe('a change that can\'t be undone got its second look', () => {
       expect(fx.check(fx.repo.git('rev-parse', 'HEAD')).yes).toBe(false);
     }
     const named = (who: string) => { const fx = setup({ body: HARM }); fx.set({ body: `${HARM}Second look: ${who} at ${fx.head}\n` }); return fx; };
-    const own = named('@writer'), other = named('Sam Reader');
-    expect(own.check(own.head).yes).toBe(false);
+    for (const who of ['@writer', '`writer`', '**Writer**']) { const own = named(who); expect(own.check(own.head).yes).toBe(false); }
+    const other = named('Sam Reader');
     expect(other.check(other.head).yes).toBe(true);
     other.set({ fork: true });
     expect(other.check(other.head).yes).toBe(false);
@@ -274,7 +312,7 @@ describe('a change that can\'t be undone got its second look', () => {
   });
 
   test('a deletion written over two lines, or in code whose name only sounds like a document, is seen', () => {
-    for (const files of [{ 'db/1.sql': 'DELETE\nFROM messages;\n' }, { 'lib/changelog-store.ts': DELETE }, { 'docs/clean.sh': 'psql -c "DROP TABLE messages"\n' }] as Record<string, string>[]) {
+    for (const files of [{ 'db/1.sql': 'DELETE\nFROM messages;\n' }, { 'lib/changelog-store.ts': DELETE }, { 'docs/clean.sh': 'psql -c "DROP TABLE messages"\n' }, { 'migrations/drop_ab_test.sql': 'DROP TABLE messages;\n' }] as Record<string, string>[]) {
       const fx = setup({ files });
       expect(fx.check(fx.head).yes, Object.keys(files)[0]).toBe(false);
     }
@@ -523,13 +561,16 @@ describe('closing a finding whose harm can\'t be undone', () => {
   test('the author can\'t stand in for the second person: not as a reader, and not with a test that proves nothing', () => {
     const fx = setup({ body: HARM });
     const [id] = fx.reply(fx.head, serious('permanent'));
-    fx.reply(fx.head, `CLOSED | ${id} | fine\n\nEND | serious: 0\n`, 'writer');
+    fx.reply(fx.head, `CLOSED | ${id} | fine\n\nEND | serious: 0\n`, '@writer');
     expect(fx.check(fx.head).out).toContain('the code is the same as when it was reported');
     const fixed = fx.push({ 'src/a.ts': FIXED, 'README.md': 'keeps every row\n', 'test/a.test.ts': "test('keeps every row', () => {});\n" });
     const proof = (file: string) => ['--test', file, '--test-name', 'keeps every row', '--failed-at', fx.head];
     expect(close(fx, id!, '--answer', 'ok', ...proof('test/a.test.ts')).status).toBe(1);
     expect(close(fx, id!, '--fixed', fixed, ...proof('README.md')).status).toBe(1);
     expect(close(fx, id!, '--fixed', fixed, ...proof('test/a.test.ts')).status).toBe(0);
+    const r = close(fx, id!, '--fixed', fixed, ...proof('test/a.test.ts').slice(0, -1), fixed);
+    expect(r.status).toBe(1);
+    expect(r.err).toContain('the code is the same as at the fix');
   });
 
   test('taking back the part of a fix that is in another file opens it again', () => {
@@ -577,7 +618,10 @@ describe('what is written on the pull request', () => {
     const out = path.join(fx.repo.root, 'brief.md');
     fx.run(['brief', '--pr', '1', '--sha', fx.head, '--out', out]);
     expect(fs.readFileSync(out, 'utf8')).toContain('anyone can read the inbox');
-    fx.set({ visibility: 'PRIVATE', comments: [] });
+    fx.set({ visibility: 'PRIVATE', visibilityOf: { 'github.com/o/r': 'PUBLIC' }, comments: [] });
+    fx.reply(fx.head, serious('permanent', 'src/a.ts:3', 'anyone can read the inbox'));
+    expect(JSON.stringify(fx.read().comments)).not.toContain('inbox');
+    fx.set({ visibilityOf: {}, comments: [] });
     fx.reply(fx.head, serious('permanent', 'src/a.ts:3', 'anyone can read the inbox'));
     expect(JSON.stringify(fx.read().comments)).toContain('inbox');
   });

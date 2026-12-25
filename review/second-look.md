@@ -39,7 +39,7 @@ attacks. A person who knows the code is as good as a model. Push first: they rea
    codex exec - -s read-only -o .gstack/tmp/reply-1.md < .gstack/tmp/reader-1.md > .gstack/tmp/reader-1.log 2>&1
    claude -p --allowedTools Read,Grep,Glob < .gstack/tmp/reader-2.md > .gstack/tmp/reply-2.md 2> .gstack/tmp/reader-2.log
    ```
-   A subagent on another company's model works too: tell it to read the file, answer in the form at its end, and write
+   A subagent on another company's model works too: tell it to read the file, answer in the form it asks for, and write
    the answer to a file. A reader only reads. It runs no long tests, edits nothing and doesn't wait for a fix.
 3. Put each whole answer on the pull request, under the name of the model that really answered:
    ```bash
@@ -47,9 +47,9 @@ attacks. A person who knows the code is as good as a model. Push first: they rea
    "$GS/gstack-land-check" record --pr "$PR" --sha "$SHA" --by "$READER" --from .gstack/tmp/reply-2.md --attack
    ```
    On Capy it prints `HOST_PUBLISH:` with a file instead of posting. Put that file's exact text on the pull request with
-Capy's comment tool.
+   Capy's comment tool.
 
-It prints each serious finding with an ID. `LOOK: not finished` means the answer was cut off or didn't count its
+   It prints each serious finding with an ID. `LOOK: not finished` means the answer was cut off or didn't count its
    findings; what it did find still stands. Ask that reader again.
 
 Never record a look that didn't happen, and never leave out or soften a finding.
@@ -61,7 +61,8 @@ Fix it, commit, push. Then close each finding by its ID:
 - **It can be undone:** `close --pr "$PR" --id <F-...> --by <you> --fixed <commit>`, or `--answer '<why it's no problem>'`.
 - **It can't be undone:** the same, plus one of these:
   - `--test <file> --test-name '<name>' --failed-at <commit>`: a new or changed test that failed before the
-    fix and passes now;
+    fix and passes now. The check sees that the test is there and that the code changed since `<commit>`; that it really
+    failed is your word;
   - `--confirmed-by <someone else>`;
   - `--accepted-by <the owner> --words '<their exact words>'`.
   - Nothing to type when a fresh reader says it's closed (next step).

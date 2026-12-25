@@ -1408,7 +1408,9 @@ they found (`brief`, `record`, `add`) and what closes a finding (`close`). `hold
 repository that isn't private, a comment names the file and line and an ID; what goes
 wrong stays on the machine that recorded it.
 
-Comments count when their account can push to the repository. To trust another account,
+Comments count when their account can push to the repository. The check takes their word
+for who read the code and which test failed: it catches a step somebody forgot, not a
+teammate who lies. To trust another account,
 an app that posts for your agents for example, name it in `.gstack/land-check.json` on
 the base branch:
 
@@ -1429,7 +1431,8 @@ and third question again right before they act, beside their own CI check. A rel
 wave is asked like any other pull request: a wave that carries a deletion needs somebody
 to read the merged result. For a pull request from a fork, the description can ask for a
 second look and can't stand in for one; record the look, or say so yourself in a comment
-with `gstack-land-check record`.
+with `gstack-land-check record`. The same goes for a pull request that was moved to
+another base after somebody read it.
 
 Older gstack versions kept receipts, review rounds and review logs. None of them
 blocks a merge any more, except a hold the owner typed. A finding an older gstack left

@@ -112,7 +112,9 @@ function main(): number {
   }
 
   if (isLabSession(process.env)) { process.stderr.write(`gstack-land-check ${cmd}: a lab session writes nothing to a real pull request\n`); return 1; }
-  const visibility = repoVisibility(repoRoot);
+  /** Where the entry goes: GH_REPO can name another repository than this checkout's. */
+  const where = /^https:\/\/([^/]+)\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(info.url ?? '');
+  const visibility = where ? repoVisibility(repoRoot, process.env, `${where[1]}/${where[2]}`) : 'unknown';
   /** Words that may be public. On a repository gh doesn't report private they stay on this machine, and so does anything that looks like a key. */
   const mayShow = (text: string | undefined): string | undefined => (text && visibility === 'private' && !publicReceiptLeaks(text).length && !scan(text).findings.some(f => f.severity === 'HIGH') ? text : undefined);
   const inRepo = (f: Finding): Finding => { if (!f.file) return f; const rel = f.file.startsWith(`${repoRoot}/`) ? f.file.slice(repoRoot.length + 1) : f.file; const { file: _, ...rest } = f; return path.isAbsolute(rel) ? { ...rest, text: `${f.file}: ${f.text ?? ''}` } : { ...f, file: rel }; };
@@ -127,10 +129,8 @@ function main(): number {
     if (leaks.length || scan(JSON.stringify(e)).findings.some(f => f.severity === 'HIGH')) throw new Usage(`this would put ${leaks.join(', ') || 'what looks like a key'} on the pull request; say it without that`);
     const body = renderEntry(e, [heading, ...lines].join('\n'));
     if (hostPublishes()) {
-      const r = gh(['pr', 'view', pr, '--json', 'url']);
-      const at = /"url":\s*"https:\/\/([^/"]+)\/([^"]+)\/pull\/\d+"/.exec(r.out);
-      if (!r.ok || !at) throw new CannotCheck(`cannot read which repository #${pr} is in (${r.err.trim().slice(0, 160)})`);
-      process.stdout.write(handOff({ op: 'pr-comment', target: pr, repo: at[2]!, host: at[1]!, parts: [['body', body]] }));
+      if (!where) throw new CannotCheck(`cannot read which repository #${pr} is in`);
+      process.stdout.write(handOff({ op: 'pr-comment', target: pr, repo: where[2]!, host: where[1]!, parts: [['body', body]] }));
       if (!trustedAccounts(gh, ctx.base).length) say(`NOT_COUNTED_YET: ${TRUST_FILE} on ${ctx.base} names no trusted account, so an entry your host posts under its own account doesn't count; add {"trusted_accounts": ["<that account>"]} there`);
       return;
     }

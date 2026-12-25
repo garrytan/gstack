@@ -6,6 +6,7 @@
  * the lock, the base moving during CI (restamp under the last-pushed lease), a foreign push and
  * drift after the merge.
  */
+import { compareLine } from './helpers/ship-queue-fixture';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -36,6 +37,7 @@ function setup(policy: Record<string, unknown> = POLICY): Fx {
     "const d=JSON.parse(fs.readFileSync(D,'utf8'));const a=process.argv.slice(2);",
     "const g=(...x)=>execFileSync('git',['--git-dir',O,...x],{encoding:'utf8',timeout:30000}).trim();",
     "const save=()=>fs.writeFileSync(D,JSON.stringify(d));",
+    compareLine('O'),
     "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
     "{const m=a[0]==='api'&&/issues\\/(\\d+)\\/comments/.exec(a[1]||'');if(m){console.log(JSON.stringify((d.comments||{})[m[1]]||[]));process.exit(0)}}",
     "if(a[0]==='pr'&&a[1]==='view'){const p=d.prs[a[2]];if(!p){console.error('no pr');process.exit(1)}",

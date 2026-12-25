@@ -693,11 +693,11 @@ export function finish(rawText: string | null, source: PolicySource): LoadedPoli
 /**
  * The reviewed policy: `.gstack/ship-policy.json` as committed on
  * `origin/<base>`. An unresolvable base is `unavailable` (POLICY_SOURCE_
- * UNAVAILABLE); the caller must never fall back to the working tree silently.
+ * UNAVAILABLE); the caller must never fall back to the working tree silently. `at`: the base's commit, asked from GitHub.
  */
-export function loadPolicyFromBase(repoRoot: string, base: string): PolicyLoad {
+export function loadPolicyFromBase(repoRoot: string, base: string, at?: string): PolicyLoad {
   const ref = `origin/${base.replace(/^origin\//, '')}`;
-  const sha = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+  const sha = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${at ?? ref}^{commit}`]);
   if (!sha.ok || !sha.out) return { unavailable: true, base: base.replace(/^origin\//, ''), detail: `${ref} is not a resolvable commit` };
   const source: PolicySource = { kind: 'base', ref, sha: sha.out, label: `${ref}@${sha.out.slice(0, 12)}:${SHIP_POLICY_PATH}` };
   const exists = git(repoRoot, ['cat-file', '-e', `${sha.out}:${SHIP_POLICY_PATH}`]);

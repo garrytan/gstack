@@ -52,8 +52,8 @@ export interface StepOutput { ok: boolean; lines: string[]; failure?: QueueFailu
 
 const fail = (failure: QueueFailure, lines: string[], run: string): StepOutput => ({ ok: false, lines, failure, run });
 
-export function loadBasePolicy(ctx: QueueContext): LoadedPolicy | QueueFailure {
-  const loaded = loadPolicyFromBase(ctx.repoRoot, ctx.base);
+export function loadBasePolicy(ctx: QueueContext, at?: string): LoadedPolicy | QueueFailure {
+  const loaded = loadPolicyFromBase(ctx.repoRoot, ctx.base, at);
   if (isUnavailable(loaded)) return { code: 'POLICY_SOURCE_UNAVAILABLE', message: `policy source unavailable (${loaded.detail})`, fix: `git fetch origin ${ctx.base} --depth=1` };
   if (loaded.errors.length) return { code: loaded.errors[0]!.code, message: `${loaded.source.label}: ${loaded.errors[0]!.message} at ${loaded.errors[0]!.path}` };
   return loaded;

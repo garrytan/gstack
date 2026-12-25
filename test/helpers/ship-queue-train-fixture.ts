@@ -9,6 +9,7 @@
  * artifact downloads and check-run reads. Every call is logged, so tests can
  * prove what was (and was not) dispatched.
  */
+import { compareLine } from './ship-queue-fixture';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -159,6 +160,7 @@ export function wrapLand(fx: TrainFixture): void {
     "const d=JSON.parse(fs.readFileSync(D,'utf8'));const save=()=>fs.writeFileSync(D,JSON.stringify(d));",
     "const g=(...x)=>cp.execFileSync('git',['--git-dir',d.origin,...x],{encoding:'utf8',timeout:30000}).trim();",
     "const rev=r=>{try{return g('rev-parse','--verify','--quiet',r)}catch{return ''}};",
+    compareLine('d.origin'),
     "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
     "{const m=a[0]==='api'&&/issues\\/(\\d+)\\/comments/.exec(a[1]||'');if(m){console.log(JSON.stringify((d.comments||{})[m[1]]||[]));process.exit(0)}}",
     "if(a[0]==='pr'&&a[1]==='view'&&d.prs[a[2]]){const p=d.prs[a[2]];const h=rev('refs/heads/'+p.headRefName);if(h)p.headRefOid=h;save();console.log(JSON.stringify(p));process.exit(0)}",
@@ -196,6 +198,7 @@ function shimSource(): string {
     "const fail = m => { console.error(m); save(); process.exit(1); };",
     "const rev = r => { const x = cp.spawnSync('git', ['--git-dir', d.origin, 'rev-parse', '--verify', '--quiet', r], { encoding: 'utf8', timeout: 30000 }); return x.status === 0 ? x.stdout.trim() : ''; };",
     "d.log.push({ cmd: a.slice(0, 2).join(' '), args: a });",
+    compareLine('d.origin'),
     "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
     "{const m=a[0]==='api'&&/issues\\/(\\d+)\\/comments/.exec(a[1]||'');if(m){console.log(JSON.stringify((d.comments||{})[m[1]]||[]));process.exit(0)}}",
     "if (a[0] === 'repo' && a[1] === 'view') out({ nameWithOwner: d.repo });",

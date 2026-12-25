@@ -75,6 +75,9 @@ export function gbrainPairRepo(): { repo: FixtureRepo; pair: GbrainPair; gated: 
   return { repo, pair, gated, stamp };
 }
 
+/** The line of a gh shim that answers GitHub's compare and branch tip from the bare `origin` (a JavaScript expression), or from the caller's checkout for a commit nobody pushed. */
+export const compareLine = (origin: string): string => `{const m=a[0]==='api'&&/\\/compare\\/([^?]+?)\\.\\.\\.([0-9a-f]+)/.exec(a[1]||'');if(m){const b=decodeURIComponent(m[1]),x=[['--git-dir',${origin},'merge-base',b,m[2]],['merge-base','origin/'+b,m[2]]].map(c=>require('child_process').spawnSync('git',c,{encoding:'utf8',timeout:30000})).find(r=>r.status===0);if(x){console.log(JSON.stringify({merge_base_commit:{sha:x.stdout.trim()}}));process.exit(0)}console.error('HTTP 404: Not Found');process.exit(1)}}{const m=a[0]==='api'&&/\\/git\\/ref\\/heads\\/(.+)$/.exec(a[1]||'');if(m){const x=require('child_process').spawnSync('git',['--git-dir',${origin},'rev-parse','refs/heads/'+m[1]],{encoding:'utf8',timeout:30000});if(x.status===0){console.log(JSON.stringify({object:{sha:x.stdout.trim()}}));process.exit(0)}}}`;
+
 /** A `gh` on PATH answering `gh pr view <n> --json …` and `gh api …/commits/<sha>/check-runs…` from fixed data, so ready runs offline. */
 /**
  * gh for the queue: pr view, and paged check-runs and combined commit status
@@ -91,6 +94,7 @@ export function ghQueueShim(repo: FixtureRepo, data: { prs: Record<string, unkno
   fs.writeFileSync(path.join(dir, 'data.json'), JSON.stringify(data));
   const js = [
     "const d = require(process.argv[2]); const a = process.argv.slice(3);",
+    compareLine(JSON.stringify(repo.origin)),
     "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
     "{const m=a[0]==='api'&&/issues\\/(\\d+)\\/comments/.exec(a[1]||'');if(m){console.log(JSON.stringify((d.comments||{})[m[1]]||[]));process.exit(0)}}",
     "if (a[0] === 'pr' && a[1] === 'view') { const p = d.prs[a[2]]; if (!p) { console.error('no pull request found'); process.exit(1); } console.log(JSON.stringify({ state: 'OPEN', headRefName: 'feature', author: { login: 'dev' }, ...p })); process.exit(0); }",
