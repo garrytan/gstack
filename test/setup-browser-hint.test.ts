@@ -126,13 +126,13 @@ describe('setup: _browser_hint', () => {
 
   test('Linux: successful bundled browser is reported without the macOS-only Aside suggestion', () => {
     const out = runHint({ aside: false, reason: '', platform: 'Linux' });
-    expect(out.trim()).toBe('  browser: gstack browser');
+    expect(out.trim()).toBe('browser: gstack browser');
     expect(out).not.toContain('Aside');
   });
 
   test('Windows: successful bundled browser is reported without the macOS-only Aside suggestion', () => {
     const out = runHint({ aside: false, reason: '', platform: 'MINGW64_NT-10.0' });
-    expect(out.trim()).toBe('  browser: gstack browser');
+    expect(out.trim()).toBe('browser: gstack browser');
     expect(out).not.toContain('Aside');
   });
 
