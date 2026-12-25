@@ -22,7 +22,7 @@ import { randomBytes } from 'node:crypto';
 import { DISPATCH_INPUTS, awaitNonceRun, dedupeKey, dispatchWorkflow, findDuplicateRun, listDispatchRuns, makeNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
 import { EXIT } from '../../lib/headless-artifacts';
 import type { TrainGate } from '../../lib/ship-policy';
-import { landRefusal } from '../../lib/land-check';
+import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
 import { shareHoldsWithPr } from '../../lib/owner-hold';
 import { ready, type QueueContext } from '../../lib/ship-queue';
 import { classifyTrainHead } from './version-gate-train';
@@ -30,6 +30,7 @@ import { git } from './ship-queue-gate';
 import { dispatchCi } from './ship-queue-dispatch-ci';
 import { recordVerdict, screenVerdict, verdictLines, type ScreenOutcome } from './ship-queue-screen';
 import { execFor, prInfo, repoSlug } from './ship-queue-train-github';
+import { bindTrainReceipt } from './ship-queue-train-gate';
 import { extractReceipt } from '../../lib/ship-receipt';
 import { loadReady, nowIso, persist, persistReadyReceipt, readyNoteUnpushed, readyPath, rebuildFromNotes, type ReadyReceipt, type ScreenChoice } from './ship-queue-train-record';
 import { baseOverlap, fetchBase, mergeCommit, outOk, outPending, outRefused, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
@@ -213,19 +214,21 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   const info = prInfo(ctx, o.pr);
   if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, lines, 'none', 'none');
   if (info.headRefOid !== head) return outRefused({ code: 'QUEUE_NOT_READY', message: `HEAD ${head.slice(0, 12)} is not PR #${o.pr}'s pushed head ${info.headRefOid.slice(0, 12)}` }, lines, 'push, then ready again', 'none');
-  const refused = landRefusal(ctx, o.pr, head);
-  if (refused) return outRefused(refused, lines, 'settle that, then ready again', 'none');
+  const readyStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head, body: info.body ?? '', base: ctx.base });
+  if (readyStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: readyStop.reason, fix: readyStop.fix }, lines, 'resolve the active owner shipping hold or stop lock before marking ready', 'none');
   const waveCheck = checkWavePin(env, o.pr, info);
   if (waveCheck && 'failure' in waveCheck) {
     return outRefused(waveCheck.failure, lines, 'fix or drop the blocked wave constituent before marking ready', 'none');
   }
   if (waveCheck?.lines) lines.push(...waveCheck.lines);
-  const receipt0 = extractReceipt(info.body).receipt;
-  const red = receipt0 && String(receipt0.pr) === String(o.pr) && receipt0.head === head ? receipt0.base_red : undefined;
+  const red = extractReceipt(info.body).receipt?.base_red;
   const again = `gstack-base-red classify on the current base, /gstack-ship, then ${Q} ready --pr ${o.pr} --no-screen --base-red --fixer ${o.baseRed!.fixer}`;
-  if (!red) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `#${o.pr}'s description holds no receipt for this commit with a base_red condition; ready --base-red is only for a paused /ship` }, lines, `${Q} ready --pr ${o.pr} --no-screen`, 'none');
+  if (!red) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `#${o.pr}'s receipt carries no base_red condition; ready --base-red is only for a paused /ship` }, lines, `${Q} ready --pr ${o.pr} --no-screen`, 'none');
   if (red.base !== baseSha) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `the condition was classified at ${red.base.slice(0, 12)} and ${ctx.base} is now ${baseSha.slice(0, 12)}; a base move reclassifies, never trusts` }, lines, again, 'none');
   if (!(Date.parse(red.expires_at) >= Date.parse(nowIso()))) return outRefused({ code: 'BASE_RED_PAUSE_EXPIRED', message: `the condition expired at ${red.expires_at}` }, lines, again, 'none');
+  const shipped = bindTrainReceipt(ctx.repoRoot, `refs/remotes/${env.remote}/${ctx.base}`, info.body, o.pr, [head], true);
+  lines.push(shipped.line, ...(shipped.depthLine ? [shipped.depthLine] : []));
+  if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, lines, `run /gstack-ship on ${head.slice(0, 12)}, then ready again`, 'none');
   const plan = trainPlan(env, info.body, baseSha, head, lines);
   if (plan.failure) return outRefused(plan.failure, lines, plan.failure.fix, 'none');
   const now = nowIso();
@@ -234,8 +237,8 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   lines.unshift(`READY #${o.pr} ${head} CONDITIONAL`, 'screen: no-screen');
   lines.push(`BASE_RED: ${red.cases.join(', ')} base=${red.base.slice(0, 12)} fixer=#${base_red.fixer} expires=${red.expires_at} (CI and the pregate ran on the broken base; the train gates every prefix and lands this PR only through an update commit with green checks)`);
   if (o.dryRun) return outOk([...lines, 'DRY-RUN: no READY receipt written'], `${Q} ready --pr ${o.pr} --no-screen --base-red --fixer ${base_red.fixer}`, 'none');
-  const unsaved = recordReceipt(env, receipt, lines, `${Q} ready --pr ${o.pr} --no-screen --base-red --fixer ${base_red.fixer}`);
-  if (unsaved) return unsaved;
+  const refused = recordReceipt(env, receipt, lines, `${Q} ready --pr ${o.pr} --no-screen --base-red --fixer ${base_red.fixer}`);
+  if (refused) return refused;
   return outOk(lines, `send the READY block; the coordinator builds the train with fixer #${base_red.fixer} at slot 1: ${Q} train build --prs ${base_red.fixer}@<sha>,${o.pr}@${head}`, readyPath(env.repo.key, o.pr, head));
 }
 

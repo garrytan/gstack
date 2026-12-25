@@ -129,3 +129,17 @@ describe('a declared mechanical retake after a base merge (GST-1560: founderstar
     for (const why of ['must be one literal file, not a glob', 'must hold exactly one {n}', 'glob must not name a path under .gstack/ or .github/']) expect(v.stdout + v.stderr).toContain(why);
   });
 });
+
+describe('finish and gstack-review-plan agree on edits after a review (GST-1560)', () => {
+  test('the behavior STOP names --post-review, and the planner then plans another full review after 1, 2 or 3 rounds, never done', () => {
+    const { f, run } = founderstar({ game: GAME(81, { top: 'func rule_other(): pass', bottom: 'func rule_80(): pass', ready: 'return' }) });
+    expect(lineOf(run().stdout, 'STOP')).toContain('plan that Step 9 with gstack-review-plan --post-review');
+    const plan = (...a: string[]) => lineOf(f.run(path.join(BIN, 'gstack-review-plan'), ['--base', 'main', '--adversarial-ran', ...a]).stdout, 'NEXT');
+    expect(plan('--pass', '2', '--last', 'full')).toStartWith('NEXT: done');
+    expect(plan('--pass', '2', '--last', 'full', '--post-review')).toStartWith('NEXT: full (edits after the review bound (Step 16 stage 2.1)');
+    expect(plan('--pass', '3', '--last', 'full', '--post-review')).toStartWith('NEXT: full (edits after the review bound (Step 16 stage 2.1)');
+    expect(plan('--pass', '1', '--last', 'full', '--post-review')).toStartWith('NEXT: full (edits after the review bound');
+    const stage2 = fs.readFileSync(path.join(ROOT, 'ship/sections/verify-and-push.md.tmpl'), 'utf8').split('### 2. Choose the change route')[1]!.split('### 3.')[0]!;
+    expect(stage2).toContain('--post-review');
+  });
+});

@@ -32,11 +32,14 @@ import type { PregateFile } from './headless-artifacts';
 import { mirrorGap, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_OUT_REL } from './pregate/index';
 import { exceptionConsumerProblem, flakyExceptionLines } from './pregate/flaky-exception';
 import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
+import type { ResultCodeName } from './result-codes';
 import { findEvalsDispatchSuites, partitionAdvisoryChecks, type AdvisoryCheck } from './ci-advisory';
-import { openQuestions } from './land-check';
-import { shareHoldsWithPr } from './owner-hold';
+import { extractReceipt, readyTailLines } from './ship-receipt';
+import { bindShippedReceipt } from './ship-receipt-depth';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
 import { finishPlanLine, readyPlan } from './plan-record';
+import { unresolvedCapStopAt } from './branch-review-rounds';
+import { shareHoldsWithPr } from './owner-hold';
 import {
   QUEUE_DIR_REL, applyStampPatch, commitForTree, currentAttempt, git, listAttempts, recomputeMergeTree, sha256, writeJsonAtomic,
   type AttemptRecord, type QueueFailure,
@@ -45,6 +48,7 @@ import { wtreeFingerprint } from './script-invocation';
 import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { nowIso, persistReadyReceipt, readyNoteUnpushed, readyPath, repoIdentity } from '../crew/lib/ship-queue-train-record';
 import { buildReceipt, type TreeReceipt } from './tree-receipt';
+import { gateAcceptance } from './gate-dispositions';
 
 export type Gh = (args: string[]) => { ok: boolean; out: string; err?: string };
 export interface QueueContext { repoRoot: string; base: string; gh: Gh; remote?: string }
@@ -52,8 +56,8 @@ export interface StepOutput { ok: boolean; lines: string[]; failure?: QueueFailu
 
 const fail = (failure: QueueFailure, lines: string[], run: string): StepOutput => ({ ok: false, lines, failure, run });
 
-export function loadBasePolicy(ctx: QueueContext, at?: string): LoadedPolicy | QueueFailure {
-  const loaded = loadPolicyFromBase(ctx.repoRoot, ctx.base, at);
+export function loadBasePolicy(ctx: QueueContext): LoadedPolicy | QueueFailure {
+  const loaded = loadPolicyFromBase(ctx.repoRoot, ctx.base);
   if (isUnavailable(loaded)) return { code: 'POLICY_SOURCE_UNAVAILABLE', message: `policy source unavailable (${loaded.detail})`, fix: `git fetch origin ${ctx.base} --depth=1` };
   if (loaded.errors.length) return { code: loaded.errors[0]!.code, message: `${loaded.source.label}: ${loaded.errors[0]!.message} at ${loaded.errors[0]!.path}` };
   return loaded;
@@ -72,6 +76,37 @@ export function receiptDigest(r: TreeReceipt): string {
 function treeReceipt(ctx: QueueContext, policy: LoadedPolicy, gated: string, current: string): TreeReceipt | QueueFailure {
   const r = buildReceipt({ repoRoot: ctx.repoRoot, gated, current, policy: policy.policy, policyLabel: policy.source.label, baseRef: `${ctx.remote ?? 'origin'}/${ctx.base}` });
   return 'error' in r ? { code: 'QUEUE_PROOF_MISSING', message: r.error } : r;
+}
+
+/**
+ * The heads a READY accepts a /ship receipt for: HEAD, plus the receipt's own
+ * head when HEAD is that commit with only stamp files changed on top (the
+ * slot's stamp commit, docs/ship-policy.md#ship-before-ready), or, from slot
+ * 2 on, the stamp over a merge of the base into it: /ship ran on the pin, the
+ * stamp changes nothing it checked, and verify --train binds the same pair
+ * against the train's own prefix. A merge with no stamp on top is a lane's
+ * own push (rule 14), so it reruns /ship like any other head. Any other
+ * receipt head stays QUEUE_RECEIPT_STALE.
+ */
+function acceptedReceiptHeads(ctx: QueueContext, policy: LoadedPolicy, head: string, body: string): string[] {
+  const ex = extractReceipt(body);
+  const r = ex.receipt;
+  if (!r || ex.errors.length || typeof r.head !== 'string' || !/^[0-9a-f]{12,64}$/i.test(r.head) || head.startsWith(r.head)) return [head];
+  const root = ctx.repoRoot;
+  const full = git(root, ['rev-parse', '--verify', '--quiet', `${r.head}^{commit}`]);
+  if (!full.ok || !git(root, ['merge-base', '--is-ancestor', full.out, head]).ok) return [head];
+  const stampOnly = (from: string, to: string) => { const t = from === to ? null : treeReceipt(ctx, policy, from, to); return !t || (!('message' in t) && t.tree === 'same-modulo-stamps'); };
+  if (stampOnly(full.out, head)) return [full.out, head];
+  const baseSha = git(root, ['rev-parse', `origin/${ctx.base}`]).out;
+  const onBase = (sha: string) => !!sha && git(root, ['merge-base', '--is-ancestor', sha, baseSha]).ok;
+  const merge = git(root, ['rev-parse', '--verify', '--quiet', `${head}^1`]).out;
+  const stamp = merge && merge !== head ? treeReceipt(ctx, policy, merge, head) : null;
+  if (!stamp || 'message' in stamp || stamp.tree !== 'same-modulo-stamps' || stamp.files.length === 0) return [head];
+  const parents = git(root, ['rev-list', '--parents', '-n', '1', merge]).out.split(' ').slice(1);
+  if (parents.length !== 2) return [head];
+  const pinSide = onBase(parents[0]!) ? parents[1]! : onBase(parents[1]!) ? parents[0]! : '';
+  if (pinSide && git(root, ['merge-base', '--is-ancestor', full.out, pinSide]).ok && stampOnly(full.out, pinSide)) return [full.out, head];
+  return [head];
 }
 
 const CI_PAGE = 100;
@@ -377,8 +412,28 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   }
   const foreign = accepted && exceptionConsumerProblem(accepted, head, o.pr);
   if (foreign) { pregateOk = false; accepted = null; pregateLine += ` — ${foreign} (PREGATE_REMOTE_UNCLEARED)`; }
-  const questions = openQuestions(ctx, o.pr, head);
-  const waveHold = questions.ok && info.headRefName?.startsWith('wave/') ? checkWaveConstituentHoldsForContext(ctx, info.headRefName, ctx.remote ?? 'origin', undefined, { requirePinnedHead: true }) : null;
+  const hasHeadRefNameKey = Object.prototype.hasOwnProperty.call(info, 'headRefName');
+  const prBranch = typeof info.headRefName === 'string' && info.headRefName.trim() ? info.headRefName.trim() : undefined;
+  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''));
+  const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: prBranch ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
+  const capStop = (() => {
+    if (!receipt.ok) return { blocked: false as const };
+    const heads = [head, ...(receipt.receipt.head.toLowerCase() !== head.toLowerCase() ? [receipt.receipt.head] : [])];
+    for (const h of heads) {
+      const check = unresolvedCapStopAt(ctx.repoRoot, process.env, {
+        branch: prBranch,
+        requireBranch: hasHeadRefNameKey,
+        requireResolvedBranch: true,
+        head: h,
+        body: info.body ?? '',
+        base: ctx.base,
+      });
+      if (check.blocked) return check;
+    }
+    return { blocked: false as const };
+  })();
+  const waveBranch = prBranch || (!hasHeadRefNameKey ? git(ctx.repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).out.trim() : '');
+  const waveHold = receipt.ok && waveBranch.startsWith('wave/') ? checkWaveConstituentHoldsForContext(ctx, waveBranch, ctx.remote ?? 'origin', undefined, { requirePinnedHead: true }) : null;
   const attempt = currentAttempt(ctx.repoRoot, o.pr);
   const changed = git(ctx.repoRoot, ['-c', 'core.quotePath=false', 'diff', '--name-only', `${baseSha}...${head}`]).out.split('\n').filter(Boolean);
   const hint = conflictHint(info.mergeable, ci, info.headRefName, info.isCrossRepository === true, head);
@@ -396,15 +451,21 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     pregateLine,
     ...(accepted ? flakyExceptionLines(accepted) : []),
     gateLine(policy, attempt),
-    ...questions.lines,
-    ...(trials.length ? trials : ['TRIAL_MERGES: MISSING: ready did not check the open PRs that share a file (rule 14)']),
+    receipt.line,
+    ...(receipt.depthLine ? [receipt.depthLine] : []),
+    ...(receipt.targetedLine ? [receipt.targetedLine] : []),
+    ...(gates?.lines ?? []),
+    ...(capStop.blocked ? [`CAP_STOP: ${capStop.reason}`] : []),
+    ...readyTailLines(receipt.ok ? { ...receipt.receipt, gate_dispositions: undefined } : undefined, { trialMerges: trials }),
   ];
   const gate = policy.policy.full_e2e ? gateEvidence(ctx, o.pr, head, attempt, o.gateExit, o.gateLog) : null;
   if (gate) lines.push(gate.line);
   if (!ci.green) return fail({ code: 'QUEUE_NOT_READY', message: `CI is not green at ${head.slice(0, 12)}: ${ci.line}` }, lines, run);
   if (!pregateOk) return fail({ code: 'QUEUE_NOT_READY', message: `the pregate result is not a current pass: ${pregateLine}` }, lines, run);
   if (gate && !gate.ok) return fail({ code: 'QUEUE_GATE_MISSING', message: `full_e2e is set and no passing gate is bound to ${head.slice(0, 12)}: ${gate.line}` }, lines, run);
-  if (!questions.ok) return fail({ code: 'QUEUE_NOT_READY', message: questions.reason ?? 'not ready to land', ...(questions.fix ? { fix: questions.fix } : {}) }, lines, run);
+  if (!receipt.ok) return fail({ code: receipt.code, message: receipt.message }, lines, run);
+  if (gates?.failure) return fail(gates.failure, lines, run);
+  if (capStop.blocked) return fail({ code: 'QUEUE_NOT_READY', message: capStop.reason, ...(capStop.fix ? { fix: capStop.fix } : {}) }, lines, run);
   if (waveHold) return fail(waveHold, lines, run);
   if (stalled.length) return fail({ code: 'QUEUE_NOT_READY', message: `the trial merges (rule 14) ran out of time waiting on git fetch ${ctx.remote ?? 'origin'} ${stalled.join(' ')}`, fix: `fetch those refs by hand (git fetch ${ctx.remote ?? 'origin'} <ref>), then rerun ready; GSTACK_TRIAL_FETCH_TIMEOUT_MS raises the limit` }, lines, run);
   const plan: ReturnType<typeof readyPlan> = policy.policy.train ? {} : readyPlan({ cwd: ctx.repoRoot, env: process.env, body: info.body ?? '', policyValue: policy.policy.plan_record, changed, fragmentsDir: policy.policy.changelog_fragments?.dir, finishLine: finishPlanLine(ctx.repoRoot, info.headRefName, head) });
@@ -414,7 +475,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     const repo = repoIdentity(ctx.repoRoot);
     const now = nowIso();
     const remote = ctx.remote ?? 'origin';
-    const p = persistReadyReceipt(ctx.repoRoot, repo.keys, { schema: 1, kind: 'ready', repo_key: repo.key, pr: o.pr, head, base_sha: baseSha, ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, ...(plan.record ? { plan: plan.record } : {}) }, { remote });
+    const p = persistReadyReceipt(ctx.repoRoot, repo.keys, { schema: 1, kind: 'ready', repo_key: repo.key, pr: o.pr, head, base_sha: baseSha, ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, ...(plan.record ? { plan: plan.record } : {}), ...(gates?.noteRows?.length ? { gate_dispositions: gates.noteRows } : {}) }, { remote });
     lines.push(`READY_RECEIPT: ${readyPath(repo.key, o.pr, head)} (${p.detail})`);
     if (!p.pushed) return fail({ ...readyNoteUnpushed(o.pr, head, remote, p.detail), fix: `fix the notes push to ${remote} (the READY_RECEIPT line ends with its error), then rerun gstack-ship-queue ready --pr ${o.pr} with the same flags` }, lines, run);
   }

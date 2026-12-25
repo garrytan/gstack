@@ -576,7 +576,7 @@ export const RELEASE_RESULT_CODES = {
   QUEUE_GATE_DISPOSITION: {
     anchor: 'queue-gate-disposition', doc: 'crew/docs/troubleshooting.md',
     summary: 'the owner gate dispositions the approval store applies at the pin are not all accepted by the lander, an accepted id is not applied, or the receipt or PR body differs from the store',
-    fix: 'upgrade gstack: merging no longer reads gate dispositions; an owner who accepts a serious finding on the pull request records it with gstack-land-check close --accepted-by <owner> --words <exact words>',
+    fix: 'read each GATE_DISPOSITION line, then rerun land (or verify) with --accept-gate-disposition <approval id> for each one you accept; when the receipt or body differs from the store, the lane reruns /gstack-ship and ready at the pin',
   },
   QUEUE_LAND_CHECKS: {
     anchor: 'queue-land-checks', doc: 'crew/docs/troubleshooting.md',

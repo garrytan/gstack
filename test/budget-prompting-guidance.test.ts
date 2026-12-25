@@ -82,9 +82,8 @@ describe('budget-prompting guidance alignment', () => {
   });
 
   test('audits existing valid evidence first, removes default agent caps from wrappers/driver, and avoids owner pickers for routine cost', () => {
-    expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/check open findings, CI and remaining work first/i);
-    expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/never (?:raise )?an owner picker/i);
     const core = [
+      'capy/skill/gstack/SKILL.md',
       'docs/unattended.md',
     ];
     for (const rel of core) {

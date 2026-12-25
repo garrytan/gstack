@@ -75,7 +75,7 @@ function anchors(text: string): Set<string> {
 describe('ship/DRIVER.md covers the skeleton', () => {
   test('every step id in ship/SKILL.md and its sections appears in the driver or in a bin the driver invokes', () => {
     const skeleton = new Set([...SHIP_STEPS, ...headingSteps(skill), ...sectionFiles.flatMap(f => headingSteps(read(f)))]);
-    expect(skeleton.size).toBeGreaterThanOrEqual(SHIP_STEPS.length + 5);
+    expect(skeleton.size).toBeGreaterThanOrEqual(SHIP_STEPS.length + 8);
     const covered = new Set([...stepsNamed(doc, false), ...stepsNamed(bins, true)]);
     expect([...skeleton].filter(s => !covered.has(s))).toEqual([]);
   });
@@ -88,29 +88,33 @@ describe('ship/DRIVER.md covers the skeleton', () => {
       ...[...body.matchAll(/`[A-Z][A-Z0-9_]+: ([A-Z][A-Z0-9_]+)`/g)].map(m => m[1]!),
       ...Object.keys(RESULT_CODES).filter(k => new RegExp(`\\b${k}\\b`).test(body)),
     ]);
-    for (const code of ['STOP:', 'NEXT:', 'GSTACK_RESULT:', 'ALREADY_BUMPED', 'NO_VERSION', 'FRESH', 'ZERO-RUN', 'PUSH:']) expect(codes).toContain(code);
-    // PERSIST: is /plan-eng-review's line, quoted by the preflight section.
-    codes.delete('PERSIST:');
+    for (const code of ['STOP:', 'NEXT:', 'CARRY:', 'GSTACK_RESULT:', 'ALREADY_BUMPED', 'NO_VERSION', 'FRESH', 'ZERO-RUN', 'PUSH:', 'QUEUE_RECEIPT_STALE']) expect(codes).toContain(code);
     expect([...codes].filter(c => !doc.includes(c) && !bins.includes(c))).toEqual([]);
   });
 
-  test('every gate the skeleton holds keeps a driver line: tests, pregate, second look, push, queue, the budget stop', () => {
+  test('every gate the skeleton holds keeps a driver line: tests, pregate, receipt, push, queue, the budget stop', () => {
     for (const line of ['ZERO-RUN', 'gstack-ship-release finish', 'gstack-pregate clear', 'Recheck what changed, as often as needed', 'gstack-ship-receipt docs-caps',
-      'Step 14.5, every ship', 'review/second-look.md', 'GSTACK_RESULT: skill=ship status=complete head=<full sha> run=-',
+      'Step 14.5, every ship', 'never clean', 'gstack-ship-receipt write', '`SHIP_RECEIPT:`', 'gstack-ship-receipt result --pr <n>',
       'gstack-ship-queue ready --pr <n>', 'Never force-push', '--mode observe', 'the one stop check']) {
       expect(doc, line).toContain(line);
     }
   });
 
-  // Value: protects=/gstack-ship starts no reviewer: tests and CI cover a change that can be undone, and harm a revert won't undo is read after the PR is open; fails_when=a driver phase starts a reviewer, writes a review receipt or logs a review again;
-  //   why_new=the reviewer passes, their records and their receipt left /gstack-ship; seam=none; no_claim=what a second look finds
-  test('no phase starts a reviewer or writes a review record, and the second look follows the open PR', () => {
-    expect(doc).toContain('**No reviewer by default.**');
-    expect(doc).not.toMatch(/gstack-review-(?:plan|dispatch|log|read|scope)|gstack-ship-receipt (?:write|result|carry)|sections\/(?:review-army|adversarial)\.md/);
-    const publish = doc.slice(doc.indexOf('## 8. Publish'));
-    expect(publish.indexOf('gstack-post pr-body')).toBeLessThan(publish.indexOf('review/second-look.md'));
-    expect(doc).toContain('`sections/change-check.md`');
-    expect(doc).toContain('read `sections/documentation.md` and run its audit as');
+  // Value: protects=a driven /ship sends every reviewer the brief ship/SKILL.md sends (GSTA-167 no-loss round 3: shortened reviewer context lost 9 of 19 blockers); fails_when=a review phase paraphrases its section instead of running it, or the driver copies a reviewer prompt line it could let drift;
+  //   why_new=the coverage tests above check step ids and codes only; seam=none; no_claim=that the parent reads the section
+  test('the review phases run their sections as written and the driver restates no reviewer prompt', () => {
+    for (const [phase, sections] of [['## 3. Audits and review', ['test-coverage', 'plan-completion', 'review-army']], ['## 4. Judgment', ['adversarial']]] as const) {
+      const text = doc.slice(doc.indexOf(phase), doc.indexOf('\n## ', doc.indexOf(phase) + 1));
+      for (const sec of sections) expect(text, phase).toContain(`\`sections/${sec}.md\``);
+      expect(text, phase).toMatch(/as\s+(?:they are\s+)?written/);
+    }
+    expect(doc).toContain('read `sections/documentation.md` and run its audit as written');
+    expect(doc).toContain('never shortens a reviewer\'s brief');
+    const prompts = ['review-army', 'adversarial', 'test-coverage', 'plan-completion', 'documentation']
+      .flatMap(sec => [...read(`ship/sections/${sec}.md`).matchAll(/````?text\n([\s\S]*?)\n````?/g)].flatMap(m => m[1]!.split('\n')))
+      .map(l => l.trim()).filter(l => l.length >= 40);
+    expect(prompts.length).toBeGreaterThan(20);
+    expect(prompts.filter(l => doc.includes(l))).toEqual([]);
   });
 
   test('the driver says when to fall back to ship/SKILL.md and never reads sections up front', () => {
@@ -119,14 +123,23 @@ describe('ship/DRIVER.md covers the skeleton', () => {
   });
 });
 
-describe('one program per phase (GSTA-167 variant E)', () => {
+describe('one program per pass (GSTA-167 variant E)', () => {
   const flat = (s: string) => s.replace(/\s+/g, ' ');
   const phase = (h: string) => flat(doc.slice(doc.indexOf(h), doc.indexOf('\n## ', doc.indexOf(h) + 1)));
-  // Value: protects=the Step 14.5 audit runs as one program the parent makes no call inside; fails_when=a phase walks the audit's dispatch, poll and collect call by call; why_new=the coverage tests above check step ids, codes and section names only; seam=none; no_claim=the parent's adherence
-  test('the docs audit is one program, and Step 14.5 points at it', () => {
-    const block = flat(doc.slice(doc.indexOf('**The docs audit is one program,**'), doc.indexOf('\n## ', doc.indexOf('**The docs audit is one program,**'))));
-    expect(block).toContain('the parent makes no other call while it runs');
-    expect(block).toContain("a poll until it settles (`done`, `failed` or a final summary; a fresh `idle` hasn't run)");
+  // Value: protects=a review pass, Step 11 and the Step 14.5 audit each run as one program in the fixed order plan, reserve and start, BEFORE, readers, poll, AFTER and settle, later batches, collect, so the parent spends no call inside a pass and the reading pair brackets only the readers; fails_when=a phase goes back to walking Steps 9-9.4 call by call (replay 5: arm D's 69 orchestrator calls in Steps 7-14.5 against round 4's 21), the order breaks, or a phase stops pointing at the shared program;
+  //   why_new=the coverage tests above check step ids, codes and section names only; seam=none; no_claim=the parent's adherence or the call count it reaches
+  test('the shared program lists its acts in order and the review pass, Step 11 and Step 14.5 run through it', () => {
+    const block = flat(doc.slice(doc.indexOf('**One program per pass.**'), doc.indexOf('\n## ', doc.indexOf('**One program per pass.**'))));
+    expect(block).toContain('Each review pass, Step 11 and the Step 14.5 audit is one program, and the parent makes no other call while it runs');
+    const order = ['`gstack-review-dispatch pass`', 'gstack-review-plan --base <base>', 'then its staged manifest', 'gstack-review-log --start <skill>` once per row the step logs', '(3) `BEFORE`',
+      '(4) `sent` (`BRIEF_MISMATCH` voids it), then one subagent per reader', '(5) a poll until every reader settles', '(6) `note` with the reading pair',
+      'an ADMIT remainder repeats (3)-(6)', '(7) the collect: return only each reader\'s final output', 'it never walks the dispatch steps call by call'];
+    const at = order.map(o => block.indexOf(o));
+    expect(order.filter((_, k) => at[k]! < 0)).toEqual([]);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(block).not.toContain('--reservation');
+    expect(phase('## 3. Audits and review')).toContain('and the pass (above)');
+    expect(phase('## 4. Judgment')).toContain('Step 11 from `sections/adversarial.md` as written (above)');
     expect(phase('## 6. Notes and documentation')).toContain('read `sections/documentation.md` and run its audit as written, as one program (above)');
   });
 
@@ -136,7 +149,7 @@ describe('one program per phase (GSTA-167 variant E)', () => {
     const p2 = phase('## 2. Preflight');
     for (const s of ['gstack-ship-preflight --audit --base <base> --out <run dir>', 'writes the diff once (`CONTEXT:`)', '(`TODOS:`)', 'READER: coverage=<needed|none> plan=<needed|none>',
       'Phase 3 never runs the coverage reader; the plan reader only on `plan=needed`', 'A plan agreed only in conversation reads `plan=none`', 'Never read TODOS.md or the full diff into the parent']) expect(p2).toContain(s);
-    expect(phase('## 4. Check the change')).toContain('On `plan=none` skip Steps 8.1, 8.2 and item 3');
+    expect(phase('## 4. Judgment')).toContain('Steps 8.1, 8.2 and 9.2.1 are skipped');
     expect(phase('## 6. Notes and documentation')).toContain('Step 14 is skipped');
   });
 });
@@ -149,11 +162,10 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
     const headings = [...doc.matchAll(/^## (\d+)\. (.+)$/gm)];
     expect(headings.map(h => Number(h[1]))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     const covered = new Set(headings.flatMap(h => [...stepsNamed(h[2]!, false)]));
-    // Step 11 stays a valid id for ledgers an older gstack started; no phase runs it.
-    expect(SHIP_STEPS.filter(s => !covered.has(s))).toEqual(['11']);
+    expect(SHIP_STEPS.filter(s => !covered.has(s))).toEqual([]);
     expect(doc).toContain('Each phase below is one call');
     const calls = flat(doc.slice(doc.indexOf('**Calls.**'), doc.indexOf('\n\n', doc.indexOf('**Calls.**'))));
-    expect(calls).toContain(`One pass is at most ${headings.length + 1} calls: Phases 1-${headings.length} and the report; at most 12`);
+    expect(calls).toContain(`One pass with no fixes is ${headings.length + 1} calls: Phases 1-${headings.length} and the report; at most 12`);
   });
 
   // Value: protects=the ledger records instead of admitting: start and close only (GST-3562 J), the reader pair inside the dispatching program, and the cap as the single stop; fails_when=the driver brings back a check per boundary, a reservation, a meter-only call or a handoff (replay 5: 11 meter-only calls at 286k on #34's child), or drops the credits reading;
@@ -176,49 +188,80 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
     expect(doc).not.toContain('STOP: past 100 minutes');
     expect(read('ship/SKILL.md')).toContain('Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop');
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
-    for (const s of ['never let 5 minutes pass between calls', '`duration_seconds: 200`', 'A small waiting child saves nothing']) expect(capy).toContain(s);
+    for (const s of ['never let 5 minutes pass between calls', 'While readers run, never end the turn on `wait`', '`duration_seconds: 200`', 'one `tools.subagent.list` per ~20 s tick',
+      'returning 200 s after the program\'s first line', 'under `rejected` with `tools.subagent.start`', 'A small waiting child saves nothing']) expect(capy).toContain(s);
     for (const text of [doc, capy]) expect(text).not.toMatch(/\b270 ?s\b|duration_seconds: 240|at most 240 s/);
+  });
+
+  // Value: protects=the driver and the Capy skill give diffBase to a full repeat pass only, and the driver plans no scoped repeat (every round 2 is full, GST-3562 part 3); fails_when=either text passes RANGE_BASE to every repeat pass again, or the driver names a scoped step again;
+  //   why_new=#3670 merge fix-check (row 454): an explicit --diff-base wins in pass() (GST-619); GST-3562 part 3 retired the scoped pass; seam=none; no_claim=the parent's adherence
+  test('only a full repeat pass gets a diffBase and no repeat pass is scoped, in the driver and the Capy skill', () => {
+    const f = flat(doc);
+    const phase = f.slice(f.indexOf('`NEXT: stop` stops;'), f.indexOf('`fix-check` (only'));
+    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only)');
+    expect(phase).not.toContain('scoped');
+    expect(phase).not.toMatch(/`diffBase`: RANGE_BASE;/);
+    const capy = flat(read('capy/skill/gstack/SKILL.md'));
+    expect(capy).toContain('a full repeat pass, `diffBase: "<RANGE_BASE>"`');
+    expect(capy).not.toContain('; a repeat pass, `diffBase');
   });
 
   // Value: protects=a program's return fits the host's output cap, a fix runs as one gated program, Step 7's test-writing audit settles before the pass reads the tree, and the unattended driver skips push without contradicting UNATTENDED_SHIP; fails_when=Phase 2 returns review-army.md + adversarial.md + documentation.md (97,750 B) at once, a fix walks test, fix, tests and dispatch call by call, Step 7 writes tests while specialists read, or the driver tells unattended workers to push or defer the pre-push offer;
   //   why_new=reconciles driver Phase 7 with UNATTENDED_SHIP no-push/no-new-PR contract; seam=none; no_claim=the parent's adherence
-  test('returns stay at or under 32 KB, a fix reruns the tests, and unattended driver skips Step 17 push', () => {
+  test('returns stay at or under 32 KB, a fix is one gated program, and unattended driver skips Step 17 push', () => {
     const f = flat(doc);
     for (const s of ['Returns: ≤32 KB per program; split longer reads at headings, each byte once, before first use',
-      'After a fix, rerun `--tests-only`',
+      'one program runs the failing test, fix, `--tests-only` and Phase 3, each gated', '(`diffBase` RANGE_BASE on `full` R2+ only)',
       'Unattended (`UNATTENDED_SHIP:`): skip Step 17 push and guard block', 'plus a keep-alive per 200 s waited']) expect(f).toContain(s);
     expect(f).not.toContain('push defers the pre-push offer');
     expect(flat(doc.slice(doc.indexOf('**Budget: start and close only.**')))).toContain('No note per program');
   });
 
-  // Value: protects=a reader counts as settled only once it has run (status done or failed, or a final summary), in the driver and the Capy skill, so a poll never closes a batch on a subagent that was just created; fails_when=the settled rule is dropped or lets a bare idle status through (replay 7e #36: the Red Team reservation settled actual=0 because a just-created subagent read idle);
+  // Value: protects=a reader counts as settled only once it has run (status done or failed, or a final summary), in the driver, the Capy skill and the budget section, so a poll never closes a batch on a subagent that was just created; fails_when=the settled rule is dropped or lets a bare idle status through (replay 7e #36: the Red Team reservation settled actual=0 because a just-created subagent read idle);
   //   why_new=replay 7e; seam=none; no_claim=the host's status semantics beyond done, failed, idle and summary
   test('a poll settles a reader only at done, failed or a summary, never on a fresh idle', () => {
-    expect(flat(doc)).toContain("a poll until it settles (`done`, `failed` or a final summary; a fresh `idle` hasn't run)");
-    expect(read('capy/skill/gstack/SKILL.md')).toContain('a subagent is settled only at status `done` or `failed` or with a `summary` (a just-created `idle` one has not run)');
+    expect(flat(doc)).toContain('(5) a poll until every reader settles (status `done` or `failed`, or a final summary; a fresh `idle` has not run)');
+    expect(read('capy/skill/gstack/SKILL.md')).toContain('a reader is settled only at status `done` or `failed` or with a `summary` (a just-created `idle` reader has not run)');
+    expect(flat(read('ship/sections/budget-handoff.md.tmpl'))).toContain('the wait until the last settles (`done`, `failed` or a final summary; a fresh `idle` has not run)');
   });
 
   // Value: protects=audits that cannot block (Steps 7, 8, 14.5) run at low effort on AUDIT_MODEL (GST-1439, GST-1449) with their sections' own briefs, and skip their reader when --audit decides them; fails_when=an audit reader inherits the lane's model and effort (#36: the coverage audit alone was 2.45M at Opus), the Capy skill hard-codes a model for Steps 7 and 8 again, or an audit brief is paraphrased;
   //   why_new=audit model routing is new; seam=none; no_claim=the audits' recall
   test('audit readers run on AUDIT_MODEL at low effort, named for Capy, and Phase 3 dispatches only what READER names', () => {
-    expect(flat(doc)).toContain('The docs audit (Step 14.5) runs once, low effort on `AUDIT_MODEL:`; its findings go to the PR body');
+    expect(flat(doc)).toContain('Audit readers cannot block (here only 14.5 runs): low effort on `AUDIT_MODEL:`, 14.5 once; findings go to the PR body');
     expect(flat(doc)).toContain('`Coverage:` and Step 8\'s line come from `--audit`');
     const capy = read('capy/skill/gstack/SKILL.md');
-    expect(capy).toContain('on the model `AUDIT_MODEL:` names');
+    expect(capy).toContain('they cannot block, so omit `model`: the pass prints `AUDIT_MODEL:`.');
     expect(capy).not.toContain('claude-sonnet-5-5');
   });
 
-  // Value: protects=Step 9.2.1's plan checks run in the parent's own Phase 4, before any fix, and a session with no plan skips them; fails_when=the driver or the Capy skill sends them out as a QA reader (C4-36, C5-36: "parent-only", QA coverage was empty) or runs them with no plan;
-  //   why_new=#3648 made Step 9.2.1 a reader (GST-450); seam=none; no_claim=the checks' recall
-  test('the plan checks are the parent\'s own in Phase 4 and are skipped without a plan (GST-3562 L)', () => {
+  // Value: protects=Step 9.2.1's report-only probes run in the parent's own Phase 4 program, as the section says, with its Reads in Phase 3, and
+  //   their result line reaches the record, at no extra call; fails_when=the driver or the Capy skill sends Step 9.2.1 out as a QA reader
+  //   (C4-36, C5-36: it refused both passes, "parent-only", and QA coverage was empty), the probes leave the record, or they take their own call;
+  //   why_new=#3648 made Step 9.2.1 a reader (GST-450); seam=none; no_claim=the probes' recall
+  test('Step 9.2.1 is the parent\'s in interactive /ship, never an extra, and the unattended driver skips it (GST-3562 L)', () => {
     const f = flat(doc);
     const phase = (n: number) => f.slice(f.indexOf(`## ${n}. `), f.indexOf(`## ${n + 1}. `));
-    expect(phase(3)).toContain('on `plan=none` also Step 8\'s (`sections/plan-completion.md`), else it runs as written');
-    expect(phase(4)).toContain('On `plan=none` skip Steps 8.1, 8.2 and item 3');
-    expect(read('ship/sections/change-check.md')).toContain("Step 9.2.1: Run the plan's checks (before any fix)");
-    expect(flat(read('capy/skill/gstack/SKILL.md'))).not.toMatch(/9\.2\.1/);
+    expect(phase(3)).not.toMatch(/QA reader/);
+    expect(phase(3)).toContain('on `plan=none` also Step 8\'s (`sections/plan-completion.md`) and 9.2.1 (L), else both run as written');
+    expect(phase(4)).toContain('On `plan=none` Steps 8.1, 8.2 and 9.2.1 are skipped (L)');
+    expect(phase(4)).toContain('one program');
+    expect(f).toContain('`Coverage:` and Step 8\'s `--audit` line), **Decisions**');
+    const capy = flat(read('capy/skill/gstack/SKILL.md'));
+    expect(capy).toContain('Step 14.5 (`step: "14.5"`) and, with a bound plan, Step 8 use `extras`');
+    expect(capy).not.toMatch(/9\.2\.1[^.]*`extras`/);
+    expect(flat(read('ship/sections/review-army.md'))).toContain('Step 9.2.1: Run the plan\'s checks (before any fix)');
   });
 
+  // Value: protects=a driven /ship dispatches every blocking reader on its rendered brief file unchanged, checks it with `sent`, merges findings only through `collect`, gates judgment with `judge` and verifies the run before the bind; fails_when=the driver lets the model write or trim a brief again or merge findings in prose (round 4b: arm D lost 8 blockers with 75 of 112 briefs paraphrased);
+  //   why_new=the driver named no renderer or hash check; seam=none; no_claim=the parent's adherence, which verify checks after the fact
+  test('briefs go out as rendered and findings come back unchanged: render, sent, collect, judge, verify', () => {
+    const f = flat(doc);
+    for (const s of ["A blocking reader's prompt is its `gstack-review-dispatch render` file, unchanged", 'only via `collect`', '`judge` refuses a drop or downgrade',
+      '(4) `sent` (`BRIEF_MISMATCH` voids it), then one subagent per reader on its rendered file', 'final output and status, via `collect`', '`JUDGMENT: ok` before any fix',
+      '`gstack-review-dispatch verify` (`VERIFY: clean`)']) expect(f).toContain(s);
+    expect(f.indexOf('gstack-review-dispatch verify')).toBeLessThan(f.indexOf('`gstack-review-read`'));
+  });
 });
 
 describe('review bots (#3122)', () => {
@@ -251,7 +294,7 @@ describe('shape', () => {
     for (const term of ['AskUserQuestion', 'Agent tool', 'PreToolUse', 'SessionStart', '~/.claude', 'run_in_background']) expect(doc).not.toContain(term);
     const named = [...new Set([...doc.matchAll(/(?<!\/)\bgstack-[a-z0-9-]+/g)].map(m => m[0]))];
     expect(named.filter(n => !fs.existsSync(path.join(ROOT, 'bin', n)))).toEqual([]);
-    expect(invoked).toEqual(expect.arrayContaining(['gstack-ship-preflight', 'gstack-ship-release', 'gstack-ship-budget', 'gstack-ship-receipt', 'gstack-ship-queue']));
+    expect(invoked).toEqual(expect.arrayContaining(['gstack-ship-preflight', 'gstack-ship-release', 'gstack-ship-budget', 'gstack-review-plan', 'gstack-ship-receipt', 'gstack-ship-queue']));
   });
 
   test('the Capy skill points /ship at the driver with the autoplan line\'s shape', () => {
@@ -263,6 +306,16 @@ describe('shape', () => {
     expect(capy).toContain('--mode observe');
   });
 
+  test('ship/DRIVER.md stops voluntary local pre-PR multi-role review loops', () => {
+    const driverTmpl = read('ship/DRIVER.md.tmpl');
+    for (const [label, text] of [
+      ['ship/DRIVER.md.tmpl', driverTmpl],
+      ['ship/DRIVER.md', doc],
+    ] as const) {
+      expect(text, label).toContain('instead of looping repeated local pre-PR multi-role review passes');
+      expect(text, label).toContain('run `/gstack-ship` once against live CI and PR review');
+    }
+  });
 });
 
 describe('generator inventory', () => {

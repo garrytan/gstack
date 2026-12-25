@@ -1,4 +1,3 @@
-import { branchAnswer } from './helpers/ship-queue-fixture';
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -175,7 +174,7 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
       if (cmd === 'api' && sub.includes('check-runs')) return yes({ total_count: 1, check_runs: [{ ...checks[0], id: 1, status: 'completed', conclusion: 'success', completed_at: new Date().toISOString(), app: { id: 1 } }] });
       if (cmd === 'api' && sub.includes('actions/runs')) return yes({ total_count: 0, workflow_runs: [] });
       if (cmd === 'api' && /\/status(\?|$)/.test(sub)) return yes({ total_count: 0, statuses: [] });
-      return branchAnswer(work, sub) ?? yes([]);
+      return yes([]);
     } };
     const keep = { home: process.env.GSTACK_HOME, root: process.env.GSTACK_STATE_ROOT };
     process.env.GSTACK_HOME = process.env.GSTACK_STATE_ROOT = repo.home;

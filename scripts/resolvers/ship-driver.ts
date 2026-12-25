@@ -10,6 +10,7 @@ import type { ResolverFn } from './types';
 /** Each STOP (or read-when line) a driver run can meet, and the one heading it reads, relative to <root>/ship/. */
 export const SHIP_DRIVER_STOPS: Array<{ when: string; read: string }> = [
   { when: '`merge conflicts`', read: 'sections/preflight.md#step-3-merge-the-base-branch-before-tests' },
+  { when: '`NEXT: carry route`', read: 'sections/preflight.md#step-1-pre-flight' },
   { when: '`DISTRIBUTION: candidates=`', read: 'sections/preflight.md#step-2-distribution-pipeline-check' },
   { when: '`APPLE:` with a store ask', read: 'sections/apple-release.md#apple-app-store-release' },
   { when: '`pregate fail` or `incomplete`', read: 'sections/tests.md#step-5-run-tests-on-merged-code' },
@@ -18,7 +19,10 @@ export const SHIP_DRIVER_STOPS: Array<{ when: string; read: string }> = [
   { when: 'Greptile found', read: 'sections/greptile-early.md#step-65-early-greptile-pr-after-the-free-tests-pass' },
   { when: 'Step 10 with a PR', read: 'sections/greptile.md#step-10-address-review-bot-comments-if-pr-exists' },
   { when: 'plan items NOT DONE or UNVERIFIABLE', read: 'sections/plan-completion.md#gate-logic' },
-  { when: 'gate edits, a failed plan check', read: 'sections/change-check.md#step-9-check-the-change' },
+  { when: '`NEXT: stop`', read: 'sections/review-army.md#decide-whether-to-repeat-step-9' },
+  { when: 'a `REVIEW_SCOPE_*` refusal, the review-log row', read: 'sections/review-army.md#step-94-fix-first-and-persistence' },
+  { when: '`REVIEW_BLOCKED:`, outside voice incomplete, queued fixes', read: 'sections/adversarial.md#finish-the-adversarial-phase' },
+  { when: 'Step 11.5 mismatch', read: 'sections/release-prep.md#step-115-bind-the-reviews' },
   { when: 'a `version` STOP', read: 'sections/release-prep.md#step-12-version-bump-auto-decide' },
   { when: '`Documentation: blocked` or a `DOCS_CAP:` over', read: 'sections/documentation.md#blocked-recovery' },
   { when: 'finish: changed since review', read: 'sections/verify-and-push.md#2-choose-the-change-route' },
@@ -26,8 +30,9 @@ export const SHIP_DRIVER_STOPS: Array<{ when: string; read: string }> = [
   { when: 'finish: build, lane or pregate STOP', read: 'sections/verify-and-push.md#4-verify-the-frozen-candidate' },
   { when: 'a push STOP', read: 'sections/verify-and-push.md#step-17-push' },
   { when: 'unattended, no open PR at HEAD', read: 'sections/handoff.md#step-18-h-handoff-without-a-pr-automation-lanes' },
-  { when: 'a `gstack-post` refusal', read: 'sections/pr-body.md#compose-the-body-then-publish-through-gstack-post' },
+  { when: 'a receipt write or `gstack-post` refusal', read: 'sections/pr-body.md#compose-the-body-then-publish-through-gstack-post' },
   { when: '`verdict=stop` or `DELEGATE:`', read: 'sections/budget-handoff.md#budget-and-context-handoff-read-when-a-cap-is-set-or-verdictdelegate-prints' },
+  { when: '`QUEUE_RECEIPT_STALE`', read: '../docs/ship-policy.md#ship-before-ready' },
 ];
 
 export const generateShipDriverStops: ResolverFn = () =>

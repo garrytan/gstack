@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync as rawSpawnSync } from 'node:child_process';
 import { DEFAULT_POLICY } from '../lib/ship-policy';
+import { buildRow, locate } from '../lib/approval-record';
+import { GATE_SOURCE, gateDispositionDigest, gateDispositionRow, recordGateDisposition } from '../lib/gate-dispositions';
 import { orderReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { parse } from '../lib/merge-queue/cli';
 import { evaluateCheckSuites, latestChecks, supersededDroppedChecks } from '../lib/merge-queue/check-suites';
@@ -252,7 +254,7 @@ describe.skipIf(process.platform === 'win32')('registered merge queue command (r
     expect((await f.run('', 'one', false)).stderr).toContain('MQ_GH_VERSION');
   }, 30000);
 
-  test('a direct lander asks for no ship receipt, and cross-repo fails closed', async () => {
+  test('configured lander blocks missing ship receipt and cross-repo fails closed', async () => {
     const f = fixture();
     f.git('-C', 'one', 'checkout', '-q', '-b', 'policy');
     const file = join(f.root, 'one', '.gstack');
@@ -266,8 +268,8 @@ describe.skipIf(process.platform === 'win32')('registered merge queue command (r
     f.update({ pin });
     const report = (await f.run('drain --dry-run')).data;
     expect(report.rows[0].route).toBe('direct');
-    expect(report.rows[0].reasons).not.toContain('ship_receipt');
-    expect(report.rows[0].reasons).not.toContain('ready_stale');
+    expect(report.rows[0].reasons).toContain('ship_receipt');
+    expect(report.landNow).toEqual([]);
     expect(report.preview.dryRun).toBe(true);
     f.update({ pin, repoName: 'other/app' });
     const foreign = (await f.run('--repo other/app')).data;
@@ -472,6 +474,87 @@ describe('failing-first reproducers for #5437 Pass 2 read-only blockers', () => 
     expect(runPrefixes('UNKNOWN_STATE', 'MERGEABLE').proof).toHaveLength(0);
   });
 
+  test.skipIf(process.platform === 'win32')('blocks configured landers when security-class or approval-store owner gate dispositions are present even if ReadyReceipt omits them', async () => {
+    const f = fixture({ n: 1, noRequiredChecks: true, forceGatePass: true });
+    f.git('-C', 'one', 'checkout', '-q', '-b', 'policy');
+    mkdirSync(join(f.root, 'one', '.gstack'), { recursive: true });
+    writeFileSync(join(f.root, 'one', '.gstack', 'ship-policy.json'), JSON.stringify({
+      merge: 'direct',
+      min_gstack_version: '1.109.1.0',
+      queue_mode: 'stamp-at-merge',
+      changelog_fragments: { dir: 'changes' },
+    }));
+    f.git('-C', 'one', 'add', '.gstack/ship-policy.json');
+    f.git('-C', 'one', 'commit', '-qm', 'direct policy');
+    const pin = f.git('-C', 'one', 'rev-parse', 'HEAD');
+    f.git('-C', 'one', 'update-ref', 'refs/remotes/origin/main', pin);
+    f.git('-C', 'one', 'checkout', '-q', '-b', 'work1');
+    writeFileSync(join(f.root, 'one', 'README.md'), 'direct change\n');
+    f.git('-C', 'one', 'add', 'README.md');
+    f.git('-C', 'one', 'commit', '-qm', 'pr1');
+    const prHead = f.git('-C', 'one', 'rev-parse', 'HEAD');
+
+    const repoKey = createHash('sha256').update('https://github.com/example/app').digest('hex').slice(0, 16);
+    const readyDir = join(f.root, 'local', 'ship-queue', 'ready', repoKey);
+    mkdirSync(readyDir, { recursive: true });
+    const readyRec = {
+      schema: 1, kind: 'ready' as const, repo_key: repoKey, pr: '1', head: prHead, base_sha: pin,
+      ready_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    };
+    writeFileSync(join(readyDir, `1-${prHead}.json`), JSON.stringify(readyRec));
+    pushTrainNote(f, readyRec);
+
+    // Control: clean receipt, synced READY note, no gate dispositions -> eligible in landNow & drainPreview.steps
+    const cleanBody = renderReceiptBlock(orderReceipt({ schema_version: 1, pr: 1, head: prHead, base: 'main' }));
+    f.update({ pin, head: prHead, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: prHead }, bodies: { 1: cleanBody } });
+    const clean = await f.run('drain --dry-run');
+    expect(clean.exit).toBe(0);
+    expect(clean.data.rows[0].reasons).toEqual([]);
+    expect(clean.data.landNow).toEqual([1]);
+    expect(clean.data.preview.steps.map((s: { pr: number }) => s.pr)).toEqual([1]);
+
+    // Case 1: security-class gate disposition on bound ship receipt (omitted from ReadyReceipt.gate_dispositions per lib/gate-dispositions.ts)
+    const secBody = renderReceiptBlock(orderReceipt({
+      schema_version: 1, pr: 1, head: prHead, base: 'main',
+      gate_dispositions: [{
+        finding: 'redacted', gate_id: 'sec-gate-1', head: prHead, by: 'owner',
+        reason: 'redacted', words: 'redacted', at: '2026-01-01T00:00:00Z', approval: 'a-123456789abc',
+      }],
+    }));
+    f.update({ pin, head: prHead, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: prHead }, bodies: { 1: secBody } });
+    const secRes = await f.run('drain --dry-run');
+    expect(secRes.exit).toBe(0);
+    expect(secRes.data.landNow).toEqual([]);
+    expect(secRes.data.preview.steps).toEqual([]);
+    expect(secRes.data.rows[0].state).toBe('unknown');
+    expect(secRes.data.rows[0].reasons).toContain('gate_disposition');
+
+    // Case 2: valid signed gate_disposition row in branch approval store with ReadyReceipt.gate_dispositions omitted (trainReady / security path)
+    const { scope, ask } = gateDispositionRow('lib/auth.ts:12:security', 'g-99', prHead, 'owner waiver');
+    const date = '2026-01-01', by = 'owner', words = 'approved waiver';
+    const id = 'a-' + createHash('sha256').update([GATE_SOURCE, date, ask, words, by].join('\u0000')).digest('hex').slice(0, 12);
+    const baseRow = {
+      schema_version: 1 as const, id, date, ask, words, by, scope,
+      pending: 'none', outcome: 'approved' as const, source: GATE_SOURCE,
+      branch: 'work1', recorded_at: '2026-01-01T00:00:00Z',
+    };
+    const signedRow = { ...baseRow, digest: gateDispositionDigest(baseRow) };
+    const loc = locate({
+      cwd: join(f.root, 'one'),
+      env: { ...process.env, PATH: f.root + ':' + (process.env.PATH ?? ''), GSTACK_STATE_ROOT: join(f.root, 'local'), GSTACK_APPROVALS_DIR: join(f.root, 'approvals') },
+      branch: 'work1',
+    });
+    if ('code' in loc || !loc.mirror) throw new Error('expected approval mirror location');
+    mkdirSync(join(loc.mirror, '..'), { recursive: true });
+    writeFileSync(loc.mirror, JSON.stringify(signedRow) + '\n');
+    f.update({ pin, head: prHead, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: prHead }, bodies: { 1: cleanBody } });
+    const storeRes = await f.run('drain --dry-run', 'one', true, { GSTACK_APPROVALS_DIR: join(f.root, 'approvals') });
+    expect(storeRes.exit).toBe(0);
+    expect(storeRes.data.landNow).toEqual([]);
+    expect(storeRes.data.preview.steps).toEqual([]);
+    expect(storeRes.data.rows[0].state).toBe('unknown');
+    expect(storeRes.data.rows[0].reasons).toContain('gate_disposition');
+  }, 45000);
 });
 
 test('slug() accepts GitHub hosts and proxy forms and rejects non-GitHub remotes', () => {
@@ -666,6 +749,49 @@ describe('regression coverage from prior review rounds', () => {
       expect(res.data.retro.flow.arrivals).toBe(1);
       expect(res.data.retro.missingStarts).toEqual([]);
     }
+  }, 30000);
+
+  test.skipIf(process.platform === 'win32')('configured lander never calls bindShippedReceipt on unfetched PR heads', async () => {
+    const f = fixture({ n: 2 });
+    f.git('-C', 'one', 'checkout', '-q', '-b', 'policy');
+    mkdirSync(join(f.root, 'one', '.gstack'), { recursive: true });
+    writeFileSync(join(f.root, 'one', '.gstack', 'ship-policy.json'), JSON.stringify({
+      merge: 'direct', min_gstack_version: '1.109.1.0', queue_mode: 'stamp-at-merge', changelog_fragments: { dir: 'changes' },
+    }));
+    f.git('-C', 'one', 'add', '.gstack/ship-policy.json');
+    f.git('-C', 'one', 'commit', '-qm', 'base policy');
+    const pin = f.git('-C', 'one', 'rev-parse', 'HEAD');
+    f.git('-C', 'one', 'update-ref', 'refs/remotes/origin/main', pin);
+    const unfetchedLight = 'd'.repeat(40);
+    const unfetchedFull = 'e'.repeat(40);
+    const mkBody = (pr: number, head: string, depth: 'light' | 'full', targeted?: boolean) => renderReceiptBlock({
+      schema_version: 1, pr, head, base: 'main',
+      review_depth: { depth, class: 'code', runtime_lines: 10, rules: 'r', base: pin, registry: pin, gate_scan: { tagged: 0, head }, reasons: [] },
+      ...(targeted ? { review_targeted: { classes: ['money', 'gate', 'auth', 'secret'], rules: 'r', brief_sha: 'a'.repeat(64), product_patch_id: 'p', status: 'done', findings: 0, raised_by: 'targeted' } } : {}),
+    });
+    const repoKey = createHash('sha256').update('https://github.com/example/app').digest('hex').slice(0, 16);
+    const readyDir = join(f.root, 'local', 'ship-queue', 'ready', repoKey);
+    mkdirSync(readyDir, { recursive: true });
+    for (const [pr, head] of [['1', unfetchedLight], ['2', unfetchedFull]] as const) {
+      writeFileSync(join(readyDir, `${pr}-${head}.json`), JSON.stringify({
+        schema: 1, kind: 'ready', repo_key: repoKey, pr, head, base_sha: pin,
+      }));
+    }
+    f.update({
+      pin, n: 2, noRequiredChecks: true,
+      heads: { 1: unfetchedLight, 2: unfetchedFull },
+      bodies: { 1: mkBody(1, unfetchedLight, 'light'), 2: mkBody(2, unfetchedFull, 'full', true) },
+    });
+    const res = await f.run();
+    expect(res.exit).toBe(0);
+    const r1 = res.data.rows.find((r: Row) => r.pr === 1);
+    const r2 = res.data.rows.find((r: Row) => r.pr === 2);
+    expect(r1.state).toBe('unknown');
+    expect(r1.reasons).toContain('head_unfetched');
+    expect(r1.reasons).not.toContain('ship_receipt');
+    expect(r2.state).toBe('unknown');
+    expect(r2.reasons).toContain('head_unfetched');
+    expect(res.data.landNow).toEqual([]);
   }, 30000);
 
   test('same-second ReopenedEvent and handoff does not double-count arrivals and reopens', () => {
@@ -971,12 +1097,12 @@ describe('regression coverage from prior review rounds', () => {
     expect(rl.data.reset).toBe(new Date(1893459600 * 1000).toISOString());
   }, 30000);
 
-  test.skipIf(process.platform === 'win32')('configured lander verifies remote refs/notes/gstack-trains freshness', async () => {
+  test.skipIf(process.platform === 'win32')('configured lander verifies remote refs/notes/gstack-trains freshness and locally-fetched bindShippedReceipt', async () => {
     const f = fixture({ n: 1, noRequiredChecks: true, forceGatePass: true });
     f.git('-C', 'one', 'checkout', '-q', '-b', 'policy');
     mkdirSync(join(f.root, 'one', '.gstack'), { recursive: true });
     writeFileSync(join(f.root, 'one', '.gstack', 'ship-policy.json'), JSON.stringify({
-      min_gstack_version: '1.109.1.0', queue_mode: 'stamp-at-merge', changelog_fragments: { dir: 'changes' },
+      merge: 'direct', min_gstack_version: '1.109.1.0', queue_mode: 'stamp-at-merge', changelog_fragments: { dir: 'changes' },
     }));
     f.git('-C', 'one', 'add', '.gstack/ship-policy.json');
     f.git('-C', 'one', 'commit', '-qm', 'base policy');
@@ -1267,7 +1393,7 @@ describe('merge-queue Capy regressions: GitHub App auth, superseded checks, cros
     f.git('-C', 'one', 'checkout', '-q', '-b', 'policy');
     mkdirSync(join(f.root, 'one', '.gstack'), { recursive: true });
     writeFileSync(join(f.root, 'one', '.gstack', 'ship-policy.json'), JSON.stringify({
-      min_gstack_version: '1.109.1.0', queue_mode: 'stamp-at-merge', changelog_fragments: { dir: 'changes' },
+      merge: 'direct', min_gstack_version: '1.109.1.0', queue_mode: 'stamp-at-merge', changelog_fragments: { dir: 'changes' },
     }));
     f.git('-C', 'one', 'add', '.gstack/ship-policy.json');
     f.git('-C', 'one', 'commit', '-qm', 'base policy');
@@ -2304,6 +2430,162 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
     expect(splitRes?.size).toBe(16);
     expect(chunkSizesSeen).toEqual([16, 8, 8]);
   });
+
+  test.skipIf(process.platform === 'win32')('Pass-2 #6: unfetched READY enforces blank headRefName, gstack_version without review_depth, gate_scan.tagged=null, invalid platform depth, base_sha===pin, and ignores old-head dispositions', async () => {
+    const f = cliFixture({ n: 1, noRequiredChecks: true, forceGatePass: true });
+    f.git('-C', 'one', 'checkout', '-q', '-b', 'policy');
+    mkdirSync(join(f.root, 'one', '.gstack'), { recursive: true });
+    writeFileSync(join(f.root, 'one', '.gstack', 'ship-policy.json'), JSON.stringify({
+      merge: 'direct', min_gstack_version: '1.109.1.0', queue_mode: 'stamp-at-merge', changelog_fragments: { dir: 'changes' },
+    }));
+    f.git('-C', 'one', 'add', '.gstack/ship-policy.json');
+    f.git('-C', 'one', 'commit', '-qm', 'base policy');
+    f.git('-C', 'one', 'push', '-q', 'origin', 'HEAD:main');
+    const pin = f.git('-C', 'one', 'rev-parse', 'HEAD');
+    f.git('-C', 'one', 'update-ref', 'refs/remotes/origin/main', pin);
+    f.git('-C', 'two', 'fetch', '-q', 'origin', 'main');
+
+    f.git('-C', 'one', 'checkout', '-q', '-b', 'work1');
+    writeFileSync(join(f.root, 'one', 'a.txt'), 'v1\n');
+    f.git('-C', 'one', 'add', 'a.txt');
+    f.git('-C', 'one', 'commit', '-qm', 'old head');
+    const oldHead = f.git('-C', 'one', 'rev-parse', 'HEAD');
+    writeFileSync(join(f.root, 'one', 'a.txt'), 'v2\n');
+    f.git('-C', 'one', 'add', 'a.txt');
+    f.git('-C', 'one', 'commit', '-qm', 'new head');
+    const newHead = f.git('-C', 'one', 'rev-parse', 'HEAD');
+
+    const repoKey = createHash('sha256').update('https://github.com/example/app').digest('hex').slice(0, 16);
+    const readyRec = {
+      schema: 1, kind: 'ready' as const, repo_key: repoKey, pr: '1', head: newHead, base_sha: pin,
+      ready_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    };
+    pushTrainNote(f, readyRec, 'one');
+    f.git('-C', 'two', 'fetch', '-q', 'origin', '+' + NOTES_REF + ':' + NOTES_REMOTE_REF);
+
+    // 6a. gstack_version without review_depth must block ship_receipt on unfetched READY
+    const missingDepthBody = renderReceiptBlock(orderReceipt({
+      schema_version: 1, pr: 1, head: newHead, base: 'main', gstack_version: '1.112.0.0',
+    }));
+    f.update({ pin, head: newHead, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: newHead }, bodies: { 1: missingDepthBody } });
+    const resNoDepth = await f.run('drain --dry-run', 'two');
+    expect(resNoDepth.exit).toBe(0);
+    expect(resNoDepth.data.landNow).toEqual([]);
+    expect(resNoDepth.data.rows[0].reasons).toContain('ship_receipt');
+
+    // 6b. Old-head gate disposition in clone 'two' approval store must NOT permanently block newer head on same branch
+    const cleanBody = renderReceiptBlock(orderReceipt({ schema_version: 1, pr: 1, head: newHead, base: 'main' }));
+    const twoState = join(f.root, 'local-two');
+    const loc = locate({ cwd: join(f.root, 'two'), env: gitEnv({ GSTACK_STATE_ROOT: twoState }), branch: 'work1' });
+    expect('code' in loc).toBe(false);
+    if (!('code' in loc)) {
+      const dispSpec = gateDispositionRow('fp-old', 'gate-1', oldHead, 'old head waiver');
+      const built = buildRow({
+        ask: dispSpec.ask, scope: dispSpec.scope, words: 'approved old head', by: 'owner',
+        source: 'gate', outcome: 'approved', pending: 'none', date: '2026-01-01',
+      }, 'work1');
+      expect('code' in built).toBe(false);
+      if (!('code' in built)) {
+        const recRes = recordGateDisposition(join(f.root, 'two'), loc, built);
+        expect('code' in recRes).toBe(false);
+      }
+    }
+    f.update({ pin, head: newHead, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: newHead }, bodies: { 1: cleanBody } });
+    const resOldDisp = await f.run('drain --dry-run', 'two');
+    expect(resOldDisp.exit).toBe(0);
+    // Red-team #2: unfetched head cannot prove oldHead is NOT an ancestor (security dispositions are stripped from READY notes), so fail closed with head_unfetched
+    expect(resOldDisp.data.rows[0].state).toBe('unknown');
+    expect(resOldDisp.data.rows[0].reasons).toContain('head_unfetched');
+    expect(resOldDisp.data.landNow).toEqual([]);
+
+    // 6c. remoteReady.base_sha !== pin on unfetched READY must fail closed
+    const staleBaseRec = { ...readyRec, base_sha: B };
+    pushTrainNote(f, staleBaseRec, 'one');
+    f.git('-C', 'two', 'fetch', '-q', 'origin', '+' + NOTES_REF + ':' + NOTES_REMOTE_REF);
+    const resStaleBase = await f.run('drain --dry-run', 'two');
+    expect(resStaleBase.exit).toBe(0);
+    expect(resStaleBase.data.landNow).toEqual([]);
+
+    // 6d. Blank headRefName, gate_scan.tagged===null, invalid platform depth, and unfetched exceptionProblems all fail closed
+    const directPolicy = { ...DEFAULT_POLICY, merge: 'direct' as const };
+    const directTarget = { ...target, policy: directPolicy } as unknown as Target;
+    const notesStub = {
+      ok: true, mode: 'github' as const, remoteSha: C, matchedRef: null,
+      prefetch() {}, async prefetchAsync() {},
+      read<T>(key: string) {
+        if (key.includes(':ready:')) {
+          return { schema: 1, kind: 'ready', repo_key: repoKeysFor('example/app')[0]!, pr: '1', head: B, base_sha: A, ready_at: '2026-01-01T00:00:00Z' } as unknown as T;
+        }
+        return null;
+      },
+      listReady: () => [],
+    };
+    const mkUnitApi = (pull: Pull) => ({
+      checks: () => [{ id: 'c1', name: 'ci', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2025-04-01T00:05:00Z', link: 'https://ci/1' }],
+      gate: async () => ({ verdict: 'PASS', sha: B, lines: [] }),
+      list: (_b: string, _h: boolean, out: Pull[]) => { out.push(pull); },
+    }) as unknown as GitHub;
+
+    const blankBranchPull = mkPull(1, { headRefOid: B, headRefName: '   ', body: renderReceiptBlock(orderReceipt({ schema_version: 1, pr: 1, head: B, base: 'main' })) });
+    const repBlank = await inventory(mkUnitApi(blankBranchPull), directTarget, [blankBranchPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
+    expect(repBlank.landNow).toEqual([]);
+    expect(repBlank.rows[0]!.reasons).toContain('gate_disposition');
+
+    const nullScanPull = mkPull(1, {
+      headRefOid: B, headRefName: 'work1',
+      body: renderReceiptBlock(orderReceipt({
+        schema_version: 1, pr: 1, head: B, base: 'main', gstack_version: '1.112.0.0',
+        review_depth: { depth: 'light', class: 'code', runtime_lines: 5, rules: 'h', base: A, registry: A, gate_scan: { tagged: null, head: B }, reasons: [], risk: [], mode: 'lean' },
+      } as any)),
+    });
+    const repNullScan = await inventory(mkUnitApi(nullScanPull), directTarget, [nullScanPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
+    expect(repNullScan.landNow).toEqual([]);
+    expect(repNullScan.rows[0]!.reasons).toContain('ship_receipt');
+
+    const badPlatformPull = mkPull(1, {
+      headRefOid: B, headRefName: 'work1',
+      body: renderReceiptBlock(orderReceipt({
+        schema_version: 1, pr: 1, head: B, base: 'main', gstack_version: '1.112.0.0',
+        review_depth: { depth: 'platform', class: 'docs', runtime_lines: 0, rules: 'h', base: A, registry: A, gate_scan: { tagged: 0, head: B }, reasons: [], risk: [], mode: 'platform', platform_review: { id: 'rev1', head: B } },
+      } as any)),
+    });
+    const repBadPlat = await inventory(mkUnitApi(badPlatformPull), directTarget, [badPlatformPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
+    expect(repBadPlat.landNow).toEqual([]);
+    expect(repBadPlat.rows[0]!.reasons).toContain('ship_receipt');
+
+    const badExPull = mkPull(1, {
+      headRefOid: B, headRefName: 'work1',
+      body: renderReceiptBlock(orderReceipt({
+        schema_version: 1, pr: 1, head: B, base: 'main', review_loop_exception: { reason: 'legacy' },
+      } as any)),
+    });
+    const repBadEx = await inventory(mkUnitApi(badExPull), directTarget, [badExPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
+    expect(repBadEx.landNow).toEqual([]);
+    expect(repBadEx.rows[0]!.reasons).toContain('ship_receipt');
+
+    // Red-team #5: empty gate_scan.head '' blocks unfetched READY; an older receipt's targeted record never does
+    const emptyScanHeadPull = mkPull(1, {
+      headRefOid: B, headRefName: 'work1',
+      body: renderReceiptBlock(orderReceipt({
+        schema_version: 1, pr: 1, head: B, base: 'main', gstack_version: '1.112.0.0',
+        review_depth: { depth: 'light', class: 'code', runtime_lines: 5, rules: 'h', base: A, registry: A, gate_scan: { tagged: 0, head: '' }, reasons: [], risk: [], mode: 'lean' },
+      } as any)),
+    });
+    const repEmptyScan = await inventory(mkUnitApi(emptyScanHeadPull), directTarget, [emptyScanHeadPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
+    expect(repEmptyScan.landNow).toEqual([]);
+    expect(repEmptyScan.rows[0]!.reasons).toContain('ship_receipt');
+
+    const badTargetedPull = mkPull(1, {
+      headRefOid: B, headRefName: 'work1',
+      body: renderReceiptBlock(orderReceipt({
+        schema_version: 1, pr: 1, head: B, base: 'main', gstack_version: '1.112.0.0',
+        review_depth: { depth: 'full', class: 'gate', runtime_lines: 20, rules: 'h', base: A, registry: A, gate_scan: { tagged: 1, head: B }, reasons: ['gate-class'], risk: [], mode: 'lean' },
+        review_targeted: { classes: ['gate'], rules: 'r', brief_sha: 'b', product_patch_id: A, status: 'failed', findings: 1, raised_by: 'targeted' },
+      } as any)),
+    });
+    const repBadTargeted = await inventory(mkUnitApi(badTargetedPull), directTarget, [badTargetedPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
+    expect(repBadTargeted.rows[0]!.reasons).not.toContain('ship_receipt');
+  }, 45_000);
 
   test('Pass-2 #7: missing GraphQL notes blobs fail closed, missing alias fails closed, malformed freeze fails closed, and gitEnv runs under C locale', async () => {
     const repo = 'example/app';

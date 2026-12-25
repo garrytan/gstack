@@ -22,7 +22,7 @@ import { pollDelayMs } from '../../lib/gh-poll';
 import { baseOverlapLine } from '../../lib/pr-wait';
 import { versionAtRef, versionFiles } from '../../lib/restamp';
 import type { LoadedPolicy, ShipPolicy, TrainPolicy } from '../../lib/ship-policy';
-import { landRefusal } from '../../lib/land-check';
+import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
 import { loadBasePolicy, type QueueContext } from '../../lib/ship-queue';
 import { isLabSession } from '../../lib/lab-provenance';
 import { mergeManifest } from '../../lib/ship-queue-land';
@@ -31,7 +31,7 @@ import { recordVerdict, screenVerdict, verdictLines } from './ship-queue-screen'
 import { stackTestLine, stackTests } from './ship-queue-stack-tests';
 import { stampChain } from './ship-queue-train-stamp';
 import { WAVE_TRIGGER, checkWavePin } from './ship-queue-wave';
-import { DISPATCH_RUN_LIMIT, advanceGeneric, baseRedAdmission, gatedChain, genericNext, isCurrentAttempt, listWorkflowDispatchRuns, matchAttemptRun, trainLease, type VerifiedDispatchRun } from './ship-queue-train-gate';
+import { DISPATCH_RUN_LIMIT, advanceGeneric, baseRedAdmission, bindTrainReceipt, gatedChain, genericNext, isCurrentAttempt, listWorkflowDispatchRuns, matchAttemptRun, trainLease, type VerifiedDispatchRun } from './ship-queue-train-gate';
 import { asRun, execFor, newestBranchRun, prInfo, remoteBranchSha, repoSlug, runView, checkRun } from './ship-queue-train-github';
 import {
   TERMINAL_STATES, activeFreeze, attemptsOf, listTrains, loadBisect, loadReady, loadTrain, nowIso, persist, rebuildFromNotes, repoIdentity, trainFile,
@@ -365,13 +365,16 @@ function admitSlots(env: TrainEnv, pins: Array<{ pr: string; sha: string }>, dry
     if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, [], 'none', 'none');
     const without = pinList(pins.filter(x => x.pr !== p.pr).map(x => ({ pr: x.pr, head: x.sha })));
     if (info.isCrossRepository) return outRefused({ code: 'QUEUE_TRAIN_UNTRUSTED', message: `PR #${p.pr}'s head repository is not the base repository; fork work stays on the trusted-branch path` }, [], without ? `${Q} train build --prs ${without}` : 'none', 'none');
+    const slotStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: info.headRefOid, body: info.body ?? '', base: ctx.base });
+    if (slotStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: slotStop.reason, fix: slotStop.fix }, [], without ? `${Q} train build --prs ${without}` : 'none', 'none');
     const fetched = git(ctx.repoRoot, ['rev-parse', `refs/gstack/train/pr-${p.pr}`]).out;
     if (!info.headRefOid.startsWith(p.sha) || fetched !== info.headRefOid) {
       return outRefused({ code: 'QUEUE_TRAIN_MOVED', message: `PR #${p.pr} moved: pinned ${p.sha.slice(0, 12)}, head is now ${info.headRefOid.slice(0, 12)}` }, [], `ask #${p.pr}'s lane for READY on ${info.headRefOid.slice(0, 12)}, then ${Q} train build --prs <pins>`, 'none');
     }
     const ready = loadReady(env.repo.keys, p.pr, info.headRefOid);
-    const refused = landRefusal(ctx, p.pr, info.headRefOid);
-    if (refused) return outRefused(refused, [], without ? `${Q} train build --prs ${without}` : 'none', 'none');
+    const shipped = bindTrainReceipt(ctx.repoRoot, `refs/remotes/${env.remote}/${ctx.base}`, info.body, p.pr, [info.headRefOid], !!ready?.base_red);
+    if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, [shipped.line, ...(shipped.depthLine ? [shipped.depthLine] : []), ...(shipped.targetedLine ? [`${shipped.targetedLine} pr=${p.pr}`] : [])], `#${p.pr}'s lane runs /gstack-ship, then ${Q} ready --pr ${p.pr} --screen|--no-screen; then ${Q} train build --prs <pins>`, 'none');
+    lines.push(`${shipped.targetedLine} pr=${p.pr}`);
     if (!ready) return outRefused({ code: 'QUEUE_NOT_READY', message: `no READY receipt for #${p.pr} at ${info.headRefOid.slice(0, 12)} (local state or ${'refs/notes/gstack-trains'})` }, [], `the lane runs ${Q} ready --pr ${p.pr} --screen|--no-screen`, 'none');
     let screen = ready.screen;
     if (screen.choice === 'screen' && screen.run && slug === undefined) slug = repoSlug(ctx);

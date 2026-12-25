@@ -95,11 +95,11 @@ test('/ship Step 16 stage 5 reports each gate finding with disposition, reason a
 test('/ship PR body carries the Gate edits line and per-lane counts, and an open finding keeps a new PR a draft', () => {
   const body = read('ship/sections/pr-body.md.tmpl');
   const skeleton = between(body, '## What changed', '#### Compose the body');
-  const coverage = between(skeleton, '## Test Coverage', '## Undoing this');
+  const coverage = between(skeleton, '## Test Coverage', '## Pre-Landing Review');
   expectTokens(coverage, ['Tests ran: <lane> N', 'Tests ran: <lane> count unavailable', '`tests_ran`'], 'PR body Test Coverage');
-  const review = between(skeleton, '## Undoing this', '## Eval Results');
-  expectOrdered(review, ['This can be undone by <how>.', "Can't be undone: <the harm, in one line>", '<Gate edits:', 'none detected (', 'kept', 'open', 'UNAVAILABLE'], 'PR body gate edits');
-  expectMentions(compact(review), [['never', 'none detected', 'partial', 'unavailable'], ['no hunk text']], 'PR body gate edits');
+  const review = between(skeleton, '## Pre-Landing Review', '## Eval Results');
+  expectOrdered(review, ['<findings from Step 9 code review', '<Gate edits:', 'none detected (', 'kept', 'open', 'UNAVAILABLE', '<Outside review:'], 'PR body Pre-Landing Review');
+  expectMentions(compact(review), [['never', 'none detected', 'partial', 'unavailable'], ['no hunk text']], 'PR body Pre-Landing Review');
 
   const publish = between(body, '**Existing open PR/MR**', 'Branch on the exit code');
   const existing = compact(between(publish, '**Existing open PR/MR**', '**No open PR/MR:**'));

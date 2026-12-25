@@ -37,7 +37,7 @@ Conventions:
 - [/eval-plan](eval-plan/SKILL.md): Run a private experiment within its approved budget, or check an eval before publishing numbers.
 - [/freeze](freeze/SKILL.md): Restrict file edits to a specific directory for the session.
 - [/gstack](SKILL.md): Picks the right gstack skill: planning, review, QA, shipping, docs, security or design.
-- [/gstack-ship](ship/SKILL.md): Ship it: merge the base, run tests, check the diff, bump VERSION and CHANGELOG, push and create a PR.
+- [/gstack-ship](ship/SKILL.md): Ship it: merge the base, run tests, review the diff, bump VERSION and CHANGELOG, push and create a PR.
 - [/gstack-upgrade](gstack-upgrade/SKILL.md): Upgrade gstack to the latest version.
 - [/guard](guard/SKILL.md): Full safety mode: destructive command warnings + directory-scoped edits.
 - [/health](health/SKILL.md): Code quality dashboard: wraps typecheck, lint, tests, and dead-code checks into a weighted 0-10 score over time.

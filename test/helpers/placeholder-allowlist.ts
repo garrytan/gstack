@@ -58,6 +58,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<cap-usd>': { grammar: NUMBER, what: 'spend cap in USD' },
   '<run-id>': { grammar: NUM, what: 'GitHub Actions run id' },
   '<PID>': { grammar: NUM, what: 'process id printed by an earlier block' },
+  '<SESSION_ID>': { grammar: ID, what: "the /ship run id Step 1's gstack-ship-preflight --run took" },
   '<VARIANT>': { grammar: /^[A-Z]$/, what: 'variant letter' },
   '<SCREEN>': { grammar: ID, what: 'screen name slug' },
   '<screen-name>': { grammar: ID, what: 'screen name slug' },

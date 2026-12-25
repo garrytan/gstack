@@ -50,7 +50,8 @@
     "preamble:evidence",
     "preamble:ground-rules",
     "skill:autoplan",
-    "section:ship/change-check"
+    "section:ship/review-army",
+    "section:ship/adversarial"
   ],
   "loadouts": {
     "lean": {

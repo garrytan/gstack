@@ -271,16 +271,20 @@ describe('ready', () => {
     expect(lines.slice(1, 9)).toEqual([
       'pr: https://github.com/o/r/pull/1', `head: ${head}`, 'version: unstamped', `base: origin/main@${repo.git('rev-parse', 'origin/main')}`,
       `ci: green at ${head.slice(0, 12)} (passed=1 failed=0 pending=0 skipped=1)`, expect.stringMatching(new RegExp(`^PREGATE: pass tree=[0-9a-f]{12} head=[0-9a-f]{12} checks=${CHECK_IDS.length}$`)),
-      'gate: command=none full_e2e=no gate-ahead=none', 'open findings: none',
+      'gate: command=none full_e2e=no gate-ahead=none', `SHIP_RECEIPT: pr=1 head=${head.slice(0, 12)} version=- base=main`,
     ]);
-    expect(line(ok.out, 'second look: ')).toBe("second look: not asked for; the description doesn't say whether this can be undone");
-    expect(line(ok.out, 'note: ')).toContain('an older gstack reviewed this pull request');
     const unshipped = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(head, green, 'no receipt'));
-    expect(unshipped.status).toBe(EXIT.ok);
-    expect(unshipped.out).not.toContain('note: ');
-    const harm = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(head, green, "Can't be undone: deletes old rows"));
-    expect(harm.status).toBe(EXIT.refused);
-    expect(harm.err).toMatch(/no second look at [0-9a-f]{12}: nobody is named who read it.*deletes old rows.*\(QUEUE_NOT_READY\)/);
+    expect(unshipped.status).toBe(EXIT.refused);
+    expect(unshipped.out).toContain('SHIP_RECEIPT: none in the PR body');
+    expect(unshipped.err).toMatch(/PR #1's body carries no ship receipt; fix: run \/gstack-ship on the branch .*\(QUEUE_RECEIPT_MISSING\)/);
+    const broken = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(head, green, '```gstack-ship-receipt\n{"schema_version":1}\n```\n'));
+    expect(broken.status).toBe(EXIT.refused);
+    expect(broken.out).toContain('SHIP_RECEIPT: invalid in the PR body');
+    expect(broken.err).toMatch(/ship receipt is invalid \(.*head.*\).*\(QUEUE_RECEIPT_MISSING\)/);
+    const stale = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(head, green, shippedBody('1', 'e'.repeat(40))));
+    expect(stale.status).toBe(EXIT.refused);
+    expect(stale.out).toContain(`SHIP_RECEIPT: pr=1 head=eeeeeeeeeeee version=- base=main`);
+    expect(stale.err).toMatch(new RegExp(`PR #1's ship receipt is for eeeeeeeeeeee, not the head ${head.slice(0, 12)} being merged.*\\(QUEUE_RECEIPT_STALE\\)`));
     const unpushed = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim('f'.repeat(40), green));
     expect(unpushed.status).toBe(EXIT.refused);
     expect(unpushed.err).toMatch(/is not PR #1's pushed head ffffffffffff.*\(QUEUE_NOT_READY\)/);
@@ -360,6 +364,23 @@ describe('ready', () => {
     expect(queue(repo, ['ready', '--pr', '1'], shim(moved, green)).err).toMatch(/uncommitted tracked changes: pr-a\.txt.*\(QUEUE_NOT_READY\)/);
   }, 180_000);
 
+  test('QUEUE_RECEIPT_BASE_MISMATCH: a #3570 child retargeted to main while its parent is open is refused; a GST-1199 child whose receipt names main READYs', () => {
+    const repo = fixture();
+    makePr(repo, 'parent');
+    repo.git('push', '-q', 'origin', 'HEAD:refs/heads/parent');
+    fs.writeFileSync(path.join(repo.work, 'child.txt'), 'child\n');
+    repo.git('add', '-A');
+    repo.git('commit', '-q', '-m', 'child');
+    const head = repo.git('rev-parse', 'HEAD');
+    const pregate = pregateFor(repo, head);
+    const shim = (base: string) => ghQueueShim(repo, { prs: { '2': { headRefOid: head, url: 'https://github.com/o/r/pull/2', baseRefName: 'main', body: shippedBody('2', head, { base }) } }, checks: { [head]: green } });
+    const retargeted = queue(repo, ['ready', '--pr', '2', '--pregate', pregate], shim('parent'));
+    expect(retargeted.status).toBe(EXIT.refused);
+    expect(retargeted.out).toContain(`SHIP_RECEIPT: pr=2 head=${head.slice(0, 12)} version=- base=parent`);
+    expect(retargeted.err).toMatch(/PR #2's ship receipt was reviewed against parent, not main.*\(QUEUE_RECEIPT_BASE_MISMATCH/);
+    for (const base of ['main', 'origin/main']) expect(queue(repo, ['ready', '--pr', '2', '--pregate', pregate], shim(base)).status).toBe(EXIT.ok);
+  }, 120_000);
+
   test('STAMP_VERSION is unstamped for a PR whose own diff leaves VERSION alone after main moved to a newer version, and the stamp for one that changes it (GST-770 follow-up)', () => {
     const repo = fixture();
     const head = makePr(repo, 'pr-a');
@@ -378,6 +399,86 @@ describe('ready', () => {
     const stamped = repo.git('rev-parse', 'HEAD');
     const ok = queue(repo, ['ready', '--pr', '1', '--pregate', pregateFor(repo, stamped)], shim(stamped));
     expect(ok.out.split('\n')[0]).toBe(`READY #1 ${stamped} STAMP_VERSION=1.2.5.0`);
+  }, 180_000);
+
+  // Value: protects=a review that ran only the red team and the outside voice is READY without the targeted reader gstack removed, whatever an older receipt says about it;
+  // fails_when=ready refuses a head because its receipt has no targeted record, or a failed one;
+  // seam=bindShippedReceipt (ready, train build and land share it); no_claim=an open finding the older reader raised, which the review log still blocks
+  test('ready never waits for a targeted record: a missing, failed or covered one on an auth head all pass', () => {
+    const repo = fixture();
+    const head = makePr(repo, 'pr-auth', { file: 'session.ts' });
+    const pregate = pregateFor(repo, head);
+    const shim = (body: string) => ghQueueShim(repo, { prs: { '1': { headRefOid: head, url: 'https://github.com/o/r/pull/1', body } }, checks: { [head]: green } });
+    const base = repo.git('rev-parse', 'origin/main');
+    const depth = { gstack_version: '1.92.61.0', review_depth: { depth: 'full' as const, class: 'code' as const, runtime_lines: 1, rules: '551486253e156572', base, registry: base, gate_scan: { tagged: 0, head }, reasons: ['runtime=1'], risk: [] } };
+    const targeted = (status: 'done' | 'failed') => ({ ...depth, review_targeted: { classes: ['auth' as const], rules: 'r', brief_sha: 'a'.repeat(64), product_patch_id: 'p', status, findings: 0, raised_by: 'targeted' } });
+    for (const [extra, covered] of [[depth, 'none'], [targeted('failed'), 'none'], [targeted('done'), 'auth']] as const) {
+      const run = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(shippedBody('1', head, extra)));
+      expect(run.status, run.err).toBe(EXIT.ok);
+      expect(line(run.out, 'REVIEW_TARGETED:')).toBe(`REVIEW_TARGETED: required=auth receipt=${covered} verdict=not-required`);
+    }
+    const plain = makePr(repo, 'pr-plain');
+    const unrequired = queue(repo, ['ready', '--pr', '1', '--pregate', pregateFor(repo, plain)], ghQueueShim(repo, { prs: { '1': { headRefOid: plain, body: shippedBody('1', plain) } }, checks: { [plain]: green } }));
+    expect(unrequired.status, unrequired.err).toBe(EXIT.ok);
+    expect(line(unrequired.out, 'REVIEW_TARGETED:')).toBe('REVIEW_TARGETED: required=none receipt=none verdict=not-required');
+  }, 120_000);
+
+  // Value: protects=the re-READY after a slot's stamp push accepts the receipt /ship wrote for the pinned head, and only then;
+  // fails_when=ready binds the receipt to HEAD alone (every stamped READY turns QUEUE_RECEIPT_STALE) or accepts any ancestor's receipt;
+  // why_new=the READY test above binds receipts to the exact head only; seam=none; no_claim=real gh and CI (shims; unit only)
+  test('ready at the stamp commit accepts the receipt written for the pinned head; a real edit on top of the pin, a bare merge of main, or an edit on the pin side under the slot-2 stamp is stale', () => {
+    const repo = fixture();
+    const pin = makePr(repo, 'pr-s');
+    fs.writeFileSync(path.join(repo.work, 'VERSION'), '1.2.4.0\n');
+    repo.git('commit', '-qam', 'v1.2.4.0 stamp');
+    const stamped = repo.git('rev-parse', 'HEAD');
+    const shim = (prHead: string, body: string) => ghQueueShim(repo, { prs: { '1': { headRefOid: prHead, url: 'https://github.com/o/r/pull/1', body } }, checks: { [prHead]: green } });
+    const ok = queue(repo, ['ready', '--pr', '1', '--pregate', pregateFor(repo, stamped)], shim(stamped, shippedBody('1', pin)));
+    expect([ok.status, ok.err]).toEqual([EXIT.ok, '']);
+    expect(ok.out.split('\n')[0]).toBe(`READY #1 ${stamped} STAMP_VERSION=1.2.4.0`);
+    expect(ok.out).toContain(`SHIP_RECEIPT: pr=1 head=${pin.slice(0, 12)} version=- base=main`);
+    repo.git('checkout', '-q', 'origin/main', '-B', 'main-moves');
+    fs.writeFileSync(path.join(repo.work, 'other.txt'), 'another PR landed\n');
+    repo.git('add', 'other.txt');
+    repo.git('commit', '-qm', 'other PR');
+    repo.git('push', '-q', 'origin', 'HEAD:main');
+    repo.git('fetch', '-q', 'origin');
+    repo.git('checkout', '-q', 'pr-s');
+    repo.git('merge', '-q', '--no-edit', 'origin/main');
+    fs.writeFileSync(path.join(repo.work, 'VERSION'), '1.2.5.0\n');
+    repo.git('commit', '-qam', 'v1.2.5.0 stamp');
+    const slot2 = repo.git('rev-parse', 'HEAD');
+    const merged = queue(repo, ['ready', '--pr', '1', '--pregate', pregateFor(repo, slot2)], shim(slot2, shippedBody('1', pin)));
+    expect([merged.status, merged.err]).toEqual([EXIT.ok, '']);
+    expect(merged.out).toContain(`SHIP_RECEIPT: pr=1 head=${pin.slice(0, 12)} version=- base=main`);
+    const staleRe = (h: string) => new RegExp(`PR #1's ship receipt is for ${pin.slice(0, 12)}, not the head ${h.slice(0, 12)} being merged.*\\(QUEUE_RECEIPT_STALE\\)`);
+    const bareMerge = repo.git('rev-parse', 'HEAD^1');
+    repo.git('reset', '-q', '--hard', bareMerge);
+    const bare = queue(repo, ['ready', '--pr', '1', '--pregate', pregateFor(repo, bareMerge)], shim(bareMerge, shippedBody('1', pin)));
+    expect(bare.status).toBe(EXIT.refused);
+    expect(bare.err).toMatch(staleRe(bareMerge));
+    repo.git('commit', '-q', '--allow-empty', '-m', 'empty commit is not a stamp');
+    const emptyOnMerge = repo.git('rev-parse', 'HEAD');
+    const empty = queue(repo, ['ready', '--pr', '1', '--pregate', pregateFor(repo, emptyOnMerge)], shim(emptyOnMerge, shippedBody('1', pin)));
+    expect(empty.status).toBe(EXIT.refused);
+    expect(empty.err).toMatch(staleRe(emptyOnMerge));
+    repo.git('reset', '-q', '--hard', pin);
+    fs.appendFileSync(path.join(repo.work, 'pr-s.txt'), 'real change before the merge\n');
+    repo.git('commit', '-qam', 'edit on the pin side');
+    repo.git('merge', '-q', '--no-edit', 'origin/main');
+    fs.writeFileSync(path.join(repo.work, 'VERSION'), '1.2.5.0\n');
+    repo.git('commit', '-qam', 'v1.2.5.0 stamp');
+    const editedPin = repo.git('rev-parse', 'HEAD');
+    const pinEdit = queue(repo, ['ready', '--pr', '1', '--pregate', pregateFor(repo, editedPin)], shim(editedPin, shippedBody('1', pin)));
+    expect(pinEdit.status).toBe(EXIT.refused);
+    expect(pinEdit.err).toMatch(staleRe(editedPin));
+    repo.git('reset', '-q', '--hard', stamped);
+    fs.appendFileSync(path.join(repo.work, 'pr-s.txt'), 'real change after /ship\n');
+    repo.git('commit', '-qam', 'more');
+    const edited = repo.git('rev-parse', 'HEAD');
+    const stale = queue(repo, ['ready', '--pr', '1', '--pregate', pregateFor(repo, edited)], shim(edited, shippedBody('1', pin)));
+    expect(stale.status).toBe(EXIT.refused);
+    expect(stale.err).toMatch(new RegExp(`PR #1's ship receipt is for ${pin.slice(0, 12)}, not the head ${edited.slice(0, 12)} being merged.*\\(QUEUE_RECEIPT_STALE\\)`));
   }, 180_000);
 });
 
@@ -687,10 +788,11 @@ describe('printed gate-ahead command (review #3235 P2-1)', () => {
   }, 180_000);
 });
 
-describe('the READY tail ready fills in: TRIAL_MERGES (GST-3200)', () => {
-  // Value: protects=READY carries a computed trial-merge line per open PR sharing a file, or MISSING; fails_when=ready prints the TRIAL_MERGES
-  //   placeholder; seam=bin/gstack-ship-queue ready with a gh shim
-  test('one line per sibling from git merge-tree, else MISSING', () => {
+describe('the READY tail ready fills in: TRIAL_MERGES and the risk class (GST-3200)', () => {
+  // Value: protects=READY carries a computed trial-merge line per open PR sharing a file, or MISSING, and its Attention section
+  //   opens with the receipt's risk class, never a template line a lane can cut; fails_when=ready prints the TRIAL_MERGES
+  //   placeholder or an Attention section with no risk class; seam=bin/gstack-ship-queue ready with a gh shim
+  test('one line per sibling from git merge-tree, else MISSING, and Attention opens with the risk class', () => {
     const repo = fixture();
     const sibling = (branch: string, files: Record<string, string>, pr: string) => {
       repo.git('checkout', '-q', 'origin/main', '-b', branch);
@@ -717,6 +819,8 @@ describe('the READY tail ready fills in: TRIAL_MERGES (GST-3200)', () => {
       `TRIAL_MERGES: #2 ${conflict.slice(0, 12)} shares pr-a.txt: CONFLICT in pr-a.txt; the lane states the resolution`,
       `TRIAL_MERGES: #3 ${clean.slice(0, 12)} shares pr-a.txt: merge-tree clean (tree ${cleanTree.slice(0, 12)})`,
     ]);
+    expect(r.out).toContain('\nAttention:\nrisk class unknown: the receipt records no review_depth\n');
+    expect(r.out).not.toContain('trail');
     const bare = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], ghQueueShim(repo, { prs, checks: { [head]: green } }));
     expect(line(bare.out, 'TRIAL_MERGES: ')).toStartWith('TRIAL_MERGES: MISSING: cannot list the open PRs into main through gh');
     const alone = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], ghQueueShim(repo, { prs, checks: { [head]: green }, list: [list[0], list[3]] }));

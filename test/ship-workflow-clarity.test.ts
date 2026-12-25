@@ -24,22 +24,23 @@ const docs = compact(docsTemplate);
 const prTemplate = readTemplate('ship/sections/pr-body.md.tmpl');
 
 test('ship reports plan checks under their own PR heading, and leaves exploring to /qa', () => {
-  const ship = compact(readShip() + readTemplate('ship/sections/change-check.md'));
-  expectTokens(ship, ['`## Verification Results`', 'don\'t explore the product'], 'ship QA reporting');
+  const ship = compact(readShip());
+  expectTokens(ship, ['`## Verification Results`', 'exploring the product is a separate task'], 'ship QA reporting');
   expectAbsent(ship, ['## Exploratory QA'], 'ship QA reporting');
 });
 
-test('the invocation record keeps state tokens', () => {
+test('the invocation record keeps state tokens and scoped start markers', () => {
   expectTokens(entry, ['**invocation record**', '`BUMP_LEVEL`', 'Steps 1–21', '11.5', '14.5'], 'ship entry');
   const state = compact(between(entryTemplate, '### Keep state', '{{BASE_BRANCH_DETECT}}'));
-  expectTokens(state, ['`gstack-wtree`'], 'ship state');
+  expectTokens(state, ['`gstack-review-log --start`', '`REVIEW_START`', '`PASS_START`', '`DESIGN_START`', '`gstack-wtree`'], 'ship state');
+  expectMentions(entry, [['never', 'token']], 'ship entry');
 });
 
-test('plan obligations precede scope drift, learnings and the change check', () => {
+test('plan obligations precede scope drift, learnings and review', () => {
   const plan = readTemplate('ship/sections/plan-completion.md.tmpl');
   expectOrdered(compact(between(plan, /^/, '**Dispatch this step')), ['1. Dispatch', '2. Collect', '3. Run Step 8.2', '4. Run Prior Learnings'], 'plan-completion route');
   expectOrdered(plan, ['{{PLAN_COMPLETION_GATE_SHIP}}', '{{PLAN_VERIFICATION_EXEC}}', '{{SCOPE_DRIFT}}', '{{LEARNINGS_SEARCH:'], 'plan-completion placeholders');
-  expectOrdered(entryTemplate, ['{{SECTION:plan-completion}}', '{{SECTION:change-check}}'], 'ship entry sections');
+  expectOrdered(entryTemplate, ['{{SECTION:plan-completion}}', '{{SECTION:review-army}}'], 'ship entry sections');
   const section = readTemplate('ship/sections/plan-completion.md');
   expectOrdered(section, ['## Step 8.1:', '## Step 8.2:', '## Prior Learnings'], 'plan-completion section');
   expectMentions(section, [['not done', 'block']], 'plan-completion section');
@@ -67,9 +68,10 @@ test('coverage generation stops when a pass adds nothing and has an audit-only c
   expectMentions(prompt, [['not', 'commit'], ['not', 'push']], 'coverage child prompt');
 });
 
-test('comment fixes queue for the parent', () => {
+test('late adversarial and comment fixes queue for the parent outside Step 9.4', () => {
   const ship = readShip();
-  expectMentions(compact(between(ship, '## Step 10:', '## Step 11.5:')), [['queue', 'without editing']], 'ship Step 10');
+  expectMentions(compact(between(ship, '## Step 11:', '## Step 12:')), [['queue', 'parent']], 'ship Step 11');
+  expectMentions(compact(between(ship, '## Step 10:', '## Step 11:')), [['queue', 'without editing']], 'ship Step 10');
 });
 
 test.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s: ship adversarial approvals queue and only ship carries the finish phase', host => {
@@ -86,6 +88,12 @@ test('outside challenge availability keeps the review gates and the stop for a d
   const standaloneReview = readTemplate('review/sections/edge-case-audit.md');
   expectTokens(standaloneReview, ['Step 5 Fix-First'], 'review adversarial section');
   expectAbsent(standaloneReview, ['Step 11'], 'review adversarial section');
+});
+
+test('Step 11.5 reads review records and blocks on a mismatch', () => {
+  const receipt = compact(between(entryTemplate, '## Step 11.5:', '## Step 12:'));
+  expectTokens(receipt, ['~/.claude/skills/gstack/bin/gstack-review-read', '**Review records missing or mismatched**'], 'ship Step 11.5');
+  expectAbsent(receipt, ['phase:"core"', 'Step 9.5', 'source:"in-host"', 'status:"clean"'], 'ship Step 11.5');
 });
 
 test('version recovery and digest generation keep their tokens', () => {
@@ -182,24 +190,26 @@ test('ship resolves branch and installed-asset references without competing inst
   expectOrdered(entryTemplate, ['`<branch-name>`', 'refs/heads/<branch-name>'], 'ship entry');
   expectTokens(entryTemplate, ['~/.claude/skills/gstack/review/TODOS-format.md'], 'ship entry');
   expectTokens(entry, ['## Step 16: Verification Gate'], 'ship entry');
-  const row = readTemplate('ship/SKILL.md').split('\n').find(line => line.startsWith('| checking the change, on every ship (Step 9)'));
-  expect(row, 'ship section index lost its Step 9 row').toBeDefined();
-  expectTokens(row!, ['`sections/change-check.md`'], 'ship section index');
+  const row = readTemplate('ship/SKILL.md').split('\n').find(line => line.startsWith('| pre-landing review (Step 9)'));
+  expect(row, 'ship section index lost its pre-landing review row').toBeDefined();
+  expectTokens(row!, ['`sections/review-army.md`'], 'ship section index');
 });
 
-test('a repository without a version source or CHANGELOG ships with one skipped line per step (E18)', () => {
+test('a repository without a version source or CHANGELOG ships with one skipped line per step and a receipt that says version none (E18)', () => {
   const step12 = compact(between(entryTemplate, '## Step 12:', '{{SECTION:changelog}}'));
   expectTokens(step12, ['**NO_VERSION**', '`Version bump: skipped (no version source: <path, reason>)`', 'never create VERSION', '`"version":null`'], 'ship Step 12');
   const changelog = compact(readTemplate('ship/sections/changelog.md.tmpl'));
-  expectTokens(changelog, ['**NO_VERSION (Step 12):**', '**No CHANGELOG:**', '`CHANGELOG: skipped (none at <path>)`', 'never create the file'], 'ship changelog section');
+  expectTokens(changelog, ['**NO_VERSION (Step 12):**', '**No CHANGELOG:**', '`CHANGELOG: skipped (none at <path>)`', 'never create the file', '`"none"`'], 'ship changelog section');
   expectOrdered(changelog, ['**NO_VERSION (Step 12):**', '**No CHANGELOG:**'], 'ship changelog section');
 });
 
-test('Step 14.5 runs the doc caps before the verification gate and records the audit, with the owner exception shape (E11)', () => {
+test('Step 14.5 runs the doc caps before the verification gate and records the audit for the receipt, with the owner exception shape (E11)', () => {
   // The caps come from origin/<base>'s policy (a branch cannot raise its own cap), and the per-invocation record is cleared before the first launch.
-  expectOrdered(docsTemplate, ['rm .gstack/tmp/docs-audit.json 2>/dev/null || true', '### Continue or recover', 'gstack-ship-receipt docs-caps --base <base>', 'never the\nbranch\'s copy', '`DOCS_CAP: <path> <bytes>/<max> ok|over`', 'save `.gstack/tmp/docs-audit.json`', '## Blocked recovery'], 'ship documentation section');
+  expectOrdered(docsTemplate, ['rm .gstack/tmp/docs-audit.json 2>/dev/null || true', '### Continue or recover', 'gstack-ship-receipt docs-caps --base <base>', 'never the\nbranch\'s copy', '`DOCS_CAP: <path> <bytes>/<max> ok|over`', 'write the receipt\'s record to `.gstack/tmp/docs-audit.json`', '## Blocked recovery'], 'ship documentation section');
   expectAbsent(docsTemplate, ['docs-caps --policy .gstack/ship-policy.json'], 'ship documentation section cap source');
-  expectTokens(docs, ['`DOCS_CAP: none declared`', '"status":"updated|current"', '"status":"blocked"', '"exception":{"accepted_by"', 'An unattended run has no owner to accept: it stops here.'], 'ship documentation section');
+  expectTokens(docs, ['`DOCS_CAP: none declared`', '"status":"updated|current"', '"status":"blocked"', '"exception":{"accepted_by"', '`DOCS_AUDIT_BLOCKED`', 'An unattended run has no owner to accept: it stops here.'], 'ship documentation section');
+  const compose = between(prTemplate, 'Handoff record first', '**Existing open PR/MR**');
+  expectTokens(compose, ['--docs @.gstack/tmp/docs-audit.json', '`DOCS_AUDIT_BLOCKED`'], 'ship pr-body receipt write');
   expectTokens(compact(between(prTemplate, '## Documentation', '## Tests')), ['`Documentation exception: accepted by <accepted_by> <date> via <via>: <reason>`'], 'ship pr-body Documentation');
 });
 

@@ -40,16 +40,34 @@ describe('ship source controller', () => {
     expect(freshness).not.toContain('**No attempt remains or no repair is available:**');
   });
 
+  test('the review plan drives the repeat, and Step 11.5 binds the Red Team record, not an earlier outside read', () => {
+    const decide = review.slice(review.indexOf('### Decide whether to repeat Step 9'), review.indexOf('**Required-check gate:**'));
+    for (const flag of ['--fixed-blocking', '--fixed-below', '--blocking-open', '--touched-gate', '--critical-found', '--adversarial-ran', '--reviewed-numbers <fp>']) expect(decide).toContain(flag);
+    expect(decide).toContain('its `NEXT:` alone picks the next decision: `stop` 2, `full` 3, `done` 4, `platform` 4.');
+    expect(compact(read('ship/sections/adversarial.md.tmpl'))).toContain("**Step 9's last full-pass plan governs this step:** run the outside voice only on its `DISPATCH: outside-voice` line");
+    const bind = compact(entry.slice(entry.indexOf('## Step 11.5:'), entry.indexOf('## Step 12:')));
+    expect(bind).toContain("Step 11's outside voice needs a record too, or its printed reason for not running; it may describe an earlier tree");
+    expect(bind).toContain('`review_freshness` `CURRENT`');
+  });
+
+  test('Step 1 carries a receipt only after a dry run and a pregate at HEAD', () => {
+    const carry = compact(entry.slice(entry.indexOf('4. **Carry check.**'), entry.indexOf('5. Display historical readiness')));
+    const order = ['carry --pr <n> --base <base> --dry-run', '`CARRY: would carry`', 'skip review', '`gstack-pregate --allow-repo-commands`', 'carry without `--dry-run`', '`--pregate .gstack/tmp/pregate.json`', '`CARRY: carried` binds HEAD', 'A failed check, HEAD moving after pregate, `current`, or `refused` with no `NEXT: carry route` re-runs Steps 2–16.'];
+    const at = order.map(t => carry.indexOf(t));
+    expect(at.every(i => i >= 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
   test('repairs use one ordered work list without a return stack', () => {
     const text = compact(controller);
     expect(compact(entry)).toContain('**Next steps:**');
-    expect(text).toContain('5 → 6 → 7 → 8 → 9 → 10 → 11.5');
+    expect(text).toContain('5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5');
     expect(text).toMatch(/it reuses an unchanged audit/i);
   });
 
   test('the roadmap and recovery groups define ownership and zero-edit eligibility', () => {
     const text = compact(entry);
-    expect(text).toContain('integrate (1–3) → test and check (4–10) → prepare the release (11.5–15) → verify frozen content (16) → push and publish (17–21)');
+    expect(text).toContain('integrate (1–3) → test and review (4–11.5) → prepare the release (12–15) → verify frozen content (16) → push and publish (17–21)');
     expectMentions(text, [['not', 'permission', 'children']], 'text');
     expect(review).toContain('**No edits in this pass:**');
     expectMentions(review, [['only', 'continue', 'clears']], 'review');
@@ -127,8 +145,8 @@ describe('ship source controller', () => {
 
   test('nested repairs resume the unfinished outer range before its destination', () => {
     const text = compact(controller);
-    expect(text).toContain('`9 → 10` before 11.5');
-    expect(text).toContain('`5 → 6 → 7 → 8 → 9 → 10 → 11.5`');
+    expect(text).toContain('`9 → 10 → 11` before 11.5');
+    expect(text).toContain('`5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5`');
     expect(text).not.toContain('Enter Step 9 before REVIEW_START capture and full review');
   });
 
@@ -182,6 +200,16 @@ describe('ship source controller', () => {
     expect(noPlan).not.toContain('Skip entirely');
   });
 
+  test('binding separates record selection, snapshots and probe outcomes', () => {
+    const text = compact(entry.slice(entry.indexOf('## Step 11.5:'), entry.indexOf('## Step 12:')));
+    const steps = ['1. **Select', '2. **Compare', '3. **Preserve', '4. **Save'];
+    const positions = steps.map(step => text.indexOf(step));
+    expect(positions.every(position => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a,b) => a-b));
+    expect(text).toContain('must match, with `review_freshness` `CURRENT`');
+    expectMentions(text, [['does not', 'failed', 'checks']], 'text');
+  });
+
   test('late classification and docs freshness are ordered decisions, not metadata assumptions', () => {
     const text = compact(entry.slice(entry.indexOf('## Step 16:'), entry.indexOf('## Step 17:')));
     expect(text).toContain('**Behavior, tests or build inputs changed:**');
@@ -207,6 +235,7 @@ describe('ship source controller', () => {
   });
 
   test('distribution and bootstrap detours end at their exact forward resume', () => {
+    const merge = compact(entry.slice(entry.indexOf('## Step 3:'), entry.indexOf('{{SECTION:tests}}')));
     const tests = compact(read('ship/sections/tests.md.tmpl'));
     expect(tests).toContain('A) Add tests (recommended)');
     expectMentions(tests, [['not', 'declining', 'bootstrap']], 'tests');
@@ -269,16 +298,15 @@ describe('ship source controller', () => {
     expect(review).toContain('Return all findings to Step 5; the parent owns fixes and the rerun.');
   });
 
-  // Value: protects=Step 11.5 keeps the tree finish compares, before any release write, and starts no reviewer; fails_when=the saved tree goes, or a review record is required to release again;
-  //   why_new=review binding left /gstack-ship; seam=none; no_claim=what finish does with the tree
-  test('Step 11.5 saves the checked tree before any release write and asks for no review record', () => {
-    const at = entry.indexOf('## Step 11.5:');
-    expect(at).toBeGreaterThan(entry.indexOf('{{SECTION:change-check}}'));
-    expect(at).toBeLessThan(entry.indexOf('## Step 12:'));
-    const step = compact(entry.slice(at, entry.indexOf('## Step 12:')));
-    expect(step).toContain('gstack-wtree');
-    expect(step).toContain('merge base');
-    expect(entry).not.toMatch(/gstack-review-(?:log --start|plan|dispatch|scope)|gstack-ship-receipt (?:write|carry|result)|REVIEW_START/);
+  test('Step 11.5 verifies original record identity before any release write', () => {
+    const bindingStart = entry.indexOf('## Step 11.5:');
+    expect(bindingStart).toBeGreaterThan(entry.indexOf('{{SECTION:adversarial}}'));
+    expect(bindingStart).toBeLessThan(entry.indexOf('## Step 12:'));
+    const binding = compact(entry.slice(bindingStart, entry.indexOf('## Step 12:')));
+    for (const field of ['skill:"review"', 'via:"ship"', 'review_binding.start_wtree', 'review_binding.end_wtree', '`review_freshness` `CURRENT`']) expect(binding).toContain(field);
+    expectMentions(binding, [['never', 'attach', 'tokens']], 'binding');
+    expectMentions(binding, [['does not', 'failed', 'checks']], 'binding');
+    expect(binding).toContain('`9 → 10 → 11 → 11.5` before Step 12');
   });
 
   test('late build and behavior changes complete bounded ranges before docs', () => {
@@ -303,11 +331,12 @@ describe('ship source controller', () => {
     expect(docs).toMatch(/never silently refresh hashes/i);
   });
 
-  // Value: protects=finish's STOPs and --docs-requested carry are routes Step 16 names; fails_when=stage 2 leaves a STOP that names
-  //   a scoped-review packet with no route, or stage 3 offers only a re-audit or a named risk (GST-444); seam=none; no_claim=the bins' own STOP text
-  test('Step 16 routes every changed-code STOP and the --docs-requested fix (GST-444)', () => {
+  // Value: protects=finish's scoped-review STOP and --docs-requested carry are routes Step 16 names, so a driver that reads
+  //   the template instead of the STOP text keeps the GST-384/GST-391 saving; fails_when=stage 2 sends every tests=/context=
+  //   STOP to the full loop or stage 3 offers only a re-audit or a named risk (GST-444); seam=none; no_claim=the bins' own STOP text
+  test('Step 16 routes the scoped-review STOP and the --docs-requested fix (GST-444)', () => {
     const behavior = gate.slice(gate.indexOf('1. **Behavior'), gate.indexOf('2. **Only authored'));
-    expect(behavior).toContain('A STOP naming a scoped-review packet is this item too.');
+    expect(behavior).toContain('A STOP naming a scoped-review packet instead takes one reader (no round) and `--context-reviewed` rerun; a blocker is this item.');
     const docs = gate.slice(gate.indexOf('### 3.'), gate.indexOf('### 4.'));
     expect(docs).toContain('**A fix the audit\'s result named:** rerun finish with `--docs-requested <path> --docs-result <json>`.');
   });
