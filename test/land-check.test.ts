@@ -564,7 +564,7 @@ describe('closing a finding whose harm can\'t be undone', () => {
     const proof = ['--test', 'test/a.test.ts', '--failed-at', fx.head];
     expect(close(fx, id!, '--fixed', fixed, ...proof, '--test-name', 'some other test').status).toBe(1);
     expect(yes()).toBe(false);
-    expect(close(fx, id!, '--fixed', fixed, ...proof, '--test-name', 'keeps every row').status).toBe(0);
+    expect(close(fx, id!, '--fixed', fixed, ...proof, '--test-name', 'keeps every row').out).toContain('NOTE: find "keeps every row" in CI\'s log');
     expect(yes()).toBe(true);
     close(fx, id!, '--fixed', fixed, '--confirmed-by', 'google/gemini-4-neon');
     expect(yes()).toBe(true);

@@ -61,8 +61,9 @@ Fix it, commit, push. Then close each finding by its ID:
 - **It can be undone:** `close --pr "$PR" --id <F-...> --by <you> --fixed <commit>`, or `--answer '<why it's no problem>'`.
 - **It can't be undone:** the same, plus one of these:
   - `--test <file> --test-name '<name>' --failed-at <commit>`: a new test that failed before the fix and
-    passes now. The check sees that the test is there and that the code changed since `<commit>`; that it really
-    failed is your word;
+    passes now. The check sees that the test is new, isn't marked as skipped, and that the code changed since
+    `<commit>`. That it failed there and ran in CI is your word: a suite around it can skip it while CI is green, so
+    look for its name in CI's log first;
   - `--confirmed-by <someone else>`;
   - `--accepted-by <the owner> --words '<their exact words>'`.
   - Nothing to type when a fresh reader says it's closed (next step).

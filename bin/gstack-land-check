@@ -194,6 +194,7 @@ function main(): number {
       ...(close.test ? [`- test: \`${close.test.file}\`, "${close.test.name}", failed at ${close.test.failed.slice(0, 12)}`] : []),
       ...(close.confirmed ? [`- confirmed by ${close.confirmed}`] : []), ...(close.accepted ? [`- accepted by ${close.accepted.by}${close.accepted.words ? `: "${close.accepted.words}"` : ''}`] : [])]);
     say(`CLOSED: ${id}`);
+    if (close.test) say(`NOTE: find "${close.test.name}" in CI's log at ${info.headRefOid.slice(0, 12)}: green CI can have skipped it, and a skipped test proves nothing. If it didn't run, have someone else confirm the fix`);
     return 0;
   }
 
