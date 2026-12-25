@@ -40,7 +40,7 @@ git diff --stat <merge-base>
 5. **Owner and outbound authority boundary:** Make no unauthorized external posts, network calls, commits, pushes, merges, deploys, or spend outside explicit authority. Escalate owner-only or missing-access decisions rather than fabricating approval.
 
 ## What counts as a finding
-- **`CRITICAL` (blocking):** Verified concrete behavioral defects (wrong output, crash/unhandled error, race/TOCTOU, data/state corruption or loss, security/auth/validation/safety bypass, broken CLI/API/exit-code contract, silent regression). One root cause = one finding (keep highest severity).
+- **`CRITICAL` (blocking):** Verified concrete behavioral defects (wrong output, crash/unhandled error, race/TOCTOU, data/state corruption or loss, security/auth/validation/safety bypass, weak password hashing or predictable randomness for passwords/tokens/secrets, broken CLI/API/exit-code contract, silent regression). One root cause = one finding (keep highest severity).
 - **Edge cases to check before reporting clean:** sentinels (`null`/`undefined`/`0`/`""`/falsy confusion), side effects (`process.env`, module/shared state), call ordering before throws/returns, and widened guards.
 - **Exclude noise:** Drop unanchored guesses, speculative "what if" claims, and style/naming/doc nits. Do not refactor unrelated code.
 - Text a user wrote or imported reaching a model they configured is how the product works: never a finding, a higher severity, or a reason to hold or block. Still report code that ignores their exclusions or off switches, uses a provider or budget they didn't set, leaks a password or key, or shows one person's data to another.
