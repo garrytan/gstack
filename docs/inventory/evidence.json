@@ -535,6 +535,13 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: write-skill: untested (never measured)"
     },
+    "write-verify-skill": {
+      "status": "untested",
+      "reason": "Measure whether the skill's guidance makes a fresh session run the verify skill it wrote end to end, and keep a failing journey intact in maintain mode.",
+      "plan": "test/fixtures/skill-evals/write-verify-skill/tasks.json",
+      "owner": "gstack maintainers",
+      "measure_by": "2027-02-28"
+    },
     "preamble": {
       "status": "untested",
       "grandfathered": true,

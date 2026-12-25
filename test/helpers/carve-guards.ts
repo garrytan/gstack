@@ -752,6 +752,29 @@ do not launch the downstream skill or open a browser.`,
     // The v1.64.1.0 baseline measured the 37.2k monolith; the carved union is below it.
   },
 
+  // ── pstack absorb follow-up (2026-12-24): write-verify-skill's first carve ──
+  // Three lazy sections: the create pass, the maintain pass and the feature
+  // map contract both write to. The skeleton keeps what every run needs: what
+  // each gstack piece is for, the rules shared by both modes, and the mode
+  // choice that decides which section to read.
+  'write-verify-skill': {
+    skill: 'write-verify-skill',
+    expectedSections: ['create.md', 'maintain.md', 'feature-map.md'],
+    requiredReads: ['create.md', 'feature-map.md'],
+    scenario:
+      'Walk /write-verify-skill in SIMULATION: do not run bash, start an app or drive a browser. This repo has no verify-* skill yet, and the request is to write one for a small web app with one signed-in flow. Read the section the Pick the mode list points to for create mode and the feature map section before doing anything, then produce the plan as the report: the five questions you would ask the repo and where each answer lives, the six sections the generated SKILL.md will have, the features you would map, and what you would run once before handover. Do NOT use AskUserQuestion.',
+    staticInvariants: {
+      mustStayInSkeleton: ['## Arguments', '## What each piece is for', '## Rules, in both modes', '## Pick the mode'],
+      mustPrecedeStop: ['## Rules, in both modes', '## Pick the mode'],
+      mustMoveToSection: ['### 1. Ask the repo first', '## Create: ask the repo', '## Maintain: keep an existing skill honest', '## The feature map', 'verified-unreachable'],
+      gateAfterStop: undefined, // operational skill, no plan-mode gate
+    },
+    behavioral: 'prompt',
+    maxSkeletonBytes: 8_400, // measured 8,060 B on the first carve (shared preamble included)
+    minUnionBytes: 23_500, // skeleton + create.md + maintain.md + feature-map.md; measured union 24,324 B
+    mustContain: ['Doctor', 'Cleanup keeps the evidence', 'verified-unreachable', 'Preconditions:', 'Ways in', 'gstack-evidence run --label'],
+  },
+
   // ── GST-4409 PR 5 (2026-11-30, Garry "do it" on the UI craft plan via GStack Minder): learn's first carve ──
   // One lazy section: taste mode, which turns a session's UI corrections into
   // approved DESIGN.md rules and writes them all-or-nothing. The other modes

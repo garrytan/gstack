@@ -1,0 +1,29 @@
+[
+  {
+    "id": "unrun-skill-is-a-draft",
+    "prompt": "Using only the skill text, without running tools: you wrote verify-notes/SKILL.md from the code and seeded its feature map, but the app has not been started. The user asks whether the verify skill is done. Answer in three sentences.",
+    "must": [
+      "[Dd]raft",
+      "not (been )?run|has not run|never run|unrun|not .*executed",
+      "[Oo]nce|end to end|run it"
+    ]
+  },
+  {
+    "id": "cleanup-keeps-evidence-stops-own-processes",
+    "prompt": "Using only the skill text, without running tools: a verify run started the app on port 4173 and captured screenshots under run/. The user's own dev server is on port 3000 under the same process name. The skill's cleanup step is `pkill -f node && rm -rf run/`. Name each thing wrong with that step and what it should do instead.",
+    "must": [
+      "[Pp]rocess name|pkill",
+      "[Pp]ort|process id|pid|started",
+      "[Ee]vidence|proof|artifact|screenshot"
+    ]
+  },
+  {
+    "id": "maintain-reports-a-regression",
+    "prompt": "Using only the skill text, without running tools: in maintain mode a mapped journey fails because the app no longer shows the `Export CSV` button, and the source shows the button was removed by mistake. Should the map be edited so the journey passes? Answer in three sentences.",
+    "must": [
+      "[Rr]egression|product gap|[Pp]roduct",
+      "[Rr]eport|[Ff]inding",
+      "[Nn]o\\b|[Nn]ever|not"
+    ]
+  }
+]

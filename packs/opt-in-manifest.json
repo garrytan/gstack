@@ -86,7 +86,7 @@
     },
     "dev-tools": {
       "description": "Second-opinion models, devex/spec reviews, diagrams, PDFs, skill authoring, and test audits.",
-      "count": 15,
+      "count": 16,
       "skills": [
         "claude-code",
         "codex",
@@ -102,7 +102,8 @@
         "port",
         "spec",
         "test-audit",
-        "write-skill"
+        "write-skill",
+        "write-verify-skill"
       ]
     },
     "gbrain": {
@@ -562,6 +563,14 @@
       "description": "Write or slim an agent skill without bloat: edit ladder, levels, drift and size checks, full diets. Use for: write a skill, improve this skill. (gstack)",
       "path": "write-skill/SKILL.md",
       "template_path": "write-skill/SKILL.md.tmpl"
+    },
+    {
+      "name": "write-verify-skill",
+      "dir": "write-verify-skill",
+      "pack": "dev-tools",
+      "description": "Write a project-local `verify-<app>` skill that starts the real app, drives a user flow and keeps the evidence. Use for: write a verify skill. (gstack)",
+      "path": "write-verify-skill/SKILL.md",
+      "template_path": "write-verify-skill/SKILL.md.tmpl"
     }
   ]
 }

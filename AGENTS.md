@@ -32,6 +32,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/review` | build + review |
 | `/deslop-shared-libs` | build + review |
 | `/write-skill` | build + review |
+| `/write-verify-skill` | build + review |
 | `/test-audit` | build + review |
 | `/port` | build + review |
 | `/digital-twin` | build + review |

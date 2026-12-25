@@ -185,6 +185,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'merge-queue': CLAUDE_ONLY,
   learn: CLAUDE_ONLY,
   'write-skill': CLAUDE_ONLY,
+  'write-verify-skill': CLAUDE_ONLY,
   modernize: CLAUDE_ONLY,
   port: CLAUDE_ONLY,
   retro: CLAUDE_ONLY,

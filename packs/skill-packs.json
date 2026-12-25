@@ -99,7 +99,8 @@
         "port",
         "spec",
         "test-audit",
-        "write-skill"
+        "write-skill",
+        "write-verify-skill"
       ]
     },
     "gbrain": {

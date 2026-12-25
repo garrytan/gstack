@@ -3,11 +3,15 @@
  * section and plan-eng-review's design-twice pass. Pins the carve shape
  * (manifest ids, STOP pointers, where each pointer sits) and the tokens each
  * section must carry; prose is not pinned.
+ *
+ * The verification-skill port (create-verification-skill, maintain-verification-skill)
+ * is pinned the same way: write-verify-skill's skeleton and its three sections.
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CARVE_GUARDS } from './helpers/carve-guards';
+import { between, expectAbsent, expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -89,12 +93,84 @@ describe('plan-eng-review: two shapes before one inside Section 1 of the lazy re
   });
 });
 
+describe('write-verify-skill: the mode choice and the shared rules in the skeleton, the passes in sections', () => {
+  const skeleton = read('write-verify-skill/SKILL.md');
+  const manifest = JSON.parse(read('write-verify-skill/sections/manifest.json')) as { skill: string; sections: Array<{ id: string; file: string }> };
+
+  test('the carve shape: manifest ids, the registry row, and three STOP pointers after the mode choice in create, maintain, feature-map order', () => {
+    expect(manifest.skill).toBe('write-verify-skill');
+    expect(manifest.sections.map(s => [s.id, s.file])).toEqual([['create', 'create.md'], ['maintain', 'maintain.md'], ['feature-map', 'feature-map.md']]);
+    expect(CARVE_GUARDS['write-verify-skill']!.expectedSections).toEqual(['create.md', 'maintain.md', 'feature-map.md']);
+    expect(skeleton.match(/> \*\*STOP\.\*\*/g)).toHaveLength(3);
+    for (const id of manifest.sections.map(s => s.id)) expect(skeleton).toContain(`sections/${id}.md`);
+    const mode = skeleton.indexOf('## Pick the mode');
+    expect(skeleton.indexOf('## Rules, in both modes')).toBeLessThan(mode);
+    expect(skeleton.indexOf('## What each piece is for')).toBeLessThan(mode);
+    // The section index table names each file before any STOP, so the order is pinned on the STOP lines themselves.
+    expectOrdered(skeleton, ['## Pick the mode', 'Before writing a new verify skill', 'Before checking an existing verify skill', 'Before writing or checking a feature file']);
+  });
+
+  test('the skeleton says which gstack piece answers which question, and keeps the rules both modes share', () => {
+    expectTokens(skeleton, ['`bin/gstack-built-verify`', '`bin/gstack-evidence`', '`bin/gstack-e2e-receipt`', '`bin/gstack-verify-gate`', /plain request/, '`/build-check`', 'verify-<app>']);
+    expectMentions(skeleton, [
+      ['only the verify skill', 'helpers it ships'],
+      ['never product code'],
+      ['stop only', 'this run started'],
+      ['never', 'process name'],
+      ['cleanup keeps the evidence'],
+      ['journey', 'never loosened'],
+      ['skill nobody has run', 'draft'],
+    ]);
+  });
+
+  test('the passes stay out of the always-loaded skeleton', () => {
+    expectAbsent(skeleton, ['### 1. Ask the repo first', '### 2. Source wave', 'verified-unreachable', '**Baseline preconditions.**', '```markdown']);
+  });
+
+  test('create: five questions for the repo, six sections for the generated skill, one feature driven, the evidence checked after cleanup, the gstack wiring', () => {
+    const section = read('write-verify-skill/sections/create.md');
+    expectOrdered(section, ['**Surface**', '**Start**', '**Drive**', '**Observe**', '**Isolate**', '**Launch.**', '**Doctor.**', '**Drive.**', '**Evidence.**', '**Cleanup.**', '**Helpers.**', '### 3. Start the feature map', '### 4. Run it once', '### 5. Wire it to the rest', '### 6. Hand it over']);
+    expectTokens(section, [/checkout does not build or start/, /no placeholder left/, /ithout frontmatter/, /drive \*\*one\*\* mapped feature/, /cleanup removed it/, /failed attempt gets the generated cleanup/, /stand-in/, /obody has proved/]);
+    expectTokens(section, ['gstack-evidence run --label verify-<app> -- <that command>', 'gstack-evidence check --label verify-<app> --expect-cmd', 'gstack-e2e-receipt run --suite <name> -- <command>', '.gstack/e2e.json', 'run without them']);
+  });
+
+  test('maintain: three outcomes, the pass in order, three invariants held whatever fails, unreachable only with a prerequisite, no product edits', () => {
+    const section = read('write-verify-skill/sections/maintain.md');
+    expectOrdered(section, ['**clean.**', '**changed.**', '**blocked.**', '### 0. Find the skill', '### 1. Index', '### 2. Source wave', '### 3. Reconcile', '### 4. Live pass', '### 5. Triage', '### 6. Ship or stop']);
+    expectTokens(section, [/does not start the app and changes nothing/, /[Nn]ot commit/]);
+    const live = between(section, '### 4. Live pass', '### 5. Triage');
+    expectMentions(live, [['required', 'source looked clean'], ['evidence', 'named path']]);
+    expectOrdered(live, ['Doctor before every drive', 'Evidence outlives cleanup', 'Nothing outlives its use', 'retry once', 'verified-unreachable']);
+    expectTokens(live, [/prerequisite/, /path you took/]);
+    const triage = between(section, '### 5. Triage', '### 6. Ship or stop');
+    expectOrdered(triage, ['drift in the map', 'gap in the harness', 'gap in the product']);
+    expectMentions(section, [['never edit product code']]);
+  });
+
+  test('feature map: the README parts and the four H2s in order, and the example keeps its own contract', () => {
+    const section = read('write-verify-skill/sections/feature-map.md');
+    expectOrdered(section, ['`features/README.md`', '**Baseline preconditions.**', '**Driving conventions.**', '**Proof and skip reporting.**', '**Features.**', '### One file per feature', '`Behaviors`', '`Ways in`', '`Steps with <harness>`', '`Traps`', '#### A short example']);
+    expectTokens(section, [/skipped entry point is never reported as verified/]);
+    const example = between(section, '```markdown', '```');
+    expectOrdered(example, ['# Reset a password', '## Behaviors', '## Ways in', '## Steps with app-verify', 'Preconditions:', '## Traps']);
+    expectTokens(example, ['- **Proof.**']);
+  });
+
+  test('the skill names no model and no host-only tool', () => {
+    const sources = ['write-verify-skill/SKILL.md.tmpl', 'write-verify-skill/sections/create.md.tmpl', 'write-verify-skill/sections/maintain.md.tmpl', 'write-verify-skill/sections/feature-map.md.tmpl'];
+    for (const rel of sources) expectAbsent(read(rel), [/\b(claude-(opus|sonnet|haiku|fable|mythos)|opus|sonnet|haiku|gpt-?\d|gemini)\b/i, /AskUserQuestion/, /Agent tool/], rel);
+  });
+});
+
 describe('every pstack-derived section carries its credit line', () => {
   const credited = {
     'context-restore/sections/transcripts.md.tmpl': 0,
     'benchmark/sections/vet-the-number.md.tmpl': 0,
     // The design-twice pass lives inside an existing section; its credit sits on the line above its heading.
     'plan-eng-review/sections/review-sections.md.tmpl': '### Two shapes before one (design-twice)',
+    'write-verify-skill/sections/create.md.tmpl': 0,
+    'write-verify-skill/sections/maintain.md.tmpl': 0,
+    'write-verify-skill/sections/feature-map.md.tmpl': 0,
   } as const;
   for (const [rel, where] of Object.entries(credited)) {
     test(rel, () => {
