@@ -243,7 +243,7 @@ async function main(argv: string[]): Promise<number> {
   const dryExit = dryRunShipQueue(cmd, args);
   if (dryExit !== null) return dryExit;
   const repoRoot = probe.stdout.trim();
-  const rawGh = (a: string[]) => { const r = ghSpawnSync(a, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }); return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? (r.error ? String(r.error.message) : '') }; };
+  const rawGh = (a: string[]) => { const r = ghSpawnSync(a, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? (r.error ? String(r.error.message) : '') }; };
   const gh = wrapShipQueueGh(rawGh, {
     resolveRepo: () => {
       const v = rawGh(['repo', 'view', '--json', 'nameWithOwner,url']);
