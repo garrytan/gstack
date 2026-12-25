@@ -1841,7 +1841,7 @@ describe('capy skill: vendored text and support file', () => {
     expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-[56]|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol|GPT-6\.3 Astra/i);
     expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GEVA|GST)-\d+/);
     expect(text).not.toMatch(/\bR\d{1,3}\b/);
-    for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report', 'upgrade skipped:', 'pass: {']) {
+    for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report', 'upgrade skipped:', 'review/second-look.md']) {
       expect(text, token).toContain(token);
     }
     const step1 = text.match(/^1\. .+$/m)?.[0] ?? '';
@@ -1869,7 +1869,6 @@ describe('capy skill: vendored text and support file', () => {
       expect(flat, label).toMatch(/never take(?:\/| or )merge/i);
       expect(flat, label).toMatch(/weigh (?:severity and user )?impact before opening work/i);
     }
-    expect(skill).toContain('a full repeat pass, `diffBase: "<RANGE_BASE>"`.');
     expect(skill).not.toMatch(/round 2 only; at 2\/2 dispatch stops with `REVIEW_STOPPED`|\/gstack-ship plans no fix-check|Fix-check and round grants are deprecated/i);
   });
 

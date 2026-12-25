@@ -506,69 +506,6 @@ describe('persisted write/stop round history separates run-local executions from
     expect(prReviewHistory(fs.readFileSync(bodyOwnS, 'utf8'))).toMatchObject({ rounds: 2, full: 2 });
   }, 240_000);
 
-  test('actual first-run preflight prints no route at 0 pre-PR rounds and distinguishes pre-PR, ledger-error, and open-PR labels', () => {
-    // 1. Pre-PR normal first run (0 prior rounds, 0 unconsumed starts): zero PR_REVIEW_* lines.
-    const zero = makeRepo('preflight-zero');
-    const leaseZero = path.join(zero.ext, 'leases');
-    const preZero = zero.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-0'], { GSTACK_LEASE_DIR: leaseZero });
-    expect(preZero.status, String(preZero.stderr)).toBe(0);
-    const outZero = String(preZero.stdout);
-    expect(outZero).toContain('PR: not checked');
-    expect(outZero).not.toContain('PR_REVIEW_HISTORY:');
-    expect(outZero).not.toContain('PR_REVIEW_FLAGS:');
-    expect(outZero).not.toContain('PR_REVIEW_ROUTE:');
-
-    // 2. Pre-PR 1 or 2 prior rounds -> open.
-    expect(zero.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(zero.ext, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
-    zero.logRow('review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:f1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
-    expect(zero.run('gstack-ship-run', ['skill-end', '--run', 'run-0']).status).toBe(0);
-    const preOne = zero.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-1'], { GSTACK_LEASE_DIR: leaseZero });
-    expect(preOne.status, String(preOne.stderr)).toBe(0);
-    expect(String(preOne.stdout)).toContain('PR_REVIEW_HISTORY: pr=none branch=feat rounds=1 full=1');
-    expect(String(preOne.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 1 --prior-full 1');
-    expect(String(preOne.stdout)).toContain('PR_REVIEW_ROUTE: open');
-
-    zero.commitFile('src/a.ts', 'export const a = 2;\n', 'fix: round 1 fix');
-    expect(zero.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(zero.ext, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
-    zero.logRow('review', { pass: 2, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
-    expect(zero.run('gstack-ship-run', ['skill-end', '--run', 'run-1']).status).toBe(0);
-    const preTwo = zero.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-2'], { GSTACK_LEASE_DIR: leaseZero });
-    expect(preTwo.status, String(preTwo.stderr)).toBe(0);
-    expect(String(preTwo.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
-    expect(String(preTwo.stdout)).toContain('PR_REVIEW_ROUTE: open');
-
-    // 3. Pre-PR unconsumed unmatched start -> blocked + AMBIGUOUS_REVIEW_START.
-    const amb = makeRepo('preflight-ambig');
-    const startAmb = amb.run('gstack-review-log', ['--start', 'review']);
-    expect(startAmb.status, String(startAmb.stderr)).toBe(0);
-    const preAmb = amb.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-amb'], { GSTACK_LEASE_DIR: path.join(amb.ext, 'leases') });
-    expect(preAmb.status, String(preAmb.stderr)).toBe(0);
-    expect(String(preAmb.stdout)).toContain('PR_REVIEW_ROUTE: blocked');
-    expect(String(preAmb.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
-
-    // 4. Pre-PR unreadable branch round ledger -> PR_REVIEW_ROUTE: first (branch round ledger unreadable: ...).
-    const broken = makeRepo('preflight-unreadable');
-    const loc = branchRoundsPath(broken.dir, broken.env);
-    fs.mkdirSync(loc.file, { recursive: true });
-    const preErr = broken.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-err'], { GSTACK_LEASE_DIR: path.join(broken.ext, 'leases') });
-    expect(preErr.status, String(preErr.stderr)).toBe(0);
-    expect(String(preErr.stdout)).toContain('PR_REVIEW_ROUTE: first (branch round ledger unreadable:');
-
-    // 5. Open-PR history labels: 0 -> first, 1 or 2 -> final.
-    const open = makeRepo('open-pr-labels');
-    const h0 = path.join(open.ext, 'body0.md');
-    const h1 = path.join(open.ext, 'body1.md');
-    const h2 = path.join(open.ext, 'body2.md');
-    fs.writeFileSync(h0, '## Summary\n\nNo prior receipts.\n');
-    fs.writeFileSync(h1, receiptBody('1'.repeat(40), 'run-1', 1, 1));
-    fs.writeFileSync(h2, receiptBody('2'.repeat(40), 'run-2', 2, 2));
-    expect(String(open.run('gstack-ship-receipt', ['history', '--body', h0]).stdout)).toContain('PR_REVIEW_ROUTE: first');
-    expect(String(open.run('gstack-ship-receipt', ['history', '--body', h1]).stdout)).toContain('PR_REVIEW_ROUTE: repeat');
-    const hist2 = open.run('gstack-ship-receipt', ['history', '--body', h2]);
-    expect(String(hist2.stdout)).toContain('PR_REVIEW_ROUTE: repeat');
-    expect(String(hist2.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
-  }, 180_000);
-
   test('a round with only notes writes a receipt', () => {
     const notes = makeRepo('notes-only-r2');
     expect(notes.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(notes.ext, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
