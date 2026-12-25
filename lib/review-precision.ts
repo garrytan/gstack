@@ -2202,7 +2202,7 @@ const APP_CORE_CHECKLIST: readonly ActiveChecklistItem[] = [
   {
     id: 'concurrency-safety',
     pass: 'CRITICAL',
-    text: 'Check read-check-write races/TOCTOU/lost updates without atomic WHERE/locks, deadlock/fd/resource leaks, SQL/shell/command injection, path traversal, unvalidated external/LLM outputs (SSRF/XSS/prompt injection), skipped auth/validation/safety gates, and uncapped spend/retries (trust-boundary skip and uncapped spend = CRITICAL on sight).',
+    text: 'Check read-check-write races/TOCTOU/lost updates without atomic WHERE/locks, deadlock/fd/resource leaks, SQL/shell/command injection, path traversal, unvalidated external/LLM outputs (SSRF/XSS/prompt injection), weak hashing or predictable randomness for passwords/tokens/secrets, skipped auth/validation/safety gates, and uncapped spend/retries (trust-boundary skip and uncapped spend = CRITICAL on sight).',
   },
   GATE_INTEGRITY_ITEM,
   APPROVAL_CLASSES_ITEM,
