@@ -352,6 +352,16 @@ describe('land --pin: direct merge at the PR\'s own green head', () => {
     expect(notes[0]).toMatchObject({ kind: 'land', pr: '7', pin, merge_sha: main, base_sha: base });
   }, 90_000);
 
+  // Value: protects=a pull request that changes hundreds of files can land; fails_when=GitHub's answer with every changed file doesn't fit and land
+  // says it couldn't check; why_new=#5870 was refused this way; seam=fake gh
+  test('a pull request with a very long file list lands', () => {
+    const fx = setup();
+    const pin = openPr(fx, '8');
+    fx.write(d => { d.manyFiles = true; });
+    const r = land(fx, '8', pin, ['--dry-run']);
+    expect(r.status, r.out + r.err).toBe(EXIT.ok);
+  }, 90_000);
+
   // Value: protects=land sends the plain message (title subject, opening lines plus trailers), prints it under --dry-run,
   // takes --body-file, and keeps a merge commit for a land.merge_commit_paths match; fails_when=land drops --body (GitHub then
   // writes its commit list), ignores the override, or squashes an eval results PR; why_new=R76 as amended 2026-11-15 (GST-2737)
