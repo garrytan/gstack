@@ -214,9 +214,12 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
     expect(windows.allowedTools).toContain('Edit(//c/work/lane/**)');
     expect(windows.allowedTools).toContain('Write(//c/work/lane/**)');
 
-    const posix = buildClaudeWorktreePolicy('/tmp/wt');
-    expect(posix.allowedTools).toContain('Edit(//tmp/wt/**)');
-    expect(posix.allowedTools).toContain('Write(//tmp/wt/**)');
+    // On Windows path.resolve adds a drive letter to '/tmp/wt'.
+    if (process.platform !== 'win32') {
+      const posix = buildClaudeWorktreePolicy('/tmp/wt');
+      expect(posix.allowedTools).toContain('Edit(//tmp/wt/**)');
+      expect(posix.allowedTools).toContain('Write(//tmp/wt/**)');
+    }
   });
 
   test('claude -p isolates setting sources, restricts built-in tools, scopes worktree allowlist and blocks git host escapes', () => {
@@ -254,7 +257,8 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
     expect(allow).not.toContain('Bash(git branch:*)');
     expect(allow).toContain('Bash(git branch --show-current:*)');
     expect(allow).toContain('Bash(git branch --list:*)');
-    expect(allow.some((t) => t.startsWith('Read(') && t.includes(wt.replace(/\\/g, '/')))).toBe(true);
+    const scope = wt.replace(/\\/g, '/').replace(/^([A-Za-z]):\//, (_m, d: string) => `/${d.toLowerCase()}/`);
+    expect(allow.some((t) => t.startsWith('Read(') && t.includes(scope))).toBe(true);
     expect(allow).toContain('Bash(vitest:*)');
 
     const deny = spec.args[spec.args.indexOf('--disallowedTools') + 1]!.split(',');
