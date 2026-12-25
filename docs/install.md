@@ -103,7 +103,7 @@ Swap `required` for `optional` if you'd rather nudge teammates than block them.
 
 ## Hooks that `./setup` registers
 
-`./setup` registers the hooks below in `~/.claude/settings.json`, every one pointing at the canonical install. In team mode it registers the `SessionStart` auto-update hook (`gstack-session-update`; `./setup --no-team` skips it). It asks before registering the AskUserQuestion `PreToolUse` (preference enforcement) and `PostToolUse` (deterministic answer capture) hooks that `/plan-tune` uses at runtime; `./setup` never writes them silently. `docs/uninstall.md` lists the same families when telling you what to remove by hand.
+`./setup` registers the hooks below in `~/.claude/settings.json`, every one pointing at the canonical install. In team mode it registers the `SessionStart` auto-update hook (`gstack-session-update`; `./setup --no-team` skips it). It asks before registering the AskUserQuestion `PreToolUse` (preference enforcement) and `PostToolUse` (deterministic answer capture) hooks that `/plan-tune` uses at runtime; `./setup` never writes them silently (`--plan-tune-hooks` says yes and `--no-plan-tune-hooks` says no without the question). `docs/uninstall.md` lists the same families when telling you what to remove by hand.
 
 `./setup` also registers one default-on Stop hook:
 `gstack-timeline-stop` (closes dangling session-timeline entries when a session

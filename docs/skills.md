@@ -18,7 +18,7 @@ The remaining 52 specialized skills stay in the repository and are grouped into 
 
 ## Skills by tier
 
-The README shows only the Core and Sprint tiers. Removed skills, such as `/investigate` (cut 2026-11-07, [below](#investigate-cut)), are not listed.
+The README introduces the Core tier and names a few of the others. Removed skills, such as `/investigate` (cut 2026-11-07, [below](#investigate-cut)), are not listed.
 
 | Tier | What it covers | Skills |
 |------|----------------|--------|
@@ -53,7 +53,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Lock in architecture, data flow, diagrams, edge cases, and tests. Forces hidden assumptions into the open. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
-| [`/review`](#review) | untested | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Fixes what it proves. One reader, plus a red team and a second model when a revert won't undo the harm or you ask. The older version we tested was ahead of plain; this one has been rewritten since ([results](../README.md#what-we-measured-and-on-which-version)). |
+| [`/review`](#review) | untested | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Fixes what it proves. One reader, plus a red team and a second model when a revert won't undo the harm or you ask. The older version we tested was ahead of plain; this one has been rewritten since ([results](https://github.com/garrytan/gstack-evals#results-at-a-glance)). |
 | [`/build-check`](#build-check) | untested | **Build Loop** | Run the repo's checks and the tests `/gstack-ship`'s pre-gate would pick for your change, fix, repeat until green, then hand off to `/gstack-ship`. Never green on an unmapped change. |
 | [`/design-shotgun`](#design-shotgun) | untested | **Design Explorer** | Generate multiple AI design variants, open a comparison board in your browser, and iterate until you approve a direction. Taste memory biases toward your preferences. |
 | [`/design-taste`](../design-taste/SKILL.md) | untested | **Taste Extractor** | Measure a reference URL or screenshot into an interactive specimen canvas (`taste-canvas.js`), verify palette/font/token fidelity with `gstack-design-measure.ts check`, and optionally emit `DESIGN.md`. |
@@ -637,7 +637,7 @@ The **red team** (the command calls it the cross-cutting review) is a subagent t
 
 `/gstack-ship` starts no reviewer for a change you can undo: tests, CI and its other checks decide. It runs both of these on the same kinds of change.
 
-There is no checklist, specialist panel, edge-case audit or second native reader, and no `--army` or `--deep`. The benchmark notes for `/review --army` in the README and [context-bill.md](context-bill.md) describe the earlier version.
+There is no checklist, specialist panel, edge-case audit or second native reader, and no `--army` or `--deep`. The results for `/review --army` in [gstack-evals](https://github.com/garrytan/gstack-evals#results-at-a-glance) and the notes in [context-bill.md](context-bill.md) describe the earlier version.
 
 ### Example
 

@@ -1,5 +1,7 @@
 # /ship's review panel against two plain reads and a second-model review: results (GST-3467)
 
+> **An older version.** This tested the review panel in `/gstack-ship` in November 2026. gstack v1.114.0.0 removed that panel, so the advice below to keep it no longer applies.
+
 We learned that a single plain "review this PR" prompt misses far more planted bugs than /ship's first review pass, and that two plain reads plus /ship's second-model reviewer close most of that gap but cost as much per run and were not shown to be no worse. You should keep /ship's review panel on both Claude Code and Codex: the substitute saves no money, and it trailed the panel on both models.
 We also learned that the second-model reviewer is the part that earns its keep. Adding it to two plain reads raised the catch rate by 14 points on Claude Opus 5.5 and 10 points on GPT-6.2 Sol, with both intervals above zero.
 
