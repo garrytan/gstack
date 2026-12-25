@@ -132,8 +132,10 @@ export function mayDecide(gh: Gh, who: string, base: string): boolean {
 
 const NAMES: Record<string, string> = { look: 'second look', found: 'finding', close: 'closing', hold: 'hold', lift: 'lifting of a hold' };
 
+const GONE = 'a deleted account';
+
 /** GitHub's REST list shows a new comment some seconds late, and a finding posted right before a merge would be missed; this one has it at once. */
-const COMMENTS = 'query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){comments(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{databaseId body author{__typename login}}}}}}';
+const COMMENTS = 'query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){comments(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{fullDatabaseId body author{__typename login}}}}}}';
 
 /**
  * Every entry on the pull request, oldest first. Only comments from accounts that can push, or that the repository
@@ -148,15 +150,23 @@ export function readEntries(gh: Gh, pr: string, base: string, skipped: string[] 
     let page: any;
     try { page = r.ok ? JSON.parse(r.out).data.repository.pullRequest.comments : null; } catch { page = null; }
     if (!Array.isArray(page?.nodes) || typeof page.pageInfo?.hasNextPage !== 'boolean') throw new CannotCheck(`cannot read the comments of #${pr} (${(r.err || r.out).trim().slice(0, 160) || 'no answer'})`);
-    for (const c of page.nodes) if (typeof c?.body === 'string' && c.body.startsWith(ANY_VERSION)) marked.push({ id: Number(c.databaseId), body: c.body, login: `${c.author?.login ?? ''}${c.author?.__typename === 'Bot' ? '[bot]' : ''}` });
+    for (const c of page.nodes) {
+      if (typeof c?.body !== 'string' || !/^\d+$/.test(String(c.fullDatabaseId))) throw new CannotCheck(`GitHub left out a comment on #${pr}; ask again`);
+      if (c.body.startsWith(ANY_VERSION)) marked.push({ id: Number(c.fullDatabaseId), body: c.body, login: c.author?.login ? `${c.author.login}${c.author.__typename === 'Bot' ? '[bot]' : ''}` : GONE });
+    }
     read += page.nodes.length;
-    if (page.pageInfo.hasNextPage) { after = String(page.pageInfo.endCursor); continue; }
+    if (page.pageInfo.hasNextPage) {
+      const next = page.pageInfo.endCursor;
+      if (typeof next !== 'string' || !next || next === after) throw new CannotCheck(`GitHub doesn't say where the comments of #${pr} go on; ask again`);
+      after = next;
+      continue;
+    }
     if (read !== page.totalCount) throw new CannotCheck(`read ${read} of the ${page.totalCount} comments on #${pr}; they changed while they were read`);
     break;
   }
   const trusted = new Map<string, boolean>();
   const canPush = (login: string): boolean => {
-    if (!trusted.has(login)) trusted.set(login, mayDecide(gh, login, base));
+    if (!trusted.has(login)) trusted.set(login, login !== GONE && mayDecide(gh, login, base));
     return trusted.get(login)!;
   };
   const parse = (body: string): unknown => { try { return body.startsWith(OPEN) ? JSON.parse(body.slice(OPEN.length, body.indexOf(' -->'))) : null; } catch { return null; } };

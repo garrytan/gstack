@@ -34,7 +34,7 @@ if(a[1]==='graphql'){
   if(d.commentsFail)no('HTTP 502');
   if(d.late>0){d.late--;fs.writeFileSync(D,JSON.stringify(d));d.comments.pop()}
   const at=+(a.find(x=>x.startsWith('after='))?.slice(6)??0),rows=d.comments.slice(at,at+100);
-  out({data:{repository:{pullRequest:{comments:{totalCount:d.comments.length+(d.uncounted??0),pageInfo:{hasNextPage:at+100<d.comments.length,endCursor:String(at+100)},nodes:rows.map(c=>({databaseId:c.id,body:c.body,author:{__typename:/\\[bot\\]$/.test(c.user.login)?'Bot':'User',login:c.user.login.replace('[bot]','')}}))}}}}})}
+  out({data:{repository:{pullRequest:{comments:{totalCount:d.comments.length+(d.uncounted??0),pageInfo:{hasNextPage:at+100<d.comments.length,endCursor:d.cursor??String(at+100)},nodes:rows.map((c,i)=>i===d.empty?null:({fullDatabaseId:String(c.id),body:c.body,author:c.user.login===''?null:{__typename:/\\[bot\\]$/.test(c.user.login)?'Bot':'User',login:c.user.login.replace('[bot]','')}}))}}}}})}
 const p=a.find(x=>x.startsWith('repos/'));let m;
 if(/\\/issues\\/1\\/comments/.test(p)){
   if(a.includes('POST')){d.comments.push({id:d.comments.length+1,body:JSON.parse(fs.readFileSync(a[a.indexOf('--input')+1],'utf8')).body,user:{login:d.login}});fs.writeFileSync(D,JSON.stringify(d));out(d.comments.at(-1))}
@@ -550,6 +550,27 @@ describe('nothing serious is open', () => {
     fx.set({ comments: Array.from({ length: 130 }, (_, i) => ({ id: i + 1, user: { login: 'other' }, body: 'hello' })) });
     fx.reply(fx.head, serious('undoable'));
     expect(fx.check(fx.head).yes).toBe(false);
+  });
+
+  test('a comment GitHub counts but doesn\'t send is a no, and so is a list that doesn\'t say where it goes on', () => {
+    const fx = setup({ body: 'This can be undone by a revert.\n' });
+    fx.set({ comments: [{ id: 1, user: { login: 'other' }, body: 'hello' }] });
+    expect(fx.check(fx.head).yes).toBe(true);
+    fx.set({ empty: 0 });
+    const left = fx.check(fx.head);
+    expect(left.yes).toBe(false);
+    expect(left.out).toContain('couldn\'t check: GitHub left out a comment');
+    fx.set({ empty: undefined, cursor: '', comments: Array.from({ length: 130 }, (_, i) => ({ id: i + 1, user: { login: 'other' }, body: 'hello' })) });
+    expect(fx.check(fx.head).out).toContain('couldn\'t check: GitHub doesn\'t say where the comments of #1 go on');
+  });
+
+  test('an entry by an account that no longer exists doesn\'t count', () => {
+    const fx = setup({ body: 'This can be undone by a revert.\n' });
+    fx.reply(fx.head, serious('undoable'));
+    fx.set({ comments: fx.read().comments.map((c: object) => ({ ...c, user: { login: '' } })) });
+    const r = fx.check(fx.head);
+    expect(r.yes).toBe(true);
+    expect(r.out).toMatch(/^warning: a deleted account wrote on this list \(finding\), and it doesn't count/m);
   });
 
   test('a key in the description is a no', () => {
