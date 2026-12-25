@@ -534,18 +534,16 @@ describe('nothing serious is open', () => {
 
   test('it says a finding is on the list only once it can read it there', () => {
     const fx = setup({ body: 'This can be undone by a revert.\n' });
-    fx.set({ late: 2 });
-    const slow = fx.run(['add', '--pr', '1', '--sha', fx.head, '--by', 'writer', '--at', 'app.ts:1', '--text', 'It breaks.']);
-    expect(slow.err).toBe('');
-    expect(slow.status).toBe(0);
-    expect(slow.out).toContain('FOUND: F-');
-    expect(fx.read().late).toBe(0);
-    fx.set({ late: 99 });
-    const never = fx.run(['add', '--pr', '1', '--sha', fx.head, '--by', 'writer', '--at', 'app.ts:2', '--text', 'It breaks too.']);
-    expect(never.status).toBe(1);
-    expect(never.err).toContain('GitHub doesn\'t show it on #1 yet');
-    expect(never.out).not.toContain('FOUND:');
-  }, 60_000);
+    const add = () => fx.run(['add', '--pr', '1', '--sha', fx.head, '--by', 'writer', '--at', 'app.ts:1', '--text', 'It breaks.']);
+    fx.set({ late: 1 });
+    const missing = add();
+    expect(missing.status).toBe(1);
+    expect(missing.err).toContain('GitHub doesn\'t show it on #1 yet');
+    expect(missing.out).not.toContain('FOUND:');
+    const there = add();
+    expect(there.status).toBe(0);
+    expect(there.out).toContain('FOUND: F-');
+  });
 
   test('a list longer than one page is read to its end', () => {
     const fx = setup();

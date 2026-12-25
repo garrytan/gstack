@@ -142,14 +142,10 @@ function main(): number {
       if (!r.ok) throw new CannotCheck(`could not write to #${pr}: ${r.err.trim().slice(0, 200)}`);
       try { login = String(JSON.parse(r.out).user.login); } catch {}
     } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
-    const id = JSON.stringify(e);
-    for (let left = 5; ; left--) {
-      const skipped: string[] = [];
-      if (readEntries(gh, pr, ctx.base, skipped).some(x => JSON.stringify(x) === id)) return;
-      if (skipped.some(line => line.startsWith(`${login} `))) throw new CannotCheck(`the entry is on #${pr}, but it doesn't count: the account gh is signed in with can't push here, and ${TRUST_FILE} on ${ctx.base} doesn't name it`);
-      if (!left) throw new CannotCheck(`the entry was posted, but GitHub doesn't show it on #${pr} yet; look at the pull request before you post it again`);
-      Bun.sleepSync(2000);
-    }
+    const id = JSON.stringify(e), skipped: string[] = [];
+    if (readEntries(gh, pr, ctx.base, skipped).some(x => JSON.stringify(x) === id)) return;
+    if (skipped.some(line => line.startsWith(`${login} `))) throw new CannotCheck(`the entry is on #${pr}, but it doesn't count: the account gh is signed in with can't push here, and ${TRUST_FILE} on ${ctx.base} doesn't name it`);
+    throw new CannotCheck(`the entry was posted, but GitHub doesn't show it on #${pr} yet; look at the pull request before you post it again`);
   };
   const shown = (f: Finding) => `- \`${f.id}\` ${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\`` : 'no file'}, ${f.undo ? 'can be undone' : 'can\'t be undone'}${f.text ? `: ${f.text}` : ''}`;
 
