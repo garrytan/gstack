@@ -59,35 +59,13 @@ describe('advisory review-convergence and rethink guidance contract', () => {
     expect(section).toContain(CANONICAL_WORDING);
   });
 
-  test('generated ship/SKILL.md and capy/skill/gstack/factory.md carry advisory pointers', () => {
-    const shipFlat = readFlat('ship/SKILL.md');
-    expect(validateAdvisoryContract(shipFlat, { requirePrePr: false })).toEqual([]);
-    expect(shipFlat).toContain('docs/review-policy.md');
-    expect(shipFlat).toContain('>10 challenge unless risks shrink');
-
+  test('capy/skill/gstack/factory.md carries advisory pointers', () => {
     const factoryFlat = readFlat('capy/skill/gstack/factory.md');
     expect(validateAdvisoryContract(factoryFlat)).toEqual([]);
     expect(factoryFlat).toContain('revert red main culprits');
     expect(factoryFlat).toContain('>10 challenge unless risks shrink');
     expect(factoryFlat).toContain('Deferred findings stay on the PR and never become issues');
     expect(factoryFlat).toContain('[docs/review-policy.md]');
-  });
-
-  test('the Codex ship skill carries the advisory guidance', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-conv-codex-'));
-    try {
-      const gen = spawnSync(
-        'bun',
-        [...bunIsolationArgs(), 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', tmpDir],
-        { cwd: ROOT, encoding: 'utf8', timeout: 120_000 },
-      );
-      expect(gen.status, gen.stderr || gen.stdout).toBe(0);
-      const shipCodex = fs.readFileSync(path.join(tmpDir, '.agents/skills/gstack-ship/SKILL.md'), 'utf8').replace(/\s+/g, ' ');
-      expect(validateAdvisoryContract(shipCodex, { requirePrePr: false })).toEqual([]);
-      expect(shipCodex).toContain('docs/review-policy.md');
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
   });
 
   test('negative controls: dropping the non-forcing guard or adding a hard round cap fails validation', () => {

@@ -75,6 +75,19 @@ export function gbrainPairRepo(): { repo: FixtureRepo; pair: GbrainPair; gated: 
   return { repo, pair, gated, stamp };
 }
 
+/** The line of a gh shim that answers a pull request's comments from `d.comments`, and GitHub's compare and branch tip from the bare `origin` (a JavaScript expression), or from the caller's checkout for a commit nobody pushed. */
+export const compareLine = (origin: string): string => `if(a[0]==='api'&&a[1]==='graphql'&&a.some(x=>x.includes('comments(first:100'))){const n=((d.comments||{})[/^pr=(.*)/.exec(a.find(x=>x.startsWith('pr=')))[1]]||[]).map(c=>({fullDatabaseId:String(c.id),body:c.body,author:{__typename:c.user.login.endsWith('[bot]')?'Bot':'User',login:c.user.login.replace('[bot]','')}}));console.log(JSON.stringify({data:{repository:{pullRequest:{comments:{totalCount:n.length,pageInfo:{hasNextPage:false,endCursor:null},nodes:n}}}}}));process.exit(0)}{const m=a[0]==='api'&&/\\/compare\\/([^?]+?)\\.\\.\\.([0-9a-f]+)/.exec(a[1]||'');if(m){const b=decodeURIComponent(m[1]),x=[['--git-dir',${origin},'merge-base',b,m[2]],['merge-base','origin/'+b,m[2]]].map(c=>require('child_process').spawnSync('git',c,{encoding:'utf8',timeout:30000})).find(r=>r.status===0);if(x){console.log(JSON.stringify({merge_base_commit:{sha:x.stdout.trim()}}));process.exit(0)}console.error('HTTP 404: Not Found');process.exit(1)}}{const m=a[0]==='api'&&/\\/git\\/ref\\/heads\\/(.+)$/.exec(a[1]||'');if(m){const x=require('child_process').spawnSync('git',['--git-dir',${origin},'rev-parse','refs/heads/'+m[1]],{encoding:'utf8',timeout:30000});if(x.status===0){console.log(JSON.stringify({object:{sha:x.stdout.trim()}}));process.exit(0)}}}`;
+
+/** The same answers for a test that hands the queue a function instead of a gh, without comments, read from the checkout's `main`; null for any other call. */
+export function branchAnswer(repoRoot: string, url: string): { ok: true; out: string } | null {
+  const at = /\/compare\/[^?]+?\.\.\.([0-9a-f]+)/.exec(url)?.[1], tip = /\/git\/ref\/heads\//.test(url);
+  if (url === 'graphql') return { ok: true, out: JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } }) };
+  if (!at && !tip) return null;
+  const read = (...args: string[]) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+  const main = read('rev-parse', '--verify', '--quiet', 'origin/main') || read('rev-parse', 'main');
+  return { ok: true, out: JSON.stringify(at ? { merge_base_commit: { sha: read('merge-base', main, at) } } : { object: { sha: main } }) };
+}
+
 /** A `gh` on PATH answering `gh pr view <n> --json …` and `gh api …/commits/<sha>/check-runs…` from fixed data, so ready runs offline. */
 /**
  * gh for the queue: pr view, and paged check-runs and combined commit status
@@ -91,7 +104,9 @@ export function ghQueueShim(repo: FixtureRepo, data: { prs: Record<string, unkno
   fs.writeFileSync(path.join(dir, 'data.json'), JSON.stringify(data));
   const js = [
     "const d = require(process.argv[2]); const a = process.argv.slice(3);",
-    "if (a[0] === 'pr' && a[1] === 'view') { const p = d.prs[a[2]]; if (!p) { console.error('no pull request found'); process.exit(1); } console.log(JSON.stringify(p)); process.exit(0); }",
+    compareLine(JSON.stringify(repo.origin)),
+    "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
+    "if (a[0] === 'pr' && a[1] === 'view') { const p = d.prs[a[2]]; if (!p) { console.error('no pull request found'); process.exit(1); } console.log(JSON.stringify({ state: 'OPEN', headRefName: 'feature', author: { login: 'dev' }, ...p })); process.exit(0); }",
     "if (a[0] === 'pr' && a[1] === 'list') { if (!d.list) { console.error('gh shim: no pr list'); process.exit(1); } console.log(JSON.stringify(d.list)); process.exit(0); }",
     "const paged = (c, key, page) => { if (c.pages) return c.pages[page - 1] || { total_count: c.pages.reduce((n, p) => n + p[key].length, 0), [key]: [] }; const total = c.total_count ?? c[key].length; return page === 1 ? { total_count: total, ...c } : { total_count: total, [key]: [] }; };",
     "const latestOnly = (c, url) => /[?&]filter=all(&|$)/.test(url) || !c || !Array.isArray(c.check_runs) || !c.check_runs.some(r => r.earlier_attempt) ? c : { check_runs: c.check_runs.filter(r => !r.earlier_attempt) };",

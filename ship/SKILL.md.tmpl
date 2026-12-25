@@ -3,12 +3,12 @@ name: gstack-ship
 preamble-tier: 4
 version: 1.0.0
 description: |
-  Ship it: merge the base, run tests, review the diff, bump VERSION and CHANGELOG,
+  Ship it: merge the base, run tests, check the diff, bump VERSION and CHANGELOG,
   push and create a PR. Use when asked to "ship", "ship it", "push to main",
   "create a PR" or "open a pull request". Deploying is /land-and-deploy.
   Proactively invoke this skill (do NOT push/PR directly) when the user says code
   is ready, wants to push code up, or asks to create a PR. (gstack)
-codex_default_prompt: "Use $gstack-ship to take this branch to a pull request: merge the base, run the tests, review the diff, stamp the version and changelog, then push and open or update the PR."
+codex_default_prompt: "Use $gstack-ship to take this branch to a pull request: merge the base, run the tests, check the diff, stamp the version and changelog, then push and open or update the PR."
 allowed-tools:
   - Bash
   - Read
@@ -34,9 +34,9 @@ triggers:
 
 STOP blocks advancement until the stated repair/resume route clears; answer AskUserQuestion before continuing. Routine authorization never waives those gates or their required user decisions. Routine edits/bump/CHANGELOG/commits/TODOs/fixes need no ask; Step 15 commits those tests.
 
-**Route:** integrate (1–3) → test and review (4–11.5) → prepare the release (12–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16 unless Step 1 carry binds HEAD; 12/17/19 dedupe, not verify. Keep one private Markdown record outside tree.
+**Route:** integrate (1–3) → test and check (4–10) → prepare the release (11.5–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16; 12/17/19 dedupe, not verify. Keep one private Markdown record outside tree.
 
-**Policy:** only a finding that would fail a test, break production, or lose data or secrets blocks (`NO FINDINGS` = done). Follow `gstack-review-plan` `DISPATCH:` (`<100L` non-security/non-gate = `light`). Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop: use one `wait`. `gstack-ship-receipt write` & `gstack-ship-queue ready --no-screen` are idempotent at same head. An outside review reporting `unverified` or `unavailable` is listed as missing coverage, never a pass. Escalation (opt-in): `gstack-models classify --git-diff --base origin/<base>` (honor `--cap-usd`; no default caps). Advisory convergence (`docs/review-policy.md`): narrow rechecks; recurring root cause+exceptions (4-6): rethink w/ tests; >10 challenge unless risks shrink; count alone never forces review/rewrite/merge. **Budget:** `--token-cap`/`--resume`/`--continue` → `gstack-ship-budget start`, `check` (`verdict=`), `close`, `sections/budget-handoff.md`.
+**Policy:** a change that can be undone gets tests and CI, no reviewer; harm a revert won't undo gets a second look once the PR is open. Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop: use one `wait`. Escalation (opt-in): `gstack-models classify --git-diff --base origin/<base>` (honor `--cap-usd`; no default caps). **Budget:** `--token-cap`/`--resume`/`--continue` → `gstack-ship-budget start`, `check` (`verdict=`), `close`, `sections/budget-handoff.md`.
 
 {{RECOVERABLE_SPEED:compact}}
 
@@ -46,16 +46,15 @@ STOP blocks advancement until the stated repair/resume route clears; answer AskU
 If the ask is App Store/TestFlight distribution for an Apple app, read `sections/apple-release.md` first — Store distribution proceeds through that adapter from the current branch. The branch gate and repository-landing pipeline apply only to repository-landing asks: If on the base branch or the repo's default branch, **abort**: "You're on the base branch. Ship from a feature branch."
 {{SECTION:preflight}}
 
-## Steps 4–11: Tests, Coverage, Plan & Reviews
+## Steps 4–10: Tests, Coverage, Plan & Checks
 {{SECTION:tests}}
 {{SECTION:greptile-early}}
 {{SECTION:test-coverage}}
 {{SECTION:plan-completion}}
-{{SECTION:review-army}}
+{{SECTION:change-check}}
 {{SECTION:greptile}}
-{{SECTION:adversarial}}
 
-## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit
+## Steps 11.5–15: Release Prep & Docs Audit
 Step 14.5 dispatches the /document-release subagent before push. No documentation writer runs after push.
 {{SECTION:release-prep}}
 

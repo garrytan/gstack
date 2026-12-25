@@ -1083,6 +1083,15 @@ describe("gstack-post keeps the Agent notes section last", () => {
     expect(first.body.replace(RUNS_AAAA, "")).toBe(composed("bbbb", ex));
   });
 
+  test("notes that bring no receipt and no runs block keep the ones on the pull request, so an owner's earlier stop stays readable", () => {
+    const stop = "```gstack-receipt-runs\n" + JSON.stringify({ head: "aaaa", mark: "stop", reason: "owner said wait" }) + "\n```";
+    const next = "Opening sentence.\n\n## Summary\n\nnew\n\n" + NOTES("Gate edits: none detected");
+    const m = mergeBodySections("Opening sentence.\n\n## Summary\n\nold\n\n" + NOTES(stop), next);
+    expect(receiptRuns(m.body).map(r => r.reason)).toEqual(["owner said wait"]);
+    expect(m.body.trimEnd().endsWith("</details>")).toBe(true);
+    expect(mergeBodySections(m.body, next).body).toBe(m.body);
+  });
+
   // Value: protects=a partial post keeps the current notes and they stay last, above a Capy badge that ends the body; fails_when=a new section is
   // appended after the notes or the badge moves above them; why_new=the notes section is new; seam=none; no_claim=the gh round trip
   test("a partial post appends new sections above the kept notes, and a trailing Capy badge stays after them", () => {

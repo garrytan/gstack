@@ -1,8 +1,7 @@
 /**
- * gstack-ship-queue ready takes the base from the PR it is given (GST-3445): a PR into a branch other than the
- * repository's default branch binds its /ship receipt against that branch, not origin/HEAD. Founderstar #1024 targets
- * garrytan/v0.2-plan-wip and ready refused its correct receipt with QUEUE_RECEIPT_BASE_MISMATCH against main.
- * Real fixture repos (bare origin plus working clone) and an offline gh.
+ * gstack-ship-queue ready takes the base from the PR it is given (GST-3445), so a PR into a branch other than the
+ * repository's default branch is judged against that branch. Real fixture repos (bare origin plus working clone)
+ * and an offline gh.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -57,36 +56,30 @@ function prIntoWip(o: { branch?: string; baseRefName?: string; failBaseLookup?: 
   return { repo, ready };
 }
 
-describe('ready binds the receipt to the PR base, not the default branch (GST-3445)', () => {
-  // Value: protects=a PR into a non-default branch READYs with the receipt /ship wrote against that branch (Founderstar #1024);
-  //   fails_when=ready without --base resolves origin/HEAD (main) and refuses QUEUE_RECEIPT_BASE_MISMATCH; why_new=every ready
-  //   test passes --base main or opens its PR into main; seam=bin/gstack-ship-queue's base resolution -> bindShippedReceipt;
-  //   no_claim=a PR from a fork into a branch origin does not hold
-  test('with no --base, a receipt for the PR base binds; a receipt for the default branch is still refused', () => {
+describe('ready takes the PR base, not the default branch (GST-3445)', () => {
+  // Value: protects=a PR into a non-default branch is judged against that branch; fails_when=ready without --base resolves
+  //   origin/HEAD (main); seam=bin/gstack-ship-queue's base resolution; no_claim=a PR from a fork into a branch origin does not hold
+  test('with no --base, ready judges the change against the PR base', () => {
     const { ready } = prIntoWip();
     const ok = ready(WIP);
     expect([ok.status, ok.err]).toEqual([EXIT.ok, '']);
     expect(ok.out).toMatch(new RegExp(`^base: origin/${WIP}@[0-9a-f]{40}$`, 'm'));
-    const wrong = ready('main');
-    expect(wrong.status).toBe(EXIT.refused);
-    expect(wrong.err).toContain('QUEUE_RECEIPT_BASE_MISMATCH');
   }, 180_000);
 
-  // Value: protects=an explicit --base that is not the PR's base never binds a receipt reviewed against the wrong branch;
-  //   fails_when=ready trusts --base over the PR and READYs a main receipt for a PR into another branch; why_new=ready never
+  // Value: protects=an explicit --base that is not the PR's base is refused;
+  //   fails_when=ready trusts --base over the PR and READYs a PR into another branch; why_new=ready never
   //   read the PR's base; seam=bin/gstack-ship-queue ready; no_claim=land, which already refuses a PR on another base
-  test('an explicit --base other than the PR base refuses before any receipt is read', () => {
+  test('an explicit --base other than the PR base refuses', () => {
     const { ready } = prIntoWip();
     const r = ready('main', ['--base', 'main']);
     expect(r.status).toBe(EXIT.refused);
     expect(r.err).toContain(`#2 targets ${WIP}, not main`);
     expect(r.err).toContain('QUEUE_NOT_READY');
-    expect(r.err).not.toContain('QUEUE_RECEIPT_BASE_MISMATCH');
   }, 180_000);
 
-  // Value: protects=ready never prints READY for a PR whose GitHub base is not the base ready checked the receipt against;
+  // Value: protects=ready never prints READY for a PR whose GitHub base is not the base ready checked;
   //   fails_when=ready trusts the bin's base lookup, so a failed lookup (falls back to main) or a base named origin/foo (stripped
-  //   to foo) binds the wrong receipt; why_new=the cases above only cover a lookup that succeeds with a plain name;
+  //   to foo) checks the wrong base; why_new=the cases above only cover a lookup that succeeds with a plain name;
   //   seam=lib/ship-queue.ts ready()'s own pr view; no_claim=land, which refuses a PR on another base by itself
   test("ready refuses when the PR's base differs from the checked base: a failed base lookup, or a base named origin/<branch>", () => {
     const lookupFailed = prIntoWip({ failBaseLookup: true }).ready('main');

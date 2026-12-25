@@ -269,28 +269,6 @@ describe('write and carry never wait for a targeted record (item 4, #3854)', () 
   });
 });
 
-describe('/ship\'s receipt writes and a targeted record an older run saved (item 3, #3853)', () => {
-  // Value: protects=no write command asks for a targeted record, and one an older /ship saved is still accepted;
-  //   fails_when=a write command waits for one, or the writer refuses a saved one; seam=the generated sections' command text and
-  //   gstack-ship-receipt write; no_claim=the agent following it (prose)
-  test('no write asks for .gstack/tmp/targeted.json, and one an older run saved is still accepted', () => {
-    const recordPath = '.gstack/tmp/targeted.json';
-    const section = (name: string) => fs.readFileSync(path.join(ROOT, 'ship', 'sections', `${name}.md`), 'utf8');
-    expect(section('handoff')).not.toContain('--review-targeted');
-    expect(section('pr-body')).toContain('gstack-ship-receipt write --pr');
-    expect(section('pr-body')).not.toContain('--review-targeted');
-    expect(fs.readFileSync(path.join(ROOT, 'ship', 'DRIVER.md'), 'utf8')).not.toContain('--review-targeted');
-
-    const { repo, base } = moneyBranch();
-    const saved = path.join(repo.work, recordPath);
-    fs.mkdirSync(path.dirname(saved), { recursive: true });
-    expect(verify(repo, targetedRead(repo, base, 'h1', 'NO FINDINGS'), saved).status).toBe(0);
-    const handoff = write(repo, ['--review-targeted', `@${recordPath}`]);
-    expect(handoff.status, handoff.err).toBe(EXIT.ok);
-    expect(JSON.parse(handoff.out).review_targeted).toMatchObject({ classes: ['money'], status: 'done' });
-  });
-});
-
 describe('a finding an older targeted read raised still counts', () => {
   // Value: protects=a targeted finding nobody judged keeps verify refused, and a judged one stays in the record's count and the
   //   ledger's judgment; fails_when=the retired role's findings are dropped with the reader; seam=gstack-review-dispatch judge and

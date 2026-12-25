@@ -1,16 +1,9 @@
 import { activeFreeze, listTrains, noteName, repoIdentity, type FreezeRecord, type ReadyReceipt, type TrainRecord } from '../../crew/lib/ship-queue-train-record';
-import { locate, readRecord } from '../approval-record';
-import { isAuthoritativeForChannel } from '../lab-provenance';
-import { gateAcceptance, gateDispositions, type GateDisposition } from '../gate-dispositions';
-import type { ShipReceipt } from '../headless-artifacts';
-import { bindReceipt } from '../ship-receipt';
-import { bindShippedReceipt, exceptionProblems } from '../ship-receipt-depth';
 import { evaluateCheckSuites, gateOnlySuperseded, isCheckFailed, isCheckPending, isCheckSuccess, latestChecks, supersededDroppedChecks, type CheckSuitesConnection, type CheckSuitesVerdict } from './check-suites';
 export { latestChecks };
 import { repoKeysFor, resolveNotesSource, type NotesReader } from './notes';
 import { bucketClass } from '../ci-gate';
 import { digest, git, GitHub, runConcurrentPair, sha, type AuditedGateResult, type Authority, type Check, type Identity, type Pull, type Target } from './provider';
-import { verifyUnfetchedReceiptDepth } from './provider-helpers';
 import { handoff, type Evidence } from './retro';
 
 type State = 'draft' | 'hold' | 'conflict' | 'dependency' | 'review' | 'ci' | 'unknown' | 'queued' | 'eligible';
@@ -175,7 +168,6 @@ function isValidReadyReceipt(
     sha(r.head) && r.head === head &&
     sha(r.base_sha) &&
     !r.base_red &&
-    !r.gate_dispositions?.length &&
     (routeKind !== 'stamp' || r.base_sha === pin) &&
     (r.ready_at === undefined || Number.isFinite(Date.parse(r.ready_at))),
   );
@@ -206,7 +198,6 @@ function review(t: Target, p: Pull, row: Row, block: Block, repoKeys: readonly s
   if (!row.command) block('unknown', 'route_unknown', 'Verify the next train slot or stamp with /landing-report');
   if (configured(row.route)) {
     if (p.isMergeQueueEnabled || p.isCrossRepository !== false) block('unknown', 'incompatible_route', 'Check the configured lander with the maintainer');
-    const localBaseMatches = localRepo && git('rev-parse', '--verify', `refs/remotes/origin/${t.base}`) === t.pin;
     if (!notes.ok) {
       block('unknown', 'ready_stale', 'Verify refs/notes/gstack-trains or a synced local checkout for the target repo and base pin');
     } else {
@@ -226,84 +217,11 @@ function review(t: Target, p: Pull, row: Row, block: Block, repoKeys: readonly s
         }
       }
       const readyValid = Boolean(notes.remoteSha && isValidReadyReceipt(remoteReady, repoKeys, p.number, row.head, row.route, t.pin));
-      let gatesApplied: GateDisposition[] = [];
-      const bodyBound = bindReceipt(p.body ?? '', String(p.number), [row.head], { base: t.base });
-      const hasLocalHead = localBaseMatches && sha(row.head) && git('cat-file', '-e', `${row.head}^{commit}`) !== null;
-      if (!bodyBound.ok) {
-        block('review', 'ship_receipt', `Run /gstack-ship: ${bodyBound.code}`);
-      } else if (hasLocalHead) {
-        const bound = bindShippedReceipt(process.cwd(), `origin/${t.base}`, p.body ?? '', String(p.number), [row.head]);
-        if (!bound.ok) {
-          block('review', 'ship_receipt', `Run /gstack-ship: ${bound.code}`);
-        } else {
-          const branch = p.headRefName?.trim() ?? '';
-          const gates = branch
-            ? gateAcceptance({
-                cwd: process.cwd(), branch, pin: row.head, body: p.body ?? '', receipt: bound.receipt,
-                accepted: [], noted: remoteReady?.gate_dispositions,
-              })
-            : { lines: [], applied: [], failure: { code: 'QUEUE_GATE_DISPOSITION' as const, message: 'missing PR head branch name', fix: '' } };
-          gatesApplied = gates.applied;
-          if (bound.receipt.gate_dispositions?.length || gates.failure || gates.applied.length > 0) {
-            block('unknown', 'gate_disposition', gates.failure
-              ? `Review gate disposition: ${gates.failure.message}`
-              : 'Accept applied owner gate dispositions explicitly before landing');
-          }
-        }
-      } else if (!readyValid || remoteReady!.base_sha !== t.pin) {
-        block('unknown', 'head_unfetched', `Fetch ${row.head} locally to verify the ship receipt`);
-      } else {
-        gatesApplied = verifyUnfetchedReady(t, p, row, bodyBound.receipt, remoteReady!, localRepo, block);
-      }
-      if (!readyValid)
-        block('unknown', 'ready_stale', 'Sync refs/notes/gstack-trains and verify the pushed READY receipt and stamp via /gstack-ship');
-      row.evidence = digest([row.evidence, remoteReady, freeze, gatesApplied]);
+      if (!readyValid && row.route !== 'direct')
+        block('unknown', 'ready_stale', 'Sync refs/notes/gstack-trains and verify the pushed READY note and stamp (gstack-ship-queue ready)');
+      row.evidence = digest([row.evidence, remoteReady, freeze]);
     }
   }
-}
-function verifyUnfetchedReady(
-  t: Target,
-  p: Pull,
-  row: Row,
-  receipt: ShipReceipt,
-  remoteReady: ReadyReceipt,
-  localRepo: boolean,
-  block: Block,
-): GateDisposition[] {
-  const exProblems = exceptionProblems(p.body ?? '', receipt);
-  if (exProblems.length) block('review', 'ship_receipt', `Run /gstack-ship: ${exProblems[0]}`);
-  for (const problem of verifyUnfetchedReceiptDepth(receipt, row.head, t.policy)) {
-    block('review', 'ship_receipt', problem);
-  }
-  const branch = p.headRefName?.trim() ?? '';
-  if (!branch) {
-    block('unknown', 'gate_disposition', 'Review gate disposition: missing PR head branch name');
-    return [];
-  }
-  let storeUnreadable = false;
-  let localDispositions: GateDisposition[] = [];
-  let hasOtherHeadDispositions = false;
-  if (localRepo) {
-    try {
-      const loc = locate({ cwd: process.cwd(), env: process.env, branch });
-      if ('code' in loc) storeUnreadable = true;
-      else {
-        const all = gateDispositions(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env)), loc.branch);
-        localDispositions = all.filter(d => !d.head || d.head === row.head);
-        hasOtherHeadDispositions = all.some(d => Boolean(d.head) && d.head !== row.head);
-      }
-    } catch {
-      storeUnreadable = true;
-    }
-  }
-  if (storeUnreadable || receipt.gate_dispositions?.length || remoteReady.gate_dispositions?.length || localDispositions.length > 0) {
-    block('unknown', 'gate_disposition', storeUnreadable
-      ? 'Approval store unreadable; verify owner gate dispositions locally'
-      : 'Accept applied owner gate dispositions explicitly before landing');
-  } else if (hasOtherHeadDispositions) {
-    block('unknown', 'head_unfetched', 'Fetch PR head to verify branch gate-disposition ancestry against local approval store');
-  }
-  return localDispositions;
 }
 function ciCheck(
   t: Target,

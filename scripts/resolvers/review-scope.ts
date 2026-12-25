@@ -75,7 +75,8 @@ Apply this procedure to Red Team, failed plan checks and queued Steps
    preserving its records but excluding score penalties, unresolved-defect totals
    and clean-status blockers. Completion, convergence and missing-reviewer gates remain.
 
-{{SECTION:shared-code-reuse}}`;
+> **STOP.** Before reusing explicitly skipped shared-code advice (Step 9.3), Read \`~/.claude/skills/gstack/ship/sections/shared-code-reuse.md\` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.`;
 }
 
 export function generateSharedCodeReuse(ctx: TemplateContext): string {

@@ -248,7 +248,6 @@ describe('ready under a train policy trial-merges non-ASCII paths (GST-3200 foll
     fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, tree, head, verdict: 'pass', checks: FULL_CHECKS }));
     const r = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']);
     expect(r.out).not.toContain('trail read');
-    expect(r.out).toContain('Attention:');
     expect(line(r.out, 'TRIAL_MERGES: ')).toStartWith(`TRIAL_MERGES: #2 ${sibling.slice(0, 12)} shares café.txt: `);
   }, 120_000);
 });
