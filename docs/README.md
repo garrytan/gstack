@@ -13,7 +13,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Tutorial: your first sprint with gstack](tutorial-first-sprint.md) | tutorial | End-to-end walkthrough from `./setup` (core default) through `/office-hours` → `/review` → `/gstack-ship`. |
 | [Tutorial: generate docs for a feature in 90 seconds](tutorial-document-generate.md) | tutorial | Guided walkthrough of `/document-generate` to produce a four-quadrant doc set and coverage map. |
 | [Why gstack, and how it works](why-gstack.md) | explanation | The story behind gstack, measured results with caveats, and how the skills map onto engineering failure modes. |
-| [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/qa`, `/qa-only`, `/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
+| [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/qa`, `/qa-only`, `/design-review`, `/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
 | [On the LOC controversy](ON_THE_LOC_CONTROVERSY.md) | explanation | Essay unpacking the lines-of-code debate in AI-assisted engineering and what the numbers actually measure. |
 | [AI research and audits](research/README.md) | explanation | Public multi-agent engineering trace compendiums, factory audits, and empirical LLM harness surveys under `docs/research/`. |
 | [Install details](install.md) | reference | Setup requirements, timing, team mode, hooks registered by `./setup`, agent harness registration, and install help. |
