@@ -27,7 +27,7 @@ import { exportRun } from './autoplan-export';
 import { applyRenames, approve, closeDraftDirections, finishGate, planReopen } from './autoplan-gate';
 import { carryLines, keepPlanFile, voidPendingCheck } from './autoplan-carry';
 import { atCap, OWNER_RECS_AT_CAP, ownerTookRecs, pendingDeltas, roundCap, roundOf, unreviewedLine, unreviewedRevisions } from './autoplan-budget';
-import { isGstackActor, OWNER_REF, OWNER_REF_SHAPE } from './ruled-notes';
+import { isGstackActor, OWNER_REF, OWNER_REF_SHAPE } from './actors';
 import { diffStat, earlierRows, lineDiff } from './autoplan-confirm';
 import { planPartSha, readDisclosures } from './autoplan-direct';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';

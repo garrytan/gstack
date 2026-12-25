@@ -8,7 +8,7 @@
  * In gstack most Markdown is agent instructions, so the rule is an allowlist with overrides, never a "*.md" glob. A path
  * is docs only when all of these hold: its mode is a plain file (100644; executables, symlinks, submodules and type
  * changes refuse); it is on the allowlist (root README.md, docs/**.md, changelog.d/*.md, case-sensitive, plus the
- * base revision's .gstack/ship-policy.json docs_only.allow, never the head's); review-depth's classifyPath calls it docs
+ * base revision's .gstack/ship-policy.json docs_only.allow, never the head's); path-class's classifyPath calls it docs
  * (agent prose, skill directories, policy and rule docs are code there); it matches no built-in denylist entry
  * (lib/ship-policy-docs-only.ts: agent-prose names case-insensitively, prompts, tool configuration, pinned results,
  * preregistrations), no generated output and no docs_only.deny glob; and no tracked file outside human prose names its
@@ -18,7 +18,7 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { classifyPath } from './review-depth';
+import { classifyPath } from './path-class';
 import { matchesAny, SHIP_POLICY_PATH } from './ship-policy';
 import { CODE_DIRS, DOCS_ONLY_DENY, DOCS_ONLY_KEYS, docsOnlyPolicyErrors } from './ship-policy-docs-only';
 
@@ -149,7 +149,7 @@ export function pathRefusal(p: string, root: string, generated: readonly string[
   if (repo.deny.length && matchesAny(repo.deny, p)) return `matches docs_only.deny in ${repo.label}`;
   const codeDir = repoOnly ? p.split('/').slice(0, -1).find(s => CODE_DIRS.has(s.toLowerCase())) : undefined;
   if (codeDir) return `passes through ${codeDir}/, which holds code, tests or agent instructions`;
-  if (classifyPath(p, root) !== 'docs') return 'agent-read prose (review-depth classifyPath)';
+  if (classifyPath(p, root) !== 'docs') return 'agent-read prose (path-class classifyPath)';
   const outputs = 'outputs' in generated ? generated.outputs : generated;
   const inputs = 'outputs' in generated ? generated.inputs : [];
   if (outputs.length && matchesAny(outputs, p)) return 'generated output';

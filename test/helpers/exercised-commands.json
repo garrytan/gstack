@@ -1423,13 +1423,6 @@
       "costUsd": 0.2737,
       "costRuns": 107
     },
-    "ship-skipped-queued-finding": {
-      "observations": 154,
-      "withCommands": 153,
-      "commands": [],
-      "costUsd": 0.6029,
-      "costRuns": 92
-    },
     "ship-triage": {
       "observations": 180,
       "withCommands": 180,

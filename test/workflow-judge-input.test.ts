@@ -215,7 +215,6 @@ describe('skill file bundle', () => {
     expect(flow).toContain('children return evidence, not permission to proceed');
     expect(flow).toContain('Follow the saved work list');
     expect(flow).not.toContain('| At step | Outcome |');
-    expect(flow).toContain('`gstack-wtree` prints a Git tree hash');
     expect(flow).toContain('Offline output without that fallback, failure, malformed output or an empty version is unusable');
     expect(input.text).toContain('## Step 0: Detect platform and base branch');
     expect(input.text).toContain('gh pr view --json baseRefName');

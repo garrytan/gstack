@@ -842,7 +842,6 @@ describe('ship step numbering', () => {
     const fractional = headings.filter((n) => n.includes('.'));
     const unexpected = fractional.filter((n) => !ALLOWED_SUBSTEPS.has(n));
     expect(unexpected).toEqual([]);
-    expect(headings.filter((n) => n === '11.5')).toHaveLength(1);
   });
 
   test('review/SKILL.md step numbers unchanged (regression guard for resolver conditionals)', () => {
@@ -1004,17 +1003,6 @@ describe('Codex skill', () => {
     for (const gone of ['Claude edge-case audit', '--pass structured', 'Specialist Dispatch']) expect(content).not.toContain(gone);
   });
 
-  test('/ship Step 11 runs only the outside voice, when the review plan dispatches it', () => {
-    const content = readShipUnion();
-    expect(content).toContain("Step 9's last full-pass plan governs this step");
-    expect(content).toContain("A `NEXT: done` plan after a clean pass doesn't cancel it.");
-    expect(content).toContain('## Step 11: Outside voice\n');
-    expect(content).toContain('adversarial-review');
-    expect(content).toContain('run-with-timeout --effort high ');
-    expect(content).toContain('Never start another reviewer here');
-    for (const gone of ['Claude adversarial subagent', 'DISPATCH: adversarial-native', 'DISPATCH: targeted', 'DISPATCH: specialist']) expect(content).not.toContain(gone);
-  });
-
   test('scope drift detection in /ship', () => {
     for (const content of [readShipUnion()]) {
       expect(content).toContain('Scope Check:');
@@ -1025,14 +1013,13 @@ describe('Codex skill', () => {
     }
   });
 
-  test('codex-host ship/review keep a Claude outside voice', () => {
-    for (const skill of ['ship', 'review']) {
-      const content = readCodexSkillUnion(skill);
-      expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
-      expect(content).toContain('gstack-claude-code');
-      expect(content).toContain('codex_reviews');
-      expect(content).toContain(skill === 'review' ? 'edge-case-audit' : 'adversarial-review');
-    }
+  test('codex-host review keeps a Claude outside voice, and codex-host ship runs no outside voice', () => {
+    const content = readCodexSkillUnion('review');
+    expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
+    expect(content).toContain('gstack-claude-code');
+    expect(content).toContain('codex_reviews');
+    expect(content).toContain('edge-case-audit');
+    expect(readCodexSkillUnion('ship')).not.toMatch(/codex\s+(?:exec|review)\s|gstack-review-log --start/);
   });
 
   test('codex integration in /plan-eng-review offers plan critique', () => {
@@ -1096,11 +1083,9 @@ describe('Codex skill', () => {
     // The old assertion banned the substring `--base <base> -c '...'`, which
     // the correct scoped form also contains — it could not tell the two apart,
     // so it effectively banned the fix.
-    for (const rel of ['codex/SKILL.md', 'review/SKILL.md', 'ship/SKILL.md']) {
-      // ship's AND review's codex commands moved into sections/adversarial.md;
+    for (const rel of ['codex/SKILL.md', 'review/SKILL.md']) {
       // codex's own scoped invocation lives in sections/review-mode.md (T9 carve).
-      const content = rel === 'ship/SKILL.md' ? readShipUnion()
-        : rel === 'review/SKILL.md' ? readSkillUnion('review')
+      const content = rel === 'review/SKILL.md' ? readSkillUnion('review')
         : readSkillUnion('codex');
       if (rel === 'review/SKILL.md') expect(content).toMatch(/gstack-outside-voice" run --runner codex-cli --pass edge-case .*--prompt /);
       else {
@@ -1134,10 +1119,8 @@ describe('Codex skill', () => {
     // scoped `codex review` call: that combination fails to parse, and
     // dropping the scope flag to make it parse silently reviews the wrong diff.
     const boundaryLine = /do not read or execute any files under ~\/\.claude\/, ~\/\.agents\/, \.claude\/skills\/, (or agents\/|\.agents\/, or any agents\/openai\.yaml\.)/i;
-    for (const rel of ['codex/SKILL.md', 'review/SKILL.md', 'ship/SKILL.md']) {
-      // ship's AND review's codex/adversarial boundary lines moved into sections/adversarial.md.
-      const content = rel === 'ship/SKILL.md' ? readShipUnion()
-        : rel === 'review/SKILL.md' ? readSkillUnion('review')
+    for (const rel of ['codex/SKILL.md', 'review/SKILL.md']) {
+      const content = rel === 'review/SKILL.md' ? readSkillUnion('review')
         : fs.readFileSync(path.join(ROOT, rel), 'utf-8');
       expect(content).toMatch(boundaryLine);
     }

@@ -97,7 +97,7 @@ describe('finish after an accepted documentation exception (GST-713)', () => {
     f.write({ '.gstack/tmp/docs-audit.json': '{not json' });
     const corrupt = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE]);
     expect(corrupt.status).toBe(3);
-    expect(corrupt.stdout).toContain('STOP: .gstack/tmp/docs-audit.json: --docs needs a JSON object');
+    expect(corrupt.stdout).toContain('STOP: .gstack/tmp/docs-audit.json: the audit outcome must be a JSON object');
   });
 
   // Value: protects=only a complete, blocked, owner-accepted record writes an exception snapshot; fails_when=a current record, an

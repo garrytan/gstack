@@ -54,14 +54,14 @@ Ask with AskUserQuestion in the AskUserQuestion Format. List each failure the sa
 - Continue with the workflow.
 
 **If "Add as P0 TODO":**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; \`gstack-ship-release finish\` requires green/FRESH lanes — only a Step 5 \`gstack-base-red classify --pause\` run writes a conditional \`gstack-ship-receipt write --base-red\` pause, which bypasses T3).
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; \`gstack-ship-release finish\` requires green/FRESH lanes — only a Step 5 \`gstack-base-red classify --pause\` run pauses a base-red one, which bypasses T3).
 - If \`TODOS.md\` exists, add the entry following the format in \`review/TODOS-format.md\` (or \`.claude/skills/review/TODOS-format.md\`).
 - If \`TODOS.md\` does not exist, create it with the standard header and add the entry.
 - Entry should include: title, the error output, which branch it was noticed on, and priority P0 (commit \`TODOS.md\` separately as \`docs: record pre-existing P0 test failure\` or leave unstaged per branch hygiene before parking).
 - **STOP and park** before Step 6 — do not advance with a red lane that \`gstack-ship-release finish\` will refuse.
 
 **If "Blame + assign GitHub issue" (collaborative only):**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; \`gstack-ship-release finish\` requires green/FRESH lanes — only a Step 5 \`gstack-base-red classify --pause\` run writes a conditional \`gstack-ship-receipt write --base-red\` pause, which bypasses T3).
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; \`gstack-ship-release finish\` requires green/FRESH lanes — only a Step 5 \`gstack-base-red classify --pause\` run pauses a base-red one, which bypasses T3).
 - Find who likely broke it. Check BOTH the test file AND the production code it tests:
   \`\`\`bash
   # Who last touched the failing test?
@@ -107,6 +107,6 @@ esac && rm "$TITLE_FILE" "$BODY_FILE"
 
 **If "Explicitly waive this verified pre-existing failure":**
 - Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record an explicit unverified gap in output / handoff note (and PR body if/when a PR is updated): "Unverified / waived pre-existing failure: <test-name> (evidence: <pre-existing proof>)".
-- **STOP and park** before Step 6 — \`gstack-ship-release finish\` requires green/FRESH lanes (only a Step 5 \`gstack-base-red classify --pause\` run writes a conditional \`gstack-ship-receipt write --base-red\` pause, which bypasses T3).`;
+- **STOP and park** before Step 6 — \`gstack-ship-release finish\` requires green/FRESH lanes (only a Step 5 \`gstack-base-red classify --pause\` run pauses a base-red one, which bypasses T3).`;
 }
 

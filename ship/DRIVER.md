@@ -56,9 +56,8 @@ One program: `--audit`'s lines. Skipped: the Step 7 reader (`sections/test-cover
 Do `sections/change-check.md`: the harm line, the gate scan, the plan's checks, fixes, `Gate edits:`.
 On `plan=none` skip Steps 8.1, 8.2 and item 3. After a fix, rerun `--tests-only`.
 
-## 5. Tree and version: Steps 11.5, 12
+## 5. Version: Step 12
 
-Save the tree `<t>` (`gstack-wtree`) and the merge base `<b>`.
 `gstack-ship-release version --base <base> [--bump micro|patch] --why '<line>'`; MINOR, MAJOR, `BUMP_ANSWER_REQUIRED`:
 approvals; `VERSION: skipped|kept`: no write.
 
@@ -71,8 +70,8 @@ Recheck what changed, as often as needed. Edit discovered docs only, never `SKIL
 
 ## 7. Release: Steps 15, 16, 17
 
-Commit bisectably; `gstack-ship-release finish --base <base> --reviewed-tree <t> --reviewed-base <b>
---docs-post <post> --lane ... [--build <cmd>] --trailer '<t>' [--plan <line>]`: `PLAN:`, `ROUTE:`, `DOCS:`, `EVIDENCE:` (FRESH;
+Commit bisectably; `gstack-ship-release finish --base <base>
+--docs-post <post> --lane ... [--build <cmd>] --trailer '<t>' [--plan <line>]`: `PLAN:`, `DOCS:`, `EVIDENCE:` (FRESH;
 STALE or MISSING reruns once), `PREGATE:`; print them, the last `Gate edits:` and each `tests_ran`. Unattended (`UNATTENDED_SHIP:`): skip Step 17 push and guard block (`HOOK_STATE:`, `HOOKS_IN_GIT_DIR:`, `PREPUSH_PROMPTED:`); `gstack-ship-release push` refuses (`PUSH: failed`). Never force-push. After parent push, `EVIDENCE: DEFERRED` runs `accept` (`NEXT:`); final-head repo gates run with CI.
 
 ## 8. Publish: Steps 18, 19, 19-C, 20, 21, 22
@@ -96,7 +95,7 @@ STALE or MISSING reruns once), `PREGATE:`; print them, the last `Gate edits:` an
 - gate edits, a failed plan check: `sections/change-check.md#step-9-check-the-change`
 - a `version` STOP: `sections/release-prep.md#step-12-version-bump-auto-decide`
 - `Documentation: blocked` or a `DOCS_CAP:` over: `sections/documentation.md#blocked-recovery`
-- finish: changed since review: `sections/verify-and-push.md#2-choose-the-change-route`
+- finish: changed since review: `sections/verify-and-push.md#2-recheck-what-changed-since-step-5`
 - finish: documentation inputs changed: `sections/verify-and-push.md#3-resolve-documentation-freshness`
 - finish: build, lane or pregate STOP: `sections/verify-and-push.md#4-verify-the-frozen-candidate`
 - a push STOP: `sections/verify-and-push.md#step-17-push`

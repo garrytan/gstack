@@ -33,11 +33,6 @@ describe('content-binding template drift', () => {
     expect(text).toContain('If any eval fails');
   });
 
-  test('ship historical readiness does not replace the current pre-landing gate', () => {
-    const text = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md');
-    expectMentions(text, [['never', 'convergence', 'approval']], 'text');
-  });
-
   test('ship Step 16 carries the evidence check (mechanized IRON LAW)', () => {
     const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
     expect(ship).toMatch(/gstack-evidence check --label tests --expect-cmd '[^']+' --label vitest --expect-cmd '[^']+' --max-age 24 --allow-paths CHANGELOG\.md,VERSION,package\.json/);
@@ -88,34 +83,6 @@ describe('content-binding template drift', () => {
     expect(review.indexOf('gstack-review-log --start review')).toBeLessThan(review.indexOf('Read `git diff "$DIFF_BASE"`'));
     expect(review).toContain('--finish <token>');
     expect(review).toContain('"completed":<B>,"converged":<B>');
-    const army = rendered('ship/sections/review-army.md');
-    expect(army).toContain('Capture `REVIEW_START` before reading the diff, in this exact order');
-    expect(army).toContain('--finish REVIEW_START');
-    expect(army.replace(/\s+/g, ' ')).toContain('Complete items 5–6 exactly once with the original REVIEW_START');
-    expect(army).toContain('fixes also require `converged:false`');
-    const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
-    expect(army.replace(/\s+/g, ' ')).toContain('**Stop reached (`NEXT: stop`):** STOP and report recurring or unresolved findings with `converged:false`; do not run another fixing cycle past a stop');
-    expectMentions(ship.replace(/\s+/g, ' '), [['never', 'approvals', 'expands']], 'ship.replace(/\s+/g,  )');
-    const codex = rendered('codex/sections/review-mode.md');
-    const starts = [...codex.matchAll(/gstack-review-log --start codex-review/g)];
-    expect(starts).toHaveLength(1);
-    const execReview = codex.indexOf(`run-with-timeout --user-invoked --effort high --request-effort '<effort-level>' 330 codex exec`);
-    expect(execReview).toBeGreaterThan(-1);
-    expect(starts[0].index).toBeLessThan(execReview);
-    const diffRead = codex.indexOf('git diff "$DIFF_BASE"');
-    expect(diffRead).toBeGreaterThan(-1);
-    expect(starts[0].index).toBeLessThan(diffRead);
-    expect(codex).not.toMatch(/run-with-timeout[^\n]*\bcodex review\b/);
-    expect(codex).toContain('--finish CODEX_REVIEW_START');
-    expect(codex).toContain('"completed":COMPLETED,"converged":CONVERGED');
-    expectMentions(codex, [['until', 'genuine', 'fixes']], 'codex');
-    for (const skill of ['ship', 'review']) {
-      const adversarial = rendered(`${skill}/sections/${skill === 'review' ? 'edge-case-audit.md' : 'adversarial.md'}`);
-      expect(adversarial).toContain(skill === 'review' ? '--start edge-case-audit' : '--start adversarial-review');
-      expect(adversarial).toContain('--finish PASS_START');
-      expectMentions(adversarial.replace(/\s+/g, ' '), [['before', 'outside voice', 'reads']], `${skill} outside voice`);
-      expect(adversarial).toContain('a rerun needs a new one');
-    }
   });
 
   test('dashboard selection and freshness precede a verdict without replacing the live ship gate', () => {
@@ -133,7 +100,7 @@ describe('content-binding template drift', () => {
       expect(text).not.toMatch(/7[- ]days?|seven[- ]day/i);
       expect(text).toContain('STALE or UNVERIFIED cannot clear Eng Review');
       expect(text).toContain('Missing `review_freshness`, including legacy log-only records, means UNVERIFIED');
-      expectMentions(text, [['never', 'convergence', 'approval']], 'text');
+      expect(text).toContain('This verdict never skips Step 9');
       expect(text).toContain('Continue Step 1 even when history is NOT CLEARED');
     }
   });

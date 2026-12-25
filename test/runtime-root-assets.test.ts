@@ -192,18 +192,6 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
     });
   }
 
-  test('the review planner starts from a copied (Windows) runtime root', () => {
-    const { root, stderr, status } = buildRoot('codex', true);
-    expect(stderr).toBe('');
-    expect(status).toBe(0);
-    expect(fs.lstatSync(path.join(root, 'bin')).isSymbolicLink()).toBe(false);
-    const r = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(root, 'bin', 'gstack-review-plan'), '--help'],
-      { cwd: tmp, encoding: 'utf8', timeout: 30_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: path.join(tmp, 'home-windows') } });
-    expect(r.stderr).not.toContain('Cannot find module');
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain('--post-review');
-  });
-
   // Value: protects=every package gstack's programs import is inside a copied
   //   runtime root; fails_when=setup stops copying one, or a program imports a
   //   package setup does not copy; why_new=the walk above follows relative
@@ -221,7 +209,7 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
         if (!/^(\.|\/|node:|bun(:|$))/.test(spec) && !isBuiltin(spec)) packages.add(spec);
       }
     }
-    expect(packages).toContain('@babel/parser');
+    expect(packages).toContain('marked');
     // Only gstack-motion-capture loads playwright, after it has refused Windows;
     // with playwright in the copy, browse would run the copy's own server.
     packages.delete('playwright');

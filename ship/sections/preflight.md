@@ -41,7 +41,7 @@ Some steps require action on a site the user controls: registering an API key, c
 
 Keep one private Markdown **invocation record** outside the product tree and save
 its absolute path, with these headings so a paused run can resume:
-- **Release:** versions, `BUMP_LEVEL`, reviewed tree and attempt counts.
+- **Release:** versions, `BUMP_LEVEL` and attempt counts.
 - **Decisions:** each approval's finding, files and authorized action. Reuse it only
   for that same scope; a repair never resets or expands approvals.
 - **Reviews:** handles, original start tokens, terminal states, outputs and queued fixes.
@@ -55,8 +55,6 @@ read `~/.claude/skills/gstack/ship/sections/budget-handoff.md`, `check` at each 
 batch, obey `verdict=`, `close` before Step 22.
 
 A **receipt** is saved evidence of a check's command, result and consumed content.
-`gstack-wtree` prints a Git tree hash of tracked and non-ignored untracked files (not a commit);
-compare two with `git diff <old-tree> <new-tree>`.
 
 **What stops a merge** (docs/ship-policy.md#land-check): tests that didn't pass on this exact commit, a serious
 finding, hold or rejected approval that is still open, and harm a revert won't undo without its second look.
@@ -79,7 +77,7 @@ honoring any explicit caller-supplied `--cap-usd` or `--token-cap` (no default d
 You, the **parent** running /gstack-ship, own advancement; children return evidence, not
 permission to proceed. Follow the saved work list:
 
-1. Start with Steps 1–21 in order, including 6.5, 11.5 and 14.5. Advance only after
+1. Start with Steps 1–21 in order, including 6.5 and 14.5. Advance only after
    the current item's gates clear.
 2. Expand a repair into individual steps and insert them before the still-pending
    work. This replaces the current item, whose result stays in the record.
@@ -88,8 +86,8 @@ permission to proceed. Follow the saved work list:
    The saved list outranks ordinary next-step sentences inside a repair.
    A range never adds unlisted steps.
 
-**Example:** a Step 10 fix inserts `9 → 10` before 11.5. A further Step 9 fix
-affecting 6–8 makes the list `5 → 6 → 7 → 8 → 9 → 10 → 11.5`.
+**Example:** a Step 10 fix inserts `9 → 10` before 12. A further Step 9 fix
+affecting 6–8 makes the list `5 → 6 → 7 → 8 → 9 → 10 → 12`.
 The unchanged release steps follow. STOP and AskUserQuestion gates still apply during repairs.
 
 A range ending at Step 14
@@ -166,7 +164,7 @@ act on each `STOP:` and `NEXT:` line.
 
 ## Review Readiness Dashboard
 
-In pre-flight, read the review log and config to show readiness; Step 9 runs the new pre-landing review.
+In pre-flight, read the review log and config to show readiness.
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-review-read
@@ -218,12 +216,12 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
 to be `clean` and fresh under step 2. Otherwise report NOT CLEARED
 and its missing, stale or open-issue reason. With no Eng Review record, say "no saved Eng Review: run the `PERSIST:` line a read-only /plan-eng-review printed, or rerun it" (docs/troubleshooting.md#plan-eng-review-not-persisted). If `skip_eng_review` is true, show
 "SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
-This verdict never skips Step 9 or its finding, approval and convergence gates. Continue Step 1 even when history is NOT CLEARED.
+This verdict never skips Step 9. Continue Step 1 even when history is NOT CLEARED.
 
 Other rows add context, not a substitute for Eng Review:
 - Recommend CEO Review for product/scope decisions, not routine fixes.
 - Recommend Design Review for UI/UX work, not backend, infrastructure or prompt-only work.
-- A code review is the Red Team (Step 9.1) and the outside voice (Step 11).
+- A code review is the Red Team and the outside voice, nothing else.
 - Outside Voice is the default-on plan review after CEO/Eng review. `codex_reviews`
   disables that extra step. Provider failure uses native fallback and records
   missing outside coverage; this dashboard row never gates shipping.

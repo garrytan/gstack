@@ -23,19 +23,15 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { withFileLock } from './spend-ledger';
 import type { RunOwner } from './ship-run-record';
-import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession } from './lab-provenance';
+import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { capyDriveFolder } from './autoplan-checkpoint';
 import { repoBranch, slugFromEnvironment } from './bin-context';
-import { SMALL_DIFF_LINES, type Role } from './review-depth';
 
 export const SHIP_STEPS = ['0.9', '1', '2', '3', '4', '5', '6', '6.5', '7', '8', '9', '10', '11', '11.5', '12', '13', '14', '14.5', '15', '16', '17', '18', '19', '20', '21', '22'] as const;
 /** Reviewer roles plus `docs`, the Step 14.5 documentation audit: each is one reader priced and reconciled the same way. */
-export const DISPATCH_ROLES = ['specialist', 'red-team', 'adversarial-native', 'outside-voice', 'fix-check', 'targeted', 'docs'] as const satisfies readonly (Role | 'docs')[];
-type MissingRole = Exclude<Role, typeof DISPATCH_ROLES[number]>;
-const ROLES_COMPLETE: [MissingRole] extends [never] ? true : never = true;
-void ROLES_COMPLETE;
+export const DISPATCH_ROLES = ['specialist', 'red-team', 'adversarial-native', 'outside-voice', 'fix-check', 'targeted', 'docs'] as const;
 /**
  * D3: per-call context above the host's per-call floor (GSTA-167) that runs the
  * whole /ship in a fresh child, and the one that delegates a heavy segment.
@@ -153,7 +149,7 @@ export function shipStepSlice(from: string, to: string): readonly string[] {
 
 export type Next = { kind: 'step'; step: string } | { kind: 'dispatch'; roles: string[]; entries?: string[] };
 /**
- * `--next <step>` or `dispatch:<roles>`; `role*k` stands for the k slice readers of one sliced reader (lib/review-slices.ts), each
+ * `--next <step>` or `dispatch:<roles>`; `role*k` stands for the k slice readers of one sliced reader, each
  * priced and reserved as one reader. `entries` keeps the listed items when one is sliced, so admission never splits a slice set.
  */
 export function parseNext(raw: string | undefined): Next {
@@ -161,7 +157,7 @@ export function parseNext(raw: string | undefined): Next {
     const entries = raw.slice('dispatch:'.length).split(',').filter(Boolean);
     const roles = entries.flatMap(r => { const m = /^(.+)\*([1-8])$/.exec(r); return m ? Array<string>(Number(m[2])).fill(m[1]!) : [r]; });
     const bad = roles.filter(r => !(DISPATCH_ROLES as readonly string[]).includes(r));
-    if (roles.length === 0 || bad.length) throw usageError(`--next '${raw}' names unknown roles (${bad.join(', ') || 'none given'}); valid: ${DISPATCH_ROLES.join(', ')}, each optionally *<slices 1-8> for a reader gstack-review-dispatch pass sliced into that many slice readers; fix: list the plan's roles, e.g. dispatch:specialist,red-team or dispatch:specialist,adversarial-native*3`);
+    if (roles.length === 0 || bad.length) throw usageError(`--next '${raw}' names unknown roles (${bad.join(', ') || 'none given'}); valid: ${DISPATCH_ROLES.join(', ')}, each optionally *<1-8>; fix: list the plan's roles, e.g. dispatch:specialist,red-team or dispatch:specialist,adversarial-native*3`);
     return { kind: 'dispatch', roles, ...(roles.length !== entries.length ? { entries } : {}) };
   }
   return { kind: 'step', step: parseStep(raw, '--next') };
@@ -342,10 +338,10 @@ export function segmentEstimate(cal: Calibration, unit: string, from: string, to
  * section reads, reconcile: gstack-evals #34's two children cost 4.53M, 2-4.5M each) to save the parent's
  * context above the host floor on each call of the segment. #34's parent calls ran 0.2-0.3M over a 0.15M
  * floor, so a fresh child saves at most about 3/8 of a call, and a segment under CHILD_FIXED_COST over that
- * share (12M) cannot pay for its child. A small diff (runtime lines at most SMALL_DIFF_LINES) keeps
+ * share (12M) cannot pay for its child. A small diff (runtime lines at most SMALL_RUN_LINES) keeps
  * its segment when the segment's calibrated calls at this run's own per-call charge stay under that.
  */
-export const SMALL_RUN_LINES = SMALL_DIFF_LINES;
+export const SMALL_RUN_LINES = 50;
 export const CHILD_FIXED_COST = 4_500_000;
 export const SMALL_RUN_SEGMENT = CHILD_FIXED_COST / 0.375;
 /** #34's per-call charge midpoint, used when this call's charge is unknown. */
@@ -649,47 +645,6 @@ export function settleReviewFinish(marker: string, token: string, env: NodeJS.Pr
     const pass = l.reservations.filter((x, i) => x.kind === 'dispatch' && x.step === r.step && (x.state === 'consumed' || (x.state === 'open' && i > at)));
     for (const x of pass) settleIn(l, x);
     return pass.map(x => x.id).join(',');
-  });
-}
-
-/**
- * gstack-review-log --abort-start TOKEN: revert a zero-reader aborted start on
- * an active capped run so the reservation slot can be reused or released without
- * double-charging reserved tokens.
- */
-export function abortReviewStart(marker: string, token: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const active = activeLedger(marker);
-  const norm = token.trim().toLowerCase();
-  if (!active || !norm) return undefined;
-  const hasToken = (r: Reservation) =>
-    r.state === 'consumed'
-    && ((r.token?.trim().toLowerCase() === norm) || Boolean(r.starts?.some(s => s.token.trim().toLowerCase() === norm)));
-  if (!active.reservations.some(hasToken)) return undefined;
-  return withFileLock(active.file, () => {
-    const l = readLedger(active.file);
-    const r = l.reservations.find(hasToken);
-    if (!r) return undefined;
-    const starts = (r.starts ?? (r.token ? [{ token: r.token, at: r.started_at ?? '' }] : []))
-      .filter(s => s.token.trim().toLowerCase() !== norm);
-    if (starts.length === 0) {
-      r.state = 'open';
-      delete r.starts;
-      delete r.token;
-      delete r.started_at;
-    } else {
-      const { token: next, at } = starts[0]!;
-      r.starts = starts;
-      r.token = next;
-      r.started_at = at;
-    }
-    writePrivate(l.file, JSON.stringify(l, null, 2) + '\n');
-    if (l.record && !l.superseded_by) {
-      try { writeRecordBlock(l.record, l); }
-      catch (e: unknown) { console.error(`ship-budget: record update warning after abort revert: ${(e as Error)?.message ?? String(e)}`); }
-    }
-    try { mirrorRun(l, env); }
-    catch (e: unknown) { console.error(`ship-budget: checkpoint mirror warning after abort revert: ${(e as Error)?.message ?? String(e)}`); }
-    return r.id;
   });
 }
 

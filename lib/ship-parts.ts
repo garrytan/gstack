@@ -20,8 +20,6 @@ type PartSpec = { id: string; file: string; from: string | null; until?: string;
 
 const CHECK = 'ship/sections/change-check.md';
 const DOCS = 'ship/sections/documentation.md';
-/** The heading that starts the reviewer prompts in the retired review sections, which gstack-review-dispatch still reads. */
-export const PROMPTS = '## Reviewer prompts (read by gstack-review-dispatch, not by you)';
 /** Returned from the first byte to the end of the file. */
 export const WHOLE = [CHECK, DOCS];
 

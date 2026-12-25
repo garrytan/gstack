@@ -16,13 +16,12 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-preflight-'));
 afterAll(() => fs.rmSync(TEMP, { recursive: true, force: true }));
 
-test('a failed outside voice is missing coverage: the Red Team still runs and no other reviewer takes its place', () => {
+test('a failed outside voice is missing coverage: no other reviewer takes its place', () => {
   for (const host of ALL_HOST_CONFIGS) {
-    for (const skillName of ['ship', 'review']) {
+    for (const skillName of ['review']) {
       const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
-      const rule = skillName === 'ship' ? 'the Red Team does not replace it' : 'nothing else replaces it';
       const output = generateAdversarialStep(ctx);
-      expect(output).toContain(`Say so; it is never a pass, and ${rule}.`);
+      expect(output).toContain(`Say so; it is never a pass, and nothing else replaces it.`);
       expect(output).not.toMatch(/fall(?:ing)? back to (?:a|the) .*subagent/i);
       expect(output).not.toMatch(/Retain the required native pass|native-review instructions|DISPATCH: adversarial-native|Edge-case audit subagent/);
       expect(output).not.toContain("Use the caller's fallback");

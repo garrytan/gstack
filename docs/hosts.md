@@ -288,10 +288,7 @@ a final status. Turn multi-agent on first: `multi_agent = true` under `[features
 in `~/.codex/config.toml`. Without it the dispatch fails and the step takes its
 documented failure path. Codex has no read-only Plan subagent type, so when the
 plan reviews' outside voice is unavailable they report it unavailable instead of
-starting a native fallback. /gstack-ship's review record still only counts a reviewer
-whose brief gstack itself sent: a reviewer started some other way has no recorded
-send, so `gstack-review-dispatch verify` reports its brief `NOT_SENT` and prints
-`VERIFY: dirty` (exit 1) rather than trusting it.
+starting a native fallback.
 
 ## The design binary's models
 

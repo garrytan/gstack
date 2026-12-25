@@ -36,7 +36,6 @@
         "### 6. Required-check gate"
       ],
       "sections/release-prep.md": [
-        "## Step 11.5: Save the checked tree",
         "## Step 12: Version bump (auto-decide)",
         "## Step 14: TODOS.md (auto-update)",
         "## Step 14.5: Documentation audit (every ship)",
@@ -45,7 +44,7 @@
       "sections/verify-and-push.md": [
         "## Step 16: Verification Gate",
         "### 1. Finish writers and prepare outputs",
-        "### 2. Choose the change route",
+        "### 2. Recheck what changed since Step 5",
         "### 3. Resolve documentation freshness",
         "### 4. Verify the frozen candidate",
         "### 5. Report, then push",
@@ -79,17 +78,6 @@
         "## Step 4: Test Framework Bootstrap",
         "## Step 5: Run tests (on merged code)",
         "## Step 6: Eval Suites (conditional)"
-      ],
-      "sections/review-army.md": [
-        "## Step 9: Pre-Landing Review",
-        "## Step 9.1: Red Team (on `DISPATCH: red-team`)",
-        "### Step 9.2: Collect and merge findings",
-        "### Step 9.2.1: Run the plan's checks (before any fix)",
-        "### Step 9.3: Cross-review finding dedup",
-        "## Step 9.4: Fix-First and persistence"
-      ],
-      "sections/adversarial.md": [
-        "## Step 11: Outside voice"
       ]
     },
     "plan-ceo-review": {

@@ -1,7 +1,7 @@
 /**
  * A pregate record is publication evidence only when it holds every registered check (GST-2194). A `--only <check>` or
  * `--stage` run writes a record with some checks missing, so `gstack-pregate verify` (and through it
- * `gstack-ship-queue ready` and `gstack-ship-receipt write`) refuses it PREGATE_INCOMPLETE. A staged run at the same
+ * `gstack-ship-queue ready`) refuses it PREGATE_INCOMPLETE. A staged run at the same
  * head, tree, base and policy as the record it replaces keeps the checks it did not run, so rerunning one stage
  * neither drops an earlier failure nor loses an earlier pass. Pinned on result codes, exit codes and the PREGATE line.
  */

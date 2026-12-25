@@ -22,15 +22,12 @@ import { randomBytes } from 'node:crypto';
 import { DISPATCH_INPUTS, awaitNonceRun, dedupeKey, dispatchWorkflow, findDuplicateRun, listDispatchRuns, makeNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
 import { EXIT } from '../../lib/headless-artifacts';
 import type { TrainGate } from '../../lib/ship-policy';
-import { landRefusal } from '../../lib/land-check';
-import { shareHoldsWithPr } from '../../lib/owner-hold';
 import { ready, type QueueContext } from '../../lib/ship-queue';
 import { classifyTrainHead } from './version-gate-train';
 import { git } from './ship-queue-gate';
 import { dispatchCi } from './ship-queue-dispatch-ci';
 import { recordVerdict, screenVerdict, verdictLines, type ScreenOutcome } from './ship-queue-screen';
 import { execFor, prInfo, repoSlug } from './ship-queue-train-github';
-import { extractReceipt } from '../../lib/ship-receipt';
 import { loadReady, nowIso, persist, persistReadyReceipt, readyNoteUnpushed, readyPath, rebuildFromNotes, type ReadyReceipt, type ScreenChoice } from './ship-queue-train-record';
 import { baseOverlap, fetchBase, mergeCommit, outOk, outPending, outRefused, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
 import { checkWavePin } from './ship-queue-wave';
@@ -190,53 +187,12 @@ function recordReceipt(env: TrainEnv, receipt: ReadyReceipt, lines: string[], ag
 
 const screenLine = (c: ScreenChoice) => `screen: ${c.choice}${c.policy ? ` policy=${c.policy} nonce=${c.nonce} run=${c.run ?? '-'}${c.verdict ? ` verdict=${c.verdict.outcome}` : ''}` : ''}`;
 
-/**
- * `ready --base-red --fixer <n>` (plan GSTA-157 item 5): the head's receipt is conditional (its base_red block), so
- * Step 5, CI and the pregate did not pass on the broken base and the per-PR READY checks are not asked; instead the
- * condition must be current (classified on today's base, not expired) and owned by a fixer PR. The READY receipt
- * records it; train build seats the PR only behind its fixer at slot 1 of a train with gates, every prefix is gated
- * with nothing excluded, and train land merges it only through an update commit whose own checks are green.
- */
 /** The brief's Plan line resolved at ready, as non-train ready does (docs/ship-policy.md#plan-record); the receipt carries the record train land reads. */
 function trainPlan(env: TrainEnv, body: string, baseSha: string, head: string, lines: string[]) {
   const changed = git(env.ctx.repoRoot, ['diff', '--name-only', `${baseSha}...${head}`]).out.split('\n').filter(Boolean);
   const plan = readyPlan({ cwd: env.ctx.repoRoot, env: process.env, body, policyValue: env.policy.policy.plan_record, changed, fragmentsDir: env.policy.policy.changelog_fragments?.dir, finishLine: finishPlanLine(env.ctx.repoRoot, git(env.ctx.repoRoot, ['branch', '--show-current']).out.trim(), head) });
   if (plan.line) lines.push(plan.line);
   return plan;
-}
-
-function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): TrainOut {
-  const { ctx } = env;
-  if (!o.dryRun) for (const line of shareHoldsWithPr(ctx.repoRoot, o.pr)) process.stderr.write(`gstack-ship-queue ready: ${line}\n`);
-  const head = git(ctx.repoRoot, ['rev-parse', 'HEAD']).out;
-  const baseSha = git(ctx.repoRoot, ['rev-parse', `${env.remote}/${ctx.base}`]).out;
-  const info = prInfo(ctx, o.pr);
-  if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, lines, 'none', 'none');
-  if (info.headRefOid !== head) return outRefused({ code: 'QUEUE_NOT_READY', message: `HEAD ${head.slice(0, 12)} is not PR #${o.pr}'s pushed head ${info.headRefOid.slice(0, 12)}` }, lines, 'push, then ready again', 'none');
-  const refused = landRefusal(ctx, o.pr, head);
-  if (refused) return outRefused(refused, lines, 'settle that, then ready again', 'none');
-  const waveCheck = checkWavePin(env, o.pr, info);
-  if (waveCheck && 'failure' in waveCheck) {
-    return outRefused(waveCheck.failure, lines, 'fix or drop the blocked wave constituent before marking ready', 'none');
-  }
-  if (waveCheck?.lines) lines.push(...waveCheck.lines);
-  const receipt0 = extractReceipt(info.body).receipt;
-  const red = receipt0 && String(receipt0.pr) === String(o.pr) && receipt0.head === head ? receipt0.base_red : undefined;
-  const again = `gstack-base-red classify on the current base, /gstack-ship, then ${Q} ready --pr ${o.pr} --no-screen --base-red --fixer ${o.baseRed!.fixer}`;
-  if (!red) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `#${o.pr}'s description holds no receipt for this commit with a base_red condition; ready --base-red is only for a paused /ship` }, lines, `${Q} ready --pr ${o.pr} --no-screen`, 'none');
-  if (red.base !== baseSha) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `the condition was classified at ${red.base.slice(0, 12)} and ${ctx.base} is now ${baseSha.slice(0, 12)}; a base move reclassifies, never trusts` }, lines, again, 'none');
-  if (!(Date.parse(red.expires_at) >= Date.parse(nowIso()))) return outRefused({ code: 'BASE_RED_PAUSE_EXPIRED', message: `the condition expired at ${red.expires_at}` }, lines, again, 'none');
-  const plan = trainPlan(env, info.body, baseSha, head, lines);
-  if (plan.failure) return outRefused(plan.failure, lines, plan.failure.fix, 'none');
-  const now = nowIso();
-  const base_red = { cases: red.cases, fixer: o.baseRed!.fixer!, base: red.base, expires_at: red.expires_at };
-  const receipt: ReadyReceipt = { schema: 1, kind: 'ready', repo_key: env.repo.key, pr: o.pr, head, base_sha: baseSha, ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, base_red, ...(plan.record ? { plan: plan.record } : {}) };
-  lines.unshift(`READY #${o.pr} ${head} CONDITIONAL`, 'screen: no-screen');
-  lines.push(`BASE_RED: ${red.cases.join(', ')} base=${red.base.slice(0, 12)} fixer=#${base_red.fixer} expires=${red.expires_at} (CI and the pregate ran on the broken base; the train gates every prefix and lands this PR only through an update commit with green checks)`);
-  if (o.dryRun) return outOk([...lines, 'DRY-RUN: no READY receipt written'], `${Q} ready --pr ${o.pr} --no-screen --base-red --fixer ${base_red.fixer}`, 'none');
-  const unsaved = recordReceipt(env, receipt, lines, `${Q} ready --pr ${o.pr} --no-screen --base-red --fixer ${base_red.fixer}`);
-  if (unsaved) return unsaved;
-  return outOk(lines, `send the READY block; the coordinator builds the train with fixer #${base_red.fixer} at slot 1: ${Q} train build --prs ${base_red.fixer}@<sha>,${o.pr}@${head}`, readyPath(env.repo.key, o.pr, head));
 }
 
 /** Keys in --fixes-base-red that no configured train gate can ever emit at T0 (exact set matching still runs at T0). */
@@ -257,9 +213,8 @@ export async function trainReady(ctx: QueueContext, o: ReadyOptions): Promise<Tr
   if ('code' in env) return outRefused(o.baseRed || o.fixesBaseRed ? { code: 'QUEUE_BASE_RED_NO_TRAIN', message: `${env.message}; a base-red READY needs a train with gates` } : env, [], 'none', 'none');
   if (fetchErr) return outRefused({ code: 'POLICY_SOURCE_UNAVAILABLE', message: fetchErr }, [], 'none', 'none');
   if ((o.baseRed || o.fixesBaseRed) && !env.train.gates) return outRefused({ code: 'QUEUE_BASE_RED_NO_TRAIN', message: 'the base policy\'s train is the gstack-evals kind, which gates only its tip; a base-red READY needs a train with gates' }, [], 'none', 'none');
-  if (o.baseRed && !o.baseRed.fixer) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: 'ready --base-red names no fixer: a conditional READY needs the PR whose merge fixes its cases' }, [], `${Q} ready --pr ${o.pr} --no-screen --base-red --fixer <pr>`, 'none');
   if (env.train.gates && o.screen === 'screen') return outRefused({ code: 'READY_SCREEN_CHOICE_REQUIRED', message: 'a train with gates has no paid screen; every prefix is gated at build' }, [], `${Q} ready --pr ${o.pr} --no-screen`, 'none');
-  if (o.baseRed) return conditionalReady(env, o, []);
+  if (o.baseRed) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `a conditional READY no longer exists: land the fixer${o.baseRed.fixer ? ` #${o.baseRed.fixer}` : ''} first, then this one` }, [], `once ${env.ctx.base} is green, merge it, push, then ${Q} ready --pr ${o.pr} --no-screen`, 'none');
   if (o.fixesBaseRed && env.train.gates) {
     const unknown = invalidBaseRedKeys(o.fixesBaseRed, env.train.gates);
     if (unknown.length) {

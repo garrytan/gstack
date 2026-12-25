@@ -1,7 +1,7 @@
 /**
  * ship-preflight — /ship Steps 0.9-3 and the mechanical part of Step 5 as one command
  * (gstack-ship-preflight). It chains git, gh, gstack-diff-scope,
- * gstack-ship-policy, gstack-review-plan, gstack-pregate and gstack-evidence, prints a
+ * gstack-ship-policy, gstack-pregate and gstack-evidence, prints a
  * compact result, and stops with STOP: wherever the prose assigns the decision to the
  * agent (a merge conflict, a failing or zero-run lane, the carry route, the Apple target).
  */
@@ -13,10 +13,10 @@ import { defaultBaseBranch } from './default-base';
 import { isConfigUnavailable, loadConfigFromBase, loadConfigFromHead } from './pregate/config';
 import { canDispatch } from './pregate/workflows';
 import { buildRunCheck } from './pregate/run-check';
-import { reviewPlanTimeoutMs } from './review-collect';
-import { classifyDiff } from './review-depth';
+import { classifyPath } from './path-class';
 import { wtreeFingerprint } from './script-invocation';
 import { audit } from './ship-audit';
+import { isTestCode } from './ship-patch';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
 import { isLabSession } from './lab-provenance';
 import { bindPreflightLedger, endClosedRun } from './ship-run-live';
@@ -224,7 +224,7 @@ function merge(cwd: string, base: string, r: Report): boolean {
     r.add(`DISTRIBUTION: candidates=${short(candidates, 5)} release_workflow=${[...wf, ...(gitlab ? ['GITLAB_CI_RELEASE'] : [])].join(',') || 'none'}`)
       .next('Step 2: read each candidate (and manifests for new binaries or exports); a new distributable without a pipeline needs Step 2\'s question');
   }
-  r.add(`POLICY: ${['bump', 'queue_mode', 'review_scope', 'history'].map(k => `${k}=${policy?.[k] ?? '?'}`).join(' ')} (binds Steps 12-16 and history)`);
+  r.add(`POLICY: ${['bump', 'queue_mode', 'history'].map(k => `${k}=${policy?.[k] ?? '?'}`).join(' ')} (binds Steps 12-16 and history)`);
   const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
   if (topRes.status !== 0) {
     r.stop(`git rev-parse --show-toplevel failed: ${firstLine(topRes.stderr) || `exit ${topRes.status}`}; fix that, then rerun`);
@@ -239,26 +239,11 @@ function merge(cwd: string, base: string, r: Report): boolean {
   }
   const nonReleaseUntracked = untrackedLs.stdout.split('\0').filter(p => p && !isWtreeCachePath(p) && !release.includes(p));
   if (nonReleaseUntracked.length) {
-    r.add(`UNTRACKED: ${short(nonReleaseUntracked, 8)} (non-ignored untracked file(s) outside release metadata: Step 9 binds them into the reviewed tree and Step 16 refuses uncommitted files; commit intended files in Step 15, or remove / add unintended ones to .gitignore or .git/info/exclude before Step 9)`);
+    r.add(`UNTRACKED: ${short(nonReleaseUntracked, 8)} (non-ignored untracked file(s) outside release metadata: Step 16 refuses uncommitted files; commit intended files in Step 15, or remove unintended ones or add them to .gitignore or .git/info/exclude)`);
   }
-  const planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preflight-plan-'));
-  let runtime = 'unknown';
-  try {
-    const jsonFile = path.join(planDir, 'plan.json');
-    const plan = bin(cwd, 'gstack-review-plan', ['--base', base, '--json', '--json-out', jsonFile], reviewPlanTimeoutMs());
-    if (plan.status === 0) {
-      const raw = fs.existsSync(jsonFile) ? fs.readFileSync(jsonFile, 'utf8') : plan.stdout;
-      const j = JSON.parse(raw);
-      if (typeof j.runtime_lines === 'number' && Number.isFinite(j.runtime_lines)) {
-        runtime = String(j.runtime_lines);
-      } else {
-        const c = classifyDiff({ paths: j.paths, perPath: j.per_path, stampOnly: j.stamp_only, registry: j.registry, consumed: j.consumed, drawings: j.drawings, executables: j.executables, root: cwd, gateTagged: 0 });
-        runtime = String(c.runtimeLines ?? 'unknown');
-      }
-    }
-  } catch { /* unknown */ } finally {
-    fs.rmSync(planDir, { recursive: true, force: true });
-  }
+  const counted = git(cwd, ['diff', '--numstat', '-z', '--no-renames', forkPoint(cwd, base)]);
+  const rows = counted.stdout.split('\0').filter(Boolean).map(l => l.split('\t'));
+  const runtime = counted.status !== 0 ? 'unknown' : rows.reduce((n, [add, del, p]) => (classifyPath(p!, top) === 'code' && !isTestCode(p!) && !/\.(jsonl?|csv|tsv|lock)$/i.test(p!) ? n + (Number(add) || 0) + (Number(del) || 0) : n), 0);
   r.add(`RUNTIME_LINES: ${runtime} (gstack-ship-budget check --runtime-lines at the Step 9 and 12 boundaries)`);
   return true;
 }

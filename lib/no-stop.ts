@@ -1,6 +1,6 @@
 /**
  * The four no-stop defaults (GSTA-258 plan K1, docs/review-policy.md#no-stop): routine stops /ship and
- * /autoplan record in the receipt's `no_stop` field and go on past instead of waiting for a Captain.
+ * /autoplan record and go on past instead of waiting for a Captain.
  * Each class has one deterministic test here; anything that fails it, and any stop outside the four,
  * still stops for the owner.
  *
@@ -11,8 +11,7 @@
  * - autoplan-regate: a later autoplan gate revision whose plan-file edit only adds ELI5 lines that name no
  *   number, spend, cap, arm or verdict (lib/autoplan-carry.ts asks notEli5Only before it carries).
  *
- * The ledger is a JSON array of {class, reason, evidence} under the checkout's git dir, one file per
- * branch, so `gstack-ship-receipt write --no-stop @<ledger>` takes it as it stands.
+ * The ledger is a JSON array of {class, reason, evidence} under the checkout's git dir, one file per branch.
  */
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';

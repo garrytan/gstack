@@ -11,11 +11,9 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { extractReceipt, orderReceipt, placeReceipt, receiptSummaryLine, validateReceipt } from '../lib/ship-receipt';
 import { replayLines, resultLines, runPhase } from '../lib/ship-phase';
-import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { cleanup, type FixtureRepo } from './helpers/restamp-fixture';
 import { shipFixture } from './helpers/ship-bin-fixture';
-import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -395,21 +393,6 @@ describe('the Capy phase program', () => {
     expect(out3.split('\n').find(l => l.startsWith('NOTE: 6 '))).toMatch(/^NOTE: 6 used=1000 credits=0 calls=\d+$/);
     expect(JSON.parse(fs.readFileSync(ledgerOf(b3), 'utf8')).credits).toEqual({ baseline: 0, last: 0 });
   });
-
-  // Value: protects=a review phase is the same one call: after its commands, the program hands the review pass program its pass input with the launch, checkout, record and jam, and returns that program's lines; a phase whose commands stop never dispatches; fails_when=the phase program dispatches after a failed command, or drops the record or jam the pass notes with;
-  //   why_new=G2 (dispatches inside the phase call); seam=gstack-review-dispatch program, replaced by a stub that echoes its input; no_claim=the pass program's own behavior (test/review-pass.test.ts)
-  test('with input.pass it runs the review pass program on that input, and never after a failed command', async () => {
-    const b = box();
-    const stub = 'return "PASS_INPUT: " + JSON.stringify({ pass: input.pass, out: input.out, record: input.record, jam: input.jam, cwd: input.cwd });';
-    const h = host(b, cmd => (cmd.endsWith('gstack-review-dispatch program') ? { exit_code: 0, output: `PROGRAM: v9 sha256=x bytes=1\n${JSON.stringify(stub)}\n` } : null));
-    const out = await h.run({ dir: path.join(b.root, 'run'), phase: 3, record: b.record, jam: 'jam_test', cwd: b.repo, commands: ['echo "AUDIT: ok"'], pass: { pass: 'r-p1', out: path.join(b.root, 'run', 'p1') } });
-    expect(out).toContain('AUDIT: ok');
-    expect(out).toContain('PROGRAM: v9 sha256=x bytes=1');
-    expect(out).toContain(`PASS_INPUT: {"pass":"r-p1","out":"${path.join(b.root, 'run', 'p1')}","record":"${b.record}","jam":"jam_test","cwd":"${b.repo}"}`);
-    const failed = await h.run({ dir: path.join(b.root, 'run2'), phase: 3, cwd: b.repo, commands: ['echo "BAD: no"; exit 1'], pass: { pass: 'r-p2' } });
-    expect(failed).toContain('STOP: phase 3 command 1/1 exited 1');
-    expect(failed).not.toContain('PASS_INPUT');
-  });
 });
 
 describe('observational elapsed clock (no 100-minute stop)', () => {
@@ -550,63 +533,4 @@ describe('calls per phase and calls= in the receipt', () => {
     const close = bin(b, 'gstack-ship-budget', ['close', '--record', b.record, '--reading', '3500', '--credits', '3.5']);
     expect(close.stdout).toMatch(/^BUDGET_TIMELINE: 2 used=1000 credits=1 calls=1; 6 used=2000 credits=2 calls=1$/m);
   });
-
-  test('receipt write takes --calls or the run total from --budget-record', () => {
-    const repo = makeFixtureRepo({ prefix: 'ship-phase-write-' });
-    repos.push(repo);
-    const env = { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_CAPY: '1', GSTACK_SHIP_CALL_NESTED: '' };
-    const record = path.join(repo.root, 'record.md');
-    fs.writeFileSync(record, '# record\n');
-    expect(runBin(repo, 'gstack-ship-budget', ['start', '--record', record, '--mode', 'observe', '--reading', '1000', '--credits', '1'], env).status).toBe(0);
-    expect(runBin(repo, 'gstack-ship-budget', ['note', '--record', record, '--step', '2', '--reading', '2000', '--credits', '2'], env).status).toBe(0);
-    const write = (extra: string[]) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '9', '--base', 'main', '--session-kind', 'unattended', ...extra], env);
-    const counted = write(['--budget-record', record]);
-    expect(counted.status, counted.err).toBe(0);
-    expect(counted.err).toMatch(/^SHIP_RECEIPT: pr=9 .* calls=[1-9]\d*( |$)/m);
-    expect(extractReceipt(counted.out).receipt!.calls).toBeGreaterThanOrEqual(1);
-    const given = write(['--calls', '214']);
-    expect(given.err).toMatch(/ calls=214( |$)/m);
-    expect(write(['--calls', 'many']).status).toBe(2);
-    expect(write([]).err).not.toContain('calls=');
-  }, 60_000);
-
-  test('the receipt field: optional, a whole number, printed as calls=, kept by placement and carry', () => {
-    const old = { schema_version: 1, pr: 5, head: 'a'.repeat(40), base: 'main' };
-    expect(validateReceipt(old)).toEqual([]);
-    expect(receiptSummaryLine(old as any)).not.toContain('calls=');
-    const withCalls = orderReceipt({ ...old, spend_usd: 1.5, session_kind: 'unattended', calls: 214 } as any);
-    expect(Object.keys(withCalls)).toEqual(['schema_version', 'pr', 'head', 'base', 'spend_usd', 'calls', 'session_kind']);
-    expect(validateReceipt(withCalls)).toEqual([]);
-    expect(receiptSummaryLine(withCalls)).toBe(`SHIP_RECEIPT: pr=5 head=${'a'.repeat(12)} version=- base=main session_kind=unattended calls=214`);
-    for (const bad of [-1, 1.5, '12']) expect(validateReceipt({ ...old, calls: bad }).length).toBeGreaterThan(0);
-    expect(extractReceipt(placeReceipt('## Summary\n\nProse.\n', withCalls)).receipt!.calls).toBe(214);
-  });
-
-  test('carry moves a receipt with calls= and one without it to a test-only head', () => {
-    for (const calls of [undefined, 37]) {
-      const repo = makeFixtureRepo({ prefix: 'ship-phase-carry-' });
-      repos.push(repo);
-      fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
-      fs.mkdirSync(path.join(repo.work, 'test'), { recursive: true });
-      fs.writeFileSync(path.join(repo.work, 'src', 'app.ts'), 'export const a = 1;\n');
-      fs.writeFileSync(path.join(repo.work, 'test', 'app.test.ts'), 'test a\n');
-      repo.git('add', '.'); repo.git('commit', '-qm', 'seed'); repo.git('push', '-q', 'origin', 'main');
-      repo.git('checkout', '-qb', 'feat');
-      fs.writeFileSync(path.join(repo.work, 'src', 'app.ts'), 'export const a = 2;\n');
-      repo.git('commit', '-qam', 'feat: a=2');
-      const reviewed = repo.git('rev-parse', 'HEAD');
-      fs.writeFileSync(path.join(repo.work, 'test', 'app.test.ts'), 'test a=2\n');
-      repo.git('commit', '-qam', 'test: fix expectation');
-      const head = repo.git('rev-parse', 'HEAD');
-      const body = path.join(repo.root, 'body.md');
-      fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 5, head: reviewed, base: 'main', reviews: [LISTED_REVIEW], ...(calls === undefined ? {} : { calls }) } as any));
-      const carried = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body], { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' });
-      expect(carried.status, carried.out + carried.err).toBe(0);
-      const after = extractReceipt(fs.readFileSync(body, 'utf8'));
-      expect(after.errors).toEqual([]);
-      expect(after.receipt!.head).toBe(head);
-      expect(after.receipt!.calls).toBe(calls);
-      expect(carried.err.includes(`calls=${calls}`)).toBe(calls !== undefined);
-    }
-  }, 60_000);
 });

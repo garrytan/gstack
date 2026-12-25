@@ -71,7 +71,6 @@
       "test/skill-e2e-ship-docsync.test.ts#ship-docsync-timeout-unsettled": 63645,
       "test/skill-e2e-ship-hook-consent.test.ts": 49572,
       "test/skill-e2e-ship-hook-refresh.test.ts": 40853,
-      "test/skill-e2e-ship-skip.test.ts": 81807,
       "test/skill-e2e-skillify.test.ts": 177262,
       "test/skill-e2e-test-value.test.ts": 216843,
       "test/skill-e2e-third-party-actions.test.ts": 71961,

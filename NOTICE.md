@@ -113,7 +113,7 @@ scoring rules in `docs/designs/SKILL_EVAL_CONTRACT.md` follow skill-diet's `scri
 https://github.com/t3dotgg/tstack (`skills/sol-loop`, at 7de017b3). Ideas, not text: the
 three-word severity glossary (blocker, should, nit) and the two stop rules (a review that
 grew the diff cuts first; the end of the budget is not approval) in
-`ship/sections/review-army.md.tmpl` and `docs/review-policy.md`
+`docs/review-policy.md`
 are written in gstack's words and mapped onto gstack's blocking floor. No sentence is copied,
 so no license text is carried; this entry is a courtesy.
 Also ideas, not text (`skills/modernize`, `skills/leaving-pr-comments`, `skills/full-send`,

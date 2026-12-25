@@ -54,14 +54,13 @@ note), is a keep-alive, and a gap over 300 s between calls outlives the prompt c
 
 A Capy /gstack-ship helper cannot read its own transcript, so it counts from the call log instead:
 `gstack-ship-budget calls --run <id>|--record <path> [--log <file>] [--since <iso>] [--until <iso>]`. On Capy (`GSTACK_CAPY=1`, set by the
-launch file) every gstack-ship-* bin and `gstack-review-dispatch` append one row to `<state root>/ship-calls.jsonl` when they exit (a bin another
+launch file) every gstack-ship-* bin appends one row to `<state root>/ship-calls.jsonl` when they exit (a bin another
 one spawned writes none), so counting adds no call. The window is the run's start to its close, and the
 line is `CALLS: source=log calls= phase= pass= section= other= keepalive_est= total_est= pass_overhead_s=
 gaps_over_300s= max_gap_s= first= last=`, or `CALLS: unavailable source=log reason=no rows in the run window log=<file>`
 when the window holds no row (the rotated `ship-calls.jsonl.1` is read too). Rows that run back to back are one call, and
-a row longer than a program (a background lane or `finish`) ends where it starts; a pass loader
-(`gstack-review-dispatch program`) opens a call that lasts its 200 s poll; a program's closing `note`
-joins it. A call with the loader is a pass poll, one with a note a phase program, one with only
+a row longer than a program (a background lane or `finish`) ends where it starts; a program's closing `note`
+joins it. A call with a note is a phase program, one with only
 `gstack-ship-parts` a section read. Calls that run no gstack command (a `wait`, an edit) leave no row,
 so `keepalive_est` fills the time between calls, outside a pass, at one keep-alive per 200 s plus the
 median pass overhead: how far past 200 s a pass rerun starts, measured from 200 s poll reruns only (a pass call
@@ -156,19 +155,14 @@ shells. Use an already isolated host covering all required processes or stop.
 Do not alter logging, nesting markers, policy or coverage to make a run fit.
 
 On Capy one call runs a whole phase: `gstack-ship-phase program` prints the checked-in program
-`lib/capy-ship-phase.js`, loaded like the review pass program. It reads this jam's counter into
-`$GSTACK_SHIP_READING` and `$GSTACK_SHIP_CREDITS` for the commands, runs `gstack-ship-phase run`, then either the
-review pass program (`input.pass`) or the closing `note` with a fresh reading, then the next phase's section parts.
+`lib/capy-ship-phase.js`. It reads this jam's counter into
+`$GSTACK_SHIP_READING` and `$GSTACK_SHIP_CREDITS` for the commands, runs `gstack-ship-phase run`, then the closing
+`note` with a fresh reading, then the next phase's section parts.
 
 **Waits priced by length.** A warm keep-alive at a conductor's average 231k-token context costs about $0.05 and a
 cold re-cache about $1.16, so they break even at about 80 minutes of waiting (estimated). Keep the 200 s keep-alive
 for expected waits under about 80 minutes; end the turn on one wait for longer ones (full CI, a long preflight);
 never poll every 10 to 15 minutes, which pays a full re-cache each time.
-
-**calls= in the receipt.** `gstack-ship-receipt write --budget-record <rec>` (or `--calls <n>`) puts the run's
-calls, start to write, in the receipt; `SHIP_RECEIPT:` prints `calls=<n>`. The count is the call log's
-(`total_est` over the run): calls that ran a gstack command plus the keep-alive estimate, so quick calls that run
-no gstack command are not in it. Receipts written before it have no `calls` and still validate, print and carry.
 
 ## Quickstart
 
@@ -246,9 +240,7 @@ reservation ([BUDGET_CHECK_SKIPPED](../crew/docs/troubleshooting.md#budget-check
 
 ```bash
 gstack-ship-budget check --run <id> --step 9 --next dispatch:red-team --reading <n>
-gstack-review-dispatch pass --base <base> --out "$PASS_DIR" --pass <id>  # release reservation if pass refuses
 REVIEW_START=$(gstack-review-log --start review --reservation <id>)
-gstack-review-dispatch mark --manifest "$PASS_DIR/pass-manifest.json" --log-start pass:review --token "$REVIEW_START"
 ```
 
 Name one role per `DISPATCH:` line: drift and the
@@ -256,12 +248,9 @@ measured means are per reader. A reader's prior is the calibrated per-dispatch c
 the larger of the prior and the run's clean per-reader mean, and the price never drops below the
 role's own measured mean. When the whole batch does not fit, `check` admits the largest prefix that does and
 prints `ADMIT: k of n (remaining=<roles>)`: dispatch those k, then re-check the remaining roles
-once they settle. A reader that `gstack-review-dispatch pass` slices into k slice readers
-([review-policy.md](review-policy.md#review-ceiling)) is listed as `<role>*<k>` (k from 1 to 8,
-for example `dispatch:red-team*3`): each slice is priced and reserved as one
-reader, and `ADMIT` never splits a slice set. Only a batch whose first reader does not fit stops, and `close` flags remaining
+once they settle. Only a batch whose first reader does not fit stops, and `close` flags remaining
 roles no later check requested (`DROPPED:`, status=incomplete until the owner accepts).
-Roles are review-depth's: `red-team` and `outside-voice` (records from older runs also name
+Roles are `red-team` and `outside-voice` (records from older runs also name
 `specialist`, `adversarial-native` and `fix-check`), plus `docs`, the Step 14.5 documentation audit, which takes no review-log start and
 settles in its program like the others. `--finish <token>` is the pass's completion receipt: it settles that reservation and
 every other dispatch reservation started in the same step, so reviewers admitted one at a time
@@ -286,12 +275,11 @@ unit in `lib/ship-budget-calibration.json` (150k on Capy, where a fresh thread's
 150–230k; 40k on Claude Code; 0 for the estimate meter, whose charge is always unknown), or
 `start --call-floor <n>`, which the ledger records and every child inherits. At start, 100k or
 more above the floor delegates the whole /gstack-ship. Before Step 9 and before Step 12, 150k or more
-above the floor (or an unknown charge) delegates the next segment (9 to 11.5, 12 to 22). The BUDGET
+above the floor (or an unknown charge) delegates the next segment (9 to 10, 12 to 22). The BUDGET
 line prints `call`, `call_floor` and `above_floor`, so each verdict can be checked:
 
 1. `gstack-ship-budget handoff --run <id> --from 12 --to 22 --base origin/<base> --reading <n>` writes a
-   brief (mode 0600, under the run directory) with the pins (HEAD, merge base, working tree,
-   reviewed tree), the record with its six headings and start tokens, the decisions in scope
+   brief (mode 0600, under the run directory) with the pins (HEAD, merge base, working tree), the record with its six headings and start tokens, the decisions in scope
    with the owner's words, the decision trail, the budget and the return contract. Its `READ:`
    lines are the child's whole reading list as line ranges: ship/SKILL.md's contract, the
    segment's own steps, the self-check and Important Rules (never the preamble or section
@@ -338,8 +326,8 @@ line prints `call`, `call_floor` and `above_floor`, so each verdict can be check
 `--delegate never` turns delegate into stop for a parent on a host without children; a child
 continues with a `CONTEXT_HIGH:` note instead.
 
-**Small runs keep their segment.** `check --runtime-lines <n>` (runtime_lines from
-`gstack-review-plan --json`, which `gstack-ship-preflight` prints) continues at the Step 9 and
+**Small runs keep their segment.** `check --runtime-lines <n>` (the diff's changed lines of code, without tests and
+docs) continues at the Step 9 and
 Step 12 boundaries, with a `SMALL_RUN:` line, when the diff is light (at most 50 runtime lines)
 and the segment's calibrated calls at this run's per-call charge cost at most 12M. A child costs
 a fixed 2–4.5M (gstack-evals #34: boot, install check, verify-handoff, section reads,

@@ -177,12 +177,12 @@ describe('the no-stop defaults in the /ship and /autoplan sources', () => {
     expect(help).toMatch(new RegExp('^      ' + cls + ' +\\S', 'm'));
     expect(read('docs/review-policy.md')).toContain('| `' + cls + '` |');
   });
-  test('test-timeout-fix documents interactive-only kept with reason vs unattended/derived open requiring gstack-approvals gate', () => {
+  test('test-timeout-fix documents interactive-only kept with reason vs unattended open until gstack-land-check closes it', () => {
     expect(help).toContain('interactive');
-    expect(help).toContain('gstack-approvals gate');
+    expect(help).toContain('gstack-land-check close');
     const policy = read('docs/review-policy.md');
     expect(policy).toContain('actor: "interactive"');
-    expect(policy).toContain('gstack-approvals gate');
+    expect(policy).toContain('gstack-land-check close');
   });
   test('neither the bin help nor the policy offers stamp-only-carry any more', () => {
     expect(help).not.toContain('stamp-only-carry');

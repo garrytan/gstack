@@ -113,7 +113,7 @@ describe('generator artifact and dry-run contract', () => {
   });
 
   for (const relativePath of [
-    'ship/SKILL.md', 'ship/sections/adversarial.md',
+    'ship/SKILL.md', 'ship/sections/tests.md',
     '.agents/skills/gstack-ship/agents/openai.yaml',
     'openclaw/gstack-lite-CLAUDE.md', 'openclaw/gstack-full-CLAUDE.md', 'openclaw/gstack-plan-CLAUDE.md',
     'gstack/llms.txt', 'agents-digest/gstack-AGENTS.md',

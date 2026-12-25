@@ -34,7 +34,6 @@ import { exceptionConsumerProblem, flakyExceptionLines } from './pregate/flaky-e
 import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
 import { findEvalsDispatchSuites, partitionAdvisoryChecks, type AdvisoryCheck } from './ci-advisory';
 import { openQuestions } from './land-check';
-import { shareHoldsWithPr } from './owner-hold';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
 import { finishPlanLine, readyPlan } from './plan-record';
 import {
@@ -326,7 +325,6 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     return fail({ code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue ready from an experimental lab session (would write shared remote READY receipts); roll back to stable gstack first' }, [], 'none');
   }
   const run = PREGATE_OUT_REL;
-  for (const line of shareHoldsWithPr(ctx.repoRoot, o.pr)) process.stderr.write(`gstack-ship-queue ready: ${line}\n`);
   const unfetched = refreshBase(ctx);
   if (unfetched) return fail(unfetched, [], run);
   const policy = loadBasePolicy(ctx);

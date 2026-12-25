@@ -102,11 +102,6 @@ export const RESULT_CODES = {
     summary: 'a required phase or one of its voices has no terminal outcome or no bound output file',
     fix: 'finish the phase; a missing voice is missing coverage, never N/A by default',
   },
-  REVIEW_STATUS_MISMATCH: {
-    anchor: 'review-status-mismatch', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the review-log row claims a status or count that its findings file contradicts',
-    fix: 'log through `--findings <file>` and let the row be derived; fix the findings file, not the claim',
-  },
   GATE_REV_STALE: {
     anchor: 'gate-rev-stale', doc: 'crew/docs/troubleshooting.md',
     summary: 'the reply answers an older revision of the gate list',
@@ -168,7 +163,7 @@ export const RESULT_CODES = {
     summary: 'setup tried to move an install made before v1.91.231.0 to production-only dependencies, the production install failed, and setup put the full install back',
     fix: 'read the cause on the warning line (offline, proxy, disk full), fix it, then re-run ./setup; the full install keeps working meanwhile',
   },
-  // C-stamp (plan C1, C2, C3, C5, C7): ship policy, restamp, tree receipt, ship receipt.
+  // C-stamp (plan C1, C2, C3, C5, C7): ship policy, restamp, tree receipt.
   POLICY_SOURCE_UNAVAILABLE: {
     anchor: 'policy-source-unavailable', doc: 'crew/docs/troubleshooting.md',
     summary: 'policy source unavailable: origin/<base> is not a resolvable commit, or a pin file committed on it cannot be read, so the reviewed .gstack/ship-policy.json cannot be read',
@@ -268,16 +263,6 @@ export const RESULT_CODES = {
     anchor: 'history-policy-violation', doc: 'crew/docs/troubleshooting.md',
     summary: 'the policy says history: merge-only and the plan squashes, rebases or rewrites the branch',
     fix: 'merge the base branch instead (git merge origin/<base>) and keep every commit',
-  },
-  RECEIPT_MISSING: {
-    anchor: 'receipt-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'no ```gstack-ship-receipt``` block was found in the PR body',
-    fix: 'write it with `gstack-ship-receipt write ... --pr <n>` (/ship Step 18) before reading it',
-  },
-  RECEIPT_INVALID: {
-    anchor: 'receipt-invalid', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the ship receipt block does not validate against the ship-receipt schema',
-    fix: 'regenerate it with `gstack-ship-receipt write`; never hand-edit the block',
   },
   // B-runner (gstack-autoplan, gstack-outside-voice, lib/spend-ledger.ts).
   EXECUTION_UNKNOWN: {
@@ -421,11 +406,6 @@ export const RESULT_CODES = {
     anchor: 'issue-lookup-failed', doc: 'crew/docs/troubleshooting.md',
     summary: 'gstack-issue-links could not read the repository, this PR\'s author, the open PRs closing a fixed issue, or the flake issues naming a CI run, so Related or Flake lines may be missing or list the owner\'s own PRs',
     fix: 'check `gh auth status` and the repository (`--repo <owner/repo>`), pass `--author <login>` when gh runs as an app, then rerun gstack-issue-links; report the gap in the handoff if it still fails',
-  },
-  ISSUE_LINKS_MISSING: {
-    anchor: 'issue-links-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the PR body lacks a line gstack-issue-links wrote to issues.json, so the body and the ship receipt would disagree about what the PR closes or relates to',
-    fix: 'paste every line gstack-issue-links printed under `## Issues` in the body, then rerun gstack-ship-receipt write; nothing was written',
   },
   // PR E (multi-agent wave): gstack-eval-plan, gstack-lane-check, gstack-evidence verify,
   // gstack-owner-brief, gstack-contributor-mode, gstack-banned-terms.

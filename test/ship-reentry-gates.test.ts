@@ -9,16 +9,6 @@ const read = (file: string) => readFileSync(new URL(`../${file}`, import.meta.ur
 const compact = (text: string) => text.replace(/\s+/g, ' ');
 const ctx = { host: 'claude' as const, skillName: 'ship', tmplPath: '', paths: HOST_PATHS.claude };
 
-test('ship stop lines block advancement while retaining the stated repair route', () => {
-  const entry = compact(read('ship/SKILL.md.tmpl'));
-  expectMentions(entry, [['stop', 'repair/resume', 'advancement']], 'entry');
-  expectMentions(entry, [['before', 'askuserquestion', 'continuing']], 'entry');
-  expectMentions(entry, [['never', 'authorization', 'decisions']], 'entry');
-  const review = compact(read('ship/sections/review-army.md.tmpl'));
-  expect(review).toMatch(/\*\*Dispatched reviewer output missing:\*\* stop\b/i);
-  expect(review).toMatch(/\*\*Stop reached \(`NEXT: stop`\):\*\* stop\b/i);
-});
-
 test('a new ship bootstrap choice overrides only the saved decline, not framework selection', () => {
   const ship = generateTestBootstrap(ctx);
   const decline = ship.slice(ship.indexOf('**If BOOTSTRAP_DECLINED**'), ship.indexOf('**If NO ecosystem marker matched:**'));
@@ -49,10 +39,9 @@ test('docs reentry distinguishes the initial audit from same-invocation accepted
   expectMentions(docs, [['cannot', 'redaction/security', 'unauthorized']], 'docs');
 });
 
-test('late behavioral repairs rebuild before the docs decision and commit only remaining changes', () => {
+test('late repairs commit only remaining changes', () => {
   const entry = compact(read('ship/sections/preflight.md.tmpl') + ' ' + read('ship/sections/verify-and-push.md.tmpl'));
   expectMentions(entry, [['does not', 'ending', 'range']], 'entry');
-  expectMentions(entry, [['before', 'rebuild', 'compare']], 'entry');
   const commit = entry.slice(entry.indexOf('### 5. Report, then push'), entry.indexOf('## Step 17:'));
   expectMentions(commit, [['never', 'create', 'commit']], 'commit');
   expect(commit).toMatch(/preserve unrelated user files/i);

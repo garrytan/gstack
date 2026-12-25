@@ -1,8 +1,8 @@
 /**
  * ship-run-record — the /ship run record (GST-3260, docs/ship-policy.md#what-ends-a-run). One JSON file in the checkout's git dir
  * (git rev-parse --git-path gstack-ship-run, one per worktree) replaces the bare run marker. Preflight opens it, every /ship command
- * that names its run beats it, gstack-ship-receipt stop marks it stopped and claim records the grant it spends, finish removes it,
- * gstack-skill-end marks it finished, the run's own budget close marks an open run finished (close, GST-4109: lib/ship-run-live.ts
+ * that names its run beats it, finish removes it, gstack-skill-end marks it finished (an older gstack also wrote `stopped` ones),
+ * the run's own budget close marks an open run finished (close, GST-4109: lib/ship-run-live.ts
  * endClosedRun), and gstack-ship-run abandon ends a run that stopped working. Liveness never rests on a timer:
  * a run stays open until one of those commands ends it. A bare-text marker from an older gstack reads as `legacy` and a file that is
  * neither as `unreadable`; every guard treats both as open (fails closed). Each change runs under the gate lock as a compare-and-swap on
@@ -40,7 +40,7 @@ export type RunRead =
   | { kind: 'record'; file: string; record: RunRecord }
   | { kind: 'legacy'; file: string; run: string }
   | { kind: 'unreadable'; file: string; why: string; sha256?: string };
-export type RunCommand = 'preflight' | 'beat' | 'stop' | 'claim' | 'skill-end' | 'close' | 'finish' | 'abandon';
+export type RunCommand = 'preflight' | 'beat' | 'skill-end' | 'close' | 'finish' | 'abandon';
 type From = RunState | 'none' | 'legacy' | 'unreadable';
 
 export const RUN_ID = /^[A-Za-z0-9][\w.:-]{0,127}$/;
@@ -103,8 +103,6 @@ const SHA = /^[0-9a-f]{40,64}$/;
 export const RUN_TRANSITIONS: Readonly<Record<RunCommand, { from: readonly From[]; to: RunState | 'kept' | 'removed' }>> = {
   preflight: { from: ['none', 'stopped', 'finished', 'abandoned'], to: 'open' },
   beat: { from: ['open', 'stopped', 'legacy'], to: 'kept' },
-  stop: { from: ['open', 'stopped', 'legacy'], to: 'stopped' },
-  claim: { from: ['open', 'stopped', 'legacy'], to: 'open' },
   'skill-end': { from: ['open', 'stopped', 'legacy'], to: 'finished' },
   close: { from: ['open'], to: 'finished' },
   finish: { from: ['open', 'stopped', 'legacy'], to: 'removed' },
@@ -238,16 +236,12 @@ export function beatFromReview(cwd: string, env: NodeJS.ProcessEnv = process.env
   } catch { /* a beat is advisory */ }
 }
 
-/**
- * Finish's end of the run (amendment F): remove the record only when the PR body names its run (a stub, stop, grant or receipt entry),
- * or when there is no PR body to read (`named` null), so a late finish never removes another run's record. An unreadable record stays.
- */
-export function finishRun(cwd: string, named: readonly string[] | null, env: NodeJS.ProcessEnv = process.env): { removed: boolean; line?: string } {
+/** Finish's end of the run (amendment F): remove this worktree's open record. An unreadable record stays. */
+export function finishRun(cwd: string, env: NodeJS.ProcessEnv = process.env): { removed: boolean; line?: string } {
   const read = readRunRecord(cwd, undefined, env);
   const owner = recordRun(read);
   if (read.kind === 'unreadable') return { removed: false, line: `RUN_RECORD: kept (${read.file} ${read.why}; gstack-ship-run status prints the abandon command)` };
   if (!owner || (read.kind === 'record' && !openRun(read))) return { removed: false };
-  if (named && !named.includes(owner)) return { removed: false, line: `RUN_RECORD: kept (the PR body names no entry of run ${owner}, so this finish is not its run's; gstack-ship-run status)` };
   const done = changeRunRecord(cwd, 'finish', owner, {}, { env });
   return done.ok ? { removed: true } : { removed: false, line: `RUN_RECORD: kept (${done.why})` };
 }

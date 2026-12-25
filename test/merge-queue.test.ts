@@ -5,16 +5,17 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync as rawSpawnSync } from 'node:child_process';
 import { DEFAULT_POLICY } from '../lib/ship-policy';
-import { orderReceipt, renderReceiptBlock } from '../lib/ship-receipt';
+import { renderReceiptBlock } from '../lib/ship-receipt';
 import { parse } from '../lib/merge-queue/cli';
 import { evaluateCheckSuites, latestChecks, supersededDroppedChecks } from '../lib/merge-queue/check-suites';
 import { drainPreview, evaluateChecks, inventory, order, prefixes, requirements, resolveAuthority, route, type Row } from '../lib/merge-queue/inventory';
 import { noteBlobSha, readyHandoffEventsAsync, repoKeysFor, resolveNotesSource } from '../lib/merge-queue/notes';
 import { Failure, GitHub, gitRaw, mapConcurrent, runConcurrentPair, slug, type Check, type Pull, type Target } from '../lib/merge-queue/provider';
-import { verifyUnfetchedReceiptDepth } from '../lib/merge-queue/provider-helpers';
 import { bounds, evidence, handoff, retro, type Evidence } from '../lib/merge-queue/retro';
 import { noteName, NOTES_REF, NOTES_REMOTE_REF, type TrainRecord } from '../crew/lib/ship-queue-train-record';
 import { gitEnv } from './helpers/git-env';
+
+const orderReceipt = <T,>(receipt: T): T => receipt;
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -482,12 +483,6 @@ test('slug() accepts GitHub hosts and proxy forms and rejects non-GitHub remotes
   expect(slug('ssh://git@ssh.github.com:443/garrytan/gstack.git')).toBe('garrytan/gstack');
   for (const bad of ['http://github.com/a/b', 'https://gitlab.com/a/b', 'https://github.com/../b', '', null])
     expect(() => slug(bad)).toThrow(Failure);
-});
-
-test('requirements() does not treat review.platform on as mandatory GitHub approval freshness', () => {
-  const t = { ...target, policy: { ...DEFAULT_POLICY, review: { ...DEFAULT_POLICY.review, platform: 'on' } } } as Target;
-  expect(requirements(t).fresh).toBe(false);
-  expect(requirements(t).established).toBe(true);
 });
 
 test('declared landers never fall through; enqueue points to head-pinned gh pr merge; train admission requires exact slot', () => {
@@ -2124,99 +2119,6 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
     expect((authErr as Failure).code).toBe('MQ_GH_AUTH');
   });
 
-  test('Pass-2 #4: retro --handoff notes fetches PR bodies (includeBody=true) and recovers carry.from READY notes on >400-note repos', async () => {
-    const repo = 'example/app';
-    const keys = repoKeysFor(repo);
-    const primaryKey = keys[0]!;
-    const notesOid = '1'.repeat(40);
-    const carryFrom = '2'.repeat(40);
-    const finalHead = '3'.repeat(40);
-    const readyTarget = noteBlobSha('gstack-trains:ready:' + primaryKey + ':42:' + carryFrom);
-    const readyBlob = '4'.repeat(40);
-    const bodyWithCarry = renderReceiptBlock(orderReceipt({
-      schema_version: 1, pr: 42, head: finalHead, base: 'main',
-      carry: {
-        from: carryFrom, product_patch_id: '5'.repeat(40), reason: 'base-only',
-        range_diff: 'clean', merge_commits: 1, changed_paths: [], covers: [], reruns: [],
-      },
-    }));
-
-    let listQuery = '';
-    const mockGh = (args: string[]) => {
-      const joined = args.join(' ');
-      if (joined.includes('pullRequests(')) {
-        listQuery = joined;
-        const includesBody = /\bbody\b/.test(joined);
-        return {
-          status: 0,
-          stdout: JSON.stringify({
-            data: {
-              repository: {
-                pullRequests: {
-                  totalCount: 1,
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                  nodes: [{
-                    id: 'p42', number: 42, headRefOid: finalHead, headRefName: 'feat',
-                    headRepository: { nameWithOwner: repo }, baseRefName: 'main', state: 'MERGED',
-                    url: 'https://github.com/' + repo + '/pull/42',
-                    createdAt: '2025-04-01T00:00:00Z', updatedAt: '2025-04-02T00:00:00Z',
-                    mergedAt: '2025-04-02T00:00:00Z', mergeCommit: { oid: A },
-                    author: { login: 'dev' },
-                    ...(includesBody ? { body: bodyWithCarry } : {}),
-                    timelineItems: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
-                  }],
-                },
-              },
-            },
-          }),
-          stderr: '',
-        };
-      }
-      if (joined.includes('ref(qualifiedName:$ref)')) {
-        return { status: 0, stdout: JSON.stringify({ data: { repository: { ref: { name: 'refs/notes/gstack-trains', target: { oid: notesOid } } } } }), stderr: '' };
-      }
-      if (joined.includes('repos/' + repo + '/git/trees/' + notesOid + '?recursive=1')) {
-        const tree = [
-          { path: readyTarget.slice(0, 2) + '/' + readyTarget.slice(2), sha: readyBlob, type: 'blob' },
-          ...Array.from({ length: 404 }, (_, i) => {
-            const h = String(i + 1000).padStart(40, '0');
-            return { path: h.slice(0, 2) + '/' + h.slice(2), sha: String(i + 5000).padStart(40, '0'), type: 'blob' };
-          }),
-        ];
-        return { status: 0, stdout: JSON.stringify({ truncated: false, tree }), stderr: '' };
-      }
-      if (joined.includes('object(oid:')) {
-        const repoObj: Record<string, unknown> = {};
-        for (const a of args) {
-          const m = /^(o\d+)=([a-f0-9]{40})$/.exec(a);
-          if (!m) continue;
-          const idx = m[1]!.slice(1);
-          if (m[2] === readyBlob) {
-            repoObj['b' + idx] = {
-              text: JSON.stringify({ schema: 1, kind: 'ready', repo_key: primaryKey, pr: '42', head: carryFrom, base_sha: A, ready_at: '2025-04-01T23:00:00Z' }),
-              isTruncated: false,
-            };
-          }
-        }
-        return { status: 0, stdout: JSON.stringify({ data: { repository: repoObj } }), stderr: '' };
-      }
-      return { status: 1, stdout: '', stderr: 'HTTP 404' };
-    };
-
-    const api = new GitHub(repo, mockGh);
-    const out: Pull[] = [];
-    (api.list as any)('main', true, out, false, undefined, true, true);
-    expect(listQuery).toMatch(/\bbody\b/);
-    expect(out[0]?.body).toContain('gstack-ship-receipt');
-
-    const reader = resolveNotesSource(api, false, true);
-    const evs = await readyHandoffEventsAsync(reader, keys, { repo, base: 'main' }, out, Date.parse('2025-04-03T00:00:00Z'));
-    expect(reader.notesScope).toBe('candidate-heads');
-    expect(evs).toHaveLength(1);
-    expect(evs[0]!.sha).toBe(carryFrom);
-    expect(evs[0]!.at).toBe('2025-04-01T23:00:00Z');
-  });
-
   test('Pass-2 #5: checksBatch and checksBatchAsync with allowMissing:true populate [] on null commit so retro never falls through to api.checks', async () => {
     const p1 = mkPull(11, { headRefOid: A });
     const api = new GitHub('example/app', () => ({
@@ -2596,75 +2498,6 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
     } catch (e) { rlErr = e; }
     expect(rlErr).toBeInstanceOf(Failure);
     expect((rlErr as Failure).code).toBe('MQ_RATE_LIMIT');
-  });
-
-  test('Pass-2 review fixes: verifyUnfetchedReceiptDepth enforces risk:auth/money/secret, declared vs detected risk, gate_scan.tagged>0 vs class:gate, classifier errors, depthFor parity, and platformFits', () => {
-    const baseRd = (over: Record<string, unknown> = {}) => ({
-      depth: 'full', class: 'code', runtime_lines: 10, rules: 'r', base: A, registry: A,
-      gate_scan: { tagged: 0, head: B }, reasons: ['runtime=10'], risk: [], mode: 'lean', ...over,
-    });
-    const mkReceipt = (over: Record<string, unknown> = {}) => orderReceipt({
-      schema_version: 1, pr: 1, head: B, base: 'main', gstack_version: '1.112.0.0',
-      review_depth: baseRd(), ...over,
-    } as any);
-
-    // 1. risk:auth (both via rd.risk and reasons without trailing space) needs no targeted record
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ reasons: ['risk:auth', 'runtime=10'], risk: ['auth'] }),
-    }), B, DEFAULT_POLICY)).toEqual([]);
-
-    // 2. --declare-risk sets risk:['auth'], declared:['auth'], detected:[] needs none either
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ reasons: ['risk:auth', 'runtime=10'], risk: ['auth'], declared: ['auth'], detected: [] }),
-    }), B, DEFAULT_POLICY)).toEqual([]);
-
-    // 3. class:'gate' with gate_scan.tagged === 0 needs none
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ class: 'gate', gate_scan: { tagged: 0, head: B }, reasons: ['gate-class', 'runtime=10'] }),
-    }), B, DEFAULT_POLICY)).toEqual([]);
-
-    // 4. class:'gate' with gate_scan.tagged === 1 needs none, and a class below gate still blocks
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ class: 'gate', gate_scan: { tagged: 1, head: B }, reasons: ['gate-class', 'runtime=10'] }),
-    }), B, DEFAULT_POLICY)).toEqual([]);
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ class: 'code', depth: 'light', gate_scan: { tagged: 1, head: B }, reasons: ['runtime=10'] }),
-    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
-
-    // 5. Classifier error in rd.reasons (error:scope_error) still needs full depth, with or without an older targeted record
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ reasons: ['error:scope_error', 'runtime=10'] }),
-      review_targeted: { status: 'done', classes: ['gate'] },
-    }), B, DEFAULT_POLICY)).toEqual([]);
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ depth: 'light', reasons: ['error:scope_error', 'runtime=10'] }),
-      review_targeted: { status: 'done', classes: ['money', 'gate', 'auth', 'secret'] },
-    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ reasons: ['error:scope_error', 'runtime=10'] }),
-      review_targeted: { status: 'done', classes: ['money', 'gate', 'auth', 'secret'] },
-    }), B, DEFAULT_POLICY)).toEqual([]);
-
-    // 6. depthFor parity: light/standard depth rejected whenever class==='gate', risk non-empty, gate_scan.tagged>0, or error:*
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ depth: 'light', class: 'gate', reasons: ['gate-class', 'runtime=10'] }),
-    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ depth: 'standard', risk: ['auth'], reasons: ['risk:auth', 'runtime=10'] }),
-      review_targeted: { status: 'done', classes: ['auth'] },
-    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ depth: 'light', reasons: ['error:binary_code_path', 'runtime=10'] }),
-    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
-
-    // 7. platform depth requires review.platform==='on', docs/tests class, runtime_lines===0, no risk/gate/errors, and matching platform_review
-    const platformOn = { ...DEFAULT_POLICY, review: { ...DEFAULT_POLICY.review, platform: 'on' as const } };
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ depth: 'platform', class: 'code', runtime_lines: 5, platform_review: { id: 'r1', head: B } }),
-    }), B, platformOn).some(p => p.includes('platform review depth is invalid'))).toBe(true);
-    expect(verifyUnfetchedReceiptDepth(mkReceipt({
-      review_depth: baseRd({ depth: 'platform', class: 'docs', runtime_lines: 0, reasons: ['runtime=0'], platform_review: { id: 'r1', head: B } }),
-    }), B, platformOn)).toEqual([]);
   });
 
   test('Pass-3 blockers: same-checkSuite.id concurrent workflow jobs never collapse or reconcile as superseded, and evaluateCheckSuites fails closed on unlinked/mixed/partial/invalid-attempt suites', () => {

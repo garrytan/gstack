@@ -102,7 +102,7 @@ export function callsSince(env: NodeJS.ProcessEnv, since: string, until?: string
   return c.calls + c.keepaliveEst;
 }
 
-/** A run's calls from its budget record, start to now (gstack-ship-receipt write --budget-record); null when the log holds none. */
+/** A run's calls from its budget record, start to now; null when the log holds none. */
 export function runCalls(record: string, env: NodeJS.ProcessEnv): number | null {
   return callsSince(env, readLedger(ledgerFileFor({ record }, env)).created_at, undefined, true);
 }

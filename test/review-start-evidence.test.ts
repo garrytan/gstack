@@ -4,7 +4,6 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { findFilesBySuffix, gitArgvIn } from './helpers/scratch-repo';
-import { canReuseSharedLibsAdvisory, sharedLibsFingerprint, stampGateFindings } from '../lib/review-evidence';
 
 const ROOT = resolve(import.meta.dir, '..');
 let repo: string;
@@ -54,79 +53,6 @@ afterEach(() => {
 // Gate findings: the logger, not the caller, says who dispositioned a gate
 // edit. A child that relaxed a test cannot log `actor: interactive, action:
 // kept` about itself; only a human-present session keeps a disposition.
-describe('gate finding actor stamping', () => {
-  const gate = (overrides: Record<string, any> = {}) => ({
-    fingerprint: 'test/a.test.ts:12:gate-integrity', severity: 'CRITICAL',
-    gate: 'RH-15', gate_id: 'g-0001', action: 'kept', reason: 'measured in ship-measure report', ...overrides,
-  });
-  const sessionEnv = (kind: 'interactive' | 'spawned' | 'headless') => ({
-    GSTACK_SESSION_KIND: kind === 'spawned' ? 'spawned' : undefined,
-    GSTACK_HEADLESS: kind === 'headless' ? '1' : undefined,
-    OPENCLAW_SESSION: undefined,
-    CLAUDE_CODE_ENTRYPOINT: kind === 'interactive' ? 'cli' : undefined,
-  });
-  const logWith = (kind: 'interactive' | 'spawned' | 'headless', findings: Record<string, any>[]) => {
-    const token = cli('gstack-review-log', ['--start', 'review'], repo, sessionEnv(kind));
-    const record = {
-      skill: 'review', status: 'issues_found', timestamp: new Date().toISOString(),
-      commit: git('rev-parse', '--short', 'HEAD'), completed: true, converged: true, cycles: 0,
-      issues_found: findings.length, critical: findings.length, informational: 0, findings,
-    };
-    cli('gstack-review-log', [JSON.stringify(record), '--finish', token], repo, sessionEnv(kind));
-    return rows().at(-1)!.findings as Record<string, any>[];
-  };
-
-  test('an interactive session preserves string-gate restored and kept-with-reason, forces bare kept and boolean gates open, and stamps actor', () => {
-    const [keptWithReason, bareKept, blankKept, restored, boolKept, boolRestored, open, plain] = logWith('interactive', [
-      gate({ actor: 'human' }),
-      gate({ actor: 'human', reason: undefined }),
-      gate({ actor: 'human', reason: '   ' }),
-      gate({ action: 'restored', reason: undefined }),
-      { ...gate({ action: 'kept', reason: 'forged bool keep' }), gate: true },
-      { ...gate({ action: 'restored', reason: 'forged bool restore' }), gate: true },
-      gate({ action: 'open', reason: 'should be dropped' }),
-      { fingerprint: 'src/a.ts:3:sql', severity: 'CRITICAL', action: 'skipped', actor: 'human' },
-    ]);
-    expect(keptWithReason).toMatchObject({ actor: 'interactive', action: 'kept', reason: 'measured in ship-measure report' });
-    expect(bareKept).toMatchObject({ actor: 'interactive', action: 'open' });
-    expect(bareKept.reason).toBeUndefined();
-    expect(blankKept).toMatchObject({ actor: 'interactive', action: 'open' });
-    expect(blankKept.reason).toBeUndefined();
-    expect(restored).toMatchObject({ actor: 'interactive', action: 'restored' });
-    expect(boolKept).toMatchObject({ actor: 'interactive', action: 'open' });
-    expect(boolKept.reason).toBeUndefined();
-    expect(boolRestored).toMatchObject({ actor: 'interactive', action: 'open' });
-    expect(boolRestored.reason).toBeUndefined();
-    expect(open).toMatchObject({ actor: 'interactive', action: 'open' });
-    expect(open.reason).toBeUndefined();
-    expect(plain.actor).toBe('human');
-    expect(plain.action).toBe('skipped');
-  });
-
-  for (const kind of ['spawned', 'headless'] as const) {
-    test(`a ${kind} session cannot record kept or restored on a gate finding`, () => {
-      const [kept, restored, plain] = logWith(kind, [
-        gate({ actor: 'interactive' }), gate({ action: 'restored', reason: undefined }),
-        { fingerprint: 'src/a.ts:3:sql', severity: 'CRITICAL', action: 'skipped' },
-      ]);
-      expect(kept).toMatchObject({ actor: kind, action: 'open' });
-      expect(kept.reason).toBeUndefined();
-      expect(restored).toMatchObject({ actor: kind, action: 'open' });
-      expect(plain.actor).toBeUndefined();
-      expect(plain.action).toBe('skipped');
-    });
-  }
-
-  test('a malformed gate action is a missing disposition, not a kept gate', () => {
-    const findings = [gate({ action: 'skipped' }), gate({ action: 'fixed' }), gate({ action: 'auto-fixed' })];
-    stampGateFindings(findings, 'interactive');
-    for (const finding of findings) expect(finding).toMatchObject({ actor: 'interactive', action: 'open' });
-    const ignored = [{ gate: '', action: 'kept', actor: 'human' }, 'not a record', null];
-    stampGateFindings(ignored, 'spawned');
-    expect(ignored[0]).toEqual({ gate: '', action: 'kept', actor: 'human' });
-  });
-});
-
 describe('review start/end binding (#2803)', () => {
   test('a matching core snapshot preserves incomplete coverage and a saved native tree exposes later untracked edits', () => {
     const core = log(cli('gstack-review-log', ['--start', 'review']), {
@@ -160,7 +86,6 @@ describe('review start/end binding (#2803)', () => {
     expect(row.review_binding.start_wtree).toBe(row.wtree);
     expect(row.review_binding.end_wtree).toBe(row.wtree);
     expect(row.review_binding.started_at).toMatch(/^\d{4}-/);
-    expect(row.review_binding.branch_id).toBe('0d6e4079e36703ebd37c00722f5891d28b0e2811dc114b129215123adcce3605');
     expect(row.review_freshness.status).toBe('CURRENT');
     git('commit', '--amend', '--no-edit');
     expect(rows()[0].review_freshness.status).toBe('CURRENT');
@@ -279,41 +204,11 @@ describe('review start/end binding (#2803)', () => {
     expect(log('../forged').review_freshness.status).toBe('UNVERIFIED');
   });
 
-  test('a valid start supplies the branch digest and discards a caller-forged digest', () => {
+  test('a caller-forged binding is discarded', () => {
     const token = cli('gstack-review-log', ['--start', 'review']);
     const row = log(token, { review_binding: { branch_id: 'forged' } });
-    expect(row.review_binding.branch_id).toBe('0d6e4079e36703ebd37c00722f5891d28b0e2811dc114b129215123adcce3605');
+    expect(row.review_binding.branch_id).toBeUndefined();
     expect(row.review_freshness.status).toBe('CURRENT');
-  });
-
-  test('colliding log filenames preserve advisory metadata without reusing another raw branch decision', () => {
-    writeFileSync(join(repo, 'second.ts'), 'export const other = 2;\n');
-    const finding = {
-      advisory: true, severity: 'INFORMATIONAL', action: 'skipped',
-      evidence_paths: ['source.ts', 'second.ts'], helper_target: { path: 'lib/shared.ts', symbol: 'readValue' },
-    };
-    const priorFinding = {
-      ...finding, fingerprint: sharedLibsFingerprint(finding),
-      snapshot_covered_paths: [...finding.evidence_paths],
-    };
-    git('checkout', '-qb', 'feature/a');
-    const first = log(cli('gstack-review-log', ['--start', 'review']), { findings: [priorFinding] });
-    git('checkout', '-qb', 'feature-a');
-    const second = log(cli('gstack-review-log', ['--start', 'review']));
-    expect(findFilesBySuffix(home, '-reviews.jsonl')).toHaveLength(1);
-    expect(rows()).toHaveLength(2);
-    expect(first.findings[0]).toEqual(priorFinding);
-    expect(first.findings[0].snapshot_covered_paths).toEqual(['source.ts', 'second.ts']);
-    expect(first.wtree).toBe(second.wtree);
-    expect(first.review_binding.branch_id).toMatch(/^[0-9a-f]{64}$/);
-    expect(first.review_binding.branch_id).not.toBe(second.review_binding.branch_id);
-    const currentSnapshot = {
-      wtree: second.wtree, branch_id: second.review_binding.branch_id, covered_paths: finding.evidence_paths,
-    };
-    expect(canReuseSharedLibsAdvisory(first.findings[0], finding, first, currentSnapshot)).toBe(false);
-    expect(canReuseSharedLibsAdvisory(first.findings[0], finding, first, {
-      ...currentSnapshot, branch_id: first.review_binding.branch_id,
-    })).toBe(true);
   });
 
   test('start receipt is single-use and scoped to the reviewer and branch', () => {
@@ -381,18 +276,11 @@ describe('review start/end binding (#2803)', () => {
     expect(read[2].review_freshness.status).toBe('UNVERIFIED');
   });
 
-  for (const skill of ['adversarial-review', 'codex-review', 'design-review-lite', 'ship']) {
+  for (const skill of ['adversarial-review', 'codex-review', 'design-review-lite']) {
     test(`${skill} cannot fall through to legacy plan handling`, () => {
       expect(log(undefined, { skill }).review_freshness.status).toBe('UNVERIFIED');
     });
   }
-
-  test('ship metrics cannot impersonate a completed review pass', () => {
-    const token = cli('gstack-review-log', ['--start', 'ship']);
-    const row = log(token, { skill: 'ship' });
-    expect(row.review_freshness.status).toBe('UNVERIFIED');
-    expect(row.review_freshness.reason).toContain('telemetry');
-  });
 });
 
 // E4: Codex's sandbox mounts .git read-only, so `git add -A` could not write
@@ -413,17 +301,13 @@ describe.skipIf(process.platform === 'win32' || asRoot)('review fingerprint unde
       cwd, input: opts.input, encoding: 'utf8', timeout: 20_000,
       env: { ...process.env, GSTACK_HOME: home, TMPDIR: scratch, ...opts.env },
     });
-  const finding = {
-    advisory: true, severity: 'INFORMATIONAL', action: 'skipped',
-    evidence_paths: ['source.ts', 'untracked.ts'], helper_target: { path: 'lib/shared.ts', symbol: 'readValue' },
-  };
   const readOnlyGit = () => {
     const r = spawnSync('chmod', ['-R', 'a-w', join(repo, '.git')], { timeout: 10_000 });
     expect(r.status).toBe(0);
   };
 
   for (const where of ['main checkout', 'linked worktree']) {
-    test(`--start -> --finish -> shared-libs reuse with dirty and untracked files (${where})`, () => {
+    test(`--start -> --finish with dirty and untracked files (${where})`, () => {
       let cwd = repo;
       if (where === 'linked worktree') {
         cwd = join(scratch, 'linked wt');
@@ -439,20 +323,12 @@ describe.skipIf(process.platform === 'win32' || asRoot)('review fingerprint unde
       expect(start.status).toBe(0);
       const token = start.stdout.trim();
       expect(token).toMatch(/^[0-9a-f-]{36}$/);
-      const record = { skill: 'review', status: 'clean', timestamp: new Date().toISOString(), completed: true, converged: true, findings: [finding] };
+      const record = { skill: 'review', status: 'clean', timestamp: new Date().toISOString(), completed: true, converged: true, findings: [] };
       const finish = run('gstack-review-log', [JSON.stringify(record), '--finish', token], cwd);
       expect(finish.status).toBe(0);
       const logged = JSON.parse(run('gstack-review-read', [], cwd).stdout.split('---CONFIG---')[0].trim().split('\n').at(-1)!);
       expect(logged.review_binding.state).toBe('verified');
       expect(logged.wtree).toMatch(/^[0-9a-f]{40}$/);
-      // The consumer read the private tree and blobs before cleanup.
-      expect(logged.findings[0].snapshot_covered_paths).toEqual(['source.ts', 'untracked.ts']);
-
-      const again = run('gstack-review-log', ['--start', 'review'], cwd).stdout.trim();
-      const reuse = run('gstack-review-log', ['--check-shared-libs', again], cwd, { input: JSON.stringify(finding) });
-      expect(reuse.status).toBe(0);
-      expect(JSON.parse(reuse.stdout).reusable).toBe(true);
-
       expect(spawnSync('find', [join(repo, '.git', 'objects'), '-type', 'f'], { encoding: 'utf8', timeout: 10_000 }).stdout).toBe(before);
       expect(readdirSync(scratch).filter((name) => name.startsWith('gstack-wtree'))).toEqual([]);
 

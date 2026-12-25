@@ -9,7 +9,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { classifyPath } from './review-depth';
+import { classifyPath } from './path-class';
 import { parsePlanLine } from './plan-record';
 import { resolveStateRoot } from './state-root';
 import { bin, gh, git, hostedOrigin, Report, short } from './ship-bin-common';

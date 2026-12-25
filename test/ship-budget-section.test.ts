@@ -26,7 +26,8 @@ describe('ship budget skill structure', () => {
 
   test('every step id the budget accepts is a step the ship templates define', () => {
     const text = templates.map(read).join('\n');
-    for (const step of SHIP_STEPS) expect(text, `Step ${step}`).toMatch(new RegExp(`Step ${step.replace('.', '\\.')}(?![\\d.])`));
+    // Steps 11 and 11.5 stay valid for ledgers an older gstack started.
+    for (const step of SHIP_STEPS.filter(s => s !== '11' && s !== '11.5')) expect(text, `Step ${step}`).toMatch(new RegExp(`Step ${step.replace('.', '\\.')}(?![\\d.])`));
   });
 
   test('the budget section names only valid steps and roles in its commands', () => {
@@ -67,9 +68,5 @@ describe('ship budget skill structure', () => {
     const text = read('ship/sections/budget-handoff.md.tmpl').replace(/\s+/g, ' ');
     for (const s of ['--reading <cost.tokens> --credits <cost.credits>', 'never spend a call only to read the meter', 'A `ship/DRIVER.md` run starts `--mode observe` instead: no check, reservation or handoff; each program ends with `note`']) expect(text).toContain(s);
     expect(read('docs/ship-budget.md')).toContain('## Observe mode (ship/DRIVER.md)');
-  });
-
-  test('every review-log --start in the dispatch sections takes a reservation when a cap is set', () => {
-    for (const rel of ['ship/sections/review-army.md.tmpl', 'ship/sections/adversarial.md.tmpl']) expect(read(rel)).toContain('--reservation');
   });
 });

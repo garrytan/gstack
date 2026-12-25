@@ -1913,7 +1913,7 @@ function parseJsonObjectLoose(raw: string): Record<string, unknown> | null {
 }
 
 function extractReviewLogJson(seg: string, fullCommand: string): Record<string, unknown> | null {
-  if (/--(?:start|check-shared-libs)(?:\s|$)/.test(seg)) return null;
+  if (/--start(?:\s|$)/.test(seg)) return null;
   if (/--finish\s+["']?REVIEW_START["']?(?:\s|$)/.test(seg)) return null;
   const parsedCmd = tokenizeShellCommand(seg);
   if (parsedCmd && REVIEW_LOG_CMD_TOKEN_RE.test(parsedCmd.cmd)) {

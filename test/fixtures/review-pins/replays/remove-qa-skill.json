@@ -1,4 +1,0 @@
-{
-  "replay": "remove-qa-skill",
-  "justification": "Deterministic no-loss replay for removing /qa, no paid run. One sentence of ship/sections/review-army.md outside every reviewer brief changes: 'exploring the product is `/qa`'s job' is now 'exploring the product is a separate task', because /qa no longer exists. Every reviewer brief cut from ship/sections/* is byte-identical to its pinned body (test/fixtures/review-pins/brief-bodies pins unchanged, test/review-packets-removed.test.ts), and which checks run, how findings are rated and when reviewers start are unchanged."
-}

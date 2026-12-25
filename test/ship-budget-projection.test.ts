@@ -99,7 +99,7 @@ describe('projection calibrated from the run\'s own meter (GST-101)', () => {
     expect(projected).toBeLessThan(K.per_dispatch / 3);
     expect(projected).toBeGreaterThanOrEqual(1_049_900);
     previous = h.field(fixCheck.out, 'RESERVATION', 'id');
-    expect(h.reviewLog(['--start', 'review-fix-check', '--reservation', previous]).code).toBe(0);
+    expect(h.reviewLog(['--start', 'review', '--reservation', previous]).code).toBe(0);
     reading += 368_801;
     let parent = PARENT_CALL;
     let stop = '';
@@ -110,7 +110,7 @@ describe('projection calibrated from the run\'s own meter (GST-101)', () => {
       if (c.code === 3) { stop = c.out; break; }
       at = reading;
       previous = h.field(c.out, 'RESERVATION', 'id');
-      expect(h.reviewLog(['--start', 'review-fix-check', '--reservation', previous]).code).toBe(0);
+      expect(h.reviewLog(['--start', 'review', '--reservation', previous]).code).toBe(0);
       reading += 368_801;
       expect(reading).toBeLessThanOrEqual(cap);
     }

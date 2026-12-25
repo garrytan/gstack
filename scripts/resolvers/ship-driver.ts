@@ -21,7 +21,7 @@ export const SHIP_DRIVER_STOPS: Array<{ when: string; read: string }> = [
   { when: 'gate edits, a failed plan check', read: 'sections/change-check.md#step-9-check-the-change' },
   { when: 'a `version` STOP', read: 'sections/release-prep.md#step-12-version-bump-auto-decide' },
   { when: '`Documentation: blocked` or a `DOCS_CAP:` over', read: 'sections/documentation.md#blocked-recovery' },
-  { when: 'finish: changed since review', read: 'sections/verify-and-push.md#2-choose-the-change-route' },
+  { when: 'finish: changed since review', read: 'sections/verify-and-push.md#2-recheck-what-changed-since-step-5' },
   { when: 'finish: documentation inputs changed', read: 'sections/verify-and-push.md#3-resolve-documentation-freshness' },
   { when: 'finish: build, lane or pregate STOP', read: 'sections/verify-and-push.md#4-verify-the-frozen-candidate' },
   { when: 'a push STOP', read: 'sections/verify-and-push.md#step-17-push' },

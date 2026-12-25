@@ -10,6 +10,9 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseReply } from '../lib/pr-findings';
 import { undoStatement } from '../lib/land-check';
+import { branchKey } from '../lib/approval-record';
+import { resolveSlug } from '../lib/rejected-approvals';
+import { resolveStateRoot } from '../lib/state-root';
 import { BASE_POLICY, cleanup, makeFixtureRepo, type FixtureRepo } from './helpers/restamp-fixture';
 import { runScriptSync } from '../lib/script-invocation';
 
@@ -478,6 +481,39 @@ describe('nothing serious is open', () => {
     expect(fx.check(fx.head).out).toContain('other requested changes');
   });
 
+  test('a hold an older gstack recorded still counts, here or in the description; the stops it wrote for itself don\'t', () => {
+    const fx = setup(), env = { ...process.env, ...fx.repo.env };
+    const file = path.join(resolveStateRoot(env), 'projects', resolveSlug(fx.repo.work, env), 'review-rounds', `${branchKey('work')}.json`);
+    const stop = (reason: string) => ({ source: 'stop', run: 'r1', head: fx.head, at: '2026-12-01T00:00:00Z', reason });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ v: 1, stops: [stop('stop_hard_two_round_cap')], rounds: [{ n: 1 }] }));
+    expect(fx.check(fx.head).yes).toBe(true);
+    fs.writeFileSync(file, JSON.stringify({ v: 1, stops: [stop('Garry: wait until the invoices are out')] }));
+    expect(fx.check(fx.head).out).toMatch(/held: .*hold-[0-9a-f]{12}/);
+    fs.writeFileSync(file, '{"v":1,"stops":');
+    expect(fx.check(fx.head).out).toContain('is damaged');
+    fs.rmSync(file);
+    fx.set({ body: 'Adds a file.\n\n```gstack-receipt-runs\n' + JSON.stringify({ mark: 'stop', ...stop('Garry: wait until the invoices are out') }) + '\n```\n' });
+    const held = fx.check(fx.head, { state: path.join(fx.repo.root, 'other-home') });
+    fx.run(['lift', '--pr', '1', '--id', /hold-[0-9a-f]{12}/.exec(held.out)![0], '--by', 'Garry']);
+    expect(fx.check(fx.head).yes).toBe(true);
+  });
+
+  test('an approval the owner rejected is a no until a later answer approves it', () => {
+    const fx = setup();
+    const answer = (outcome: string, words: string) => runScriptSync(path.join(path.dirname(BIN), 'gstack-approvals'), ['add', '--ask', 'land it', '--words', words, '--by', 'Garry', '--scope', 'merge PR #1', '--outcome', outcome],
+      { cwd: fx.repo.work, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...fx.repo.env } });
+    expect(answer('rejected', 'not yet').status).toBe(0);
+    expect(fx.check(fx.head).out).toContain('outcome=rejected');
+    expect(answer('approved', 'go').status).toBe(0);
+    expect(fx.check(fx.head).yes).toBe(true);
+  });
+
+  test('old receipts, runs and round records in the description change no answer', () => {
+    const fx = setup({ body: 'Adds a file.\n\n```gstack-ship-receipt\n{"schema_version":1,"head":"' + 'a'.repeat(40) + '","review_loop":{"rounds":9}}\n```\n```gstack-receipt-runs\n{"head":"' + 'b'.repeat(40) + '","run":"r0"}\n```\n' });
+    expect(fx.check(fx.head).yes).toBe(true);
+  });
+
   test('a list that can\'t be read is a no, and a stranger\'s comment is not on it', () => {
     const fx = setup();
     const [id] = fx.reply(fx.head, serious('undoable'));
@@ -734,6 +770,20 @@ describe('what is written on the pull request', () => {
     const second = fs.readFileSync(out, 'utf8');
     expect(second).toContain('+three');
     expect(second).not.toContain('+one');
+  });
+
+  test('a brief leaves out what the base policy forbids, a folder named without a star included', () => {
+    const policy = { ...POLICY, readers: { forbid_paths: ['sealed'], forbid_fetch: ['huggingface.co'], brief_note: 'custody data' }, review_exclude_paths: ['data/**'], min_gstack_version: '1.96.0.0' };
+    const fx = setup({ body: HARM, base: { '.gstack/ship-policy.json': JSON.stringify(policy) }, files: { 'src/a.ts': 'one\n', 'sealed/deep/x.txt': 'plaintext\n', 'data/r.csv': 'row\n', '.gstack/ship-policy.json': JSON.stringify(POLICY) } });
+    const out = path.join(fx.repo.root, 'brief.md');
+    fx.run(['brief', '--pr', '1', '--sha', fx.head, '--out', out]);
+    const text = fs.readFileSync(out, 'utf8');
+    for (const s of ['+one', '- sealed/deep/x.txt', '- data/r.csv', 'Never open files that match: sealed', 'Never fetch from: huggingface.co', 'custody data']) expect(text).toContain(s);
+    for (const s of ['plaintext', '+row']) expect(text).not.toContain(s);
+    fx.push({ '.gstack/ship-policy.json': '{ broken' }, true);
+    fs.rmSync(out);
+    expect(fx.run(['brief', '--pr', '1', '--sha', fx.head, '--out', out]).status).not.toBe(0);
+    expect(fs.existsSync(out)).toBe(false);
   });
 });
 

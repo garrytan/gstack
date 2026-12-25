@@ -621,9 +621,6 @@ export function validateFile(file: string, name: ArtifactName, run?: string): Va
 
 // ---------------------------------------------------------------------------
 // Derivations shared with the review log (B7) and the final report (B12)
-// Owned canonically by lib/review-finding-state.ts and re-exported here.
-// ---------------------------------------------------------------------------
-export { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, type DerivedReviewStatus } from './review-finding-state';
 
 const URGENT_HEADING = '## URGENT, outside this plan';
 /** Fixed first block of the final report and plan.md: security or data-loss findings the plan does not own. */
