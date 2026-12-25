@@ -1,6 +1,6 @@
 # Hero loop and product screenshots
 
-This folder holds the source storyboard and reproduction steps for the README hero loop (`docs/images/hero-loop.gif`) and the two real product screenshots (`docs/images/pr-receipt.png` and `docs/images/merge-train.png`).
+This folder holds the source storyboard and reproduction steps for the README hero loop (`docs/images/hero-loop.gif`) and two real product screenshots (`docs/images/pr-receipt.png` and `docs/images/merge-train.png`).
 
 ## What each asset shows
 
@@ -8,7 +8,7 @@ This folder holds the source storyboard and reproduction steps for the README he
   1. **`/qa` (0–22 s):** gstack's headless browser (`$B`) maps interactive refs (`@e1`, `@e2`, `@e3`), applies promo code `SAVE20`, reproduces `$NaN` plus the console `TypeError`, adds a failing regression test, fixes the schema mismatch, and re-verifies `$38.40` with zero console errors.
   2. **`/review` (22–43 s):** a second-model reviewer (`anthropic/claude-opus-5-5`) audits `src/payouts.ts`, flags a P0 check-then-act double-payout race across `await gateway.transfer()`, reproduces it with a failing concurrency test (`Expected: 1, Received: 2`), and verifies the atomic `store.reserve()` patch (`4 pass, 0 fail`, releasing only on definite declines and finalizing outside the release `catch`).
   3. **`/gstack-ship` (43–64 s):** runs `bun test`, `git diff main | gstack-redact --repo-visibility public`, and `gstack-plain-title check`, then opens a pull request carrying before/after browser QA screenshots and a head-bound `gstack-ship-receipt`.
-- **`docs/images/pr-receipt.png`**: high-DPI (2×) cropped screenshot of the real `gstack-ship-receipt` block from [PR #4923](https://github.com/garrytan/gstack/pull/4923), showing head SHA, test pass counts, pre-merge check clears, two-round review loop, and second-model review record.
+- **`docs/images/pr-receipt.png`**: high-DPI (2×) cropped screenshot of the real `gstack-ship-receipt` block from [PR #4923](https://github.com/garrytan/gstack/pull/4923), showing head SHA, test pass counts, pre-merge check clears, two-round review loop, and second-model review record. The README no longer shows it: it comes from gstack v1.105.3.0 and lists specialist reviewers that have since been removed.
 - **`docs/images/merge-train.png`**: high-DPI (2×) cropped screenshot of the [gstack v1.105.3.0 release](https://github.com/garrytan/gstack/releases/tag/v1.105.3.0), showing 18 verified pull requests landed together with plain-English release notes and compare link.
 
 ## Re-recording the hero loop

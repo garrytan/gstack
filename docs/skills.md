@@ -1,6 +1,6 @@
 # Skill Deep Dives
 
-Overview of all 63 gstack skills — install packs, tiers, and evidence status — plus deep-dive guides for 47 skills below (4 sub-skills are covered inside `#qa` and `#browse`, and the remaining 12 link directly to their `SKILL.md` reference).
+Overview of all 63 gstack skills — install packs, tiers, and evidence status — plus deep-dive guides for most of them below. `/scrape`, `/skillify` and `/pair-agent` are covered under [`/browse`](#browse), and skills without a guide link to their `SKILL.md`.
 
 ## Default install (core) and opt-in packs
 
@@ -53,7 +53,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Lock in architecture, data flow, diagrams, edge cases, and tests. Forces hidden assumptions into the open. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
-| [`/review`](#review) | helps | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Fixes what it proves. One reader, plus a red team and a second model when a revert won't undo the harm or you ask. |
+| [`/review`](#review) | untested | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Fixes what it proves. One reader, plus a red team and a second model when a revert won't undo the harm or you ask. The older version we tested was ahead of plain; this one has been rewritten since ([results](../README.md#what-we-measured-and-on-which-version)). |
 | [`/build-check`](#build-check) | untested | **Build Loop** | Run the repo's checks and the tests `/gstack-ship`'s pre-gate would pick for your change, fix, repeat until green, then hand off to `/gstack-ship`. Never green on an unmapped change. |
 | [`/design-shotgun`](#design-shotgun) | untested | **Design Explorer** | Generate multiple AI design variants, open a comparison board in your browser, and iterate until you approve a direction. Taste memory biases toward your preferences. |
 | [`/design-taste`](../design-taste/SKILL.md) | untested | **Taste Extractor** | Measure a reference URL or screenshot into an interactive specimen canvas (`taste-canvas.js`), verify palette/font/token fidelity with `gstack-design-measure.ts check`, and optionally emit `DESIGN.md`. |

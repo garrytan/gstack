@@ -25,7 +25,7 @@ My earlier, personal numbers counted logical lines of code across my own repos: 
 
 Same person. Different era. The difference is AI coding agents, and the workflow I built to run them.
 
-**gstack is how I run that workflow.** It turns Claude Code into a virtual engineering team — a CEO who rethinks the product, an eng manager who locks architecture, a designer who catches AI slop, a reviewer who looks for production bugs, a QA lead who opens a real browser, and a release engineer who ships the PR. All slash commands, all Markdown, all free, MIT license.
+**gstack is how I run that workflow.** It turns Claude Code into a virtual engineering team — a CEO who rethinks the product, an eng manager who locks architecture, a designer who catches AI slop, a reviewer who looks for production bugs, and a release engineer who ships the PR. All slash commands, all Markdown, all free, MIT license.
 
 This is my open source software factory. I use it every day. I'm sharing it because these tools should be available to everyone.
 
