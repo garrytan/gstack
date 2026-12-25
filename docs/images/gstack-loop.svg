@@ -27,8 +27,8 @@
 <rect x="613" y="118" width="168" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
 <text x="629" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">4  REVIEW</text>
 <text x="629" y="188" font-size="21" font-weight="700" fill="#0969da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/review</text>
-<text x="629" y="226" font-size="15.5" fill="#1f2328">Blocking bugs</text>
-<text x="629" y="247" font-size="15.5" fill="#1f2328">fixed or flagged</text>
+<text x="629" y="226" font-size="15.5" fill="#1f2328">Serious bugs found</text>
+<text x="629" y="247" font-size="15.5" fill="#1f2328">are fixed or flagged</text>
 <line x1="784" y1="193" x2="804" y2="193" stroke="#8b949e" stroke-width="2.5" marker-end="url(#a)"/>
 <rect x="807" y="118" width="168" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
 <text x="823" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">5  TEST</text>
