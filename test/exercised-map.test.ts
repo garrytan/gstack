@@ -147,7 +147,7 @@ describe('the five recorded variant-c misses on this checkout', () => {
   test('skill-start reds stay in the shadow of a gstack-skill-start change', () => {
     const shadow = shadowOf('bin/gstack-skill-start');
     expect(shadow.error).toBeUndefined();
-    for (const id of ['qa-functional-webhook-fix', 'qa-functional-cli-report']) expect(shadow.e2e, id).toContain(id);
+    for (const id of ['ship-docsync-store', 'operational-learning']) expect(shadow.e2e, id).toContain(id);
   }, 60_000);
 
   test('gstack-config reaches the PTY case that records no commands; redact-patterns reaches ship-docsync-store', () => {
@@ -330,11 +330,8 @@ describe('parity with the measured prototype', () => {
     'lib/eval-plan-checks.ts': 'lib/eval-plan.ts and bin/gstack-eval-plan import it (the result checks), so it reaches every consumer of the eval planner',
     'lib/eval-frontier.ts': 'lib/pricing.ts, lib/eval-plan.ts and lib/eval-plan-checks.ts import it (the newest eval model per seat), so it reaches every consumer of the price table and the eval planner',
     'lib/ship-receipt-docs.ts': 'bin/gstack-ship-receipt imports it (the docs audit record and doc caps), so it reaches every consumer of the receipt binary',
-    'lib/ship-receipt-prose.ts': 'bin/gstack-ship-receipt imports it (read --check-prose), so it reaches every consumer of the receipt binary',
     'lib/ship-clock.ts': 'G2: bin/gstack-ship-receipt (write --budget-record), lib/ship-budget-cli.ts (note, resume) and lib/ship-phase.ts import it, so it reaches every consumer of the receipt and budget binaries',
     'scripts/resolvers/load-injection.ts': 'GST-3157: the preamble resolvers (generate-preamble-bash, preamble-hoist) and scripts/gen-skill-docs.ts import it, so it reaches every consumer of the generated skills',
-    'lib/review-trailer-clearing.ts': 'GST-3562 part 4: bin/gstack-ship-receipt (write) imports it, so it reaches every consumer of the receipt binary',
-    'lib/review-outside-defer.ts': 'lib/review-evidence.ts and lib/review-trailer-clearing.ts import it (diff-verified outside-defer helper extracted from lib/review-evidence.ts), so it reaches every consumer of gstack-review-log, gstack-review-read and gstack-ship-receipt',
     'lib/ship-run-record.ts': 'GST-3260: lib/ruled-notes.ts, lib/gate-dispositions.ts, the preflight, release and receipt libraries and bins, gstack-review-log and gstack-skill-end read or beat the run record, so it reaches every consumer of those guards',
     'lib/autoplan-reader.ts': 'bin/gstack-autoplan and lib/autoplan-run.ts import it (the one read of the plan by another model), so it reaches every consumer of gstack-autoplan',
     'lib/owner-brief-choice.ts': 'GST-4437: lib/autoplan-gate.ts (answer), lib/captain-brief.ts and lib/owner-brief.ts import it (the gate choice id and letters), so it reaches every consumer of gstack-autoplan and gstack-owner-brief',
@@ -343,9 +340,14 @@ describe('parity with the measured prototype', () => {
     'lib/hook-payload.ts': 'hosts/claude/hooks/destructive-guard-hook.ts and freeze-precheck.ts import it (the payload fields handed to check-careful.sh and check-freeze.sh), so it reaches every consumer of those hooks',
     'lib/careful-prefilter.ts': 'hosts/claude/hooks/destructive-guard-hook.ts imports it (plain read-only commands answered without check-careful.sh), so it reaches every consumer of that hook and of the Codex hook that wraps it',
     'lib/freeze-path.ts': 'hosts/codex/hooks/codex-freeze-hook.ts and hosts/claude/hooks/freeze-precheck.ts import it (the path resolver moved out of the Codex hook), so it reaches every consumer of the freeze hooks',
-    'lib/review-ledger-id.ts': 'lib/review-evidence.ts, lib/review-scope.ts, lib/ruled-notes.ts, lib/review-trailer-clearing.ts and bin/gstack-review-scope import it (pass-qualified ledger_id parser), so it reaches every consumer of gstack-review-log, gstack-review-read, gstack-review-scope and gstack-ship-receipt',
     'bin/gstack-slug': 'browse/src/project-slug.ts imports lib/bin-context.ts, which shares the v3 slug-cache and .repo-identity contract with bin/gstack-slug, so it reaches every consumer of browse project slugs',
     'bin/gstack-remote-identity.sh': 'bin/gstack-slug sources bin/gstack-remote-identity.sh for canonical remote identity and collision hashing, so it shares the same browse consumer closure',
+    'lib/review-bar.ts': 'split out of the removed review ledger: the finding severity rules the land check and the review log read',
+    'lib/ship-policy-readers.ts': 'split out of lib/ship-policy.ts: the policy readers every ship and release bin loads',
+    'lib/actors.ts': 'the account names the land check and the approval records trust',
+    'lib/path-class.ts': 'the docs, tests and behavior path classes gstack-ship-release and gstack-diff-scope read',
+    'lib/old-holds.ts': 'the land check reads holds an older gstack wrote',
+    'lib/rejected-approvals.ts': 'the land check reads approvals the owner rejected',
   };
 
   test('the shipped map equals or is a reviewed superset of the prototype map on this checkout', () => {

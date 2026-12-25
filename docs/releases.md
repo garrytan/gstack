@@ -83,6 +83,17 @@ Two edge cases are handled on purpose:
   version at every merge (under `merge: direct`, at every release PR) and stable is
   always a main commit.
 
+<a id="release-tag"></a>
+**Only a release reaches a stable install.** Before an install moves to
+`stable`, gstack asks origin whether a release tag (`v<version>`) points at
+exactly that commit. If none does, someone pushed there by mistake or a release
+is half finished: the install stays where it is, says so in one sentence, and
+looks again at its next check. A tag that exists only on your machine does not
+count, and if origin cannot be read nothing moves either. The `main` channel has
+no such check. If your installs update from your own copy of gstack, copy the
+release tags along with the branch (`git push <your copy> stable --tags`), or
+they stay where they are.
+
 The local branch stays `main` either way. A stable install is a `main`
 checkout parked at the last released commit, which is why fast-forward-only
 still holds and nothing about version stamping changed.

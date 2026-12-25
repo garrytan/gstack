@@ -13,7 +13,6 @@
         "carve-section-loading-land-and-deploy",
         "carve-section-loading-plan-design-review",
         "carve-section-loading-plan-devex-review",
-        "carve-section-loading-qa",
         "carve-section-loading-retro",
         "carve-section-loading-review",
         "carve-section-loading-setup-gbrain",
@@ -39,8 +38,7 @@
         "plan-mode-no-op",
         "plan-review-prosons-format",
         "plan-review-report",
-        "review-dashboard-via",
-        "ship-skipped-queued-finding"
+        "review-dashboard-via"
       ],
       "llmJudge": []
     },
@@ -49,10 +47,6 @@
         "design-consultation-core",
         "design-consultation-research",
         "design-html-slop-gate",
-        "design-review-detector-shim",
-        "design-review-detector-shim-dom",
-        "design-review-fix",
-        "design-review-plugin-handoff",
         "plan-design-with-ui-scope"
       ],
       "llmJudge": []

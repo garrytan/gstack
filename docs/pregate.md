@@ -215,8 +215,7 @@ Two stages with separate clocks, both printed:
 - `regen`: every registry entry whose inputs or outputs are touched is fresh
   (`gstack-regen check` in a scratch worktree). A fresh entry with touched
   outputs then runs once more with those outputs deleted; the ones the command
-  recreates byte-identically are the check's `proven` paths, which
-  `gstack-ship-receipt carry` reads. The verdict comes from the first run: an
+  recreates byte-identically are the check's `proven` paths. The verdict comes from the first run: an
   output the second run does not recreate, or a second run that fails, is
   simply not proven.
 - `secrets`: `gstack-redact` over the branch's added lines (merge-base to the
@@ -248,6 +247,21 @@ Two stages with separate clocks, both printed:
   pointer files scan as text. A merge-base diff git does not finish
   (an error, a kill or a full buffer) is `PREGATE_ENVIRONMENT`, never a pass.
   The pass line names the files read: `12 added lines clean in 3 files (1 binary)`.
+  The check then reads every commit on HEAD that origin doesn't have, because
+  a push publishes those too: a key that one commit adds and a later commit
+  deletes still fails. It asks every repository a push to origin goes to which
+  commits it has (never stopping for a passphrase or a host key), and doesn't
+  believe the `origin/*` tracking refs, which can be out of date. When origin's copy of a branch has moved on, the check
+  fetches that commit; no branch or tracking ref moves. When origin can't be
+  asked (offline, or no origin), the check uses the base commit and the
+  tracking refs and records `origin: not asked`, and `gstack-ship-release push`
+  refuses such a result. The row names the commit and the file, never the value, and the
+  fix names every commit to take the key out of. A credential a commit adds
+  fails; other findings count only in the branch's diff. A merge of the base
+  branch brings no findings: its commits are already on origin, and the merge
+  commit counts only for lines neither side had. The allowlist covers these
+  lines too, and a pin counts when the file at that commit has the pinned
+  bytes.
 - `strays`: a new file at the repository root (outside conventional root files such as `README`, `LICENSE`, `CITATION.cff`, and standard manifests), a new top-level directory, or a
   scratch name (`zz-*`, or `tmp` or `scratch` as the whole name stem, optionally
   numbered: `tmp.js`, `tmp2.js`, `tmp_1.txt`, `scratch.md`, but not
@@ -556,8 +570,8 @@ fingerprint before and after, the selection, the command hash); a tree that
 moved during a check, a timeout or a missing tool is `incomplete`, never `pass`.
 The record is `.gstack/tmp/pregate.json` (`gstack-artifact validate --as pregate`).
 
-**Publication.** `gstack-ship-receipt write --pregate .gstack/tmp/pregate.json`
-(Step 18) refuses unless the record is current for the tree being published
+**Before publishing.** `gstack-pregate verify` says no unless the record is current for the
+tree being published
 (`PREGATE_STALE`: rerun after the final stamp), green (`PREGATE_LANE_FAILED`,
 `PREGATE_INCOMPLETE`, or `PREGATE_ENVIRONMENT` when every incomplete check is
 the machine's), every `requires-remote` obligation carries a receipt
@@ -1613,20 +1627,20 @@ metadata, so the stamped tree has no CI run yet. A mapped lane that is not
 already FRESH is deferred (`EVIDENCE: DEFERRED`), and the pregate runs only its
 preflight stage on the stamped tree, written to its own file so the full
 `.gstack/tmp/pregate.json` stays in place until `accept` replaces it. `gstack-ship-release push --early` (the
-Phase 2 push that lets CI run beside the review) runs the secrets scan and the
-sealed guard before it pushes. After the final push,
+Phase 2 push that lets CI run beside the review) and the final push both run the
+sealed guard and the secrets scan first, and print the scan's result as
+`SECRETS:`. The scan runs again on every push, because a new commit can leave
+the tree as it was and still publish a key. A first push to an origin with no
+base branch has no reviewed policy, so there every credential refuses and
+nothing is allowlisted. After the final push,
 `gstack-ship-release accept --base <base> --lane …` waits (bounded by `--wait`)
 for the run at the pushed HEAD, stops on a red or still-running run, carries
 each mapped lane from the green run at that exact tree, reuses or runs the rest,
 checks every lane FRESH and reruns the pregate there, whose tests stage carries
-the same run. `gstack-ship-receipt write` records the carried runs as
-`ci_carried: [{ lane, run, attempt, tree }]`, and the `SHIP_RECEIPT:` line names
-them (`ci_carried=<lane>:<run>/<attempt>`). A run whose `tree.json` lists
-`rerun_files` adds `rerun` and `attempts` to its entries and
-`rerun=<files> attempts=<list>` after `ci_carried=`, as its `CI_CARRY:` line does
-([ship-policy.md](ship-policy.md#ci-carry-rerun)). A run whose `tree.json` came
-from its job log adds `tree_source: "job-log"` to its entries and
-`tree_source=job-log` after them ([tree_log_step](#tree-log-step)). Each `record-ci` gets the base
+the same run. A run whose `tree.json` lists `rerun_files` adds
+`rerun=<files> attempts=<list>` to its `CI_CARRY:` line
+([ship-policy.md](ship-policy.md#ci-carry-rerun)), and one whose `tree.json` came from its
+job log adds `tree_source=job-log` ([tree_log_step](#tree-log-step)). Each `record-ci` gets the base
 policy's [`ci_record_timeout_s`](ship-policy.md#ci-record-timeout) (600 s by
 default, 3600 s at most) to find and verify the CI run, in preflight's Step 5 and finish as well as in accept, and accept and
 preflight print it as `CI_RECORD_TIMEOUT:`. The local runs that follow
@@ -2036,8 +2050,7 @@ exception receipt has its entry, bound to this head and tree, with a binding tha
 still matches its fields, and prints
 `PREGATE: pass-with-exception (<cases>; grant <id>)`. `gstack-ship-queue ready`
 accepts it and prints one `FLAKY_EXCEPTION:` line per exception in the READY
-block, and `gstack-ship-receipt write` records `flaky_exception` (lane, runs,
-cases, grant, who).
+block.
 
 **Pregate only.** The exception clears the pregate obligation and nothing else.
 It never waives a red required CI check: `ready` still needs every required check
@@ -2264,6 +2277,22 @@ those, each with its scope and its reason:
   without a path reports it too, and the pre-push hook scans Dart and Python
   files without one, so a Dart `const token = "<key>";` gets an `env.kv.rust`
   warning there.
+- Code reads: an unquoted value that is ordinary code, finished on its line,
+  no longer reports as `env.kv`. In a JavaScript, TypeScript, Rust or Go file,
+  that is a field that reads the same-named field of another object
+  (`owner_key: record.owner_key,`, `API_KEY: !!process.env.API_KEY,`,
+  `lock_token: (row.lock_token as string) || null,`). In a `.rs` file, it is
+  also a call on names alone after `:`
+  (`String::from_utf8_lossy(&k[prefix.len()..]),`, `(*item).into(),`) or
+  `format!` with a short namespace before one slot
+  (`format!("walk/{owner}"),`). In a JavaScript, TypeScript or `.sql` file, it
+  is a typed placeholder, alone or beside `now()` times
+  (`token=$2::uuid,expires_at=now(),`). A literal, a number in a call, a
+  comment, a fallback other than `null`, a second value, or a value that goes
+  on to the next line (`Some(AccessPolicy {`) still reports, and so does the
+  same text in a config file or a scan without a path. Known limit: a line
+  inside a string or block comment that reads exactly like one of these
+  passes.
 - File names git quotes (GST-3528): pregate and the pre-push hook read each
   file's name from the diff's `+++ ` header the way git writes it, so the
   rules that depend on a file's type also read a file whose name holds a
@@ -2411,9 +2440,6 @@ entry of the working-tree policy (a file already pinned elsewhere prints a
 `PIN_NOTE:`). It never writes the policy. The policy PR's reviewer sees only
 hashes, so its body carries the `PIN_EVIDENCE:` lines and a link to the commit
 that holds the bytes, and `source` names how anyone can rebuild them.
-review_vendored ([vendored-code.md](vendored-code.md)) is the sibling for
-source files copied verbatim from an upstream commit; a pin covers built files
-that no upstream holds byte for byte.
 
 <a id="allowlist-patterns"></a>
 ### Several patterns, and the caps
@@ -2957,7 +2983,5 @@ and `Related:` auto-links) report explicit `ISSUE_LOOKUP_FAILED` entries without
 (pass `--no-auto-links` to omit the auto-links warning). A failed lookup prints `ISSUE_LOOKUP_FAILED`
 and keeps the other lines. The stderr preview names the source of each line.
 
-The printed lines go under `## Issues` in the PR body; `--out` writes the
-object (`fixes`, `refs`, `flakes`, `related`) `gstack-ship-receipt write
---issues @file` embeds. With `--body`, that write refuses a body missing any of
-those lines (`ISSUE_LINKS_MISSING`).
+The printed lines go under `## Issues` in the PR body; `--out` also writes them to a file
+as an object (`fixes`, `refs`, `flakes`, `related`).

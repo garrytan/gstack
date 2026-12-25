@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gstack-test-plan-find — print the test plan /qa, /qa-only, or /test-audit should read.
+# gstack-test-plan-find — print the test plan /test-audit or a tester should read.
 #
 # Usage: gstack-test-plan-find [--kind all|eng-review|ship] [--branch-only] [--] <slug> <branch>
 #

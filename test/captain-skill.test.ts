@@ -1,10 +1,8 @@
 /**
- * /captain: the crew operating model as a skill plus templates.
+ * /captain: one page of eight rules, and the program that starts a worker only while the day's money covers it.
  *
- * Pins the contract the skill teaches (one controller merges, the READY block
- * fields, the train loop, the digest shape, the approval shapes, the flaky
- * pass), the template set a team copies, and that everything shipped is
- * generic: no crew codes, no person's name, parameters instead of repo names.
+ * Runs the program exactly as the page prints it, against fake Capy tools, and checks that no other shipped page
+ * still teaches the rules the page replaced.
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -12,255 +10,372 @@ import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const flat = (rel: string) => read(rel).replace(/\s+/g, ' ');
 const skill = read('captain/SKILL.md');
-const tmpl = read('captain/SKILL.md.tmpl');
-const flat = skill.replace(/\s+/g, ' ');
-const TEMPLATES = ['CREW.md', 'AGENTS.md', 'NOTES.md', 'DIGEST.md', 'flaky-ledger.md', 'report.md', 'READY.md', 'slot-call.md', 'plan-ask.md', 'merge-ask.md', 'automation-flaky-pass.md', 'automation-issue-intake.md', 'brief.md', 'merge-train-peer.md', 'postmortem.md', 'spend-ceiling.md', 'spend-audit.md', 'self-audit.md'];
 
-describe('/captain skill', () => {
-  test('frontmatter names the skill and its /crew alias trigger', () => {
-    expect(tmpl.startsWith('---\nname: captain\n')).toBe(true);
-    expect(tmpl).toMatch(/^triggers:\n(?:  - .*\n)*  - crew\n/m);
-    expect(flat).toContain('`/crew` is the same skill');
+const FILE = '<your Captain Drive>/daily-limit.json';
+const DAY = Date.parse('2026-12-24T18:00:00Z');
+const program = skill.match(/```js\n([^]*?)```/)![1]!;
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+
+const HOUR = 3600e3;
+type Item = { state: string; repo?: string; number?: number };
+interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[] }
+interface Run {
+  file?: string; total?: number; working?: number; waiting?: number; queued?: number; at?: number;
+  prs?: Item[] | 'unreadable'; merged?: number | 'unreadable'; args?: string; check?: string; asleepThreadGone?: boolean; noHourly?: boolean;
+  threads?: Thread[]; tested?: string;
+}
+
+const ago = (hours: number) => new Date(DAY - hours * HOUR).toISOString();
+const cost = (w: Thread) => ({ token_kinds: { cache_write: w.stored, cache_read: w.reread, uncached_input: 0, output: w.written ?? 0 }, routes: [{ kind: 'llm', dollars: `$${w.usd.toFixed(2)}` }, { kind: 'vm', dollars: '$1,000.00' }] });
+
+/** One run of the page's program with the real check. `file` is daily-limit.json's content, `total` the crew's spending so far. */
+async function run(o: Run) {
+  let file = o.file;
+  const started: any[] = [], hourly: any[] = [], messages: any[] = [], archived: string[] = [], cancelled: string[] = [];
+  const tools = {
+    capy: {
+      bash: async ({ command }: { command: string }) => {
+        if (command.startsWith('cp ')) return { output: o.check ?? read('runaway-stopper/check.js') };
+        if (command.startsWith('gh api graphql')) return { output: o.merged === 'unreadable' ? 'gh: down' : `${o.merged ?? 1}\n` };
+        if (command.startsWith('for r in acme/app;')) return { output: `${o.tested ?? '3 2'}\n` };
+        expect(command).toContain(FILE);
+        if (command.startsWith('cat ')) return { output: file ?? '{}\n' };
+        file = Buffer.from(command.split(' ')[1]!, 'base64').toString();
+        return { output: 'saved\n' };
+      },
+    },
+    captain: { status: async () => ({ captain: { code: 'CAP-1', name: 'Acme' }, spend: { total_list_usd: o.total }, crew: { by_status: { working: o.working ?? 0, waiting: o.waiting ?? 0, queued_claude: 0, queued_worker: o.queued ?? 0 } } }) },
+    thread: {
+      list: async () => { if (o.prs === 'unreadable') throw new Error('down'); return { items: [
+        { code: 'CAP-3', open_pull_requests: (o.prs ?? []).map(p => ({ repo: 'acme/app', ...p })) },
+        ...(o.threads ?? []).map(w => ({ code: w.code, open_pull_requests: (w.prs ?? []).map(number => ({ repo: 'acme/app', number, state: 'pending' })), cost: cost(w) })),
+      ], cursor: null }; },
+      get: async () => ({ owner: { user_id: 'user_1' }, cost: cost({ code: 'CAP-1', usd: 0, stored: 0, reread: 0 }) }),
+      create: async (a: any) => {
+        const isCheck = a.threads[0].title === 'Hourly money check';
+        if (isCheck && o.noHourly) throw new Error('no room');
+        (isCheck ? hourly : started).push(a.threads[0]);
+        return { threads: [{ code: isCheck ? 'CAP-9' : 'CAP-2' }] };
+      },
+      archive: async (a: any) => { archived.push(...a.threads); return {}; },
+    },
+    message: { agent: async (a: any) => { if (o.asleepThreadGone && a.to !== 'CAP-1') throw new Error('archived'); messages.push(a); return {}; } },
+    operation: { list: async () => ({ operations: [{ id: 'op:old', kind: 'wait' }, { id: 'op:build', kind: 'background' }] }), cancel: async (a: any) => { cancelled.push(a.operation_id); return {}; } },
+  };
+  const code = o.args ? program.replace('{ dir: DIR, worker }', o.args) : program;
+  let error = '', result: any;
+  try { result = await new AsyncFunction('tools', 'now', code)(tools, async () => o.at ?? DAY); } catch (e) { error = (e as Error).message; }
+  return { started: started.length, error, file, result, hourly, messages, archived, cancelled, state: file?.startsWith('{') ? JSON.parse(file) : null };
+}
+const limit = (more: object = {}) => JSON.stringify({ limit_usd: 100, worker_usd: 10, ...more });
+
+describe('/captain', () => {
+  test('is one short page, needs no other file, and answers to /crew', () => {
+    expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(7000);
+    expect(skill).toMatch(/^triggers:\n(?: {2}- .*\n)* {2}- crew\n/m);
+    expect(fs.readdirSync(path.join(ROOT, 'captain')).sort()).toEqual(['SKILL.md', 'SKILL.md.tmpl']);
+    expect([...skill.matchAll(/^(\d)\. \*\*/gm)].map(m => m[1])).toEqual(['1', '2', '3', '4', '5', '6', '7', '8']);
+    expect(skill).toMatch(/^1\. \*\*Whoever writes a change lands it\.\*\*/m);
   });
 
-  test('teaches the one rule and the READY contract fields', () => {
-    expect(skill).toContain('The controller merges; a lane never merges');
-    for (const field of ['READY #<n> <sha>', 'STAMP_VERSION', 'PREGATE', 'SHIP_RECEIPT', 'READY_RECEIPT', 'full 40-character head SHA', 'head frozen from now on']) {
-      expect(skill, field).toContain(field);
+  test('its limits are placeholders, and it names no crew', () => {
+    for (const f of ['captain/SKILL.md.tmpl', 'crew/docs/captain.md']) {
+      expect(read(f), f).not.toMatch(/\b(?:GST|GSTA|GBRA|FOUN)-\d+\b|\bGarry\b|garrytan\/gstack/);
     }
-    expect(flat).toContain('A green list state, a passing PR page, a "looks good" in chat and a cheap-tier pass are not READYs');
+    expect(skill).not.toMatch(/\$\d/);
   });
 
-  test('READY and report carry an Unverified line that is asked for, never refused', () => {
-    const ready = read('captain/templates/READY.md');
-    expect(ready).toMatch(/^review passes: .*\nUnverified: <none \| [^>]+>\nHead frozen from now on;/m);
-    const readyFlat = ready.replace(/\s+/g, ' ');
-    for (const s of ['a review finding set aside on an assumption nobody tested', 'it never holds a PR out of a train, does not stale READYs sent before the line existed, and needs no new `ready` or /gstack-ship run']) {
-      expect(readyFlat, s).toContain(s);
+  test('the program starts a worker while the day covers it, and keeps the day\'s total', async () => {
+    const first = await run({ file: limit({ total: 5000 }), total: 5000 });
+    expect(first).toMatchObject({ started: 1, error: '' });
+    expect(JSON.parse(first.file!)).toMatchObject({ day: '2026-12-24', spent: 0, total: 5000, limit_usd: 100 });
+    const second = await run({ file: first.file, total: 5060, working: 2 });
+    expect(second.started).toBe(1);
+    expect(JSON.parse(second.file!)).toMatchObject({ spent: 60, total: 5060 });
+  });
+
+  test('the program refuses when the day is used up, or running workers already take what is left', async () => {
+    const used = await run({ file: limit({ day: '2026-12-24', spent: 60, total: 5060 }), total: 5095 });
+    expect(used.started).toBe(0);
+    expect(used.error).toBe('NOT STARTED: $95.00 of $100 spent today (UTC), and 0 unfinished plus this one need $10.');
+    expect(JSON.parse(used.file!).spent).toBe(95);
+    expect((await run({ file: limit({ day: '2026-12-24', spent: 60, total: 5060 }), total: 5060, working: 3, queued: 1 })).started).toBe(0);
+    expect((await run({ file: limit({ day: '2026-12-24', spent: 60, total: 5060 }), total: 5060, working: 3, waiting: 1 })).started).toBe(0);
+    expect((await run({ file: limit({ day: '2026-12-24', spent: 60, total: 5060 }), total: 5060, working: 3 })).started).toBe(1);
+  });
+
+  test('the first run counts what the crew already spent, so nothing slips past it', async () => {
+    expect((await run({ file: limit(), total: 95 })).error).toContain('$95.00 of $100 spent today');
+    expect((await run({ file: limit({ total: 90 }), total: 95 })).started).toBe(1);
+  });
+
+  test('a new day starts afresh, and counts what was spent since the last reading', async () => {
+    const next = await run({ file: limit({ day: '2026-12-23', spent: 100, total: 5000 }), total: 5012 });
+    expect(next.started).toBe(1);
+    expect(JSON.parse(next.file!)).toMatchObject({ day: '2026-12-24', spent: 12 });
+  });
+
+  test('the program refuses without a limit, and leaves the file alone when spending can\'t be read', async () => {
+    for (const file of [undefined, '{}', '{"limit_usd":0,"worker_usd":10}', '{"limit_usd":100}']) {
+      expect(await run({ file, total: 1 })).toMatchObject({ started: 0, error: 'NOT STARTED: no daily limit. Ask the owner for one.' });
     }
-    expect(read('captain/templates/report.md')).toMatch(/## Outcome\n\n<[^>]+>\n\nUnverified: <none \| [^>]+>\n\n## PR\n/);
-    expect(skill).toMatch(/^\| `Unverified` \| each claim the lane did not check itself, or `none` \| never refused or staled; ask for it \|$/m);
-    expect(flat).toContain('Outcome with its `Unverified:` line');
-    const docFlat = read('crew/docs/captain.md').replace(/\s+/g, ' ');
-    expect(docFlat).toContain('The `Unverified:` line is the one exception: the controller asks for a missing line in a follow-up message, never refuses or stales a READY for it');
-    expect(read('capy/skill/gstack/captain.md').replace(/\s+/g, ' ')).toContain('an `Unverified:` line: each claim you did not check yourself and why, or `none`');
+    const before = limit({ day: '2026-12-24', spent: 95, total: 5000 });
+    expect(await run({ file: before, total: undefined })).toMatchObject({ started: 0, error: "NOT STARTED: today's spending can't be read.", file: before });
+    expect((await run({ file: 'not json', total: 1 })).started).toBe(0);
   });
 
-  test('the postmortem template asks why every reviewer believed it, and the step ships its rule change to gstack', () => {
-    const pm = read('captain/templates/postmortem.md');
-    expect(pm).toMatch(/^## What broke$[^]*^## How it was found$[^]*^## Impact$[^]*^## Timeline$[^]*^## Root cause: why did the lane and every reviewer believe it was right\?$[^]*^## What caught it and what should have$[^]*^## Playbook or skill change$[^]*^## Links$/m);
-    expect(pm).toMatch(/^\| Believer \| What it was asked \| What it checked \| What it did not check \| Why it passed \| Source \|$/m);
-    expect(pm).toMatch(/^\| Change \| Home in gstack \| Owner \| Status \| Effectiveness check \|$/m);
-    const pmFlat = pm.replace(/\s+/g, ' ');
-    for (const s of ['not from the diff alone', 'mark any item `not retained`', 'label anything else `inferred`', 'A change kept only in a crew file is a gap']) expect(pmFlat, s).toContain(s);
-    expect(pm, 'no real PR numbers in the generic template').not.toMatch(/#\d{2,}/);
-    expect(flat).toContain('After a revert or S1 fix of a merged crew PR, the controller writes a postmortem (`captain/templates/postmortem.md`): why did the lane and every reviewer believe it was right? Its rule change ships as a gstack PR.');
-    expect(read('crew/docs/captain.md').replace(/\s+/g, ' ')).toContain('Each rule change it names ships as a gstack PR, because gstack holds the how');
+  test('the page says what the program can\'t stop', () => {
+    expect(skill).toContain('**What it doesn\'t stop:** workers already running');
+    expect(skill).toContain('any thread started without this program');
+  });
+});
+
+describe('the money check notices waste', () => {
+  const ready = (n: number): Item[] => Array.from({ length: n }, () => ({ state: 'ready' }));
+  const log = (e: object) => ({ at: new Date(DAY - 6.1 * HOUR).toISOString(), total: 5000, running: 3, ready: 5, ...e });
+  const OLD = new Date(DAY - HOUR).toISOString(), BEAT = new Date(DAY - 0.5 * HOUR).toISOString();
+  const wasteful = (more: object = {}) => limit({ day: '2026-12-24', spent: 0, total: 5000, repos: ['acme/app'], watch: 'CAP-9', beat: BEAT, born: BEAT, log: [log({})], ...more });
+  const HOURLY = '{ dir: DIR, hourly: true }';
+
+  test('a growing pile is told first, with its dollars and the fix, and the worker still starts', async () => {
+    const r = await run({ file: wasteful(), total: 5030, prs: ready(12) });
+    expect(r).toMatchObject({ started: 1, error: '' });
+    expect(r.result.money_check).toEqual([
+      '$30.00 went out in 6.1 hours while the finished changes that wait grew from 5 to 12 (CAP-3). Way out: start nothing new, test the waiting changes together in one run, and land each on the run it has when nothing new touches its files.',
+      "Still so in an hour: no new workers until it's better.",
+    ]);
   });
 
-  test('the spend templates force a verdict, keep cache reads out of the reread ratio, never flag a PR holder and verify audit findings', () => {
+  test('still there an hour later, no worker starts, and it starts again once the pile is down', async () => {
+    const file = wasteful({ found: { pile: OLD } });
+    const r = await run({ file, total: 5030, prs: ready(12) });
+    expect(r.started).toBe(0);
+    expect(r.error).toStartWith('NOT STARTED: $30.00 went out');
+    const better = await run({ file: r.file, total: 5030, prs: ready(4) });
+    expect(better.started).toBe(1);
+    expect(better.state.found).toEqual({});
+  });
+
+  test('an exception starts it anyway', async () => {
+    const r = await run({ file: wasteful({ found: { pile: OLD } }), total: 5030, prs: ready(12), args: "{ dir: DIR, worker, exception: 'the release is stuck' }" });
+    expect(r).toMatchObject({ started: 1, error: '' });
+  });
+
+  test('an exception doesn\'t get past the daily limit', async () => {
+    expect((await run({ file: wasteful(), total: 5095, prs: [], args: "{ dir: DIR, worker, exception: 'x' }" })).started).toBe(0);
+  });
+
+  test('a pile that shrinks, or one that cost little, is no signal', async () => {
+    expect((await run({ file: wasteful({ log: [log({ ready: 20 })], found: { pile: OLD } }), total: 5030, prs: ready(12) })).result.money_check).toBeUndefined();
+    expect((await run({ file: wasteful({ found: { pile: OLD } }), total: 5010, prs: ready(12) })).started).toBe(1);
+  });
+
+  const snapshot = (hours: number, threads: object = { 'CAP-4': [0, 0, 0, 0] }) => ({ seen: { at: ago(hours), threads } });
+
+  test('storing long conversations again is told, then stops new workers while it goes on', async () => {
+    const cold = { code: 'CAP-4', usd: 30, stored: 4_000_000, reread: 1_000_000 };
+    const told = await run({ file: wasteful(snapshot(5)), total: 5010, threads: [cold] });
+    expect(told.started).toBe(1);
+    expect(told.result.money_check[0]).toStartWith('$29.41 in 5.0 hours went into storing long conversations again (CAP-4). Way out: ');
+    expect(told.state.seen.at).toBe(new Date(DAY).toISOString());
+    const goesOn = await run({ file: told.file, total: 5015, at: DAY + HOUR, threads: [{ ...cold, usd: 36, stored: 4_800_000 }] });
+    expect(goesOn.started).toBe(0);
+    expect(goesOn.error).toStartWith('NOT STARTED: $6.00 in 1.0 hours went into storing');
+    const fixed = await run({ file: told.file, total: 5015, at: DAY + HOUR, threads: [{ ...cold, usd: 36, stored: 4_100_000, reread: 30_000_000 }] });
+    expect(fixed.started).toBe(1);
+    expect(fixed.state.found).toEqual({});
+  });
+
+  test('a thread that works through a long conversation, a new one, or an old snapshot is no signal', async () => {
+    const warm = { code: 'CAP-4', usd: 60, stored: 1_000_000, reread: 30_000_000, written: 200_000 };
+    expect((await run({ file: wasteful(snapshot(5)), total: 5010, threads: [warm] })).result.money_check).toBeUndefined();
+    const cold = { code: 'CAP-4', usd: 60, stored: 4_000_000, reread: 0 };
+    expect((await run({ file: wasteful(snapshot(5, {})), total: 5010, threads: [cold] })).result.money_check).toBeUndefined();
+    const stale = await run({ file: wasteful(snapshot(20)), total: 5010, threads: [cold] });
+    expect(stale.result.money_check).toBeUndefined();
+    expect(stale.state.seen.at).toBe(new Date(DAY).toISOString());
+  });
+
+  test('changes tested again and again are told with the money and the threads; the first runs and small numbers are work', async () => {
+    const threads = [{ code: 'CAP-4', usd: 1, stored: 0, reread: 1, prs: [7] }];
+    const at = (tested: string, merged = 2) => run({ file: wasteful(), total: 5030, threads, merged, tested });
+    const r = await at('50 15 acme/app#7 acme/app#8');
+    expect(r.started).toBe(1);
+    expect(r.result.money_check[0]).toStartWith('$30.00 went out in 6.1 hours and 2 landed, while changes were tested again 35 times (most: CAP-4, acme/app#8). Way out: ');
+    expect(r.state.found).toHaveProperty('churn');
+    for (const [tested, merged] of [['50 21 acme/app#7', 0], ['50 15 acme/app#7', 4], ['', 2]] as const) expect((await at(tested, merged)).state.found, tested).toEqual({});
+  });
+
+  test('nothing landed is one line at the next worker start, and wakes nobody', async () => {
+    const start = await run({ file: wasteful(), total: 5030, merged: 0 });
+    expect(start.started).toBe(1);
+    expect(start.result.money_check).toEqual(['$30.00 went out in 6.1 hours and nothing landed.']);
+    expect((await run({ file: wasteful(), total: 5030, merged: 0, working: 1, waiting: 1, args: HOURLY })).messages).toEqual([]);
+  });
+
+  test('while all is well a start returns the new thread and nothing else, and the hourly run is silent', async () => {
+    expect((await run({ file: wasteful(), total: 5001 })).result).toEqual({ threads: [{ code: 'CAP-2' }] });
+    const hour = await run({ file: wasteful(), total: 5001, working: 1, waiting: 1, args: HOURLY });
+    expect(hour).toMatchObject({ messages: [], hourly: [], archived: [] });
+    expect(hour.result).toEqual({ wait: 3600 });
+  });
+
+  test('what it can\'t read never stops a start', async () => {
+    const r = await run({ file: wasteful({ found: { pile: OLD, nothing: OLD } }), total: 5030, prs: 'unreadable', merged: 'unreadable' });
+    expect(r).toMatchObject({ started: 1, error: '' });
+    expect(r.result.money_check).toBeUndefined();
+  });
+
+  test('the first start creates one hourly check on a small machine; the next ones leave it alone', async () => {
+    const first = await run({ file: limit({ total: 5000 }), total: 5000 });
+    expect(first.hourly).toHaveLength(1);
+    expect(first.hourly[0]).toMatchObject({ machine_size: 'small', model: { reasoning_mode: 'low' } });
+    expect(first.state).toMatchObject({ watch: 'CAP-9', asleep: false });
+    const second = await run({ file: first.file, total: 5001, waiting: 1, at: DAY + HOUR });
+    expect(second.hourly).toHaveLength(0);
+    expect(second.state.log.at(-1).running).toBe(0);
+  });
+
+  test('a sleeping check is woken, a silent or missing one replaced, a switched off one left off', async () => {
+    const asleep = await run({ file: wasteful({ asleep: true, beat: '2026-12-20T00:00:00Z' }), total: 5000 });
+    expect(asleep.hourly).toHaveLength(0);
+    expect(asleep.messages).toMatchObject([{ to: 'CAP-9', no_reply: true }]);
+    expect(asleep.state.asleep).toBe(false);
+    expect((await run({ file: wasteful({ asleep: true }), total: 5000, asleepThreadGone: true })).hourly).toHaveLength(1);
+    const silent = await run({ file: wasteful({ beat: new Date(DAY - 4 * HOUR).toISOString() }), total: 5000 });
+    expect(silent.hourly).toHaveLength(1);
+    expect(silent.archived).toEqual(['CAP-9']);
+    expect((await run({ file: wasteful({ born: undefined }), total: 5000 })).archived).toEqual(['CAP-9']);
+    const off = await run({ file: wasteful({ watch: 'off' }), total: 5000 });
+    expect(off).toMatchObject({ started: 1, hourly: [], messages: [] });
+    expect(off.result.money_check).toBeUndefined();
+  });
+
+  test('a check that can\'t be created is said out loud, and the worker still starts', async () => {
+    const r = await run({ file: limit({ total: 5000 }), total: 5000, noHourly: true });
+    expect(r).toMatchObject({ started: 1, error: '' });
+    expect(r.result.money_check.join()).toContain('The hourly money check is OFF');
+  });
+
+  test('the hourly run tells the Captain when a signal begins, never again while it lasts, keeps one alarm, and sleeps when nothing runs', async () => {
+    const r = await run({ file: wasteful(), total: 5030, working: 1, waiting: 2, prs: ready(12), args: HOURLY });
+    expect(r.started).toBe(0);
+    expect(r.messages).toHaveLength(1);
+    expect(r.messages[0]).toMatchObject({ to: 'CAP-1' });
+    expect(r.messages[0].text).toContain('$30.00 went out');
+    expect(r.messages[0].text.split('\n')).toHaveLength(2);
+    expect(r.cancelled).toEqual(['op:old']);
+    expect(r.result).toEqual({ wait: 3600 });
+    const again = await run({ file: r.file, total: 5031, working: 1, waiting: 2, prs: ready(12), args: HOURLY, at: DAY + HOUR });
+    expect(again.messages).toHaveLength(0);
+    const idle = await run({ file: r.file, total: 5031, working: 1, args: HOURLY });
+    expect(idle.result.wait).toBe(604800);
+    expect(idle.state.asleep).toBe(true);
+    expect((await run({ file: r.file, total: undefined, args: HOURLY })).result.wait).toBe(3600);
+  });
+
+  test('the owner hears it once when starts stop, in plain words with the dollars and what to do', async () => {
+    const begins = await run({ file: wasteful(), total: 5030, working: 2, prs: ready(12), args: HOURLY });
+    expect(begins.result.tell).toBeUndefined();
+    const stops = await run({ file: begins.file, total: 5031, working: 2, prs: ready(12), args: HOURLY, at: DAY + HOUR });
+    expect(stops.result.tell).toBe(`<@user_1> Your crew "Acme" may be wasting money. It spent $31 in the last 7 hours ($4 an hour) and landed 1 change, while finished changes that wait grew from 5 to 12.
+
+I've stopped new workers until that's better. Running work goes on.
+
+My advice: leave it stopped. If you want it to go on anyway, tell the Captain.`);
+    const lasts = await run({ file: stops.file, total: 5032, working: 2, prs: ready(12), args: HOURLY, at: DAY + 2 * HOUR });
+    expect(lasts.result.tell).toBeUndefined();
+    const back = JSON.stringify({ ...stops.state, stopped: false });
+    expect((await run({ file: back, total: 5032, working: 2, prs: ready(12), args: HOURLY, at: DAY + 3 * HOUR })).result.tell).toBeUndefined();
+  });
+
+  test('the owner hears once a day that the limit is used up while workers run', async () => {
+    const file = wasteful({ log: [] });
+    const r = await run({ file, total: 5101, working: 3, args: HOURLY });
+    expect(r.result.tell).toStartWith('<@user_1> Your crew "Acme" has used up today\'s limit: $101 of $100, with 2 workers still running.');
+    expect((await run({ file: r.file, total: 5102, working: 3, args: HOURLY, at: DAY + HOUR })).result.tell).toBeUndefined();
+    expect((await run({ file, total: 5101, working: 1, args: HOURLY })).result.tell).toBeUndefined();
+  });
+
+  test('the hourly thread hands over to a fresh one after a day, or once a run costs half as much again as its first', async () => {
+    const hour = (more: object, stored = 100_000) => run({ file: wasteful(more), total: 5001, working: 1, waiting: 1, args: HOURLY, threads: [{ code: 'CAP-9', usd: 0.1, stored, reread: 0 }] });
+    const old = await hour({ watch: 'CAP-8', born: ago(24) });
+    expect(old).toMatchObject({ archived: ['CAP-8'], state: { watch: 'CAP-9', born: ago(0), runs: null } });
+    expect(old.hourly).toHaveLength(1);
+    expect((await hour({})).state.runs).toEqual({ sofar: 125_000, first: 0 });
+    expect((await hour({ runs: { sofar: 25_000, first: 0 } })).state.runs).toEqual({ sofar: 125_000, first: 100_000 });
+    expect((await hour({ runs: { sofar: 25_000, first: 80_000 } })).hourly).toHaveLength(0);
+    expect((await hour({ runs: { sofar: 25_000, first: 60_000 } })).archived).toEqual(['CAP-9']);
+  });
+
+  test('the hourly thread\'s own program runs the check, and sets an alarm even when the check breaks', async () => {
+    const { hourly } = await run({ file: limit({ total: 5000 }), total: 5000 });
+    const own = hourly[0].prompt.match(/```js\n([^]*?)\n```/)![1];
+    for (const [output, seconds] of [['return { wait: args.hourly && args.dir ? 77 : 0 };', 77], ['throw new Error("broken")', 3600]] as const) {
+      const waits: any[] = [];
+      await new AsyncFunction('tools', 'now', 'waitFor', 'console', own)({ capy: { bash: async () => ({ output }) } }, async () => DAY, async (a: any) => waits.push(a), { log() {} });
+      expect(waits).toEqual([{ timeout_seconds: seconds }]);
+    }
+    const waits: any[] = [], printed: string[] = [];
+    await new AsyncFunction('tools', 'now', 'waitFor', 'console', own)({ capy: { bash: async () => ({ output: 'return { wait: 60, tell: "hello" };' }) } }, async () => DAY, async (a: any) => waits.push(a), { log: (x: string) => printed.push(x) });
+    expect(waits).toEqual([]);
+    expect(printed).toEqual(['{"wait":60,"tell":"hello"}']);
+    expect(hourly[0].prompt).toContain('word for word and with nothing added');
+  });
+
+  test('looking changes nothing, and a missing check starts nothing', async () => {
+    const file = wasteful();
+    const look = await run({ file, total: 5030, prs: ready(12), args: '{ dir: DIR }' });
+    expect(look).toMatchObject({ started: 0, error: '', file, messages: [], hourly: [] });
+    expect(Object.keys(look.result.signals)).toContain('pile');
+    expect(await run({ file, total: 5000, check: '' })).toMatchObject({ started: 0, error: 'NOT STARTED: the money check is missing.' });
+  });
+});
+
+describe('the pages around it', () => {
+  const PAGES = ['captain/SKILL.md', 'crew/docs/captain.md', 'crew/docs/recommended-harness.md', 'crew/README.md', 'capy/README.md', 'capy/skill/gstack/SKILL.md', 'capy/skill/gstack/captain.md', 'capy/skill/gstack/lane-card.md', 'capy/skill/gstack/factory.md', 'docs/skills.md', 'docs/unattended.md', 'docs/ship-policy.md', 'README.md'];
+
+  test('the token and age flags the money check replaces are gone', () => {
+    for (const f of ['bin/gstack-runaway', 'lib/runaway.ts']) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(false);
+  });
+
+  test('none still says a worker never merges, or asks for a READY form', () => {
+    for (const f of PAGES) {
+      expect(flat(f), f).not.toMatch(/lanes? never merges?\b(?! main)|lanes own their PRs and never merge|the controller merges|threads never merge on their own|merging is the controller's act|wake captains for `?READY|READY contract/i);
+      expect(flat(f), f).not.toContain('captain/templates');
+    }
+  });
+
+  test('crew/docs/captain.md keeps the sections tools point at, and its links resolve', () => {
     const doc = read('crew/docs/captain.md');
-    expect(doc).toMatch(/^## Spend ceilings and self-correction sweeps$/m);
-    expect(doc).toMatch(/^\| 5 \| [^\n]*\(#spend-ceilings-and-self-correction-sweeps\)/m);
-    const flatDoc = doc.replace(/\s+/g, ' ');
-    for (const s of ['never a billed or charged figure', 'no agent-imposed weekly-share pauses', 'explicit owner-set caps', 'never flagged for archiving']) expect(flatDoc, s).toContain(s);
-    const ceiling = read('captain/templates/spend-ceiling.md');
-    expect(ceiling, 'archived threads count toward the week').toContain('updated_since: WEEK_RESET, include_archived: true');
-    expect(ceiling).toContain('BASELINE_TAKEN');
-    expect(ceiling).toContain('STOP_NEW_THREADS');
-    expect(ceiling, 'the ceiling figure itself starts blank').toMatch(/^\| `ACCOUNT_CEILING` \| `<[^>]+>` \|$/m);
-    const audit = read('captain/templates/spend-audit.md');
-    expect(audit).toContain('<waste \\| fair price \\| expensive result>');
-    expect(audit).toContain('"Fine" is not a verdict');
-    expect(audit).toContain("(k.uncached_input ?? 0) + (k.cache_write ?? 0)");
-    expect(audit, 'the ratio divides uncached input alone by output; cache reads sit in their own column').toContain('ratio: Math.round(r.uncached / r.output), uncached: r.uncached, cache_read: r.cache_read');
-    expect(audit).toContain('Calibration week');
-    expect(audit).toContain('A thread holding an open PR is never flagged for archiving');
-    for (const s of ['Self-plumbing share', 'First-use reactions', 'Published product outcomes']) expect(audit, s).toContain(s);
-    const self = read('captain/templates/self-audit.md');
-    for (const s of ['**Read-only.**', '**Blind.**', '**Verify before acting.**', '**Plain fixes land at once.**', '**Policy calls go up together.**', '`<$15>`']) expect(self, s).toContain(s);
-    expect(read('captain/templates/CREW.md')).toMatch(/^\| `SPEND` \| [^\n]*\(spend-ceiling\.md\) \|$/m);
-  });
-
-  test('teaches the train loop, the red-train rules and the backstop', () => {
-    for (const step of ['train build', 'train verdict', 'train bisect', 'train rebuild', 'train prune', 'verify --pr', '--match-head-commit', 'FLAKY N', 'exactly one unchanged', 'FREEZE: cleared', 'The tree rule', 'Gate-ahead (option)', 'Severe race (option)', 'beyond `STAMP_FILES`']) {
-      expect(skill, step).toContain(step);
-    }
-  });
-
-  test('teaches the digest shape, the three approval shapes and the flaky pass', () => {
-    for (const s of ['**Needs you**', '**New**', '**In progress**', '**A. The per-thread approval record.**', '**B. The plan ask**', '**C. The merge ask.**', '"do it"', 'flake-records artifacts', 'red on `BASE` and green with the fix', 'KNOWN_INFRA_FLAKES']) {
-      expect(flat, s).toContain(s);
-    }
-    expect(flat).toContain('no thresholds, trial counts, case kinds or budgets change to turn a red green');
-  });
-
-  test('ships every template the skill and docs name', () => {
-    const doc = read('crew/docs/captain.md');
-    for (const t of TEMPLATES) {
-      expect(fs.existsSync(path.join(ROOT, 'captain', 'templates', t)), t).toBe(true);
-      expect(skill.includes('captain/templates/' + t) || doc.includes('captain/templates/' + t), t + ' is referenced').toBe(true);
-    }
-    const digest = read('captain/templates/DIGEST.md');
-    for (const h of ['## Needs you', '## New', '## In progress']) expect(digest).toContain(h);
-    const report = read('captain/templates/report.md');
-    for (const h of ['## Outcome', '## PR', '## Needs', '## Cost', '## Lesson', '## Approvals']) expect(report).toContain(h);
-    expect(read('captain/templates/READY.md')).toContain('SHIP_RECEIPT: pr=<n> head=<sha12>');
-    expect(read('captain/templates/slot-call.md')).toContain('STAMP_VERSION=<X>');
-    expect(read('captain/templates/flaky-ledger.md')).toMatch(/## Open[\s\S]*## Fixed[\s\S]*## Won't fix/);
-    const crew = read('captain/templates/CREW.md');
-    expect(crew).toMatch(/^24\. /m);
-    expect(crew).not.toMatch(/^25\. /m);
-    for (let n = 1; n <= 24; n++) expect(crew, 'rule ' + n + ' names its home').toMatch(new RegExp('^' + n + '\\. \\*\\*[^]*?Home:', 'm'));
-    for (let n = 1; n <= 24; n++) expect(doc, 'crew/docs/captain.md maps rule ' + n).toMatch(new RegExp('^\\| ' + n + ' \\| ', 'm'));
-    for (const h of ['## Lane discipline', '## Plan before build', '## Contributions from outside the crew']) expect(doc).toContain(h);
-    expect(doc).toMatch(/## Plan before build[^]*?reports `APPROVED`[^]*?## Contributions from outside the crew/);
-    const brief = read('captain/templates/brief.md');
-    expect(brief).toContain('Plan: required | approved: <autoplan run id or approval row id> | exempt: <reason');
-    expect(brief).toContain('gstack-autoplan answer --out <run dir> --gate-rev <n> --reply <tokens>');
-    expect(brief).toMatch(/^1\. Plan[^]*?^2\. Build after the word[^]*?^3\. Ship[^]*?^Done when:/m);
-    expect(brief).toContain('gstack-approvals import --autoplan');
-    expect(flat).toContain('**Plan before build.**');
-    const capySkill = read('capy/skill/gstack/SKILL.md');
-    expect(capySkill).toMatch(/^## Plan, approve, ship$/m);
-    expect(capySkill).toMatch(/## Plan, approve, ship[^]*?reports `APPROVED`[^]*?Exempt from the plan step[^]*?## Working under a Captain/);
-    expect(capySkill).not.toMatch(/## Plan, approve, ship[^]*?\]\((?:\.\.\/)?docs\//);
-    expect(read('capy/skill/gstack/captain.md')).toContain('"Plan, approve, ship" section of SKILL.md');
-    expect(read('captain/templates/plan-ask.md')).toContain('**do it**');
-    expect(read('captain/templates/plan-ask.md')).toContain('gstack-approvals import --autoplan');
-    expect(read('captain/templates/automation-flaky-pass.md')).toContain('never merge');
-    const intake = read('captain/templates/automation-issue-intake.md').replace(/\s+/g, ' ');
-    for (const s of [
-      '48-hour',
-      '7-day',
-      'capy-ai[bot]',
-      'gh api user --jq .type',
-      'never merge pull requests',
-      'park it instead',
-      'new reporter activity after the last recorded verdict',
-      'never close or relabel an issue before its explanatory comment',
-      'Drafted for Maintainer',
-    ]) {
-      expect(intake, s).toContain(s);
-    }
-    const triage = read('docs/triage.md').replace(/\s+/g, ' ');
-    expect(triage).toContain('## Who runs triage and how often');
-    expect(triage).toContain('captain/templates/automation-issue-intake.md');
-    expect(triage).toContain('gh api user --jq .type');
-  });
-
-  test('documents mid-build invalidated plan return, the one plan reader, and when an owner discussion comes first', () => {
-    const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
-    for (const s of [
-      'mid-build finding',
-      'PHASE_NOT_AWAITING',
-      'gstack-approvals add',
-      'Who reads the plan.',
-      '`--full` (every phase, two voices each) and the single plan-review skills run only when a person asks for them',
-      'When to start with a discussion.',
-      '/office-hours',
-      '/plan-ceo-review',
-    ]) {
-      expect(doc, s).toContain(s);
-    }
-    const crewFlat = read('captain/templates/CREW.md').replace(/\s+/g, ' ');
-    expect(crewFlat).toContain("invalidates an approved plan's premise");
-    expect(crewFlat).toContain('one top model from another family reads each plan once before the owner sees it');
-    const unattended = read('docs/unattended.md').replace(/\s+/g, ' ');
-    expect(unattended).toContain('talk it through with the owner first (`/office-hours`) before writing the plan');
-  });
-
-  test('every copy of the plan-first exemptions names the two fix exemptions and that other bug fixes need no plan', () => {
-    for (const rel of ['crew/docs/captain.md', 'captain/SKILL.md', 'captain/templates/CREW.md', 'capy/skill/gstack/SKILL.md']) {
-      const text = read(rel).replace(/\s+/g, ' ');
-      expect(text, rel).toMatch(/S1 emergenc(?:y|ies) \(a? ?broken install or upgrade, a? ?red main, a security bug\)/);
-      expect(text, rel).toMatch(/already[- ]diagnosed,? (?:and )?audited problem list|problem list that was already diagnosed and audited/);
-      expect(text, rel).toContain('--kind fix');
-      expect(text, rel).not.toContain('--kind feature');
-      expect(text, rel).not.toContain('one-round, eng-only plan');
-    }
-    expect(read('crew/docs/captain.md')).toContain('AUTOPLAN: not needed (bug fix; R65)');
-    expect(read('captain/templates/brief.md').replace(/\s+/g, ' ')).toContain('answer what the one model that reads the plan raises');
-  });
-
-  test('is generic: parameters, not one crew\'s codes, names or repository', () => {
-    const files = ['captain/SKILL.md.tmpl', 'crew/docs/captain.md', ...TEMPLATES.map(t => 'captain/templates/' + t)];
-    for (const f of files) {
-      const text = read(f);
-      expect(text, f).not.toMatch(/\b(?:GSTA|GBRA)-\d+\b/);
-      expect(text, f).not.toMatch(/\bGarry\b/);
-      expect(text, f).not.toMatch(/garrytan\/gstack/);
-    }
-    for (const p of ['REPO', 'BASE', 'REQUIRED_CHECKS', 'FULL_GATE_CHECK', 'MERGE_METHOD', 'STAMP_FILES', 'KNOWN_INFRA_FLAKES']) {
-      expect(read('captain/templates/CREW.md'), p).toContain(p);
-      expect(skill, p).toContain(p);
-    }
-  });
-
-  test('the lane start card cites real SKILL.md sections, stays short, and crew/docs/captain.md carries the lane context rules', () => {
-    const capySkill = read('capy/skill/gstack/SKILL.md');
-    const card = read('capy/skill/gstack/lane-card.md');
-    const headings = new Set([...capySkill.matchAll(/^## (.+)$/gm)].map(m => m[1]));
-    const cited = [...card.matchAll(/§ "([^"]+)"/g)].map(m => m[1]);
-    expect(cited).toContain('Unattended runs for a parent agent');
-    expect(cited).toContain('Plan, approve, ship');
-    expect(cited.filter(h => !headings.has(h!))).toEqual([]);
-    expect(capySkill).toMatch(/## Session start[^#]*?read \[lane-card\.md\]\(lane-card\.md\), not the rest of this file/);
-    // 7,000 for the drive-write line (confirm a copy in the drive's version history before deleting its source), reached by two
-    // crews on their own (crew habit H5).
-    // 7,300 for the first-version line (Garry's "do it" of 2026-11-23 on GST-3608: no crew ran gstack-first-use because nothing a
-    // lane reads pointed at it).
-    // 7,317 for /ship's new name, /gstack-ship (Garry's "do it" of 2026-11-24 on GST-3654: Claude Code keeps the name ship for
-    // its own built-in, #4775).
-    expect(Buffer.byteLength(card)).toBeLessThanOrEqual(7317);
-    for (const entry of [
-      'tools.issue.read({ issue })',
-      'tools.issue.update({ link })',
-      'tools.subagent.create({ tasks })',
-      'tools.drive.history({ location })',
-    ]) expect(card, entry).toContain(entry);
-    const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
-    for (const s of ['`duration_seconds: 240`', 'stops re-issuing the timer', 'The controller never warm-waits', '4k characters or less', 'no agent-imposed dollar/token stops', 'explicit owner-set caps']) expect(doc, s).toContain(s);
-    expect(read('captain/templates/brief.md')).toMatch(/^Read: <[^>]+>$/m);
-  });
-
-  test('crew/docs/captain.md links resolve and the skill is registered where skills are listed', () => {
-    const doc = read('crew/docs/captain.md');
-    const links = [...doc.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)].map(m => m[1]).filter(l => !/^https?:/.test(l));
+    for (const h of ['Direct land', 'Drain the queue', 'Merge trains', 'No orphaned work', 'Plan before build', 'Contributions from outside the crew', 'The daily flaky pass']) expect(doc).toContain(`\n## ${h}\n`);
+    const links = [...doc.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)].map(m => m[1]!).filter(l => !/^https?:/.test(l));
     expect(links.length).toBeGreaterThan(5);
     for (const l of links) expect(fs.existsSync(path.resolve(ROOT, 'crew', 'docs', l)), l).toBe(true);
     for (const f of ['README.md', 'AGENTS.md', 'docs/skills.md', 'SKILL.md.tmpl', 'docs/PROJECT_STRUCTURE.md']) expect(read(f), f).toMatch(/\/captain\b/);
-    expect(read('README.md')).toContain('crew/docs/captain.md');
   });
 
-  test('the rule that paused work has an owner is in every file that ships it', () => {
-    const question = 'What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?';
-    for (const f of ['crew/docs/captain.md', 'captain/SKILL.md', 'captain/templates/CREW.md']) expect(read(f).replace(/\s+/g, ' '), f).toContain(question);
-    const orphaned = read('crew/docs/captain.md').split('## No orphaned work')[1]!.split('\n## ')[0]!;
-    expect(orphaned).toContain('- **Every approved step has a live owner.**');
-    expect(orphaned).toContain('- **A step closes only when it is delivered, handed back or dropped by the owner.**');
-    expect(read('captain/templates/report.md')).toMatch(/^Open work: <none \| each approved step, /m);
+  test('the lane start card cites real SKILL.md sections and keeps the tool parameters', () => {
+    const card = read('capy/skill/gstack/lane-card.md');
+    const headings = new Set([...read('capy/skill/gstack/SKILL.md').matchAll(/^## (.+)$/gm)].map(m => m[1]));
+    const cited = [...card.matchAll(/§ "([^"]+)"/g)].map(m => m[1]);
+    expect(cited).toContain('Unattended runs for a parent agent');
+    expect(cited.filter(h => !headings.has(h!))).toEqual([]);
+    expect(Buffer.byteLength(card)).toBeLessThanOrEqual(6200);
+    for (const entry of ['tools.issue.read({ issue })', 'tools.issue.update({ link })', 'tools.subagent.create({ tasks })', 'tools.drive.history({ location })']) expect(card, entry).toContain(entry);
   });
 
-  // Value: protects=external PR intake policy consistency so no maintainer doc, PR template, CREW template, or /captain skill still permits direct-merging external docs-only PRs or fetching external fork refs;
-  //   fails_when=any of the synced public contribution docs or runtime /captain skill reintroduces a docs-only direct-merge shortcut, fork-ref fetch command, or drops human-maintainer exception gating;
-  //   why_new=existing captain-skill tests check Rule 1..24 headers and plan-first exemptions but never guard Rule 18's external contribution policy across docs and templates;
-  //   seam=none
-  test('external contribution docs and /captain skill retire docs-only direct-merge shortcuts across every copy', () => {
-    const files = [
-      'CONTRIBUTING.md',
-      'crew/docs/captain.md',
-      'captain/SKILL.md',
-      'captain/templates/CREW.md',
-      '.github/PULL_REQUEST_TEMPLATE.md',
-      'docs/review-policy.md',
-      'crew/docs/recommended-harness.md',
-    ];
-    for (const rel of files) {
-      const text = read(rel).replace(/\s+/g, ' ');
-      expect(text, rel).not.toMatch(/docs-only PR for people merges as it is|unless it changes only docs people read|Narrow exceptions apply only to explicitly trusted maintainers|direct merges happen only for explicitly trusted maintainers|other than docs-only PRs for people|git fetch origin \+pull\/<n>\/head:refs\/contrib\/<n>/i);
-      expect(text, rel).toMatch(/human maintainer/i);
+  test('a pull request still names what was not verified, and triage still runs under a bot identity', () => {
+    expect(flat('capy/skill/gstack/captain.md')).toContain('`Unverified:` (each claim you did not check yourself and why, or `none`)');
+    expect(flat('docs/triage.md')).toContain('gh api user --jq .type');
+  });
+
+  test('no page lets an outside pull request merge directly', () => {
+    for (const rel of ['CONTRIBUTING.md', 'crew/docs/captain.md', '.github/PULL_REQUEST_TEMPLATE.md', 'docs/review-policy.md']) {
+      expect(flat(rel), rel).not.toMatch(/docs-only PR for people merges as it is|unless it changes only docs people read|Narrow exceptions apply only to explicitly trusted maintainers|direct merges happen only for explicitly trusted maintainers|other than docs-only PRs for people|git fetch origin \+pull\/<n>\/head:refs\/contrib\/<n>/i);
+      expect(flat(rel), rel).toMatch(/human maintainer/i);
     }
   });
 });

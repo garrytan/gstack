@@ -230,7 +230,7 @@ test('both gate executors plan the complete census and supervise every planned s
     }
     const manifest = buildRunManifest({ tier: 'gate', sliceBudgetMs: planned.sliceBudgetMs!, jobs: planned.jobs, evalsAll: true, env: { EVALS_ALL: '1' }, skipJudges });
     const files = [...new Set(manifest.entries.filter(row => row.status === 'planned').map(row => shardFile(row.file)))];
-    expect(files).toContain('test/skill-e2e-ship-skip.test.ts');
+    expect(files).toContain('test/skill-e2e-coverage-audit.test.ts');
     expect(files.sort()).toEqual(selectPaidTestFiles(collectPaidTestFiles(), 'gate').selected
       .filter(file => !skipJudges || !file.startsWith('test/skill-llm-eval')).sort());
     // W2c/ENG-2: each slice's job ceiling covers its longest single shard (and the serialized overlay

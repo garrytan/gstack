@@ -9,14 +9,14 @@
  * artifact downloads and check-run reads. Every call is logged, so tests can
  * prove what was (and was not) dispatched.
  */
+import { compareLine } from './ship-queue-fixture';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ShipReceipt } from '../../lib/headless-artifacts';
 import { TRAIN_KEYS_VERSION } from '../../lib/ship-policy';
-import { orderReceipt, renderReceiptBlock } from '../../lib/ship-receipt';
-import { LISTED_REVIEW } from './recorded-review-fixture';
+import { renderReceiptBlock } from '../../lib/ship-receipt';
 import { BASE_POLICY, makeFixtureRepo, runBin, type FixtureRepo } from './restamp-fixture';
 
 export const TRAIN_BLOCK = {
@@ -78,7 +78,7 @@ export function repoKey(fx: TrainFixture): string {
 
 /** The PR body /ship leaves behind: the receipt block first (lib/ship-receipt.ts), bound to `head`, then prose. */
 export function shippedBody(pr: string, head: string, extra: Partial<ShipReceipt> = {}): string {
-  return renderReceiptBlock(orderReceipt({ schema_version: 1, pr: Number(pr), head, base: 'main', queue_mode: 'stamp-at-merge', reviews: [LISTED_REVIEW], ...extra })) + `\n## What changed\n\n#${pr} change\n`;
+  return renderReceiptBlock({ schema_version: 1, pr: Number(pr), head, base: 'main', queue_mode: 'stamp-at-merge', ...extra }) + `\n## What changed\n\n#${pr} change\n`;
 }
 
 /** Set a shimmed PR's body (`shippedBody` for a receipt bound to another head, '' for none). */
@@ -159,6 +159,8 @@ export function wrapLand(fx: TrainFixture): void {
     "const d=JSON.parse(fs.readFileSync(D,'utf8'));const save=()=>fs.writeFileSync(D,JSON.stringify(d));",
     "const g=(...x)=>cp.execFileSync('git',['--git-dir',d.origin,...x],{encoding:'utf8',timeout:30000}).trim();",
     "const rev=r=>{try{return g('rev-parse','--verify','--quiet',r)}catch{return ''}};",
+    compareLine('d.origin'),
+    "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
     "if(a[0]==='pr'&&a[1]==='view'&&d.prs[a[2]]){const p=d.prs[a[2]];const h=rev('refs/heads/'+p.headRefName);if(h)p.headRefOid=h;save();console.log(JSON.stringify(p));process.exit(0)}",
     "if(a[0]==='pr'&&a[1]==='edit'){(d.labels=d.labels||{})[a[2]]=a[a.indexOf('--add-label')+1];save();process.exit(0)}",
     "if(a[0]==='pr'&&a[1]==='merge'){const p=d.prs[a[2]];const want=a[a.indexOf('--match-head-commit')+1];if(rev('refs/heads/'+p.headRefName)!==want){console.error('Head branch was modified');process.exit(1)}(d.mergeArgs=d.mergeArgs||{})[a[2]]=a.slice(3);",
@@ -194,6 +196,8 @@ function shimSource(): string {
     "const fail = m => { console.error(m); save(); process.exit(1); };",
     "const rev = r => { const x = cp.spawnSync('git', ['--git-dir', d.origin, 'rev-parse', '--verify', '--quiet', r], { encoding: 'utf8', timeout: 30000 }); return x.status === 0 ? x.stdout.trim() : ''; };",
     "d.log.push({ cmd: a.slice(0, 2).join(' '), args: a });",
+    compareLine('d.origin'),
+    "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
     "if (a[0] === 'repo' && a[1] === 'view') out({ nameWithOwner: d.repo });",
     "if (a[0] === 'pr' && a[1] === 'view') { const p = d.prs[a[2]]; const left = d.vanish && d.vanish[a[2]]; if (left !== undefined) { if (left <= 0) fail('no pull request found'); d.vanish[a[2]] = left - 1; } if (!p) fail('no pull request found'); out(p); }",
     "if (a[0] === 'workflow' && a[1] === 'run') {",

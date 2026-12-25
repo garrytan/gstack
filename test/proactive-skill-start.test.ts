@@ -10,7 +10,7 @@
  * not know, and the config default when gstack-config is missing beside the
  * script; and the off-only surfaces (the first-run and first-loop tips, the
  * CLAUDE.md routing offer) fire under core and not under off, by running the
- * script, and the offered routing section is the core four under core and every
+ * script, and the offered routing section is the core three under core and every
  * rule under all; fails_when=gstack-skill-start stops consulting gstack-config, the
  * default moves back to true, a legacy or junk value leaks into STATUS, the
  * missing-config fallback literal drifts from lookup_default, or a tip or the

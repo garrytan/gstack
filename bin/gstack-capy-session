@@ -33,7 +33,7 @@
 # An install profile (`--for review-voice`, a dispatched reviewer on a machine
 # whose checkout a lane shares) never self-upgrades, lease or not, and
 # GSTACK_UPGRADE_FORCE does not override it (UPGRADE_SKIPPED, GST-290). Lines: `SELF_UPGRADE: done <old> -> <new>` | `skipped (<reason>)`
-# | `none (current)` | `disabled (<the variable: GSTACK_CAPY_SELF_UPGRADE=off or
+# | `none (current)` | `none (stable's newest commit is not a release)` | `none (origin's release tags could not be read)` | `disabled (<the variable: GSTACK_CAPY_SELF_UPGRADE=off or
 # GSTACK_CAPY_AUTO_UPGRADE=0>)`.
 # Daily (R75): a checkout more than 24 hours behind origin's default branch
 # (the oldest commit it lacks is over a day old) cannot hide behind a pin with
@@ -257,6 +257,22 @@ if [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknow
    && { [ -n "$TARGET_REF" ] || [ -n "${GSTACK_CAPY_CLONED:-}" ]; }; then
   : > "$GIT_DIR_ABS/gstack-last-fetch" 2>/dev/null || true
 fi
+# Only a release is an update (gstack_release_tagged, bin/gstack-update-channel.sh):
+# a stable commit without a release tag on origin leaves nothing to be behind.
+STABLE_UNRELEASED=""
+if [ "$TARGET_BRANCH" = stable ] && behind; then
+  if ! . "$ROOT/bin/gstack-update-channel.sh" 2>/dev/null || ! _st_tags=$(_receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reading the release tags" _bounded_git git -C "$ROOT" ls-remote --tags origin "$GSTACK_RELEASE_TAGS" 2>/dev/null); then
+    echo "gstack-capy-session: gstack stays on $(head -1 "$ROOT/VERSION" 2>/dev/null) because origin's release tags could not be read; gstack looks again at the next update check."
+    STABLE_UNRELEASED="origin's release tags could not be read"
+  else
+    _st_new=$(git -C "$ROOT" rev-parse -q --verify "$TARGET_REF^{commit}" 2>/dev/null)
+    if ! gstack_release_tagged "$_st_new" "$_st_tags"; then
+      echo "gstack-capy-session: $(gstack_unreleased_note "$(head -1 "$ROOT/VERSION" 2>/dev/null)" "$_st_new" "$(git -C "$ROOT" config --get remote.origin.url 2>/dev/null)")"
+      STABLE_UNRELEASED="stable's newest commit is not a release"
+    fi
+  fi
+  if [ -n "$STABLE_UNRELEASED" ]; then TARGET_REF=""; unset GSTACK_CAPY_REMOTE_VERSION; fi
+fi
 if [ "${GSTACK_CAPY_REMOTE_MIN:-}" = unknown ] && [ "$SKILL" != none ]; then
   _ft=""
   if [ -f "$GIT_DIR_ABS/gstack-last-fetch" ]; then _ft=$(mtime "$GIT_DIR_ABS/gstack-last-fetch")
@@ -388,6 +404,7 @@ elif [ "${GSTACK_CAPY_SELF_UPGRADED:-}" != 1 ]; then
   if [ "${GSTACK_CAPY_SELF_UPGRADE:-}" = off ] && [ -z "$UNREASONED" ]; then disabled GSTACK_CAPY_SELF_UPGRADE
   elif [ "${GSTACK_CAPY_AUTO_UPGRADE:-1}" = 0 ] && [ -z "$UNREASONED" ]; then disabled GSTACK_CAPY_AUTO_UPGRADE
   elif [ -z "${GSTACK_CAPY_REMOTE_MIN:-}" ] || [ "$GSTACK_CAPY_REMOTE_MIN" = unknown ]; then echo "SELF_UPGRADE: none (remote minimum unknown)"
+  elif [ -n "$STABLE_UNRELEASED" ]; then echo "SELF_UPGRADE: none ($STABLE_UNRELEASED)"
   elif [ -z "$TARGET_REF" ] && [ -z "${GSTACK_CAPY_CLONED:-}" ]; then echo "SELF_UPGRADE: none (origin/stable fetch failed)"
   elif ! behind; then echo "SELF_UPGRADE: none (current)"
   elif gstack_doctor_install_profile "$SKILL"; then
@@ -451,20 +468,23 @@ EOF_OWN
     if [ -n "$LOCK_OWNER" ] && ! grep -q GSTACK_SETUP_LOCK_OWNER "$ROOT/bin/gstack-upgrade" 2>/dev/null; then rm -rf "$SETUP_LOCK"; trap - EXIT; LOCK_OWNER=""; fi
     UP_OUT=$(GSTACK_UPDATE_CHANNEL="$UPGRADE_CHANNEL" GSTACK_SETUP_LOCK_OWNER="$LOCK_OWNER" "$ROOT/bin/gstack-upgrade" --ff-only-no-reinstall 2>&1); UP_RC=$?
     [ -n "$UP_OUT" ] && printf '%s\n' "$UP_OUT"
-    if [ "$UP_RC" -ne 0 ] && [ -n "$PRE_HEAD" ]; then
+    # Only a move that brought in the target replaces a pin: the local default
+    # branch may be older than the pin, and staying on it would be a downgrade.
+    _kept="the fast-forward was refused"; [ "$UP_RC" -eq 0 ] && _kept="there was no release to move to"
+    if [ -n "$PRE_HEAD" ] && { [ "$UP_RC" -ne 0 ] || ! git -C "$ROOT" merge-base --is-ancestor "$TARGET_REF" HEAD 2>/dev/null; }; then
       if [ -n "$PRE_BRANCH" ]; then git -C "$ROOT" checkout -q "$PRE_BRANCH" 2>/dev/null; else git -C "$ROOT" checkout -q --detach "$PRE_HEAD" 2>/dev/null; fi \
         && [ "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" = "$PRE_HEAD" ] \
         && [ "$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)" = "$PRE_BRANCH" ] || RESTORE_FAILED=1
       if [ -z "$RESTORE_FAILED" ]; then
         [ -n "$NEW_BRANCH" ] && git -C "$ROOT" branch -q -D "$DEFAULT_BRANCH"
-        echo "SELF_UPGRADE: pin kept (the fast-forward was refused, so HEAD is back at ${PRE_BRANCH:-$(git -C "$ROOT" rev-parse --short HEAD)})"
+        echo "SELF_UPGRADE: pin kept ($_kept, so HEAD is back at ${PRE_BRANCH:-$(git -C "$ROOT" rev-parse --short HEAD)})"
       else
-        RESTORE_FAILED="the fast-forward was refused and the pin could not be restored: HEAD is at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null) on $(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null || echo 'a detached HEAD'), not ${PRE_BRANCH:-$PRE_HEAD}; fix: git -C $ROOT checkout -q ${PRE_BRANCH:---detach $PRE_HEAD}, then $RERUN (UPGRADE_REFUSED)"
+        RESTORE_FAILED="$_kept and the pin could not be restored: HEAD is at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null) on $(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null || echo 'a detached HEAD'), not ${PRE_BRANCH:-$PRE_HEAD}; fix: git -C $ROOT checkout -q ${PRE_BRANCH:---detach $PRE_HEAD}, then $RERUN (UPGRADE_REFUSED)"
         echo "SELF_UPGRADE: pin not restored ($RESTORE_FAILED)"
       fi
     fi
     if [ -n "$LOCK_OWNER" ]; then rm -rf "$SETUP_LOCK"; trap - EXIT; fi
-    if [ "$UP_RC" -eq 0 ]; then
+    if [ "$UP_RC" -eq 0 ] && [ -z "$RESTORE_FAILED" ]; then
       NEW_HEAD=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)
       if [ -n "$OLD_HEAD" ] && [ "$NEW_HEAD" = "$OLD_HEAD" ]; then
         echo "SELF_UPGRADE: none (current)"

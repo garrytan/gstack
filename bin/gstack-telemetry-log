@@ -339,8 +339,8 @@ printf '{"v":1,"ts":"%s","event_type":"%s","skill":"%s","session_id":"%s","gstac
   "$REPO_SLUG" "$BRANCH" >> "$JSONL_FILE" 2>/dev/null || true
 
 # Local-only run-manifest sidecar (0600, never read or uploaded by gstack-telemetry-sync).
-# Joins locally to skill-usage.jsonl via session_id and to gstack-ship-receipt via
-# head/pr/prompt_sha/manifest_sha using the shared lib/run-manifest.ts contract.
+# Joins locally to skill-usage.jsonl via session_id, and by
+# head/pr/prompt_sha/manifest_sha, using the shared lib/run-manifest.ts contract.
 if [ -n "$HAS_MANIFEST_FLAG" ]; then
   MANIFEST_FILE="$ANALYTICS_DIR/run-manifests.jsonl"
   printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s' \

@@ -22,55 +22,18 @@ The guide is `capy/skill/gstack/captain.md`.
 `--by`), holds a value outside its enum (`--outcome approved|rejected|pending|standing`,
 a `--date` that is not a real `YYYY-MM-DD` day) or exceeds a length cap (ask, scope and
 pending 300 characters, words 2,000). Exit 2. Nothing was written.
-`rule` and `lane-exception` refuse with this code too: a `--head` that is not
-a commit in the repository, a reason that is missing or holds a newline or
-control character, a `--by` naming gstack (a crew named `GStack <Name>`, such as
-`GStack Minder`, is not gstack and may record), `lane-exception` or `rule
---not-security` while this checkout holds an open /gstack-ship run (`rule`
-without `--owner-ref` during an open run refuses with
-[`APPROVAL_RULING_RUN_OPEN`](#approval-ruling-run-open) instead), and for
-`lane-exception` a `--files` list that is empty or holds whitespace. `add` refuses a `ruled_note` or
-`test_lane_exception` scope ([ruled notes](../../docs/ship-policy.md#ruled-notes),
-[test-lane exceptions](../../docs/ship-policy.md#test-lane-exceptions)).
-`rule` refuses an `--owner-ref` that is not
-`<thread code>:<message id or timestamp>`, where the thread code looks like
-`GSTA-36` (an uppercase letter, then uppercase letters or digits, a dash and a
-number from 1), and an `--owner-ref` given without `--words` (for `rule`, also
-without `--by`). Each of these checks prints its own line, and the shape
-refusal never repeats the rejected ref.
+`lane-exception` refuses with this code too: a `--head` that is not a commit in the
+repository, a reason that is missing or holds a newline or control character, a `--by`
+naming gstack (a crew named `GStack <Name>`, such as `GStack Minder`, is not gstack and may
+record), an open /gstack-ship run on this checkout, and a `--files` list that is empty or
+holds whitespace. `add` refuses a `test_lane_exception` scope
+([test-lane exceptions](../../docs/ship-policy.md#test-lane-exceptions)). `rule`, `rulings`,
+`gate` and `dispositions` were removed: close a finding on the pull request with
+`gstack-land-check close`.
 
 **Fix.** Rerun the same command with the flag the line names, inside its caps
-(`gstack-approvals --help` lists each command's flags). A test-lane exception
-and `rule --not-security` must be recorded after the checkout's /gstack-ship
-run has ended (`finished` or `abandoned`); for a ruling while a run is open,
-relay it with `--owner-ref` ([ruled notes](../../docs/ship-policy.md#ruled-notes)).
-
-<a id="approval-ruling-run-open"></a>
-### `gstack-approvals rule: ... (APPROVAL_RULING_RUN_OPEN)`
-
-**Meaning.** This checkout holds an open /gstack-ship run record (state `open`, `stopped`,
-`legacy` or `unreadable` in `git rev-parse --git-path gstack-ship-run`;
-[what ends a run](../../docs/ship-policy.md#what-ends-a-run)), and `rule` was given no
-`--owner-ref`. A run's own runner never rules on the findings it is stopped on. Exit 2.
-Nothing was written.
-
-**Fix.** Relay the ruling with `--owner-ref`: `gstack-approvals rule --finding <fp>
---head <stop head> --reason <why> --words "<exact words>" --by "<who ruled>"
---owner-ref <thread code>:<message id or timestamp>`. On Capy, the owner and a
-Captain/controller are distinct roles ([captain.md](captain.md#roles)), and neither has a
-session on the lane's checkout: shipping past a genuine blocking finding (or anything
-outside delegated crew policy) is a cited owner approval, so `--words`, `--by` and
-`--owner-ref` cite the owner's message; a Captain/controller may rule under its own `--by`
-only where the repository's or crew's policy explicitly delegates that ruling, and still
-cites the ruling message via `--owner-ref` while a run is open. The row, the receipt and
-the PR body's Ruled note line say it was relayed and from which message (or `a private
-message` on non-private repos), so a reader can check the words against it. Once the run
-ends (`finish`, `gstack-skill-end`, `gstack-ship-budget close`, or `gstack-ship-run
-abandon` — note that `gstack-ship-receipt stop` leaves the record `stopped`, which still
-counts as open), `rule` accepts `--words` and any non-gstack `--by` without enforcing
-`--owner-ref`, though citing `--owner-ref` is still recommended/expected whenever relaying
-a cited owner approval to ship past a genuine blocker
-([ruled notes](../../docs/ship-policy.md#ruled-notes)).
+(`gstack-approvals --help` lists each command's flags). Record a test-lane exception after
+the checkout's /gstack-ship run has ended (`finished` or `abandoned`).
 
 <a id="approval-record-secret"></a>
 ### `gstack-approvals: ... (APPROVAL_RECORD_SECRET)`
@@ -587,34 +550,6 @@ checkpoint (`gstack-autoplan resume --out <new dir> --from <checkpoint>`) or
 rerun it with gstack-autoplan; never edit `run.json` or `attempts.jsonl` by
 hand.
 
-<a id="review-status-mismatch"></a>
-### `review-log: status mismatch ... (REVIEW_STATUS_MISMATCH)`
-
-**Meaning.** The row handed to `gstack-review-log` claims a `status`,
-`unresolved`, `issues_found` or `critical_gaps` that the `--findings` file
-contradicts (for example `status: clean` beside open findings). The row was
-not written.
-
-**Fix.** Fix the findings file, not the claim, and log again. Omit the claimed
-fields and let the row be derived from the file.
-
-<a id="review-hybrid-findings-refused"></a>
-### `REVIEW_HYBRID_FINDINGS_REFUSED`
-
-**Meaning.** `gstack-review-log` was invoked with `--findings <file>` while the JSON payload also carried non-empty inline `findings`. Combining both creates a hybrid derived row that downstream convergence and receipt verification reject, so the write is refused immediately without consuming the start token. **Fix.** Omit inline `findings` when passing `--findings <file>` (or remove `--findings` to log inline findings) and retry with the same `--finish <token>`.
-
-<a id="review-finish-token-missing"></a>
-### `REVIEW_FINISH_TOKEN_MISSING`
-
-**Meaning.** `gstack-review-log` received a completed `/ship` review row
-(`skill: "review"`, `via: "ship"`, `completed: true`) without a `--finish <token>`
-argument. Without the matching start token from `gstack-review-log --start review`,
-the logger cannot bind the reviewed working tree, which would leave an uncaptured
-row that breaks convergence verification and Step 11.5. Nothing was written.
-
-**Fix.** Pass `--finish <token>` using the UUID printed by `gstack-review-log --start review`
-(or stored in `pass-manifest.json` under `log_starts`) and rerun `gstack-review-log`.
-
 <a id="gate-rev-stale"></a>
 ### `GATE_REV_STALE`
 
@@ -673,75 +608,10 @@ review record's gate line.
 ## Queue-aware ship: policy, restamp, tree receipt, ship receipt
 
 `gstack-ship-policy`, `gstack-restamp`, `gstack-tree-receipt`,
-`gstack-ship-receipt` and `gstack-evidence bundle|ancestor` share the exit
+`gstack-ship-receipt docs-caps` and `gstack-evidence bundle|ancestor` share the exit
 table above and end each error line with a code in parentheses. The policy
 file is described in [docs/ship-policy.md](../../docs/ship-policy.md); the queue flow in
 [docs/ship-policy.md#stamp-at-merge](../../docs/ship-policy.md#stamp-at-merge).
-
-<a id="route-bounded-refused"></a>
-### `ROUTE_BOUNDED_REFUSED: <path> <reason> (fix: …)`
-
-**Meaning.** `gstack-ship-release finish` found a post-review edit of a
-bounded kind (audit prose, a `.gstack/pregate.json` lane change, or a
-declared bookkeeping file) that failed one of its proofs, so the path stays
-behavior and finish stops for Steps 5–11.5
-([review-policy.md#bounded-post-review-edits](../../docs/review-policy.md#bounded-post-review-edits)).
-The reason names the failed proof: `needs --reviewed-base`, `changed <n>
-lines since review (at most 20)`, `is binary or unreadable`, `carries a
-hunk the gate scan tagged`, `could not be gate-scanned`, `is not a doc the Step 14.5 audit snapshot
-recorded`, `is not the bytes the post-audit snapshot recorded (edited after
-the audit)`, `does not parse at both the reviewed and the current tree`,
-`loosens the reviewed policy: <what>`, `changes <key>; a lanes edit changes
-only dependencies`, `adds no lane`, or `is a gate path or under .gstack/ or
-.github/, never bookkeeping`.
-
-**Fix.** Do what the line's `fix:` says. Rerun finish with the merge base
-saved with the reviewed tree. Restore the audited bytes, or the mapping a
-lane change removed (a `[]` declaration lands on the base first). Or take
-Steps 5–11.5 for the edit. Never shrink an edit to get under the cap by
-moving its lines into another file.
-
-<a id="route-mechanical-refused"></a>
-### `ROUTE_MECHANICAL_REFUSED: <path> <reason>`
-
-**Meaning.** `gstack-ship-release finish` found a post-review edit to a path
-the base policy's `mechanical_retake` declares (the constant's file, a fixture
-field or a golden) that failed its proof, so the path keeps its old route,
-usually behavior ([ship-policy.md#mechanical-retake](../../docs/ship-policy.md#mechanical-retake)).
-The reason names the failed proof: `needs --reviewed-base`, `is a gate path
-or under .gstack/ or .github/`, `does not hold exactly one line matching
-<template> at <side>`, `the reviewed branch did not take the constant`,
-`retakes <a> as <b>, not above the reviewed <a> and the base's <c>`,
-`changes more than the declared values since review`, `its constant <path>
-is not a proven retake`, `does not hold the same number of <field> lines`,
-`writes <v> into <field> where it held <w>, not the constant's <a> → <b>`,
-`changes no <field> value`, or `does not regenerate byte-identically from
-<regen id> (<status>)`.
-
-**Fix.** Keep the retake to the declared values: undo any other edit in those
-files (or ship it through Steps 5–11.5), write the constant's new value into
-every changed field, and rerun the regen entry's command and commit its output.
-A behavior STOP that remains is planned with `gstack-review-plan --post-review`.
-
-<a id="route-sidecar-refused"></a>
-### `ROUTE_SIDECAR_REFUSED: <path> <reason>`
-
-**Meaning.** `gstack-ship-release finish` found a `.uid` file changed after
-review that failed a Godot UID sidecar proof, so it keeps its old route,
-usually behavior ([ship-policy.md#uid-sidecar](../../docs/ship-policy.md#uid-sidecar)).
-The reason names the failed proof: `needs --reviewed-base`, `could not be
-compared with the reviewed range`, `has no sibling <path> that the reviewed
-range added or modified`, `has no
-sibling <path> at the current tree`, `existed at the reviewed tree or the
-current base`, `is not a regular non-executable file (mode <mode>)`, `is not
-exactly one Godot uid://<id> line`, `shares its UID with <paths>`, `could not
-be searched for its UID in the current tree`, or `or its sibling matches the base
-policy's review_exclude_paths or readers.forbid_paths`.
-
-**Fix.** Commit the sidecar exactly as Godot wrote it, beside a script this PR
-added or changed: one `uid://<id>` line, a regular file, no symlink. Keep a
-script's existing UID instead of regenerating it. Otherwise take Steps 5–11.5
-for the file.
 
 <a id="policy-source-unavailable"></a>
 ### `policy source unavailable — fix: git fetch origin <base> --depth=1 (POLICY_SOURCE_UNAVAILABLE)`
@@ -812,11 +682,9 @@ a typo never silently means "default".
 `gstack-ship-policy init --explain` prints each key, its meaning and default.
 
 When the invalid file is the base branch's and its only errors are in
-`review_exclude_paths` or `review_content_patterns` (for example `more than 256
-patterns` in `review_exclude_paths`, or `more than 64 patterns` in
-`review_content_patterns`), /gstack-ship does not stop: `gstack-review-plan` prints `REVIEW_EXCLUDE:
-fallback (WARNING: …)`, reviews every file and applies the base's other keys,
-so open a PR that corrects the list and ship it as usual
+`review_exclude_paths` (for example `more than 256 patterns`), nothing stops: the list is
+set aside with a warning, every file is read and the base's other keys apply, so open a
+pull request that corrects the list and ship it as usual
 ([review_exclude_paths](../../docs/ship-policy.md#review-exclude-paths)). Any other error
 on the base stops the plan and the merge step until a PR fixes it.
 
@@ -1035,344 +903,11 @@ an ancestor of HEAD.
 **Fix.** `git merge origin/<base>` and keep every commit; merge the PR with a
 merge commit.
 
-<a id="receipt-missing"></a>
-### `RECEIPT_MISSING`
-
-**Meaning.** `gstack-ship-receipt read --pr <n>` found no
-```` ```gstack-ship-receipt ```` block in the PR body.
-
-**Fix.** `/gstack-ship` Step 18 writes it (`gstack-ship-receipt write ... --pr <n>`);
-for an older PR, write it once by hand with the same command.
-
-<a id="receipt-invalid"></a>
-### `RECEIPT_INVALID`
-
-**Meaning.** The block exists but does not validate against the `ship-receipt`
-schema (`gstack-artifact schema ship-receipt`). `gstack-ship-receipt write`
-also refuses with this code, and writes nothing, when `--head` is not the
-checked-out HEAD: the receipt binds the tree the review read. It refuses the
-same way when the head touches money, gate, auth or secret code and no done
-targeted record covers those classes (`REVIEW_TARGETED: … verdict=missing|failed`),
-or when `--review-targeted` names a read commit that is not an ancestor of
-HEAD, or after which a change carries a targeted class (money, gate, auth or
-secret code changed after the targeted reader read it, a test edit the gate
-scan tags included), or whose product patch is not the receipt's and the change
-since it is more than plain docs. The change since the read is the PR's own: a
-base merge after the read that leaves the PR's diff alone never voids the record,
-whatever files it brought in (GST-1593). A release stamp after the read (a path whose
-change is a stamp under the base policy's stamp rule) always carries the record
-(GST-1689). A docs-only change after the read carries the
-record only when it changes no binary file, adds or modifies no numeric claim
-(unchanged pre-existing numeric claims kept in exact order per claim-bearing sentence within the same diff change block do not count as new claims; currency-bearing lines still count as claims), touches no
-results, prereg or eval path, and names no money, security, secret or auth topic (see [review policy](../../docs/review-policy.md#targeted-pass-on-money-gate-auth-and-secret-code)); any other docs change
-needs the reader again (GST-1195). With `--body`, write also refuses, writing
-nothing, a body that does not carry each line the receipt requires as one line,
-word for word: every `Ruled note: …` line `gstack-approvals rulings` prints
-(bare, or as a `- ` or `* ` list item),
-every `Gate disposition: …` line `gstack-approvals dispositions` prints (and while
-a gate disposition applies at HEAD, write refuses to run without `--body`),
-finish's `MECHANICAL:` lines as `Mechanical retake: …`, and accept's
-`TEST_LANE_EXCEPTION:` lines as `Test-lane exception: …`
-([ruled notes](../../docs/ship-policy.md#ruled-notes),
-[gate dispositions](../../docs/ship-policy.md#gate-dispositions),
-[test-lane exceptions](../../docs/ship-policy.md#test-lane-exceptions)).
 <a id="security-finding-in-body"></a>
-It also refuses a body that names a raw security finding fingerprint, such as
-`src/x.ts:12:security` (category `security`, `auth`, `secret` or `red-team`),
-and `gstack-post` refuses to send such text, exit 1: a PR body and every GitHub
-post are public, so a security finding appears only in the redacted form gstack
+`gstack-post` refuses to send text that names a raw security finding fingerprint, such as
+`src/x.ts:12:security` (category `security`, `auth`, `secret` or `red-team`), exit 1: a PR
+body and every GitHub post are public, so a security finding appears only in the redacted form gstack
 renders ([security findings stay private](../../docs/ship-policy.md#security-findings-stay-private)).
-<a id="receipt-public-repo"></a>
-On a repository `gh` does not report private (public, or visibility it cannot
-read), write also refuses, writing nothing, when the receipt or the body's
-```` ```gstack-receipt-runs ```` block (earlier runs, stop records and abandon
-entries, with their who and why) holds a home folder path (`/home/<user>/`,
-`/Users/<user>/`, `/root/`, `C:\Users\`) or a Capy thread or message id
-(`jam_…`, `icm_…`, `iev_…`, or a relay ref like `GSTA-36:icm_…` or
-`GSTA-36:2026-11-28T09:28Z`), and when a `Ruled note: …` line still says
-`relayed from` anything but `a private message`. The refusal names the field
-(`thread`, `gstack-receipt-runs[0].reason`), never the value. Text that only
-looks like a ref, such as `SHA-256:abc`, `UTF-8:x` or `PR-12:fix`, and file
-names such as `test/jam_fix.ts`, are not refused. On `gstack-ship-receipt
-verify`, a manifest-bearing receipt (carrying `run_manifest`) whose branch has
-unresolved cap-stop blockers at HEAD also fails closed with `RECEIPT_INVALID:
-review_loop: …` (legacy receipts without `run_manifest` print
-`RECEIPT_BLOCKER_OPEN: review_loop: …`; see
-[`RECEIPT_BLOCKER_OPEN`](#receipt-blocker-open)).
-
-**Fix.** Regenerate it with `gstack-ship-receipt write`; never hand-edit the
-block. For a public-repo refusal, pass `--run <the run dir's name>`, leave
-`--thread` out, list the `Ruled note: …` lines `gstack-approvals rulings`
-prints now, and delete the path or id from the runs block entry the refusal
-names. For a missing body line, add the line the refusal quotes to the body and
-write again. For a security fingerprint, replace the text that names it with the
-line `gstack-approvals rulings`, `gstack-approvals dispositions` or
-`gstack-review-scope render` prints, keep the details in your private report,
-and write again. For the `--head` refusal, check out that commit and write there. For a
-targeted refusal, run the targeted reader on HEAD, `gstack-review-dispatch verify
---targeted-out .gstack/tmp/targeted.json`, and write again with
-`--review-targeted @.gstack/tmp/targeted.json`.
-
-**`field=review_exclude`.** `gstack-ship-receipt write` and the queue's receipt check also
-use this code when the receipt's review_exclude digest (or the
-`--review-exclude <digest>` write was given) is not the digest HEAD has under the
-base policy's [`review_exclude_paths`](../../docs/ship-policy.md#review-exclude-paths). The line
-names `expected=` (now), `recorded=` (the `--review-exclude` argument, or the digest
-the receipt recorded from it; `none` without one) and `source=` (the base commit).
-A mismatch proves only that this argument differs from the selection the head has
-now. Write compares the argument and does not read the review ledger, so the line
-says nothing about what the readers read, and a write that passes the `expected=` digest clears
-the field without a review. Do not do that. Rerun
-`/gstack-ship`'s review on the head (`gstack-review-dispatch pass --base <base>`),
-run `gstack-review-dispatch verify --ledger <ledger>`, which prints
-`REVIEW_EXCLUDE_RECORD: digest=<d>` from the briefs the readers got, then
-`gstack-ship-receipt write --pr <n> --review-exclude <d> --body <body>`.
-`recorded=none` with a `no --review-exclude was given` note means the write left the flag out: pass the digest
-`verify` printed. When the only change since the review is Step 14.5's docs audit editing, adding or
-removing files under a pattern, pass that run's `--docs-post <audit-id>-post.json` and its Prepare snapshot as
-`--docs-pre` as well instead of rerunning the review; the refusal's `the docs-audit exception does not apply:` clause says why when it cannot
-([ship-policy.md](../../docs/ship-policy.md#review-exclude-paths), GST-1429). When the run audited twice (a re-audit after a base merge),
-pass the last audit's pair; its post snapshot must carry the earlier audit (`--carry <earlier -post.json>`, GST-1616), or the
-earlier audit's files stay in the selection and write refuses as before. An earlier audit that stopped before its post snapshot
-is carried with `--carry-stopped <its Prepare snapshot>` instead: at the same HEAD its edits are what changed between the two Prepare snapshots, and across clean first-parent base merges whose branch diff and patch-id are unchanged it records empty prior edits so the re-audit binds cleanly (#5358), while non-ancestor or rebased heads, extra branch commits, conflicted or edited merges, dirty Prepare working trees, or base changes affecting the branch diff still fail closed. The last audit may have edited nothing: write still binds
-through the audits it carries, ignores docs files only the merged base changed, and accepts a base policy that gained a pattern
-in that merge (GST-3260).
-
-Write, carry and the queue bind a digest that differs (`recorded=none`, written before the base
-gained `review_exclude_paths`, or a digest from an older policy) when the recorded selection and
-HEAD's give the PR's files the same applied patterns, excluded files and kept files (GST-1434,
-GST-1446). Write rebuilds the recorded selection from the policies the base held and prints
-`REVIEW_EXCLUDE_POLICY_MOVED:` when it binds. So this line means the two selections differ over the
-PR's files, or write could not rebuild the digest from any policy the base held (a shallow clone
-of the base can cause that: fetch its history and rerun write).
-
-<a id="review-diff-too-large"></a>
-### `REVIEW_DIFF_TOO_LARGE`
-
-**Meaning.** One reviewer's diff is over the 2,000,000-byte review ceiling
-(about 500K tokens) and could not be reviewed in slices. `gstack-review-dispatch
-pass` splits a bigger diff into up to 8 slice readers
-([review slices](../../docs/review-policy.md#review-ceiling)); this stop means one file is
-over the ceiling by itself (`slices=refused(file=<path>:<bytes>)`), the diff needs
-more than 8 slices (`slices=refused(needs=<n> cap=8)`), a slice's paths are past the
-command-line budget, the diff grew after the pass planned its readers, or a
-standalone `render` was asked for a reader the pass would slice (`slices=fits=<n>`:
-run it through the pass manifest). `pass`, `stage` and `render` read each reader's
-diff once before writing anything, and stop (exit 3, nothing written) rather than
-hand a reader more than it can read. The line names the reader, its bytes, the
-five largest top-level folders (`top=<dir>:<bytes>`) and the base policy commit.
-
-**Fix.** The line prints the fix for where the base policy stands:
-
-- **`slices=fits=<n>`:** the diff fits in slices, so nothing is wrong with the
-  policy. A standalone `render` never slices: run the reader through the pass
-  manifest instead. If the diff grew after the pass planned its readers, start a
-  fresh pass under a new `--pass` and `--out`, which plans the slices again.
-- **No key:** copy the printed JSON (`{"review_exclude_paths":[…],"min_gstack_version":"…"}`)
-  into `.gstack/ship-policy.json` on the base as its own PR. A lane cannot land on
-  the base itself: ask the repo owner or the coordinator. Once it merges, bring
-  the base into the branch and rerun once; if it is still over, split the PR.
-- **The branch declares the key but the base does not:** only the base copy
-  applies; land that hunk on the base first, as above.
-- **A pattern keeps too many files** stops the plan with
-  [`REVIEW_EXCLUDE_KEEP_TOO_LARGE`](#review-exclude-keep-too-large) before any reader runs.
-- **Still over after exclusion:** add the printed folders to the base policy, or
-  split the PR. The fix only suggests data, log and binary folders, never `docs/`
-  (the report is what the reviewer is there to read), and when the printed folders
-  would take the base list past 256 patterns or its 24,000-byte pathspec budget it
-  prints no JSON and asks for the existing patterns to be merged under fewer
-  folder globs instead. When published data under a pattern is kept as `code`
-  (`REVIEW_EXCLUDE_KEPT: code …` on `.patch`, `.sha256` or extension-less files),
-  add [`review_content_patterns`](../../docs/ship-policy.md#review-content-patterns) for it. Files kept only for a secret line already count as their
-  excerpts ([secret-line excerpts](../../docs/ship-policy.md#secret-line-excerpts)), and so
-  do allowlisted data files kept only for gate tags ([gate-tagged data
-  excerpts](../../docs/ship-policy.md#gate-tagged-data-excerpts)); one in `DIFF_KEEP:` is
-  kept for another reason, and one the excerpt could not be built for moves to
-  the reader's keep command and counts whole. The line's `files=` field and the
-  fix name the largest files left; a name holding a space, a comma or a colon is
-  quoted in `files=`.
-
-There is no override flag. See [the review ceiling](../../docs/ship-policy.md#review-diff-ceiling).
-
-<a id="review-exclude-keep-too-large"></a>
-### `REVIEW_EXCLUDE_KEEP_TOO_LARGE`
-
-**Meaning.** A `review_exclude_paths` pattern on the base matches files review
-must keep, and so many of them that the command readers run to read them
-(`DIFF_KEEP:`) would pass 24,000 argument bytes, under Windows' command-line
-limit. `gstack-review-plan` stops (exit 3, nothing planned) instead of dropping
-the pattern and handing readers the whole folder. The line names the pattern,
-the base commit, the kept count with each keep reason
-(`code:1319,named-by-code:2`) and the bytes.
-
-**Fix.** Look at the reasons:
-
-- **`code` on published data** (`.patch` files, `MANIFEST.sha256`,
-  extension-less licence texts): add the same folder to
-  [`review_content_patterns`](../../docs/ship-policy.md#review-content-patterns) beside the
-  pattern on the base, as its own PR. Once it merges, bring the base into the
-  branch and rerun once.
-- **Real code or another keep reason:** narrow the pattern so it covers only
-  the data, or split the PR.
-
-There is no override flag.
-
-<a id="review-diff-unreadable"></a>
-### `REVIEW_DIFF_UNREADABLE`
-
-**Meaning.** git could not read a reviewer's diff, so the pass stopped (exit 1)
-before writing a manifest or a brief. `reason=timeout` means `git diff` ran past
-`timeout_ms` (120,000 ms; fixed, no flag); `reason=git-exit` gives git's exit code.
-The line carries the diff base, git's first stderr line with remote URLs
-replaced by `<url>`, and `log=`, a file under the run directory holding git's whole
-stderr, redacted the same way. It is also printed when git cannot list the
-files `review_exclude_paths` matches.
-
-**Fix.** By reason: a timeout, rerun once unchanged, then split the PR or
-exclude its largest data folders on the base; git exit 128 (a missing object or
-an unfetched base), `git fetch origin <base>` and rerun once; anything else, stop
-and ask a person with the log file.
-
-<a id="review-plan-stopped"></a>
-### `REVIEW_PLAN_STOPPED`
-
-**Meaning.** `gstack-review-plan` did not finish inside its limit, so it printed
-no plan, or `gstack-review-dispatch pass` (which runs it before it writes a
-manifest) or `gstack-review-dispatch render` (which runs it for the base
-policy's `review_exclude_paths` before it writes a brief) stopped without
-dispatching a reader (exit 1 either way). The line names the step (the plan
-command), `reason=timeout` with `timeout_ms`, `reason=signal` with the signal
-when something else killed it, or `reason=spawn` when it could not start. Before
-this line existed, a plan that ran past the limit was killed with no output
-(GST-1442).
-
-**The limit.** 180,000 ms (3 minutes) by default. Set
-`GSTACK_REVIEW_PLAN_TIMEOUT_MS` to a whole number of milliseconds to change it,
-for example `GSTACK_REVIEW_PLAN_TIMEOUT_MS=600000` for 10 minutes. The plan run
-by itself, `gstack-review-dispatch pass` and `render`, and
-`gstack-ship-preflight` all read the same variable, so set it once in the
-environment /gstack-ship runs in. An empty value, `0`, a negative number or anything
-that is not a number is ignored and the 180,000 ms default applies; a fraction
-is rounded down. `timeout_ms` in the line shows the limit that was actually used,
-so `timeout_ms=180000` after you set the variable means it did not reach the
-process.
-
-**Large repositories should set it.** The plan's time grows with the number of
-tracked files: on a 301,669-file repository it took 255 to 316 seconds on a
-2-core machine, so every /gstack-ship there stopped at the default before any reviewer
-ran (GST-3398). If `git ls-files | wc -l` is in the hundreds of thousands, set
-the limit to about twice the plan's measured time (`time gstack-review-plan
---base <base>` with the variable set high) before running /gstack-ship.
-
-**Fix.** Rerun once unchanged. If it stops again with `reason=timeout` on a large
-repository, set `GSTACK_REVIEW_PLAN_TIMEOUT_MS` as above and rerun; otherwise
-report the line and the repository's file count (`git ls-files | wc -l`) to your
-Captain. For `reason=signal`, check the machine's free memory first.
-
-<a id="review-exclude-reference"></a>
-### `REVIEW_EXCLUDE_REFERENCE`
-
-**Meaning.** Informational, never a stop. A kept code file names a folder that
-`review_exclude_paths` excludes (for example the harness that writes
-`receipts/`). A folder reference does not keep files; only a full file path
-does, so readers see that code without the files it reads.
-
-**Fix.** Nothing for the review itself. If the code's correctness depends on the
-excluded files, narrow the pattern on the base so they stay in the diff.
-
-<a id="fetch-violation"></a>
-### `FETCH_VIOLATION`
-
-**Meaning.** A reader broke [the fetch rule](../../docs/review-policy.md#what-readers-may-fetch):
-between the start and the end of one review stage, a git repository with a
-network remote, or a file of 100 MB or more, appeared under the workspace, home
-or the temp dir. `gstack-review-dispatch sweep --phase end` prints one line per
-path (`kind=repo|download`, the remote, the size and the stage's readers). Capy
-exposes no reader id, so the stage is the unit: every reader of that stage is
-quarantined. Its reply moves to `<out>/quarantine/` (mode 0600), its findings
-leave `merged.jsonl`, and it never reaches the Red Team, the judge, the
-returned output or PR text. `verify` prints `FETCH_VIOLATION:` and refuses
-until the stage has rerun and swept clean. A test run's fixtures (a root
-carrying `.gstack-test-fixture`, a repository whose remote resolves to a local
-path through `url.<base>.insteadOf`, or a repository whose remotes are strictly
-parsed `http://`/`https://`/`git://` loopback URLs on `127.0.0.1`, `localhost`
-or `[::1]`), the checkout's own native build output at a
-path its committed root `.gitignore` names exactly, and a byte-identical copy
-(size and SHA-256) of the runtime the sweep runs on print
-`FETCH_IGNORED:` and never count.
-Capy's `~/.capy/drive` is never walked, and the drive sync database under
-`~/.capy/drive-engine` (`state.db` and its `-wal`, `-shm` and `-journal` files)
-is ignored, so that database growing past 100 MB is not a violation. Any other
-new big file or repository under `~/.capy/drive-engine` still is.
-
-**Fix.** Nothing to rerun by hand: the pass plans one fresh attempt per slot
-(`RERUN:`, readers named `<reader>#2`; not a review round) and the pass program
-dispatches them next. Each path gets a `KEEP:` line and never a delete command:
-the sweep goes by time alone, and no transcript can tie a path to a reader, so a
-clone another process on the machine made in the same window looks the same.
-Inspect each path and leave it alone, then write a decision-trail row and tell
-your Captain. A sweep that hit its bounds (depth 6, 200,000 entries or 20 seconds)
-prints `FETCH_SWEEP: partial`, a note that is never a refusal.
-
-<a id="fetch-rerun-blocked"></a>
-### `FETCH_RERUN_BLOCKED`
-
-**Meaning.** A path a stage's first attempt found (a `FETCH_VIOLATION:` line)
-still exists when that stage's rerun, or any other stage of the same pass
-(Step 11's voices included), starts. A reader could open that clone or
-download and still sweep clean, so no reader is dispatched, the pass stops
-(exit 3) and `verify` keeps refusing with the first attempt's
-`FETCH_VIOLATION`.
-
-**Fix.** Stop and report the printed path to your Captain. Leave it alone: no
-transcript ties it to a reader, so never move or delete it yourself. Once the
-path is gone, rerunning the same pass program resumes the rerun from its
-manifest.
-
-<a id="fetch-rerun-spent"></a>
-### `FETCH_RERUN_SPENT`
-
-**Meaning.** The stage's one rerun fetched too, so the pass stopped (exit 3).
-Its readers are quarantined like the first attempt's, nothing they wrote is
-merged, and `verify` refuses. Running the same pass program again stops at
-once: it starts no later stage (no Red Team beside the kept paths) and returns
-no reader output.
-
-**Fix.** Deal with the paths the `FETCH_VIOLATION:` lines name as above. Then
-find out why readers keep fetching (a brief or a checklist that sends them to
-another repository, or a sealed path the policy does not list yet) and start a
-fresh pass under a new `--pass` and `--out`. A third attempt is never automatic.
-
-<a id="collect-same-family"></a>
-### `COLLECT_SAME_FAMILY`
-
-**Meaning.** `gstack-review-dispatch collect` refused the second-model review
-because its model is the same family as the lane's own model (a Claude reader
-checking a Claude lane, for example). The model comes from `--outside-model` or
-the reply's closing `OUTSIDE_STATUS: ... model=<id>` line, the lane's from
-`--native-model`, and each family from its model id. Nothing was merged: a
-same-family read is one voice, never second-model coverage (GST-4140).
-
-**Fix.** Rerun the review on a model from another family (Codex or an OpenAI or
-Google subagent beside a Claude lane). When no other family can run, write a
-file that holds only the reason, not the reply, and collect it with
-`--unavailable '<reason>'`. Missing second-model coverage is recorded as
-unavailable and never blocks shipping.
-
-<a id="outside-voice-record-withheld"></a>
-### `OUTSIDE_VOICE_RECORD_WITHHELD`
-
-**Meaning.** `gstack-review-dispatch verify` found a dirty ledger (a row above
-the verdict line is not `MATCH`, or `VERIFY: dirty`), so it did not print
-`OUTSIDE_VOICE_RECORD:`, and `--outside-voice-out` removed any saved file. A record from a
-ledger that does not verify would not prove who read the diff.
-
-**Fix.** Fix the rows `verify` printed (resend a mismatched brief, collect a
-missing reply, rerun judge), then run `verify` again. Once it prints
-`VERIFY: clean`, it prints the record, and `/gstack-ship` Step 19 passes the
-saved file to `gstack-ship-receipt write --outside-voice`. Never write the
-record by hand.
-
 <a id="execution-unknown"></a>
 ### `EXECUTION_UNKNOWN`
 
@@ -1747,10 +1282,13 @@ repository's `.gstack/ship-policy.json` before landing such a key.
 ### `PREGATE_SECRETS`
 
 **Meaning.** `gstack-redact` found a HIGH finding, or a MEDIUM finding in the
-`secret` category, in the lines this branch adds.
+`secret` category, in the lines this branch adds, or in a commit that isn't on
+origin yet. The row names the commit and the file; a commit is named even when
+a later one deleted the key, because the push publishes both.
 
-**Fix.** Rotate the credential, remove it from the added lines (history
-included), rerun. Not downgradable. A benign finding (a dummy token, a run id
+**Fix.** Take the credential out of every commit the row names: the row gives
+the git command. A new commit that deletes it is not enough. Rotate it if any
+of those commits was ever pushed. Then rerun. Not downgradable. A benign finding (a dummy token, a run id
 read as a phone number, a vendor's public key) is named in the policy's
 `allowlist` by finding id or non-secret category with a path glob or an
 anchored pattern and a reason ([docs/pregate.md](../../docs/pregate.md#allowlist));
@@ -2133,12 +1671,11 @@ fingerprint than the one being published (the final stamp, a regen, any edit),
 or the user-owned policy it ran under was edited or deleted (or one appeared,
 or a symlink on its path started pointing nowhere, after a run under the
 defaults), or, when the step names a base (`gstack-pregate verify --base`,
-`gstack-ship-receipt write --base`, `gstack-ship-queue ready`), the record was
+`gstack-ship-queue ready`), the record was
 taken against another base branch, so its checks and clears used that branch's
 policy and run profiles.
 
-**Fix.** Rerun `gstack-pregate` after the final generation and stamp; Step 18
-refuses to write the ship receipt otherwise. For a base mismatch, rerun
+**Fix.** Rerun `gstack-pregate` after the final generation and stamp. For a base mismatch, rerun
 `gstack-pregate --base <the PR's real base>`.
 
 <a id="pregate-remote-uncleared"></a>
@@ -2163,8 +1700,7 @@ repo's stamp rule ([gate ahead of the stamp](../../docs/pregate.md#remote-gate-s
 branch declares run profiles, `clear --remote <lane> --run <id|url>` clears a
 lane from verified GitHub Actions runs on this tree (for the remote gate, one
 run per `remote_gate_runs` profile, with `--allow-repo-commands`); a profiled
-lane refuses `--bundle-lane` ([run evidence](../../docs/pregate.md#run-evidence)). The ship receipt
-carries each obligation with its receipt.
+lane refuses `--bundle-lane` ([run evidence](../../docs/pregate.md#run-evidence)).
 
 <a id="issue-unreadable"></a>
 ### `ISSUE_UNREADABLE`
@@ -2192,18 +1728,6 @@ and `--author <login>` when `gh` runs as an app, then rerun. On GitLab the `--ci
 flake lookup and `Related:` auto-links are unsupported and always report this code
 (`--no-auto-links` omits the auto-links one). If it still fails, say in the handoff
 which lookup is missing; never present the body as complete.
-
-<a id="issue-links-missing"></a>
-### `ISSUE_LINKS_MISSING`
-
-**Meaning.** `gstack-ship-receipt write --issues @issues.json --body <file>`
-found that the body lacks a `Fixes`, `Refs`, `Flake:`, `Related:`,
-`Supersedes` or `Contributed by` line the issues object records, so the PR
-body and its receipt would disagree. Nothing was written.
-
-**Fix.** Paste every line `gstack-issue-links` printed under `## Issues` in the
-body (or rerun `gstack-issue-links --out` if the issue set changed), then rerun
-the receipt write.
 
 ## The pre-archive check and issue close on land
 
@@ -2903,12 +2427,9 @@ tree changes and land dispatches a run for the new one.
 ### `QUEUE_BASE_UNFETCHED`
 
 **Meaning.** `gstack-ship-queue ready` (or the stamp path of `land`) could not
-fetch `origin/<base>`, so it stopped before reading the policy (which also
-picks `ready`'s train or plain path) or comparing any receipt field. Both compare the receipt's recorded selection, depth and
-targeted classes with what the current base gives the head; a local
-`origin/<base>` a few landings old measures the PR from an older merge base,
-pulls in files of PRs that already landed, and reports a false
-`RECEIPT_INVALID field=review_exclude` (GST-2232). Nothing was written.
+fetch `origin/<base>`, so it stopped before reading the policy, which also picks `ready`'s
+train or plain path. A local `origin/<base>` a few landings old would give the wrong
+answers. Nothing was written.
 
 **Fix.** Make `git fetch origin <base>` work in this clone (network, remote
 URL, credentials), then rerun the same command.
@@ -3160,35 +2681,6 @@ doesn't describe what would merge. Nothing was merged.
 
 **Fix.** The lane runs /gstack-ship and `ready --pr <n> --no-screen` at the new head
 and sends a new READY; land that pin.
-
-<a id="queue-gate-disposition"></a>
-### `QUEUE_GATE_DISPOSITION`
-
-**Meaning.** The approval store holds an owner gate disposition that applies at the
-pin, and `land --pin` or `verify --pin` wasn't told to accept it. Or an
-`--accept-gate-disposition` id names no disposition the store applies there. Or the
-receipt's `gate_dispositions`, or the PR body's `Gate disposition:` lines, differ
-from the store (`ready` refuses those too). Nothing was merged. The
-`GATE_DISPOSITION:` lines above the refusal are what the store holds at the pin;
-the receipt and the body aren't trusted for this, because the lane writes them.
-Land also reads the signed non-security rows `ready` copied into the READY note at
-the pin, under the same checks. A receipt id the store lacks usually means this
-lander reads another `GSTACK_STATE_ROOT` or approvals mirror than the owner recorded
-into (security-class rows never go in the note), or that the row was removed after
-the receipt was written. A pin missing from the clone, a shallow
-clone that can't prove whether a row's head is in the pin's history, and any other
-git error while checking a head also refuse here. In a full clone, a row whose head
-commit is gone after a rewrite and gc just doesn't apply.
-
-**Fix.** Read each `GATE_DISPOSITION:` line: the fingerprint, gate id, head, who
-recorded it, the reason and the owner's words. If the owner did approve that gate
-change, rerun with `--accept-gate-disposition <approval id>` for each one. If not,
-don't accept it; the lane restores the gate. When the store can't be read, or holds
-none while the receipt lists some, point `GSTACK_APPROVALS_DIR` at the directory the
-owner recorded into. In a shallow clone, run `git fetch --unshallow` and rerun.
-When the receipt or the body is what differs, the lane reruns
-/gstack-ship and `ready` at the pin. See
-[gate dispositions](../../docs/ship-policy.md#gate-disposition-acceptance).
 
 <a id="queue-land-checks"></a>
 ### `QUEUE_LAND_CHECKS`
@@ -3584,11 +3076,11 @@ on a train with gates on the base branch.
 <a id="ship-base-red-fixer"></a>
 ### `SHIP_BASE_RED_FIXER`
 
-**Meaning.** `ready --base-red` names no fixer, the receipt carries no
-`base_red` block, or the condition was classified on an older base.
+**Meaning.** `ready --base-red` is gone. It let a pull request whose tests fail on the base
+branch too ride behind the one that fixes the base.
 
-**Fix.** Pass `--fixer <pr>` naming the PR whose merge fixes the cases; after
-a base move, run `gstack-base-red classify` and /gstack-ship again first.
+**Fix.** Land the fix first. Then merge the base into this branch, wait for its own green CI
+and run `ready` again without `--base-red`.
 
 <a id="queue-train-frozen"></a>
 ### `QUEUE_TRAIN_FROZEN`
@@ -3745,84 +3237,6 @@ merge's parent, so it cannot say the constituents landed. Nothing was commented 
 **Fix.** Land the wave PR through its train (`train land`), then rerun
 `gstack-ship-queue wave settle --wave <nonce>`.
 
-<a id="queue-receipt-missing"></a>
-### `QUEUE_RECEIPT_MISSING`
-
-**Meaning.** The PR body carries no valid ```gstack-ship-receipt``` block, so
-/gstack-ship never ran on this branch (or its receipt was lost when the body was
-rewritten). `gstack-ship-queue ready` refuses to READY it, `train build`
-refuses the pin by PR number before any write, push or dispatch (dry run
-included), and `verify --train` refuses the slot. The block still prints the
-informational `SHIP_RECEIPT: none in the PR body` (or `invalid`) line. There
-is no flag that skips this check (Garry, 2026-10-25: use the gstack ship skill
-before merging PRs; [ship-policy.md](../../docs/ship-policy.md#ship-before-ready)).
-
-**Fix.** Run /gstack-ship on the branch. Unattended, it ends by writing the receipt
-into the PR body (`gstack-ship-receipt write --pr <n> … --body <file>`, then
-`gstack-post pr-body`) when an open PR exists for the branch at HEAD;
-otherwise it leaves the receipt in `.gstack/tmp/ship-receipt.md` and the
-parent posts it ([unattended.md](../../docs/unattended.md)). Then rerun
-`gstack-ship-queue ready --pr <n> --screen|--no-screen` and send the new READY
-block.
-
-<a id="queue-receipt-stale"></a>
-### `QUEUE_RECEIPT_STALE`
-
-**Meaning.** The PR body's ship receipt is valid but names another head than
-the one being READY'd or merged (a push after /gstack-ship, a receipt copied from
-another PR, or a `pr` field for another PR), so the receipt does not cover
-what would merge. The one accepted difference is a train slot's stamp: when
-the current head is the pinned head's stamp commit (same tree modulo stamp
-files, or the pin with main merged in at slot 2 and later), the receipt
-written for the pinned head is the binding one and `verify --train` accepts it.
-It also refuses a receipt an older gstack carried through a scoped re-check
-(its `carry.reason` names `scoped re-check by`), even at its own head: the code
-that hop covered never got a full review (GST-2706,
-[rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)).
-
-**Fix.** Rerun /gstack-ship on the current head so the receipt names it, then rerun
-`gstack-ship-queue ready --pr <n> --screen|--no-screen`. A lane never stamps
-to fix this: the stamp comes only when the slot is called.
-
-<a id="queue-receipt-conditional"></a>
-### `QUEUE_RECEIPT_CONDITIONAL`
-
-**Meaning.** The PR body's ship receipt carries a `base_red` block: /gstack-ship's
-Step 5 failed on cases `gstack-base-red` proved are the base branch's own, so
-/gstack-ship paused before READY ([base_red](../../docs/ship-policy.md#base-red)). Nothing
-READYs, trains, carries or merges on it, except on a train with `gates`, where
-`ready --base-red --fixer <pr>` READYs it to ride behind its fixer at slot 1
-([base-red PRs](../../docs/ship-policy.md#train-gates)).
-
-**Fix.** Wait for the base to pass those cases (`gstack-base-red wait --pause
-<file>`), then run `/gstack-ship --resume <record>`, which reruns Step 5 and rewrites
-the receipt without `base_red`.
-
-<a id="queue-receipt-base-mismatch"></a>
-### `QUEUE_RECEIPT_BASE_MISMATCH`
-
-**Meaning.** The PR body's ship receipt was reviewed against another branch
-than the queue's base: its `base` names a parent branch, as a
-[stacked child's receipt](../../docs/ship-policy.md) does (#3570), while the PR now
-targets the base. That receipt covers only the change since the parent, so
-the parent's commits the PR carries were never reviewed under it. `ready`,
-`land --pin` and train build refuse it while the parent is open, instead of
-landing the parent's commits past the parent's own receipt and READY.
-A receipt whose `base` is the queue's base (`main` or `origin/main`),
-including a stacked child reviewed against the base (GST-1199), is
-unaffected. For `ready` without `--base`, the queue's base is the branch the
-pull request targets, so a pull request into a non-default branch whose
-receipt names that branch passes; `land` still uses the default branch unless
-`--base` names another (GST-3445). `ready` refuses an explicit `--base` that
-is not the pull request's base, and any base that differs from the one GitHub
-reports, with QUEUE_NOT_READY.
-
-**Fix.** Land the parent first, merge the base into this branch and push.
-Then run `gstack-ship-receipt carry --pr <n> --base <base>`: it moves the receipt to the base when the parent fully landed
-and the child is unchanged, and from then on the receipt names the base. If
-the carry refuses, rerun /gstack-ship against the base. Then rerun
-`gstack-ship-queue ready --pr <n>`.
-
 <a id="base-red-unconfigured"></a>
 ### `BASE_RED_UNCONFIGURED`
 
@@ -3876,7 +3290,7 @@ owns the base's red.
 ### `BASE_CONTAINS_HEAD`
 
 **Meaning.** A base-relative step (`gstack-ship-queue ready`, `land` and
-`train` receipt binding, `gstack-review-plan`, `gstack-pregate`,
+`train` binding, `gstack-pregate`,
 `gstack-gate-diff`, `gstack-diff-scope`, `gstack-docs-candidate snapshot`)
 was given a base that is the head or already contains it, while the branch
 has commits its real base lacks. The comparison would read the branch against
@@ -3896,54 +3310,6 @@ comment line.
 **Fix.** Pass the real base (`--base main`, or the PR's base branch). When
 `origin/HEAD` names the checked-out branch, `git remote set-head origin main`
 repairs every default at once.
-
-<a id="queue-receipt-depth-raised"></a>
-### `QUEUE_RECEIPT_DEPTH_RAISED`
-
-**Meaning.** `ready` or `train build` recomputed the review depth the head
-needs from git (the range against the base ref, `origin/<base>` in `ready`
-and `<remote>/<base>` in `train build`, the base commit's
-generated-output registry, and the receipt's gate scan when it names this
-head) and the receipt's `review_depth.depth` is below it, or the receipt comes
-from a gstack that records `gstack_version` but carries no `review_depth`. The
-`REVIEW_DEPTH:` line prints the receipt's depth, the required depth, runtime
-lines, the class, the reasons and the inputs (`base@`, `registry@`,
-`gate_scan@` or `missing`). A gate scan recorded for another head counts as
-missing, which makes the head need `full`. The receipt is unchanged.
-
-**Fix.** Run /gstack-ship on the head the READY names; it reviews at the depth
-`gstack-review-plan` plans for that head and writes a receipt that records it.
-Never edit `review_depth` by hand ([review-policy.md](../../docs/review-policy.md#review-depth)).
-
-<a id="queue-receipt-exception-invalid"></a>
-### `QUEUE_RECEIPT_EXCEPTION_INVALID`
-
-**Meaning.** The receipt records a documentation exception (`docs.exception`) that
-the queue cannot accept: the record does not parse, or the PR body no longer
-carries its `Documentation exception: …` line word for word, or the receipt still
-records a review-loop exception, which GST-3562 part 4 removed: run /gstack-ship
-again for a fresh receipt.
-
-**Fix.** Restore the line in the PR body exactly as `write` printed it, or run
-/gstack-ship again and record the owner's acceptance with `--docs`
-([ship-policy.md](../../docs/ship-policy.md#ship-receipt)).
-
-<a id="queue-receipt-targeted-missing"></a>
-### `QUEUE_RECEIPT_TARGETED_MISSING`
-
-**Meaning.** `ready`, `train build` or `land` recomputed the targeted
-classes the head needs (money, gate, auth, secret) from git, and the receipt's
-`review_targeted` does not cover every one of them with a `done` pass. The
-`REVIEW_TARGETED:` line prints the required classes, the classes a done pass
-covered (`legacy` when the receipt records no targeted pass) and
-`verdict=missing`, or `verdict=failed` when the recorded pass failed. A
-head that needs no class passes whatever the receipt records. The receipt is
-unchanged.
-
-**Fix.** Run /gstack-ship on the head the READY names so the targeted reader runs on
-every required class and `gstack-ship-receipt write --review-targeted` records
-a done pass ([review-policy.md](../../docs/review-policy.md#targeted-pass-on-money-gate-auth-and-secret-code)).
-Never edit `review_targeted` by hand.
 
 <a id="queue-screen-stale-ref"></a>
 ### `QUEUE_SCREEN_STALE_REF`
@@ -4175,8 +3541,8 @@ changes.
 **Meaning.** The `.gstack/approval-classes.json` committed on the base branch
 (or, for `gstack-approval-classes validate`, the working-tree copy) is not
 valid JSON, has an unknown key, a class without a name or anything to match,
-or a glob that escapes the repository. `gstack-ship-receipt write` refuses
-rather than ship with the classes unchecked.
+or a glob that escapes the repository. [The land check](../../docs/ship-policy.md#land-check)
+says no rather than let the change land unchecked.
 
 **Fix.** Run `gstack-approval-classes validate`, correct the file, and merge
 it. See [Approval classes](../../docs/ship-policy.md#approval-classes).
@@ -4194,30 +3560,12 @@ Report-only lines from built-in detectors do not set this code.
 body. The token changes whenever an effect is added, removed or edited, so a
 later change needs a new approval.
 
-<a id="approval-citation-missing"></a>
-### `APPROVAL_CITATION_MISSING`
-
-**Meaning.** `gstack-ship-receipt write` found a declared approval class with
-no citation that both resolves and binds to the current effects, and wrote no
-receipt. The line lists every candidate citation and why it did not count:
-the plan's autoplan gate is not APPROVED, the comment is not by a ship-policy
-maintainer or not by the cited owner, the evidence names neither the scope
-token nor the class with every effect path (an approval of other work, or one
-given before an effect was added), or an unresolvable reference lacks a
-matching `for <class>@<digest12>` attestation.
-
-**Fix.** Cite the approval: a plan sha with `--approval-run <run dir>`, or the
-URL of a maintainer's comment or review that names the token. For evidence
-gstack cannot read (a thread code, a chat message), attest which scope it
-covers with `for <class>@<digest12>`; the receipt records it as
-`citation: unverified` for the coordinator.
-
 <a id="approval-source-unavailable"></a>
 ### `APPROVAL_SOURCE_UNAVAILABLE`
 
 **Meaning.** `origin/<base>` does not resolve, so the committed approval
-classes cannot be read. `check` exits 3; `gstack-ship-receipt write`
-records `approval.status: unavailable` and prints `approval=unchecked`.
+classes cannot be read. `check` exits 3, and
+[the land check](../../docs/ship-policy.md#land-check) says no.
 
 **Fix.** `git fetch origin <base>` and rerun. The working-tree copy is never
 used.
@@ -4230,202 +3578,11 @@ branch's own diff could not be: `git diff` failed, git's per-file line counts
 hold an entry that is not one file's count, the counts and the changed-file
 list disagree on a file, or the added lines gstack parsed for a file disagree
 with git's count for that file. Nothing was checked, so `check` exits 3 and
-`gstack-ship-receipt write` writes no receipt. The line names the file, and
+[the land check](../../docs/ship-policy.md#land-check) says no. The line names the file, and
 both counts when they disagree.
 
 **Fix.** Rerun once on the same head. If the same line comes back, report it as
 a gstack bug with that line. Fetching the base does not help.
-
-<a id="state-matrix-incomplete"></a>
-### `STATE_MATRIX_INCOMPLETE`
-
-**Meaning.** `gstack-state-matrix check` read the state-machines specialist's
-output and found a gap: a kind × owner action pair with no row, a row with no
-resulting row, a test reference that does not exist in the checkout, or an
-untested cell without a CRITICAL finding. A review whose matrix is incomplete
-has incomplete coverage, never a clean result.
-
-**Fix.** Rerun the state-machines specialist on the same diff and check its
-output again.
-
-<a id="review-scope-input"></a>
-### `REVIEW_SCOPE_INPUT`
-
-**Meaning.** `gstack-review-scope` (the finding scope of /gstack-ship's review loop,
-[ship-policy.md#review-scope](../../docs/ship-policy.md#review-scope)) was given input it
-cannot classify: the findings were not a JSON array of objects, `--pass` or
-`--policy` was outside its values, a pass 2+ call came without
-`--range-base`, `--range-base` was not a commit id (7 to 64 hex digits), or
-`summary --since` matched no review-log row of this branch written via /gstack-ship
-(so no `REVIEW_LOOP:` line could be derived, and the ship receipt's
-`--review-loop` input was not written). Nothing was classified, deferred or
-summarized.
-
-**Fix.** Pass the Step 9.3 findings as a JSON array (`--findings <file>` or
-stdin), `--pass <n>` from the invocation record, and from pass 2 on
-`--range-base <sha>`, the HEAD the previous pass saved when it started, as a
-hex commit id. For `summary`, check `REVIEW_SINCE` against the invocation
-record's start time and that each pass was finished with `via:"ship"`.
-
-<a id="review-scope-range"></a>
-### `REVIEW_SCOPE_RANGE`
-
-**Meaning.** `gstack-review-scope classify` could not read the diff it scopes
-findings against: `origin/<base>` or `--range-base` does not resolve, or the
-range base is not an ancestor of HEAD (history was rewritten since the previous
-pass), or `git diff` over that range failed, and the line names git's error or
-the 120-second timeout.
-
-**Fix.** Fetch `origin/<base>`, check `--range-base` against the pass heads in
-the invocation record, and start a full pass (`--pass 1`) when the branch was
-rebased; /gstack-ship's own rule is to merge the base in, never rebase a reviewed head.
-
-<a id="review-scope-ledger"></a>
-### `REVIEW_SCOPE_LEDGER`
-
-**Meaning.** `gstack-review-scope summary` could not count the review's
-dispatch ledgers, so it wrote no `REVIEW_LOOP:` line rather than a count that
-might be low (GST-951). Either no ledger was named (`--run`, `--ledger` or
-`--no-ledger`), `--run` holds no `review-ledger.jsonl`, or a ledger, the
-`merged.jsonl` it names or its judged set is unreadable, or the judged set
-changed after `judge` checked it. The ledgers hold every reader's findings
-(specialists, Red Team, both adversarial voices, targeted, fix-check) before any
-review-log row classifies them, which is why the count reads them.
-
-**Fix.** Pass `--run <run dir>`, the directory the review passes wrote (on
-Capy, `ship/DRIVER.md`'s run directory), or each `--ledger <f>`. Pass
-`--no-ledger` only when no reader ran through `gstack-review-dispatch`. When a
-file moved, restore it; when a judged set changed, rerun `gstack-review-dispatch
-judge` on it.
-
-<a id="receipt-carry-refused"></a>
-### `RECEIPT_CARRY_REFUSED`
-
-**Meaning.** `gstack-ship-receipt carry` could not carry the PR's /gstack-ship receipt
-to HEAD: the PR body has no valid receipt, the working tree has uncommitted or
-untracked changes (a carry certifies a commit, never a tree that differs from
-it), the receipt's head left HEAD's history and the receipt records no tree to
-compare (a receipt written before `head_tree`, whose head is not in this
-clone), the PR was retargeted to the base after its stack parent landed but
-the receipt records no `product_patch_id` and `origin/<parent>` no longer
-resolves, so the reviewed range cannot be recomputed, or git could not
-compare the two product diffs (including when carry cannot create its temp
-directory under `.git/gstack-patch-id`; the message names it) or read the
-working tree's status. It also refuses when an owner exception the receipt records
-no longer stands, and, for a receipt from a gstack that records review
-depth, when HEAD needs a deeper review than the receipt records, `--head` is
-not the checked-out HEAD, or the receipt records `gstack_version` without
-`review_depth` ([ship-policy.md](../../docs/ship-policy.md#ship-receipt)). It refuses, too, when
-HEAD needs a targeted class (money, gate, auth, secret) that the receipt's
-`review_targeted` does not cover with a done pass, since the queue would refuse
-that receipt. On a repository `gh` does not report private, it refuses when the
-carried receipt or the body's runs block still holds a home folder path or a
-Capy thread or message id from an earlier write
-([public repositories](#receipt-public-repo)). The receipt in
-the body is unchanged and still names the old head, so `gstack-ship-queue
-ready` refuses `QUEUE_RECEIPT_STALE`.
-
-**Fix.** Commit or stash every working-tree change, then rerun
-`gstack-ship-receipt carry --pr <n>` at the new head. When the history is
-already rewritten and the receipt predates `head_tree`, run /gstack-ship on the new
-head; next time merge the base in instead of rebasing. For a retargeted stacked
-PR whose older receipt lost its parent branch, or a depth, targeted or exception
-refusal, run /gstack-ship on the new head. When `--head` is not the checked-out HEAD,
-check it out and carry there. For a public-repo refusal, delete the path or id
-from the runs block entry the refusal names, or run /gstack-ship on the new head
-for a fresh receipt.
-
-<a id="gate-finding-open-unattended"></a>
-### An unattended /gstack-ship stops on an open gate finding
-
-**Meaning.** The review logged a loosened gate as a gate finding, and an unattended
-session cannot answer `review-gate-disposition`, so `gstack-review-log` stored it
-`"action":"open","actor":"unattended"` and the repeat decision printed `NEXT: stop
-(a blocking finding is still open …)`. A ruling (`gstack-approvals rule`) never
-closes a gate finding, and nothing the lane writes on its review row does either.
-
-**Fix.** When the owner approved the gate change, record the owner's answer at the
-stop head the review read, with the `fingerprint` and `gate_id` from the review row,
-while no /gstack-ship run is open on that branch in any worktree (a parked run's record
-counts until `gstack-ship-run abandon` or another gstack command ends it, as it does
-for preflight; [ship-policy.md](../../docs/ship-policy.md#what-ends-a-run)):
-
-```bash
-gstack-approvals gate --finding '<fingerprint>' --gate-id <gate_id> --head <stop head> \
-  --reason '<the gate change, one line>' --words '<the owner's exact words>' --by '<who recorded>'
-```
-
-Then resume the parked /gstack-ship at the same head with no push, starting by reading
-`gstack-review-read` again: the finding now reads `kept` with its `disposition`, the
-row reads `CURRENT`, so the repeat decision has no `--blocking-open` for it, Step 17
-leaves it out of `--gate-open` and the PR is no draft on its account. finish prints
-`GATE_DISPOSITION: …`, and the PR body carries the `Gate disposition: …` line
-`gstack-approvals dispositions` prints. When the owner did not approve it, restore
-the gate. The lander then accepts each disposition by its approval id:
-`gstack-ship-queue land --pr <n> --pin <sha> --accept-gate-disposition <id>`, or
-`gstack-ship-queue verify` with the same flags before a merge that doesn't go
-through land. See [gate dispositions](../../docs/ship-policy.md#gate-dispositions).
-
-<a id="fix-check-open"></a>
-### `FIX_CHECK_OPEN`
-
-**Meaning.** An older gstack's `gstack-ship-release finish` did not count a granted
-fix-check because findings no owner had ruled on still held it open. Fix-checks
-and their grants were removed in GST-3562 part 4, so finish no longer prints this.
-
-**Fix.** Run /gstack-ship again on the current head. A blocker the review leaves
-open goes to the lane's Captain to park or close via the approval record: an
-ordinary (non-gate) blocker takes a ruled note with
-`gstack-approvals rule --finding <fingerprint> --head <commit> --reason '<why>'
---words '<exact words>' --by '<who ruled>' [--owner-ref <thread code>:<message id or timestamp>]`
-(relaying the owner's cited approval with `--owner-ref` for a genuine blocker or
-anything outside delegated crew policy, or ruling under the Captain's own `--by`
-only where crew policy delegates it; [ruled notes](../../docs/ship-policy.md#ruled-notes)),
-while a gate finding carrying a `gate_id` requires a gate disposition via
-`gstack-approvals gate` instead ([gate dispositions](../../docs/ship-policy.md#gate-dispositions)). A stopped final review or native reader row lists each finding still waiting
-for a ruling in its `gstack-review-read` reason, a `noted` CRITICAL included, so
-rule each listed fingerprint at the head it names.
-
-<a id="receipt-blocker-open"></a>
-### `RECEIPT_BLOCKER_OPEN`
-
-**Meaning.** `gstack-ship-receipt write` wrote nothing because the
-`--review-loop` record (`gstack-review-scope summary`) lists a blocking
-finding that is still `open`: a review-log row holds it, its newest action is
-`open`, and no owner ruled note closes it. That happens when /gstack-ship
-stops with a blocker unfixed, for example a second-model review finding marked
-`Blocks: yes` in Step 11 that no later Step 9 pass fixed. A receipt there would
-claim a review that never cleared the blocker (GST-3075). Unresolved cap-stop
-blockers at HEAD from the durable branch round ledger (`unresolvedCapStopAt`)
-also trigger `RECEIPT_BLOCKER_OPEN` on `gstack-ship-receipt write` and on
-`gstack-ship-receipt verify` for legacy receipts without `run_manifest`
-(manifest-bearing receipts emit `RECEIPT_INVALID: review_loop: …` with exit 1).
-Gate findings keep their own path (an `open` gate finding makes the
-PR a draft) and are not counted here.
-
-**Fix.** Fix the finding, commit, and run /gstack-ship again on the new head so its
-Step 9 row records it `fixed`. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note
-(`gstack-approvals rule`): relay the owner's cited approval with `--owner-ref`
-for a genuine blocker or anything outside delegated crew policy (enforced while
-a /gstack-ship run is open and expected even after it ends), or record under the
-Captain's own `--by` only where the repository's or crew's policy explicitly
-delegates that ruling ([ruled notes](../../docs/ship-policy.md#ruled-notes)).
-(Gate findings keep their own path via `gstack-approvals gate`,
-[gate dispositions](../../docs/ship-policy.md#gate-dispositions).) There are no
-fix-check grants (GST-3562 part 4). Never edit the review-log row or the loop file to
-drop the finding, and never write the receipt by hand
-([ship-policy.md](../../docs/ship-policy.md#ship-receipt)).
-
-<a id="review-loop-exception-invalid"></a>
-### `REVIEW_LOOP_EXCEPTION_INVALID`
-
-**Meaning.** `gstack-ship-receipt write --review-loop-exception` (or finish given the
-same flag) refused and wrote nothing: the review-loop exception was removed with
-fix-check grants in GST-3562 part 4.
-
-**Fix.** Drop the flag. An open finding ships only as a Ruled
-note: the owner records it with `gstack-approvals rule`, and write lists it
-([ship-policy.md](../../docs/ship-policy.md#ruled-notes)).
 
 <a id="ci-carry-tree-log-unbound"></a>
 ### `CI_CARRY_TREE_LOG_UNBOUND`
@@ -4465,211 +3622,6 @@ is accepted and marked `rerun=<files> attempts=<list>`
 out. Then dispatch a fresh run at the same head and rerun
 `gstack-ci-carry wait`.
 
-<a id="receipt-carry-tree-mismatch"></a>
-### `RECEIPT_CARRY_TREE_MISMATCH`
-
-**Meaning.** The branch was rebased or force-pushed after /gstack-ship, so the
-receipt's head is no longer in HEAD's history, and HEAD's tree is not a tree
-the receipt covers (its `head_tree` or a tree in `carry.trees`). No review saw
-this code. The refusal names HEAD's tree and the covered trees; the body is
-unchanged.
-
-**Fix.** Run /gstack-ship on the new head. A rebase carries only onto a reviewed tree
-whose product diff against the new base is unchanged; merging the base in
-instead keeps every later carry available
-([ship-policy.md](../../docs/ship-policy.md#receipt-carry)).
-
-<a id="receipt-carry-product-changed"></a>
-### `RECEIPT_CARRY_PRODUCT_CHANGED`
-
-**Meaning.** Between the receipt's head and HEAD the product diff against the
-base changed: at least one path that is neither a test, release metadata, a
-registered output the pregate's regen check proved (listed under `proven`,
-checked against the same base registry), nor part of the base merge has
-a different patch than the reviewed head had. After a rebase it means HEAD has
-the reviewed tree but the base moved under it, so the diff a reviewer would see
-is not the reviewed one. For a stacked PR retargeted to the base after its
-parent landed, it means HEAD's product diff against the base is not the range
-reviewed against the parent branch: the parent has not fully landed, or the
-branch changed since. A stacked PR whose receipt was written against the base
-carries from the newest reviewed commit the base already holds
-([ship-policy.md](../../docs/ship-policy.md#receipt-carry)); it refuses here only when no
-such commit exists or the branch changed since. The reviewed verdict does not cover HEAD, so the
-receipt is not carried. The refusal names the changed product paths, or for a
-retargeted stacked PR the parent branch and the base.
-
-**Fix.** Run /gstack-ship on the new head. The receipt carries only across a
-conflict-only base merge, a test-only change, release metadata, a registered
-output the pregate's regen check proved, a rebase onto a covered tree with
-the recorded product diff, a stacked PR's retarget once its parent fully
-landed on the base, a stamp on the branch's own rows in a stamp file it also
-changed as product (every changed line at a branch-added position, the mode
-unchanged, the base not touching the file), a stamp file the branch changes by
-no more than a stamp against each head's base (a changelog-fragment conversion
-that puts `package.json` back at the base's content), base context next to unchanged
-hunks, a clean base merge that itself made some of the branch's exact changes so
-those hunks left the branch's diff (a three-way replay of the reviewed change onto
-the new base gives each current file's exact bytes and mode, regular files only;
-reason `branch hunks the base landed identically (<paths>; …)`,
-[ship-policy.md](../../docs/ship-policy.md#receipt-carry)), or hunks the base merge spliced after a clean scoped review ([`RECEIPT_CARRY_SCOPED_REVIEW`](#receipt-carry-scoped-review)), which the
-`carry` object in the carried receipt records with the product patch-id and
-the range-diff evidence ([unattended.md](../../docs/unattended.md#the-terminal-line)).
-
-<a id="receipt-carry-scoped-review"></a>
-### `RECEIPT_CARRY_SCOPED_REVIEW`
-
-**Meaning.** The base replaced the very lines one of the branch's hunks
-replaces, and the merge kept both: each current line is the base's new line
-plus exactly the tokens the branch added, as when both sides appended an entry
-to one expected-value list (GST-2975). The branch's own lines are not the
-reviewed bytes, so the receipt does not carry silently. Base context that only
-moved next to the branch's unchanged hunks (GST-384: main reworded the line
-above the PR's hunk) no longer stops here: when the branch's +/- lines, file
-modes and symlink targets are the reviewed ones, the carry passes and CI on the
-merged head is the check (GST-3562). A hunk whose added lines are unchanged but
-whose removed lines changed with the base (the base took `SAVE_VERSION := 83`
-under the branch's `:= 84`) is `RECEIPT_CARRY_PRODUCT_CHANGED` and a full
-review (GST-2706).
-The refusal names the paths and a packet file with the hunks that differ and
-the base's own change. The same lines moved somewhere else are
-`RECEIPT_CARRY_PRODUCT_CHANGED`, not this code. A packet section with over
-200 of the branch's own +/- lines takes the full loop instead. Nothing else
-counts toward that limit: the context lines and headers of the branch's hunks,
-which a base merge can move (GST-2229), and the base's own change, already
-merged at base (GST-1226), are shown and not counted. A base change over 2,000 lines
-in one file counts in full again and takes the full loop.
-
-**Fix.** Dispatch one scoped reader
-([review-policy.md](../../docs/review-policy.md)) on the packet, without asking: it is not a
-review round. When it comes back clean,
-write `{"head":"<HEAD>","paths":[...],"reviewer":"<model>","verdict":"clean"}`
-and rerun `gstack-ship-receipt carry ... --scoped-review <record.json>`; the
-carry reason records the reviewer and the paths. A blocking finding means /gstack-ship
-on the new head. `gstack-ship-release finish` stops the same way with
-`context=N` and takes `--context-reviewed <record.json>` bound to the tree;
-write that record beside the packet, outside the worktree, so it does not change
-the tree it is bound to. Finish also stops this way for test code changed since
-review with no gate edit (`tests=N`): the packet holds those test hunks, and the
-reviewer checks that each test still tests what it did. It stops this way for
-[bounded post-review edits](../../docs/review-policy.md#bounded-post-review-edits) too
-(`bounded=N`): one scoped reader, not a review round, reads the packet, and
-its clean record must also carry the `packet_sha256` the STOP line prints. A packet that cannot be
-written (an unwritable `.git`) is a STOP or `RECEIPT_CARRY_REFUSED` naming the path.
-`carry --dry-run` reports this code without writing the packet, and only when
-none of carry's other checks would refuse; carry without `--dry-run` writes it.
-In /gstack-ship Step 1, `gstack-ship-preflight` prints the route as `NEXT: carry
-route (Step 1.4)`.
-
-<a id="receipt-docs-audit-read"></a>
-### `RECEIPT_DOCS_AUDIT_READ`
-
-**Meaning.** After the review, the Step 14.5 docs audit edited a doc the review
-read for its own content (a gate path, gate tags, agent prose or a secret line),
-and that edit changed the review selection. Write's docs-audit exception binds
-only docs the reviewers never read, so this change needs one reader first
-(GST-3532). It is not a review round.
-
-**Fix.** Give one reader the packet the refusal names. Save its clean verdict
-outside the worktree as `{"head", "paths", "reviewer", "verdict": "clean",
-"packet_sha256"}`, with the values the refusal prints, and rerun write with
-`--docs-audit-read <record.json>`. The receipt records it as `docs_audit_read`.
-A finding goes to the lane's Captain. An edit over 20 changed lines in one doc
-is too large for one reader and still takes the review
-([review-policy.md](../../docs/review-policy.md#docs-audit-edits-to-reviewed-docs)).
-
-<a id="receipt-carry-recheck"></a>
-### Scoped re-check after `RECEIPT_CARRY_PRODUCT_CHANGED` (J1, advice only)
-
-**Meaning.** The product diff changed since the receipt's head, so the receipt
-can't carry. When the history is linear, the base is the one the receipt was
-reviewed against, and `git range-diff` of the reviewed range against the
-current one is at most 400 lines (`RECHECK_RANGE_DIFF_CAP` in
-`crew/lib/ship-recheck.ts`), carry also prints `RECHECK: advisory
-range_diff_lines=N range_diff_sha256=<sha> packet=<file>`: one reader may read
-that range-diff for advice, but it never carries the receipt. A rebased branch
-(`RECEIPT_CARRY_TREE_MISMATCH`), a retargeted stack, a receipt with no
-`review_depth`, more than 20 changed product paths, a binary path, a moved
-base context section with over 200 of the branch's own +/- lines, an empty or unreadable range-diff and a
-packet over 400 lines or 64 KB print `RECHECK: not eligible (<why>)` instead.
-When base context also moved next to reviewed hunks in other paths, their
-scoped-review sections join the same packet (GST-1561), the caps count the
-whole packet, and the packet names its `range_base`.
-
-**Fix.** Run /gstack-ship on HEAD: its review plan gives the head a full review
-([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)).
-The packet (`.git/gstack/recheck-<head12>.md`; `--dry-run` writes none) is
-advice for that run, never a substitute: in the replay behind this rule a
-diff-only re-check caught none of 8 real faults that full rounds had caught
-(GST-2673). `carry --recheck` is refused. In /gstack-ship Step 1,
-`gstack-ship-preflight` sends this head to Steps 2-16.
-
-<a id="review-stopped"></a>
-### `REVIEW_STOPPED`
-
-**Meaning.** gstack refused to start a review on this branch and names why in the
-parentheses. Rounds have no limit: a count
-never causes it. The reasons are a spending or time limit the user set, an owner's
-hold or rejected approval, a recorded stop that names something other than a count,
-open blocking findings with no new commit since they were found, or code that has
-not changed since its last review. `gstack-review-plan`, `gstack-review-dispatch`
-(`pass`, `render`, `stage`, `resume`) and `lib/capy-review-pass.js` print it with
-`STOP_RECORD`, `PRIOR_ROUNDS`, exact-revision `REVIEW_EVIDENCE:` status,
-`PRESERVED_EVIDENCE`, `UNRESOLVED_BLOCKERS` and `HUMAN_DISPOSITION_REQUIRED`. Related
-signals: `AMBIGUOUS_REVIEW_START` / `UNCONSUMED_STARTS` (an unconsumed
-unmatched `.review-starts/<token>.json` token blocks new dispatches and
-unrelated manifests while allowing only the original matching pass manifest to
-resume; standalone read-only pass-1 `gstack-review-plan` on an unchanged tree
-at 0 rounds prints `ACTIVE_REVIEW_START`), `ROUND_RETRY` (at most one retry of
-an incomplete failed/cancelled pass on the exact same
-`HEAD`/`HEAD^{tree}`/`wtree` without adding a round),
-`REVIEW_CAP_STOP` (stderr warning emitted by `gstack-review-scope summary`,
-which merges the stop's blockers into the summary and still exits 0; fail-closed
-refusal happens at `gstack-ship-receipt write` (`RECEIPT_BLOCKER_OPEN`) and
-`gstack-ship-receipt verify` (`RECEIPT_BLOCKER_OPEN` on legacy receipts without
-`run_manifest`; `RECEIPT_INVALID: review_loop: …` on manifest-bearing
-receipts)), and `CAP_STOP` (`gstack-ship-queue ready` fail-closed
-stop returning `QUEUE_NOT_READY`). Before a PR exists, `/gstack-ship` Step 1 prints no `PR_REVIEW_*` lines on
-normal success with 0 prior rounds and no unconsumed starts; once recorded
-branch rounds or unconsumed starts exist (`pr=none branch=…`), it prints
-`PR_REVIEW_HISTORY:`, `PR_REVIEW_FLAGS:`, and `PR_REVIEW_ROUTE:` as `open` or `blocked` (unconsumed unmatched starts),
-and prints `PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)` only
-when reading the branch round ledger throws. Once a PR is open,
-`gstack-ship-receipt history` prints `first|repeat` (`reviewRoute()`
-in `lib/pr-review-history.ts`), falling back to the branch ledger if history
-fails (or `first (history unavailable: …)` when neither has recorded rounds).
-
-**Fix.** Clear what the reason names, then run `/gstack-ship` again: fix the open
-finding and commit, raise the limit you set, or have the owner lift the hold. If it
-says no reason was saved with the stop (`STOP_WITHOUT_REASON`), this branch's record
-kept only that an old pull request was stopped. Once the owner agrees, check out the
-branch and run `gstack-review-continuity lift-stop --by <owner> --reason <why>`. It reads
-the branch's pull requests first and lifts nothing while one of them still holds the stop,
-while they can't be read, while a finding is open, or in a repository inside another one, which shares
-the outer one's record. A stop that has a reason stays. Never
-use a fresh `--run` ID to get past it. An open non-gate blocking finding still needs a ruled note via
-`gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never
-closed by `rule` and requires `gstack-approvals gate` with the owner's words,
-[gate dispositions](../../docs/ship-policy.md#gate-dispositions)): the Captain
-may record a ruled note directly only where the repository's or crew's policy
-explicitly delegates that ruling, while shipping past a genuine blocker (or
-anything touching owner-only boundaries) requires a cited owner approval relayed
-with `--words`, `--by` and `--owner-ref`
-([ruled notes](../../docs/ship-policy.md#ruled-notes), [captain.md](captain.md#roles)).
-
-<a id="stop-unbound"></a>
-### `STOP_UNBOUND`
-
-**Meaning.** `gstack-ship-receipt stop` found no review of this run that
-gstack can tie to one commit: the newest `via:ship` reading row since
-`--since` (a full pass or a Step 11 voice, whichever read last,
-#4591) is missing, didn't finish, read a tree that moved or wasn't committed,
-or its commit isn't HEAD or under it. It recorded no stop record.
-
-**Fix.** The lane's Captain ships with the open notes listed (a blocker only as
-a ruled note), or parks. A stop before any PR exists records the run's stop and
-prints `pr=none` (HARN-138); when the run record refuses that write (another
-run's record, a held lock), it exits 1 and prints no `STOP_RECORD:`.
-
 <a id="ship-run-abandon-refused"></a>
 ### `SHIP_RUN_ABANDON_REFUSED`
 
@@ -4690,133 +3642,32 @@ the upgrade hold at once.
 `beat_age` and the exact abandon command. Wait until the earliest abandon time
 when the run may still be working, and pass the run the record names. Abandon
 completes in one call: after `RUN_ABANDONED` the record is ended, so never
-rerun it, even when `RUN_ABANDON_PR` says the PR body entry was skipped or not
-recorded (add that entry with `gstack-ship-receipt abandoned` instead).
-
-<a id="receipt-abandoned-refused"></a>
-### `gstack-ship-receipt abandoned` refuses a PR (exit 3)
-
-**Meaning.** `gstack-ship-receipt abandoned --pr <n>` (which `gstack-ship-run
-abandon` calls) marks only this checkout's own open PR, and changed nothing
-because one check failed:
-
-- this checkout has no branch, or `gh pr view` did not name the PR's head
-  branch and repository;
-- the PR's head is on another repository than the one this branch pushes to
-  (its `branch.<name>.pushRemote`, else `remote.pushDefault`, else `origin`, at
-  that remote's `pushurl` or `url`), which is how a fork's PR from a branch of
-  the same name looks;
-- the PR's head branch is not this checkout's branch;
-- the PR is merged or closed, not open;
-- the PR body records no entry (a stub, stop record or receipt) for the run, so
-  the run never wrote to this PR;
-- on a repository `gh` does not report private, the runs block would hold a
-  home folder path, from `--by`, `--reason` or an earlier entry
-  ([public repositories](#receipt-public-repo)). A Capy id in `--by` or
-  `--reason` is not refused: it is replaced by `a private message`
-  (`RUN_ABANDON_REDACTED:`).
-
-`--body <file>` edits a body you hold, so only the last check applies to it.
-
-**Fix.** Check out the branch the run shipped and pass the PR that branch
-opened. A contributor whose `origin` is upstream sets
-`git config branch.<name>.pushRemote <fork remote>` so the check reads the fork.
-A run that never wrote to the PR needs no mark: the run record is already
-abandoned. Keep home paths out of `--reason`.
+rerun it.
 
 <a id="ship-run-record-unreadable"></a>
 ### `SHIP_RUN_RECORD_UNREADABLE`
 
 **Meaning.** This checkout's /gstack-ship run record (the git dir's `gstack-ship-run`)
 is neither a run record nor a bare run id. Every guard reads it as an open run
-(it fails closed), so preflight, rulings without `--owner-ref`,
-gate dispositions and lane exceptions stop until it is ended.
+(it fails closed), so preflight and test-lane exceptions stop until it is ended.
 
 **Fix.** If no /gstack-ship run is working on this checkout, run the command
 `gstack-ship-run status` prints once:
 `gstack-ship-run abandon --run unknown --sha256 <digest> --by <lane or Captain> --reason "<one line>"`.
 The digest binds the abandon to the bytes you inspected.
 
-<a id="grant-spent"></a>
-### `GRANT_SPENT`
-
-**Meaning.** An older gstack's `gstack-ship-receipt claim` found the round or
-fix-check grant already spent. `claim` and grants were removed in GST-3562 part 4.
-
-**Fix.** The lane's Captain decides: ship with the open notes (a blocker only as a ruled note) or park.
-
-<a id="grant-unknown"></a>
-### `GRANT_UNKNOWN`
-
-**Meaning.** An older gstack's `gstack-ship-receipt claim --grant <id>` found no
-approved grant with that id. `claim` and grants were removed in GST-3562 part 4.
-
-**Fix.** As for [`GRANT_SPENT`](#grant-spent).
-
-<a id="receipt-prose-mismatch"></a>
-### `RECEIPT_PROSE_MISMATCH`
-
-**Meaning.** `gstack-ship-receipt read --check-prose` found a number in the PR
-body that names a counter the receipt records (`passes=3` against
-`review_loop.passes: 2`, `1 deferred` against `deferred: 2`, `passed: 40`
-against `gate.passed: 41`) with a different value. The receipt is written from
-the run; the prose was typed, so a reader of the body would learn a number the
-run did not produce. The `PROSE:` line names each field with both values. The
-`## Approvals` table `gstack-approvals` renders, the `Review-loop exception: …`,
-`Documentation exception: …`, `Ruled note: …`, `Gate disposition: …`, `Mechanical retake: …` and
-`Test-lane exception: …` lines the receipt requires, the body's opening above
-its first `<details>` fold when it fits 3 lines and 600 characters, and the
-inside of a closed code fence are never read as claims.
-
-**Fix.** Correct the body to the receipt's number. When the receipt is the
-stale one (the run was repeated), rerun `/gstack-ship` so the receipt is rewritten
-([ship-policy.md](../../docs/ship-policy.md#ship-receipt)).
-
-<a id="receipt-carry-pregate-stale"></a>
-### `RECEIPT_CARRY_PREGATE_STALE`
-
-**Meaning.** The receipt in the body records a pregate result for its old head,
-and `gstack-ship-receipt carry` was asked to rebind it to HEAD without a pregate
-result current for HEAD (or the one passed with `--pregate` is not current). A
-carry certifies the new head, so it never keeps the old tree's checks. Nothing
-was rewritten.
-
-**Fix.** Run `gstack-pregate run --allow-repo-commands` at HEAD (the remote tests
-stage when the policy requires it), then rerun `carry --pregate <pregate.json>`
-— or pass `--allow-repo-commands` directly to `carry` as a shorthand to reuse a
-verified pregate at HEAD or refresh it in place. `--dry-run` still reports
-eligibility without one ([ship-policy.md](../../docs/ship-policy.md#receipt-carry)).
-
-<a id="receipt-git-too-old"></a>
-### `RECEIPT_GIT_TOO_OLD`
-
-**Meaning.** `gstack-ship-receipt carry` compares the product diff at the two
-heads with `git patch-id --verbatim`, which git added in 2.39. The installed git
-is older (the refusal names its version), so the comparison could not run and
-nothing was rewritten.
-
-**Fix.** Upgrade git to 2.39 or later and rerun `carry`; without an upgrade, run
-`/gstack-ship` on the new head ([ship-policy.md](../../docs/ship-policy.md#receipt-carry)).
-
 <a id="docs-audit-blocked"></a>
 ### `DOCS_AUDIT_BLOCKED`
 
-**Meaning.** `gstack-ship-receipt write --docs` was given a documentation audit
-whose `status` is `blocked` with no `exception`, or `--body` lacks the exception
-line the record implies, or `gstack-ship-receipt docs-caps` found a declared
-documentation file over its `docs.caps` byte cap (or absent). /gstack-ship Step 14.5
-ends blocked only when nobody has accepted the named risk, so a receipt written
-then would publish an unaudited release as audited; nothing was written.
+**Meaning.** `gstack-ship-receipt docs-caps` found a declared documentation file over its
+`docs.caps` byte cap, or absent.
 
-**Fix.** Repair the audit and rerun Step 14.5, or trim the file the `DOCS_CAP: …
-over` line names (or raise its cap on the base branch). When the owner accepts
-the named risk instead, record it as `docs.exception: { accepted_by, date, via,
-reason }` and carry the `Documentation exception: accepted by <owner> <date> via
-<ref>: <reason>` line in the PR body's `## Documentation` section, word for word
-([ship-policy.md](../../docs/ship-policy.md#ship-receipt)). Then save the post-audit snapshot with
-`gstack-docs-candidate snapshot --exception .gstack/tmp/docs-audit.json`;
-`gstack-ship-release finish` stops on a blocked audit whose snapshot lacks the
-exception.
+**Fix.** Trim the file the `DOCS_CAP: … over` line names, or raise its cap in a separate
+pull request to the base branch. A documentation audit that ends blocked stops
+`gstack-ship-release finish` instead: repair it and rerun Step 14.5, or, when the owner
+accepts the named risk, record it in `.gstack/tmp/docs-audit.json` as `exception:
+{ accepted_by, date, via, reason }` and save the snapshot again with
+`gstack-docs-candidate snapshot --exception .gstack/tmp/docs-audit.json`.
 
 <a id="docs-result-invalid"></a>
 ### `DOCS_RESULT_INVALID`
@@ -5366,164 +4217,6 @@ skill text, followed by one diagnostic run of auq-matrix.
 
 ---
 
-## Vendored upstream files (gstack-vendored-verify)
-
-<a id="vendored-mismatch"></a>
-### `VENDORED_MISMATCH`
-
-**Meaning.** A file the manifest pins is not the upstream's file at the pinned
-commit: its git blob id (git's hash of the exact bytes) differs. The line names
-the local path, the upstream, the commit and the upstream path. The file is not
-treated as vendored.
-
-**Fix.** Rebuild the file from the pinned commit. If the change is deliberate,
-remove the file from the manifest so it is reviewed as the repo's own code.
-
-<a id="vendored-absent-upstream"></a>
-### `VENDORED_ABSENT_UPSTREAM`
-
-**Meaning.** The upstream path an entry names does not exist at the pinned
-commit. A manifest maps files by prefix, so a file cannot be renamed on the way
-in: `vendor/lib/tests/conftest.py` only matches an upstream `tests/conftest.py`.
-
-**Fix.** Correct the entry's `upstream_prefix`, file path or commit.
-
-<a id="vendored-absent-local"></a>
-### `VENDORED_ABSENT_LOCAL`
-
-**Meaning.** The manifest lists a file that is not in the commit being checked.
-
-**Fix.** Add the file, or remove the entry. The repo's build writes both, so
-rebuild them together.
-
-<a id="vendored-mode"></a>
-### `VENDORED_MODE`
-
-**Meaning.** The file is an executable, a symlink or a submodule, here or
-upstream. Only plain files (mode `100644` on both sides) count as vendored.
-
-**Fix.** Clear the executable bit when the upstream file is a plain file, or
-remove the entry so the file is reviewed.
-
-<a id="vendored-unreachable"></a>
-### `VENDORED_UNREACHABLE`
-
-**Meaning.** The pinned commit is not on the upstream's default branch, a tag,
-or a branch the base policy names for that upstream. GitHub serves a fork's
-commits and pull request heads through the original repository's URL, so a
-commit that merely exists there proves nothing. Merge-queue branches and
-force-pushed commits fail the same way.
-
-**Fix.** Pin a commit on the default branch or a release tag. When the upstream
-ships from another branch, add it to that upstream's `branches` in
-`review_vendored` on the base branch, as its own PR.
-
-<a id="vendored-not-allowlisted"></a>
-### `VENDORED_NOT_ALLOWLISTED`
-
-**Meaning.** The manifest pins files to an upstream the base branch's
-`review_vendored.upstreams` does not list. The list is read from the base
-only, so a branch cannot trust a new upstream for itself.
-
-**Fix.** Add the upstream's URL on the base branch as its own PR, then bring the
-base into the branch and rerun.
-
-<a id="vendored-fetch-failed"></a>
-### `VENDORED_FETCH_FAILED`
-
-**Meaning.** The upstream could not be fetched anonymously over https: it was
-deleted, renamed, made private, redirected, or the network failed or timed out
-(`GSTACK_VENDORED_FETCH_TIMEOUT_MS`, default 180,000). `--offline` reports it
-for a pin no earlier run cached. Its files stay in review.
-
-**Fix.** Rerun once; a fetch has no side effects. If it fails again, check the
-URL opens without signing in and does not redirect, and update
-`review_vendored.upstreams` on the base if the repository moved.
-
-<a id="vendored-manifest-invalid"></a>
-### `VENDORED_MANIFEST_INVALID`
-
-**Meaning.** A manifest the base policy lists is missing at the commit being
-checked, or breaks the `gstack-vendored/v1` format; the line names the field.
-Nothing is checked until it is fixed.
-
-**Fix.** Fix the field ([the manifest](../../docs/vendored-code.md#the-manifest)), usually
-by rerunning the build that writes it.
-
-## Deterministic built artifacts (gstack-built-verify)
-
-<a id="built-mismatch"></a>
-### `BUILT_MISMATCH`
-
-**Meaning.** A committed artifact declared in the base branch's `review_built`
-does not hash byte-for-byte to an isolated rebuild from its declared inputs, or
-the artifact, manifest, or an input has uncommitted working-tree changes. The
-artifact stays in review.
-
-**Fix.** Rebuild the artifact from its declared inputs, commit all changes, and
-rerun `gstack-built-verify --base <base> --allow-repo-commands`.
-
-<a id="built-absent-local"></a>
-### `BUILT_ABSENT_LOCAL`
-
-**Meaning.** The declared artifact or its declared `manifest` is missing from
-the commit being checked.
-
-**Fix.** Commit the missing artifact or manifest, or update `review_built` on
-the base branch as its own PR.
-
-<a id="built-absent-rebuilt"></a>
-### `BUILT_ABSENT_REBUILT`
-
-**Meaning.** The base-declared `review_built` command exited 0 without writing
-the declared artifact inside the isolated staging directory.
-
-**Fix.** Verify the base-declared command and `inputs` reproduce the artifact at
-its exact repo-relative path inside a clean directory.
-
-<a id="built-absent-inputs"></a>
-### `BUILT_ABSENT_INPUTS`
-
-**Meaning.** One or more paths declared in `review_built.targets[].inputs` did
-not match any committed file at the checked commit.
-
-**Fix.** Restore the missing input or update `review_built` on the base branch
-as its own PR.
-
-<a id="built-mode"></a>
-### `BUILT_MODE`
-
-**Meaning.** A `review_built` artifact, manifest, input, or rebuilt output is a
-symlink, submodule, executable, or resolves outside the staging directory. Only
-plain files (mode `100644`) count as verified built outputs.
-
-**Fix.** Commit the artifact and manifest as plain `100644` files and keep
-symlinks out of declared inputs and build outputs.
-
-<a id="built-failed"></a>
-### `BUILT_FAILED`
-
-**Meaning.** The base-declared `review_built` command exited non-zero or timed
-out inside isolated staging. The artifact stays in review.
-
-**Fix.** Inspect the failure detail, confirm the command runs cleanly with no
-ambient credentials using only the declared inputs, and rerun
-`gstack-built-verify --base <base> --allow-repo-commands`.
-
-<a id="built-not-cached"></a>
-### `BUILT_NOT_CACHED`
-
-**Meaning.** No verified cache entry exists for this `(artifactBlobSha,
-inputsTreeSha, policySha, runtimeVersion)` tuple. Offline callers never run
-repo build commands, so the artifact stays in review.
-
-**Fix.** Run `gstack-built-verify --base <base> [--head <rev>] --allow-repo-commands`
-(or pass `--allow-repo-commands` to `gstack-review-plan` or `gstack-ship-queue land`)
-on this machine first. Warm the cache *before* `gstack-review-plan` /
-`gstack-review-dispatch` (not after a review that kept the artifact); warming
-after review changes the selection digest and requires rerunning review against
-the warmed selection.
-
 ## gstack-decision-trail and gstack-worktree-audit
 
 <a id="decision-trail-start-required"></a>
@@ -5608,18 +4301,6 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 
 **Meaning.** A rerun of `run` found a run record whose VM the Ubicloud API could not check (an answer other than 200 or 404), so it refused to start a second VM that would leave the first one billing. Nothing was created. **Fix.** Rerun once the API answers.
 
-<a id="review-records-missing"></a>
-### `REVIEW_RECORDS_MISSING`
-
-**Meaning.** Each machine keeps its own review log, and an empty log does not mean nothing was found. A receipt lists the reviews behind it. `gstack-ship-receipt write` refuses when a review the pull request's receipt lists isn't in this machine's log, or when no finished review is on record for a change that needs one. `gstack-ship-receipt verify`, `gstack-ship-queue ready`, `verify --pin` and `land` refuse such a receipt with the same explanation, and one from a version that didn't list its reviews. A docs-only change that needs no reviewer, or one the hosting service reviewed, needs none on record.
-
-**Fix.** Run `/gstack-ship` again on the machine where the reviews ran, or review the change again on this one. One complete, clean review of the exact commit here replaces the pull request's receipt, so the change isn't stuck when the first machine is gone; a review by one reader, of part of the change, or unfinished doesn't. For a change nobody reviewed because undoing it puts everything back, run `gstack-ship-receipt write` with `--not-reviewed "<how to undo it>"`: the receipt, `ready`, `verify` and `land` then say `NOT REVIEWED: can be undone`. That is refused once a review of the branch has started.
-
-<a id="receipt-review-incomplete"></a>
-### `RECEIPT_REVIEW_INCOMPLETE`
-
-**Meaning.** One or more mandatory review stages (such as security, red-team, targeted, or voices) are incomplete on the current tree. Bound functional or correctness stages stay valid for that exact tree, but the overall review remains explicitly `INCOMPLETE` and `gstack-ship-receipt write` refuses to emit a substitute receipt. **Fix.** Inspect unresolved stages with `gstack-review-dispatch stage-status --ledger <ledger> --manifest <manifest>`, resume only each unresolved stage on the exact unchanged tree with `gstack-review-dispatch resume --manifest <manifest> --reader <reader>`, collect and judge its output, verify clean, then rerun `gstack-ship-receipt write`.
-
 <a id="crossfire-flag-invalid"></a>
 ### `CROSSFIRE_FLAG_INVALID`
 
@@ -5639,8 +4320,3 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 ### `AUTOPLAN_INTERNAL`
 
 **Meaning.** `gstack-autoplan` encountered an unexpected internal error during command execution. **Fix.** Inspect the printed error detail and `attempts.jsonl`, resume from the last checkpoint (`gstack-autoplan resume --from <checkpoint>`) if needed, and report the minimal repro.
-
-<a id="stage-resume-stale-tree"></a>
-### `STAGE_RESUME_STALE_TREE`
-
-**Meaning.** `HEAD^{tree}` changed or tracked working-tree edits exist since prior review stages were bound. Single-stage `gstack-review-dispatch resume` always requires the exact unchanged tree; `gstack-review-scope summary` and `gstack-ship-receipt write` carry cleanly bound stages forward only across proven `behavior=0` pure base merges (byte-identical PR diff), release stamps (including valid post-review `changelog_fragments` entries when `product_patch_id` matches and secret/mode checks pass), and/or Step 14.5 plain-docs-only updates via `lib/review-stage-carry.ts` and `lib/ship-receipt-depth.ts`, and fail closed on any other tree edit or dirty working tree. **Fix.** Commit or revert tracked working-tree changes and start a fresh review pass on the current committed tree.

@@ -710,7 +710,7 @@ describe('GitHub budget (GST-1713): REST every poll, the GraphQL conversation re
   });
 });
 
-describe('state matrix cells (gstack-state-matrix: --until × bucket, merge state × --until, lock, baseline × event)', () => {
+describe('state matrix cells (--until × bucket, merge state × --until, lock, baseline × event)', () => {
   const GREPTILE = review('g1', { login: 'greptile-apps', bot: true }, 'COMMENTED', '');
 
   test('ready × fail: exit 1 with the failed-check line and PR_WAIT_BLOCKED', () => {

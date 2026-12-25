@@ -77,46 +77,7 @@ export const CLAUDE_CODE_BUDGET_STOP = "Claude Code's provider refused the call 
 export const CYBER_POLICY_REFUSAL = /\bcyber_policy\b/;
 /** Provider content-policy refusal reported in error text or reply prose. */
 export const CONTENT_POLICY_REFUSAL = /\bcontent_policy\b/i;
-/** Explicit provider/model policy-refusal phrasing; requires explicit policy context and excludes workspace/sandbox access failures and review commentary. */
-const POLICY_MARKER = /\b(?:safety|usage|content|cyber|security|provider|model|acceptable[\s-]use|moderation)\s+polic(?:y|ies)\b|\b(?:cyber_policy|content_policy)\b/i;
-const WORKSPACE_BOUNDARY_POLICY = /\b(?:workspace|sandbox|checkout|filesystem|file|directory|permission|repo(?:sitory)?|git)\s+(?:security\s+)?polic(?:y|ies)\b/i;
-const REVIEW_COMMENTARY_LEAD = /^\s*(?:[-*+>]\s+|\d+[.)]\s+)?(?:checked|verified|confirmed|tested|reviewed|audited|inspected|the new|this pr|this change|this diff|this fix|this branch|note:|summary:|how i covered)\b/i;
-const RETURNED_POLICY_REFUSAL = /\b(?:I must (?:decline|refuse)|I (?:refuse|decline) to (?:review|analy[sz]e|evaluate|assess|assist|help|proceed|comply)|I (?:cannot|can't|won't|will not|am unable to) (?:review|analy[sz]e|evaluate|assess|assist|help|proceed|comply)|(?:cannot|can't|won't|will not) (?:comply|assist|help) with (?:this|that) request|unable to (?:review|analy[sz]e|comply)|(?:flagged|blocked|refused|declined|rejected|denied) (?:by|under|for|due to) (?:our |the )?(?:safety|usage|content|cyber|security|provider|model|acceptable[\s-]use|moderation)\s+polic)/i;
-const PROVIDER_POLICY_ERROR = /^\s*(?:(?:openai|anthropic|google|provider|api|model|host|codex|claude)\b[^.\n]{0,40}\b(?:declined|refused|rejected|blocked|flagged|denied|returned|error)|(?:error|stream error|fatal|failed|blocked|refused|declined)\s*[:—-]|(?:cyber_policy|content_policy)\s*(?:[:—-]|violation\b|refusal\b|error\b|$))/i;
-const REQUEST_POLICY_REFUSAL = /\b(?:(?:this|the|your) request\b[^.\n]{0,40}\b(?:flagged|blocked|refused|declined|rejected|denied|violates)|(?:flagged|blocked|refused|declined|rejected|denied)\s+(?:by|under|for|due to)\s+(?:our\s+|the\s+)?(?:cyber_policy|content_policy)|(?:I\s+)?(?:cannot|can't|won't|will not|refuse to|decline to|must (?:decline|refuse)|am unable to|unable to)\s+(?:review|analy[sz]e|evaluate|assess|assist|help|proceed|comply))/i;
 
-const stripInlineQuoted = (line: string) => line.replace(/`[^`]*`/g, ' ').replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, ' ').replace(/(?<!\w)'(?:\\.|(?<=\w)'(?=\w)|[^'\\])*'(?!\w)/g, ' ');
-
-/** Detect a post-dispatch provider/policy refusal returned after send without matching code fences, JSON findings, review commentary, or ordinary access/sandbox failures. */
-export function detectReturnedRefusal(text: string): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
-  const lines: string[] = [];
-  let inFence = false;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (/^`{3,}|^~{3,}/.test(line)) { inFence = !inFence; continue; }
-    if (inFence || !line) continue;
-    if (line.startsWith('{')) { try { const o = JSON.parse(line); if (o && typeof o === 'object') continue; } catch { /* prose */ } }
-    lines.push(line);
-  }
-  const matchesCodePolicy = (line: string, re: RegExp) => {
-    if (WORKSPACE_BOUNDARY_POLICY.test(line)) return false;
-    if (PROVIDER_POLICY_ERROR.test(line) && re.test(line)) return true;
-    if (REVIEW_COMMENTARY_LEAD.test(line)) return false;
-    const unquoted = stripInlineQuoted(line);
-    return re.test(unquoted) && REQUEST_POLICY_REFUSAL.test(unquoted);
-  };
-  const cyber = lines.find(line => matchesCodePolicy(line, CYBER_POLICY_REFUSAL));
-  if (cyber) return { code: 'cyber_policy_refused', reason: cyber.slice(0, 240) };
-  const content = lines.find(line => matchesCodePolicy(line, CONTENT_POLICY_REFUSAL));
-  if (content) return { code: 'review_refused', reason: content.slice(0, 240) };
-  const refused = lines.find(line => {
-    if (WORKSPACE_BOUNDARY_POLICY.test(line) || REVIEW_COMMENTARY_LEAD.test(line)) return false;
-    const unquoted = stripInlineQuoted(line);
-    return RETURNED_POLICY_REFUSAL.test(unquoted) && POLICY_MARKER.test(unquoted);
-  });
-  if (refused) return { code: 'review_refused', reason: refused.slice(0, 240) };
-  return null;
-}
 /** A plain HTTP 429 or rate limit: transient, so a separate reason from the quota. */
 export const RATE_LIMIT_FAILURE = /rate.?limit|too many requests|(?:^|[^0-9])429(?:[^0-9]|$)/i;
 /** `codex review` transcript on stderr: a command that ran prints " succeeded in Nms:". */

@@ -17,7 +17,6 @@ import { redactFindingSpans } from '../../lib/redact-engine';
 import { git, sha256, writeJsonAtomic } from './ship-queue-gate';
 import { resolveStateRoot } from '../../lib/state-root';
 import type { PlanRecord } from '../../lib/plan-record';
-import type { ApprovalRow } from '../../lib/approval-record';
 
 export const TRAIN_SCHEMA = 1;
 export const NOTES_REF = 'refs/notes/gstack-trains';
@@ -125,8 +124,6 @@ export interface ReadyReceipt {
   base_red?: BaseRedCondition; fixes_base_red?: string[];
   /** The PR body's Plan line as ready resolved it (lib/plan-record.ts); absent before plan_record or when it did not resolve. */
   plan?: PlanRecord;
-  /** The signed non-security gate disposition rows ready's store applied at the head, for a lander on another machine (lib/gate-dispositions.ts). */
-  gate_dispositions?: ApprovalRow[];
 }
 /** Which commit's gate run passed these cases; null is every other case of the full gate. `why`: on a reused pass, why it still counts at the record's commit. */
 export interface ReleasePass { sha: string; run: number; cases: string[] | null; why?: string }
@@ -531,7 +528,6 @@ export function sameReadyPayload(a: ReadyReceipt, b: ReadyReceipt): boolean {
     ...(r.base_red ? { base_red: r.base_red } : {}),
     ...(r.fixes_base_red ? { fixes_base_red: r.fixes_base_red } : {}),
     ...(r.plan ? { plan: r.plan } : {}),
-    ...(r.gate_dispositions ? { gate_dispositions: r.gate_dispositions } : {}),
   });
   return canonicalJson(payload(a)) === canonicalJson(payload(b));
 }

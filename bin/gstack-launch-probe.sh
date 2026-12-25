@@ -50,7 +50,7 @@ gstack_launch_probe() {
 # gstack_launch_probe_skills REL — the skills that stop working without it.
 gstack_launch_probe_skills() {
   case "$1" in
-    browse/dist/browse|browse/dist/find-browse) printf '%s' "/browse, /qa, /qa-only, /design-review, /canary, /benchmark, /pair-agent, /scrape, /make-pdf" ;;
+    browse/dist/browse|browse/dist/find-browse) printf '%s' "/browse, /canary, /benchmark, /pair-agent, /scrape, /make-pdf" ;;
     design/dist/design) printf '%s' "/design-consultation, /design-shotgun, /design-html, /plan-design-review" ;;
     make-pdf/dist/pdf) printf '%s' "/make-pdf" ;;
     bin/gstack-global-discover) printf '%s' "/retro global" ;;

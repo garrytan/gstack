@@ -56,7 +56,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # Docs: https://github.com/garrytan/gstack
 #
 # ─── Behavior ────────────────────────────────────────────────────────
-# proactive: core           # core = auto-invoke only /office-hours, /review, /qa and /gstack-ship
+# proactive: core           # core = auto-invoke only /office-hours, /review and /gstack-ship
 #                           # when your request matches one; every other skill waits
 #                           # for you to type it. all = auto-invoke any matching skill.
 #                           # off = only run skills you type explicitly.
@@ -87,10 +87,10 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           # main   = every merge to main (docs/releases.md)
 #
 # ─── Skill naming ────────────────────────────────────────────────────
-# skill_prefix: false       # true = namespace skills as /gstack-qa, /gstack-ship
-#                           # false = short names /qa, /gstack-ship
+# skill_prefix: false       # true = namespace skills as /gstack-review, /gstack-spec
+#                           # false = short names /review, /spec
 # skill_packs: core         # comma-separated skill packs to install (packs/skill-packs.json):
-#                           # core (default 10 skills), design, ios, browser, release, ops,
+#                           # core (default 9 skills), design, ios, browser, release, ops,
 #                           # dev-tools, gbrain, or full (all skills).
 # skill_includes:           # comma-separated individual opt-in skills on top of skill_packs
 # disabled_skills:          # comma-separated skills to leave unregistered,
@@ -269,8 +269,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   design skills to download the impeccable engine with
 #                           #   "never ask again"; flip back to false to be asked again.
 # design_detector: auto     # Deterministic design pre-pass through a user-installed
-#                           #   impeccable engine (/design-review, /review, /gstack-ship,
-#                           #   /design-html). auto = use the engine when the probe
+#                           #   impeccable engine (/design-html). auto = use the engine when the probe
 #                           #   finds one (gstack never installs or downloads it);
 #                           #   off = no probe, no scan, no hint, no /impeccable
 #                           #   handoff lines. An invalid value is REJECTED (existing
@@ -322,10 +321,6 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   so Greptile reviews in parallel (a public repo
 #                           #   asks once). false keeps the old order.
 #                           #   Invalid values are REJECTED (value kept).
-# pr_receipt_footer: false  # true | false — opt in to appending a one-line
-#                           #   "Shipped with gstack" footer to PR bodies from
-#                           #   head-bound ship receipts (docs/pr-receipt.md).
-#                           #   Invalid values are REJECTED (value kept).
 # pr_wait_gating_bots: greptile,macroscope  # review bots gstack-pr-wait
 #                           #   --until ready waits for (comma-separated; a
 #                           #   bot owns logins starting with its name and
@@ -351,13 +346,13 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # AND the env override is not set. Keep in sync with the CONFIG_HEADER comments.
 lookup_default() {
   case "$1" in
-    proactive) echo "core" ;; # core | all | off (true = all, false = off); core suggests only /office-hours, /review, /qa, /gstack-ship
+    proactive) echo "core" ;; # core | all | off (true = all, false = off); core suggests only /office-hours, /review, /gstack-ship
     telemetry) echo "off" ;;
     auto_upgrade) echo "false" ;;
     update_check) echo "true" ;;
     update_channel) echo "auto" ;; # auto | stable | main — bin/gstack-update-channel.sh resolves auto (docs/releases.md)
     skill_prefix) echo "false" ;;
-    skill_packs) echo "core" ;; # packs/skill-packs.json names: core (default 10 skills), design, ios, browser, release, ops, dev-tools, gbrain, full
+    skill_packs) echo "core" ;; # packs/skill-packs.json names: core (default 9 skills), design, ios, browser, release, ops, dev-tools, gbrain, full
     skill_includes) echo "" ;; # comma-separated extra opt-in skills on top of skill_packs
     explain_level) echo "default" ;;
     plan_mode_preamble) echo "on" ;; # on | off — off drops the plan-mode preamble on the next ./setup (#3168)
@@ -431,11 +426,11 @@ lookup_default() {
     agent_model) echo "" ;; # empty = host (agents keep their own model); gstack-models resolve --role agent
     ux_design_model) echo "" ;; # empty = falls back to agent_model (then host); gstack-models resolve --role ux_design
     codex_effort) echo "" ;; # empty = each gate's own effort; /codex --effort, then GSTACK_CODEX_EFFORT, win (gstack-codex-probe run-with-timeout --effort)
-    review_effort_tiers) echo "on" ;; # on | off — gstack-review-plan effort tiers (docs/model-policy.md#reasoning-effort)
+    review_effort_tiers) echo "on" ;; # on | off — the coverage and plan readers' effort tiers (docs/model-policy.md#reasoning-effort)
     persistent_guard) echo "on" ;; # on | off — interactive Codex Persistent-mode safety notice (docs/model-policy.md#persistent-mode-guardrail)
     harness_start_hook) echo "" ;; # on | off — empty = each harness registration keeps its saved choice, else on (docs/hosts.md#start-hook)
     ship_greptile_early) echo "true" ;; # true | false — /gstack-ship's early Greptile PR
-    pr_receipt_footer) echo "false" ;; # true | false — opt-in head-bound PR receipt footer (docs/pr-receipt.md)
+    pr_receipt_footer) echo "false" ;; # no longer used (docs/pr-receipt.md); still accepted
     pr_wait_gating_bots) echo "greptile,macroscope" ;; # review bots gstack-pr-wait --until ready waits for
     pr_wait_advisory_bots) echo "coderabbit" ;; # review bots gstack-pr-wait reports but never waits for
     # Unknown key: exit non-zero instead of printing "". The fallback pattern
@@ -1616,7 +1611,7 @@ $_gstack_legacy_root"
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier auto_escalate model_frontier_claude model_frontier_openai \
                model_smart_claude model_smart_openai codex_effort review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
-               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record pr_receipt_footer; do
+               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record; do
       gstack_config_select "$KEY"
       VALUE="$_gstack_cfg_value"
       SOURCE="default"
@@ -1642,7 +1637,7 @@ $_gstack_legacy_root"
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier auto_escalate model_frontier_claude model_frontier_openai \
                model_smart_claude model_smart_openai codex_effort review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
-               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record pr_receipt_footer; do
+               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record; do
       printf '  %-24s %s\n' "$KEY:" "$(lookup_default "$KEY")"
     done
     ;;

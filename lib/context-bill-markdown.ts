@@ -14,14 +14,13 @@ import { TOKEN_DIVISOR, TOKEN_DIVISORS } from "./context-bill";
 
 export type SkillPack = "core" | "opt-in";
 
-/** Fallback Core-10 pack list used until `packs/skill-packs.json` is present. */
+/** Fallback core pack list used until `packs/skill-packs.json` is present. */
 export const DEFAULT_CORE_SKILLS: readonly string[] = [
   "office-hours",
   "autoplan",
   "plan-ceo-review",
   "plan-eng-review",
   "review",
-  "qa",
   "ship",
   "careful",
   "freeze",
@@ -200,7 +199,7 @@ function extractCoreList(parsed: unknown): string[] | null {
   return null;
 }
 
-/** Load core/opt-in pack membership from `packs/skill-packs.json` when present, else Core-10 fallback. */
+/** Load core/opt-in pack membership from `packs/skill-packs.json` when present, else core fallback. */
 export function loadSkillPackCatalog(root: string, explicitPath?: string): SkillPackCatalog {
   const resolvedRoot = path.resolve(root);
   const candidate = explicitPath ? path.resolve(explicitPath) : path.join(resolvedRoot, "packs", "skill-packs.json");
@@ -208,7 +207,7 @@ export function loadSkillPackCatalog(root: string, explicitPath?: string): Skill
     if (explicitPath) throw new Error(`Pack manifest not found: ${candidate}`);
     return {
       coreSkills: new Set(DEFAULT_CORE_SKILLS),
-      source: "built-in Core-10 fallback",
+      source: "built-in core fallback",
     };
   }
   let parsed: unknown;
@@ -775,8 +774,8 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
     const savedPackPct = Math.round((savedPackTok / data.totalSummary.passiveTokens) * 100);
     const upgradeRow = data.rows.find((r) => r.id === "gstack-upgrade" && r.pack === "opt-in");
     let phrasing: string;
-    if (data.packSource === "built-in Core-10 fallback") {
-      phrasing = `Using only the Core-10 subset (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills would cut passive session-start frontmatter by ${fmtTokExactness(savedPackTok, exact)} (${savedPackPct}%).`;
+    if (data.packSource === "built-in core fallback") {
+      phrasing = `Using only the core subset (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills would cut passive session-start frontmatter by ${fmtTokExactness(savedPackTok, exact)} (${savedPackPct}%).`;
     } else if (upgradeRow) {
       const installedCount = data.coreSummary.count + 1;
       const omittedCount = data.totalSummary.count - installedCount;
@@ -939,7 +938,7 @@ function renderMethodologySection(data: ContextBillTableData): string[] {
     "- **Full run:** deterministic in-skill ceiling computed as `unique(SKILL.md ∪ forced_preamble ∪ eager_refs ∪ sections/**/*.md ∪ transitive_in_skill_refs)`. Starts from the entry payload, adds every remaining `sections/**/*.md` file inside the skill directory, and then transitively includes every other in-skill `.md` file whose skill-relative path appears outside fenced code blocks in any already-included file (such as `review/specialists/cross-cutting.md`, `ship/DRIVER.md`, `qa/templates/*.md`, and `digital-twin/references/*.md`). Deduplicates by canonical real path so `sections/preamble.md` and eager references are never double-counted, and excludes `test/`/`tests/` fixture folders and root foreign-host files (`AGENTS.md`, etc.). Conditional branches may load a subset in a given session; cross-skill reads (for example `/gstack-ship` loading `review/specialists/cross-cutting.md`, or `/autoplan` invoking phase skills) and the opt-in shared `references/preamble-full.md` stay under their owning skill or shared doc rather than double-counting across rows.",
     `- **Token estimation & error band:** offline estimates divide exact bytes by calibrated per-content-class divisors (${divisorList}, fallback /${TOKEN_DIVISOR}; binary units \`1 KB = 1,024 B\`). Across the 219-file calibration corpus, offline estimates have 7.4% mean per-file error, <0.5% systematic bias, and up to ±${data.tokenEstimateErrorPct || 40}% worst-case single-file error (dense path/table files). Token sub-components sum before rounding, so displayed sub-columns may differ from their total by ±1 tok under offline estimates. Passing \`--exact\` replaces estimates with live Anthropic \`count_tokens\` counts and drops the \`~\` prefix.`,
     `- **Cumulative multi-turn re-read cost:** \`10-turn re-read = invoked_tokens × ${RE_READ_TURNS[0]}\` and \`25-turn re-read = invoked_tokens × ${RE_READ_TURNS[1]}\` (computed from each row's rounded entry-file invoked token count). Once a skill loads into conversation context, every later turn re-sends that entry body as cached input tokens until compaction or session end — so a ~15,000-token invoked skill becomes ~150,000 cached input tokens across 10 follow-up turns and ~375,000 across 25 turns. These projections cover the entry-file invoked body only, not full-conversation cost after workflow sections load; real session spend also includes any \`sections/*.md\` and \`references/*.md\` read during execution (conditional or required once a workflow begins) and varies with cache hit rates and compaction timing.`,
-    `- **Pack classification:** reads \`${DEFAULT_PACKS_REL_PATH}\` when present; otherwise falls back to the Core-10 list (${coreList}). All other shipped top-level skills are labeled \`opt-in\`. Directory symlink aliases pointing to another shipped skill are deduplicated to their canonical folder.`,
+    `- **Pack classification:** reads \`${DEFAULT_PACKS_REL_PATH}\` when present; otherwise falls back to the core list (${coreList}). All other shipped top-level skills are labeled \`opt-in\`. Directory symlink aliases pointing to another shipped skill are deduplicated to their canonical folder.`,
     `- **Measured delta vs plain Opus:** sourced exclusively from ${measuredLink}, which records only counted public head-to-head runs against plain Claude Opus with public links and full suite caveats (exploratory quick-looks and uncounted runs are excluded). Every unmeasured active skill defaults to \`${PENDING_DELTA_TEXT}\`. Safety guardrails (\`/careful\`, \`/freeze\`, \`/unfreeze\`, \`/guard\`) are kept as safety guards per [inventory.md](inventory.md) and have no counted head-to-head Opus delta.`,
     "",
     "### Regenerating and checking",

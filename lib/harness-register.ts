@@ -38,9 +38,9 @@ export const BLOCK_BEGIN = '<!-- gstack:begin harness-routing -->';
 export const BLOCK_END = '<!-- gstack:end harness-routing -->';
 /** Where a Dot keeps its own skills (feder-cr/dots nanobot/dots/skills.py DOT_SKILLS_DIR). */
 export const DOT_SKILLS_DIR = '/home/dot/skills';
-export const ROUTER_DESCRIPTION = 'Use to review a diff or PR, QA test a site, plan or review architecture, ship a PR, audit security or write release docs. Load first for any coding task: lists every gstack skill and where to read it.';
+export const ROUTER_DESCRIPTION = 'Use to review a diff or PR, plan or review architecture, ship a PR, audit security or write release docs. Load first for any coding task: lists every gstack skill and where to read it.';
 /** OpenClaw hybrid mode: these task skills are listed as skills of their own; the router carries the rest. */
-export const HYBRID_SKILLS = ['review', 'qa', 'ship', 'plan-eng-review'];
+export const HYBRID_SKILLS = ['review', 'ship', 'plan-eng-review'];
 /**
  * OpenClaw serves a registered skill's SKILL.md whole or refuses it ("Skill instructions cannot be partially
  * served"), with maxBytes from resolveAdaptiveReadMaxBytes: 32,768 (DEFAULT_READ_PAGE_MAX_BYTES) when the model's
@@ -257,12 +257,12 @@ export function sourceSkills(target: Target, checkout: string, scratch: string, 
         const resolved = resolveSkillPacks({ registry, packs: packs.length ? packs : undefined, includes });
         allowedPackSkills = resolved.enabledSkills;
       } catch (err) {
-        process.stderr.write(`gstack-harness: invalid skill_packs/skill_includes (${(err as Error).message}); falling back to Core-10.\n`);
+        process.stderr.write(`gstack-harness: invalid skill_packs/skill_includes (${(err as Error).message}); falling back to core.\n`);
         allowedPackSkills = resolveSkillPacks({ registry }).enabledSkills;
       }
     } catch (err) {
-      process.stderr.write(`gstack-harness: unreadable packs/skill-packs.json (${(err as Error).message}); falling back to Core-10.\n`);
-      allowedPackSkills = new Set(['office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'review', 'qa', 'ship', 'careful', 'freeze', 'unfreeze']);
+      process.stderr.write(`gstack-harness: unreadable packs/skill-packs.json (${(err as Error).message}); falling back to core.\n`);
+      allowedPackSkills = new Set(['office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'review', 'ship', 'careful', 'freeze', 'unfreeze']);
     }
   }
   const registered = (s: SkillEntry) => {

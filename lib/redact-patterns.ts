@@ -1509,6 +1509,46 @@ function isJsonKeyPath(span: string, match: RegExpExecArray, sourcePath: string 
   return JSON_KEY_FIELD.test(match.input.slice(match.index, start)) && match.input[end] === '"' && !isSecretShapedValue(span);
 }
 
+/**
+ * An unquoted value that is ordinary code and is finished on its line: the
+ * line must match one of these shapes whole, so a literal, a comment, a
+ * number, a second value, a fallback other than `null` or an expression that
+ * goes on to the next line keeps the finding.
+ * - a field that reads the same-named field of another object, in JS, TS,
+ *   Rust or Go (`owner_key: record.owner_key,`, `API_KEY: !!process.env.API_KEY,`,
+ *   `lock_token: (row.lock_token as string) || null,`). Case and `_` are
+ *   ignored. No secret ends in its own field's name, so the line is safe even
+ *   inside a string the scan cannot see the start of.
+ * - a Rust call on names alone (`String::from_utf8_lossy(&k[prefix.len()..]),`,
+ *   `(*item).into(),`), its parentheses closed, or `format!` with a namespace
+ *   shorter than any value env.kv reads before one slot
+ *   (`format!("walk/{owner}"),`).
+ * - a typed SQL placeholder in JS, TS or SQL, alone or beside `now()` times
+ *   (`token=$2::uuid,expires_at=now(),`).
+ * A scan without a path and every config file are unchanged.
+ */
+const FIELD_READ_SOURCE = /\.(?:[cm]?[jt]sx?|rs|go)$/i;
+const FIELD_READ = /^(?:!{0,2}(?:[A-Za-z_$]+[?!]?\.)+([A-Za-z_]+)|\((?:[A-Za-z_$]+[?!]?\.)+([A-Za-z_]+) as string\))(?: (?:\|\||\?\?) null)?[,;]$/;
+const RUST_CALL = /^(?:(?:(?:[A-Za-z_]|utf8)+(?:::|\.))*(?:[A-Za-z_]|utf8)+|\(\*[a-z_]+\)\.[a-z_]+)\((?:[A-Za-z_ &*.,:[\]]|\([A-Za-z_ &*.,:[\]]*\))*\)\??,$/;
+const RUST_FORMAT = /^format!\("[a-z]{1,7}[:/]\{[a-z_]*\}"\),$/;
+const SQL_PLACEHOLDER_SOURCE = /\.(?:[cm]?[jt]sx?|sql)$/i;
+const SQL_PLACEHOLDER = /^\$\d{1,3}::[a-z]{3,11}(?:,[a-z_]+=now\(\)(?:\+\(\$\d{1,3}::double precision\*interval '\d{1,3} [a-z]{3,11}'\))?)*,$/;
+function isCodeRead(match: RegExpExecArray, sourcePath: string | undefined): boolean {
+  if (!sourcePath || (match.index > 0 && match.input[match.index - 1] !== "\n")) return false;
+  const { start } = spanBounds(match);
+  if (/["'`]/.test(match.input[start - 1]!)) return false;
+  const code = match.input.slice(start).split("\n", 1)[0]!.trimEnd();
+  if (SQL_PLACEHOLDER_SOURCE.test(sourcePath) && SQL_PLACEHOLDER.test(code)) return true;
+  const head = match.input.slice(match.index, start).trimEnd();
+  if (!head.endsWith(":")) return false;
+  const name = /([\w.-]+)["']?[ \t]*:$/.exec(head)?.[1];
+  if (!name) return false;
+  if (RUST_SOURCE.test(sourcePath) && (RUST_FORMAT.test(code) || RUST_CALL.test(code))) return true;
+  const read = FIELD_READ_SOURCE.test(sourcePath) ? FIELD_READ.exec(code) : null;
+  const plain = (text: string) => text.replaceAll("_", "").toLowerCase();
+  return !!read && plain(read[1] ?? read[2]!) === plain(name);
+}
+
 /** The text of the `"…"` or `'…'` literal whose quote is at `i` and the index after it, or null when it does not close on the line. */
 function quotedAt(line: string, i: number): { text: string; end: number } | null {
   for (let j = i + 1; j < line.length; j += line[j] === "\\" ? 2 : 1) if (line[j] === line[i]) return { text: line.slice(i + 1, j), end: j + 1 };
@@ -2091,6 +2131,7 @@ export const PATTERNS: RedactPattern[] = [
     // isCallExpression). #3048, #3630: so is a TS/JSX/Dart/Python type or expression (isSourceExpression).
     // #4209: so is a dotted attribute read assigned with = in Python or Dart (isAttributeReference).
     // GST-3474: so is a Rust type annotation or match-arm path (isRustTypeAnnotation).
+    // So is a same-named field read, a Rust call on names or a SQL placeholder (isCodeRead).
     // #3208: so is a schema field identifier (isSchemaFieldIdentifier).
     // GST-1894: so is a self-named fixture label in a test file (isTestFixtureLabel).
     // GBRA-108: so is a JSON "key" field's lowercase path (isJsonKeyPath).
@@ -2109,6 +2150,7 @@ export const PATTERNS: RedactPattern[] = [
           !isCallExpression(span, match) &&
           !isSourceExpression(span, match, opts?.sourcePath) &&
           !isRustTypeAnnotation(span, match, opts?.sourcePath) &&
+          !isCodeRead(match, opts?.sourcePath) &&
           !isAttributeReference(span, match, opts?.sourcePath) &&
           !isDottedFieldPath(span, match, opts?.sourcePath) &&
           !isCommentText(span, match) &&

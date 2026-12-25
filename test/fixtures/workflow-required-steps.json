@@ -1,54 +1,6 @@
 {
-  "source": "Step and phase headings of the judged workflow skills, derived on 2026-10-04 from the generated Claude SKILL.md and sections (templates at the integration head). qa-only lists its template's own top-level headings. C1 calibration showed the workflow judges pass a bundle with a required step removed, so missing-step coverage lives here.",
+  "source": "Step and phase headings of the judged workflow skills, derived on 2026-10-04 from the generated Claude SKILL.md and sections (templates at the integration head). C1 calibration showed the workflow judges pass a bundle with a required step removed, so missing-step coverage lives here.",
   "skills": {
-    "qa": {
-      "SKILL.md": [
-        "## Step 0: Detect platform and base branch",
-        "## Setup",
-        "## Test",
-        "## Report",
-        "## Fix"
-      ],
-      "sections/exploratory.md": [
-        "## 1. Charter and preflight",
-        "## 2. Probe loop",
-        "## 3. Parent handoff",
-        "## 4. Final report"
-      ],
-      "sections/qa-patterns.md": [
-        "## 1. Work out what it should do",
-        "## 2. Use it like a person, in long scripts",
-        "## 3. Report what you saw"
-      ],
-      "sections/worst-case.md": [
-        "## 1. Data safety comes first",
-        "## 2. Map every rendered value",
-        "## 3. Build the fixture and states",
-        "## 4. Check every state",
-        "## 5. Report",
-        "## 6. After the report"
-      ]
-    },
-    "qa-only": {
-      "SKILL.md": [
-        "## Request Parameters",
-        "## Test",
-        "## Report"
-      ],
-      "sections/exploratory.md": [
-        "## 0. Preparation gate",
-        "## 1. Charter and preflight",
-        "## 2. Probe loop",
-        "## 3. Parent handoff",
-        "## 4. Final report"
-      ],
-      "sections/reporting.md": [
-        "## 1. Establish each finding once",
-        "## 2. Fill timing fields from their actual boundaries",
-        "## 3. Assemble and check every repetition before writing",
-        "## 4. Capture permitted notes, then write the report"
-      ]
-    },
     "review": {
       "SKILL.md": [
         "## Step 1: Find the diff",
@@ -74,8 +26,16 @@
         "## Step 2: Distribution Pipeline Check",
         "## Step 3: Merge the base branch (BEFORE tests)"
       ],
+      "sections/change-check.md": [
+        "## Step 9: Check the change",
+        "### 1. Name the harm a revert won't undo",
+        "### 2. Gate scan",
+        "### 3. Step 9.2.1: Run the plan's checks (before any fix)",
+        "### 4. Fix what they found",
+        "### 5. Report the gate edits",
+        "### 6. Required-check gate"
+      ],
       "sections/release-prep.md": [
-        "## Step 11.5: Bind the reviews",
         "## Step 12: Version bump (auto-decide)",
         "## Step 14: TODOS.md (auto-update)",
         "## Step 14.5: Documentation audit (every ship)",
@@ -84,7 +44,7 @@
       "sections/verify-and-push.md": [
         "## Step 16: Verification Gate",
         "### 1. Finish writers and prepare outputs",
-        "### 2. Choose the change route",
+        "### 2. Recheck what changed since Step 5",
         "### 3. Resolve documentation freshness",
         "### 4. Verify the frozen candidate",
         "### 5. Report, then push",
@@ -93,9 +53,6 @@
         "## Step 20: Persist ship metrics",
         "## Step 21: Plan-tune discoverability nudge (first-successful-ship only)",
         "## Step 22: Terminal line (every run)"
-      ],
-      "sections/adversarial.md": [
-        "## Step 11: Outside voice"
       ],
       "sections/changelog.md": [
         "## Step 13: CHANGELOG (auto-generate)"
@@ -113,14 +70,6 @@
       ],
       "sections/pr-body.md": [
         "## Step 19: Create PR/MR"
-      ],
-      "sections/review-army.md": [
-        "## Step 9: Pre-Landing Review",
-        "## Step 9.1: Red Team (on `DISPATCH: red-team`)",
-        "### Step 9.2: Collect and merge findings",
-        "### Step 9.2.1: Run the plan's checks (before any fix)",
-        "### Step 9.3: Cross-review finding dedup",
-        "## Step 9.4: Fix-First and persistence"
       ],
       "sections/test-coverage.md": [
         "## Step 7: Test Coverage Audit"

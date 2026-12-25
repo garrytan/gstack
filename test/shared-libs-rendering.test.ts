@@ -70,19 +70,6 @@ describe('shared-code skill distribution', () => {
       expect(standalone).toContain('Do not invoke Git');
       expect(standalone).toContain('transports, including `ls-remote`');
       expect(standalone).toContain('including by decoding loose');
-      const ship = rendered(host, 'ship');
-      expect(ship).toContain('snapshot_covered_paths');
-      expect(ship).toContain('Exclude assume-unchanged, skip-worktree');
-      expect(ship).toContain('byte-for-byte with its blob');
-      const validation = ship.indexOf('1. **Validate severity.**');
-      expect(validation).toBeGreaterThanOrEqual(0);
-      expect(validation).toBeLessThan(ship.indexOf('2. **Read decisions.**'));
-      const matching = ship.slice(validation).replace(/\s+/g, ' ');
-      expect(matching).toContain('For CRITICAL/advisory contradictions, remove `advisory`, never downgrade severity');
-      expect(matching).toContain('Valid INFORMATIONAL advisories stay advisory, including simplification');
-      expect(matching).toContain('Reject contradictory saved decisions');
-      expect(matching).toContain('they cannot suppress defects');
-      expect(ship).toContain('**Severity.** A finding that is both CRITICAL and `"advisory":true` is a defect: drop `advisory`, keep CRITICAL.');
     });
   }
 

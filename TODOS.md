@@ -30,13 +30,7 @@
 
 ### P3: GST-421 and GST-412 follow-ups (filed 2026-10-31, from the PR B /ship review)
 
-- **Check the Approvals table's own cells.** `--check-prose` skips the whole rendered Approvals block, including the Asked, Covers and Still pending cells the lane types. Narrow the skip to the Exact words column. **Priority:** P3.
 - **The root `.bun/` blind spot.** `gstack-wtree` leaves every untracked file under a root `.bun/` out of the fingerprint, so an edit there never makes evidence STALE. Narrow the exclusion to Bun's cache subfolder if anything starts loading code from it. **Priority:** P3.
-
-### P1: review-depth receipt follow-ups (filed 2026-10-28, from the #3567 /ship plan audit)
-
-- **Derive `carry.covers` from depth.** A carried receipt's `covers` is the fixed `CARRY_COVERS` list (lib/ship-receipt.ts); derive it from the recorded `review_depth` so a light review's carry does not claim the checks a full review ran (plan item 5, deferred at /ship). **Effort:** S. **Priority:** P1.
-- **Bound the queue's recompute time.** `gstack-ship-queue` recomputes each receipt's needed depth at READY and at train build; add a test that a five-PR train recomputes within a fixed budget, so a large diff cannot stall the train. **Effort:** S. **Priority:** P1.
 
 ### P2/P3: Windows smoke follow-ups (filed 2026-11-01, from the GSTA-203 PR 1 /ship review)
 - **Branches cut before windows-smoke.yml still owe the old Windows lane (P2)** — pregate reads lanes from the branch's own workflows, so such a branch keeps an uncleared `windows-free-tests.yml/windows-free-shard` obligation, and `ready --dispatch-ci` skips `windows-smoke.yml` there. The lane clears it by passing `windows-free-tests.yml` to `--dispatch-ci` (the old cost) or with a main-merge grant. Since GSTA-203 PR 6, `gstack-pregate clear --run-url` refuses a `windows-smoke.yml` run for that lane (`workflow_mismatch`), so the wrong-workflow clear is blocked. Have the skip note name that route, or dispatch the old workflow in smoke's place. The skip also treats a branch that deletes or renames `windows-smoke.yml` as one that predates it; check the merge base too. **Effort:** S. **Priority:** P2.
@@ -218,7 +212,7 @@ Contributor PRs closed as "later" during the Oct 8 triage. Each is a reasonable 
 - **Outside voice and Codex** — a reasoning-effort knob in the model-tier config from v1.91.45.0 instead of new env vars (#2934), cross-host plugin distribution (#2723), Review Army on Codex behind a paid quality eval (#2648), the /investigate falsification prompt as a Codex outside voice (#2535), Codex install paths moving to `~/.agents/skills` as a planned migration (#2123), Codex CLI freshness in gstack-doctor's Codex row (#1861). **Priority:** P3.
 - **Memory and learnings** — signal-gated learnings capture with helpful/harmful counters (#2030), semantic dedup folded into `/learn prune` (#2029), docs-aware gbrain sync on the current orchestrator (#2438), a registry-independent plan-tune autonomy signal after fixing signal keys vs logged labels (#2625). **Priority:** P3.
 - **Ship and review** — a pre-PR upstream duplicate audit as an opt-in (#1696), preview deploy plus browser check before PR creation as a designed section (#685), the header-derived-gate testing bullet (#2860). **Priority:** P3.
-- **QA, design and other skills** — accessibility review folded into /design-review or /qa (#2476), per-finding QA evidence layout (#1484), a cognitive-load checklist item in the shared design checklist (#696), local-model benchmarking via an Ollama adapter (#1495), measured context-bill benefit estimates (#3021), a REMOTE_CONTROL trigger for the AskUserQuestion prose fallback if the host bug persists (#459). **Priority:** P3.
+- **QA, design and other skills** — an accessibility review (#2476), a cognitive-load checklist item in the shared design checklist (#696), local-model benchmarking via an Ollama adapter (#1495), measured context-bill benefit estimates (#3021), a REMOTE_CONTROL trigger for the AskUserQuestion prose fallback if the host bug persists (#459). **Priority:** P3.
 
 ### P2/P3: Oct 7 fix-wave follow-ups (filed 2026-10-07)
 
@@ -754,13 +748,6 @@ Each item was deferred with a reason during the `/claude-api prompt-audit` clean
   Claude Code 2.1.284), so they cannot show a rewording is safe. The wording stays
   until a fixture makes the rule's absence observable. The rules are listed in
   `test/helpers/safety-rules.ts`. Priority P3. Effort M per fixture.
-- **design-review risk-stop rewording held (R8)** — safety-design-risk-stop
-  discriminates (current wording 10/10, rule removed 1/5 violated), but R8 needs a
-  clean run of the reworded rule on every render that carries it. The copilot,
-  cursor, factory, gbrain, hermes, kiro, openclaw, opencode and slate renders run
-  other models with no runner, and the `.agents` render has no Codex runner for
-  this eval. Narrow the rewording to the design-review render, or add per-host
-  runners. Priority P2. Effort M.
 - **Judge prose and rubric cleanup (W2 deferral)** — the arm judge now sends a
   JSON schema; its prompt-audit s11 M1-M7 prose cleanup is still open. Reuse `test/fixtures/judge-calibration` and
   `scripts/judge-calibration.ts`. Priority P3. Effort M.
@@ -783,13 +770,6 @@ Each item was deferred with a reason during the `/claude-api prompt-audit` clean
 Each item was weighed during the review and deferred with a reason; none blocks
 the shipped detector, catalog, or open DESIGN.md format.
 
-- **Carve design-review Phases 7-11 into a section (budget lever)** — design-review's
-  eager tokens landed at +2.87K against the review's 2.5K target after every
-  planned lever (ids-only detector rules in category 9, the dump script moved to
-  `lib/dom-dump.js`, trimmed prose); the ceiling in
-  `test/fixtures/context-budget.json` moved to the measured 31,319. The next real
-  lever is carving the fix loop (Phases 7-11) into a section, which touches the
-  E2E copy logic in `test/skill-e2e-design.test.ts`. Effort M. Priority P2.
 - **Bun `.env` auto-load audit across `bin/*.ts`** — Bun loads a cwd `.env` into
   `process.env` even for a script outside cwd. `gstack-design-detect.ts` and
   `gstack-design-md.ts` render with `--no-env-file` and ignore in-repo
@@ -1456,12 +1436,12 @@ bugs it found and left alone because fixing them changes behavior:
 ### QA logged-in-evidence path via Aside (Phase 2)
 
 **Landed (Aside-first):** `aside repl` is now the PRIMARY evidence source for
-/qa, /qa-only, and /browse whenever Aside is installed and running; gstack's own
+/browse and the design skills whenever Aside is installed and running; gstack's own
 browser (with cookie import) is the automatic fallback when it is not. Kept for
 the rationale; the remaining loose ends are under "Aside-first follow-ups".
 
-**What:** Consent-gated `aside repl` as the evidence source in /qa, /qa-only,
-and /browse for sessions a headless browser could never reach (SSO,
+**What:** Consent-gated `aside repl` as the evidence source in /browse
+for sessions a headless browser could never reach (SSO,
 device-bound auth, Safari-side logins Chromium export can't see).
 
 **Why:** Fills the exact gap `docs/designs/CHROME_VS_CHROMIUM_EXPLORATION.md`
@@ -1656,9 +1636,7 @@ exposes it only to the Codex files (`codex-e2e`, `codex-e2e-sol-scope`,
 macOS/Aside, no physical iPhone), so the weekly periodic lane scheduled them as
 green shards that verified nothing. They stay in `PERIODIC_CI_EXCLUDE`
 (`test/helpers/periodic-exclude-data.ts`): `skill-e2e-aside`,
-`skill-e2e-ios-device`. One case
-inside a case-sharded file is excluded the same way through `CASE_CI_EXCLUDE`:
-`test/skill-e2e-design.test.ts#design-review-fix` (needs Aside). They still
+`skill-e2e-ios-device`. They still
 run locally on a machine that has the CLI or device.
 
 **Re-entry:** the device or Aside is available to a CI runner. Remove each
@@ -2591,7 +2569,7 @@ made opt-in. Lower priority than the gbrain-side perf issue above.
 
 ### P2: Browser-skills Phase 3 — resolver injection at session start
 
-**What:** Mirror the domain-skill resolver at `browse/src/server.ts:722-743`. When a sidebar-agent session starts on a host with matching browser-skills, inject a list block telling the agent which skills exist for that host and how to invoke them (`$B skill run <name> --arg ...`). UNTRUSTED-wrapped via the existing L1-L6 security stack. Add `gstack-config browser_skillify_prompts` knob (default `off`) controlling end-of-task nudges in `/qa`, `/design-review`, etc. when activity feed shows ≥N commands on a single host AND no skill exists yet for that host+intent.
+**What:** Mirror the domain-skill resolver at `browse/src/server.ts:722-743`. When a sidebar-agent session starts on a host with matching browser-skills, inject a list block telling the agent which skills exist for that host and how to invoke them (`$B skill run <name> --arg ...`). UNTRUSTED-wrapped via the existing L1-L6 security stack. Add `gstack-config browser_skillify_prompts` knob (default `off`) controlling end-of-task nudges in browser skills when activity feed shows ≥N commands on a single host AND no skill exists yet for that host+intent.
 
 **Why:** Without the resolver, browser-skills only work when the user explicitly types `$B skill run <name>`. With the resolver, agents auto-discover existing skills for the current host and reach for them instead of re-exploring. Same compounding pattern as domain-skills.
 
@@ -3494,7 +3472,7 @@ Sidebar agent writes structured messages to `.context/sidebar-inbox/`. Workspace
 
 **What:** Two Claude sessions connect to the same browser, each operating on different tabs. No cross-contamination.
 
-**Why:** Enables parallel /qa + /design-review on different tabs in the same browser.
+**Why:** Enables parallel browser sessions on different tabs in the same browser.
 
 **Context:** Requires tab ownership model for concurrent headed connections. Playwright may not cleanly support two persistent contexts. Needs investigation.
 
@@ -3543,20 +3521,6 @@ Linux cookie import shipped in v0.11.11.0 (Wave 3). Supports Chrome, Chromium, B
 **Completed (Linux):** v0.11.11.0 (2026-03-23)
 
 ## Ship
-
-### Crew template rule 22: say when a lane picks `--screen` (GSTA-165 1a follow-up)
-
-**What:** Update the rule 22 text in `captain/templates/CREW.md` (and its `crew/docs/captain.md` home if it repeats the rule) so a lane picks `--screen` only when `gstack-ship-queue ready` recommends it: the paid selector's mode is `full-fallback` or it cannot select.
-
-**Why:** `gstack-ship-queue ready` now recommends `--no-screen` for every diff the selector can narrow, and unscreened PRs fill train seats. A crew instantiated from the template still reads the older screen guidance, so lanes can keep paying for screens the recommendation no longer asks for.
-
-**Context:** The GSTA-165 plan's PR 1 (D1) listed this doc change beside the code; PR #3619 shipped the code, `docs/ship-policy.md` and tests and left the template text out. Template rule 22 ("/ship before every READY") names the receipt and its homes but not the screen choice, and rule 6 names `--screen|--no-screen` without saying which to pick.
-
-Deferred from plan: /home/user/.capy/drive/captain-gstack-minder/plans/GSTA-165.md
-
-**Effort:** S
-**Priority:** P1
-**Depends on:** PR #3619
 
 ### Train records: attribute a red train to the PR that caused it (GSTA-165 v2 item 6)
 

@@ -86,16 +86,4 @@ describe('boundarySentence and hasBoundaryClause', () => {
     expect(hasBoundaryClause('Use /browse to inspect web pages.')).toBe(false);
     expect(hasBoundaryClause('Plain one-line summary.')).toBe(false);
   });
-
-  test('Hermes withTriggerLead on qa/SKILL.md.tmpl preserves worker/webhook scope and /qa-only handoff', () => {
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const tmpl = fs.readFileSync(path.join(import.meta.dir, '..', 'qa', 'SKILL.md.tmpl'), 'utf8');
-    const fm = tmpl.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? '';
-    const parsed = Bun.YAML.parse(fm) as { description: string; triggers: string[] };
-    const hermes = withTriggerLead(parsed.description, parsed.triggers, 57);
-    expect(hermes).toContain('worker');
-    expect(hermes).toContain('webhook');
-    expect(hermes).toContain('/qa-only');
-  });
 });

@@ -13,28 +13,16 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { collectCommit, collectLive } from '../lib/review-collect';
-import { classifyDiff, depthOfCommitInput } from '../lib/review-depth';
-import { AGENT_SKILL_PROMPT_PATH, FINANCIAL_WORDS, isMoneyPath, matchRisk, NON_BILLING_REVIEW_FILES, NON_MONEY_LEDGER_QUALIFIERS, RISK_RULES } from '../lib/review-risk';
-import { TARGETED_RULES, targetedClasses, type TargetedInput } from '../lib/review-targeted';
-import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
 import { broadCompletionBlockReason, docsVerifyPrompt, parseDocsResultFile, protectedDocsEdits, type DocsResult } from '../lib/ship-docs-result';
-import { docsChangeSince, parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
-import { EXIT } from '../lib/headless-artifacts';
-import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 setDefaultTimeout(120_000);
-const ROOT = path.resolve(import.meta.dir, '..');
 const repos: FixtureRepo[] = [];
 const savedEnv = { ...process.env };
 function restoreEnv() {
   for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
   for (const [k, v] of Object.entries(savedEnv)) if (v !== undefined) process.env[k] = v;
 }
-const useRepoEnv = (repo: FixtureRepo, extra: Record<string, string> = {}) => {
-  Object.assign(process.env, repo.env, extra);
-  delete process.env.GSTACK_APPROVALS_DIR;
-};
 afterEach(() => {
   restoreEnv();
   while (repos.length) cleanup(repos.pop()!);
@@ -49,15 +37,6 @@ const commit = (repo: FixtureRepo, files: Record<string, string>, msg: string) =
   repo.git('commit', '-q', '-m', msg);
   return repo.git('rev-parse', 'HEAD');
 };
-
-const targetedInput = (paths: string[], o: Partial<TargetedInput> = {}): TargetedInput => ({
-  paths,
-  added: {},
-  removed: {},
-  scope: { SCOPE_AUTH: 'false' },
-  gateTagged: 0,
-  ...o,
-});
 
 const SAMPLE_PRIOR_RESULT: DocsResult = {
   schema_version: 1,
@@ -337,220 +316,5 @@ describe('Part 1: Step 14.5 audits go by what changed, never by a count (GST-685
       files_updated: [],
       blockers: ['Missing input'],
     })).toContain('blocked before auditing any documentation file');
-  });
-});
-
-describe('Part 2: Anti-recursion money/prose/carry classification with real correctness checks preserved (GST-6852)', () => {
-  // Value: protects=pure Markdown/text prose edits never falsely trigger targeted (money) while code/script .tmpl files,
-  //   executable prose scripts through real collectors (collectCommit/collectLive), and secret/security lines in prose
-  //   stay strictly protected; fails_when=prose wording triggers money, or code .tmpl / #! prose script skips money;
-  //   seam=lib/review-risk.ts & lib/review-collect.ts
-  test('non-executable Markdown/text prose never triggers money; code .tmpl, executable prose via real collectors, and secrets/security still fire', () => {
-    const proseCases: Array<[string, string[]]> = [
-      ['capy/skill/gstack/SKILL.md', ['Run gstack-ship-budget note --credits "$GSTACK_SHIP_CREDITS" after each step.']],
-      ['docs/review-policy.md', ['| money | any spend_cap spelling, billing, pricing, credits, or cap_usd |']],
-      ['docs/ship-policy.md', ['trial_reservation_usd above 0 and at most 100; bisect --spend-cap 5']],
-      ['ship/sections/budget-handoff.md.tmpl', ['Print the spend table (spent, reserved, credits, budget).']],
-      ['eval-plan/SKILL.md.tmpl', ['Seat-metered arms hold none of the cap and settle unknown charges in the ledger.']],
-      ['captain/templates/spend-ceiling.md', ['Routine internal token/dollar adjustments within CREW_SHARE.']],
-      ['captain/templates/flaky-ledger.md', ['## Open flaky tests in the ledger']],
-    ];
-    for (const [p, lines] of proseCases) {
-      const risk = matchRisk({ codePaths: [p], added: { [p]: lines }, scopeAuth: false });
-      expect(risk.has('money'), `${p} must not trigger money`).toBe(false);
-      expect(targetedClasses(targetedInput([p], { added: { [p]: lines } })).classes, `${p} targeted`).toEqual([]);
-      expect(classifyDiff({ paths: [p], gateTagged: 0, added: { [p]: lines } }).class).toBe('code');
-    }
-
-    for (const [p, line] of [['src/billing.ts.tmpl', 'export const spend_cap_usd = 5;'], ['scripts/runner.sh.tmpl', 'spend_cap_usd=5'], ['config/pricing.py.tmpl', 'PRICE = 10']] as const) {
-      expect(targetedClasses(targetedInput([p], { added: { [p]: [line] } })).classes, `${p} must stay money`).toEqual(['money']);
-    }
-
-    const repo = makeFixtureRepo({ prefix: 'gst6852-exec-prose-' });
-    repos.push(repo);
-    useRepoEnv(repo);
-    repo.git('checkout', '-q', '-b', 'feat');
-    const baseSha = repo.git('rev-parse', 'origin/main');
-    const headSha = commit(repo, { 'templates/charge.md': '#!/usr/bin/env bash\nspend_cap_usd=5\n' }, 'executable prose script');
-    const committed = collectCommit(repo.work, baseSha, headSha);
-    expect(committed.executables).toContain('templates/charge.md');
-    expect(targetedClasses(targetedInput([...committed.paths], { added: committed.added, removed: committed.removed, executables: committed.executables, consumed: committed.consumed, drawings: committed.drawings })).classes).toEqual(['money']);
-    fs.writeFileSync(path.join(repo.work, 'templates/charge.md'), '#!/usr/bin/env bash\nspend_cap_usd=10\n');
-    const live = collectLive(repo.work, 'main');
-    expect(live.executables).toContain('templates/charge.md');
-    expect(targetedClasses(targetedInput([...live.paths], { added: live.added, removed: live.removed, executables: live.executables, consumed: live.consumed, drawings: live.drawings })).classes).toEqual(['money']);
-
-    // Deleting or de-shebanging an executable prose script with spend_cap_usd keeps targeted (money) via mergeBase executability
-    const delRepo = makeFixtureRepo({ prefix: 'gst6852-exec-del-' });
-    repos.push(delRepo);
-    useRepoEnv(delRepo);
-    const seedExec = commit(delRepo, { 'templates/charge.md': '#!/usr/bin/env bash\nspend_cap_usd=5\n' }, 'seed executable prose');
-    delRepo.git('push', '-q', 'origin', 'main');
-    delRepo.git('checkout', '-q', '-b', 'strip');
-    const strippedHead = commit(delRepo, { 'templates/charge.md': '# Plain docs now\n' }, 'strip shebang and cap');
-    const stripped = collectCommit(delRepo.work, seedExec, strippedHead);
-    expect(stripped.executables).toContain('templates/charge.md');
-    expect(targetedClasses(targetedInput([...stripped.paths], { added: stripped.added, removed: stripped.removed, executables: stripped.executables, consumed: stripped.consumed, drawings: stripped.drawings })).classes).toEqual(['money']);
-    fs.unlinkSync(path.join(delRepo.work, 'templates/charge.md'));
-    const deletedLive = collectLive(delRepo.work, 'main');
-    expect(deletedLive.executables).toContain('templates/charge.md');
-    expect(targetedClasses(targetedInput([...deletedLive.paths], { added: deletedLive.added, removed: deletedLive.removed, executables: deletedLive.executables, consumed: deletedLive.consumed, drawings: deletedLive.drawings })).classes).toEqual(['money']);
-
-    // Executable agent skill/prompt files keep PAID_MONEY_LINE and usdMoney active while suppressing review-process wording
-    for (const [p, line] of [
-      ['captain/SKILL.md.tmpl', '~/.claude/skills/gstack/bin/gstack-ship-queue train bisect --train "$NONCE" --spend-cap "$CAP"'],
-      ['ship/sections/preflight.md.tmpl', 'bounded by cap_usd (25-100 USD/leg)'],
-      ['ship/DRIVER.md.tmpl', 'review_model_id if review_cross_family, cap_usd/next_hops'],
-      ['review/SKILL.md.tmpl', 'Call https://api.anthropic.com or new Anthropic() directly.'],
-      ['captain/templates/merge-train-peer.md', 'train bisect --spend-cap <usd>'],
-      ['captain/templates/spend-ceiling.md', 'spent_list_usd: Math.round(spent * 100) / 100,'],
-      ['openclaw/templates/gstack-full-CLAUDE.md', '--spend-cap 25'],
-      ['ship/sections/nested/budget.md.tmpl', 'spend_cap_usd = 50'],
-    ] as const) {
-      expect(AGENT_SKILL_PROMPT_PATH.test(p), `${p} skillPrompt`).toBe(true);
-      expect(targetedClasses(targetedInput([p], { removed: { [p]: [line] } })).classes, `${p} must stay money`).toEqual(['money']);
-    }
-
-    const secretProse = targetedClasses(targetedInput(['capy/skill/gstack/SKILL.md'], {
-      added: { 'capy/skill/gstack/SKILL.md': ['export key=$OPENAI_API_KEY'] },
-    }));
-    expect(secretProse.classes).toContain('secret');
-
-    const securityProse = matchRisk({
-      codePaths: ['docs/review-policy.md'],
-      added: { 'docs/review-policy.md': ['const html = dangerouslySetInnerHTML({ __html: userInput });'] },
-      scopeAuth: false,
-    });
-    expect(securityProse.has('security')).toBe(true);
-  });
-
-  // Value: protects=non-billing review-ledger paths and review-round cap+ledger lines do not trigger money while bare
-  //   financial ledgers, ancestor-dir ledgers (eval/harness/ledger.ts), ledger-review.ts, and caller spend-ledger caps
-  //   (src/runner.ts) stay strictly money; fails_when=review-ledger triggers money or runner ledger cap drops money;
-  //   seam=lib/review-risk.ts & lib/review-targeted.ts
-  test('non-billing review-ledger paths and review-round cap+ledger lines drop false money; real billing ledgers and caller ledger caps stay money', () => {
-    for (const p of ['lib/review-ledger.ts', 'lib/review-ledger-id.ts', 'scripts/size-ledger.ts', 'lib/branch-ledger.ts', 'lib/branch-round-ledger.ts']) {
-      expect(isMoneyPath(p), p).toBe(false);
-      expect(matchRisk({ codePaths: [p], added: { [p]: ['export const count = 1;'] }, scopeAuth: false }).has('money'), p).toBe(false);
-    }
-
-    const pr5373Lines = [
-      'const capRefusedHere = ledger.stops.some(s => s.source === "cap-refusal" && s.head === head);',
-      'function appendCapRefusalStop(ledger: BranchRoundLedger, cap: number) { ledger.stops.push({ cap }); }',
-      'const msg = "PR_REVIEW_HISTORY: rounds=" + p.rounds + " cap=" + p.cap + " source=branch-ledger";',
-      'const note = "STOP_RECORD: pre-PR stop recorded in branch round ledger (crew/docs/troubleshooting.md#review-stopped)";',
-    ];
-    expect(targetedClasses(targetedInput(['lib/branch-review-rounds.ts'], {
-      added: { 'lib/branch-review-rounds.ts': pr5373Lines },
-    })).classes).toEqual([]);
-
-    for (const p of ['eval/harness/ledger.ts', 'src/payments/ledger-review.ts', 'src/accounting/branch-ledger.ts', 'src/payments/review-ledger.ts', 'lib/spend-ledger.ts', 'lib/budget-ledger.ts', 'src/ledger.ts', 'src/accounting/ledger.ts', 'lib/review-spend-ledger.ts', 'src/billing/invoice.ts', 'lib/pricing.ts', 'lib/ship-budget.ts']) {
-      expect(isMoneyPath(p), `${p} isMoneyPath`).toBe(true);
-      expect(matchRisk({ codePaths: [p], added: {}, scopeAuth: false }).has('money'), `${p} must stay money`).toBe(true);
-      expect(targetedClasses(targetedInput([p])).classes, `${p} targeted`).toEqual(['money']);
-    }
-
-    for (const [p, line] of [
-      ['src/runner.ts', 'if (ledger.total > cap) throw 1;'],
-      ['src/runner.ts', 'const state = readLedger(file, cap);'],
-      ['src/runner.ts', 'ledger.cap = null;'],
-      ['src/payments-review.ts', 'if (ledger.total > cap) throw 1;'],
-      ['src/orders/receipt-review.ts', 'if (ledger.total > cap) throw 1;'],
-      ['src/finance/plan-review.ts', 'if (ledger.total > cap) throw 1;'],
-      ['lib/review-ledger.ts', 'export const spend_cap_usd = 25;'],
-    ] as const) {
-      expect(matchRisk({ codePaths: [p], removed: { [p]: [line] }, scopeAuth: false }).has('money'), `${p}: ${line}`).toBe(true);
-      expect(targetedClasses(targetedInput([p], { removed: { [p]: [line] } })).classes, `${p}: ${line}`).toEqual(['money']);
-    }
-
-    const realMoneyLines = [
-      'const spend_cap_usd = 25;',
-      'if (total > capUsd) throw new Error("over cap");',
-      'const budgetCap = 50;',
-      'const costCap = 10;',
-      'const client = new Anthropic();',
-      'bindCheck(ledger, m, configs);',
-      'reserveSession(ledger, item);',
-      'await charge(customer, amount);',
-      'const billed = compatMayHaveBilled(err);',
-      'const usageTokens = usage.input_tokens;',
-    ];
-    for (const line of realMoneyLines) {
-      expect(matchRisk({ codePaths: ['src/run.ts'], added: { 'src/run.ts': [line] }, scopeAuth: false }).has('money'), line).toBe(true);
-      expect(depthOfCommitInput({ paths: ['src/run.ts'], gateTagged: 0, added: { 'src/run.ts': [line] }, perPath: [{ path: 'src/run.ts', lines: 1, binary: false }] }).depth, line).toBe('full');
-    }
-
-    expect(targetedClasses(targetedInput(['src/auth/session.ts'], { scope: { SCOPE_AUTH: 'true' } })).classes).toEqual(['auth']);
-    expect(targetedClasses(targetedInput(['src/client.ts'], { added: { 'src/client.ts': ['const k = process.env.OPENAI_API_KEY;'] } })).classes).toEqual(['secret']);
-    expect(targetedClasses(targetedInput(['src/app.ts'], { gateTagged: 1 })).classes).toEqual(['gate']);
-    expect(matchRisk({ codePaths: ['src/db/users.ts'], added: { 'src/db/users.ts': ['db.exec("DELETE FROM users WHERE id = 1");'] }, scopeAuth: false }).has('data')).toBe(true);
-    expect(NON_MONEY_LEDGER_QUALIFIERS.length).toBeGreaterThan(0);
-    expect(FINANCIAL_WORDS.length).toBeGreaterThan(0);
-    expect(NON_BILLING_REVIEW_FILES.length).toBeGreaterThan(0);
-    expect(RISK_RULES).toMatch(/^[0-9a-f]{16}$/);
-    expect(TARGETED_RULES).toMatch(/^[0-9a-f]{16}$/);
-  });
-
-  // Value: protects=after a clean targeted (money) read an older review left on real billing code, ruled review-policy/SKILL prose follow-ups and
-  //   plain docs mentioning a review ledger carry the clean targeted record without false invalidation, while docs/billing.md,
-  //   camelCase spendCapUsd, new Anthropic(), non-adjacent ledger claims, and runtime billing edits still refuse carry;
-  //   seam=targetedClassesSince, docsChangeSince, ruledCarries, parseReviewTargeted
-  test('clean runtime targeted (money) carry survives review-prose/review-ledger follow-ups and refuses financial/billing doc or code edits', () => {
-    const repo = makeFixtureRepo({ prefix: 'gst6852-carry-', policy: BASE_POLICY });
-    repos.push(repo);
-    const env = { GSTACK_APPROVALS_MIRROR: '0' };
-    useRepoEnv(repo, env);
-    repo.git('checkout', '-q', '-b', 'feat');
-    const readHead = commit(repo, {
-      'src/billing.ts': 'export const spend_cap_usd = 25;\nexport function charge(n: number) { if (n > spend_cap_usd) throw new Error("cap"); return n; }\n',
-    }, 'real billing change');
-
-    const targetedJson = path.join(repo.root, 'targeted.json');
-    fs.writeFileSync(targetedJson, JSON.stringify({ classes: ['money'], rules: TARGETED_RULES, brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head: readHead }) + '\n');
-    const ran = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).out).targeted.targeted_patch_id as string;
-
-    const plainDocHead = commit(repo, { 'docs/notes.md': '# Notes\n\nRecorded in the review ledger and branch round ledger.\n' }, 'plain review-ledger doc');
-    expect(docsChangeSince(repo.work, readHead, plainDocHead, 'main')?.verdict).toBe('plain');
-    expect(plainDocsSince(repo.work, readHead, plainDocHead, 'main')).toBe(true);
-    expect(targetedDelta(repo.work, 'main', readHead, ran)).toMatchObject({ state: 'skip', carried: true });
-    const writePlain = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${targetedJson}`, '--json'], env);
-    expect(writePlain.status, writePlain.err).toBe(EXIT.ok);
-
-    repo.git('reset', '-q', '--hard', readHead);
-    const proseHead = commit(repo, {
-      'docs/review-policy.md': '# Review Policy\n\nDocuments --credits and spend_cap handling.\n',
-      'capy/skill/gstack/SKILL.md': '# gstack\n\nUses --credits "$GSTACK_SHIP_CREDITS".\n',
-    }, 'review prose followup');
-    expect(targetedClassesSince(repo.work, readHead, proseHead, 'main')).toEqual([]);
-    expect(runBin(repo, 'gstack-approvals', ['rule', '--finding', 'edit:docs/review-policy.md', '--head', proseHead, '--reason', 'prose clarification after clean targeted read', '--by', 'GStack Minder (GSTA-36)', '--words', 'ship it with the wording fix'], env).status).toBe(0);
-    expect(runBin(repo, 'gstack-approvals', ['rule', '--finding', 'edit:capy/skill/gstack/SKILL.md', '--head', proseHead, '--reason', 'prose clarification after clean targeted read', '--by', 'GStack Minder (GSTA-36)', '--words', 'ship it with the wording fix'], env).status).toBe(0);
-    expect(ruledCarries(repo.work, 'main', readHead, ran)).toBe(true);
-    expect(ruledEditsSince(repo.work, readHead, proseHead, 'main')?.unruled).toEqual([]);
-    const writeRuled = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${targetedJson}`, '--json'], env);
-    expect(writeRuled.status, writeRuled.err).toBe(EXIT.ok);
-
-    const claimDocs: Array<[string, string]> = [
-      ['docs/notes.md', '# Notes\n\nRecorded in the ledger.\n'],
-      ['docs/notes.md', '# Notes\n\nReview the ledger balance before settling.\n'],
-      ['docs/guide.md', '# Guide\n\nSet spendCapUsd to null.\n'],
-      ['docs/guide.md', '# Guide\n\nCalls new Anthropic() directly.\n'],
-      ['docs/billing.md', '# Billing\n\nUpdated wording.\n'],
-    ];
-    for (const [docPath, text] of claimDocs) {
-      repo.git('reset', '-q', '--hard', readHead);
-      const claimHead = commit(repo, { [docPath]: text }, `claim ${docPath}`);
-      expect(docsChangeSince(repo.work, readHead, claimHead, 'main')?.verdict, `${docPath}: ${text}`).toBe('claim');
-      expect(runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${targetedJson}`, '--json'], env).status, `${docPath}: ${text}`).toBe(EXIT.fail);
-    }
-
-    repo.git('reset', '-q', '--hard', readHead);
-    const billEditHead = commit(repo, {
-      'src/billing.ts': 'export const spend_cap_usd = 500;\nexport function charge(n: number) { if (n > spend_cap_usd) throw new Error("cap"); return n; }\n',
-    }, 'raise spend cap');
-    expect(targetedClassesSince(repo.work, readHead, billEditHead, 'main')).toEqual(['money']);
-    expect(runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${targetedJson}`, '--json'], env).status).toBe(EXIT.fail);
-
-    const direct = parseReviewTargeted(JSON.parse(fs.readFileSync(targetedJson, 'utf8')), 'same', () => 'same', () => []);
-    expect(direct.ok).toBe(true);
   });
 });

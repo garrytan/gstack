@@ -10,10 +10,10 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 
 | Page | Type | What it covers |
 |---|---|---|
-| [Tutorial: your first sprint with gstack](tutorial-first-sprint.md) | tutorial | End-to-end walkthrough from `./setup` (Core-10 default) through `/office-hours` → `/review` → `/qa` → `/gstack-ship`. |
+| [Tutorial: your first sprint with gstack](tutorial-first-sprint.md) | tutorial | End-to-end walkthrough from `./setup` (core default) through `/office-hours` → `/review` → `/gstack-ship`. |
 | [Tutorial: generate docs for a feature in 90 seconds](tutorial-document-generate.md) | tutorial | Guided walkthrough of `/document-generate` to produce a four-quadrant doc set and coverage map. |
 | [Why gstack, and how it works](why-gstack.md) | explanation | The story behind gstack, measured results with caveats, and how the skills map onto engineering failure modes. |
-| [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
+| [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/qa`, `/qa-only`, `/design-review`, `/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
 | [On the LOC controversy](ON_THE_LOC_CONTROVERSY.md) | explanation | Essay unpacking the lines-of-code debate in AI-assisted engineering and what the numbers actually measure. |
 | [AI research and audits](research/README.md) | explanation | Public multi-agent engineering trace compendiums, factory audits, and empirical LLM harness surveys under `docs/research/`. |
 | [Install details](install.md) | reference | Setup requirements, timing, team mode, hooks registered by `./setup`, agent harness registration, and install help. |
@@ -37,20 +37,18 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Standalone binaries](standalone-binaries.md) | reference | Standalone `gstack-*` CLIs outside slash commands (`gstack-pr-wait`, egress auditor, context bill, model benchmark, ledgers, iOS daemon). |
 | [design-lint](design-lint.md) | reference | Free, deterministic static and rendered design lint (`gstack-design-lint`), CLI flags, tiers, rules, and waivers. |
 | [Build something new (UI loop)](howto-build-something-new.md) | how-to | Five-step UI workflow: explore live variants, add motion, stress-test worst-case data, check motion, and save taste rules. |
-| [Preview a frontend for /design-review --build](howto-preview-a-frontend.md) | how-to | Run a loopback preview with canned API fixtures and record a `gstack-design-build` receipt. |
 | [Diagrams and document formats](howto-diagrams-and-formats.md) | how-to | Embed offline Mermaid and Excalidraw diagrams in `/make-pdf` and `/diagram`, and export to PDF, HTML, or DOCX. |
 | [Document a feature before it ships](howto-document-a-shipped-feature.md) | how-to | Audit doc coverage with `/document-release` and fill Diataxis gaps with `/document-generate` before merging. |
 | [Bring up your first production deploy](howto-bring-up-a-first-deploy.md) | how-to | Walk through a first production deployment when `/setup-deploy` finds nothing deployed yet. |
 | [Test iOS apps with GStack iOS](howto-ios-testing-with-gstack.md) | how-to | Install the Swift debug bridge, connect an iPhone over USB, and run `/ios-qa` and the iOS companion CLIs. |
 | [Land a fix in someone else's repository](howto-land-a-fix-in-someone-elses-repo.md) | how-to | Follow a maintainer's rules, run their CI checks locally, keep diffs small, and respond cleanly to review comments. |
 | [Run a human playtest](howto-run-human-playtests.md) | how-to | Design and run human playtests for games and first-run app screens without order bias. |
-| [QA without a webpage](qa-without-a-webpage.md) | how-to | Run `/qa` and `/qa-only` against CLIs, APIs, background jobs, workers, and webhooks with no browser. |
 | [Headless E2E & local digital twins](digital-twin.md) | how-to | Build contract-checked local API fakes with `/digital-twin`, run `bin/gstack-e2e-receipt` with loopback-only URL guards, and opt into `.gstack/e2e.json`. |
 | [CI & GitHub Actions audit](ci-audit.md) | how-to | Run offline GitHub Actions workflow, runner pricing, concurrency, CI script, and VM default audits with `/ci-audit` and `bin/gstack-ci-audit`. |
 | [Complexity Killer (`/complexity-killer`)](complexity-killer.md) | how-to | Audit CI workflows, hooks, rules, and instructions read-only and rank safe simplifications in four crisp parts with code-enforced safety locks via `/complexity-killer` and `bin/gstack-complexity-killer`. |
 | [Incremental porting & rewrite orchestration](port.md) | how-to | Plan capped migration slices, gate slice PRs, track trunk drift, verify base syncs, and run isolated mutation audits with `/port` and `bin/gstack-port`. |
 | [Merge readiness, dry-run drain preview, and wait times (`/merge-queue`)](merge-queue.md) | how-to | Rank open pull requests by what can land and who can unblock the rest, preview a read-only drain order, and measure handoff-to-landing wait times with `/merge-queue` and `bin/gstack-merge-queue`. |
-| [QA deadlines](reference-qa-deadlines.md) | reference | Command interface, time budgets, and exit behavior for bounded exploratory QA (`gstack-qa-deadline`). |
+| [Command deadlines](reference-qa-deadlines.md) | reference | Command interface, time budgets and exit behavior of `gstack-qa-deadline`. |
 | [Domain skills (fallback browser)](domain-skills.md) | how-to | Save and reuse per-site markdown notes and raw CDP escape hatches in gstack's fallback `$B` browser engine across sessions. |
 | [Remote browser access](REMOTE_BROWSER_ACCESS.md) | how-to | Pair a remote agent with a live GStack Browser session via `/pair-agent`, including connection flow and scopes. |
 | [gstack and OpenClaw integration](OPENCLAW.md) | how-to | Integrate gstack skills and dispatch routing with OpenClaw's ACP runtime. |
@@ -60,7 +58,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [GBrain write surfaces](gbrain-write-surfaces.md) | reference | Which GBrain pages gstack reads and writes, and how to verify each surface. |
 | [Plain Markdown notes and Owner Card](plain-notes.md) | how-to | Set up the 10-line Owner Card and plain `notes/` starter scaffold for cross-session memory without a memory server. |
 | [Workflow memory with Memorable](memorable-workflow-memory.md) | how-to | Connect the optional third-party Memorable recall bridge, consent model, and removal steps. |
-| [Shipped with gstack PR receipt footer](pr-receipt.md) | reference | Opt-in, head-bound PR footer (`pr_receipt_footer`), what each check badge proves, and leak guards. |
+| ["Shipped with gstack" pull request footer](pr-receipt.md) | reference | What the line at the end of some older pull requests means; gstack no longer writes it. |
 | [Uninstall](uninstall.md) | how-to | Remove gstack cleanly with the uninstall script or manual removal without losing unsaved git work. |
 
 Also at the repository root: [README](../README.md) · [Browser guide and `$B` reference](../BROWSER.md) · [Using GBrain with gstack (full guide)](../USING_GBRAIN_WITH_GSTACK.md) · [Builder ethos](../ETHOS.md) · [Changelog](../CHANGELOG.md).
@@ -71,7 +69,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 
 | Page | Type | What it covers |
 |---|---|---|
-| [Running a Captain crew](captain.md) | reference | Pointer to the full Captain manual in [`crew/docs/captain.md`](../crew/docs/captain.md) and [`crew/`](../crew/README.md). |
+| [Running a Captain crew](captain.md) | reference | Pointer to the one-page [`/captain`](../captain/SKILL.md) skill and its tool lookup, [`crew/docs/captain.md`](../crew/docs/captain.md). |
 | [Running parallel agent workers locally without Capy](captain-without-capy.md) | how-to | Install and run `crew/bin/gstack-crew` locally with Claude Code or Codex CLI in git worktrees, with permission, spend, timeout, crash-recovery, and merge-queue bounds. |
 | [The recommended harness](recommended-harness.md) | reference | Pointer to the zero-to-merge-train Capy harness guide in [`crew/docs/recommended-harness.md`](../crew/docs/recommended-harness.md). |
 | [Installing gstack on a Capy cloud machine](capy-install.md) | reference | Three-layer bootstrapper, wrapper, and installer architecture for cloud worker machines. |
@@ -88,12 +86,11 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [Writing pull requests and commits](writing-prs.md) | how-to | Plain-English rules for PR titles, three-line above-the-fold summaries, commits, and release notes. |
 | [Issue triage](triage.md) | how-to | Open, parked, and closed issue states, reporter expectations, and bot-identity commenting boundaries. |
 | [Flaky tests (`gstack-flaky`)](flaky.md) | how-to | Rerun failed JUnit tests once, record flaky passes to a ledger, and quarantine persistent flakes. |
-| [Vendored upstream code](vendored-code.md) | how-to | Pin and verify byte-identical third-party files (`review_vendored`) so code review skips vendored code safely. |
 | [Write it up before you shelve it](shelved-attempt.md) | how-to | Short write-up template required before closing a failed, null, or shelved attempt. |
 | [Eval call plans](eval-calls.md) | reference | Commit and price paid-gate call plans (`gstack-eval-plan price-gate`) before approving spend. |
 | [Eval model rules (`.gstack/eval-models.json`)](eval-models.md) | reference | Repository allow/deny and model-family rules enforced across paid eval commands. |
 
-Also in `crew/` and `capy/`: [gstack + Capy: the software factory](../capy/README.md) · [gstack on Capy overview](../crew/README.md) · [Running a Captain crew](../crew/docs/captain.md) · [The recommended harness](../crew/docs/recommended-harness.md) · [Crew troubleshooting](../crew/docs/troubleshooting.md) · [Release-cut runbook](../crew/docs/release-cut.md).
+Also in `crew/` and `capy/`: [gstack + Capy: the software factory](../capy/README.md) · [gstack on Capy overview](../crew/README.md) · [Captain tools](../crew/docs/captain.md) · [The recommended harness](../crew/docs/recommended-harness.md) · [Crew troubleshooting](../crew/docs/troubleshooting.md) · [Release-cut runbook](../crew/docs/release-cut.md).
 
 ## Maintain gstack
 
@@ -137,7 +134,7 @@ Five subdirectories under `docs/` hold public AI research ([`docs/research/`](re
 | [particle-1 model panel (2026-10)](evals/particle-1-2026-10.md) | reference | October 2026 model-panel evaluation notes for `particle-1`. |
 | [PR round count preregistration](evals/pr-round-count-prereg.md) | reference | Preregistration comparing a scoped re-check reader against a full review round. |
 | [PR round count results](evals/pr-round-count-results.md) | reference | Replay results for per-PR review rounds. |
-| [Runaway stopper preregistration](evals/runaway-stopper-prereg.md) | reference | Preregistration draft testing whether `/runaway-stopper` reduces runaway spend. |
+| [Runaway stopper preregistration](evals/runaway-stopper-prereg.md) | reference | Plan for showing that `/runaway-stopper`'s money check stops new starts in a runaway and leaves healthy days alone. |
 | [Ship conductor fold preregistration](evals/ship-conductor-fold-prereg.md) | reference | Preregistration testing whether `/gstack-ship` needs its conductor subagent. |
 | [Ship conductor fold results](evals/ship-conductor-fold-results.md) | reference | Results from the `/gstack-ship` conductor subagent evaluation. |
 | [Ship panel vs plain reads preregistration](evals/ship-panel-plain-reads-prereg.md) | reference | Preregistration comparing the `/gstack-ship` review panel against plain reads at equal spend. |

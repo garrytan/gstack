@@ -67,6 +67,13 @@ commit on main and:
    request that made it, then a compare link and a link to the full CHANGELOG
    at that tag ([Release notes](#release-notes)).
 
+Installs move to `stable` only when origin has a release tag on exactly that
+commit ([docs/releases.md](../../docs/releases.md#release-tag)). A commit pushed
+to `stable` by mistake reaches nobody. Put `stable` back on the last release
+([Rolling stable back](#rolling-stable-back), step 2) or cut the next one, and
+installs follow again at their next check. Never delete a release tag `stable`
+points to: every install waits until it is back.
+
 A tag and its release never change. `stable` is a moving pointer: always a
 commit on main's first-parent history, moved only by this workflow, only
 forward, and at most once every 72 hours, except for an important change
@@ -247,7 +254,7 @@ release.
 needs a release PR after it. The daily run never stamps or opens one: the
 Captain runs `gstack-release-stamp open` in the same turn it lands a PR whose
 fragment carries `important:`, and lands the release PR once its checks pass
-([captain.md](captain.md#direct-land-merge-direct)). When any trigger is due
+([captain.md](captain.md#direct-land)). When any trigger is due
 but the candidate's VERSION is already released on an older commit, the run is
 `NO_RELEASE_PR: important change waiting, no release PR: …` (or `stable is 7
 days old, no release PR`, or `regular cut due, no release PR`) and goes red

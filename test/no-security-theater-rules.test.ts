@@ -10,7 +10,6 @@ import { dayOneItems } from '../lib/autoplan-gate-items';
 import { ownerIndex, redactOwnerWords } from '../lib/autoplan-owner-words';
 import { RESULT_FORMAT } from '../lib/autoplan-prompts';
 import { SHADOW_PROMPT_VERSION } from '../lib/autoplan-shadow';
-import { sectionTexts } from '../lib/review-brief';
 import { USER_TEXT_RULE } from '../lib/user-text-rule';
 import { parseReply, type GateList } from '../lib/gate-list';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
@@ -98,9 +97,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
   });
 
   test('the red team and the outside voice are told a user\'s own text may reach the model they set up', () => {
-    const briefs = sectionTexts(ROOT);
-    expect(briefs.redTeam).toContain(USER_TEXT_RULE);
-    expect(briefs.outside).toContain(USER_TEXT_RULE);
+    for (const rel of ['review/sections/review-army.md', 'review/sections/edge-case-audit.md']) expect(flat(read(rel)), rel).toContain(flat(USER_TEXT_RULE));
   });
 
   test('capy/skill/gstack/captain.md enforces rules 1-4 and verbatim bulk-approval relay', () => {

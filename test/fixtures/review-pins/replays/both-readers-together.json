@@ -1,4 +1,0 @@
-{
-  "replay": "both-readers-together",
-  "justification": "No no-loss replay was run for this repin, because no reviewer reads less than before. The owner's rule is that both reviewers start together and that both read the changed part after a fix. The brief bodies cut from ship/sections stay byte-identical (brief-bodies pins unchanged), so what a reviewer is told does not change. In lib/review-depth.ts the one changed condition only adds the outside voice to a full pass on a code or gate change whose fix range has runtime lines; the red team's dispatch is untouched. In ship/sections/review-army.md and ship/sections/adversarial.md only the lead's instructions changed: start the outside voice beside the red team, and don't wait for CI. test/code-review-readers.test.ts runs the real commands with canned replies and checks that both are open at once, that both read the fix range, and that a failed reviewer keeps the other's finding."
-}

@@ -16,9 +16,7 @@
  * naming that run and a test: `Flake: #N (run <id>)`. Open PRs by other
  * authors closing a fixed issue are `Related: #N (@author)` unless
  * --no-auto-links; --supersedes / --credit record the owner's confirmation.
- * Prints the `## Issues` lines; --json / --out emit the receipt's `issues`
- * object for `gstack-ship-receipt write --issues @file`, which refuses a body
- * missing any of its lines (ISSUE_LINKS_MISSING).
+ * Prints the `## Issues` lines; --json / --out emit the same links as an object.
  * Logic: lib/issue-links.ts.
  */
 import { spawnSync } from '../lib/spawn-sync';
@@ -43,7 +41,7 @@ const HELP = `gstack-issue-links — Fixes only on explicit closure intent; ever
                       GitHub user, else a user-owned repository's owner)
   --host github|gitlab repository host (default: detected from origin remote)
   --repo <owner/repo> repository for gh/glab (default: the current remote)
-  --out <file>        write the issues object (fixes, refs, flakes, related) for gstack-ship-receipt write --issues @file
+  --out <file>        write the issues object (fixes, refs, flakes, related)
   --json              JSON only on stdout
 
 Same-repo references print as promotion candidates; the owner's \`fix #N\` reply reruns with --issue N.

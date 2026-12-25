@@ -7,7 +7,7 @@
 //
 //   lib/design-catalog.ts
 //     ├─ scripts/resolvers/constants.ts          AI_SLOP_BLACKLIST: the 11 legacy lines, verbatim, in order
-//     ├─ scripts/resolvers/design.ts             DESIGN_METHODOLOGY cat 9, DESIGN_HARD_RULES, DESIGN_DETECTOR
+//     ├─ scripts/resolvers/design.ts             DESIGN_HARD_RULES, DESIGN_DETECTOR
 //     │                                          (handoffs), OVERUSED_FONTS, DESIGN_SLOP_BULLETS, and the
 //     │                                          design-html anti-slop line (catalogEntries)
 //     ├─ bin/gstack-design-detect.ts             normalizes engine findings by impeccableId
@@ -50,7 +50,7 @@ export interface DesignSlopEntry {
   confidence: Confidence;
   /** review-lite bucket */
   tier: ReviewTier;
-  /** design-review triage */
+  /** how much it hurts the page */
   impact: Impact;
   /** grep hint rendered in design-checklist.md category 1 */
   heuristic?: string;

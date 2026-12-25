@@ -259,31 +259,4 @@ describe('the budget section states both contracts', () => {
     expect(caps).toMatch(/inside the same (?:execute )?program as the\s+`gstack-ship-budget` command/);
     for (const text of [capy, tmpl]) expect(text).not.toMatch(/read it again in your next call|meter-only call(?!s? (?:is|are) never)/);
   });
-  // Value: protects=each review pass (and Step 11, and the Step 14.5 audit) is one execute program in a fixed order, so the readers' reading pair brackets only them and no plan, start, poll or later batch costs its own parent call, and each reviewer's brief is copied from its section; fails_when=the order breaks (a start after the readers are created, a note before the poll, the plan after the dispatch) or the Capy paragraph goes back to one program per batch or stops copying the section's brief;
-  //   why_new=no test reads the pass order; seam=none; no_claim=the model's adherence (GSTA-167 replay 5: arm D walked Steps 9-9.4 in 27 calls)
-  test('a review pass is one execute program: plan, review-log --start, BEFORE, create, poll, note with the pair, collect (Capy, observe mode); the admission-mode section keeps check and settle', () => {
-    const capy = fs.readFileSync(path.join(import.meta.dir, '..', 'capy', 'skill', 'gstack', 'SKILL.md'), 'utf8');
-    const pass = capy.slice(capy.indexOf('/gstack-ship on Capy is about a dozen calls'), capy.indexOf('## Plan, approve, ship'));
-    expect(pass).toContain('Each review pass and Step 11 is one call to the checked-in pass program');
-    expect(pass).toContain('gstack-review-dispatch program');
-    expect(pass).not.toMatch(/one execute program per batch/);
-    expect(pass).toContain('prompts verbatim from their sections');
-    expect(fs.readFileSync(path.join(import.meta.dir, '..', 'ship', 'DRIVER.md'), 'utf8').replace(/\s+/g, ' ')).toContain('never walks the dispatch steps call by call');
-    // GSTA-167 calls PR 2: the order now lives in the program the loader runs unchanged.
-    const program = fs.readFileSync(path.join(import.meta.dir, '..', 'lib', 'capy-review-pass.js'), 'utf8');
-    for (const s of ['tools.subagent.list', 'tools.subagent.get']) expect(program).toContain(s);
-    const order = ["bin, 'pass'", 'gstack-review-log --start', "' sent --ledger '", "' --before '", "mark(r.reader, 'intent'", 'tools.subagent.create', 'gstack-ship-budget note', '--dispatched-at', "'OUTPUT: '"];
-    const block = tmpl.slice(tmpl.indexOf('**One program per review pass.**'));
-    const tmplOrder = ['gstack-review-plan', 'check --step <n> --next dispatch:<roles>', 'gstack-review-log --start', 'BEFORE', 'AFTER', 'gstack-ship-budget settle', 'the collect'];
-    for (const [text, want] of [[program, order], [block, tmplOrder]] as const) {
-      const at = want.map(o => text.indexOf(o));
-      expect(at.every(i => i >= 0), want.filter((_, k) => at[k]! < 0).join(',')).toBe(true);
-      expect([...at].sort((a, b) => a - b)).toEqual(at);
-    }
-  });
-  test('a batch names one role per reader and is settled with the dispatch program\'s own reading pair', () => {
-    expect(tmpl).toMatch(/one role per (?:reader|`DISPATCH:` line)/);
-    expect(tmpl).toMatch(/Settle each batch in the program that dispatched it[\s\S]{0,300}--dispatched-at <before> --reading <after> --readers <n>/);
-    expect(tmpl).toMatch(/Only that pair is measured: `check --returned`, a settle from a later\s+program \(no `--dispatched-at`\), `--finish` or a step change settles without measuring/);
-  });
 });

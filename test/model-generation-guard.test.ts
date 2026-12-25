@@ -3,17 +3,10 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { FRONTIER_MODELS, newestModel } from '../lib/model-families';
-import { evalFrontier } from '../lib/eval-frontier';
 import roster from '../lib/eval-frontier.json';
 import { MODEL_CATALOG } from '../lib/model-catalog';
-import { CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL } from '../lib/eval-model';
-import { CYBER_RETRIES } from '../lib/review-pass';
-import { SYNTHESIZED_CATALOG_TARGET_MODEL } from '../lib/codex-model-catalog';
 import { currentReplacement, hasPricing, pricingRow } from '../lib/pricing';
-import { DEFAULT_CODEX_FALLBACK_MODEL } from '../crew/lib/crew-local-spend';
 import { ALL_HOST_CONFIGS } from '../hosts';
-import { CODEX_FRONTIER_MODEL } from '../scripts/resolvers/constants';
-import { resolveCodexRuntimeModel } from '../scripts/resolve-codex-generation-model';
 import { ALL_MODEL_NAMES, resolveModel } from '../scripts/models';
 import { loadLoadouts, rungFor } from '../scripts/modules';
 import { generateModelOverlay } from '../scripts/resolvers/model-overlay';
@@ -66,10 +59,8 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'crew/docs/troubleshooting.md': { ids: ['claude-opus-5'], why: 'example of an arm identity that does not cover the newest id' },
   'eval-plan/SKILL.md.tmpl': { ids: ['claude-opus-4-5'], why: 'example of an older id the R116 check refuses' },
   'eval-plan/SKILL.md': { ids: ['claude-opus-4-5'], why: 'generated from eval-plan/SKILL.md.tmpl' },
-  'docs/unattended.md': { ids: ['gpt-6.1-sol'], why: 'records which model past no-loss rounds ran on' },
   'docs/skill-routing-and-contracts.md': { ids: ['gpt-6.1-sol'], why: 'records Codex behavior observed on that model' },
   'lib/codex-rollout.ts': { ids: ['gpt-6.1-sol'], why: 'records Codex behavior observed on that model' },
-  'lib/review-brief.ts': { ids: ['gpt-6.1-sol'], why: 'records a reader behavior observed on that model (GST-850)' },
   'lib/context-bill.ts': { ids: ['claude-opus-4-5'], why: 'records the tokenizer the offline divisors were fitted on' },
   '.github/docker/Dockerfile.ci': { ids: ['claude-fable-5-1'], why: 'records why the earlier Claude CLI pin was chosen' },
 };
@@ -143,21 +134,6 @@ describe('model generations', () => {
       for (const id of ids) if (!present.has(id)) stale.push(`${file}: ${id}`);
     }
     expect(stale).toEqual([]);
-  });
-
-  test('user defaults read the family table and evals read the independent frontier roster', () => {
-    const tier = (provider: string, t: string) => MODEL_CATALOG.find(e => e.provider === provider && e.tier === t)?.model;
-    expect([tier('anthropic', 'frontier'), tier('openai', 'frontier'), tier('anthropic', 'smart'), tier('openai', 'smart')]).toEqual([NEWEST.fable, NEWEST.astra, NEWEST.opus, NEWEST.sol]);
-    expect([CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL]).toEqual([evalFrontier('anthropic/opus'), evalFrontier('anthropic/fable')]);
-    expect([CODEX_FRONTIER_MODEL, SYNTHESIZED_CATALOG_TARGET_MODEL, DEFAULT_CODEX_FALLBACK_MODEL]).toEqual([NEWEST.astra, NEWEST.astra, NEWEST.astra]);
-    expect(CYBER_RETRIES.find(r => r.name === 'opus-read-only')?.model.model_id).toBe(`anthropic/${NEWEST.opus}`);
-    expect(CYBER_RETRIES.some(r => /astra/i.test(r.name) || /astra/i.test(r.model.model_id))).toBe(false);
-    const empty = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'gstack-gen-'));
-    try {
-      expect(resolveCodexRuntimeModel({ kind: 'exec', env: {}, codexHome: empty, home: empty }).model).toBe(NEWEST.astra);
-    } finally {
-      fs.rmSync(empty, { recursive: true, force: true });
-    }
   });
 });
 

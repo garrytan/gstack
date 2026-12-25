@@ -177,21 +177,20 @@ describe('the no-stop defaults in the /ship and /autoplan sources', () => {
     expect(help).toMatch(new RegExp('^      ' + cls + ' +\\S', 'm'));
     expect(read('docs/review-policy.md')).toContain('| `' + cls + '` |');
   });
-  test('test-timeout-fix documents interactive-only kept with reason vs unattended/derived open requiring gstack-approvals gate', () => {
+  test('test-timeout-fix documents interactive-only kept with reason vs unattended open until gstack-land-check closes it', () => {
     expect(help).toContain('interactive');
-    expect(help).toContain('gstack-approvals gate');
+    expect(help).toContain('gstack-land-check close');
     const policy = read('docs/review-policy.md');
     expect(policy).toContain('actor: "interactive"');
-    expect(policy).toContain('gstack-approvals gate');
+    expect(policy).toContain('gstack-land-check close');
   });
   test('neither the bin help nor the policy offers stamp-only-carry any more', () => {
     expect(help).not.toContain('stamp-only-carry');
     expect(read('docs/review-policy.md')).not.toContain('| `stamp-only-carry` |');
   });
-  test('a refused case and any other stop still stop; the receipt write carries the ledger', () => {
+  test('a refused case and any other stop still stop', () => {
     expect(ship).toContain('two other routine stops go through `gstack-no-stop record` (`--help`); `recorded` goes on,\n`refused` stops.');
     expect(help).toContain('NO_STOP: refused (exit 3): the stop stands. Anything else still stops.');
-    expect(read('ship/sections/pr-body.md.tmpl')).toContain('${NS:+--no-stop "@$NS"}');
     expect(read('ship/DRIVER.md.tmpl')).toContain('end the run, except `gstack-no-stop`');
     expect(read('autoplan/DRIVER.md.tmpl')).toContain("K1's `autoplan-regate` no-stop");
   });

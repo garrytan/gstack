@@ -200,26 +200,6 @@ Your final message must include the DIFF and CONSOLE_ERRORS lines verbatim.`,
     },
   },
   {
-    key: 'aside-qa-quick',
-    skills: ['qa'],
-    maxTurns: 40,
-    timeout: CAPTURE_LONG_MS,
-    prompt: (dir, url) => `${preface('qa/SKILL.md')}
-qa is a carved skill: when SKILL.md tells you to Read ~/.claude/skills/gstack/qa/sections/<file>, read qa/sections/<file> in this working directory instead (same content, local copy).
-Also skip the clean-working-tree check and the test-framework bootstrap — this directory has no source code and nothing to fix, so run a report-only pass.
-Run a Quick-tier QA test on ${url}/basic.html.
-Output dir: ${dir}/qa-reports — write the report to ${dir}/qa-reports/qa-report.md and copy every screenshot into ${dir}/qa-reports/screenshots/.`,
-    check: (dir, result) => {
-      // Thorough QA may run out of turns; the artifacts are the contract.
-      expect(['success', 'error_max_turns']).toContain(result.exitReason);
-      expectDroveAside(result);
-      const report = path.join(dir, 'qa-reports', 'qa-report.md');
-      expect(fs.existsSync(report)).toBe(true);
-      expect(fs.readFileSync(report, 'utf-8')).toMatch(/didn't test|not tested|untested/i);
-      expect(filesIn(path.join(dir, 'qa-reports', 'screenshots')).length).toBeGreaterThan(0);
-    },
-  },
-  {
     key: 'aside-scrape-json',
     skills: ['scrape'],
     maxTurns: 30,
@@ -257,7 +237,7 @@ The working directory is ${dir}; write the report to ${dir}/.gstack/canary-repor
   },
 ];
 
-// --- Suite: one describe so the sessions run concurrently (one shard wall for five captures) ---
+// --- Suite: one describe so the sessions run concurrently (one shard wall for four captures) ---
 
 let server: ReturnType<typeof startTestServer>;
 
@@ -270,7 +250,6 @@ describeAside(SUITE, CASES.map((c) => c.key), () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), `skill-e2e-${c.key}-`));
       try {
         for (const s of c.skills) copySkill(s, dir);
-        if (c.skills.includes('qa')) fs.mkdirSync(path.join(dir, 'qa-reports', 'screenshots'), { recursive: true });
         const result = await runSkillTest({
           prompt: c.prompt(dir, server.url),
           workingDirectory: dir,

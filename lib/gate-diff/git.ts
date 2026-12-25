@@ -88,7 +88,7 @@ export function isShallow(cwd: string): boolean {
  * The base as a ref that resolves here and, when `head` is given, shares
  * history with it. A bare branch name resolves to origin's tracking branch
  * (`refs/remotes/origin/main` for `main`), the base /ship merges against and
- * the one review-collect's collectLive and review-dispatch read: a stale local
+ * the one the review prompts read: a stale local
  * `main` behind it would scan upstream commits the branch only inherited
  * (#3650, GST-883), so a local branch that differs says how: `behind` it,
  * `ahead` of it (commits the branch would land unscanned) or `diverged` (GST-462).

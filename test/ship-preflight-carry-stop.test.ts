@@ -86,10 +86,10 @@ describe('GST-3277: a refused CI carry stops every preflight unless --run-uncarr
     }
   });
 
-  // Value: protects=/gstack-ship starts its reviewers while CI runs; fails_when=preflight says only to come back when CI is green, says to review a tree whose CI run
-  //   already failed, or a running CI run stops either reviewer from opening; why_new=7 of 21 saved reviews waited for CI; seam=fake gh, real gstack-review-dispatch; no_claim=time saved
-  test('while CI runs, the stop says to start the reviewers and both open; after a red run it does not', () => {
-    const REVIEW = "NEXT: don't wait for CI to review: once the project's quick tests pass here, go on to Step 6 and start Step 9's reviewers while CI runs; landing still needs CI green at the exact commit";
+  // Value: protects=/gstack-ship goes on while CI runs; fails_when=preflight says only to come back when CI is green, says to review a tree whose CI run
+  //   already failed; why_new=7 of 21 saved reviews waited for CI; seam=fake gh; no_claim=time saved
+  test('while CI runs, the stop says to go on; after a red run it does not', () => {
+    const GO_ON = "NEXT: don't wait for CI: once the project's quick tests pass here, go on to Step 6 while CI runs; landing still needs CI green at the exact commit";
     const f = fx('[pull_request, workflow_dispatch]', ['pull_request', 'workflow_dispatch']);
     baseMovedWorld(f);
     const file = path.join(f.root, 'world.json');
@@ -101,13 +101,7 @@ describe('GST-3277: a refused CI carry stops every preflight unless --run-uncarr
     const running = ci('in_progress', null);
     expect([running.status, lineOf(running.stdout, 'STOP')]).toEqual([3, STOP]);
     expect(running.stdout).toContain('run_in_progress');
-    expect(running.stdout.split('\n')).toContain(REVIEW);
-    const dispatch = path.join(path.dirname(PREFLIGHT), 'gstack-review-dispatch'), out = path.join(f.root, 'run', 'p1'), manifest = path.join(out, 'pass-manifest.json');
-    const ok = (...args: string[]) => { const r = f.run(dispatch, args); expect(r.status, args.join(' ') + r.stderr + r.stdout).toBe(0); };
-    ok('pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
-    for (const stage of ['red-team', 'voices']) ok('stage', '--manifest', manifest, '--stage', stage);
-    for (const [i, reader] of ['red-team', 'outside-voice'].entries()) for (const args of [['intent'], ['created', '--path', String(i + 1)]]) ok('mark', '--manifest', manifest, '--reader', reader, '--state', ...args);
-    expect(JSON.parse(fs.readFileSync(manifest, 'utf8')).readers.map((r: { reader: string; state: string }) => [r.reader, r.state])).toEqual([['red-team', 'created'], ['outside-voice', 'created']]);
+    expect(running.stdout.split('\n')).toContain(GO_ON);
     expect(freeRuns(f)).toBe(0);
   });
 });

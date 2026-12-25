@@ -42,16 +42,14 @@ const DAY: CallRow[] = [
 const DAY_LINE = `CALLS: source=log calls=9 phase=3 pass=4 section=1 other=1 keepalive_est=7 total_est=16 pass_overhead_s=p50:20,max:40 gaps_over_300s=2 max_gap_s=870 first=${at('10:00:00.000')} last=${at('10:40:00.000')}`;
 
 describe('the call log', () => {
-  // Value: protects=a helper's calls are counted from the commands it already runs, so each gstack-ship-* bin and the pass loader must leave one row with its subcommand, step, readings, exit and duration, and a bin a gstack-ship-* bin spawns must not add a second row; fails_when=a bin writes no row on Capy, writes one off Capy (a test's real home), drops --step/--reading/--credits, logs a nested child, or a log write failure changes the command's output or exit;
+  // Value: protects=a helper's calls are counted from the commands it already runs, so each gstack-ship-* bin must leave one row with its subcommand, step, readings, exit and duration, and a bin a gstack-ship-* bin spawns must not add a second row; fails_when=a bin writes no row on Capy, writes one off Capy (a test's real home), drops --step/--reading/--credits, logs a nested child, or a log write failure changes the command's output or exit;
   //   why_new=every helper reported CALLS: unavailable (GSTA-326 step0.tsv); seam=none; no_claim=which calls a helper makes without running a gstack command (the keep-alive estimate covers those)
   test('each bin appends one row; a failed log write changes nothing', () => {
     const state = fs.mkdtempSync(path.join(tmp, 'state-'));
     const parts = run('gstack-ship-parts', [], state);
     const note = run('gstack-ship-budget', ['note', '--run', 'nope', '--step', '7', '--reading', '5', '--credits', '1.5'], state);
-    const loader = run('gstack-review-dispatch', ['program'], state);
-    expect(loader.status, loader.stderr).toBe(0);
     const got = rows(state);
-    expect(got.map(r => [r.bin, r.sub, r.exit])).toEqual([['gstack-ship-parts', '', Number(parts.status)], ['gstack-ship-budget', 'note', Number(note.status)], ['gstack-review-dispatch', 'program', 0]]);
+    expect(got.map(r => [r.bin, r.sub, r.exit])).toEqual([['gstack-ship-parts', '', Number(parts.status)], ['gstack-ship-budget', 'note', Number(note.status)]]);
     expect(got[1]).toMatchObject({ v: 1, step: '7', reading: 5, credits: 1.5 });
     for (const r of got) { expect(Number.isNaN(Date.parse(r.start))).toBe(false); expect(r.ms).toBeGreaterThanOrEqual(0); }
     const blocked = path.join(tmp, 'a-file');
@@ -62,7 +60,7 @@ describe('the call log', () => {
     expect(nested.status).toBe(parts.status);
     const offCapy = spawnSync(path.join(BIN_DIR, 'gstack-ship-parts'), [], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_STATE_ROOT: state, GSTACK_CAPY: '', GSTACK_SHIP_CALL_NESTED: '' } });
     expect(offCapy.status).toBe(parts.status);
-    expect(rows(state)).toHaveLength(3);
+    expect(rows(state)).toHaveLength(2);
   });
 });
 

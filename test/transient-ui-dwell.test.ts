@@ -64,21 +64,11 @@ describe('transient UI readability dwell-time contract', () => {
     }
   });
 
-  test('/qa and /qa-only check every self-dismissing message against the same floor', () => {
-    for (const file of ['qa/sections/qa-patterns.md', 'qa-only/SKILL.md']) {
-      expect(readRepo(file)).toContain(file.startsWith('qa/') ? 'max(4s, wordCount * 400ms + 2s)' : 'sections/qa-patterns.md');
-    }
-  });
-
-  test('every host render preserves the dwell-time contract for /design-taste and /qa', () => {
+  test('every host render preserves the dwell-time contract for /design-taste', () => {
     for (const host of ALL_HOST_CONFIGS) {
       const tasteRendered = renderTemplate('design-taste/SKILL.md.tmpl', host.name, 'design-taste');
       expect(tasteRendered, `${host.name}/design-taste unresolved token`).not.toContain('{{');
       assertTransientDwellContract(tasteRendered, `${host.name}/design-taste`);
-
-      const qaPatternsRendered = renderTemplate('qa/sections/qa-patterns.md.tmpl', host.name, 'qa');
-      expect(qaPatternsRendered, `${host.name}/qa-patterns unresolved token`).not.toContain('{{');
-      expect(qaPatternsRendered, `${host.name}/qa-patterns`).toContain('max(4s, wordCount * 400ms + 2s), or until the user closes it');
     }
   });
 

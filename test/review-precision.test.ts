@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { createDismissalRecord } from '../lib/review-dismissal-memory';
 import { parseHunks } from '../lib/review-hunks';
 import {
   evaluateBlockerGate,
@@ -770,102 +769,6 @@ describe('review hardening regressions', () => {
     expect(res.acceptedBlockers[0]!.category).toBe('data_loss');
   });
 
-  test('validated cause anchor is preserved through dismissal memory so changed config invalidates suppression', () => {
-    const fixedNow = '2026-12-12T12:00:00.000Z';
-    const files = {
-      'src/config.ts': 'export const RATE = 0;\n',
-      'src/calc.ts': 'export function calc(x: number) {\n  return x / RATE;\n}\n',
-    };
-    const reader = makeReader(files);
-    const dismissal = createDismissalRecord({
-      filePath: 'src/calc.ts',
-      line: 2,
-      readFile: reader,
-      now: fixedNow,
-    });
-    const diffText = [
-      'diff --git a/src/config.ts b/src/config.ts',
-      '--- a/src/config.ts',
-      '+++ b/src/config.ts',
-      '@@ -1,1 +1,1 @@',
-      '-export const RATE = 1;',
-      '+export const RATE = 0;',
-      '',
-    ].join('\n');
-
-    // Cause with explicit line
-    const withLine = verifyAndDeduplicateFindings(
-      [
-        makeBlocker({
-          path: 'src/calc.ts',
-          line: 2,
-          quote: 'return x / RATE;',
-          cause: { path: 'src/config.ts', line: 1 },
-          summary: 'calc hits divide by zero because RATE changed to 0',
-        }),
-      ],
-      { readFile: reader, diffText, dismissals: [dismissal], now: fixedNow },
-    );
-    expect(withLine.suppressed).toHaveLength(0);
-    expect(withLine.acceptedBlockers).toHaveLength(1);
-
-    // File-only cause (no line, e.g. deleted or modified config)
-    const fileOnly = verifyAndDeduplicateFindings(
-      [
-        makeBlocker({
-          path: 'src/calc.ts',
-          line: 2,
-          quote: 'return x / RATE;',
-          cause: { path: 'src/config.ts' },
-          summary: 'calc hits divide by zero because config changed',
-        }),
-      ],
-      { readFile: reader, diffText, dismissals: [dismissal], now: fixedNow },
-    );
-    expect(fileOnly.suppressed).toHaveLength(0);
-    expect(fileOnly.acceptedBlockers).toHaveLength(1);
-
-    // Negative control: unchanged line-anchored cause (either outside diff or with no diff) must NOT defeat dismissal
-    const unrelatedDiff = [
-      'diff --git a/src/other.ts b/src/other.ts',
-      '--- a/src/other.ts',
-      '+++ b/src/other.ts',
-      '@@ -1,1 +1,1 @@',
-      '-export const X = 1;',
-      '+export const X = 2;',
-      '',
-    ].join('\n');
-    const unchangedCauseWithDiff = verifyAndDeduplicateFindings(
-      [
-        makeBlocker({
-          path: 'src/calc.ts',
-          line: 2,
-          quote: 'return x / RATE;',
-          cause: { path: 'src/config.ts', line: 1 },
-          summary: 'calc divides by RATE',
-        }),
-      ],
-      { readFile: reader, diffText: unrelatedDiff, dismissals: [dismissal], now: fixedNow },
-    );
-    expect(unchangedCauseWithDiff.suppressed).toHaveLength(1);
-    expect(unchangedCauseWithDiff.acceptedBlockers).toHaveLength(0);
-
-    const unchangedCauseNoDiff = verifyAndDeduplicateFindings(
-      [
-        makeBlocker({
-          path: 'src/calc.ts',
-          line: 2,
-          quote: 'return x / RATE;',
-          cause: { path: 'src/config.ts', line: 1 },
-          summary: 'calc divides by RATE',
-        }),
-      ],
-      { readFile: reader, dismissals: [dismissal], now: fixedNow },
-    );
-    expect(unchangedCauseNoDiff.suppressed).toHaveLength(1);
-    expect(unchangedCauseNoDiff.acceptedBlockers).toHaveLength(0);
-  });
-
   test('parseHunks ignores +++ / --- lines inside active hunks and handles Object.prototype filenames like constructor', () => {
     const diff = [
       'diff --git a/src/parser.cpp b/src/parser.cpp',
@@ -892,46 +795,6 @@ describe('review hardening regressions', () => {
     expect(hunks['constructor']).toEqual([[1, 1]]);
   });
 
-  test('caller_modified invalidation does not promote candidates with codeTracedProof: false', () => {
-    const fixedNow = '2026-12-12T12:00:00.000Z';
-    const files = {
-      'src/callee.ts': 'export function fetchInternal(url: string) {\n  return fetch(url);\n}\n',
-      'src/caller.ts': 'import { fetchInternal } from "./callee";\nexport function run(u: string) { return fetchInternal(u); }\n',
-    };
-    const reader = makeReader(files);
-    const dismissal = createDismissalRecord({
-      filePath: 'src/callee.ts',
-      line: 2,
-      readFile: reader,
-      now: fixedNow,
-    });
-    const diffText = [
-      'diff --git a/src/caller.ts b/src/caller.ts',
-      '--- a/src/caller.ts',
-      '+++ b/src/caller.ts',
-      '@@ -2,1 +2,1 @@',
-      '-export function run(u: string) { return fetchInternal("https://safe"); }',
-      '+export function run(u: string) { return fetchInternal(u); }',
-      '',
-    ].join('\n');
-
-    const res = verifyAndDeduplicateFindings(
-      [
-        makeBlocker({
-          path: 'src/callee.ts',
-          line: 2,
-          quote: 'return fetch(url);',
-          codeTracedProof: false,
-          summary: 'SSRF in fetchInternal when caller passes untrusted url',
-        }),
-      ],
-      { readFile: reader, diffText, dismissals: [dismissal], now: fixedNow },
-    );
-    expect(res.acceptedBlockers).toHaveLength(0);
-    expect(res.nonBlocking).toHaveLength(1);
-    expect(res.nonBlocking[0]!.downgradeReasons).toContain('low_confidence_unverified');
-  });
-
   test('CLI gate treats empty --diff-base value as absent with stderr warning instead of exit 2', () => {
     const { repo } = seedGitRepo({ 'src/a.ts': 'export const x = 1;\n' });
     const emptyArg = runCli(repo, ['gate', '--repo', repo, '--format', 'text', '--diff-base', ''], 'NO FINDINGS\n');
@@ -948,65 +811,6 @@ describe('review hardening regressions', () => {
     expect(dangling.status).toBe(2);
     const flagLike = runCli(repo, ['gate', '--repo', repo, '--diff-base', '--format', 'json'], 'NO FINDINGS\n');
     expect(flagLike.status).toBe(2);
-  });
-
-  test('file-only in-diff cause preserves dismissal invalidation regardless of duplicate arrival order', () => {
-    const fixedNow = '2026-12-12T12:00:00.000Z';
-    const files = {
-      'src/config.ts': 'export const RATE = 0;\n',
-      'src/calc.ts': 'import { RATE } from "./config";\nexport function calc(x: number) {\n  return x / RATE;\n}\n',
-    };
-    const reader = makeReader(files);
-    const dismissal = createDismissalRecord({
-      filePath: 'src/calc.ts',
-      line: 3,
-      readFile: reader,
-      now: fixedNow,
-    });
-    const diffText = [
-      'diff --git a/src/config.ts b/src/config.ts',
-      '--- a/src/config.ts',
-      '+++ b/src/config.ts',
-      '@@ -1,1 +1,1 @@',
-      '-export const RATE = 10;',
-      '+export const RATE = 0;',
-      '',
-    ].join('\n');
-    const withoutCause = makeBlocker({
-      path: 'src/calc.ts',
-      line: 3,
-      quote: 'return x / RATE;',
-      summary: 'calc divides by zero when RATE is zero',
-      specialist: 'core',
-    });
-    const withFileOnlyCause = makeBlocker({
-      path: 'src/calc.ts',
-      line: 3,
-      quote: 'return x / RATE;',
-      cause: { path: 'src/config.ts' },
-      summary: 'calc divides by zero because RATE changed to zero',
-      specialist: 'correctness',
-    });
-
-    const noCauseFirst = verifyAndDeduplicateFindings([withoutCause, withFileOnlyCause], {
-      readFile: reader,
-      diffText,
-      dismissals: [dismissal],
-      now: fixedNow,
-    });
-    expect(noCauseFirst.suppressed).toHaveLength(0);
-    expect(noCauseFirst.acceptedBlockers).toHaveLength(1);
-    expect(noCauseFirst.mergedDuplicates).toHaveLength(1);
-
-    const causeFirst = verifyAndDeduplicateFindings([withFileOnlyCause, withoutCause], {
-      readFile: reader,
-      diffText,
-      dismissals: [dismissal],
-      now: fixedNow,
-    });
-    expect(causeFirst.suppressed).toHaveLength(0);
-    expect(causeFirst.acceptedBlockers).toHaveLength(1);
-    expect(causeFirst.mergedDuplicates).toHaveLength(1);
   });
 
   test('same-category and omitted-category findings sharing only a quoted backticked identifier stay separate', () => {

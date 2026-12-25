@@ -120,7 +120,7 @@ Skill packs (packs/skill-packs.json):
                     and skill_includes without replacing them.
 
 Examples:
-  ./setup                          # install Core pack (10 skills) for Claude Code
+  ./setup                          # install Core pack (9 skills) for Claude Code
   ./setup --pack design,ios        # Core + Design + iOS packs
   ./setup --pack full              # install all gstack skills
   ./setup --add-include digital-twin         # add one opt-in skill without wiping packs
@@ -1408,8 +1408,8 @@ _resolve_active_skill_packs() {
     _EFFECTIVE_SKILL_INCLUDES="$(_saved_skill_includes)"
   fi
   if ! gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "$_EFFECTIVE_SKILL_PACKS" "$_EFFECTIVE_SKILL_INCLUDES"; then
-    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (10 skills)." >&2
-    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
+    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (9 skills)." >&2
+    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship careful freeze unfreeze "
   fi
   _EFFECTIVE_SKILL_PACKS="$GSTACK_SELECTED_PACKS"
   _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SELECTED_INCLUDES"
@@ -1863,7 +1863,7 @@ _link_runtime_dists() {
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
     packs/skill-packs.json packs/opt-in-manifest.json \
-    review/greptile-triage.md review/TODOS-format.md \
+    review/greptile-triage.md review/TODOS-format.md review/second-look.md \
     plan-devex-review/dx-hall-of-fame.md autoplan/DRIVER.md; do
     [ -f "$1/$f" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$f" ] || [ ! -e "$2/$f" ]; then
@@ -2058,6 +2058,7 @@ _claude_entry_owned_strongly() {
 _SKILL_BACKUP_ROOT=""
 _BACKED_UP_SKILL_MDS=()
 _backup_skill_md() {
+  # $1 = file, $2 = its folder in the backup, $3 = its name there (default SKILL.md).
   # Returns non-zero when the file could NOT be moved: the caller must then
   # leave the entry untouched (a failed backup is never a license to overwrite).
   local file="$1" name="$2"
@@ -2066,8 +2067,8 @@ _backup_skill_md() {
     _SKILL_BACKUP_ROOT="$(mktemp -d "$GSTACK_STATE_ROOT/backups/skills/$(date +%Y%m%dT%H%M%S).XXXXXX" 2>/dev/null)" || return 1
   fi
   mkdir -p "$_SKILL_BACKUP_ROOT/$name" 2>/dev/null || return 1
-  mv -f "$file" "$_SKILL_BACKUP_ROOT/$name/SKILL.md" 2>/dev/null || return 1
-  _BACKED_UP_SKILL_MDS+=("$name")
+  mv -f "$file" "$_SKILL_BACKUP_ROOT/$name/${3:-SKILL.md}" 2>/dev/null || return 1
+  [ -n "${3:-}" ] || _BACKED_UP_SKILL_MDS+=("$name")
   return 0
 }
 # _cleanup_weak_dir DIR — remove only what weak proof covers: the SKILL.md and
@@ -2184,12 +2185,13 @@ _owned_for_windows_refresh() {
 # render tree AND in each host dir, so a host entry is cleaned even when the
 # generator already removed its render.
 # $1 = install root, $2 = render tree, $3.. = host skills dirs (optional).
-# Ownership (#2119): a real render dir goes; a host symlink goes only when it
+# Ownership (#2119): a real render dir moves whole to the backup folder,
+# since users reach it through the host link; a host symlink goes only when it
 # RESOLVES into gstack; a bannered REAL host dir is cleaned through
 # _cleanup_weak_dir (our SKILL.md, marker and links only) rather than deleted
-# whole; anything else is a user's own entry and is left alone. Symlinks in the
-# render tree are skipped: `rm -rf` on a slash-terminated link empties its
-# TARGET. Pinned by test/setup-prune-stale-generated.test.ts.
+# whole; anything else, a plain file included, is a user's own entry and is left
+# alone. Symlinks in the render tree are skipped: `rm -rf` on a slash-terminated
+# link empties its TARGET. Pinned by test/setup-prune-stale-generated.test.ts.
 _skill_source_exists() {
   # $1 = install root, $2 = rendered name (gstack-<x>). gen-skill-docs names a
   # render from the template's frontmatter `name:` when that differs from the
@@ -2222,6 +2224,8 @@ _prune_stale_generated() {
     _skill_source_exists "$gstack_dir" "$n" && continue
     for host in "$@"; do
       [ -n "$host" ] && { [ -e "$host/$n" ] || [ -L "$host/$n" ]; } || continue
+      # A checkout Codex loads as its own install links to nothing: this is the render itself, handled below.
+      if [ ! -L "$host/$n" ] && [ "$host/$n" -ef "$gen_dir/$n" ]; then continue; fi
       # A real dir with no SKILL.md and no marker: an older cleanup stranded
       # it with only our links left, such as sections/ (GST-3999).
       if [ -d "$host/$n" ] && [ ! -L "$host/$n" ] && [ ! -e "$host/$n/SKILL.md" ] && [ ! -L "$host/$n/SKILL.md" ] && [ ! -f "$host/$n/.gstack-owned" ]; then
@@ -2239,15 +2243,22 @@ _prune_stale_generated() {
           "$gen_dir"/*|"$gen_real"/*) rm -f "$host/$n" ;;
           *) _gstack_target_is_ours "$dest" "$gstack_dir" && rm -f "$host/$n" ;;
         esac
-      elif [ ! -d "$host/$n" ]; then
-        rm -f "$host/$n"
-      else
+      elif [ -d "$host/$n" ]; then
         label="${host#"$HOME"/}"; label="${label#/}"
         _cleanup_weak_dir "$host/$n" "$gstack_dir" "$gen_dir/$n/SKILL.md" "$n" "${label//\//_}/$n"
       fi
     done
-    if [ -d "$gen_dir/$n" ] && [ ! -L "$gen_dir/$n" ]; then rm -rf "$gen_dir/$n"; fi
-    log "  pruned retired skill: $n"
+    # The host link led into this render, so it may hold the only copy of a user's edits or files.
+    # The rename first means nothing more is saved there while a move to another disk copies it.
+    label=""
+    if [ -d "$gen_dir/$n" ] && [ ! -L "$gen_dir/$n" ]; then
+      label="${gen_dir%/*}"; label="${label##*/}_render"; d="$gen_dir/.$n.$$"
+      if ! { mv "$gen_dir/$n" "$d" 2>/dev/null && _backup_skill_md "$d" "$label" "$n"; }; then
+        [ ! -d "$d" ] || mv "$d" "$gen_dir/$n" 2>/dev/null || true
+        echo "  kept $gen_dir/$n: could not move it to the backup folder" >&2; continue
+      fi
+    fi
+    log "  pruned retired skill: $n${label:+ (moved to $_SKILL_BACKUP_ROOT/$label/$n)}"
   done
 }
 
@@ -2430,7 +2441,7 @@ _setup_print_summary() {
       echo "  Add opt-in packs: ./setup --pack design  or  ./setup --pack full"
     elif [ "${GSTACK_PACKS_IS_FULL:-0}" -eq 1 ]; then
       echo "Installed full pack (${GSTACK_ENABLED_COUNT} skills: core + all opt-in packs)."
-      echo "  Return to Core-10 default: ./setup --pack core"
+      echo "  Return to core default: ./setup --pack core"
     else
       _pack_label="${GSTACK_SELECTED_PACKS:-core}"
       case ",$_pack_label," in *",core,"*) ;; *) _pack_label="core,$_pack_label" ;; esac
@@ -2547,10 +2558,10 @@ elif [ "$SKILL_PREFIX_FLAG" -eq 0 ]; then
       echo ""
       echo "Skill naming: how should gstack skills appear?"
       echo ""
-      echo "  1) Short names: /qa, /gstack-ship, /review"
+      echo "  1) Short names: /review, /spec, /browse"
       echo "     Recommended. Clean and fast to type."
       echo ""
-      echo "  2) Namespaced: /gstack-qa, /gstack-ship, /gstack-review"
+      echo "  2) Namespaced: /gstack-review, /gstack-spec, /gstack-browse"
       echo "     Use this if you run other skill packs alongside gstack to avoid conflicts."
       echo ""
       printf "Choice [1/2] (default: 1, auto-selects in 10s): "
@@ -2598,6 +2609,8 @@ _OP_LEARN_ARG=""
 # entry for a disabled skill (a link, or a generated copy); anything else stays.
 _remove_disabled_host_entry() {
   { [ -e "$1" ] || [ -L "$1" ]; } || return 0
+  # A retired skill's entry may hold the user's files: _prune_stale_generated backs those up.
+  case " ${GSTACK_RETIRED_SKILLS:-} " in *" $(basename "$1" | sed 's/^gstack-//') "*) return 0 ;; esac
   if [ -L "$1" ] || { [ -d "$1" ] && _owned_for_windows_refresh "$1"; }; then
     rm -rf "$1"
   else
@@ -3567,7 +3580,7 @@ fi
 # — skill registration (# 4), Codex/Kiro installs, migrations, hooks — is
 # independent of the browser, so a failed or wedged download must never abort
 # setup under `set -e`. Each failure records a reason code in _PW_FAIL_REASON;
-# the skills that need Chromium (/qa, /qa-only, /design-review, /browse,
+# the skills that need Chromium (/browse,
 # make-pdf, /pair-agent) are named in the final summary instead of the user
 # discovering a half-installed gstack. Lock contention is a reason too: another
 # setup is installing Chromium right now, so this run registers skills and
@@ -4000,7 +4013,7 @@ fi
 
 # ─── Helper: link a skill's runtime assets into its installed dir ────────────
 # Installs EVERY runtime asset a skill ships next to its SKILL.md (#2317,
-# #2454): review/greptile-triage.md + specialists/, qa/templates + references,
+# #2454): review/greptile-triage.md + specialists/,
 # gstack-upgrade/migrations, careful/bin, freeze/bin, sections/, etc.
 # Exclusion list rather than inclusion list (F7) so a new asset file is
 # installed by default instead of silently dropped:
@@ -4098,7 +4111,7 @@ _run_relink_quiet() {
           *" $name "*) ;;
           *) echo "$line" >&2; _FOREIGN_SKIPPED_ENTRIES+=("$name") ;;
         esac ;;
-      'Moved '*|'  cleaned '*) echo "  ${line#  }" >&2 ;;
+      'Moved '*|'  cleaned '*|'  removed /'*) echo "  ${line#  }" >&2 ;;
     esac
   done <<EOF
 $out
@@ -4230,8 +4243,8 @@ link_claude_skill_dirs() {
       if [ "$_pre_exists" -eq 0 ] || [ -f "$target/.gstack-owned" ]; then _write_owned_marker "$target" "$gstack_dir"; fi
       # Link every runtime asset the skill ships next to its SKILL.md (#2317,
       # #2454): sections/ for carved skills, review's greptile-triage.md +
-      # specialists/, qa's templates/ + references/, gstack-upgrade's
-      # migrations/, careful/freeze's bin/, ... Without this, only SKILL.md
+      # specialists/, gstack-upgrade's migrations/, careful/freeze's bin/, ...
+      # Without this, only SKILL.md
       # landed and /review could not open its own files
       # on every fresh Claude install. Routes through _link_or_copy so Windows
       # gets real copies refreshed on every ./setup.
@@ -4400,7 +4413,7 @@ cleanup_prefixed_claude_symlinks() {
       skill_name=${skill_dir%/}; skill_name=${skill_name##*/}
       [ "$skill_name" = "node_modules" ] && continue
       # Only clean up prefixed entries for dirs that AREN'T already prefixed
-      # (e.g., remove gstack-qa but NOT gstack-upgrade which is the real dir name)
+      # (e.g., remove gstack-review but NOT gstack-upgrade which is the real dir name)
       case "$skill_name" in gstack-*) continue ;; esac
       # Nor for an always-prefixed skill (ship → gstack-ship, #4775).
       case " ${GSTACK_PREFIXED_SKILLS:-} " in *" $skill_name "*) continue ;; esac
@@ -4497,7 +4510,7 @@ link_codex_skill_dirs() {
 
 # ─── Helper: create .agents/skills/gstack/ sidecar symlinks ──────────
 # Codex/Gemini/Cursor read skills from .agents/skills/. We link runtime
-# assets (bin/, browse/dist/, review/, qa/, etc.) so skill templates can
+# assets (bin/, browse/dist/, review/, etc.) so skill templates can
 # resolve paths like $SKILL_ROOT/review/greptile-triage.md.
 create_agents_sidecar() {
   local repo_root="$1"
@@ -4513,7 +4526,7 @@ create_agents_sidecar() {
 
   # Sidecar directories that skills reference at runtime. bin scripts import
   # shared modules via ../lib, so bin and lib must always travel together.
-  for asset in bin lib browse review qa; do
+  for asset in bin lib browse review; do
     local src="$SOURCE_GSTACK_DIR/$asset"
     local dst="$agents_gstack/$asset"
     if [ -d "$src" ] || [ -f "$src" ]; then
@@ -4524,6 +4537,13 @@ create_agents_sidecar() {
       fi
     fi
   done
+
+  # /qa is gone (docs/cut-skills.md): older versions linked its folder here (copied it on Windows).
+  if [ -L "$agents_gstack/qa" ]; then
+    if _gstack_target_is_ours "$(_gstack_link_target_abs "$agents_gstack/qa")" "$SOURCE_GSTACK_DIR"; then rm -f "$agents_gstack/qa"; fi
+  elif [ ! -L "$agents_gstack/qa/SKILL.md" ] && _gstack_generated_header "$agents_gstack/qa/SKILL.md"; then
+    _cleanup_weak_dir "$agents_gstack/qa" "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/qa/SKILL.md" qa sidecar_qa
+  fi
 
   # Sidecar files that skills reference at runtime
   if [ -f "$SOURCE_GSTACK_DIR/ETHOS.md" ]; then
@@ -4722,7 +4742,7 @@ create_opencode_runtime_root() {
     rm -rf "$opencode_gstack"
   fi
 
-  mkdir -p "$opencode_gstack" "$opencode_gstack/browse" "$opencode_gstack/gstack-upgrade" "$opencode_gstack/review" "$opencode_gstack/qa"
+  mkdir -p "$opencode_gstack" "$opencode_gstack/browse" "$opencode_gstack/gstack-upgrade" "$opencode_gstack/review"
 
   if [ -f "$opencode_dir/gstack/SKILL.md" ]; then
     _copy_skill_md "$opencode_dir/gstack/SKILL.md" "$opencode_gstack/SKILL.md"
@@ -4744,12 +4764,6 @@ create_opencode_runtime_root() {
     _copy_skill_md "$opencode_dir/gstack-upgrade/SKILL.md" "$opencode_gstack/gstack-upgrade/SKILL.md"
   fi
   _copy_runtime_skill_refs "$opencode_dir" "$opencode_gstack"
-  if [ -d "$gstack_dir/qa/templates" ]; then
-    _link_or_copy "$gstack_dir/qa/templates" "$opencode_gstack/qa/templates"
-  fi
-  if [ -d "$gstack_dir/qa/references" ]; then
-    _link_or_copy "$gstack_dir/qa/references" "$opencode_gstack/qa/references"
-  fi
   if [ -f "$gstack_dir/ETHOS.md" ]; then
     _link_or_copy "$gstack_dir/ETHOS.md" "$opencode_gstack/ETHOS.md"
   fi
@@ -5632,32 +5646,6 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
           _link_or_copy "$section_file" "$section_dest"
         done
       fi
-      if [ "$skill_name" = "gstack-qa" ] && [ -f "$skill_dir/templates/functional-report-template.md" ]; then
-        if [ -L "$target_dir/templates" ]; then
-          template_target="$(_gstack_link_target_abs "$target_dir/templates")"
-          if ! _gstack_target_is_ours "$template_target" "$SOURCE_GSTACK_DIR"; then
-            echo "  kept $skill_name/templates: directory link is not gstack-managed" >&2
-            continue
-          fi
-          rm -f "$target_dir/templates"
-        elif [ -e "$target_dir/templates" ] && [ ! -d "$target_dir/templates" ]; then
-          echo "  kept $skill_name/templates: existing entry is not a directory" >&2
-          continue
-        fi
-        mkdir -p "$target_dir/templates"
-        template_dest="$target_dir/templates/functional-report-template.md"
-        if [ -L "$template_dest" ]; then
-          template_target="$(_gstack_link_target_abs "$template_dest")"
-          if ! _gstack_target_is_ours "$template_target" "$SOURCE_GSTACK_DIR"; then
-            echo "  kept $skill_name/templates/functional-report-template.md: file link is not gstack-managed" >&2
-            continue
-          fi
-        elif [ -e "$template_dest" ] && ! _gstack_generated_header "$template_dest"; then
-          echo "  kept $skill_name/templates/functional-report-template.md: existing file is not gstack-managed" >&2
-          continue
-        fi
-        _link_or_copy "$skill_dir/templates/functional-report-template.md" "$template_dest"
-      fi
     done
     _prune_stale_generated "$SOURCE_GSTACK_DIR" "$KIRO_DIR" "$KIRO_SKILLS"
     _record_skill_copies "$KIRO_GSTACK" || echo "  warning: could not record SKILL.md copy hashes in $_SKILL_COPIES_FILE" >&2
@@ -5864,7 +5852,7 @@ if [ "$LAB_MODE" -eq 0 ] && [ ! -f "$HOME/.gstack/.welcome-seen" ]; then
   log ""
   log "  gstack is ready. First move:"
   log "    New idea / empty repo?   /office-hours"
-  log "    Existing code?           /qa  to see it work, or  /review  your branch"
+  log "    Existing code?           /review  your branch"
   log "  (Run /gstack-upgrade anytime to stay current)"
   log ""
   # Best-effort onboarding telemetry (respects telemetry!=off; never blocks setup).
@@ -7073,7 +7061,7 @@ fi
 # The skills that drive Aside first and use the bundled browser only as fallback
 # (/pair-agent is not among them: it always runs on gstack's own browser). The
 # Aside-absent list is derived from it so the two never drift.
-_PW_ASIDE_SKILLS="/qa, /qa-only, /design-review, /browse, /scrape, /benchmark, /canary, make-pdf, /diagram"
+_PW_ASIDE_SKILLS="/browse, /scrape, /benchmark, /canary, make-pdf, /diagram"
 _PW_BROWSER_SKILLS="$_PW_ASIDE_SKILLS, /pair-agent, and any other skill that drives the browser"
 if [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
   # An explicit opt-out is not a failure: say what is unavailable and stop.

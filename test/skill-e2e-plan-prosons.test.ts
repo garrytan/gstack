@@ -23,7 +23,7 @@
  *   $OUT_FILE harness captures ONE would-be question per session. Multi-turn
  *   cadence needs new harness support. Filed in TODOs.
  * - Expanded coverage for /ship /office-hours /investigate /qa /review
- *   /design-review /document-release. Touchfiles entries already exist; eval
+ *   /document-release. Touchfiles entries already exist; eval
  *   cases will land as follow-up PRs per skill.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
