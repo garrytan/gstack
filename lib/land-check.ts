@@ -145,7 +145,8 @@ export function closingProblem(c: Commits, l: Listed, close: Close, pin: string,
     if (!TESTS.test(file)) return `${file} doesn't look like a test file`;
     const now = c.fileAt(pin, file);
     if (!name || !now?.includes(name)) return `the test it names (${file}: ${name}) isn't in the code at ${pin.slice(0, 12)}`;
-    if (now === c.fileAt(l.commit, file)) return `the test it names (${file}) was already there, unchanged, when the finding was reported, so it doesn't fail with the bug; if it did, have someone else confirm the fix`;
+    if (now.split('\n').every(line => !line.includes(name) || /\b(?:skip\w*|todo|xit|xtest|xdescribe|ignore)\b/i.test(line.replace(name, '')))) return `the test it names (${file}: ${name}) is skipped`;
+    if (c.fileAt(l.commit, file)?.includes(name)) return `the test it names (${file}: ${name}) was already there when the finding was reported, so it needs a new one; if this one did fail with the bug, have someone else confirm the fix`;
   }
   for (const { file, span } of code) {
     if (hunks(c, close.commit, pin, file).some(h => span === null || reaches(h.was, span))) return `${file} changed again where it was closed at ${close.commit.slice(0, 12)}`;

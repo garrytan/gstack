@@ -586,7 +586,19 @@ describe('closing a finding whose harm can\'t be undone', () => {
     expect(close(fx, id!, '--answer', 'ok', ...proof('test/a.test.ts')).status).toBe(1);
     expect(close(fx, id!, '--fixed', fixed, ...proof('README.md')).status).toBe(1);
     expect(close(fx, id!, '--fixed', fixed, ...proof('test/a.test.ts')).status).toBe(0);
-    const r = close(fx, id!, '--fixed', fixed, ...proof('test/a.test.ts').slice(0, -1), fixed);
+    const old = fx.push({ 'src/a.ts': FIXED, 'test/a.test.ts': "test('drops a row', () => {});\ntest.skip('keeps every row', () => {});\n" });
+    expect(close(fx, id!, '--fixed', old, ...proof('test/a.test.ts')).err).toContain('is skipped');
+    fx.set({ comments: [] });
+    const [later] = fx.reply(old, serious('permanent', 'src/a.ts:1', 'still loses one'));
+    const again = fx.push({ 'src/a.ts': `zero\n${FIXED}`, 'test/a.test.ts': "test('drops a row', () => { expect(1).toBe(1); });\n" });
+    expect(close(fx, later!, '--fixed', again, '--test', 'test/a.test.ts', '--test-name', 'drops a row', '--failed-at', old).err).toContain('was already there');
+  });
+
+  test('a test can\'t have failed on the code of the fix itself', () => {
+    const fx = setup({ body: HARM });
+    const [id] = fx.reply(fx.head, serious('permanent'));
+    const fixed = fx.push({ 'src/a.ts': FIXED, 'test/a.test.ts': "test('keeps every row', () => {});\n" });
+    const r = close(fx, id!, '--fixed', fixed, '--test', 'test/a.test.ts', '--test-name', 'keeps every row', '--failed-at', fixed);
     expect(r.status).toBe(1);
     expect(r.err).toContain('the code is the same as at the fix');
   });
