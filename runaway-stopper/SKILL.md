@@ -75,6 +75,12 @@ starts until it's better, and the owner hears it once, from the hourly thread. T
 limit is used up while workers still run. If nothing landed for that money, the next worker start says so in one line.
 Otherwise the check is silent.
 
+**Two bosses.** Once a day the hourly check counts who gives this Captain orders: messages that say "please" or have a line
+starting with a verb, in English. When two other Captains each sent 20 or more in 24 hours, and more than they got back, the
+owner hears once who they are and is asked to choose one. It stops nothing. The two are noted in `two-bosses.txt` in the
+owner's own Drive, so none of their crews names them again. It misses a boss that sends fewer or isn't a Captain, and may
+take a teammate who asks for many small things for one.
+
 - **It judges waste, never effort.** Review rounds, tokens and a thread's age have no limit here, and none may be added.
 - **It compares with the owner's limit,** never with last week: spending that climbs step by step always looks normal.
 - **It never cuts off running work,** and it can't stop a thread somebody starts without the `/captain` program: Capy has
@@ -94,6 +100,8 @@ To look without starting anything, run `/captain`'s "Start a worker" program wit
 Never stop a thread in the middle of a merge, a release or a write, and never archive one with an open pull request.
 A failed run is a lead: find out whether the product, the test, the premise or the evidence was wrong before anything
 runs again, and never rerun it unchanged.
+
+4. **Two bosses:** ask the owner which one gives the orders. The other sends its wishes to that one, not to the crew.
 
 **Turn the hourly check off:** archive its thread and set `"watch": "off"` in the Captain Drive's `daily-limit.json`. The
 check before a start stays, because it also keeps the daily limit.

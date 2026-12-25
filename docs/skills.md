@@ -1001,6 +1001,8 @@ thread runs once an hour while workers run. The first worker start switches it o
   your word.
 - **You hear it too, once,** in plain words: what is wasted, what the check did, what you can do. Also once a day when
   your limit is used up while workers still run. While all is well it says nothing.
+- **It tells you when a crew has two bosses.** If two other agents both send your crew a lot of orders on one day, you
+  hear once who they are, and that it's better to choose one. It stops nothing and never names the same two again.
 - **It judges waste, never effort.** There is no limit on tokens, a thread's age or review rounds, and running work is
   never cut off. It compares with your daily limit, never with what the crew usually spends.
 
