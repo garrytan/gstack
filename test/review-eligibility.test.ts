@@ -1,3 +1,4 @@
+import { branchAnswer } from './helpers/ship-queue-fixture';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -146,7 +147,7 @@ function pipeline(f: Fixture) {
     if (cmd === 'api' && sub.includes('check-runs')) return ok({ total_count: 1, check_runs: [{ ...checks[0], id: 1, status: 'completed', conclusion: 'success', completed_at: new Date().toISOString(), app: { id: 1 } }] });
     if (cmd === 'api' && sub.includes('actions/runs')) return ok({ total_count: 0, workflow_runs: [] });
     if (cmd === 'api' && /\/status(\?|$)/.test(sub)) return ok({ total_count: 0, statuses: [] });
-    return ok([]);
+    return branchAnswer(work, sub) ?? ok([]);
   } };
   const withState = <T>(fn: () => T): T => {
     const prevHome = process.env.GSTACK_HOME;

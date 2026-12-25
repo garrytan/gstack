@@ -1429,7 +1429,8 @@ file's exact text with Capy's own comment tool, then ask the check.
 `gstack-ship-queue ready`, `verify --pin`, `land` and the merge train ask the second
 and third question again right before they act, beside their own CI check. A release or a
 wave is asked like any other pull request: a wave that carries a deletion needs somebody
-to read the merged result. For a pull request from a fork, the description can ask for a
+to read the merged result. For a pull request from a fork, or by an author who
+can't push any more, the description can ask for a
 second look and can't stand in for one; record the look, or say so yourself in a comment
 with `gstack-land-check record`. The same goes for a pull request that was moved to
 another base after somebody read it.

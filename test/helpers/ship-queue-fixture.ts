@@ -78,6 +78,15 @@ export function gbrainPairRepo(): { repo: FixtureRepo; pair: GbrainPair; gated: 
 /** The line of a gh shim that answers GitHub's compare and branch tip from the bare `origin` (a JavaScript expression), or from the caller's checkout for a commit nobody pushed. */
 export const compareLine = (origin: string): string => `{const m=a[0]==='api'&&/\\/compare\\/([^?]+?)\\.\\.\\.([0-9a-f]+)/.exec(a[1]||'');if(m){const b=decodeURIComponent(m[1]),x=[['--git-dir',${origin},'merge-base',b,m[2]],['merge-base','origin/'+b,m[2]]].map(c=>require('child_process').spawnSync('git',c,{encoding:'utf8',timeout:30000})).find(r=>r.status===0);if(x){console.log(JSON.stringify({merge_base_commit:{sha:x.stdout.trim()}}));process.exit(0)}console.error('HTTP 404: Not Found');process.exit(1)}}{const m=a[0]==='api'&&/\\/git\\/ref\\/heads\\/(.+)$/.exec(a[1]||'');if(m){const x=require('child_process').spawnSync('git',['--git-dir',${origin},'rev-parse','refs/heads/'+m[1]],{encoding:'utf8',timeout:30000});if(x.status===0){console.log(JSON.stringify({object:{sha:x.stdout.trim()}}));process.exit(0)}}}`;
 
+/** The same two answers for a test that hands the queue a function instead of a gh, read from the checkout's `main`; null for any other call. */
+export function branchAnswer(repoRoot: string, url: string): { ok: true; out: string } | null {
+  const at = /\/compare\/[^?]+?\.\.\.([0-9a-f]+)/.exec(url)?.[1], tip = /\/git\/ref\/heads\//.test(url);
+  if (!at && !tip) return null;
+  const read = (...args: string[]) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+  const main = read('rev-parse', '--verify', '--quiet', 'origin/main') || read('rev-parse', 'main');
+  return { ok: true, out: JSON.stringify(at ? { merge_base_commit: { sha: read('merge-base', main, at) } } : { object: { sha: main } }) };
+}
+
 /** A `gh` on PATH answering `gh pr view <n> --json …` and `gh api …/commits/<sha>/check-runs…` from fixed data, so ready runs offline. */
 /**
  * gh for the queue: pr view, and paged check-runs and combined commit status

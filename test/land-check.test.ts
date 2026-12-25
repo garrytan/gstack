@@ -293,6 +293,24 @@ describe('a change that can\'t be undone got its second look', () => {
     expect(r.out).toContain('it deletes stored data (src/purge.ts)');
   });
 
+  test('a file whose name git would quote is seen like any other', () => {
+    const odd = 'db/001_"drop".sql';
+    const fx = setup({ files: { [odd]: 'DROP TABLE messages;\n' } });
+    expect(fx.check(fx.head).yes).toBe(false);
+    fx.reply(fx.head, CLEAN);
+    expect(fx.check(fx.head).yes).toBe(true);
+    expect(fx.check(fx.push({ [odd]: 'DROP TABLE messages, people;\n' })).yes).toBe(false);
+  });
+
+  test('an author who can\'t push any more can\'t vouch for the change in the description', () => {
+    const fx = setup({ body: 'This can be undone by a restore.\n', files: { 'src/purge.ts': DELETE } });
+    expect(fx.check(fx.head).yes).toBe(true);
+    fx.set({ canPush: ['other'] });
+    expect(fx.check(fx.head).out).toContain('its author can\'t push here');
+    fx.set({ body: `${HARM}Second look: Sam Reader at ${fx.head}\n` });
+    expect(fx.check(fx.head).yes).toBe(false);
+  });
+
   test('a release or a wave branch, a fork and a description that names the author get no pass', () => {
     for (const branch of ['release/1.2.3', 'wave/ab12']) {
       const fx = setup({ body: HARM });

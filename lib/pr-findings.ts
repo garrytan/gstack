@@ -120,6 +120,16 @@ export function trustedAccounts(gh: Gh, base: string): string[] {
   return names.map(n => n.trim().toLowerCase());
 }
 
+/** Whether what this account says about a pull request counts: it can push here, or the repository trusts it. gh writes an app as `app/<name>`. */
+export function mayDecide(gh: Gh, who: string, base: string): boolean {
+  const login = who.replace(/^app\/(.+)$/, '$1[bot]');
+  const r = gh(['api', `repos/{owner}/{repo}/collaborators/${encodeURIComponent(login)}/permission`]);
+  let level = '';
+  try { level = r.ok ? String(JSON.parse(r.out).permission ?? '') : ''; } catch {}
+  if (!level && !/\b404\b|not a user/i.test(`${r.err ?? ''} ${r.out}`)) throw new CannotCheck(`cannot read whether ${login} can push here (${(r.err || r.out).trim().slice(0, 160)})`);
+  return level === 'admin' || level === 'write' || level === 'maintain' || trustedAccounts(gh, base).includes(login.toLowerCase());
+}
+
 const NAMES: Record<string, string> = { look: 'second look', found: 'finding', close: 'closing', hold: 'hold', lift: 'lifting of a hold' };
 
 /**
@@ -139,15 +149,8 @@ export function readEntries(gh: Gh, pr: string, base: string, skipped: string[] 
     if (rows.length < 100) break;
   }
   const trusted = new Map<string, boolean>();
-  let named: string[] | undefined;
   const canPush = (login: string): boolean => {
-    if (!trusted.has(login)) {
-      const r = gh(['api', `repos/{owner}/{repo}/collaborators/${encodeURIComponent(login)}/permission`]);
-      let level = '';
-      try { level = r.ok ? String(JSON.parse(r.out).permission ?? '') : ''; } catch {}
-      if (!level && !/\b404\b|not a user/i.test(`${r.err ?? ''} ${r.out}`)) throw new CannotCheck(`cannot read whether ${login}, who wrote an entry of the list on #${pr}, can push here (${(r.err || r.out).trim().slice(0, 160)})`);
-      trusted.set(login, level === 'admin' || level === 'write' || level === 'maintain' || (named ??= trustedAccounts(gh, base)).includes(login.toLowerCase()));
-    }
+    if (!trusted.has(login)) trusted.set(login, mayDecide(gh, login, base));
     return trusted.get(login)!;
   };
   const parse = (body: string): unknown => { try { return body.startsWith(OPEN) ? JSON.parse(body.slice(OPEN.length, body.indexOf(' -->'))) : null; } catch { return null; } };

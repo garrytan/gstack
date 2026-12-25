@@ -11,7 +11,7 @@ import { git, type QueueFailure } from '../crew/lib/ship-queue-gate';
 import { branchRoundsPath, formatRejectedShipHoldsReason, readActiveRejectedShipHolds, readBranchRoundLedger } from './branch-review-rounds';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { holdId } from './owner-hold';
-import { CannotCheck, listFindings, namesSomeone, readEntries, type Close, type Entry, type Listed, type Look } from './pr-findings';
+import { CannotCheck, listFindings, mayDecide, namesSomeone, readEntries, type Close, type Entry, type Listed, type Look } from './pr-findings';
 import { scan } from './redact-engine';
 import { isTypedStop } from './review-stop-policy';
 import { receiptRuns } from './ship-receipt';
@@ -66,7 +66,8 @@ export class Commits {
     const r = git(this.ctx.repoRoot, ['show', `${this.need(sha)}:${file}`]);
     return r.ok ? r.out : null;
   }
-  names = (from: string, to: string): string[] => this.diff(from, to, '--name-only').split('\n').filter(Boolean);
+  /** The files that differ, by their real names: without -z git quotes some. */
+  names = (from: string, to: string, ...rest: string[]): string[] => this.diff(from, to, '-z', '--name-only', ...rest).split('\0').filter(Boolean);
   /** The lines a file adds and removes against the base. */
   own = (sha: string, file: string): string => this.diff(this.base(sha), sha, '-U0', '--', file).split('\n').filter(l => /^[-+]/.test(l)).join('\n');
   /** A file's mode and content at a commit; '' when it isn't there. */
@@ -191,17 +192,17 @@ function covering(c: Commits, looks: readonly Look[], pin: string, seen: Readonl
 
 function secondLook(ctx: QueueContext, c: Commits, pr: string, info: PullRequest, entries: readonly Entry[], pin: string): Answer {
   const said = undoStatement(info.body);
-  // Whoever opens a pull request from a fork can't push here, so their word can ask for a look and never stand in for one.
-  if (info.isCrossRepository) { said.undo = undefined; said.looks = []; }
-  const base = c.base(pin);
-  const deleting = said.harm || said.undo ? [] : c.diff(base, pin, '--name-only', `-G${DELETES_PICKAXE}`).split('\n')
-    .filter(f => f && !harmless(f) && !/\.(?:md|mdx|txt|rst)$/i.test(f) && DELETES.test(c.own(pin, f).split('\n').filter(l => l.startsWith('+')).map(l => l.slice(1)).join('\n')));
+  const deleting = said.harm ? [] : c.names(c.base(pin), pin, `-G${DELETES_PICKAXE}`)
+    .filter(f => !harmless(f) && !/\.(?:md|mdx|txt|rst)$/i.test(f) && DELETES.test(c.own(pin, f).split('\n').filter(l => l.startsWith('+')).map(l => l.slice(1)).join('\n')));
   const looks = entries.filter((e): e is Look => e.k === 'look');
-  const read = looks.length > 0;
-  if (!said.harm && (said.undo || (!deleting.length && !read))) {
+  const asked = !!said.harm || deleting.length > 0 || looks.length > 0;
+  // An author who can't push here can ask for a look with the description, and never stand in for one.
+  const claims = asked && (!!said.undo || said.looks.length > 0), word = !claims || (!info.isCrossRepository && !!info.author?.login && mayDecide(ctx.gh, info.author.login, ctx.base));
+  if (!word) { said.undo = undefined; said.looks = []; }
+  if (!said.harm && (said.undo || !asked)) {
     return { ok: true, lines: [said.undo ? `second look: not needed, can be undone by ${said.undo}` : 'second look: not asked for; the description doesn\'t say whether this can be undone'] };
   }
-  const why = said.harm ? `can't be undone: ${said.harm}` : deleting.length ? `it deletes stored data (${deleting.slice(0, 3).join(', ')}) and the description doesn't say how to undo that` : 'a reader was asked for one';
+  const why = said.harm ? `can't be undone: ${said.harm}` : deleting.length ? `it deletes stored data (${deleting.slice(0, 3).join(', ')}) and ${word ? 'the description doesn\'t say how to undo that' : 'its author can\'t push here, so the description can\'t settle that'}` : 'a reader was asked for one';
   const author = person(info.author?.login);
   const finished = looks.filter(l => l.finished && namesSomeone(l.by) && person(l.by) !== author);
   const named = said.looks.filter(s => person(s.by) !== author);
@@ -297,7 +298,7 @@ export function landCheck(ctx: QueueContext, pr: string, commit: string, o: { te
 
 function testsPassed(ctx: QueueContext, commit: string): Answer {
   const ci = ciAtHead(ctx, commit);
-  const r = ctx.gh(['api', `repos/{owner}/{repo}/git/ref/heads/${ctx.base}`]);
+  const r = ctx.gh(['api', `repos/{owner}/{repo}/git/ref/heads/${ctx.base.split('/').map(encodeURIComponent).join('/')}`]);
   let tip = '';
   try { tip = r.ok ? String(JSON.parse(r.out).object?.sha ?? '') : ''; } catch {}
   if (!/^[0-9a-f]{40,64}$/.test(tip)) throw new CannotCheck(`cannot read where ${ctx.base} is (${(r.err || 'no answer').trim().slice(0, 160)})`);
