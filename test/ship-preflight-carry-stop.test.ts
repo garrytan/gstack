@@ -85,4 +85,23 @@ describe('GST-3277: a refused CI carry stops every preflight unless --run-uncarr
       expect(freeRuns(f)).toBe(0);
     }
   });
+
+  // Value: protects=/gstack-ship goes on while CI runs; fails_when=preflight says only to come back when CI is green, says to review a tree whose CI run
+  //   already failed; why_new=7 of 21 saved reviews waited for CI; seam=fake gh; no_claim=time saved
+  test('while CI runs, the stop says to go on; after a red run it does not', () => {
+    const GO_ON = "NEXT: don't wait for CI: once the project's quick tests pass here, go on to Step 6 while CI runs; landing still needs CI green at the exact commit";
+    const f = fx('[pull_request, workflow_dispatch]', ['pull_request', 'workflow_dispatch']);
+    baseMovedWorld(f);
+    const file = path.join(f.root, 'world.json');
+    const world = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const ci = (status: string, conclusion: string | null) => { Object.assign(world.runs[0], { status, conclusion }); fs.writeFileSync(file, JSON.stringify(world)); return f.run(PREFLIGHT, ['--tests-only', '--base', 'main', '--lane', `free=${FREE}`]); };
+    const red = ci('completed', 'failure');
+    expect([red.status, lineOf(red.stdout, 'STOP')]).toEqual([3, STOP]);
+    expect(red.stdout).not.toContain("don't wait for CI");
+    const running = ci('in_progress', null);
+    expect([running.status, lineOf(running.stdout, 'STOP')]).toEqual([3, STOP]);
+    expect(running.stdout).toContain('run_in_progress');
+    expect(running.stdout.split('\n')).toContain(GO_ON);
+    expect(freeRuns(f)).toBe(0);
+  });
 });

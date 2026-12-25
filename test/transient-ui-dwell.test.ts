@@ -1,7 +1,7 @@
 /**
  * Contract tests for the transient UI readability dwell-time check in
- * /design-taste and /qa across committed outputs, templates, taxonomy, and
- * every supported host render.
+ * /design-taste and the one-line form of it in /qa, across committed outputs,
+ * templates and every supported host render.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -64,44 +64,11 @@ describe('transient UI readability dwell-time contract', () => {
     }
   });
 
-  test('/qa enforces the dwell-time check in its required browser methodology section and taxonomy', () => {
-    const exploratory = readRepo('qa/sections/exploratory.md');
-    expect(exploratory).toContain('Read `sections/qa-patterns.md` in full.');
-
-    for (const file of ['qa/sections/qa-patterns.md.tmpl', 'qa/sections/qa-patterns.md']) {
-      const content = readRepo(file);
-      const sectionStart = content.indexOf('## Transient UI Readability Dwell Time');
-      expect(sectionStart, `${file}: missing dwell-time heading`).toBeGreaterThan(-1);
-      const section = content.slice(sectionStart);
-      assertTransientDwellContract(section, file);
-      expect(section, `${file}: missing measurement instruction`).toMatch(/measure its visible duration/i);
-      expect(section, `${file}: missing UX classification`).toMatch(/\*\*UX\*\* readability defect/);
-    }
-
-    const taxonomy = readRepo('qa/references/issue-taxonomy.md');
-    const uxStart = taxonomy.indexOf('### 3. UX');
-    const contentStart = taxonomy.indexOf('### 4. Content');
-    expect(uxStart).toBeGreaterThan(-1);
-    expect(contentStart).toBeGreaterThan(uxStart);
-    const uxSection = taxonomy.slice(uxStart, contentStart);
-    expect(uxSection).toContain('max(4s, wordCount * 400ms + 2s)');
-    expect(uxSection).toMatch(/full audio duration/i);
-    expect(uxSection).toMatch(/breathing beat/i);
-    expect(uxSection).toMatch(/explicit manual user advance/i);
-
-    const checklist = taxonomy.slice(taxonomy.indexOf('## Per-Page Exploration Checklist'));
-    expect(checklist).toMatch(/transient text dwell times/i);
-  });
-
-  test('every host render preserves the dwell-time contract for /design-taste and /qa', () => {
+  test('every host render preserves the dwell-time contract for /design-taste', () => {
     for (const host of ALL_HOST_CONFIGS) {
       const tasteRendered = renderTemplate('design-taste/SKILL.md.tmpl', host.name, 'design-taste');
       expect(tasteRendered, `${host.name}/design-taste unresolved token`).not.toContain('{{');
       assertTransientDwellContract(tasteRendered, `${host.name}/design-taste`);
-
-      const qaPatternsRendered = renderTemplate('qa/sections/qa-patterns.md.tmpl', host.name, 'qa');
-      expect(qaPatternsRendered, `${host.name}/qa-patterns unresolved token`).not.toContain('{{');
-      assertTransientDwellContract(qaPatternsRendered, `${host.name}/qa-patterns`);
     }
   });
 

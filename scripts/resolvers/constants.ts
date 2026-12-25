@@ -4,7 +4,7 @@ import { DESIGN_SLOP_CATALOG } from '../../lib/design-catalog';
 import { newestModel } from '../../lib/model-families';
 
 /**
- * gstack's AI slop anti-patterns — shared between DESIGN_METHODOLOGY and DESIGN_HARD_RULES.
+ * gstack's AI slop anti-patterns — rendered into DESIGN_HARD_RULES.
  *
  * Derived from the typed catalog in lib/design-catalog.ts: the 11 entries flagged
  * `legacyBlacklist`, prose verbatim, in catalog order. Overused fonts live there
@@ -112,7 +112,7 @@ _CODEX_SANDBOX_MODE=$(echo "$_CODEX_OUT" | sed -n 's/^CODEX_SANDBOX: //p')`;
 /**
  * Shared Codex error handling block for resolver output.
  * Used by ADVERSARIAL_STEP, CODEX_PLAN_REVIEW, CODEX_SECOND_OPINION,
- * DESIGN_OUTSIDE_VOICES, DESIGN_REVIEW_LITE, DESIGN_SKETCH.
+ * DESIGN_OUTSIDE_VOICES, DESIGN_SKETCH.
  */
 export function codexErrorHandling(feature: string): string {
   return `**Error handling:** All errors are non-blocking — the ${feature} is informational.

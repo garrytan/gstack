@@ -66,7 +66,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 interface Journey {
   heads?: Reply[]; required: Reply | Reply[]; all: Reply | Reply[]; api?: Reply;
-  mode: 'direct'; noCiApprovedHead?: string; override?: string;
+  mode: 'direct'; noCiApprovedHead?: string; override?: string; landCheck?: 'no';
 }
 function runJourney(j: Journey) {
   const replies: Record<string, Reply | Reply[] | undefined> = { head: j.heads ?? [head(HEAD)], required: j.required, all: j.all, api: j.api ?? { err: 'HTTP 404', code: 1 } };
@@ -79,7 +79,8 @@ function runJourney(j: Journey) {
       writeFileSync(`${stem}.code`, String(r.code ?? 0));
     });
   }
-  const block = mergeBlocks()[j.mode].replaceAll('~/.claude/skills/gstack/bin/gstack-ci-gate', GATE_BIN);
+  const block = mergeBlocks()[j.mode].replaceAll('~/.claude/skills/gstack/bin/gstack-ci-gate', GATE_BIN)
+    .replaceAll('~/.claude/skills/gstack/bin/gstack-land-check', j.landCheck === 'no' ? 'false' : 'true');
   const script = `${j.override ? `CI_OVERRIDE=(${j.override})\n` : ''}${block}`;
   const result = spawnSync('bash', ['-c', script], {
     encoding: 'utf8', timeout: 30_000,
@@ -137,6 +138,12 @@ describe('positive controls: the same blocks do merge when the gate passes', () 
       expect(result.merges[0]).toContain(`--match-head-commit ${HEAD}`);
       expect(result.merges[0]).not.toContain('--auto');
       expect(result.merges[0]).not.toContain('--delete-branch');
+    });
+
+    test(`${mode}: a hold or a serious finding posted since the readiness gate → zero merges`, () => {
+      const result = runJourney({ mode, required: checks(['ci', 'pass']), all: checks(['ci', 'pass']), landCheck: 'no' });
+      expect(result.merges).toEqual([]);
+      expect(result.status).not.toBe(0);
     });
 
     test(`${mode}: explicit per-head override of named non-required checks → one merge`, () => {

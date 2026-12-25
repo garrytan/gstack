@@ -683,6 +683,14 @@ export function stepBudget(cwd: string, base: string | undefined, flagValue: str
   return { seconds: 3600, source: 'the default; set --step-timeout or step_timeout_s' };
 }
 
+const PUSH_MINIMUM_S = 600;
+
+/** The step budget for `git push` itself. A repo sizes step_timeout_s for its pregate, so a short one never cuts a push below 600 s; --step-timeout is exact. */
+export function pushBudget(cwd: string, base: string | undefined, flagValue: string | undefined): StepBudget {
+  const step = stepBudget(cwd, base, flagValue);
+  return flagValue || step.seconds >= PUSH_MINIMUM_S ? step : { seconds: PUSH_MINIMUM_S, source: `the least a push gets; ${step.source} is ${step.seconds} s` };
+}
+
 /** Forward --timeout or a larger explicit --step-timeout to gstack-pregate so runners are not cut off by a shorter base or user-policy timeout. */
 export function pregateStepTimeoutArgs(cwd: string, base: string | undefined, step: StepBudget, explicitStepTimeout: string | undefined, explicitTimeout?: string): string[] {
   if (explicitTimeout) return ['--timeout', explicitTimeout];

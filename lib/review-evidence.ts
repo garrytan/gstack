@@ -1,754 +1,100 @@
-import { createHash } from 'node:crypto';
-import { spawnSync } from './spawn-sync';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { resultLine, type ResultCodeName } from './result-codes';
-import { recordFinishProof } from './review-finish-proof';
-import { validateShipRow } from './review-eligibility';
-import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
-import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import {
-  canonicalOrResolved, classifyFindingState, deriveReviewStatus, findingBlocks, hasGateTag, hydrateRowFindings,
-  isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isOpenByAction, isOpenFinding,
-  isPathContainedIn, isReopenedFinding, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, stampDerivedGateFindings, stampGateFindings,
-  validateAuthoritativeFindingsPath, visibleNonBlockingNotes, type FindingsPathValidationResult,
-} from './review-finding-state';
+/**
+ * The review log's rows (bin/gstack-review-log, bin/gstack-review-read): a review takes a token when it starts, and its row says which
+ * content it read and whether that content is still what's checked out. The log informs the plan dashboard and `/review`'s Stop hook;
+ * whether a pull request may merge is bin/gstack-land-check's question.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { resolveStateRoot } from './state-root';
+import { recordFinishProof } from './review-finish-proof';
 import { thisRunOwner } from './ship-run-record';
 
-export {
-  isVerifiedOutsideDeferred, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, prOutsideDiffChecker,
-  stampGateFindings, validateAuthoritativeFindingsPath, visibleNonBlockingNotes, type FindingsPathValidationResult,
-};
+const EDGE_CASE = ['edge-case-audit', 'adversarial-review'];
+const DIFF_REVIEWS = new Set(['review', ...EDGE_CASE, 'codex-review', 'design-review-lite']);
+const sameSkill = (a: unknown, b: string): boolean => a === b || (EDGE_CASE.includes(String(a)) && EDGE_CASE.includes(b));
+/** What only the log writes, never the caller. */
+const STAMPED = ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'logged_branch_id'];
+const TOKEN = /^[0-9a-f-]{36}$/;
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+const startFile = (dir: string, token: string): string => join(dir, '.review-starts', `${token}.json`);
 
-const REVIEW_TOKEN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Durable per-run findings directory under GSTACK_STATE_ROOT for a review start token. */
-export function reviewFindingsDirForToken(stateRoot: string, token: string): string {
-  const trimmed = token.trim();
-  const base = stateRoot ? path.join(stateRoot, 'review-runs') : '<GSTACK_STATE_ROOT>/review-runs';
-  return REVIEW_TOKEN_UUID_RE.test(trimmed) ? path.join(base, trimmed) : base;
-}
-
-const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
-const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
-const isEdgeCaseAuditSkill = (skill: unknown): boolean => typeof skill === 'string' && EDGE_CASE_AUDIT_SKILLS.has(skill);
-const sameReviewSkill = (a: unknown, b: unknown): boolean => (typeof a === 'string' && a === b) || (isEdgeCaseAuditSkill(a) && isEdgeCaseAuditSkill(b));
-const SHARED_LIBS_COVERAGE_VERSION = 1;
-const HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-
-function record(value: unknown): value is Record<string, any> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function relativeSourcePath(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 &&
-    !/^[A-Za-z]:|[\\\x00-\x1f\x7f]/.test(value) &&
-    value.split('/').every(part => part !== '' && part !== '.' && part !== '..' && part !== '.git');
-}
-
-function sha256(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-/** Structural identity only; the reviewer must establish authored-source provenance. */
-export function sharedLibsFingerprint(input: unknown): string | undefined {
-  if (!record(input) || !Array.isArray(input.evidence_paths) || input.evidence_paths.length === 0 ||
-      !Array.from(input.evidence_paths).every(relativeSourcePath) || !record(input.helper_target)) return;
-  const target = input.helper_target;
-  if (!relativeSourcePath(target.path) || typeof target.symbol !== 'string' ||
-      target.symbol.trim().length === 0 || /[\x00-\x1f\x7f]/.test(target.symbol)) return;
-  // Default Array.sort compares UTF-16 code units; localeCompare would change the identity by locale.
-  const paths = [...new Set(input.evidence_paths)].sort();
-  return `shared-libs:${sha256(JSON.stringify(['shared-libs', 1, paths, target.path, target.symbol]))}`;
-}
-
-/**
- * Both prior snapshot_covered_paths and current covered_paths must be verified
- * ordinary source files whose raw bytes equal their blobs in the bound snapshot.
- * Exclude symlinks, submodules, ignored/outside files, index flags/sparse paths,
- * and Git filter/encoding transformations. This pure check does not inspect a repo.
- */
-export function canReuseSharedLibsAdvisory(
-  priorFinding: unknown, currentFinding: unknown, priorReview: unknown, currentSnapshot: unknown,
-): boolean {
-  if (!record(priorFinding) || !record(currentFinding) || !record(priorReview) || !record(currentSnapshot) ||
-      priorFinding.advisory !== true || currentFinding.advisory !== true ||
-      priorFinding.severity !== 'INFORMATIONAL' || currentFinding.severity !== 'INFORMATIONAL' ||
-      priorFinding.action !== 'skipped') return false;
-  const identity = sharedLibsFingerprint(currentFinding);
-  if (!identity || sharedLibsFingerprint(priorFinding) !== identity || priorFinding.fingerprint !== identity ||
-      (currentFinding.fingerprint !== undefined && currentFinding.fingerprint !== identity)) return false;
-
-  const binding = priorReview.review_binding;
-  if (priorReview.skill !== 'review' || priorReview.completed !== true || priorReview.converged !== true ||
-      !record(binding) || binding.state !== 'verified' || typeof currentSnapshot.wtree !== 'string' ||
-      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(currentSnapshot.wtree) ||
-      priorReview.wtree !== currentSnapshot.wtree || binding.start_wtree !== currentSnapshot.wtree ||
-      binding.end_wtree !== currentSnapshot.wtree || typeof currentSnapshot.branch_id !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(currentSnapshot.branch_id) || binding.branch_id !== currentSnapshot.branch_id ||
-      !Array.isArray(priorFinding.snapshot_covered_paths) ||
-      !Array.from(priorFinding.snapshot_covered_paths).every(relativeSourcePath) ||
-      !Array.isArray(currentSnapshot.covered_paths) || !Array.from(currentSnapshot.covered_paths).every(relativeSourcePath)) return false;
-  const priorCovered = new Set(priorFinding.snapshot_covered_paths);
-  const covered = new Set(currentSnapshot.covered_paths);
-  return currentFinding.evidence_paths.every((path: string) => priorCovered.has(path) && covered.has(path));
-}
-
-export function sharedLibsSnapshotCoverage(repo: string, wtree: string, paths: unknown, env = process.env): string[] {
-  if (!repo || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(wtree) || !Array.isArray(paths) ||
-      !Array.from(paths).every(relativeSourcePath)) return [];
-  const git = (...args: string[]) => {
-    const result = spawnSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false',
-      '-c', 'core.untrackedCache=false', ...args], {
-      cwd: repo, env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1' },
-      timeout: 10_000, maxBuffer: 64 * 1024 * 1024,
-    });
-    if (result.status !== 0 || result.error) throw new Error('Git snapshot inspection failed');
-    return result.stdout;
-  };
-  try {
-    const config = new Map(git('config', '--list', '-z').toString().split('\0').filter(Boolean).map(item => {
-      const split = item.indexOf('\n');
-      return split < 0 ? [item.toLowerCase(), 'true'] as const
-        : [item.slice(0, split).toLowerCase(), item.slice(split + 1)] as const;
-    }));
-    if (config.has('core.autocrlf') && config.get('core.autocrlf')?.toLowerCase() !== 'false') return [];
-    if ([...config.keys()].some(key => key === 'extensions.partialclone' || /^remote\..*\.promisor$/.test(key))) return [];
-    if (git('cat-file', '-t', wtree).toString().trim() !== 'tree') return [];
-  } catch { return []; }
-
-  return [...new Set(paths as string[])].filter(path => {
-    let fd: number | undefined;
-    try {
-      let absolute = repo;
-      for (const component of path.split('/')) {
-        absolute = join(absolute, component);
-        const stat = lstatSync(absolute);
-        if (stat.isSymbolicLink() || (!stat.isDirectory() && absolute !== join(repo, path))) return false;
-      }
-      const before = lstatSync(absolute);
-      if (!before.isFile()) return false;
-      const ignored = spawnSync('git', ['-c', 'core.fsmonitor=false', 'check-ignore', '--no-index', '-q', '--', path], {
-        cwd: repo, env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '0' }, timeout: 10_000,
-      });
-      if (ignored.status !== 1 || ignored.error) return false;
-      const tracked = git('ls-files', '-v', '-z', '--', path).toString();
-      if (tracked ? tracked !== `H ${path}\0`
-        : git('ls-files', '--others', '--exclude-standard', '-z', '--', path).toString() !== `${path}\0`) return false;
-      if (tracked) {
-        const stage = git('ls-files', '--stage', '--sparse', '-z', '--', path).toString();
-        if (!/^(?:100644|100755) [0-9a-f]+ 0\t/.test(stage) || stage.split('\0').filter(Boolean).length !== 1) return false;
-      }
-      const names = ['filter', 'working-tree-encoding', 'ident', 'text', 'eol', 'crlf'];
-      const attrs = git('check-attr', '-z', ...names, '--', path).toString().split('\0');
-      if (attrs.length !== names.length * 3 + 1) return false;
-      for (let i = 0; i < names.length; i++) {
-        if (attrs[i * 3] !== path || attrs[i * 3 + 1] !== names[i] ||
-            !['unspecified', 'unset'].includes(attrs[i * 3 + 2])) return false;
-      }
-      const entry = git('ls-tree', '-z', wtree, '--', path).toString();
-      const match = /^(100644|100755) blob ([0-9a-f]+)\t([^\0]+)\0$/.exec(entry);
-      if (!match || match[3] !== path) return false;
-      if (process.platform !== 'win32' && (Boolean(before.mode & 0o111) !== (match[1] === '100755'))) return false;
-      fd = openSync(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      const bytes = readFileSync(fd);
-      const after = fstatSync(fd);
-      if ((['dev', 'ino', 'mode', 'size', 'mtimeMs', 'ctimeMs'] as const).some(key => before[key] !== after[key])) return false;
-      return bytes.equals(git('cat-file', 'blob', match[2]));
-    } catch { return false; }
-    finally { if (fd !== undefined) closeSync(fd); }
-  });
-}
-
-export function checkSharedLibsReuse(finding: unknown, token: string, env = process.env): Record<string, any> {
-  const fingerprint = sharedLibsFingerprint(finding);
-  const result: Record<string, any> = { reusable: false, fingerprint };
-  if (!fingerprint || !record(finding) || !/^[0-9a-f-]{36}$/.test(token) ||
-      !env.GSTACK_REVIEW_REPO || !env.GSTACK_REVIEW_BRANCH || !env.GSTACK_STAMP_WTREE ||
-      !env.GSTACK_REVIEW_DIR || !env.GSTACK_REVIEW_LOG) return result;
-  try {
-    const start = JSON.parse(readFileSync(join(env.GSTACK_REVIEW_DIR, '.review-starts', `${token}.json`), 'utf8'));
-    result.review_start = start;
-    if (!isAuthoritativeForChannel(start, env) || start.skill !== 'review' || start.repo !== env.GSTACK_REVIEW_REPO ||
-        start.branch !== env.GSTACK_REVIEW_BRANCH || start.wtree !== env.GSTACK_STAMP_WTREE) return result;
-    const snapshot = {
-      wtree: start.wtree, branch_id: sha256(start.branch),
-      covered_paths: sharedLibsSnapshotCoverage(start.repo, start.wtree, finding.evidence_paths, env),
-    };
-    result.snapshot = snapshot;
-    const rows = readFileSync(env.GSTACK_REVIEW_LOG, 'utf8').split('\n').filter(Boolean);
-    for (const row of rows.reverse()) {
-      let prior;
-      try { prior = JSON.parse(row); } catch { continue; }
-      if (!record(prior) || !isAuthoritativeForChannel(prior, env) || prior.shared_libs_coverage_version !== SHARED_LIBS_COVERAGE_VERSION ||
-          !Array.isArray(prior.findings)) continue;
-      if (prior.findings.some(value => canReuseSharedLibsAdvisory(value, finding, prior, snapshot))) {
-        result.reusable = true;
-        return result;
-      }
-    }
-  } catch { return result; }
-  return result;
-}
-
-/**
- * #3339: a fix-range repeat reviews only what changed since the latest pass of
- * the same skill, and only when that pass completed and made fixes on this
- * branch, no Step 11 review followed it, and the content it started from is
- * exactly its commit's tree. That commit, held in the review log rather than
- * the working tree, is the base; it must still be an ancestor of HEAD, so
- * `git diff <base>` holds every fix. Anything else needs a full pass.
- */
-function fixRangeBase(skill: string, env: NodeJS.ProcessEnv): string {
-  const refuse = (reason: string): never => {
-    throw new Error(`gstack-review-log: fix-range refused: ${reason}; run a full pass (gstack-review-log --start ${skill})`);
-  };
-  let rows: Record<string, any>[] = [];
-  try {
-    rows = readFileSync(env.GSTACK_REVIEW_LOG!, 'utf8').split('\n').filter(Boolean).flatMap(line => {
-      try { const row = JSON.parse(line); return record(row) && isAuthoritativeForChannel(row, env) ? [row] : []; } catch { return []; }
-    });
-  } catch {}
-  const at = rows.findLastIndex(row => sameReviewSkill(row.skill, skill));
-  if (at < 0) refuse('no earlier pass on this branch');
-  if (rows.slice(at + 1).some(row => isEdgeCaseAuditSkill(row.skill) || row.skill === 'codex-review')) refuse('a Step 11 review followed the latest pass');
-  const prior = rows[at]!, binding = prior.review_binding;
-  if (prior.completed !== true) refuse('the latest pass did not complete');
-  if (prior.converged !== false) refuse('the latest pass made no fixes');
-  if (!record(binding) || (binding.state !== 'changed' && binding.state !== 'incomplete') || typeof binding.start_wtree !== 'string') refuse('the latest pass has no captured start');
-  if (binding.branch_id !== sha256(env.GSTACK_REVIEW_BRANCH ?? '')) refuse('the latest pass is from another branch');
-  const base = prior.commit_full;
-  const git = (...args: string[]) => spawnSync('git', args, { cwd: env.GSTACK_REVIEW_REPO, encoding: 'utf8', timeout: 10_000 });
-  if (typeof base !== 'string' || !HASH.test(base) || git('cat-file', '-e', `${base}^{commit}`).status !== 0) refuse('the latest pass has no resolvable commit');
-  if (git('rev-parse', `${base}^{tree}`).stdout.trim() !== binding.start_wtree) refuse('the latest pass started from uncommitted content, so no commit marks what it read');
-  if (git('merge-base', '--is-ancestor', base, 'HEAD').status !== 0) refuse(`${base} is not an ancestor of HEAD`);
-  return base;
-}
-
-export function captureReviewStart(skill: string, env = process.env, fixRange = false): string {
+export function captureReviewStart(skill: string, env = process.env): string {
   if (!DIFF_REVIEWS.has(skill) || !env.GSTACK_STAMP_WTREE || !env.GSTACK_REVIEW_REPO) {
     throw new Error('cannot capture a diff review without a working-tree fingerprint');
   }
-  const fixBase = fixRange ? fixRangeBase(skill, env) : undefined;
-  const dir = join(env.GSTACK_REVIEW_DIR!, '.review-starts');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const token = crypto.randomUUID();
-  const rawHead = typeof env.GSTACK_STAMP_COMMIT_FULL === 'string' ? env.GSTACK_STAMP_COMMIT_FULL.trim().toLowerCase() : '';
-  const rawTree = typeof env.GSTACK_STAMP_TREE === 'string' ? env.GSTACK_STAMP_TREE.trim().toLowerCase() : '';
-  writeFileSync(join(dir, `${token}.json`), JSON.stringify({
-    skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH,
-    ...(HASH.test(rawHead) ? { head: rawHead } : {}),
-    ...(HASH.test(rawTree) ? { tree: rawTree } : {}),
-    wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(), ...(o => (o ? { owner: o } : {}))(thisRunOwner()),
-    ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : {}),
-    ...stampToolProvenance(env),
+  mkdirSync(join(env.GSTACK_REVIEW_DIR!, '.review-starts'), { recursive: true, mode: 0o700 });
+  const token = randomUUID(), owner = thisRunOwner();
+  writeFileSync(startFile(env.GSTACK_REVIEW_DIR!, token), JSON.stringify({
+    skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH, wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(),
+    ...(owner ? { owner } : {}), ...stampToolProvenance(env),
   }), { mode: 0o600, flag: 'wx' });
-  const explicitStateRoot = env.GSTACK_REVIEW_STATE_ROOT?.trim();
-  const provisionRoot = explicitStateRoot || (resolveStateRoot(env) !== resolveStateRoot({}) ? resolveStateRoot(env) : '');
-  const reviewDir = env.GSTACK_REVIEW_DIR?.trim() ?? '';
-  const reviewDirInsideProvisionRoot = Boolean(
-    provisionRoot && reviewDir && (
-      isPathContainedIn(provisionRoot, reviewDir) ||
-      isPathContainedIn(canonicalOrResolved(provisionRoot), canonicalOrResolved(reviewDir))
-    ),
-  );
-  if (reviewDirInsideProvisionRoot) {
-    const runsParent = path.join(provisionRoot, 'review-runs');
-    let safeRunsParent = true;
-    try { safeRunsParent = !lstatSync(runsParent).isSymbolicLink(); } catch { /* ENOENT is expected on first run */ }
-    if (safeRunsParent) {
-      try { mkdirSync(reviewFindingsDirForToken(provisionRoot, token), { recursive: true, mode: 0o700 }); } catch { /* best-effort if read-only */ }
-    }
-  }
-  return fixBase ? `${token}\nFIX_BASE=${fixBase}` : token;
+  return token;
 }
 
-
-
-/** A rejected row: `code` is the result code the wrapper prints; nothing was written. */
-export class ReviewLogError extends Error {
-  constructor(public code: ResultCodeName, message: string) { super(message); }
-}
-
-const DERIVED_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps'] as const;
-
-/**
- * Every finding carrying `ledger_id` must use a pass-qualified `<pass dir>/<merged id>`
- * identity (e.g. `p1/specialist-batched#1`, `p2/outside-voice#1`, `fc/fix-check#1`).
- * Bare ids restart per pass directory and collide across passes.
- */
-export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unknown; pass?: unknown }): void {
-  if (!Array.isArray(findings)) return;
-  const invalid: string[] = [];
-  let bare: string | undefined;
-  for (const f of findings) {
-    if (!record(f) || f.ledger_id === undefined || f.ledger_id === null) continue;
-    if (typeof f.ledger_id !== 'string') {
-      invalid.push(JSON.stringify(f.ledger_id));
-      continue;
-    }
-    if (!parsePassQualifiedLedgerId(f.ledger_id)) {
-      invalid.push(f.ledger_id === '' ? '""' : f.ledger_id);
-      if (isWellFormedBareLedgerId(f.ledger_id)) bare ??= f.ledger_id;
-    }
-  }
-  if (!invalid.length) return;
-  const rawPass = typeof rec?.pass === 'number' ? rec.pass : typeof rec?.pass === 'string' && /^\d+$/.test(rec.pass) ? Number(rec.pass) : NaN;
-  const examplePrefix = rec?.skill === 'review-fix-check'
-    ? 'fc'
-    : Number.isInteger(rawPass) && rawPass > 0
-      ? `p${rawPass}`
-      : 'p1';
-  const sample = `${examplePrefix}/${bare ?? 'outside-voice#1'}`;
-  const shown = invalid.slice(0, 5).join(', ') + (invalid.length > 5 ? ` (+${invalid.length - 5} more)` : '');
-  throw new Error(
-    `review-log: finding ledger_id must be pass-qualified (<pass dir>/<merged id>, e.g. "${sample}"), got ${shown}; prefix each ledger_id with its pass directory (p1/, p2/, p3/, fc/, etc.) so later passes cannot collide, and leave ledger_id off a finding no dispatched reader raised`,
-  );
-}
-
-/**
- * B7: derive status/unresolved/issues_found/critical_gaps from a findings file
- * (lib/headless-artifacts.ts `findings` rows or review findings with
- * severity + disposition/action). A claimed value that disagrees rejects the
- * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
- */
-function parseFindingsJsonlBuffer(
-  buf: Buffer,
-  fileLabel: string,
-): { rows: Record<string, any>[]; error?: { path: string; message: string } } {
-  const rows: Record<string, any>[] = [];
-  const lines = buf.toString('utf8').split('\n');
-  if (lines[lines.length - 1] === '') lines.pop();
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.trim() === '') return { rows: [], error: { path: `${fileLabel}:${i + 1}`, message: 'blank line inside a JSONL file' } };
-    try {
-      const parsed = JSON.parse(line);
-      if (!record(parsed)) throw new Error('not an object');
-      rows.push(parsed);
-    } catch (e: any) {
-      return {
-        rows: [],
-        error: { path: `${fileLabel}:${i + 1}`, message: i === lines.length - 1 ? `malformed tail: ${e.message}` : e.message },
-      };
-    }
-  }
-  return { rows };
-}
-
-function deriveWithRows(
-  rec: Record<string, any>,
-  findingsPath: string,
-  sessionKind?: string,
-  opts?: { stateRoot?: string; cwd?: string; resolveBase?: string; token?: string },
-): { rec: Record<string, any>; rows: Record<string, any>[] } {
-  if (rec.findings !== undefined && rec.findings !== null && (!Array.isArray(rec.findings) || rec.findings.length > 0)) {
-    throw new ReviewLogError('REVIEW_HYBRID_FINDINGS_REFUSED', resultLine('review-log', 'REVIEW_HYBRID_FINDINGS_REFUSED', 'cannot combine --findings <file> with inline findings'));
-  }
-  const stateRoot = opts?.stateRoot ?? resolveStateRoot(process.env);
-  const cwd = opts?.cwd ?? process.cwd();
-  const rawFp = findingsPath.trim();
-  const resolvedInput = rawFp ? path.resolve(opts?.resolveBase || cwd, rawFp) : '';
-  const checked = validateAuthoritativeFindingsPath(resolvedInput, stateRoot, cwd);
-  if (!checked.ok) {
-    if (checked.reason === 'findings_file_unreadable') {
-      throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: file is missing or unreadable`));
-    }
-    const hasTokenDir = Boolean(opts?.token && REVIEW_TOKEN_UUID_RE.test(opts.token.trim()) && stateRoot);
-    const suggestedDir = hasTokenDir
-      ? reviewFindingsDirForToken(stateRoot, opts!.token!)
-      : (stateRoot ? path.join(stateRoot, 'review-runs') : '<GSTACK_STATE_ROOT>/review-runs');
-    const dirNote = hasTokenDir
-      ? (existsSync(suggestedDir) ? `the provisioned directory ${suggestedDir}` : suggestedDir)
-      : `${suggestedDir}/<run>/`;
-    const shipDirHint = rec.via === 'ship'
-      ? ` (for /ship runs, keep the entire --run directory under ${stateRoot || '<GSTACK_STATE_ROOT>'}, e.g. ${stateRoot ? path.join(stateRoot, 'ship-runs', '<run>') : '<GSTACK_STATE_ROOT>/ship-runs/<run>'}, so --findings stays inside both --run and allowed roots)`
-      : '';
-    throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine(
-      'review-log',
-      'ARTIFACT_PATH_ESCAPE',
-      `${findingsPath} (${checked.reason}): findings_file must be a regular, non-symlink file <= ${MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES} bytes inside GSTACK_STATE_ROOT (${stateRoot || '<unset>'}), the repo checkout (${cwd}), or tmpdir (${os.tmpdir()}); place per-run findings under ${dirNote}${shipDirHint} and retry --finish with the same token`,
-    ));
-  }
-  let rawBuf: Buffer;
-  let fd: number | undefined;
-  try {
-    fd = openSync(checked.realPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.size > MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES) {
-      throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine(
-        'review-log',
-        'ARTIFACT_PATH_ESCAPE',
-        `${findingsPath} (findings_file_symlink_or_oversize): findings_file must be a regular, non-symlink file <= ${MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES} bytes`,
-      ));
-    }
-    rawBuf = readFileSync(fd);
-  } catch (e: any) {
-    if (e instanceof ReviewLogError) throw e;
-    throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`));
-  } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
-  }
-  const parsed = parseFindingsJsonlBuffer(rawBuf, checked.realPath);
-  if (parsed.error) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${parsed.error.path}: ${parsed.error.message}`));
-  validateFindingLedgerIds(parsed.rows, rec);
-  stampDerivedGateFindings(parsed.rows, sessionKind);
-  const derived = deriveReviewStatus(parsed.rows);
-  const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
-    .map(key => `claimed ${key} ${JSON.stringify(rec[key])}, findings file has ${JSON.stringify(derived[key])}`);
-  if (mismatches.length) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
-  }
-  const findingsSha = createHash('sha256').update(rawBuf).digest('hex');
-  const { findings: _emptyFindings, ...baseRec } = rec;
-  return {
-    rec: { ...baseRec, ...derived, status_source: 'derived', findings_file: checked.filePath, findings_sha256: findingsSha },
-    rows: parsed.rows,
-  };
-}
-
-export function deriveFromFindings(
-  rec: Record<string, any>,
-  findingsPath: string,
-  sessionKind?: string,
-  opts?: { stateRoot?: string; cwd?: string; resolveBase?: string; token?: string },
-): Record<string, any> {
-  return deriveWithRows(rec, findingsPath, sessionKind, opts).rec;
-}
-
-/** True when `token` names an existing .review-starts file belonging to the opposite channel (lab vs stable). */
+/** True when `token` names an existing start that belongs to the opposite channel (lab or stable). */
 export function isCrossChannelReviewToken(token: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
-  const startsDir = env.GSTACK_REVIEW_STARTS_DIR || (env.GSTACK_REVIEW_DIR ? join(env.GSTACK_REVIEW_DIR, '.review-starts') : '');
-  if (!token || !startsDir) return false;
-  if (!/^[0-9a-f-]{36}$/.test(token)) return false;
+  if (!token || !TOKEN.test(token) || !env.GSTACK_REVIEW_DIR) return false;
+  try { return isLabOriginatedRecord(JSON.parse(readFileSync(startFile(env.GSTACK_REVIEW_DIR, token), 'utf8'))) !== isLabSession(env); } catch { return false; }
+}
+
+/** The start `token` names, used up; undefined when it is gone or was another skill's, repository's or branch's. */
+function takeStart(skill: string, token: string, env: NodeJS.ProcessEnv): Record<string, any> | undefined {
+  if (!TOKEN.test(token)) return undefined;
+  if (isCrossChannelReviewToken(token, env)) throw new Error(`gstack-review-log: refusing cross-channel review start token ${token}`);
+  const file = startFile(env.GSTACK_REVIEW_DIR!, token);
   try {
-    const parsed = JSON.parse(readFileSync(join(startsDir, `${token}.json`), 'utf8'));
-    return isLabOriginatedRecord(parsed) !== isLabSession(env);
-  } catch {
-    return false;
+    const saved = readFileSync(file, 'utf8');
+    unlinkSync(file);
+    const start = JSON.parse(saved);
+    return sameSkill(start.skill, skill) && start.repo === env.GSTACK_REVIEW_REPO && start.branch === env.GSTACK_REVIEW_BRANCH && start.wtree ? start : undefined;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`gstack-review-log: cannot consume review start: ${(e as Error).message}`);
+    return undefined;
   }
 }
 
-export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
-  if (rec.skill === 'review-start-abort' || rec.via === 'abort-start') {
-    throw new Error('review-log: review-start-abort rows are written only by gstack-review-log --abort-start');
-  }
-  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only', 'logged_branch_id', 'merge_base', 'base_sha']) delete rec[key];
-  if (rec.skill === 'review') for (const key of ['outside_voice', 'outside_status', 'outside_provider']) delete rec[key];
-  if (typeof rec.range_base === 'string' && rec.range_base.trim() && !/^[0-9a-f]{7,64}$/i.test(rec.range_base.trim())) {
-    throw new Error('REVIEW_RANGE_BASE_INVALID: range_base must be a hex commit SHA');
-  }
-  // The findings file and ledger_id formats are validated BEFORE the start token
-  // is consumed below: a rejected row must leave the token for the retry.
-  const findingsOpts = {
-    stateRoot: env.GSTACK_REVIEW_STATE_ROOT?.trim() || resolveStateRoot(env),
-    cwd: env.GSTACK_REVIEW_REPO?.trim() || process.cwd(),
-    resolveBase: process.cwd(),
-    token,
-  };
-  const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND, findingsOpts) : undefined;
-  rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
-  validateFindingLedgerIds(rec.findings, rec);
-  validateShipRow(rec, derived?.rows);
-  if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {
-    throw new ReviewLogError('REVIEW_FINISH_TOKEN_MISSING', resultLine(
-      'review-log',
-      'REVIEW_FINISH_TOKEN_MISSING',
-      '/ship review rows with completed:true require --finish <REVIEW_START token> so convergence and Step 11.5 can verify the reviewed tree',
-    ));
-  }
-  if (typeof rec.timestamp !== 'string' || !rec.timestamp.trim()) {
-    rec.timestamp = new Date().toISOString();
-  }
+/** The row as it is logged: the caller's fields plus what the log knows about the checkout. */
+export function bindReview(given: Record<string, any>, token: string, env = process.env): Record<string, any> {
+  const rec = { ...given };
+  for (const key of [...STAMPED, ...PROVENANCE_SPOOF_KEYS]) delete rec[key];
+  if (typeof rec.timestamp !== 'string' || !rec.timestamp.trim()) rec.timestamp = new Date().toISOString();
   if (env.GSTACK_STAMP_COMMIT_FULL) {
     rec.commit_full = env.GSTACK_STAMP_COMMIT_FULL;
-    if (typeof rec.commit !== 'string' || !rec.commit.trim()) {
-      rec.commit = env.GSTACK_STAMP_COMMIT_SHORT || env.GSTACK_STAMP_COMMIT_FULL.slice(0, 7);
-    }
+    if (typeof rec.commit !== 'string' || !rec.commit.trim()) rec.commit = env.GSTACK_STAMP_COMMIT_SHORT || env.GSTACK_STAMP_COMMIT_FULL.slice(0, 7);
   }
   if (env.GSTACK_STAMP_TREE) rec.tree = env.GSTACK_STAMP_TREE;
   if (env.GSTACK_STAMP_DIRTY) rec.dirty = env.GSTACK_STAMP_DIRTY === 'true';
-  stampGateFindings(rec.findings, env.GSTACK_STAMP_SESSION_KIND);
-  if (rec.skill === 'review-fix-check' && (typeof rec.completed !== 'boolean' || typeof rec.converged !== 'boolean')) {
-    throw new Error('review-log: a review-fix-check row must carry completed and converged as true or false (review-army item 6 fields; without them gstack-review-read marks the row UNVERIFIED and finish cannot count it)');
-  }
-  // A /ship pass whose findings were all fixed, or deferred or noted below the floor, left no open defect (review-army
-  // item 6), so a claimed issues_found is recorded clean with zero counts and Step 11.5 can bind it (GST-430). Only the
-  // logger-stamped action counts (never a caller's status), and the findings must account for every claimed issue.
-  // A /review row outside /ship counts only what it left unresolved, so its critical count stands beside the fixed ones it lists.
-  if (!findingsPath && (rec.via === 'ship' || !(Number(rec.critical) > 0)) && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true &&
-      Array.isArray(rec.findings) && rec.findings.length > 0 && rec.findings.length >= Number(rec.issues_found ?? 0) &&
-      rec.findings.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
-      rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f) && !unresolvedFinding(f))) {
-    Object.assign(rec, { status: 'clean', issues_found: 0, critical: 0, informational: 0 });
-  }
-  for (const key of PROVENANCE_SPOOF_KEYS) delete rec[key];
   Object.assign(rec, stampToolProvenance(env));
-  if (typeof env.GSTACK_REVIEW_BRANCH === 'string' && env.GSTACK_REVIEW_BRANCH.length > 0) rec.logged_branch_id = sha256(env.GSTACK_REVIEW_BRANCH);
-  if (!DIFF_REVIEWS.has(rec.skill)) {
-    if (env.GSTACK_STAMP_WTREE) rec.wtree = env.GSTACK_STAMP_WTREE;
-    return rec;
-  }
-
-  class CrossChannelTokenError extends Error {}
-  let start;
-  if (/^[0-9a-f-]{36}$/.test(token)) {
-    const file = join(env.GSTACK_REVIEW_DIR!, '.review-starts', `${token}.json`);
-    try {
-      const saved = readFileSync(file, 'utf8');
-      let parsed: any;
-      try {
-        parsed = JSON.parse(saved);
-      } catch (parseErr: any) {
-        if (!isLabSession(env)) {
-          try { unlinkSync(file); } catch { /* ignore */ }
-        }
-        throw parseErr;
-      }
-      if (isLabOriginatedRecord(parsed) !== isLabSession(env)) {
-        // Cross-channel start token: never bind, unlink, or append a polluted row across channels.
-        throw new CrossChannelTokenError(`gstack-review-log: refusing cross-channel review start token ${token}`);
-      } else {
-        unlinkSync(file);
-        if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
-            parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
-      }
-    } catch (error: any) {
-      if (error instanceof ReviewLogError || error instanceof CrossChannelTokenError) throw error;
-      if (error.code !== 'ENOENT') console.error(`gstack-review-log: cannot consume review start: ${error.message}`);
-    }
-  }
-  if (rec.skill === 'review-fix-check') for (const key of ['fix_check_base', 'run', 'grant', 'pr', 'hunks']) delete rec[key];
+  if (env.GSTACK_REVIEW_BRANCH) rec.logged_branch_id = sha256(env.GSTACK_REVIEW_BRANCH);
   const end = env.GSTACK_STAMP_WTREE;
-  const state = !start || !end ? 'uncaptured'
-    : start.wtree !== end ? 'changed'
-    : rec.completed !== true || rec.converged !== true ? 'incomplete' : 'verified';
-  const branchId = typeof start?.branch === 'string' && start.branch.length > 0 ? { branch_id: sha256(start.branch) } : {};
-  const narrowed = start?.scope === 'fix-range' || start?.fix_base !== undefined;
-  if (narrowed) {
-    rec.scope = 'fix-range';
-    if (typeof start.fix_base === 'string' && HASH.test(start.fix_base)) rec.fix_base = start.fix_base;
-  } else if (start?.scoped_recheck === true) {
-    rec.scope = 'scoped';
-  }
-  if (typeof start?.merge_base === 'string' && /^[0-9a-f]{40}$/i.test(start.merge_base)) {
-    rec.merge_base = start.merge_base.toLowerCase();
-  }
-  if (typeof start?.base_sha === 'string' && /^[0-9a-f]{40}$/i.test(start.base_sha)) {
-    rec.base_sha = start.base_sha.toLowerCase();
-  }
-  // A narrowed pass on unchanged content never carries start_wtree/end_wtree,
-  // so Step 11.5 cannot bind it and it never becomes CURRENT; only a later full pass can.
-  rec.review_binding = narrowed && (state === 'incomplete' || state === 'verified')
-    ? { state: 'fix-range', fix_base: rec.fix_base, range_start_wtree: start.wtree, range_end_wtree: end, started_at: start.started_at, ...branchId }
-    : { state, start_wtree: start?.wtree, end_wtree: end, started_at: start?.started_at, ...branchId };
-  const verified = rec.review_binding.state === 'verified';
-  if (verified) rec.wtree = end;
-  // A /review finish that consumed its own start also fingerprints the checkout as it stands now, so the Stop hook can
-  // tell later whether anything changed after the review was logged (lib/review-finish-proof.ts). A pass that changed
-  // the files and reports no issue gets no fingerprint: it reviewed something other than what it left behind.
-  const reportsIssue = (Array.isArray(rec.findings) && rec.findings.length > 0) || [rec.issues_found, rec.auto_fixed, rec.fixed, rec.informational, rec.critical].some(n => typeof n === 'number' && Number.isFinite(n) && n >= 1);
-  if (start && rec.skill === 'review' && env.GSTACK_REVIEW_STATE_ROOT && (start.wtree === end || reportsIssue)) {
+  if (!DIFF_REVIEWS.has(rec.skill)) return end ? { ...rec, wtree: end } : rec;
+
+  const start = takeStart(rec.skill, token, env);
+  const state = !start || !end ? 'uncaptured' : start.wtree !== end ? 'changed' : rec.completed !== true || rec.converged !== true ? 'incomplete' : 'verified';
+  rec.review_binding = { state, start_wtree: start?.wtree, end_wtree: end, started_at: start?.started_at };
+  if (state === 'verified') rec.wtree = end;
+  // The Stop hook compares this fingerprint with the checkout later. A pass that changed files and reports no issue gets none: it read
+  // something other than what it left behind.
+  const reports = (Array.isArray(rec.findings) && rec.findings.length > 0) || [rec.issues_found, rec.auto_fixed, rec.fixed, rec.informational, rec.critical].some(n => Number(n) >= 1);
+  if (start && rec.skill === 'review' && env.GSTACK_REVIEW_STATE_ROOT && (start.wtree === end || reports)) {
     const finish = recordFinishProof({ token, skill: rec.skill, repo: env.GSTACK_REVIEW_REPO!, stateRoot: env.GSTACK_REVIEW_STATE_ROOT,
       transientDirs: env.GSTACK_REVIEW_WTREE_OBJECTS ? [env.GSTACK_REVIEW_WTREE_OBJECTS] : [], env });
     if (finish) rec.finish_wtree = finish;
   }
-  if (rec.skill === 'review' && Array.isArray(rec.findings)) {
-    rec.shared_libs_coverage_version = SHARED_LIBS_COVERAGE_VERSION;
-    for (const finding of rec.findings) {
-      if (!record(finding)) continue;
-      delete finding.snapshot_covered_paths;
-      if (finding.advisory !== true || finding.severity !== 'INFORMATIONAL') continue;
-      const fingerprint = sharedLibsFingerprint(finding);
-      if (!fingerprint) continue;
-      finding.fingerprint = fingerprint;
-      finding.snapshot_covered_paths = verified && finding.action === 'skipped'
-        ? sharedLibsSnapshotCoverage(env.GSTACK_REVIEW_REPO!, end!, finding.evidence_paths, env) : [];
-    }
-  }
   return rec;
 }
 
-const APPROVED_GATE_DISP_RE = /^a-[0-9a-f]{12}$/i;
-const isApprovedGateDisp = (f: Record<string, any>): boolean =>
-  hasGateTag(f) && f.action === 'kept' && f.actor !== 'interactive'
-  && typeof f.disposition === 'string' && APPROVED_GATE_DISP_RE.test(f.disposition.trim())
-  && !isReopenedFinding(f);
-
-export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean => {
-  if (!record(f) || isApprovedGateDisp(f)) return false;
-  const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: hasEmptyPrDiff });
-  if (!cs.isOpen) return false;
-  if (cs.hasGate || cs.isReopened || cs.isReg || findingBlocks(f)) return true;
-  return typeof f.action === 'string' && f.action.trim().toLowerCase() === 'open';
-};
-export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
-/**
- * What a ruling must cover before rulings can clear a row: every unresolved finding and every blocking item
- * not closed per canonical finding state or diff-verified outside defer.
- */
-export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean =>
-  !record(f) || unresolvedFinding(f, hasEmptyPrDiff);
-
-/**
- * The row (claimed, or derived with its file's findings shown) with each finding the owner ruled a disclosed note
- * (`ruled`: fingerprints from approved `gstack-approvals rule` rows, lib/ruled-notes.ts, never from the row itself) taken out,
- * and recorded clean when the rest leave nothing unresolved (including diff-verified locus=outside deferred findings) and
- * the findings account for every claimed issue and critical; otherwise unchanged. A gate finding is taken out only when `gated`
- * holds its `<fingerprint> <gate_id>` key; a ruling never closes a gate finding.
- */
-const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
-  (hasGateTag(f) ? isEnforcedGateFinding(f) && (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
-
-const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
-  holdsOpen(f, hasEmptyPrDiff) ||
-  (rec.status_source === 'derived' && record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
-    isOpenFinding(f) && !isAuthorizedNonBlockingNote(f));
-
-function withoutRuledNotes(
-  rec: Record<string, any>,
-  ruled: ReadonlySet<string>,
-  gated: ReadonlySet<string>,
-  hasEmptyPrDiff?: (path: string) => boolean,
-): { rec: Record<string, any>; clearedByRuling: boolean } {
-  if (rec.completed !== true || !Array.isArray(rec.findings)) {
-    return { rec, clearedByRuling: false };
-  }
-  const hasLegacyAuthorizedNote = rec.status_source === 'derived' && rec.findings.some(f => isAuthorizedNonBlockingNote(f));
-  if (!ruled.size && !gated.size && !hasEmptyPrDiff && !hasLegacyAuthorizedNote) {
-    return { rec, clearedByRuling: false };
-  }
-  const isRuled = isRuledBy(ruled, gated);
-  const isOutside = (f: unknown) => isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
-  const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f) || (rec.status_source === 'derived' && isAuthorizedNonBlockingNote(f));
-  if (!rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
-      rec.findings.filter(f => record(f) && isCriticalFinding(f)).length < Number(rec.critical ?? 0) ||
-      rec.findings.some(f => !clearedFinding(f) && derivedStillOpen(rec, f, hasEmptyPrDiff))) return { rec, clearedByRuling: false };
-  const clearedByRuling = rec.findings.some(isRuled);
-  return {
-    rec: { ...rec, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: rec.findings.filter(f => !isRuled(f)),
-      ...(rec.status_source === 'derived' ? { unresolved: 0, critical_gaps: 0, findings_open: 0 } : {}) },
-    clearedByRuling,
-  };
-}
-
-const listsNone = (rec: Record<string, any>) => !Array.isArray(rec.findings) || rec.findings.length === 0;
-const same = (a: unknown, b: unknown) => typeof a === 'string' && a === b;
-
-/**
- * GST-3296 (harness-evals#515): gstack-review-read's view of the findings rulings match on a stopped row that lists none
- * inline. A Step 9 row logged with `--findings <file>` (status_source derived) takes that file's findings while the file still
- * derives the counts the row recorded. An adversarial-review row that lists none takes the findings of the review row of the
- * same pass, commit and bound tree, which carries Step 11's queued findings, so its rulings must cover that whole pass. A
- * clean row is left alone, and a file that cannot be read or no longer matches attaches nothing and sets `findings_unread`.
- */
-export function withCollectedFindings(
-  rows: Record<string, any>[],
-  ctx?: { stateRoot?: string; cwd?: string },
-): void {
-  const stateRoot = ctx?.stateRoot ?? resolveStateRoot(process.env);
-  const cwd = ctx?.cwd ?? process.cwd();
-  for (const rec of rows) {
-    delete rec.findings_from;
-    delete rec.findings_unread;
-    if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
-    const h = hydrateRowFindings(rec, { stateRoot, cwd, requireAllDerivedKeys: true, verifySha256: true });
-    if (!h.ok) { rec.findings_unread = h.detail; continue; }
-    rec.findings = h.findings;
-    rec.findings_from = rec.findings_file;
-  }
-  for (const rec of rows) {
-    if (!isEdgeCaseAuditSkill(rec.skill) || rec.status === 'clean' || !listsNone(rec)) continue;
-    const pass = rows.findLast(r => r.skill === 'review' && r.via === rec.via && r.pass === rec.pass && isLabOriginatedRecord(r) === isLabOriginatedRecord(rec) && same(r.commit_full, rec.commit_full) &&
-      same(r.review_binding?.end_wtree, rec.review_binding?.end_wtree));
-    if (pass && !listsNone(pass)) {
-      rec.findings = structuredClone(pass.findings);
-      rec.findings_from = `the pass ${pass.pass} review row${pass.findings_from ? ` (${pass.findings_from})` : ''}`;
-    } else if (pass?.findings_unread) rec.findings_unread = `the pass ${pass.pass} review row's findings are unavailable: ${pass.findings_unread}`;
-  }
-}
-
-/**
- * GST-3267 (harness-evals#498): why the rulings did not clear a completed pass that stopped (converged:false, bound
- * `incomplete` on unchanged content). Names each finding that still holds the row open with no ruling, a `noted` or
- * `deferred` CRITICAL included, and a gate finding with the gate_id its disposition needs, or says the findings list
- * fewer issues than the row claims; undefined for any other row. Any diff review row that claims issues but lists no
- * findings says so, with why none were collected (GST-3296, harness-evals#515).
- */
-export function rulingGap(
-  rec: Record<string, any>,
-  ruled: ReadonlySet<string>,
-  gated: ReadonlySet<string>,
-  hasEmptyPrDiff?: (path: string) => boolean,
-): string | undefined {
+/** Whether a review of the code read what is checked out now, and ended clean; undefined for rows about a plan. */
+export function reviewFreshness(rec: Record<string, any>, currentWtree: string, env: Record<string, string | undefined> = process.env): { status: 'CURRENT' | 'STALE' | 'UNVERIFIED'; reason: string } | undefined {
+  if (!DIFF_REVIEWS.has(rec.skill)) return undefined;
+  if (!isAuthoritativeForChannel(rec, env)) return { status: 'UNVERIFIED', reason: 'a lab session logged it' };
   const binding = rec.review_binding;
-  if (!DIFF_REVIEWS.has(rec.skill) || rec.skill === 'ship' || rec.skill === 'codex-review') return;
-  const issues = Number(rec.issues_found ?? 0), critical = Number(rec.critical ?? 0);
-  if (listsNone(rec) && (issues > 0 || critical > 0 || rec.status === 'issues_found' || rec.status === 'issues_open')) {
-    return `it lists no findings (fcount 0) but claims ${rec.issues_found ?? 'unspecified'} issue(s) and ${rec.critical ?? 'unspecified'} CRITICAL, so no ruling can match it: ${rec.findings_unread
-      ?? (isEdgeCaseAuditSkill(rec.skill) ? 'no review row of the same pass, commit and tree lists that pass\'s findings either' : 'its findings were logged neither inline nor with --findings')}`;
-  }
-  if (rec.scope === 'fix-range' || rec.completed !== true || rec.converged !== false || binding?.state !== 'incomplete' || !binding.start_wtree ||
-      binding.start_wtree !== binding.end_wtree || !Array.isArray(rec.findings)) return;
-  const listedCritical = rec.findings.filter(f => record(f) && isCriticalFinding(f)).length;
-  if (rec.findings.length < issues || listedCritical < critical) {
-    return `its findings list ${rec.findings.length} issue(s) and ${listedCritical} CRITICAL, fewer than the ${issues} issue(s) and ${critical} CRITICAL it claims, so no ruling can cover the rest`;
-  }
-  const isRuled = isRuledBy(ruled, gated);
-  const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
-  const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
-    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${f.gate ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
-  if (!left.length) return;
-  return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (deferred, unclassified, catastrophic/one-way, reopened, and protected-gate findings still count as open)`;
-}
-
-/**
- * A row's freshness at the current content. A clean read of other content reads STALE, except a head `baseMerged` accepts
- * (gstack-review-read passes baseMergeOnly, lib/ship-receipt-patch.ts): the reviewed commit plus clean merges of the base with
- * the branch's patch unchanged.
- */
-export function reviewFreshness(rec: Record<string, any>, currentWtree: string, ruled: ReadonlySet<string> = new Set(), gated: ReadonlySet<string> = new Set(),
-  baseMerged?: (rec: Record<string, any>, reviewedWtree: string) => { ok: true; note: string } | { ok: false; why: string },
-  hasEmptyPrDiff?: (path: string) => boolean,
-  env: Record<string, string | undefined> = process.env): { status: string; reason: string } | undefined {
-  if (!DIFF_REVIEWS.has(rec.skill)) return;
-  if (rec.skill === 'ship') return { status: 'UNVERIFIED', reason: 'ship telemetry is not a review pass' };
-  if (!isAuthoritativeForChannel(rec, env)) {
-    return { status: 'UNVERIFIED', reason: 'lab-originated review pass cannot certify a stable checkout; run a stable review pass' };
-  }
-  const binding = rec.review_binding;
-  if (binding?.state === 'changed') {
-    const short = (w: unknown) => typeof w === 'string' ? w.slice(0, 12) : 'unknown';
-    return { status: 'STALE', reason: `content changed during review: the tree moved from ${short(binding.start_wtree)} to ${short(binding.end_wtree)} while ${rec.skill} ran (an edit, commit or merge landed before its row was logged), so the record cannot bind. Repair: freeze the checkout until every reviewer returns, then rerun the steps 11.5 names on the frozen tree; when the edit was your own fix, log it as a fix so gstack-review-plan picks the repeat depth (docs/troubleshooting.md#review-content-changed)` };
-  }
-  if (rec.scope === 'fix-range') return { status: 'UNVERIFIED', reason: 'fix-range pass; only a later full pass can clear review' };
-  const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
-  const { rec: cleared, clearedByRuling } = withoutRuledNotes(rec, ruled, gated, rowOutsideDiff);
-  const ruledStop = clearedByRuling && binding?.state === 'incomplete' && rec.converged === false;
-  const wtree = ruledStop ? binding.end_wtree : rec.wtree;
-  if ((binding?.state !== 'verified' && !ruledStop) || rec.completed !== true || (rec.converged !== true && !ruledStop) ||
-      !wtree || binding.start_wtree !== wtree || binding.end_wtree !== wtree) {
-    return { status: 'UNVERIFIED', reason: 'missing start capture or incomplete/nonconverged pass' };
-  }
-  let merged: string | undefined;
-  if (!currentWtree || currentWtree === 'unknown' || wtree !== currentWtree) {
-    const carried = currentWtree && currentWtree !== 'unknown' ? baseMerged?.(rec, wtree) : undefined;
-    if (!carried?.ok) return { status: 'STALE', reason: `working-tree content differs from reviewed content${carried ? ` (${carried.why})` : ''}` };
-    merged = carried.note;
-  }
-  // B7: a derived row carries findings_open; a resolved critical finding no
-  // longer counts against it. Claimed rows keep the conservative reading of
-  // issues_found, and the legacy `critical` and Codex counters stay as they were.
-  rec = cleared;
-  const open = typeof rec.findings_open === 'number' ? rec.findings_open : rec.issues_found;
-  if (rec.status !== 'clean' || open > 0 || rec.critical > 0 || rec.findings_unread ||
-      (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
-      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
-    return { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
-  }
-  return { status: 'CURRENT', reason: merged ? `completed clean pass; ${merged}` : 'completed clean pass on unchanged content' };
+  if (binding?.state === 'changed') return { status: 'STALE', reason: `the files changed while ${rec.skill} ran; read them again with nothing moving` };
+  if (binding?.state !== 'verified' || rec.completed !== true || rec.converged !== true) return { status: 'UNVERIFIED', reason: 'missing start capture or incomplete/nonconverged pass' };
+  if (!currentWtree || currentWtree === 'unknown' || binding.end_wtree !== currentWtree) return { status: 'STALE', reason: 'working-tree content differs from reviewed content' };
+  const open = typeof rec.findings_open === 'number' ? rec.findings_open : typeof rec.issues_found === 'number' ? rec.issues_found : 0;
+  return rec.status === 'clean' && open === 0 && !(rec.critical > 0) && !(rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0))
+    ? { status: 'CURRENT', reason: 'completed clean pass on unchanged content' }
+    : { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
 }

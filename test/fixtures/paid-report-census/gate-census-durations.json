@@ -32,7 +32,7 @@
     "test/skill-e2e-qa-callers.test.ts#ship-exploratory-unavailable": 190586,
     "test/skill-e2e-qa-functional-fix.test.ts": 193421,
     "test/skill-e2e-qa-functional.test.ts": 172423,
-    "test/skill-e2e-qa-workflow.test.ts": 417312,
+    "test/skill-e2e-plan.test.ts": 417312,
     "test/skill-e2e-retro.test.ts": 176210,
     "test/skill-e2e-review-army.test.ts#review-army-delivery-audit": 44971,
     "test/skill-e2e-review-army.test.ts#review-army-json-findings": 36928,

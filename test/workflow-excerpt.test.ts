@@ -49,7 +49,7 @@ function expectOutsideReviewControlFlow(text: string, promptHeading: string): vo
 describe('workflow judge excerpts', () => {
   test('expands ship sections in execution order, not alphabetical order', () => {
     const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
-    const headings = ['## Step 3:', '## Step 4:', '## Step 7:', '## Step 8:', '## Step 9:', '## Step 10:', '## Step 11:', '## Step 11.5:', '## Step 12:', '## Step 13:', '## Step 14:'];
+    const headings = ['## Step 3:', '## Step 4:', '## Step 7:', '## Step 8:', '## Step 9:', '## Step 10:', '## Step 12:', '## Step 13:', '## Step 14:'];
     const indices = headings.map(heading => text.indexOf(heading));
     expect(indices.every(index => index >= 0)).toBe(true);
     expect(indices).toEqual([...indices].sort((a, b) => a - b));
@@ -59,8 +59,6 @@ describe('workflow judge excerpts', () => {
     const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
     expect(text).toContain('**Project-native path:**');
     expect(text).not.toMatch(/skipping evals[^\n]*Step 9/);
-    const reviewAndTriage = text.slice(text.indexOf('## Step 9:'), text.indexOf('## Step 11:'));
-    expect(reviewAndTriage.match(/continue to Step 12/i)).toBeNull();
     expect(text).not.toContain('Steps 4-6:');
     expect(text).toContain('`baseVersion` as `BASE_VERSION`');
     expect(text).not.toContain('GIT_SEQUENCE_EDITOR');
@@ -69,15 +67,14 @@ describe('workflow judge excerpts', () => {
     expect(text).toContain('````text\nYou are running a ship-workflow');
   });
 
-  test('ship review shortcuts retain dedup and fixes repeat the whole review cycle', () => {
+  test('ship runs the plan checks before it fixes anything, then the gate scan again', () => {
     const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
     const flat = text.replace(/\s+/g, ' ');
-    expect(text).toContain('## Step 9.4: Fix-First and persistence');
-    const cycle = flat.slice(flat.indexOf('Red Team (9.1)'));
-    const order = ['(9.1)', '(9.2.1)', '(9.3)', '(9.4)'].map(step => cycle.indexOf(step));
+    const cycle = flat.slice(flat.indexOf('## Step 9:'), flat.indexOf('## Step 12:'));
+    const order = ["Name the harm a revert won't undo", 'Gate scan', "Run the plan's checks (before any fix)", 'Fix what they found', 'run the gate scan again', 'Required-check gate'].map(step => cycle.indexOf(step));
     expect(order.every(index => index >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(flat).toContain('**Fixes applied with continuation authorized:** Insert Step 5, affected Steps 6–8 and all of Step 9 before the pending Step 10');
+    expect(cycle).toContain('No reviewer reads the change here');
     const audit = text.slice(text.indexOf('## Step 7:'), text.indexOf('## Step 8:'));
     expect(audit).not.toContain('Scope Challenge');
     expect(flat).toContain('VERIFY_RESULT stays fail');
@@ -85,13 +82,11 @@ describe('workflow judge excerpts', () => {
 
   test('ship excerpt preserves readable detours, audit fallback and final input decisions', () => {
     const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules').replace(/\s+/g, ' ');
-    expect(text).toContain('`5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5`');
-    expect(text).toContain('must match, with `review_freshness` `CURRENT`');
-    expectMentions(text, [['does not', 'failed', 'probes']], 'text');
-    expectMentions(text, [['does not', 'coverage', 'bypass']], 'text');
+    expect(text).toContain('`5 → 6 → 7 → 8 → 9 → 10 → 12`');
+    expect(text).toContain('Skipping a fix is not risk acceptance or a passing check.');
     expectMentions(text, [['only', 'completion', 'audit']], 'text');
     expect(text).toContain('Step 8.1');
-    expect(text).toMatch(/Step 9 QA still runs/i);
+    expect(text).toMatch(/then Step 9\./);
     expect(text).not.toContain('Every listed change below is metadata:');
     expect(text).not.toContain('No plan file found:** Skip entirely');
   });
@@ -116,14 +111,8 @@ describe('workflow judge excerpts', () => {
     expect(publish.indexOf('Print the existing URL')).toBeGreaterThan(edit);
     expect(text).not.toContain('Phase 8e.5');
     expectMentions(text, [['never', 'create', 'commit']], 'text');
-    const review = text.slice(text.indexOf('## Step 9:'), text.indexOf('## Step 10:'));
-    const flat = review.replace(/\s+/g, ' ');
-    expect(flat).toContain('**No edits in this pass:**');
-    expectMentions(flat, [['only', 'continue', 'clears']], 'flat');
-    expect(flat).toMatch(/\*\*Dispatched reviewer output missing:\*\* stop\b/i);
-    expect(flat).toMatch(/\*\*Stop reached \(`NEXT: stop`\):\*\* stop\b[^.]*`converged:false`/i);
-    expectMentions(flat, [['do not', 'another', 'fixing']], 'flat');
-    expectMentions(flat, [['block', 'failed/unavailable', 'continuation']], 'flat');
+    const checks = text.slice(text.indexOf('## Step 9:'), text.indexOf('## Step 10:')).replace(/\s+/g, ' ');
+    expect(checks).toContain('A plan check that failed or could not run blocks continuation.');
   });
 
   test('ship approval gates stay outside the subagent prompts', () => {

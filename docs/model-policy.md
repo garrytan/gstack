@@ -327,7 +327,7 @@ stored setting.
   more subsystems, or explicit `hard` / `p0` / `mission-critical` / `security` / `auth` /
   `billing` / `money` / `storage` / `migration` / `critical` tags. Pure human documentation
   and test-only diffs do not trigger Tier 1 risk surfaces; agent-loaded skill, driver, and
-  prompt Markdown (`SKILL.md`, `DRIVER.md`, `AGENTS.md`, `CREW.md`, `captain/templates/*.md`,
+  prompt Markdown (`SKILL.md`, `DRIVER.md`, `AGENTS.md`, `CREW.md`,
   `capy/skill/**/*.md`, `prompts/*.md`, `sections/*.md`) counts as code.
 - **Tier 2 (mid-flight — `tier2_midflight`):** `>=2` consecutive CI/test fix failures,
   `>=2` blocking `/review` bounces, `>=2` failed `gstack-first-use` checks, or a stall at
@@ -483,23 +483,12 @@ set, because a higher effort would spend the time the gate is sized for.
 
 ### Review effort tiers
 
-The core checklist, the Red Team, the native adversarial pass and the
-fix-check run at `full` effort, the lane's reasoning. Specialists run at
-`medium`, reasoning medium on the same model (verified in no-loss evaluation
-controls), including a zero-runtime light batched reader (tests or
-registered-output-only code); on positive-runtime light code (`runtime > 0`),
-light's batched specialist carries `reliability.md` on zero-risk light code
-(`brief=light-reliability`, or the Red Team prompt otherwise;
-[`lib/review-depth.ts`](../lib/review-depth.ts)) and stays `full`. `gstack-review-plan` names each dispatch's effort, and `host` for the outside voice (its provider and
-`codex_effort` above). Only work that cannot block runs `light`, the same
-model at a medium or low setting and never a cheaper model family: the coverage,
-plan-completion and docs audits, decision-trail reviewers and watchers
-(`AUDIT_EFFORT:` in the plan's output). A paid replay showed why the fix-check stays
-at full: a medium-effort fix-check missed a fail-open in gate code that the same
-check at full effort caught. A host that cannot set a subagent's effort runs it
-at its default. `gstack-config set review_effort_tiers off` (default `on`)
-runs the specialists, audits and watchers at the host default too
-([review-policy.md](review-policy.md#review-depth)).
+The readers of a second look run at `full` effort, the lane's reasoning. Only work that
+cannot block runs `light`, the same model at a medium or low setting and never a cheaper
+model family: the coverage, plan-completion and docs audits, decision-trail reviewers and
+watchers. A host that cannot set a subagent's effort runs it at its default.
+`gstack-config set review_effort_tiers off` (default `on`) runs the audits and watchers at
+the host default too.
 
 ## Which workflows use the tiers?
 

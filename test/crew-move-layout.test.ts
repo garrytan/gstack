@@ -35,7 +35,6 @@ const MOVED: Array<[string, string]> = [
   ['lib/ship-queue-train-watch.ts', 'crew/lib/ship-queue-train-watch.ts'],
   ['lib/ship-queue-train.ts', 'crew/lib/ship-queue-train.ts'],
   ['lib/ship-queue-wave.ts', 'crew/lib/ship-queue-wave.ts'],
-  ['lib/ship-recheck.ts', 'crew/lib/ship-recheck.ts'],
   ['lib/version-gate-train.ts', 'crew/lib/version-gate-train.ts'],
   ['scripts/census-arms.ts', 'crew/scripts/census-arms.ts'],
   ['scripts/eval-input-cache.ts', 'crew/scripts/eval-input-cache.ts'],
@@ -47,7 +46,6 @@ const MOVED: Array<[string, string]> = [
   ['scripts/release-cadence.ts', 'crew/scripts/release-cadence.ts'],
   ['scripts/release-cut.ts', 'crew/scripts/release-cut.ts'],
   ['scripts/replay-pr-selection.ts', 'crew/scripts/replay-pr-selection.ts'],
-  ['scripts/review-dispatch-compare.ts', 'crew/scripts/review-dispatch-compare.ts'],
   ['scripts/train-backstop.ts', 'crew/scripts/train-backstop.ts'],
   ['scripts/train-gate.ts', 'crew/scripts/train-gate.ts'],
 ];

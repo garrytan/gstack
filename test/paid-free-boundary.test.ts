@@ -115,9 +115,9 @@ describe('paid/free dependency boundary', () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
-  test('release metadata and crew templates never widen the PR gate; ETHOS.md selects only the prompts that quote it (#3499)', () => {
+  test('release metadata never widen the PR gate; ETHOS.md selects only the prompts that quote it (#3499)', () => {
     // Release metadata no paid case reads keeps the PR profile, alone and beside a mapped prompt (#3499).
-    for (const file of ['NOTICE.md', 'LICENSE', 'licenses/MIT-pstack.txt', 'captain/templates/merge-ask.md']) {
+    for (const file of ['NOTICE.md', 'LICENSE', 'licenses/MIT-pstack.txt']) {
       expect(fs.existsSync(path.join(ROOT, file)), file).toBe(true);
       const result = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: [file, 'CHANGELOG.md'] });
       expect(result.coverage?.mode, file).toBe('pr');
@@ -220,7 +220,7 @@ describe('paid/free dependency boundary', () => {
     expect(result.coverage?.unknownFiles).toEqual([]);
     expect(result.selection.e2e).toEqual([...PR_PROFILE_CASE_IDS].sort());
     expect(result.selection.judges).toEqual(Object.keys(LLM_JUDGE_TOUCHFILES).sort());
-    expect(result.coverage?.deferred.some(item => item.id === 'qa-only-no-fix')).toBe(true);
+    expect(result.coverage?.deferred.some(item => item.id === 'review-base-branch')).toBe(true);
     expect(result.coverage?.needsFullValidation).toBe(false);
   });
 

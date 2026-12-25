@@ -1,5 +1,5 @@
 /**
- * C4 (#2777): ship, plan-ceo-review, office-hours and design-review are carved on every host, and no
+ * C4 (#2777): ship, plan-ceo-review, and office-hours are carved on every host, and no
  * generated SKILL.md exceeds 160,000 UTF-8 bytes on any host or model overlay
  * setup can select. Carved sections on external hosts are pointed at relative
  * to the installed skill directory: `$GSTACK_ROOT/<skill>/sections/...` does
@@ -49,6 +49,20 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
+describe('/gstack-ship test-framework setup is read only in a project without tests', () => {
+  for (const config of ALL_HOST_CONFIGS) {
+    test(`${config.name}: tests.md keeps detection and points at the whole setup file`, () => {
+      const section = (skill: string, file: string) => fs.readFileSync(path.join(skillDir(config, renders.all, skill), 'sections', file), 'utf8');
+      const tests = section('ship', 'tests.md');
+      const setup = section('ship', 'test-bootstrap.md');
+      expect(tests).not.toMatch(/^### B\d/m);
+      expect(tests).toContain('the project has tests. **Do NOT bootstrap.**');
+      expect(tests).toContain(`there is no existing-test evidence at all — bootstrap:** Read ${sectionPath(context(config.name, 'ship'), 'ship', 'test-bootstrap')} in full and follow it, also when the user named the runtime above.`);
+      expect(setup.match(/^### B[\d.]+/gm)).toEqual(['### B2.', '### B3.', '### B4.', '### B4.5.', '### B5.', '### B5.5.', '### B6.', '### B7.', '### B8.']);
+    });
+  }
+});
+
 describe('C4: external section pointers', () => {
   for (const config of EXTERNAL) {
     test(`${config.name}: ship and plan-ceo-review point relative to the installed skill directory`, () => {
@@ -65,10 +79,10 @@ describe('C4: external section pointers', () => {
   });
 });
 
-describe('C4: ship, plan-ceo-review, office-hours, design-review and learn are carved on every external host', () => {
+describe('C4: ship, plan-ceo-review, office-hours and learn are carved on every external host', () => {
   for (const config of EXTERNAL) {
     test(`${config.name}: every pointer in the carved skill resolves to a generated section file`, () => {
-      for (const skill of ['ship', 'plan-ceo-review', 'office-hours', 'design-review', 'learn']) {
+      for (const skill of ['ship', 'plan-ceo-review', 'office-hours', 'learn']) {
         expect(usesLazySections(config.name, skill)).toBe(true);
         const dir = skillDir(config, renders.all, skill);
         const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, skill, 'sections', 'manifest.json'), 'utf8')) as { sections: Array<{ file: string }> };

@@ -7,38 +7,15 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { PARTS, PART_MAX, PROMPTS, ROOM_DEFAULT, WHOLE, block, resolveParts } from '../lib/ship-parts';
+import { PARTS, ROOM_DEFAULT, block, resolveParts } from '../lib/ship-parts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-ship-parts');
 const run = (args: string[]) => spawnSync(BIN, args, { encoding: 'utf8', timeout: 30_000 });
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ship-parts-'));
 const parts = resolveParts(ROOT);
-/** A section up to its reviewer prompts, which gstack-review-dispatch reads and the parent never does. */
-const wholeBytes = (file: string) => {
-  const bytes = fs.readFileSync(path.join(ROOT, file)), at = bytes.indexOf(`\n${PROMPTS}\n`);
-  return at < 0 ? bytes : bytes.subarray(0, at + 1);
-};
 
 describe('the parts manifest', () => {
-  // Value: protects=the parent gets every byte of review-army.md, adversarial.md, documentation.md and review/checklist.md exactly once, and Steps 8.1-8.2 whole, so moving the reads into phase programs loses nothing; fails_when=a heading split skips or repeats bytes, a section grows past what one return can carry, or a part is scheduled after the phase that first uses it;
-  //   why_new=C5 moved section reads from prose into a bin; seam=none; no_claim=what the parent does with the text
-  test('whole files are covered byte for byte once, Steps 8.1-8.2 are exact, parts fit one return and run in phase order', () => {
-    for (const f of WHOLE) {
-      const own = parts.filter(p => p.file === f).sort((a, b) => a.start - b.start);
-      expect(own[0]!.start).toBe(0);
-      for (let i = 1; i < own.length; i++) expect(own[i]!.start).toBe(own[i - 1]!.end);
-      expect(Buffer.concat(own.map(p => Buffer.from(p.text))).equals(wholeBytes(f))).toBe(true);
-    }
-    const plan = fs.readFileSync(path.join(ROOT, 'ship/sections/plan-completion.md'), 'utf8');
-    expect(parts.find(p => p.id === 'plan-8.1-8.2')!.text).toBe(plan.slice(plan.indexOf('\n## Step 8.1: Plan Verification\n') + 1, plan.indexOf('\n## Prior Learnings\n') + 1));
-    expect(new Set(parts.map(p => p.id)).size).toBe(parts.length);
-    for (const p of parts) expect(Buffer.byteLength(block(p))).toBeLessThanOrEqual(PART_MAX);
-    expect(parts.map(p => p.phase)).toEqual([...parts.map(p => p.phase)].sort((a, b) => a - b));
-    for (const p of parts.filter(p => p.file === 'ship/sections/adversarial.md')) expect(p.phase, p.id).toBe(4);
-    const phase3 = parts.filter(p => p.phase === 3).reduce((n, p) => n + Buffer.byteLength(block(p)), 0);
-    expect(phase3).toBeLessThanOrEqual(PART_MAX);
-  });
 
   // Value: protects=a section edit that renames a split heading stops the run with the file and heading named, instead of silently shifting bytes between parts; fails_when=a missing heading falls back to the file start or end;
   //   why_new=headings are the manifest's keys; seam=none; no_claim=which headings a section should have
@@ -48,9 +25,9 @@ describe('the parts manifest', () => {
       fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
       fs.copyFileSync(path.join(ROOT, f), path.join(root, f));
     }
-    const ra = path.join(root, 'ship/sections/review-army.md');
-    fs.writeFileSync(ra, fs.readFileSync(ra, 'utf8').replace('### Step 9.3: Cross-review finding dedup', '### Step 9.3: Dedup'));
-    expect(() => resolveParts(root)).toThrow('PARTS_MANIFEST: heading "### Step 9.3: Cross-review finding dedup" not found in ship/sections/review-army.md');
+    const plan = path.join(root, 'ship/sections/plan-completion.md');
+    fs.writeFileSync(plan, fs.readFileSync(plan, 'utf8').replace('## Step 8.1: Plan Verification', '## Step 8.1: Plan'));
+    expect(() => resolveParts(root)).toThrow('PARTS_MANIFEST: heading "## Step 8.1: Plan Verification" not found in ship/sections/plan-completion.md');
   });
 });
 
@@ -102,10 +79,10 @@ describe('gstack-ship-parts next under loss and odd inputs (PR #3670 review)', (
   test('the PARTS: and NEXT: parts trailer counts against --room, and the run dir is shell-quoted', () => {
     const dir = path.join(tmp(), "run with 'spaces' and $(x)");
     const room = Buffer.byteLength(block(parts[0]!)) + 10;
-    const r = run(['next', '--run', dir, '--phase', '3', '--room', String(room)]);
+    const r = run(['next', '--run', dir, '--phase', '4', '--room', String(room)]);
     expect(r.status, r.stderr).toBe(0);
     expect(Buffer.byteLength(r.stdout)).toBeLessThanOrEqual(room);
-    const cmd = r.stdout.match(/^NEXT: parts \(run `(.+)` alone before Phase 3\)$/m)![1]!;
+    const cmd = r.stdout.match(/^NEXT: parts \(run `(.+)` alone before Phase 4\)$/m)![1]!;
     const echo = spawnSync('bash', ['-c', cmd.replace('gstack-ship-parts next', 'printf "%s\\n"')], { encoding: 'utf8', timeout: 30_000 });
     expect(echo.stdout.split('\n')).toContain(dir);
   });
@@ -120,12 +97,11 @@ describe('gstack-ship-parts next under loss and odd inputs (PR #3670 review)', (
   });
 });
 
-describe('the driver and the pass program use it', () => {
-  // Value: protects=the parent learns the one call that carries the sections and the pass program carries them for Phase 3's returns, so no phase spends a call reading a section; fails_when=the driver drops the call or its NEXT rule, or the pass program stops calling the bin;
+describe('the driver uses it', () => {
+  // Value: protects=the parent learns the one call that carries the sections, so no phase spends a call reading a section; fails_when=the driver drops the call or its NEXT rule;
   //   why_new=C5 in code; seam=none; no_claim=the parent's adherence, which a replay's CALLS: line measures
-  test('ship/DRIVER.md names the call and its NEXT rule, and the pass program runs it', () => {
+  test('ship/DRIVER.md names the call and its NEXT rule', () => {
     const doc = fs.readFileSync(path.join(ROOT, 'ship/DRIVER.md'), 'utf8').replace(/\s+/g, ' ');
     expect(doc).toContain('phase programs end with `gstack-ship-parts next --run <run dir> --phase <n+1> --room <32000 - its output>`; on `NEXT: parts` run it alone');
-    expect(fs.readFileSync(path.join(ROOT, 'lib/capy-review-pass.js'), 'utf8')).toContain("'gstack-ship-parts next --run '");
   });
 });

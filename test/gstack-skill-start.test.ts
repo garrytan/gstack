@@ -102,6 +102,48 @@ const PROSE_REFERENCED_KEYS = [
 ];
 
 describe('gstack-skill-start contract', () => {
+  // Value: protects=a project whose instructions still say to run the removed /qa or /design-review gets one line saying what to do instead;
+  //   fails_when=the line is missing, fires on a path or another skill (/ios-qa, docs/qa/), or speaks over a user's own qa skill or command;
+  //   why_new=the line is new with the removal; seam=none; no_claim=that the agent follows it
+  test('CLAUDE.md or AGENTS.md naming the removed /qa or /design-review prints one REMOVED_SKILL line each, unless the user has their own', () => {
+    const removed = (file: string, text: string, own?: string) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-qa-'));
+      try {
+        fs.writeFileSync(path.join(dir, file), text);
+        if (own) {
+          fs.mkdirSync(path.dirname(path.join(dir, own)), { recursive: true });
+          fs.writeFileSync(path.join(dir, own), 'mine\n');
+        }
+        const out = execFileSync(START, ['--skill', 'testskill'], { timeout: 30_000, encoding: 'utf-8', cwd: dir,
+          env: { PATH: process.env.PATH!, HOME: tmpHome, GSTACK_HOME: tmpGstackHome, GSTACK_LEASE_DIR: path.join(tmpGstackHome, 'leases') } });
+        return out.split('\n').filter(line => line.startsWith('REMOVED_SKILL:'));
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    };
+    for (const [text, name] of [['- Test the site → invoke /qa\n', 'qa'], ['Run `/qa-only` before a release.\n', 'qa-only'], ['/gstack-qa\n', 'gstack-qa']]) {
+      expect(removed('CLAUDE.md', text), text).toEqual([expect.stringContaining(`REMOVED_SKILL: CLAUDE.md names /${name}, which gstack removed.`)]);
+    }
+    expect(removed('CLAUDE.md', '- Visual polish → invoke /design-review\n')).toEqual([expect.stringContaining('REMOVED_SKILL: CLAUDE.md names /design-review, which gstack removed.')]);
+    for (const text of ['Run /qa, then /design-review.\n', '/qa /design-review /qa\n']) expect(removed('CLAUDE.md', text), text).toHaveLength(2);
+    expect(removed('CLAUDE.md', 'Use /plan-design-review or /ios-design-review.\n')).toEqual([]);
+    expect(removed('CLAUDE.md', 'Run /design-review.\n', '.claude/skills/design-review/SKILL.md')).toEqual([]);
+    expect(removed('AGENTS.md', 'Use /qa, then /review.\n')).toEqual([expect.stringContaining('AGENTS.md names /qa')]);
+    for (const text of ['Use /ios-qa on the phone.\n', 'See docs/qa/plan.md and /qa/README.md.\n', 'Run /qa-suite.\n', '/review only\n']) {
+      expect(removed('CLAUDE.md', text), text).toEqual([]);
+    }
+    for (const own of ['.claude/skills/qa/SKILL.md', '.claude/commands/qa.md', '.agents/skills/qa/SKILL.md', '.opencode/command/qa.md', '.kiro/skills/qa/SKILL.md', '.gemini/skills/qa/SKILL.md', '.github/skills/qa/SKILL.md']) {
+      expect(removed('CLAUDE.md', 'Run /qa first.\n', own), own).toEqual([]);
+    }
+    expect(removed('CLAUDE.md', 'Run /qa-only first.\n', '.claude/commands/qa-only.md')).toEqual([]);
+    for (const folder of ['.agents', '.gemini']) {
+      const own = path.join(tmpHome, folder, 'skills', 'qa');
+      fs.mkdirSync(own, { recursive: true });
+      fs.writeFileSync(path.join(own, 'SKILL.md'), 'mine\n');
+      try { expect(removed('CLAUDE.md', 'Run /qa first.\n'), folder).toEqual([]); } finally { fs.rmSync(own, { recursive: true, force: true }); }
+    }
+    expect(removed('CLAUDE.md', 'Run /gstack-design-review first.\n', '.claude/skills/gstack-design-review/SKILL.md')).toEqual([]);
+    expect(removed('CLAUDE.md', 'Run /qa-only first.\n', '.claude/commands/qa.md')).toHaveLength(1);
+  }, 60_000);
+
   test('emits every STATUS key the rendered prose references (hermetic HOME)', () => {
     const out = runStart();
     const missing = PROSE_REFERENCED_KEYS.filter((k) => !new RegExp(`^${k}:`, 'm').test(out));
@@ -391,7 +433,7 @@ describe('gstack-skill-start behavior', () => {
       expect(m).not.toBeNull();
       return m![1];
     };
-    const blocks = Object.fromEntries(['autoplan', 'eval-plan', 'ship', 'review', 'qa', 'investigate'].map((s) => [s, block(s)]));
+    const blocks = Object.fromEntries(['autoplan', 'eval-plan', 'ship', 'review', 'investigate'].map((s) => [s, block(s)]));
     for (const text of Object.values(blocks)) {
       expect(text).not.toContain('skill=<name>');
       expect(text).toMatch(/never choose them/);
@@ -401,7 +443,7 @@ describe('gstack-skill-start behavior', () => {
     }
     const autoplan = blocks.autoplan;
     expect(autoplan).toContain('`GSTACK_RESULT: skill=autoplan status=gate_pending run=<dir>`');
-    expect(autoplan).toContain('no model reviews it');
+    expect(autoplan).toContain('one model from another family reads it once through gstack-autoplan');
     expect(autoplan).toContain('decisions.jsonl');
     expect(autoplan).toContain('gate.json');
     // GST-3068 (GEVA-549): the general "never approve a gate" rule defers to the record rule's exception; autoplan's names the relayed owner reply.
@@ -412,12 +454,11 @@ describe('gstack-skill-start behavior', () => {
     expect(evalPlan).toContain('No helper writes a gate.json');
     expect(evalPlan).not.toContain('gate list');
     const ship = blocks.ship;
-    expect(ship).toContain('`GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>`');
+    expect(ship).toContain('`GSTACK_RESULT: skill=ship status=complete head=<sha> run=-`');
     expect(ship).toContain('`GSTACK_RESULT: skill=ship status=refused run=-`');
     expect(ship).not.toContain('writes no run directory');
     const records: Record<string, string> = {
       review: 'gstack-review-read',
-      qa: 'qa-report-*.md',
       investigate: "this skill's own record (docs/unattended.md)",
     };
     for (const [skill, record] of Object.entries(records)) {
@@ -431,15 +472,15 @@ describe('gstack-skill-start behavior', () => {
     }
   }, 60_000);
 
-  test('unattended /ship alone prints the UNATTENDED_SHIP status line naming the receipt file, the existing-PR body update and the result line (GSTA-88, rule 22)', () => {
-    const line = /^UNATTENDED_SHIP: no push, no new PR; an open PR at HEAD gets its body updated \(pr-body section, receipt in Agent notes\), else Step 18 takes the handoff section; receipt at \.gstack\/tmp\/ship-receipt\.md; end with gstack-ship-receipt result$/gm;
+  test('unattended /ship alone prints the UNATTENDED_SHIP status line naming the handoff, the existing-PR body update and the result line (GSTA-88, rule 22)', () => {
+    const line = /^UNATTENDED_SHIP: no push, no new PR; an open PR at HEAD gets its body updated \(pr-body section\), else Step 18 takes the handoff section; end with Step 22's result line$/gm;
     const ship = runStart(['--skill', 'ship'], { GSTACK_SESSION_KIND: 'unattended' });
     expect(ship.match(line)).toHaveLength(1);
     expect((ship.match(/^GSTACK_INSTRUCTION_BEGIN: (\S+)/gm) ?? []).map((h) => h.replace(/^GSTACK_INSTRUCTION_BEGIN: /, ''))).toEqual(['unattended-session']);
-    expect(ship).toContain('`GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>`');
-    expect(ship).toContain("update that PR's body and title with the receipt through the pr-body section's existing-PR path (never pr-create, never a push, and never `gh pr ready`");
-    expect(ship).toContain('the handoff section writes the receipt to .gstack/tmp/ship-receipt.md');
-    for (const skill of ['review', 'qa', 'autoplan']) {
+    expect(ship).toContain('`GSTACK_RESULT: skill=ship status=complete head=<sha> run=-`');
+    expect(ship).toContain("update that PR's body and title through the pr-body section's existing-PR path (never pr-create, never a push, and never `gh pr ready`");
+    expect(ship).toContain("otherwise the handoff section's message tells the parent what it needs");
+    for (const skill of ['review', 'browse', 'autoplan']) {
       expect(runStart(['--skill', skill], { GSTACK_SESSION_KIND: 'unattended' })).not.toContain('UNATTENDED_SHIP');
     }
     for (const kind of ['interactive', 'spawned', 'headless']) {
@@ -583,6 +624,24 @@ describe('gstack-skill-start behavior', () => {
       expect(third).not.toContain('GSTACK_INSTRUCTION_BEGIN: first-loop-tip');
     } finally {
       fs.rmSync(freshGh, { recursive: true, force: true });
+    }
+  });
+
+  // Value: protects=someone who left the removed gbrain write-back on is told once and their session carries on;
+  //   fails_when=the notice is missing, repeats, or shows to someone who never set it or set it off; seam=none
+  test.each([
+    ['the environment', { BRAIN_CALIBRATION_WRITEBACK: '1' }, '', 1],
+    ['config.yaml', {}, 'brain_calibration_writeback: true\n', 1],
+    ['nowhere', {}, '', 0],
+    ['off values', { BRAIN_CALIBRATION_WRITEBACK: 'false' }, 'brain_calibration_writeback: off # note\n', 0],
+  ])('the removed calibration write-back, set in %s, is announced once at most', (_where, env, config, shown) => {
+    const gh = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-calwb-'));
+    fs.writeFileSync(path.join(gh, 'config.yaml'), `update_check: false\n${config}`);
+    try {
+      const count = () => (runStart([], { GSTACK_HOME: gh, ...env }).match(/^GSTACK_INSTRUCTION_BEGIN: calibration-writeback-removed /gm) ?? []).length;
+      expect([count(), count()]).toEqual([shown, 0]);
+    } finally {
+      fs.rmSync(gh, { recursive: true, force: true });
     }
   });
 
@@ -1609,7 +1668,7 @@ describe('gstack-skill-start install admission', () => {
     expect(tests.status).toBe(3);
     expect(tests.stdout).toContain('planning-only');
     verdict(gh);
-    const browser = start(gh, 'qa', capy);
+    const browser = start(gh, 'design-html', capy);
     expect(browser.status).toBe(3);
     expect(browser.stdout).toContain('browse-bundle');
 

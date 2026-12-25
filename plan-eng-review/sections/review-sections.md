@@ -938,7 +938,7 @@ Then write the Test Plan Artifact below, even while some choices are still unans
 
 #### Test Plan Artifact
 
-After the Test review decision gate, record the approved test requirements in an artifact for `/qa` and `/qa-only`. Write it even when choices are still pending; list any unresolved choices separately as pending, not required implementation. Update this artifact if later approved decisions change the tests. Use the Review record and write policy above.
+After the Test review decision gate, record the approved test requirements in an artifact for whoever tests the change (`gstack-test-plan-find` prints it). Write it even when choices are still pending; list any unresolved choices separately as pending, not required implementation. Update this artifact if later approved decisions change the tests. Use the Review record and write policy above.
 
 ```bash
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
@@ -984,7 +984,7 @@ Repo: {owner/repo}
 
 Give each Edge Case and Critical Path entry its value card line. `/test-audit` reads `## Tests to Retire` from the newest artifact for the branch as seed candidates.
 
-This file is consumed by `/qa` and `/qa-only` as primary test input. Include only the information that helps a QA tester know **what to test and where** — not implementation details.
+Include only the information that helps a tester know **what to test and where** — not implementation details.
 
 After **Add missing tests to the plan** resolves test/eval decisions and the Test Plan Artifact is saved or presented, report the Test review findings and their dispositions and continue to Performance review.
 
@@ -1285,7 +1285,7 @@ must pass steps 1–4 again.
 5. **Choose navigation.** Use Next Steps — Review Chaining; when it asks a question, wait for its answer.
    A substantive change follows
    **Recovery routing → Late change or missing work** before navigation resumes.
-6. **Finish.** Run Learning hooks, including gated Brain Calibration Write-Back;
+6. **Finish.** Run Learning hooks,
    then complete Section self-check and this section's read-only EXIT PLAN MODE GATE in
    every host mode below. Only after both pass, run success telemetry and cache refresh below;
    call ExitPlanMode only in host plan mode.
@@ -1458,7 +1458,7 @@ rule) with exactly one: the exact unbolded line `NO UNRESOLVED DECISIONS` (a bol
 does NOT count), OR a `**UNRESOLVED DECISIONS:**` header + one bullet per open item
 (last bullet = final line; add `+ N unresolved from prior reviews` only when N > 0).
 This avoids double-counting: list THIS review's open items from context; for prior reviews
-sum `unresolved` over the latest fresh row per skill (dashboard 7-day window) after you
+sum `unresolved` over the latest row per skill after you
 DROP the current skill's row; emit the sentinel only when both are zero.
 
 ### Write to the report file
@@ -1519,8 +1519,8 @@ After completing the review, read the review log and config to display the dashb
 ```
 
 **1. Choose the records to display.** Use the latest record for each row below.
-Do not use a record older than 7 days to clear a row, and never substitute an older
-success for a newer failure. Ship metrics are not review records.
+A record never expires because of its age. Never substitute an older success for a
+newer failure. Ship metrics are not review records.
 
 | Row | Choose the latest of | Status suffix |
 |---|---|---|
@@ -1552,8 +1552,8 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   Show recorded cycles, completed/converged fields and missing source/phase
   coverage. Unknown coverage is not a pass.
 - **Plan records** (plan-ceo-review, plan-eng-review, plan-design-review and
-  codex-plan-review) use the 7-day window, not the working-tree fingerprint.
-  If `plan_sha256` is set, compare the plan file and report a mismatch.
+  codex-plan-review) use the plan and commit checks below, not the working-tree fingerprint.
+  If `plan_sha256` is set, compare the plan file; a mismatch makes the record stale.
   Compare the recorded commit with `---HEAD---`; if different, run
   `git rev-list --count STORED_COMMIT..HEAD` and report
   "Note: {skill} review from {date} may be stale — {N} commits since review".
@@ -1561,7 +1561,7 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   suggest a re-run. Omit notes when all reviews are current.
 
 **3. Choose the historical verdict.** CLEARED requires the selected Eng Review
-to be `clean`, within 7 days and fresh under step 2. Otherwise report NOT CLEARED
+to be `clean` and fresh under step 2. Otherwise report NOT CLEARED
 and its missing, stale or open-issue reason. If `skip_eng_review` is true, show
 "SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
 Eng Review is required by default; `gstack-config set skip_eng_review true` disables that requirement.
@@ -1599,7 +1599,7 @@ explicitly, never as CLEAR. Display a fresh `clean` result as CLEAR and
 **Filter by installed availability first.** Check your available-skills list
 before recommending or offering any next skill — never offer to run a skill that
 is not installed (for example, `/plan-design-review` is in the opt-in `design`
-pack and is absent on a default Core-10 install). When UI scope is present and
+pack and is absent on a default core install). When UI scope is present and
 `/plan-design-review` is not installed, omit it from the options and note how to
 add it without replacing saved packs:
 `./setup --add-include plan-design-review`.
@@ -1661,36 +1661,6 @@ staleness detection: if those files are later deleted, the learning can be flagg
 already knows. A good test: would this insight save time in a future session? If yes, log it.
 
 
-
-**Calibration gate status:** No supported preamble/config produces `BRAIN_CALIBRATION_WRITEBACK`. Skip unless that source explicitly enables it. Personal trust/MCP availability cannot enable it; never set it yourself.
-
-## Brain Calibration Write-Back (gated)
-
-`BRAIN_CALIBRATION_WRITEBACK` is a reserved default-off gate; this runtime does not set it. Skip this section and continue the finish sequence. Do not enable it or infer permission from brain availability. The contract below is retained for future gated integration, not an instruction to write now.
-
-Skip unless `BRAIN_CALIBRATION_WRITEBACK` is set and the preamble/brain-health
-output or gstack config shows `brain_trust_policy@<endpoint-hash>=personal`.
-If unknown, skip. If both gates pass, record one durable
-typed prediction with `mcp__gbrain__takes_add`; if unavailable, use
-`mcp__gbrain__put_page` with a gstack:takes fence block.
-
-Take frontmatter:
-```yaml
-kind: bet
-holder: <user identity from whoami>
-claim: <one-line prediction the skill is making>
-weight: 0.7
-since_date: <today's date>
-expected_resolution: <date in 1-3 months depending on skill>
-source_skill: plan-eng-review
-```
-
-After write, invalidate affected digests:
-
-```bash
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
-  # (no per-skill invalidation targets configured)
-```
 
 ---
 

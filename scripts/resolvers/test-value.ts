@@ -1,12 +1,10 @@
 import type { TemplateContext } from './types';
 
 // Test value bar shared by plan-eng-review and ship (through the coverage audit),
-// qa/qa-only ({{TEST_VALUE_BAR:qa}}) and test-audit ({{TEST_VALUE_BAR:audit}}).
-// The static review/specialists/testing.md repeats these constants and is kept
-// in sync by test/test-value-bar.test.ts.
+// and test-audit ({{TEST_VALUE_BAR:audit}}).
 // Adapted from openclaw/openclaw@a214e76, .agents/skills/test-audit/SKILL.md.
 
-export const TEST_VALUE_BAR_MODES = ['plan', 'ship', 'qa', 'audit'] as const;
+export const TEST_VALUE_BAR_MODES = ['plan', 'ship', 'audit'] as const;
 export type TestValueBarMode = (typeof TEST_VALUE_BAR_MODES)[number];
 
 export const QUESTIONS = [
@@ -78,7 +76,7 @@ export const MESSAGES = {
     anchor: 'caller-check-unavailable',
   },
   unknownMode: {
-    message: 'Unknown TEST_VALUE_BAR mode <x>; expected plan|ship|qa|audit. Fix the placeholder or add the mode in scripts/resolvers/test-value.ts.',
+    message: 'Unknown TEST_VALUE_BAR mode <x>; expected plan|ship|audit. Fix the placeholder or add the mode in scripts/resolvers/test-value.ts.',
     anchor: 'unknown-test-value-bar-mode',
   },
 } as const;
@@ -96,9 +94,9 @@ export function generateTestValueMessage(ctx: TemplateContext, args?: string[]):
   return degradedMessage(ctx, key as MessageKey);
 }
 
-// Measured renders plus 15%: plan 2221, ship 3066, qa 1346, audit 4036 bytes
+// Measured renders plus 15%: plan 2221, ship 3066, audit 4036 bytes
 // (raised once for the optional `no_claim` card field and its two examples).
-export const TEST_VALUE_BAR_MAX_BYTES: Record<TestValueBarMode, number> = { plan: 2555, ship: 3526, qa: 1548, audit: 4642 };
+export const TEST_VALUE_BAR_MAX_BYTES: Record<TestValueBarMode, number> = { plan: 2555, ship: 3526, audit: 4642 };
 
 export function clampCardField(value: string): string {
   const bytes = Buffer.from(value, 'utf8');
@@ -126,16 +124,14 @@ const EXAMPLE_CARD = renderValueCard({
 
 const EXAMPLE_REJECTED = 'Rejected (covered_elsewhere): "checkout renders"; checkout.e2e.ts:15 covers it, so extend that test.';
 
-function questionList(mode: TestValueBarMode): string {
-  const questions = mode === 'qa' ? QUESTIONS.slice(2) : QUESTIONS;
-  return questions.map((question, index) => `${index + 1}. ${question}`).join('\n');
+function questionList(): string {
+  return QUESTIONS.map((question, index) => `${index + 1}. ${question}`).join('\n');
 }
 
-function cardRules(mode: TestValueBarMode, skillName: string): string {
+function cardRules(mode: TestValueBarMode): string {
   const where = {
     plan: 'One card per Critical Path and Edge Case in the Test Plan Artifact.',
     ship: 'Write it as a header comment in each generated test, next to the attribution (wrap, do not truncate); with no known comment syntax, put it in the PR body\'s Test value details.',
-    qa: skillName === 'qa-only' ? 'Put it under each proposed test.' : 'Put it in the 8e.5 record.',
     audit: 'Read cards from test header comments when present.',
   }[mode];
   return `Value card: \`Value: protects=<...>; fails_when=<...>; why_new=<...>; seam=none; no_claim=<...>\` (seam: \`none\` or its name; \`no_claim\`: one sentence on what green does not prove and which fixtures or mocks stand in for what, e.g. \`no_claim=${NO_CLAIM_EXAMPLES[0]}\` or \`no_claim=${NO_CLAIM_EXAMPLES[1]}\`; it never waives a required live check); each field at most ${CARD_FIELD_MAX_BYTES} UTF-8 bytes here (clamp to 157 plus \`...\`; written JSON keeps full values). ${where} A missing upstream card never blocks: derive it; ignore unknown fields.
@@ -163,11 +159,11 @@ export function generateTestValueBar(ctx: TemplateContext, args?: string[]): str
   const mode = args?.[0] as TestValueBarMode;
   if (!TEST_VALUE_BAR_MODES.includes(mode)) throw new Error(MESSAGES.unknownMode.message.replace('<x>', String(args?.[0])));
   const parts = [
-    `**Test value bar.** ${mode === 'qa' ? 'Before writing or proposing a test, the reproduced bug already answers what it protects and what makes it fail; also answer:' : 'Propose or write a test only with all four answers; otherwise extend an existing test or drop it:'}`,
-    questionList(mode),
-    cardRules(mode, ctx.skillName),
+    `**Test value bar.** Propose or write a test only with all four answers; otherwise extend an existing test or drop it:`,
+    questionList(),
+    cardRules(mode),
   ];
-  if (mode !== 'qa') parts.splice(2, 0, 'A test that breaks under a behavior-preserving refactor asserts implementation: rewrite it at the owning boundary, unless exact output is the declared contract (goldens, prompt bytes, wire formats).');
+  parts.splice(2, 0, 'A test that breaks under a behavior-preserving refactor asserts implementation: rewrite it at the owning boundary, unless exact output is the declared contract (goldens, prompt bytes, wire formats).');
   if (mode === 'plan') parts.push(`${STAR_RULE} /gstack-ship computes them; here every proposed test needs a card.`, RETENTION_ONE_LINER);
   if (mode === 'ship') parts.push(`${STAR_RULE} ${WEAK_PATH_RULE}`, RETENTION_ONE_LINER);
   if (mode === 'ship' || mode === 'audit') parts.push(RED_PROOF);

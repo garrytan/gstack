@@ -10,13 +10,13 @@ Conventions:
 
 ## Skills
 
-- [/autoplan](autoplan/SKILL.md): One plan, one approval, before coding a feature: CEO, design, eng and DX thinking in one pass, no model reviewers.
+- [/autoplan](autoplan/SKILL.md): One plan, one approval, before coding a feature: CEO, design, eng and DX in one pass, then one read by another model.
 - [/benchmark](benchmark/SKILL.md): Web performance regression detection.
 - [/benchmark-models](benchmark-models/SKILL.md): Cross-model benchmark for gstack skills.
 - [/browse](browse/SKILL.md): Drive a real browser via Aside: open pages, click flows, take screenshots, check console.
 - [/build-check](build-check/SKILL.md): Use when coding: run the checks and tests /gstack-ship picks until green.
 - [/canary](canary/SKILL.md): Post-deploy canary monitoring.
-- [/captain](captain/SKILL.md): Control a crew of coding agents (/crew): lanes send READY; controller merges trains, keeps the digest, and fixes flakes.
+- [/captain](captain/SKILL.md): Run a crew of coding agents (/crew): one Captain starts workers under a daily spending limit, and each worker lands its own change.
 - [/careful](careful/SKILL.md): Safety guardrails for destructive commands (not for general coding cautions).
 - [/ci-audit](ci-audit/SKILL.md): Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults.
 - [/codex](codex/SKILL.md): OpenAI Codex CLI wrapper: three modes.
@@ -26,7 +26,6 @@ Conventions:
 - [/design-consultation](design-consultation/SKILL.md): Design consultation: researches your space, proposes a complete design system, and previews fonts and colors.
 - [/design-html](design-html/SKILL.md): Design finalization: generates production-quality Pretext-native HTML/CSS.
 - [/design-motion](design-motion/SKILL.md): Design motion: animate UI in code, or loop an approved design as MP4/GIF.
-- [/design-review](design-review/SKILL.md): Designer's eye QA: fixes live visual/spacing issues; --build checks UI while you build it (for plans, use /plan-design-review; not 1-line tweaks).
 - [/design-shotgun](design-shotgun/SKILL.md): Design shotgun: generate AI design variants, open a comparison board, get feedback, iterate.
 - [/design-taste](design-taste/SKILL.md): Measure a URL or image into a taste specimen canvas with verified tokens and DESIGN.md.
 - [/deslop-shared-libs](deslop-shared-libs/SKILL.md): Find duplicated utilities and deduplicate shared code in recent work (report-only).
@@ -38,7 +37,7 @@ Conventions:
 - [/eval-plan](eval-plan/SKILL.md): Run a private experiment within its approved budget, or check an eval before publishing numbers.
 - [/freeze](freeze/SKILL.md): Restrict file edits to a specific directory for the session.
 - [/gstack](SKILL.md): Picks the right gstack skill: planning, review, QA, shipping, docs, security or design.
-- [/gstack-ship](ship/SKILL.md): Ship it: merge the base, run tests, review the diff, bump VERSION and CHANGELOG, push and create a PR.
+- [/gstack-ship](ship/SKILL.md): Ship it: merge the base, run tests, check the diff, bump VERSION and CHANGELOG, push and create a PR.
 - [/gstack-upgrade](gstack-upgrade/SKILL.md): Upgrade gstack to the latest version.
 - [/guard](guard/SKILL.md): Full safety mode: destructive command warnings + directory-scoped edits.
 - [/health](health/SKILL.md): Code quality dashboard: wraps typecheck, lint, tests, and dead-code checks into a weighted 0-10 score over time.
@@ -57,16 +56,14 @@ Conventions:
 - [/open-gstack-browser](open-gstack-browser/SKILL.md): Launch GStack Browser: AI-controlled Chromium with the sidebar extension baked in.
 - [/pair-agent](pair-agent/SKILL.md): Pair a remote AI agent with your browser.
 - [/plan-ceo-review](plan-ceo-review/SKILL.md): CEO/founder-mode plan review.
-- [/plan-design-review](plan-design-review/SKILL.md): Designer's eye plan review (interactive; for live-UI visual fixes, use /design-review).
+- [/plan-design-review](plan-design-review/SKILL.md): Designer's eye plan review (interactive).
 - [/plan-devex-review](plan-devex-review/SKILL.md): Interactive developer experience plan review.
 - [/plan-eng-review](plan-eng-review/SKILL.md): Use when planning a feature or reviewing a plan: locks in architecture, data flow, edge cases, tests.
 - [/plan-tune](plan-tune/SKILL.md): Self-tuning question sensitivity + developer psychographic for gstack (v1: observational).
 - [/port](port/SKILL.md): Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites.
-- [/qa](qa/SKILL.md): Use when you test the site, API, CLI, background jobs, workers, or webhooks and fix bugs (for report-only without edits, use /qa-only).
-- [/qa-only](qa-only/SKILL.md): Report browser/API/CLI/job/worker/webhook bugs without editing code (to fix bugs, use /qa).
 - [/retro](retro/SKILL.md): Weekly engineering retrospective.
 - [/review](review/SKILL.md): Use when you review a diff before it lands: local changes, a branch or a PR.
-- [/runaway-stopper](runaway-stopper/SKILL.md): Observe Capy thread/subagent spend and stalls; stop or rotate stuck jobs safely.
+- [/runaway-stopper](runaway-stopper/SKILL.md): See where a Capy crew's money goes without landing work, in dollars, and fix the cause.
 - [/scrape](scrape/SKILL.md): Pull data from a web page through the Aside browser (your real, already signed-in sessions).
 - [/setup-browser-cookies](setup-browser-cookies/SKILL.md): Import cookies from your real Chromium browser into the headless browse session.
 - [/setup-deploy](setup-deploy/SKILL.md): Configure deployment settings for /land-and-deploy.

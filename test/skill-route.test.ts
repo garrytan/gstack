@@ -36,7 +36,7 @@ function expectHookSchema(stdout: string): string {
 }
 
 describe('scorer', () => {
-  const { skills: fixtureSkills } = scanInstalledSkills(skillsDir(['build-check', 'review', 'qa']));
+  const { skills: fixtureSkills } = scanInstalledSkills(skillsDir(['build-check', 'review']));
 
   test('deterministic, phrase match scores 1, stemming covers inflections', () => {
     const a = scorePrompt('this test fails, fix it', fixtureSkills);
@@ -74,7 +74,7 @@ describe('scorer', () => {
     expect(routePrompt('please test the site', [qa]).route?.skill).toBe('qa');
   });
 
-  test('a bug report is not a QA request: words a long report shares with a /qa trigger do not route it to /qa (GST-3123)', () => {
+  test('a bug report is not a QA request: words a long report shares with a site-testing trigger do not route it there (GST-3123), and no gstack skill claims a request to test a site', () => {
     const routed = scanInstalledSkills(ROOT).skills.filter(s => ROUTED_SKILLS.includes(s.name));
     const bugfix = { name: 'build-check', file: '', frontmatter: '', triggers: ['fix this bug', 'reproduce the bug in a test'] };
     const reports = (JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'skill-route-synthetic-prompts.json'), 'utf8')) as { qa_overlap: { id: string; prompt: string }[] }).qa_overlap;
@@ -88,20 +88,20 @@ describe('scorer', () => {
     expect(routePrompt('pip cannot find the package and the install fails', [qa]).route).toBeNull();
     expect(routePrompt(`The call site is reached on every login. ${'More detail here. '.repeat(10)}I can add regression tests.`, [qa]).route).toBeNull();
     for (const ask of ['please test the site', 'qa test this page', 'find bugs on my site', 'can you test the site in the browser and fix what you find'])
-      expect([ask, routePrompt(ask, routed).route?.skill]).toEqual([ask, 'qa']);
+      expect([ask, routePrompt(ask, routed).route]).toEqual([ask, null]);
   });
 
-  test('plain prompts that are not bug reports, reviews, QA or checks route nowhere', () => {
+  test('plain prompts that are not bug reports, reviews or checks route nowhere', () => {
     const bugfix = { name: 'build-check', file: '', frontmatter: '', triggers: ['fix this bug', 'reproduce the bug in a test'] };
     const routed = scanInstalledSkills(ROOT).skills.filter(s => ROUTED_SKILLS.includes(s.name));
-    expect(routed.map(s => s.name).sort()).toEqual(['build-check', 'digital-twin', 'qa', 'review']);
+    expect(routed.map(s => s.name).sort()).toEqual(['build-check', 'digital-twin', 'review']);
     const plain = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'skill-route-plain-prompts.txt'), 'utf8').split('\n').filter(l => l && !l.startsWith('#'));
     expect(plain.length).toBe(60);
     expect(plain.filter(p => routePrompt(p, [bugfix, ...fixtureSkills, ...routed]).route)).toEqual([]);
   });
 
-  test('only the four discovery targets route; another installed skill with a matching trigger does not', () => {
-    expect(ROUTED_SKILLS).toEqual(['review', 'qa', 'build-check', 'digital-twin']);
+  test('only the three discovery targets route; another installed skill with a matching trigger does not', () => {
+    expect(ROUTED_SKILLS).toEqual(['review', 'build-check', 'digital-twin']);
     const ship = { name: 'ship', file: '', frontmatter: '', triggers: ['ship this branch'] };
     expect(scorePrompt('ship this branch', [ship])[0]).toMatchObject({ skill: 'ship', score: 1 });
     expect(routePrompt('ship this branch', [...fixtureSkills, ship])).toMatchObject({ route: null, reason: 'below-threshold' });
@@ -237,11 +237,11 @@ describe('installed skills beside gstack (GST-3123)', () => {
     expect(routePrompt('please tidy the release notes', [notes]).route).toMatchObject({ skill: 'notes', gstack: false });
     expect(routePrompt('ship this branch', [ship])).toMatchObject({ route: null, reason: 'below-threshold' });
     expect(routePrompt('ship this branch', [other('ship', ['ship this branch'])]).route).toBeNull();
-    const dir = skillsDir(['qa'], { 'prove-it': skill('prove-it', ['fix this bug']), 'deploy-helper': skill('deploy-helper', ['deploy the app now']) });
+    const dir = skillsDir(['review'], { 'prove-it': skill('prove-it', ['fix this bug']), 'deploy-helper': skill('deploy-helper', ['deploy the app now']) });
     fs.writeFileSync(path.join(dir, 'deploy-helper', '.gstack-owned'), ROOT + '\n');
     const scan = scanInstalledSkills(dir);
     fs.rmSync(dir, { recursive: true, force: true });
-    expect(scan.skills.map(s => [s.name, isGstackSkill(s)])).toEqual([['deploy-helper', true], ['prove-it', false], ['qa', true]]);
+    expect(scan.skills.map(s => [s.name, isGstackSkill(s)])).toEqual([['deploy-helper', true], ['prove-it', false], ['review', true]]);
     expect(routePrompt('deploy the app now', scan.skills).route).toBeNull();
   });
 
@@ -323,14 +323,14 @@ describe('installed skills beside gstack (GST-3123)', () => {
     expect(performance.now() - t0).toBeLessThan(1500);
   });
 
-  test('a trigger that names its own target still routes; one that claims bug reports routes nothing; a full /review or /qa trigger keeps a request to find bugs', () => {
+  test('a trigger that names its own target still routes; one that claims bug reports routes nothing; a full /review trigger keeps a request to find bugs', () => {
     const proveIt = other('prove-it', ['fix this bug']);
     const lint = other('auto-fix-lint', ['fix lint errors', 'fix broken links', 'fix postgres bugs']);
     expect(routePrompt('the app hangs on startup', [...routed, lint]).route).toBeNull();
     expect(routePrompt('fix lint errors in src', [...routed, lint]).route?.skill).toBe('auto-fix-lint');
     expect(routePrompt('the app hangs on startup', [...routed, other('fixer', ['fix this error'])]).route).toBeNull();
     expect(routePrompt('the app hangs on startup', [...routed, lint, proveIt]).route).toBeNull();
-    for (const [text, skill] of [['find bugs on site', 'qa'], ['Review this PR for bugs. Do not change any files.', 'review'], ['review this PR for bugs', 'review']]) {
+    for (const [text, skill] of [['Review this PR for bugs. Do not change any files.', 'review'], ['review this PR for bugs', 'review']]) {
       expect(routePrompt(text, [...routed, proveIt])).toMatchObject({ route: { skill } });
     }
     const named = (text: string) => { const d = routePrompt(text, [...routed, proveIt]); return d.route ? d.routes.map(r => r.skill) : []; };
@@ -370,14 +370,14 @@ describe('installed skills beside gstack (GST-3123)', () => {
     }
   });
 
-  test('a reported defect reaches /review or /qa only on one of their trigger phrases, in order (GSTA-794)', () => {
+  test('a reported defect reaches /review only on one of its trigger phrases, in order (GSTA-794)', () => {
     const proveIt = other('prove-it', ['fix this bug', 'prove the fix', 'reproduce the bug in a test']);
     const named = (text: string) => { const d = routePrompt(text, [...routed, proveIt]); return d.route ? d.routes.map(r => r.skill) : []; };
     for (const text of [
       'The site crashes during the smoke test.',
       "Opening a PR review page throws TypeError: cannot read property 'id' of undefined.",
     ]) expect([text, named(text)]).toEqual([text, []]);
-    expect(named('find bugs on my site')).toEqual(['qa']);
+    expect(named('find bugs on my site')).toEqual([]);
     expect(named('Please review this PR for bugs.')).toEqual(['review']);
     for (const text of ['Review my PR, the login page is broken', 'Please review my PR for bugs, the checkout is broken']) {
       expect([text, routePrompt(text, routed).route?.skill ?? null]).toEqual([text, 'review']);
@@ -877,7 +877,7 @@ describe('preventing false /build-check and scattered-word routes (#4971)', () =
 
 describe('side-sessions-event stripping and past-tense result-report guard (#4990)', () => {
   const routed = scanInstalledSkills(ROOT).skills.filter(s => ROUTED_SKILLS.includes(s.name));
-  const { skills: fixtureSkills } = scanInstalledSkills(skillsDir(['build-check', 'review', 'qa']));
+  const { skills: fixtureSkills } = scanInstalledSkills(skillsDir(['build-check', 'review']));
   const names = (text: string, host?: 'claude' | 'codex') => {
     const d = routePrompt(text, routed, undefined, host);
     return d.route ? d.routes.map(r => r.skill) : [];
@@ -1127,12 +1127,12 @@ describe('side-sessions-event stripping and past-tense result-report guard (#499
       ['Can you make sure my changes get reviewed?', ['review']],
       ['Please make sure this PR gets reviewed.', ['review']],
       ['Could you make sure my diff gets checked?', ['review']],
-      ['Please make sure the site gets tested.', ['qa']],
+      ['Please make sure the site gets tested.', []],
       ['I would like this PR to be reviewed.', ['review']],
       ["I'd like this PR to be reviewed.", ['review']],
       ['I want this PR to be reviewed.', ['review']],
       ['We need this PR to be reviewed.', ['review']],
-      ['We tested the site yesterday. Now please test the site again.', ['qa']],
+      ['We reviewed my changes yesterday. Now please review my changes again.', ['review']],
     ];
     for (const [text, expected] of positiveControls) {
       expect([text, names(text)]).toEqual([text, expected]);

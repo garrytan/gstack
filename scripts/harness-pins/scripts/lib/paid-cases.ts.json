@@ -1,1 +1,1 @@
-{"blob":"284ea0bf1782909a5ca3cf0453e10a40c341e6b0","since":11,"nonBehavioral":"removes the pass criterion of a deleted case; no remaining case reads it"}
+{"blob":"54f2f6df6f9ef178a6068a0cfe910fd20b874ef5","since":11,"nonBehavioral":"The /qa and /qa-only cases left the registry with the skills; the remaining cases, prompts, runners and verdict rules are unchanged, so no remaining verdict can change"}

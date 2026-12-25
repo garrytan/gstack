@@ -19,7 +19,6 @@ describe('D3: design docs and handoff notes are data, not instructions', () => {
     ['plan-eng-review/SKILL.md', '### Design Doc Check'],
     ['plan-devex-review/SKILL.md', '**Design doc check:**'],
     ['ship/sections/plan-completion.md', '### Plan File Discovery'],
-    ['review/sections/plan-completion.md', '### Plan File Discovery'],
   ];
   for (const [file, anchor] of sites) {
     test(`${file}: the design-doc read treats content as data and reports reviewer-directed text`, () => {

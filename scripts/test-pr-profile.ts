@@ -13,11 +13,7 @@ import {
 export const PR_PROFILE_CASE_IDS = [
   'hermetic-canary', 'hermetic-sentinel',
   'browse-basic', 'browse-snapshot', 'skillmd-setup-discovery',
-  'qa-bootstrap', 'review-sql-injection', 'review-gate-integrity',
-  'qa-functional-cli-report', 'qa-functional-webhook-report',
-  'qa-functional-cli-fix', 'qa-functional-webhook-fix',
-  'review-exploratory-small-cli', 'ship-exploratory-small-cli', 'ship-exploratory-unavailable',
-  'ship-exploratory-plan-checks', 'ship-exploratory-late-input',
+  'review-sql-injection', 'review-gate-integrity',
   'plan-eng-coverage-audit', 'plan-review-report',
   'auq-format-gate', 'plan-design-review-no-ui-scope',
   'tpa-present', 'tpa-absent-linux',
@@ -40,10 +36,6 @@ export const PR_PROFILE_FILES: Record<string, readonly string[]> = {
   'test/skill-e2e-plan-ceo-plan-mode.test.ts': ['plan-ceo-review-plan-mode'],
   'test/skill-e2e-hermetic-canary.test.ts': ['hermetic-canary', 'hermetic-sentinel'],
   'test/skill-e2e-bws.test.ts': ['browse-basic', 'browse-snapshot', 'skillmd-setup-discovery'],
-  'test/skill-e2e-qa-workflow.test.ts': ['qa-bootstrap'],
-  'test/skill-e2e-qa-functional.test.ts': ['qa-functional-cli-report', 'qa-functional-webhook-report'],
-  'test/skill-e2e-qa-functional-fix.test.ts': ['qa-functional-cli-fix', 'qa-functional-webhook-fix'],
-  'test/skill-e2e-qa-callers.test.ts': ['review-exploratory-small-cli', 'ship-exploratory-small-cli', 'ship-exploratory-unavailable', 'ship-exploratory-plan-checks', 'ship-exploratory-late-input'],
   'test/skill-e2e-review.test.ts': ['review-sql-injection'],
   'test/skill-e2e-gate-integrity.test.ts': ['review-gate-integrity'],
   'test/skill-e2e-coverage-audit.test.ts': ['plan-eng-coverage-audit'],
@@ -248,7 +240,6 @@ export const FREE_ONLY_PR_FILES = [
   'openclaw/skills/**', // Standalone OpenClaw skills (openclaw/skills/*/SKILL.md): not gstack skills loaded from this checkout and read by no paid case; free test/openclaw-native-skills.test.ts covers them.
   'USING_GBRAIN_WITH_GSTACK.md', // The /setup-gbrain guide: README, docs/gbrain-quick-tour.md and free tests read it; no skill prompt or paid fixture does (GST-1027).
   'BROWSER.md', // Browser reference doc: only docs and free tests read it; no paid case or judge consumes it.
-  'captain/templates/**', // The /captain crew templates (CREW.md, merge-ask.md, slot-call.md, …): copied into a Captain's drive by people and Captains, read by no paid case; free test/captain-skill.test.ts covers them (#3499).
   'tsconfig.test.json', // Read only by `tsc -p tsconfig.test.json` (typecheck:test); Bun's runtime reads tsconfig.json.
   '.gitignore', // Changes which untracked files git reports, never tracked content a case reads.
   '.gstack/generated.json', // gstack's own regen registry: gstack-regen/gstack-pregate read it from origin/<base> of the repo they run in; paid cases run in fixture repos.
@@ -265,6 +256,7 @@ export const FREE_ONLY_PR_FILES = [
   'scripts/retired-command.ts', // One-release stubs for retired package scripts; no paid case imports it.
   'careful/bin/check-careful.sh', // /careful PreToolUse hook: covered by test/hook-scripts.test.ts; no paid fixture copies or runs it.
   'careful/bin/mask-commit-message.awk', // Loaded only by check-careful.sh (above): covered by test/hook-scripts.test.ts.
+  'careful/bin/mask-search-pattern.awk', // Loaded only by check-careful.sh (above): covered by test/careful-search-pattern.test.ts.
   // Reporting and launch tools: they read CI history or start a lane, never run inside a paid case.
   'scripts/test-health-report.ts',
   'scripts/bump-harness-version.ts',
@@ -286,7 +278,6 @@ export const FREE_ONLY_PR_FILES = [
   '.github/workflows/platform-qualification.yml',
   '.github/workflows/plain-title.yml',
   '.github/workflows/quality-gate.yml',
-  '.github/workflows/receipt-count.yml', // Weekly public PR receipt count badge workflow; runs bin/gstack-receipt-count, never runs or feeds a paid case.
   '.github/workflows/scorecard.yml',
   '.github/workflows/skill-docs.yml',
   '.github/workflows/test-health.yml',

@@ -132,7 +132,7 @@ async function exercise(mode: 'success' | 'max-turns' | 'first-timeout' | 'secon
     },
   };
   const start = source.indexOf("describeIfSelected('Plan Design Review E2E'");
-  const end = source.indexOf("describeIfSelected('Design Review E2E'", start);
+  const end = source.indexOf('// Module-level afterAll', start);
   expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
   const suite = source.slice(start, end);
   try {

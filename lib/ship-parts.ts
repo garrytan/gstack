@@ -6,7 +6,7 @@
  *
  * PARTS is in run order. A part runs from its heading line to the next start heading listed for the
  * same file, its `until` heading, or the end of the file; a part with no heading starts at byte 0,
- * so review-army.md and adversarial.md are returned up to their reviewer prompts, and documentation.md whole.
+ * so change-check.md and documentation.md are returned whole.
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -18,26 +18,14 @@ export const ROOM_DEFAULT = 32000;
 
 type PartSpec = { id: string; file: string; from: string | null; until?: string; phase: number };
 
-const RA = 'ship/sections/review-army.md';
-const ADV = 'ship/sections/adversarial.md';
+const CHECK = 'ship/sections/change-check.md';
 const DOCS = 'ship/sections/documentation.md';
-/** The reviewer prompts end their file and are never sent: gstack-review-dispatch reads them itself. */
-export const PROMPTS = '## Reviewer prompts (read by gstack-review-dispatch, not by you)';
-/** Returned from the first byte to the prompts, or to the end of a file that has none. */
-export const WHOLE = [RA, ADV, DOCS];
+/** Returned from the first byte to the end of the file. */
+export const WHOLE = [CHECK, DOCS];
 
 export const PARTS: PartSpec[] = [
-  { id: 'review-9', file: RA, from: null, phase: 3 },
-  { id: 'review-9.1', file: RA, from: '## Step 9.1: Red Team (on `DISPATCH: red-team`)', phase: 3 },
-  { id: 'review-9.2.1', file: RA, from: '### Step 9.2.1: Exploratory QA (before Fix-First)', phase: 3 },
   { id: 'plan-8.1-8.2', file: 'ship/sections/plan-completion.md', from: '## Step 8.1: Plan Verification', until: '## Prior Learnings', phase: 4 },
-  { id: 'review-9.2', file: RA, from: '### Step 9.2: Collect and merge findings', phase: 4 },
-  { id: 'review-9.3', file: RA, from: '### Step 9.3: Cross-review finding dedup', phase: 4 },
-  { id: 'review-9.4', file: RA, from: '## Step 9.4: Fix-First and persistence', until: PROMPTS, phase: 4 },
-  { id: 'adversarial-11', file: ADV, from: null, phase: 4 },
-  { id: 'adversarial-outside', file: ADV, from: '### Codex outside voice (on `DISPATCH: outside-voice`, when `CODEX_MODE` is `ready` or `unverified`)', phase: 4 },
-  { id: 'adversarial-finish', file: ADV, from: '### Persist the review result', phase: 4 },
-  { id: 'adversarial-learnings', file: ADV, from: '## Capture Learnings', until: PROMPTS, phase: 4 },
+  { id: 'change-check', file: CHECK, from: null, phase: 4 },
   { id: 'documentation', file: DOCS, from: null, phase: 6 },
 ];
 

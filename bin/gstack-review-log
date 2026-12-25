@@ -1,25 +1,17 @@
 #!/usr/bin/env bash
 # gstack-review-log — atomically log a review result
-# Usage: gstack-review-log [--finish TOKEN] [--findings FILE] [--payload JSON | [--] JSON]
+# Usage: gstack-review-log [--finish TOKEN] [--payload JSON | [--] JSON]
 #        (flags may appear before, between, or after the JSON payload)
 #
-# Before reading a diff: gstack-review-log --start SKILL [--fix-range] [--reservation ID]
-#   (e.g., review or edge-case-audit; legacy adversarial-review accepted;
-#    --fix-range and --reservation ID may appear in any order after SKILL)
+# Before reading a diff: gstack-review-log --start SKILL [--reservation ID]
+#   (e.g., review or edge-case-audit; legacy adversarial-review accepted)
 # Under a /ship token cap (docs/ship-budget.md): --start SKILL --reservation ID
 #   with the RESERVATION id gstack-ship-budget check printed for this dispatch
 #   batch; refuses (exit 1, BUDGET_CHECK_SKIPPED) without an unspent one, and
 #   --finish settles it with the pass's other dispatch reservations of that
 #   step. Without a cap no marker exists and nothing changes.
-# Fix-range repeat (#3339): gstack-review-log --start review --fix-range
-#   prints the token, then FIX_BASE=<sha>; refuses (exit 1) unless the latest
-#   pass completed with fixes on unchanged content and its commit is an
-#   ancestor of HEAD. Its row is never CURRENT; a later full pass must follow.
 # After that pass: gstack-review-log --finish TOKEN '{...,"completed":true,"converged":true}'
 #   (or gstack-review-log '{...}' --finish TOKEN)
-# With a findings file: gstack-review-log --findings findings.jsonl '{...}'
-#   status/unresolved/issues_found/critical_gaps are DERIVED from the file (B7);
-#   a claimed value that disagrees is rejected with REVIEW_STATUS_MISMATCH.
 # Help: gstack-review-log --help | -h (prints usage to stdout, exits 0)
 # Exit: 0 written · 1 rejected (binding or validation failed; stderr says why) · 2 usage.
 # Diff reviews get wtree only from a consumed, matching start capture on an
@@ -33,13 +25,10 @@ set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 
 print_usage() {
-  echo 'Usage: gstack-review-log [--finish TOKEN] [--findings FILE] (--payload JSON | [--] JSON)   (flags may appear before or after JSON)'
-  echo '       gstack-review-log --start SKILL [--fix-range] [--reservation ID]'
-  echo '       gstack-review-log --abort-start TOKEN [--reason TEXT]'
+  echo 'Usage: gstack-review-log [--finish TOKEN] (--payload JSON | [--] JSON)   (flags may appear before or after JSON)'
+  echo '       gstack-review-log --start SKILL [--reservation ID]'
   echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
-  echo '       gstack-review-log --check-shared-libs TOKEN < finding.json'
   echo '       gstack-review-log --help | -h'
-  echo 'Ship review rows require a numeric pass, review_scope (frozen|diff-plus-blocking|all) and findings with dispositions for every reported issue.'
   echo 'Exit codes: 0 written · 1 rejected · 2 usage'
 }
 usage() {
@@ -47,16 +36,10 @@ usage() {
   exit 2
 }
 start_usage() {
-  echo 'Usage: gstack-review-log --start SKILL [--fix-range] [--reservation ID]' >&2
+  echo 'Usage: gstack-review-log --start SKILL [--reservation ID]' >&2
   echo 'Exit codes: 0 written · 1 rejected · 2 usage' >&2
   exit 2
 }
-abort_start_usage() {
-  echo 'Usage: gstack-review-log --abort-start TOKEN [--reason TEXT]' >&2
-  echo 'Exit codes: 0 written · 1 rejected · 2 usage' >&2
-  exit 2
-}
-
 if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
   if [ "$#" -eq 1 ]; then
     print_usage
@@ -71,18 +54,11 @@ INPUT=""
 HAS_INPUT=0
 TOKEN=""
 HAS_FINISH=0
-FINDINGS=""
-HAS_FINDINGS=0
 START_SKILL=""
-START_FIX=""
 START_RESERVATION=""
 START_HAS_RESERVATION=0
 SKIP_SKILL=""
 SKIP_REASON=""
-CHECK_TOKEN=""
-ABORT_TOKEN=""
-ABORT_REASON=""
-ABORT_HAS_REASON=0
 
 case "$1" in
   --skip-record)
@@ -108,10 +84,6 @@ case "$1" in
     shift 2
     while [ "$#" -gt 0 ]; do
       case "$1" in
-        --fix-range)
-          START_FIX=--fix-range
-          shift
-          ;;
         --reservation)
           [ "$#" -ge 2 ] && [ "$START_HAS_RESERVATION" -eq 0 ] || start_usage
           case "$2" in --*) start_usage ;; esac
@@ -133,48 +105,6 @@ case "$1" in
       esac
     done
     ;;
-  --abort-start|--abort-start=*)
-    MODE=abort-start
-    if [ "$1" = --abort-start ]; then
-      [ "$#" -ge 2 ] || abort_start_usage
-      case "$2" in ""|--*) abort_start_usage ;; esac
-      ABORT_TOKEN="$2"
-      shift 2
-    else
-      ABORT_TOKEN="${1#*=}"
-      case "$ABORT_TOKEN" in ""|--*) abort_start_usage ;; esac
-      shift
-    fi
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --reason)
-          [ "$#" -ge 2 ] && [ "$ABORT_HAS_REASON" -eq 0 ] || abort_start_usage
-          case "$2" in ""|--*) abort_start_usage ;; esac
-          [ -n "${2//[[:space:]]/}" ] || abort_start_usage
-          ABORT_REASON="$2"
-          ABORT_HAS_REASON=1
-          shift 2
-          ;;
-        --reason=*)
-          [ "$ABORT_HAS_REASON" -eq 0 ] || abort_start_usage
-          _val="${1#*=}"
-          case "$_val" in ""|--*) abort_start_usage ;; esac
-          [ -n "${_val//[[:space:]]/}" ] || abort_start_usage
-          ABORT_REASON="$_val"
-          ABORT_HAS_REASON=1
-          shift
-          ;;
-        *)
-          abort_start_usage
-          ;;
-      esac
-    done
-    ;;
-  --check-shared-libs)
-    [ "$#" -eq 2 ] || usage
-    MODE=check-shared-libs
-    CHECK_TOKEN="$2"
-    ;;
   *)
     MODE=log
     while [ "$#" -gt 0 ]; do
@@ -194,24 +124,9 @@ case "$1" in
           HAS_FINISH=1
           shift
           ;;
-        --findings)
-          [ "$#" -ge 2 ] && [ "$HAS_FINDINGS" -eq 0 ] || usage
-          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
-          FINDINGS="$2"
-          HAS_FINDINGS=1
-          shift 2
-          ;;
-        --findings=*)
-          [ "$HAS_FINDINGS" -eq 0 ] || usage
-          _val="${1#*=}"
-          [ -n "$_val" ] || usage
-          FINDINGS="$_val"
-          HAS_FINDINGS=1
-          shift
-          ;;
         --payload)
           [ "$#" -ge 2 ] && [ "$HAS_INPUT" -eq 0 ] || usage
-          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
+          case "$2" in ""|--finish|--finish=*|--payload|--payload=*|--help|--start|--skip-record|--) usage ;; esac
           INPUT="$2"
           HAS_INPUT=1
           shift 2
@@ -357,30 +272,6 @@ if [ "$MODE" = skip-record ]; then
   [ -s "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ] || { echo "gstack-review-log: skip record verification failed" >&2; exit 1; }
   exit 0
 fi
-if [ "$MODE" = abort-start ]; then
-  GSTACK_ABORT_TOKEN="$ABORT_TOKEN" GSTACK_ABORT_REASON="$ABORT_REASON" GSTACK_ABORT_HAS_REASON="$ABORT_HAS_REASON" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-    const fs = await import("node:fs");
-    const { abortZeroReaderReviewStart } = await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "branch-review-rounds.ts"));
-    const marker = process.env.GSTACK_SHIP_BUDGET_MARKER || "";
-    let beforeUnlink;
-    if (marker && fs.existsSync(marker)) {
-      const { abortReviewStart } = await import(process.env.GSTACK_SHIP_BUDGET_LIB);
-      beforeUnlink = (tok) => {
-        const id = abortReviewStart(marker, tok);
-        if (id) console.error("review-log: reverted budget reservation " + id);
-      };
-    }
-    const res = abortZeroReaderReviewStart(process.cwd(), process.env, {
-      token: process.env.GSTACK_ABORT_TOKEN || "",
-      ...(process.env.GSTACK_ABORT_HAS_REASON === "1" ? { reason: process.env.GSTACK_ABORT_REASON || "" } : {}),
-      ...(beforeUnlink ? { beforeUnlink } : {}),
-    });
-    if (!res.ok) { console.error(res.error); process.exit(1); }
-    console.log(res.line);
-  '
-  exit $?
-fi
-
 # Compute binding fields (best-effort; empty outside a git repo).
 COMMIT_FULL=$(git rev-parse HEAD 2>/dev/null || true)
 COMMIT_SHORT=$(git rev-parse --short HEAD 2>/dev/null || true)
@@ -391,8 +282,7 @@ if [ -n "$COMMIT_FULL" ]; then
   TREE=$(git rev-parse 'HEAD^{tree}' 2>/dev/null || true)
   # E4: the fingerprint's new objects go to a private 0700 directory this
   # operation owns (a read-only .git still fingerprints), and stay readable
-  # until the consumers below (bindReview / checkSharedLibsReuse read the tree
-  # and blobs) finish; removed on EXIT/INT/TERM. gstack-wtree's one-line
+  # until the consumers below (bindReview reads the tree) finish; removed on EXIT/INT/TERM. gstack-wtree's one-line
   # diagnostic reaches stderr; stdout stays the hash.
   if WTREE_OBJECTS=$(mktemp -d "${TMPDIR:-/tmp}/gstack-wtree-objects-XXXXXX" 2>/dev/null); then
     case "$(uname -s)" in
@@ -413,50 +303,39 @@ if [ -n "$COMMIT_FULL" ]; then
   fi
 fi
 
-# Gate findings get `actor` from the session classifier, never from the caller;
-# a non-interactive session's gate findings are forced to action "open".
-SESSION_KIND=$("$SCRIPT_DIR/gstack-session-kind" 2>/dev/null || echo interactive)
-export GSTACK_STAMP_COMMIT_FULL="$COMMIT_FULL" GSTACK_STAMP_COMMIT_SHORT="$COMMIT_SHORT" GSTACK_STAMP_TREE="$TREE" GSTACK_STAMP_WTREE="$WTREE" GSTACK_STAMP_DIRTY="$DIRTY" GSTACK_STAMP_SESSION_KIND="$SESSION_KIND"
+export GSTACK_STAMP_COMMIT_FULL="$COMMIT_FULL" GSTACK_STAMP_COMMIT_SHORT="$COMMIT_SHORT" GSTACK_STAMP_TREE="$TREE" GSTACK_STAMP_WTREE="$WTREE" GSTACK_STAMP_DIRTY="$DIRTY"
 if [ "$MODE" = start ]; then
   if [ ! -f "$GSTACK_SHIP_BUDGET_MARKER" ]; then
-    GSTACK_REVIEW_SKILL="$START_SKILL" GSTACK_REVIEW_FIX_RANGE="$START_FIX" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    GSTACK_REVIEW_SKILL="$START_SKILL" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
       const { captureReviewStart } = await import(process.env.GSTACK_REVIEW_LIB);
-      try { console.log(captureReviewStart(process.env.GSTACK_REVIEW_SKILL, process.env, process.env.GSTACK_REVIEW_FIX_RANGE === "--fix-range")); }
+      try { console.log(captureReviewStart(process.env.GSTACK_REVIEW_SKILL, process.env)); }
       catch (e) { console.error(e.message); process.exit(1); }
       try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "ship-run-record.ts"))).beatFromReview(process.cwd()); } catch {}
     '
     exit $?
   fi
-  GSTACK_REVIEW_SKILL="$START_SKILL" GSTACK_REVIEW_FIX_RANGE="$START_FIX" GSTACK_REVIEW_RESERVATION="$START_RESERVATION" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  GSTACK_REVIEW_SKILL="$START_SKILL" GSTACK_REVIEW_RESERVATION="$START_RESERVATION" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const { captureReviewStart } = await import(process.env.GSTACK_REVIEW_LIB);
     const { admitReviewStart } = await import(process.env.GSTACK_SHIP_BUDGET_LIB);
-    const capture = () => captureReviewStart(process.env.GSTACK_REVIEW_SKILL, process.env, process.env.GSTACK_REVIEW_FIX_RANGE === "--fix-range");
+    const capture = () => captureReviewStart(process.env.GSTACK_REVIEW_SKILL, process.env);
     try { console.log(admitReviewStart(process.env.GSTACK_SHIP_BUDGET_MARKER, process.env.GSTACK_REVIEW_RESERVATION || undefined, capture)); }
     catch (e) { console.error(e.message); process.exit(1); }
     try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "ship-run-record.ts"))).beatFromReview(process.cwd()); } catch {}
   '
   exit $?
 fi
-if [ "$MODE" = check-shared-libs ]; then
-  GSTACK_REVIEW_TOKEN="$CHECK_TOKEN" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-    const { checkSharedLibsReuse } = await import(process.env.GSTACK_REVIEW_LIB);
-    console.log(JSON.stringify(checkSharedLibsReuse(JSON.parse(await Bun.stdin.text()), process.env.GSTACK_REVIEW_TOKEN)));
-  '
-  exit $?
-fi
-
 # Validate (reject malformed or injection attempts) AND stamp in one pass.
 # Caller values for the binding keys are dropped before stamping. A binding or
 # validation failure reaches stderr as its own line (never folded into
 # "invalid JSON"), and exits 1 with nothing written.
-STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
 const { bindReview, isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
 if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gstack-review-log: invalid JSON, skipping (expected an object)'); process.exit(1); }
 let bound;
 try {
-  bound = bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined);
+  bound = bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env);
   console.log(JSON.stringify(bound));
 } catch (e) { console.error(e.message); process.exit(1); }
 const crossChan = isCrossChannelReviewToken(process.env.GSTACK_REVIEW_TOKEN, process.env);

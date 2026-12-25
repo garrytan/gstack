@@ -39,9 +39,9 @@ describe('shared-code skill distribution', () => {
 
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name}: the audit and the plan review receive the same evaluation criteria`, () => {
-      const texts = ['deslop-shared-libs', 'plan-eng-review', 'review'].map(skill => rendered(host, skill));
-      expect(texts[2]).not.toContain('### Shared-code evaluation rubric');
-      for (const text of texts.slice(0, 2)) {
+      const texts = ['deslop-shared-libs', 'plan-eng-review'].map(skill => rendered(host, skill));
+      expect(rendered(host, 'review')).not.toContain('### Shared-code evaluation rubric');
+      for (const text of texts) {
         expect(text.match(/### Shared-code evaluation rubric/g)?.length).toBe(1);
         expect(text).toContain('at least two verified, first-party authored source');
         expect(text).toContain('Count moved code on both sides');
@@ -70,37 +70,13 @@ describe('shared-code skill distribution', () => {
       expect(standalone).toContain('Do not invoke Git');
       expect(standalone).toContain('transports, including `ls-remote`');
       expect(standalone).toContain('including by decoding loose');
-      expect(texts[2]).toContain('snapshot_covered_paths');
-      expect(texts[2]).toContain('Exclude assume-unchanged, skip-worktree');
-      expect(texts[2]).toContain('byte-for-byte with its blob');
-      for (const [skill, parent] of [['review', texts[2]], ['ship', rendered(host, 'ship')]]) {
-        const validation = parent.indexOf(skill === 'ship' ? '1. **Validate severity.**' : '**Validate advisory severity first.**');
-        expect(validation).toBeGreaterThanOrEqual(0);
-        expect(validation).toBeLessThan(parent.indexOf(skill === 'ship' ? '2. **Read decisions.**' : 'Before classifying findings, check'));
-        if (skill === 'ship') {
-          const matching = parent.slice(validation).replace(/\s+/g, ' ');
-          expect(matching).toContain('For CRITICAL/advisory contradictions, remove `advisory`, never downgrade severity');
-          expect(matching).toContain('Valid INFORMATIONAL advisories stay advisory, including simplification');
-          expect(matching).toContain('Reject contradictory saved decisions');
-          expect(matching).toContain('they cannot suppress defects');
-        } else {
-          expect(parent).toContain('remove `advisory` and retain its `CRITICAL` severity');
-          expect(parent).toContain('Never downgrade severity to make advisory metadata consistent');
-          expect(parent).toContain('Valid INFORMATIONAL advisories remain advisory in every category, including simplification');
-          expect(parent).toContain('contradictory CRITICAL/advisory metadata cannot establish a skipped defect or advisory decision');
-        }
-        expect(parent).toContain('**Severity.** A finding that is both CRITICAL and `"advisory":true` is a defect: drop `advisory`, keep CRITICAL.');
-      }
     });
   }
 
-  test('Codex /review keeps the checker for skips an earlier review recorded', () => {
-    const codex = ALL_HOST_CONFIGS.find(host => host.name === 'codex')!;
-    const review = rendered(codex, 'review');
+  test('Codex /review starts no specialists and carries no shared-code pass', () => {
+    const review = rendered(ALL_HOST_CONFIGS.find(host => host.name === 'codex')!, 'review');
     expect(review).not.toContain('### Dispatch specialists');
-    expect(review).toContain('sharedLibsFingerprint');
-    expect(review).toContain('advisory');
-    expect(review).toContain('ASK');
+    expect(review).not.toContain('sharedLibsFingerprint');
   });
 
   test('the bounded plan fixture includes the generated decision prerequisites before Code Quality', () => {

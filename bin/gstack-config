@@ -56,7 +56,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # Docs: https://github.com/garrytan/gstack
 #
 # ─── Behavior ────────────────────────────────────────────────────────
-# proactive: core           # core = auto-invoke only /office-hours, /review, /qa and /gstack-ship
+# proactive: core           # core = auto-invoke only /office-hours, /review and /gstack-ship
 #                           # when your request matches one; every other skill waits
 #                           # for you to type it. all = auto-invoke any matching skill.
 #                           # off = only run skills you type explicitly.
@@ -87,10 +87,10 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           # main   = every merge to main (docs/releases.md)
 #
 # ─── Skill naming ────────────────────────────────────────────────────
-# skill_prefix: false       # true = namespace skills as /gstack-qa, /gstack-ship
-#                           # false = short names /qa, /gstack-ship
+# skill_prefix: false       # true = namespace skills as /gstack-review, /gstack-spec
+#                           # false = short names /review, /spec
 # skill_packs: core         # comma-separated skill packs to install (packs/skill-packs.json):
-#                           # core (default 10 skills), design, ios, browser, release, ops,
+#                           # core (default 9 skills), design, ios, browser, release, ops,
 #                           # dev-tools, gbrain, or full (all skills).
 # skill_includes:           # comma-separated individual opt-in skills on top of skill_packs
 # disabled_skills:          # comma-separated skills to leave unregistered,
@@ -269,8 +269,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   design skills to download the impeccable engine with
 #                           #   "never ask again"; flip back to false to be asked again.
 # design_detector: auto     # Deterministic design pre-pass through a user-installed
-#                           #   impeccable engine (/design-review, /review, /gstack-ship,
-#                           #   /design-html). auto = use the engine when the probe
+#                           #   impeccable engine (/design-html). auto = use the engine when the probe
 #                           #   finds one (gstack never installs or downloads it);
 #                           #   off = no probe, no scan, no hint, no /impeccable
 #                           #   handoff lines. An invalid value is REJECTED (existing
@@ -322,10 +321,6 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   so Greptile reviews in parallel (a public repo
 #                           #   asks once). false keeps the old order.
 #                           #   Invalid values are REJECTED (value kept).
-# pr_receipt_footer: false  # true | false — opt in to appending a one-line
-#                           #   "Shipped with gstack" footer to PR bodies from
-#                           #   head-bound ship receipts (docs/pr-receipt.md).
-#                           #   Invalid values are REJECTED (value kept).
 # pr_wait_gating_bots: greptile,macroscope  # review bots gstack-pr-wait
 #                           #   --until ready waits for (comma-separated; a
 #                           #   bot owns logins starting with its name and
@@ -351,13 +346,13 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # AND the env override is not set. Keep in sync with the CONFIG_HEADER comments.
 lookup_default() {
   case "$1" in
-    proactive) echo "core" ;; # core | all | off (true = all, false = off); core suggests only /office-hours, /review, /qa, /gstack-ship
+    proactive) echo "core" ;; # core | all | off (true = all, false = off); core suggests only /office-hours, /review, /gstack-ship
     telemetry) echo "off" ;;
     auto_upgrade) echo "false" ;;
     update_check) echo "true" ;;
     update_channel) echo "auto" ;; # auto | stable | main — bin/gstack-update-channel.sh resolves auto (docs/releases.md)
     skill_prefix) echo "false" ;;
-    skill_packs) echo "core" ;; # packs/skill-packs.json names: core (default 10 skills), design, ios, browser, release, ops, dev-tools, gbrain, full
+    skill_packs) echo "core" ;; # packs/skill-packs.json names: core (default 9 skills), design, ios, browser, release, ops, dev-tools, gbrain, full
     skill_includes) echo "" ;; # comma-separated extra opt-in skills on top of skill_packs
     explain_level) echo "default" ;;
     plan_mode_preamble) echo "on" ;; # on | off — off drops the plan-mode preamble on the next ./setup (#3168)
@@ -431,11 +426,11 @@ lookup_default() {
     agent_model) echo "" ;; # empty = host (agents keep their own model); gstack-models resolve --role agent
     ux_design_model) echo "" ;; # empty = falls back to agent_model (then host); gstack-models resolve --role ux_design
     codex_effort) echo "" ;; # empty = each gate's own effort; /codex --effort, then GSTACK_CODEX_EFFORT, win (gstack-codex-probe run-with-timeout --effort)
-    review_effort_tiers) echo "on" ;; # on | off — gstack-review-plan effort tiers (docs/model-policy.md#reasoning-effort)
+    review_effort_tiers) echo "on" ;; # on | off — the coverage and plan readers' effort tiers (docs/model-policy.md#reasoning-effort)
     persistent_guard) echo "on" ;; # on | off — interactive Codex Persistent-mode safety notice (docs/model-policy.md#persistent-mode-guardrail)
     harness_start_hook) echo "" ;; # on | off — empty = each harness registration keeps its saved choice, else on (docs/hosts.md#start-hook)
     ship_greptile_early) echo "true" ;; # true | false — /gstack-ship's early Greptile PR
-    pr_receipt_footer) echo "false" ;; # true | false — opt-in head-bound PR receipt footer (docs/pr-receipt.md)
+    pr_receipt_footer) echo "false" ;; # no longer used (docs/pr-receipt.md); still accepted
     pr_wait_gating_bots) echo "greptile,macroscope" ;; # review bots gstack-pr-wait --until ready waits for
     pr_wait_advisory_bots) echo "coderabbit" ;; # review bots gstack-pr-wait reports but never waits for
     # Unknown key: exit non-zero instead of printing "". The fallback pattern
@@ -1386,6 +1381,10 @@ $_gstack_legacy_root"
       echo "Note: verify_before_commit is retired and has no effect: /verify is now /build-check, and nothing runs it before a commit any more. Nothing was changed." >&2
       exit 0
     fi
+    if [ "$KEY" = "brain_calibration_writeback" ]; then
+      echo "Note: brain_calibration_writeback was removed and has no effect: gstack no longer saves predictions to gbrain by itself. Your plans and reviews still go to gbrain as before. Nothing was changed." >&2
+      exit 0
+    fi
     # cross_project_learnings: empty get is the first-run prompt sentinel.
     # Skills enable only on the literal "true". A typo must not persist — that
     # keeps the feature off and suppresses the prompt. Reject, like
@@ -1516,6 +1515,8 @@ $_gstack_legacy_root"
     fi
     config_edit_commit
     config_unlock
+    # Packs chosen: a waiting "these skills were removed" notice (bin/gstack-skill-upgrade.sh) is out of date.
+    [ "$KEY" != "skill_packs" ] || rm -f "$STATE_DIR/skills-removed-notice"
     SAFE_VALUE="$VALUE"
     # Report only when another root still overrides the value just written.
     gstack_config_select "$KEY"
@@ -1610,7 +1611,7 @@ $_gstack_legacy_root"
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier auto_escalate model_frontier_claude model_frontier_openai \
                model_smart_claude model_smart_openai codex_effort review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
-               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record pr_receipt_footer; do
+               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record; do
       gstack_config_select "$KEY"
       VALUE="$_gstack_cfg_value"
       SOURCE="default"
@@ -1636,7 +1637,7 @@ $_gstack_legacy_root"
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier auto_escalate model_frontier_claude model_frontier_openai \
                model_smart_claude model_smart_openai codex_effort review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
-               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record pr_receipt_footer; do
+               skill_routing skill_contracts destructive_guard ceo_review_gate plan_record; do
       printf '  %-24s %s\n' "$KEY:" "$(lookup_default "$KEY")"
     done
     ;;
@@ -1678,6 +1679,9 @@ $_gstack_legacy_root"
       _GBRAIN_PROBE=unknown
     fi
     mv "$DETECTION_FILE.tmp.$$" "$DETECTION_FILE"
+    # Where that gbrain is, so gstack-gbrain-notice.sh sees when it is removed.
+    command -v gbrain >"$STATE_DIR/.gbrain-bin" 2>/dev/null || rm -f "$STATE_DIR/.gbrain-bin"
+    _GBRAIN_RENDER_FAILED=""
 
     # Summarize for the user with the first Python that runs, else grep. A
     # python3 on PATH may not run: on Windows it is often the Microsoft Store
@@ -1717,18 +1721,20 @@ $_gstack_legacy_root"
         # into TRACKED files of the global install checkout, so the checkout
         # stayed permanently dirty and every upgrade grew a redundant stash.
         # Guards (never mutate an arbitrary directory): the install must
-        # exist, not be a symlink (a symlinked install points at a dev
-        # worktree — bin/dev-setup owns that flow), and look like a real
+        # exist, not be a symlink to a dev worktree (bin/dev-setup owns that
+        # flow and leaves .claude/skills/gstack in it; a link ./setup made to
+        # a checkout elsewhere is a normal install), and look like a real
         # gstack clone.
         INSTALL_DIR="${_GBRAIN_INSTALL_DIR:-$HOME/.claude/skills/gstack}"
         RENDER_DIR="${_GBRAIN_RENDER_DIR:-${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}}"
         if [ ! -d "$INSTALL_DIR" ]; then
           echo "No global install at $INSTALL_DIR — nothing to render. (Dev workspaces get blocks via bin/dev-setup.)"
-        elif [ -L "$INSTALL_DIR" ]; then
-          echo "Skip: $INSTALL_DIR is a symlink (likely a dev worktree). Run bin/dev-setup in that worktree instead."
+        elif [ -L "$INSTALL_DIR" ] && [ -L "$INSTALL_DIR/.claude/skills/gstack" ]; then
+          echo "Skip: $INSTALL_DIR is a symlink to a dev worktree. Run bin/dev-setup in that worktree instead."
         elif [ ! -f "$INSTALL_DIR/VERSION" ] || [ ! -f "$INSTALL_DIR/package.json" ]; then
           echo "Skip: $INSTALL_DIR doesn't look like a gstack clone (missing VERSION/package.json) — refusing to modify it."
         elif ! command -v bun >/dev/null 2>&1; then
+          _GBRAIN_RENDER_FAILED=1
           echo "Skip: bun not on PATH — can't render. Install bun, then re-run 'gstack-config gbrain-refresh'."
         else
           # Render into a tmp dir and swap it in only on SUCCESS. Installed
@@ -1757,6 +1763,7 @@ $_gstack_legacy_root"
             echo "Rendered brain-aware blocks into $RENDER_DIR — now live across all your projects' Claude sessions."
             echo "The install checkout stays clean: upgrades no longer stash generated render dirt (#2569)."
           else
+            _GBRAIN_RENDER_FAILED=1
             rm -rf "$RENDER_TMP"
             echo "Warning: render failed — previous render (if any) left in place, links stay valid."
             echo "Run 'cd $INSTALL_DIR && bun run gen:skill-docs:user --host claude --out-dir $RENDER_DIR' manually to see the error."
@@ -1777,8 +1784,9 @@ $_gstack_legacy_root"
         INSTALL_DIR="${_GBRAIN_INSTALL_DIR:-$HOME/.claude/skills/gstack}"
         RENDER_DIR="${_GBRAIN_RENDER_DIR:-${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}}"
         if { [ -d "$RENDER_DIR" ] || "$0" has claude_overlay_model || [ -n "$_PLAN_MODE_ARG" ] || [ -n "$_OP_LEARN_ARG" ] || [ -n "$_LOADOUT_ARG" ]; } \
-          && [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && [ -f "$INSTALL_DIR/VERSION" ] && [ -f "$INSTALL_DIR/package.json" ]; then
+          && [ -d "$INSTALL_DIR" ] && { [ ! -L "$INSTALL_DIR" ] || [ ! -L "$INSTALL_DIR/.claude/skills/gstack" ]; } && [ -f "$INSTALL_DIR/VERSION" ] && [ -f "$INSTALL_DIR/package.json" ]; then
           if ! command -v bun >/dev/null 2>&1; then
+            _GBRAIN_RENDER_FAILED=1
             echo "Skip: bun not on PATH — the Claude render at $RENDER_DIR was not refreshed. Install bun, then re-run 'gstack-config gbrain-refresh'."
           else
             gstack_claude_overlay "$INSTALL_DIR" "$0"
@@ -1791,7 +1799,9 @@ $_gstack_legacy_root"
             fi
             # Per-install renders (--claude-install-root / --lab-mode) must never be deleted back to
             # committed ~/.claude/skills/gstack files: re-render plain with --install-root instead.
-            if [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] && [ "$_GSTACK_RENDER_ACTION" = remove ]; then
+            # GSTACK_RENDER_IN_USE (bin/gstack-gbrain-notice.sh): the skill running now reads
+            # its sections from the render, so replace it, never delete it under that skill.
+            if { [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] || [ -n "${GSTACK_RENDER_IN_USE:-}" ]; } && [ "$_GSTACK_RENDER_ACTION" = remove ]; then
               _GSTACK_RENDER_ACTION=plain
             fi
             if [ "$_GSTACK_RENDER_ACTION" = keep ]; then
@@ -1801,6 +1811,7 @@ $_gstack_legacy_root"
                 && gstack_claude_render_plain "$INSTALL_DIR" "$RENDER_DIR" "${_GBRAIN_INSTALL_ROOT_ARG:-}"; then
                 gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" rendered "$_GBRAIN_SETTLE_DEFAULT"
               else
+                _GBRAIN_RENDER_FAILED=1
                 gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" failed "$_GBRAIN_SETTLE_DEFAULT"
               fi
             else
@@ -1815,6 +1826,8 @@ $_gstack_legacy_root"
         fi
         ;;
     esac
+    # Only the background caller retries, so only it needs the exit code.
+    [ -z "${GSTACK_RENDER_IN_USE:-}" ] || [ -z "$_GBRAIN_RENDER_FAILED" ] || exit 1
     ;;
   *)
     echo "Usage: gstack-config {get|has|set|unset|list|defaults|endpoint-hash|resolve-user-slug|gbrain-refresh} [key] [value]"

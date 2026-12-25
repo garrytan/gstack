@@ -398,7 +398,7 @@ describe('host-config-export.ts CLI', () => {
     const lines = stdout.split('\n');
     expect(lines).toContain('bin');
     expect(lines).toContain('ETHOS.md');
-    expect(lines).toContain('review/checklist.md');
+    expect(lines).toContain('review/greptile-triage.md');
   });
 
   test('opencode symlinks returns nested runtime assets', () => {
@@ -408,11 +408,8 @@ describe('host-config-export.ts CLI', () => {
     expect(lines).toContain('bin');
     expect(lines).toContain('browse/dist');
     expect(lines).toContain('browse/bin');
-    expect(lines).toContain('review/design-checklist.md');
     expect(lines).toContain('review/greptile-triage.md');
     expect(lines).toContain('review/specialists');
-    expect(lines).toContain('qa/templates');
-    expect(lines).toContain('qa/references');
     expect(lines).toContain('plan-devex-review/dx-hall-of-fame.md');
   });
 
@@ -552,7 +549,7 @@ describe('golden-file regression', () => {
     };
     walk(root);
     expect(offenders).toEqual([]);
-    for (const skill of ['gstack-design-review/sections/outside-voices.md', 'gstack-plan-design-review/SKILL.md', 'gstack-context-restore/SKILL.md']) {
+    for (const skill of ['gstack-plan-design-review/SKILL.md', 'gstack-context-restore/SKILL.md']) {
       expect(fs.readFileSync(path.join(root, skill), 'utf-8'), skill).toContain('fork_turns: "none"');
     }
   });
@@ -901,7 +898,7 @@ describe('Antigravity CLI host render', () => {
       expect(md).not.toMatch(/\.gemini\/(?:config\/)?skills/);
     }
     expect(read('gstack-review')).toContain('GSTACK_ROOT=~/.gemini/antigravity-cli/skills/gstack');
-    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_r=~/.gemini/antigravity-cli/skills/gstack');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_r=~/.gemini/antigravity-cli/skills/gstack');
     expect(read('gstack-upgrade')).toContain('$HOME/.gemini/antigravity-cli/skills/gstack/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host agy --refresh-registered');
   });
@@ -947,8 +944,8 @@ describe('Gemini CLI host render', () => {
     }
     expect(read('gstack-review')).toContain('_d=.gemini/skills/gstack');
     expect(read('gstack-review')).toContain('GSTACK_ROOT=~/$_d');
-    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_d=.gemini/skills/gstack');
-    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_r=~/$_d');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_d=.gemini/skills/gstack');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_r=~/$_d');
     expect(read('gstack-upgrade')).toContain('$HOME/.gemini/skills/gstack/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host gemini --refresh-registered');
   });

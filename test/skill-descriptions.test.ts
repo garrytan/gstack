@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sentences } from '../lib/skill-triggers';
 import { CONTRACT_CHECKER_SHIPPED, contractFromTemplate, generateContractDoneMeans, parseSkillContract, renderDoneMeans } from '../scripts/resolvers/contract-done-means';
@@ -13,7 +14,7 @@ import { HOST_PATHS } from '../scripts/resolvers/types';
  */
 
 const ROOT = join(import.meta.dir, '..');
-const SKILLS = ['review', 'qa', 'build-check'];
+const SKILLS = ['review', 'build-check'];
 // splitCatalogDescription cuts a longer Claude lead with "...", which drops the end of the when-clause.
 const LEAD_CAP = 200;
 // test/catalog-budget.test.ts PER_SKILL_BYTE_CAP: name + Claude description bytes.
@@ -83,8 +84,7 @@ describe('discovery-target descriptions (GST-1088)', () => {
     ['review this PR', 'review'],
     ['can you look over my diff', 'review'],
     ['review my changes before I merge', 'review'],
-    ['test the site and fix what you find', 'qa'],
-    ['can you qa test this page', 'qa'],
+    ['test the site and fix what you find', null],
     ['run the checks and make it green', 'build-check'],
     ['make the tests pass', 'build-check'],
   ];
@@ -235,7 +235,11 @@ describe('contract-done-means renderer', () => {
   });
 
   test('a host that suppresses, or a loadout that excludes, the step an item checks leaves that item out', () => {
-    const render = (host: string, excluded: string[] = []) => generateContractDoneMeans({ skillName: 'review', tmplPath: join(ROOT, 'review', 'SKILL.md.tmpl'), host, paths: HOST_PATHS[host], modules: excluded.length ? { name: 'test', excluded: new Set(excluded) } : undefined } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
+    const tmplPath = join(mkdtempSync(join(tmpdir(), 'contract-')), 'SKILL.md.tmpl');
+    writeFileSync(tmplPath, readFileSync(join(ROOT, 'review', 'SKILL.md.tmpl'), 'utf8').replace('  items:\n', m => m + `    - { id: cross-cutting, kind: agent_dispatch, match: authorized defensive-security review, task_name: cross-cutting }
+    - { id: outside-voice, kind: outside_voice, pass: edge-case }
+`));
+    const render = (host: string, excluded: string[] = []) => generateContractDoneMeans({ skillName: 'review', tmplPath, host, paths: HOST_PATHS[host], modules: excluded.length ? { name: 'test', excluded: new Set(excluded) } : undefined } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
     const ids = (host: string, excluded: string[] = []) => [...render(host, excluded).matchAll(/^- \u0060([a-z-]+)\u0060:/gm)].map(m => m[1]);
     expect(ids('claude', ['section:review/review-army', 'section:review/edge-case-audit'])).toEqual(['review-report']);
     expect(ids('claude')).toEqual(['cross-cutting', 'outside-voice', 'review-report']);

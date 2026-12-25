@@ -9,7 +9,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { validateConfig } from '../lib/pregate/config';
-import { stepBudget } from '../lib/ship-bin-common';
+import { pushBudget, stepBudget } from '../lib/ship-bin-common';
 import { fakeGhScript, type FakeWorld } from './helpers/fake-gh-runs';
 import { lineOf, PREFLIGHT, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
@@ -116,32 +116,39 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(lineOf(raised.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
   });
 
-  // Value: protects=git push, which runs the repo's own pre-push hook, gets the step budget instead of a fixed 600 s, and a
-  //   stop at it names the budget and its source and stops the hook too; fails_when=the push keeps a fixed limit, ignores
-  //   step_timeout_s, leaves the hook running, or the stop reads like an auth or network failure; why_new=a pre-push hook running its suite past 10 minutes killed every push; seam=gitAsync() in pushOnce
-  test('push: git push, with the pre-push hook inside it, gets --step-timeout or step_timeout_s and names it at the limit', () => {
+  // Value: protects=git push, which runs the repo's own pre-push hook, gets --step-timeout instead of a fixed 600 s, and a
+  //   stop at it names the budget and its source and stops the hook too; fails_when=the push keeps a fixed limit, a shorter
+  //   step_timeout_s stops it, the hook is left running, or the stop reads like an auth or network failure; why_new=a pre-push hook running its suite past 10 minutes killed every push; seam=gitAsync() in pushOnce
+  test('push: git push, with the pre-push hook inside it, gets --step-timeout and names it at the limit; a short step_timeout_s does not stop it', () => {
     const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
     ready(f);
     const finished = path.join(f.root, 'hook-finished');
     fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\necho 'waiting for the database' >&2\nsleep 8\ntouch '${finished}'\n`, { mode: 0o755 });
-    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped, with any pre-push hook it started; origin does not show this commit yet: rerun push with --step-timeout <s> above ${seconds}`);
+    const stopped = (source: string, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${esc(source)}\\) and was stopped, with any pre-push hook it started; origin does not show this commit yet: rerun push with --step-timeout <s> above ${seconds}`);
     const viaFlag = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '4']);
     expect(viaFlag.status, viaFlag.stdout).toBe(3);
     expect(lineOf(viaFlag.stdout, 'STOP')).toMatch(stopped('--step-timeout', 4));
     expect(viaFlag.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
-    const viaRepo = f.run(RELEASE, ['push', '--branch', 'feat']);
-    expect(viaRepo.status, viaRepo.stdout).toBe(3);
-    // The guards passed on this tree in the run above, so this run reuses them and the 2 s budget reaches only the push.
-    expect(lineOf(viaRepo.stdout, 'GUARDS')).toMatch(/^GUARDS: pass \(reused /);
-    expect(lineOf(viaRepo.stdout, 'STOP')).toMatch(stopped(FROM_REPO, 2));
-    expect(viaRepo.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
     expect(pushedHead(f)).toBe('');
-    // Past the 8 s the stopped hooks would have needed: neither one lived on to its last line.
+    // Past the 8 s the stopped hook would have needed: it did not live on to its last line.
     Bun.sleepSync(9000);
     expect(fs.existsSync(finished)).toBe(false);
-    const raised = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '60']);
-    expect(raised.status, raised.stdout).toBe(0);
-    expect(lineOf(raised.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+    // The guards passed on this tree in the run above, so this run reuses them and the repo's 2 s could reach only the push.
+    const viaRepo = f.run(RELEASE, ['push', '--branch', 'feat']);
+    expect(lineOf(viaRepo.stdout, 'GUARDS')).toMatch(/^GUARDS: pass \(reused /);
+    expect(viaRepo.status, viaRepo.stdout).toBe(0);
+    expect(lineOf(viaRepo.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+    expect(fs.existsSync(finished)).toBe(true);
+  });
+
+  // Value: protects=a step_timeout_s sized for a fast pregate leaves git push the 600 s it always had, and a larger one raises it;
+  //   fails_when=the repo value shortens the push, or the minimum overrides --step-timeout; why_new=review finding; seam=pushBudget
+  test('push: step_timeout_s under 600 leaves git push 600 s, a larger one raises it, and --step-timeout is exact', () => {
+    const short = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 40 }) });
+    expect(pushBudget(short.work, 'main', undefined)).toEqual({ seconds: 600, source: expect.stringMatching(new RegExp(`^the least a push gets; ${FROM_REPO.source} is 40 s$`)) });
+    expect(pushBudget(short.work, 'main', '4')).toEqual({ seconds: 4, source: '--step-timeout' });
+    const long = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 7200 }) });
+    expect(pushBudget(long.work, 'main', undefined)).toEqual({ seconds: 7200, source: expect.stringMatching(FROM_REPO) });
   });
 
   // Value: protects=a push whose hook leaves a background process ends when git exits and reports what git did; fails_when=push waits
@@ -227,10 +234,12 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(lineOf(push(), 'PUSH')).toMatch(/^PUSH: already_pushed /);
     f.git('clone', '--bare', '-q', f.git('remote', 'get-url', 'origin').stdout.trim(), path.join(f.work, '.git/origin.git'));
     f.git('config', '--remove-section', 'remote.origin'); fs.symlinkSync('.git/origin.git', path.join(f.work, 'origin'));
-    expect(lineOf(push(), 'STOP')).toContain('origin has no address');
+    const unaddressed = push();
+    expect(lineOf(unaddressed, 'PUSH')).toMatch(/^PUSH: failed /);
+    expect(lineOf(unaddressed, 'STOP')).toContain('git remote get-url --push --all origin');
   });
 
-  // Value: protects=a commit that only another repository holds is still pushed; fails_when=push reads an address already rewritten,
+  // Value: protects=a commit that only another repository holds never passes for pushed; fails_when=push reads an address already rewritten,
   //   so a second url.*.insteadOf rule sends the read elsewhere and push reports already_pushed; why_new=review finding; seam=ask() in pushOnce
   test('push: a url rewrite that points a read at another repository does not hide an unpushed commit', () => {
     const f = fx({ '.gstack/pregate.json': policyText() });
@@ -240,8 +249,10 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     f.git('config', 'remote.origin.pushurl', 'real:repo');
     f.git('config', `url.${real}.insteadOf`, 'real:repo'); f.git('config', `url.${other}.insteadOf`, real);
     const r = f.run(RELEASE, ['push', '--branch', 'feat']);
-    expect(lineOf(r.stdout, 'PUSH'), r.stdout).toMatch(/^PUSH: pushed /);
-    expect(f.git('--git-dir', real, 'rev-parse', 'refs/heads/feat').stdout.trim()).toBe(f.git('rev-parse', 'HEAD').stdout.trim());
+    // The secrets scan can't ask such an address what it holds, so push stops before it sends anything.
+    expect(lineOf(r.stdout, 'PUSH'), r.stdout).toBe('PUSH: failed reason=PUSH_REFUSED');
+    expect(lineOf(r.stdout, 'STOP')).toContain("origin couldn't be asked which commits it already has");
+    expect(f.git('--git-dir', real, 'for-each-ref', 'refs/heads/feat').stdout.trim()).toBe('');
   });
 
   /** Steps 12-14.5 of a fixture ship: the reviewed tree, a micro bump and the docs snapshot finish reads. */

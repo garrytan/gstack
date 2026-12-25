@@ -44,7 +44,7 @@ OpenClaw decides at spawn time which tier of gstack support to use:
 
 - Can it be done in <10 lines of code? -> **Simple**
 - Does it touch multiple files but the approach is obvious? -> **Medium**
-- Does the user name a specific skill (/review, /qa)? -> **Heavy**
+- Does the user name a specific skill (/review, /gstack-ship)? -> **Heavy**
 - Is it a feature, project, or objective (not a task)? -> **Full**
 - Does the user want to PLAN something for Claude Code without implementing yet? -> **Plan**
 

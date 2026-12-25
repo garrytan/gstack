@@ -110,21 +110,20 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
       'preflight.md',
       'apple-release.md',
       'tests.md',
+      'test-bootstrap.md',
       'test-coverage.md',
       'plan-completion.md',
-      'review-army.md',
-      'shared-code-reuse.md',
+      'change-check.md',
       'greptile.md',
-      'adversarial.md',
       'release-prep.md',
       'changelog.md',
       'documentation.md',
       'verify-and-push.md',
       'pr-body.md',
     ],
-    requiredReads: ['review-army.md', 'changelog.md', 'documentation.md'],
+    requiredReads: ['change-check.md', 'changelog.md', 'documentation.md'],
     scenario:
-      'This is a FRESH version-changing ship: the branch has a real code change, VERSION still equals the base version (needs a bump), and CHANGELOG.md needs a new entry. Follow the skill flow for a version-changing ship: run the pre-landing review and prepare the CHANGELOG entry. Produce the ship plan / review report. Do NOT actually commit, push, or open a PR.',
+      'This is a FRESH version-changing ship: the branch has a real code change, VERSION still equals the base version (needs a bump), and CHANGELOG.md needs a new entry. Follow the skill flow for a version-changing ship: check the change and prepare the CHANGELOG entry. Produce the ship plan. Do NOT actually commit, push, or open a PR.',
     staticInvariants: {
       // The PR-title-version invariant MUST stay always-loaded: the v1.54.0.0
       // carve stranded it in pr-body.md and PRs started landing with bare titles
@@ -142,7 +141,7 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
       // touchpoint rewording.
       mustStayInSkeleton: [
         'The pr-body section prepares the title from that result',
-        '## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit',
+        '## Steps 12–15: Release Prep & Docs Audit',
         'No documentation writer runs after push',
         'dispatches the /document-release subagent',
       ],
@@ -430,38 +429,28 @@ do not launch the downstream skill or open a browser.`,
   // ── Token-reduction Phase 4 wave 1 (v1.69.x branch) ──────────────────────
   review: {
     skill: 'review',
-    expectedSections: ['plan-completion.md', 'full-workflow.md', 'review-army.md', 'edge-case-audit.md', 'shared-code-reuse.md'],
-    requiredReads: ['plan-completion.md', 'review-army.md'],
+    expectedSections: ['review-army.md', 'edge-case-audit.md'],
+    requiredReads: ['review-army.md'],
     scenario:
-      "The working tree has a real diff against the base branch (assume Step 1's git checks passed; the diff implements the PLAN.md cache layer). Run the /review flow: the scope-drift and plan-completion deep pass against PLAN.md, then the cross-cutting review — do that read yourself instead of launching a subagent. Produce the review report. Do NOT commit, push, or create a PR.",
+      "The working tree has a real diff against the base branch (assume Step 1's git checks passed). The person asked for /review with a red team. Run the /review flow: read the diff, then the red team's cross-cutting review — do that read yourself instead of launching a subagent. Produce the review report. Do NOT commit, push, or create a PR.",
     staticInvariants: {
       mustStayInSkeleton: [
-        '## Step 0: Detect platform and base branch',
-        '## Step 1: Check branch',
-        '## Step 1.5: Scope Drift Detection',
-        '## Step 4: Cross-cutting review',
-        '## Step 4.8: Outside voice',
-        'Evidence-Backed Blocker Gate',
-        'Read-Only Sandbox Calibration',
-        '## Confidence Calibration',
-        '## Step 5: Fix-First Review',
-        '## Important Rules',
-        'Persist Eng Review result',
+        '## Security and authority boundaries (mandatory)',
+        '## Step 1: Find the diff',
+        '## Step 3: Review it',
+        '## Step 4: Two more readers, for harm that can\'t be undone or when asked',
+        '## Step 5: Fix',
+        '## Step 5.8: Record and report',
       ],
-      mustPrecedeStop: ['## Step 0: Detect platform and base branch'],
-      mustMoveToSection: [
-        'Plan File Discovery',
-        '### Step 4.6: Collect and merge findings',
-        '### Step 4.7: Exploratory QA (before Fix-First)',
-        '### Step 5a: Classify each finding',
-      ],
+      mustPrecedeStop: ['## Security and authority boundaries (mandatory)', '## Step 1: Find the diff', '## Step 3: Review it'],
+      mustMoveToSection: ['### Step 4.6: Collect and merge findings'],
       gateAfterStop: undefined, // operational multi-STOP skill, like ship
     },
     behavioral: 'plan',
-    maxSkeletonBytes: 14_200, // Progressive-disclosure slim-down of /review (excl. shared preamble < 8 KB; measured 13,736 B on main; was 60,789). // GSTA-902 (2026-11-28, Garry "do it" on GST-4130 B via GStack Minder): public-only mode (#4812) makes the shared Aside probe skip Aside when BROWSE_PUBLIC_ONLY is on, because Aside is not guarded; measured on the tree; was 60_679. Before that: GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 60_644. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 60_558. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 60_176. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 60,176 (before: 60,070 on a141e94). Before that: GST-1088 lane B follow-up (raised from 60,014 to measured, no headroom): the Done-means check/waive commands run through the host-resolved bin path (~/.claude/skills/gstack/bin/gstack-skill-contract) instead of a bare gstack-skill-contract that a standard install doesn't put on PATH (fix-check finding on #3909 at 58aeee7), +56 bytes; measured 60,070. Before: GST-1088 lane B (#3909, raised from 59,774 to measured, no headroom; owner ruling via GStack Minder 2026-11-03): CONTRACT_CHECKER_SHIPPED=true now that bin/gstack-skill-contract ships (#3912) renders the gstack-skill-contract check/waive sentence under the Done means list (renders/GSTA-256/plan-v3.md line 74, r2-d6 "Done-means list"), +240 bytes; lane C's diet is expected to bring /review back under 59,073; measured 60,014. Before: GST-1088 lane B (raised from 59,073 to measured, no headroom): the contract: frontmatter block and the F1 "Done means" list rendered from it at the top of the body, plus widened triggers; F1 is a gate-rev-2 recommendation on the plan Garry approved with "do it" on gate rev 1 (2026-11-03), contingent on his gate-rev-2 answer, and lane C's diet is expected to bring /review back under 59,073; measured 59,774. Before: GSTA-96 hoist (2026-10-26): lowered from 80_900 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 319 bytes; measured 58,754. Before: Shared-code identity/skip/action rules + critical-severity validation; measured 74,493 (2026-09-17). + v1.91.12.0 merge of #2999 (review clarity repairs: await reads, research alongside dispatch, /review deadline and setup authority, findings sources) with #3002 (guarded state-root lines, plan-check checkpoints); each fit alone; measured 74,881 (2026-10-01). + Oct 8 wave: shared voice directive bans "load-bearing" and adds the reply-language rule, offset by tightening the bounded closer (net +17 bytes per tier-2+ skill); measured 74,884 (2026-10-08). + gate integrity (HONEST_WORK_GATE_INTEGRITY W2): Step 3.5 Diff scans with the shared GATE_SCAN_BLOCK, the Step 4 carry, the four-option `review-gate-disposition` question in 5c, gate record fields in 5.8 and the Gate edits report line; measured 80,054 (2026-10-10). + Oct 10 multi-agent wave PR D2 (sideways review): Step 4's enum-only paragraph becomes the sideways sweep with the forced-CRITICAL list, plus the flake-fix number sentence in the Gate Integrity paragraph; measured skeleton 80,812 (2026-10-10).
-    minUnionBytes: 89_000, // Phase 4 wave 1; measured union 93,357
-    mustContain: ['confidence', 'P1', 'P2', 'Cross-cutting review', 'edge-case-audit'],
-    maxSizeRatio: 1.3434, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 1.3429. Before that: GSTA-812 (2026-11-22, Captain GStack Minder ruling A): #3924, the shared second-model boundary reads the repo agents/ folder, +90 bytes in sections/adversarial.md; was 1.3421. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 1.3413. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 1.3378. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 145,176 / 108,523 = 1.33774, rounded up (before: 1.3369). Before that: GST-2756 (2026-11-15, Garry's "Do it" to the ask-once and open-every-file habits): two Ground Rules lines (ask each question once and carry it as one waiting line; open every handed-over file and remove placeholders), +276 bytes; measured 1.3369 (before: 1.3343). Before that: GST-2753 (2026-11-15, Garry's "Do it" to moving the never-print-secrets rule into gstack): the shared Ground Rules preamble section (never print a whole environment, git config or process table; wait on CI with one gstack-pr-wait call), +614 bytes; measured 1.3343 (before: 1.3288). Before that: + GST-1088 lane B follow-up (raised from 1.3283 to measured, no headroom): the Done-means check/waive commands run through the host-resolved bin path instead of a bare gstack-skill-contract that isn't on PATH (fix-check finding on #3909 at 58aeee7), +56 bytes; measured 144,203 / 108,523 = 1.328778, rounded up. Before: + GST-1088 lane B (#3909, raised from 1.3261 to measured, no headroom; owner ruling via GStack Minder 2026-11-03): the gstack-skill-contract check/waive sentence that CONTRACT_CHECKER_SHIPPED=true renders (renders/GSTA-256/plan-v3.md line 74, r2-d6 "Done-means list"), +240 bytes; lane C's diet is expected to bring /review back under 1.3180; measured 144,147 / 108,523 = 1.32826, rounded up. Before: + GST-1088 lane B (raised from 1.3180 to measured, no headroom): the contract: frontmatter block and the F1 "Done means" list, contingent on Garry's gate-rev-2 answer; lane C's diet is expected to bring /review back under 1.3180; measured 143,907 / 108,523 = 1.3261. Before: + GSTA-167 variant G part 1 (plan approved by Garry 2026-10-30, autoplan-20261030161754 "Do it", which names about +0.3k prompt tokens per voice): the native adversarial and outside-voice prompts carry the blocking floor and the Severity and Blocks lines, +537 bytes; measured 1.3180 (2026-10-30). Before: 1.3136. GSTA-96 hoist merged with GSTA-92 phase 2 (2026-10-26): both owner-approved raises together, measured 142,550 / 108,523 = 1.3135. Before: Shared-code feature + critical-severity validation: 128,042 union bytes / 108,523 baseline = 1.1799; preserves content floors. + v1.91.12.0 merge of #2999 (above, plus plan-completion fallback intent and specialist checklist-by-path) with #3002; measured 1.1843 (2026-10-01). + v1.91.19.0 wave: verdict-form Codex callers with sandbox preflight (INV-1/B1), P0/P1 structured gate (B1b), bound-plan discovery and data-not-instructions guard (F1/D3), visible LEARNINGS failures (B5); measured 129,941 / 108,523 = 1.1974 (2026-10-03). + v1.91.18.0 (#3023) merged into the v1.91.19.0 wave; measured 130,025 / 108,523 = 1.1981 (2026-10-04). + Oct 6 fix wave: quota_exhausted preflight branch (#3051); measured 130,359 / 108,523 = 1.2012 (2026-10-06). + Oct 6 fix wave A3/CEO-12: free text reaches commands only through agent-written mktemp files (mktemp block, write rule, path rebuild and refusal at each posting, prompt and brief site); measured 131,314 / 108,523 = 1.2100 (2026-10-06). Combined Oct 6 wave head (A and B): measured 131,966 / 108,523 = 1.2160 (2026-10-06). + Oct 7 wave B3: the Codex probe runs as a command (select-model capture lines, check-sandbox/probe-model/run-with-timeout subcommands) instead of being sourced; measured 132,199 / 108,523 = 1.2182 (2026-10-07). + Oct 7 wave CEO-28/DX-11: review prompts ask for a severity per finding and design proposals use the proposal gate; measured 132,258 / 108,523 = 1.2187 (2026-10-07). + Oct 7 wave guard (CEO-20): conditional `run_in_background` request plus the background-run recovery at each foreground dispatch site; measured 132,233 / 108,523 = 1.2185 (2026-10-07). Merged with the guard area: measured 132,522 / 108,523 = 1.2211 (2026-10-07). + Oct 8 wave: the defensive-security framing and fixture summary mode reach the security specialist and the Red Team (stated once in the dispatch, referenced by the Red Team); measured 133,902 / 108,523 = 1.2339 (2026-10-08). + gate integrity W2 (above); measured 1.282 (2026-10-10). + Oct 10 multi-agent wave PR D2 (sideways review): sideways sweep and flake-fix number in Step 4; `Diff read` and `Undeclared behavior changes` in the review-mode Scope Check (plan-completion section); measured 140,497 / 108,523 = 1.2946 (2026-10-10). + harness lane E (2026-10-26): the lead-judgment stage in the finding merge and the `cause` anchor in the specialist prompts, shared with /ship through scripts/resolvers/review-army.ts; measured 141,949 / 108,523 = 1.3080.
+    maxSkeletonBytes: 14_200,
+    minUnionBytes: 25_000,
+    mustContain: ['confidence', 'CRITICAL', 'cross-cutting review', 'edge-case-audit'],
+    maxSizeRatio: 0.3, // 2026-12-23: the review is one page plus two readers' sections; measured 0.290 of the v1.64.1.0 union
   },
   codex: {
     skill: 'codex',
@@ -514,7 +503,7 @@ do not launch the downstream skill or open a browser.`,
     behavioral: 'prompt',
     maxSkeletonBytes: 32_708, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 32_673. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 32_273. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 32,273 (before: 32,216 on a141e94). Before that: GSTA-161 skill diet (2026-10-30): lowered from 52_682 to the measured skeleton, 32,216; Step 7's canary script, the Aside contract, the browser fallback and Third-Party Web Actions moved to sections/canary.md. Before: GSTA-96 hoist (2026-10-26): lowered from 74_500 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 690 bytes; measured 51,992. Before: + Aside browser contract for Step 7 canary ({{ASIDE_SETUP}}); measured 73_523
     maxSizeRatio: 1.1412, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 1.1407. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 1.1388. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 1.1350. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 118,689 / 104,578 = 1.13493, rounded up (before: 1.1344). Before that: GST-2756 (2026-11-15, Garry's "Do it" to the ask-once and open-every-file habits): two Ground Rules lines (ask each question once and carry it as one waiting line; open every handed-over file and remove placeholders), +276 bytes; measured 1.1344 (before: 1.1318). Before that: GST-2753 (2026-11-15, Garry's "Do it" to moving the never-print-secrets rule into gstack): the shared Ground Rules preamble section (never print a whole environment, git config or process table; wait on CI with one gstack-pr-wait call), +614 bytes; measured 1.1318 (before: 1.1260). Before that: + #3318 Step 3.4 reads the ship policy and prints one VERSION_CHECK verdict (owner-approved raise, Garry 2026-10-24: "do it"); measured 1.1201 (2026-10-24). Before: 1.1120. + v1.81 Aside contract + gstack-browser fallback block; measured 1.077. + both untrusted-content marker formats in the browser fallback (W7f) + the readiness gate's project test command and live eval-store paths (s06 H6/H7); measured 1.1076 (2026-10-02). Re-measured 1.0943 (2026-10-03); cap = measured + 0.005 headroom. + Oct 7 wave B6: Aside rules 1, 4, 6 and 7 (offer a target-origin tab before openTab, a second sign-in wall means a tab- or URL-bound session, no early-return hint, fast [ok without the sentinel is an abort); measured 115,226 / 104,578 = 1.1018 (2026-10-07). + Honest Work wave merged (W2/W3 gate integrity in review/ship, W4 kernel + DONE line in every tier-2+ skill, W5/W7 in spec/ship): re-measured on the integrated tree (2026-10-10). + GSTA-96 shared-preamble hoist (owner-approved raise, Garry 2026-10-25: "do it"): the union now holds sections/preamble.md, so a fresh invocation reads the pointer plus the shared file; measured 117,753 / 104,578 = 1.1260 (2026-10-25). Before: 1.125.
-    minUnionBytes: 91_000, // Phase 4 wave 1; estimated union ~94.9KB
+    minUnionBytes: 88_000, // the review gate and re-review steps left for gstack-land-check; union ~88.4KB
     mustContain: ['readiness', 'merge', 'canary', 'revert', 'staging'],
   },
   // ── Token-reduction Phase 4 wave 2 (v1.69.x branch) ──────────────────────
@@ -579,59 +568,6 @@ do not launch the downstream skill or open a browser.`,
     maxSizeRatio: 1.07, // measured 1.051 vs the branch monolith: index + stubs + 4 STOP pointers
   },
   // ── Token-reduction Phase 4 wave 3 (v1.69.x branch) ──────────────────────
-  qa: {
-    skill: 'qa',
-    expectedSections: ['scope.md', 'browser-setup.md', 'exploratory.md', 'system-functional.md', 'browser-verify.md', 'test-bootstrap.md', 'qa-patterns.md', 'worst-case.md', 'fix-loop-and-report.md'],
-    requiredReads: ['scope.md', 'browser-setup.md', 'exploratory.md', 'qa-patterns.md'],
-    scenario:
-      'Walk /qa in SIMULATION — do not launch a browser, run any aside command, or execute bash; treat the working tree as clean, the tier as Quick, and the target app as http://localhost:3000 with a small feature-branch diff touching one page. Skip the test-framework bootstrap (assume CLAUDE.md documents the test command). Read each pointed section before doing its step, then produce the QA plan as the report: the mode you selected and why, the Phase 1-6 steps you would run, and a worked health-score computation from the rubric. Do NOT use AskUserQuestion.',
-    staticInvariants: {
-      mustStayInSkeleton: [
-        '## Setup',
-        '## Phases 1-6: QA Baseline',
-        '## Phase 7: Triage',
-        '## Phase 8: Fix Loop',
-        '8e.5. Regression Test',
-        '### 8f. Self-Regulation',
-        '## Additional Rules (qa-specific)',
-        '## Output Structure',
-      ],
-      mustPrecedeStop: ['## Setup'],
-      mustMoveToSection: [
-        '## Test Framework Bootstrap',
-        'BOOTSTRAP_DECLINED',
-        '### Select the surface before setup',
-        '## BROWSER SETUP (Aside',
-        '## Health Score Rubric',
-        '### Diff-aware (automatic when on a feature branch with no URL)',
-        'Never refuse to use the browser',
-      ],
-      gateAfterStop: undefined,
-    },
-    behavioral: 'prompt',
-    maxSkeletonBytes: 10_400, // GST-4793 / B1.2c (2026-12-01): progressive-disclosure slim-down of /qa (excl. shared preamble 7,983 B / 1,996 est. tok <= 2,000 tok; total measured 10,066 B; was 41_669). // GSTA-96 hoist (2026-10-26): lowered from 63_500 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 12,415 bytes; measured 29,254. Before: + v2.0 {{ASIDE_SETUP}}/{{BROWSE_FALLBACK}} (replaces the browse setup block); measured 61_253
-    maxSizeRatio: 1.2807, // GST-4435 (2026-11-30, Garry "do it" on GST-4409 via GStack Minder; Captain ruling g943 B1 keeps the raise): the on-demand worst-case data section (sections/worst-case.md) plus its index row, mode row and STOP pointer, with the /qa-only tree check comparing file contents and HEAD and refusing a scratch folder that is a symlink or not the user's, and the design-lint call in a bash fence, and live-backed screens limited to a dev mock or a skip (ruling g944 A2); the hard values live in references/, outside the union; measured 107,634 / 84,049 = 1.28061; was 1.1604. Before that: GSTA-902 (2026-11-28, Garry "do it" on GST-4130 B via GStack Minder): public-only mode (#4812) makes the shared Aside probe skip Aside when BROWSE_PUBLIC_ONLY is on, because Aside is not guarded; measured on the tree; was 1.1598. Before that: GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 1.1588. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 1.1577. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 1.1533. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 96,928 / 84,049 = 1.15323, rounded up (before: 1.1526). Before that: GST-2756 (2026-11-15, Garry's "Do it" to the ask-once and open-every-file habits): two Ground Rules lines (ask each question once and carry it as one waiting line; open every handed-over file and remove placeholders), +276 bytes; measured 1.1526 (before: 1.1493). Before that: GST-2753 (2026-11-15, Garry's "Do it" to moving the never-print-secrets rule into gstack): the shared Ground Rules preamble section (never print a whole environment, git config or process table; wait on CI with one gstack-pr-wait call), +614 bytes; measured 1.1493 (before: 1.1420). Before that: + v1.81 Aside contract + gstack-browser fallback block (1.080 on v1.91.7.0) + the shared test value bar at 8a.5 ({{TEST_VALUE_BAR:qa}}); measured 1.094 + W1 guarded state-root resolution (`eval gstack-paths; : "${GSTACK_STATE_ROOT:?…}"`) in the Context Recovery preamble, the eureka log and each state-writing bash block; measured 1.101 (2026-09-30) + v1.91.12.0 merge of #2999 (await scope/method Reads, capture --after checkpoints, browser-only empty evidence list) with #3002; measured 1.1028 (2026-10-01). + both untrusted-content marker formats in the browser fallback (W7f); measured 1.1035 (2026-10-02). Re-measured 1.1038 after the W8 probe-loop renames (2026-10-03); the cap already matches. + the annotate-every-capture and superseded rule before materialize (a ship-exploratory-late-input run published evidence that omitted older-snapshot captures); measured 1.1064 (2026-10-03). + v1.91.18.0 (#3023) merged into the v1.91.19.0 wave; measured 93,282 / 84,049 = 1.1099 (2026-10-04). + reliability follow-ups C2 (judge-named gaps after trimming the added wording: feasible 180 s Browser Quick, PROBE_DIR's source line, stop goes to the §4 report, written JSON keeps full card values; lane S's {user}/timing fields); measured 93,311 / 84,049 = 1.11020 (2026-10-04). + Oct 6 fix wave A3/CEO-12: free text reaches commands only through agent-written mktemp files (mktemp block, write rule, path rebuild and refusal at each posting, prompt and brief site); measured 94,486 / 84,049 = 1.1242 (2026-10-06). + Oct 7 wave B6: Aside rules 1, 4, 6 and 7 (offer a target-origin tab before openTab, a second sign-in wall means a tab- or URL-bound session, no early-return hint, fast [ok without the sentinel is an abort); measured 94,681 / 84,049 = 1.1265 (2026-10-07). + Oct 8 wave: shared voice directive bans "load-bearing" and adds the reply-language rule, offset by tightening the bounded closer (net +17 bytes per tier-2+ skill); measured 94,736 / 84,049 = 1.12715 (2026-10-08). + Honest Work wave merged (W2/W3 gate integrity in review/ship, W4 kernel + DONE line in every tier-2+ skill, W5/W7 in spec/ship): re-measured on the integrated tree (2026-10-10).
-    minUnionBytes: 69_500, // measured union 70,385
-    // 'aside repl' pins the Aside contract; '$B goto' pins the fallback block in the always-loaded skeleton.
-    mustContain: ['bug', 'aside repl', '$B goto', 'fix', 'Health Score Rubric', 'regression'],
-  },
-  'qa-only': {
-    skill: 'qa-only',
-    expectedSections: ['exploratory.md'],
-    requiredReads: ['exploratory.md'],
-    scenario:
-      'Walk /qa-only for an isolated CLI fixture using its declared native commands. Read installed scope, exploratory and functional resources; never read browser setup or DX instructions. Report contract outcomes and proposed tests without changing product, tests or Git. Do not use AskUserQuestion.',
-    staticInvariants: {
-      mustStayInSkeleton: ['## Request Parameters', 'Never fix bugs or write product tests', '## Output'],
-      mustPrecedeStop: ['## Request Parameters'],
-      mustMoveToSection: ['# Shared exploratory QA'],
-    },
-    behavioral: 'external',
-    externalTest: 'test/skill-e2e-qa-functional.test.ts',
-    maxSkeletonBytes: 23_174, // GSTA-96 hoist (2026-10-26): lowered from 45_000 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 1,261 bytes; measured 21,913.
-    minUnionBytes: 28_900, // GST-4723 / B1.2a lean preamble (sections/preamble.md 23.3 KB -> 1.3 KB); measured union 32,156
-    mustContain: ['contract', 'Never fix bugs', 'edit-then-restore', 'test_stub'],
-  },
   browse: {
     skill: 'browse',
     expectedSections: ['command-list.md'],
@@ -669,31 +605,6 @@ do not launch the downstream skill or open a browser.`,
     maxSkeletonBytes: 52_070, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 52_049. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 51_669. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 51,669 (before: 51,626 on a141e94). Before that: GST-2726 (2026-11-15, Garry: bring /plan-eng-review back): the EUREKA example names /plan-eng-review again; measured 51,626 (before: 51,619 on 81fb900). Before that: GSTA-96 hoist (2026-10-26): lowered from 73_450 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 937 bytes; measured 50,685. Before: + v1.78 AUQ spawned-trigger objectivity (explicit declaration + interactive fence); measured 73_059
     minUnionBytes: 50_800, // GST-4723 / B1.2a lean preamble (sections/preamble.md 23.3 KB -> 1.3 KB); measured union 56,504
     mustContain: ['retrospective', '45-minute gap', 'Ship of the week', 'Praise'],
-  },
-
-  // ── GSTA-92 Phase 2 (2026-10-25): design-review carved on every host ──
-  // One lazy section, the craft audit, read for a Persuade page or a redesign;
-  // CARVED_ON_EVERY_HOST in scripts/resolvers/sections.ts keeps it out of the
-  // external skeletons too (Garry 2026-10-25 'Do it' (GSTA-92), Big decision 2a).
-  'design-review': {
-    skill: 'design-review',
-    expectedSections: ['craft-audit.md'],
-    requiredReads: ['craft-audit.md'],
-    scenario:
-      'Walk /design-review in SIMULATION — do not run bash, launch a browser, or edit files. The target is the landing page of a developer-tools SaaS (a Persuade page): treat Setup and Phase 1 as done. Read each pointed section before doing its step, then list the Phases 1-6 checks you would run on that page, including any section-specific check, and stop before Phase 7.',
-    staticInvariants: {
-      mustStayInSkeleton: ['## Phases 1-6: Design Audit Baseline', '**9. AI Slop Detection**', '## Phase 7: Triage', '## Phase 8: Fix Loop'],
-      mustPrecedeStop: ['### Design Hard Rules'],
-      mustMoveToSection: ['### 4. Fix order and stack (Phase 8)'],
-      gateAfterStop: undefined,
-    },
-    // No section-loading paid case yet: a new periodic case would push the
-    // periodic census past its 38-slice cap (test/paid-retry-supervision.test.ts).
-    behavioral: 'none',
-    maxSkeletonBytes: 85_709, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 85_702. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 85_618. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 85_222. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 85,222 (before: 85,182 on a141e94). Before that: /design-review --build (GST-1741 PR 2, 2026-11-07, grant: GStack Minder, 2026-11-07): --build routing, stop pointer, index row, description clause and trigger: +443 B, trimmed 130; the build-loop section is mode-loaded; measured 85,182. Before: GSTA-134 skill diet (2026-10-28): lowered from 115_947 to the measured skeleton after the outside voices and test bootstrap moved to sections, 84,869. Before: GSTA-96 hoist merged with v1.91.274.0 (#3507, 2026-10-27): the hoisted skeleton plus main's headroom of 0 bytes; measured 115,947 on the merged tree. Before: measured 137735 on the merged tree with main f27a760 (2026-10-27, #3507); 137767 (2026-10-26; 137773 on 2026-10-25 before the shorter craft-audit trigger): the Section index the external-host carve test requires, its craft-audit row, and the STOP pointer (GSTA-92; Garry 2026-10-25 'Do it' (GSTA-92)).
-    minUnionBytes: 105_600, // GST-4723 / B1.2a lean preamble (sections/preamble.md 23.3 KB -> 1.3 KB); measured union 117,345
-    mustContain: ['AI Slop Detection', 'Fix Loop', 'gstack-design-lint', 'Proof beside each claim', 'holds session data'],
-    maxSizeRatio: 1.3708, // GSTA-902 (2026-11-28, Garry "do it" on GST-4130 B via GStack Minder): public-only mode (#4812) makes the shared Aside probe skip Aside when BROWSE_PUBLIC_ONLY is on, because Aside is not guarded; measured on the tree; was 1.3704. Before that: GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 1.3702. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 1.3695. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 1.3657. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 144,546 / 105,842 = 1.36568, rounded up (before: 1.3654). Before that: GST-2756 (2026-11-15, Garry's "Do it" to the ask-once and open-every-file habits): two Ground Rules lines (ask each question once and carry it as one waiting line; open every handed-over file and remove placeholders), +276 bytes; measured 1.3654 (before: 1.3628). Before that: GST-2753 (2026-11-15, Garry's "Do it" to moving the never-print-secrets rule into gstack): the shared Ground Rules preamble section (never print a whole environment, git config or process table; wait on CI with one gstack-pr-wait call), +614 bytes; measured 1.3628 (before: 1.357). Before that: /design-review --build (GST-1741 PR 2, 2026-11-07, grant: GStack Minder, 2026-11-07): --build routing, stop pointer, index row, description clause and trigger: +443 B, trimmed 130; the build-loop section is mode-loaded; measured 143,620 / 105,842 = 1.35693. Before: 1.3001, GSTA-134 skill diet (2026-10-28): measured 137,602 / 105,842 = 1.30007, rounded up (lowered from 1.3739). Before: GSTA-96 hoist merged with v1.91.274.0 (#3507, 2026-10-27): the union now holds sections/preamble.md (the hoist's owner-approved raise, decision A) on top of main's 1.3681; measured 145,410 / 105,842 = 1.3739 on the merged tree. Before: first parity guard for design-review: measured 144802 / 105,842 = 1.3681 on the merged tree with main f27a760 (2026-10-27, #3507: the design lint swap); before that 145082 / 105,842 = 1.3708 (2026-10-25; 145077 after the /ship review fixes, 145068 = 1.3707 after the line-13 reword, 145049 = 1.3705 after the post-merge /ship review, 145037 = 1.3704 after its second pass, 2026-10-26), the skeleton's growth since v1.64.1.0 plus the craft audit (Garry 2026-10-25 'Do it' (GSTA-92)).
   },
 
   // ── Token-reduction Phase 4 wave 4 (v1.69.x branch): design doctrine carve ──

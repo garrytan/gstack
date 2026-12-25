@@ -23,6 +23,12 @@
       "trigger": "running test and eval suites (Steps 4–6)"
     },
     {
+      "id": "test-bootstrap",
+      "file": "test-bootstrap.md",
+      "title": "Set up a test framework (projects without tests)",
+      "trigger": "Step 4 found no tests"
+    },
+    {
       "id": "greptile-early",
       "file": "greptile-early.md",
       "title": "Early Greptile PR",
@@ -47,16 +53,10 @@
       "trigger": "auditing plan completion, verification, and scope drift (Step 8)"
     },
     {
-      "id": "review-army",
-      "file": "review-army.md",
-      "title": "Red Team, QA and fixes",
-      "trigger": "pre-landing review (Step 9)"
-    },
-    {
-      "id": "shared-code-reuse",
-      "file": "shared-code-reuse.md",
-      "title": "Verified reuse of skipped shared-code advice",
-      "trigger": "reusing explicitly skipped shared-code advice (Step 9.3)"
+      "id": "change-check",
+      "file": "change-check.md",
+      "title": "What a revert won't undo, gate scan and plan checks",
+      "trigger": "checking the change, on every ship (Step 9)"
     },
     {
       "id": "greptile",
@@ -65,16 +65,10 @@
       "trigger": "addressing review bot comments on an open PR (Step 10)"
     },
     {
-      "id": "adversarial",
-      "file": "adversarial.md",
-      "title": "Outside voice + learnings refresh",
-      "trigger": "outside voice and learnings capture (Step 11)"
-    },
-    {
       "id": "release-prep",
       "file": "release-prep.md",
-      "title": "Steps 11.5–15: bind reviews, version bump, TODOS, docs & commits",
-      "trigger": "binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15)"
+      "title": "Steps 11.5–15: version bump, TODOS, docs & commits",
+      "trigger": "preparing the release (Steps 11.5, 12, 14, 14.5, 15)"
     },
     {
       "id": "changelog",

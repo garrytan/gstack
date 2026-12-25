@@ -16,8 +16,6 @@ import { generateLlmsTxt } from './gen-llms-txt';
 import { generateAgentsDigest, DIGEST_RELPATH, DIGEST_BYTE_BUDGET } from './gen-agents-digest';
 import { DOCTOR_COMPONENTS_RELPATH } from './gen-doctor-components';
 import { renderDoctorComponentsSh } from '../lib/doctor-components';
-import { generateDesignChecklistMd } from './resolvers/design-checklist';
-import { DOM_DUMP_SCRIPT, DOM_DUMP_FILE } from '../lib/dom-dump-script';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Host, TemplateContext } from './resolvers/types';
@@ -687,34 +685,6 @@ function extractHookSafetyProse(tmplContent: string, hostConfig: HostConfig): st
 const GENERATED_HEADER = `<!-- AUTO-GENERATED from {{SOURCE}} — do not edit directly -->\n<!-- Regenerate: bun run gen:skill-docs -->\n`;
 
 /**
- * Apply a host's configured path + tool rewrites. Extracted so both SKILL.md
- * (via processExternalHost) and section files (via processSectionTemplate) get
- * identical per-host treatment — a section's cross-references must rewrite the
- * same way the parent skill's do, or external hosts get wrong paths.
- */
-export const GEMINI_REVIEW_LOCAL_REFS = [
-  'checklist.md',
-  'design-checklist.md',
-  'gate-integrity.md',
-  'greptile-triage.md',
-  'TODOS-format.md',
-] as const;
-
-function rewriteGeminiReviewLocalRefs(content: string): string {
-  let out = content;
-  for (const file of GEMINI_REVIEW_LOCAL_REFS) {
-    out = out
-      .replaceAll('~/.gemini/skills/gstack/review/' + file, 'references/' + file)
-      .replaceAll('$HOME/.gemini/skills/gstack/review/' + file, 'references/' + file)
-      .replaceAll('${HOME}/.gemini/skills/gstack/review/' + file, 'references/' + file)
-      .replaceAll('$GSTACK_ROOT/review/' + file, 'references/' + file)
-      .replaceAll('`review/' + file + '`', '`references/' + file + '`');
-  }
-  out = out.replace(/`review\/sections\/([A-Za-z0-9._-]+\.md)`/g, '`sections/$1`');
-  return out;
-}
-
-/**
  * Replace $(git rev-parse --show-toplevel) in Gemini review templates/sections
  * and shared sections/preamble.md with a POSIX-safe, ownership-checked (-O),
  * .git-bounded parent walk (no $(...) substitution, no traversal past .git).
@@ -722,16 +692,16 @@ function rewriteGeminiReviewLocalRefs(content: string): string {
 function rewriteGeminiRuntimeRoot(content: string): string {
   return content
     .replaceAll(
-      '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack\n[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/.gemini/skills/gstack',
-      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done\n[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||{ [ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&GSTACK_ROOT=$_r/$_d||GSTACK_ROOT=~/$_d; }',
+      '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/.gemini/skills/gstack\n[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack',
+      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done\n[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/$_d\n[ -d "$GSTACK_ROOT/bin" ]||{ [ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&GSTACK_ROOT=$_r/$_d||:; }',
     )
     .replaceAll(
-      '_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=~/.gemini/skills/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host gemini from your gstack checkout; ./setup --status shows it.">&2;exit 1;}',
-      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d||_r=~/$_d;[ -d "$_r/bin" ]||{ echo "gstack: no install found ($_r): ./setup --host gemini">&2;exit 1;}',
+      '_r=~/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host gemini from your gstack checkout; ./setup --status shows it.">&2;exit 1;}',
+      '_d=.gemini/skills/gstack;_r=~/$_d;[ -d "$_r/bin" ]||{ _r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d;}||{ echo "gstack: no install found: ./setup --host gemini">&2;exit 1;}',
     )
     .replaceAll(
-      '_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=~/.gemini/skills/gstack;',
-      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d||_r=~/$_d;',
+      '_r=~/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;',
+      '_d=.gemini/skills/gstack;_r=~/$_d;[ -d "$_r/bin" ]||{ _r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d||_r=~/$_d;};',
     );
 }
 
@@ -746,8 +716,7 @@ function rewriteGeminiReviewShellCommands(content: string): string {
       '`[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base> && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"` (offline: `GSTACK_OFFLINE=1`); `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`',
       '`~/.gemini/skills/gstack/bin/gstack-review-precision base-refresh <base>` (offline: `GSTACK_OFFLINE=1`) — prints `BASE_REFRESH:`, `DIFF_BASE:`, and `git diff --stat`',
     )
-    .replaceAll('gstack-review-precision select --diff-base "$DIFF_BASE" --markers', 'gstack-review-precision select --base <base> --markers')
-    .replaceAll('`gstack-gate-diff "$DIFF_BASE"`', 'then in the next shell call `gstack-gate-diff <DIFF_BASE>` using Step 1.2\'s printed `DIFF_BASE`')
+    .replaceAll(', then `gstack-gate-diff "$DIFF_BASE"`', ', then in the next shell call `gstack-gate-diff <DIFF_BASE>` with the `DIFF_BASE` item 1 printed')
     .replaceAll('gstack-gate-diff "$DIFF_BASE"', 'gstack-gate-diff <DIFF_BASE>')
     .replaceAll('Read `git diff "$DIFF_BASE"`', 'Read `git diff <DIFF_BASE>`')
     .replaceAll('gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"', 'gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
@@ -812,7 +781,13 @@ function encodeMaskPlaceholder(index: number, [open, close, d0, d1]: [string, st
   return open + index.toString(2).replace(/0/g, d0).replace(/1/g, d1) + close;
 }
 
-export function applyHostRewrites(content: string, hostConfig: HostConfig, installRoot: string | null = null): string {
+export /**
+ * Apply a host's configured path + tool rewrites. Extracted so both SKILL.md
+ * (via processExternalHost) and section files (via processSectionTemplate) get
+ * identical per-host treatment — a section's cross-references must rewrite the
+ * same way the parent skill's do, or external hosts get wrong paths.
+ */
+function applyHostRewrites(content: string, hostConfig: HostConfig, installRoot: string | null = null): string {
   const normalizedRoot = normalizeInstallRoot(installRoot);
   if (!normalizedRoot) return applyRawHostRewrites(content, hostConfig);
 
@@ -1013,6 +988,31 @@ function processExternalHost(
 }
 
 /** sections/preamble.md: the shared preamble with the same host rewrites as a section file. */
+/** Moves a stale render to the backup folder and returns where: host links lead into it, so it may hold the only copy of a user's edits or files. */
+export function backUpRender(dir: string, host: Host): string {
+  const root = path.join(resolveStateRoot(), 'backups', 'skills');
+  mkdirpSync(root);
+  const stamp = new Date().toISOString().replace(/[-:]|\..*/g, '');
+  const to = path.join(fs.mkdtempSync(path.join(root, `${stamp}.`)), `${host}_render`, path.basename(dir));
+  mkdirpSync(path.dirname(to));
+  try {
+    fs.renameSync(dir, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+    // Another disk: rename first, so nothing more is saved there through a host link while the copy runs.
+    const aside = path.join(path.dirname(dir), `.${path.basename(dir)}.${process.pid}`);
+    fs.renameSync(dir, aside);
+    try {
+      fs.cpSync(aside, to, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+    } catch (copyError) {
+      fs.renameSync(aside, dir);
+      throw copyError;
+    }
+    fs.rmSync(aside, { recursive: true, force: true });
+  }
+  return to;
+}
+
 function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, options: RenderOptions): string {
   let content = generateSharedPreambleFile(ctx);
   const preambleRefLinkRoot = (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null;
@@ -1113,7 +1113,7 @@ function processTemplate(tmplPath: string, host: Host, options: RenderOptions): 
   if (skillDir === '' || skillDir === '.') content = omitDisabledSkills(content, [...options.disabledSkills, ...excludedSkillDirs(options.modules)]);
   content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
   if (host === 'gemini' && skillDir === 'review') {
-    content = rewriteGeminiReviewShellCommands(rewriteGeminiReviewLocalRefs(content));
+    content = rewriteGeminiReviewShellCommands(content);
   }
   content = rewriteInstallRoot(content, currentHostConfig, options.installRoot);
 
@@ -1184,7 +1184,7 @@ function processSectionTemplate(
   }
   content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
   if (host === 'gemini' && skillDir === 'review') {
-    content = rewriteGeminiRuntimeRoot(rewriteGeminiReviewLocalRefs(content));
+    content = rewriteGeminiRuntimeRoot(content);
   }
   content = rewriteInstallRoot(content, hostConfig, options.installRoot);
 
@@ -1310,40 +1310,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         emit(result.outputPath, result.content, 'skill', host);
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
         if (result.preamble) emit(result.preamble.outputPath, result.preamble.content, 'preamble', host);
-        if (skillDir === 'qa') {
-          const report = fs.readFileSync(path.join(ROOT, 'qa', 'templates', 'functional-report-template.md'), 'utf-8');
-          emit(path.join(path.dirname(result.outputPath), 'templates', 'functional-report-template.md'),
-            (host === 'claude' ? '' : GENERATED_HEADER.replace('{{SOURCE}}', 'qa/templates/functional-report-template.md')) + report, 'asset', host);
-          if (host !== 'claude') {
-            const values = fs.readFileSync(path.join(ROOT, 'qa', 'references', 'worst-case-values.md'), 'utf-8');
-            emit(path.join(path.dirname(result.outputPath), 'references', 'worst-case-values.md'),
-              GENERATED_HEADER.replace('{{SOURCE}}', 'qa/references/worst-case-values.md') + values, 'asset', host);
-          }
-        }
-        if (skillDir === 'review' && host !== 'claude') {
-          const refsDir = path.join(ROOT, 'review', 'references');
-          if (fs.existsSync(refsDir)) {
-            for (const name of fs.readdirSync(refsDir).sort()) {
-              if (!name.endsWith('.md')) continue;
-              const body = fs.readFileSync(path.join(refsDir, name), 'utf-8');
-              let renderedRef = applyHostRewrites(body, hostConfig, options.installRoot);
-              if (host === 'gemini') renderedRef = rewriteGeminiReviewLocalRefs(renderedRef);
-              renderedRef = rewriteInstallRoot(renderedRef, hostConfig, options.installRoot);
-              emit(path.join(path.dirname(result.outputPath), 'references', name),
-                GENERATED_HEADER.replace('{{SOURCE}}', `review/references/${name}`) + renderedRef, 'asset', host);
-            }
-          }
-          if (host === 'gemini') {
-            for (const name of GEMINI_REVIEW_LOCAL_REFS) {
-              const srcPath = path.join(ROOT, 'review', name);
-              if (!fs.existsSync(srcPath)) continue;
-              const body = fs.readFileSync(srcPath, 'utf-8').replace(/\r\n/g, '\n');
-              const renderedRef = rewriteInstallRoot(rewriteGeminiReviewLocalRefs(applyHostRewrites(body, hostConfig, options.installRoot)), hostConfig, options.installRoot);
-              emit(path.join(path.dirname(result.outputPath), 'references', name),
-                GENERATED_HEADER.replace('{{SOURCE}}', `review/${name}`) + renderedRef, 'asset', host);
-            }
-          }
-        }
         const assetsDir = path.join(ROOT, skillDir, 'assets');
         if (host !== 'claude' && fs.existsSync(assetsDir)) {
           for (const name of fs.readdirSync(assetsDir).sort()) {
@@ -1371,11 +1337,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
 
       // Claude owns these catalog-derived runtime assets. Use the same host
       // inclusion rule and compare-or-write path as every other artifact.
-      if (host === 'claude' && includesSkill(hostConfig, 'review')) {
-        emit(path.join(options.outputRoot, 'review', 'design-checklist.md'),
-          generateDesignChecklistMd(), 'asset', host);
-        emit(path.join(options.outputRoot, DOM_DUMP_FILE), DOM_DUMP_SCRIPT + '\n', 'asset', host);
-      }
       if (host === 'claude' && includesSkill(hostConfig, 'autoplan') && templates.some(t => t.tmpl === 'autoplan/SKILL.md.tmpl')) {
         emit(path.join(options.outputRoot, AUTOPLAN_DRIVER_RELPATH), renderAutoplanDriver(options), 'asset', host);
       }
@@ -1452,8 +1413,13 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
             log(`  kept ${host} skills/${entry.name}: not a gstack render (no generated banner)`);
             continue;
           }
-          fs.rmSync(path.join(skillsRoot, entry.name), { recursive: true, force: true });
-          log(`  pruned stale ${host} render: ${entry.name}`);
+          try {
+            const to = backUpRender(path.join(skillsRoot, entry.name), host);
+            log(`  pruned stale ${host} render: ${entry.name} (moved to ${to})`);
+          } catch (error) {
+            log(`  kept stale ${host} render ${entry.name}: could not move it to the backup folder (${(error as Error).message})`);
+            continue;
+          }
           if (entry.name === 'gstack-claude') {
             log('  /claude is now /claude-code. Run ./setup to migrate installed skill links; generation only updates render files.');
           }

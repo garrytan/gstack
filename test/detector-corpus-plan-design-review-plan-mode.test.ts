@@ -56,7 +56,7 @@ async function replay(input: CorpusInput) {
     },
   };
   const start = source.indexOf("describeIfSelected('Plan Design Review E2E'");
-  const end = source.indexOf("describeIfSelected('Design Review E2E'", start);
+  const end = source.indexOf('// Module-level afterAll', start);
   expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
   let error: unknown;
   try {

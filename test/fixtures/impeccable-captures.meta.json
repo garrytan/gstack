@@ -33,19 +33,6 @@
         "styles.css": "test/fixtures/review-eval-design-slop.css"
       }
     },
-    "impeccable-detect-dom-sample.json": {
-      "mode": "dom",
-      "dump": "review-eval-design-slop.dom.html",
-      "dumpedWith": "browse goto http://127.0.0.1:<port>/index.html; browse js '('\"$(cat lib/dom-dump.js)\"')()' --out <tmp>/review-eval-design-slop.dom.html --raw (the arrow function in lib/dom-dump.js, called in the page; same form the skill renders for the fallback engine)",
-      "command": "impeccable detect --json review-eval-design-slop.dom.html",
-      "exit": 2,
-      "stderrBytes": 0,
-      "pathsNormalized": {
-        "review-eval-design-slop.dom.html": "test/fixtures/review-eval-design-slop.dom.html",
-        "http://127.0.0.1:<port>/": "http://127.0.0.1/"
-      },
-      "cwd": "a temp dir holding only the dump: the engine searches upward from cwd for DESIGN.md, so scanning inside this repo (whose DESIGN.md is in the open format) adds design-system-* findings that the source sample, captured before the conversion, does not have"
-    },
     "impeccable-detect-help.txt": {
       "command": "impeccable detect --help"
     }

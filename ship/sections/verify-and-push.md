@@ -8,9 +8,9 @@
 it. Content changes during or after verification restart at
 stage 1 and complete all five stages before Step 17. Content-preserving commits keep evidence valid.
 
-**One call for stages 1–4:** `~/.claude/skills/gstack/bin/gstack-ship-release finish --base <base> --reviewed-tree <tree> --reviewed-base <mb> --docs-post <audit-id>-post.json --lane <label>=<Step 5 command>... [--build <cmd>]... --trailer '<trailer>' [--plan "<Plan line>"] [--host <platform>]`
-also makes Step 15's item-3 commit and runs the pregate (`--docs-rechecked`,
-`--no-lanes-approved` record stage 2.2 and Step 5's approval).
+**One call for stages 1–4:** `~/.claude/skills/gstack/bin/gstack-ship-release finish --base <base> --docs-post <audit-id>-post.json --lane <label>=<Step 5 command>... [--build <cmd>]... --trailer '<trailer>' [--plan "<Plan line>"] [--host <platform>]`
+also makes Step 15's item-3 commit and runs the pregate (`--no-lanes-approved`
+records Step 5's approval).
 
 ### 1. Finish writers and prepare outputs
 
@@ -21,29 +21,17 @@ Pass each declared generation/build command (instructions, manifests, build file
 as `--build`; with none, record N/A and the sources inspected.
 A missing prerequisite or failed build stops shipping: report **Build failed or prerequisite
 missing** with the command, error and repair. Never invent a substitute command.
-**If blocked:** repair it, repeat stage 1, then continue to stage 2: a content repair is behavior there.
+**If blocked:** repair it, repeat stage 1, then continue to stage 2: a content repair counts as behavior there.
 
-### 2. Choose the change route
+### 2. Recheck what changed since Step 5
 
-`finish` runs `git diff <reviewed-tree> <current-tree>` (`--reviewed-tree`, saved before Step 12
-by `~/.claude/skills/gstack/bin/gstack-wtree`) and prints `ROUTE:`. No saved tree: pass `review_binding.end_wtree` from Step 11.5's bound Step 9 record;
-with none, insert `9 → 10 → 11 → 11.5`.
-
-Its `STOP:` names the route:
-
-1. **Behavior, tests or build inputs changed:** Prompts/templates count as behavior.
-   Insert `5–11.5 → 12–14 → 16` before the pending Step 17. It excludes Step 14.5 (a rebuild
-   can change generated docs; compare before stage 3) and Step 15 (`finish` STOPs on an uncommitted
-   non-release file: commit it per Step 15, rerun). Its Step 9 plans with `gstack-review-plan --post-review`.
-   A STOP naming a scoped-review packet
-   instead takes one reader (no round) and `--context-reviewed` rerun; a blocker is this item.
-2. **Only authored docs or release metadata changed:** Keep Step 8's original child
-   report and counts. Recheck affected plan items by their recorded verification and
-   log current evidence. If a classification is no
-   longer supported, run Step 8's audit and decision gates only, then return to
-   Step 16 stage 1; else rerun with `--docs-rechecked`. Never edit the child's counts yourself.
-3. **No changes, or the docs-only checks still support the plan:** `finish` continues to
-   stage 3 without a new code review.
+- **Behavior, tests or build inputs changed** (prompts and templates count): run Steps `5–8`, `12–14`
+  and `16` again for the changed part before the pending Step 17. `finish` STOPs on an uncommitted
+  non-release file: commit it per Step 15, rerun. Harm a revert won't undo gets its second look at
+  Step 19, on the pushed commit.
+- **Only docs or release metadata changed:** recheck the plan items it touches; if one no longer holds,
+  run Step 8 again. Never edit the child's counts yourself.
+- **Nothing changed:** go on to stage 3.
 
 ### 3. Resolve documentation freshness
 
@@ -77,7 +65,7 @@ checks; report any that are unavailable.
 
 **Reuse a check when its inputs match.** Same consumed files, fixtures, dependencies
 and parameters (for a model judge, the complete expanded request and rubric); unknown means
-rerun. Cite the original command, result, timestamp and log; never resample. Mandatory reviews still run.
+rerun. Cite the original command, result, timestamp and log; never resample.
 
 **Check each test lane's receipt as well.** `finish` checks every `--lane` as
 `--label <lane> --expect-cmd '<exact Step 5 command>'`, like this example:
@@ -205,7 +193,7 @@ failure STOPs here. If one exists and is not a draft:
    Report the open gate findings (`gate`, path) and the PR/MR; no push, no
    publication claim. A later human dispositions them.
 2. Otherwise AskUserQuestion once: A) Resolve the open items now — insert `9 → 10 →
-   11 → 11.5 → 12 → 13 → 14 → 14.5 → 15 → 16` before Step 17; B) Publish ready with
+   12 → 13 → 14 → 14.5 → 15 → 16` before Step 17; B) Publish ready with
    the `Gate edits: N open` banner. Record B in the invocation record as a
    human-authorised publication; Step 19 reads it. Never convert a ready PR to a draft.
 
@@ -218,7 +206,7 @@ A new PR or an existing draft needs no question: Step 19 creates or keeps the dr
 ```
 
 It checks the branch, the offer, the gate above (`--gate-open <n>`, `--host <platform>` only if auto-detection stops; `--gate-open-approved` is B),
-the sealed and push guards, then a dry-run push compares origin's `<branch-name>` with HEAD: a failed lookup STOPs,
+the sealed and push guards, then a dry-run push compares origin's `refs/heads/<branch-name>` with HEAD: a failed lookup STOPs,
 a match is `already_pushed` (Step 18), else `git push -u`. It ends with
 `PUSH: pushed|already_pushed|failed …`; quote it.
 
@@ -300,9 +288,9 @@ The marker or enabled question_tuning suppresses it; remove the marker to re-ena
 The last line printed is the result line a parent greps (docs/unattended.md):
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-ship-receipt result --pr <pr-number>   # handoff: --body .gstack/tmp/ship-receipt.md
+echo "GSTACK_RESULT: skill=ship status=complete head=$(git rev-parse HEAD) run=-"
 ```
 
-It binds the receipt to HEAD, writes the run record, prints `GSTACK_RESULT: skill=ship
-status=complete head=<sha> run=<dir>`; `QUEUE_RECEIPT_STALE`: HEAD moved past the receipt (rewrite,
-repost, rerun). A STOP before Step 19 publishes ends with `GSTACK_RESULT: skill=ship status=refused run=-`.
+Print it only when HEAD is the PR's pushed head (`gh pr view <pr-number> --json headRefOid`), or in a handoff the
+commit you name; otherwise go back to Step 16. A Step 5 red-base pause ends `SHIP_PAUSED` and
+`GSTACK_RESULT: skill=ship status=incomplete run=-` instead. A STOP before Step 19 publishes ends with `GSTACK_RESULT: skill=ship status=refused run=-`.

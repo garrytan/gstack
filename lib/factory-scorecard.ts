@@ -38,9 +38,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { prReviewHistory } from './pr-review-history';
 import { globToRegExp } from './ship-policy';
-import { extractReceipt } from './ship-receipt';
 import {
   GH_CLIENT, createdFilter, downloadRunArtifacts, filesUnder, historyFetcher, listWorkflowRuns, readFlakeLedgerDir, reuseChecker, unavailableReason,
   type GhClient,
@@ -67,7 +65,6 @@ export interface ScorecardOptions {
   /** Matches a review pass count in the PR body (the ship receipt's "passes": N) or a comment; the first captured number is the count. */
   passMarker: RegExp;
   /** The review-pass cap (passes at or above it are counted as capped). */
-  passCap: number;
   /** Newest runs whose artifacts are read; the rest count without cost or flake data. */
   maxArtifactRuns: number;
   /** Globs for the repository's own tooling (--plumbing-paths, parsePlumbingPaths); unset or empty leaves the self-plumbing row "not configured". */
@@ -77,7 +74,7 @@ export interface ScorecardOptions {
 export const DEFAULTS = {
   base: 'main', sinceDays: 7, gateWorkflow: 'evals.yml', gateEvent: 'workflow_dispatch', freeWorkflow: 'free-tests.yml',
   trainPrefix: 'train/', readyMarker: 'READY #\\d+|SHIP_RECEIPT:|gstack-ship-receipt',
-  passMarker: '"passes"\\s*:\\s*(\\d+)|\\bpasses=(\\d+)|\\bREVIEW_PASS(?:ES)?[:= ]\\s*(\\d+)', passCap: 2, maxArtifactRuns: 60,
+  passMarker: '"passes"\\s*:\\s*(\\d+)|\\bpasses=(\\d+)|\\bREVIEW_PASS(?:ES)?[:= ]\\s*(\\d+)', maxArtifactRuns: 60,
 } as const;
 
 export const CREW_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -109,7 +106,7 @@ export interface GateRun {
 export interface FreeRetryRun { id: number; conclusion: string | null; retries: number | null }
 export interface Scorecard {
   repo: string; base: string; windowStart: string; windowEnd: string;
-  prs: MergedPr[]; gates: GateRun[]; freeRuns: FreeRetryRun[]; artifactRunsRead: number; passCap: number;
+  prs: MergedPr[]; gates: GateRun[]; freeRuns: FreeRetryRun[]; artifactRunsRead: number;
   /** Reused main pushes left out of freeRuns (reuseChecker), and the note naming runs it could not check. */
   freeRunsSkipped: number; freeRunsNote: string | null;
   /** Gate runs whose artifacts could not be read; they count without cost or flake data. */
@@ -199,7 +196,7 @@ export function readMergedPrs(source: ScorecardSource, o: ScorecardOptions, w: S
       const author = String(pr.user?.login ?? '');
       const association = String(pr.author_association ?? 'NONE');
       const comments = readComments(source, o.repo, Number(pr.number), { readyMarker: o.readyMarker, passMarker: o.passMarker, mergedAt });
-      const bodyPasses = receiptRounds(String(pr.body ?? '')) ?? passCount(String(pr.body ?? ''), o.passMarker);
+      const bodyPasses = passCount(String(pr.body ?? ''), o.passMarker);
       out.push({ number: Number(pr.number), author, association, title: String(pr.title ?? ''),
         crew: crewLogins ? crewLogins.has(author.toLowerCase()) : CREW_ASSOCIATIONS.has(association),
         createdAt: String(pr.created_at), mergedAt, readyAt: comments.readyAt, commentCostUsd: comments.costUsd,
@@ -256,13 +253,6 @@ export function selfPlumbingPrs(source: ScorecardSource, repo: string, prs: Merg
     const substantive = files.filter(file => !neutral.some(n => n.test(file)));
     return substantive.length > 0 && substantive.every(file => patterns.some(p => p.test(file)));
   }).map(pr => pr.number);
-}
-
-/** R51 rounds summed across a PR body's receipt and its runs block (GST-2673), null when no receipt records a review run. */
-export function receiptRounds(body: string): number | null {
-  if (!extractReceipt(body).found) return null;
-  const h = prReviewHistory(body);
-  return h.runs + h.stubs > 0 ? h.rounds : null;
 }
 
 /** The largest pass count the marker captures in a text, null when it never matches. */
@@ -569,7 +559,7 @@ export function readReleases(source: ScorecardSource, repo: string, w: ScoreWind
 export function collectScorecard(source: ScorecardSource, o: ScorecardOptions): Scorecard {
   const w = scoreWindow(o);
   const card: Scorecard = { repo: o.repo, base: o.base, windowStart: w.start, windowEnd: w.end,
-    prs: [], gates: [], freeRuns: [], freeRunsSkipped: 0, freeRunsNote: null, artifactRunsRead: 0, passCap: o.passCap, artifactErrors: 0, issuesOpened: null, issuesClosed: null, releases: [], plumbing: null, unavailable: [] };
+    prs: [], gates: [], freeRuns: [], freeRunsSkipped: 0, freeRunsNote: null, artifactRunsRead: 0, artifactErrors: 0, issuesOpened: null, issuesClosed: null, releases: [], plumbing: null, unavailable: [] };
   const guard = (what: string, fn: () => void) => { try { fn(); } catch (e) { card.unavailable.push(`${what}: ${unavailableReason(e)}`); } };
   guard('merged PRs', () => { card.prs = readMergedPrs(source, o, w); });
   const globs = o.plumbingPaths?.length ? o.plumbingPaths : null;
@@ -667,7 +657,7 @@ export function scorecardRows(card: Scorecard): ScorecardRow[] {
       'PR created_at to merged_at over the merged PRs above'),
     row('ready_to_merge', 'Lead time, READY to merged', 'merged PRs', () => `median ${fmtHours(percentile(ready, 0.5))}, p90 ${fmtHours(percentile(ready, 0.9))} (${ready.length} of ${card.prs.length} PRs with a READY comment)`,
       'first PR comment matching the READY marker, at or before merged_at; PRs without one are left out'),
-    row('review_passes', 'Review passes per PR', 'merged PRs', () => `median ${percentile(passes, 0.5) ?? 'n/a'}, p90 ${percentile(passes, 0.9) ?? 'n/a'} (${passes.length} of ${card.prs.length} PRs report a pass count; ${passes.filter(n => n >= card.passCap).length} at the cap of ${card.passCap})`,
+    row('review_passes', 'Review passes per PR', 'merged PRs', () => `median ${percentile(passes, 0.5) ?? 'n/a'}, p90 ${percentile(passes, 0.9) ?? 'n/a'} (${passes.length} of ${card.prs.length} PRs report a pass count)`,
       'largest count matching the pass marker in the PR body (the ship receipt\'s "passes") or a PR comment; PRs without one are left out'),
     row('gates', 'Gate runs green / red / cancelled', 'gate runs', () => `${by('green')} / ${by('red')} / ${by('cancelled')}; known cost ${usd(knownUsd)} on ${known.length} of ${gates.length} runs${bisectNote}${unavailable('merged PRs') ? ' (comment costs unavailable: merged PRs unreadable)' : ''}`,
       'completed runs of the gate workflow in the window; cost from the verdict artifact, else the PR verdict comment (one run per PR)'),

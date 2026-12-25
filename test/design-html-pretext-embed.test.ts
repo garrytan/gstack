@@ -56,7 +56,7 @@ document.body.dataset.result = JSON.stringify({
 
 /** The documented splice command, its <VENDOR> placeholder as the vendored bundle's path. */
 function spliceCommand(): string {
-  const cmd = SECTION.match(/`(awk -v f="<VENDOR>" [^`]+)`/)?.[1];
+  const cmd = SECTION.match(/`([^`\n]*awk -v f="<VENDOR>" [^`]+)`/)?.[1];
   if (!cmd) throw new Error('design-html/SKILL.md: no awk splice command under "### Pretext Source Embedding"');
   return cmd.replace('<VENDOR>', VENDOR);
 }

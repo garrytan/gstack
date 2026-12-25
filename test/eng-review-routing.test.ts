@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { ALL_HOST_CONFIGS } from '../hosts';
-import { generateBrainWriteBack } from '../scripts/resolvers/gbrain';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
 import { generateTestCoverageAuditPlan, generateTestCoverageAuditShip } from '../scripts/resolvers/testing';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
@@ -178,7 +177,7 @@ describe('engineering review routing contracts', () => {
     expect(compact(finish)).toContain('**Recovery routing → Late change or missing work** before navigation resumes');
     expectMentions(compact(finish), [['no', 'implementation', 'next-step']], 'compact(finish)');
     ordered(finish, ['{{TASKS_SECTION_EMIT:eng-review}}', '### Completion summary', '{{PLAN_FILE_REVIEW_REPORT}}',
-      '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining', '## Learning hooks', '{{BRAIN_WRITE_BACK}}']);
+      '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining', '## Learning hooks']);
     const sequence = compact(finish.slice(0, finish.indexOf('### Output reference')));
     ordered(sequence, ['1. **Prepare the review body.**', '2. **Save and Read back.**', '3. **Log the saved review.**',
       '4. **Publish.**', '5. **Choose navigation.**', '6. **Finish.**', 'Section self-check']);
@@ -198,28 +197,6 @@ describe('engineering review routing contracts', () => {
       const ship = generateTestCoverageAuditShip({ ...ctx, skillName: 'ship' });
       expect(ship).toMatch(/for each changed file, draw an ASCII diagram/i);
       expect(ship).not.toContain('existing or proposed');
-    }
-  });
-
-  test('calibration write-back stays gated: no write instruction runs without the default-off gate', () => {
-    for (const host of ALL_HOST_CONFIGS) {
-      const ctx = { skillName: 'plan-eng-review', host: host.name, paths: HOST_PATHS[host.name] } as TemplateContext;
-      const output = generateBrainWriteBack(ctx);
-      const gate = output.indexOf('Skip unless `BRAIN_CALIBRATION_WRITEBACK` is set');
-      expect(gate).toBeGreaterThan(0);
-      expect(output.indexOf('mcp__gbrain__takes_add')).toBeGreaterThan(gate);
-      expect(output.indexOf('mcp__gbrain__put_page')).toBeGreaterThan(gate);
-      expect(output.slice(0, gate)).toMatch(/skip this section/i);
-      expectMentions(output.slice(0, gate), [['do not', 'permission', 'enable']], 'output.slice(0, gate)');
-      expect(output).toContain('brain_trust_policy@<endpoint-hash>=personal');
-      expect(output).toMatch(/if unknown, skip/i);
-      expect(output).toContain('source_skill: plan-eng-review');
-      expect(output).not.toContain('${BRAIN_CALIBRATION_WRITEBACK');
-      for (const skillName of ['office-hours', 'plan-ceo-review', 'plan-design-review', 'plan-devex-review']) {
-        const other = generateBrainWriteBack({ ...ctx, skillName });
-        expect(other).toStartWith('## Brain Calibration Write-Back (gated)\n\nSkip unless');
-        expect(other).not.toMatch(/skip this section/i);
-      }
     }
   });
 });

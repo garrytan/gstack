@@ -26,7 +26,6 @@ const SESSION_KIND_INVENTORY: Record<string, string> = {
   'lib/gstack-lab.ts': 'isolates CLAUDE_CONFIG_DIR automatically in unattended/spawned/headless lab sessions (:576)',
   'lib/install-verdict.ts': 'the TypeScript twin of the same admission rule (:183-188)',
   'bin/gstack-plan-reality': 'records the kind (:58)',
-  'bin/gstack-ship-receipt': 'records the kind (:143, :322)',
   'lib/autoplan-run.ts': 'records the kind (:110)',
   'lib/ship-docs-result.ts': 'prompt text: bounded Step 14.5 verify-prompt tells the spawned child to prefix gstack-skill-start with spawned',
   'lib/greptile-early.ts': 'unattended sessions keep early Greptile off and refuse open (:129, :186)',

@@ -6,7 +6,7 @@ name: Windows Smoke
 #   1. ./setup --host claude into an isolated HOME under Git Bash, with
 #      gstack's own browser (Playwright Chromium).
 #   2. The core skills start: gstack-skill-start for /ship, /review,
-#      /qa-only and /browse answers SKILL_START_PROTO: 1.
+#      /browse answers SKILL_START_PROTO: 1.
 #   3. /browse on gstack's own browser: the installed browse runs a piped
 #      chain flow against a local page from an unrelated directory.
 #   4. The fastest Windows-safe free tests for those paths (list below).
@@ -124,7 +124,7 @@ jobs:
           SMOKE_HOME="$RUNNER_TEMP/smoke-home"
           USERPROFILE="$(cygpath -w "$SMOKE_HOME")"
           export HOME="$SMOKE_HOME" USERPROFILE
-          for skill in ship review qa-only browse; do
+          for skill in ship review browse; do
             set +e
             OUT=$(timeout 120 "$SMOKE_HOME/.claude/skills/gstack/bin/gstack-skill-start" --skill "$skill" --model claude 2>&1 < /dev/null)
             CODE=$?
@@ -175,7 +175,6 @@ jobs:
         #   gstack-lease-git-bash (3.7): the skill-start lease under Git Bash (#3330)
         #   gstack-wtree-windows-paths (1.3): /review and /ship record a start on C:/ paths (#3101)
         #   ship-hook-windows-paths (2.3): /ship's pre-push guard in a Windows worktree (#2805)
-        #   qa-only-browser-probe (2.4): /qa-only's browser probe fixture
         #   find-browse (0.1): /browse resolves its binary (.exe)
         #   cli-chain-stdin (0.3): /browse chain reads its flow from stdin on Windows (#3039)
         #   windows-spawn-hide (0.1): /browse's spawns hide their console window (#1835)
@@ -198,7 +197,6 @@ jobs:
           test/gstack-lease-git-bash.test.ts
           test/gstack-wtree-windows-paths.test.ts
           test/ship-hook-windows-paths.test.ts
-          test/qa-only-browser-probe.test.ts
           browse/test/find-browse.test.ts
           browse/test/cli-chain-stdin.test.ts
           browse/test/windows-spawn-hide.test.ts

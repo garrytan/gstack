@@ -114,9 +114,9 @@ describe('selectTests', () => {
   test('testing resolver source selects the same E2E consumers as its generated content', () => {
     const consumers = [
       ['plan-eng-review/sections/review-sections.md', 'TEST_COVERAGE_AUDIT_PLAN'],
-      ['ship/sections/tests.md', 'TEST_BOOTSTRAP'],
+      ['ship/sections/tests.md', 'TEST_BOOTSTRAP:detect'],
+      ['ship/sections/test-bootstrap.md', 'TEST_BOOTSTRAP:setup'],
       ['ship/sections/test-coverage.md', 'TEST_COVERAGE_AUDIT_SHIP'],
-      ['design-review/sections/test-bootstrap.md', 'TEST_BOOTSTRAP'],
     ];
     for (const [output, token] of consumers) {
       expect(fs.readFileSync(path.join(ROOT, `${output}.tmpl`), 'utf8')).toContain(`{{${token}}}`);
@@ -176,13 +176,10 @@ describe('selectTests', () => {
     }
   });
 
-  test('browse/src change selects browse and qa tests', () => {
+  test('browse/src change selects browse tests', () => {
     const result = selectTests(['browse/src/commands.ts'], E2E_TOUCHFILES);
     expect(result.selected).toContain('browse-basic');
     expect(result.selected).toContain('browse-snapshot');
-    expect(result.selected).toContain('qa-quick');
-    expect(result.selected).toContain('qa-fix-loop');
-    expect(result.selected).toContain('design-review-fix');
     expect(result.reason).toBe('diff');
     // Should NOT include unrelated tests
     expect(result.selected).not.toContain('plan-ceo-review');
@@ -194,9 +191,6 @@ describe('selectTests', () => {
     const result = selectTests(['scripts/resolvers/aside.ts'], E2E_TOUCHFILES);
     expect(result.selected).toContain('aside-browse-basic');
     expect(result.selected).toContain('aside-browse-flow');
-    expect(result.selected).toContain('qa-quick');
-    expect(result.selected).toContain('qa-fix-loop');
-    expect(result.selected).toContain('design-review-fix');
     expect(result.reason).toBe('diff');
     expect(result.selected).not.toContain('plan-ceo-review');
     expect(result.selected).not.toContain('retro');
@@ -394,17 +388,9 @@ describe('TOUCHFILES completeness', () => {
     const testNames: string[] = [];
     let match;
     while ((match = testNameRegex.exec(e2eContent)) !== null) {
-      let name = match[1];
-      // Handle template literals like `qa-${label}` — these expand to
-      // qa-b6-static, qa-b7-spa, qa-b8-checkout
-      if (name.includes('${')) continue; // skip template literals, check expanded forms below
+      const name = match[1];
+      if (name.includes('${')) continue;
       testNames.push(name);
-    }
-
-    // Add the template-expanded testNames from runPlantedBugEval calls
-    const plantedBugRegex = /runPlantedBugEval\([^,]+,\s*[^,]+,\s*['"`]([^'"`]+)['"`]\)/g;
-    while ((match = plantedBugRegex.exec(e2eContent)) !== null) {
-      testNames.push(`qa-${match[1]}`);
     }
 
     expect(testNames.length).toBeGreaterThan(0);

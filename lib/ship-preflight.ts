@@ -1,7 +1,7 @@
 /**
  * ship-preflight — /ship Steps 0.9-3 and the mechanical part of Step 5 as one command
- * (gstack-ship-preflight). It chains git, gh, gstack-ship-receipt carry, gstack-diff-scope,
- * gstack-ship-policy, gstack-review-plan, gstack-pregate and gstack-evidence, prints a
+ * (gstack-ship-preflight). It chains git, gh, gstack-diff-scope,
+ * gstack-ship-policy, gstack-pregate and gstack-evidence, prints a
  * compact result, and stops with STOP: wherever the prose assigns the decision to the
  * agent (a merge conflict, a failing or zero-run lane, the carry route, the Apple target).
  */
@@ -13,12 +13,10 @@ import { defaultBaseBranch } from './default-base';
 import { isConfigUnavailable, loadConfigFromBase, loadConfigFromHead } from './pregate/config';
 import { canDispatch } from './pregate/workflows';
 import { buildRunCheck } from './pregate/run-check';
-import { reviewPlanTimeoutMs } from './review-collect';
-import { classifyDiff } from './review-depth';
+import { classifyPath } from './path-class';
 import { wtreeFingerprint } from './script-invocation';
 import { audit } from './ship-audit';
-import { branchPreflightLines, readBranchRoundSummary, recordExternalPrHistory } from './branch-review-rounds';
-import { parsePlanHistoryArgs } from './branch-review-starts';
+import { isTestCode } from './ship-patch';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
 import { isLabSession } from './lab-provenance';
 import { bindPreflightLedger, endClosedRun } from './ship-run-live';
@@ -52,7 +50,7 @@ export const PREFLIGHT_HELP = `gstack-ship-preflight — /ship Steps 1-3 and Ste
       a base that names no commit stops with SHIP_BASE_UNKNOWN instead of an empty diff
       (CONTEXT, TODOS, COVERAGE_MAP, Coverage, PLAN_*, READER: coverage=needed|none plan=needed|none)
 
-Prints at most 30 lines: BRANCH, STATUS, UNTRACKED_CACHE/UNTRACKED (when present), DIFF, PR/CARRY, APPLE, SCOPE, MERGE, DISTRIBUTION, POLICY,
+Prints at most 30 lines: BRANCH, STATUS, UNTRACKED_CACHE/UNTRACKED (when present), DIFF, PR, APPLE, SCOPE, MERGE, DISTRIBUTION, POLICY,
 RUNTIME_LINES, PREGATE (with up to three PREGATE_DETAIL lines when it does not pass), LANES, CI_RECORD_TIMEOUT (when a lane is mapped), one LANE line per lane
 (a lane the base maps in .gstack/pregate.json ship_lanes_from is carried from a verified CI run at this exact clean tree:
 LANE: <label> carried run=<id>/<attempt> tests_ran=<n>, else CI_CARRY: none (<reason>) and STOP: SHIP_LANE_NOT_CARRIED, or with
@@ -148,59 +146,18 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   r.add(`DIFF: ${stat || 'no changes'}; commits=${commits || 0}${lines > 200 ? '; over 200 lines: recommend /plan-eng-review or /autoplan' : ''}`);
   const pr = hostedOrigin(cwd) ? gh(cwd, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', '.[0].number // empty']) : null;
   const n = pr?.stdout.trim() ?? '';
-  const addBranchHistory = () => {
-    try {
-      const summary = readBranchRoundSummary(cwd, process.env);
-      if (summary && (summary.rounds > 0 || summary.unconsumed_starts.length > 0)) for (const l of branchPreflightLines(summary)) r.add(l);
-    } catch (e: unknown) {
-      r.add(`PR_REVIEW_ROUTE: first (branch round ledger unreadable: ${(e as Error)?.message ?? String(e)})`);
-    }
-  };
-  if (!pr) { r.add('PR: not checked (origin is a local path, not a hosted remote gh can map; Step 0 uses git-native commands)'); addBranchHistory(); }
-  else if (pr.status !== 0) { r.add(`CARRY: not checked (gh pr list failed: ${firstLine(pr.stderr)})`); addBranchHistory(); }
+  if (!pr) { r.add('PR: not checked (origin is a local path, not a hosted remote gh can map; Step 0 uses git-native commands)'); }
+  else if (pr.status !== 0) { r.add(`PR: not checked (gh pr list failed: ${firstLine(pr.stderr)})`); }
   else if (/^\d+$/.test(n)) {
     if (!prSized(cwd, base, n, r)) return false;
-    const carry = bin(cwd, 'gstack-ship-receipt', ['carry', '--pr', n, '--base', base, '--dry-run'], 120_000);
-    const line = (carry.stdout.match(/^CARRY: .*$/m) ?? [`CARRY: check failed (${firstLine(carry.stderr)})`])[0];
-    r.add(`PR: #${n}`).add(line);
-    // R51 per pull request (GST-2673): the rounds earlier heads spent, which Step 9 passes to every plan, and the review this
-    // head gets: a product change runs Steps 2-16, whose plan is the merge head's full review; a re-check never carries.
-    const hist = bin(cwd, 'gstack-ship-receipt', ['history', '--pr', n, '--base', base, ...(run ? ['--run', run] : [])], 120_000);
-    const histLines = hist.stdout.split('\n').filter(l => /^PR_REVIEW_(HISTORY|FLAGS|ROUTE|RUN_USED): /.test(l));
-    histLines.forEach(l => r.add(l));
-    const flagsLine = histLines.find(l => l.startsWith('PR_REVIEW_FLAGS: '));
-    if (flagsLine) {
-      const parsedFlags = parsePlanHistoryArgs(flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim().split(/\s+/));
-      if (parsedFlags.priorRounds > 0 || parsedFlags.priorFull > 0) {
-        const persisted = recordExternalPrHistory(cwd, process.env, { priorRounds: parsedFlags.priorRounds, priorFull: parsedFlags.priorFull });
-        if (!persisted.ok) { r.stop(`could not persist PR #${n} review history (${flagsLine.slice('PR_REVIEW_FLAGS: '.length).trim()}) into branch round ledger: ${persisted.error}`); return false; }
-      }
-    }
-    const reused = histLines.find(l => l.startsWith('PR_REVIEW_RUN_USED: '));
-    if (reused) { r.stop(`${reused.slice('PR_REVIEW_RUN_USED: '.length)} in PR #${n}'s body: a run id names one /ship run, so each head's rounds count once; start this /ship with a new --run id (gstack-evals#406)`); return false; }
-    if (hist.status !== 0 || !histLines.some(l => l.startsWith('PR_REVIEW_FLAGS: '))) {
-      const localSummary = (() => { try { return readBranchRoundSummary(cwd, process.env); } catch { return null; } })();
-      if (localSummary && (localSummary.rounds > 0 || localSummary.unconsumed_starts.length > 0)) {
-        for (const l of branchPreflightLines(localSummary)) r.add(l);
-      } else {
-        r.add('PR_REVIEW_FLAGS: --prior-rounds 0').add(`PR_REVIEW_ROUTE: first (history unavailable: ${firstLine(hist.stderr) || `gstack-ship-receipt history exit ${hist.status}`}; the plan counts this run's rounds only)`);
-      }
-    }
-    if (line.startsWith('CARRY: would carry')) {
-      r.next(`carry route (Step 1.4): fix what the base merge broke (CHANGELOG, size caps), commit, gstack-ship-release push --branch ${branch} --early, gstack-ci-carry wait --base ${base} (CI_CARRY: none is not a stop), gstack-pregate --allow-repo-commands, then gstack-ship-receipt carry --pr ${n} --base ${base} --pregate .gstack/tmp/pregate.json`);
-      return false;
-    }
-    if (line === 'CARRY: refused (RECEIPT_CARRY_SCOPED_REVIEW)') {
-      r.next(`carry route (Step 1.4): the base edited context next to reviewed hunks: fix what the base merge broke (CHANGELOG, size caps), commit and push; then gstack-ship-receipt carry --pr ${n} --base ${base} writes the packet for that head; one scoped reader (not a review round) reads it; gstack-pregate --allow-repo-commands, then carry again with --scoped-review <record.json> --pregate .gstack/tmp/pregate.json; a blocking finding runs Steps 2-16`);
-      return false;
-    }
-  } else { r.add('PR: none open'); addBranchHistory(); }
+    r.add(`PR: #${n}`);
+  } else { r.add('PR: none open'); }
   const apple = git(cwd, ['ls-files', '--', '*.xcodeproj/*', '*.xcworkspace/*', 'Package.swift']).stdout.split('\n').filter(Boolean).map(p => p.replace(/(\.xcodeproj|\.xcworkspace)\/.*$/, '$1'));
   if (apple.length) r.add(`APPLE: ${short([...new Set(apple)], 3)}`).next('Step 0.9: for an App Store/TestFlight ask, confirm the app target and follow apple-release.md; otherwise ignore');
   const scope = bin(cwd, 'gstack-diff-scope', [`origin/${base}`], 60_000).stdout;
   const scopeError = /^SCOPE_ERROR=(?!unmatched)(\S+)/m.exec(scope)?.[1];
   if (scopeError) r.add(`SCOPE: unknown (gstack-diff-scope origin/${base}: SCOPE_ERROR=${scopeError})`);
-  else r.add(`SCOPE: frontend=${/SCOPE_FRONTEND=true/.test(scope)}${/SCOPE_FRONTEND=true/.test(scope) ? ' (Step 9 runs the static design lite check only, no preview declared; mention /design-review when no design review exists)' : ''}`);
+  else r.add(`SCOPE: frontend=${/SCOPE_FRONTEND=true/.test(scope)}${/SCOPE_FRONTEND=true/.test(scope) ? '' : ''}`);
   if (!merge(cwd, base, r)) return false;
   if (!run) return true;
   const owner = thisRunOwner();
@@ -267,7 +224,7 @@ function merge(cwd: string, base: string, r: Report): boolean {
     r.add(`DISTRIBUTION: candidates=${short(candidates, 5)} release_workflow=${[...wf, ...(gitlab ? ['GITLAB_CI_RELEASE'] : [])].join(',') || 'none'}`)
       .next('Step 2: read each candidate (and manifests for new binaries or exports); a new distributable without a pipeline needs Step 2\'s question');
   }
-  r.add(`POLICY: ${['bump', 'queue_mode', 'review_scope', 'history'].map(k => `${k}=${policy?.[k] ?? '?'}`).join(' ')} (binds Steps 12-16 and history)`);
+  r.add(`POLICY: ${['bump', 'queue_mode', 'history'].map(k => `${k}=${policy?.[k] ?? '?'}`).join(' ')} (binds Steps 12-16 and history)`);
   const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
   if (topRes.status !== 0) {
     r.stop(`git rev-parse --show-toplevel failed: ${firstLine(topRes.stderr) || `exit ${topRes.status}`}; fix that, then rerun`);
@@ -282,26 +239,11 @@ function merge(cwd: string, base: string, r: Report): boolean {
   }
   const nonReleaseUntracked = untrackedLs.stdout.split('\0').filter(p => p && !isWtreeCachePath(p) && !release.includes(p));
   if (nonReleaseUntracked.length) {
-    r.add(`UNTRACKED: ${short(nonReleaseUntracked, 8)} (non-ignored untracked file(s) outside release metadata: Step 9 binds them into the reviewed tree and Step 16 refuses uncommitted files; commit intended files in Step 15, or remove / add unintended ones to .gitignore or .git/info/exclude before Step 9)`);
+    r.add(`UNTRACKED: ${short(nonReleaseUntracked, 8)} (non-ignored untracked file(s) outside release metadata: Step 16 refuses uncommitted files; commit intended files in Step 15, or remove unintended ones or add them to .gitignore or .git/info/exclude)`);
   }
-  const planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preflight-plan-'));
-  let runtime = 'unknown';
-  try {
-    const jsonFile = path.join(planDir, 'plan.json');
-    const plan = bin(cwd, 'gstack-review-plan', ['--base', base, '--json', '--json-out', jsonFile], reviewPlanTimeoutMs());
-    if (plan.status === 0) {
-      const raw = fs.existsSync(jsonFile) ? fs.readFileSync(jsonFile, 'utf8') : plan.stdout;
-      const j = JSON.parse(raw);
-      if (typeof j.runtime_lines === 'number' && Number.isFinite(j.runtime_lines)) {
-        runtime = String(j.runtime_lines);
-      } else {
-        const c = classifyDiff({ paths: j.paths, perPath: j.per_path, stampOnly: j.stamp_only, registry: j.registry, consumed: j.consumed, drawings: j.drawings, executables: j.executables, root: cwd, gateTagged: 0 });
-        runtime = String(c.runtimeLines ?? 'unknown');
-      }
-    }
-  } catch { /* unknown */ } finally {
-    fs.rmSync(planDir, { recursive: true, force: true });
-  }
+  const counted = git(cwd, ['diff', '--numstat', '-z', '--no-renames', forkPoint(cwd, base)]);
+  const rows = counted.stdout.split('\0').filter(Boolean).map(l => l.split('\t'));
+  const runtime = counted.status !== 0 ? 'unknown' : rows.reduce((n, [add, del, p]) => (classifyPath(p!, top) === 'code' && !isTestCode(p!) && !/\.(jsonl?|csv|tsv|lock)$/i.test(p!) ? n + (Number(add) || 0) + (Number(del) || 0) : n), 0);
   r.add(`RUNTIME_LINES: ${runtime} (gstack-ship-budget check --runtime-lines at the Step 9 and 12 boundaries)`);
   return true;
 }
@@ -409,6 +351,7 @@ async function tests(cwd: string, base: string, list: { label: string; command: 
     const branch = git(cwd, ['branch', '--show-current']).stdout.trim() || '<branch>';
     const rerun = run.testsOnly ? 'rerun this command' : `rerun with --tests-only --base ${base} and the same --lane flags`;
     r.stop(`SHIP_LANE_NOT_CARRIED: ${lane} did not carry from a verified CI run at this tree, and preflight never starts a mapped lane on its own: nothing ran here (docs/troubleshooting.md#ship-lane-not-carried)`);
+    if (!refused.some(l => /(run|job)_not_success/.test(l.carryNone!))) r.next("don't wait for CI: once the project's quick tests pass here, go on to Step 6 while CI runs; landing still needs CI green at the exact commit");
     if (workflows.length || !pushOnly.length) r.next(`commit and push this tree, then ${workflows.length ? workflows.map(w => `gh workflow run ${w} --ref ${branch}`).join(' and ') : 'run its CI workflow on the branch'} and gstack-ci-carry wait --base ${base}; once it prints CI_WAIT: green, ${rerun}`);
     if (pushOnly.length) r.next(`${pushOnly.join(' and ')} cannot be dispatched for this run profile: merge origin/${base} into ${branch} and push it, or ask the pull request's author to; then gstack-ci-carry wait --base ${base}; once it prints CI_WAIT: green, ${rerun}`);
     r.next(`or ${rerun}${run.testsOnly ? ' with' : ', adding'} --run-uncarried-here to run ${lane} on this machine`);

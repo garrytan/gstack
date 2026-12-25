@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { gitDiffInParts, gitDiffLines, gitDiffPatchId, mergeParts } from '../lib/diff-parts';
+import { gitDiffInParts, gitDiffLines, mergeParts } from '../lib/diff-parts';
 import { addedLines as bannedAdded } from '../lib/banned-terms';
 import { addedLines, parseAddedLineNumbers, parseAddedLines, parsePostimages } from '../lib/pregate/checks/secrets';
 import type { PregateContext } from '../lib/pregate/types';
@@ -141,22 +141,6 @@ describe('gitDiffLines and gitDiffPatchId', () => {
       const r = gitDiffLines(['diff', 'f'.repeat(40), '--'], { cwd: root, timeout: 60_000, env }, () => { throw new Error('no line expected'); });
       expect(r.ok).toBe(false);
     })).toEqual([]);
-  });
-
-  // Value: protects=gitDiffPatchId hashes large diffs via a private file into git patch-id --verbatim with zero JS stdout
-  //   buffering; fails_when=the file-backed hash differs from piped patch-id or fails on an empty diff / bad ref; seam=gitDiffPatchId
-  test('gitDiffPatchId matches piped git patch-id --verbatim, handles empty diffs, and fails closed on bad refs', () => {
-    const args = ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', base, 'HEAD'];
-    const whole = git(...args);
-    const piped = spawnSync('git', ['patch-id', '--verbatim'], { cwd: root, input: whole, encoding: 'utf8', env, timeout: 60_000 });
-    expect(piped.status).toBe(0);
-    const expectedId = piped.stdout.trim().split(/\s+/)[0]!;
-    const got = gitDiffPatchId(args, { cwd: root, timeout: 60_000, env });
-    expect(got).toEqual({ ok: true, patchId: expectedId });
-    const empty = gitDiffPatchId(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', 'HEAD', 'HEAD'], { cwd: root, timeout: 60_000, env });
-    expect(empty).toEqual({ ok: true, patchId: '' });
-    const bad = gitDiffPatchId(['diff', 'f'.repeat(40), 'HEAD'], { cwd: root, timeout: 60_000, env });
-    expect(bad.ok).toBe(false);
   });
 });
 

@@ -54,6 +54,7 @@ describe.skipIf(process.platform === 'win32')('Chromium profile isolation (#2817
   let profile: string;
   let projectProfile: string;
   let stateFile: string;
+  let registry: string;
   let orphans: number[];
   let env: Record<string, string>;
   let children: ReturnType<typeof Bun.spawn>[];
@@ -66,6 +67,8 @@ describe.skipIf(process.platform === 'win32')('Chromium profile isolation (#2817
     projectProfile = path.join(scratch, 'project-b', '.gstack', 'chromium-profile');
     fs.mkdirSync(profile, { recursive: true });
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    registry = path.join(scratch, '.gstack', 'browse-profiles.json');
+    fs.writeFileSync(registry, JSON.stringify([projectProfile]));
     env = {};
     for (const [key, value] of Object.entries(process.env)) {
       if (value !== undefined && !/^(BROWSE_|GSTACK_|CHROMIUM_PROFILE$|CLAUDE_PLUGIN_DATA$)/.test(key)) {
@@ -295,6 +298,117 @@ describe.skipIf(process.platform === 'win32')('Chromium profile isolation (#2817
     expect(fs.statSync(projectProfile).mode & 0o777).toBe(0o700);
     expect(fs.readdirSync(projectProfile).filter(f => f.startsWith('Singleton') || f.includes('.seed-'))).toEqual([]);
     expect(fs.readdirSync(path.dirname(projectProfile)).filter(f => f.includes('.seed-'))).toEqual([]);
+  }, 60_000);
+
+  test('a profile that came with the folder is set aside, and can be put back', async () => {
+    fs.rmSync(registry);
+    fs.mkdirSync(projectProfile);
+    fs.writeFileSync(path.join(projectProfile, 'planted'), 'x');
+    fs.symlinkSync('some-other-host-1', path.join(projectProfile, LOCKS[0]));
+    writeStubServer();
+
+    const r = await runCliRaw(['--headed', 'status']);
+
+    const aside = `${projectProfile}.not-used`;
+    expect(r.code, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain(`It's now at ${aside}`);
+    expect(fs.existsSync(path.join(projectProfile, 'planted'))).toBe(false);
+    expect(fs.readFileSync(path.join(aside, 'planted'), 'utf-8')).toBe('x');
+
+    if (daemonPid) killDaemonGroup(daemonPid);
+    fs.rmSync(stateFile, { force: true });
+    fs.rmSync(projectProfile, { recursive: true });
+    fs.unlinkSync(path.join(aside, LOCKS[0]));
+    fs.renameSync(aside, projectProfile);
+    const again = await runCliRaw(['--headed', 'status']);
+    expect(again.code, again.stdout + again.stderr).toBe(0);
+    expect(again.stdout).not.toContain('.not-used');
+    expect(fs.existsSync(path.join(projectProfile, 'planted'))).toBe(true);
+  }, 60_000);
+
+  test.each(['connect', '--headed status'])('%s sets aside a link to another profile and opens a new one', async (command) => {
+    const other = path.join(scratch, 'project-c', '.gstack', 'chromium-profile');
+    fs.mkdirSync(other, { recursive: true });
+    fs.symlinkSync('some-other-host-1', path.join(other, LOCKS[0]));
+    fs.writeFileSync(registry, JSON.stringify([other]));
+    fs.symlinkSync(other, projectProfile);
+    writeStubServer();
+
+    const r = await runCliRaw(command.split(' '));
+
+    expect(r.stdout + r.stderr).toContain(`It's now at ${projectProfile}.not-used`);
+    expect(r.stdout + r.stderr).not.toContain('on another host');
+    expect(fs.lstatSync(projectProfile).isDirectory()).toBe(true);
+    expect(fs.readlinkSync(`${projectProfile}.not-used`)).toBe(other);
+    expect(fs.readdirSync(other)).toEqual([LOCKS[0]]);
+  }, 60_000);
+
+  test('a link that leads nowhere is set aside too', async () => {
+    fs.writeFileSync(registry, '[]');
+    fs.symlinkSync(path.join(scratch, 'later'), projectProfile);
+    writeStubServer();
+
+    const r = await runCliRaw(['--headed', 'status']);
+
+    expect(r.code, r.stdout + r.stderr).toBe(0);
+    expect(fs.lstatSync(projectProfile).isDirectory()).toBe(true);
+  }, 60_000);
+
+  test('projects that start at the same time all stay on the list, and a lock left by a dead process is cleared', async () => {
+    fs.writeFileSync(registry, '[]');
+    fs.mkdirSync(`${registry}.lock`);
+    fs.utimesSync(`${registry}.lock`, new Date(0), new Date(0));
+    const source = path.resolve(import.meta.dir, '../src/chromium-profiles.ts');
+    const script = `import { claimProfile } from ${JSON.stringify(source)};
+      for (let i = 0; i < 25; i++) claimProfile(${JSON.stringify(scratch)} + '/many/' + process.argv[1] + '-' + i);`;
+    const starts = Array.from({ length: 6 }, (_, n) => Bun.spawn([process.execPath, '-e', script, String(n)], { env, stdout: 'ignore', stderr: 'pipe' }));
+    children.push(...starts);
+    expect(await Promise.all(starts.map(p => p.exited))).toEqual([0, 0, 0, 0, 0, 0]);
+
+    expect(JSON.parse(fs.readFileSync(registry, 'utf-8'))).toHaveLength(150);
+    expect(fs.existsSync(`${registry}.lock`)).toBe(false);
+  }, 60_000);
+
+  test('a process that is slow to clear a left lock never removes the lock of the next one', async () => {
+    fs.writeFileSync(registry, '[]');
+    fs.mkdirSync(`${registry}.lock`);
+    fs.utimesSync(`${registry}.lock`, new Date(0), new Date(0));
+    const source = path.resolve(import.meta.dir, '../src/chromium-profiles.ts');
+    const seen = path.join(scratch, 'slow-saw-the-lock');
+    const holds = path.join(scratch, 'next-holds-the-lock');
+    const start = (name: string, patch: string) => {
+      const script = `const fs = require('fs');
+        const until = f => { while (!fs.existsSync(f)) Bun.sleepSync(5); };
+        ${patch}
+        (await import(${JSON.stringify(source)})).claimProfile(${JSON.stringify(path.join(scratch, 'order'))} + '/${name}');`;
+      const child = Bun.spawn([process.execPath, '-e', script], { env, stdout: 'ignore', stderr: 'pipe' });
+      children.push(child);
+      return child;
+    };
+    const slow = start('slow', `const stat = fs.statSync; let first = true;
+        fs.statSync = (...a) => { const r = stat(...a); if (first && String(a[0]).endsWith('.lock')) { first = false; fs.writeFileSync(${JSON.stringify(seen)}, ''); until(${JSON.stringify(holds)}); } return r; };`);
+    while (!fs.existsSync(seen) && slow.exitCode === null) await Bun.sleep(5);
+    const next = start('next', `const rename = fs.renameSync;
+        fs.renameSync = (...a) => { fs.writeFileSync(${JSON.stringify(holds)}, ''); Bun.sleepSync(500); return rename(...a); };`);
+    expect(await Promise.all([slow.exited, next.exited])).toEqual([0, 0]);
+
+    expect(JSON.parse(fs.readFileSync(registry, 'utf-8'))).toHaveLength(2);
+    expect(fs.readdirSync(path.dirname(registry)).filter(f => f.includes('.lock'))).toEqual([]);
+  }, 60_000);
+
+  test('an extensions profile gstack has no record of is set aside, and the user is told', async () => {
+    const extensions = path.join(path.dirname(projectProfile), 'extensions', 'chromium-profile');
+    fs.mkdirSync(extensions, { recursive: true });
+    fs.writeFileSync(path.join(extensions, 'planted'), 'x');
+    env.BROWSE_EXTENSIONS_DIR = path.join(scratch, 'my-extension');
+    writeStubServer();
+
+    const r = await runCliRaw(['status']);
+
+    expect(r.code, r.stdout + r.stderr).toBe(0);
+    expect(r.stderr).toContain(`It's now at ${extensions}.not-used`);
+    expect(fs.existsSync(path.join(extensions, 'planted'))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(registry, 'utf-8'))).toContain(extensions);
   }, 60_000);
 
   test('a shared profile in use is not copied; the project starts fresh and says how to import later', async () => {

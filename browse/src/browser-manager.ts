@@ -24,7 +24,7 @@ import { emitActivity } from './activity';
 import { validateNavigationUrl, blockedNavigationReason } from './url-validation';
 import { TabSession, type DeviceProfile, type RefEntry, type SnapshotBaseline } from './tab-session';
 import { resolveChromiumProfile, cleanSingletonLocks, resolveConfig } from './config';
-import { ensureProjectProfile } from './chromium-profiles';
+import { claimProfile, ensureProjectProfile } from './chromium-profiles';
 import { launchWithXProtectHeal } from './xprotect-heal';
 import { explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbox } from './chromium-sandbox';
 import { DIRECT_PROXY_ARG, forcesDirect } from './proxy-config';
@@ -732,6 +732,7 @@ export class BrowserManager {
 
     if (extensionsDir) {
       const profileDir = require('path').join(resolveConfig().stateDir, 'extensions', 'chromium-profile');
+      claimProfile(profileDir);
       require('fs').mkdirSync(profileDir, { recursive: true, mode: 0o700 });
       cleanSingletonLocks(profileDir);
       this.context = await launchWithXProtectHeal(() => chromium.launchPersistentContext(profileDir, {
@@ -2314,6 +2315,7 @@ export class BrowserManager {
     // 2. Launch new headed browser with extension (same as launchHeaded)
     //    Uses launchPersistentContext so the extension auto-loads.
     let newContext: BrowserContext;
+    const profileNotes: string[] = [];
     try {
       await this.ensureHeadedDisplay();
       const fs = require('fs');
@@ -2343,7 +2345,7 @@ export class BrowserManager {
       // ignoring $CHROMIUM_PROFILE / $GSTACK_HOME and skipping the lock
       // cleanup — the third shipped drift between the three launch paths.
       const userDataDir = resolveChromiumProfile();
-      ensureProjectProfile(userDataDir);
+      ensureProjectProfile(userDataDir, note => profileNotes.push(note));
       fs.mkdirSync(userDataDir, { recursive: true });
       cleanSingletonLocks(userDataDir);
 
@@ -2398,7 +2400,7 @@ export class BrowserManager {
       if (!previousDisplay) this.closeOwnedDisplay();
       if (this.closing) return 'ERROR: Browser is shutting down';
       const msg = err instanceof Error ? err.message : String(err);
-      return `ERROR: Cannot open headed browser — ${msg}. Headless browser still running.`;
+      return [`ERROR: Cannot open headed browser — ${msg}. Headless browser still running.`, ...profileNotes].join('\n');
     }
 
     const previous = {
@@ -2453,6 +2455,7 @@ export class BrowserManager {
 
       return [
         `HANDOFF: Browser opened at ${currentUrl}`,
+        ...profileNotes,
         ...(this.xvfb ? ['DISPLAY: Off-screen Xvfb; a separate remote desktop is required for human interaction.'] : []),
         `MESSAGE: ${message}`,
         `STATUS: Waiting for user. Run 'resume' when done.`,
@@ -2466,7 +2469,7 @@ export class BrowserManager {
       if (!previousDisplay) this.closeOwnedDisplay();
       if (this.closing) return 'ERROR: Browser is shutting down';
       const msg = err instanceof Error ? err.message : String(err);
-      return `ERROR: Handoff failed during state restore — ${msg}. Headless browser still running.`;
+      return [`ERROR: Handoff failed during state restore — ${msg}. Headless browser still running.`, ...profileNotes].join('\n');
     } finally {
       this.handoffPrevious = null;
     }

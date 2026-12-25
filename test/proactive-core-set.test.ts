@@ -14,7 +14,7 @@ import { QUESTIONS } from '../scripts/question-registry';
 import { generateUpgradeCheck } from '../scripts/resolvers/preamble/generate-upgrade-check';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const CORE = ['/office-hours', '/review', '/qa', '/gstack-ship'];
+const CORE = ['/office-hours', '/review', '/gstack-ship'];
 const NON_CORE_SAMPLE = ['/benchmark', '/plan-ceo-review', '/design-review', '/retro'];
 // The one place the core block may name non-core skills: the rule that says to name them for the user to type.
 const TYPE_IT_RULE = 'under `core`, name `/browse` for the user to type instead of\ninvoking it.';
@@ -24,7 +24,7 @@ const routerOut = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf-8');
 const skillStart = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-skill-start'), 'utf-8');
 
 describe('proactive core set: the router', () => {
-  test('the template names core as the default and lists exactly the four core skills', () => {
+  test('the template names core as the default and lists exactly the three core skills', () => {
     const block = routerTmpl.slice(routerTmpl.indexOf('If `PROACTIVE` is `core` (default)'), routerTmpl.indexOf('If `PROACTIVE` is `all`'));
     expect(block.length).toBeGreaterThan(50);
     for (const skill of CORE) expect(block).toContain(`\`${skill}\``);
@@ -51,9 +51,9 @@ describe('proactive core set: the router', () => {
 describe('proactive core set: every skill preamble', () => {
   const line = generateUpgradeCheck({ paths: { skillRoot: '~/.claude/skills/gstack' } } as never);
 
-  test('the steady-state rule names the four core skills under core, scopes the setting to unasked suggestions, carves out only named skills, and keeps the marker the order test reads', () => {
+  test('the steady-state rule names the three core skills under core, scopes the setting to unasked suggestions, carves out only named skills, and keeps the marker the order test reads', () => {
     expect(line).toMatch(/^If `PROACTIVE` is `off`/);
-    expect(line).toContain('`core`: only /office-hours, /review, /qa, /gstack-ship');
+    expect(line).toContain('`core`: only /office-hours, /review, /gstack-ship');
     expect(line).toContain('`all`: any');
     expect(line).toContain('suggest no skills unasked, nor ask');
     expect(line).toContain('Skills the user names or this one invokes run');
@@ -67,14 +67,14 @@ describe('proactive core set: every skill preamble', () => {
       expect(out).toContain('references/preamble-full.md');
     }
     const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
-    expect(fullRef).toContain('`core`: only /office-hours, /review, /qa, /gstack-ship');
+    expect(fullRef).toContain('`core`: only /office-hours, /review, /gstack-ship');
   });
 });
 
 describe('proactive core set: the one-time prompt and the registry', () => {
   test('the prompt offers core (recommended), all and off, and never writes true or false', () => {
     const block = skillStart.slice(skillStart.indexOf('_emit_block proactive-prompt'), skillStart.indexOf('.proactive-prompted"\\`', skillStart.indexOf('_emit_block proactive-prompt')));
-    expect(block).toContain('Keep the core four (recommended)');
+    expect(block).toContain('Keep the core three (recommended)');
     expect(block).toContain('gstack-config set proactive core');
     expect(block).toContain('gstack-config set proactive all');
     expect(block).toContain('gstack-config set proactive off');
@@ -99,7 +99,7 @@ describe('proactive core set: the one-time prompt and the registry', () => {
  * router and prompt now write, and the router tells a model that an in-skill handoff is
  * not a suggestion; fails_when=a template gates on the legacy false only, or the
  * carve-out sentence is dropped; why_new=the surfaces table above lists only text that
- * names the core four; the office-hours handoff names non-core next steps by design;
+ * names the core three; the office-hours handoff names non-core next steps by design;
  * seam=none; no_claim=how a model weighs the two instructions (prose, not executed)
  */
 describe('proactive core set: in-skill handoffs', () => {
@@ -117,14 +117,14 @@ describe('proactive core set: in-skill handoffs', () => {
 });
 
 /**
- * Value: protects=the core four and the three proactive values agree across
+ * Value: protects=the core three and the three proactive values agree across
  * the config header, the default table, the router, the preamble, the one-time
  * prompt and the docs; fails_when=the core set or a value name changes on one
  * surface only; why_new=the tests above pin the template, preamble and prompt
  * options but not the docs, nor the skill names the prompt and header speak;
  * seam=none; no_claim=none beyond protects (static text, no model run)
  */
-describe('proactive core set: every surface names the same four skills and three values', () => {
+describe('proactive core set: every surface names the same three skills and three values', () => {
   const configSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-config'), 'utf-8');
   const promptAt = skillStart.indexOf('_emit_block proactive-prompt');
   const docsSkills = fs.readFileSync(path.join(ROOT, 'docs', 'skills.md'), 'utf-8');
@@ -139,7 +139,7 @@ describe('proactive core set: every surface names the same four skills and three
     'docs/skills.md section': docsSkills.slice(docsSkillsAt, docsSkills.indexOf('\n## ', docsSkillsAt + 1)),
   };
 
-  test.each(Object.entries(surfaces))('%s names the core four and no sampled non-core skill', (name, text) => {
+  test.each(Object.entries(surfaces))('%s names the core three and no sampled non-core skill', (name, text) => {
     expect(text.length, name).toBeGreaterThan(20);
     for (const skill of CORE) expect(text, `${name} lacks ${skill}`).toContain(skill);
     for (const skill of NON_CORE_SAMPLE) expect(text, `${name} names ${skill}`).not.toContain(skill);
@@ -156,7 +156,7 @@ describe('proactive core set: every surface names the same four skills and three
 });
 
 /**
- * Value: protects=the four core skills, the ones gstack routes by plain speech
+ * Value: protects=the three core skills, the ones gstack routes by plain speech
  * under the core default, carry their own `triggers:` phrases where hosts read
  * them: at least one in the Claude catalog one-liner, every one in the full
  * description other hosts keep, and no core one-liner phrase in another

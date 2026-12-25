@@ -110,9 +110,8 @@ Applies to any non-READY BROWSER SETUP result (absent, stopped, timed-out, unava
 
 ```bash
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-B=""
-[ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
-[ -z "$B" ] && B="$HOME/.claude/skills/gstack/browse/dist/browse"
+B="$HOME/.claude/skills/gstack/browse/dist/browse"
+[ ! -x "$B" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
 [ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" && echo "READY: $B" || echo "NEEDS_SETUP"
 ```
 
@@ -194,7 +193,7 @@ If the intent implies writes — verbs like *submit*, *post*, *send*, *log
 in*, *click X*, *fill the form*, *delete*, *create*, *order*, *book* —
 respond:
 
-> "/scrape is read-only. For a mutating flow, ask for a /qa flow (it
+> "/scrape is read-only. For a mutating flow, use /browse (it
 > drives the same Aside browser under the mutating-action consent rule) or
 > drive it yourself in Aside."
 
@@ -306,7 +305,7 @@ blindly.
 
 ## What this skill does NOT do
 
-- Mutating actions (ask for a /qa flow, or the user drives it in Aside)
+- Mutating actions (use /browse, or the user drives it in Aside)
 - Sign-in the user has not already done in Aside — no typed credentials
   (fallback browser only: /setup-browser-cookies or `$B handoff`)
 - Multi-page crawls (this is one page per call)

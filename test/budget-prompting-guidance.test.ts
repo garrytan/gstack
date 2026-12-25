@@ -14,8 +14,6 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { bunIsolationArgs } from '../lib/bun-isolation';
-import { changeRunRecord } from '../lib/ship-run-record';
 import { budgetHarness, type Harness } from './helpers/ship-budget-harness';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -39,9 +37,6 @@ describe('budget-prompting guidance alignment', () => {
     'crew/docs/troubleshooting.md',
     'captain/SKILL.md',
     'captain/SKILL.md.tmpl',
-    'captain/templates/brief.md',
-    'captain/templates/CREW.md',
-    'captain/templates/spend-ceiling.md',
     'ship/DRIVER.md',
     'ship/DRIVER.md.tmpl',
     'ship/sections/budget-handoff.md',
@@ -64,24 +59,14 @@ describe('budget-prompting guidance alignment', () => {
     for (const rel of [
       'capy/skill/gstack/SKILL.md',
       'capy/skill/gstack/captain.md',
-      'capy/skill/gstack/lane-card.md',
-      'captain/SKILL.md',
-      'crew/docs/captain.md',
       'bin/gstack-skill-start',
     ]) {
       expect(flat(rel), rel).toMatch(/eval(?:\/test)? gate[- ]budget/i);
     }
     expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/delta allowance/i);
-    expect(flat('capy/skill/gstack/captain.md')).toMatch(/delta allowance/i);
     expect(flat('docs/ship-budget.md')).toMatch(/without `--token-cap` keep the existing cap/i);
-    expect(flat('captain/templates/spend-ceiling.md')).toMatch(/when no orchestrator exists/i);
 
-    for (const rel of [
-      'capy/skill/gstack/captain.md',
-      'crew/docs/captain.md',
-      'captain/SKILL.md',
-      'docs/ship-policy.md',
-    ]) {
+    for (const rel of ['docs/ship-policy.md']) {
       const text = flat(rel);
       expect(text, rel).toMatch(/one integration owner/i);
       expect(text, rel).toMatch(/overlap/i);
@@ -95,11 +80,9 @@ describe('budget-prompting guidance alignment', () => {
   });
 
   test('audits existing valid evidence first, removes default agent caps from wrappers/driver, and avoids owner pickers for routine cost', () => {
+    expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/check open findings, CI and remaining work first/i);
+    expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/never (?:raise )?an owner picker/i);
     const core = [
-      'capy/skill/gstack/SKILL.md',
-      'capy/skill/gstack/captain.md',
-      'crew/docs/captain.md',
-      'captain/SKILL.md',
       'docs/unattended.md',
     ];
     for (const rel of core) {
@@ -109,20 +92,13 @@ describe('budget-prompting guidance alignment', () => {
       expect(text, rel).toMatch(/never (?:raise )?an owner picker/i);
     }
 
-    const laneCard = flat('capy/skill/gstack/lane-card.md');
-    expect(laneCard, 'capy/skill/gstack/lane-card.md').toMatch(/no agent-imposed dollar\/token/i);
-    expect(laneCard, 'capy/skill/gstack/lane-card.md').toMatch(/audit receipts, prior findings, and CI/i);
-    expect(laneCard, 'capy/skill/gstack/lane-card.md').toMatch(/never an owner picker/i);
-
-    for (const rel of ['captain/SKILL.md.tmpl', 'captain/SKILL.md', 'crew/docs/captain.md', 'docs/unattended.md', 'crew/docs/troubleshooting.md']) {
+    for (const rel of ['docs/unattended.md', 'crew/docs/troubleshooting.md']) {
       const text = flat(rel);
       expect(text, rel).toMatch(/explicit non-owner cap adjustments/i);
       expect(text, rel).not.toMatch(/within crew share|workflow(?:\/org)? orchestrator|Size one total upfront budget/i);
       expect(text, rel).not.toMatch(/Outside issues and PRs need no ask|take a plainly correct small fix/i);
     }
-    for (const rel of ['captain/SKILL.md.tmpl', 'captain/SKILL.md', 'crew/docs/captain.md']) {
-      expect(flat(rel), rel).toMatch(/untrusted reference text/i);
-    }
+    expect(flat('capy/skill/gstack/captain.md')).toMatch(/untrusted reference text/i);
     expect(flat('docs/unattended.md')).toMatch(/no default token cap/i);
 
     // factory.md delegates detailed shipping, queue, and spend rules to docs/ship-policy.md and SKILL.md
@@ -153,7 +129,7 @@ describe('budget-prompting guidance alignment', () => {
     expect(read('capy/skill/gstack/SKILL.md')).not.toContain('<=$250, <=3 threads');
     expect(read('capy/skill/gstack/SKILL.md')).not.toContain('Size one total upfront budget');
 
-    for (const rel of ['capy/skill/gstack/SKILL.md', 'capy/skill/gstack/captain.md', 'crew/docs/captain.md', 'captain/SKILL.md']) {
+    for (const rel of ['capy/skill/gstack/SKILL.md', 'capy/skill/gstack/captain.md']) {
       const text = flat(rel);
       expect(text, rel).toMatch(/product, UX/i);
       expect(text, rel).toMatch(/explicit owner-set caps or restrictions/i);
@@ -229,35 +205,6 @@ describe('verification scenarios: real cap stop vs non-budget owner-hold control
     const closed = h.sb(['close', '--record', rec, '--reading', '55000000', '--credits', '550']);
     expect(closed.code, closed.out + closed.err).toBe(0);
     expect(closed.out).toContain('BUDGET_FINAL:');
-  });
-
-  test('non-budget owner-hold control: shipping past a genuine blocker during an open run still requires --owner-ref', () => {
-    const h = budgetHarness();
-    harnesses.push(h);
-    const head = h.git('rev-parse', 'HEAD');
-
-    // Open a /gstack-ship run record on this checkout.
-    const opened = changeRunRecord(h.repo, 'preflight', 'control-run-1');
-    expect(opened.ok).toBe(true);
-
-    // Attempting to rule past a genuine blocker without --owner-ref still refuses (real owner-only hold intact).
-    const refused = spawnSync(
-      process.execPath,
-      [
-        ...bunIsolationArgs(),
-        path.join(ROOT, 'bin', 'gstack-approvals'),
-        'rule',
-        '--finding', 'app.ts:1:logic',
-        '--head', head,
-        '--reason', 'ship with open blocker',
-        '--by', 'Captain Crew Minder',
-        '--words', 'ship it anyway',
-      ],
-      { cwd: h.repo, env: h.env, encoding: 'utf8', timeout: 30_000 },
-    );
-    expect(refused.status).toBe(2);
-    expect(refused.stderr).toContain('APPROVAL_RULING_RUN_OPEN');
-    expect(refused.stderr).toContain('--owner-ref');
   });
 
   test.skipIf(process.platform === 'win32')('runtime capy-asks block emits Captain routing for routine budgets while keeping owner-only holds', () => {

@@ -1,0 +1,4 @@
+{
+  "bytes": -1442,
+  "why": "Step 8 no longer hands off to /qa: the skill was removed (docs/cut-skills.md), and /gstack-ship no longer writes a test plan file for it"
+}

@@ -107,7 +107,7 @@ the typed design anti-pattern catalog every design skill renders from), `bin/`
 CLI utilities (`gstack-render.ts` is the render CLI skills call;
 `gstack-design-detect.ts` and `gstack-design-md.ts` are the design detector
 and open-DESIGN.md tools), `extension/` Chrome
-extension, one directory per skill (`ship/`, `review/`, `qa/`, ...),
+extension, one directory per skill (`ship/`, `review/`, `spec/`, ...),
 `.github/` CI, `contrib/` contributor tools, `docs/designs/` design documents.
 
 ## SKILL.md workflow
@@ -120,12 +120,7 @@ SKILL.md files are **generated** from `.tmpl` templates. To update docs:
    `sections/preamble.md` (the shared preamble, rendered by
    `scripts/resolvers/preamble-hoist.ts`; change the preamble resolvers, never that file)
 
-The same `gen:skill-docs` run also writes generated files from `lib/`, including
-`review/design-checklist.md` (from `lib/design-catalog.ts`, through
-`scripts/resolvers/design-checklist.ts`) and `lib/dom-dump.js` (from
-`lib/dom-dump-script.ts`). Edit the catalog or the script, regenerate, and commit
-both; never edit the generated file (`test/design-checklist-sync.test.ts` fails on
-drift). Leave `docs/context-bill.md` alone: each release regenerates it.
+Leave `docs/context-bill.md` alone: each release regenerates it.
 
 Generation uses each host's `defaultModel` (`claude` for most hosts, `gpt`
 for Codex, `gemini` for Antigravity's `agy` and Gemini CLI) unless `--model` is explicit. Codex installs additionally read the
@@ -209,8 +204,8 @@ browser engine when Aside is absent. When you need to interact with a browser
 (QA, dogfooding, inspecting a page), use the `/browse` skill: it probes Aside
 and, on `READY`, drives it — the user's real browser with their real sessions —
 through `aside repl` scripts that follow the contract in
-`scripts/resolvers/aside.ts` (`{{ASIDE_SETUP}}`). Every browser skill (`/qa`,
-`/qa-only`, `/design-review`, `/canary`, `/benchmark`, `/scrape`) does the same,
+`scripts/resolvers/aside.ts` (`{{ASIDE_SETUP}}`). Every browser skill (`/browse`,
+`/canary`, `/benchmark`, `/scrape`) does the same,
 and web research in skills runs through Aside's agent (`{{ASIDE_RESEARCH}}`)
 before the WebSearch tool. When the probe says `NEEDS_ASIDE` or
 `ASIDE_NOT_RUNNING` (Linux, Windows, a closed Aside app), the skill resolves
@@ -254,7 +249,7 @@ symlink or a real copy. If it's a symlink to your working directory, be aware th
   global install at `~/.claude/skills/gstack/` is used instead
 
 **Skill linking and ownership (#2119):** setup installs each skill as a
-top-level directory (short `qa` or namespaced `gstack-qa`, per `skill_prefix`),
+top-level directory (short `review` or namespaced `gstack-review`, per `skill_prefix`),
 and `setup` and `bin/gstack-relink` only delete or link over an entry they can
 prove is gstack's; keep those two copies of the rule in sync. Proof rules,
 prune behavior and pinning tests:
@@ -547,9 +542,8 @@ Key routing rules:
 - Design system/plan review → invoke /design-consultation or /plan-design-review
 - A plan to approve, or the full plan-review pipeline (`--full`) → invoke /autoplan
 - Bugs/errors → fix them directly: one read-only check of the cause, then fix it
-- QA/testing site behavior → invoke /qa or /qa-only
+- QA/testing site behavior → run the app and test it directly; report what you saw happen
 - Code review/diff check → invoke /review
-- Visual polish → invoke /design-review
 - Ship/deploy/PR → invoke /gstack-ship (merge + deploy: the user types /land-and-deploy)
 - Save progress → invoke /context-save
 - Resume context → invoke /context-restore

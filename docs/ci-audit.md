@@ -4,7 +4,7 @@
 
 ## Install
 
-`/ci-audit` is an opt-in skill in the `ops` pack (leaving default Core-10 installs byte-identical):
+`/ci-audit` is an opt-in skill in the `ops` pack (leaving default core installs byte-identical):
 
 ```bash
 cd ~/.claude/skills/gstack && ./setup --add-include ci-audit

@@ -1,8 +1,7 @@
 /**
  * Result codes for the release path: gstack-ship-queue and the ship-policy
  * floor, pregate timing and its working-tree fingerprint, regen with missing
- * dependencies, approval classes and
- * the state-machine matrix. Kept beside lib/result-codes.ts (which spreads
+ * dependencies, and approval classes. Kept beside lib/result-codes.ts (which spreads
  * this table into RESULT_CODES) so
  * the owner module stays within the module-size ratchet; the same rules apply:
  * one stable docs/troubleshooting.md anchor, a summary and a fix clause each.
@@ -38,7 +37,7 @@ export const RELEASE_RESULT_CODES = {
   },
   QUEUE_BASE_UNFETCHED: {
     anchor: 'queue-base-unfetched', doc: 'crew/docs/troubleshooting.md',
-    summary: 'ready, or the stamp path of land, could not fetch origin/<base>, so it did not compare the receipt with a base ref it could not refresh',
+    summary: 'ready, or the stamp path of land, could not fetch origin/<base>, so it did not use a base ref it could not refresh',
     fix: 'fix the fetch (git fetch origin <base>), then rerun the same command',
   },
   QUEUE_PROOF_MISSING: {
@@ -189,8 +188,8 @@ export const RELEASE_RESULT_CODES = {
   },
   SHIP_BASE_RED_FIXER: {
     anchor: 'ship-base-red-fixer', doc: 'crew/docs/troubleshooting.md',
-    summary: 'ready --base-red names no fixer PR, or the receipt\'s base-red condition no longer matches the base: a conditional READY needs an owner for its condition and a current classification',
-    fix: 'pass --fixer <pr> naming the open PR whose merge fixes the cases; when the base moved, rerun gstack-base-red classify (and /gstack-ship) first',
+    summary: 'ready --base-red no longer exists: a pull request whose tests fail on the base branch’s own cases waits for the base',
+    fix: 'land the pull request that fixes the base first, merge the base in, then run gstack-ship-queue ready without --base-red',
   },
   QUEUE_TRAIN_FROZEN: {
     anchor: 'queue-train-frozen', doc: 'crew/docs/troubleshooting.md',
@@ -233,27 +232,7 @@ export const RELEASE_RESULT_CODES = {
     summary: 'wave settle found no merged PR for the wave branch, or main’s merge does not carry the wave head',
     fix: 'land the wave PR through its train (train land), then rerun wave settle --wave <nonce>',
   },
-  // CREW rule 22 (Garry, 2026-10-25): /ship runs before every READY; the queue refuses a PR whose body has no current receipt.
-  QUEUE_RECEIPT_MISSING: {
-    anchor: 'queue-receipt-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the PR body carries no valid /ship receipt, so the PR was never shipped through gstack and cannot be READY’d, admitted to a train or merged',
-    fix: 'run /gstack-ship on the branch (unattended it writes the receipt into an open PR at HEAD with gstack-ship-receipt write --pr <n> --body …, else leaves it in .gstack/tmp/ship-receipt.md for the parent to post), then gstack-ship-queue ready again; there is no flag to skip this',
-  },
-  QUEUE_RECEIPT_STALE: {
-    anchor: 'queue-receipt-stale', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the PR body’s /ship receipt is for another head than the one being READY’d or merged (a push after /ship, or a receipt copied from another PR)',
-    fix: 'rerun /gstack-ship on the current head so the receipt names it, then gstack-ship-queue ready again; a slot’s stamp commit keeps the receipt written for its pinned head',
-  },
-  QUEUE_RECEIPT_CONDITIONAL: {
-    anchor: 'queue-receipt-conditional', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the PR body’s /ship receipt is conditional: Step 5 failed on cases gstack-base-red proved are the base branch’s own, so /ship paused before READY',
-    fix: 'wait for the base to pass those cases (gstack-base-red wait --pause <file>), then /gstack-ship --resume <record>, which re-runs Step 5 and rewrites the receipt without base_red; only ready --base-red --fixer <pr> READYs a conditional receipt, and it rides only a train with gates whose slot 1 is its fixer',
-  },
-  QUEUE_RECEIPT_BASE_MISMATCH: {
-    anchor: 'queue-receipt-base-mismatch', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the PR body’s /ship receipt was reviewed against another branch than the queue’s base (a #3570 stacked child retargeted before its parent landed), so it covers only the change since that branch',
-    fix: 'land the parent first, merge the base into this branch and push, then gstack-ship-receipt carry --pr <n> --base <base> moves the receipt to the base (it carries only when the parent fully landed and the child is unchanged), else rerun /gstack-ship against the base; then gstack-ship-queue ready again',
-  },
+  // gstack-base-red: proof that a failing test is the base branch's own.
   BASE_RED_UNCONFIGURED: {
     anchor: 'base-red-unconfigured', doc: 'crew/docs/troubleshooting.md',
     summary: 'the base branch’s ship policy declares no base_red block, so gstack-base-red cannot reproduce a Step 5 failure there and every failure stays in-branch',
@@ -283,21 +262,6 @@ export const RELEASE_RESULT_CODES = {
     anchor: 'base-contains-head', doc: 'crew/docs/troubleshooting.md',
     summary: 'the base is the head or already contains it while the branch has commits its real base lacks, so a base-relative step would compare the branch with itself and report no changes',
     fix: 'compare against the branch’s real base (the PR’s base branch, usually main): pass it as the base, or run git remote set-head origin <base> when origin/HEAD names the checked-out branch',
-  },
-  QUEUE_RECEIPT_DEPTH_RAISED: {
-    anchor: 'queue-receipt-depth-raised', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the PR body’s /ship receipt records a review depth below the one its head needs (the queue recomputed it from git), or a current receipt records no review_depth at all',
-    fix: 'run /gstack-ship on the head the READY names; the REVIEW_DEPTH line shows the receipt’s depth, the required depth, its reasons and inputs, and the receipt is left unchanged',
-  },
-  QUEUE_RECEIPT_EXCEPTION_INVALID: {
-    anchor: 'queue-receipt-exception-invalid', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the PR body’s /ship receipt records a documentation exception that is malformed or whose line the body no longer carries verbatim, or it still records a review-loop exception, which GST-3562 part 4 removed',
-    fix: 'for a documentation exception, restore its line in the PR body word for word, or run /gstack-ship again and record the owner’s acceptance with --docs; for a review-loop exception, run /gstack-ship again for a fresh receipt, with any blocker it shipped recorded as a ruled note (gstack-approvals rule)',
-  },
-  QUEUE_RECEIPT_TARGETED_MISSING: {
-    anchor: 'queue-receipt-targeted-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the head touches money, gate, auth or secret code that needs the targeted reader, and the PR body’s /ship receipt records no done targeted pass covering every required class (none recorded, failed, not run, or other classes)',
-    fix: 'run /gstack-ship on the head the READY names so the targeted reader covers every class the REVIEW_TARGETED line lists as required; the receipt is left unchanged',
   },
   QUEUE_SCREEN_STALE_REF: {
     anchor: 'queue-screen-stale-ref', doc: 'crew/docs/troubleshooting.md',
@@ -356,7 +320,7 @@ export const RELEASE_RESULT_CODES = {
     summary: 'a check could not run because of the machine, not the diff: a runner or guard binary missing from PATH, a network error or quota refusal before any test ran, a full disk, or an unverified runtime; incomplete, never pass',
     fix: 'read the `environment:` line (kind and evidence), repair that on this machine or run the lane remotely (`--remote`, `gstack-pregate clear`), then rerun; a waiver cites the kind, never a test name',
   },
-  // Field list 2, W2 (approval classes) and W3 (state-machine round-trip matrix).
+  // Approval classes.
   APPROVAL_CLASSES_INVALID: {
     anchor: 'approval-classes-invalid', doc: 'crew/docs/troubleshooting.md',
     summary: '`.gstack/approval-classes.json` is malformed, a class matches nothing, or a path escapes the repository',
@@ -366,11 +330,6 @@ export const RELEASE_RESULT_CODES = {
     anchor: 'approval-class-found', doc: 'crew/docs/troubleshooting.md',
     summary: 'the branch changes something a declared approval class covers',
     fix: 'get the owner\'s approval and put `Approved by <owner> <YYYY-MM-DD> via <plan sha|comment or review URL> for <class>@<digest12>` in the PR body, using the APPROVAL_SCOPE token the check printed',
-  },
-  APPROVAL_CITATION_MISSING: {
-    anchor: 'approval-citation-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a declared approval class has no citation that resolves and binds to its current effects, so no receipt was written',
-    fix: 'add an `Approved by` line whose plan (with --approval-run <dir>) or maintainer comment names the APPROVAL_SCOPE token or the class and every effect path; for evidence gstack cannot read, attest it with `for <class>@<digest12>` on the line. Only the owner approves: never write the line without their approval',
   },
   APPROVAL_SOURCE_UNAVAILABLE: {
     anchor: 'approval-source-unavailable', doc: 'crew/docs/troubleshooting.md',
@@ -382,11 +341,6 @@ export const RELEASE_RESULT_CODES = {
     summary: 'the branch\'s content diff could not be read, or its added lines disagree with git\'s own count, so no approval class was checked',
     fix: 'rerun once on the same head; if the same line repeats, report it as a gstack bug with that line (the base ref is fine, so fetching it will not help)',
   },
-  STATE_MATRIX_INCOMPLETE: {
-    anchor: 'state-matrix-incomplete', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the state-machines specialist output lacks a kind × owner action cell, maps a cell to a test that does not exist, or leaves an untested cell without a CRITICAL finding',
-    fix: 'rerun the state-machines specialist on the same diff; its review coverage stays incomplete until gstack-state-matrix check passes',
-  },
   // Fix wave 2026-10-15, PR 5 (item 10b, #3197).
   WTREE_UNAVAILABLE: {
     anchor: 'wtree-unavailable', doc: 'crew/docs/troubleshooting.md',
@@ -396,44 +350,13 @@ export const RELEASE_RESULT_CODES = {
   // Fix wave W5 (GSTA-31): pregate regen without installed dependencies.
   REGEN_DEPS_MISSING: {
     anchor: 'regen-deps-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a regen command exited 0 with different outputs while package.json declares dependencies and node_modules is missing, so the outputs were not verified',
+    summary: 'a regen command exited 0 with different outputs while package.json declares dependencies and node_modules is missing, or differed or failed while a nested package it names has no install, so the outputs were not verified',
     fix: 'install the dependencies (the printed command, such as bun install), then rerun the check',
-  },
-  // The /ship review loop's finding scope (gstack-review-scope) and the receipt carry (gstack-ship-receipt carry).
-  REVIEW_SCOPE_INPUT: {
-    anchor: 'review-scope-input', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-review-scope was given input it cannot classify: findings that are not a JSON array of objects, a --pass or --policy outside its values, or a pass 2+ call without --range-base',
-    fix: 'pass the Step 9.3 findings as a JSON array (--findings <file> or stdin), --pass <n> from the invocation record, and from pass 2 on --range-base <sha> (HEAD at the start of the previous pass)',
-  },
-  REVIEW_SCOPE_RANGE: {
-    anchor: 'review-scope-range', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-review-scope could not read the diff it scopes findings against: the base or the range base does not resolve, or the range base is not an ancestor of HEAD',
-    fix: 'fetch origin/<base>, check --range-base against the saved pass heads, and start a full pass (--pass 1) when history was rewritten',
-  },
-  REVIEW_SCOPE_LEDGER: {
-    anchor: 'review-scope-ledger', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-review-scope summary could not count the dispatch ledgers: none was named (no --run, --ledger or --no-ledger), --run holds no review-ledger.jsonl, or a ledger, its merged file or its judged set is unreadable or changed since judge',
-    fix: 'pass --run <run dir> (the directory the review passes wrote) or each --ledger <f>; --no-ledger only when no reader ran through gstack-review-dispatch; restore or re-collect a ledger file that moved',
-  },
-  RECEIPT_CARRY_REFUSED: {
-    anchor: 'receipt-carry-refused', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-ship-receipt carry could not carry the /ship receipt to HEAD: the PR body has no receipt, the working tree has uncommitted changes, the receipt head is not an ancestor of HEAD and the receipt records no tree to compare, or the product diff could not be compared',
-    fix: 'commit or stash working-tree changes and rerun carry; when history was rewritten and the receipt predates head_tree, run /gstack-ship on the new head (merge the base in instead of rebasing next time)',
   },
   PROSE_LINT_FOUND: {
     anchor: 'prose-lint-found',
     summary: 'the prose /ship is about to publish (a CHANGELOG entry or a PR body) carries an AI tell a regular expression can decide',
     fix: 'rewrite each PROSE: line in the draft the way its hint says, then rerun gstack-prose-lint on the same file; --gate is opt-in, and without it findings are warnings',
-  },
-  RECEIPT_BLOCKER_OPEN: {
-    anchor: 'receipt-blocker-open', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the review loop stopped at this head with a blocking finding still open (a Step 9 or Step 11 finding, the second-model review included, whose newest review-log action is still open and no owner ruling closed), so no receipt is written',
-    fix: 'fix the finding and run /gstack-ship again on the new head, or take the stop to the owner, whose ruled note closes it; never write the receipt by hand or drop the finding from the review-log row',
-  },
-  REVIEW_LOOP_EXCEPTION_INVALID: {
-    anchor: 'review-loop-exception-invalid', doc: 'crew/docs/troubleshooting.md',
-    summary: '--review-loop-exception was removed with fix-check grants (GST-3562 part 4), so write and finish refuse it and write nothing',
-    fix: 'drop the flag: an open finding ships only as a ruled note the owner records with gstack-approvals rule',
   },
   CI_CARRY_TREE_LOG_UNBOUND: {
     anchor: 'ci-carry-tree-log-unbound', doc: 'crew/docs/troubleshooting.md',
@@ -445,26 +368,6 @@ export const RELEASE_RESULT_CODES = {
     summary: 'a CI run\'s tree.json carries rerun_files or attempts in a shape gstack cannot read (rerun_files not a list of paths, attempts not a list of attempt numbers), so the run is not evidence and no lane carries from it',
     fix: 'fix the workflow step that writes tree.json (rerun_files: ["test/a.test.ts", …], attempts: [1, 2]), dispatch a fresh run at the same head, then rerun gstack-ci-carry wait',
   },
-  RECEIPT_CARRY_TREE_MISMATCH: {
-    anchor: 'receipt-carry-tree-mismatch', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the branch was rebased or force-pushed since its /ship receipt, and HEAD\'s tree is not a tree the receipt covers, so no review saw this code',
-    fix: 'run /gstack-ship on the new head; next time merge the base in instead of rebasing a reviewed branch (a rebase carries only onto a reviewed tree with the reviewed product diff)',
-  },
-  RECEIPT_CARRY_PRODUCT_CHANGED: {
-    anchor: 'receipt-carry-product-changed', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the product diff against the base changed between the receipt\'s head and HEAD (a product file differs beyond a base merge, a test-only fix, release metadata or a regenerated output), so the reviewed verdict does not cover HEAD',
-    fix: 'run /gstack-ship on the new head; the receipt carries only when every changed path is a test, release metadata, a registered output the pregate regen check proved, or the base merge, and the product patch-id is unchanged; base context next to unchanged reviewed hunks carries as the base merge, and a hunk the base merge spliced is RECEIPT_CARRY_SCOPED_REVIEW instead (one scoped reader, no /gstack-ship)',
-  },
-  STOP_UNBOUND: {
-    anchor: 'stop-unbound', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-ship-receipt stop found no review of this run bound to one committed tree, so it recorded no stop record',
-    fix: 'the lane or its Captain ships with the open notes listed or parks; a fresh /gstack-ship run gives the head its review',
-  },
-  GRANT_SPENT: {
-    anchor: 'grant-spent', doc: 'crew/docs/troubleshooting.md',
-    summary: 'an older gstack’s claim found the round or fix-check grant spent or unknown; claim and grants were removed in GST-3562 part 4',
-    fix: 'the lane’s Captain decides: ship with the open notes (a blocker only as a ruled note) or park',
-  },
   SHIP_RUN_ABANDON_REFUSED: {
     anchor: 'ship-run-abandon-refused', doc: 'crew/docs/troubleshooting.md',
     summary: 'gstack-ship-run abandon left the /ship run record as it was: the run beat in the last 60 minutes, the record names another run or already ended, or an unreadable record\'s digest did not match',
@@ -475,25 +378,10 @@ export const RELEASE_RESULT_CODES = {
     summary: 'this checkout\'s /ship run record (git dir gstack-ship-run) is neither a run record nor a run id, so every guard reads it as an open run',
     fix: 'if no /gstack-ship run is working on this checkout, end it with the gstack-ship-run abandon --run unknown --sha256 <digest> command status prints, once',
   },
-  GRANT_UNKNOWN: {
-    anchor: 'grant-unknown', doc: 'crew/docs/troubleshooting.md',
-    summary: 'an older gstack’s claim found the round or fix-check grant spent or unknown; claim and grants were removed in GST-3562 part 4',
-    fix: 'the lane’s Captain decides: ship with the open notes (a blocker only as a ruled note) or park',
-  },
-  RECEIPT_CARRY_SCOPED_REVIEW: {
-    anchor: 'receipt-carry-scoped-review', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the base replaced the very lines one of the branch\'s hunks replaces and the merge kept both (GST-2975), so the branch\'s own lines are not the reviewed bytes; the receipt carries only after a scoped review of those hunks',
-    fix: 'dispatch one scoped reader (not a review round) on the packet the refusal names, write its clean verdict as { head, paths, reviewer, verdict } and rerun carry with --scoped-review <record.json>; a blocking finding means /gstack-ship on the new head',
-  },
-  RECEIPT_DOCS_AUDIT_READ: {
-    anchor: 'receipt-docs-audit-read', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the Step 14.5 docs audit edited a doc the review read for its own content (a gate path, gate tags, agent prose or a secret line) after the review, so the receipt binds only after one scoped reader reads that change (GST-3532); it is not a review round',
-    fix: 'dispatch one reader on the packet the refusal names, write its clean verdict as { head, paths, reviewer, verdict, packet_sha256 } and rerun write with --docs-audit-read <record.json>; a finding goes to the lane\'s Captain',
-  },
   DOCS_AUDIT_BLOCKED: {
     anchor: 'docs-audit-blocked', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the documentation audit (/ship Step 14.5) is blocked: gstack-ship-receipt docs-caps found a declared doc cap over, or gstack-ship-receipt write was given a blocked audit with no owner exception and refused to record the ship as audited',
-    fix: 'repair the audit (or trim the doc named by the DOCS_CAP: over line) and rerun Step 14.5; when the owner accepts the named risk, record it as docs.exception { accepted_by, date, via, reason } and carry the same line in the PR body\'s Documentation section',
+    summary: 'the documentation audit (/ship Step 14.5) is blocked: gstack-ship-receipt docs-caps found a declared doc cap over, or the audit’s result file says blocked and names no owner exception',
+    fix: 'repair the audit (or trim the doc named by the DOCS_CAP: over line) and rerun Step 14.5; when the owner accepts the named risk, record it as exception { accepted_by, date, via, reason } in that result file',
   },
   DOCS_RESULT_INVALID: {
     anchor: 'docs-result-invalid', doc: 'crew/docs/troubleshooting.md',
@@ -504,21 +392,6 @@ export const RELEASE_RESULT_CODES = {
     anchor: 'docs-run-folder-missing', doc: 'crew/docs/troubleshooting.md',
     summary: 'the documentation audit\'s Prepare snapshot (/ship Step 14.5) writes its --out record into a folder (the /ship run folder) that does not exist yet, so it refused before reading anything; no audit was launched',
     fix: 'create the /ship run folder (the invocation record\'s directory) or correct the path, then rerun the same snapshot',
-  },
-  RECEIPT_PROSE_MISMATCH: {
-    anchor: 'receipt-prose-mismatch', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the PR body quotes a counter the ship receipt also records (review passes, deferred findings, gate case counts) with a different number, so the prose and the receipt disagree about the same run',
-    fix: 'correct the body to the receipt\'s number (the PROSE: line names each field with both values); when the receipt is the stale one, rerun /gstack-ship so the receipt is rewritten from the run',
-  },
-  RECEIPT_CARRY_PREGATE_STALE: {
-    anchor: 'receipt-carry-pregate-stale', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-ship-receipt carry would rebind a receipt that records a pregate without a pregate result current for HEAD, so the carried receipt would claim the old tree\'s checks',
-    fix: 'run gstack-pregate run --allow-repo-commands at HEAD (the remote tests stage when the policy requires it), then rerun carry with --pregate <pregate.json> (or pass --allow-repo-commands to carry)',
-  },
-  RECEIPT_GIT_TOO_OLD: {
-    anchor: 'receipt-git-too-old', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-ship-receipt carry needs git 2.39 or later for `git patch-id --verbatim`; the installed git is older, so the product diff could not be compared',
-    fix: 'upgrade git to 2.39 or later (the refusal names the installed version), then rerun carry; otherwise run /gstack-ship on the new head',
   },
   // Changelog fragments and the per-PR merge step (lib/changelog-fragments.ts, lib/ship-queue-land.ts).
   CHANGELOG_FRAGMENT_INVALID: {
@@ -573,11 +446,6 @@ export const RELEASE_RESULT_CODES = {
     summary: 'the PR head is not the pin land was given, so the READY it was given does not describe what would merge',
     fix: 'the lane runs /gstack-ship and gstack-ship-queue ready --pr <n> --no-screen at the new head and reports READY with it; land that pin',
   },
-  QUEUE_GATE_DISPOSITION: {
-    anchor: 'queue-gate-disposition', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the owner gate dispositions the approval store applies at the pin are not all accepted by the lander, an accepted id is not applied, or the receipt or PR body differs from the store',
-    fix: 'read each GATE_DISPOSITION line, then rerun land (or verify) with --accept-gate-disposition <approval id> for each one you accept; when the receipt or body differs from the store, the lane reruns /gstack-ship and ready at the pin',
-  },
   QUEUE_LAND_CHECKS: {
     anchor: 'queue-land-checks', doc: 'crew/docs/troubleshooting.md',
     summary: 'a check at the pin is red or pending, or a required check never ran there',
@@ -625,123 +493,6 @@ export const RELEASE_RESULT_CODES = {
     summary: 'under --policy-from head, the branch’s .gstack/pregate.json removes, shrinks or loosens something the trusted policy declares; a head policy may only add test lanes',
     fix: 'keep every key of the trusted policy as it is and only add dependencies globs with tests (or tests on an existing glob); land any other change, a [] declaration included, in its own PR on the base branch first',
   },
-  // The reviewer diff ceiling and the base policy's review_exclude_paths (lib/review-exclude.ts, GST-508).
-  REVIEW_DIFF_TOO_LARGE: {
-    anchor: 'review-diff-too-large', doc: 'crew/docs/troubleshooting.md',
-    summary: 'one reviewer\'s diff is over the 2,000,000-byte review ceiling, so /ship stopped before writing a manifest or a brief instead of handing a reader more than it can read',
-    fix: 'follow the fix the line prints for where the base policy stands: land the printed review_exclude_paths JSON on the base as its own PR, then bring the base into the branch and rerun once; or split the PR',
-  },
-  REVIEW_EXCLUDE_KEEP_TOO_LARGE: {
-    anchor: 'review-exclude-keep-too-large', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a review_exclude_paths pattern keeps so many matched files in review that the command readers run to read them would pass 24,000 argument bytes, so gstack-review-plan stopped instead of silently dropping the pattern; the line names the pattern, the kept count, the reasons they are kept and the bytes',
-    fix: 'when the kept files are published data (reason code on .patch, MANIFEST.sha256 or extension-less files), land a review_content_patterns entry over them beside the pattern on the base as its own PR, then bring the base into the branch and rerun once; otherwise narrow the pattern or split the PR',
-  },
-  VENDORED_MISMATCH: {
-    anchor: 'vendored-mismatch', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a file a vendored manifest pins is not byte-for-byte the upstream file at the pinned commit (its git blob id differs), so it is not treated as vendored and stays in review',
-    fix: 'restore the upstream bytes (rebuild it from the pinned commit), or remove the entry from the manifest so the edited file is reviewed as the repo\'s own code',
-  },
-  VENDORED_ABSENT_UPSTREAM: {
-    anchor: 'vendored-absent-upstream', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the upstream path a vendored manifest entry names does not exist at the pinned commit',
-    fix: 'correct the entry\'s upstream_prefix, file path or commit in the manifest so it names a file that exists upstream at that commit',
-  },
-  VENDORED_ABSENT_LOCAL: {
-    anchor: 'vendored-absent-local', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a vendored manifest lists a file that is not in the commit being checked',
-    fix: 'add the file, or remove its entry from the manifest (the repo\'s build writes both, so rebuild them together)',
-  },
-  VENDORED_MODE: {
-    anchor: 'vendored-mode', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a vendored file is an executable, a symlink or a submodule, here or upstream; only plain files (mode 100644 on both sides) count as vendored',
-    fix: 'clear the executable bit if the upstream file is a plain file, or remove the entry so the file is reviewed',
-  },
-  VENDORED_UNREACHABLE: {
-    anchor: 'vendored-unreachable', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the pinned commit is not reachable from the upstream\'s default branch, its tags or a branch the base policy names for it (a fork\'s commit, a pull request head, a merge-queue branch or a force-pushed commit), so its files stay in review',
-    fix: 'pin a commit on the upstream\'s default branch or a release tag; if the upstream ships from another branch, add it to that upstream\'s branches in review_vendored on the base branch as its own PR',
-  },
-  VENDORED_NOT_ALLOWLISTED: {
-    anchor: 'vendored-not-allowlisted', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a vendored manifest pins files to an upstream that the base branch\'s review_vendored.upstreams does not list; a branch cannot trust a new upstream for itself',
-    fix: 'add the upstream URL to review_vendored.upstreams on the base branch as its own PR, then bring the base into the branch and rerun',
-  },
-  VENDORED_FETCH_FAILED: {
-    anchor: 'vendored-fetch-failed', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the upstream could not be fetched anonymously over https (deleted, renamed, private, redirected, or the network failed or timed out), so its files could not be checked and stay in review',
-    fix: 'rerun once (a fetch has no side effects); if it fails again, check the URL opens without signing in and does not redirect, and update review_vendored.upstreams on the base if the repository moved',
-  },
-  VENDORED_MANIFEST_INVALID: {
-    anchor: 'vendored-manifest-invalid', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a manifest the base policy lists is missing at the commit being checked or does not follow gstack-vendored/v1 (the line names the field), so none of its files count as vendored',
-    fix: 'fix the field the line names (docs/vendored-code.md#the-manifest), usually by rerunning the repo\'s build that writes the manifest',
-  },
-  BUILT_MISMATCH: {
-    anchor: 'built-mismatch', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a committed artifact declared in review_built does not hash byte-for-byte to the isolated rebuild from its declared inputs (or has uncommitted working-tree edits), so it stays in review',
-    fix: 'rebuild the artifact from its declared inputs, commit the matching output, and rerun gstack-built-verify --base <base> --allow-repo-commands',
-  },
-  BUILT_ABSENT_LOCAL: {
-    anchor: 'built-absent-local', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a review_built artifact or its declared manifest is missing from the commit being checked',
-    fix: 'commit the missing artifact or manifest, or update review_built on the base branch as its own PR',
-  },
-  BUILT_ABSENT_REBUILT: {
-    anchor: 'built-absent-rebuilt', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the base-declared review_built command exited 0 without producing the declared artifact inside the staging directory',
-    fix: 'check the build command and declared inputs on the base branch so an isolated rebuild writes the artifact at its exact path',
-  },
-  BUILT_ABSENT_INPUTS: {
-    anchor: 'built-absent-inputs', doc: 'crew/docs/troubleshooting.md',
-    summary: 'one or more inputs declared by review_built did not match any committed file at the checked commit',
-    fix: 'restore the missing input or update review_built.targets[].inputs on the base branch as its own PR',
-  },
-  BUILT_MODE: {
-    anchor: 'built-mode', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a review_built artifact, manifest, input, or rebuilt output is a symlink, submodule, executable, or escapes the staging directory; only plain files (mode 100644) count as verified built outputs',
-    fix: 'commit the artifact and manifest as plain 100644 files with no symlinks in declared inputs or build output',
-  },
-  BUILT_FAILED: {
-    anchor: 'built-failed', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the base-declared review_built command failed or timed out inside isolated staging, so the artifact stays in review',
-    fix: 'inspect the failure detail, verify the build succeeds from declared inputs alone, and rerun gstack-built-verify --base <base> --allow-repo-commands',
-  },
-  BUILT_NOT_CACHED: {
-    anchor: 'built-not-cached', doc: 'crew/docs/troubleshooting.md',
-    summary: 'no verified build-cache entry matches this artifact, inputs tree, base policy, and runtime; offline callers never run build commands, so the artifact stays in review',
-    fix: 'run gstack-built-verify --base <base> --allow-repo-commands (or pass --allow-repo-commands to gstack-review-plan) on this machine first',
-  },
-  REVIEW_DIFF_UNREADABLE: {
-    anchor: 'review-diff-unreadable', doc: 'crew/docs/troubleshooting.md',
-    summary: 'git could not read a reviewer\'s diff (reason=timeout after timeout_ms, or reason=git-exit with git\'s exit code), so /ship stopped; the full stderr, with remote URLs redacted, is in the log= file',
-    fix: 'timeout: rerun once unchanged, then split the PR or exclude its largest data folders on the base; git exit 128: git fetch origin <base>, then rerun once; anything else: stop and ask a person',
-  },
-  REVIEW_PLAN_STOPPED: {
-    anchor: 'review-plan-stopped', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-review-plan did not finish inside its limit (reason=timeout after timeout_ms, reason=signal when something killed it, reason=spawn when it could not start), so the review stopped before any reader ran: gstack-review-dispatch pass writes no manifest, render writes no brief, and a plan run by itself prints no plan',
-    fix: 'rerun once unchanged; if reason=timeout again on a large repository (git ls-files | wc -l in the hundreds of thousands), set GSTACK_REVIEW_PLAN_TIMEOUT_MS (milliseconds, default 180000) to about twice the plan\'s time and rerun; otherwise report this line and the file count to your Captain; reason=signal: check the machine\'s free memory first',
-  },
-  REVIEW_EXCLUDE_REFERENCE: {
-    anchor: 'review-exclude-reference', doc: 'crew/docs/troubleshooting.md',
-    summary: 'informational: a kept code file names an excluded folder (a directory reference, not a full file path), so its files stay excluded and readers see that code without the files it reads',
-    fix: 'nothing to do for the review; if that code\'s correctness depends on the excluded files, narrow review_exclude_paths on the base so they stay in the diff',
-  },
-  // The fetch rule's per-stage sweep (lib/review-sweep.ts, GST-1322).
-  FETCH_VIOLATION: {
-    anchor: 'fetch-violation', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a git repository with a network remote or a file of 100 MB or more appeared during one review stage, so every reader of that stage was quarantined and verify refuses until the stage reruns clean',
-    fix: 'the pass reruns each slot once as <reader>#2 by itself; inspect each printed KEEP: path and leave it alone (nothing attributes it to a reader, so never delete it), then write a decision-trail row and tell your Captain',
-  },
-  FETCH_RERUN_BLOCKED: {
-    anchor: 'fetch-rerun-blocked', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a path a stage\'s first attempt found still exists, so no stage of the pass, Step 11\'s voices included, dispatched a reader (one could read that path and sweep clean) and verify keeps refusing',
-    fix: 'stop and report the printed path to your Captain; leave it alone (nothing attributes it to a reader, so never move or delete it yourself)',
-  },
-  FETCH_RERUN_SPENT: {
-    anchor: 'fetch-rerun-spent', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the stage\'s one rerun fetched too, so the pass stopped with its readers quarantined, resuming it starts no later stage and returns no reader output, and verify refuses',
-    fix: 'deal with the printed paths, find out why readers keep fetching, then start a fresh pass under a new --pass and --out; a third attempt is never automatic',
-  },
   // GST-3053: gstack-ship-release push's last line, `PUSH: failed reason=<code>` (docs/unattended.md#push-line).
   PUSH_REFUSED: {
     anchor: 'push-refused', doc: 'crew/docs/troubleshooting.md',
@@ -762,30 +513,5 @@ export const RELEASE_RESULT_CODES = {
     anchor: 'spawn-output-incomplete',
     summary: 'a child process reported an error (ENOBUFS when its output passed maxBuffer) even though its exit status may be 0, so its output may be cut off and was not used',
     fix: 'rerun once; if the output really is that large (a huge diff or file list), narrow the range or paths, and report a repeat to the gstack maintainers with the command named here',
-  },
-  REVIEW_RECORDS_MISSING: {
-    anchor: 'review-records-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the reviews behind this change are not all on record here, or none is and nothing says why, so no receipt is written',
-    fix: 'run /gstack-ship again on the machine where the reviews ran, or review this commit here; only when no review ran and undoing the change would put everything back, run gstack-ship-receipt write with --not-reviewed "<how to undo it>"',
-  },
-  RECEIPT_REVIEW_INCOMPLETE: {
-    anchor: 'receipt-review-incomplete', doc: 'crew/docs/troubleshooting.md',
-    summary: 'one or more mandatory review stages are incomplete on this tree, so bound functional stages cannot substitute for full review and no ship receipt was written',
-    fix: 'complete each unresolved mandatory stage on the exact unchanged tree with gstack-review-dispatch resume --manifest <manifest> --reader <reader>, collect and judge its output, verify clean, then rerun gstack-ship-receipt write',
-  },
-  STAGE_RESUME_STALE_TREE: {
-    anchor: 'stage-resume-stale-tree', doc: 'crew/docs/troubleshooting.md',
-    summary: 'HEAD^{tree} changed or the working tree has uncommitted tracked edits since prior review stages were bound, so prior functional credit is invalidated (zero stale credit)',
-    fix: 'commit or revert tracked working-tree edits and start a fresh review pass on the current committed tree before writing a receipt',
-  },
-  REVIEW_FINISH_TOKEN_MISSING: {
-    anchor: 'review-finish-token-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a completed /ship review row was logged without --finish <token>, so its reviewed tree cannot be verified',
-    fix: 'pass --finish <REVIEW_START token> from gstack-review-log --start review (or pass-manifest.json log_starts) and rerun gstack-review-log',
-  },
-  REVIEW_HYBRID_FINDINGS_REFUSED: {
-    anchor: 'review-hybrid-findings-refused', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-review-log received both --findings <file> and inline findings in the JSON payload; combining both creates a hybrid derived row that downstream gates reject',
-    fix: 'omit inline findings when passing --findings <file> (or drop --findings to log inline findings) and rerun with the preserved start token',
   },
 } as const satisfies Record<string, ResultCode>;

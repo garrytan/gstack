@@ -102,10 +102,6 @@ test('optional browser research has one unavailable branch and reuses its readin
   const fallback = generateBrowseFallback(ctx);
   expectMentions(fallback, [['do not', 'offer', 'build']], 'fallback');
   expect(fallback).not.toContain('OK to proceed?');
-  const qaFallback = generateBrowseFallback(context('claude', 'qa'));
-  expectTokens(qaFallback, ['**Browser access decision**'], 'qaFallback');
-  expectMentions(qaFallback, [['no', 'cookie-import', 'authority']], 'qaFallback');
-  expect(qaFallback).not.toContain('OK to proceed?');
   expect(generateBrowseFallback(context('claude', 'browse'))).toContain('OK to proceed?');
   const root = readFileSync(new URL('../design-consultation/SKILL.md.tmpl', import.meta.url), 'utf8');
   expectMentions(root, [['do not', 'build', 'offer']], 'root');
@@ -147,7 +143,6 @@ test.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s: only Update with DESIGN
   expect(format.slice(gate, command)).toContain('**Cancel** has already stopped the skill');
   expect(root.indexOf('**Gather product context from the codebase:**')).toBeGreaterThan(root.indexOf('{{DESIGN_MD_CHECK}}'));
   expect(root).toContain('**Cancel:** STOP the skill now, with no file changes or further probes');
-  expect(generateDesignMdCheck(context(host, 'design-review'), ['calibrate'])).not.toContain('Update-only');
 });
 
 test('design command guidance carries session, extraction and quality-check side effects', () => {

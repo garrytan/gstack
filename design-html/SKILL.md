@@ -83,9 +83,8 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 ```bash
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-D=""
-[ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/design/dist/design" ] && D="$_ROOT/.claude/skills/gstack/design/dist/design"
-[ -z "$D" ] && D="$HOME/.claude/skills/gstack/design/dist/design"
+D="$HOME/.claude/skills/gstack/design/dist/design"
+[ ! -x "$D" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/design/dist/design" ] && D="$_ROOT/.claude/skills/gstack/design/dist/design"
 _DS=$("$HOME/.claude/skills/gstack/bin/gstack-paths" --get GSTACK_STATE_ROOT 2>/dev/null); _DC=${_DS:+$_DS/design-ready}; _DK=$(ls -diL "$D" 2>/dev/null)
 _dt() { if command -v gtimeout >/dev/null; then gtimeout 10 "$@"; elif command -v timeout >/dev/null; then timeout 10 "$@"
 elif command -v perl >/dev/null; then perl -e 'alarm(shift);exec(@ARGV)' 10 "$@"; else return 125; fi; }
@@ -312,15 +311,15 @@ For **vanilla HTML output**, check for the vendored Pretext bundle:
 ```bash
 _PRETEXT_VENDOR=""
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-[ -n "$_ROOT" ] && [ -f "$_ROOT/.claude/skills/gstack/design-html/vendor/pretext.js" ] && _PRETEXT_VENDOR="$_ROOT/.claude/skills/gstack/design-html/vendor/pretext.js"
-[ -z "$_PRETEXT_VENDOR" ] && [ -f ~/.claude/skills/gstack/design-html/vendor/pretext.js ] && _PRETEXT_VENDOR=~/.claude/skills/gstack/design-html/vendor/pretext.js
+[ -f ~/.claude/skills/gstack/design-html/vendor/pretext.js ] && _PRETEXT_VENDOR=~/.claude/skills/gstack/design-html/vendor/pretext.js
+[ -z "$_PRETEXT_VENDOR" ] && [ -n "$_ROOT" ] && [ -f "$_ROOT/.claude/skills/gstack/design-html/vendor/pretext.js" ] && _PRETEXT_VENDOR="$_ROOT/.claude/skills/gstack/design-html/vendor/pretext.js"
 [ -n "$_PRETEXT_VENDOR" ] && echo "VENDOR: $_PRETEXT_VENDOR" || echo "VENDOR_MISSING"
 ```
 
 - If `VENDOR` found: pasted into a module script, its renamed exports leave
   `prepare` etc. undefined. Copy `pretext-embed.html` beside it into the page,
   splice the bundle in at `PRETEXT_BUNDLE` with
-  `awk -v f="<VENDOR>" '$(1)=="PRETEXT_BUNDLE"{while((getline l<f)>0)print l;next}1' finalized.html >t&&mv t finalized.html`
+  `T=$(mktemp -d)&&awk -v f="<VENDOR>" '$(1)=="PRETEXT_BUNDLE"{while((getline l<f)>0)print l;next}1' finalized.html >"$T/p"&&mv "$T/p" finalized.html`
   and put page code at `// page code`.
 - If `VENDOR_MISSING`: a module script keeps the patterns' imports, from `'https://esm.sh/@chenglou/pretext'`.
   Add a comment: `<!-- FALLBACK: vendor/pretext.js missing, using CDN -->`
@@ -337,11 +336,18 @@ Run the detected install command. Then use standard imports in the component.
 
 ### HTML Generation
 
-Write a single file using the Write tool. Save to:
-`$GSTACK_STATE_ROOT/projects/$SLUG/designs/<screen-name>-YYYYMMDD/finalized.html`
+In evolve mode, edit the existing file. Otherwise pick a directory that holds no earlier page:
 
-For framework output, save to:
-`$GSTACK_STATE_ROOT/projects/$SLUG/designs/<screen-name>-YYYYMMDD/finalized.[tsx|svelte|vue]`
+```bash
+SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+_BASE="$GSTACK_STATE_ROOT/projects/$SLUG/designs/<screen-name>-$(date +%Y%m%d)"; _OUT=$_BASE; _N=2
+while [ -n "$(find "$_OUT/" -maxdepth 1 -name 'finalized.*' 2>/dev/null)" ]; do _OUT=$_BASE-$_N; _N=$((_N+1)); done
+mkdir -p "$_OUT" && echo "OUTPUT_DIR: $_OUT"
+```
+
+Write a single file there using the Write tool: `finalized.html`, or
+`finalized.[tsx|svelte|vue]` for framework output. Never write over an earlier page.
 
 **Always include in vanilla HTML:**
 - Pretext source (inlined or CDN, see above)
@@ -519,8 +525,6 @@ Use AskUserQuestion:
 > A) Copy to project — copy the HTML/component into your codebase
 > B) Iterate more — keep refining
 > C) Done — I'll use this as a reference
-
-After A, recommend (opt-in, never required) `/design-review --build <preview url>` once the component renders in the app, with each state on a loopback preview (`docs/howto-preview-a-frontend.md`); run `install.sh --check --for design-review` and `gstack-browser-ensure` first.
 
 ---
 

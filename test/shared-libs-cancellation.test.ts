@@ -9,7 +9,6 @@ import { CAPTURE_MS, CAPTURE_LONG_MS } from './helpers/eval-budgets';
 import { E2E_TOUCHFILES, LLM_JUDGE_TOUCHFILES, GLOBAL_TOUCHFILES, selectTests } from './helpers/touchfiles';
 
 const source = fs.readFileSync(path.join(import.meta.dir, 'helpers/shared-libs-eval-fixture.ts'), 'utf8');
-const native = fs.readFileSync(path.join(import.meta.dir, 'skill-e2e-shared-libs.test.ts'), 'utf8');
 const transpile = (text: string) => new Bun.Transpiler({ loader: 'ts' }).transformSync(text);
 const flush = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
 afterEach(() => __resetSemaphoreForTests(3));
@@ -29,12 +28,11 @@ function harness(options: { drainOnClose?: boolean; refuse?: boolean } = {}) {
   const timers = new Map<number, { at: number; fn: () => void }>();
   const starts: Array<{ prompt: string; at: number; controller: AbortController; close: number; finish: () => void }> = [];
   const diagnostics = new Map<string, string>();
-  const removed: string[] = [], settled: any[] = [], rows: any[] = [];
+  const settled: any[] = [], rows: any[] = [];
   const fakeFs = {
     mkdirSync() {}, readFileSync: () => '',
     writeFileSync: (file: string, text: string) => { diagnostics.set(file, text); },
     appendFileSync: (file: string, text: string) => { diagnostics.set(file, (diagnostics.get(file) ?? '') + text); },
-    rmSync: (file: string) => { removed.push(file); },
   };
   const provider = { query: (args: any) => {
     let finish!: () => void;
@@ -85,24 +83,7 @@ function harness(options: { drainOnClose?: boolean; refuse?: boolean } = {}) {
       }));
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     });
-  let registered!: () => Promise<void>;
-  const registration = native.slice(native.indexOf("  test('shared-libs-review-revalidation'"), native.lastIndexOf('\n});'));
-  const record = native.slice(native.indexOf('async function recordCapture('), native.indexOf('\nfunction assertReadOnly('));
-  const deps = { captures, fs: fakeFs, path, expect, CAPTURE_LONG_MS,
-    test: (name: string, callback: () => Promise<void>, timeout: number) => {
-      expect(name).toBe('shared-libs-review-revalidation'); expect(timeout).toBe(CAPTURE_LONG_MS); registered = callback;
-    },
-    createSharedLibsFixture: (label: string) => ({ root: `/virtual/${label}`, repo: '/virtual', env: {} }),
-    seedReviewSources() {}, fixtureWrite() {}, installNormalizingFilter() {}, seedSkippedAdvisory: async () => ({ evidence_paths: [] }),
-    fixtureWorkingTree: () => 'same', fixtureGit() {}, reviewLifecycleInstructions: () => '',
-    seedPathReviewPrerequisites: () => ({ input: '' }), checkPathReviewPrerequisites: () => ({ settled: true }),
-    reviewRevalidationPrompt: (f: any) => f.root,
-    runSharedInteractive: async (...args: any[]) => {
-      try { return await runSharedInteractive(...args); } finally { settled.push(args[0].root); }
-    },
-  };
-  new Function('deps', `const { ${Object.keys(deps).join(', ')} } = deps; ${transpile(record + registration)}`)(deps);
-  return { starts, timers, diagnostics, removed, settled, captures, capture, group, entry, registered,
+  return { starts, timers, diagnostics, settled, captures, capture, group, entry,
     get now() { return now; },
     async to(target: number) {
       expect(target).toBeGreaterThanOrEqual(now);
@@ -119,35 +100,6 @@ function harness(options: { drainOnClose?: boolean; refuse?: boolean } = {}) {
     },
   };
 }
-
-test('registered revalidation never admits the stale fourth after delayed abort drainage', async () => {
-  const h = harness();
-  let ended = false;
-  h.registered().then(() => { ended = true; }, () => { ended = true; });
-  await flush();
-  expect(h.starts).toHaveLength(3);
-  await h.to(CAPTURE_MS);
-  expect(h.starts.every(start => start.controller.signal.aborted)).toBe(true);
-  await h.to(CAPTURE_LONG_MS - SESSION_DRAIN_GRACE_MS);
-  expect(h.starts.map(start => start.close)).toEqual([1, 1, 1]);
-  expect(h.settled).toHaveLength(1);
-  await h.to(600002);
-  for (const start of h.starts) start.finish();
-  await flush();
-  expect(h.starts).toHaveLength(3);
-  expect(h.removed).toHaveLength(4);
-  expect(h.settled).toHaveLength(4);
-  expect(h.timers.size).toBe(0);
-  expect(ended).toBe(false);
-  expect([...h.diagnostics.values()].some(text => text.includes('retained public progress'))).toBe(true);
-  const normal = h.group('permit-control', 3);
-  await flush(); expect(h.starts).toHaveLength(6);
-  for (const start of h.starts.slice(3)) start.finish();
-  await normal;
-  const rows = await h.finalize();
-  expect(rows.map(row => row.passed)).toEqual([false, true]);
-  expect(rows[0]).toMatchObject({ passed: false, exit_reason: 'timeout' });
-});
 
 test.each(['superseded', 'finalized', 'finalized-null'] as const)('%s cancels active and queued work and consumes late errors', async reason => {
   const h = harness();

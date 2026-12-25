@@ -3,13 +3,13 @@
  * to run at every Captain wake. One gh call (one GraphQL query) reads the oldest 100 open PRs with each one's newest
  * commit. A PR is finished when one of the authors opened it (garrytan, capy-ai and garrytan-agents unless --authors
  * says otherwise), it targets the base, it is not a draft, GitHub does not report it conflicting, and the check
- * rollup on its newest commit is SUCCESS. Its wait runs from that commit's date. More than DRAIN_COUNT finished,
- * or one that has waited DRAIN_HOURS or more, prints a DRAIN line: the Captain starts a drain that same turn
- * (docs/captain.md#drain-the-queue).
+ * rollup on its newest commit is SUCCESS. Its wait runs from that commit's date. More than DRAIN_COUNT finished
+ * prints a DRAIN line: land them before anything new starts (/captain rule 2). One that has waited DRAIN_HOURS or
+ * more prints it too, so its writer lands it (crew/docs/captain.md#drain-the-queue).
  */
 import type { QueueContext, StepOutput } from './ship-queue';
 
-export const DRAIN_COUNT = 6;
+export const DRAIN_COUNT = 10;
 export const DRAIN_HOURS = 24;
 export const DEFAULT_AUTHORS = ['garrytan', 'capy-ai', 'garrytan-agents'];
 const SHOWN = 10;
@@ -59,6 +59,6 @@ export function queueCount(ctx: QueueContext, o: { authors?: string[]; now?: Dat
     ...(finished.length > DRAIN_COUNT ? [`${finished.length} finished PRs are waiting (more than ${DRAIN_COUNT})`] : []),
     ...(old.length ? [`${old.length} ${old.length === 1 ? 'has' : 'have'} waited ${DRAIN_HOURS}h or more (oldest #${oldest!.pr}, ${oldest!.hours}h)`] : []),
   ];
-  if (why.length) lines.push(`DRAIN: ${why.join(' and ')}; start a drain this turn: land them, bundle them, or send each idle owner its next step (docs/captain.md#drain-the-queue)`);
+  if (why.length) lines.push(`DRAIN: ${why.join(' and ')}; ${finished.length > DRAIN_COUNT ? 'start nothing new until they land' : 'whoever wrote it lands it now'} (crew/docs/captain.md#drain-the-queue)`);
   return { ok: true, lines, run: 'none' };
 }

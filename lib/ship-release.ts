@@ -5,27 +5,18 @@
  * gstack-wtree, gstack-docs-candidate compare, gstack-evidence, gstack-pregate (the
  * stamped-tree rerun and the sealed guard) and git, print a compact result, and stop
  * with STOP: wherever the prose assigns the decision to the agent: the bump level, a
- * rebump, an incomplete queue, a sibling's claim, feature-commit grouping, a changed
- * reviewed tree, stale docs, failing or zero-run tests, the pre-push offer and pushes
+ * rebump, an incomplete queue, a sibling's claim, feature-commit grouping, stale docs, failing or zero-run tests, the pre-push offer and pushes
  * that fail.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { mergeChangelogs, normalizeChangelog } from './changelog-check';
 import { versionAtRef } from './restamp';
-import { classifyPath } from './review-depth';
-import { matchesAny, resolveBaseBranch } from './ship-policy';
-import { absorbedByBase, baseHolds, boundedPaths, comparePath, contextPacket, gateEditedPaths, isTestCode, PACKET_SECTION_CAP, readScopedReview, touchedPaths, type BoundedKind, type PatchSides } from './ship-patch';
-import { extractReceipt, heldBy, receiptRuns, runId } from './ship-receipt';
-import { finishRun, readRunRecord } from './ship-run-record';
-import { isAuthoritativeForChannel, isLabSession } from './lab-provenance';
-import { releaseReviewProblem, saveFinishReviewContext } from './review-eligibility';
-import { mechanicalPaths, writeMechanicalRecord } from './ship-mechanical';
-import { uidSidecars } from './ship-sidecar';
-import type { MechanicalConstant } from './ship-policy-mechanical';
-import { forbidSpecs } from './review-fetch';
-import { readRuledNotes, repoRuledNotes, ruledEditLine, ruledEdits, ruledNoteText, type RuledNote } from './ruled-notes';
-import { dispositionedOn, gateDispositionText, readGateDispositions } from './gate-dispositions';
+import { classifyPath } from './path-class';
+import { resolveBaseBranch } from './ship-policy';
+import { isTestCode, samePatch, touchedPaths } from './ship-patch';
+import { finishRun } from './ship-run-record';
+import { isLabSession } from './lab-provenance';
 import { parseReceiptDocs, type ReceiptDocs } from './ship-receipt-docs';
 import { redactFindingSpans, scan } from './redact-engine';
 import { describeMessages, isCredential, pushUrls, scanPushedMessages } from './commit-message-scan';
@@ -40,30 +31,29 @@ import { checkBranch, loadPlainTitlePolicy, type PlainFinding } from './plain-ti
 import { buildRunCheck } from './pregate/run-check';
 import { parseGitHost, readHostFlag } from './git-host';
 import { gitPath } from './git-path';
-import { receiptReviewAtHead } from './ship-receipt-depth';
-import { BIN_DIR } from './script-invocation';
+import { firstPushSecrets, pushSecrets } from './ship-push-secrets';
 import { isWtreeCachePath } from './wtree-cache';
-import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, git, gitAsync, laneLine, lanes, mappedLanes, openReadyReviewNumber, openReviewBody, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
+import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, git, gitAsync, laneLine, lanes, mappedLanes, openReadyReviewNumber, pregateStepTimeoutArgs, pregateTimeLimit, pushBudget, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
 
 export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (ship/SKILL.md)
 
   version --base <base> [--bump micro|patch|minor|major] [--version <v>] [--keep-current] [--accept-incomplete] [--why <text>] [--answer <owner's words>]
       Step 12: classify, pick the queue-aware version, write it with --regen-digest --changelog, log the decision;
       --keep-current (or --version <current>) keeps VERSION; under bump ask a session no person answers needs --answer before a bump is written
-  finish --base <base> --reviewed-tree <tree> [--reviewed-base <sha>] --docs-post <post.json> [--lane <label>=<command>]... [--build <command>]...
-         [--trailer <text>] [--docs-rechecked] [--no-lanes-approved] [--context-reviewed <record.json>] [--step-timeout <s>]
-         [--host github|gitlab] [--docs-requested <path>... --docs-result <the audit's result JSON>]
-      Release commit, builds, reviewed-tree route, docs freshness, stale lanes and pregate (--reviewed-base routes base/context).
-      finish and post-review push: [--review-run <dir> --review-since <iso> [--legacy-unique-proof]]
+  finish --base <base> --docs-post <post.json> [--lane <label>=<command>]... [--build <command>]...
+         [--trailer <text>] [--no-lanes-approved] [--step-timeout <s>] [--host github|gitlab]
+         [--docs-requested <path>... --docs-result <the audit's result JSON>]
+      Release commit, builds, docs freshness, stale lanes and pregate. --reviewed-tree, --reviewed-base, --docs-rechecked and
+      --context-reviewed are accepted and ignored: no review record decides whether a commit ships.
   push --branch <branch-name> [--gate-open <n>] [--gate-open-approved] [--host github|gitlab] [--early [--base <base>]] [--step-timeout <s>]
-      Step 17: branch, gate, sealed and pre-push guards, idempotency check, git push -u;
-      --early (the Phase 2 push before review, so CI runs beside it) also runs pregate's secrets scan on the commits first
+      Step 17: branch, gate, sealed and pre-push guards, pregate's secrets scan of every commit origin doesn't have, idempotency check,
+      git push -u; --early is the Phase 2 push before review, so CI runs beside it
   accept --base <base> --lane <label>=<command>... [--wait <s>] [--step-timeout <s>]
       Wait for final-tree CI (default 170 seconds), carry mapped lanes, check freshness and rerun pregate.
 
 --step-timeout <s> (finish, accept, push): the whole gstack-pregate run's budget, 1 to 86400; unset, the base .gstack/pregate.json
   step_timeout_s applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out.
-  push gives the same budget again to git push, which runs the repository's pre-push hook
+  push gives the same budget again to git push, which runs the repository's pre-push hook; there step_timeout_s counts as at least 600 s
 
 At most 30 lines each; STOP: names what the agent must decide or repair, and nothing after it ran.
 Exit codes: 0 ok · 2 usage · 3 STOP`;
@@ -226,204 +216,12 @@ function commitRelease(cwd: string, release: string[], trailer: string | undefin
 }
 
 /**
- * A harness pin edit that only records changed harness files as non-behavioral at the same version and patterns (GST-1031): release
- * metadata, like a version stamp. The pins live one file per harness file under scripts/harness-pins/ (GST-1084), beside a manifest
- * holding only version and patterns. A bump, a pattern change or a pin without its reason is behavior.
- */
-const HARNESS_MANIFEST = 'scripts/harness-version.json';
-const HARNESS_PINS = 'scripts/harness-pins/';
-function harnessRepin(cwd: string, from: string, to: string, p: string): boolean {
-  if (p !== HARNESS_MANIFEST && !(p.startsWith(HARNESS_PINS) && p.endsWith('.json'))) return false;
-  const read = (tree: string, file: string): any => { const s = git(cwd, ['show', `${tree}:${file}`]); if (s.status !== 0) return undefined; try { return JSON.parse(s.stdout); } catch { return null; } };
-  const a = read(from, HARNESS_MANIFEST), b = read(to, HARNESS_MANIFEST);
-  if (!a || !b || Object.keys(b).sort().join() !== 'patterns,version' || a.version !== b.version || JSON.stringify(a.patterns) !== JSON.stringify(b.patterns)) return false;
-  if (p === HARNESS_MANIFEST) return true;
-  const e = read(to, p);
-  return e === undefined || JSON.stringify(read(from, p)) === JSON.stringify(e)
-    || (e?.since === b.version && typeof e?.nonBehavioral === 'string' && e.nonBehavioral.trim().length >= 10);
-}
-
-/**
- * Step 16 stage 2's route. With --reviewed-base, a path whose branch patch is the reviewed one counts as base (lib/ship-patch.ts).
- * Every ruling prints as RULED_NOTE (GST-1537), and every owner gate disposition (an approved gstack-approvals gate row at its
- * fingerprint, head in range, lib/gate-dispositions.ts) as GATE_DISPOSITION (GST-2491). Authored docs keep the stage 2.2
- * recheck. A granted fix-check no longer counts as a review (GST-3562 part 4): an edit after the review bound is behavior.
- */
-type Routed = Record<'behavior' | 'docs' | 'metadata' | 'tests' | 'base' | 'context' | 'bounded' | 'mechanical' | 'sidecar' | 'ruled' | 'excluded', string[]>;
-type ReviewedBase = { commit: string; parent: boolean };
-type RouteOpts = { docsRechecked: boolean; contextReviewed?: string; audited: Record<string, string | null> | null; bookkeeping: readonly string[]; mechanical: readonly MechanicalConstant[]; testCode: readonly string[]; excluded: readonly string[]; reviewExclude: boolean; riskPaths: readonly string[]; baseRelease?: string[] };
-
-/**
- * The --reviewed-base commit: one on the base, or a landed stack parent (GST-1399). A child reviewed against its parent
- * branch saves the parent's head; once the parent squash-merges and the child merges the base, that head is on no base
- * history, but the branch contains it and a base commit holds its change outside release metadata (heldBy), changelog
- * fragments included, since a release folds every fragment on the base.
- * Each side's patch then runs from the parent, so the parent's and the base's edits are base, and a parent the base never
- * received, or any other commit off the base, still stops. The route then also reads every path the branch ships against
- * the base, unchanged since review or not, so a parent change the base never received, or a merge that kept a line the
- * base changed since, still stops even when the landed check's metadata exclusions let the parent through.
- */
-function reviewedBaseCommit(cwd: string, baseRef: string, reviewedBase: string, metadata: string[], r: Report): ReviewedBase | null {
-  const rb = git(cwd, ['rev-parse', '--verify', '--quiet', `${reviewedBase}^{commit}`]).stdout.trim();
-  if (!rb) { r.stop(`--reviewed-base ${reviewedBase.slice(0, 40)} is not a commit in this clone: pass the merge base saved with the reviewed tree (git merge-base ${baseRef} HEAD at Step 11)`); return null; }
-  if (git(cwd, ['merge-base', '--is-ancestor', rb, baseRef]).status === 0) return { commit: rb, parent: false };
-  const cb = git(cwd, ['merge-base', baseRef, 'HEAD']).stdout.trim();
-  const at = cb && git(cwd, ['merge-base', '--is-ancestor', rb, 'HEAD']).status === 0 ? heldBy(cwd, rb, cb, [':(top)', ...metadata]) : null;
-  if (at) {
-    r.add(`REVIEWED_BASE: stack parent ${rb.slice(0, 12)} landed on ${baseRef} at ${at.slice(0, 12)}`);
-    return { commit: rb, parent: true };
-  }
-  r.stop(`--reviewed-base ${rb.slice(0, 12)} is not on ${baseRef}, nor a landed stack parent (a commit this branch contains whose change ${baseRef} already holds): pass the merge base saved with the reviewed tree (git merge-base <the review's base> HEAD at Step 11)`);
-  return null;
-}
-
-/** Where a branch commit's own patch starts: its merge base with the base, or the landed stack parent when the commit holds it and forked before it. */
-function patchBase(cwd: string, baseRef: string, commit: string, parent: string | undefined): string {
-  const fork = git(cwd, ['merge-base', baseRef, commit]).stdout.trim();
-  const holds = (a: string, d: string) => git(cwd, ['merge-base', '--is-ancestor', a, d]).status === 0;
-  return parent && fork && holds(parent, commit) && holds(fork, parent) ? parent : fork;
-}
-
-
-
-/** The owner's rulings and gate dispositions finish prints with stage 2's route (GST-1537, GST-2491). */
-function printRulings(cwd: string, r: Report, notes: readonly RuledNote[]): void {
-  const reviewRows: Record<string, any>[] = bin(cwd, 'gstack-review-read', [], 60_000).stdout.split('\n---CONFIG---')[0].split('\n')
-    .flatMap(l => { try { const v = JSON.parse(l); return (v?.skill === 'review' || v?.skill === 'review-fix-check') && isAuthoritativeForChannel(v) ? [v] : []; } catch { return []; } });
-  for (const n of notes) if (!n.finding.startsWith('edit:')) r.add(`RULED_NOTE: ${ruledNoteText(n)}`);
-  for (const d of readGateDispositions(cwd)) r.add(`GATE_DISPOSITION: ${gateDispositionText(d)}${reviewRows.some(v => dispositionedOn(cwd, v, [d]).length) ? '' : ' (no open gate finding at this fingerprint on a review row whose range holds this head; not applied)'}`);
-}
-
-/**
- * The candidates the base policy's review_exclude_paths selection at HEAD excludes from every reader (GBRA-108): the selection
- * gstack-ship-receipt write records (receiptReviewAtHead), read from origin/<base>, so a branch cannot exclude its own files, and
- * one that keeps gate paths, gate-tagged, code, config, agent-prose and secret-line files. A review.risk_paths match stays, and
- * so does everything when the routed tree is not HEAD's.
- */
-function reviewerExcluded(cwd: string, base: string, now: string, candidates: readonly string[], opts: RouteOpts): string[] {
-  if (!candidates.length || !opts.reviewExclude) return [];
-  const head = git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).stdout.trim();
-  if (!head || git(cwd, ['rev-parse', `${head}^{tree}`]).stdout.trim() !== now) return [];
-  const x = receiptReviewAtHead(cwd, base, BIN_DIR, head).exclude;
-  return x.state === 'active' ? candidates.filter(p => x.excluded.has(p) && !matchesAny(opts.riskPaths, p)) : [];
-}
-
-function route(cwd: string, base: string, reviewed: string, reviewedBase: ReviewedBase | undefined, release: string[], opts: RouteOpts, r: Report): Routed | null {
-  const now = bin(cwd, 'gstack-wtree', [], 60_000).stdout.trim();
-  if (!/^[0-9a-f]{40,64}$/.test(now)) { r.stop('gstack-wtree printed no tree; the stage 2 comparison is blocked'); return null; }
-  const changedSet = touchedPaths(cwd, reviewed, now);
-  if (!changedSet) { r.stop(`the reviewed tree ${reviewed} is unreadable: a missing snapshot blocks stage 2`); return null; }
-  const baseRef = `origin/${base.replace(/^origin\//, '')}`;
-  let sides: PatchSides | undefined;
-  let touched = new Set<string>();
-  let shipped = new Set<string>();
-  const parent = reviewedBase?.parent ? reviewedBase.commit : undefined;
-  if (reviewedBase !== undefined) {
-    const cb = git(cwd, ['merge-base', baseRef, 'HEAD']).stdout.trim();
-    let rb = reviewedBase.commit;
-    if (!parent) {
-      const reviewedCommit = git(cwd, ['log', '--first-parent', '--max-count=200', '--format=%H %T', 'HEAD']).stdout
-        .split('\n').map(l => l.trim().split(' ')).find(([, t]) => t === reviewed)?.[0];
-      const actualMb = reviewedCommit ? git(cwd, ['merge-base', baseRef, reviewedCommit]).stdout.trim() : '';
-      if (actualMb && actualMb !== rb && git(cwd, ['merge-base', '--is-ancestor', actualMb, rb]).status === 0) {
-        r.add(`REVIEWED_BASE: ${rb.slice(0, 12)} is ahead of reviewed commit ${reviewedCommit!.slice(0, 12)}'s merge base with ${baseRef}; using merge base ${actualMb.slice(0, 12)}`);
-        rb = actualMb;
-      }
-    }
-    const a = touchedPaths(cwd, rb, reviewed);
-    const b = cb ? touchedPaths(cwd, cb, now) : null;
-    if (!a || !b) { r.stop(`git could not diff the branch against ${baseRef} (fetch it first): stage 2 is blocked`); return null; }
-    sides = { reviewedBase: rb, reviewed, currentBase: cb, current: now };
-    touched = new Set([...a, ...b]);
-    shipped = b;
-  }
-  const by: Routed = { behavior: [], docs: [], metadata: [], tests: [], base: [], context: [], bounded: [], mechanical: [], sidecar: [], ruled: [], excluded: [] };
-  const isMetadata = (p: string) => parent && shipped.has(p) ? opts.baseRelease!.includes(p) || harnessRepin(cwd, sides!.currentBase, now, p) : release.includes(p) || harnessRepin(cwd, reviewed, now, p);
-  const onlyShipped = new Set(parent ? [...shipped].filter(p => !changedSet.has(p)) : []);
-  const baseSide = new Set<string>();
-  for (const p of [...changedSet, ...onlyShipped].sort()) {
-    let verdict = sides ? (!touched.has(p) || (parent && !shipped.has(p) && baseHolds(cwd, sides, p)) ? 'same' : comparePath(cwd, sides, p)) : 'changed';
-    if (verdict === 'changed' && sides && !parent && sides.reviewedBase !== sides.currentBase && absorbedByBase(cwd, sides, p)) verdict = 'same';
-    if (verdict === 'context' || verdict === 'spliced') baseSide.add(p);
-    const metadata = isMetadata(p);
-    by[verdict === 'same' || verdict === 'context' ? 'base' : metadata ? 'metadata' : sides && isTestCode(p, opts.testCode) ? 'tests' : classifyPath(p, cwd) === 'docs' && !matchesAny(opts.bookkeeping, p) ? 'docs' : verdict === 'spliced' ? 'context' : 'behavior'].push(p);
-  }
-  const shippedTests = by.tests.filter(p => onlyShipped.has(p));
-  const gated = new Set([...(gateEditedPaths(cwd, reviewed, now, by.tests.filter(p => !onlyShipped.has(p) && !baseSide.has(p))) ?? by.tests), ...(gateEditedPaths(cwd, sides?.currentBase ?? reviewed, now, shippedTests) ?? shippedTests)]);
-  by.behavior.push(...by.tests.filter(p => gated.has(p)));
-  by.tests = by.tests.filter(p => !gated.has(p));
-  const mech = mechanicalPaths(cwd, { sides, base, candidates: parent ? [] : [...by.behavior, ...by.tests, ...by.docs], declared: opts.mechanical });
-  by.mechanical = Object.keys(mech.proven).sort();
-  for (const k of ['behavior', 'tests', 'docs'] as const) by[k] = by[k].filter(p => !Object.hasOwn(mech.proven, p));
-  const bounded = boundedPaths(cwd, { sides, reviewed, now, base: baseRef, candidates: parent ? [] : by.behavior, audited: opts.audited, bookkeeping: opts.bookkeeping });
-  by.bounded = Object.keys(bounded.kinds).sort();
-  by.behavior = by.behavior.filter(p => !by.bounded.includes(p));
-  const late = (): Record<string, BoundedKind> => Object.fromEntries(by.bounded.map(p => [p, bounded.kinds[p]!]));
-  const packetBody = sides && (by.context.length || by.tests.length || by.bounded.length) ? contextPacket(cwd, sides, by.context, by.tests, late()) : null;
-  if (packetBody?.over.length) {
-    r.add(`SCOPED_REVIEW: too large for the scoped review (over ${PACKET_SECTION_CAP} lines in a section): ${short(packetBody.over)}`);
-    by.behavior.push(...packetBody.over);
-    for (const k of ['context', 'tests', 'bounded'] as const) by[k] = by[k].filter(p => !packetBody.over.includes(p));
-  }
-  const notes = repoRuledNotes(readRuledNotes(cwd), cwd);
-  printRulings(cwd, r, notes);
-  const edits = notes.filter(n => n.finding.startsWith('edit:'));
-  const { ruled, refused: refusedEdits } = ruledEdits(cwd, [...by.behavior, ...by.docs], now, edits);
-  by.behavior = by.behavior.filter(p => !ruled.has(p));
-  by.ruled = [...ruled.keys()].sort();
-  const uid = uidSidecars(cwd, { sides, candidates: parent ? [] : by.behavior, excluded: opts.excluded });
-  by.sidecar = Object.keys(uid.proven).sort();
-  by.behavior = by.behavior.filter(p => !by.sidecar.includes(p));
-  by.excluded = reviewerExcluded(cwd, base, now, parent ? [] : by.behavior, opts);
-  by.behavior = by.behavior.filter(p => !by.excluded.includes(p));
-  r.add(`ROUTE: reviewed=${reviewed.slice(0, 12)} current=${now.slice(0, 12)} behavior=${by.behavior.length} docs=${by.docs.length} metadata=${by.metadata.length} tests=${by.tests.length} base=${sides ? by.base.length : 'unknown'} context=${by.context.length}${by.bounded.length ? ` bounded=${by.bounded.length}` : ''}${by.mechanical.length ? ` mechanical=${by.mechanical.length}` : ''}${by.sidecar.length ? ` sidecar=${by.sidecar.length}` : ''}${by.excluded.length ? ` excluded=${by.excluded.length}` : ''}`);
-  for (const [p, n] of ruled) r.add(ruledEditLine(p, n));
-  for (const x of refusedEdits) r.add(`RULED_EDIT_REFUSED: ${x}`);
-  for (const n of edits) r.add(`RULED_NOTE: ${ruledNoteText(n)}${[...ruled.values()].includes(n) ? '' : ' (no RULED_EDIT at this head; not applied)'}`);
-  for (const x of bounded.refused) if (by.behavior.includes(x.path)) r.add(`ROUTE_BOUNDED_REFUSED: ${x.path} ${x.reason} (fix: ${x.fix}; crew/docs/troubleshooting.md#route-bounded-refused)`);
-  for (const p of by.mechanical) r.add(`MECHANICAL: ${p} (${mech.proven[p]})`);
-  for (const x of mech.refused) r.add(`ROUTE_MECHANICAL_REFUSED: ${x.path} ${x.reason} (crew/docs/troubleshooting.md#route-mechanical-refused)`);
-  for (const p of by.sidecar) r.add(`UID_SIDECAR: ${p} (beside ${uid.proven[p]})`);
-  for (const x of uid.refused) r.add(`ROUTE_SIDECAR_REFUSED: ${x.path} ${x.reason} (crew/docs/troubleshooting.md#route-sidecar-refused)`);
-  for (const p of by.excluded) r.add(`REVIEW_EXCLUDED: ${p} (origin/${base.replace(/^origin\//, '')}'s review_exclude_paths keeps it out of every reviewer's diff; CI still tests it)`);
-  if (by.behavior.length) { r.stop(`behavior, tests or build inputs changed since review (${short(by.behavior.sort())}): insert 5–11.5 → 12–14 → 16 before Step 17; plan that Step 9 with gstack-review-plan --post-review (stage 2.1)`); return null; }
-  const kept = by.mechanical.length || by.sidecar.length ? writeMechanicalRecord(cwd, now, mech.proven, uid.proven) : null;
-  if (kept) { r.stop(`the mechanical and sidecar paths cannot be recorded for gstack-ship-receipt write (${kept}): make that directory writable, then rerun finish (stage 2.1)`); return null; }
-  const scoped = [...by.context, ...by.tests, ...by.bounded].sort();
-  if (scoped.length && sides) {
-    const where = gitPath(cwd, `gstack/scoped-review-${now.slice(0, 12)}.md`);
-    if (!where.ok) { r.stop(`the scoped-review packet has no place to go (${where.error}); rerun finish (stage 2.1)`); return null; }
-    const packet = where.path;
-    const built = contextPacket(cwd, sides, by.context, by.tests, late());
-    if (!opts.contextReviewed) {
-      const why = [by.context.length ? `the base merge spliced lines into the reviewed hunks in ${short(by.context)}` : '', by.tests.length ? `test code changed since review in ${short(by.tests)}` : '',
-        by.bounded.length ? `bounded edits since review in ${by.bounded.map(p => `${p} (${bounded.kinds[p]})`).join(', ')}` : ''].filter(Boolean).join('; ');
-      try {
-        fs.mkdirSync(path.dirname(packet), { recursive: true });
-        fs.writeFileSync(packet, built.text);
-      } catch (e) {
-        r.stop(`${why}, but the scoped-review packet ${packet} cannot be written (${firstLine((e as Error).message)}): make its directory writable, then rerun finish (stage 2.1)`);
-        return null;
-      }
-      r.stop(`${why}: one scoped reader (not a review round) reads ${packet}, then rerun with --context-reviewed <record.json> written beside the packet, outside the worktree ({"tree":"${now}","paths":[…],"reviewer":"<model>","verdict":"clean","packet_sha256":"${built.sha256}"}); a blocking finding is a behavior change (stage 2.1)`);
-      return null;
-    }
-    const review = readScopedReview(opts.contextReviewed, { tree: now }, scoped);
-    if (!review.ok) { r.stop(`--context-reviewed: ${review.message}`); return null; }
-    if (by.bounded.length && review.review.packet_sha256 !== built.sha256) { r.stop(`--context-reviewed: the record's packet_sha256 is ${review.review.packet_sha256?.slice(0, 12) ?? 'missing'}, not ${built.sha256.slice(0, 12)}: bounded edits need a record bound to the packet the reader read (${packet}); rerun the reader on it (stage 2.1)`); return null; }
-    r.add(`SCOPED_REVIEW: clean by ${review.review.reviewer} (${short(scoped)})`);
-  }
-  if (by.docs.length && !opts.docsRechecked) { r.stop(`authored docs changed since review (${short(by.docs)}): recheck the plan items they touch (stage 2.2), then rerun with --docs-rechecked`); return null; }
-  return by;
-}
-
-/**
  * Step 16 stage 3. Test code, paths only the base or a stamp moved, a slot restamp after the audit (the CHANGELOG's heading
  * move or re-heading after the restamp writer's own merge of the base's CHANGELOG into the audited one, the version file's
  * version, each against the audited bytes; GST-906), and --docs-requested fixes the audit's own result asked for do not
  * stale the audit (GST-391).
  */
-function docsFresh(cwd: string, base: string, postFile: string, moved: readonly string[], ruled: readonly string[], requested: string[], resultFile: string | undefined, parent: string | undefined, testCode: readonly string[], r: Report): boolean {
+function docsFresh(cwd: string, base: string, postFile: string, requested: string[], resultFile: string | undefined, testCode: readonly string[], r: Report): boolean {
   const cmp = bin(cwd, 'gstack-docs-candidate', ['compare', postFile], 120_000);
   let stale: string[] | null = null;
   try { stale = JSON.parse(cmp.stdout).content_changed; } catch { stale = null; }
@@ -451,7 +249,8 @@ function docsFresh(cwd: string, base: string, postFile: string, moved: readonly 
   }
   const baseRef = `origin/${base.replace(/^origin\//, '')}`;
   const nul = (out: string) => out.split('\0').filter(Boolean);
-  const auditBase = patchBase(cwd, baseRef, record.head, parent);
+  const auditBase = git(cwd, ['merge-base', baseRef, record.head]).stdout.trim();
+  const moved = stampedFiles(shipPolicy(cwd, base), cwd, record.head, base);
   const nowBase = git(cwd, ['merge-base', baseRef, 'HEAD']).stdout.trim();
   const nowTree = bin(cwd, 'gstack-wtree', [], 60_000).stdout.trim();
   const atAudit = auditBase ? touchedPaths(cwd, auditBase, record.head) : new Set<string>();
@@ -477,10 +276,10 @@ function docsFresh(cwd: string, base: string, postFile: string, moved: readonly 
     return kept !== null && merged !== null && normalizeChangelog(kept) === normalizeChangelog(audited.stdout) && normalizeChangelog(merged) === normalizeChangelog(now);
   });
   const carried = { tests: stale.filter(p => isTestCode(p, testCode)), base: stale.filter(p => !isTestCode(p, testCode) && (moved.includes(p) || restamped.includes(p) || (!!auditBase && !!nowBase && !branchAtAudit.has(p) && !branchNow.has(p))
-    || (!!auditBase && !!nowBase && /^[0-9a-f]{40,64}$/.test(nowTree) && ![...record.staged, ...record.unstaged, ...record.untracked].includes(p) && comparePath(cwd, { reviewedBase: auditBase, reviewed: record.head, currentBase: nowBase, current: nowTree }, p) === 'same'))), requested: [] as string[], accepted: [] as string[], fix_checked: [] as string[], ruled: stale.filter(p => ruled.includes(p)) };
+    || (!!auditBase && !!nowBase && /^[0-9a-f]{40,64}$/.test(nowTree) && ![...record.staged, ...record.unstaged, ...record.untracked].includes(p) && samePatch(cwd, { auditBase, audited: record.head, nowBase, now: nowTree }, p)))), requested: [] as string[] };
   let audit: any = null;
   try { audit = resultFile ? JSON.parse(fs.readFileSync(resultFile, 'utf8')) : null; } catch { audit = null; }
-  for (const p of requested.filter(q => stale!.includes(q) && !carried.tests.includes(q) && !carried.base.includes(q) && !carried.ruled.includes(q))) {
+  for (const p of requested.filter(q => stale!.includes(q) && !carried.tests.includes(q) && !carried.base.includes(q))) {
     const asked = [...(Array.isArray(audit?.blockers) ? audit.blockers : []), ...(Array.isArray(audit?.decisions) ? audit.decisions : [])].filter((s: unknown) => typeof s === 'string');
     const token = new RegExp(`(^|[\\s\`'"(\\[])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?::\\d+(?::\\d+)?)?(?=$|[\\s\`'")\\]]|[,.:;](?:$|\\s))`);
     const stat = git(cwd, ['diff', '--numstat', '--no-renames', record.head, '--', `:(literal)${p}`]).stdout.trim().split(/\s+/);
@@ -494,37 +293,25 @@ function docsFresh(cwd: string, base: string, postFile: string, moved: readonly 
     if (why) { r.stop(`--docs-requested ${p} ${why}: use stage 3 recovery`); return false; }
     carried.requested.push(p);
   }
-  if ((carried.requested.length || carried.ruled.length) && bin(cwd, 'gstack-ship-receipt', ['docs-caps', '--base', base], 60_000).status !== 0) { r.stop('a --docs-requested fix or a ruled doc edit breaks a doc cap (gstack-ship-receipt docs-caps): trim the file, then rerun finish'); return false; }
-  const left = stale.filter(p => !carried.tests.includes(p) && !carried.base.includes(p) && !carried.requested.includes(p) && !carried.ruled.includes(p));
-  const note = left.length || stale.length === 0 ? '' : ` (carried: tests=${carried.tests.length} base=${carried.base.length} requested=${carried.requested.length}${carried.ruled.length ? ` ruled=${carried.ruled.length}` : ''})`;
+  if (carried.requested.length && bin(cwd, 'gstack-ship-receipt', ['docs-caps', '--base', base], 60_000).status !== 0) { r.stop('a --docs-requested fix breaks a doc cap (gstack-ship-receipt docs-caps): trim the file, then rerun finish'); return false; }
+  const left = stale.filter(p => !carried.tests.includes(p) && !carried.base.includes(p) && !carried.requested.includes(p));
+  const note = left.length || stale.length === 0 ? '' : ` (carried: tests=${carried.tests.length} base=${carried.base.length} requested=${carried.requested.length})`;
   const exception = record.exception ? ` (blocked; documentation exception accepted by ${record.exception.accepted_by} ${record.exception.date} via ${record.exception.via})` : '';
   r.add(`DOCS: ${left.length ? `stale (${short(left)})` : `fresh against the Step 14.5 post-audit snapshot${note}${exception}`}`);
   if (left.length) { r.stop('documentation inputs changed since the accepted audit: use stage 3 recovery (the remaining re-audit, a fix the audit\'s result asked for via --docs-requested <path> --docs-result <audit-id>-result.json, or a named risk); never refresh hashes'); return false; }
   return true;
 }
 
-/**
- * Steps 15-16; once they pass, the /ship run's record is removed, so a full preflight may merge the base again (GST-1204). Only the
- * record of a run the open PR's body names (a stub, stop, grant or receipt entry) is removed, or any run's when no PR is open: a late
- * finish never removes another run's record (GST-3260); gh failing keeps it.
- */
+/** Steps 15-16; once they pass, the /ship run's record in this worktree is removed, so a full preflight may merge the base again (GST-1204). */
 export async function finish(argv: readonly string[], cwd: string): Promise<Report> {
   const { flag } = flagReader(argv);
-  const issue = releaseReviewProblem(cwd, argv, true);
-  if (issue) return new Report().stop(issue);
   const plan = finishPlan(cwd, flag('--base')!, flag('--plan'));
   if (plan.failure) return new Report().add(plan.line!).stop(`${plan.failure.message} (${plan.failure.code}); fix: ${plan.failure.fix}`);
   const r = await finishStages(argv, cwd);
   if (plan.line) r.lines.unshift(plan.line);
   if (r.exit !== 0) return r;
   recordFinishPlan(cwd, flag('--plan') ? plan.record : undefined);
-  saveFinishReviewContext(cwd, argv);
-  if (readRunRecord(cwd).kind === 'none') return r;
-  const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
-  const explicitHost = parseGitHost(readHostFlag(argv).value);
-  const listed = openReviewBody(cwd, branch, explicitHost);
-  const ended = !listed.ok ? { line: `RUN_RECORD: kept (${listed.error}; finish removes a run record only when the PR/MR body names its run)` }
-    : finishRun(cwd, listed.body ? [...receiptRuns(listed.body), extractReceipt(listed.body).receipt].flatMap(e => typeof e?.run === 'string' ? [runId(e.run)] : []) : null);
+  const ended = finishRun(cwd);
   if (ended.line) r.add(ended.line);
   return r;
 }
@@ -534,8 +321,8 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
   const base = flag('--base')!;
   const r = new Report();
   const list = lanes(argv) as { label: string; command: string }[];
-  if (has('--review-loop-exception') || argv.some(a => a.startsWith('--review-loop-exception='))) return r.stop('--review-loop-exception was removed with fix-check grants (GST-3562 part 4): an edit after the review bound is behavior, so route it to the lane\'s Captain to rule as a note or park (docs/ship-policy.md#ruled-edits)');
   const policy = shipPolicy(cwd, base);
+  const before = [git(cwd, ['rev-parse', 'HEAD']).stdout.trim(), git(cwd, ['merge-base', `origin/${base.replace(/^origin\//, '')}`, 'HEAD']).stdout.trim()].filter(Boolean);
   if (!commitRelease(cwd, releasePaths(policy, cwd, 'HEAD', base), flag('--trailer'), r)) return r;
   for (const cmd of all('--build')) {
     const b = sh(cwd, cmd);
@@ -543,21 +330,9 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
     if (b.status !== 0) return r.stop(`Build failed or prerequisite missing: ${firstLine(b.stderr || b.stdout)}; repair it, then repeat stage 1`);
   }
   if (!all('--build').length) r.add('BUILD: none passed (record the inspected sources, or pass --build per declared command)');
-  const release = releasePaths(policy, cwd, flag('--reviewed-tree')!, base);
-  let audited: Record<string, string | null> | null = null;
-  try { const h = JSON.parse(fs.readFileSync(flag('--docs-post')!, 'utf8')).hashes; audited = h && typeof h === 'object' && !Array.isArray(h) ? h : null; } catch { audited = null; }
-  const globs = (key: string): string[] => Array.isArray(policy?.[key]) ? policy![key].filter((g: unknown): g is string => typeof g === 'string') : [];
-  const bookkeeping = globs('bookkeeping');
-  const forbidden = forbidSpecs({ forbid_paths: Array.isArray(policy?.readers?.forbid_paths) ? policy!.readers.forbid_paths.filter((g: unknown): g is string => typeof g === 'string') : [] }).map(s => s.slice(':(top,exclude,glob)'.length));
-  const mechanical: MechanicalConstant[] = Array.isArray(policy?.mechanical_retake) ? policy!.mechanical_retake : [];
-  const reviewedBaseArg = flag('--reviewed-base');
-  const fragments = typeof policy?.changelog_fragments?.dir === 'string' ? [`:(top,exclude,glob)${policy.changelog_fragments.dir.replace(/\/+$/, '')}/*.md`] : [];
-  const reviewedBase = reviewedBaseArg === undefined ? undefined : reviewedBaseCommit(cwd, `origin/${base.replace(/^origin\//, '')}`, reviewedBaseArg, [...releasePaths(policy, cwd, flag('--reviewed-tree')!, base, true).map(p => `:(top,exclude,literal)${p}`), ...fragments], r);
-  if (reviewedBase === null) return r;
-  const baseRelease = reviewedBase?.parent ? releasePaths(policy, cwd, git(cwd, ['merge-base', `origin/${base.replace(/^origin\//, '')}`, 'HEAD']).stdout.trim(), base, true) : undefined;
-  const routed = route(cwd, base, flag('--reviewed-tree')!, reviewedBase, release, { docsRechecked: has('--docs-rechecked'), contextReviewed: flag('--context-reviewed'), audited, bookkeeping, mechanical, testCode: globs('test_code'), excluded: [...globs('review_exclude_paths'), ...forbidden], reviewExclude: globs('review_exclude_paths').length > 0, riskPaths: Array.isArray(policy?.review?.risk_paths) ? policy!.review.risk_paths.filter((g: unknown): g is string => typeof g === 'string') : [], baseRelease }, r);
-  if (!routed) return r;
-  if (!docsFresh(cwd, base, flag('--docs-post')!, [...routed.base, ...routed.context, ...routed.mechanical, ...routed.excluded, ...stampedFiles(policy, cwd, flag('--reviewed-tree')!, base)], routed.ruled, all('--docs-requested'), flag('--docs-result'), reviewedBase?.parent ? reviewedBase.commit : undefined, globs('test_code'), r)) return r;
+  const release = [...new Set(before.flatMap(ref => releasePaths(policy, cwd, ref, base)))];
+  const testCode = Array.isArray(policy?.test_code) ? policy.test_code.filter((g: unknown): g is string => typeof g === 'string') : [];
+  if (!docsFresh(cwd, base, flag('--docs-post')!, all('--docs-requested'), flag('--docs-result'), testCode, r)) return r;
   if (!list.length && !has('--no-lanes-approved')) return r.stop('no test lanes: require Step 5\'s explicit untested-scope approval (rerun with --no-lanes-approved) or run Steps 5-15');
   const allow = evidenceExempt(release).join(',');
   const check = (l: { label: string; command: string }) => bin(cwd, 'gstack-evidence', ['check', '--label', l.label, '--expect-cmd', l.command, '--max-age', '24', '--allow-paths', allow], 60_000).stdout;
@@ -684,7 +459,7 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
  * final, so a stale golden, a size ratchet or a type error fails here instead of a CI round. A pass recorded at HEAD's
  * exact tree by this step or by finish's preflight (both under .git, which no commit can carry) is reused, never rerun.
  */
-async function prepushGuards(cwd: string, branch: string, base: string | undefined, stepTimeout: string | undefined): Promise<{ line: string; stop?: string; code?: PushFailure }> {
+async function prepushGuards(cwd: string, branch: string, base: string | undefined, stepTimeout: string | undefined): Promise<{ line: string; stop?: string; code?: PushFailure; noBase?: true }> {
   const [guards, preflight] = ['pregate-guards.json', 'pregate-finish-preflight.json'].map(n => gitPath(cwd, `gstack/${n}`));
   if (!guards!.ok || !preflight!.ok) return { line: 'GUARDS: not run (no git directory path for their record)', stop: `${[guards, preflight].map(g => (g!.ok ? '' : g!.error)).find(Boolean)}: rerun push` };
   const tree = git(cwd, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
@@ -704,7 +479,7 @@ async function prepushGuards(cwd: string, branch: string, base: string | undefin
   try { res = JSON.parse(pg.stdout.trim().split('\n').pop() ?? ''); } catch { /* unreadable: stops below */ }
   const heads = res.status === 'refused' && res.code === 'POLICY_SOURCE_UNAVAILABLE' ? git(cwd, ['ls-remote', '--heads', 'origin'], 120_000) : null;
   if (heads && heads.status !== 0) return { line: 'GUARDS: not run (origin unreachable)', stop: `cannot verify the remote branch (${firstLine(heads.stderr)}): restore access before pushing`, code: 'PUSH_GIT_FAILED' };
-  if (heads && heads.stdout.split('\n').every(l => !l.trim() || l.trim().endsWith(`\trefs/heads/${branch}`))) return { line: `GUARDS: not run (origin has no branch but ${branch}, so no base to read guards from)` };
+  if (heads && heads.stdout.split('\n').every(l => !l.trim() || l.trim().endsWith(`\trefs/heads/${branch}`))) return { line: `GUARDS: not run (origin has no branch but ${branch}, so no base to read guards from)`, noBase: true };
   if (res.status === 'refused') return { line: `GUARDS: refused ${res.code}`, stop: `the pre-push guards could not run (${res.detail}; fix: ${res.fix}): repair it, then rerun push` };
   const bad = (res.checks ?? []).filter(c => c.status !== 'pass' && c.status !== 'warn').map(c => `${c.id}: ${c.fix ?? c.detail ?? c.status}`).join('; ');
   if (res.tree && res.tree !== tree) return { line: `GUARDS: not certified (they checked the working tree ${res.tree.slice(0, 12)}, not HEAD's tree ${tree.slice(0, 12)})`, stop: `the working tree differs from HEAD (uncommitted or untracked files): commit or stash them, then rerun push${bad ? `; the guards also reported ${bad}` : ''}` };
@@ -749,15 +524,13 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const { flag, has } = flagReader(argv);
   const refuse = (what: string, code: PushFailure = 'PUSH_REFUSED') => { r.stop(what); return pushFailedLine(code); };
   if (isLabSession(process.env)) return refuse('LAB_PR_MUTATION_REFUSED: refusing git push from an experimental lab session; roll back to stable gstack before pushing to origin');
-  if (process.env.GSTACK_SESSION_KIND === 'unattended') return refuse('UNATTENDED_SHIP: no push, no new PR; hand off via Step 18-H (.gstack/tmp/ship-receipt.md) so the parent pushes at the verified head');
+  if (process.env.GSTACK_SESSION_KIND === 'unattended') return refuse('UNATTENDED_SHIP: no push, no new PR; hand off via Step 18-H so the parent pushes at the verified head');
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   if (!branch) return refuse('detached HEAD: push needs the feature branch');
   const secrets = branchSecrets(branch);
   if (secrets.credentials.length) return refuse(`the branch name holds a secret (${secrets.credentials.join(', ')}), and a pushed name is public: rename it with git branch -m <new name>, then rerun push --branch <new name>; if this name is already on origin, delete it there and replace the credential`);
   if (secrets.other.length) r.add(`BRANCH: warning the name may hold private data (${secrets.other.join(', ')}), and a pushed name is public`);
   if (branch !== flag('--branch')) return refuse(`HEAD is on ${branch}, not the branch Step 1 saved (${flag('--branch')}): check out the saved branch, then rerun push`);
-  const issue = !has('--early') && releaseReviewProblem(cwd, argv);
-  if (issue) return refuse(issue);
   const guard = bin(cwd, 'gstack-config', ['get', 'redact_prepush_hook'], 30_000).stdout.trim() || 'false';
   const prompted = fs.existsSync(path.join(resolveStateRoot(process.env), '.redact-prepush-prompted'));
   r.add(`REDACT_PREPUSH: ${guard} prompted=${prompted ? 'yes' : 'no'}`);
@@ -776,22 +549,16 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   r.add(`SEALED: ${sealed.status === 0 ? 'clear' : sealed.status === 1 ? 'refused' : `not checked (exit ${sealed.status})`}`);
   if (sealed.status === 1) return refuse(`sealed output would be published: ${firstLine(sealed.stderr)}; remove it from the commits, then repeat Step 16`);
   if (sealed.status !== 0) return refuse(`the sealed-output guard did not run (exit ${sealed.status}: ${firstLine(sealed.stderr || sealed.stdout)}); repair it, then rerun push`);
-  if (has('--early')) {
-    const where = gitPath(cwd, 'gstack/pregate-early-push.json');
-    if (!where.ok) return refuse(`the early-push secrets scan has no place for its record (${where.error}); rerun push --early`);
-    const out = where.path;
-    const scan = bin(cwd, 'gstack-pregate', ['--stage', 'preflight', '--only', 'secrets', '--out', out, ...(flag('--base') ? ['--base', flag('--base')!] : [])], 600_000);
-    const verdict = /^PREGATE: (.+?) tree=/m.exec(scan.stdout + scan.stderr)?.[1] ?? `unreadable (exit ${scan.status})`;
-    r.add(`SECRETS: ${verdict} (early push)`);
-    if (scan.status !== 0 || !/^(pass|warn)/.test(verdict)) return refuse(`the secrets scan did not pass before the early push (${firstLine(scan.stderr) || verdict}): remove the finding from the commits, then rerun push --early`);
-  }
   const guards = await prepushGuards(cwd, branch, flag('--base'), flag('--step-timeout'));
   r.add(guards.line);
   if (guards.stop) return refuse(guards.stop, guards.code);
   const local = git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim();
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(local)) return refuse('git could not name the commit at HEAD: repair the repository, then rerun push');
+  const early = has('--early') ? ' (early push)' : '';
+  const keys = guards.noBase ? firstPushSecrets(cwd, local, branch) : pushSecrets(cwd, local, flag('--base'));
+  r.add(keys.line + early);
+  if (keys.stop) return refuse(keys.stop);
   const urls = pushUrls(cwd, 'origin');
-  if (!urls.length) return refuse('cannot verify the remote branch (origin has no address): restore access before pushing', 'PUSH_GIT_FAILED');
   // A dry run asks every push URL, with the remote's own settings, where the branch is: = at HEAD, * new. Exit 1 is a rejected update, which the push below reports.
   const ask = () => {
     const x = git(cwd, ['push', '--dry-run', '--no-verify', '--no-follow-tags', '--porcelain', 'origin', `${local}:refs/heads/${branch}`], 120_000);
@@ -809,8 +576,8 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if ('error' in messages) return refuse(`the commit messages could not be scanned for secrets (${messages.error}): repair it, then rerun push`);
   if (messages.secrets.length) return refuse(`a commit message holds a secret, and a pushed message is public: ${describeMessages(messages.secrets)}; ${messages.fix}, then rerun push`);
   if (messages.other.length) r.add(`COMMITS: warning a message may hold private data, and a pushed message is public: ${describeMessages(messages.other)}`);
-  // git push runs the repository's own pre-push hook, so the push shares the step budget; at the limit both are stopped.
-  const step = stepBudget(cwd, resolveBaseBranch(cwd, flag('--base')), flag('--step-timeout'));
+  // git push runs the repository's own pre-push hook; at the limit both are stopped.
+  const step = pushBudget(cwd, resolveBaseBranch(cwd, flag('--base')), flag('--step-timeout'));
   const p = await gitAsync(cwd, ['push', 'origin', `${local}:refs/heads/${branch}`], step.seconds * 1000);
   // The remote can take the update before the limit stops git, so the remote says whether it landed.
   const now = p.timedOut ? ask() : null;
@@ -845,7 +612,7 @@ export async function release(argv: readonly string[], cwd: string): Promise<{ t
   if (hostFlag.present && !parseGitHost(hostFlag.value)) return usage('--host must be github or gitlab');
   if (has('--step-timeout') && cmd === 'version') return usage('--step-timeout applies to finish, accept and push');
   if (has('--step-timeout') && !stepTimeoutValid(flag('--step-timeout'))) return usage(STEP_TIMEOUT_USAGE);
-  if (cmd === 'finish' && (!flag('--reviewed-tree') || !flag('--docs-post'))) return usage('finish needs --reviewed-tree <the tree saved before Step 12> and --docs-post <Step 14.5\'s post-audit snapshot>');
+  if (cmd === 'finish' && !flag('--docs-post')) return usage('finish needs --docs-post <Step 14.5\'s post-audit snapshot>');
   const r = cmd === 'version' ? version(rest, cwd) : cmd === 'finish' ? await finish(rest, cwd) : cmd === 'push' ? await push(rest, cwd) : cmd === 'accept' ? await accept(rest, cwd) : null;
   if (!r) return usage(`unknown command ${cmd}; run gstack-ship-release --help`);
   return { text: r.render(), exit: r.exit };

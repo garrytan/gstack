@@ -15,7 +15,7 @@ import { bunIsolationArgs } from '../../lib/bun-isolation';
 import { PR303, PR303_RERUN_PASSED, ciRest, ciShimCases, type CiAtCommit } from '../../test/helpers/ci-attempts-fixture';
 import { gitFixtureTemplate, rebindGitDir } from '../../test/helpers/git-fixture-template';
 import {
-  BACKSTOP_CHECK, CUT_WORKFLOW, FLOOR_HOURS, NEVER_GATING_WORKFLOWS, NOTES_CAP, NOTES_REF, REQUIRED_CHECK, RETIRED_NEVER_GATING_WORKFLOWS, SCHEDULED_GRACE_HOURS, changelogEntries, compareVersions, cutRelease, describePlan, floorStatus,
+  BACKSTOP_CHECK, CUT_WORKFLOW, FLOOR_HOURS, NEVER_GATING_WORKFLOWS, NOTES_CAP, NOTES_REF, REQUIRED_CHECK, RETIRED_NEVER_GATING_WORKFLOWS, SCHEDULED_GRACE_HOURS, STABLE_CHECK, changelogEntries, compareVersions, cutRelease, describePlan, floorStatus,
   gateVerdict, gitIn, planDaily, planRelease, readTrainNotes, releaseName, releaseNotes, sanitizeReason, stableMovedAt, unstampedFragments, verifyRegression, verifySecurity, type Gh, type Git, type TrainEvidence,
 } from '../scripts/release-cut';
 import { changeLine, changeSources, changesIn, type NotesSources } from '../scripts/release-notes';
@@ -1370,6 +1370,36 @@ describe('release-cut: the 72-hour floor', () => {
     expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(fix);
   }, 30_000);
 
+  // Value: protects=installs keep getting releases: what a real cut, a rollback and the fix after it leave on origin passes the check every install runs before it moves to stable
+  // (gstack_release_tagged, docs/releases.md#release-tag); fails_when=the cut's tag name, tag kind or push stops matching that check, which would strand every stable install;
+  // why_new=the check and the cut live in different files; seam=gh is faked, git and the installs' own shell function are real; no_claim=GitHub's ref listing
+  test('what a cut, a rollback and the next cut leave on origin is a release to every install; a commit pushed over it is not', () => {
+    const f = fixture();
+    const at = cutFirst(f);
+    const isRelease = () => {
+      const refs = git(f.seed, 'ls-remote', '--tags', 'origin', 'refs/tags/v[0-9]*');
+      return spawnSync('bash', ['-c', '. "$1" && gstack_release_tagged "$2" "$3"', '_', path.join(path.resolve(import.meta.dir, '..', '..'), 'bin', 'gstack-update-channel.sh'), git(f.origin, 'rev-parse', 'refs/heads/stable'), refs], { timeout: 10_000 }).status === 0;
+    };
+    const cutNext = (hours: number) => {
+      f.refresh();
+      const p = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: () => at + hours * H });
+      if (!p.ok) throw new Error(p.message);
+      expect(cutRelease(p.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base }).ok).toBe(true);
+    };
+    expect(isRelease()).toBe(true);
+    f.release('1.0.4', 'Breaks the updater.');
+    cutNext(100);
+    expect(isRelease()).toBe(true);
+    git(f.seed, 'push', '-q', '--force', 'origin', f.shas['1.0.3'] + ':refs/heads/stable');
+    expect(isRelease()).toBe(true);
+    f.release('1.0.5', 'Fixes the updater.');
+    git(f.seed, 'push', '-q', 'origin', f.shas['1.0.5'] + ':refs/heads/stable');
+    expect(isRelease()).toBe(false);
+    git(f.seed, 'push', '-q', '--force', 'origin', f.shas['1.0.3'] + ':refs/heads/stable');
+    cutNext(110);
+    expect([git(f.origin, 'rev-parse', 'refs/heads/stable'), isRelease()]).toEqual([f.shas['1.0.5']!, true]);
+  }, 30_000);
+
   // Value: protects=a run already under way when the release it planned is withdrawn; fails_when=its push goes through because another run made the identical tag, so git skips the tag's lease, or its
   // retry publishes a release stable has left; why_new=both reproduced in review; seam=gh is faked, the clock is fixed so both tags match; no_claim=a rollback in the instant between the last read and the publish
   test('a release withdrawn while another run of it is under way is neither pushed nor published by that run', () => {
@@ -1736,11 +1766,275 @@ describe.skipIf(process.platform === 'win32')('release-cut: refusals at the work
     git(f.seed, 'push', '-q', 'origin', f.shas['1.0.4'] + ':refs/heads/stable');
     f.release('1.0.5', 'Even later.');
     f.refresh();
+    const counted = run({ GITHUB_EVENT_NAME: 'schedule' });
+    expect(counted.status, counted.stdout + counted.stderr).toBe(0);
+    expect(counted.stdout.split('\n')[0]).toStartWith('REFUSED_FLOOR: stable ' + f.shas['1.0.4']!.slice(0, 12) + ' has no release tag; the last release behind it, v1.0.3, went out at ');
+    fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\ncase "$*" in\n' + ciShimCases(GREEN) + '  *) echo "release not found" >&2; exit 1 ;;\nesac\n', { mode: 0o755 });
     const unknown = run({ GITHUB_EVENT_NAME: 'schedule' });
     expect(unknown.status).toBe(1);
     expect(unknown.stdout.split('\n')[0]).toStartWith('FLOOR_UNKNOWN: no annotated v1.0.4 tag points at stable ' + f.shas['1.0.4']!.slice(0, 12));
     expect(stable()).toBe(f.shas['1.0.4']);
   });
+});
+
+/** 1.0.3 released, then stable pushed on to an unreleased fix of main (#77, an unstamped security fragment) that no cut tagged; stamp() lands the release PR that folds it. */
+function strayStable() {
+  const f = fixture();
+  const at = cutFirst(f);
+  const fragment = path.join(f.seed, 'changelog.d', 'fix.md');
+  fs.mkdirSync(path.dirname(fragment));
+  fs.writeFileSync(fragment, '---\nimportant: security\n---\n### Fixed\n- The fix.\n');
+  git(f.seed, 'add', '-A');
+  git(f.seed, 'commit', '-q', '-m', 'The fix (#77)');
+  const stray = git(f.seed, 'rev-parse', 'HEAD');
+  git(f.seed, 'push', '-q', 'origin', 'HEAD:refs/heads/main', 'HEAD:refs/heads/stable');
+  f.refresh();
+  f.state.api = { 'repos/o/r/issues/77': { labels: [{ name: 'security' }] }, 'repos/o/r/issues/78': { labels: [{ name: 'security' }] } };
+  const stamp = () => {
+    fs.rmSync(fragment);
+    const changelog = path.join(f.seed, 'CHANGELOG.md');
+    fs.writeFileSync(changelog, fs.readFileSync(changelog, 'utf8').replace('# Changelog\n', '# Changelog\n\n## [1.0.4] - 2026-10-24\n\n### Fixed\n- The fix.\n'));
+    fs.writeFileSync(path.join(f.seed, 'VERSION'), '1.0.4\n');
+    git(f.seed, 'add', '-A');
+    git(f.seed, 'commit', '-q', '-m', 'v1.0.4 release (#80)');
+    git(f.seed, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+    f.refresh();
+    return git(f.seed, 'rev-parse', 'HEAD');
+  };
+  const plan = (hours: number, o: Partial<Parameters<typeof planRelease>[0]> = {}) => planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: () => at + hours * H, ...o });
+  const daily = (hours: number) => planDaily({ repo: f.repo, git: f.git, gh: f.gh, now: () => at + hours * H, scheduled: true });
+  return { ...f, at, stray, stamp, plan, daily };
+}
+
+describe('release-cut: a stable no cut tagged', () => {
+  // Value: protects=whatever reached stable without a release still counts as unreleased: the floor, the security span, the daily trigger, the notes and their links start at the
+  // last published release; fails_when=any of them starts at the untagged stable, so its change is refused as an exception, missing from the notes or never triggers a cut;
+  // why_new=stable had always been a tagged release; seam=gh is faked; no_claim=how stable got there
+  test('the plan counts from the last published release behind it', () => {
+    const f = strayStable();
+    expect(stableMovedAt(f.git, f.gh, f.repo, f.stray)).toEqual({ at: f.at, tag: 'v1.0.3', published: true, behind: f.shas['1.0.3'] });
+
+    const wait = f.daily(19);
+    expect(wait.decision).toMatchObject({ action: 'wait', trigger: null });
+    expect(wait.decision!.lines[0]).toBe('DAILY: wait: important: security in #77 (changelog.d/fix.md); stable has no release tag and its last release, v1.0.3, went out 19.0 h ago, under the 21 h important floor');
+    expect(f.daily(22).decision).toMatchObject({ action: 'blocked', trigger: 'important', lines: [expect.stringContaining('NO_RELEASE_PR: important change waiting, no release PR')] });
+
+    const ref = f.stamp();
+    const held = f.plan(24);
+    expect(held).toMatchObject({ ok: false, code: 'REFUSED_FLOOR', message: expect.stringContaining('stable ' + f.stray.slice(0, 12) + ' has no release tag; the last release behind it, v1.0.3, went out at ' + isoZ(f.at) + ', 24.0 h ago') });
+    expect(f.plan(72)).toMatchObject({ ok: true, plan: { sha: ref, floor: { verdict: 'clear' } } });
+    expect(f.daily(20).decision).toMatchObject({ action: 'wait' });
+    expect(f.daily(22)).toMatchObject({ planned: { ok: true, plan: { sha: ref } }, decision: { action: 'cut', trigger: 'important' } });
+
+    const security = f.plan(1, { ref, security: '#77: Includes a security fix.' });
+    if (!security.ok) throw new Error(security.message);
+    expect(security.plan).toMatchObject({
+      prevStable: f.stray, prevVersion: '1.0.3', prevTag: 'v1.0.3', behind: { tag: 'v1.0.3', sha: f.shas['1.0.3'] }, floor: { verdict: 'security' },
+      exception: { kind: 'security', evidence: '#77 carries the security label and commit ' + f.stray.slice(0, 12) + ' references it' },
+    });
+    expect(security.plan.notes).toContain('- The fix. ([#77](https://github.com/o/r/pull/77))');
+    expect(security.plan.notes).toContain('compare/v1.0.3...v1.0.4');
+    expect(describePlan(security.plan, true)).toContain('STABLE: ' + f.stray.slice(0, 12) + ' (no release tag; last release v1.0.3) -> ' + ref.slice(0, 12));
+    expect(f.plan(1, { ref, security: '#78' })).toMatchObject({ ok: false, code: 'REFUSED_SECURITY', message: expect.stringContaining('#78: no commit in the span references it') });
+
+    expect(cutRelease(security.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base }).ok).toBe(true);
+    f.refresh();
+    expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(ref);
+    expect(stableMovedAt(f.git, f.gh, f.repo, ref)).not.toHaveProperty('behind');
+    expect(f.daily(30).decision).toMatchObject({ action: 'noop' });
+  }, 30_000);
+
+  // Value: protects=the floor and the daily triggers when stable already sits, untagged, on the very commit a cut would release; fails_when=it reads as a half-done cut, which skips both;
+  // why_new=a half-done cut was the only way stable could be on the candidate; seam=gh is faked; no_claim=none beyond protects
+  test('on the candidate itself it is not a half-done cut: the floor and the daily triggers still hold, then only the tag is pushed', () => {
+    const f = strayStable();
+    const ref = f.stamp();
+    git(f.seed, 'push', '-q', 'origin', ref + ':refs/heads/stable');
+    f.refresh();
+    expect(f.plan(1)).toMatchObject({ ok: false, code: 'REFUSED_FLOOR' });
+    expect(f.plan(1, { ref })).toMatchObject({ ok: false, code: 'REFUSED_FLOOR' });
+    expect(f.daily(20).decision).toMatchObject({ action: 'wait' });
+    expect(f.daily(22).decision).toMatchObject({ action: 'cut', trigger: 'important' });
+    const plan = f.plan(72);
+    if (!plan.ok) throw new Error(plan.message);
+    expect(describePlan(plan.plan, true)).toContain('STABLE: already at ' + ref.slice(0, 12) + ' (no release tag; last release v1.0.3)');
+    expect(plan.plan.notes).toContain('compare/v1.0.3...v1.0.4');
+    expect(cutRelease(plan.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base }).ok).toBe(true);
+    expect(git(f.origin, 'rev-parse', 'v1.0.4^{commit}')).toBe(ref);
+  }, 30_000);
+
+  // Value: protects=an unstamped commit on an untagged stable never being released as it is; fails_when=stable is exempt from the fragment check whether or not a cut tagged it;
+  // why_new=stable was always a release; seam=gh is faked; no_claim=none beyond protects
+  test('its unstamped fragments keep it from being released', () => {
+    const f = strayStable();
+    fs.writeFileSync(path.join(f.seed, 'VERSION'), '1.0.4\n');
+    git(f.seed, 'commit', '-q', '-am', 'Bump only (#81)');
+    git(f.seed, 'push', '-q', 'origin', 'HEAD:refs/heads/main', 'HEAD:refs/heads/stable');
+    f.refresh();
+    expect(f.plan(100)).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('carries unstamped changelog.d fragment(s): changelog.d/fix.md') });
+  }, 30_000);
+
+  // Value: protects=only a published release dates an untagged stable, and one that cannot be read leaves the floor unknown; fails_when=a draft or a release that never went out
+  // starts the count, or a GitHub error falls through to an older release with an older date, or makes the untagged stable count as released; why_new=no search behind stable existed; seam=gh is faked; no_claim=none beyond protects
+  test('drafts and unpublished releases behind it are passed over; an unreadable one is FLOOR_UNKNOWN', () => {
+    const f = strayStable();
+    git(f.seed, 'tag', '-a', 'v1.0.2', f.shas['1.0.2']!, '-m', 'gstack v1.0.2');
+    git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.2');
+    f.refresh();
+    f.state.released.add('v1.0.2');
+    const answer = (r: ReturnType<Gh>): Gh => args => (args[0] === 'release' && args[1] === 'view' && args[2] === 'v1.0.3' ? r : f.gh(args));
+    for (const gh of [answer({ status: 1, stdout: '', stderr: 'release not found' }), answer({ status: 0, stdout: '{"publishedAt":null}', stderr: '' })]) {
+      expect(stableMovedAt(f.git, gh, f.repo, f.stray)).toMatchObject({ tag: 'v1.0.2', behind: f.shas['1.0.2'] });
+    }
+    const down = answer({ status: 1, stdout: '', stderr: 'HTTP 503' });
+    const ref = f.stamp();
+    let reads = 0;
+    const blip: Gh = args => (args[0] === 'release' && args[1] === 'view' && args[2] === 'v1.0.3' && reads++ === 0 ? { status: 1, stdout: '', stderr: 'HTTP 503' } : f.gh(args));
+    expect(f.plan(100, { gh: blip })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
+    const urgent = f.plan(1, { gh: down, ref, security: '#77' });
+    expect(urgent).toMatchObject({ ok: true, plan: { prevTag: 'v1.0.3', behind: { tag: 'v1.0.3', sha: f.shas['1.0.3'] }, floor: { verdict: 'security' }, notes: expect.stringContaining('compare/v1.0.3...v1.0.4') } });
+    expect(f.plan(100, { gh: down })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN', message: expect.stringContaining('cannot read the release for v1.0.3 (HTTP 503)') });
+    git(f.seed, 'push', '-q', 'origin', ref + ':refs/heads/stable');
+    f.refresh();
+    expect(f.plan(100, { gh: down })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
+  }, 30_000);
+});
+
+describe('release-cut: the check run that lets a cut push stable', () => {
+  /** An origin that, like a GitHub branch rule, refuses any push to stable whose commit has not passed every name in `required`; `lag` hides new check runs from that many pushes. */
+  function ruled(required: string[], lag = 0) {
+    const f = fixture();
+    const db = path.join(f.base, 'checks');
+    fs.mkdirSync(db);
+    fs.writeFileSync(path.join(f.base, 'lag'), String(lag));
+    fs.writeFileSync(path.join(f.origin, 'hooks', 'pre-receive'), [
+      '#!/usr/bin/env bash', 'while read -r _ new ref; do', '  [ "$ref" = refs/heads/stable ] || continue',
+      "  lag=$(cat '" + path.join(f.base, 'lag') + "')", "  if [ \"$lag\" -gt 0 ]; then echo $((lag - 1)) > '" + path.join(f.base, 'lag') + "'; new=hidden; fi",
+      '  for name in ' + required.join(' ') + '; do', "    [ -e '" + db + "'/\"$new.$name\" ] || { echo \"Required status check \\\"$name\\\" is expected.\" >&2; exit 1; }", '  done', 'done', '',
+    ].join('\n'), { mode: 0o755 });
+    const files: string[] = [];
+    const checkCalls: string[] = [];
+    const gh: Gh = args => {
+      const field = (name: string) => args.find(a => a.startsWith(name + '='))?.slice(name.length + 1);
+      if (args[2] === 'POST') {
+        expect(field('conclusion')).toBe('success');
+        checkCalls.push('publish ' + field('name') + ' ' + field('head_sha')!.slice(0, 12));
+        files.push(path.join(db, field('head_sha') + '.' + field('name')));
+        fs.writeFileSync(files.at(-1)!, '');
+        return { status: 0, stdout: JSON.stringify({ id: files.length }), stderr: '' };
+      }
+      if (args[2] === 'PATCH') {
+        checkCalls.push('rename to ' + field('name') + ' ' + field('conclusion'));
+        fs.rmSync(files[Number(args.at(-1)!.split('/').at(-1)) - 1]!);
+        return { status: 0, stdout: '{}', stderr: '' };
+      }
+      return f.gh(args);
+    };
+    const waits: number[] = [];
+    const plan = (o: { evidence?: string } = {}) => {
+      const p = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
+      if (!p.ok) throw new Error(p.message);
+      return { ...p.plan, ...(o.evidence ? { via: o.evidence } : {}) };
+    };
+    const cut = (p: ReturnType<typeof plan>, runner = gh) => cutRelease(p, { repo: f.repo, git: f.git, gh: runner, notesDir: f.base, checks: { backstop: BACKSTOP_CHECK, sleep: ms => { waits.push(ms); } } });
+    const stable = () => git(f.origin, 'for-each-ref', '--format=%(objectname)', 'refs/heads/stable');
+    return { ...f, head: f.shas['1.0.3']!, gh, checkCalls, waits, plan, cut, stable };
+  }
+
+  // Value: protects=a branch rule that requires stable-release lets the release through and refuses any other push of the same commit; fails_when=the cut pushes before it publishes,
+  // publishes on another commit, or leaves the pass on a release that is rolled back later; why_new=anyone with write access could push stable; seam=a pre-receive hook stands in for GitHub's rule; no_claim=GitHub's own evaluation of the rule
+  test('it is published on the released commit before the push, and a plain push without it is refused', () => {
+    const f = ruled([STABLE_CHECK]);
+    expect(STABLE_CHECK).toBe('stable-release');
+    expect(spawnSync('git', ['push', '-q', 'origin', f.head + ':refs/heads/stable'], { cwd: f.seed, encoding: 'utf8', timeout: 30_000 }).stderr).toContain('Required status check "stable-release" is expected');
+    const done = f.cut(f.plan());
+    expect(done.ok, done.lines.join('\n')).toBe(true);
+    expect(done.lines[0]).toBe('CHECK: stable-release published on ' + f.head.slice(0, 12));
+    expect(f.checkCalls).toEqual(['publish stable-release ' + f.head.slice(0, 12), 'rename to stable-release (released) neutral']);
+    expect(f.stable()).toBe(f.head);
+    expect(f.waits).toEqual([]);
+
+    // Rolled back, the released commit no longer passes the rule, so a stray push cannot bring it back.
+    git(f.origin, 'update-ref', 'refs/heads/stable', f.shas['1.0.2']!);
+    expect(spawnSync('git', ['push', '-q', 'origin', f.head + ':refs/heads/stable'], { cwd: f.seed, encoding: 'utf8', timeout: 30_000 }).stderr).toContain('Required status check "stable-release" is expected');
+    expect(f.stable()).toBe(f.shas['1.0.2']!);
+  }, 30_000);
+
+  // Value: protects=a commit whose gate only a note records, passing a rule that requires main-backstop; fails_when=the cut accepts the note but GitHub finds no check run and refuses an
+  // urgent release; why_new=a gate run from the command line publishes no check run; seam=a pre-receive hook stands in for the rule; no_claim=none beyond protects
+  test('a gate only a note records gets its main-backstop check run too', () => {
+    const f = ruled([STABLE_CHECK, BACKSTOP_CHECK]);
+    const done = f.cut(f.plan({ evidence: 'release gate run 41' }));
+    expect(done.ok, done.lines.join('\n')).toBe(true);
+    expect(f.checkCalls).toEqual(['publish main-backstop ' + f.head.slice(0, 12), 'publish stable-release ' + f.head.slice(0, 12), 'rename to stable-release (released) neutral']);
+  }, 30_000);
+
+  // Value: protects=an urgent release when GitHub sees the new check run late; fails_when=the first refusal ends the cut; why_new=the rule reads a check run made a moment earlier;
+  // seam=the hook hides the check run from two pushes; no_claim=how long GitHub takes
+  test('a refusal for a check run GitHub has not seen yet is tried again', () => {
+    const f = ruled([STABLE_CHECK], 2);
+    const done = f.cut(f.plan());
+    expect(done.ok, done.lines.join('\n')).toBe(true);
+    expect(f.waits).toEqual([5_000, 15_000]);
+    expect(f.stable()).toBe(f.head);
+
+    // The other ways GitHub words it, and a refusal that waiting cannot fix.
+    for (const [refusal, tries] of [['remote: - 2 of 2 required status checks are expected.', 4], ['remote: Unable to determine if workflow can be created or updated due to timeout', 4], ['remote: - Cannot force-push to this branch', 1]] as const) {
+      const g = ruled([]);
+      let pushes = 0;
+      cutRelease(g.plan(), { repo: g.repo, gh: g.gh, notesDir: g.base, checks: { backstop: BACKSTOP_CHECK, sleep: () => {} }, git: args => (args[0] === 'push' ? { ok: false, out: (pushes++, refusal) } : g.git(args)) });
+      expect([refusal, pushes]).toEqual([refusal, tries]);
+    }
+  }, 30_000);
+
+  // Value: protects=a commit that was not released losing its pass, without going red for later cuts; fails_when=stable-release stays on it, so a later push reaches stable, or it is left failed or
+  // cancelled, which gateVerdict reads as red; why_new=a published check run outlives a failed push; seam=the hook requires a check no one publishes; no_claim=none beyond protects
+  test('a push that still fails takes the check run back, leaves tag and stable alone, and the commit stays releasable', () => {
+    const f = ruled(['never-published']);
+    const stuck = ruled(['never-published']);
+    expect(stuck.cut(stuck.plan(), args => (args[2] === 'PATCH' ? { status: 1, stdout: '', stderr: 'HTTP 502' } : stuck.gh(args))).lines).toContain('CHECK: stable-release could not be taken off ' + stuck.head.slice(0, 12) + ' after the push (HTTP 502); a rule on stable would still let this commit through');
+    const failed = f.cut(f.plan());
+    expect(failed.ok).toBe(false);
+    expect(f.waits).toEqual([5_000, 15_000, 30_000]);
+    expect(f.checkCalls.at(-1)).toBe('rename to stable-release (not released) neutral');
+    expect(failed.lines.at(-1)).toStartWith('STABLE: push failed');
+    expect([f.stable(), git(f.origin, 'tag', '-l')]).toEqual(['', '']);
+    f.state.checks[f.head] = [...GREEN, { name: STABLE_CHECK + ' (not released)', status: 'completed', conclusion: 'neutral' }, { name: STABLE_CHECK, status: 'completed', conclusion: 'success' }];
+    expect(gateVerdict(f.gh, f.repo, f.head)).toEqual({ green: true, via: BACKSTOP_CHECK });
+  }, 30_000);
+
+  // Value: protects=a release where no rule needs the check run yet, or GitHub's checks API is down; fails_when=the cut stops because it could not publish; why_new=publishing is a new step before
+  // every push; seam=gh is faked; no_claim=none beyond protects
+  test('a check run that cannot be published does not stop the push', () => {
+    const f = ruled([]);
+    const done = f.cut(f.plan(), args => (args[2] === 'POST' ? { status: 1, stdout: '', stderr: 'HTTP 403: Resource not accessible' } : f.gh(args)));
+    expect(done.ok, done.lines.join('\n')).toBe(true);
+    expect(done.lines[0]).toBe('CHECK: stable-release not published (HTTP 403: Resource not accessible); a rule on stable that requires it refuses the push');
+    expect(f.checkCalls).toEqual([]);
+  }, 30_000);
+
+  // Value: protects=no commit getting stable-release unless this run is releasing it; fails_when=a dry run or a refused run publishes it, or the real CLI never does; why_new=once a commit has it,
+  // any push of that commit to stable passes; seam=a gh shim on PATH; no_claim=none beyond protects
+  test('the command publishes it on a real cut only: not on a dry run, a refusal or a finished cut', () => {
+    const f = fixture();
+    const shim = path.join(f.base, 'shim');
+    const log = path.join(f.base, 'gh.log');
+    fs.mkdirSync(shim);
+    fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\necho "$*" >> \'' + log + '\'\ncase "$*" in\n  *"-X POST"*|*"-X PATCH"*) echo \'{"id":7}\' ;;\n' + ciShimCases(GREEN) + '  "release create"*) echo https://github.com/o/r/releases/tag/x ;;\n  *) echo "release not found" >&2; exit 1 ;;\nesac\n', { mode: 0o755 });
+    const run = (...args: string[]) => {
+      fs.writeFileSync(log, '');
+      const r = spawnSync(process.execPath, [...bunIsolationArgs(), 'run', path.join(path.resolve(import.meta.dir, '..', '..'), 'crew', 'scripts', 'release-cut.ts'), '--repo', f.repo, ...args], { cwd: f.work, encoding: 'utf8', timeout: 60_000, env: cliEnv(shim) });
+      f.refresh();
+      return { status: r.status, out: r.stdout + r.stderr, published: fs.readFileSync(log, 'utf8').split('\n').filter(l => /-X (POST|PATCH)/.test(l)) };
+    };
+    expect(run('--dry-run')).toMatchObject({ status: 0, published: [] });
+    expect(run('--ref', 'nope')).toMatchObject({ status: 1, published: [] });
+    const cut = run();
+    expect(cut.status, cut.out).toBe(0);
+    expect(cut.published).toEqual([expect.stringContaining('-X POST -f name=stable-release -f head_sha=' + f.shas['1.0.3'] + ' '), expect.stringMatching(/-X PATCH -f name=stable-release \(released\) .*\/check-runs\/7$/)]);
+    expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(f.shas['1.0.3']);
+    expect(run().published).toEqual([]);
+  }, 60_000);
 });
 
 describe('release-cut: notes', () => {

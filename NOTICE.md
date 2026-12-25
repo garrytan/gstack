@@ -49,10 +49,7 @@ signature components are not carried over):
 - `lib/design-lint/rules/copy.ts`: the content-realism and ship-floor tells,
   the design lint's copy tier.
 - `design-shotgun/SKILL.md.tmpl`: page archetypes as a variant axis.
-- `design-review/sections/craft-audit.md.tmpl` (and the generated
-  `sections/craft-audit.md`): the redesign-skill audit of an existing site,
-  its fix-priority order and Tailwind version check; `scripts/resolvers/design-craft.ts`:
-  the Persuade conversion checks, also rendered into
+- `scripts/resolvers/design-craft.ts`: the Persuade conversion checks, rendered into
   `plan-design-review/sections/review-sections.md`; and the craft-tell entries
   in `lib/design-catalog.ts`.
 - `design-motion/SKILL.md.tmpl` and `design-motion/sections/fidelity.md.tmpl`,
@@ -87,6 +84,13 @@ guards, photo index and judged gates are not carried over):
 - `test/fixtures/design-lint/{slopped.html,eyebrow-pass,eyebrow-fail,tailwind-pass,tailwind-fail,waiver}`:
   the fixtures, with their waiver comments rewritten to the lint's form.
 
+## anti-slop — Copyright Gesso Build — MIT License
+
+https://github.com/Gesso-Build/skills (`anti-slop`, at 1c3908b). An idea, not text: the reveal
+trap (a script-scoped hiding rule that outranks the rule meant to undo it) that
+`lib/design-lint/outranked.ts` checks. No code or sentence is copied, so no license text is
+carried; this entry is a courtesy.
+
 ## DESIGN.md specification — Copyright Google LLC — Apache License 2.0
 
 https://github.com/google-labs-code/design.md
@@ -109,7 +113,7 @@ scoring rules in `docs/designs/SKILL_EVAL_CONTRACT.md` follow skill-diet's `scri
 https://github.com/t3dotgg/tstack (`skills/sol-loop`, at 7de017b3). Ideas, not text: the
 three-word severity glossary (blocker, should, nit) and the two stop rules (a review that
 grew the diff cuts first; the end of the budget is not approval) in
-`ship/sections/review-army.md.tmpl`, `review/checklist.md` and `docs/review-policy.md`
+`docs/review-policy.md`
 are written in gstack's words and mapped onto gstack's blocking floor. No sentence is copied,
 so no license text is carried; this entry is a courtesy.
 Also ideas, not text (`skills/modernize`, `skills/leaving-pr-comments`, `skills/full-send`,

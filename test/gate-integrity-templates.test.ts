@@ -25,9 +25,6 @@ const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
 const ctx = (host: TemplateContext['host'], skillName: string): TemplateContext =>
   ({ skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, host, paths: HOST_PATHS[host] });
 
-const GATE_OPTIONS = ['A) Restore the gate', 'B) Keep — justified', 'C) Keep — other reason', 'D) Leave open for a later human'];
-const RECORD_FIELDS = ['`gate`', '`gate_id`', '`reason`', '"kept"', '"restored"', '"open"', '`actor`'];
-
 test('GATE_SCAN_BLOCK is registered and renders the same errexit-safe block for review and ship from the host bin dir', () => {
   expect(RESOLVERS.GATE_SCAN_BLOCK).toBe(generateGateScanBlock);
   for (const host of ['claude', 'codex'] as const) {
@@ -48,35 +45,6 @@ test('GATE_SCAN_BLOCK is registered and renders the same errexit-safe block for 
   ], 'gate scan prose');
 });
 
-test('/ship runs the gate scan before the Red Team, again after the coverage child, and again after its own fixes', () => {
-  const army = read('ship/sections/review-army.md.tmpl');
-  expectOrdered(army, ['### Start the pass', 'gstack-review-log --start review', '2. **Gate scan.**', '{{GATE_SCAN_BLOCK}}',
-    '{{REVIEW_ARMY}}', '## Step 9.4:'], 'ship review-army');
-  expect(army.match(/\{\{GATE_SCAN_BLOCK\}\}/g)).toHaveLength(1);
-  const fix = compact(between(army, '## Step 9.4:', '### Decide whether to repeat Step 9'));
-  expectMentions(fix, [['after', 'fix', 'gate scan', 'again'], ['never', 'paths', 'child', 'reported']], 'Step 9.4 rescan');
-
-  const coverage = read('ship/sections/test-coverage.md.tmpl');
-  const parent = between(coverage, '**Parent processing:**', '**Audit failure:**');
-  expectOrdered(parent, ['6. Print a one-line summary', '7. **Rescan gate edits after the child returns.**', '{{GATE_SCAN_BLOCK}}'], 'Step 7 parent rescan');
-  expectMentions(compact(parent), [['never', 'paths', 'child', 'reported'], ['child', 'green', 'claim']], 'Step 7 parent rescan');
-  const child = between(coverage, '````text', '````');
-  expectAbsent(child, ['GATE_SCAN_BLOCK', 'gate_id'], 'Step 7 child prompt');
-  expect(child).toContain('{"coverage_pct":N,"gaps":N,"diagram":');
-});
-
-test('/ship gate findings take the four gate options in order and persist the record fields', () => {
-  const army = read('ship/sections/review-army.md.tmpl');
-  const ask = compact(between(army, '3. **If ASK items remain,**', '4. **Finish and log this pass'));
-  expectOrdered(ask, ['A) Fix B) Skip', 'review-gate-disposition', '<gstack-qid:review-gate-disposition>', ...GATE_OPTIONS], 'Step 9.4 gate question');
-  expectMentions(ask, [['spawned', 'headless', 'd', 'recommended'], ['auto-chosen', 'never', 'disposition']], 'Step 9.4 gate question');
-  const persist = compact(between(army, '6. Persist the review result', '### Decide whether to repeat Step 9'));
-  expectTokens(persist, RECORD_FIELDS, 'Step 9.4 record');
-  expectMentions(persist, [['never', 'hunk text'], ['`open`', 'count', '`issues_found`'], ['logger', 'stamps', '`actor`']], 'Step 9.4 record');
-  const summary = compact(between(army, '5. Output summary:', '6. Persist the review result'));
-  expectOrdered(summary, ['`Gate edits: none detected (', '`Gate edits: N listed, M read, K findings —', '`Gate edits: partial (', '`Gate edits: UNAVAILABLE —'], 'Step 9.4 summary');
-});
-
 test('/ship passes a lane on its runner summary with three never-merged tests_ran states', () => {
   const step5 = between(read('ship/sections/tests.md.tmpl'), '## Step 5: Run tests', '## Step 6:');
   expectOrdered(step5, ['`tests_ran: N`', '`tests_ran: 0`', 'ZERO-RUN', '`tests_ran: unknown`', '`count unavailable`', '{{TEST_FAILURE_TRIAGE}}'], 'Step 5 count states');
@@ -95,11 +63,11 @@ test('/ship Step 16 stage 5 reports each gate finding with disposition, reason a
 test('/ship PR body carries the Gate edits line and per-lane counts, and an open finding keeps a new PR a draft', () => {
   const body = read('ship/sections/pr-body.md.tmpl');
   const skeleton = between(body, '## What changed', '#### Compose the body');
-  const coverage = between(skeleton, '## Test Coverage', '## Pre-Landing Review');
+  const coverage = between(skeleton, '## Test Coverage', '## Undoing this');
   expectTokens(coverage, ['Tests ran: <lane> N', 'Tests ran: <lane> count unavailable', '`tests_ran`'], 'PR body Test Coverage');
-  const review = between(skeleton, '## Pre-Landing Review', '## Exploratory QA');
-  expectOrdered(review, ['<findings from Step 9 code review', '<Gate edits:', 'none detected (', 'kept', 'open', 'UNAVAILABLE', '<Outside review:'], 'PR body Pre-Landing Review');
-  expectMentions(compact(review), [['never', 'none detected', 'partial', 'unavailable'], ['no hunk text']], 'PR body Pre-Landing Review');
+  const review = between(skeleton, '## Undoing this', '## Eval Results');
+  expectOrdered(review, ['This can be undone by <how>.', "Can't be undone: <the harm, in one line>", '<Gate edits:', 'none detected (', 'kept', 'open', 'UNAVAILABLE'], 'PR body gate edits');
+  expectMentions(compact(review), [['never', 'none detected', 'partial', 'unavailable'], ['no hunk text']], 'PR body gate edits');
 
   const publish = between(body, '**Existing open PR/MR**', 'Branch on the exit code');
   const existing = compact(between(publish, '**Existing open PR/MR**', '**No open PR/MR:**'));

@@ -588,7 +588,7 @@ export const QUICK_CORE = [
   'test/strict-output.test.ts', 'test/gen-skill-docs.test.ts',
   'test/skill-check-driver.test.ts',
   'test/skill-ceo-section-ordering.test.ts',
-  'test/qa-functional-observer.test.ts', 'test/qa-checkpoint-evidence.test.ts',
+  'test/qa-functional-observer-atomic.test.ts',
   'test/test-free-shards-capture.test.ts',
 ];
 

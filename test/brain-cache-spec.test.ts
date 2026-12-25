@@ -5,7 +5,6 @@
  *   - Every skill's subset only references entities that exist.
  *   - Per-skill budget cap is achievable given per-entity caps.
  *   - Cross-project entities are clearly distinguished from per-project.
- *   - Invalidation graph has no dangling skill references.
  *   - Helper functions throw on unknown names (defensive).
  *
  * Gate-tier, free, pure import + assertion. Runs in <100ms.
@@ -20,7 +19,6 @@ import {
   SKILL_DIGEST_SUBSETS,
   SKILL_PREFLIGHT_BUDGET_BYTES,
   AUTOPLAN_PREFLIGHT_BUDGET_BYTES,
-  SKILL_CALIBRATION_WEIGHTS,
   USER_SLUG_RESOLUTION_ORDER,
   GSTACK_SCHEMA_PACK_NAME,
   GSTACK_SCHEMA_PACK_VERSION,
@@ -28,7 +26,6 @@ import {
   getCacheFile,
   getSkillSubset,
   getSkillBudget,
-  getInvalidationTargets,
   getPreflightSkills,
   getMaxSubsetBytes,
 } from '../scripts/brain-cache-spec';
@@ -90,14 +87,6 @@ describe('brain-cache-spec internal consistency', () => {
     expect(BRAIN_CACHE_ENTITIES.salience.ttl_ms).toBe(Math.min(...ttls));
   });
 
-  test('calibration weights are bounded 0-1 and present for all preflight skills', () => {
-    for (const skill of getPreflightSkills()) {
-      const weight = SKILL_CALIBRATION_WEIGHTS[skill];
-      expect(weight).toBeGreaterThan(0);
-      expect(weight).toBeLessThanOrEqual(1);
-    }
-  });
-
   test('user-slug resolution chain has 4 deterministic fallbacks ending in non-empty', () => {
     expect(USER_SLUG_RESOLUTION_ORDER.length).toBe(4);
     expect(USER_SLUG_RESOLUTION_ORDER[USER_SLUG_RESOLUTION_ORDER.length - 1]).toBe('anonymous_hostname_sha8');
@@ -110,18 +99,6 @@ describe('brain-cache-spec internal consistency', () => {
 
   test('refresh lock timeout matches /sync-gbrain convention (5 min)', () => {
     expect(CACHE_REFRESH_LOCK_TIMEOUT_MS).toBe(5 * 60_000);
-  });
-
-  test('invalidation graph: every "skill-run-write" target also depends on it', () => {
-    // recent-decisions invalidates on skill-run-write — verify the contract holds
-    const targets = getInvalidationTargets('skill-run-write');
-    expect(targets).toContain('recent-decisions');
-  });
-
-  test('invalidation graph: /plan-ceo-review invalidates product + goals + recent-decisions chain', () => {
-    const targets = getInvalidationTargets('/plan-ceo-review');
-    expect(targets).toContain('product');
-    expect(targets).toContain('goals');
   });
 
   test('helpers throw on unknown names (defensive)', () => {

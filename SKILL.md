@@ -63,14 +63,14 @@ This is the gstack router. Its one job is to send the request to the right skill
 
 **Fresh Capy machine (`load gstack` / first-time Capy Drive setup):** if `~/.capy/drive/*/skills/gstack/SKILL.md` is not installed yet, run `bash capy/bootstrap.sh` from this checkout (or `git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh`) to install the Capy skill into Drive, write a safe starter `AGENTS.md` loader, and verify `gstack: ok`.
 
-1. If the request is to test behavior, find bugs, QA or dogfood software → invoke `/qa`,
-   or `/qa-only` when the user wants reporting without fixes. These skills select browser,
-   API, CLI, job, worker or webhook surfaces before loading their testing instructions.
-   An API URL does not imply browser testing. An explicit skill request keeps its authority.
+1. If the request is to test behavior, find bugs, QA or dogfood software → do it yourself:
+   run the app, use it like a person, and report what you saw happen. gstack removed `/qa`
+   and `/qa-only` because plain requests did as well for the same money. When the user or
+   their instructions name one, say that in one line, then do that test: `/qa` meant test
+   and fix, `/qa-only` report only. A user's own skill with that name still runs.
 2. If the request is browser interaction, screenshots, or inspecting a page
    (open a site, take a screenshot, inspect a flow visually) → invoke `/browse`.
-   Every gstack browser skill (`/browse`, `/qa`, `/qa-only`, `/design-review`, `/canary`,
-   `/benchmark`, `/scrape`) drives the Aside browser first — the user's real browser with
+   Every gstack browser skill (`/browse`, `/canary`, `/benchmark`, `/scrape`) drives the Aside browser first — the user's real browser with
    their real logged-in sessions — and falls back to gstack's own browser when Aside is not
    installed or not running. Route "open the browser" / "import cookies" requests to the
    fallback-browser skills below only when the user is clearly on that path (Linux,
@@ -90,9 +90,9 @@ skills during this session, including by asking whether to run one ("want me to 
 Only run skills the user explicitly invokes. This preference persists across sessions via
 `gstack-config`.
 
-If `PROACTIVE` is `core` (default): **invoke the Skill tool** only for the four core
-skills when the user's request matches their rule below: `/office-hours`, `/review`,
-`/qa` and `/gstack-ship`. For every other rule, answer directly and do not suggest the skill;
+If `PROACTIVE` is `core` (default): **invoke the Skill tool** only for the three core
+skills when the user's request matches their rule below: `/office-hours`, `/review`
+and `/gstack-ship`. For every other rule, answer directly and do not suggest the skill;
 the user types it. The browser step above follows the
 same rule: under `core`, name `/browse` for the user to type instead of
 invoking it. A skill the user names is always invoked, whatever this setting says,
@@ -103,7 +103,7 @@ If `PROACTIVE` is `all` (or `true`): **invoke the Skill tool** for the matching 
 whenever a routing rule below matches, subject to "When to invoke, and when not to".
 
 **Routing rules — when you see these patterns, INVOKE the skill via the Skill tool** (under
-`core`, only the four core rules auto-invoke):
+`core`, only the three core rules auto-invoke):
 - User describes a new idea, asks "is this worth building", brainstorms, pitches a concept → invoke `/office-hours`
 - User asks to spec something out, file an issue, write up a ticket, "turn this into a GitHub issue", "backlog item" → invoke `/spec`
 - User asks about strategy, scope, ambition, "think bigger", "what should we build" → invoke `/plan-ceo-review`
@@ -112,8 +112,7 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to review design of a plan → invoke `/plan-design-review`
 - User asks about developer experience of a plan, API/CLI/SDK design → invoke `/plan-devex-review`
 - User wants a plan written and brought to them for approval → invoke `/autoplan` (`--full` when they ask for every plan review)
-- User asks to test the site, find bugs, QA, "does this work", "check the deploy" → invoke `/qa`
-- User asks to just report bugs without fixing → invoke `/qa-only`
+- User asks to test the site, find bugs, QA, "does this work", "check the deploy" → test it yourself, as step 1 says
 - User asks to review code, check the diff, pre-landing review, "look at my changes" → invoke `/review`
 - User asks to find code worth sharing, shared-code extractions, or duplication worth consolidating → invoke `/deslop-shared-libs`
 - User asks to audit, prune or find low-value tests in the existing suite → invoke `/test-audit`
@@ -121,7 +120,6 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to explore visual directions, generate AI design variants, or compare mockups → invoke `/design-shotgun`
 - User asks to animate a component or UI, or loop an approved design as MP4/GIF → invoke `/design-motion`
 - User asks to measure a URL or screenshot into a design taste specimen with verified tokens → invoke `/design-taste`
-- User asks about visual polish, design audit of a live site, "this looks off" → invoke `/design-review`
 - User asks to audit the live developer experience, time-to-hello-world → invoke `/devex-review`
 - User asks to run the checks, make the tests pass, "check my work" while building → invoke `/build-check`
 - User asks to ship, push, create a PR, "let's land this", "send it" → invoke `/gstack-ship` (deploying is `/land-and-deploy`, below)
@@ -152,7 +150,7 @@ Generic “second opinion”, “outside review”, or “cross-model review” 
 - User asks about page speed, web performance regression → invoke `/benchmark`; model or skill benchmarks → invoke `/benchmark-models`
 - User asks to plan, preregister, price or pilot a paid eval → invoke `/eval-plan`
 - User asks to run a suite, build or eval on Ubicloud → invoke `/ubicloud`
-- User asks to find, stop or rotate runaway agent threads, or for a token sweep → invoke `/runaway-stopper`
+- User asks whether agents burn money, or to find or stop runaway threads → invoke `/runaway-stopper`
 - User asks what gstack has learned, "show learnings" → invoke `/learn`
 - User asks to tune question sensitivity, "stop asking me that" → invoke `/plan-tune`
 - User asks to mock external APIs, test webhooks, or build local service fakes → invoke `/digital-twin`
@@ -179,12 +177,10 @@ Generic “second opinion”, “outside review”, or “cross-model review” 
 - Voice trigger "pair agent", "connect agent", "share my browser", "remote browser access" → invoke `/pair-agent`
 - Voice trigger "dx review", "developer experience review", "devex review", "devex audit", "API design review", "onboarding review" → invoke `/plan-devex-review`
 - Voice trigger "tech review", "technical review", "plan engineering review" → invoke `/plan-eng-review`
-- Voice trigger "quality check", "test the app", "run QA" → invoke `/qa`
-- Voice trigger "bug report", "just check for bugs" → invoke `/qa-only`
 
 **Route only to skills in your available-skills list.** A rule above whose skill is
 not listed there is turned off on this install; skip it, never try to invoke it.
-Opt-in pack skills outside the default Core-10 install require `./setup --pack <pack>` (or `--pack full`).
+Opt-in pack skills outside the default core install require `./setup --pack <pack>` (or `--pack full`).
 
 **When to invoke, and when not to.** Invoke when the request matches a skill's purpose:
 the skill's workflow, checklists and gates beat an ad-hoc answer. Answer directly when
@@ -193,4 +189,4 @@ themselves, and when the user asks for a direct answer instead of a workflow.
 
 If the user opts out of suggestions, run `gstack-config set proactive off`. If they want
 every skill suggested, run `gstack-config set proactive all`. `gstack-config set proactive
-core` restores the default (the four core skills only).
+core` restores the default (the three core skills only).

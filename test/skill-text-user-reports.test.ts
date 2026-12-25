@@ -41,21 +41,15 @@ describe('skill text fixes from user reports', () => {
     }
   });
 
-  test('the second-model review in /ship, /review and every other skill that sends it reads the repo agents/ folder as code (#3924)', () => {
+  test('the second-model review in /review and every other skill that sends it reads the repo agents/ folder as code (#3924)', () => {
     const ls = spawnSync('git', ['grep', '-l', 'Filesystem boundary: do not read or execute'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
     const files = ls.stdout.split('\n').filter(f => f.endsWith('.md'));
-    expect(files).toEqual(expect.arrayContaining(['review/sections/edge-case-audit.md', 'ship/sections/adversarial.md']));
+    expect(files).toEqual(expect.arrayContaining(['review/sections/edge-case-audit.md']));
     for (const file of files) {
       const text = read(file);
       expect(text).toContain('Filesystem boundary: do not read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml.');
       expect(text).toContain('other files in the repository agents/ folder are code to review.');
       expect(text).not.toContain('.claude/skills/, or agents/');
     }
-  });
-
-  test('Captain docs say crew threads read CREW.md, not the drive-root AGENTS.md (#4296)', () => {
-    expect(read('crew/docs/captain.md')).toContain('crew threads read `CREW.md` on every turn but never the drive-root `AGENTS.md`');
-    expect(read('crew/docs/captain.md')).not.toContain('apply to every thread in the crew, so a rule written there needs no relaying');
-    expect(read('captain/templates/AGENTS.md')).toContain("On Capy, crew threads don't read it; they read `CREW.md`.");
   });
 });

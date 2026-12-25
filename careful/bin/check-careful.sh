@@ -146,6 +146,23 @@ if [ "$_MAYBE_COMMIT" -eq 1 ] && [ -f "$_MASK_AWK" ]; then
   fi
 fi
 
+# --- Search patterns (#5700) ---
+# grep 'rm -rf ~' notes.md only looks for that text. mask-search-pattern.awk
+# replaces the quoted pattern of a search with '' when every program on the line
+# is a plain read, and otherwise fails, which leaves the command as it is. SQL
+# and the project's own patterns still read the text that is searched for.
+# PowerShell quotes differently, and Codex on Windows runs it as Bash.
+CMD_SEARCHED="$CMD_MEDIUM"
+CMD_SEARCHED_LOWER="$CMD_MEDIUM_LOWER"
+case "$CMD_MEDIUM" in *grep*[\'\"]*|*rg*[\'\"]*) _MAYBE_SEARCH=1 ;; *) _MAYBE_SEARCH=0 ;; esac
+if [ "$TOOL_NAME" = PowerShell ] || { [ "${GSTACK_HOOK_IS_WINDOWS:-0}" = 1 ] && [ "${GSTACK_HOOK_HOST:-}" = codex ]; }; then _MAYBE_SEARCH=0; fi
+if [ "$_MAYBE_SEARCH" -eq 1 ] && [ -f "$_HOOK_DIR/mask-search-pattern.awk" ]; then
+  if _cmd_masked=$(printf '%s' "$CMD_MEDIUM" | LC_ALL=C awk -f "$_HOOK_DIR/mask-search-pattern.awk" 2>/dev/null) && [ -n "$_cmd_masked" ]; then
+    CMD_MEDIUM="$_cmd_masked"
+    CMD_MEDIUM_LOWER=$(printf '%s' "$CMD_MEDIUM" | tr '[:upper:]' '[:lower:]')
+  fi
+fi
+
 # --- Statement scan (GEVA-560) ---
 # The command is cut into statements at ; & | ( ) backtick and newline, and
 # each statement into words (one layer of quotes stripped, nothing expanded).
@@ -2015,7 +2032,7 @@ fi
 _RX_SQL_CLI="(^|[[:space:];&|(\"'/])(psql|pg:psql|mysql|mysqlsh|mycli|mariadb|sqlite3|pgcli|usql|wrangler[[:space:]]+d1[[:space:]]+execute|turso[[:space:]]+db[[:space:]]+shell|invoke-sqlcmd|clickhouse(-client)?|duckdb|sqlcmd|snowsql|bq[[:space:]]+query|cockroach[[:space:]]+sql|mongosh|cqlsh|supabase[[:space:]]+db|prisma[[:space:]]+db[[:space:]]+execute|rails[[:space:]]+(db|dbconsole)|manage\.py[[:space:]]+dbshell)([^[:alnum:]_/]|\$)"
 _RX_SQL_CLIENT="${_RX_SQL_CLI}|\.(execute(script|many)?|query|exec|raw)[[:space:]]*[(]|executeraw|\.sql[[:space:]]*[(]|(^|[^[:alnum:]_])(sqlalchemy|pymysql)([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])psycopg|(^|[^[:alnum:]_])sqlite3\.connect"
 _RX_DROP='drop[[:space:]]+(table|database|partition|keyspace|owned)'
-if [ -z "$WARN" ] && [[ $CMD_MEDIUM_LOWER =~ $_RX_DROP ]] && [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then
+if [ -z "$WARN" ] && [[ $CMD_SEARCHED_LOWER =~ $_RX_DROP ]] && [[ $CMD_SEARCHED_LOWER =~ $_RX_SQL_CLIENT ]]; then
   WARN="Destructive: SQL DROP detected. This permanently deletes database objects."
   PATTERN="drop_table"
 fi
@@ -2026,10 +2043,10 @@ _RX_TRUNC_ANY="(^|[^[:alnum:]_])truncate[[:space:]]+[[:alnum:]_.\"${_BT}]"
 # The SQL shape alone does not count inside a search (grep, rg, git grep) or
 # text printed with echo or printf that is not piped on to another command
 # (uses _careful_stmt_at and _careful_text_only defined above).
-if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *truncate*) true ;; *) false ;; esac; then
+if [ -z "$WARN" ] && case "$CMD_SEARCHED_LOWER" in *truncate*) true ;; *) false ;; esac; then
   _hit=0
-  if [[ $CMD_MEDIUM_LOWER =~ $_RX_TRUNC_ANY ]] && [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then _hit=1; fi
-  _rest="$CMD_MEDIUM_LOWER"
+  if [[ $CMD_SEARCHED_LOWER =~ $_RX_TRUNC_ANY ]] && [[ $CMD_SEARCHED_LOWER =~ $_RX_SQL_CLIENT ]]; then _hit=1; fi
+  _rest="$CMD_SEARCHED_LOWER"
   while [ "$_hit" -eq 0 ] && [[ $_rest =~ $_RX_TRUNC ]]; do
     _careful_stmt_at "${BASH_REMATCH[0]}" "$_rest"
     _careful_text_only "$_S" "$_R" || _hit=1
@@ -2055,11 +2072,11 @@ _RX_DELETE="${_SQL_B}delete${_SQL_G}from${_SQL_G}(only${_SQL_G})?${_SQL_T}((${_S
 _RX_DELETE_ANY="${_SQL_B}delete${_SQL_G}${_SQL_MOD}${_SQL_LIST}from${_SQL_G}${_SQL_T}|${_SQL_B}delete${_SQL_G}${_SQL_MOD}(${_SQL_T}${_SQL_G})?where([^[:alnum:]_]|\$)|${_SQL_B}then${_SQL_G}delete([^[:alnum:]_]|\$)|[\"'][[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:space:]]*(;|\"|'|\$)"
 _RX_DELETE_BARE="(^|[\"';(${_NL}])[[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:blank:]]*(;|\"|'|${_NL}|\$)"
 _RX_EXPLAIN="(^|[\"';(${_NL}]|[\\\\][nrt])[[:space:]]*explain(${_SQL_G}(query${_SQL_G}plan|plan${_SQL_G}for|verbose|extended|format[[:blank:]]*=[[:blank:]]*[a-z_]+))*${_SQL_G}\$"
-if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *delete*) true ;; *) false ;; esac; then
+if [ -z "$WARN" ] && case "$CMD_SEARCHED_LOWER" in *delete*) true ;; *) false ;; esac; then
   _rx="$_RX_DELETE"
-  if [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then _rx="$_RX_DELETE_ANY"; fi
-  if [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLI ]]; then _rx="$_rx|$_RX_DELETE_BARE"; fi
-  _rest="$CMD_MEDIUM_LOWER"; _n=0
+  if [[ $CMD_SEARCHED_LOWER =~ $_RX_SQL_CLIENT ]]; then _rx="$_RX_DELETE_ANY"; fi
+  if [[ $CMD_SEARCHED_LOWER =~ $_RX_SQL_CLI ]]; then _rx="$_rx|$_RX_DELETE_BARE"; fi
+  _rest="$CMD_SEARCHED_LOWER"; _n=0
   while [[ $_rest =~ $_rx ]]; do
     _m="${BASH_REMATCH[0]}"; _n=$((_n + 1))
     _S="${_rest%%"$_m"*}"
@@ -2176,7 +2193,7 @@ $_GSTACK_HOME_DIR/projects/$SLUG/careful-patterns.txt"
       _PAT_RC=0
       printf '' | grep -qE -- "$_PAT" 2>/dev/null || _PAT_RC=$?
       [ "$_PAT_RC" -eq 2 ] && continue # invalid ERE — skip the line
-      if grep -qE -- "$_PAT" <<< "$CMD_MEDIUM" 2>/dev/null; then
+      if grep -qE -- "$_PAT" <<< "$CMD_SEARCHED" 2>/dev/null; then
         WARN="Project rule matched: $_PAT"
         PATTERN="project_rule"
         break

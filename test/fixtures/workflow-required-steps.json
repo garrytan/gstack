@@ -1,104 +1,13 @@
 {
-  "source": "Step and phase headings of the judged workflow skills, derived on 2026-10-04 from the generated Claude SKILL.md and sections (templates at the integration head). qa-only lists its template's own top-level headings. C1 calibration showed the workflow judges pass a bundle with a required step removed, so missing-step coverage lives here.",
+  "source": "Step and phase headings of the judged workflow skills, derived on 2026-10-04 from the generated Claude SKILL.md and sections (templates at the integration head). C1 calibration showed the workflow judges pass a bundle with a required step removed, so missing-step coverage lives here.",
   "skills": {
-    "qa": {
-      "SKILL.md": [
-        "## Step 0: Detect platform and base branch",
-        "## Phases 1-6: QA Baseline",
-        "## Phase 7: Triage",
-        "## Phase 8: Fix Loop",
-        "### 8a. Diagnose and reproduce",
-        "### 8a.5. Regression test before repair",
-        "### 8b. Fix",
-        "### 8c. Re-test",
-        "### 8d. Commit verified work",
-        "### 8e. Classify",
-        "### 8e.5. Regression Test record",
-        "### 8f. Self-Regulation (STOP AND EVALUATE)",
-        "## Phase 9: Final QA",
-        "## Phase 10: Report",
-        "## Phase 11: TODOS.md Update"
-      ],
-      "sections/exploratory.md": [
-        "## 1. Charter and preflight",
-        "## 2. Probe loop",
-        "## 3. Parent handoff",
-        "## 4. Final report"
-      ],
-      "sections/qa-patterns.md": [
-        "### Phase 1: Initialize",
-        "### Phase 2: Authenticate (if needed)",
-        "### Phase 3: Orient",
-        "### Phase 4: Explore",
-        "### Phase 5: Document",
-        "### Phase 6: Wrap Up"
-      ],
-      "sections/worst-case.md": [
-        "## 1. Data safety comes first",
-        "## 2. Map every rendered value",
-        "## 3. Build the fixture and states",
-        "## 4. Check every state",
-        "## 5. Report",
-        "## 6. After the report"
-      ]
-    },
-    "qa-only": {
-      "SKILL.md": [
-        "## Request Parameters",
-        "## Test Plan Context",
-        "## Select Surfaces and Isolation",
-        "## Prepare Report Artifacts",
-        "## Browser Setup (conditional)",
-        "## Run the Selected Checks",
-        "## Output",
-        "## Additional Rules (qa-only specific)"
-      ],
-      "sections/exploratory.md": [
-        "## 0. Preparation gate",
-        "## 1. Charter and preflight",
-        "## 2. Probe loop",
-        "## 3. Parent handoff",
-        "## 4. Final report"
-      ],
-      "sections/reporting.md": [
-        "## 1. Establish each finding once",
-        "## 2. Fill timing fields from their actual boundaries",
-        "## 3. Assemble and check every repetition before writing",
-        "## 4. Capture permitted notes, then write the report"
-      ]
-    },
     "review": {
       "SKILL.md": [
-        "## Step 0: Detect platform and base branch",
-        "## Step 1: Check branch",
-        "## Step 1.5: Scope Drift Detection",
-        "## Step 2.5: Check for review bot comments",
-        "## Step 3: Get the diff",
-        "## Step 4: Cross-cutting review",
-        "## Step 4.8: Outside voice",
-        "## Step 4.9: Judge the findings",
-        "## Step 5: Fix-First Review",
-        "## Step 5.8: Persist Eng Review result"
-      ],
-      "sections/plan-completion.md": [
-        "## Step 1.5: Scope Drift Detection"
-      ],
-      "sections/full-workflow.md": [
-        "## Step 3: Get the diff",
-        "## Step 3.4: Workspace-aware queue status (advisory)",
-        "## Step 3.5: Diff scans",
-        "## Step 3.6: Gather review context",
-        "## Step 4: Prepare QA, then run the two reviewers",
-        "### Step 4.7: Exploratory QA (before Fix-First)",
-        "## Step 5: Fix-First Review",
-        "### Step 5.0: Cross-review finding dedup",
-        "### Step 5a: Classify each finding",
-        "### Step 5b: Auto-fix all AUTO-FIX items",
-        "### Step 5c: Batch-ask about ASK items",
-        "### Step 5d: Apply user-approved fixes",
-        "## Step 5.8: Persist Eng Review result",
-        "### 1. Re-review after edits",
-        "### 2. Fill the record"
+        "## Step 1: Find the diff",
+        "## Step 3: Review it",
+        "## Step 4: Two more readers, for harm that can't be undone or when asked",
+        "## Step 5: Fix",
+        "## Step 5.8: Record and report"
       ],
       "sections/edge-case-audit.md": [
         "## Step 4.8: Outside voice"
@@ -117,8 +26,16 @@
         "## Step 2: Distribution Pipeline Check",
         "## Step 3: Merge the base branch (BEFORE tests)"
       ],
+      "sections/change-check.md": [
+        "## Step 9: Check the change",
+        "### 1. Name the harm a revert won't undo",
+        "### 2. Gate scan",
+        "### 3. Step 9.2.1: Run the plan's checks (before any fix)",
+        "### 4. Fix what they found",
+        "### 5. Report the gate edits",
+        "### 6. Required-check gate"
+      ],
       "sections/release-prep.md": [
-        "## Step 11.5: Bind the reviews",
         "## Step 12: Version bump (auto-decide)",
         "## Step 14: TODOS.md (auto-update)",
         "## Step 14.5: Documentation audit (every ship)",
@@ -127,7 +44,7 @@
       "sections/verify-and-push.md": [
         "## Step 16: Verification Gate",
         "### 1. Finish writers and prepare outputs",
-        "### 2. Choose the change route",
+        "### 2. Recheck what changed since Step 5",
         "### 3. Resolve documentation freshness",
         "### 4. Verify the frozen candidate",
         "### 5. Report, then push",
@@ -136,9 +53,6 @@
         "## Step 20: Persist ship metrics",
         "## Step 21: Plan-tune discoverability nudge (first-successful-ship only)",
         "## Step 22: Terminal line (every run)"
-      ],
-      "sections/adversarial.md": [
-        "## Step 11: Outside voice"
       ],
       "sections/changelog.md": [
         "## Step 13: CHANGELOG (auto-generate)"
@@ -156,14 +70,6 @@
       ],
       "sections/pr-body.md": [
         "## Step 19: Create PR/MR"
-      ],
-      "sections/review-army.md": [
-        "## Step 9: Pre-Landing Review",
-        "## Step 9.1: Red Team (on `DISPATCH: red-team`)",
-        "### Step 9.2: Collect and merge findings",
-        "### Step 9.2.1: Exploratory QA (before Fix-First)",
-        "### Step 9.3: Cross-review finding dedup",
-        "## Step 9.4: Fix-First and persistence"
       ],
       "sections/test-coverage.md": [
         "## Step 7: Test Coverage Audit"

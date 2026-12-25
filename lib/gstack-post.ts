@@ -36,8 +36,7 @@ import { CI_RUN_WORD_BEFORE } from "./redact-patterns";
 import { isLabSession } from "./lab-provenance";
 import { agentNotesLines, splitAgentNotes } from "./agent-notes";
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
-import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
-import { isManagedReceiptFooterLine, removeReceiptFooter } from "./pr-receipt-footer";
+import { OLD_FOOTER, bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
 import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, renderReceiptBlock, validateReceipt } from "./ship-receipt";
 import type { ShipReceipt } from "./headless-artifacts";
 import { canonicalRemote } from "./remote-identity";
@@ -245,12 +244,6 @@ function splitSections(body: string): Section[] {
     }
     const fenceOpen: RegExpExecArray | null = fence === null ? /^ {0,3}(`{3,}|~{3,})/.exec(bare) : null;
     const outside = fence === null && !fenceOpen;
-    if (outside && notes && i > notes.close && isManagedReceiptFooterLine(bare)) {
-      open("footer:pr-receipt-footer", "gstack footer");
-      out.at(-1)!.text += line;
-      openText();
-      continue;
-    }
     if (fenceOpen && bare.trim() === "```" + RECEIPT_FENCE) { open("receipt", "ship receipt"); fence = "receipt"; }
     else if (fence === "receipt") { out.at(-1)!.text += line; if (closes("```")) { fence = null; openText(); } continue; }
     else if (fenceOpen) fence = fenceOpen[1]!;
@@ -310,6 +303,7 @@ function splitSections(body: string): Section[] {
  * there instead of landing beside it while the old one still binds.
  */
 export function mergeBodySections(current: string, incoming: string): { body: string; replaced: string[]; kept: string[]; added: string[]; dropped: string[] } {
+  current = current.split(/(?<=\n)/).filter(line => !OLD_FOOTER.test(line)).join("");
   const now = splitSections(current);
   const next = splitSections(incoming).filter(n => !(n.key.startsWith("text:") && n.text.trim() === ""));
   const lone = next.find(n => n.key === "receipt");
@@ -318,24 +312,21 @@ export function mergeBodySections(current: string, incoming: string): { body: st
   const after = next[next.indexOf(lone!) + 1];
   const rest = next.filter(n => n !== lone).map(n => n !== after || !n.key.startsWith("text:") ? n : { ...n, key: "text:after-receipt", text: n.text.replace(RUNS_BLOCK_RE, "") });
   const m = mergeSplit(now, rest.filter(n => !(n.key.startsWith("text:") && n.text.trim() === "")), incoming);
-  const placed = placeReceipt(m.body, intoNotes);
-  const body = next.some(n => n.key === "footer:pr-receipt-footer") ? placed : removeReceiptFooter(placed);
-  return { ...m, body, replaced: [...m.replaced, "ship receipt"] };
+  return { ...m, body: placeReceipt(m.body, intoNotes), replaced: [...m.replaced, "ship receipt"] };
 }
 
 const RUNS_BLOCK_RE = new RegExp("^```" + RUNS_FENCE + "[ \\t]*\\r?\\n[\\s\\S]*?\\r?\\n```[ \\t]*(?:\\r?\\n|$)", "m");
 
-/** Every runs block the history reader (lib/ship-receipt.ts receiptRuns) would recognize, not only one at a line start. */
+/** Every block of earlier runs an older gstack wrote, not only one at a line start. */
 const READER_RUNS_RE = new RegExp(RUNS_RE.source, "g");
 
 /**
  * A post that brings its own Agent notes section keeps the live body's run history and none of the file's (GST-2706,
- * GST-2707): the merge replaces the notes, so every runs block the file's notes hold is removed, since the history
- * reader takes the first one it finds, and a block placed before the receipt would stand in for the real history. The
+ * GST-2707): the merge replaces the notes, so every runs block the file's notes hold is removed: it isn't the real history. The
  * runs block placeReceipt would write on the live body (earlier runs, started stubs and the replaced receipt) then goes
- * back, once, right after the posted receipt; with no live history there is none, and gstack-ship-receipt history
- * counts the posted receipt alone. Notes with no receipt (a body between a Step 9 stub and the receipt write) get the
- * live body's runs block in place of the first block they bring, so their stubs are kept and never replaced.
+ * back, once, right after the posted receipt; with no live history there is none. Notes with no receipt get the
+ * live body's runs block in place of the first block they bring, or at their end when they bring none, so a stub or an
+ * owner's stop an older gstack put there is kept.
  */
 function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSplit>): ReturnType<typeof mergeSplit> {
   if (!next.some(n => n.key === NOTES_KEY)) return m;
@@ -347,7 +338,9 @@ function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSp
   if (!posted) {
     const live = RUNS_RE.exec(current.slice(notesAt(current)))?.[0] ?? "";
     let first = true;
-    return { ...m, body: m.body.slice(0, at) + m.body.slice(at).replace(READER_RUNS_RE, () => first ? (first = false, live) : "") };
+    let notes = m.body.slice(at).replace(READER_RUNS_RE, () => first ? (first = false, live) : "");
+    if (first && live) { const end = notes.lastIndexOf("</details>"); notes = end < 0 ? `${notes.trimEnd()}\n\n${live}` : `${notes.slice(0, end)}${live.trimEnd()}\n\n${notes.slice(end)}`; }
+    return { ...m, body: m.body.slice(0, at) + notes };
   }
   const notes = m.body.slice(at).replace(READER_RUNS_RE, "");
   const end = runs ? /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(notes) : null;
@@ -363,12 +356,10 @@ function mergeSplit(now: Section[], next: Section[], incoming: string): { body: 
   };
   const firstHeading = next.findIndex(n => n.key.startsWith("h2:"));
   const isNotes = (s: Section | undefined) => s?.key === NOTES_KEY;
-  const isFooter = (s: Section | undefined) => s?.key === "footer:pr-receipt-footer";
-  const fileNotes = next.filter(n => n.key !== "badge:capy-badge" && !isFooter(n) && n.text.trim() !== "").at(-1);
+  const fileNotes = next.filter(n => n.key !== "badge:capy-badge" && n.text.trim() !== "").at(-1);
   const notesPost = isNotes(fileNotes);
   const managed = notesPost || (firstHeading > 0 && next.slice(0, firstHeading).some(n => n.key === "receipt"));
   const movedReceipt = notesPost && extractReceipt(fileNotes!.text).found;
-  const touchesReceipt = movedReceipt || notesPost || next.some(n => n.key === "receipt" || n.key === NOTES_KEY);
   const stale = managed ? preamble(now) : [];
   const ours = managed ? preamble(next) : [];
   const paired = new Set<Section>([...stale.slice(0, ours.length), ...ours.slice(0, stale.length)]);
@@ -378,8 +369,6 @@ function mergeSplit(now: Section[], next: Section[], incoming: string): { body: 
   for (const [i, s] of now.entries()) {
     if (movedReceipt && s.key === "receipt") { replaced.push(s.label); continue; }
     if (movedReceipt && now[i - 1]?.key === "receipt" && s.key.startsWith("text:") && !s.text.trim()) continue;
-    if (touchesReceipt && isFooter(s) && !next.some(isFooter)) { dropped.push(s.label); continue; }
-    if (touchesReceipt && isFooter(now[i - 1]) && s.key.startsWith("text:") && !s.text.trim()) continue;
     if (stale.includes(s)) {
       const line = s.text.trim().split(/\r?\n/)[0]!;
       if (paired.has(s)) replaced.push(s.label);
@@ -394,18 +383,16 @@ function mergeSplit(now: Section[], next: Section[], incoming: string): { body: 
   const fresh = next.filter(n => !used.has(n));
   for (const n of next) if (fresh.includes(n) || (ours.includes(n) && !paired.has(n))) added.push(n.label);
   const badge = (s: Section) => s.key === "badge:capy-badge";
-  const first = fresh.filter(n => !n.key.startsWith("h2:") && !badge(n) && !isFooter(n) && !isNotes(n));
+  const first = fresh.filter(n => !n.key.startsWith("h2:") && !badge(n) && !isNotes(n));
   if (now.length === 0) return { body: incoming, replaced, kept, added, dropped };
   const lead = merged[0]?.key === "text:lead" && merged[0].text.trim() ? 1 : 0;
   const tail = merged.length && badge(merged.at(-1)!) ? merged.length - 1 : merged.length;
-  const all = [...merged.slice(0, lead), ...first, ...merged.slice(lead, tail), ...fresh.filter(n => n.key.startsWith("h2:")), ...merged.slice(tail), ...fresh.filter(isFooter), ...fresh.filter(badge)];
+  const all = [...merged.slice(0, lead), ...first, ...merged.slice(lead, tail), ...fresh.filter(n => n.key.startsWith("h2:")), ...merged.slice(tail), ...fresh.filter(badge)];
   for (const t of [...ours].reverse()) all.splice(all.indexOf(next[next.indexOf(t) - 1]!) + 1, 0, t);
   const sectionNotes = [...all, ...fresh.filter(isNotes)].filter((s, i, list) => isNotes(s) || (s.key.startsWith("text:") && !s.text.trim() && isNotes(list[i - 1])));
   const rest = all.filter(s => !sectionNotes.includes(s));
-  const footers = rest.filter(isFooter);
-  const withoutFooters = rest.filter((s, i, list) => !isFooter(s) && !(s.key.startsWith("text:") && !s.text.trim() && isFooter(list[i - 1])));
-  const badges = withoutFooters.length && badge(withoutFooters.at(-1)!) ? withoutFooters.splice(withoutFooters.findLastIndex(s => !badge(s)) + 1) : [];
-  all.splice(0, all.length, ...withoutFooters, ...sectionNotes, ...footers, ...badges);
+  const badges = rest.length && badge(rest.at(-1)!) ? rest.splice(rest.findLastIndex(s => !badge(s)) + 1) : [];
+  all.splice(0, all.length, ...rest, ...sectionNotes, ...badges);
   const fromFile = (s: Section) => next.includes(s);
   const body = all.map((s, i) => {
     const after = all[i + 1];

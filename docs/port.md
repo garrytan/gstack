@@ -1,6 +1,6 @@
 # Porting & Large Rewrite Orchestration (`/port`, `bin/gstack-port`)
 
-`/port` is an opt-in gstack skill (in the `dev-tools` pack; `+0 B` on default Core-10 installs) backed by the deterministic `bin/gstack-port` CLI. It helps teams move a large codebase to a new language, runtime, or storage engine against a reference implementation in reviewable, parity-tested slices without trunk drift.
+`/port` is an opt-in gstack skill (in the `dev-tools` pack; `+0 B` on default core installs) backed by the deterministic `bin/gstack-port` CLI. It helps teams move a large codebase to a new language, runtime, or storage engine against a reference implementation in reviewable, parity-tested slices without trunk drift.
 
 ## Install
 
