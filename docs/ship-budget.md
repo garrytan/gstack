@@ -286,7 +286,7 @@ unit in `lib/ship-budget-calibration.json` (150k on Capy, where a fresh thread's
 150–230k; 40k on Claude Code; 0 for the estimate meter, whose charge is always unknown), or
 `start --call-floor <n>`, which the ledger records and every child inherits. At start, 100k or
 more above the floor delegates the whole /gstack-ship. Before Step 9 and before Step 12, 150k or more
-above the floor (or an unknown charge) delegates the next segment (9–11.5, 12–22). The BUDGET
+above the floor (or an unknown charge) delegates the next segment (9 to 11.5, 12 to 22). The BUDGET
 line prints `call`, `call_floor` and `above_floor`, so each verdict can be checked:
 
 1. `gstack-ship-budget handoff --run <id> --from 12 --to 22 --base origin/<base> --reading <n>` writes a

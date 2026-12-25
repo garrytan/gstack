@@ -740,7 +740,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const { flag, has } = flagReader(argv);
   const refuse = (what: string, code: PushFailure = 'PUSH_REFUSED') => { r.stop(what); return pushFailedLine(code); };
   if (isLabSession(process.env)) return refuse('LAB_PR_MUTATION_REFUSED: refusing git push from an experimental lab session; roll back to stable gstack before pushing to origin');
-  if (process.env.GSTACK_SESSION_KIND === 'unattended') return refuse('UNATTENDED_SHIP: no push, no new PR; hand off via Step 18-H (.gstack/tmp/ship-receipt.md) so the parent pushes at the verified head');
+  if (process.env.GSTACK_SESSION_KIND === 'unattended') return refuse('UNATTENDED_SHIP: no push, no new PR; hand off via Step 18-H so the parent pushes at the verified head');
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   if (!branch) return refuse('detached HEAD: push needs the feature branch');
   const secrets = branchSecrets(branch);

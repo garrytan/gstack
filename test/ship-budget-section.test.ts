@@ -35,13 +35,14 @@ describe('ship budget skill structure', () => {
     for (const m of text.matchAll(/--next dispatch:([a-z,-]+)/g)) for (const role of m[1]!.split(',')) expect(DISPATCH_ROLES as readonly string[]).toContain(role);
   });
 
-  // Value: protects=the budget section's dispatch program starts the review log once per logged row on the batch's reservation, and a later batch of the same pass (the Red Team, an ADMIT remainder) takes no start, so no start token is left unfinished; fails_when=the program starts once per role or tells every batch to start;
-  //   why_new=main's tests only check that each review file mentions --reservation; seam=none; no_claim=the agent follows the order
-  test('the dispatch program starts once per logged row on its reservation, and a later batch of the pass takes no start', () => {
+  // Value: protects=a run under an owner's cap reserves the one reader /gstack-ship starts itself before it runs, and settles or releases it; fails_when=the docs audit's reader spends outside the cap, or the section starts review-log rows again;
+  //   why_new=the review passes left /gstack-ship; seam=none; no_claim=the agent follows the order
+  test('a capped run reserves the docs audit\'s reader before it starts and settles it in the same program', () => {
     const handoff = read('ship/sections/budget-handoff.md.tmpl');
-    expect(handoff).toContain('`gstack-review-log --start <skill> --reservation <id>` once per\nrow the step logs');
-    expect(handoff).not.toContain('once per role on the printed reservation');
-    expect(handoff).toMatch(/later batch of the same pass \(an ADMIT remainder\) takes no start/);
+    expect(handoff).toContain('reserve its reader (`check --next dispatch:docs`');
+    expect(handoff).toContain('gstack-ship-budget settle --run <id> --reservation <the RESERVATION_ID: line, whole>');
+    expect(handoff).toMatch(/`release` one that never ran/);
+    expect(handoff).not.toContain('gstack-review-log');
   });
 
   // Value: protects=every concrete check command in the ship sections passes the counter, since on the Capy meter a check without --reading exits 2 and the dispatch it gates never starts (#3633 pass 2); fails_when=a section spells `gstack-ship-budget check --run` without `--reading`;
@@ -54,12 +55,10 @@ describe('ship budget skill structure', () => {
     }
   });
 
-  // Value: protects=the prose that takes a reservation id reads the RESERVATION_ID: line, never a field cut from RESERVATION:; fails_when=the budget section or the Capy skill names the id without that line;
+  // Value: protects=the prose that takes a reservation id reads the RESERVATION_ID: line, never a field cut from RESERVATION:; fails_when=the budget section names the id without that line;
   //   why_new=the line is new; seam=none; no_claim=the agent copies it
-  test('the budget section and the Capy skill read the id from the RESERVATION_ID: line', () => {
-    for (const rel of ['ship/sections/budget-handoff.md.tmpl', 'capy/skill/gstack/SKILL.md']) {
-      expect(read(rel), rel).toContain('`RESERVATION_ID:`');
-    }
+  test('the budget section reads the id from the RESERVATION_ID: line', () => {
+    expect(read('ship/sections/budget-handoff.md.tmpl')).toContain('<the RESERVATION_ID: line, whole>');
   });
 
   // Value: protects=the budget section's Capy meter reads tokens and credits in the program that runs the command, never spends a call only to read the meter, and points a driver run at observe mode; fails_when=the section asks for a per-call meter read again (budget-handoff.md:12-13 at b617445: 11 meter-only calls at 286k each on #34's child), drops --credits, or loses the observe pointer;

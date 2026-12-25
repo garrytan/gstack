@@ -15,19 +15,18 @@ against one page: five boundaries and a short list of what counts as a finding
 (`lib/short-review.ts`). Boundary 3 decides how a finding is marked; gstack's code
 decides whether an open one stops a ship.
 
-**`/gstack-ship` starts no reviewer for a change you can undo** ([how it's recorded](#not-reviewed)).
-Tests, CI and every check done in code still run.
+**`/gstack-ship` starts no reviewer.** Tests, CI and every check done in code still run. A change
+that a revert won't undo gets [the second look](../review/second-look.md) once its pull request is
+open, and [the land check](ship-policy.md#land-check) asks for it before the merge. The rest of this
+page describes `/review`, and how older ship records are read; none of those records blocks a merge.
 
-**A change that a revert won't undo gets two more readers in both:** the **Red Team** (`/review`
-calls it the cross-cutting review) and the **outside voice** (a model from another family). Both
-commands use the same list of lasting harm (`LASTING_HARM` in the same file). You can also ask
-`/review` for either or both on any change. `/gstack-ship` starts both at the same time, and
-neither waits for CI. After a fix that changes code, both read only the fix range, and the Red
+**A change that a revert won't undo gets two more readers in `/review`:** the **Red Team** (`/review`
+calls it the cross-cutting review) and the **outside voice** (a model from another family). You can
+also ask `/review` for either or both on any change. After a fix that changes code, both read only the fix range, and the Red
 Team answers every open finding, whoever raised it. After any other fix the outside voice runs
 again only if it never ran or published numbers changed.
 
-An open serious finding and a hold still block, whoever raised it, and so does a missing Red
-Team or outside voice result on a change that needs them. Where a later section names any other
+An open serious finding on the pull request and a hold block a merge, whoever raised them. Where a later section names any other
 reader, it describes how older records are read, not a reader to start.
 
 ## The blocking floor

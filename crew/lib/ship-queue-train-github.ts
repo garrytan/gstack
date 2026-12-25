@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Exec, RunSummary } from '../../scripts/eval-bg';
 import type { QueueContext } from '../../lib/ship-queue';
-import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
+import { landRefusal } from '../../lib/land-check';
 import type { QueueFailure } from './ship-queue-gate';
 import { listWaves, rebuildFromNotes, repoIdentity } from './ship-queue-train-record';
 
@@ -183,17 +183,8 @@ export function checkWaveConstituentHoldsForContext(
         fix: `drop #${c.pr} or rebuild wave ${w.nonce} at its current head`,
       };
     }
-    const headsToCheck = info.headRefOid && info.headRefOid !== c.head ? [c.head, info.headRefOid] : [c.head];
-    for (const h of headsToCheck) {
-      const stop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: h, body: info.body ?? '', base: ctx.base });
-      if (stop.blocked) {
-        return {
-          code: 'QUEUE_NOT_READY',
-          message: `wave ${w.nonce}: #${c.pr}: ${stop.reason}`,
-          fix: stop.fix ?? 'resolve the active owner shipping hold or stop lock before merging',
-        };
-      }
-    }
+    const refused = landRefusal(ctx, c.pr, c.head);
+    if (refused) return { ...refused, message: `wave ${w.nonce}: #${c.pr}: ${refused.message}` };
   }
   return null;
 }

@@ -53,15 +53,13 @@ describe('content-binding template drift', () => {
     expect(tests).toContain('use the same lane labels and exact commands again in Step 16');
   });
 
-  test('land-and-deploy grades staleness content-first (wtree rule) and checks evidence', () => {
+  test('land-and-deploy asks gstack-land-check about the pinned head and checks test evidence', () => {
     // Carved (prompt-token-load-reduction): Step 3.5 moved out of the skeleton
     // into the on-demand readiness-gate section — the grading rules live there.
     const land = rendered('land-and-deploy/sections/readiness-gate.md');
-    expect(land).toContain('wtree');
-    expect(land).toContain('---WTREE---');
+    expect(land).toContain('gstack-land-check --pr "$PR_NUMBER" --sha "$PR_HEAD"');
     expect(land).toContain('gstack-evidence check --label tests --expect-cmd "$TEST_COMMAND" --max-age 24');
     expect(land).toContain('gstack-evidence run --label tests -- "$TEST_COMMAND"');
-    expect(land).toContain('UNKNOWN');
   });
 
   test('the review dashboard staleness rule is wtree-first for diff-scoped rows', () => {
@@ -73,20 +71,8 @@ describe('content-binding template drift', () => {
     expect(ship).toContain('A failed command means UNKNOWN, treated as stale');
   });
 
-  test('the diff-scoped row list is IDENTICAL in both grading surfaces (no drift)', () => {
-    // The resolver (dashboard) and land-and-deploy each carry the row list;
-    // they diverged once (codex-review present in one, missing in the other).
-    // Rendered dashboards escape backticks (template-literal origin), so match
-    // structurally: the three row names in order inside the rule sentence.
-    const rowList = /Content-first rule[\s\S]{0,80}?`review`[\s\S]{0,80}?`adversarial-review`[\s\S]{0,80}?`codex-review`[\s\S]{0,80}?ship-stage (?:entries|reviews)[\s\S]{0,80}?`design-review-lite`/;
-    expect(rendered('ship/sections/preflight.md')).toMatch(rowList);
-    // land-and-deploy's copy of the row list lives in the carved readiness-gate
-    // section (Step 3.5a), not the skeleton.
-    expect(rendered('land-and-deploy/sections/readiness-gate.md')).toMatch(rowList);
-  });
-
-  test('both grading surfaces reject missing capture instead of falling back to HEAD', () => {
-    for (const file of ['ship/sections/preflight.md', 'land-and-deploy/sections/readiness-gate.md']) {
+  test('the review dashboard rejects missing capture instead of falling back to HEAD', () => {
+    for (const file of ['ship/sections/preflight.md']) {
       const text = rendered(file);
       expect(text).toContain('review_freshness');
       expect(text).toContain('UNVERIFIED');

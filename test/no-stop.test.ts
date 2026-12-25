@@ -188,10 +188,9 @@ describe('the no-stop defaults in the /ship and /autoplan sources', () => {
     expect(help).not.toContain('stamp-only-carry');
     expect(read('docs/review-policy.md')).not.toContain('| `stamp-only-carry` |');
   });
-  test('a refused case and any other stop still stop; the receipt write carries the ledger', () => {
+  test('a refused case and any other stop still stop', () => {
     expect(ship).toContain('two other routine stops go through `gstack-no-stop record` (`--help`); `recorded` goes on,\n`refused` stops.');
     expect(help).toContain('NO_STOP: refused (exit 3): the stop stands. Anything else still stops.');
-    expect(read('ship/sections/pr-body.md.tmpl')).toContain('${NS:+--no-stop "@$NS"}');
     expect(read('ship/DRIVER.md.tmpl')).toContain('end the run, except `gstack-no-stop`');
     expect(read('autoplan/DRIVER.md.tmpl')).toContain("K1's `autoplan-regate` no-stop");
   });
