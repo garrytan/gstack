@@ -416,7 +416,7 @@ describe('generic trains end to end (fixture repos)', () => {
     expect(noOwner.err).toContain('UBI_OWNER is not set');
   }, 300_000);
 
-  test('base-red: a conditional READY without its fixer at slot 1 never seats; ready --base-red needs --no-screen', () => {
+  test('base-red: a conditional READY without its fixer at slot 1 never seats', () => {
     const { fx, pins } = genericTrain();
     const head2 = pins.split(',')[1]!.split('@')[1]!;
     const file = path.join(fx.state, 'ship-queue', 'ready', repoKey(fx), '2-' + head2 + '.json');
@@ -426,11 +426,6 @@ describe('generic trains end to end (fixture repos)', () => {
     expect(refused.err).toContain('(QUEUE_TRAIN_BASE_RED)');
     expect(refused.err).toContain('conditional on fixer #9');
     expect(fx.read().log.some(l => l.cmd === 'workflow run')).toBe(false);
-
-    const evals = trainFixture(undefined, 'gstack-train-generic-'); fixtures.push(evals);
-    const usage = queue(evals, ['ready', '--pr', '1', '--base-red', '--fixer', '7']);
-    expect(usage.status).toBe(EXIT.usage);
-    expect(usage.err).toContain('a base-red READY is --no-screen');
   }, 300_000);
 });
 
@@ -484,26 +479,6 @@ describe('base-red READYs and their train', () => {
     expect(fx.read().log.some(entry => entry.cmd === 'workflow run')).toBe(false);
   }, 300_000);
 
-  test('ready --base-red writes a conditional READY only for a paused receipt at the current base; a gstack-evals train refuses it', () => {
-    const fx = trainFixture(policyWith(GENERIC), 'gstack-train-generic-'); fixtures.push(fx); wrap(fx);
-    const head = openPr(fx, '5', { changelog: false });
-    const base = fx.repo.git('rev-parse', 'origin/main');
-    const plain = queue(fx, ['ready', '--pr', '5', '--no-screen', '--base-red', '--fixer', '7']);
-    expect(plain.err).toContain('(SHIP_BASE_RED_FIXER)');
-    fx.write(d => { (d.prs['5'] as any).body = shippedBody('5', head, { base_red: RECEIPT_RED('f'.repeat(40)) } as never); });
-    const moved = queue(fx, ['ready', '--pr', '5', '--no-screen', '--base-red', '--fixer', '7']);
-    expect(moved.err).toMatch(/a base move reclassifies, never trusts.*\(SHIP_BASE_RED_FIXER\)/);
-    fx.write(d => { (d.prs['5'] as any).body = shippedBody('5', head, { base_red: RECEIPT_RED(base) } as never); });
-    const ok = queue(fx, ['ready', '--pr', '5', '--no-screen', '--base-red', '--fixer', '7']);
-    expect(ok.status, ok.err + ok.out).toBe(EXIT.ok);
-    expect(ok.out).toContain('READY #5 ' + head + ' CONDITIONAL');
-    expect(line(ok.out, 'BASE_RED:')).toContain('fixer=#7');
-    expect(JSON.parse(fs.readFileSync(readyFile(fx, '5', head), 'utf8')).base_red).toEqual({ cases: ['ci.yml/test'], fixer: '7', base, expires_at: '2026-10-19T00:00:00Z' });
-
-    const evals = trainFixture(undefined, 'gstack-train-generic-'); fixtures.push(evals);
-    openPr(evals, '5', { changelog: false });
-    expect(queue(evals, ['ready', '--pr', '5', '--no-screen', '--base-red', '--fixer', '7']).err).toContain('(QUEUE_BASE_RED_NO_TRAIN)');
-  }, 300_000);
 
   test('a fixer at slot 1 lets T0 be red on exactly its cases; the conditional slot lands only through an update commit; watch --land lands every landable slot', () => {
     const fx = trainFixture(policyWith(GENERIC), 'gstack-train-generic-'); fixtures.push(fx); wrap(fx);

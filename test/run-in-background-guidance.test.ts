@@ -320,7 +320,6 @@ describe('outside-voice dispatch contract', () => {
 // add new dispatch sites to this list in the same commit that creates them.
 const GENERATED_WITH_GUIDANCE = [
   'review/sections/review-army.md',
-  'ship/sections/review-army.md',
   'ship/sections/documentation.md',
   'ship/sections/test-coverage.md',
   'ship/sections/plan-completion.md',
@@ -355,7 +354,7 @@ function allGeneratedSkillFiles(): string[] {
     if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
     const p = path.join(ROOT, entry.name, 'SKILL.md');
     if (fs.existsSync(p)) out.push(p);
-    // Generated on-demand section files (e.g. ship/sections/review-army.md)
+    // Generated on-demand section files (e.g. ship/sections/tests.md)
     // carry the same resolver output as SKILL.md bodies — scan them too.
     const sections = path.join(ROOT, entry.name, 'sections');
     if (fs.existsSync(sections)) {

@@ -50,7 +50,7 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 STOP blocks advancement until the stated repair/resume route clears; answer AskUserQuestion before continuing. Routine authorization never waives those gates or their required user decisions. Routine edits/bump/CHANGELOG/commits/TODOs/fixes need no ask; Step 15 commits those tests.
 
-**Route:** integrate (1–3) → test and check (4–10) → prepare the release (11.5–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16; 12/17/19 dedupe, not verify. Keep one private Markdown record outside tree.
+**Route:** integrate (1–3) → test and check (4–10) → prepare the release (12–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16; 12/17/19 dedupe, not verify. Keep one private Markdown record outside tree.
 
 **Policy:** a change that can be undone gets tests and CI, no reviewer; harm a revert won't undo gets a second look once the PR is open. Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop: use one `wait`. Escalation (opt-in): `gstack-models classify --git-diff --base origin/<base>` (honor `--cap-usd`; no default caps). **Budget:** `--token-cap`/`--resume`/`--continue` → `gstack-ship-budget start`, `check` (`verdict=`), `close`, `sections/budget-handoff.md`.
 
@@ -101,7 +101,7 @@ If the ask is App Store/TestFlight distribution for an Apple app, read `sections
 > **STOP.** Before addressing review bot comments on an open PR (Step 10), Read `sections/greptile.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
-## Steps 11.5–15: Release Prep & Docs Audit
+## Steps 12–15: Release Prep & Docs Audit
 Step 14.5 dispatches the /document-release subagent before push. No documentation writer runs after push.
 > **STOP.** Before preparing the release (Steps 11.5, 12, 14, 14.5, 15), Read `sections/release-prep.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.

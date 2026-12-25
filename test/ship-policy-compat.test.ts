@@ -8,7 +8,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { EXIT } from '../lib/headless-artifacts';
-import { DEFAULT_POLICY, POLICY_KEY_INTRODUCED, SHIP_QUEUE_KEYS_VERSION, validatePolicy } from '../lib/ship-policy';
+import { DEFAULT_POLICY, POLICY_KEY_INTRODUCED, SHIP_QUEUE_KEYS_VERSION, policyWarnings, validatePolicy } from '../lib/ship-policy';
 import { cmpVersion, parseVersion } from '../lib/version-source';
 import { BASE_POLICY, cleanup, makeFixtureRepo, restamp, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
@@ -40,6 +40,12 @@ describe('policy compatibility floor', () => {
     expect(future[0]!.message).toContain(`this gstack reads keys introduced up to ${newestKeyVersion}`);
     expect(codes({ min_gstack_version: 'soon' })).toEqual(['POLICY_INVALID@min_gstack_version']);
     expect(codes({ full_e2e: 'yes', min_gstack_version: SHIP_QUEUE_KEYS_VERSION })).toEqual(['POLICY_INVALID@full_e2e']);
+  });
+
+  test('keys of the removed review bookkeeping warn and stop nothing', () => {
+    const old = { review_scope: 'frozen', review: { max_rounds: 3 }, bookkeeping: true, mechanical_retake: 'x' };
+    expect(validatePolicy({ ...old })).toEqual([]);
+    expect(policyWarnings({ ...old }).map(w => w.path)).toEqual(['review_scope', 'review', 'bookkeeping', 'mechanical_retake']);
   });
 
   test('every key has an introducing version; keys up to the floor match the releases that added them', () => {

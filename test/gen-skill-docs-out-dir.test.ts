@@ -47,7 +47,7 @@ describe('gen-skill-docs --out-dir (B2 render isolation)', () => {
       expect(res.status).toBe(0);
 
       const outSkill = path.join(outDir, 'ship', 'SKILL.md');
-      const outSection = path.join(outDir, 'ship', 'sections', 'adversarial.md');
+      const outSection = path.join(outDir, 'ship', 'sections', 'release-prep.md');
       expect(fs.existsSync(outSkill)).toBe(true);
       const skillContent = fs.readFileSync(outSkill, 'utf-8');
 

@@ -12,7 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  ARTIFACT_NAMES, EXIT, SCHEMA_VERSIONS, ackRun, deriveReviewStatus, formatResult, jsonSchema, parseResult,
+  ARTIFACT_NAMES, EXIT, SCHEMA_VERSIONS, ackRun, formatResult, jsonSchema, parseResult,
   renderUrgentBlock, urgentBlockPrecedes, validateRun, validateFile,
 } from '../lib/headless-artifacts';
 import { RESULT_CODES } from '../lib/result-codes';
@@ -311,19 +311,6 @@ describe('result grammar, exit table and help', () => {
 });
 
 describe('derivations shared with the review log and the final report', () => {
-  test('deriveReviewStatus: clean only when nothing is open; counts over the whole file', () => {
-    const rows = [
-      { severity: 'Critical', disposition: 'accepted' },
-      { severity: 'Critical', disposition: 'open' },
-      { severity: 'High' },
-      { severity: 'Low', disposition: 'deferred' },
-      { severity: 'CRITICAL', action: 'fixed' },
-      { severity: 'INFORMATIONAL', action: 'skipped' },
-    ];
-    expect(deriveReviewStatus(rows)).toEqual({ status: 'issues_open', unresolved: 3, issues_found: 6, critical_gaps: 1, findings_total: 6, findings_open: 3, findings_resolved: 3 });
-    expect(deriveReviewStatus([{ severity: 'Critical', disposition: 'accepted' }])).toMatchObject({ status: 'clean', findings_open: 0, critical_gaps: 0, issues_found: 1 });
-    expect(deriveReviewStatus([])).toMatchObject({ status: 'clean', findings_total: 0 });
-  });
 
   test('URGENT block: fixed heading, `None.` when nothing was raised, one line per urgent finding with owner and id', () => {
     expect(renderUrgentBlock([{ id: 'r-1', severity: 'Critical', title: 'x' }])).toBe('## URGENT, outside this plan\n\nNone.\n');

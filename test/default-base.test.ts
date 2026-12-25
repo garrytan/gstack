@@ -10,14 +10,10 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { discoverOpenPrHistory } from '../lib/branch-review-starts';
 import { baseContainsHead, defaultBaseBranch } from '../lib/default-base';
 import { buildContext } from '../lib/pregate/context';
 import { runScriptSync } from '../lib/script-invocation';
-import { extractReceipt } from '../lib/ship-receipt';
-import { bindShippedReceipt } from '../lib/ship-receipt-depth';
 import { resolveBaseBranch } from '../lib/ship-policy';
-import { seedListedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -129,53 +125,6 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
   });
 });
 
-describe('the review depth ship-queue ready binds', () => {
-  // Value: protects=a READY on the bug checkout binds the 80-line diff's real depth inputs (light under R51, runtime_lines=80);
-  //   fails_when=the queue compares the PR head with itself and reports runtime_lines=0; seam=bindShippedReceipt
-  test('origin/<PR branch> refuses BASE_CONTAINS_HEAD; the resolved default base binds runtime_lines=80; the control binds the same', () => {
-    const body = path.join(fx.root, 'body.md');
-    seedListedReview(fx.clone, fx.env);
-    const w = bin('gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], fx.clone);
-    expect(w.status, w.err).toBe(0);
-    const text = fs.readFileSync(body, 'utf8');
-    expect(extractReceipt(text).receipt!.review_depth).toMatchObject({ depth: 'light', runtime_lines: 80 });
-    const head = git(fx.clone, 'rev-parse', 'HEAD');
-    withEnv(fx.env, () => {
-      const self = bindShippedReceipt(fx.clone, 'origin/pr-branch', text, '7', [head]);
-      expect(self.ok).toBe(false);
-      if (self.ok) return;
-      expect(self.code as string).toBe('BASE_CONTAINS_HEAD');
-      expect(self.message).toContain(head.slice(0, 12));
-      const real = bindShippedReceipt(fx.clone, `origin/${resolveBaseBranch(fx.clone)}`, text, '7', [head]);
-      expect(real.ok && real.depthLine).toContain('receipt=light required=light runtime_lines=80 class=code');
-      const control = bindShippedReceipt(fx.control, `origin/${resolveBaseBranch(fx.control)}`, text, '7', [head]);
-      expect(control.ok && control.depthLine).toContain('receipt=light required=light runtime_lines=80 class=code');
-    });
-  }, 120_000);
-});
-
-describe('gstack-review-plan', () => {
-  // Value: protects=/ship's review plan never plans light for a diff it compared with itself; fails_when=--base <PR branch> plans
-  //   REVIEW_DEPTH light runtime_lines=0; seam=bin/gstack-review-plan
-  test('--base <PR branch> refuses; --base main plans the same depth on the bug checkout and the control; main itself plans an empty diff', () => {
-    const self = bin('gstack-review-plan', ['--base', 'pr-branch'], fx.clone);
-    expect(self.status).toBe(1);
-    expect(self.err).toContain('(BASE_CONTAINS_HEAD)');
-    const depth = (out: string) => /^REVIEW_DEPTH: .*$/m.exec(out)?.[0];
-    const real = bin('gstack-review-plan', ['--base', 'main'], fx.clone);
-    expect(real.status, real.err).toBe(0);
-    expect(depth(real.out)).toContain('REVIEW_DEPTH: light runtime_lines=80');
-    const control = bin('gstack-review-plan', ['--base', 'main'], fx.control);
-    expect(depth(control.out)).toBe(depth(real.out));
-    git(fx.control, 'checkout', '-q', 'main');
-    try {
-      const onMain = bin('gstack-review-plan', ['--base', 'main'], fx.control);
-      expect(onMain.status, onMain.err).toBe(0);
-      expect(depth(onMain.out)).toContain('runtime_lines=0');
-    } finally { git(fx.control, 'checkout', '-q', 'pr-branch'); }
-  }, 120_000);
-});
-
 describe('the pregate base and the sealed policy base', () => {
   // Value: protects=the pregate selects the PR's files and reads the base branch's policy, never the PR branch's; fails_when=the
   //   default base is the PR branch, so 0 files are touched and the policy is the PR's own; seam=buildContext, cmdSealed
@@ -269,31 +218,6 @@ describe('the docs-audit base', () => {
   }, 120_000);
 });
 
-describe('baseContainsHead keeps today\'s result where the branch is not compared with itself', () => {
-  // Value: protects=the guard refuses only a self-comparison and never the base branch, a detached checkout or a fresh branch;
-  //   fails_when=the refusal fires on main, on a CI-style detached HEAD or on a branch with only uncommitted work; seam=lib/default-base.ts
-  test('null on main, detached at the PR head and on a fresh branch; a PR head the base contains refuses; no default resolves past a skipped origin/HEAD', () => {
-    withEnv(fx.env, () => {
-      const head = git(fx.clone, 'rev-parse', 'HEAD');
-      expect(baseContainsHead(fx.clone, 'origin/pr-branch')).toContain('on pr-branch, whose commits origin/main lacks; the real base is main');
-      expect(baseContainsHead(fx.clone, 'origin/main')).toBeNull();
-      expect(baseContainsHead(fx.clone, 'origin/pr-branch', head)).toContain(`the head ${head.slice(0, 12)}`);
-      expect(baseContainsHead(fx.clone, 'origin/main', head)).toBeNull();
-      git(fx.clone, 'checkout', '-q', '--detach', head);
-      try { expect(baseContainsHead(fx.clone, 'origin/pr-branch')).toBeNull(); } finally { git(fx.clone, 'checkout', '-q', 'pr-branch'); }
-      git(fx.control, 'checkout', '-q', 'main');
-      try {
-        expect(baseContainsHead(fx.control, 'origin/main')).toBeNull();
-        git(fx.control, 'checkout', '-q', '-b', 'fresh-2');
-        expect(baseContainsHead(fx.control, 'origin/main')).toBeNull();
-        expect(bin('gstack-review-plan', ['--base', 'main'], fx.control).status).toBe(0);
-      } finally { git(fx.control, 'checkout', '-q', 'pr-branch'); }
-      expect(defaultBaseBranch(fx.noMain)).toEqual({ branch: null, skipped: { remote: 'origin', branch: 'pr-branch' } });
-      expect(defaultBaseBranch(fx.control)).toEqual({ branch: 'main', remote: 'origin' });
-    });
-  }, 120_000);
-});
-
 describe('a remote HEAD naming the branch under another name is skipped; a real default branch is kept', () => {
   // Value: protects=a local branch tracking the PR branch, one cut from its tip, and a detached checkout of it never take the PR
   //   branch as their base, while a repository whose default is develop or trunk keeps it; fails_when=the skip compares names only,
@@ -320,30 +244,4 @@ describe('a remote HEAD naming the branch under another name is skipped; a real 
       }
     });
   }, 120_000);
-
-  test('GSTACK_OFFLINE=1 skips gh pr view and git ls-remote while keeping local base detection', () => {
-    withEnv({ ...fx.env, GSTACK_OFFLINE: '1' }, () => {
-      // Offline mode still resolves local origin/main on control and alias checkouts without calling gh or ls-remote.
-      expect(defaultBaseBranch(fx.control).branch).toBe('main');
-      expect(defaultBaseBranch(fx.alias).branch).toBe('main');
-      expect(baseContainsHead(fx.alias, 'origin/pr-branch')).toContain('the real base is main');
-      // Offline mode skips live remote HEAD lookup on trunk (where origin/HEAD equals checked-out trunk and no origin/main or origin/master exists).
-      expect(defaultBaseBranch(fx.trunk)).toEqual({ branch: null, skipped: { remote: 'origin', branch: 'trunk' } });
-      // Local non-GitHub repo stays null offline.
-      expect(discoverOpenPrHistory(fx.control, 'main', { ...fx.env, GSTACK_OFFLINE: '1' })).toBeNull();
-      // GitHub-hosted feature branch fails closed with hostedError under GSTACK_OFFLINE=1 without invoking gh.
-      const ghTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-defbase-gh-'));
-      try {
-        const g = (...args: string[]) => spawnSync('git', args, { cwd: ghTmp, encoding: 'utf8', timeout: 15_000 });
-        expect(g('init', '-q', '-b', 'main').status).toBe(0);
-        expect(g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init').status).toBe(0);
-        expect(g('remote', 'add', 'origin', 'https://github.com/acme/demo.git').status).toBe(0);
-        expect(g('checkout', '-q', '-b', 'feat/offline-check').status).toBe(0);
-        const res = discoverOpenPrHistory(ghTmp, 'main', { ...fx.env, GSTACK_OFFLINE: '1' });
-        expect(res?.hostedError).toContain('GSTACK_OFFLINE');
-      } finally {
-        fs.rmSync(ghTmp, { recursive: true, force: true });
-      }
-    });
-  }, 60_000);
 });

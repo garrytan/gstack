@@ -10,7 +10,6 @@ import { describe, expect, test } from 'bun:test';
 import { findCarry, recordCiResult } from '../lib/ci-carry';
 import { RESULT_CODES } from '../lib/result-codes';
 import { laneLine } from '../lib/ship-bin-common';
-import { receiptSummaryLine, validateReceipt } from '../lib/ship-receipt';
 import { NoArtifactError, runProfileErrors, runReceiptFields, verifyRun, type ApiJob, type ApiRun, type ApiStep, type RunDeps, type RunProfile, type TreeRecord } from '../lib/run-evidence';
 
 const REPO = 'garrytan/harness-evals';
@@ -202,15 +201,6 @@ describe('a log tree.json gets every check an artifact does', () => {
 });
 
 describe('the receipt and the lane line say a tree.json came from a job log (rule 4)', () => {
-  const receipt = (ci_carried: unknown) => ({ schema_version: 1 as const, head: HEAD, base: 'main', ci_carried } as Parameters<typeof receiptSummaryLine>[0]);
-  // Value: protects=the receipt's ci_carried entry and SHIP_RECEIPT line record the source; fails_when=the field is dropped, unprinted or accepts another value
-  test('a ci_carried entry records tree_source job-log, and SHIP_RECEIPT prints it after ci_carried', () => {
-    const r = receipt([{ lane: 'tests', run: RUN_ID, attempt: 1, tree: TREE, tree_source: 'job-log' }]);
-    expect(validateReceipt(r)).toEqual([]);
-    expect(receiptSummaryLine(r)).toContain(`ci_carried=tests:${RUN_ID}/1 tree_source=job-log`);
-    expect(receiptSummaryLine(receipt([{ lane: 'tests', run: RUN_ID, attempt: 1, tree: TREE }]))).not.toContain('tree_source');
-    expect(validateReceipt(receipt([{ lane: 'tests', run: RUN_ID, attempt: 1, tree: TREE, tree_source: 'artifact' }])).length).toBeGreaterThan(0);
-  });
 
   // Value: protects=the LANE line /ship prints; fails_when=record-ci's marker is not parsed into the lane result
   test('record-ci\'s recorded line carries tree_source into the LANE line', () => {

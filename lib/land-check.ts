@@ -7,14 +7,12 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { missingApprovals } from './approval-citations';
 import { git, type QueueFailure } from '../crew/lib/ship-queue-gate';
-import { branchRoundsPath, formatRejectedShipHoldsReason, readActiveRejectedShipHolds, readBranchRoundLedger } from './branch-review-rounds';
-import { isAuthoritativeForChannel } from './lab-provenance';
-import { holdId } from './owner-hold';
+import { oldHolds, type OldHold } from './old-holds';
 import { CannotCheck, listFindings, mayDecide, namesSomeone, readEntries, type Close, type Entry, type Listed, type Look } from './pr-findings';
 import { scan } from './redact-engine';
-import { isTypedStop } from './review-stop-policy';
-import { receiptRuns } from './ship-receipt';
+import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from './rejected-approvals';
 import { ciAtHead, loadBasePolicy, type QueueContext } from './ship-queue';
 import { spawnSync } from './spawn-sync';
 
@@ -49,6 +47,12 @@ export class Commits {
     if (!has()) throw new CannotCheck(`cannot fetch commit ${sha.slice(0, 12)}`);
     return sha;
   }
+  /** Gives a checkout with only one commit its `origin/<base>`, where the base's own rules are read. */
+  baseBranch(): string {
+    const { repoRoot, base, remote } = this.ctx;
+    if (!git(repoRoot, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]).ok) git(repoRoot, ['fetch', '-q', '--no-tags', ...(this.shallow() ? ['--depth=1'] : []), remote ?? 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+    return base;
+  }
   /** Where the change at `sha` left the base, as GitHub sees it: this checkout's `origin` can be behind, or a fork. */
   base(sha: string): string {
     let base = this.bases.get(sha);
@@ -65,6 +69,11 @@ export class Commits {
   fileAt(sha: string, file: string): string | null {
     const r = git(this.ctx.repoRoot, ['show', `${this.need(sha)}:${file}`]);
     return r.ok ? r.out : null;
+  }
+  /** The files that differ and match one of these git glob pathspecs; a folder's name covers everything in it. */
+  matching(from: string, to: string, globs: readonly string[]): string[] {
+    if (!globs.length) return [];
+    return this.run(['diff', '--no-ext-diff', '--no-renames', '-z', '--name-only', this.need(from), this.need(to), '--', ...globs.map(g => `:(top,glob)${g}`)], 'which files the policy leaves out').split('\0').filter(Boolean);
   }
   /** The files that differ, by their real names: without -z git quotes some. */
   names = (from: string, to: string, ...rest: string[]): string[] => this.diff(from, to, '-z', '--name-only', ...rest).split('\0').filter(Boolean);
@@ -178,11 +187,9 @@ function openHolds(ctx: QueueContext, pr: string, info: PullRequest, entries: re
   for (const r of info.latestReviews ?? []) if (r.state === 'CHANGES_REQUESTED' && /^(?:OWNER|MEMBER|COLLABORATOR)$/.test(r.authorAssociation ?? '')) out.push(`${r.author?.login ?? 'a reviewer'} requested changes on GitHub`);
   const rejected = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
   if (rejected.length) out.push(formatRejectedShipHoldsReason(rejected, info.headRefName));
-  const { file, branch, slug } = branchRoundsPath(ctx.repoRoot, process.env, info.headRefName);
-  let stops: ReturnType<typeof readBranchRoundLedger>['stops'];
-  try { stops = readBranchRoundLedger(file, branch, slug).stops; } catch (e) { throw new CannotCheck(`${file} may hold an owner's stop and is damaged (${(e as Error).message}); repair it, or move it away once you know it holds none`); }
-  const older = [...stops, ...receiptRuns(info.body).filter(r => r.mark === 'stop').map(r => ({ ...r, source: 'stop' as const }))].filter(s => isTypedStop(s) && isAuthoritativeForChannel(s, process.env));
-  for (const s of older) { const id = holdId(s); if (!lifted.has(id) && !out.some(o => o.includes(id))) out.push(`hold ${id}, set ${s.at ?? 'earlier'}: ${s.reason ?? 'no reason recorded'}`); }
+  let older: OldHold[];
+  try { older = oldHolds(ctx.repoRoot, info.headRefName, info.body); } catch (e) { throw new CannotCheck((e as Error).message); }
+  for (const s of older) if (!lifted.has(s.id) && !out.some(o => o.includes(s.id))) out.push(`hold ${s.id}, set ${s.at ?? 'earlier'}: ${s.reason ?? 'no reason recorded'}`);
   return out;
 }
 
@@ -262,10 +269,13 @@ export function openQuestions(ctx: QueueContext, pr: string, pin: string, read?:
     const holds = openHolds(ctx, pr, info, entries);
     const open = openFindings(c, entries, pin, info.author?.login ?? '');
     const look = secondLook(ctx, c, pr, info, entries, pin);
+    const approvals = missingApprovals({ repoRoot: ctx.repoRoot, base: c.baseBranch(), head: pin, diffBase: () => c.base(c.need(pin)), text: info.body, gh: ctx.gh });
+    if (typeof approvals === 'string') throw new CannotCheck(`cannot read which changes ${ctx.base} wants approved (${approvals})`);
     const lines = [
       ...holds.map(h => `held: ${h}`),
       ...keys.map(f => `description: line ${f.line} looks like a key or password (${f.description})`),
       ...(open.length ? open.map(({ listed: l, why }) => `open: ${l.finding.id} ${placeOf(l)}, ${l.finding.undo ? 'can be undone' : 'can\'t be undone'}, reported by ${l.by}: ${why}`) : ['open findings: none']),
+      ...approvals.map(a => `approval: missing for ${a}`),
       ...look.lines,
       ...skipped.map(s => `warning: ${s}`),
       ...(!entries.length && /^```gstack-(?:ship-receipt|receipt-runs)/m.test(info.body) ? ['note: an older gstack reviewed this pull request, and findings it left open aren\'t in this list; add any that still are: gstack-land-check add'] : []),
@@ -273,6 +283,7 @@ export function openQuestions(ctx: QueueContext, pr: string, pin: string, read?:
     if (holds.length) return { ok: false, lines, reason: `held: ${holds.join('; ')}`, fix: `whoever set the hold lifts it: gstack-land-check lift --pr ${pr} --id <hold> --by <who>` };
     if (keys.length) return { ok: false, lines, reason: `the description of #${pr} holds what looks like a key or password (line ${keys[0]!.line})`, fix: 'take it out of the description, and replace the key: it was public or shared from the moment it was posted' };
     if (open.length) return { ok: false, lines, reason: `${open.length} serious finding(s) open: ${open.map(o => o.listed.finding.id).join(', ')}`, fix: `fix each, then gstack-land-check close --pr ${pr} --id <id> --by <who> --fixed <commit> (review/second-look.md says what else a finding needs when its harm can't be undone)` };
+    if (approvals.length) return { ok: false, lines, reason: `this change needs an approval the base asks for: ${approvals.map(a => a.split(':')[0]).join('; ')}`, fix: 'the owner approves it, and the description says so: Approved by <owner> <YYYY-MM-DD> via <link to the comment or review> for <class>@<digest>' };
     return { ...look, lines };
   } catch (e) { return cannot(e); }
 }

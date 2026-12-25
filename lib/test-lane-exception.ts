@@ -5,13 +5,12 @@
  * row (`gstack-approvals lane-exception`), scope `test_lane_exception <head> <files>` and ask
  * `test_lane_exception at <head>: <files>: <reason>`, where head is the full sha of the pushed head the owner granted at and
  * files are exactly the uncovered files, comma-separated. It binds only at that head and only for that exact set, and
- * `gstack-evidence record-ci` counts it only after a local preflight of exactly those files passes there. Like a ruled note
- * (lib/ruled-notes.ts), a row by gstack itself is no grant, and the CLI refuses inside the checkout's open /ship run, so the
+ * `gstack-evidence record-ci` counts it only after a local preflight of exactly those files passes there. A row by gstack itself is no grant, and the CLI refuses inside the checkout's open /ship run, so the
  * lane that needs the exception cannot write it for itself.
  */
 import { locate, readRecord, type ApprovalRow, type Env } from './approval-record';
 import { isAuthoritativeForChannel } from './lab-provenance';
-import { isGstackActor } from './ruled-notes';
+import { isGstackActor } from './actors';
 
 export interface TestLaneException { head: string; files: string[]; by: string; reason: string; at: string; approval: string }
 /** What the ledger's CI row and the receipt's ci_carried entry keep: the grant plus the preflight that backed it. */
@@ -41,15 +40,6 @@ export function testLaneExceptions(rows: readonly ApprovalRow[]): TestLaneExcept
 export function readTestLaneExceptions(cwd: string, env: Env = process.env): TestLaneException[] {
   const loc = locate({ cwd, env });
   return 'code' in loc ? [] : testLaneExceptions(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
-}
-
-/** The `Test-lane exception: …` lines a receipt's ci_carried entries require in the PR body, one per grant. */
-export function laneExceptionBodyLines(carried: unknown): string[] {
-  const list = Array.isArray(carried) ? carried : [];
-  return [...new Set(list.flatMap(c => {
-    const e = (c as { exception?: BoundLaneException } | null)?.exception;
-    return e && Array.isArray(e.files) && typeof e.head === 'string' && e.preflight ? [`Test-lane exception: ${testLaneExceptionText(e)}`] : [];
-  }))];
 }
 
 /** The text after `TEST_LANE_EXCEPTION: ` in accept's output and after `Test-lane exception: ` in the PR body. */

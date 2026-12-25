@@ -66,10 +66,8 @@ process.env.GSTACK_TEST_BLOCK_LIVE_TELEMETRY = '1';
 // One fixture root per test process (GST-1695). TMPDIR (TMP and TEMP on Windows)
 // points at it, so os.tmpdir() here, and $TMPDIR in a child spawned through
 // node:child_process or with this process's env, put each fixture inside it; a
-// Bun.spawn child given no env keeps the TMPDIR this process started with. It carries the fixture marker, so /ship's fetch sweep
-// (lib/review-sweep.ts) never reads a concurrent or leftover run's fixture
-// repositories as a reader's fetch, and this afterAll, which Bun runs once after
-// the last file even when a test timed out before its own cleanup, removes it.
+// Bun.spawn child given no env keeps the TMPDIR this process started with. It carries the fixture marker, and
+// this afterAll, which Bun runs once after the last file even when a test timed out before its own cleanup, removes it.
 // Bun's test runner fires no process exit event; a killed run keeps the marker.
 // A `bun test` whose TMPDIR already sits under a marked directory (an outer
 // run's root, or a shard sandbox from scripts/lib/shard-engine.ts) keeps the

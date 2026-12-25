@@ -52,8 +52,6 @@
     "lib/pregate/supervise.ts",
     "lib/qa-deadline.ts",
     "lib/repo-state-clean.ts",
-    "lib/review-selection.ts",
-    "lib/review-sweep.ts",
     "lib/ship-clock.ts",
     "lib/stamp-only.ts",
     "make-pdf/src/pdftotext.ts",

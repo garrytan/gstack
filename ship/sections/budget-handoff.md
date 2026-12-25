@@ -38,11 +38,11 @@ run `gstack-ship-budget resume --record <record> --token-cap <n> --approved-by <
 citing the authorizing Captain or owner. After a machine change, `resume --run <id>` restores the
 ledger and record from the Drive checkpoint; a corrupt ledger takes `--rebuild-from-record`.
 
-**verdict=delegate.** The next segment (Steps 9–11.5, 12–22, or 1–22 at start) runs in a
+**verdict=delegate.** The next segment (Steps 9–10, 12–22, or 1–22 at start) runs in a
 fresh child; you wait and advance only after reconciling it. Steps 7–8 stay with the parent: the
-Steps 9–11.5 child takes their results from the record.
-1. `gstack-ship-budget handoff --run <id> --from 9 --to 11.5 --base origin/<base> --reading <n>`
-   (add `--reviewed-tree <t>`, `--trail <file> --trail-run <id>`). It prints `HANDOFF:` and `RETURN_FILE:`;
+Steps 9–10 child takes their results from the record.
+1. `gstack-ship-budget handoff --run <id> --from 9 --to 10 --base origin/<base> --reading <n>`
+   (add `--trail <file> --trail-run <id>`). It prints `HANDOFF:` and `RETURN_FILE:`;
    the brief lists the child's `READ:` line ranges and names `--to` as its last step.
 2. Launch: on Capy a subagent on the shared machine whose brief is "Load gstack, source
    GSTACK_LAUNCH_FILE, run /gstack-ship --continue <HANDOFF file>"; on Claude Code

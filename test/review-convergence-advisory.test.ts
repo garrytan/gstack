@@ -50,7 +50,7 @@ describe('advisory review-convergence and rethink guidance contract', () => {
     const policy = fs.readFileSync(path.join(ROOT, 'docs/review-policy.md'), 'utf8');
     const idx = policy.indexOf('### Convergence and rethink');
     expect(idx).toBeGreaterThan(-1);
-    const endIdx = policy.indexOf('### Rounds per pull request', idx);
+    const endIdx = policy.indexOf('\n## ', idx);
     expect(endIdx).toBeGreaterThan(idx);
     const section = policy.slice(idx, endIdx).replace(/\s+/g, ' ');
     expect(section).toContain('strictly advisory');

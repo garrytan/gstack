@@ -1,9 +1,5 @@
 <!-- AUTO-GENERATED from release-prep.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
-## Step 11.5: Save the checked tree
-
-Save the tree `~/.claude/skills/gstack/bin/gstack-wtree` prints and the merge base for Step 16.
-
 ## Capture Learnings
 
 If you discovered a non-obvious pattern, pitfall, or architectural insight during

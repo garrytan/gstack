@@ -49,7 +49,7 @@ function expectOutsideReviewControlFlow(text: string, promptHeading: string): vo
 describe('workflow judge excerpts', () => {
   test('expands ship sections in execution order, not alphabetical order', () => {
     const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
-    const headings = ['## Step 3:', '## Step 4:', '## Step 7:', '## Step 8:', '## Step 9:', '## Step 10:', '## Step 11.5:', '## Step 12:', '## Step 13:', '## Step 14:'];
+    const headings = ['## Step 3:', '## Step 4:', '## Step 7:', '## Step 8:', '## Step 9:', '## Step 10:', '## Step 12:', '## Step 13:', '## Step 14:'];
     const indices = headings.map(heading => text.indexOf(heading));
     expect(indices.every(index => index >= 0)).toBe(true);
     expect(indices).toEqual([...indices].sort((a, b) => a - b));
@@ -59,8 +59,6 @@ describe('workflow judge excerpts', () => {
     const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
     expect(text).toContain('**Project-native path:**');
     expect(text).not.toMatch(/skipping evals[^\n]*Step 9/);
-    const reviewAndTriage = text.slice(text.indexOf('## Step 9:'), text.indexOf('## Step 11.5:'));
-    expect(reviewAndTriage.match(/continue to Step 12/i)).toBeNull();
     expect(text).not.toContain('Steps 4-6:');
     expect(text).toContain('`baseVersion` as `BASE_VERSION`');
     expect(text).not.toContain('GIT_SEQUENCE_EDITOR');
@@ -72,7 +70,7 @@ describe('workflow judge excerpts', () => {
   test('ship runs the plan checks before it fixes anything, then the gate scan again', () => {
     const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules');
     const flat = text.replace(/\s+/g, ' ');
-    const cycle = flat.slice(flat.indexOf('## Step 9:'), flat.indexOf('## Step 11.5:'));
+    const cycle = flat.slice(flat.indexOf('## Step 9:'), flat.indexOf('## Step 12:'));
     const order = ["Name the harm a revert won't undo", 'Gate scan', "Run the plan's checks (before any fix)", 'Fix what they found', 'run the gate scan again', 'Required-check gate'].map(step => cycle.indexOf(step));
     expect(order.every(index => index >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -84,7 +82,7 @@ describe('workflow judge excerpts', () => {
 
   test('ship excerpt preserves readable detours, audit fallback and final input decisions', () => {
     const text = readWorkflowExcerpt('ship/SKILL.md', '# Ship:', '## Important Rules').replace(/\s+/g, ' ');
-    expect(text).toContain('`5 → 6 → 7 → 8 → 9 → 10 → 11.5`');
+    expect(text).toContain('`5 → 6 → 7 → 8 → 9 → 10 → 12`');
     expect(text).toContain('Skipping a fix is not risk acceptance or a passing check.');
     expectMentions(text, [['only', 'completion', 'audit']], 'text');
     expect(text).toContain('Step 8.1');

@@ -6,8 +6,8 @@
  * working-tree-encoding conversion, is a regular file (never a symlink), and its bytes hash to the index blob. The
  * bytes are read once for both hashes. Anything else makes the pin inert, with the reason the report prints (fail
  * closed); CI's fresh checkout meets every condition. Pins never count from a branch's own unreviewed policy
- * (--policy-from head with no base copy). review_vendored (lib/review-vendored.ts) pins vendored source to an
- * upstream commit by blob id in the same spirit; a pin covers built files no upstream holds byte for byte.
+ * (--policy-from head with no base copy). A pin covers built files no upstream
+ * holds byte for byte.
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';

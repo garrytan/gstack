@@ -1,7 +1,7 @@
 /**
  * Scale and parity regressions for lib/diff-scope.ts and bin/gstack-diff-scope:
  * proves 250k+ changed/deleted paths classify in a few seconds instead of hitting
- * the 60 s timeout in gstack-review-plan and lib/ship-receipt-depth.ts.
+ * the 60 s timeout around the scan.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';

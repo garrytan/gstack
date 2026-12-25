@@ -25,9 +25,6 @@ const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
 const ctx = (host: TemplateContext['host'], skillName: string): TemplateContext =>
   ({ skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, host, paths: HOST_PATHS[host] });
 
-const GATE_OPTIONS = ['A) Restore the gate', 'B) Keep — justified', 'C) Keep — other reason', 'D) Leave open for a later human'];
-const RECORD_FIELDS = ['`gate`', '`gate_id`', '`reason`', '"kept"', '"restored"', '"open"', '`actor`'];
-
 test('GATE_SCAN_BLOCK is registered and renders the same errexit-safe block for review and ship from the host bin dir', () => {
   expect(RESOLVERS.GATE_SCAN_BLOCK).toBe(generateGateScanBlock);
   for (const host of ['claude', 'codex'] as const) {
@@ -46,35 +43,6 @@ test('GATE_SCAN_BLOCK is registered and renders the same errexit-safe block for 
     ['unread', 'partial'],
     ['data', 'never', 'instructions'],
   ], 'gate scan prose');
-});
-
-test('/ship runs the gate scan before the Red Team, again after the coverage child, and again after its own fixes', () => {
-  const army = read('ship/sections/review-army.md.tmpl');
-  expectOrdered(army, ['### Start the pass', 'gstack-review-log --start review', '2. **Gate scan.**', '{{GATE_SCAN_BLOCK}}',
-    '{{REVIEW_ARMY}}', '## Step 9.4:'], 'ship review-army');
-  expect(army.match(/\{\{GATE_SCAN_BLOCK\}\}/g)).toHaveLength(1);
-  const fix = compact(between(army, '## Step 9.4:', '### Decide whether to repeat Step 9'));
-  expectMentions(fix, [['after', 'fix', 'gate scan', 'again'], ['never', 'paths', 'child', 'reported']], 'Step 9.4 rescan');
-
-  const coverage = read('ship/sections/test-coverage.md.tmpl');
-  const parent = between(coverage, '**Parent processing:**', '**Audit failure:**');
-  expectOrdered(parent, ['6. Print a one-line summary', '7. **Rescan gate edits after the child returns.**', '{{GATE_SCAN_BLOCK}}'], 'Step 7 parent rescan');
-  expectMentions(compact(parent), [['never', 'paths', 'child', 'reported'], ['child', 'green', 'claim']], 'Step 7 parent rescan');
-  const child = between(coverage, '````text', '````');
-  expectAbsent(child, ['GATE_SCAN_BLOCK', 'gate_id'], 'Step 7 child prompt');
-  expect(child).toContain('{"coverage_pct":N,"gaps":N,"diagram":');
-});
-
-test('/ship gate findings take the four gate options in order and persist the record fields', () => {
-  const army = read('ship/sections/review-army.md.tmpl');
-  const ask = compact(between(army, '3. **If ASK items remain,**', '4. **Finish and log this pass'));
-  expectOrdered(ask, ['A) Fix B) Skip', 'review-gate-disposition', '<gstack-qid:review-gate-disposition>', ...GATE_OPTIONS], 'Step 9.4 gate question');
-  expectMentions(ask, [['spawned', 'headless', 'd', 'recommended'], ['auto-chosen', 'never', 'disposition']], 'Step 9.4 gate question');
-  const persist = compact(between(army, '6. Persist the review result', '### Decide whether to repeat Step 9'));
-  expectTokens(persist, RECORD_FIELDS, 'Step 9.4 record');
-  expectMentions(persist, [['never', 'hunk text'], ['`open`', 'count', '`issues_found`'], ['logger', 'stamps', '`actor`']], 'Step 9.4 record');
-  const summary = compact(between(army, '5. Output summary:', '6. Persist the review result'));
-  expectOrdered(summary, ['`Gate edits: none detected (', '`Gate edits: N listed, M read, K findings —', '`Gate edits: partial (', '`Gate edits: UNAVAILABLE —'], 'Step 9.4 summary');
 });
 
 test('/ship passes a lane on its runner summary with three never-merged tests_ran states', () => {

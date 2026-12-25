@@ -2,8 +2,6 @@
 
 Store-only releases audit `read-only` before distribution, without branch gates or source-write authority.
 
-Give this audit's pass `--out .gstack/tmp/review-docs`, never the run folder: Step 16 reads a ledger there as a review nobody logged.
-
 **What to audit goes by what changed, never by how many audits ran.** Run
 `~/.claude/skills/gstack/bin/gstack-docs-candidate prior --base <sha>` before every launch:
 

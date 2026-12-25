@@ -87,7 +87,7 @@ describe('GST-3277: a refused CI carry stops every preflight unless --run-uncarr
   });
 
   // Value: protects=/gstack-ship goes on while CI runs; fails_when=preflight says only to come back when CI is green, says to review a tree whose CI run
-  //   already failed, or a running CI run stops either reviewer from opening; why_new=7 of 21 saved reviews waited for CI; seam=fake gh, real gstack-review-dispatch; no_claim=time saved
+  //   already failed; why_new=7 of 21 saved reviews waited for CI; seam=fake gh; no_claim=time saved
   test('while CI runs, the stop says to go on; after a red run it does not', () => {
     const GO_ON = "NEXT: don't wait for CI: once the project's quick tests pass here, go on to Step 6 while CI runs; landing still needs CI green at the exact commit";
     const f = fx('[pull_request, workflow_dispatch]', ['pull_request', 'workflow_dispatch']);

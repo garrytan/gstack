@@ -4,7 +4,7 @@
 
 Keep one private Markdown **invocation record** outside the product tree and save
 its absolute path, with these headings so a paused run can resume:
-- **Release:** versions, `BUMP_LEVEL`, reviewed tree and attempt counts.
+- **Release:** versions, `BUMP_LEVEL` and attempt counts.
 - **Decisions:** each approval's finding, files and authorized action. Reuse it only
   for that same scope; a repair never resets or expands approvals.
 - **Reviews:** handles, original start tokens, terminal states, outputs and queued fixes.
@@ -18,8 +18,6 @@ read `~/.claude/skills/gstack/ship/sections/budget-handoff.md`, `check` at each 
 batch, obey `verdict=`, `close` before Step 22.
 
 A **receipt** is saved evidence of a check's command, result and consumed content.
-`gstack-wtree` prints a Git tree hash of tracked and non-ignored untracked files (not a commit);
-compare two with `git diff <old-tree> <new-tree>`.
 
 **What stops a merge** (docs/ship-policy.md#land-check): tests that didn't pass on this exact commit, a serious
 finding, hold or rejected approval that is still open, and harm a revert won't undo without its second look.
@@ -37,7 +35,7 @@ honoring any explicit caller-supplied `--cap-usd` or `--token-cap` (no default d
 You, the **parent** running /gstack-ship, own advancement; children return evidence, not
 permission to proceed. Follow the saved work list:
 
-1. Start with Steps 1–21 in order, including 6.5, 11.5 and 14.5. Advance only after
+1. Start with Steps 1–21 in order, including 6.5 and 14.5. Advance only after
    the current item's gates clear.
 2. Expand a repair into individual steps and insert them before the still-pending
    work. This replaces the current item, whose result stays in the record.
@@ -46,8 +44,8 @@ permission to proceed. Follow the saved work list:
    The saved list outranks ordinary next-step sentences inside a repair.
    A range never adds unlisted steps.
 
-**Example:** a Step 10 fix inserts `9 → 10` before 11.5. A further Step 9 fix
-affecting 6–8 makes the list `5 → 6 → 7 → 8 → 9 → 10 → 11.5`.
+**Example:** a Step 10 fix inserts `9 → 10` before 12. A further Step 9 fix
+affecting 6–8 makes the list `5 → 6 → 7 → 8 → 9 → 10 → 12`.
 The unchanged release steps follow. STOP and AskUserQuestion gates still apply during repairs.
 
 A range ending at Step 14

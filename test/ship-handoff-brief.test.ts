@@ -4,8 +4,7 @@
  * skill, preamble.md and docs/ship-budget.md before its first step; the brief
  * now names ship/SKILL.md's step list, the segment's sections and
  * budget-handoff.md, and nothing else. Variant E (replay 5): Steps 7-8 stay
- * with the parent, so the review child (Steps 9-11.5) reads review-army.md and
- * adversarial.md, and the record the driver keeps carries the six headings.
+ * with the parent, so the review child (Steps 9-10) reads change-check.md, and the record the driver keeps carries the six headings.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -28,11 +27,11 @@ function briefFor(from: string, to: string): string {
 const readSection = (text: string) => text.slice(text.indexOf('## Read'), text.indexOf('\n## ', text.indexOf('## Read') + 1));
 
 describe('the handoff brief names only the segment\'s sections', () => {
-  test('Steps 9-11.5: the step list plus change-check only', () => {
-    const read = readSection(briefFor('9', '11.5'));
+  test('Steps 9-10: the step list plus change-check only', () => {
+    const read = readSection(briefFor('9', '10'));
     expect(read).toContain("ship/SKILL.md's step list");
     for (const s of ['change-check.md', 'budget-handoff.md']) expect(read).toContain(s);
-    for (const s of ['test-coverage.md', 'plan-completion.md', 'review-army.md', 'adversarial.md', 'changelog.md', 'documentation.md', 'pr-body.md', 'capy-pr.md', 'tests.md']) expect(read).not.toContain(s);
+    for (const s of ['test-coverage.md', 'plan-completion.md', 'release-prep.md', 'changelog.md', 'documentation.md', 'pr-body.md', 'capy-pr.md', 'tests.md']) expect(read).not.toContain(s);
     expect(read).toMatch(/Never read ship\/sections\/preamble\.md in full or docs\/ship-budget\.md/);
   });
 
@@ -45,7 +44,8 @@ describe('the handoff brief names only the segment\'s sections', () => {
 
   test('a grandchild segment names only the sections of its own steps', () => {
     expect(segmentSections('0.9', '0.9')).toEqual(['preflight']);
-    expect(segmentSections('9', '11.5')).toEqual(['change-check', 'release-prep']);
+    expect(segmentSections('9', '10')).toEqual(['change-check']);
+    expect(segmentSections('9', '11.5'), 'a segment id from an older ledger').toEqual(['change-check']);
     expect(segmentSections('19', '22')).toEqual(['pr-body', 'capy-pr', 'verify-and-push']);
     expect(segmentSections('0.9', '22')).toEqual(['preflight', 'tests', 'greptile-early', 'test-coverage', 'plan-completion', 'change-check', 'release-prep', 'changelog', 'documentation', 'verify-and-push', 'pr-body', 'capy-pr']);
   });
@@ -63,7 +63,7 @@ describe('the handoff brief names only the segment\'s sections', () => {
     const lineOf = (file: string, heading: string) => fs.readFileSync(`${ROOT}/${file}`, 'utf8').split('\n').findIndex(l => l.startsWith(heading)) + 1;
     const inside = (rs: [number, number][], n: number) => n > 0 && rs.some(([a, b]) => a <= n && n <= b);
     const total = (file: string) => fs.readFileSync(`${ROOT}/${file}`, 'utf8').replace(/\n$/, '').split('\n').length;
-    const seg = briefFor('9', '11.5');
+    const seg = briefFor('9', '10');
     expect(seg).toMatch(/Read only the `READ:` ranges below/);
     const r = ranges(seg);
     const skill = r['ship/SKILL.md']!;
@@ -74,8 +74,7 @@ describe('the handoff brief names only the segment\'s sections', () => {
     expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Keep state between steps'))).toBe(true);
     expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Ship control flow'))).toBe(true);
     for (const h of ['## Third-Party Web Actions', '## Step 0:', '## Step 0.9:', '## Step 1:', '## Step 2:', '## Step 3:']) expect(inside(r['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', h)), h).toBe(false);
-    expect(inside(r['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', '## Step 11.5:'))).toBe(true);
-    for (const h of ['## Step 12:', '## Step 14:', '## Step 14.5:', '## Step 15:']) expect(inside(r['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', h)), h).toBe(false);
+    expect(r['ship/sections/release-prep.md']).toBeUndefined();
     for (const s of ['test-coverage', 'plan-completion', 'verify-and-push']) expect(r[`ship/sections/${s}.md`]).toBeUndefined();
     expect(Object.keys(r).filter(k => k.includes('audit-') || k.includes('changelog'))).toEqual([]);
     const lateAll = ranges(briefFor('12', '22'));
@@ -84,7 +83,6 @@ describe('the handoff brief names only the segment\'s sections', () => {
     expect(inside(lateAll['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '### Ship control flow'))).toBe(true);
     expect(inside(lateAll['ship/sections/preflight.md']!, lineOf('ship/sections/preflight.md', '## Step 3:'))).toBe(false);
     for (const h of ['## Step 12:', '## Step 14:', '## Step 14.5:', '## Step 15:']) expect(inside(lateAll['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', h)), h).toBe(true);
-    expect(inside(lateAll['ship/sections/release-prep.md']!, lineOf('ship/sections/release-prep.md', '## Step 11.5:'))).toBe(false);
     for (const h of ['## Step 16:', '## Step 17:', '## Step 18:', '## Step 20:', '## Step 21:', '## Step 22:']) expect(inside(lateAll['ship/sections/verify-and-push.md']!, lineOf('ship/sections/verify-and-push.md', h)), h).toBe(true);
     for (const s of ['changelog', 'documentation', 'pr-body', 'capy-pr']) expect(lateAll[`ship/sections/${s}.md`]).toEqual([[1, total(`ship/sections/${s}.md`)]]);
     const tailOnly = ranges(briefFor('19', '22'));
@@ -122,9 +120,9 @@ describe('the handoff brief names only the segment\'s sections', () => {
     for (const id of segmentSections('1', '22')) expect(ids.has(id)).toBe(true);
   });
 
-  // Value: protects=the record ship/DRIVER.md tells the parent to keep is one gstack-ship-budget handoff accepts: the driver names each of the six headings with the phase that writes it, and a record holding them hands Steps 9-11.5 off while one missing a heading is refused by name; fails_when=the driver drops or renames a heading the handoff requires (GSTA-167 replay 5: "record ... lacks headings: Release, Decisions, Reviews, Checks, Documentation, Next steps"), or the refusal stops naming the missing heading;
+  // Value: protects=the record ship/DRIVER.md tells the parent to keep is one gstack-ship-budget handoff accepts: the driver names each of the six headings with the phase that writes it, and a record holding them hands Steps 9-10 off while one missing a heading is refused by name; fails_when=the driver drops or renames a heading the handoff requires (GSTA-167 replay 5: "record ... lacks headings: Release, Decisions, Reviews, Checks, Documentation, Next steps"), or the refusal stops naming the missing heading;
   //   why_new=the harness record above is hand-written, never the driver's; seam=none; no_claim=that the parent writes each heading on time
-  test('the driver names each record heading with its phase, and a record built from it hands Steps 9-11.5 off', () => {
+  test('the driver names each record heading with its phase, and a record built from it hands Steps 9-10 off', () => {
     const driver = fs.readFileSync(`${ROOT}/ship/DRIVER.md`, 'utf8');
     const named = [...driver.matchAll(/\*\*([A-Z][a-z]+(?: steps)?)\*\*\s+\((?:Phases? [\d-]+|Step [\d.]+|any\s+phase|every phase)/g)].map(m => m[1]);
     expect(new Set(named)).toEqual(new Set(RECORD_HEADINGS));
@@ -138,12 +136,12 @@ describe('the handoff brief names only the segment\'s sections', () => {
     const handoff = (file: string) => {
       const s = h.sb(['start', '--record', file, '--token-cap', '400M', '--reading', '98000']);
       expect(s.code, s.out + s.err).toBe(0);
-      return h.sb(['handoff', '--run', h.field(s.out, 'BUDGET_RUN', 'id'), '--from', '9', '--to', '11.5', '--base', 'origin/main', '--reading', '1000000']);
+      return h.sb(['handoff', '--run', h.field(s.out, 'BUDGET_RUN', 'id'), '--from', '9', '--to', '10', '--base', 'origin/main', '--reading', '1000000']);
     };
     const ok = handoff(record(RECORD_HEADINGS));
     expect(ok.code, ok.out + ok.err).toBe(0);
     const read = readSection(fs.readFileSync(ok.out.match(/^HANDOFF: (\S+) /m)![1]!, 'utf8'));
-    expect(read).toContain('change-check.md, release-prep.md, budget-handoff.md');
+    expect(read).toContain('change-check.md, budget-handoff.md');
     const refused = handoff(record(RECORD_HEADINGS.filter(x => x !== 'Next steps')));
     expect(refused.code).toBe(2);
     expect(refused.err).toContain('lacks headings: Next steps');

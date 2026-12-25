@@ -149,8 +149,8 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
     const headings = [...doc.matchAll(/^## (\d+)\. (.+)$/gm)];
     expect(headings.map(h => Number(h[1]))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     const covered = new Set(headings.flatMap(h => [...stepsNamed(h[2]!, false)]));
-    // Step 11 stays a valid id for ledgers an older gstack started; no phase runs it.
-    expect(SHIP_STEPS.filter(s => !covered.has(s))).toEqual(['11']);
+    // Steps 11 and 11.5 stay valid ids for ledgers an older gstack started; no phase runs them.
+    expect(SHIP_STEPS.filter(s => !covered.has(s))).toEqual(['11', '11.5']);
     expect(doc).toContain('Each phase below is one call');
     const calls = flat(doc.slice(doc.indexOf('**Calls.**'), doc.indexOf('\n\n', doc.indexOf('**Calls.**'))));
     expect(calls).toContain(`One pass is at most ${headings.length + 1} calls: Phases 1-${headings.length} and the report; at most 12`);

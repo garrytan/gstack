@@ -927,10 +927,6 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
     }
   });
 
-  test('ship SKILL.md contains cross-review finding dedup', () => {
-    expect(shipSkill).toContain('Cross-review finding dedup');
-    expect(shipSkill).toContain('Step 9.3');
-  });
 });
 
 // --- {{TEST_FAILURE_TRIAGE}} resolver tests ---
@@ -1097,7 +1093,6 @@ describe('PLAN_VERIFICATION_EXEC placeholder', () => {
     const flat = shipSkill.replace(/\s+/g, ' ');
     expect(flat).toContain('One you could not run is `not run`, with the reason, and never passes.');
     expect(flat).toContain('A plan check that failed or could not run blocks continuation.');
-    expect(flat).toContain('Keep actual outcomes and incomplete flags; VERIFY_RESULT stays fail');
   });
 });
 
@@ -1411,7 +1406,6 @@ describe('Codex filesystem boundary', () => {
   const CODEX_CALLING_SKILLS = [
     'codex',         // /codex skill — 3 modes
     'review',        // /review — adversarial step resolver
-    'ship',          // /ship — adversarial step resolver
     'plan-eng-review',  // outside voice resolver
     'plan-ceo-review',  // outside voice resolver
     'office-hours',     // second opinion resolver
@@ -2382,14 +2376,12 @@ describe('Codex generation (--host codex)', () => {
     expect(fs.existsSync(path.join(AGENTS_DIR, 'gstack-claude'))).toBe(false);
   });
 
-  test('Codex ship and review preserve outside review through Claude Code', () => {
-    for (const skill of ['ship', 'review']) {
-      const content = readExternalSkillUnion(EXTERNAL_OUT, '.agents', skill);
-      expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
-      expect(content).toContain('gstack-claude-code');
-      expect(content).toContain('codex_reviews');
-      expect(content).toContain(skill === 'review' ? 'edge-case-audit' : 'adversarial-review');
-    }
+  test('Codex review preserves outside review through Claude Code', () => {
+    const content = readExternalSkillUnion(EXTERNAL_OUT, '.agents', 'review');
+    expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
+    expect(content).toContain('gstack-claude-code');
+    expect(content).toContain('codex_reviews');
+    expect(content).toContain('edge-case-audit');
   });
 
   test('--host codex --dry-run freshness', () => {

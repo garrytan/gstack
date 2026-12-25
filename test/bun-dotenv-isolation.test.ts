@@ -208,7 +208,7 @@ const COMMANDS: Array<[string, ...string[]]> = [
   ['bin/gstack-ship-receipt', '--help'],
   ['bin/gstack-skill-route', '--explain', 'hi'],
   ['bin/gstack-review-log', '--help'],
-  ['bin/gstack-review-plan', '--help'],
+  ['bin/gstack-land-check', '--help'],
   ['bin/gstack-slug'],
   ['bin/gstack-developer-profile', '--read'],
   ['bin/gstack-settings-hook', 'list-sources'],
