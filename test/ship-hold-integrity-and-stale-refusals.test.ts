@@ -1,3 +1,4 @@
+import { branchAnswer } from './helpers/ship-queue-fixture';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -977,9 +978,8 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       delete process.env.GSTACK_APPROVALS_DIR;
       f.git(['update-ref', 'refs/remotes/origin/main', 'main']);
       const view = JSON.stringify({ state: 'OPEN', headRefOid: f.c1.head, headRefName: f.branch, baseRefName: 'main', body: prBody });
-      const compared = JSON.stringify({ merge_base_commit: { sha: f.git(['merge-base', 'main', f.c1.head]).trim() } });
       const asked = openQuestions(
-        { repoRoot: f.repo, base: 'main', remote: 'origin', gh: (a: string[]) => ({ ok: true, out: a[0] === 'pr' ? view : a[1]?.includes('/compare/') ? compared : '[]', err: '' }) },
+        { repoRoot: f.repo, base: 'main', remote: 'origin', gh: (a: string[]) => a[0] === 'pr' ? { ok: true, out: view } : branchAnswer(f.repo, a[1] ?? '') ?? { ok: true, out: '[]' } },
         '42',
         f.c1.head,
       );

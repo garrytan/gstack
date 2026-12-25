@@ -30,11 +30,15 @@ if(a[0]==='repo'&&a[1]==='view')out((d.visibilityOf??{})[a[2]]??d.visibility);
 if(a[1]==='repos/{owner}/{repo}/contents/.gstack/land-check.json?ref=main'){if(d.trust===undefined)no('HTTP 404: Not Found');out({content:Buffer.from(d.trust).toString('base64')})}
 if(a[0]==='pr'&&a[1]==='view')out({state:'OPEN',headRefName:d.branch,headRefOid:g('rev-parse','refs/heads/'+d.branch),baseRefName:d.base??'main',isCrossRepository:!!d.fork,url:'https://github.com/o/r/pull/1',body:d.body,author:{login:'writer'},latestReviews:d.reviews});
 if(a[0]!=='api')no('gh shim: unsupported '+a.join(' '));
+if(a[1]==='graphql'){
+  if(d.commentsFail)no('HTTP 502');
+  if(d.late>0){d.late--;fs.writeFileSync(D,JSON.stringify(d));d.comments.pop()}
+  const at=+(a.find(x=>x.startsWith('after='))?.slice(6)??0),rows=d.comments.slice(at,at+100);
+  out({data:{repository:{pullRequest:{comments:{totalCount:d.comments.length+(d.uncounted??0),pageInfo:{hasNextPage:at+100<d.comments.length,endCursor:String(at+100)},nodes:rows.map(c=>({databaseId:c.id,body:c.body,author:{__typename:/\\[bot\\]$/.test(c.user.login)?'Bot':'User',login:c.user.login.replace('[bot]','')}}))}}}}})}
 const p=a.find(x=>x.startsWith('repos/'));let m;
 if(/\\/issues\\/1\\/comments/.test(p)){
   if(a.includes('POST')){d.comments.push({id:d.comments.length+1,body:JSON.parse(fs.readFileSync(a[a.indexOf('--input')+1],'utf8')).body,user:{login:d.login}});fs.writeFileSync(D,JSON.stringify(d));out(d.comments.at(-1))}
-  if(d.commentsFail)no('HTTP 502');
-  const n=+(/[?&]page=(\\d+)/.exec(p)?.[1]??1);out(d.comments.slice((n-1)*100,n*100))}
+  out(d.comments.slice(0,-1))}
 if((m=/collaborators\\/([^/]+)\\/permission/.exec(p)))out({permission:d.canPush.includes(m[1])?'write':'read'});
 if((m=/compare\\/([^.]+)\\.\\.\\.([0-9a-f]+)/.exec(p)))out({merge_base_commit:{sha:g('merge-base',m[1],m[2])}});
 if(/actions\\/runs/.test(p))out({total_count:0,workflow_runs:[]});
@@ -486,6 +490,8 @@ describe('nothing serious is open', () => {
     }
     fx.set({ comments: [], commentsFail: true });
     expect(fx.check(fx.head).out).toContain('couldn\'t check: cannot read the comments');
+    fx.set({ commentsFail: false, uncounted: 1 });
+    expect(fx.check(fx.head).out).toContain('couldn\'t check: read 0 of the 1 comments');
   });
 
   test('an account that can\'t push counts when the base branch trusts it; until then it\'s a warning, never silence', () => {
@@ -517,6 +523,29 @@ describe('nothing serious is open', () => {
     fx.set({ comments: [{ id: 1, user: { login: 'capy-ai[bot]' }, body: fs.readFileSync(body, 'utf8') }] });
     expect(fx.check(fx.head).out).toContain('google/gemini-4-neon read');
   });
+
+  // GitHub's REST list showed new comments up to six seconds late on #5864, so the check said yes right after a finding. The shim's REST list leaves out the newest.
+  test('a finding posted a moment ago counts, although GitHub\'s REST list doesn\'t show it yet', () => {
+    const fx = setup({ body: 'This can be undone by a revert.\n' });
+    expect(fx.check(fx.head).yes).toBe(true);
+    fx.reply(fx.head, serious('permanent'));
+    expect(fx.check(fx.head).yes).toBe(false);
+  });
+
+  test('it says a finding is on the list only once it can read it there', () => {
+    const fx = setup({ body: 'This can be undone by a revert.\n' });
+    fx.set({ late: 2 });
+    const slow = fx.run(['add', '--pr', '1', '--sha', fx.head, '--by', 'writer', '--at', 'app.ts:1', '--text', 'It breaks.']);
+    expect(slow.err).toBe('');
+    expect(slow.status).toBe(0);
+    expect(slow.out).toContain('FOUND: F-');
+    expect(fx.read().late).toBe(0);
+    fx.set({ late: 99 });
+    const never = fx.run(['add', '--pr', '1', '--sha', fx.head, '--by', 'writer', '--at', 'app.ts:2', '--text', 'It breaks too.']);
+    expect(never.status).toBe(1);
+    expect(never.err).toContain('GitHub doesn\'t show it on #1 yet');
+    expect(never.out).not.toContain('FOUND:');
+  }, 60_000);
 
   test('a list longer than one page is read to its end', () => {
     const fx = setup();

@@ -39,7 +39,6 @@ function setup(policy: Record<string, unknown> = POLICY): Fx {
     "const save=()=>fs.writeFileSync(D,JSON.stringify(d));",
     compareLine('O'),
     "if(a[0]==='api'&&/collaborators\\/[^/]+\\/permission/.test(a[1]||'')){console.log(JSON.stringify({permission:'write'}));process.exit(0)}",
-    "{const m=a[0]==='api'&&/issues\\/(\\d+)\\/comments/.exec(a[1]||'');if(m){console.log(JSON.stringify((d.comments||{})[m[1]]||[]));process.exit(0)}}",
     "if(a[0]==='pr'&&a[1]==='view'){const p=d.prs[a[2]];if(!p){console.error('no pr');process.exit(1)}",
     "  let head='';try{head=g('rev-parse','refs/heads/'+p.headRefName)}catch{};",
     "  console.log(JSON.stringify({...p,headRefOid:head}));process.exit(0)}",

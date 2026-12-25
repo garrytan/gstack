@@ -132,6 +132,9 @@ export function mayDecide(gh: Gh, who: string, base: string): boolean {
 
 const NAMES: Record<string, string> = { look: 'second look', found: 'finding', close: 'closing', hold: 'hold', lift: 'lifting of a hold' };
 
+/** GitHub's REST list shows a new comment some seconds late, and a finding posted right before a merge would be missed; this one has it at once. */
+const COMMENTS = 'query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){comments(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{databaseId body author{__typename login}}}}}}';
+
 /**
  * Every entry on the pull request, oldest first. Only comments from accounts that can push, or that the repository
  * trusts, count: on a public repository anyone can comment, and a stranger's marker must not close a finding.
@@ -140,13 +143,16 @@ const NAMES: Record<string, string> = { look: 'second look', found: 'finding', c
  */
 export function readEntries(gh: Gh, pr: string, base: string, skipped: string[] = []): Entry[] {
   const marked: Array<{ id: number; body: string; login: string }> = [];
-  for (let page = 1; ; page++) {
-    const r = gh(['api', `repos/{owner}/{repo}/issues/${pr}/comments?per_page=100&page=${page}`]);
-    let rows: any;
-    try { rows = r.ok ? JSON.parse(r.out) : null; } catch { rows = null; }
-    if (!Array.isArray(rows)) throw new CannotCheck(`cannot read the comments of #${pr} (${(r.err || r.out).trim().slice(0, 160) || 'no answer'})`);
-    for (const c of rows) if (typeof c?.body === 'string' && c.body.startsWith(ANY_VERSION)) marked.push({ id: Number(c.id), body: c.body, login: String(c.user?.login ?? '') });
-    if (rows.length < 100) break;
+  for (let after = '', read = 0; ;) {
+    const r = gh(['api', 'graphql', '-f', `query=${COMMENTS}`, '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `pr=${pr}`, ...(after ? ['-f', `after=${after}`] : [])]);
+    let page: any;
+    try { page = r.ok ? JSON.parse(r.out).data.repository.pullRequest.comments : null; } catch { page = null; }
+    if (!Array.isArray(page?.nodes) || typeof page.pageInfo?.hasNextPage !== 'boolean') throw new CannotCheck(`cannot read the comments of #${pr} (${(r.err || r.out).trim().slice(0, 160) || 'no answer'})`);
+    for (const c of page.nodes) if (typeof c?.body === 'string' && c.body.startsWith(ANY_VERSION)) marked.push({ id: Number(c.databaseId), body: c.body, login: `${c.author?.login ?? ''}${c.author?.__typename === 'Bot' ? '[bot]' : ''}` });
+    read += page.nodes.length;
+    if (page.pageInfo.hasNextPage) { after = String(page.pageInfo.endCursor); continue; }
+    if (read !== page.totalCount) throw new CannotCheck(`read ${read} of the ${page.totalCount} comments on #${pr}; they changed while they were read`);
+    break;
   }
   const trusted = new Map<string, boolean>();
   const canPush = (login: string): boolean => {
