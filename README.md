@@ -16,13 +16,13 @@ Then go to a branch with changes you haven't pushed and run `/review`. In Codex 
 
 ## Three commands to start with
 
-gstack calls its commands skills.
+These commands are called skills. gstack has more, but these three are enough to begin.
 
 - **`/office-hours`: before you build.** It asks about your idea one question at a time, offers two or three ways to do it, and writes a design doc. It doesn't write code.
 - **`/review`: when you have changes.** It reads everything on your branch, uncommitted work included. It fixes the bugs it can prove and asks you when a fix is a design choice. It doesn't commit or push.
 - **`/gstack-ship`: when you're ready.** It merges the base branch into yours, runs your tests, checks the docs, pushes and opens the pull request, which says what was tested and how to undo the change. Merging is up to you.
 
-If a change could do harm that a revert can't undo, such as deleting data, `/review` and `/gstack-ship` also ask other models to read it.
+If a change could do harm that a revert can't undo, such as deleting data, `/review` and `/gstack-ship` also have another model read it.
 
 ![The gstack loop: /office-hours writes a design doc, /autoplan writes the plan and asks for your approval, your agent builds, /review looks for serious bugs and fixes what it can prove, your agent tests the app and fixes what breaks, and /gstack-ship opens a PR that shows what was checked. In Claude Code, a guard checks shell commands along the way.](docs/images/gstack-loop.svg)
 
