@@ -22,10 +22,6 @@ These commands are called skills. gstack has more, but these three are enough to
 - **`/review`: when you have changes.** It reads everything on your branch, uncommitted work included. It fixes the bugs it can prove and asks you when a fix is a design choice. It doesn't commit or push.
 - **`/gstack-ship`: when you're ready.** It merges the base branch into yours, runs your tests, checks the docs, pushes and opens the pull request, which says what was tested and how to undo the change. Merging is up to you.
 
-If a change could do harm that a revert can't undo, such as deleting data, `/review` and `/gstack-ship` also have another model read it.
-
-![The gstack loop: /office-hours writes a design doc, /autoplan writes the plan and asks for your approval, your agent builds, /review looks for serious bugs and fixes what it can prove, your agent tests the app and fixes what breaks, and /gstack-ship opens a PR that shows what was checked. In Claude Code, a guard checks shell commands along the way.](docs/images/gstack-loop.svg)
-
 ## What a review looks like
 
 We added pages to the order list of a small demo shop and planted a bug. The tests passed. Then we ran `/review` ([the change and the full answer](docs/example-review.md)):
@@ -53,13 +49,14 @@ Your call
 Checked on v1.115.0.0, December 25, 2026:
 
 - **It's small until you use it.** The default install adds nine skills and an updater. Together they add 710 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
+- **The command guard catches most destructive commands, if you're there to answer.** In [a replay of 254,322 commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) agents had run, it caught 931 of 948 destructive ones. With nobody there to answer (`claude -p`, the Agent SDK), its questions become warnings and the command runs: it blocked 5 of the 948. In the same replay it wrongly questioned or blocked 990 of 253,084 harmless ones (0.39%). gstack improved the guard on this same set, so that's no forecast for new commands.
 - **The skills did what their instructions say** in all 79 release checks on Claude Opus 5.6, one of them on its second try ([test run](https://github.com/garrytan/gstack/actions/runs/51798067033)). That doesn't tell you whether they make your agent's work better.
 
-To find that out, we compare gstack with the same model working without it. We publish the losses too, and we delete what loses. This version's comparison on Claude Opus 5.6 is running now in [gstack-evals](https://github.com/garrytan/gstack-evals), so the answer is still open.
+To find out whether they do, we compare gstack with the same model working without it. We publish the losses too, and we delete what loses. This version's comparison on Claude Opus 5.6 is running now in [gstack-evals](https://github.com/garrytan/gstack-evals), so the answer is still open.
 
 | On Claude Opus 5.6 | Compared with no gstack |
 |---|---|
-| `/review` and the command guard | Being tested now |
+| `/review` | Being tested now |
 | `/gstack-ship` and the planning skills | Next |
 | `/qa` | Tie: as many planted bugs found, at about twice the cost. **Removed.** |
 | `/design-review` | Loss: the plain request gave better pages for less money. **Removed.** |
@@ -70,7 +67,7 @@ To find that out, we compare gstack with the same model working without it. We p
 
 - **A check on shell commands.** In Claude Code, gstack asks before commands such as `rm -rf src` or `DROP TABLE` and refuses a force-push to `main`. It can miss some, so keep your backups. `/freeze` also keeps edits inside one folder.
 - **Planning.** `/autoplan` turns a request into one plan for you to approve. `/plan-ceo-review` questions the product, `/plan-eng-review` the architecture and tests.
-- **More than 50 optional skills** for design, browsers, iOS, deploys and more. See [all skills](docs/skills.md) and [how to add them](docs/install.md#skill-packs-core-default-and-opt-in-packs).
+- **Optional skills** for design, browsers, iOS, deploys and more. See [all skills](docs/skills.md) and [how to add them](docs/install.md#skill-packs-core-default-and-opt-in-packs).
 - **Several agents at once,** with `/captain` on [Capy](capy/README.md) or [local worktrees](docs/captain-without-capy.md). Our own numbers, from older versions, are in the [four-week audit](docs/research/2026-12-four-week-factory-audit.md).
 
 ## Install by hand
@@ -114,7 +111,7 @@ Run `~/.claude/skills/gstack/bin/gstack-doctor`. It's free and prints a fix for 
 
 ## Privacy
 
-gstack sends no usage data unless you opt in. Second-model reads send code or plans to Codex or Claude Code under your own login, and one setting turns them off. [Details](docs/privacy.md).
+gstack sends no usage data unless you opt in. When another model gives a second look, your code or plan goes to Codex or Claude Code under your own login. One setting turns that off. [Details](docs/privacy.md).
 
 ## More
 
