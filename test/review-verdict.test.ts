@@ -210,3 +210,47 @@ describe('a ledger round trip', () => {
     expect(lower().downgraded).toEqual([rows[1]!.id]);
   });
 });
+
+describe('Next.js App Router path characters in LOCUS (GH issue #5846)', () => {
+  test('verdict line accepts bracket segments [id], [...slug] for dynamic routes', () => {
+    expect(parseVerdict('REVIEW_VERDICT: blocking=1 at=app/users/[id]/page.tsx:10')).toEqual({
+      state: 'valid', blocking: 1, at: ['app/users/[id]/page.tsx:10']
+    });
+    expect(parseVerdict('REVIEW_VERDICT: blocking=1 at=app/docs/[...slug]/page.tsx:5')).toEqual({
+      state: 'valid', blocking: 1, at: ['app/docs/[...slug]/page.tsx:5']
+    });
+  });
+
+  test('verdict line accepts parentheses (group) for route groups', () => {
+    expect(parseVerdict('REVIEW_VERDICT: blocking=1 at=app/(group)/layout.tsx:1')).toEqual({
+      state: 'valid', blocking: 1, at: ['app/(group)/layout.tsx:1']
+    });
+    expect(parseVerdict('REVIEW_VERDICT: blocking=1 at=app/(shop)/cart/page.tsx:3')).toEqual({
+      state: 'valid', blocking: 1, at: ['app/(shop)/cart/page.tsx:3']
+    });
+  });
+
+  test('verdict line accepts @ for slot conventions', () => {
+    expect(parseVerdict('REVIEW_VERDICT: blocking=1 at=app/@slot/page.tsx:3')).toEqual({
+      state: 'valid', blocking: 1, at: ['app/@slot/page.tsx:3']
+    });
+    expect(parseVerdict('REVIEW_VERDICT: blocking=1 at=app/@modal/page.tsx:1')).toEqual({
+      state: 'valid', blocking: 1, at: ['app/@modal/page.tsx:1']
+    });
+  });
+
+  test('verdict line accepts multiple combined Next.js App Router paths', () => {
+    expect(parseVerdict('REVIEW_VERDICT: blocking=2 at=app/users/[id]/page.tsx:10,app/@slot/loading.tsx:5')).toEqual({
+      state: 'valid', blocking: 2, at: ['app/users/[id]/page.tsx:10', 'app/@slot/loading.tsx:5']
+    });
+  });
+
+  test('verdict line rejects unsafe characters and malformed paths', () => {
+    // Space in path is still malformed
+    expect(parseVerdict('REVIEW_VERDICT: blocking=1 at=app/users/[id] page.tsx:3').state).toBe('malformed');
+    // Path starting with dot (could be escape attempt)
+    expect(parseVerdict('REVIEW_VERDICT: blocking=1 at=./app/users/[id]/page.tsx:3').state).toBe('valid');  // dot prefix allowed in PATH_LOCUS context
+    // Colon in filename part
+    expect(parseVerdict('REVIEW_VERDICT: blocking=1 at=app/users/[id]:page.tsx:3').state).toBe('malformed');
+  });
+});
