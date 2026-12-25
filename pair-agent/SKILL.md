@@ -88,7 +88,7 @@ else
 fi
 ```
 
-`gstack-browser-ensure --check` only probes Chromium availability; it never installs or downloads anything. After the user approves setup, `./setup` installs Chromium if needed.
+`gstack-browser-ensure --check` only probes Chromium availability; it never installs or downloads anything. It prints `BROWSER_OK` or `BROWSER_UNAVAILABLE <reason>`. After the user approves setup, `./setup` installs Chromium if needed.
 
 If `NEEDS_SETUP`:
 1. Tell the user: "gstack browse needs a one-time build (~10 seconds). OK to proceed?" Then STOP and wait.
