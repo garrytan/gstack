@@ -1090,7 +1090,7 @@ EOF
 # pushed. Every other decision stays as it is. Returns 1 when a file could not be
 # cleaned; the caller must not push then.
 drop_redacted_decisions() {
-  local prog out p mode sha stage new
+  local prog out p mode sha stage new files=""
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME")
   grep -lF '"redact"' "$GSTACK_HOME"/projects/*/decisions.jsonl >/dev/null 2>&1 || return 0
   # $2 = scan (name the files to clean), disk (clean them), or a file in the index
@@ -1188,13 +1188,17 @@ PYEOF
     done <<< "$out"
   else
     # Queue first: a run that dies after cleaning a file would find nothing left to queue.
-    out=$(python3 -I -c "$prog" "$GSTACK_HOME" scan </dev/null) || return 1
-    [ -n "$out" ] || return 0
+    files=$(python3 -I -c "$prog" "$GSTACK_HOME" scan </dev/null | tr -d '\r') || return 1
+    [ -n "$files" ] || return 0
     while IFS= read -r p; do
-      GSTACK_SESSION_KIND="" GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-brain-enqueue" "${p%$'\r'}" || return 1
-    done <<< "$out"
+      GSTACK_SESSION_KIND="" GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-brain-enqueue" "$p" || return 1
+    done <<< "$files"
   fi
   out=$(python3 -I -c "$prog" "$GSTACK_HOME" disk </dev/null) || return 1
+  # The snapshot is clean by now; a rebuild only adds what it missed of the log.
+  while IFS= read -r p; do
+    case "$p" in */decisions.jsonl) p=${p%/*}; GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "${p##*/}" >/dev/null 2>&1 || true ;; esac
+  done <<< "$files"
   [ -n "$out" ] || return 0
   out=$(tr -d '\r' <<< "$out" | sort -u)
   out="removed the text of $(grep -c '' <<< "$out") redacted decision(s) from this computer: $(paste -sd' ' - <<< "$out")"
