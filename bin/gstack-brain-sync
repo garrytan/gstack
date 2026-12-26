@@ -1614,11 +1614,12 @@ hold_case_collisions() {
 # A flagged path is held with the rest of its staged group (its dependents).
 # A group that is not held must stage whole and pass its generation check, or
 # all its staged members wait. Writes the held entries (JSON) to $5, the
-# paths to unstage to $6 and the waiting paths to $7.
+# paths to unstage to $6 and the waiting paths to $7. $8 holds "<commit>\t<path>"
+# for each unreadable file: its last commit that reads.
 plan_holds() {
   python3 -I - "$@" "$SELF_BIN" "$GSTACK_HOME" <<'PYEOF'
-import json, subprocess, sys
-hits_path, groups_path, blobs_path, staged_path, held_out, unstage_out, wait_out, self_bin, home = sys.argv[1:10]
+import json, sys
+hits_path, groups_path, blobs_path, staged_path, held_out, unstage_out, wait_out, good_path, self_bin, home = sys.argv[1:11]
 
 def repair(path):
     full, sync, parts = f"{home}/{path}", f"'{self_bin}' --once", path.split("/")
@@ -1628,19 +1629,15 @@ def repair(path):
     if len(parts) == 3 and parts[2] == "decisions.active.json":
         return intro + f"Rebuild it from the decision log: 1. '{self_bin[:-10]}decision-log' --rebuild-snapshot '{parts[1]}' 2. {sync}"
     edit = f"open {full}, keep what you want of both versions, delete the <<<<<<<, ======= and >>>>>>> lines, then run {sync}"
-    git = lambda *a: subprocess.run(["git", "--literal-pathspecs", "-C", home, *a], capture_output=True).stdout.decode("utf-8", "replace")
-    for sha in git("log", "-n", "50", "--format=%H", "--", path).split():
-        try:
-            json.loads(git("show", f"{sha}:{path}"))
-        except ValueError:
-            continue
-        return intro + f"To go back to its last good version: 1. cp '{full}' '{full}.broken' 2. git -C '{home}' checkout {sha[:12]} -- '{path}' 3. {sync}. Or {edit}"
+    if path in good:
+        return intro + f"To go back to its last good version: 1. cp '{full}' '{full}.broken' 2. git -C '{home}' checkout {good[path]} -- '{path}' 3. {sync}. Or {edit}"
     return intro + f"To fix it, {edit}"
 
 def lines(path):
     with open(path, encoding="utf-8", errors="surrogateescape") as f:
         return [l.rstrip("\r\n") for l in f if l.strip()]
 
+good = {p: sha for sha, p in (l.split("\t", 1) for l in lines(good_path))}
 hits = [tuple(l.split("\t", 1)) for l in lines(hits_path) if "\t" in l]
 with open(groups_path) as f:
     groups = json.load(f)
@@ -1804,6 +1801,13 @@ hold_flagged_paths() {
   # Plus the queued paths: a file committed broken before has no staged diff.
   { cat "$scan.names"; tr -d '\r' < "$paths_file" | tr '\n' '\0'; } > "$scan.json"
   [ "$rc" -eq 0 ] && { append_invalid_json_hits "$scan.json" "$scan.hits" || rc=1; }
+  tr -d '\r' < "$scan.hits" | sed -n 's/^invalid-json	//p' | while IFS= read -r p; do
+    for sha in $(git --literal-pathspecs -C "$GSTACK_HOME" log -n 50 --format=%h -- "$p" 2>/dev/null); do
+      git -C "$GSTACK_HOME" show "$sha:$p" 2>/dev/null | python3 -I -c 'import json, sys; json.load(sys.stdin.buffer)' 2>/dev/null || continue
+      printf '%s\t%s\n' "$sha" "$p"
+      break
+    done
+  done > "$scan.good"
   # A successful add need not stage the requested spelling or current bytes
   # (case-insensitive indexes and assume-unchanged can both report success).
   # Reuse the scanner's name snapshot; refusal preserves the index and queue.
@@ -1822,7 +1826,7 @@ hold_flagged_paths() {
   if [ "$rc" -eq 0 ] && [ -s "$groups_file.batch" ]; then
     tr -d '\r' < "$groups_file.batch" | git -C "$GSTACK_HOME" cat-file --batch > "$scan.blobs" 2>/dev/null || rc=1
   fi
-  [ "$rc" -eq 0 ] && { plan_holds "$scan.hits" "$groups_file" "$scan.blobs" "$paths_file" "$scan.held" "$scan.unstage" "$scan.wait" || rc=1; }
+  [ "$rc" -eq 0 ] && { plan_holds "$scan.hits" "$groups_file" "$scan.blobs" "$paths_file" "$scan.held" "$scan.unstage" "$scan.wait" "$scan.good" || rc=1; }
   if [ "$rc" -ne 0 ]; then
     block_drain "the secret scan could not tell which staged files it flagged"
     return 1
@@ -2162,7 +2166,7 @@ subcmd_once() {
   local broken
   while IFS= read -r broken; do
     grep -rqF "\"file\":\"$broken\"" "$QUEUE_DIR" 2>/dev/null \
-      || GSTACK_SESSION_KIND= GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-brain-enqueue" "$broken" >/dev/null 2>&1
+      || GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-brain-enqueue" "$broken" >/dev/null 2>&1
   done < <(marked_files "")
 
   # Empty-queue fast path: this is the steady state at every skill boundary.
