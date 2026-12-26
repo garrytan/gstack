@@ -1376,3 +1376,64 @@ describe('gstack-developer-profile --kill-check', () => {
     expect(key(read, 'CROSS_PROJECT')).toBe('false');
   });
 });
+
+describe('--set-declared', () => {
+  const file = () => path.join(tmpHome, 'developer-profile.json');
+  const readProfile = () => JSON.parse(fs.readFileSync(file(), 'utf-8'));
+
+  test('saves every answer /plan-tune collects and keeps the rest of the profile', () => {
+    fs.writeFileSync(file(), JSON.stringify({ schema_version: 1, sessions: [{ date: '2026-11-02T10:00:00Z', mode: 'startup' }], declared: { autonomy: 0.2 }, inferred: { values: { autonomy: 0.6 } } }));
+    const r = runDev('--set-declared', 'scope_appetite', '0.85', 'risk_tolerance', '0', 'detail_preference', '0.5', 'autonomy', '1', 'architecture_care', '0.25');
+    expect(r.status, r.stderr).toBe(0);
+    const after = readProfile();
+    expect(after.declared).toEqual({ scope_appetite: 0.85, risk_tolerance: 0, detail_preference: 0.5, autonomy: 1, architecture_care: 0.25 });
+    expect(Date.parse(after.declared_at)).toBeGreaterThan(0);
+    expect(after.sessions).toHaveLength(1);
+    expect(after.inferred.values.autonomy).toBe(0.6);
+  });
+
+  test('a user who stops partway keeps the answers they gave, also with no profile yet', () => {
+    expect(runDev('--set-declared', 'autonomy', '0.85').status).toBe(0);
+    expect(runDev('--set-declared', 'risk_tolerance', '0.25').status).toBe(0);
+    expect(readProfile().declared).toMatchObject({ autonomy: 0.85, risk_tolerance: 0.25 });
+  });
+
+  test('one bad pair refuses them all, and an unreadable profile is left as it was', () => {
+    runDev('--set-declared', 'autonomy', '0.5');
+    const before = fs.readFileSync(file(), 'utf-8');
+    for (const args of [
+      ['autonomy', '0.9', 'boldness', '0.5'], ['autonomy', '1.1'], ['autonomy', '-0.1'], ['autonomy', 'high'],
+      ['autonomy', '<Q4_VALUE>'], ['autonomy', ''], ['autonomy'], [],
+    ]) {
+      const r = runDev('--set-declared', ...args);
+      expect(r.status, args.join(' ')).toBe(1);
+      expect(fs.readFileSync(file(), 'utf-8'), args.join(' ')).toBe(before);
+    }
+    fs.writeFileSync(file(), '{ broken');
+    const r = runDev('--set-declared', 'autonomy', '0.9');
+    expect(r.status).not.toBe(0);
+    expect(fs.readFileSync(file(), 'utf-8')).toBe('{ broken');
+    expect(fs.readdirSync(tmpHome).filter(name => name.includes('.tmp.'))).toEqual([]);
+  });
+
+  test('answers saved while another writer is busy are not lost', async () => {
+    // What /plan-tune did before: read, change and rename the file without the lock.
+    runDev('--read');
+    const start = (...args: string[]) => Bun.spawn([BIN_DEV, ...args], { env: { ...process.env, GSTACK_HOME: tmpHome }, cwd: ROOT, stdout: 'ignore', stderr: 'pipe' });
+    const writers = [
+      start('--set-declared', 'autonomy', '0.85'), start('--derive'), start('--set-declared', 'risk_tolerance', '0.25'),
+      start('--log-session', JSON.stringify({ date: '2026-11-02T10:00:00Z', mode: 'startup', project_slug: 'alpha' })), start('--set-declared', 'scope_appetite', '0.5'),
+    ];
+    expect(await Promise.all(writers.map(w => w.exited))).toEqual([0, 0, 0, 0, 0]);
+    const after = readProfile();
+    expect(after.declared).toMatchObject({ autonomy: 0.85, risk_tolerance: 0.25, scope_appetite: 0.5 });
+    expect(after.sessions).toHaveLength(1);
+  }, 60_000);
+
+  test('/plan-tune saves through the command and never writes the file itself', () => {
+    const skill = fs.readFileSync(path.join(ROOT, 'plan-tune/SKILL.md'), 'utf-8');
+    expect(skill.split('gstack-developer-profile --set-declared').length - 1).toBe(2);
+    expect(skill).not.toContain('writeFileSync');
+    expect(skill).not.toContain('renameSync');
+  });
+});

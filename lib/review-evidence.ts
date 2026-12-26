@@ -58,6 +58,11 @@ function takeStart(skill: string, token: string, env: NodeJS.ProcessEnv): Record
 /** The row as it is logged: the caller's fields plus what the log knows about the checkout. */
 export function bindReview(given: Record<string, any>, token: string, env = process.env): Record<string, any> {
   const rec = { ...given };
+  // /plan-eng-review's own rule: clean means nothing found and nothing left open.
+  if (rec.skill === 'plan-eng-review' && rec.status === 'clean') {
+    const open = ['issues_found', 'unresolved', 'critical_gaps'].filter(key => Number(rec[key]) > 0).map(key => `${key} ${rec[key]}`);
+    if (open.length) throw new Error(`gstack-review-log: this review can't be logged as clean with ${open.join(', ')}. Log it with "status":"issues_open".`);
+  }
   for (const key of [...STAMPED, ...PROVENANCE_SPOOF_KEYS]) delete rec[key];
   if (typeof rec.timestamp !== 'string' || !rec.timestamp.trim()) rec.timestamp = new Date().toISOString();
   if (env.GSTACK_STAMP_COMMIT_FULL) {
