@@ -8,6 +8,12 @@
       "what": "the browse welcome page"
     },
     {
+      "path": "test/fixtures/ui-spacing/browser-popup.html",
+      "within": "body",
+      "waitFor": "body",
+      "what": "a small browser popup"
+    },
+    {
       "path": "browse/test/fixtures/forms.html",
       "within": "body",
       "waitFor": "body",
