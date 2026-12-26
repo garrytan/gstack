@@ -238,8 +238,6 @@ export const FREE_ONLY_PR_FILES = [
   'qm/**', // The QM edition (scripts/gen-qm-edition.ts): shipped to QM as a deployment layer, read by no paid case; free test/qm-edition.test.ts covers it (GST-1492).
   'capy/skill/**', // The vendored Capy skill (Drive bootstrapper): run by Capy agents, read by no paid case; test/capy-skill-wrapper.test.ts covers it.
   'openclaw/skills/**', // Standalone OpenClaw skills (openclaw/skills/*/SKILL.md): not gstack skills loaded from this checkout and read by no paid case; free test/openclaw-native-skills.test.ts covers them.
-  'openclaw/gstack-*-CLAUDE.md', // Notes OpenClaw users paste into their own CLAUDE.md: rendered from the templates below, read by no paid case.
-  'openclaw/templates/**',
   'USING_GBRAIN_WITH_GSTACK.md', // The /setup-gbrain guide: README, docs/gbrain-quick-tour.md and free tests read it; no skill prompt or paid fixture does (GST-1027).
   'BROWSER.md', // Browser reference doc: only docs and free tests read it; no paid case or judge consumes it.
   'tsconfig.test.json', // Read only by `tsc -p tsconfig.test.json` (typecheck:test); Bun's runtime reads tsconfig.json.

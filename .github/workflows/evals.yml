@@ -553,7 +553,7 @@ jobs:
   # Fork PRs never receive repository secrets (ANTHROPIC_API_KEY et al), so
   # every API-calling eval fails at SDK auth before a model runs. Skip
   # deterministically; fork work gets real coverage via a trusted base-repo
-  # branch (docs/CONTRIBUTOR_REFERENCE.md, garrytan-agents).
+  # branch (see CLAUDE.md's garrytan-agents workflow).
   plan-slices:
     runs-on: ubuntu-24.04
     needs: [readiness, recover-receipts, route]
