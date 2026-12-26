@@ -63,12 +63,6 @@ export const GATE_OUTCOMES = {
     fix: "do not send the same brief to another OpenAI model or silently fall back to GPT Astra: rerun it on Claude Opus 5.6 with the read-only correctness brief, or on Gemini 4 Carbon unchanged when Google is not taken. Capy's /ship does this once by itself; when every eligible attempt is refused, the second-family read is missing and the PR body says so (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-cyber-policy)",
     next_action: 'escalate_to_owner_for_refused_review',
   },
-  pre_dispatch_incompatible: {
-    state: 'blocked', anchor: 'outside-review-pre-dispatch-incompatible',
-    summary: 'the rendered review brief was blocked before dispatch as incompatible with host or policy requirements',
-    fix: 'do not retry, edit, or reroute the rendered brief; record the blocked stop with gstack-ship-receipt stop --ledger <ledger> and escalate to the lane owner to update the prompt template or diff scope (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-pre-dispatch-incompatible)',
-    next_action: 'escalate_to_owner_for_brief_or_scope_repair',
-  },
   truncated: {
     state: 'unavailable', anchor: 'outside-review-truncated',
     summary: 'the reviewer hit its output token limit and the response is cut off',
@@ -153,11 +147,6 @@ export const GATE_OUTCOMES = {
     state: 'unavailable', anchor: 'ship-version-source-broken',
     summary: 'the configured version file is missing, empty, unreadable or malformed',
     fix: 'fix that file, or correct --version-path / .gstack/version-path',
-  },
-  review_required_no_readers: {
-    state: 'not_run', anchor: 'review-required-no-readers',
-    summary: 'commits after the reviewed head would ship with no reviewer, because the plan was told the step applied no fix',
-    fix: 'pass the flags the step left (--fixed-blocking, --fixed-below, --touched-gate or --blocking-open) and plan again; the plan refuses rather than printing done (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#review-required-no-readers)',
   },
   no_plan_bound: {
     state: 'not_run', anchor: 'plan-audit-not-run',

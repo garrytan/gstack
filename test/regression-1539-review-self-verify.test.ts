@@ -98,12 +98,6 @@ describe("#1539 generated SKILL.md files — gate propagated to all consumers", 
     expect(body).toContain("exact on-disk `path:line`, a verbatim quote from the file on disk, a reachable trigger");
     expect(body).toContain('Drop unanchored guesses, speculative "what if" claims');
   });
-
-  test("ship/SKILL.md reads the code behind each reported finding before it counts", () => {
-    const body = readUnion("ship/SKILL.md").replace(/\s+/g, " ");
-    expect(body).toContain("**Read the code behind each finding** before it counts.");
-    expect(body).toContain("when it names no call site or input that reaches it");
-  });
 });
 
 describe("#1539 confidence suppression rule unchanged (regression on existing behavior)", () => {

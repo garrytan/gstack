@@ -103,16 +103,7 @@ export function asideReplBin(ctx: TemplateContext): string {
   return `${binDir}/gstack-aside-repl`;
 }
 
-/** `{{ASIDE_SETUP}}` is the probe and the rules; `:probe` and `:rules` give /qa one half each, so a run without Aside reads no Aside rules. */
-export function generateAsideSetup(ctx: TemplateContext, args?: string[]): string {
-  const text = asideSetup(ctx);
-  const cut = text.indexOf('### Rules for driving a real browser');
-  if (args?.[0] === 'probe') return text.slice(0, cut).trimEnd();
-  if (args?.[0] === 'rules') return text.slice(cut);
-  return text;
-}
-
-function asideSetup(ctx: TemplateContext): string {
+export function generateAsideSetup(ctx: TemplateContext): string {
   return `## BROWSER SETUP (Aside — run this check BEFORE any browser step)
 
 Use Aside first: the user's real browser and signed-in sessions. If unavailable, use the Browser fallback below.

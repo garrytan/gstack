@@ -97,12 +97,6 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: design-motion: untested (never measured)"
     },
-    "design-review": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-9 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: design-review: untested (never measured)"
-    },
     "design-shotgun": {
       "status": "untested",
       "grandfathered": true,
@@ -405,18 +399,6 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: plan-tune: untested (never measured)"
     },
-    "qa": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "none",
-      "seed": "GEVA-2, 2026-11-02: qa: untested (never measured)"
-    },
-    "qa-only": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "none",
-      "seed": "GEVA-2, 2026-11-02: qa-only: untested (never measured)"
-    },
     "retro": {
       "status": "untested",
       "grandfathered": true,
@@ -425,8 +407,9 @@
       "note": "PR #4954 added the weekly digest Step 14.5 and docs/weekly/; tracked as untested under unmapped, owner gstack maintainers, measure by 2027-01-15"
     },
     "review": {
-      "status": "helps",
+      "status": "untested",
       "grandfathered": true,
+      "plan": "none",
       "sources": [
         "gstack-evals #207 (baa599a9) wiki/board/2026-11-04-geva-271-r2-after-pin-results",
         "gstack-evals #211 (81daa79) wiki/board/2026-11-04-geva-281-r2-after-pin-results-home-field"
@@ -441,11 +424,6 @@
         "verdict": "KEEP",
         "ref": "gstack-evals #211, wiki/board/2026-11-04-geva-281-r2-after-pin-results-home-field (What we found: R48 KEEP, rr-decide.py KEEP)"
       },
-      "caveats": [
-        "one unit: /review and the contract Stop hook were measured together, and neither gets credit alone; 42 of 66 gstack sessions ran the review readers only after the hook blocked them (24 unprompted), and that split is not randomized",
-        "home-field bias in gstack's favor: 41 of the 42 blocking bugs in stacks-r1 came from gstack-family reviews, so +22.6 may run high; a suite seeded from other reviewers' bugs would remove the bias (GEVA-2 lists it as future work)",
-        "development suite: stacks-r1 is a development suite, so the result makes no release claim and holds only for these 33 units at these settings"
-      ],
       "prior": [
         {
           "ref": "gstack-evals #108 stacks round 1 review (GEVA-89), wiki/board/2026-11-01-geva-89-stacks-round-1-review-results",
@@ -474,7 +452,7 @@
         }
       ],
       "seed": "GEVA-2, 2026-11-02: review: measurement under way (R2)",
-      "note": "R2 at the after pin: GEVA-271 under prereg #194 (amending #154), runs review-units-20261104T070239Z-cbff (gstack-full) and review-units-20261104T123631Z-3fb3 (none-rr); #211 (GEVA-281) supersedes #207's post with every number unchanged and adds the home-field limit. Until then, this row was untested with R48 FIX-METHOD (org-gstack-gbrain/research/why-null-stacks-r1.md, GEVA-100), plan R2 (gstack-evals #129). R2's first two attempts gave no outcome: GEVA-175 (procedure gate 10 of 19) and GEVA-229 (exposure smoke 2 of 3). masked: the no-gstack arm ran in the rig's Docker sandbox with no gstack install, and #207's read audit of its 66 transcripts found no read of ~/.capy/drive or ~/.local/share/gstack. Only Opus 5.5 was measured; GPT-6.1 Sol was not."
+      "note": "Today's /review is untested: v1.114.0.0 and v1.114.1.0 rewrote it. The sources, scope and r48 here describe the older version, which was rated helps. Limits of that result: one unit: /review and the contract Stop hook were measured together, and neither gets credit alone; 42 of 66 gstack sessions ran the review readers only after the hook blocked them (24 unprompted), and that split is not randomized; home-field bias in gstack's favor: 41 of the 42 blocking bugs in stacks-r1 came from gstack-family reviews, so +22.6 may run high; a suite seeded from other reviewers' bugs would remove the bias (GEVA-2 lists it as future work); development suite: stacks-r1 is a development suite, so the result makes no release claim and holds only for these 33 units at these settings. R2 at the after pin: GEVA-271 under prereg #194 (amending #154), runs review-units-20261104T070239Z-cbff (gstack-full) and review-units-20261104T123631Z-3fb3 (none-rr); #211 (GEVA-281) supersedes #207's post with every number unchanged and adds the home-field limit. Until then, this row was untested with R48 FIX-METHOD (org-gstack-gbrain/research/why-null-stacks-r1.md, GEVA-100), plan R2 (gstack-evals #129). R2's first two attempts gave no outcome: GEVA-175 (procedure gate 10 of 19) and GEVA-229 (exposure smoke 2 of 3). masked: the no-gstack arm ran in the rig's Docker sandbox with no gstack install, and #207's read audit of its 66 transcripts found no read of ~/.capy/drive or ~/.local/share/gstack. Only Opus 5.5 was measured; GPT-6.1 Sol was not."
     },
     "scrape": {
       "status": "untested",
@@ -504,8 +482,7 @@
       "status": "untested",
       "grandfathered": true,
       "plan": "GEVA-2 registry row R56-4 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: ship: untested (never measured)",
-      "note": "PR #4956 added the opt-in PR receipt footer (pr_receipt_footer) and PR #4967 added the weekly public receipt counter; both tracked as untested under unmapped, owner gstack maintainers, measure by 2027-01-15"
+      "seed": "GEVA-2, 2026-11-02: ship: untested (never measured)"
     },
     "skillify": {
       "status": "untested",
@@ -546,10 +523,10 @@
     "runaway-stopper": {
       "status": "untested",
       "plan": "docs/evals/runaway-stopper-prereg.md",
-      "reason": "detector is unit-tested offline against real thread readings; whether the skill's actions and prevention defaults reduce spend is not measured yet",
+      "reason": "the money check is tested offline and was replayed on past weeks; its effect on live crews is not measured yet",
       "owner": "gstack maintainers",
-      "measure_by": "2026-12-16",
-      "note": "Extended from 2026-11-24 because the paid evaluation has not been run yet. Before claiming evidence, lock docs/evals/runaway-stopper-prereg.md and run its masked 3-trial offline snapshot evaluation (skill vs plain no-gstack control across frontier models, >=90% action accuracy and >=20 points over control with zero decoy stops or rotations) plus two-week before/after weekly sweep token-growth and empty-wake tracking."
+      "measure_by": "2027-01-31",
+      "note": "2.0.0 replaced the token and age scan with a check that compares spending with the owner's daily limit and with what lands."
     },
     "write-skill": {
       "status": "untested",
@@ -621,35 +598,6 @@
       ],
       "note": "loads only in Capy sessions, which the claude_code preset fair test cannot reach yet; needs a Captain call on how to test it"
     },
-    "ship-review-panel": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-1 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "prior": [
-        {
-          "ref": "gstack-evals #120 R1 blind re-judge (GEVA-113), wiki/board/2026-11-01-geva-113-r1-blind-rejudge-results",
-          "why": [
-            "stub",
-            "not-claude-code",
-            "unmasked"
-          ],
-          "note": "arm C minus none +56.9 points [40.5, 72.2]; the none arm ran on the stub, arm C in Capy at another gstack version, on a cohort mined from gstack's own catches"
-        },
-        {
-          "ref": "GSTA-48 review no-loss arm D (#77), wiki/board/2026-10-30-gsta-48-review-noloss-arm-how-to",
-          "why": [
-            "variant-only",
-            "not-claude-code"
-          ],
-          "note": "arm D vs pooled arm C, no no-gstack arm"
-        }
-      ],
-      "seed": "GEVA-2, 2026-11-02: ship: review panel (specialist, adversarial, targeted, outside voice, red team): untested (unfair test: none arm on the SDK stub; arms from different harnesses and gstack versions; cohort mined from gstack's own catches)",
-      "aliases": [
-        "ship: review panel (specialist, adversarial, targeted, outside voice, red team)"
-      ],
-      "note": "GST-2673 adds the per-PR round count to Step 9 (docs/review-policy.md#rounds-per-pull-request); its replay (docs/evals/pr-round-count-prereg.md) found a diff-only re-check caught 0 of 8 real faults, so re-checks are advice only and the merge head gets a full review. Owner GStack Minder (GSTA-36); measure by 2026-12-08"
-    },
     "ship-docs-audit": {
       "status": "untested",
       "grandfathered": true,
@@ -676,14 +624,6 @@
     {
       "row": "untold routing package (route hook, contracts and the description rewrite)",
       "why": "two Claude Code hooks and four description lines, not one text part with a key. L1 (GEVA-2, gstack-evals#247, merged 28be250; Opus 5.5, claude_code preset, 80 SWE-rebench tasks, no-gstack arm, pins 82db89ab → 699a41cb): helps, untold /investigate opens 17/80 vs 0/80, B1 +21.3 [+12.5, +30.0], R48 KEEP; it needs routing or contracts on, and hook vs contracts aren't split; the description rewrite alone had no effect (off-u 0/80). The investigate row carries it as a caveat"
-    },
-    {
-      "row": "pr-receipt-footer (opt-in PR receipt footer, #4956)",
-      "why": "CLI and PR-body helper inside /gstack-ship, not a standalone skill key; untested (reason: lets public PRs show a head-bound verification summary; owner: gstack maintainers; measure by 2027-01-15 by tracking opt-in adoption and receipt verification accuracy via bin/gstack-receipt-count; folded into the ship row)"
-    },
-    {
-      "row": "receipt-count (public PR receipt counter and badge workflow, #4967)",
-      "why": "CLI and weekly GitHub Actions workflow, not an agent-loaded prompt; untested (reason: publishes a reproducible count of verified public gstack PRs without telemetry; owner: gstack maintainers; measure by 2027-01-15 by auditing weekly GitHub Search vs --verify-self direct census accuracy across 6 Monday runs)"
     },
     {
       "row": "gstack-crew (local worktree worker controller, #4965)",

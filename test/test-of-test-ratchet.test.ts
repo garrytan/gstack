@@ -65,7 +65,6 @@ const BASELINE = [
   'test/deps-smoke.test.ts',
   'test/design-completion-handoff-scored.test.ts',
   'test/design-daemon-windows-identity.test.ts',
-  'test/design-detector-source-fixture.test.ts', // slices test/skill-e2e-design.test.ts source (recorded 2026-10 when the ratchet learned paid-source slicing)
   'test/detector-corpus-auto-decide-preserved.test.ts', // B1 replay corpus: census captures through the paid case's detectors (approved plan item)
   'test/detector-corpus-plan-ceo-section-loading.test.ts', // B1 replay corpus: census captures through the paid case's detectors (approved plan item)
   'test/detector-corpus-plan-design-review-plan-mode.test.ts', // B1 replay corpus: census captures through the paid case's checker; slices test/skill-e2e-design.test.ts source (flagged once the ratchet learned paid-source slicing)
@@ -190,15 +189,9 @@ const BASELINE = [
   'test/pty-screen-unicode-ap.test.ts',
   'test/pty-screen.test.ts',
   'test/pty-skill-seeding-wiring.test.ts',
+  'test/pty-supervision-selection.test.ts', // was test/qa-supervision-selection.test.ts until /qa was removed
   'test/pty-trust-dialog.test.ts',
-  'test/qa-checkpoint-evidence.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
-  'test/qa-fix-loop-fixture.test.ts',
-  'test/qa-functional-evidence.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
-  'test/qa-functional-fixture.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
   'test/qa-functional-observer-atomic.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
-  'test/qa-only-fixture.test.ts', // owner of the paid qa-only-no-fix attempt's setup, recording and cleanup; its bin/ literals went with /qa-only's browser deadline steps
-  'test/qa-functional-observer.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
-  'test/qa-supervision-selection.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
   'test/question-log-hook.test.ts',
   'test/review-army-budget.test.ts',
   'test/review-consensus-lifecycle.test.ts',

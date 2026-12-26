@@ -298,10 +298,10 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 ## What this skill is for
 
-One-off browser work that does not deserve a full /qa or /design-review pass: open a URL
+One-off browser work that needs no skill of its own: open a URL
 and report what loads, click through a flow and say what changed, grab a screenshot for a
 bug report, check a page for console errors, confirm a deploy actually rendered. The
-bigger skills (/qa, /qa-only, /design-review, /scrape, /benchmark, /canary) drive the
+bigger skills (/scrape, /benchmark, /canary) drive the
 same browser under the same contract — reach for them when you need their rubric, not
 just eyes.
 

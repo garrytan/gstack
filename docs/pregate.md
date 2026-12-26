@@ -215,8 +215,7 @@ Two stages with separate clocks, both printed:
 - `regen`: every registry entry whose inputs or outputs are touched is fresh
   (`gstack-regen check` in a scratch worktree). A fresh entry with touched
   outputs then runs once more with those outputs deleted; the ones the command
-  recreates byte-identically are the check's `proven` paths, which
-  `gstack-ship-receipt carry` reads. The verdict comes from the first run: an
+  recreates byte-identically are the check's `proven` paths. The verdict comes from the first run: an
   output the second run does not recreate, or a second run that fails, is
   simply not proven.
 - `secrets`: `gstack-redact` over the branch's added lines (merge-base to the
@@ -571,8 +570,8 @@ fingerprint before and after, the selection, the command hash); a tree that
 moved during a check, a timeout or a missing tool is `incomplete`, never `pass`.
 The record is `.gstack/tmp/pregate.json` (`gstack-artifact validate --as pregate`).
 
-**Publication.** `gstack-ship-receipt write --pregate .gstack/tmp/pregate.json`
-(Step 18) refuses unless the record is current for the tree being published
+**Before publishing.** `gstack-pregate verify` says no unless the record is current for the
+tree being published
 (`PREGATE_STALE`: rerun after the final stamp), green (`PREGATE_LANE_FAILED`,
 `PREGATE_INCOMPLETE`, or `PREGATE_ENVIRONMENT` when every incomplete check is
 the machine's), every `requires-remote` obligation carries a receipt
@@ -1638,14 +1637,10 @@ nothing is allowlisted. After the final push,
 for the run at the pushed HEAD, stops on a red or still-running run, carries
 each mapped lane from the green run at that exact tree, reuses or runs the rest,
 checks every lane FRESH and reruns the pregate there, whose tests stage carries
-the same run. `gstack-ship-receipt write` records the carried runs as
-`ci_carried: [{ lane, run, attempt, tree }]`, and the `SHIP_RECEIPT:` line names
-them (`ci_carried=<lane>:<run>/<attempt>`). A run whose `tree.json` lists
-`rerun_files` adds `rerun` and `attempts` to its entries and
-`rerun=<files> attempts=<list>` after `ci_carried=`, as its `CI_CARRY:` line does
-([ship-policy.md](ship-policy.md#ci-carry-rerun)). A run whose `tree.json` came
-from its job log adds `tree_source: "job-log"` to its entries and
-`tree_source=job-log` after them ([tree_log_step](#tree-log-step)). Each `record-ci` gets the base
+the same run. A run whose `tree.json` lists `rerun_files` adds
+`rerun=<files> attempts=<list>` to its `CI_CARRY:` line
+([ship-policy.md](ship-policy.md#ci-carry-rerun)), and one whose `tree.json` came from its
+job log adds `tree_source=job-log` ([tree_log_step](#tree-log-step)). Each `record-ci` gets the base
 policy's [`ci_record_timeout_s`](ship-policy.md#ci-record-timeout) (600 s by
 default, 3600 s at most) to find and verify the CI run, in preflight's Step 5 and finish as well as in accept, and accept and
 preflight print it as `CI_RECORD_TIMEOUT:`. The local runs that follow
@@ -2055,8 +2050,7 @@ exception receipt has its entry, bound to this head and tree, with a binding tha
 still matches its fields, and prints
 `PREGATE: pass-with-exception (<cases>; grant <id>)`. `gstack-ship-queue ready`
 accepts it and prints one `FLAKY_EXCEPTION:` line per exception in the READY
-block, and `gstack-ship-receipt write` records `flaky_exception` (lane, runs,
-cases, grant, who).
+block.
 
 **Pregate only.** The exception clears the pregate obligation and nothing else.
 It never waives a red required CI check: `ready` still needs every required check
@@ -2446,9 +2440,6 @@ entry of the working-tree policy (a file already pinned elsewhere prints a
 `PIN_NOTE:`). It never writes the policy. The policy PR's reviewer sees only
 hashes, so its body carries the `PIN_EVIDENCE:` lines and a link to the commit
 that holds the bytes, and `source` names how anyone can rebuild them.
-review_vendored ([vendored-code.md](vendored-code.md)) is the sibling for
-source files copied verbatim from an upstream commit; a pin covers built files
-that no upstream holds byte for byte.
 
 <a id="allowlist-patterns"></a>
 ### Several patterns, and the caps
@@ -2992,7 +2983,5 @@ and `Related:` auto-links) report explicit `ISSUE_LOOKUP_FAILED` entries without
 (pass `--no-auto-links` to omit the auto-links warning). A failed lookup prints `ISSUE_LOOKUP_FAILED`
 and keeps the other lines. The stderr preview names the source of each line.
 
-The printed lines go under `## Issues` in the PR body; `--out` writes the
-object (`fixes`, `refs`, `flakes`, `related`) `gstack-ship-receipt write
---issues @file` embeds. With `--body`, that write refuses a body missing any of
-those lines (`ISSUE_LINKS_MISSING`).
+The printed lines go under `## Issues` in the PR body; `--out` also writes them to a file
+as an object (`fixes`, `refs`, `flakes`, `related`).

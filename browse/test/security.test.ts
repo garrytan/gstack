@@ -1,7 +1,6 @@
 /**
  * Unit tests for browse/src/security.ts — pure-string operations that must
- * behave deterministically in the compiled browse binary AND in the
- * security sidecar subprocess. No ML, no network, no subprocess spawning.
+ * behave deterministically. No ML, no network, no subprocess spawning.
  *
  * Note: combineVerdict retains vote handling for transcript_classifier and
  * deberta_content signals even though those layers have no live producer
@@ -244,8 +243,7 @@ describe('canary', () => {
 // covered (SessionState, read/writeSessionState, getStatus, the /health
 // security field, the sidepanel SEC shield) were dead since the PTY terminal
 // rewrite and are now removed. extension-token.test.ts ("GET /health is
-// liveness-only") pins the removal on the real /health body;
-// pty-inject-scan.test.ts pins the live L4 sidecar wiring behaviorally.
+// liveness-only") pins the removal on the real /health body.
 
 // ─── URL domain extraction ───────────────────────────────────
 

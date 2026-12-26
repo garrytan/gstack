@@ -164,8 +164,6 @@ const SCANNER_EXEMPT: Record<string, string> = {
     'git fetch appears only in the revision row\'s fix string (the command the user runs to move the checkout)',
   'bin/gstack-next-version':
     'fetches the user\'s own repo\'s base branch for version-claim freshness — a user-repo dev-workflow op, not gstack-state egress',
-  'bin/gstack-vendored-verify':
-    'git fetch appears only in the fix string of the base-resolution error; the CLI\'s own upstream fetches live in lib/review-vendored.ts (anonymous download of allowlisted public upstreams by commit, no gstack or user state sent)',
   'bin/gstack-version-bump':
     'git fetch appears only in an error-message string',
   'bin/gstack-worktree-audit':
@@ -174,12 +172,8 @@ const SCANNER_EXEMPT: Record<string, string> = {
     'read-only `git ls-remote --symref <remote> HEAD` of the user\'s own repo (5 s timeout, prompts off) to learn its live default branch, run only when the cached origin/HEAD names the checked-out branch (GST-774) — a user-repo dev-workflow op like gstack-next-version\'s, not gstack-state egress',
   'lib/first-use-github-probe.ts':
     'read-only `git ls-remote -- https://github.com/<owner>/<repo>.git HEAD` fallback (15 s timeout, prompts off) when `gstack-first-use links` checks a user-specified login_gated private GitHub repository URL and `gh` is unavailable or unauthenticated — reachability probe only, no gstack state leaves the machine',
-  'bin/gstack-state-matrix':
-    'git fetch appears only in an error-message string (the fix the user runs when origin/<base> has no merge base)',
   'bin/gstack-redact-prepush':
     'git push mentions are hook documentation strings (bypass instructions)',
-  'browse/src/security-classifier.ts':
-    'HF model download: bodyless GET of a public classifier model (variable URL)',
   'browse/src/write-commands.ts':
     'user-directed page fetch — the browser command surface fetches what the user asked for',
   'browse/src/cli.ts':

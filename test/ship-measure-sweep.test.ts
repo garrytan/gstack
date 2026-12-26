@@ -22,7 +22,7 @@ const temps: string[] = [];
 const tmp = (prefix: string) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); temps.push(dir); return dir; };
 afterAll(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 
-const A = 'ship-skipped-queued-finding';
+const A = 'ship-triage';
 const B = 'ship-unmanaged-hook-consent';
 const C = 'ship-managed-hook-refresh';
 const Q = 'ship-local-hook-preservation';

@@ -89,7 +89,7 @@ describe.skipIf(process.platform === 'win32')('gstack-relink after /ship became 
       fs.copyFileSync(path.join(ROOT, 'bin', b), path.join(install, 'bin', b));
       fs.chmodSync(path.join(install, 'bin', b), 0o755);
     }
-    for (const [dir, name] of [['ship', 'gstack-ship'], ['qa', 'qa']]) {
+    for (const [dir, name] of [['ship', 'gstack-ship'], ['browse', 'browse']]) {
       fs.mkdirSync(path.join(install, dir));
       fs.writeFileSync(path.join(install, dir, 'SKILL.md'), `---\nname: ${name}\ndescription: test\n---\n# ${dir}\n`);
     }
@@ -107,7 +107,7 @@ describe.skipIf(process.platform === 'win32')('gstack-relink after /ship became 
       expect(gone('ship')).toBe(true);
       expect(fs.readFileSync(path.join(skills, 'gstack-ship', 'SKILL.md'), 'utf8')).toContain('name: gstack-ship');
       expect(fs.readFileSync(path.join(install, 'ship', 'SKILL.md'), 'utf8')).toContain('name: gstack-ship');
-      expect(gone(prefix === 'true' ? 'gstack-qa' : 'qa')).toBe(false);
+      expect(gone(prefix === 'true' ? 'gstack-browse' : 'browse')).toBe(false);
     });
   }
 
@@ -208,7 +208,7 @@ describe.skipIf(process.platform === 'win32')('gstack-relink after /ship became 
       expect(r.status, r.stderr).toBe(0);
       expect(gone('gstack-ship')).toBe(true);
       expect(gone('ship')).toBe(true);
-      expect(gone('qa')).toBe(false);
+      expect(gone('browse')).toBe(false);
     });
   }
 });

@@ -101,8 +101,8 @@ Run fields printed by generate, iterate, evolve and variants (on every exit):
   recovered  [{path, reason}] private recovery copies in the temp dir
 
   command   extra fields                                     readers
-  generate  outputPath sessionFile responseId checkResult    design-review, design-shotgun,
-            attempts[{path, check}] (one per --retry try)     plan-design-review
+  generate  outputPath sessionFile responseId checkResult    design-shotgun, plan-design-review
+            attempts[{path, check}] (one per --retry try)
   iterate   outputPath sessionFile responseId iteration      plan-design-review, design-consultation
   evolve    outputPath sourceScreenshot brief attempts       design-shotgun
   variants  outputDir count succeeded failed paths errors    office-hours, plan-design-review,

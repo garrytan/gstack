@@ -1,6 +1,6 @@
 # gstack + Capy: the software factory
 
-gstack is a set of engineering skills: plan reviews, `/gstack-ship`, `/review`, `/qa`,
+gstack is a set of engineering skills: plan reviews, `/gstack-ship`, `/review`,
 evals. Capy runs agents in the cloud. It gives each thread its own machine, and it
 adds Captains that direct a crew of threads, a shared Drive, and automations. Put together, one
 person runs a team of agent engineers across several repositories, and the work
@@ -9,8 +9,8 @@ lands on main green, reviewed, and in the order he chose.
 This page is what we built, how the pieces fit, why we think it is the best way
 to run a software factory today, what we learned the hard way, and how Garry
 actually uses it. The step-by-step setup is in
-[crew/docs/recommended-harness.md](../crew/docs/recommended-harness.md); the controller's
-reference is [crew/docs/captain.md](../crew/docs/captain.md).
+[crew/docs/recommended-harness.md](../crew/docs/recommended-harness.md); how a crew
+works is one page, [/captain](../captain/SKILL.md).
 
 ## Day 0 quickstart
 
@@ -70,17 +70,17 @@ crew of threads.
 Most of what made it work did not exist on day one. It came out of Garry's
 replies, one at a time, each turned into a rule and then into gstack itself:
 
-- "yes merge when green" became the Captain's standing merge approval, and then
-  [merge trains](../crew/docs/captain.md#merge-trains): one paid gate covers up to
-  five READY PRs, and the Captain merges them slot by slot at the exact head.
+- "yes merge when green" became the standing merge approval, then merge trains, and
+  now the simpler rule: whoever writes a change lands it at its own green head.
+  [Trains](../crew/docs/captain.md#merge-trains) stay as an option.
 - "you can just run the failed test again and note that it is flaky and we
   should have a flaky test fix pass every day" became the one-rerun rule and a
   [daily flaky pass](../crew/docs/captain.md#the-daily-flaky-pass) automation.
 - "for each plan approval i want a before/after, why it matters, what caused us
   to work on this, and big decisions you had to make" became
-  `gstack-owner-brief` and [the three approval shapes](../crew/docs/captain.md#approvals-three-shapes).
+  `gstack-owner-brief` and [the approval shapes](skill/gstack/captain.md#3-plan-approvals-the-shape).
 - "also we should really be using the gstack ship skill before merging PRs"
-  became the `SHIP_RECEIPT` every READY must carry at its head.
+  became the `SHIP_RECEIPT` the landing command checks at the exact head.
 - "When you make a new thread or take on new functionality can you remember to
   use gstack autoplan to make a plan for it and then eli5 for approval from me?"
   became [Plan before build](../crew/docs/captain.md#plan-before-build).
@@ -97,18 +97,16 @@ flowchart LR
   C -->|brief| L2[Lane: build]
   C -->|brief| L3[Lane: fix wave]
   L1 -->|plain-English plan + rec| C
-  L2 -->|/gstack-ship receipt, READY at head| C
-  L3 -->|READY| C
-  C -->|train: one gate, up to 5 PRs| T[(Gate)]
-  T -->|green| M[(main)]
-  T -.->|flake records| F[Daily flaky pass]
+  L2 -->|lands at its own green head| M[(main)]
+  L3 -->|lands at its own green head| M
+  M -.->|flake records| F[Daily flaky pass]
 ```
 
 **Captains, crews and lanes.** A Captain is a long-running Capy thread that owns
 one repository's flow. It starts crew threads (lanes), each on its own machine
 and branch with named files, so no two lanes edit the same file. The Captain's
-Drive holds the crew's contract (`CREW.md`), its digest, and each lane's report;
-every rule in it points back at a gstack doc. Lanes never ask Garry directly.
+Drive holds the crew's rules (`CREW.md`), today's spending limit and each lane's
+report. Lanes never ask Garry directly.
 Everything goes through the Captain, which asks in plain words and brings back
 his exact reply.
 
@@ -122,14 +120,12 @@ morning, and the lanes built them in parallel. Plans still catch expensive
 mistakes before code exists. One plan learned that 12 tasks were too few to
 prove anything, and another that its adapter needed a translator nobody had planned.
 
-**`/gstack-ship` before READY, merge on green.** A lane runs `/gstack-ship` at its final
-pushed head. That runs the tests, a review sized to the diff, a cross-model
-voice where it matters, and writes a receipt bound to that head. The lane sends
-one unstamped READY and stops. The Captain batches READY PRs into a train,
-reads one full gate, stamps versions at merge, and merges each PR with
-`--match-head-commit`, so nothing lands at a head nobody reviewed. A review
-finding blocks only when it "would fail a test, break production, or lose data
-or secrets" (Garry's floor); the rest goes in the PR body.
+**Whoever writes a change lands it.** A lane tests its change, opens the pull request
+finished, fixes what CI finds, and merges that exact commit with `--match-head-commit`
+once it's green. Where the repository uses gstack's landing command, `/gstack-ship` first
+leaves a receipt bound to that head. Only a change that can't be undone gets a second
+reader. A review finding blocks only when it "would fail a test, break production, or lose
+data or secrets" (Garry's floor); the rest goes in the PR body.
 
 **Go forward, don't stop and fix.** When one item goes bad (a page, a file, a
 test case), a lane sets it aside, keeps the rest moving, says what it set aside
@@ -169,8 +165,7 @@ did it go on by default.
   plain-language questions. Everything that a command, a measurement or a test
   can settle gets settled before it reaches him.
 - **Main stays green at volume.** Receipts bound to the exact head, merges with
-  `--match-head-commit`, trains that test the combination before it lands, and
-  a backstop that freezes the queue on a red main.
+  `--match-head-commit`, and a revert within minutes when main turns red.
 - **Every rule is code.** The rules live in gstack: bins that refuse a stale
   receipt, tests that cap prompt sizes, a ship policy file. A new crew inherits
   them by installing gstack, not by reading someone's notes.
@@ -193,9 +188,9 @@ did it go on by default.
    gets a cheap check first. A deploy replay that measured 83 seconds of boot
    cost killed a plan three review rounds had blessed.
 4. **Assign versions at merge, not in the PR.** Version and CHANGELOG
-   collisions were the second-biggest time sink until READY went unstamped.
+   collisions were the second-biggest time sink until versions moved to the release.
 5. **Don't merge main every time it moves.** Each merge recreates the
-   CHANGELOG conflict and voids the receipt. Merge once, at your slot.
+   CHANGELOG conflict and voids the receipt. Merge once, when you land.
 6. **Size review to the diff.** A docs PR doesn't need a red team. Full-depth
    review on small diffs is how `/gstack-ship` once cost about 50M tokens per
    PR that needed the full test gate.
@@ -203,7 +198,7 @@ did it go on by default.
    Hand long steps to fresh children and read the token counter instead of
    estimating.
 8. **Use background operations, not watcher subagents**, and message only on a
-   decision, a blocker, a READY or a finished phase. Most Captain wakes used to
+   decision, a blocker or a result. Most Captain wakes used to
    be "nothing to report".
 9. **Measure before you choose.** Time the queue, count the PRs, run the real
    system. A runner option that looked cheaper in quiet hours failed in a busy
@@ -224,9 +219,8 @@ did it go on by default.
 - **He spends money to save time and tokens to save money.** Paid gates are
   pre-approved; token waste is a P-1 ("Can we get 95% of the outcome but with
   50% of the token use?").
-- **He pushes for parallelism.** "Make sure we are parallelizing as much as we
-  can that is practical to do": five to eight lanes on disjoint files whenever
-  there is a backlog.
+- **He sets what a day may cost.** The number of lanes follows from that, and finished
+  work lands before new work starts.
 - **He turns every annoyance into a rule, and every rule into gstack.** "are you
   learning that the ship review loop is too overzealous?" became the blocking
   floor the same day.
@@ -238,8 +232,9 @@ did it go on by default.
 ## Where to go next
 
 - [capy/bootstrap.sh](bootstrap.sh): one-shot Capy Drive installer and `AGENTS.md` bootstrapper.
-- [crew/docs/recommended-harness.md](../crew/docs/recommended-harness.md): set it up, day 0 to the first merged train.
-- [crew/docs/captain.md](../crew/docs/captain.md): the controller's reference (READY contract, trains, approvals, digest, flaky pass).
+- [crew/docs/recommended-harness.md](../crew/docs/recommended-harness.md): set it up, from day 0 to a running crew.
+- [captain/SKILL.md](../captain/SKILL.md): how a crew works, on one page.
+- [crew/docs/captain.md](../crew/docs/captain.md): the commands to look up (landing, trains, the archive check).
 - [capy/skill/gstack/](skill/gstack/): the Capy skill every thread loads, its [factory.md](skill/gstack/factory.md) one-page summary of how crews work, and its [captain.md](skill/gstack/captain.md) for lanes.
 - [docs/why-gstack.md](../docs/why-gstack.md): the longer story behind gstack itself.
 

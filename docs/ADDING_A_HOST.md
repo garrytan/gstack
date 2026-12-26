@@ -420,7 +420,7 @@ That expands to the full `HostConfig` with these defaults:
   document-release and browse `SKILL.md` copies). It mirrors setup's
   `_link_runtime_dists` and `_copy_runtime_skill_refs`;
   `test/runtime-root-assets.test.ts` checks each staged root on disk. A host
-  with extra assets passes them: `sharedRuntimeRoot(['qa/templates'])`.
+  with extra assets passes them: `sharedRuntimeRoot(['review/specialists'])`.
 - `install`: `{ linkingStrategy: 'symlink-generated' }`
 - `learningsMode: 'basic'`
 

@@ -1,14 +1,12 @@
 /**
- * Terminal (PTY) routes: session mint, re-attach, restart, dispose, lease
- * refresh from terminal-agent, and the pre-inject prompt-injection scan.
+ * Terminal (PTY) routes: session mint, re-attach, restart, dispose,
+ * and lease refresh from terminal-agent.
  * All are local-only: the tunnel surface 404s them by default-deny.
  */
 
 import { json, jsonError, type RouteEntry } from './table';
 import { mintPtySessionToken, buildPtySetCookie, revokePtySessionToken } from '../pty-session-cookie';
 import { mintLease, validateLease, refreshLease, revokeLease } from '../pty-session-lease';
-import { isSidecarAvailable, scanWithSidecar } from '../security-sidecar-client';
-import { sanitizeReplacer } from '../sanitize';
 
 async function readJsonOrNull(req: Request): Promise<any> {
   try { return await req.json(); } catch { return null; }
@@ -173,82 +171,6 @@ export const ptyRoutes: RouteEntry[] = [
       if (!r.ok) return jsonError(410, 'lease expired or unknown');
       ctx.resetIdleTimer();
       return json({ ok: true, expiresAt: r.expiresAt });
-    },
-  },
-
-  // ─── /pty-inject-scan — pre-inject prompt-injection scan for the
-  // extension's gstackInjectToTerminal callers. The extension routes
-  // every page-derived text through this endpoint BEFORE writing to
-  // the PTY (#1370). Sidecar absence degrades to L4 unavailable
-  // (extension shows WARN + user confirm per D7).
-  {
-    method: 'POST', path: '/pty-inject-scan', auth: 'root-bearer', surfaces: ['local'],
-    handler: async (req) => {
-      const reply = (body: unknown, status: number) => json(body, { status, replacer: sanitizeReplacer });
-      // 64KB request cap. Defense against accidentally posting an
-      // entire page DOM into the PTY path.
-      const contentLength = Number(req.headers.get('content-length') || '0');
-      if (contentLength > 64 * 1024) return reply({ error: 'payload-too-large', limit: 65536 }, 413);
-      let body: { text?: unknown; origin?: unknown } = {};
-      try {
-        body = (await req.json()) as { text?: unknown; origin?: unknown };
-      } catch {
-        return reply({ error: 'malformed-json' }, 400);
-      }
-      const text = typeof body.text === 'string' ? body.text : '';
-      if (text.length === 0) return reply({ error: 'missing-text' }, 400);
-
-      // L1-L3 honest accounting:
-      //   - URL blocklist forced to BLOCK in PTY context (override
-      //     BROWSE_CONTENT_FILTER default — page-derived text in the
-      //     REPL is a higher-risk surface than ordinary tool output).
-      //   - L4 ML classifier via the sidecar when available.
-      //   - L1-L3 envelope/datamarking is INFORMATIONAL only; the
-      //     verdict is driven by the URL blocklist + L4.
-      // See CLAUDE.md "Sidebar security stack".
-      let verdict: 'PASS' | 'WARN' | 'BLOCK' = 'PASS';
-      const reasons: string[] = [];
-
-      // Quick URL-blocklist check: text containing a known bad-actor
-      // domain → BLOCK.
-      if (/(\bbit\.ly|\btinyurl\.com|\bdiscord\.gg)/i.test(text)) {
-        verdict = 'BLOCK';
-        reasons.push('url-blocklist');
-      }
-
-      const sidecarAvail = isSidecarAvailable();
-      let l4: { available: boolean; verdict?: unknown; error?: string } = {
-        available: sidecarAvail.available,
-      };
-      if (sidecarAvail.available && verdict !== 'BLOCK') {
-        try {
-          const { verdict: layerVerdict } = await scanWithSidecar(text, { timeoutMs: 5000 });
-          l4 = { available: true, verdict: layerVerdict };
-          // LayerSignal shape: { verdict: 'safe'|'suspicious'|'unsafe', ... }
-          const lv = (layerVerdict as { verdict?: string })?.verdict;
-          if (lv === 'unsafe') {
-            verdict = 'BLOCK';
-            reasons.push('l4-unsafe');
-          } else if (lv === 'suspicious') {
-            verdict = 'WARN';
-            reasons.push('l4-suspicious');
-          }
-        } catch (err) {
-          l4 = { available: false, error: err instanceof Error ? err.message : String(err) };
-          // L4 failure during scan: degrade to WARN per D7.
-          if (verdict === 'PASS') {
-            verdict = 'WARN';
-            reasons.push('l4-unavailable');
-          }
-        }
-      } else if (!sidecarAvail.available && verdict === 'PASS') {
-        verdict = 'WARN';
-        reasons.push(`l4-unavailable:${sidecarAvail.reason ?? 'unknown'}`);
-      }
-
-      // BLOCK decisions are surfaced in the response shape; the extension
-      // logs the BLOCK event into its own activity feed on receipt.
-      return reply({ verdict, reasons, l4, datamark: '<untrusted-page-content>' }, 200);
     },
   },
 ];

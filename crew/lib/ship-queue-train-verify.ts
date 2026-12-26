@@ -16,11 +16,10 @@
  */
 import { randomBytes } from 'node:crypto';
 import { DISPATCH_INPUTS, awaitNonceRun, dispatchWorkflow, makeNonce } from '../../scripts/eval-bg';
-import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
+import { landRefusal } from '../../lib/land-check';
 import type { QueueContext } from '../../lib/ship-queue';
 import { checkWaveConstituentHolds } from './ship-queue-wave';
 import { git } from './ship-queue-gate';
-import { bindReceipt } from '../../lib/ship-receipt';
 import { checkRun, execFor, prInfo, repoSlug } from './ship-queue-train-github';
 import { activeFreeze, attemptsOf, listTrains, nowIso, persist, rebuildFromNotes, trainFile, type FreezeRecord, type TrainRecord } from './ship-queue-train-record';
 import {
@@ -273,19 +272,14 @@ export async function verifyTrain(ctx: QueueContext, o: { pr: string; train: str
   if (!stampOnly.same) return stopped(env, t, 'QUEUE_TRAIN_MOVED', `#${o.pr} moved past its pinned head ${t.slots[i]!.head.slice(0, 12)} and is not T${after.index} modulo stamps (${head.slice(0, 12)}: ${stampOnly.detail}; against the pin it ${pinned.detail})`, main, lines, !o.noFetch);
   const info = prInfo(ctx, o.pr);
   if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, lines, `${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);
-  const verifyHeads = [t.slots[i]!.head, ...(head.toLowerCase() !== t.slots[i]!.head.toLowerCase() ? [head] : [])];
-  for (const h of verifyHeads) {
-    const verifyStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: h, body: info.body ?? '', base: ctx.base });
-    if (verifyStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: verifyStop.reason, fix: verifyStop.fix }, lines, 'resolve the active owner shipping hold or stop lock before merging', run);
-  }
+  const refused = landRefusal(ctx, o.pr, t.slots[i]!.head);
+  if (refused) return outRefused(refused, lines, `settle that, then ${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);
   const waveHold = checkWaveConstituentHolds(env, info.headRefName);
   if (waveHold) return outRefused(waveHold, lines, 'resolve the active owner shipping hold in gstack-approvals before merging', run);
-  const shipped = bindReceipt(info.body, o.pr, [t.slots[i]!.head, head]);
-  if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, [...lines, shipped.line], `#${o.pr}'s lane runs /gstack-ship and READYs again; then ${Q} train build --prs <pins>`, run);
   if (!headRef) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `#${o.pr}'s current head was not read (${o.noFetch ? '--no-fetch' : 'the head fetch failed'}), and the pin it falls back to is unstamped by design, so the stamp cannot be proved` }, lines, `${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);
   const stamp = stampProof(env, head, main);
   if ('rule' in stamp) return outRefused({ code: 'QUEUE_TRAIN_UNSTAMPED', message: `#${o.pr}'s head ${head.slice(0, 12)} is not stamped above main: ${stamp.rule}: ${stamp.detail}` }, lines, `#${o.pr}'s lane runs gstack-restamp --next on its head, commits what restamp staged, pushes, then ${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);
-  return outOk([...lines, `main: ${main} = T${before.index} (${pre.detail})`, `head: ${head} (${stampOnly.detail})`, `${shipped.line} (binds ${shipped.head === t.slots[i]!.head ? 'the pinned head' : 'the current head'})`, `STAMP_VERSION: ${stamp.version}`,
+  return outOk([...lines, `main: ${main} = T${before.index} (${pre.detail})`, `head: ${head} (${stampOnly.detail})`, `STAMP_VERSION: ${stamp.version}`,
     `VERIFY_TRAIN: #${o.pr} may merge as slot ${i + 1} of train ${t.nonce} (green run ${gate.run?.id ?? '-'}, ${env.train.full_gate_check} success)`, `MERGE_CONDITION: sha=${head}`],
   `merge #${o.pr} with expected head ${head.slice(0, 12)} (gstack-restamp stamps at merge), then ${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);
 }

@@ -9,10 +9,8 @@ import * as path from 'node:path';
 import { finishPlanLine } from '../lib/plan-record';
 import { RESULT_CODES } from '../lib/result-codes';
 import { BUMP_NEVER_KEY_VERSION } from '../lib/ship-policy';
-import { placeRunEntry } from '../lib/pr-review-history';
-import { readRunRecord } from '../lib/ship-run-record';
 import { createGlabShim, installGhSpy, installGlabSpy, installSshAliasShim } from './helpers/glab-shim';
-import { lineOf, PREFLIGHT, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(60_000);
 const fixtures: ShipFx[] = [];
@@ -168,7 +166,6 @@ describe('finish (Steps 15-16)', () => {
     const ok = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE, '--trailer', 'Co-Authored-By: Fixture Bot <bot@example.com>']);
     expect(ok.stdout).toMatch(/^COMMIT: [0-9a-f]{12} chore: bump version and changelog \(v1\.0\.0\.1\)/m);
     expect(f.git('log', '-1', '--format=%B').stdout).toContain('Co-Authored-By: Fixture Bot <bot@example.com>');
-    expect(lineOf(ok.stdout, 'ROUTE')).toMatch(/behavior=0 docs=0 metadata=\d+/);
     expect(lineOf(ok.stdout, 'DOCS')).toContain('fresh');
     expect(ok.stdout).toMatch(/^(LANE: tests pass|EVIDENCE: FRESH label=tests)/m);
     expect(lineOf(ok.stdout, 'PREGATE')).not.toBe('');
@@ -232,25 +229,16 @@ describe('finish (Steps 15-16)', () => {
     f.write({ 'changelog.d/feat.md': 'One entry.\n' });
     const ok = f.run(RELEASE, args);
     expect(ok.stdout).toMatch(/^COMMIT: [0-9a-f]{12} chore: changelog and TODOS \(changelog\.d\/feat\.md\)/m);
-    expect(lineOf(ok.stdout, 'ROUTE')).toMatch(/behavior=0 docs=0 metadata=1/);
     expect(ok.status).toBe(0);
   });
 
   // Value: protects=a behavior change after review inserts the re-review route, an authored doc change needs --docs-rechecked, stale docs and failing or absent lanes stop; fails_when=any of these continues to push;
   //   why_new=moved from Step 16 stages 2-4; seam=same; no_claim=the repair itself
-  test('behavior after review, unrechecked docs, stale docs, a failing lane and no lanes each stop', () => {
-    const f = fx();
-    const reviewed = wtree(f);
-    const post = snapshot(f);
-    f.write({ 'src/a.ts': 'export const a = 9;\n' }); f.commit('late fix');
-    const behavior = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE]);
-    expect(behavior.stdout).toContain('STOP: behavior, tests or build inputs changed since review (src/a.ts): insert 5–11.5 → 12–14 → 16');
+  test('stale docs, a failing lane and no lanes each stop', () => {
     const g = fx();
     const reviewed2 = wtree(g);
     g.write({ 'docs/guide.md': '# guide\n' }); g.commit('docs');
     const post2 = snapshot(g, 'post2');
-    const docs = g.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed2, '--docs-post', post2, '--lane', LANE]);
-    expect(docs.stdout).toContain('STOP: authored docs changed since review (docs/guide.md)');
     g.write({ 'README.md': '# changed after the audit\n' }); g.commit('readme');
     const stale = g.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed2, '--docs-post', post2, '--lane', LANE, '--docs-rechecked']);
     expect(lineOf(stale.stdout, 'DOCS')).toBe('DOCS: stale (README.md)');
@@ -263,47 +251,6 @@ describe('finish (Steps 15-16)', () => {
     expect(failing.stdout).toContain('STOP: lane tests failed or ran zero tests');
     expect(h.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed3, '--docs-post', post3]).stdout).toContain("STOP: no test lanes: require Step 5's explicit untested-scope approval");
     expect(h.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed3]).status).toBe(2);
-  });
-
-  // Value: protects=a dependency or script edit to package.json, and any lockfile edit, after review takes the re-review route; a version-only bump stays release metadata; fails_when=finish treats package.json or bun.lock as metadata whatever changed in them (/ship #3648 pass-1 security, CRITICAL);
-  //   why_new=releasePaths exempted the manifests and lockfiles by name; seam=gstack-wtree, git; no_claim=the re-review itself
-  test('a script or dependency edit to package.json, or a bun.lock edit, after review stops finish', () => {
-    for (const [file, text] of [['package.json', '{"name":"fx","version":"1.0.0","scripts":{"test":"exit 0"}}\n'], ['bun.lock', '{"lockfileVersion":1}\n']]) {
-      const f = fx();
-      const reviewed = wtree(f);
-      const post = snapshot(f);
-      f.write({ [file]: text }); f.commit(`late ${file}`);
-      const r = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE]);
-      expect([r.status, r.stdout.includes(`STOP: behavior, tests or build inputs changed since review (${file})`)]).toEqual([3, true]);
-    }
-    const g = fx();
-    const reviewed = wtree(g);
-    const built = g.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', snapshot(g), '--lane', LANE, '--build', `printf '{"name":"fx","version":"1.0.0","scripts":{"postinstall":"x"}}\\n' > package.json`]);
-    expect([built.status, built.stdout.includes('STOP: behavior, tests or build inputs changed since review (package.json)')]).toEqual([3, true]);
-  });
-
-  // Value: protects=finish rejects the removed --review-loop-exception flag in all CLI forms without contradictory /gstack-ship restart prose and keeps post-review behavior edits failing closed with exit 3;
-  //   fails_when=--review-loop-exception bypasses finish, prints stale restart advice, or stops failing closed on post-review edits; seam=lib/ship-release.ts finishStages, gstack-wtree
-  test('finish refuses --review-loop-exception without restart advice and still fails closed on post-review edits', () => {
-    const f = fx();
-    const reviewed = wtree(f);
-    const post = snapshot(f);
-    for (const extra of [['--review-loop-exception'], ['--review-loop-exception', 'grant-1'], ['--review-loop-exception=grant-1']]) {
-      const refused = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE, ...extra]);
-      expect(refused.status, refused.stdout + refused.stderr).toBe(3);
-      expect(refused.stdout).toContain('STOP: --review-loop-exception was removed with fix-check grants');
-      expect(refused.stdout).toContain("route it to the lane's Captain to rule as a note or park (docs/ship-policy.md#ruled-edits)");
-      expect(refused.stdout).not.toContain('keep it and run /gstack-ship again');
-      expect(refused.stdout).not.toContain('run /gstack-ship again');
-    }
-    f.write({ 'src/a.ts': 'export const a = 42;\n' }); f.commit('post-review behavior edit');
-    const postEdit = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE]);
-    expect(postEdit.status, postEdit.stdout + postEdit.stderr).toBe(3);
-    expect(postEdit.stdout).toContain('STOP: behavior, tests or build inputs changed since review (src/a.ts): insert 5–11.5 → 12–14 → 16');
-    const postEditWithFlag = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE, '--review-loop-exception=grant-1']);
-    expect(postEditWithFlag.status, postEditWithFlag.stdout + postEditWithFlag.stderr).toBe(3);
-    expect(postEditWithFlag.stdout).toContain('STOP: --review-loop-exception was removed with fix-check grants');
-    expect(postEditWithFlag.stdout).not.toContain('run /gstack-ship again');
   });
 });
 
@@ -589,51 +536,6 @@ describe('gstack-ship-release push: branch names', () => {
     f.gh('echo 12');
     f.run(RELEASE, ['push', '--branch', name, '--gate-open', '1']);
     expect(fs.existsSync(path.join(f.work, 'PWNED'))).toBe(false);
-  });
-});
-
-describe('GST-1031: a non-behavioral harness re-pin after review is release metadata', () => {
-  // Value: protects=a scripts/harness-pins/<path>.json edit after review that only records changed harness files as non-behavioral at the same
-  //   version routes as metadata, so a clean round 2 is not sent back through 5-11.5, while a version bump, a pattern change or an entry
-  //   without its reason stays behavior; fails_when=the re-pin stops finish, or a bump or bare re-pin routes as metadata;
-  //   why_new=GSTA-150 GST-1027 (icm_01M6ERWWBZ3VWXZY07F2W5ZSFB); seam=route; no_claim=that the recorded reason is true
-  const PIN = 'scripts/harness-pins/test/helpers/x.ts.json';
-  const pin = (version: number, entry: Record<string, unknown>, patterns = ['test/helpers/x.ts']) => ({
-    'scripts/harness-version.json': JSON.stringify({ version, patterns }) + '\n',
-    [PIN]: JSON.stringify(entry) + '\n',
-  });
-  const finish = (after: Record<string, string>) => {
-    const f = fx();
-    f.write(pin(6, { blob: 'a'.repeat(40), since: 6 })); f.commit('pin');
-    const reviewed = wtree(f);
-    const post = snapshot(f);
-    f.write(after); f.commit('re-pin');
-    return f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE]).stdout;
-  };
-  test('a non-behavioral re-pin is metadata; a bump, a pattern change or an entry without its reason is behavior', () => {
-    const repin = finish(pin(6, { blob: 'b'.repeat(40), since: 6, nonBehavioral: 'comment-only edit: no verdict can change' }));
-    expect(lineOf(repin, 'ROUTE')).toMatch(/behavior=0 docs=0 metadata=1/);
-    expect(repin).not.toContain('STOP: behavior');
-    expect(finish(pin(7, { blob: 'b'.repeat(40), since: 7 }))).toContain(`STOP: behavior, tests or build inputs changed since review (${PIN},scripts/harness-version.json)`);
-    expect(finish(pin(6, { blob: 'b'.repeat(40), since: 6 }))).toContain(`STOP: behavior, tests or build inputs changed since review (${PIN})`);
-    expect(finish(pin(6, { blob: 'b'.repeat(40), since: 6, nonBehavioral: 'comment-only edit: no verdict can change' }, ['test/helpers/**']))).toContain(`STOP: behavior, tests or build inputs changed since review (${PIN},scripts/harness-version.json)`);
-  });
-  test('the manifest regaining a files table is behavior', () => {
-    const f = { 'scripts/harness-version.json': JSON.stringify({ version: 6, patterns: ['test/helpers/x.ts'], files: {} }) + '\n' };
-    expect(finish(f)).toContain('STOP: behavior, tests or build inputs changed since review (scripts/harness-version.json)');
-  });
-});
-
-describe('GSTA-167 part 4a: the post-review route stays path-only', () => {
-  // Value: protects=F1/F2, a data file edited after review sends the ship back through review even when no code names it,
-  //   because the route never applies the data rule; fails_when=a JSON edit after review takes the docs-rechecked route; seam=classifyPath
-  test('a JSON edited after review is a behavior change, not docs', () => {
-    const f = fx();
-    const reviewed = wtree(f);
-    const post = snapshot(f);
-    f.write({ 'wiki/post/data.json': '{"a": 1}\n' }); f.commit('late data');
-    const r = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE]);
-    expect(r.stdout).toContain('STOP: behavior, tests or build inputs changed since review (wiki/post/data.json)');
   });
 });
 
@@ -1044,101 +946,5 @@ printf '18\n'
     expect(byFlag.status).toBe(3);
     expect(byFlag.stdout).toContain('STOP: 1 open gate finding(s) and ready MR !31');
     expect(explicitShim.ghCalls()).toEqual([]);
-  });
-
-  // Value: protects=finish removes or retains the active /ship run record on GitLab by reading the open MR description through strict `glab mr list --source-branch <branch> --output json` with zero gh calls, keeping the record on unrelated runs, CLI failures, or malformed JSON;
-  //   fails_when=finish calls gh on a GitLab repo or drops a run record when glab fails or returns corrupt JSON;
-  //   seam=lib/ship-release.ts finish, lib/ship-bin-common.ts openReviewBody
-  test('finish checks open MR description via glab for run-record cleanup with zero gh calls', () => {
-    const f = fx({ '.gstack/pregate.json': JSON.stringify({ dependencies: { '**': [] } }) + '\n' });
-    expect(f.run(PREFLIGHT, ['--base', 'main', '--run', 'run-gl-1']).status).toBe(0);
-    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
-    f.setOriginUrl('https://gitlab.com/acme/sub/app.git');
-    const reviewed = wtree(f);
-    const post = snapshot(f);
-    const runFinish = (glabCfg: Parameters<typeof createGlabShim>[1]) => {
-      const shim = createGlabShim(f.stubDir, glabCfg);
-      const r = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--no-lanes-approved']);
-      return { shim, r };
-    };
-
-    // MR description names a different run -> record kept, 0 gh calls
-    const otherBody = placeRunEntry('Fixes widget.\n', { head: 'b'.repeat(40), run: 'run-other', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
-    const keptOther = runFinish({ mrs: [{ iid: 41, description: otherBody, source_branch: 'feat', state: 'opened' }] });
-    expect(keptOther.r.status, keptOther.r.stdout + keptOther.r.stderr).toBe(0);
-    expect(keptOther.r.stdout).toContain('RUN_RECORD: kept');
-    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
-    expect(keptOther.shim.ghCalls()).toEqual([]);
-    expect(keptOther.shim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']]);
-
-    // Missing description, null state, or multiple ambiguous open MRs -> record kept (fail closed), 0 gh calls
-    const keptMissingDesc = runFinish({ mrs: [{ iid: 42, source_branch: 'feat', state: 'opened' }] });
-    expect(keptMissingDesc.r.status, keptMissingDesc.r.stdout + keptMissingDesc.r.stderr).toBe(0);
-    expect(keptMissingDesc.r.stdout).toContain('RUN_RECORD: kept');
-    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
-    expect(keptMissingDesc.shim.ghCalls()).toEqual([]);
-
-    const keptNullState = runFinish({ mrs: [{ iid: 42, description: '', source_branch: 'feat', state: null }] });
-    expect(keptNullState.r.status, keptNullState.r.stdout + keptNullState.r.stderr).toBe(0);
-    expect(keptNullState.r.stdout).toContain('RUN_RECORD: kept');
-    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
-    expect(keptNullState.shim.ghCalls()).toEqual([]);
-
-    const keptAmbiguous = runFinish({
-      mrs: [
-        { iid: 43, description: '', source_branch: 'feat', state: 'opened' },
-        { iid: 44, description: '', source_branch: 'feat', state: 'opened' },
-      ],
-    });
-    expect(keptAmbiguous.r.status, keptAmbiguous.r.stdout + keptAmbiguous.r.stderr).toBe(0);
-    expect(keptAmbiguous.r.stdout).toContain('RUN_RECORD: kept');
-    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
-    expect(keptAmbiguous.shim.ghCalls()).toEqual([]);
-
-    // glab mr list error -> record kept (fail closed), 0 gh calls
-    const keptErr = runFinish({ fail: { 'mr list': '500 Internal Server Error' } });
-    expect(keptErr.r.status, keptErr.r.stdout + keptErr.r.stderr).toBe(0);
-    expect(keptErr.r.stdout).toContain('RUN_RECORD: kept (glab mr list failed');
-    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
-    expect(keptErr.shim.ghCalls()).toEqual([]);
-
-    // malformed JSON -> record kept (fail closed), 0 gh calls
-    const keptBadJson = runFinish({ rawOutput: { 'mr list': '{not-an-array}' } });
-    expect(keptBadJson.r.status, keptBadJson.r.stdout + keptBadJson.r.stderr).toBe(0);
-    expect(keptBadJson.r.stdout).toContain('RUN_RECORD: kept (glab mr list returned');
-    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
-    expect(keptBadJson.shim.ghCalls()).toEqual([]);
-
-    // Fork-only checkout with empty origin MR list queries forked_from_project and keeps run record when parent MR names another run
-    f.setOriginUrl('https://gitlab.com/me/app.git');
-    const forkFinishKept = runFinish({
-      reposByTarget: {
-        'https://gitlab.com/me/app': {
-          id: 200,
-          path_with_namespace: 'me/app',
-          web_url: 'https://gitlab.com/me/app',
-          forked_from_project: { id: 100, path_with_namespace: 'acme/app', web_url: 'https://gitlab.com/acme/app' },
-        },
-      },
-      mrs: [],
-      mrsByRepo: {
-        'https://gitlab.com/acme/app': [
-          { iid: 92, description: otherBody, source_branch: 'feat', state: 'opened', source_project_id: 200, target_project_id: 100 },
-        ],
-      },
-    });
-    expect(forkFinishKept.r.status, forkFinishKept.r.stdout + forkFinishKept.r.stderr).toBe(0);
-    expect(forkFinishKept.r.stdout).toContain('RUN_RECORD: kept');
-    expect(readRunRecord(f.work)).toMatchObject({ kind: 'record', record: { run: 'run-gl-1' } });
-    expect(forkFinishKept.shim.ghCalls()).toEqual([]);
-    f.setOriginUrl('https://gitlab.com/acme/sub/app.git');
-
-    // MR description names our run -> record removed, 0 gh calls
-    const ownBody = placeRunEntry('Fixes widget.\n', { head: 'a'.repeat(40), run: 'run-gl-1', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
-    const matched = runFinish({ mrs: [{ iid: 40, description: ownBody, source_branch: 'feat', state: 'opened' }] });
-    expect(matched.r.status, matched.r.stdout + matched.r.stderr).toBe(0);
-    expect(readRunRecord(f.work).kind).toBe('none');
-    expect(matched.shim.ghCalls()).toEqual([]);
-    expect(matched.shim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']]);
   });
 });

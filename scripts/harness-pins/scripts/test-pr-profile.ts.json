@@ -1,1 +1,1 @@
-{"blob":"c242ff76b2e55079ff19299ed6ffd7cd4c4edbba","since":11,"nonBehavioral":"Adds one comment-documented path to the free-only file list; no eval runner, prompt or judge changes"}
+{"blob":"8d43efd46591de7df7aec571cb1429146325594c","since":11,"nonBehavioral":"The PR profile no longer names ship-skipped-queued-finding, a case whose skill step was removed with /ship's second review; the remaining cases, prompts, runners and verdict rules are unchanged, so no remaining verdict can change"}

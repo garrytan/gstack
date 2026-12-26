@@ -9,12 +9,11 @@
  * root. Any other outcome is in-branch, so /ship stops exactly as before.
  *
  * A base-red /ship finishes its other steps, writes a pause record here and
- * ends with a conditional receipt; `wait` re-runs the cases on each new base
+ * stops; `wait` re-runs the cases on each new base
  * head and returns once they pass there, and `/gstack-ship --resume` re-runs Step 5.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ShipReceipt } from './headless-artifacts';
 import { type BaseRedPolicy } from './ship-policy';
 import { git, sha256, writeJsonAtomic } from '../crew/lib/ship-queue-gate';
 import { runBashSync } from './script-invocation';
@@ -152,11 +151,6 @@ export function readPause(file: string): PauseRecord | string {
   const p = raw as PauseRecord;
   if (p?.kind !== 'base-red-pause' || p.schema_version !== 1 || !Array.isArray(p.cases) || !p.cases.length || typeof p.base_sha !== 'string' || typeof p.expires_at !== 'string') return `${file} is not a base-red pause record`;
   return p;
-}
-
-/** The receipt's `base_red` block: what makes a receipt conditional (lib/ship-receipt.ts bindReceipt refuses it by default). */
-export function receiptBaseRed(p: PauseRecord): NonNullable<ShipReceipt['base_red']> {
-  return { cases: p.cases.map(c => c.id), files: [...new Set(p.cases.map(c => c.file))], base: p.base_sha, lane: p.lane, expires_at: p.expires_at };
 }
 
 export type WaitResult = { code: 'BASE_GREEN'; sha: string; checked: number } | { code: 'BASE_RED_PAUSE_EXPIRED' | 'BASE_RED_WAIT_TIMEOUT'; sha: string; checked: number; detail: string };

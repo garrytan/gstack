@@ -103,17 +103,16 @@ Before every push, that lane runs the repro and the tests most likely to fail: t
 quick tests, each test file the branch changed, then tests that name a changed file (gstack:
 `bun run test:before-push`). Stop adding tests at about 10 minutes, shortest first; CI runs the rest (run the full
 suite too when the diff touches merge-check code: `lib/ship-*`, `lib/pregate/*`, the ship and pregate bins,
-`scripts/lib/shard-engine.ts`). In interactive or parent runs, push early so CI runs beside the review (unattended runs never push or open a new PR): commit, `gstack-ship-release push
+`scripts/lib/shard-engine.ts`). In interactive or parent runs, push early so CI runs beside the next steps (unattended runs never push or open a new PR): commit, `gstack-ship-release push
 --branch <branch> --early` (sealed, secrets and guards first; no consent: Step 6.5 asks only for Greptile), open a draft PR
 (`gstack-post pr-create --base <base> --draft --title-file <f> --body-file <f>`), then `gstack-ci-carry wait` in
-the background; once it prints `CI_WAIT: green`, rerun `--tests-only` and the mapped lane is carried. **The review doesn't wait for
-CI:** once the pregate and the quick tests above pass, go on to Step 6 and start Step 9's reviewers while it runs. Landing still needs
-CI green at the exact commit. A red run is a failed lane: triage it below. If its fix changes code after the reviewers started, collect both answers
-first, then repeat Step 9 with `--fixed-blocking`, so both read only the changed part. Before pushing again, wait for every review and CI
+the background; once it prints `CI_WAIT: green`, rerun `--tests-only` and the mapped lane is carried. **Don't wait for
+CI:** once the pregate and the quick tests above pass, go on to Step 6 while it runs. Landing still needs
+CI green at the exact commit. A red run is a failed lane: triage it below. Before pushing again, wait for every CI
 result you expect, fix them all, run the failed test files first (gstack: `bun run test:before-push <files>`), then
 push once. Only a fix for data loss or security goes sooner. `CI_CARRY: none
 label=<l> (<reason>)` names why a mapped lane did not carry; any preflight then stops with `STOP: SHIP_LANE_NOT_CARRIED` before
-any lane runs: dispatch CI and review while it runs, as its `NEXT:` lines say, or rerun with `--run-uncarried-here` to run the lane here. A docs-only change ([docs/pregate.md#docs-only](../../docs/pregate.md#docs-only)) owes no test lane: pregate runs
+any lane runs: dispatch CI and go on while it runs, as its `NEXT:` lines say, or rerun with `--run-uncarried-here` to run the lane here. A docs-only change ([docs/pregate.md#docs-only](../../docs/pregate.md#docs-only)) owes no test lane: pregate runs
 the docs lane, and a mapped lane prints `LANE: <label> not owed: docs-only change …` from CI's skipped run. Any other lane that already passed at this
 tree, command and runtime is reused (`reused=<time>`). In Step 16, `finish` defers a mapped
 lane it cannot carry (`EVIDENCE: DEFERRED`); after Step 17's push, `gstack-ship-release accept --base <base>
@@ -208,14 +207,14 @@ Ask with AskUserQuestion in the AskUserQuestion Format. List each failure the sa
 - Continue with the workflow.
 
 **If "Add as P0 TODO":**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; `gstack-ship-release finish` requires green/FRESH lanes — only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; `gstack-ship-release finish` requires green/FRESH lanes — only a Step 5 `gstack-base-red classify --pause` run pauses a base-red one, which bypasses T3).
 - If `TODOS.md` exists, add the entry following the format in `review/TODOS-format.md` (or `.claude/skills/review/TODOS-format.md`).
 - If `TODOS.md` does not exist, create it with the standard header and add the entry.
 - Entry should include: title, the error output, which branch it was noticed on, and priority P0 (commit `TODOS.md` separately as `docs: record pre-existing P0 test failure` or leave unstaged per branch hygiene before parking).
 - **STOP and park** before Step 6 — do not advance with a red lane that `gstack-ship-release finish` will refuse.
 
 **If "Blame + assign GitHub issue" (collaborative only):**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; `gstack-ship-release finish` requires green/FRESH lanes — only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; `gstack-ship-release finish` requires green/FRESH lanes — only a Step 5 `gstack-base-red classify --pause` run pauses a base-red one, which bypasses T3).
 - Find who likely broke it. Check BOTH the test file AND the production code it tests:
   ```bash
   # Who last touched the failing test?
@@ -267,7 +266,7 @@ esac && rm "$TITLE_FILE" "$BODY_FILE"
 
 **If "Explicitly waive this verified pre-existing failure":**
 - Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record an explicit unverified gap in output / handoff note (and PR body if/when a PR is updated): "Unverified / waived pre-existing failure: <test-name> (evidence: <pre-existing proof>)".
-- **STOP and park** before Step 6 — `gstack-ship-release finish` requires green/FRESH lanes (only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
+- **STOP and park** before Step 6 — `gstack-ship-release finish` requires green/FRESH lanes (only a Step 5 `gstack-base-red classify --pause` run pauses a base-red one, which bypasses T3).
 
 **Red base (before T3).** When T1 calls every failure likely pre-existing,
 prove it before asking: write `.gstack/tmp/base-red.json` with your file-write tool
@@ -282,8 +281,7 @@ It reads `base_red` from the base branch's ship policy and reruns those files at
 the base head and at HEAD in scratch worktrees. Exit 0 with `BASE_RED_VERDICT:
 base-red` and `PAUSE: <file>`: skip T3, record the pause file and its cases in
 the invocation record, and continue to Step 6; Step 16 treats exactly these cases
-as this run's waived failures (any other failure is new), and the receipt write
-adds `--base-red <pause file>`, so Step 22 ends `SHIP_PAUSED` with
+as this run's waived failures (any other failure is new), and Step 22 ends `SHIP_PAUSED` with
 `status=incomplete` instead of READY. Exit 1 (`IN_BRANCH:` lines,
 `BASE_RED_UNCONFIGURED`, `BASE_RED_UNNAMED`, `BASE_RED_REPRO_ERROR`): continue T3
 as written.
@@ -292,8 +290,7 @@ as written.
 <file>` (a background operation; `BASE_GREEN:` once a new base head passes the
 cases), then runs `/gstack-ship --resume <record>`: if HEAD is still the paused head,
 rerun this Step 5 on HEAD merged with the new base in a scratch worktree (never a
-pushed base merge); all green rewrites the receipt without `--base-red` and runs
-Step 22. Any failure is triaged here as new; a moved HEAD starts /gstack-ship fresh.
+pushed base merge); all green runs Step 22. Any failure is triaged here as new; a moved HEAD starts /gstack-ship fresh.
 
 **After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. Continue to Step 6 only if all failures were resolved to green (fixed and verified) or classified base-red and paused by Step 5 `gstack-base-red classify --pause`. If a non-paused pre-existing failure was TODOed, assigned, or explicitly waived in T3/T4, **STOP and park** here — do not advance with a red lane that `gstack-ship-release finish` will refuse.
 

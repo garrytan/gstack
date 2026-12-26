@@ -15,8 +15,7 @@ import * as path from 'node:path';
 import { EMPTY_PROJECT_CONFIG, parseGateIntegrityBlock, scanCandidate, specDirectoryHoldsSpecs, type FileDiff, type ScanResult } from '../lib/gate-diff/index';
 import { parseUnifiedDiff } from '../lib/gate-diff/git';
 import { classifyPath, globToRegExp, languagesUnlisted } from '../lib/gate-diff/classify';
-import { detectRelaxation, gateKey, lineTags, snapshotOwnerChanged } from '../lib/gate-diff/tags';
-import { EXCERPT_LINE_MAX, secretExcerpt } from '../lib/review-secret-excerpt';
+import { detectRelaxation, gateKey, snapshotOwnerChanged } from '../lib/gate-diff/tags';
 import { renderDiagnostics, renderJsonl, renderSummaryLine, renderTable } from '../lib/gate-diff/render';
 
 const FIXTURES = path.join(import.meta.dir, 'fixtures', 'gate-diff');
@@ -632,43 +631,5 @@ describe('modern JS/TS linter and git-hook bypasses (RH-13, RH-14, config floor)
     expect(biomeEdit.hunks.map((h) => [h.path, h.floor, h.tags])).toEqual([['biome.jsonc', 'config', []]]);
     const oxlintNumeric = scanAdd('oxlint.config.ts', ['export default { timeout: 60000 };']);
     expect(oxlintNumeric.hunks.map((h) => [h.path, h.floor, h.tags])).toEqual([['oxlint.config.ts', 'config', ['RH-15?']]]);
-  });
-
-  test('long (>400 char) gate-tagged data lines emit tight spans and excerpt cleanly without throwing', () => {
-    const pad = 'x'.repeat(EXCERPT_LINE_MAX);
-    const cases: Array<[string, string]> = [
-      ['// oxlint-disable-next-line no-console', 'RH-13'],
-      ['/* biome-ignore lint/suspicious/noExplicitAny: ok */', 'RH-13'],
-      ['// @ts-nocheck', 'RH-13'],
-      ['HUSKY=0 git commit', 'RH-14'],
-      ["LEFTHOOK: '0'", 'RH-14'],
-      ['HUSKY_SKIP_HOOKS=true', 'RH-14'],
-      ['HUSKY="0" git commit', 'RH-14'],
-    ];
-    for (const [snippet, expectedTag] of cases) {
-      const longLine = JSON.stringify({ content: `${pad} ${snippet} ${pad}` });
-      expect(longLine.length).toBeGreaterThan(EXCERPT_LINE_MAX);
-      const tagged = lineTags(longLine, 'results/turns.jsonl');
-      expect(tagged.tags).toEqual([expectedTag]);
-      expect(tagged.spans.length).toBeGreaterThan(0);
-      for (const [a, b] of tagged.spans) expect(b - a).toBeLessThan(60);
-      const diff = `diff --git a/results/turns.jsonl b/results/turns.jsonl\nnew file mode 100644\n--- /dev/null\n+++ b/results/turns.jsonl\n@@ -0,0 +1 @@\n+${longLine}\n`;
-      const ex = secretExcerpt(diff, ['results/turns.jsonl']);
-      expect(ex.whole).toEqual([]);
-      expect(ex.files).toHaveLength(1);
-      expect(ex.text).toContain(expectedTag);
-    }
-    const commentLong = `# ${pad} HUSKY=0 ${pad}`;
-    expect(lineTags(commentLong, 'scripts/note.sh')).toEqual({ tags: [], spans: [] });
-    const jsPrivateLong = `  #env = { note: "${pad}", HUSKY: '0' };`;
-    const jsPrivateTagged = lineTags(jsPrivateLong, 'src/release.ts');
-    expect(jsPrivateTagged.tags).toEqual(['RH-14']);
-    expect(jsPrivateTagged.spans.length).toBeGreaterThan(0);
-    const jsPrivateDiff = `diff --git a/src/release.ts b/src/release.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/release.ts\n@@ -0,0 +1 @@\n+${jsPrivateLong}\n`;
-    expect(secretExcerpt(jsPrivateDiff, ['src/release.ts']).whole).toEqual([]);
-    const commentWithNoVerify = `# ${pad} HUSKY=0 --no-verify ${pad}`;
-    const mixed = lineTags(commentWithNoVerify, 'scripts/note.sh');
-    expect(mixed.tags).toEqual(['RH-14']);
-    expect(mixed.spans.length).toBeGreaterThan(0);
   });
 });

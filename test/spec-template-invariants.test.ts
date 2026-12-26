@@ -449,7 +449,7 @@ describe('/spec converse-requirement check (How to Ask Questions)', () => {
     }
   });
 
-  test('/spec stays outside the default core pack (zero Core-10 context overhead)', () => {
+  test('/spec stays outside the default core pack (zero core context overhead)', () => {
     const packs = JSON.parse(
       fs.readFileSync(path.join(ROOT, 'packs', 'skill-packs.json'), 'utf-8'),
     ) as { packs: { core: { skills: string[] } } };

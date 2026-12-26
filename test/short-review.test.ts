@@ -1,11 +1,10 @@
 /**
- * Value: protects=the short review page: its five boundaries reach /review, /gstack-ship, QM and the scoped-read packet word for word, /review has one reader and starts another only for lasting harm or when the person asks, it reviews again after an edit, and no shipped file names a deleted checklist; fails_when=a surface drops or rewords a boundary, a render loses the fresh-start rule, or a skill points an agent at a review file that no longer exists; why_new=the text and its shared source are new; seam=none; no_claim=that the page finds bugs (GYM-292184 measured that on 14 bugs, once each)
+ * Value: protects=the short review page: its five boundaries reach /review, /gstack-ship, QM and the scoped-read packet word for word, /review has one reader and starts another only for lasting harm or when the person asks, it checks a fix by itself and never the whole diff again, and no shipped file names a deleted checklist; fails_when=a surface drops or rewords a boundary, a render brings the restart or readers without a named harm back, or a skill points an agent at a review file that no longer exists; why_new=the text and its shared source are new; seam=none; no_claim=that the page finds bugs (GYM-292184 measured that on 14 bugs, once each)
  */
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { packetBrief } from '../lib/ship-patch';
 import { generateShortReview } from '../scripts/resolvers/short-review';
 import { BOUNDARY_PRECEDENCE, LASTING_HARM, REVIEW_BOUNDARIES, REVIEW_CRITERIA } from '../lib/short-review';
 import type { TemplateContext } from '../scripts/resolvers/types';
@@ -20,19 +19,15 @@ describe('the short review page', () => {
     expect(createHash('sha256').update(REVIEW_BOUNDARIES).digest('hex')).toBe('55bf31530ec62ebc4df568c620dbc0e6fb9926ac2a219048920c6cce5b74f3a4');
   });
 
-  test.each(['review/SKILL.md', 'ship/sections/review-army.md', 'qm/sandbox/skills/gstack-review/SKILL.md'])('%s carries every boundary and criterion', rel => {
+  test.each(['review/SKILL.md', 'qm/sandbox/skills/gstack-review/SKILL.md'])('%s carries every boundary and criterion', rel => {
     const text = read(rel);
     expect(text).toContain(REVIEW_BOUNDARIES);
     expect(text).toContain(REVIEW_CRITERIA);
   });
 
   test('where gstack code decides what ships, one sentence settles boundary 3; QM has no such code and no such sentence', () => {
-    for (const rel of ['review/SKILL.md', 'ship/sections/review-army.md']) expect(read(rel).split(BOUNDARY_PRECEDENCE)).toHaveLength(2);
+    expect(read('review/SKILL.md').split(BOUNDARY_PRECEDENCE)).toHaveLength(2);
     expect(read('qm/sandbox/skills/gstack-review/SKILL.md')).not.toContain(BOUNDARY_PRECEDENCE);
-  });
-
-  test('the scoped reader of late edits gets the same page', () => {
-    expect(packetBrief()).toBe(`${REVIEW_BOUNDARIES}\n\n${REVIEW_CRITERIA}`);
   });
 
   test('the placeholder takes exactly one known part', () => {
@@ -57,18 +52,21 @@ describe('/review', () => {
   });
 
   test('a cross-cutting review and a second model start for harm a revert won\'t undo or when asked, and the Stop check waits for neither', () => {
-    at(`Write the worst harm a revert won't undo, in one line. ${LASTING_HARM}: start both a cross-cutting review and a second model (the outside voice).`);
-    at('The person can ask for either or both on any review, by these names or any other; a "full" or "deep" review isn\'t asking. Otherwise go to Step 5.');
-    expect(read('ship/sections/review-army.md'), 'both skills use the same list').toContain(`${LASTING_HARM}: run both reviewers. Otherwise run no plan or pass`);
-    at('`completed`: you read the whole diff, and every reader Step 4 started answered');
+    at(`Write in one line what a revert won't undo, and for whom. ${LASTING_HARM}: start both a cross-cutting review and a second model (the outside voice). None: start neither.`);
+    expect(LASTING_HARM).not.toContain('unsure');
+    at('The person can ask for either or both, by any name; a "full" or "deep" review isn\'t asking.');
+    at('`completed`: you read the whole diff, each fix is proven, and every reader answered');
     const contract = skill.slice(0, skill.indexOf('\n---\n', 4));
     expect(contract).toContain('id: review-report');
     expect(contract).not.toMatch(/agent_dispatch|outside_voice/);
   });
 
-  test('an edit is logged and reviewed again from the start, and only an unedited pass is clean', () => {
-    at('After any edit, log this pass (Step 5.8), then restart at Step 1 with a new token.');
-    at('Only a pass that changed nothing can be recorded clean and close an earlier serious finding.');
+  test('a fix is proven and checked by itself; nothing sends the agent back to the whole diff, and nothing counts rounds', () => {
+    at('Prove each fix with a test or run that failed before and passes now.');
+    at('Read your patch once.');
+    at('Only if your patch touches what can do Step 4\'s harm, a fresh outside voice (a subagent if it can\'t run) reads just the open findings and your patch.');
+    for (const rel of ['review/SKILL.md', 'review/sections/review-army.md', 'review/sections/edge-case-audit.md']) expect(read(rel), rel).not.toMatch(/restart at|converged|new token|from pass 2|the rerun/i);
+    expect(skill).not.toMatch(/\b(?:at most|no more than|max(?:imum)?)\b[^.\n]*\b(?:rounds?|passes|times)\b/i);
     at('never leave out or mark down an open one');
   });
 
@@ -82,7 +80,7 @@ test('no shipped skill or resolver names a review file that is not there', () =>
   const list = (dir: string): string[] => fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true, recursive: true })
     .filter(e => e.isFile() && /\.(md|tmpl|ts|json)$/.test(e.name)).map(e => path.relative(ROOT, path.join(e.parentPath, e.name)));
   const missing: string[] = [];
-  for (const rel of [...list('review'), ...list('ship'), ...list('qa'), ...list('scripts/resolvers')]) {
+  for (const rel of [...list('review'), ...list('ship'), ...list('scripts/resolvers')]) {
     for (const m of read(rel).matchAll(/(?<![\w-])review\/(?:[\w-]+\/)?[\w-]+\.md\b/g)) if (!fs.existsSync(path.join(ROOT, m[0]))) missing.push(`${rel}: ${m[0]}`);
   }
   expect(missing).toEqual([]);

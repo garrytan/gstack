@@ -65,11 +65,6 @@ const CONTRACT: Record<TestValueBarMode, { render: string; required: string[]; a
     ],
     absent: ['100% coverage is the goal', '20 tests generated max', '30-path/20-test'],
   },
-  qa: {
-    render: bar('qa'),
-    required: [QUESTIONS[2], QUESTIONS[3], CARD_FORMAT, 'A missing upstream card never blocks'],
-    absent: [QUESTIONS[0], QUESTIONS[1]],
-  },
   audit: {
     render: bar('audit'),
     required: [...QUESTIONS, ...CATALOG, RETIREMENT_FIELDS.map(field => `\`${field}\``).join(', '), CALLER_SEARCH_COMMAND, CALLER_SYMBOL_PATTERN,
@@ -94,27 +89,19 @@ describe('test value bar render contract', () => {
     }
   });
 
-  test('qa mode names only the invoking skill\'s card location (/qa-only never writes the test)', () => {
-    const forSkill = (skillName: string) => generateTestValueBar({ ...ctx, skillName }, ['qa']);
-    expect(forSkill('qa')).toContain('Put it in the report.');
-    expect(forSkill('qa')).not.toContain('proposed test');
-    expect(forSkill('qa-only')).toContain('Put it under each proposed test.');
-    expect(forSkill('qa-only')).not.toContain('Put it in the report.');
-  });
-
   test('plan and ship coverage audits render the bar at their call site', () => {
     for (const mode of ['plan', 'ship'] as const) expect(generateTestCoverageAuditInner(ctx, mode)).toContain(bar(mode));
   });
 
   test('an unknown mode and an over-budget render fail generation with actionable text', () => {
-    expect(() => generateTestValueBar(ctx, ['foo'])).toThrow('Unknown TEST_VALUE_BAR mode foo; expected plan|ship|qa|audit');
+    expect(() => generateTestValueBar(ctx, ['foo'])).toThrow('Unknown TEST_VALUE_BAR mode foo; expected plan|ship|audit');
     expect(() => generateTestValueBar(ctx, ['foo'])).toThrow('scripts/resolvers/test-value.ts');
-    const saved = TEST_VALUE_BAR_MAX_BYTES.qa;
+    const saved = TEST_VALUE_BAR_MAX_BYTES.audit;
     try {
-      TEST_VALUE_BAR_MAX_BYTES.qa = 10;
-      expect(() => bar('qa')).toThrow(/^TEST_VALUE_BAR mode 'qa' renders \d+ bytes, budget 10 \(over by \d+\)\. Trim the mode's section in scripts\/resolvers\/test-value\.ts or raise the ceiling with a reason\.$/);
+      TEST_VALUE_BAR_MAX_BYTES.audit = 10;
+      expect(() => bar('audit')).toThrow(/^TEST_VALUE_BAR mode 'audit' renders \d+ bytes, budget 10 \(over by \d+\)\. Trim the mode's section in scripts\/resolvers\/test-value\.ts or raise the ceiling with a reason\.$/);
     } finally {
-      TEST_VALUE_BAR_MAX_BYTES.qa = saved;
+      TEST_VALUE_BAR_MAX_BYTES.audit = saved;
     }
   });
 
@@ -214,12 +201,7 @@ describe('ship parent decision rules', () => {
 
 describe('template contracts', () => {
   test('consumers use their mode placeholder and both plan reviews state one contract', () => {
-    expect(read('qa/sections/fix-loop-and-report.md.tmpl')).toContain('{{TEST_VALUE_BAR:qa}}');
-    expect(read('qa-only/SKILL.md.tmpl')).toContain('{{TEST_VALUE_BAR:qa}}');
     expect(read('test-audit/SKILL.md.tmpl')).toContain('{{TEST_VALUE_BAR:audit}}');
-    for (const [skill, file] of [['qa', 'qa/sections/fix-loop-and-report.md'], ['qa-only', 'qa-only/SKILL.md']] as const) {
-      expect(read(file), `${skill} lacks the rendered bar. ${FIX}`).toContain(generateTestValueBar({ ...ctx, skillName: skill }, ['qa']));
-    }
     expect(read('test-audit/SKILL.md')).toContain(bar('audit'));
     const templates = spawnSync('git', ['ls-files', '*.tmpl'], { cwd: ROOT, encoding: 'utf8', timeout: 10_000 }).stdout.split('\n').filter(Boolean);
     expect(templates.filter(file => read(file).includes('prefer too many to too few'))).toEqual([]);
@@ -245,8 +227,8 @@ describe('template contracts', () => {
     }
   });
 
-  test('both test-plan writers record raw Branch metadata separately from filename slugs', () => {
-    for (const file of ['plan-eng-review/sections/review-sections.md', 'ship/sections/test-coverage.md']) {
+  test('the test-plan writer records raw Branch metadata separately from filename slugs', () => {
+    for (const file of ['plan-eng-review/sections/review-sections.md']) {
       const content = read(file);
       expect(content, `${file} must resolve RAW_BRANCH from git`).toContain('RAW_BRANCH=$(git symbolic-ref --short HEAD');
       expect(content, `${file} must write raw Branch metadata`).toContain('Branch: {RAW_BRANCH}');
@@ -302,7 +284,6 @@ describe('docs and registration', () => {
 
   test('/test-audit appears in every registration list', () => {
     const lists: [string, string][] = [
-      ['AGENTS.md', '| `/test-audit` |'],
       ['docs/skills.md', '`/write-skill`, `/test-audit`, `/deslop-shared-libs`'],
       ['docs/skills.md', '| [`/test-audit`](#test-audit) |'],
       ['docs/skills.md', '## `/test-audit`'],
@@ -346,7 +327,6 @@ describe('behavior-first test bootstrap and headless E2E routing', () => {
   const bootstrapSources: [string, string][] = [
     ['generateTestBootstrap', generateTestBootstrap(ctx)],
     ['ship/sections/{tests,test-bootstrap}.md', read('ship/sections/tests.md') + read('ship/sections/test-bootstrap.md')],
-    ['design-review/sections/test-bootstrap.md', read('design-review/sections/test-bootstrap.md')],
   ];
 
   test.each(bootstrapSources)('%s drops stale 100%-coverage boilerplate from B6/B7 templates while keeping upgrade checks', (name, text) => {
@@ -362,11 +342,7 @@ describe('behavior-first test bootstrap and headless E2E routing', () => {
       ], `${name} ${label}`);
     }
     const intro = between(text, '## Test Framework Bootstrap', '**Otherwise gather markers.');
-    if (name !== 'design-review/sections/test-bootstrap.md') {
-      expectTokens(intro, ['.gstack/no-legacy-test-upgrade', 'git rev-parse --git-path info/exclude', '[ ! -L "$f" ]', 'git ls-files --error-unmatch', 'git status --porcelain', 'clean, tracked regular file', 'symlink', 'untracked/ignored', 'suggestion only', '100% test coverage is the key to great vibe coding', 'When writing new functions, write a corresponding test'], `${name} intro upgrade check`);
-    } else {
-      expectAbsent(intro, ['.gstack/no-legacy-test-upgrade'], `${name} intro should not duplicate ship-only early-skip check`);
-    }
+    expectTokens(intro, ['.gstack/no-legacy-test-upgrade', 'git rev-parse --git-path info/exclude', '[ ! -L "$f" ]', 'git ls-files --error-unmatch', 'git status --porcelain', 'clean, tracked regular file', 'symlink', 'untracked/ignored', 'suggestion only', '100% test coverage is the key to great vibe coding', 'When writing new functions, write a corresponding test'], `${name} intro upgrade check`);
     const b6Check = between(text, '### B6. Create TESTING.md', 'Write TESTING.md with:');
     const b7Check = between(text, '### B7. Update CLAUDE.md', 'Append a `## Testing` section:');
     expectTokens(b6Check, ['100% test coverage is the key to great vibe coding', '.gstack/no-legacy-test-upgrade', 'git rev-parse --git-path info/exclude', '[ ! -L TESTING.md ]', 'git ls-files --error-unmatch -- TESTING.md', 'clean, tracked regular file', 'symlink', 'untracked/ignored', 'suggestion only'], `${name} B6 upgrade check`);

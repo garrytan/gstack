@@ -39,7 +39,7 @@ The count and the stop at two full rounds stay. A head whose own added and remov
 reviewed head's keeps its receipt, as before. Any other head gets a fresh full review, the PR's last before merge; a
 PR already at two full rounds gets one read-only full review with no fix round. The scoped re-check still writes its
 packet, but it never carries a receipt, and that also changes the carry re-check that was already on main
-([rounds per pull request](../review-policy.md#rounds-per-pull-request)). The drift threshold Part 1 was to tune is
+(rounds per pull request, since removed). The drift threshold Part 1 was to tune is
 gone with the re-check route: it never fired on either sample.
 
 ## Departures from the preregistration

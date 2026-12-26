@@ -97,9 +97,6 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const out = path.join(repo.work, '.gstack/tmp/pregate.json');
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, JSON.stringify(cleared));
-    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--pregate', out, '--json']);
-    expect([bound.status, bound.err]).toEqual([EXIT.ok, expect.any(String)]);
-    expect(bound.out).toContain(d.receipt);
   }, 120_000);
 
   test('runs on a stamp-only predecessor are accepted for the stamped head and recorded as a substitution', async () => {
@@ -494,8 +491,6 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const out = path.join(repo.work, '.gstack/tmp/pregate.json');
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, JSON.stringify(cleared));
-    const bound = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'interactive', '--pregate', out, '--json']);
-    expect([bound.status, bound.out.includes(d.receipt)]).toEqual([EXIT.ok, true]);
 
     const gateFile: PregateFile = { ...base };
     expect(msg(clearDecision(gateFile, LANE, { runs: ['300'], evidence: at(gated, { gateRuns: { profiles: [PLATFORM], inventory: 'true' } }) }, repo.work))).toContain('reason=no_verified_run');

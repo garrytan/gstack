@@ -1,4 +1,0 @@
-{
-  "replay": "scoped-recheck-post-clean-followups",
-  "justification": "Deterministic no-loss replay for adding opt-in History.narrowRepair scoped recheck routing in lib/review-depth.ts and documenting NEXT: scoped in ship/sections/review-army.md. Every existing History transition without narrowRepair=true, all frozen history-grid cells, DEPTH_RULES, all six brief-bodies/* cut from ship/sections/*, all specialist checklists, review/checklist.md, review/design-checklist.md, review/gate-integrity.md, and lib/review-risk.ts remain byte-identical. Narrow scoped recheck activates only after a clean/ruled prior full review with zero open blockers over non-risk existing code/test paths (<=150 runtime lines), keeping open blockers, expanded risk, docs/output edits, and gate/security diffs fail-closed to full review. Verified with test/review-scoped-recheck.test.ts, test/review-packets-removed.test.ts, test/ship-control-flow.test.ts, and test/parity-suite.test.ts."
-}

@@ -1,12 +1,12 @@
 /**
  * ship-call-log — the /ship helper's calls, counted from the commands it already runs (GST-1585,
  * GSTA-330 H1). A Capy helper cannot read its own transcript, so on Capy (GSTACK_CAPY=1) every gstack-ship-*
- * bin and the pass loader (`gstack-review-dispatch`) append one row to <state root>/ship-calls.jsonl when they exit, and
+ * bin appends one row to <state root>/ship-calls.jsonl when it exits, and
  * `gstack-ship-budget calls --run|--record` rebuilds the helper's calls from those rows: no added call.
  *
  * Rows join one call while they run back to back (each starts within 5 s of the last one's end); a row longer
- * than a program (a background lane or finish) ends where it starts, so it never absorbs the calls made while it runs. A pass
- * loader (`gstack-review-dispatch program`) opens a call that polls up to 200 s after its first line, so
+ * than a program (a background lane or finish) ends where it starts, so it never absorbs the calls made while it runs. In a log
+ * from an older gstack a pass loader (`gstack-review-dispatch program`) opens a call that polls up to 200 s after its first line, so
  * review rows and notes join it until it notes; a program's closing `note` joins it up to 230 s after its
  * first row. A call with a loader is a pass poll, one with a note a phase program, one with only
  * gstack-ship-parts a section read, anything else other. Calls that run no gstack command (a `wait`, an

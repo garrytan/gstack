@@ -338,20 +338,15 @@ describe('design-lint: the copy tier', () => {
     for (const id of ['marketing-buzzword', 'layout-transition']) expect(rendered.has(id), id).toBe(true);
   });
 
-  test('BUZZWORDS covers every word the catalog heuristic and the craft section name, and matches stems, not look-alikes', () => {
+  test('BUZZWORDS covers every word the catalog heuristic names, and matches stems, not look-alikes', () => {
     const heuristic = catalogEntry('marketing-buzzword')?.heuristic ?? '';
     const words = heuristic.replace(/^.*?for /, '').replace(/\.$/, '').split(/,\s*/);
     expect(words.length).toBeGreaterThan(5);
     for (const word of words) expect(BUZZWORDS).toContain(word);
-    const section = fs.readFileSync(path.join(ROOT, 'scripts', 'resolvers', 'design-craft-rules.md'), 'utf-8');
-    const buzz = section.match(/No buzzwords: ([^\n]+)\.\n/)?.[1].replace(/"/g, '').split(/,\s*/) ?? [];
-    expect(buzz.length).toBeGreaterThan(10);
-    for (const word of buzz) expect(BUZZWORDS).toContain(word);
+    for (const word of ['elevate', 'seamless', 'effortless', 'supercharge', 'streamline', 'revolutionize', 'unlock', 'empower', 'unleash', 'next-gen', 'game-changer', 'delve', 'tapestry', 'in the world of']) expect(BUZZWORDS).toContain(word);
     expect(copy('<p>Unlocking seamless, next gen workflows that elevate teams</p>').map((f) => f.evidence)).toEqual(['a marketing buzzword: "Unlocking", "seamless", "next gen", "elevate"']);
     expect(copy('<p>Take the elevator to the elevation map; streamers sold here</p>')).toEqual([]);
-    const names = section.match(/No placeholder people or brands \(([^)]+)\)/)?.[1].split(/,\s*/) ?? [];
-    expect(names.length).toBe(5);
-    for (const name of names) expect(ids(`<p>${name}</p>`)).toEqual([/Doe/.test(name) ? 'placeholder-name' : 'placeholder-brand']);
+    for (const name of ['John Doe', 'Jane Doe', 'Acme', 'Nexus', 'SmartFlow']) expect(ids(`<p>${name}</p>`)).toEqual([/Doe/.test(name) ? 'placeholder-name' : 'placeholder-brand']);
   });
 
   test('the skip link is judged by position and target; aria-current is required only for route navigation', () => {

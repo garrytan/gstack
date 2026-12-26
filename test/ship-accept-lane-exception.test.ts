@@ -12,7 +12,6 @@ import * as path from 'node:path';
 import { appendRows, buildRow, locate } from '../lib/approval-record';
 import { importedTestLines } from '../lib/ci-carry';
 import { EXIT } from '../lib/headless-artifacts';
-import { extractReceipt } from '../lib/ship-receipt';
 import { testLaneExceptionRow } from '../lib/test-lane-exception';
 import { fakeGhScript, type FakeWorld } from './helpers/fake-gh-runs';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
@@ -88,8 +87,8 @@ describe('inventory_uncovered names the bun import pattern (GST-1595)', () => {
 describe('an owner-granted test-lane exception (GST-1595)', () => {
   // Value: protects=a granted exception at the pushed head lets the lane carry after a local preflight of exactly those files, and nothing about
   //   it is hidden: accept, the ledger, the receipt and the PR body all carry it; fails_when=the grant is ignored, the preflight is skipped, or the
-  //   receipt writes without the body line; why_new=#240 had no exception path at all; seam=record-ci, accept, gstack-ship-receipt write
-  test('a grant at the head with a passing preflight binds, and the receipt and PR body carry it', () => {
+  //   receipt writes without the body line; why_new=#240 had no exception path at all; seam=record-ci, accept
+  test('a grant at the head with a passing preflight binds, and the next step names its line for the PR body', () => {
     const { f, head } = fx();
     expect(grant(f, head).status).toBe(0);
     const ok = accept(f);
@@ -99,19 +98,6 @@ describe('an owner-granted test-lane exception (GST-1595)', () => {
     const bodyLine = `Test-lane exception: ${line.slice('TEST_LANE_EXCEPTION: '.length)}`;
     expect(lineOf(ok.stdout, 'NEXT')).toContain(JSON.stringify(bodyLine));
     expect(lineOf(ok.stdout, 'EVIDENCE')).toMatch(/^EVIDENCE: FRESH label=free /);
-
-    const body = path.join(f.root, 'body.md');
-    const write = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], NO_MIRROR);
-    fs.writeFileSync(body, '## Summary\n\nAdds b.\n');
-    const short = write();
-    expect([short.status, short.stderr]).toEqual([EXIT.fail, expect.stringContaining(`does not list ${JSON.stringify(bodyLine)}`)]);
-    fs.writeFileSync(body, `## Summary\n\nAdds b.\n\n${bodyLine}\n`);
-    const written = write();
-    expect(written.status, written.stderr).toBe(EXIT.ok);
-    const receipt = extractReceipt(written.stdout);
-    expect(receipt.errors).toEqual([]);
-    expect(receipt.receipt?.ci_carried).toEqual([expect.objectContaining({ lane: 'free', run: 7, attempt: 1,
-      exception: expect.objectContaining({ head, files: [HELPERS], by: 'Garry (via GStack Minder)', preflight: { label: 'free.excepted', tests_ran: 1 } }) })]);
   });
 
   // Value: protects=each excepted file must run and pass on its own, a lane CI covered none of still counts its preflighted files, and two

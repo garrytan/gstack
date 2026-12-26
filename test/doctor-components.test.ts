@@ -49,7 +49,7 @@ describe('doctor component table', () => {
     const r = bash([
       'gstack_doctor_skill_requires autoplan; echo',
       'gstack_doctor_skill_optional autoplan; echo',
-      'gstack_doctor_skill_requires qa; echo',
+      'gstack_doctor_skill_requires review; echo',
       'gstack_doctor_component_kind codex-cli; echo',
       'gstack_doctor_component_title pins; echo',
       'gstack_result_anchor REVISION_UNMET; echo',
@@ -64,7 +64,7 @@ describe('doctor component table', () => {
     expect(r.stdout.split('\n')).toEqual([
       SKILL_REQUIREMENTS.autoplan.requires.join(' '),
       SKILL_REQUIREMENTS.autoplan.optional.join(' '),
-      SKILL_REQUIREMENTS.qa.requires.join(' '),
+      SKILL_REQUIREMENTS.review.requires.join(' '),
       'optional',
       'project pins',
       RESULT_CODES.REVISION_UNMET.anchor,

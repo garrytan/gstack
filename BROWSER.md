@@ -1,7 +1,7 @@
 # Browser — Aside first, gstack's own browser as the fallback
 
 gstack's browser surface in one document. Every skill that opens a web page —
-`/browse`, `/qa`, `/qa-only`, `/design-review`, `/canary`, `/benchmark`,
+`/browse`, `/canary`, `/benchmark`,
 `/scrape`, `/devex-review`, and the third-party web actions inside `/gstack-ship`,
 `/spec`, `/land-and-deploy`, `/setup-deploy`, and `/office-hours` — drives the
 [Aside](https://aside.com) AI browser first (macOS 15+). It is your real
@@ -98,8 +98,6 @@ navigation.
 | Skill | In Aside |
 |-------|----------|
 | `/browse` | The base skill and the home of the cookbook. Open a page, read it, click through a flow, take screenshots, check console errors. |
-| `/qa`, `/qa-only` | Read the git diff, open the affected routes in their own tabs, run the QA methodology, capture before/after evidence. `/qa` fixes; `/qa-only` reports. |
-| `/design-review` | The 80-item visual audit plus responsive captures (`setViewportSize`), then the fix loop with before/after screenshots. |
 | `/canary` | One `aside repl` script per page per cycle: console errors, `performance` entries, screenshots against the pre-deploy baseline. |
 | `/benchmark` | Navigation and resource timings read from the page's own `performance` entries on a real load. |
 | `/scrape` | Prototype the extraction with `aside repl`, hand back the table, list, or prices as structured data. Read-only. |
@@ -249,8 +247,7 @@ Known gaps on the Aside path (none of them block the fallback):
   inside Aside, so they produce no daemon logs or egress receipts; Aside keeps
   its own history. (Only `aside exec` research calls leave a receipt, through
   `_aside_exec`.)
-- **CI cannot run Aside.** `test/skill-e2e-aside.test.ts`, `design-review-fix`
-  in `test/skill-e2e-design.test.ts`, and the two live Aside cases in
+- **CI cannot run Aside.** `test/skill-e2e-aside.test.ts` and the two live Aside cases in
   `test/aside-render.test.ts` self-skip where Aside is absent
   (`asideAvailable()`; `GSTACK_SKIP_ASIDE=1` forces it); the qa E2E files run
   on either engine (`asideAvailable() || browse/dist/browse exists`), so Linux
@@ -271,7 +268,7 @@ Known gaps on the Aside path (none of them block the fallback):
 Everything below is gstack's own browser: the headless Chromium daemon, ~70+
 commands, ref-based element selection, codifiable browser-skills, real-browser
 mode with a Chrome side panel, an in-sidebar Claude PTY, an ngrok pair-agent
-flow, and a layered prompt-injection defense — all behind a compiled CLI that
+flow, and page text marked as untrusted — all behind a compiled CLI that
 prints plain text to stdout. ~100-200ms per call. Zero context-token overhead.
 It runs whenever the probe above does not print `READY`, and `$B` is a
 legitimate tool in that context; on a Mac with Aside open the skills never
@@ -319,7 +316,7 @@ $B connect                       # headed Chromium + Side Panel extension
 9. [Side Panel + sidebar agent](#side-panel--sidebar-agent)
 10. [Pair-agent — remote agents over an ngrok tunnel](#pair-agent)
 11. [Authentication + tokens](#authentication)
-12. [Prompt-injection security stack (L1–L6)](#security-stack) — including [TLS trust: the bundled Chromium's root store](#tls-trust-the-bundled-chromiums-root-store)
+12. [Prompt injection](#security-stack) — including [TLS trust: the bundled Chromium's root store](#tls-trust-the-bundled-chromiums-root-store)
 13. [Screenshots, PDFs, visual inspection](#screenshots-pdfs-visual)
 14. [Local HTML — `goto file://` vs `load-html`](#local-html)
 15. [Batch endpoint](#batch-endpoint)
@@ -351,7 +348,7 @@ WebSocket — Claude's Bash tool already exists, so we use it.
 Three escalating modes:
 
 - **Headless** (default). Daemon runs Chromium with no visible window. Fastest,
-  cheapest, what skills like `/qa`, `/design-review`, `/benchmark` use by
+  cheapest, what skills like `/canary`, `/benchmark` use by
   default.
 - **Headed via `$B connect`**. Same daemon, but Chromium is visible (rebranded
   as "GStack Browser") with the Side Panel extension auto-loaded. You watch
@@ -735,7 +732,7 @@ pass `--force-restart` to replace it explicitly (see "Daemon lifecycle" above).
 
 | Command | Description |
 |---------|-------------|
-| `domain-skill save\|list\|show\|edit\|promote-to-global\|rollback\|rm <host?>` | Per-site agent notes (host derived from active tab). Lifecycle: quarantined → active (after N=3 successful uses without classifier flag) → global (explicit promote) |
+| `domain-skill save\|list\|show\|edit\|promote-to-global\|rollback\|rm <host?>` | Per-site agent notes (host derived from active tab). A new note is quarantined, and nothing promotes it to active today; active → global by explicit promote |
 
 Aliases: `setcontent`, `set-content`, `setContent` → `load-html` (canonicalized
 before scope checks, so a read-scoped token can't use the alias to run a
@@ -873,14 +870,11 @@ site (not deterministic scripts). One per hostname. Lifecycle:
 1. `domain-skill save <host>` — agent writes a note about the site (e.g.,
    "GitHub: PR creation needs `--draft` flag for non-staff", "X.com: timeline
    uses cursor pagination, not page numbers"). Default state: **quarantined**.
-2. After **N=3** successful uses without the L4 prompt-injection classifier
-   flagging the note, it auto-promotes to **active**.
+2. `domain-skill show` prints only **active** and global notes. Nothing promotes a new note to
+   active today, so it stays quarantined.
 3. `domain-skill promote-to-global <host>` lifts it to the global tier
-   (machine-wide, all projects).
+   (machine-wide, all projects). It accepts active notes only.
 4. `domain-skill rollback <host>` demotes; `domain-skill rm <host>` tombstones.
-
-The classifier flag is set automatically by the L4 prompt-injection scan;
-agents do not set it manually.
 
 Storage:
 - Per-project: `<project>/.gstack/domain-skills/<host>.md`
@@ -957,12 +951,6 @@ One observability caveat: drives through Aside happen entirely inside Aside,
 so they leave no gstack-side audit trail — no egress receipts, no
 browse-daemon logs. The audit trail for those drives lives in Aside itself.
 Drives through `$B` keep the normal daemon logs and egress receipts.
-
-### CDP-aware skills
-
-When in real-browser mode, `/qa` and `/design-review` automatically skip
-cookie import prompts and headless workarounds — the headed browser already
-has whatever session you logged into.
 
 ### Headed mode + proxy + browser-native downloads (v1.28.0.0)
 
@@ -1213,16 +1201,17 @@ on the page, plus an interactive Claude PTY inside the sidebar.
 
 ### The Terminal pane (the headline)
 
-The Side Panel's primary surface is the **Terminal pane** — a live `claude -p`
+The Side Panel's primary surface is the **Terminal pane** — a live `claude`
 PTY you can type into directly from the sidebar. Activity / Refs / Inspector
 are debug overlays behind the footer's `debug` toggle. WebSocket auth uses
 `Sec-WebSocket-Protocol` (browsers can't set `Authorization` on a WebSocket
 upgrade), and the PTY session token is a 30-minute HttpOnly cookie minted
 via `POST /pty-session`.
 
-The toolbar's Cleanup button and the Inspector's "Send to Code" action both
-pipe text into the live Claude PTY via `window.gstackInjectToTerminal(text)`,
-exposed by `sidepanel-terminal.js`. There's no separate `/sidebar-command`
+The toolbar's Cleanup button puts its prompt into the live Claude PTY via
+`window.gstackInjectToTerminal(text)`. The Inspector's "Send to Code" action
+shows you the page's text first and sends it only if you agree
+(`window.gstackSendPageText`). Both live in `sidepanel-terminal.js`. There's no separate `/sidebar-command`
 POST — the live REPL is the only execution surface.
 
 ### Activity feed
@@ -1241,7 +1230,8 @@ see what Claude is targeting.
 
 Powered by `$B inspect` (CDP-based). Click any element on the page to see the
 full CSS rule cascade, computed styles, box model, and modification history.
-The "Send to Code" button injects a description into the Claude PTY.
+The "Send to Code" button shows you the description and, if you agree, puts it
+into the Claude PTY.
 
 ### Sidebar architecture
 
@@ -1252,7 +1242,7 @@ The "Send to Code" button injects a description into the Claude PTY.
 | Content script | `extension/content.js` | Page overlays, `gstack` pill |
 | Terminal agent | `browse/src/terminal-agent.ts` | PTY spawn, lifecycle, auth |
 
-Before modifying any of these, read the comment block in `CLAUDE.md` under
+Before modifying any of these, read the notes in `docs/BROWSER_INTERNALS.md` under
 "Sidebar architecture" — silent failures here usually trace to not understanding
 the cross-component flow.
 
@@ -1409,55 +1399,14 @@ startup.
 
 ## Security stack
 
-Layered defense against prompt injection on untrusted page content.
+A web page can contain text that tries to give your agent orders. gstack marks
+page text as untrusted and shows you page text before the side panel sends it;
+it doesn't detect hostile text. What each part does, for the side panel and for
+paired agents, is in
+[ARCHITECTURE.md](ARCHITECTURE.md#prompt-injection-defense-side-panel).
 
-| Layer | Module | Lives in |
-|-------|--------|----------|
-| **L1** Datamarking | `content-security.ts` | server + page-content read path |
-| **L2** Hidden-element strip | `content-security.ts` | server + page-content read path |
-| **L3** ARIA + URL blocklist + envelope wrapping | `content-security.ts` | server + page-content read path |
-| **L4** TestSavantAI ML classifier (112MB ONNX) | `security-classifier.ts` | security sidecar subprocess* |
-| Canary token utilities | `security.ts` | pure functions — no live injector today |
-| `combineVerdict` ensemble | `security.ts` | server (inline L4 verdict path) |
-
-\* `security-classifier.ts` cannot be imported from the compiled browse
-binary — `@huggingface/transformers` v4 requires `onnxruntime-node` which
-fails to `dlopen` from Bun compile's temp extract dir. The compiled binary
-runs L1–L3 plus the pure parts of `security.ts`; L4 runs in a plain-Node
-sidecar (`security-sidecar-entry.ts`, spawned lazily by
-`security-sidecar-client.ts` on the first `/pty-inject-scan`).
-
-### Thresholds
-
-- `BLOCK: 0.85` — single-layer score that would cause BLOCK if cross-confirmed
-- `WARN: 0.75` — cross-confirm threshold in `combineVerdict`
-- `LOG_ONLY: 0.40` — log-only floor
-- `SOLO_CONTENT_BLOCK: 0.92` — single-layer threshold for label-less content classifiers
-
-### Ensemble rule
-
-`combineVerdict` retains multi-layer ensemble semantics (2-of-N block votes;
-single-layer high confidence degrades to WARN — the Stack Overflow
-instruction-writing FP mitigation), but only L4 (testsavant) is live today:
-the Haiku transcript and DeBERTa ensemble layers were removed along with the
-sidebar chat pipeline that hosted them. **Canary leak always BLOCKs
-(deterministic).**
-
-### Env knobs
-
-- `GSTACK_SECURITY_OFF=1` — emergency kill switch. Classifier stays off
-  even if warmed. Just the ML scan is skipped.
-- Classifier model cache: `~/.gstack/models/testsavant-small/` (112MB, first
-  run only).
-- Attack log: `~/.gstack/security/attempts.jsonl` (salted SHA-256 + domain
-  only, rotates at 10MB, 5 generations).
-- Per-device salt: `~/.gstack/security/device-salt` (0600).
-
-There is no security status indicator in the sidebar and no `security`
-field on `/health` (#2557): the session-state file that fed them lost its
-only writer when the chat-path agent was removed, so they reported stale or
-empty data. The live defenses report through their own call sites. See
-ARCHITECTURE.md § "Prompt injection defense" for the full threat model.
+There is no security status indicator in the sidebar and no `security` field on
+`/health` (#2557).
 
 ### TLS trust: the bundled Chromium's root store
 
@@ -1803,8 +1752,7 @@ $B ux-audit
 
 Returns JSON with site identity, navigation, headings (capped 50), text
 blocks, interactive elements (capped 200) — page structure for behavioral
-analysis without dumping the full HTML. Used by `/qa` and `/design-review`
-for cheap coverage maps.
+analysis without dumping the full HTML.
 
 ---
 
@@ -1884,7 +1832,6 @@ the global `~/.gstack/browser-skills/foo/` only inside project-a.
 | `GSTACK_DISABLE_GPU` | unset | On macOS, headless Chromium starts with a GPU-taming flag set (it stops runaway GPU-process spin) that also disables WebGL: `getContext('webgl')`/`'webgl2'` return `null`, so WebGL pages (three.js, Mapbox GL, sigma.js) show their fallback. Set `GSTACK_DISABLE_GPU=off` to enable WebGL (`off` is the only recognized value). |
 | `GSTACK_BROWSE_AUDIO` | unset | Headless Chromium launches with `--mute-audio` by default so automated QA and visual checks do not play sound through host speakers. Set `GSTACK_BROWSE_AUDIO=1` (or `true`/`on`) to enable audio playback (read at daemon launch; stop a running daemon to switch). |
 | `GSTACK_BROWSE_MAX_HTML_BYTES` | 52428800 (50MB) | `load-html` size cap |
-| `GSTACK_SECURITY_OFF` | unset | Emergency kill switch — disable ML classifier |
 | `GSTACK_STEALTH` | unset | Set to `extended` (also accepts `1`/`true`) to layer six aggressive patches (WebGL spoof, faked plugins, mediaDevices) on top of Layer C. Actively lies; can break sites. |
 | `GSTACK_CDP_STEALTH` | unset | Set to `on`/`1`/`true` to emit `--gstack-suppress-prepare-stack-trace` (gbrowser Pack 2 / B11 C++ patch only; no-op on stock Chromium) |
 | `GSTACK_GPU_VENDOR`, `GSTACK_GPU_RENDERER`, `GSTACK_GPU_CHIPSET` | unset | Per-install GPU spoof fed to the Pack 1 WebGL/UA-CH C++ patches. Set by gbd from the host profile; emitted as `--gstack-gpu-vendor` / `--gstack-gpu-renderer` / `--gstack-ua-model` cmdline switches only when present. |
@@ -1940,10 +1887,7 @@ browse/
 │   ├── path-security.ts         # validateOutputPath / validateReadPath / validateTempPath
 │   ├── url-validation.ts        # URL safety checks for goto (plus the non-public address ranges public-only mode refuses)
 │   ├── content-security.ts      # L1-L3: datamarking, hidden strip, ARIA, URL blocklist, envelopes
-│   ├── security.ts              # L5 canary + L6 verdict combiner + thresholds
-│   ├── security-classifier.ts   # L4 ML classifier (TestSavantAI, runs in the security sidecar)
-│   ├── security-sidecar-entry.ts # Sidecar subprocess entrypoint hosting the ONNX classifier
-│   ├── security-sidecar-client.ts # server.ts-side client that drives the sidecar
+│   ├── security.ts              # Canary and verdict helpers; nothing in the product calls them
 │   ├── terminal-agent.ts        # Side Panel Claude PTY manager (auth + lifecycle)
 │   ├── cookie-import-browser.ts # Decrypt + import cookies from real Chromium browsers
 │   ├── cookie-database.ts       # Read-only Bun/Node SQLite with integer-safe cookie timestamps
@@ -1979,13 +1923,6 @@ skillify/SKILL.md.tmpl           # /skillify gstack skill — codify last /scrap
 ```
 
 ---
-
-## QA surfaces and setup
-
-QA uses this browser path only for selected browser surfaces. `/qa-only`, `/review`
-and `/gstack-ship` discovery never install the fallback browser or invoke cookie import;
-unavailable browser access blocks the affected probes. Standalone `/qa` may run
-setup or cookie import only after explicit approval.
 
 ## Development
 
@@ -2081,7 +2018,7 @@ cp browse/dist/browse ~/.claude/skills/gstack/browse/dist/browse
 ## Cross-references
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — system-level architecture, dual-listener tunnel design, prompt-injection defense threat model
-- [`CLAUDE.md`](CLAUDE.md) — project-level instructions, sidebar architecture notes, security-stack constraints
+- [`docs/BROWSER_INTERNALS.md`](docs/BROWSER_INTERNALS.md): sidebar architecture notes and security-stack constraints
 - [`docs/REMOTE_BROWSER_ACCESS.md`](docs/REMOTE_BROWSER_ACCESS.md) — operator guide for `/pair-agent` (setup keys, scoped tokens, denial log)
 - [`docs/designs/BROWSER_SKILLS_V1.md`](docs/designs/BROWSER_SKILLS_V1.md) — design doc for browser-skills runtime (Phase 1 + 2a + roadmap)
 - [`scrape/SKILL.md`](scrape/SKILL.md) — `/scrape` skill: match-or-prototype data extraction
@@ -2099,10 +2036,6 @@ The snapshot system — assigning `@ref` labels to AX tree nodes and mapping
 them back to Playwright Locators — is built entirely on top of Playwright's
 primitives. Thank you to the Playwright team for building such a solid
 foundation.
-
-The prompt-injection L4 layer uses
-[TestSavantAI/distilbert-v1.1-32](https://huggingface.co/TestSavantAI/distilbert-v1.1-32)
-(112MB ONNX), run locally via `@huggingface/transformers`.
 
 The CDP escape hatch is gated by an allowlist directly inspired by Codex's
 T2 outside-voice review during the v1.4 design pass: deny-default with an

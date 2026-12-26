@@ -18,7 +18,7 @@ const LANE = 'tests=printf " 3 pass\\n 0 fail\\nRan 3 tests across 1 file. [5.00
 
 describe('gstack-ship-preflight', () => {
   // Value: protects=one call reports branch, diff, PR, merge, policy, runtime lines, pregate and each lane with its count, in at most 30 lines; fails_when=a step is skipped, a lane passes on exit 0 alone, or the output grows past the cap;
-  //   why_new=the preflight bin is new; seam=gstack-evidence, gstack-pregate, gstack-review-plan; no_claim=project test selection
+  //   why_new=the preflight bin is new; seam=gstack-evidence, gstack-pregate; no_claim=project test selection
   test('a clean branch: Steps 1-3 then the pregate and one counted lane, NEXT Step 6, at most 30 lines', () => {
     const f = fx();
     const r = f.run(PREFLIGHT, ['--base', 'main', '--lane', LANE]);
@@ -183,7 +183,7 @@ describe('gstack-ship-preflight', () => {
     const f = fx({}, { 'web/site.css': 'a { color: red; }\n' });
     f.git('branch', '-D', 'main');
     const r = f.run(PREFLIGHT, ['--base', 'main']);
-    expect(lineOf(r.stdout, 'SCOPE')).toMatch(/^SCOPE: frontend=true /);
+    expect(lineOf(r.stdout, 'SCOPE')).toMatch(/^SCOPE: frontend=true\b/);
   });
 
   // Value: protects=a failing lane and a zero-run lane both stop for Step 5's triage; fails_when=exit 0 with zero tests counts as a pass, or a failure continues to Step 6;
@@ -242,30 +242,14 @@ describe('gstack-ship-preflight', () => {
 
   // Value: protects=Step 2's candidates and Step 1.4's carry check are reported for the agent to judge, and an open PR's carry verdict is printed; fails_when=a new bin/ artifact goes unmentioned or the carry check is skipped when a PR is open;
   //   why_new=moved from Steps 1.4 and 2; seam=gh, gstack-ship-receipt carry; no_claim=whether a candidate is a distributable
-  test('a new artifact path is a Step 2 candidate; an open PR runs the carry dry-run and prints its verdict', () => {
+  test('a new artifact path is a Step 2 candidate; an open PR is named', () => {
     const f = fx({}, { 'bin/fx-tool': '#!/bin/sh\necho hi\n' });
     f.gh('echo 7');
     const r = f.run(PREFLIGHT, ['--base', 'main']);
     expect(lineOf(r.stdout, 'DISTRIBUTION')).toBe('DISTRIBUTION: candidates=bin/fx-tool release_workflow=none');
     expect(r.stdout).toContain("NEXT: Step 2: read each candidate");
     expect(lineOf(r.stdout, 'PR')).toBe('PR: #7');
-    expect(lineOf(r.stdout, 'CARRY')).toMatch(/^CARRY: /);
     expect(r.stdout).toContain('NEXT: Step 4');
-  });
-
-  // Value: protects=preflight prints the PR's review rounds from its body and the flags Step 9 passes to every plan (GST-2673); fails_when=a second /ship run on a PR starts its round count at zero;
-  //   why_new=R51 counted per run, so a PR pushed N times got 2N rounds; seam=gh, gstack-ship-receipt history; no_claim=carry's own refusal of --recheck (pr-round-cli, ship-recheck)
-  test('an open PR prints PR_REVIEW_HISTORY and the --prior-rounds flags from its body', () => {
-    const f = fx();
-    const run = (head: string, id: string) => ({ head, run: id, review_loop: { passes: 1, blocking_found: 0, deferred: 0, fix_checks: 1, rounds: 2 } });
-    const body = '## Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, ...run('b'.repeat(40), 'r2') }) + '\n```\n\n```gstack-receipt-runs\n' + JSON.stringify(run('a'.repeat(40), 'r1')) + '\n```\n';
-    fs.writeFileSync(path.join(f.root, 'body.json'), JSON.stringify({ body }));
-    f.gh(`case "$*" in *"pr view"*) cat '${path.join(f.root, 'body.json')}';; *) echo 7;; esac`);
-    const r = f.run(PREFLIGHT, ['--base', 'main']);
-    expect(lineOf(r.stdout, 'PR_REVIEW_HISTORY')).toMatch(/^PR_REVIEW_HISTORY: pr=#7 rounds=2 full=2 /);
-    expect(lineOf(r.stdout, 'PR_REVIEW_FLAGS')).toBe('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
-    expect(lineOf(r.stdout, 'PR_REVIEW_ROUTE')).toMatch(/^PR_REVIEW_ROUTE: repeat \(the PR had 2 full review rounds; this head gets a fresh full review/);
-    expect(r.stdout).not.toMatch(/--recheck|drift_lines|recheck_blocked/);
   });
 
   // Value: protects=the branch name reaches gh as one argv item, never through a shell; fails_when=a branch named with $(...) runs a command on the shipper's machine;
@@ -291,8 +275,8 @@ describe('gstack-ship-preflight', () => {
     expect(local.status).toBe(0);
   });
 
-  // Value: protects=RUNTIME_LINES (the small-run delegation input) counts code lines the way the packets classify paths, leaving data files out; fails_when=a JSON attachment inflates the runtime count;
-  //   why_new=GSTA-167 replay 3 of gstack-evals #34 (RUNTIME_LINES 6687 counted JSON); seam=gstack-review-plan --json per_path; no_claim=the review depth's own count
+  // Value: protects=RUNTIME_LINES (the small-run delegation input) counts code lines, leaving data files out; fails_when=a JSON attachment inflates the runtime count;
+  //   why_new=GSTA-167 replay 3 of gstack-evals #34 (RUNTIME_LINES 6687 counted JSON); seam=countScope
   test('RUNTIME_LINES leaves data files out', () => {
     const f = fx({}, { 'src/b.ts': 'export const b = 2;\n', 'data/rows.json': Array.from({ length: 100 }, (_, i) => `{"i":${i}}`).join('\n') + '\n' });
     expect(lineOf(f.run(PREFLIGHT, ['--base', 'main']).stdout, 'RUNTIME_LINES')).toMatch(/^RUNTIME_LINES: 1 /);
@@ -355,22 +339,6 @@ describe('gstack-ship-preflight --audit (GSTA-167 variant G)', () => {
       expect([u.status, lineOf(u.stdout, 'STOP')]).toEqual([3, `STOP: SHIP_BASE_UNKNOWN: --base ${bad} names no commit here (not a commit this checkout holds, and no origin/${bad}); pass the base branch fetched into origin/<name>, or a commit sha after git fetch origin <sha>, then rerun (docs/troubleshooting.md#ship-base-unknown)`]);
       expect(u.stdout).not.toContain('CONTEXT');
     }
-  });
-});
-
-describe('GSTA-167 part 4a: RUNTIME_LINES and REVIEW_DEPTH share one owner', () => {
-  // Value: protects=preflight's RUNTIME_LINES equals gstack-review-plan's runtime_lines on a mixed diff (code, a data file code
-  //   names, one nothing names, config JSON, YAML); fails_when=the two counts disagree, as preflight's own DATA_PATH did; seam=classifyDiff
-  test('a mixed diff counts the same runtime lines in preflight and the review plan', () => {
-    const f = fx({}, {
-      'src/b.ts': 'export const b = 2;\n', 'src/load.ts': "export const u = 'used.json';\n", 'data/used.json': '[1,\n2,\n3]\n',
-      'data/rows.json': Array.from({ length: 100 }, (_, i) => `{"i":${i}}`).join('\n') + '\n', 'config/app.json': '{"a":1}\n', 'deploy.yaml': 'a: 1\nb: 2\n',
-    });
-    const preflight = lineOf(f.run(PREFLIGHT, ['--base', 'main']).stdout, 'RUNTIME_LINES');
-    const plan = JSON.parse(f.run(path.join(path.dirname(PREFLIGHT), 'gstack-review-plan'), ['--base', 'main', '--json', '--gate-tagged', '0']).stdout);
-    expect(plan.runtime_lines).toBe(1 + 1 + 3 + 1 + 2);
-    expect(preflight).toMatch(new RegExp(`^RUNTIME_LINES: ${plan.runtime_lines} `));
-    expect(plan.consumed).toEqual(['data/used.json']);
   });
 });
 

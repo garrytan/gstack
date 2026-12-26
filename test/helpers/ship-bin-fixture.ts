@@ -10,7 +10,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveWindowsBash, runScriptSync } from '../../lib/script-invocation';
 import { CAPY_LAUNCH_MARKERS } from '../../scripts/lib/shard-engine';
-import { withRecordedReview } from './recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 export const PREFLIGHT = path.join(ROOT, 'bin', 'gstack-ship-preflight');
@@ -106,7 +105,7 @@ export function shipFixture(base: Record<string, string> = {}, feat: Record<stri
     markPrompted: () => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, '.redact-prepush-prompted'), ''); },
     run: (bin, args, extraEnv = {}) => {
       const runEnv = { ...env, ...extraEnv };
-      const r = withRecordedReview({ env: runEnv }, bin, args, {}, work, () => runScriptSync(bin, args, { cwd: work, encoding: 'utf8', timeout: 300_000, env: runEnv }, { env: runEnv }));
+      const r = runScriptSync(bin, args, { cwd: work, encoding: 'utf8', timeout: 300_000, env: runEnv }, { env: runEnv });
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr || (r.error ? r.error.message : '') };
     },
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),

@@ -11,7 +11,7 @@
  *       minutes prints STOP: and runs nothing (exit 3); past 100 minutes it also writes <ledger dir>/stop.json.
  *   gstack-ship-phase program
  *       Prints the checked-in Capy phase program (lib/capy-ship-phase.js): PROGRAM: v<n> sha256=<h> bytes=<n>, then its
- *       text as one JSON string. Load it the way capy/skill/gstack/SKILL.md loads the review pass program.
+ *       text as one JSON string. Load it with JSON.parse and an AsyncFunction constructor.
  *
  * Exit: 0 done or waiting · 3 stop · 2 usage. Logic: lib/ship-phase.ts, lib/ship-clock.ts.
  */
@@ -23,7 +23,7 @@ import { logShipCall } from '../lib/ship-call-log';
 
 logShipCall('gstack-ship-phase');
 
-const PROGRAM_VERSION = 1;
+const PROGRAM_VERSION = 2;
 const [command, ...rest] = process.argv.slice(2);
 const usage = (why: string) => { process.stderr.write(`gstack-ship-phase: ${why} (usage; see gstack-ship-phase --help)\n`); process.exit(2); };
 

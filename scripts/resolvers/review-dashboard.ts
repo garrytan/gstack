@@ -8,7 +8,7 @@ import { type TemplateContext } from './types';
 export function generateReviewDashboard(ctx: TemplateContext): string {
   const result = `## Review Readiness Dashboard
 
-${ctx.skillName === 'ship' ? 'In pre-flight, read the review log and config to show readiness; Step 9 runs the new pre-landing review.' : 'After completing the review, read the review log and config to display the dashboard.'}
+${ctx.skillName === 'ship' ? 'In pre-flight, read the review log and config to show readiness.' : 'After completing the review, read the review log and config to display the dashboard.'}
 
 \`\`\`bash
 ~/.claude/skills/gstack/bin/gstack-review-read
@@ -60,12 +60,13 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
 to be \`clean\` and fresh under step 2. Otherwise report NOT CLEARED
 and its missing, stale or open-issue reason.${ctx.skillName === 'ship' ? ` With no Eng Review record, say "no saved Eng Review: run the \`PERSIST:\` line a read-only /plan-eng-review printed, or rerun it" (docs/troubleshooting.md#plan-eng-review-not-persisted).` : ''} If \`skip_eng_review\` is true, show
 "SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
-${ctx.skillName === 'ship' ? 'This verdict never skips Step 9 or its finding, approval and convergence gates. Continue Step 1 even when history is NOT CLEARED.' : 'Eng Review is required by default; `gstack-config set skip_eng_review true` disables that requirement.'}
+${ctx.skillName === 'ship' ? 'This verdict never skips Step 9. Continue Step 1 even when history is NOT CLEARED.' : 'Eng Review is required by default; `gstack-config set skip_eng_review true` disables that requirement.'}
 
 Other rows add context, not a substitute for Eng Review:
 - Recommend CEO Review for product/scope decisions, not routine fixes.
 - Recommend Design Review for UI/UX work, not backend, infrastructure or prompt-only work.
-${ctx.skillName === 'ship' ? '- A code review is the Red Team (Step 9.1) and the outside voice (Step 11).\n' : '- A code review is the Red Team and the outside voice, nothing else.\n'}- Outside Voice is the default-on plan review after CEO/Eng review. \`codex_reviews\`
+- A code review is the Red Team and the outside voice, nothing else.
+- Outside Voice is the default-on plan review after CEO/Eng review. \`codex_reviews\`
   disables that extra step. Provider failure uses native fallback and records
   missing outside coverage; this dashboard row never gates shipping.
 

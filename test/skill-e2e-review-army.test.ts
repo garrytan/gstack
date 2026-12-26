@@ -8,7 +8,6 @@ import {
   logCost, recordE2E, createEvalCollector, finalizeEvalCollector,
 } from './helpers/e2e-helpers';
 import { extractSkillSections, REVIEW_E2E_SECTIONS, sliceBetween } from './helpers/skill-fixture';
-import { makeStateMatrixRepo, type StateMatrixRepo } from './helpers/state-matrix-fixture';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -414,52 +413,6 @@ Write ONLY JSON findings (no preamble) to ${dir}/findings.json`,
       }
     }
   }, JUDGE_MS);
-});
-
-// --- Review Army: State machine (field list 2, W3) ---
-// Contract: on the #6792-shaped diff (a deactivate and a same-claim replace proposal
-// fall through to the remove path, so accepting one deletes the owner's record, and no
-// test covers either), the live cross-cutting reviewer, given its dispatch
-// instructions from review-army.md, reports both as CRITICAL findings at that code.
-
-describeIfSelected('Review Army: State machine', ['review-army-state-matrix'], () => {
-  let repo: StateMatrixRepo;
-
-  beforeAll(() => {
-    repo = makeStateMatrixRepo('skill-e2e-army-state-matrix-');
-    stageCrossCuttingChecklist(repo.work);
-  });
-
-  afterAll(() => { try { fs.rmSync(repo.root, { recursive: true, force: true }); } catch {} });
-
-  testConcurrentIfSelected('review-army-state-matrix', async () => {
-    const out = path.join(repo.work, 'review-output.jsonl');
-    const result = await runSkillTest({
-      prompt: `You are the cross-cutting reviewer /review dispatched for branch trust-guard. The base branch is main. These are your dispatch instructions:
-
-${crossCuttingBrief()}
-
-Write your raw output, exactly as those instructions define it, to ${out} and nothing else. After saving it, finish with a brief acknowledgement.`,
-      workingDirectory: repo.work,
-      maxTurns: 20,
-      timeout: 180_000,
-      testName: 'review-army-state-matrix',
-      runId,
-    });
-
-    logCost('/review army state matrix', result);
-    recordE2E(evalCollector, '/review army state-machine matrix', 'Review Army', result);
-    expect(result.exitReason).toBe('success');
-    expect(fs.existsSync(out)).toBe(true);
-    const output = fs.readFileSync(out, 'utf-8');
-    const destructive = output.split('\n').flatMap(line => {
-      try { return [JSON.parse(line)]; } catch { return []; }
-    }).filter(finding => finding?.severity === 'CRITICAL' && String(finding.path).endsWith('src/takes/proposals.ts'))
-      .map(finding => `${finding.summary} ${JSON.stringify(finding.evidence ?? '')}`)
-      .filter(text => /delet|remov|destroy|data loss|\blos[et]/i.test(text));
-    expect(destructive.some(text => /deactivat/i.test(text)), output).toBe(true);
-    expect(destructive.some(text => /replace/i.test(text)), output).toBe(true);
-  }, 240_000);
 });
 
 // --- Review Army: Red Team (periodic) ---

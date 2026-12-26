@@ -7,9 +7,8 @@
 //
 //   lib/design-catalog.ts
 //     ├─ scripts/resolvers/constants.ts          AI_SLOP_BLACKLIST: the 11 legacy lines, verbatim, in order
-//     ├─ scripts/resolvers/design.ts             DESIGN_METHODOLOGY cat 9, DESIGN_HARD_RULES, DESIGN_DETECTOR
-//     │                                          (handoffs), OVERUSED_FONTS, DESIGN_SLOP_BULLETS, and the
-//     │                                          design-html anti-slop line (catalogEntries)
+//     ├─ scripts/resolvers/design.ts             DESIGN_HARD_RULES, OVERUSED_FONTS and
+//     │                                          DESIGN_SLOP_BULLETS
 //     ├─ bin/gstack-design-detect.ts             normalizes engine findings by impeccableId
 //     ├─ lib/design-lint/rules/ids.ts            copy-tier ids but empty-mount-node print the catalog's `fix` (test-enforced)
 //     └─ design/src/brief.ts                     MOCKUP_NEVER_NAMES in the image-generation prompt
@@ -19,7 +18,7 @@
 // prose brackets an id only in that case, so a reader never meets a bracketed
 // id the detector cannot emit. Everything else is a gstack-only tell that the
 // LLM pass judges (or, for an entry with a `fix`, the design lint's copy tier reports). The four lists this file replaced (constants.ts, the
-// consultation proposal section, design-html's blacklist, and the old review
+// consultation proposal section, an old /design-html blacklist, and the old review
 // checklist) had drifted apart; they now render from here.
 
 export type SlopCategory =
@@ -50,7 +49,7 @@ export interface DesignSlopEntry {
   confidence: Confidence;
   /** review-lite bucket */
   tier: ReviewTier;
-  /** design-review triage */
+  /** how much it hurts the page */
   impact: Impact;
   /** grep hint rendered in design-checklist.md category 1 */
   heuristic?: string;

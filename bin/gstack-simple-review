@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# gstack-simple-review was removed. An old caller gets one plain line and exit 2,
-# its "could not run" code, so a script never reads the removal as a passed review.
-echo "gstack-simple-review was removed, so nothing was reviewed. Use /review to check your changes and /gstack-ship to ship them." >&2
-exit 2

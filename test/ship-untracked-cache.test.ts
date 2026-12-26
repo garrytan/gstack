@@ -14,8 +14,6 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { collectLive } from '../lib/review-collect';
-import { worktreeFingerprint } from '../lib/worktree-fingerprint';
 import { isWtreeCachePath } from '../lib/wtree-cache';
 import { lineOf, PREFLIGHT, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
@@ -103,7 +101,7 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
   // 2. Branch with a code change goes through review (reviewed = gstack-wtree), evidence, and docs snapshot
   // 3. Step 16 finish stops on the untracked cache path with actionable cache guidance
   // 4. Hiding via .git/info/exclude (or deleting it) and rerunning finish succeeds with behavior=0, DOCS: fresh, EVIDENCE: FRESH
-  test('repro #5161: excluding or deleting untracked __pycache__/*.pyc after review lets finish pass with behavior=0', () => {
+  test('repro #5161: excluding or deleting untracked __pycache__/*.pyc after review lets finish pass', () => {
     for (const cleanupMode of ['exclude', 'delete'] as const) {
       const f = fx({ 'scripts/bench.py': 'print("v1")\n' }, { 'scripts/bench.py': 'print("v2")\n' });
       const cacheFile = 'scripts/__pycache__/bench_v1_summary.cpython-310.pyc';
@@ -132,7 +130,6 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
 
       const ok = f.run(RELEASE, finishArgs);
       expect(ok.status, ok.stdout + ok.stderr).toBe(0);
-      expect(lineOf(ok.stdout, 'ROUTE')).toMatch(/behavior=0 docs=0 metadata=\d+/);
       expect(lineOf(ok.stdout, 'DOCS')).toContain('fresh');
       expect(ok.stdout).toMatch(/^EVIDENCE: FRESH label=tests/m);
     }
@@ -258,171 +255,6 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(lineOf(r.stdout, 'UNTRACKED')).toContain('src/new-feature.ts');
     expect(lineOf(r.stdout, 'UNTRACKED')).not.toContain('changelog.d/feat.md');
     expect(r.stdout).toContain('.git/info/exclude');
-  });
-
-  test('gstack-wtree, worktreeFingerprint and collectLive exclude deterministic untracked caches while keeping sourceless .pyc, backslash filenames, nested repos, and tracked files', () => {
-    const f = fx();
-    const cleanTree = wtree(f);
-    const cleanFp = worktreeFingerprint(f.work);
-    expect(cleanFp.ok).toBe(true);
-
-    f.write({
-      '.bun/cache/x': 'bun\n',
-      '__pycache__/root.cpython-312.pyc': 'py\n',
-      'scripts/__pycache__/a.cpython-310.pyc': 'py\n',
-      '.pytest_cache/v/cache/nodeids': '[]\n',
-      'pkg/.mypy_cache/3.12/mod.data.json': '{}\n',
-      'pkg/.ruff_cache/0.8/cache': 'x\n',
-      '.DS_Store': 'mac\n',
-      'scripts/.DS_Store': 'mac\n',
-      'Thumbs.db': 'win\n',
-      'scripts/Thumbs.db': 'win\n',
-    });
-
-    expect(wtree(f)).toBe(cleanTree);
-    expect(wtree(f, ['--review'])).toBe(cleanTree);
-    const afterCacheFp = worktreeFingerprint(f.work);
-    expect(afterCacheFp.ok).toBe(true);
-    if (cleanFp.ok && afterCacheFp.ok) expect(afterCacheFp.sha256).toBe(cleanFp.sha256);
-
-    const live = collectLive(f.work, 'origin/main');
-    expect(live.untracked).toEqual([]);
-    expect(live.paths.some(p => isWtreeCachePath(p))).toBe(false);
-
-    // Negative control 1: loose sourceless .pyc outside __pycache__/ still counts.
-    f.write({ 'scripts/sourceless.pyc': 'bytecode-module\n' });
-    expect(wtree(f)).not.toBe(cleanTree);
-    const looseFp = worktreeFingerprint(f.work);
-    if (cleanFp.ok && looseFp.ok) expect(looseFp.sha256).not.toBe(cleanFp.sha256);
-    fs.rmSync(path.join(f.work, 'scripts', 'sourceless.pyc'));
-    expect(wtree(f)).toBe(cleanTree);
-
-    // Negative control 2: POSIX filename with literal backslashes still counts in both wtree and worktreeFingerprint.
-    f.write({ 'notes\\__pycache__\\draft.ts': 'export const ok = 1;\n' });
-    expect(wtree(f)).not.toBe(cleanTree);
-    const bsFp = worktreeFingerprint(f.work);
-    if (cleanFp.ok && bsFp.ok) expect(bsFp.sha256).not.toBe(cleanFp.sha256);
-    expect(collectLive(f.work, 'origin/main').untracked).toContain('notes\\__pycache__\\draft.ts');
-    fs.rmSync(path.join(f.work, 'notes\\__pycache__\\draft.ts'));
-    expect(wtree(f)).toBe(cleanTree);
-
-    // Negative control 3: nested .bun/ still counts (only root .bun/ is excluded).
-    f.write({ 'pkg/.bun/x': 'nested\n' });
-    expect(wtree(f)).not.toBe(cleanTree);
-    fs.rmSync(path.join(f.work, 'pkg', '.bun'), { recursive: true, force: true });
-    expect(wtree(f)).toBe(cleanTree);
-
-    // Negative control 3b: directories literally named Thumbs.db/ or .DS_Store/ holding real source still count.
-    fs.rmSync(path.join(f.work, 'Thumbs.db'), { force: true });
-    f.write({ 'Thumbs.db/real.ts': 'export const th = 1;\n' });
-    expect(wtree(f)).not.toBe(cleanTree);
-    fs.rmSync(path.join(f.work, 'Thumbs.db'), { recursive: true, force: true });
-    f.write({ 'Thumbs.db': 'win\n' });
-    expect(wtree(f)).toBe(cleanTree);
-
-    // Negative control 3c: inherited GIT_LITERAL_PATHSPECS=1 or GIT_ICASE_PATHSPECS=1 cannot disable cache rules or exclude __PYCACHE__/.
-    // Put __PYCACHE__ under a dedicated parent with no lowercase __pycache__/ sibling so case-insensitive macOS APFS keeps the uppercase name.
-    f.write({ 'upper-case-check/__PYCACHE__/real.ts': 'export const upper = 1;\n' });
-    const withUpper = wtree(f);
-    expect(withUpper).not.toBe(cleanTree);
-    for (const envExtra of [{ GIT_LITERAL_PATHSPECS: '1' }, { GIT_ICASE_PATHSPECS: '1' }]) {
-      const envRun = spawnSync(WTREE, [], { cwd: f.work, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...envExtra } });
-      expect(envRun.status, envRun.stderr).toBe(0);
-      expect(envRun.stdout.trim()).toBe(withUpper);
-      const revRun = spawnSync(WTREE, ['--review'], { cwd: f.work, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...envExtra } });
-      expect(revRun.status, revRun.stderr).toBe(0);
-      expect(revRun.stdout.trim()).toBe(withUpper);
-    }
-    fs.rmSync(path.join(f.work, 'upper-case-check'), { recursive: true, force: true });
-    expect(wtree(f)).toBe(cleanTree);
-
-    // Negative control 4: directory named foo.pyc/ holding real source still counts.
-    f.write({ 'scripts/foo.pyc/real.ts': 'export const r = 1;\n' });
-    expect(wtree(f)).not.toBe(cleanTree);
-    expect(collectLive(f.work, 'origin/main').untracked).toContain('scripts/foo.pyc/real.ts');
-    fs.rmSync(path.join(f.work, 'scripts', 'foo.pyc'), { recursive: true, force: true });
-    expect(wtree(f)).toBe(cleanTree);
-
-    // Negative control 5: symlink literally named scripts/__pycache__ still counts.
-    fs.rmSync(path.join(f.work, 'scripts', '__pycache__'), { recursive: true, force: true });
-    fs.symlinkSync(path.join(f.work, 'src'), path.join(f.work, 'scripts', '__pycache__'));
-    expect(wtree(f)).not.toBe(cleanTree);
-    fs.unlinkSync(path.join(f.work, 'scripts', '__pycache__'));
-    expect(wtree(f)).toBe(cleanTree);
-
-    // Negative control 6: embedded git repo named pkg/__pycache__ still counts in both wtree and worktreeFingerprint.
-    const nestedRepo = path.join(f.work, 'pkg', '__pycache__');
-    fs.mkdirSync(nestedRepo, { recursive: true });
-    spawnSync('git', ['init', '-q'], { cwd: nestedRepo, timeout: 10_000 });
-    fs.writeFileSync(path.join(nestedRepo, 'mod.py'), 'x = 1\n');
-    spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'add', 'mod.py'], { cwd: nestedRepo, timeout: 10_000 });
-    spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init'], { cwd: nestedRepo, timeout: 10_000 });
-    expect(wtree(f)).not.toBe(cleanTree);
-    const nestedRepoFp = worktreeFingerprint(f.work);
-    if (cleanFp.ok && nestedRepoFp.ok) expect(nestedRepoFp.sha256).not.toBe(cleanFp.sha256);
-    fs.rmSync(nestedRepo, { recursive: true, force: true });
-    expect(wtree(f)).toBe(cleanTree);
-
-    // Negative control 7: ignored __pycache__/ with a tracked file inside still fingerprints and tracks edits/deletes.
-    f.write({ '.gitignore': '__pycache__/\n' });
-    f.git('add', '.gitignore');
-    f.write({ 'scripts/__pycache__/tracked.pyc': 'v1\n' });
-    f.git('add', '-f', 'scripts/__pycache__/tracked.pyc');
-    f.git('commit', '-q', '-m', 'track pyc fixture under gitignored __pycache__');
-    const trackedTree = wtree(f);
-    const trackedFp = worktreeFingerprint(f.work);
-    expect(trackedTree).not.toBe(cleanTree);
-    f.write({ 'scripts/__pycache__/tracked.pyc': 'v2 edited\n' });
-    expect(wtree(f)).not.toBe(trackedTree);
-    const editedFp = worktreeFingerprint(f.work);
-    if (trackedFp.ok && editedFp.ok) expect(editedFp.sha256).not.toBe(trackedFp.sha256);
-    fs.rmSync(path.join(f.work, 'scripts', '__pycache__', 'tracked.pyc'));
-    expect(wtree(f)).not.toBe(trackedTree);
-  });
-
-  test('negative controls: untracked .ts source or loose sourceless .pyc excluded/deleted after review STILL fails finish with behavior=1', () => {
-    for (const [file, action] of [
-      ['src/untracked-helper.ts', 'exclude'],
-      ['src/untracked-helper.ts', 'delete'],
-      ['scripts/sourceless.pyc', 'delete'],
-    ] as const) {
-      const f = fx();
-      f.write({ [file]: 'export const secretCheck = () => true;\n' });
-      const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
-      const reviewed = wtree(f);
-      const post = snapshot(f);
-
-      const finishArgs = ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--reviewed-base', reviewedBase, '--docs-post', post, '--lane', LANE];
-      const uncommitted = f.run(RELEASE, finishArgs);
-      expect(uncommitted.status).toBe(3);
-      expect(uncommitted.stdout).toContain(`STOP: uncommitted changes outside release metadata: ${file}`);
-
-      if (action === 'exclude') {
-        fs.appendFileSync(path.join(f.work, '.git', 'info', 'exclude'), `/${file}\n`);
-      } else {
-        fs.rmSync(path.join(f.work, file));
-      }
-
-      const blocked = f.run(RELEASE, finishArgs);
-      expect(blocked.status).toBe(3);
-      expect(lineOf(blocked.stdout, 'ROUTE')).toMatch(/behavior=1 /);
-      expect(blocked.stdout).toContain(`STOP: behavior, tests or build inputs changed since review (${file})`);
-    }
-  });
-
-  test('negative control: editing a tracked file inside __pycache__/ after review STILL fails finish with behavior=1', () => {
-    const f = fx({ 'scripts/__pycache__/fixture.pyc': 'v1\n' });
-    const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
-    const reviewed = wtree(f);
-    const post = snapshot(f);
-
-    f.write({ 'scripts/__pycache__/fixture.pyc': 'v2 tampered\n' });
-    f.commit('edit tracked fixture pyc');
-
-    const blocked = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--reviewed-base', reviewedBase, '--docs-post', post, '--lane', LANE]);
-    expect(blocked.status).toBe(3);
-    expect(lineOf(blocked.stdout, 'ROUTE')).toMatch(/behavior=1 /);
-    expect(blocked.stdout).toContain('STOP: behavior, tests or build inputs changed since review (scripts/__pycache__/fixture.pyc)');
   });
 
   test('gstack-pregate strays flags __pycache__ and loose nested .pyc, ignores lookalikes, and respects strays.allow', () => {

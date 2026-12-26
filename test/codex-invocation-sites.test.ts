@@ -57,8 +57,7 @@ describe('every rendered Codex invocation is classified by the shared validator'
 
   test('the Claude render has the expected invocation sites', () => {
     const files = new Set(rendered.claude!.map(s => s.file.replace(/^claude\//, '')));
-    for (const expected of ['codex/sections/review-mode.md', 'codex/sections/challenge-mode.md', 'codex/sections/consult-mode.md',
-      'ship/sections/adversarial.md']) expect(files.has(expected)).toBe(true);
+    for (const expected of ['codex/sections/review-mode.md', 'codex/sections/challenge-mode.md', 'codex/sections/consult-mode.md']) expect(files.has(expected)).toBe(true);
   });
 
   test('the Claude /review render runs Codex only through gstack-outside-voice, which classifies with the shared validator', () => {

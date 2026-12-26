@@ -689,42 +689,6 @@
       "costUsd": 0,
       "costRuns": 91
     },
-    "design-review-detector-shim": {
-      "observations": 174,
-      "withCommands": 174,
-      "commands": [
-        "bin/gstack-design-detect.ts",
-        "bin/gstack-redact",
-        "browse/dist/browse"
-      ],
-      "costUsd": 0,
-      "costRuns": 92
-    },
-    "design-review-detector-shim-dom": {
-      "observations": 170,
-      "withCommands": 170,
-      "commands": [
-        "bin/gstack-design-detect.ts",
-        "bin/gstack-redact",
-        "browse/dist/browse",
-        "design/dist/design"
-      ],
-      "costUsd": 0,
-      "costRuns": 91
-    },
-    "design-review-plugin-handoff": {
-      "observations": 162,
-      "withCommands": 162,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-design-detect.ts",
-        "bin/gstack-learnings-search",
-        "bin/gstack-redact",
-        "browse/dist/browse"
-      ],
-      "costUsd": 0,
-      "costRuns": 91
-    },
     "diagram-triplet": {
       "observations": 141,
       "withCommands": 0,
@@ -1044,99 +1008,6 @@
       ],
       "costUsd": 0,
       "costRuns": 105
-    },
-    "qa-bootstrap": {
-      "observations": 174,
-      "withCommands": 173,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-learnings-log",
-        "bin/gstack-learnings-search",
-        "bin/gstack-paths",
-        "bin/gstack-qa-deadline",
-        "bin/gstack-qa-evidence",
-        "bin/gstack-slug",
-        "browse/bin/find-browse",
-        "browse/bin/remote-slug",
-        "browse/dist/browse",
-        "design/dist/design"
-      ],
-      "costUsd": 0,
-      "costRuns": 108
-    },
-    "qa-functional-cli-fix": {
-      "observations": 159,
-      "withCommands": 158,
-      "commands": [
-        "bin/gstack-qa-evidence"
-      ],
-      "costUsd": 1.3402,
-      "costRuns": 106
-    },
-    "qa-functional-cli-report": {
-      "observations": 168,
-      "withCommands": 168,
-      "commands": [
-        "bin/gstack-qa-evidence"
-      ],
-      "costUsd": 1.1367,
-      "costRuns": 106
-    },
-    "qa-functional-webhook-fix": {
-      "observations": 159,
-      "withCommands": 158,
-      "commands": [
-        "bin/gstack-qa-evidence"
-      ],
-      "costUsd": 1.4296,
-      "costRuns": 106
-    },
-    "qa-functional-webhook-report": {
-      "observations": 168,
-      "withCommands": 168,
-      "commands": [
-        "bin/gstack-qa-evidence"
-      ],
-      "costUsd": 1.3103,
-      "costRuns": 106
-    },
-    "qa-only-no-fix": {
-      "observations": 174,
-      "withCommands": 174,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-learnings-log",
-        "bin/gstack-learnings-search",
-        "bin/gstack-paths",
-        "bin/gstack-qa-deadline",
-        "bin/gstack-qa-evidence",
-        "bin/gstack-slug",
-        "browse/bin/find-browse",
-        "browse/bin/remote-slug",
-        "browse/dist/browse",
-        "design/dist/design"
-      ],
-      "costUsd": 0,
-      "costRuns": 92
-    },
-    "qa-quick": {
-      "observations": 174,
-      "withCommands": 174,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-learnings-log",
-        "bin/gstack-learnings-search",
-        "bin/gstack-paths",
-        "bin/gstack-qa-deadline",
-        "bin/gstack-qa-evidence",
-        "bin/gstack-slug",
-        "browse/bin/find-browse",
-        "browse/bin/remote-slug",
-        "browse/dist/browse",
-        "design/dist/design"
-      ],
-      "costUsd": 0,
-      "costRuns": 92
     },
     "retro": {
       "observations": 134,
@@ -1551,13 +1422,6 @@
       ],
       "costUsd": 0.2737,
       "costRuns": 107
-    },
-    "ship-skipped-queued-finding": {
-      "observations": 154,
-      "withCommands": 153,
-      "commands": [],
-      "costUsd": 0.6029,
-      "costRuns": 92
     },
     "ship-triage": {
       "observations": 180,

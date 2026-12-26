@@ -357,11 +357,6 @@ describe('gen-skill-docs', () => {
 
     // Aside is the primary browser: every browsing skill renders the Aside
     // contract ({{ASIDE_SETUP}}); the browse binary is its fallback.
-    const qaTmpl = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md.tmpl'), 'utf-8');
-    expect(qaTmpl).not.toContain('{{ASIDE_SETUP}}');
-    expect(qaTmpl).toContain('sections/browser-setup.md');
-    expect(fs.readFileSync(path.join(ROOT, 'qa/sections/browser-setup.md.tmpl'), 'utf8'))
-      .toContain('{{ASIDE_SETUP:probe}}');
     expect(browseTmpl).toContain('{{ASIDE_SETUP}}');
   });
 
@@ -580,7 +575,6 @@ describe('gen-skill-docs', () => {
       { dir: '.', name: 'gstack' },
       { dir: 'ship', name: 'ship' },
       { dir: 'review', name: 'review' },
-      { dir: 'qa', name: 'qa' },
       { dir: 'retro', name: 'retro' },
     ];
     for (const skill of PREAMBLE_SKILLS) {
@@ -591,56 +585,6 @@ describe('gen-skill-docs', () => {
       expect(content, `${skill.dir} preamble fence must pass its own name`)
         .toMatch(new RegExp(`--skill "${skill.name}" --model`));
     }
-  });
-
-  test('qa and qa-only send a browser app to one shared page and everything else to the functional loop', () => {
-    const template = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf-8');
-    expect(template('qa/sections/qa-patterns.md.tmpl')).toContain('{{QA_METHODOLOGY}}');
-    for (const skill of ['qa', 'qa-only']) {
-      const source = template(`${skill}/SKILL.md.tmpl`);
-      for (const token of ['{{QA_METHODOLOGY}}', '{{QA_METHOD_READS}}', '{{SECTION:browser-setup}}']) expect(source).not.toContain(token);
-      expect(template(`${skill}/sections/exploratory.md.tmpl`)).toContain('{{QA_EXPLORATORY}}');
-      const entry = template(`${skill}/SKILL.md`);
-      const browser = between(entry, '**Browser app:**', '**API, CLI, job, worker or webhook:**');
-      expect(browser).toContain('sections/browser-setup.md');
-      expect(browser).toContain('sections/qa-patterns.md');
-      expect(browser).not.toContain('sections/exploratory.md');
-      expect(between(entry, '**API, CLI, job, worker or webhook:**', '**Worst-case data**')).toContain('sections/exploratory.md');
-      expect(entry).not.toContain('# Testing an app in the browser');
-      const explorer = template(`${skill}/sections/exploratory.md`);
-      const reads = ['sections/scope.md', 'sections/system-functional.md', 'Write a **charter**'].map(text => explorer.indexOf(text));
-      expect(reads.every(position => position >= 0)).toBe(true);
-      expect(reads).toEqual([...reads].sort((a, b) => a - b));
-      expect(explorer.split('Read `sections/system-functional.md`')).toHaveLength(2);
-      expect(explorer).not.toContain('qa-patterns');
-      expectMentions(explorer, [['before', 'complete', 'charters'], ['do not', 'invocation', 'completed']], 'explorer');
-    }
-  });
-
-  test('qa-only has no-fix guardrails', () => {
-    const qaOnlyContent = fs.readFileSync(path.join(ROOT, 'qa-only', 'SKILL.md'), 'utf-8');
-    expectMentions(qaOnlyContent, [['never fix anything', 'product tests'], ["don't edit", 'code', 'tests', 'config', 'not even to put them back'], ['never commit', 'stash', 'install']], 'qa-only');
-    // Should not have Edit, Glob, or Grep in allowed-tools.
-    // Scope to frontmatter (between the first two --- lines) — the body can
-    // legitimately mention these tool names in prose (e.g., Claude model
-    // overlay names the host's dedicated file and search tools).
-    const fmMatch = qaOnlyContent.match(/^---\n([\s\S]*?)\n---/);
-    expect(fmMatch).not.toBeNull();
-    const frontmatter = fmMatch![1];
-    expect(frontmatter).toMatch(/allowed-tools:/);
-    expect(frontmatter).not.toMatch(/allowed-tools:[\s\S]*?- Edit/);
-    expect(frontmatter).not.toMatch(/allowed-tools:[\s\S]*?- Glob/);
-    expect(frontmatter).not.toMatch(/allowed-tools:[\s\S]*?- Grep/);
-  });
-
-  test('qa has fix tools and reads the fix rules before the first edit', () => {
-    const qaContent = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
-    // Should have Edit, Glob, Grep in allowed-tools
-    expect(qaContent).toContain('Edit');
-    expect(qaContent).toContain('Glob');
-    expect(qaContent).toContain('Grep');
-    expect(qaContent.indexOf('\n## Report')).toBeLessThan(qaContent.indexOf('\n## Fix'));
-    expectMentions(qaContent, [['read', 'sections/fix-loop-and-report.md', 'before the first edit']], 'qa');
   });
 });
 
@@ -908,7 +852,7 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
       'LLM/eval scope', 'Test Plan Artifact'];
     expect([...instructions.matchAll(/^#### (.+)$/gm)].map(match => match[1])).toEqual(headings);
     expect(instructions).not.toMatch(/^#{1,3} /m);
-    for (const heading of headings.filter(heading => heading !== 'LLM/eval scope')) {
+    for (const heading of headings.filter(heading => !['LLM/eval scope', 'Test Plan Artifact'].includes(heading))) {
       expect(shipSkill).toContain(`\n### ${heading}\n`);
       expect(shipSkill).not.toContain(`\n#### ${heading}\n`);
     }
@@ -939,7 +883,7 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
     expect(shipSkill).toContain('Generate tests for uncovered paths');
     expect(shipSkill).toContain('Before/after test count');
     expect(shipSkill).toContain('30 code paths max');
-    expect(shipSkill).toContain('ship-test-plan');
+    expect(shipSkill).not.toContain('ship-test-plan');
   });
 
   test('review mode fixes first and dispatches the cross-cutting review', () => {
@@ -983,10 +927,6 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
     }
   });
 
-  test('ship SKILL.md contains cross-review finding dedup', () => {
-    expect(shipSkill).toContain('Cross-review finding dedup');
-    expect(shipSkill).toContain('Step 9.3');
-  });
 });
 
 // --- {{TEST_FAILURE_TRIAGE}} resolver tests ---
@@ -1153,7 +1093,6 @@ describe('PLAN_VERIFICATION_EXEC placeholder', () => {
     const flat = shipSkill.replace(/\s+/g, ' ');
     expect(flat).toContain('One you could not run is `not run`, with the reason, and never passes.');
     expect(flat).toContain('A plan check that failed or could not run blocks continuation.');
-    expect(flat).toContain('Keep actual outcomes and incomplete flags; VERIFY_RESULT stays fail');
   });
 });
 
@@ -1467,7 +1406,6 @@ describe('Codex filesystem boundary', () => {
   const CODEX_CALLING_SKILLS = [
     'codex',         // /codex skill — 3 modes
     'review',        // /review — adversarial step resolver
-    'ship',          // /ship — adversarial step resolver
     'plan-eng-review',  // outside voice resolver
     'plan-ceo-review',  // outside voice resolver
     'office-hours',     // second opinion resolver
@@ -1607,8 +1545,8 @@ describe('BENEFITS_FROM resolver', () => {
   });
 
   test('skills without benefits-from do NOT have prerequisite offer', () => {
-    const qaContent = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
-    expect(qaContent).not.toContain('Prerequisite Skill Offer');
+    const benchmarkContent = fs.readFileSync(path.join(ROOT, 'benchmark', 'SKILL.md'), 'utf-8');
+    expect(benchmarkContent).not.toContain('Prerequisite Skill Offer');
   });
 
   test('inline invocation — read-and-follow path present', () => {
@@ -1902,12 +1840,6 @@ describe('DESIGN_OUTSIDE_VOICES resolver', () => {
     expect(content).toContain('LITMUS SCORECARD');
   });
 
-  test('design-review contains outside voices section', () => {
-    const content = readSkillUnion('design-review');
-    expect(content).toContain('Design Outside Voices');
-    expect(content).toContain('source audit');
-  });
-
   test('design-consultation contains outside voices section', () => {
     const content = readSkillUnion('design-consultation');
     expect(content).toContain('Design Outside Voices');
@@ -1981,12 +1913,7 @@ describe('DESIGN_HARD_RULES resolver', () => {
     expect(content).toContain('APP UI');
   });
 
-  test('design-review contains hard rules', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'design-review', 'SKILL.md'), 'utf-8');
-    expect(content).toContain('Design Hard Rules');
-  });
-
-  test('slop section lists detector rule ids and judgment tells outside design-review', () => {
+  test('slop section lists detector rule ids and judgment tells', () => {
     const content = readSkillUnion('plan-design-review');
     expect(content).toContain('nested-cards: Nested cards');
     expectMentions(content, [['no', 'judgment', 'detector']], 'content');
@@ -2007,20 +1934,6 @@ describe('DESIGN_HARD_RULES resolver', () => {
     expect(content).not.toMatch(/^- \[[a-z-]+\] /m);
     // The old menu is gone.
     expect(content).not.toContain('Font recommendations by purpose');
-  });
-
-  test('design-review renders the catalog once: Methodology category 9 carries it, Hard Rules points at it', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'design-review', 'SKILL.md'), 'utf-8');
-    expect(content.split('### Design Hard Rules').length - 1).toBe(1);
-    // Category 9 lists the rule once (ids only); Typography points at the same id from its overused-face item.
-    expect(content.split('[overused-font]').length - 1).toBe(2);
-    expect(content).toContain('are Methodology category 9');
-    expect(content).toContain('**9. AI Slop Detection**');
-    expect(content).toContain('Detector rules (ids only;');
-    expect(content).toContain('[nested-cards] nested cards');
-    expect(content).toContain('Judgment tells (no detector rule');
-    // The legacy blacklist is not repeated as a numbered list in design-review.
-    expect(content).not.toMatch(/^1\. Purple\/violet\/indigo/m);
   });
 
 });
@@ -2137,48 +2050,9 @@ describe('Design approval reconciliation', () => {
 
 });
 
-// --- {{DESIGN_DETECTOR}} resolver tests ---
+// --- Aside script quoting ---
 
-describe('DESIGN_DETECTOR resolver', () => {
-  const designReview = () => fs.readFileSync(path.join(ROOT, 'design-review', 'SKILL.md'), 'utf-8');
-  const designHtml = () => fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
-  const bashBlocksOf = (content: string) => [...content.matchAll(/```bash\n([\s\S]*?)```/g)].map(m => m[1]);
-
-  test('design-review carries the probe, Phase 0, the DOM dump, and the run id', () => {
-    const c = designReview();
-    expect(c).toContain('gstack-design-detect.ts probe --host claude');
-    expect(c).toContain('IMPECCABLE_READY');
-    // the consent-gated install: offered once, only on the probe's say-so, never in spawned sessions, never via npx
-    expect(c).toContain('DESIGN_DETECTOR_INSTALL_OFFER');
-    expect(c).toContain('gstack-design-detect.ts install --host claude');
-    expect(c).toContain("Install impeccable's design detector engine?");
-    expect(c).toContain('gstack-config set design_detector_install_prompted true');
-    expect(c).toContain('`SESSION_KIND: spawned` or a headless run, never install and never ask');
-    expect(c).toContain('**Phase 0: mechanical scan**');
-    expect(c).toContain('scan --changed <base> --format gstack --host claude');
-    expect(c).toContain('### DOM dump (DOM mode only');
-    expect(c).toContain('data-gstack-dom-css');
-    expect(c).toContain(`$B js '('"$_DUMP"')()' --out "$_TMP/{page}.dom.html" --raw`);
-    expect(c).toContain('DOM_DUMP_OK');
-    expect(c).toContain('DOM_DUMP_REDACTION_BLOCKED');
-    expect(c).toContain('DOM_DUMP_TOO_LARGE');
-    expect(c).toContain('REPORT_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/designs/design-audit-$(date +%Y%m%d)"');
-    expect(c).toContain('RUN_ID="$(date +%H%M%S)-$$"');
-    expect(c).toContain('"schemaVersion": 2');
-    expect(c).toContain('engine changed X → Y; rule set may differ');
-    expect(c).toContain('Detector: N → M');
-    expect(c).toContain('/impeccable typeset');
-  });
-
-  test('the DOM-dump script is loaded from lib/dom-dump.js, never inlined in the prose', () => {
-    const c = designReview();
-    expect(c).not.toMatch(/```js\n/);
-    expect(c).not.toContain('document.documentElement.cloneNode');
-    expect(c).toContain('_DUMP=$(cat "$HOME/.claude/skills/gstack/lib/dom-dump.js")');
-    expect(c).toContain(`const html = await pg.evaluate('"$_DUMP"');`);
-    expect(c).toContain('_TMP=$(mktemp -d "${TMPDIR:-/tmp}/gstack-dom.XXXXXX"); _DUMP=$(cat "$HOME/.claude/skills/gstack/lib/dom-dump.js")');
-  });
-
+describe('Aside scripts', () => {
   test('every rendered Aside script is single-quoted: a page-controlled <url> is never inside a double-quoted bash string', () => {
     const files = [...fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'SKILL.md'))).map(d => path.join(ROOT, d, 'SKILL.md')),
       ...fs.readdirSync(ROOT).flatMap(d => fs.existsSync(path.join(ROOT, d, 'sections')) ? fs.readdirSync(path.join(ROOT, d, 'sections')).filter(f => f.endsWith('.md')).map(f => path.join(ROOT, d, 'sections', f)) : [])];
@@ -2186,42 +2060,6 @@ describe('DESIGN_DETECTOR resolver', () => {
     for (const f of files) {
       const c = fs.readFileSync(f, 'utf-8');
       expect(c, path.relative(ROOT, f)).not.toMatch(/^aside repl "/m);
-    }
-  });
-
-  test('the E2E fixture slice markers exist in the rendered design skills (a template rename fails here, not in paid CI)', () => {
-    const dr = designReview();
-    for (const [a, b] of [['**Design detector (optional, deterministic):**', '**Create output directories:**'], ['**Phase 0: mechanical scan**', '## Phases 1-6'], ['### DOM dump (DOM mode only', '### Auth Detection']]) {
-      expect(sliceBetween(dr, a, b).length, `${a} .. ${b}`).toBeGreaterThan(100);
-    }
-  });
-
-  test('every rendered invocation uses bun --no-env-file and ends a scan with the exit echo; no bash block runs npx impeccable', () => {
-    for (const content of [designReview(), designHtml(), readSkillUnion('ship'), readSkillUnion('review')]) {
-      for (const block of bashBlocksOf(content)) {
-        expect(block).not.toContain('npx impeccable');
-        for (const line of block.split('\n')) {
-          if (!line.includes('gstack-design-detect.ts')) continue;
-          expect(line).toContain('bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ');
-          if (/gstack-design-detect\.ts scan /.test(line)) expect(line).toContain('echo "DETECT_EXIT_CODE=$?"');
-        }
-      }
-    }
-  });
-
-  test('--host is rendered per host', () => {
-    // Fresh codex render into a temp out-dir: the tracked tree is Claude-only and
-    // the gitignored .agents/ copy may be stale.
-    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-detector-host-'));
-    try {
-      const r = Bun.spawnSync(['bun', 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', out], { cwd: ROOT, timeout: 120_000 });
-      expect(r.exitCode).toBe(0);
-      const codex = fs.readFileSync(path.join(out, '.agents', 'skills', 'gstack-design-review', 'SKILL.md'), 'utf-8');
-      expect(codex).toContain('gstack-design-detect.ts probe --host codex');
-      expect(codex).not.toContain('probe --host claude');
-      expect(codex).toContain('$GSTACK_ROOT/lib/dom-dump.js');
-    } finally {
-      fs.rmSync(out, { recursive: true, force: true });
     }
   });
 });
@@ -2244,18 +2082,13 @@ describe('DESIGN_MD_CHECK resolver and open DESIGN.md adoption', () => {
     expect(c).not.toContain('## Product Context\n- **What this is:**');
   });
 
-  test('design-review calibrates against tokens and never re-offers conversion', () => {
-    const dr = fs.readFileSync(path.join(ROOT, 'design-review', 'SKILL.md'), 'utf-8');
-    expect(dr).toContain('gstack-design-md.ts check DESIGN.md');
-    expect(dr).toContain('gstack-design-md.ts tokens DESIGN.md');
-    expect(dr).toMatch(/never offer a conversion/i);
-    expect(dr).not.toContain('mark legacy-keep');
+  test('plan-design-review names tokens the way DESIGN.md does', () => {
     const pdr = readSkillUnion('plan-design-review');
     expect(pdr).toContain('{colors.primary}');
   });
 
   test('every rendered gstack-design-md invocation uses bun --no-env-file', () => {
-    for (const content of [readSkillUnion('design-consultation'), fs.readFileSync(path.join(ROOT, 'design-review', 'SKILL.md'), 'utf-8'), readSkillUnion('ship')]) {
+    for (const content of [readSkillUnion('design-consultation'), readSkillUnion('ship')]) {
       for (const line of content.split('\n')) {
         if (line.includes('gstack-design-md.ts')) expect(line).toContain('bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ');
       }
@@ -2263,9 +2096,9 @@ describe('DESIGN_MD_CHECK resolver and open DESIGN.md adoption', () => {
   });
 });
 
-// --- PRODUCT.md prefill + /impeccable handoffs ---
+// --- PRODUCT.md prefill ---
 
-describe('PRODUCT.md prefill and /impeccable handoffs', () => {
+describe('PRODUCT.md prefill', () => {
   test('design-consultation and design-shotgun read PRODUCT.md and never open the impeccable skill', () => {
     for (const skill of ['design-consultation', 'design-shotgun']) {
       const c = readSkillUnion(skill);
@@ -2273,12 +2106,6 @@ describe('PRODUCT.md prefill and /impeccable handoffs', () => {
       expect(c).toContain('do not re-ask');
       expect(c).toContain('Never open `.claude/skills/impeccable/**`');
     }
-  });
-
-  test('handoffs are gated on IMPECCABLE_SKILL: present in design-review', () => {
-    const dr = fs.readFileSync(path.join(ROOT, 'design-review', 'SKILL.md'), 'utf-8');
-    expectTokens(dr, ['`handoff=`', '`IMPECCABLE_SKILL: present`'], 'dr');
-    expectTokens(dr, ['`/impeccable`'], 'dr');
   });
 });
 
@@ -2370,7 +2197,7 @@ describe('Codex generation (--host codex)', () => {
   // inserts for the skill; without the key the generic fallback keeps every
   // entry valid. The key is generator input only: no host render carries it.
   // Value: protects=the new /modernize skill's picker prompt reaches its Codex render; fails_when=modernize's key is dropped, misquoted or unrendered; why_new=modernize-skill.test reads the template only; seam=none; no_claim=prompt wording quality
-  const CODEX_PROMPT_SKILLS = ['ship', 'review', 'qa', 'autoplan', 'office-hours', 'land-and-deploy', 'modernize'];
+  const CODEX_PROMPT_SKILLS = ['ship', 'review', 'autoplan', 'office-hours', 'land-and-deploy', 'modernize'];
   test('codex_default_prompt: in a template becomes that skill\'s default_prompt', () => {
     for (const dir of CODEX_PROMPT_SKILLS) {
       const tmpl = fs.readFileSync(path.join(ROOT, dir, 'SKILL.md.tmpl'), 'utf-8');
@@ -2485,14 +2312,12 @@ describe('Codex generation (--host codex)', () => {
     expect(fs.existsSync(path.join(AGENTS_DIR, 'gstack-claude'))).toBe(false);
   });
 
-  test('Codex ship and review preserve outside review through Claude Code', () => {
-    for (const skill of ['ship', 'review']) {
-      const content = readExternalSkillUnion(EXTERNAL_OUT, '.agents', skill);
-      expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
-      expect(content).toContain('gstack-claude-code');
-      expect(content).toContain('codex_reviews');
-      expect(content).toContain(skill === 'review' ? 'edge-case-audit' : 'adversarial-review');
-    }
+  test('Codex review preserves outside review through Claude Code', () => {
+    const content = readExternalSkillUnion(EXTERNAL_OUT, '.agents', 'review');
+    expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
+    expect(content).toContain('gstack-claude-code');
+    expect(content).toContain('codex_reviews');
+    expect(content).toContain('edge-case-audit');
   });
 
   test('--host codex --dry-run freshness', () => {
@@ -2708,7 +2533,7 @@ describe('Codex generation (--host codex)', () => {
   // ─── Design outside voices: Codex host guard ─────────────────
 
   test('codex host retains design outside voices through Claude Code', () => {
-    const codexContent = readExternalSkillUnion(EXTERNAL_OUT, '.agents', 'design-review');
+    const codexContent = readExternalSkillUnion(EXTERNAL_OUT, '.agents', 'plan-design-review');
     expect(codexContent).toContain('Design Outside Voices');
     expect(codexContent).toContain('gstack-claude-code');
   });
@@ -2822,7 +2647,7 @@ describe('Factory generation (--host factory)', () => {
   });
 
   test('non-sensitive skills lack disable-model-invocation', () => {
-    const NON_SENSITIVE = ['gstack-qa', 'gstack-review', 'gstack-office-hours', 'gstack-browse'];
+    const NON_SENSITIVE = ['gstack-review', 'gstack-office-hours', 'gstack-browse'];
     for (const name of NON_SENSITIVE) {
       const content = fs.readFileSync(path.join(FACTORY_DIR, name, 'SKILL.md'), 'utf-8');
       const fmEnd = content.indexOf('\n---', 4);
@@ -3207,7 +3032,6 @@ describe('setup script validation', () => {
     expect(fnBody).toContain('_copy_runtime_skill_refs "$cursor_dir" "$cursor_gstack"');
     // bin scripts import ../lib — the two must travel together.
     expect(fnBody).toContain('$cursor_gstack/lib');
-    expect(fnBody).not.toContain('qa/templates');
     expect(fnBody).not.toContain('_link_or_copy "$gstack_dir" "$cursor_gstack"');
   });
 
@@ -3260,14 +3084,12 @@ describe('setup script validation', () => {
     expect(setupContent).toContain('create_opencode_runtime_root');
     expect(setupContent).toContain('.opencode/skills');
     expect(setupContent).toContain('review/specialists');
-    expect(setupContent).toContain('qa/templates');
-    expect(setupContent).toContain('qa/references');
     expect(setupContent).toContain('dx-hall-of-fame.md');
     expect(setupContent).toContain('$opencode_gstack/lib');
   });
 
   test('create_agents_sidecar links runtime assets', () => {
-    // Sidecar must link bin with its shared lib modules, plus browse, review, qa
+    // Sidecar must link bin with its shared lib modules, plus browse, review
     const fnStart = setupContent.indexOf('create_agents_sidecar()');
     const fnEnd = setupContent.indexOf('}', setupContent.indexOf('done', fnStart));
     const fnBody = setupContent.slice(fnStart, fnEnd);
@@ -3275,7 +3097,6 @@ describe('setup script validation', () => {
     expect(fnBody).toContain('lib');
     expect(fnBody).toContain('browse');
     expect(fnBody).toContain('review');
-    expect(fnBody).toContain('qa');
   });
 
   test('create_codex_runtime_root exposes only runtime assets', () => {
@@ -3486,7 +3307,7 @@ describe('telemetry', () => {
   });
 
   test('gstack-skill-start telemetry hooks appear in all skill files that use PREAMBLE', () => {
-    const skills = ['qa', 'ship', 'review', 'plan-ceo-review', 'plan-eng-review', 'retro'];
+    const skills = ['ship', 'review', 'plan-ceo-review', 'plan-eng-review', 'retro'];
     for (const skill of skills) {
       const skillPath = path.join(ROOT, skill, 'SKILL.md');
       if (fs.existsSync(skillPath)) {
@@ -3919,11 +3740,11 @@ describe('voice-triggers processing', () => {
     expect(processVoiceTriggers(content)).toBe(content);
   });
 
-  test('QA voice triggers fold into the full description', () => {
-    // The Claude catalog trim drops this line from qa/SKILL.md; full-mode and
+  test('voice triggers fold into the full description', () => {
+    // The Claude catalog trim drops this line from benchmark/SKILL.md; full-mode and
     // other-host renders still carry it.
-    const content = processVoiceTriggers(fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md.tmpl'), 'utf-8'));
-    expect(content).toContain('"run QA"');
+    const content = processVoiceTriggers(fs.readFileSync(path.join(ROOT, 'benchmark', 'SKILL.md.tmpl'), 'utf-8'));
+    expect(content).toContain('"speed test"');
     expect(content).toContain('Voice triggers (speech-to-text aliases):');
   });
 
@@ -3942,8 +3763,8 @@ describe('voice-triggers processing', () => {
     expect(routed).toBeGreaterThan(0);
   });
 
-  test('generated QA SKILL.md does NOT contain raw voice-triggers field', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
+  test('generated benchmark SKILL.md does NOT contain raw voice-triggers field', () => {
+    const content = fs.readFileSync(path.join(ROOT, 'benchmark', 'SKILL.md'), 'utf-8');
     const fmEnd = content.indexOf('\n---', 4);
     const frontmatter = content.slice(0, fmEnd);
     expect(frontmatter).not.toContain('voice-triggers:');

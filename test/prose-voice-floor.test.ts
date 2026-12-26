@@ -6,9 +6,8 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseFindings, rank } from '../lib/review-ledger';
-import { BLOCKING_FLOOR } from '../lib/review-scope';
-import { generateAdversarialStep, generateOutsideReviewerPrompts } from '../scripts/resolvers/outside-voice-steps';
+import { BLOCKING_FLOOR } from '../lib/review-bar';
+import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 
 const ROOT = path.join(import.meta.dir, '..');
@@ -23,7 +22,7 @@ const BLOCKS = `A finding blocks only if it ${BLOCKING_FLOOR}; end each finding 
 describe('prose voices carry the blocking floor (GSTA-167 part 1)', () => {
   // Value: protects=the outside voice rates against the floor the policy states, so a real blocker labeled Medium can still say
   //   Blocks: yes; fails_when=the prompt loses the floor sentence or the Blocks line on any host or skill; seam=generateAdversarialStep
-  for (const skill of ['ship', 'review'] as const) for (const host of ['claude', 'codex'] as const) {
+  for (const skill of ['review'] as const) for (const host of ['claude', 'codex'] as const) {
     test(`${skill} on ${host}: the outside prompt ends with the floor, Severity and Blocks, and no native reader runs beside it`, () => {
       const text = render(skill, host);
       expect(prompt(text, 'Review the changes on this branch against the base branch as a read-only defensive engineering check.')).toContain(BLOCKS);
@@ -33,40 +32,11 @@ describe('prose voices carry the blocking floor (GSTA-167 part 1)', () => {
     });
   }
 
-  test('the native prompt kept for a review that started earlier still carries the floor', () => {
-    const native = prompt(generateOutsideReviewerPrompts({ skillName: 'ship', tmplPath: '', host: 'claude', paths: HOST_PATHS.claude } as any), 'Review as a defensive-security and chaos engineer. Check whether');
-    expect(native).toContain(BLOCKS);
-  });
-
   // Value: protects=F10, every prose copy of the floor stays the same words (wrapped copies compared with whitespace
   //   collapsed); fails_when=a copy drifts from BLOCKING_FLOOR; seam=none
   test('every prose copy of the floor matches BLOCKING_FLOOR once whitespace is collapsed', () => {
-    const files = ['scripts/resolvers/fix-check.ts', 'ship/SKILL.md.tmpl', 'capy/skill/gstack/factory.md', 'capy/README.md', 'docs/review-policy.md'];
+    const files = ['capy/skill/gstack/factory.md', 'capy/README.md', 'docs/review-policy.md'];
     const drift = files.filter(f => !fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\s+/g, ' ').includes(BLOCKING_FLOOR));
     expect(drift).toEqual([]);
-  });
-});
-
-describe('normalizer v2 as collected: Blocks: yes is CRITICAL, Blocks: no never lowers a label', () => {
-  // Value: protects=the rule round 5's G1 was scored under, on the path production runs (gstack-review-dispatch collect);
-  //   fails_when=Blocks: yes collects below CRITICAL or Blocks: no lowers a label; seam=parseFindings
-  test.each([
-    ['FIXABLE: race in a.ts:3\nSeverity: Medium\nBlocks: no', 'Medium'],
-    ['INVESTIGATE: odd lock in b.ts:9\nSeverity: Low\nBlocks: yes', 'CRITICAL'],
-    ['INVESTIGATE: odd lock in b.ts:9\nBlocks: no', 'INVESTIGATE'],
-    ['FIXABLE: race in a.ts:3. Severity: Medium. Blocks: no', 'Medium'],
-    ['1. FIXABLE: race in a.ts:3 — Severity: Low, Blocks: no', 'Low'],
-    ['- FIXABLE: race in a.ts:3\n- Severity: Medium\n- Blocks: no', 'Medium'],
-  ] as const)('native %j -> %s', (output, want) => expect(parseFindings('adversarial-native', output).map(g => g.label)).toEqual([want]));
-  test.each([
-    ['1. Drops the last row (q.ts:7). Severity: Critical. Blocks: no', 'Critical'],
-    ['1. Cache evicts sessions (c.ts:4)\n   Severity: High', 'High'],
-    ['1. Retry storm (r.ts:2)\n   Severity: Medium\n   Blocks: yes', 'CRITICAL'],
-    ['1. Index drift (i.ts:5). Severity: Low. Blocks: Yes, it loses the row', 'CRITICAL'],
-    ['1. Naming (n.ts:1)\n   Severity: Low\n   Blocks: no', 'Low'],
-  ] as const)('%j -> %s', (output, want) => {
-    const got = parseFindings('outside-voice', output);
-    expect(got.map(g => g.label)).toEqual([want]);
-    expect(rank(got[0]!.label)).not.toBeNull();
   });
 });

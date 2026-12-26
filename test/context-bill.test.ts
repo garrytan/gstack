@@ -1839,11 +1839,11 @@ describe("ground truth against THIS repo (skill-census parity)", () => {
   });
 
   it("a real skill's frontmatter bytes match an independent computation", () => {
-    const qaDir = dirs.find((d) => path.relative(ROOT, d) === "qa")!;
-    expect(qaDir).toBeTruthy();
-    const bill = buildBill(qaDir);
+    const reviewDir = dirs.find((d) => path.relative(ROOT, d) === "review")!;
+    expect(reviewDir).toBeTruthy();
+    const bill = buildBill(reviewDir);
     expect(bill.skills).toHaveLength(1);
-    expect(bill.skills[0].frontmatterBytes).toBe(frontmatterBytes(path.join(qaDir, "SKILL.md")));
+    expect(bill.skills[0].frontmatterBytes).toBe(frontmatterBytes(path.join(reviewDir, "SKILL.md")));
     expect(bill.skills[0].frontmatterBytes).toBeGreaterThan(0);
   });
 

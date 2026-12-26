@@ -1,6 +1,6 @@
 /**
  * Deterministic per-skill context-bill Markdown generator,
- * Core-10 pack classification, multi-turn re-read math, and counted-only
+ * core pack classification, multi-turn re-read math, and counted-only
  * measured-delta ledger validation.
  */
 import { describe, expect, it } from "bun:test";
@@ -86,7 +86,7 @@ describe("docs/context-bill.md content & determinism", () => {
     expect(expectedDoc).not.toContain(ROOT);
   });
 
-  it("covers every authored top-level skill from skillCensus with exact Core-10 split and sum parity", () => {
+  it("covers every authored top-level skill from skillCensus with exact core split and sum parity", () => {
     const census = skillCensus(ROOT);
     expect(tableData.rows.map((r) => r.id).sort()).toEqual([...census.authoredSkills].sort());
     expect(tableData.coreSummary.count).toBe(DEFAULT_CORE_SKILLS.length);
@@ -115,7 +115,7 @@ describe("docs/context-bill.md content & determinism", () => {
     expect(reviewRow.fullRunBytes).toBeGreaterThan(reviewRow.invokedBytes);
     expect(reviewRow.fullRunExtraRefs).toBeGreaterThan(0);
     const captainSkill = buildBill(ROOT).skills.find((s) => s.name === "captain")!;
-    expect(captainSkill.fullRunExtraRefs.map((r) => r.path)).toContain("templates/spend-ceiling.md");
+    expect(captainSkill.fullRunExtraRefs).toEqual([]);
     const makePdfRow = tableData.rows.find((r) => r.id === "make-pdf")!;
     expect(makePdfRow.fullRunBytes).toBe(makePdfRow.invokedBytes);
     const browseRow = tableData.rows.find((r) => r.id === "browse")!;
@@ -130,8 +130,8 @@ describe("docs/context-bill.md content & determinism", () => {
     expect(readme).toContain("(context-bill.md)");
   });
 
-  it("README.md Core-10 passive frontmatter token counts stay synced with docs/context-bill.md", () => {
-    const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  it("states the core session-start token counts, and the committed copy agrees with its own table", () => {
+    const committed = fs.readFileSync(path.join(ROOT, "docs", "context-bill.md"), "utf8");
     const upgradeRow = tableData.rows.find((r) => r.id === "gstack-upgrade" && r.pack === "opt-in");
     expect(upgradeRow).toBeDefined();
 
@@ -142,21 +142,27 @@ describe("docs/context-bill.md content & determinism", () => {
     );
     const totalSkills = tableData.totalSummary.count;
 
-    const match = readme.match(
-      /Core-10 currently loads ~([\d,]+) tokens of passive frontmatter at session start \(~([\d,]+) tokens including `\/gstack-upgrade`, cutting passive overhead by (\d+)% compared with all (\d+) shipped top-level skills/,
-    );
-    expect(
-      match,
-      "README.md is missing the Light footprint passive frontmatter summary line synced with docs/context-bill.md",
-    ).not.toBeNull();
-
     const parseIntComma = (s: string) => Number.parseInt(s.replaceAll(",", ""), 10);
-    const fixHint = `Update README.md Light footprint line to: ~${corePassiveTok.toLocaleString("en-US")} tokens (~${installedPassiveTok.toLocaleString("en-US")} tokens including \`/gstack-upgrade\`, ${savedInstallPct}% compared with all ${totalSkills} shipped top-level skills)`;
+    const statedCounts = (doc: string) => {
+      const match = doc.match(
+        /core currently loads ~([\d,]+) tokens of passive frontmatter at session start \(~([\d,]+) tokens including `\/gstack-upgrade`, cutting passive overhead by (\d+)% compared with all (\d+) shipped top-level skills/,
+      );
+      expect(match, "docs/context-bill.md is missing the sentence with the core session-start token counts").not.toBeNull();
+      return match!.slice(1, 5).map(parseIntComma);
+    };
 
-    expect(parseIntComma(match![1]), fixHint).toBe(corePassiveTok);
-    expect(parseIntComma(match![2]), fixHint).toBe(installedPassiveTok);
-    expect(Number.parseInt(match![3], 10), fixHint).toBe(savedInstallPct);
-    expect(Number.parseInt(match![4], 10), fixHint).toBe(totalSkills);
+    expect(statedCounts(expectedDoc)).toEqual([corePassiveTok, installedPassiveTok, savedInstallPct, totalSkills]);
+
+    const passiveTokIn = (row: RegExp) => {
+      const match = committed.match(row);
+      expect(match, `docs/context-bill.md has no row matching ${row}`).not.toBeNull();
+      return parseIntComma(match![1]);
+    };
+    const committedCore = passiveTokIn(/^\| \*\*Core \(`core`\)\*\* \| \d+ \| [^|]*\(~([\d,]+) tok\)/m);
+    const committedUpgrade = passiveTokIn(/^\| `\/gstack-upgrade`[^|]* \| opt-in \| [^|]*\(~([\d,]+) tok\)/m);
+    const [core, installed] = statedCounts(committed);
+    expect(core).toBe(committedCore);
+    expect(installed).toBe(committedCore + committedUpgrade);
   });
 });
 
@@ -285,12 +291,12 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
     });
   });
 
-  it("loads packs/skill-packs.json in object, nested, or array shapes and falls back to Core-10 when absent", () => {
+  it("loads packs/skill-packs.json in object, nested, or array shapes and falls back to core when absent", () => {
     withTempDir("context-bill-packs-", (tmp) => {
       const fallback = loadSkillPackCatalog(tmp);
-      expect(fallback.source).toBe("built-in Core-10 fallback");
+      expect(fallback.source).toBe("built-in core fallback");
       expect(fallback.coreSkills.has("ship")).toBe(true);
-      expect(fallback.coreSkills.size).toBe(10);
+      expect(fallback.coreSkills.size).toBe(9);
 
       const packsDir = path.join(tmp, "packs");
       fs.mkdirSync(packsDir, { recursive: true });
@@ -447,16 +453,16 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
     expect(normalizeSkillKey("gstack-upgrade")).toBe("gstack-upgrade");
     withTempDir("context-bill-prefixed-", (tmp) => {
       writeSkill(tmp, "gstack-review", "Review body.\n");
-      writeSkill(tmp, "gstack-qa", "QA body.\n");
+      writeSkill(tmp, "gstack-autoplan", "Plan body.\n");
       writeSkill(tmp, "gstack-upgrade", "Upgrade body.\n");
       writeSkill(tmp, "_gstack-command", "Router body.\n", { fmName: "gstack" });
       const { ledger } = loadMeasuredLedger(ROOT);
       const data = buildContextBillTableData(buildBill(tmp), { measured: ledger });
       expect(data.rootRouter?.displayName).toBe("/gstack");
-      expect(data.rows.map((r) => r.id).sort()).toEqual(["gstack-qa", "gstack-review", "gstack-upgrade"]);
+      expect(data.rows.map((r) => r.id).sort()).toEqual(["gstack-autoplan", "gstack-review", "gstack-upgrade"]);
       expect(data.rows.find((r) => r.id === "gstack-review")?.pack).toBe("core");
       expect(data.rows.find((r) => r.id === "gstack-review")?.measured?.status).toBe("counted");
-      expect(data.rows.find((r) => r.id === "gstack-qa")?.pack).toBe("core");
+      expect(data.rows.find((r) => r.id === "gstack-autoplan")?.pack).toBe("core");
       expect(data.rows.find((r) => r.id === "gstack-upgrade")?.pack).toBe("opt-in");
       expect(data.coreSummary.count).toBe(2);
       expect(data.optInSummary.count).toBe(1);

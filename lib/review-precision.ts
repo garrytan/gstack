@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { baseContainsHead, defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
 import { sha256Hex, writeReceipt } from './egress-receipt';
-import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
 import {
   breaksTest,
   HUNK_CONTEXT_LINES,
@@ -14,7 +13,6 @@ import {
   parseHunks,
   type HunkMap,
 } from './review-hunks';
-export type { DismissalRecord, StaleInvalidation, SuppressedFinding } from './review-dismissal-memory';
 export const REVIEW_SKILL_TOKEN_BUDGET = 2_500;
 export const REVIEW_SKILL_BYTE_BUDGET = 10_000;
 export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 10_000;
@@ -68,8 +66,9 @@ export interface CandidateFinding {
   evidence_paths?: string[]; helper_target?: HelperTarget; fingerprint?: string; fix?: string;
 }
 
-export type CandidateFindingInput = Omit<CandidateFinding, 'path' | 'summary' | 'severity'> & {
+export type CandidateFindingInput = Omit<CandidateFinding, 'path' | 'summary' | 'severity' | 'caller_guard_checked'> & {
   path?: string;
+  caller_guard_checked?: boolean | string;
   summary?: string;
   severity: CandidateSeverityInput;
 };
@@ -105,7 +104,7 @@ export interface MergedDuplicate { absorbed: CandidateFinding; intoRootCauseKey:
 export interface PrecisionFilterOptions {
   readFile?: (relativePath: string) => string | null; preImageReadFile?: (relativePath: string) => string | null;
   repoRoot?: string; sandboxReadOnly?: boolean; lineWindow?: number; dedupLineProximity?: number;
-  dismissals?: DismissalRecord[]; dismissalPath?: string; diffBase?: string; diffText?: string;
+  diffBase?: string; diffText?: string;
   diffHunks?: HunkMap | null; diffContextLines?: number;
   now?: Date | string | number; pythonBin?: string;
 }
@@ -113,7 +112,6 @@ export interface PrecisionFilterOptions {
 export interface PrecisionFilterResult {
   acceptedBlockers: CanonicalFinding[]; needsEvidence: CanonicalFinding[];
   nonBlocking: CanonicalFinding[]; dropped: DroppedFinding[]; mergedDuplicates: MergedDuplicate[];
-  suppressed?: SuppressedFinding[]; stale_invalidations?: StaleInvalidation[];
 }
 
 export const SINGLE_PASS_LINE_LIMIT = 100;
@@ -285,6 +283,16 @@ function resolveBoolWithAliases(
   return undefined;
 }
 
+const GUARD_NOT_CHECKED_RE = /^(?:(?:false|no)(?:[.!,:;]|$)|(?:not|un)[\s-]*(?:yet\s+)?(?:checked|verified)\b)/i;
+
+/** Models often name the callers and guards they read instead of writing true; that text is the check and its evidence. */
+function readGuardText(raw: string): { checked: boolean; evidence?: string } {
+  const text = raw.trim();
+  if (/^(?:true|yes)[.!]?$/i.test(text)) return { checked: true };
+  if (!text || GUARD_NOT_CHECKED_RE.test(text) || PLACEHOLDER_TEXT_RE.test(text)) return { checked: false };
+  return { checked: true, evidence: text };
+}
+
 function normalizeSeverity(raw: unknown): ReviewSeverity | null {
   if (typeof raw !== 'string') return null;
   switch (raw.trim().toUpperCase()) {
@@ -310,7 +318,8 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
   const resolvedQuote = typeof rawQuote === 'string' && SCHEMA_PLACEHOLDER_RE.test(rawQuote.trim()) ? undefined : rawQuote;
   const trigger = optStr(r.trigger);
   const resolvedExecutionTrace = resolveStrWithAliases(r, 'executionTrace', ['execution_trace', 'trace'], ['evidence']);
-  const resolvedCallerGuardChecked = resolveBoolWithAliases(
+  const guardText = typeof r.caller_guard_checked === 'string' ? readGuardText(r.caller_guard_checked) : undefined;
+  const resolvedCallerGuardChecked = guardText?.checked ?? resolveBoolWithAliases(
     r,
     'caller_guard_checked',
     ['callerGuardChecked'],
@@ -375,7 +384,7 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
     executionTrace: resolvedExecutionTrace,
     callerGuardChecked: resolvedCallerGuardChecked,
     caller_guard_checked: resolvedCallerGuardChecked,
-    callerGuardEvidence: firstStr(cge, cgeS),
+    callerGuardEvidence: firstStr(cge, cgeS, guardText?.evidence),
     secondaryPaths: secRaw as SecondaryPathAnchor[] | undefined,
     sandboxReadOnly: sro ?? sroS,
     rootCauseKey: firstStr(rck, rckS),
@@ -796,15 +805,6 @@ function mechanismTokens(text: string): Set<string> {
   return new Set(words);
 }
 
-function mechanismSimilarity(a: string, b: string): { overlap: number; jaccard: number } {
-  const tokA = mechanismTokens(a);
-  const tokB = mechanismTokens(b);
-  let overlap = 0;
-  for (const t of tokA) if (tokB.has(t)) overlap++;
-  const union = tokA.size + tokB.size - overlap;
-  return { overlap, jaccard: union > 0 ? overlap / union : 0 };
-}
-
 export function rootCauseSignature(finding: CandidateFinding, anchor: PathLineAnchor): string {
   if (finding.rootCauseKey?.trim()) return finding.rootCauseKey.trim().toLowerCase();
   const cat = (finding.category ?? 'general').toLowerCase().trim();
@@ -904,7 +904,6 @@ export function verifyAndDeduplicateFindings(
   const mergedDuplicates: MergedDuplicate[] = [];
   const canonicals: CanonicalFinding[] = [];
   const rankMeta = new Map<CanonicalFinding, { alwaysBlocking: boolean; inDiffHunk: boolean }>();
-  const rawByCanonical = new Map<CanonicalFinding, CandidateFindingInput>();
   const fileOnlyInDiffCause = new Map<CanonicalFinding, string>();
   const recordFileOnlyInDiffCause = (target: CanonicalFinding, f: CandidateFinding, primaryPath: string): void => {
     if (
@@ -1032,7 +1031,6 @@ export function verifyAndDeduplicateFindings(
       explicitRootCauseKey: finding.rootCauseKey?.trim().toLowerCase(),
     };
     rankMeta.set(canonical, { alwaysBlocking: candAlwaysBlocking, inDiffHunk: candInDiffHunk });
-    rawByCanonical.set(canonical, rawFinding);
     recordFileOnlyInDiffCause(canonical, finding, primary.path);
     canonicals.push(canonical);
   }
@@ -1054,72 +1052,6 @@ export function verifyAndDeduplicateFindings(
   const acceptedBlockers = canonicals.filter((f) => f.blocking).sort(byBlockerOrder);
   const needsEvidence = canonicals.filter((f) => !f.blocking && f.severity === 'CRITICAL').sort(byOrder);
   const nonBlocking = canonicals.filter((f) => !f.blocking && f.severity !== 'CRITICAL').sort(byOrder);
-  if (opts.dismissals !== undefined || opts.dismissalPath !== undefined) {
-    const memoryResult = applyDismissalMemory({ acceptedBlockers, needsEvidence, nonBlocking }, opts);
-    // Preserve findings whose file-only cause (e.g. deleted or modified config file) changed in the diff
-    if (memoryResult.suppressed.length > 0 && fileOnlyInDiffCause.size > 0) {
-      const stillSuppressed: SuppressedFinding[] = [];
-      let restored = false;
-      for (const s of memoryResult.suppressed) {
-        const causePath = fileOnlyInDiffCause.get(s.finding);
-        if (causePath) {
-          memoryResult.stale_invalidations.push({
-            finding_path: s.finding.path,
-            finding_line: s.finding.line,
-            dismissal_id: s.dismissal_id,
-            reason: 'caller_modified',
-            detail: `validated file-only cause at ${causePath} changed in diff`,
-          });
-          if (s.finding.blocking) {
-            memoryResult.acceptedBlockers.push(s.finding);
-            restored = true;
-          } else if (s.finding.severity === 'CRITICAL') {
-            memoryResult.needsEvidence.push(s.finding);
-          } else {
-            memoryResult.nonBlocking.push(s.finding);
-          }
-        } else {
-          stillSuppressed.push(s);
-        }
-      }
-      memoryResult.suppressed = stillSuppressed;
-      if (restored) memoryResult.acceptedBlockers.sort(byBlockerOrder);
-    }
-    const callerModifiedKeys = new Set(
-      memoryResult.stale_invalidations
-        .filter((inv) => inv.reason === 'caller_modified')
-        .map((inv) => `${normalizePath(inv.finding_path)}:${inv.finding_line}`),
-    );
-    if (callerModifiedKeys.size > 0) {
-      const remainingNonBlocking: CanonicalFinding[] = [];
-      let promoted = false;
-      for (const f of memoryResult.nonBlocking) {
-        const onlyOutsideDiff =
-          f.downgradeReasons?.length === 1 && f.downgradeReasons[0] === 'outside_diff_preexisting';
-        if (onlyOutsideDiff && callerModifiedKeys.has(`${normalizePath(f.path)}:${f.line}`)) {
-          const raw = rawByCanonical.get(f);
-          const recheck = raw
-            ? evaluateBlockerGate(raw, { ...opts, diffBase: undefined, diffText: undefined, diffHunks: null })
-            : null;
-          if (recheck && recheck.action === 'keep_blocking') {
-            f.blocking = true;
-            f.severity = 'CRITICAL';
-            f.downgradeReasons = undefined;
-            f.calibratedReadOnly = recheck.calibratedReadOnly;
-            memoryResult.acceptedBlockers.push(f);
-            promoted = true;
-            continue;
-          }
-        }
-        remainingNonBlocking.push(f);
-      }
-      if (promoted) {
-        memoryResult.acceptedBlockers.sort(byBlockerOrder);
-        memoryResult.nonBlocking = remainingNonBlocking;
-      }
-    }
-    return { ...memoryResult, dropped, mergedDuplicates };
-  }
   return { acceptedBlockers, needsEvidence, nonBlocking, dropped, mergedDuplicates };
 }
 

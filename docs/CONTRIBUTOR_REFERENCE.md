@@ -1,9 +1,8 @@
 # Contributor reference
 
-Contributor-only detail moved verbatim from CLAUDE.md, which Claude Code
-loads into every session and caps at 40,000 characters (#2096,
-`test/claude-md-size.test.ts`). CLAUDE.md keeps a one-line pointer to each
-section here.
+Detail for people who change gstack. `AGENTS.md` holds only what every session
+needs (`test/claude-md-size.test.ts` keeps it and `CLAUDE.md` short), so look here
+when you touch one of these parts.
 
 ## Skill size budgets
 
@@ -69,12 +68,12 @@ model: forensic observability of ATTEMPTED egress, not an exfiltration control.
 ## Skill linking and ownership
 
 **Prefix setting:** Setup creates real directories (not symlinks) at the top level
-with a SKILL.md symlink inside (e.g., `qa/SKILL.md -> gstack/qa/SKILL.md`), plus
+with a SKILL.md symlink inside (e.g., `review/SKILL.md -> gstack/review/SKILL.md`), plus
 links to each skill's runtime assets (sections/, templates, checklists — everything
 except SKILL.md, tests, build output, and `.tmpl` sources). Alias skills
 (`_gstack-command`, `connect-chrome`) install as rewritten copies, never symlinks.
 This ensures Claude discovers them as top-level skills, not nested under `gstack/`.
-Names are either short (`qa`) or namespaced (`gstack-qa`), controlled by
+Names are either short (`review`) or namespaced (`gstack-review`), controlled by
 `skill_prefix` in `~/.gstack/config.yaml`. Pass `--no-prefix` or `--prefix` to
 skip the interactive prompt.
 

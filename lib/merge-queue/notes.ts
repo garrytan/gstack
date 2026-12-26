@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { NOTES_REF, NOTES_REMOTE_REF, type ReadyReceipt } from '../../crew/lib/ship-queue-train-record';
-import { extractReceipt } from '../ship-receipt';
 import { Failure, git, gitInputBytes, gitRaw, GitHub, sha, type Pull } from './provider';
 import type { Evidence } from './retro';
 
@@ -54,21 +53,7 @@ function isValidReadyNote(rec: unknown, repoKeys: readonly string[], targetOid?:
   return true;
 }
 
-function candidateHeadsFor(p: Pull): string[] {
-  const heads: string[] = [];
-  if (sha(p.headRefOid)) heads.push(p.headRefOid);
-  if (p.body) {
-    try {
-      const parsed = extractReceipt(p.body);
-      if (parsed.found && parsed.receipt) {
-        if (sha(parsed.receipt.head) && !heads.includes(parsed.receipt.head)) heads.push(parsed.receipt.head);
-        const carryFrom = parsed.receipt.carry?.from;
-        if (sha(carryFrom) && !heads.includes(carryFrom)) heads.push(carryFrom);
-      }
-    } catch {}
-  }
-  return heads;
-}
+const candidateHeadsFor = (p: Pull): string[] => (sha(p.headRefOid) ? [p.headRefOid] : []);
 
 function listLocalReadyNotes(matchedRef: string, repoKeys: readonly string[], pullNums: ReadonlySet<string>): ReadyReceipt[] {
   const refCheck = gitRaw('rev-parse', '--verify', '--quiet', matchedRef);

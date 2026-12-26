@@ -1841,7 +1841,7 @@ describe('capy skill: vendored text and support file', () => {
     expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-[56]|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol|GPT-6\.3 Astra/i);
     expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GEVA|GST)-\d+/);
     expect(text).not.toMatch(/\bR\d{1,3}\b/);
-    for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report', 'upgrade skipped:', 'pass: {']) {
+    for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report', 'upgrade skipped:', 'review/second-look.md']) {
       expect(text, token).toContain(token);
     }
     const step1 = text.match(/^1\. .+$/m)?.[0] ?? '';
@@ -1869,7 +1869,6 @@ describe('capy skill: vendored text and support file', () => {
       expect(flat, label).toMatch(/never take(?:\/| or )merge/i);
       expect(flat, label).toMatch(/weigh (?:severity and user )?impact before opening work/i);
     }
-    expect(skill).toContain('a full repeat pass, `diffBase: "<RANGE_BASE>"`.');
     expect(skill).not.toMatch(/round 2 only; at 2\/2 dispatch stops with `REVIEW_STOPPED`|\/gstack-ship plans no fix-check|Fix-check and round grants are deprecated/i);
   });
 
@@ -1927,13 +1926,13 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
       { id: 'ready-report-headers', re: /Failed or skipped:.*Unverified:.*Also changed:/s },
       { id: 'ready-word-cap', re: /<250`?\s*words/i },
       { id: 'flake-single-rerun-no-loosen', re: /Single rerun only[\s\S]*never loosen a test/i },
-      { id: 'flake-ledger-daily-pass', re: /flake ledger[\s\S]*daily fix ownership[\s\S]*The daily flaky pass/i },
+      { id: 'flake-worst-repeat-first', re: /fix the worst repeat first[\s\S]*The daily flaky pass/i },
       { id: 'measurement-live-check', re: /Smoke\/hand-check live inputs, counts, and denominators[\s\S]*actual outputs, not just green exit codes[\s\S]*Separate measured actuals from projections/i },
       { id: 'eval-sanity-controls', re: /Preregister bars, cap, and stop rule[\s\S]*cheap deterministic proof first[\s\S]*no-skill, placebo, and clean-decoy controls/i },
       { id: 'write-up-before-shelving', re: /Write up before shelving[\s\S]*docs\/shelved-attempt\.md/i },
       { id: 'deterministic-checks', re: /deterministic code checks[\s\S]*ETHOS\.md: 10\. Clear Thinking, Fewer Moving Parts/i },
       { id: 'blocking-floor', re: /would fail a test, break production, or lose data or secrets/i },
-      { id: 'urgency-never-waives-gates', re: /urgency never waives gates[\s\S]*never merge unapproved/i },
+      { id: 'urgency-never-waives-gates', re: /urgency never waives gates[\s\S]*once the owner allows it/i },
       { id: 'ship-policy-link', re: /preserving explicit owner-set caps[\s\S]*docs\/ship-policy\.md/i },
       { id: 'model-policy-link', re: /gstack-models resolve --role agent[\s\S]*docs\/model-policy\.md/i },
       { id: 'first-use-link', re: /gstack-first-use visual-gate[\s\S]*docs\/first-use-check\.md/i },

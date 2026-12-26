@@ -56,7 +56,6 @@ puts unit-PR notes (its CHANGELOG preamble or a fragment directory it names), el
 (`CHANGELOG.md` by default) is absent at HEAD, print one line,
 `CHANGELOG: skipped (none at <path>)`, write nothing and never create the file;
 Step 19's PR body carries the release notes instead. A repository with neither a
-version source nor a CHANGELOG ships with both lines printed and a receipt whose
-`version` is `"none"` (docs/ship-policy.md#ship-receipt).
+version source nor a CHANGELOG ships with both lines printed and no version.
 
 ---

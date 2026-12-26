@@ -1,20 +1,3 @@
-/**
- * Regression: /ship Step 4 test-framework detection was blind to Django.
- *
- * A real Django project (manage.py + <app>/tests.py, green `python manage.py
- * test`, no pytest.ini and no tests/ directory) read as "no test framework",
- * so /ship bootstrapped pytest on top of a working suite. Same blindness hit
- * any config-less-but-tested project (Go *_test.go, in-source Rust #[test],
- * package.json with only a test script).
- *
- * These run the resolver's OWN emitted detection block against fixtures, so
- * the shell is checked, not just the prose — and the test is independent of
- * generated-SKILL.md regen state.
- *
- * Ported from time-attack/gstack commit e3259078 (GStack 2), adapted from the
- * fork's generated-markdown target to our resolver source of truth.
- */
-import { detectStack, detectTestFw } from '../lib/review-pass';
 import { describe, test, expect } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'fs';
@@ -22,7 +5,6 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { generateTestBootstrap, generateTestCoverageAuditShip } from '../scripts/resolvers/testing';
-import { generateReviewArmy } from '../scripts/resolvers/review-army';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 
 const section = generateTestBootstrap({} as never);
@@ -143,35 +125,5 @@ describe('/ship Step 4 detection is multi-ecosystem', () => {
     // The ask-and-persist contract, not a hardcoded project command.
     expect(section).toContain('AskUserQuestion');
     expect(section).toContain('persist the answer to CLAUDE.md');
-  });
-});
-
-// Value: protects=the reviewers' briefs name Dart and tell flutter_test from dart test; fails_when=pubspec.yaml is dropped or the
-//   Flutter match takes any `sdk:` (environment.sdk), a comment, or misses a quoted value; why_new=no other test names a Dart stack;
-//   seam=none; no_claim=what a reviewer does with these values
-describe('the review brief names Dart and Flutter', () => {
-  function stack(files: Record<string, string>): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-stack-'));
-    try {
-      for (const [rel, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, rel), body);
-      return `STACK: ${detectStack(dir) || 'unknown'}\nTEST_FW: ${detectTestFw(dir) || 'unknown'}\n`;
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  }
-
-  test('Flutter app, pure Dart package, and a Dart SDK constraint that is not Flutter', () => {
-    // Quoted `sdk: "flutter"` is the same YAML value.
-    const flutter = stack({ 'pubspec.yaml': 'name: app\ndependencies:\n  flutter:\n    sdk: "flutter"\n' });
-    expect(flutter).toContain('STACK: dart');
-    expect(flutter).toContain('TEST_FW: flutter-test');
-
-    const dart = stack({ 'pubspec.yaml': 'name: x\nenvironment:\n  sdk: ">=3.0.0 <4.0.0"\n#    sdk: flutter\n' });
-    expect(dart).toContain('STACK: dart');
-    expect(dart).toContain('TEST_FW: dart-test');
-
-    const none = stack({ 'README.md': 'x\n' });
-    expect(none).toContain('STACK: unknown');
-    expect(none).toContain('TEST_FW: unknown');
   });
 });

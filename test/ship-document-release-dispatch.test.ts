@@ -32,7 +32,7 @@ describe('pre-publication documentation lifecycle', () => {
   test('final verification orders build, bounded documentation refresh, freeze and evidence', () => {
     const body = read('ship/SKILL.md.tmpl') + '\n' + read('ship/sections/preflight.md.tmpl') + '\n' + read('ship/sections/release-prep.md.tmpl') + '\n' + read('ship/sections/verify-and-push.md.tmpl');
     const gate = body.slice(body.indexOf('## Step 16:'), body.indexOf('## Step 17:'));
-    const steps = ['### 1. Finish writers and prepare outputs', '### 2. Choose the change route',
+    const steps = ['### 1. Finish writers and prepare outputs', '### 2. Recheck what changed since Step 5',
       '### 3. Resolve documentation freshness', '### 4. Verify the frozen candidate', '### 5. Report, then push'];
     const positions = steps.map(step => gate.indexOf(step));
     expect(positions.every(position => position >= 0)).toBe(true);

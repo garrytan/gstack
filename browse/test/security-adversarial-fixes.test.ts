@@ -928,19 +928,3 @@ describe('tabs, network, cookies, storage, and inspect in PAGE_CONTENT_COMMANDS'
     expect(noInteractiveRes.result).not.toContain('\u200B');
   });
 });
-
-// The transcript classifier (Haiku) and its tool_output parameter were
-// removed along with sidebar-agent.ts's tool-result scan pipeline. The
-// combineVerdict tests above retain the transcript_classifier vote-handling
-// coverage — the combiner still accepts those signals even though no live
-// layer produces them.
-
-describe('GSTACK_SECURITY_OFF kill switch', () => {
-  test('loadTestsavant honors env var early', () => {
-    const src = fs.readFileSync(
-      path.join(REPO_ROOT, 'browse', 'src', 'security-classifier.ts'),
-      'utf-8',
-    );
-    expect(src).toContain("process.env.GSTACK_SECURITY_OFF === '1'");
-  });
-});

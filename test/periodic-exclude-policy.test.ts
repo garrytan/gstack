@@ -47,7 +47,6 @@ describe('periodic exclude policy', () => {
 
   test('case exclusions name a registered case of a case-sharded file and carry reason + tracking', () => {
     const entries = Object.entries(CASE_CI_EXCLUDE);
-    expect(entries.length).toBeGreaterThan(0);
     for (const [key, meta] of entries) {
       const file = shardFile(key), id = shardCaseId(key);
       expect(CASE_SHARDED_FILES, `${key}: not a case-sharded file`).toContain(file);

@@ -44,7 +44,6 @@ describe('generator artifact and dry-run contract', () => {
     expect(fs.readFileSync(path.join(render, 'ship/SKILL.md'), 'utf-8')).toContain('~/.claude/skills/gstack/ship/sections/');
     expect(generated.artifacts.flatMap(a => validateGeneratedArtifact(render, a))).toEqual([]);
     expect(generated.artifacts.filter(a => a.kind === 'asset').sort((a, b) => a.relativePath.localeCompare(b.relativePath))).toEqual([
-      { relativePath: 'lib/dom-dump.js', kind: 'asset' as const, host: 'claude' as const },
       { relativePath: 'autoplan/DRIVER.md', kind: 'asset' as const, host: 'claude' as const },
       { relativePath: 'ship/DRIVER.md', kind: 'asset' as const, host: 'claude' as const },
       { relativePath: 'references/preamble-full.md', kind: 'asset' as const, host: 'claude' as const },
@@ -53,15 +52,6 @@ describe('generator artifact and dry-run contract', () => {
         kind: 'asset' as const, host,
       })),
       { relativePath: 'packs/opt-in-manifest.json', kind: 'asset' as const, host: 'claude' as const },
-      ...ALL_HOST_NAMES.filter(host => includesSkill(getHostConfig(host), 'qa')).map(host => ({
-        relativePath: host === 'claude' ? 'qa/templates/functional-report-template.md'
-          : `${getHostConfig(host).hostSubdir}/skills/gstack-qa/templates/functional-report-template.md`,
-        kind: 'asset' as const, host,
-      })),
-      ...ALL_HOST_NAMES.filter(host => host !== 'claude' && includesSkill(getHostConfig(host), 'qa')).map(host => ({
-        relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack-qa/references/worst-case-values.md`,
-        kind: 'asset' as const, host,
-      })),
       ...ALL_HOST_NAMES.filter(host => host !== 'claude' && includesSkill(getHostConfig(host), 'design-shotgun')).map(host => ({
         relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack-design-shotgun/assets/variant-switcher.js`,
         kind: 'asset' as const, host,
@@ -123,11 +113,10 @@ describe('generator artifact and dry-run contract', () => {
   });
 
   for (const relativePath of [
-    'ship/SKILL.md', 'ship/sections/adversarial.md',
+    'ship/SKILL.md', 'ship/sections/tests.md',
     '.agents/skills/gstack-ship/agents/openai.yaml',
     'openclaw/gstack-lite-CLAUDE.md', 'openclaw/gstack-full-CLAUDE.md', 'openclaw/gstack-plan-CLAUDE.md',
     'gstack/llms.txt', 'agents-digest/gstack-AGENTS.md',
-    'lib/dom-dump.js',
   ]) {
     test(`changed ${relativePath} is stale and never repaired by dry-run`, async () => {
       const file = path.join(render, relativePath);
@@ -206,7 +195,7 @@ describe('generator artifact and dry-run contract', () => {
     expect(fs.readFileSync(path.join(outputRoot, '.agents'), 'utf-8')).toBe('blocks only the Codex output tree');
   });
 
-  for (const relativePath of ['gstack/llms.txt', 'agents-digest/gstack-AGENTS.md', 'lib/dom-dump.js']) {
+  for (const relativePath of ['gstack/llms.txt', 'agents-digest/gstack-AGENTS.md']) {
     for (const dryRun of [true, false]) {
       test(`shared artifact failure is awaited: ${relativePath}, dryRun=${dryRun}`, async () => {
         const outputRoot = fs.mkdtempSync(path.join(base, 'shared-error-'));

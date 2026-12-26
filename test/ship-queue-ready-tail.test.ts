@@ -10,29 +10,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { trialMergeLines } from '../lib/ship-queue';
-import type { ShipReceipt } from '../lib/headless-artifacts';
-import { readyTailLines } from '../lib/ship-receipt';
 
 const dirs: string[] = [];
 afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ready-tail-')); dirs.push(d); return d; };
-const GATE = { review_depth: { class: 'gate', risk: [] } } as unknown as ShipReceipt;
-const MONEY = { review_depth: { class: 'code', risk: ['money'] } } as unknown as ShipReceipt;
-const CODE = { review_depth: { class: 'code', risk: [] } } as unknown as ShipReceipt;
-const attention = (r: ShipReceipt | undefined) => { const l = readyTailLines(r, { trialMerges: ['TRIAL_MERGES: none share a file (0 open PRs checked)'] }); return l.slice(l.indexOf('Attention:') + 1); };
-
-describe('the Attention section opens with the risk class and no template line (#4529, GST-3562 part 4)', () => {
-  // Value: protects=READY never prints the flags placeholder or a trail-read requirement: the Attention section is one line naming
-  //   the receipt's risk class, and the lane lists what needs a decision under it; fails_when=the placeholder line or the MISSING
-  //   trail read comes back; why_new=lanes pasted the placeholder on #4529, #4575 and #4578; seam=readyTailLines as ready calls it
-  test('one risk-class line, never a placeholder or a trail-read requirement', () => {
-    expect(attention(GATE)).toEqual(['risk class: gate']);
-    expect(attention(MONEY)).toEqual(['risk class: money']);
-    expect(attention(CODE)).toEqual(['not a risk class']);
-    expect(attention({} as ShipReceipt)).toEqual(['risk class unknown: the receipt records no review_depth']);
-    for (const r of [GATE, CODE]) expect(readyTailLines(r).join('\n')).not.toMatch(/<flags against|trail read|trail-read/);
-  });
-});
 
 describe('TRIAL_MERGES labels an outside fork PR instead of merging it (#4499)', () => {
   // Value: protects=an outside PR from a fork that shares a file is named as outside and never fetched or merged, while a sibling lane

@@ -18,9 +18,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { gstackLabMain, PUSH_LOCK_URL, renderLaunchEnv, renderRollbackEnv } from '../lib/gstack-lab';
-import { LAB_ACTIVE_ENV, LAB_HEAD_ENV, stampToolProvenance } from '../lib/lab-provenance';
-import { placeRunEntry, stopMarker } from '../lib/pr-review-history';
-import { extractReceipt, orderReceipt, placeReceipt, receiptRuns } from '../lib/ship-receipt';
+import { LAB_ACTIVE_ENV, LAB_HEAD_ENV } from '../lib/lab-provenance';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 import { gitArgvIn } from './helpers/scratch-repo';
 
@@ -541,77 +539,6 @@ describe('PR 1 narrow lab-only fixes', () => {
       expect(combined).toContain('GSTACK_RESULT: skill=ship-queue status=refused run=none');
       expect(combined).not.toContain('[object Object]');
     }
-  });
-
-  test('Fix #2: priorRunValidationErrors isolates lab vs stable runs (no lab poisoning and no cross-channel closure)', () => {
-    const headA = '1'.repeat(40);
-    const headB = '2'.repeat(40);
-    const treeA = '3'.repeat(40);
-    const labSha = '4'.repeat(40);
-    const labEnv: NodeJS.ProcessEnv = { [LAB_ACTIVE_ENV]: 'exp-r', [LAB_HEAD_ENV]: labSha };
-
-    const stableReceipt = orderReceipt({
-      schema_version: 1, head: headB, head_tree: treeA, base: 'main', version: '1.0.0', run: 'run-stable-2',
-      gate: { status: 'pass' }, ci: { status: 'pass' },
-      review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 },
-    } as any);
-
-    // 2a. Lab row with unrecorded > 0 must NOT fail a stable receipt
-    const bodyWithLabUnrec = placeRunEntry(
-      placeReceipt('PR body\n', stableReceipt),
-      { head: headA, run: 'run-lab-1', review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1, unrecorded: 2 }, ...stampToolProvenance(labEnv) } as any,
-    );
-    expect(extractReceipt(bodyWithLabUnrec).errors).toEqual([]);
-
-    // 2b. Lab voided row sharing the same run id must NOT close an unclosed stable unrecorded row (on stable OR lab receipt)
-    let bodyCrossClose = placeReceipt('PR body\n', stableReceipt);
-    bodyCrossClose = placeRunEntry(bodyCrossClose, { head: headA, run: 'shared-run', review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1, unrecorded: 1 } } as any);
-    bodyCrossClose = placeRunEntry(bodyCrossClose, { head: headA, run: 'shared-run', status: 'voided', ...stampToolProvenance(labEnv) } as any);
-    const stableEx = extractReceipt(bodyCrossClose);
-    expect(stableEx.errors.some(e => e.message.includes('REVIEW_UNRECORDED_BLOCKERS'))).toBe(true);
-
-    const labReceipt = orderReceipt({
-      schema_version: 1, head: headB, head_tree: treeA, base: 'main', version: '1.0.0', run: 'run-lab-2',
-      gate: { status: 'pass' }, ci: { status: 'pass' },
-      review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 },
-      ...stampToolProvenance(labEnv),
-    } as any);
-    let labBodyCrossClose = placeReceipt('PR body\n', labReceipt);
-    labBodyCrossClose = placeRunEntry(labBodyCrossClose, { head: headA, run: 'shared-run', review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1, unrecorded: 1 } } as any);
-    labBodyCrossClose = placeRunEntry(labBodyCrossClose, { head: headA, run: 'shared-run', status: 'voided', ...stampToolProvenance(labEnv) } as any);
-    const labEx = extractReceipt(labBodyCrossClose);
-    expect(labEx.errors.some(e => e.message.includes('REVIEW_UNRECORDED_BLOCKERS'))).toBe(true);
-  });
-
-  test('Fix #3: sameRunRetry and placeReceipt preserve cross-channel receipts and runs sharing head + run id', () => {
-    const head = '5'.repeat(40);
-    const tree = '6'.repeat(40);
-    const labSha = '7'.repeat(40);
-    const labEnv: NodeJS.ProcessEnv = { [LAB_ACTIVE_ENV]: 'exp-place', [LAB_HEAD_ENV]: labSha };
-
-    const stableReceipt = orderReceipt({
-      schema_version: 1, head, head_tree: tree, base: 'main', version: '1.0.0', run: 'run-shared',
-      gate: { status: 'pass' }, ci: { status: 'pass' },
-      review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 },
-    } as any);
-    const labReceipt = orderReceipt({
-      schema_version: 1, head, head_tree: tree, base: 'main', version: '1.0.0', run: 'run-shared',
-      gate: { status: 'pass' }, ci: { status: 'pass' },
-      review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 },
-      ...stampToolProvenance(labEnv),
-    } as any);
-
-    // Replacing a stable receipt with a lab receipt of the SAME head + SAME run must archive the prior stable receipt in runs
-    const body1 = placeReceipt('PR body\n', stableReceipt);
-    const body2 = placeReceipt(body1, labReceipt);
-    const runsAfterLab = receiptRuns(body2);
-    expect(runsAfterLab.some(r => r.run === 'run-shared' && r.tool_channel !== 'lab')).toBe(true);
-
-    // Replacing back with a stable receipt of the SAME head + SAME run must archive the lab receipt AND preserve the prior stable entry (or keep channel separation cleanly)
-    const bodyWithLabStop = placeRunEntry(body1, stopMarker({ head, tree, run: 'run-shared', reason: 'lab stop', env: labEnv }));
-    const body3 = placeReceipt(bodyWithLabStop, stableReceipt);
-    const runsAfterStable = receiptRuns(body3);
-    expect(runsAfterStable.some(r => r.run === 'run-shared' && r.tool_channel === 'lab' && r.mark === 'stop')).toBe(true);
   });
 
   test('Fix #4: bin/gstack-pregate reuses pregate-guards.lab.json and pregate.lab.json in lab mode while stable refuses lab guard reuse', () => {

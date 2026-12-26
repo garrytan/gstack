@@ -3,8 +3,8 @@
  *
  * `link_claude_skill_dirs` historically installed only SKILL.md (+ sections/)
  * per skill, so every skill that reads a sibling runtime file at
- * `.claude/skills/<name>/<file>` — review's greptile-triage.md + specialists/, qa's
- * templates/ + references/, gstack-upgrade's migrations/, careful/freeze's
+ * `.claude/skills/<name>/<file>` — review's greptile-triage.md + specialists/,
+ * gstack-upgrade's migrations/, careful/freeze's
  * bin/ — was broken on a fresh Claude install. This suite runs the REAL
  * installer functions (extracted from `setup`) against the live repo into a
  * temp skills dir and asserts the install is complete.
@@ -108,6 +108,7 @@ describe('link_claude_skill_dirs installs every runtime asset (#2317, #2454)', (
     for (const asset of [
       'greptile-triage.md',
       'TODOS-format.md',
+      'second-look.md',
       'specialists',
     ]) {
       expect(fs.existsSync(path.join(review, asset))).toBe(true);
@@ -120,8 +121,6 @@ describe('link_claude_skill_dirs installs every runtime asset (#2317, #2454)', (
 
   test('the #2454 affected-skills table is fully installed', () => {
     const expected: Array<[string, string]> = [
-      ['qa', 'references'],
-      ['qa', 'templates'],
       ['plan-devex-review', 'dx-hall-of-fame.md'],
       ['gstack-upgrade', 'migrations'],
       ['careful', 'bin'],

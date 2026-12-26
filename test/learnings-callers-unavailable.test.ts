@@ -17,7 +17,7 @@ const out = path.join(tmp, 'render');
 const BUN_MISSING = 'gstack-learnings-search: bun not found on PATH, so learnings could not be read. Fix: install Bun (https://bun.sh), then re-run ./setup.';
 
 const CALLERS: Array<{ name: string; file: (host: string) => string; hosts: string[] }> = [
-  { name: 'ship adversarial search', file: h => (h === 'claude' ? 'ship/sections/adversarial.md' : '.agents/skills/gstack-ship/sections/adversarial.md'), hosts: ['claude', 'codex'] },
+  { name: 'plan-eng-review search', file: h => (h === 'claude' ? 'plan-eng-review/sections/review-sections.md' : '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), hosts: ['claude', 'codex'] },
 ];
 
 function searchFences(file: string): string[] {

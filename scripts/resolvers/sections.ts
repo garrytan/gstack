@@ -26,10 +26,9 @@ const ROOT = path.resolve(import.meta.dir, '..', '..');
 export const QA_ASSET_BLOCKER = 'If missing or unreadable, report a QA setup blocker and its affected probes as blocked; continue other safe probes (independent functional/static checks). Missing/unreadable assets block required QA.';
 
 /** Skills carved on every host: QA (portable assets), those whose external
- * render would exceed SKILL_BYTE_CEILING inlined (C4, #2777), design-review,
- * whose on-demand craft audit stays out of every skeleton (GSTA-92), and
+ * render would exceed SKILL_BYTE_CEILING inlined (C4, #2777), and
  * learn, whose on-demand taste section stays out of external skeletons. */
-const CARVED_ON_EVERY_HOST = ['qa', 'qa-only', 'ship', 'plan-ceo-review', 'plan-eng-review', 'office-hours', 'design-review', 'review', 'learn'];
+const CARVED_ON_EVERY_HOST = ['ship', 'plan-ceo-review', 'plan-eng-review', 'office-hours', 'review', 'learn'];
 
 /** Hosts read at most this many UTF-8 bytes of one SKILL.md (~40K tokens). */
 export const SKILL_BYTE_CEILING = 160_000;
@@ -86,24 +85,23 @@ function findSection(skill: string, id: string): SectionEntry {
 }
 
 /**
- * Pointer to a carved section file. Claude keeps its global-root path; QA and
- * every external host point relative to the installed skill directory, because
+ * Pointer to a carved section file. Claude keeps its global-root path; every
+ * external host points relative to the installed skill directory, because
  * external runtime roots (`$GSTACK_ROOT`) carry no `<skill>/sections/` tree
  * while setup links or copies whole skill directories.
  */
 export function sectionPath(ctx: TemplateContext, skill: string, id: string): string {
   const entry = findSection(skill, id);
-  if (ctx.host !== 'claude' || skill === 'qa' || skill === 'qa-only') {
+  if (ctx.host !== 'claude') {
     fs.accessSync(path.join(ROOT, skill, 'sections', `${entry.file}.tmpl`), fs.constants.R_OK);
-    const installedName = ctx.host === 'claude' ? `\`${skill}\`/\`gstack-${skill}\`` : `\`${skill.startsWith('gstack-') ? skill : `gstack-${skill}`}\``;
-    return `\`sections/${entry.file}\` relative to the installed ${installedName} SKILL.md directory`;
+    const installedName = skill.startsWith('gstack-') ? skill : `gstack-${skill}`;
+    return `\`sections/${entry.file}\` relative to the installed \`${installedName}\` SKILL.md directory`;
   }
   return `\`${ctx.paths.skillRoot}/${skill}/sections/${entry.file}\``;
 }
 
 /**
- * {{SECTION:id}} — installed-file pointer for QA; otherwise Claude pointers
- * and external inline content retain their existing behavior.
+ * {{SECTION:id}} — a pointer on Claude and lazy hosts, the section's content elsewhere.
  */
 export const SECTION: ResolverFn = (ctx: TemplateContext, args?: string[]): string => {
   const id = args?.[0];
@@ -114,13 +112,6 @@ export const SECTION: ResolverFn = (ctx: TemplateContext, args?: string[]): stri
   }
 
   if (usesLazySections(ctx.host, ctx.skillName)) {
-    if (ctx.skillName === 'qa' || ctx.skillName === 'qa-only') {
-      return [
-        `> **STOP.** Before ${entry.trigger}, Read ${sectionPath(ctx, ctx.skillName, id)} in full and follow it.`,
-        '> Use this host\'s installed path, never the product working directory or another host\'s assets.',
-        `> ${QA_ASSET_BLOCKER}`,
-      ].join('\n');
-    }
     return [
       `> **STOP.** Before ${entry.trigger}, Read ${sectionPath(ctx, ctx.skillName, id)} and execute it`,
       `> in full. Do not work from memory — that section is the source of truth for this step.`,
@@ -159,18 +150,15 @@ export const SECTION_INDEX: ResolverFn = (ctx: TemplateContext, args?: string[])
   const lines: string[] = [
     '## Section index — Read each section when its situation applies',
     '',
-    ...(skill === 'qa' || skill === 'qa-only'
-      ? ['Read sections in full when directed; do not work from memory.']
-      : ['This skill is a decision-tree skeleton. The steps below point to on-demand',
-        'sections. Read a section in full before doing its step; do not work from memory.']),
+    'This skill is a decision-tree skeleton. The steps below point to on-demand',
+    'sections. Read a section in full before doing its step; do not work from memory.',
     '',
     '| When | Read this section |',
     '|------|-------------------|',
   ];
   for (const s of manifest.sections) {
     if (s.runner_only || ctx.modules?.excluded.has(`section:${skill}/${s.id}`)) continue;
-    const reference = skill === 'qa' || skill === 'qa-only' ? sectionPath(ctx, skill, s.id) : `\`sections/${s.file}\``;
-    lines.push(`| ${s.trigger} | ${reference} |`);
+    lines.push(`| ${s.trigger} | \`sections/${s.file}\` |`);
   }
   return lines.join('\n');
 };

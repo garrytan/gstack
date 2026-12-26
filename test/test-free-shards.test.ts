@@ -140,10 +140,8 @@ describe('test-free-shards: isolated CI and explicit quick feedback', () => {
     expect(selectQuickFreeFiles(candidates, measured)).toEqual([...QUICK_CORE, ...files.slice(0, 2)]);
     expect(QUICK_CORE.every(file => collectFreeTestFiles(ROOT).includes(file))).toBe(true);
     expect(selectQuickFreeFiles([
-      'test/qa-functional-observer.test.ts', 'test/qa-checkpoint-evidence.test.ts',
-      'test/test-free-shards-capture.test.ts', 'test/qa-caller-authority.test.ts',
+      'test/test-free-shards-capture.test.ts', 'test/docsync-authority.test.ts',
     ], {})).toEqual([
-      'test/qa-functional-observer.test.ts', 'test/qa-checkpoint-evidence.test.ts',
       'test/test-free-shards-capture.test.ts',
     ]);
   });
@@ -389,7 +387,6 @@ describe('test-free-shards: Windows curation', () => {
     expect(result.safe).toContain('test/claude-code-runner.test.ts');
     expect(result.safe).toContain('test/claude-code-windows-job.test.ts');
     expect(result.safe).toContain('test/qa-deadline.test.ts');
-    expect(result.safe).toContain('test/qa-deadline-selection.test.ts');
     // These replay real callbacks with injected subprocess/SDK boundaries.
     // Fixture-only bin paths must not hide the native PATH/supervision checks.
     expect(result.safe).toContain('test/setup-gbrain-remote-caller.test.ts');
@@ -403,14 +400,12 @@ describe('test-free-shards: Windows curation', () => {
 
   test('retains native POSIX coverage in the full suite without admitting it to the Windows profile', () => {
     const posixOnly = [
-      'test/qa-functional-fixture.test.ts',
       'test/qa-functional-observer-atomic.test.ts',
       'test/docsync-report-interface.test.ts',
     ];
     const portable = [
       'test/docsync-lifecycle-interface.test.ts',
       'test/docsync-authority.test.ts',
-      'test/qa-browser-preservation.test.ts',
       'test/review-enum-lifecycle.test.ts',
     ];
     const fullSuite = collectFreeTestFiles(ROOT);

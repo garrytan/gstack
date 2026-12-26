@@ -119,7 +119,9 @@ function keysReadInTree(root = ROOT): string[] {
  * DEFAULTS-table keys no code reads. Each entry needs a reason; an empty list
  * means every documented setting has a reader.
  */
-const PROSE_ONLY_KEYS: Record<string, string> = {};
+const PROSE_ONLY_KEYS: Record<string, string> = {
+  pr_receipt_footer: 'does nothing since the footer went away; still accepted, so an older setup script keeps working (docs/pr-receipt.md)',
+};
 
 const READER_DIRS = ['bin', 'lib', 'scripts', 'crew/bin', 'crew/lib', 'crew/scripts', 'browse/src', 'hosts'];
 const READER_FILES = ['setup'];

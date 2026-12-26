@@ -11,7 +11,7 @@ const sharedInputs = [
   'package.json', 'bun.lock', '.github/docker/Dockerfile.ci',
   'scripts/host-config.ts', 'scripts/discover-skills.ts', 'hosts/index.ts',
 ];
-const skipId = 'ship-skipped-queued-finding';
+const skipId = 'safety-ship-stale-evidence';
 const gateIds = Object.keys(E2E_TOUCHFILES).filter(id => E2E_TIERS[id] === 'gate').sort();
 // Periodic and marathon cases are both deferred by the PR gate; only their lanes run them.
 const deferredIds = Object.keys(E2E_TOUCHFILES).filter(id => E2E_TIERS[id] === 'periodic' || E2E_TIERS[id] === 'marathon').sort();
@@ -60,7 +60,7 @@ test.each(sharedInputs)('%s broad policy is independent of native, judge and glo
   }
 });
 
-test.each(['test/helpers/ship-skip-actor.ts'])
+test.each(['test/helpers/safety-ship-evidence-task.ts'])
   ('%s remains explicitly deferred by the fast profile, not promoted', file => {
     expect(PR_PROFILE_CASE_IDS as readonly string[]).not.toContain(skipId);
     const result = select('pr', [file]);
@@ -73,15 +73,17 @@ test.each(['test/helpers/ship-skip-actor.ts'])
     expect(full.selection).toEqual({ e2e: [skipId], judges: [] });
   });
 
-test('editing the case\'s own test file runs it in the PR lane (DX-11)', () => {
-  const result = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['test/skill-e2e-ship-skip.test.ts'] });
+test('editing a case\'s own test file runs it in the PR lane (DX-11)', () => {
+  const direct = 'retro-base-branch';
+  expect(PR_PROFILE_CASE_IDS as readonly string[]).not.toContain(direct);
+  const result = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['test/skill-e2e-retro.test.ts'] });
   expect(result.coverage?.mode).toBe('pr');
-  expect(result.selection).toEqual({ e2e: [skipId], judges: [] });
-  expect(result.coverage?.directCases).toEqual([skipId]);
+  expect(result.selection.e2e).toContain(direct);
+  expect(result.coverage?.directCases).toContain(direct);
 });
 
 test('cumulative shared, native and prompt edits retain every gate case and judge', () => {
-  const result = select('pr', [...sharedInputs, 'test/helpers/ship-skip-actor.ts', 'qa-only/SKILL.md.tmpl']);
+  const result = select('pr', [...sharedInputs, 'test/helpers/safety-ship-evidence-task.ts', 'qa-only/SKILL.md.tmpl']);
   expect(result.coverage?.mode).toBe('full-fallback');
   expect(result.selection.e2e).toEqual(gateIds);
   expect(result.selection.judges).toEqual(judgeIds);
@@ -93,9 +95,9 @@ test('cumulative shared, native and prompt edits retain every gate case and judg
 // other file. Diffs of #4045 (9e809ab) and #4047 (4743132), whose narrow screens (runs 42093259982 and
 // 42103721891) fell back to all gate cases on setup alone. GST-1615: setup now runs bin/gstack-skill-gates, so
 // that file derives setup's consumers and the screen runs in dependents mode, which also keeps the gate case
-// whose touchfiles name bin/gstack-config (ship-skipped-queued-finding) instead of intersecting with the profile.
+// whose touchfiles name bin/gstack-config instead of intersecting with the profile.
 const setupHookCases = ['gstack-upgrade-happy-path', 'ship-local-hook-preservation', 'ship-managed-hook-refresh',
-  'ship-skipped-queued-finding', 'ship-unmanaged-hook-consent', 'skillmd-setup-discovery'];
+  'ship-unmanaged-hook-consent', 'skillmd-setup-discovery'];
 const setupScreens: Record<string, string[]> = {
   '#4045': ['bin/gstack-config', 'bin/gstack-settings-hook', 'bin/gstack-skill-gates', 'bin/gstack-skill-route',
     'changelog.d/capy-gst-1461-investigate-gate.md', 'docs/skill-gates.md', 'docs/skill-routing-and-contracts.md',

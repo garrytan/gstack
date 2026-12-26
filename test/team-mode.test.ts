@@ -228,7 +228,7 @@ describe('gstack-team-init', () => {
     expect(result.exitCode).toBe(0);
     const claude = fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8');
     expect(claude).toContain('## gstack (REQUIRED');
-    expect(claude).toContain('GSTACK_MISSING');
+    expect(claude).toMatch(/if it is missing, stop/i);
   });
 
   test('required: creates enforcement hook', () => {
@@ -366,7 +366,7 @@ describe('gstack-team-init', () => {
     expect(matches).toHaveLength(1);
   });
 
-  test('stamped CLAUDE.md names /gstack-ship (not /ship), qualifies /browse on browser pack, and wraps block in hash markers (#5071)', () => {
+  test('stamped CLAUDE.md names no command that is gone, and wraps block in hash markers (#5071)', () => {
     for (const mode of ['optional', 'required'] as const) {
       const repo = mkTmpDir();
       try {
@@ -376,10 +376,7 @@ describe('gstack-team-init', () => {
         const claude = fs.readFileSync(path.join(repo, 'CLAUDE.md'), 'utf-8');
         expect(claude).toMatch(/^<!-- gstack:begin team-init hash:[0-9a-f]{40,64} -->$/m);
         expect(claude).toMatch(/^<!-- gstack:end team-init -->$/m);
-        expect(claude).toContain('/gstack-ship');
         expect(claude).not.toMatch(/(?<![a-z0-9-])\/ship\b/);
-        expect(claude).toContain('./setup --pack browser');
-        expect(claude).not.toContain('Use /browse for all web browsing');
       } finally {
         fs.rmSync(repo, { recursive: true, force: true });
       }
@@ -405,7 +402,7 @@ describe('gstack-team-init', () => {
     const afterRequired = fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8');
     expect(afterRequired).toContain('# Team Repo\n\nIntro before block.');
     expect(afterRequired).toContain('Footer after block.');
-    expect(afterRequired).toContain('/gstack-ship');
+    expect(afterRequired).toContain('./setup --team');
     expect(afterRequired).not.toContain('Old release text');
 
     // Switching modes (required -> optional) refreshes CLAUDE.md AND removes the managed enforcement hook
@@ -576,8 +573,8 @@ describe('gstack-team-init', () => {
     run(`${TEAM_INIT} optional`, { cwd: tmpDir });
     const claudePath = path.join(tmpDir, 'CLAUDE.md');
     const edited = fs.readFileSync(claudePath, 'utf-8').replace(
-      'Core-10 skills',
-      'Core-10 skills plus our custom team note',
+      'This project uses',
+      'Our custom team note. This project uses',
     );
     fs.writeFileSync(claudePath, edited);
     const rEdited = run(`${TEAM_INIT} required`, { cwd: tmpDir });
@@ -902,7 +899,7 @@ describe('setup --team / --no-team / -q', () => {
   // Run the real installer from a private payload: setup can rebuild binaries,
   // regenerate source, and install skills. None may target this test's checkout.
   function withSetup(check: (fixture: { setup: string; cwd: string; env: NodeJS.ProcessEnv; home: string }) => void): void {
-    const protectedPaths = ['setup', 'SKILL.md', 'lib/dom-dump.js', 'design/dist/design'];
+    const protectedPaths = ['setup', 'SKILL.md', 'gstack/llms.txt', 'design/dist/design'];
     const snapshot = () => protectedPaths.map(rel => {
       const file = path.join(ROOT, rel);
       try {
@@ -926,7 +923,7 @@ describe('setup --team / --no-team / -q', () => {
     };
     try {
       for (const rel of [
-        'setup', 'VERSION', 'SKILL.md', 'qa/SKILL.md', 'bin/gstack-config', 'bin/gstack-lock.sh', 'bin/gstack-patch-names',
+        'setup', 'VERSION', 'SKILL.md', 'review/SKILL.md', 'bin/gstack-config', 'bin/gstack-lock.sh', 'bin/gstack-patch-names',
         'bin/gstack-state-root.sh', 'bin/gstack-bun-version.sh', 'bin/gstack-path-spelling.sh', 'bin/gstack-skill-name.sh', 'bin/gstack-claude-root.sh', 'bin/gstack-install-registry.sh', 'bin/gstack-render-claude.sh', 'bin/gstack-host-renders.sh',
         'scripts/resolve-codex-generation-model.ts', 'scripts/models.ts', 'scripts/preflight-codex-overlap.ts',
         'scripts/discover-skills.ts', 'scripts/external-skill-names.ts', 'scripts/host-config.ts',
@@ -1020,7 +1017,7 @@ exec ${quote(realRm)} "$@"
       const result = runBashScript(`bash ${fixture.setup} --local -q 2>&1`, { cwd: fixture.cwd, env: fixture.env, timeout: 10000 });
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(result.stdout).toContain('deprecated');
-      expect(fs.realpathSync(path.join(fixture.cwd, '.claude/skills/qa/SKILL.md'))).toBe(path.join(fs.realpathSync(fixture.cwd), 'qa/SKILL.md'));
+      expect(fs.realpathSync(path.join(fixture.cwd, '.claude/skills/review/SKILL.md'))).toBe(path.join(fs.realpathSync(fixture.cwd), 'review/SKILL.md'));
     }),
     180_000,
   );

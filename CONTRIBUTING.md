@@ -74,7 +74,7 @@ If you want to prototype and test a fix locally against your own project first:
    ln -sfn /path/to/your/gstack-fork .claude/skills/gstack
    cd .claude/skills/gstack && bun install && bun run build && ./setup
    ```
-   Setup creates per-skill directories with SKILL.md symlinks inside (`qa/SKILL.md -> gstack/qa/SKILL.md`),
+   Setup creates per-skill directories with SKILL.md symlinks inside (`review/SKILL.md -> gstack/review/SKILL.md`),
    links each skill's runtime assets alongside (sections/, templates, checklists — everything except
    SKILL.md, tests, build output, and `.tmpl` sources), and asks your prefix preference.
    Pass `--no-prefix` to skip the prompt and use short names.
@@ -417,14 +417,10 @@ Tests on templates and generated SKILL.md use `test/helpers/prompt-structure.ts`
 exactly, safety rules as case-insensitive keyword co-occurrence in one sentence. Don't pin English
 sentences; see [the test value bar](docs/test-value-bar.md).
 
-Follow [Validation discipline in AGENTS.md](AGENTS.md#validation-discipline):
-reproduce known failures with focused checks, verify adjacent source and
-generation contracts, then run the affected and remaining required selected
-evaluations. Finish review fixes and release preparation before running the
-full free suite once on the frozen code. During repairs, focused checks replace
-a full-suite run before every commit. Before every push, run
-`bun run test:before-push`, and fix every known review and CI failure in that
-one push.
+While you repair something, run the smallest test that shows the failure and the
+tests next to it, not the full suite before every commit; CI runs that. Before
+every push, run `bun run test:before-push`, and fix every known review and CI
+failure in that one push. The short version is [AGENTS.md](AGENTS.md#test-it).
 
 ### Tier 1: Static validation (free)
 
@@ -448,12 +444,12 @@ Don't type bare `bun test` for the suite: it walks the whole repo, loads paid
 eval files, and misses the strict classifier. No API keys needed.
 
 - **Skill parser tests** (`test/skill-parser.test.ts`) — Extracts every `$B` command from SKILL.md bash code blocks and validates against the command registry in `browse/src/commands.ts`. Catches typos, removed commands, and invalid snapshot flags.
-- **Skill validation tests** (`test/skill-validation.test.ts`) — Validates that SKILL.md files reference only real commands and flags, and that command descriptions meet quality thresholds. Also cross-checks the skill inventory in AGENTS.md and docs/skills.md.
+- **Skill validation tests** (`test/skill-validation.test.ts`) — Validates that SKILL.md files reference only real commands and flags, and that command descriptions meet quality thresholds. Also cross-checks the skill inventory in docs/skills.md.
 - **Aside driver contract** (`test/aside-driver.test.ts`) — Browser behaviour in skills is written against `scripts/resolvers/aside.ts` (`{{ASIDE_SETUP}}`) and verified live against the Aside CLI on a Mac. CI cannot run Aside, so the Aside E2E tests self-skip where `aside` is not installed; the static pins (detection, fallback hand-off, consent, credential, one-flow-per-script, sentinel) are what CI proves.
 - **Aside render wrapper** (`test/aside-render.test.ts`) — Pins the option mapping and generated script of `lib/aside-render.ts` everywhere, and drives both engines hermetically with fake `aside` / `browse` executables (probe classification, the stdout contract, loopback-server policy, failure paths, the timeout kill, engine choice and the mid-run fallback); the live render (PDF + screenshot through a real Aside) runs only where Aside is open and self-skips elsewhere. make-pdf's render gates (`make-pdf/test/e2e/*-gate.test.ts`) and `test/skill-e2e-diagram.test.ts` are engine-agnostic: they run through whichever engine resolves (`browserAvailable()` — Aside, or the browse binary `bun run build:gates` compiles, which is what Linux CI does) and skip only when neither exists.
 - **Render CLI** (`test/gstack-render-cli.test.ts`) — Pins `bin/gstack-render.ts` against a fake daemon (`GSTACK_SKIP_ASIDE=1` + `GSTACK_BROWSE_BIN`): argv guards exit 1 with the usage line, `--help` exits 0, `ENGINE=` first then `OK <path>` then fenced `EVAL` / `PAGE_ERRORS`, `--serve-root` containment, the no-browser first line, and prompt exit after a successful render. `make-pdf/test/cli-exit-codes.test.ts` and `make-pdf/test/setup-smoke.test.ts` pin the `pdf` binary's error-to-exit-code map and `$P setup`'s engine report.
 - **Generator tests** (`test/gen-skill-docs.test.ts`) — Tests the template system: verifies placeholders resolve correctly, output includes value hints for flags (e.g. `-d <N>` not just `-d`), enriched descriptions for key commands (e.g. `is` lists valid states, `press` lists key examples), and that a template's `codex_default_prompt:` frontmatter key reaches the Codex `agents/openai.yaml` `default_prompt` (a template without the key keeps `Use <name> for this task.`) while no host's SKILL.md render carries the key.
-- **Design detector, catalog, and DESIGN.md** (`test/gstack-design-detect.test.ts`, `test/design-detect-contract.test.ts`, `test/design-catalog.test.ts`, `test/design-md.test.ts`, `test/frontend-scope.test.ts`, `test/impeccable-fixtures.test.ts`) — Drive `bin/gstack-design-detect.ts` through the fake engine in `test/fixtures/fake-impeccable.ts` (probe order, the never-execute-a-repository-file rule, the `--changed` target allow-list, `design_detector: off`, analytics lines, output sanitizing), pin the catalog invariants, round-trip the open DESIGN.md reader/writer, and check the real engine captures (`test/fixtures/impeccable-*.json`, engine 0.1.3) against the contract. `test/dom-dump-hygiene.test.ts` runs `lib/dom-dump.js` in a real Chromium page directly through Playwright (bypassing the browse daemon); it runs on POSIX whenever Playwright Chromium (or `GSTACK_CHROMIUM_PATH`) is installed and self-skips on Windows or when Chromium is absent.
+- **Design detector, catalog, and DESIGN.md** (`test/gstack-design-detect.test.ts`, `test/design-detect-contract.test.ts`, `test/design-catalog.test.ts`, `test/design-md.test.ts`, `test/frontend-scope.test.ts`, `test/impeccable-fixtures.test.ts`) — Drive `bin/gstack-design-detect.ts` through the fake engine in `test/fixtures/fake-impeccable.ts` (probe order, the never-execute-a-repository-file rule, the `--changed` target allow-list, `design_detector: off`, analytics lines, output sanitizing), pin the catalog invariants, round-trip the open DESIGN.md reader/writer, and check the real engine captures (`test/fixtures/impeccable-*.json`, engine 0.1.3) against the contract.
 - **Tier-alignment invariant** (`test/e2e-tier-alignment.test.ts`) — For every self-gated `test/skill-e2e-*.test.ts` named in a touchfiles dep list, the file's `EVALS_TIER` self-gate must match its declared tier in `E2E_TIERS`. Kills the "inert demotion" class where a test is re-tiered in `touchfiles.ts` but the file still gates on the old tier and keeps running in the wrong lane. Unmapped or mixed-tier files are reported, never silently skipped.
 - **Catalog budget** (`test/catalog-budget.test.ts`) — Caps the aggregate discovery surface: the sum of every skill's frontmatter `name` + `description` (what every host loads at discovery, every session) must stay under 2,356 token-equivalents, with a 260-byte per-skill cap and a 160-character cap on each description (collapsed whitespace), because Claude Code truncates longer descriptions in its skill listing. Counting goes through the shared census in `test/helpers/skill-census.ts` (physical files vs authored skills vs registry entries — three deliberately different counts). Adding a skill? The failure message carries the re-measure + ratchet protocol.
 - **Context-budget ratchet** (`test/context-budget-ratchet.test.ts`) — CI ceilings on the two token ledgers the catalog budget doesn't cover: the always-on full-frontmatter aggregate and each skill's per-invocation eager tokens (SKILL.md + forced-read references), graded against `test/fixtures/context-budget.json` via `lib/context-bill.ts`. New skills fail until they have a ceiling; ceilings for removed skills must be pruned. Legitimate growth or a landed reduction: re-run `bun test/helpers/capture-context-budget.ts` and commit the refreshed fixture in the same commit, so the change is a visible decision in the diff.
@@ -653,11 +649,11 @@ Supply-chain gates run alongside it:
 - **Dependabot** (`.github/dependabot.yml`) — grouped dependency update PRs.
 - **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`) — weekly, on branch protection rule changes, and on manual dispatch; results in the Security tab and api.scorecard.dev.
 
-- **Platform qualification** (`.github/workflows/platform-qualification.yml`, dispatch and quarterly) — runs the opt-in tests no other lane has prerequisites for: the ML prompt-injection classifier (`SECURITY_BENCH=1`), memory ingest against real gitleaks (`GSTACK_TEST_GITLEAKS`), and the DebugBridge Swift build (`GSTACK_TEST_SWIFT=1`, macOS). `test/platform-qualification-workflow.test.ts` pins each gate to its job.
+- **Platform qualification** (`.github/workflows/platform-qualification.yml`, dispatch and quarterly) — runs the opt-in tests no other lane has prerequisites for: memory ingest against real gitleaks (`GSTACK_TEST_GITLEAKS`) and the DebugBridge Swift build (`GSTACK_TEST_SWIFT=1`, macOS). `test/platform-qualification-workflow.test.ts` pins each gate to its job.
 
 Every workflow pins its third-party actions to commit SHAs (`test/workflow-action-pins.test.ts`). The PR template (`.github/PULL_REQUEST_TEMPLATE.md`) asks for evidence — tests run, eval output — not promises.
 
-Tests run against the browse binary directly — they don't require dev mode. Anything that needs Aside itself (`test/skill-e2e-aside.test.ts`, the Aside qa/design cases, the live render in `test/aside-render.test.ts`) runs only on a Mac with the Aside app open and self-skips elsewhere; make-pdf's render gates and the `/diagram` E2E run on whichever engine resolves, so CI runs them on the browse binary it builds with `bun run build:gates`.
+Tests run against the browse binary directly — they don't require dev mode. Anything that needs Aside itself (`test/skill-e2e-aside.test.ts`, the Aside design cases, the live render in `test/aside-render.test.ts`) runs only on a Mac with the Aside app open and self-skips elsewhere; make-pdf's render gates and the `/diagram` E2E run on whichever engine resolves, so CI runs them on the browse binary it builds with `bun run build:gates`.
 
 ## Editing SKILL.md files
 
@@ -684,7 +680,13 @@ untracked output fails. Local ignored host caches, including symlinked caches,
 are left untouched; the checker works without them. A generation failure cannot
 produce a successful check of partial output.
 
-For template authoring best practices (natural language over bash-isms, dynamic branch detection, `{{BASE_BRANCH_DETECT}}` usage), see CLAUDE.md's "Writing SKILL templates" section.
+A template is a prompt an agent reads, not a script:
+
+- Say logic and state in words ("the base branch from Step 0"). Each bash block runs in its own shell, so variables don't carry over; a block that needs an earlier value restates it.
+- Write conditions as numbered steps ("1. If X, do Y. 2. Otherwise, do Z."), not nested `if/else` in bash.
+- Never hardcode a branch: `{{BASE_BRANCH_DETECT}}` finds it for skills that target a pull request. Write "the base branch" in prose and `<base>` in code.
+- Never hardcode a framework, a test command or a folder. Read the project's own instructions; if they don't say, ask the user and save the answer there.
+- In a test that starts an agent, give it only the section it needs, never a whole `SKILL.md`: long files make those tests slow and flaky.
 
 Browser steps in skills are `aside repl` scripts that follow the cookbook in `scripts/resolvers/aside.ts`, each paired with its `$B` equivalent for the fallback engine; run the Aside shape against the Aside CLI before committing. To add a browse command, add it to `browse/src/commands.ts`. To add a snapshot flag, add it to `SNAPSHOT_FLAGS` in `browse/src/snapshot.ts`. Then rebuild.
 
@@ -735,7 +737,7 @@ bun run audit:manifest   # slices of templates, resolvers, overlays, CLAUDE.md a
    obeys it both before and after the change.
 4. Work through the "tests that pin skill wording" slices last. Where prose
    changed, replace exact-sentence pins with structural or meaning checks
-   (the prompt-bytes rule in CLAUDE.md's testing section).
+   ([the test value bar](docs/test-value-bar.md), "Prompt-byte contract").
 5. `test/archaeology-lint.test.ts` keeps issue numbers and incident stories out
    of the generated text; its failure names the source file to fix.
 
@@ -858,7 +860,7 @@ When Conductor creates a new workspace, `bin/dev-setup` runs automatically. It d
 ## Things to know
 
 - **No review may be limited by round count** (the maintainer's decision, December 23, 2026). Never add a maximum, a default, a score, a budget or an approval that stops a review because of how many rounds have run or how many findings they closed. A loop ends when nothing serious is open or the code hasn't changed since its last review.
-- **SKILL.md files are generated.** Edit the `.tmpl` template, not the `.md`. Run `bun run gen:skill-docs` to regenerate. The same run generates `lib/dom-dump.js` from `lib/dom-dump-script.ts`: edit that source, never the generated file (`test/dom-dump-sync.test.ts` fails on drift). Leave `docs/context-bill.md` alone: each release regenerates it. Tier 2+ skills also get a generated `sections/preamble.md`, the shared preamble rendered by `scripts/resolvers/preamble-hoist.ts`: change the preamble resolvers, never that file.
+- **SKILL.md files are generated.** Edit the `.tmpl` template, not the `.md`. Run `bun run gen:skill-docs` to regenerate. Leave `docs/context-bill.md` alone: each release regenerates it. Tier 2+ skills also get a generated `sections/preamble.md`, the shared preamble rendered by `scripts/resolvers/preamble-hoist.ts`: change the preamble resolvers, never that file.
 - **TODOS.md is the unified backlog.** Organized by skill/component with P0-P4 priorities. `/gstack-ship` auto-detects completed items. All planning/review/retro skills read it for context.
 - **Browse, make-pdf, design, and `lib/` source changes need a rebuild.** If you touch `browse/src/*.ts`, `make-pdf/src/*.ts`, `design/src/*.ts`, or anything under `lib/` (the canonical `claude-bin.ts`, `error-handling.ts`, and `aside-render.ts` the binaries embed, plus `design-catalog.ts`, whose `MOCKUP_NEVER_NAMES` the design binary's mockup prompt embeds; `browse/src` re-exports the first three), run `bun run build`. `./setup` makes the same call on its own: it rebuilds when any of the three binaries is missing or when those sources, `package.json`, or `bun.lock` are newer than the browse binary (`test/setup-needs-build.test.ts` pins the decision).
 - **Dev mode shadows your global install.** Project-local skills take priority over `~/.claude/skills/gstack`. `bin/dev-teardown` restores the global one. That covers the skill text only: the programs a skill runs (browse, design, make-pdf, and all of gstack on Codex and other env-var hosts) come from your global install when you have one. To try your own build of those, [point your global install at your branch](#alternative-point-your-global-install-at-a-branch), or export `GSTACK_ROOT` on Codex.
@@ -886,20 +888,20 @@ ln -sfn /path/to/your/gstack-checkout .claude/skills/gstack
 ### Step 2: Run setup to create per-skill symlinks
 
 The `gstack` symlink alone isn't enough. Claude Code discovers skills through
-individual top-level directories (`qa/SKILL.md`, `ship/SKILL.md`, etc.), not through
+individual top-level directories (`review/SKILL.md`, `ship/SKILL.md`, etc.), not through
 the `gstack/` directory itself. Run `./setup` to create them:
 
 ```bash
 cd .claude/skills/gstack && bun install && bun run build && ./setup
 ```
 
-Setup will ask whether you want short names (`/qa`) or namespaced (`/gstack-qa`).
+Setup will ask whether you want short names (`/review`) or namespaced (`/gstack-review`).
 Your choice is saved to `~/.gstack/config.yaml` and remembered for future runs.
 To skip the prompt, pass `--no-prefix` (short names) or `--prefix` (namespaced).
 
 ### Step 3: Develop
 
-Edit a template, run `bun run gen:skill-docs`, and the next `/review` or `/qa`
+Edit a template, run `bun run gen:skill-docs`, and the next `/review`
 call picks it up immediately. No restart needed.
 
 ### Going back to the stable global install
@@ -910,7 +912,7 @@ Remove the project-local symlink. Claude Code falls back to `~/.claude/skills/gs
 rm .claude/skills/gstack
 ```
 
-The per-skill directories (`qa/`, `ship/`, etc.) contain SKILL.md symlinks that point
+The per-skill directories (`review/`, `ship/`, etc.) contain SKILL.md symlinks that point
 to `gstack/...`, so they'll resolve to the global install automatically.
 
 ### Switching prefix mode
@@ -918,13 +920,13 @@ to `gstack/...`, so they'll resolve to the global install automatically.
 If you installed gstack with one prefix setting and want to switch:
 
 ```bash
-cd .claude/skills/gstack && ./setup --no-prefix   # switch to /qa, /gstack-ship
-cd .claude/skills/gstack && ./setup --prefix       # switch to /gstack-qa, /gstack-ship
+cd .claude/skills/gstack && ./setup --no-prefix   # switch to /review, /gstack-ship
+cd .claude/skills/gstack && ./setup --prefix       # switch to /gstack-review, /gstack-ship
 ```
 
 Setup cleans up the old symlinks automatically. No manual cleanup needed. Only
 entries gstack created are removed: a skill of your own that shares a name (a
-hand-written `qa/`, say) is left in place and named in setup's final summary.
+hand-written `review/`, say) is left in place and named in setup's final summary.
 
 ### Alternative: point your global install at a branch
 
