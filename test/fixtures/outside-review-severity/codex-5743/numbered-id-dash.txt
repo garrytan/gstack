@@ -1,0 +1,7 @@
+# Design review
+
+1. F1 — High — The two specs describe one list row in two orders
+2. F2 — Low — The empty state has no title
+
+Recommendation: one shared row because the row order is unsettled.
+VERDICT: FINDINGS
