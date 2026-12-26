@@ -245,6 +245,13 @@ Two stages with separate clocks, both printed:
   commit counts only for lines neither side had. The allowlist covers these
   lines too, and a pin counts when the file at that commit has the pinned
   bytes.
+  Some keys are known only by a line near them: an AWS secret by its name, a
+  private key by its `BEGIN` line. When a pushed commit adds such a value, the
+  check reads the whole file at every pushed commit that changes it
+  (`lib/split-keys.ts`), so the two may come from different commits. Only a value a
+  pushed commit added counts, and the row names that commit; an old key on a
+  line nobody touched never fails. A file over 64 MiB is read by its added
+  lines alone.
 - `strays`: a new file at the repository root (outside conventional root files such as `README`, `LICENSE`, `CITATION.cff`, and standard manifests), a new top-level directory, or a
   scratch name (`zz-*`, or `tmp` or `scratch` as the whole name stem, optionally
   numbered: `tmp.js`, `tmp2.js`, `tmp_1.txt`, `scratch.md`, but not
@@ -2222,6 +2229,13 @@ those, each with its scope and its reason:
   bar about one time in six; a fallback after an environment read
   (`process.env.TOKEN ?? "<key>"`); a declaration that does not start its
   line; a value on the line after its `=`; `.vue`, `.svelte` and other files.
+- JSON in one line: a quoted field after a `{` or `,`
+  (`{"db": {"password": "<value>"}}`, also with escaped quotes) reports as
+  `env.kv.json`. In a `.json`, `.json5`, `.jsonc` or `.jsonl` file it is judged
+  like the same field on its own line. In any other text, and for a field named
+  exactly `"key"`, the value must look random, as in a JavaScript declaration
+  above. Known limits, not read by this rule: a `session` field, which mostly
+  holds an id; a secret inside an array; a name without quotes.
 - JSON key paths (GBRA-108): in a `.json`, `.json5`, `.jsonc` or `.jsonl`
   file, a field named exactly `"key"` whose value is a short lowercase path of
   words (`"key": "sources/vector-index"` in a

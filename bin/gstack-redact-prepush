@@ -61,7 +61,8 @@ import * as path from "path";
 import { refreshEarlierPrepushHook } from "./gstack-redact";
 import { normalizeWithMap, scan, type Finding, type ScanOptions } from "../lib/redact-engine";
 import { mkdirpSync } from "../lib/fs-utils";
-import { commitAdditions, commitsBeyond, takeOutOfCommits } from "../lib/commit-additions";
+import { commitAdditions, commitsBeyond, takeOutOfCommits, type CommitAddition } from "../lib/commit-additions";
+import { splitKeys } from "../lib/split-keys";
 import { diffHeaderPath, displayPath, gitMangledPath, scannableReadings } from "../lib/pregate/checks/secrets";
 import { unpublishedCommits } from "../lib/published-commits";
 import { resolveStateRoot } from "../lib/state-root";
@@ -302,8 +303,11 @@ const GIT_RUN = { cwd: ".", timeout: 600_000 };
 
 /** The lines each commit adds (lib/commit-additions.ts), as the parts the scan reads. A read git did not finish throws (#1946). */
 function commitParts(commits: string[]): AddedFile[] {
-  return commitAdditions(commits, GIT_RUN).flatMap(({ commit, file, text, lines }) => addedParts(file, text.split("\n"), lines, commit));
+  return partsOf(commitAdditions(commits, GIT_RUN));
 }
+
+const partsOf = (added: CommitAddition[]): AddedFile[] =>
+  added.flatMap(({ commit, file, text, lines, only }) => only ? [{ commit, file, text, lines, only }] : addedParts(file, text.split("\n"), lines, commit));
 
 const destinations = new Map<string, ReturnType<DestinationRefs>>();
 /** destinationRefs, asked once however many refs the push has. */
@@ -335,6 +339,7 @@ let unfetchedBranches = false;
 /** True once the push target couldn't be asked, so a commit it already has may have been read as new. */
 let targetNotAsked = false;
 const historyRead = new Set<string>();
+const addedInPush: CommitAddition[] = [];
 /**
  * The lines each commit this ref publishes adds. The net diff can't show a key
  * that a later commit deleted, and the push publishes both commits. A commit an
@@ -345,7 +350,9 @@ function historyParts(localSha: string, remoteSha: string, allowlist: string[]):
   const key = (commit: string) => `${commit}\0${allowlist.join("\n")}`;
   const unread = commits.filter((c) => !historyRead.has(key(c)));
   for (const c of unread) historyRead.add(key(c));
-  return { commits, parts: commitParts(unread) };
+  const added = commitAdditions(unread, GIT_RUN);
+  addedInPush.push(...added);
+  return { commits, parts: partsOf([...added, ...splitKeys(unread, addedInPush, scannableReadings, GIT_RUN)]) };
 }
 
 /**
@@ -354,7 +361,7 @@ function historyParts(localSha: string, remoteSha: string, allowlist: string[]):
  * `text`, read from the hunk headers; `commit` is set when the lines came from
  * one commit's diff rather than the net diff of the pushed range.
  */
-interface AddedFile { file: string; text: string; lines: number[]; commit?: string; binary?: boolean }
+interface AddedFile { file: string; text: string; lines: number[]; commit?: string; binary?: boolean; only?: string }
 
 /**
  * Return the added lines for a ref update being pushed. `unfetchedBase` is
@@ -903,7 +910,7 @@ function main() {
     }
   }
 
-  // The lines each pushed commit adds. A HIGH one the net diff no longer shows
+  // The lines each pushed commit adds. A HIGH one the net diff doesn't show
   // is named by commit, never with its value; one it does show only adds the
   // commits that hold it, for the advice.
   const commitHigh: string[] = [];
@@ -913,6 +920,7 @@ function main() {
     const lineTexts = part.text.split("\n");
     for (const f of findings) {
       if (f.severity !== "HIGH" && !(f.severity === "MEDIUM" && f.category === "secret")) continue;
+      if (part.only && f.id !== part.only) continue;
       if (part.binary && f.category !== "secret") continue;
       const key = highKey(f, part, lineTexts);
       const line = `  ${f.severity}  ${f.id}  ${findingWhere(f, part)}\n`;
@@ -996,7 +1004,7 @@ function main() {
 
   if (commitHigh.length > 0) {
     process.stderr.write(
-      "\n⛔ gstack-redact-prepush BLOCKED the push — commit(s) being pushed add credential(s) that the final files no longer show:\n\n",
+      "\n⛔ gstack-redact-prepush BLOCKED the push — credential(s) in single commits of this push:\n\n",
     );
     for (const line of commitHigh) process.stderr.write(line);
     process.stderr.write(

@@ -17,6 +17,7 @@ import { diffHeaderPath } from '../../diff-header';
 import { destinationRefsUnprompted, heldCommits, pushUrls, type DestinationRefs } from '../../commit-message-scan';
 import { gitDiffInParts, mergeParts } from '../../diff-parts';
 import { unpublishedCommits } from '../../published-commits';
+import { splitKeys } from '../../split-keys';
 import { spawnSync } from '../../spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -323,6 +324,12 @@ function unpublished(ctx: Scope, head: string, ask: DestinationRefs = destinatio
   return commitsBeyond(head, [], gitRun(ctx)).filter(c => any.has(c));
 }
 
+/** What each commit adds, and the keys that only the whole file at a commit shows. */
+function pushedAdditions(commits: readonly string[], ctx: Scope): CommitAddition[] {
+  const added = commitAdditions(commits, gitRun(ctx));
+  return [...added, ...splitKeys(commits, added, scannableReadings, gitRun(ctx))];
+}
+
 function headCommit(ctx: Scope): string {
   const r = spawnSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 15_000, env: ctx.env });
   if (r.status !== 0) throw new Error(`git could not name the commit at HEAD (${String(r.stderr ?? '').trim() || r.error?.message || 'killed'})`);
@@ -342,17 +349,18 @@ export const ORIGIN_NOT_ASKED = { origin: 'not asked' };
 function scanCommits(ctx: Scope, additions: readonly CommitAddition[], tmp: string, listed: ReadonlySet<string>, net: { parts: ReturnType<typeof addedLines>; findings: Scanned[] }): CommitScan | null {
   const out: CommitScan = { found: [], allowed: [], unsplit: [] };
   const opts = { repoRoot: ctx.repoRoot, timeoutMs: ctx.timeoutMs, env: ctx.env, inProcess: true };
-  for (const { commit, file, text, lines, blob } of additions) {
+  for (const { commit, file, text, lines, blob, only } of additions) {
     const binary = text.includes('\0');
     const texts = scannableReadings(text);
-    const same = net.parts.some(p => p.file === file && !p.keep && p.texts.length === texts.length && p.texts.every((t, i) => t === texts[i]));
+    const same = !only && net.parts.some(p => p.file === file && !p.keep && p.texts.length === texts.length && p.texts.every((t, i) => t === texts[i]));
     let scan = same ? { findings: net.findings.filter(f => f.file === file), unsplit: new Set<string>() } : scanReadings([{ file, texts, ...(binary ? { binary } : {}) }], tmp, opts);
     if ('failed' in scan) return null;
     const where = `commit ${commit.slice(0, 12)}`;
     for (const line of scan.unsplit) out.unsplit.push(`${where}, ${line}`);
+    if (only) scan = { ...scan, findings: scan.findings.filter(f => f.id === only) };
     if (!scan.findings.some(isCredential)) continue;
     const bytes = blobBytes(blob, gitRun(ctx));
-    if (LEXICAL_CONTEXT_SOURCE.test(file) && !binary && bytes.length <= WHOLE_FILE_MAX_BYTES) scan = scanReadings([{ file, texts: [bytes.toString('utf8')], keep: lines }], tmp, opts);
+    if (!only && LEXICAL_CONTEXT_SOURCE.test(file) && !binary && bytes.length <= WHOLE_FILE_MAX_BYTES) scan = scanReadings([{ file, texts: [bytes.toString('utf8')], keep: lines }], tmp, opts);
     if ('failed' in scan) return null;
     const found = uniqueFindings(scan.findings).filter(isCredential)
       .map(f => ({ ...f, commit, fileLine: true, ...(f.line && !f.fileLine ? { line: lines[f.line - 1] } : {}) }));
@@ -380,7 +388,7 @@ export function firstPushFindings(repoRoot: string, head: string, branch: string
   const had = new Set([...answers.values()].map(refs => refs?.find(r => r.ref === `refs/heads/${branch}`)?.sha));
   const since = had.size === 1 ? heldCommits(repoRoot, [...had].filter(sha => sha !== undefined))[0] : undefined;
   const none = { parts: [], findings: [] };
-  const each = scanCommits(scope, commitAdditions(commits, gitRun(scope)), '', new Set(), none);
+  const each = scanCommits(scope, pushedAdditions(commits, scope), '', new Set(), none);
   const whole = scanCommits(scope, treeAdditions(head, since, gitRun(scope)), '', new Set(), none);
   if (!each || !whole) return { error: 'the scan of the commits being pushed did not finish' };
   const long = [...each.unsplit, ...whole.unsplit];
@@ -403,7 +411,7 @@ function run(ctx: PregateContext): CheckResult {
     const fromOrigin = unpublished(ctx, tip);
     asked = !!fromOrigin;
     commits = fromOrigin ?? commitsBeyond(tip, [ctx.baseSha, '--remotes=origin/*'], gitRun(ctx));
-    additions = commitAdditions(commits, gitRun(ctx));
+    additions = pushedAdditions(commits, ctx);
   } catch (err) {
     return environmentResult({ id: 'secrets', stage: 'preflight', status: 'incomplete', inputs: baseInputs(ctx) }, launchCause('tool', (err as Error).message), 'git diff of the added lines did not finish; an incomplete scan never passes');
   }
@@ -451,7 +459,7 @@ function run(ctx: PregateContext): CheckResult {
     for (const line of history.unsplit) unsplit.add(line);
     if (unsplit.size) return { ...base, status: 'fail', cause: 'diff', lines: [...[...unsplit].map(l => `line not scanned within 16 MiB: ${l}`), ...[...blocking, ...removed, ...advisory].map(render), ...allowLines], code: 'PREGATE_SECRETS', detail: `${unsplit.size} added line(s) cannot be scanned within gstack-redact's 16 MiB limit; a line is never cut for scanning, so it never passes${allowNote}`, fix: 'break the long lines into shorter ones (one record per line) or keep the file out of the branch; the secrets scan reads each line whole, beside 64K characters of the text before it, in parts of at most 16 MiB' };
     if (notScanned.length) return { ...base, status: 'fail', cause: 'diff', lines: [...notScanned, ...[...blocking, ...removed, ...advisory].map(render), ...allowLines], code: 'PREGATE_SECRETS', detail: `${notScanned.length} untracked file(s) too large to read; a file the check did not scan never passes${allowNote}`, fix: 'commit the file so the diff scan reads it in parts, or move it out of the working tree' };
-    if (removed.length) return fail([...blocking, ...removed, ...advisory].map(render), `${blocking.length ? `${blocking.length} credential finding(s) in added lines and ` : ''}${removed.length} in the commits being pushed that the final files no longer show (${[...new Set([...blocking, ...removed].map(f => f.id))].join(', ')})`);
+    if (removed.length) return fail([...blocking, ...removed, ...advisory].map(render), `${blocking.length ? `${blocking.length} credential finding(s) in added lines and ` : ''}${removed.length} in single commits being pushed (${[...new Set([...blocking, ...removed].map(f => f.id))].join(', ')})`);
     if (!high && !medium) return { ...base, status: 'pass', ...(allowLines.length ? { lines: allowLines } : {}), detail: `${lineCount} added lines clean in ${scanned}${kept.length ? ` (${kept.length} WARN)` : ''}${allowNote}` };
     if (blocking.length) return fail([...blocking, ...advisory].map(render), `${blocking.length} credential finding(s) in added lines (${blocking.map(f => f.id).join(', ')})`);
     if (high) return fail(kept.map(render), 'HIGH finding(s) in added lines');

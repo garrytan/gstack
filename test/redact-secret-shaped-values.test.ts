@@ -190,6 +190,33 @@ describe("env.kv: a JSON key path is a name; an environment-variable name as a v
   });
 });
 
+describe("env.kv.json: a secret in the middle of a line of JSON reports like one on its own line", () => {
+  const HUMAN = j("Tr0ub4", "dor&3x");
+  test("a random value reports in any text, a short password in a JSON file", () => {
+    has("env.kv.json", [
+      [`{ "db": { "password": "${S}" } }`, "config/app.json"],
+      [`{"password":"${S}"}`, undefined],
+      [`{"user": "a", "password": "${HUMAN}"}`, "config/app.json"],
+      [`[{"id": 1}, {"id": 2, "client_secret": "${HUMAN}"}]`, "seed.jsonl"],
+      [`curl -d '{"user":"a","token":"${S}"}' https://api.acme.io`, "deploy.sh"],
+      [`body = "{\\"api_key\\": \\"${S}\\"}"`, "client.py"],
+      [`await post({ "apiKey": "${S}" });`, "src/client.ts"],
+    ], true);
+  });
+
+  test("names, ids, headers, placeholders and test logins give no finding", () => {
+    has("env.kv.json", [
+      ['{"key": "X-Content-Type-Options", "value": "nosniff"}', "vercel.json"],
+      ['{"key": "readers.brief_note", "on": true}', "policy.json"],
+      ['{"result_key":"ContactFlowModulesSummaryList","limit_key":"MaxResults"}', "paginators.json"],
+      ['{"type": "result", "session": "1583920174-8821-ab12cd"}', "run.jsonl"],
+      ['{"email": "a@example.com", "password": "newpassword123"}', "auth_test.go"],
+      ['{"password": "<your-password>", "token": "${API_TOKEN}"}', "config.json"],
+      [`"password": "${S}"`, "config.json"],
+    ], false);
+  });
+});
+
 describe("pii.phone.e164: a YYYYMMDD-HHMM run folder is a date, not a phone number (TRUT-39)", () => {
   test("valid run stamps give no finding", () => {
     for (const text of ["runs/20261123-1711/report.md", "20261123-1711", "out/20251231-2359-retry", "19990101-0000"])

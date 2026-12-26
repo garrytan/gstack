@@ -961,8 +961,20 @@ const CALL_SHAPED_VALUE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\(/;
  * A random key is mixed-case or one unbroken run, so it never takes this shape.
  */
 const SCHEMA_FIELD_NAME =
-  /^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?[ \t]*["']?(?:input|output|field|column|lookup|cache|sort|partition|range|index|row|group|join|property|metric|catalog|schema|translation|idempotency|dedup)[_.-]key["']?[ \t]*[:=]/;
+  /^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?[ \t]*["']?(?:input|output|field|column|lookup|cache|sort|partition|range|index|row|group|join|property|metric|catalog|schema|translation|idempotency|dedup|result|limit)[_.-]key["']?[ \t]*[:=]/;
 const SCHEMA_FIELD_VALUE = /^[a-z][a-z0-9]*(?:[_.-][a-z][a-z0-9]*)+$/;
+/**
+ * A field in the middle of a line of JSON. In a JSON file it is judged like
+ * the same field on a line of its own; a bare `key` there names a setting or a
+ * header as often as a credential, so it, and any field in other text (code,
+ * a shell command, a page), needs a value that looks random.
+ */
+function isInlineJsonSecret(value: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
+  const name = /"([\w.-]+)/.exec(match[0])![1]!;
+  if (!isCredentialShapedEnvName(`${name}:`) || SCHEMA_FIELD_NAME.test(`${name}:`)) return false;
+  if (isSecretShapedValue(value)) return true;
+  return !!sourcePath && JSON_SOURCE.test(sourcePath) && !/^key$/i.test(name) && !isPlaceholderSpan(value) && !/^\$\{?[A-Za-z_]/.test(value) && shannonEntropy(value) >= 3.0;
+}
 function isSchemaFieldIdentifier(span: string, match: RegExpExecArray): boolean {
   return SCHEMA_FIELD_NAME.test(match[0]) && SCHEMA_FIELD_VALUE.test(span);
 }
@@ -2159,6 +2171,18 @@ export const PATTERNS: RedactPattern[] = [
           !isTestFixtureLabel(span, opts?.sourcePath) &&
           !isJsonKeyPath(span, match, opts?.sourcePath) &&
           shannonEntropy(span) >= 3.0)),
+  },
+  {
+    id: "env.kv.json",
+    tier: "MEDIUM",
+    category: "secret",
+    description: "Secret-named JSON field in the middle of a line, with a high-entropy value",
+    // env.kv needs the name to start its line, so `{"db": {"password": "…"}}`
+    // gave no finding. This rule reads a quoted name after `{` or `,`, with a
+    // quoted value, also where the quotes are escaped (JSON inside a string).
+    // `session` is left out: in one-line records it names an id.
+    regex: /(?<=[{,])[ \t]*\\{0,3}"[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|PRIVATE)\\{0,3}"[ \t]*:[ \t]*\\{0,3}"([^\s"\\]{8,})/i,
+    validate: (span, match, opts) => isInlineJsonSecret(span, match, opts?.sourcePath),
   },
   {
     id: "env.kv.rust",
