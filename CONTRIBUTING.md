@@ -649,7 +649,7 @@ Supply-chain gates run alongside it:
 - **Dependabot** (`.github/dependabot.yml`) — grouped dependency update PRs.
 - **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`) — weekly, on branch protection rule changes, and on manual dispatch; results in the Security tab and api.scorecard.dev.
 
-- **Platform qualification** (`.github/workflows/platform-qualification.yml`, dispatch and quarterly) — runs the opt-in tests no other lane has prerequisites for: the ML prompt-injection classifier (`SECURITY_BENCH=1`), memory ingest against real gitleaks (`GSTACK_TEST_GITLEAKS`), and the DebugBridge Swift build (`GSTACK_TEST_SWIFT=1`, macOS). `test/platform-qualification-workflow.test.ts` pins each gate to its job.
+- **Platform qualification** (`.github/workflows/platform-qualification.yml`, dispatch and quarterly) — runs the opt-in tests no other lane has prerequisites for: memory ingest against real gitleaks (`GSTACK_TEST_GITLEAKS`) and the DebugBridge Swift build (`GSTACK_TEST_SWIFT=1`, macOS). `test/platform-qualification-workflow.test.ts` pins each gate to its job.
 
 Every workflow pins its third-party actions to commit SHAs (`test/workflow-action-pins.test.ts`). The PR template (`.github/PULL_REQUEST_TEMPLATE.md`) asks for evidence — tests run, eval output — not promises.
 

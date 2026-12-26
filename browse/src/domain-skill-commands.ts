@@ -13,10 +13,9 @@
  * Design constraints:
  *   - host is ALWAYS derived from the active tab's top-level origin (T3
  *     confused-deputy fix). Never accepted as an arg.
- *   - Save-time security uses content-security.ts L1-L3 filters (importable
- *     from the compiled binary, unlike the L4 ML classifier). There is NO
- *     load-time L4 scan today — it died with the chat path; the
- *     classifier_score>0 promotion gate in domain-skills.ts compensates.
+ *   - Save-time security uses the content-security.ts filters. No classifier
+ *     scores a skill; the classifier_score>0 promotion gate in
+ *     domain-skills.ts keeps unscored skills quarantined.
  *   - Output is structured: every success/error includes problem + cause +
  *     suggested-action. Matches the gstack house style.
  *
@@ -78,8 +77,8 @@ function formatSavedOk(row: DomainSkillRow, slug: string): string {
     `Version: ${row.version}`,
     `Stored at: ~/.gstack/projects/${slug}/learnings.jsonl`,
     '',
-    `Next: skill is quarantined and won't fire in prompts until used 3 times`,
-    `      without classifier flags. Run $B domain-skill list to see state.`,
+    `Next: the skill is stored as quarantined, so it won't fire in prompts, and`,
+    `      nothing promotes it to active today. Run $B domain-skill list to see state.`,
   ].join('\n');
 }
 
@@ -117,9 +116,7 @@ async function handleSave(args: string[], bm: BrowserManager): Promise<string> {
         'Action: pipe markdown into $B domain-skill save, or pass --from-file <path>.'
     );
   }
-  // L1-L3 content filters (datamarking, hidden-element strip, ARIA regex,
-  // URL blocklist). No L4 ML scan here — the classifier can't import in the
-  // compiled binary, and the load-time scan path no longer exists.
+  // Content filters (URL blocklist).
   const filterResult = runContentFilters(body, page.url(), 'domain-skill-save');
   if (filterResult.blocked) {
     logTelemetry({ event: 'domain_skill_save_blocked', host, reason: filterResult.message });
@@ -129,16 +126,15 @@ async function handleSave(args: string[], bm: BrowserManager): Promise<string> {
         'Action: review the body for suspicious instruction-like content; rewrite and retry.'
     );
   }
-  // L1-L3 score is binary (passed or not). The L4 score field stays 0
-  // ("never ML-scanned") — nothing fills it in today, which is exactly why
-  // the promotion gate in domain-skills.ts requires classifier_score > 0.
+  // The score stays 0 ("never scanned"), and the promotion gate in
+  // domain-skills.ts requires classifier_score > 0.
   const slug = getCurrentProjectSlug();
   const row = await writeSkill({
     host,
     body,
     projectSlug: slug,
     source: 'agent',
-    classifierScore: 0, // L4 deferred to load-time
+    classifierScore: 0,
   });
   logTelemetry({ event: 'domain_skill_saved', host, scope: row.scope, state: row.state, bytes: body.length });
   return formatSavedOk(row, slug);

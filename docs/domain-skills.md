@@ -41,22 +41,12 @@ $B domain-skill rollback linkedin.com
 $B domain-skill rm linkedin.com
 ```
 
-## State machine
+## States
 
-```
-  ┌──────────────┐  3 successful uses        ┌────────┐  promote-to-global   ┌────────┐
-  │ quarantined  │ ─────────────────────▶  │ active │ ──────────────────▶  │ global │
-  │ (per-project)│  (no classifier flags)   │(project)│  (manual command)    │        │
-  └──────────────┘                          └────────┘                      └────────┘
-         ▲                                       │
-         │  classifier flag during use           │  rollback (version log)
-         └───────────────────────────────────────┘
-```
-
-A new save lands as **quarantined** and does NOT auto-fire in prompts. After 3
-uses on this host without the L4 ML classifier flagging the skill content, the
-skill auto-promotes to **active** in the project. Active skills fire on every
-new sidebar-agent session for that hostname.
+A new save lands as **quarantined** and is not read into prompts. Only **active**
+and **global** skills are. Nothing promotes a quarantined skill to active today:
+the check that decided it is gone, and gstack doesn't promote a note no check has
+passed. Skills that are already active keep working.
 
 To make a skill fire across projects (for example, "I want my LinkedIn skill
 on every gstack project I work on"), explicitly run
@@ -86,19 +76,12 @@ read so a crash mid-write doesn't poison subsequent reads.
 
 Skills are agent-authored content loaded into future prompt context. That makes
 them a classic agent-to-agent prompt-injection vector. The plan explicitly
-addresses this with multiple layers:
+addresses this:
 
-| Layer | What | Where |
-|-------|------|-------|
-| L1-L3 | Datamarking, hidden-element strip, ARIA regex, URL blocklist | `content-security.ts` (compiled binary) |
-| L4 | TestSavantAI ONNX classifier | `security-classifier.ts` (sidebar-agent, non-compiled) |
-| L4b | Claude Haiku transcript classifier | `security-classifier.ts` (sidebar-agent) |
-| L5 | Canary token leak detection | `security.ts` |
-
-L1-L3 checks run at **save time** (in the daemon). The L4 ML classifier runs at
-**load time** (in sidebar-agent), so each session that loads a skill into its
-prompt also re-validates the content. This catches issues that only manifest
-after a classifier model update.
+- **At save**, the text is checked for links to known request-catcher domains
+  (`content-security.ts`). By default that is a warning;
+  `BROWSE_CONTENT_FILTER=block` refuses the save.
+- **After save**, the skill stays quarantined (see [States](#states)).
 
 The save command derives the hostname from the **active tab's top-level
 origin**, not from agent arguments. This closes a confused-deputy bug Codex
@@ -109,11 +92,10 @@ poisoning a different domain.
 
 | Error | Cause | Action |
 |-------|-------|--------|
-| `Save blocked: classifier flagged content as potential injection` | L4 score ≥ 0.85 at save | Rewrite the skill removing instruction-like prose; retry. |
-| `Save blocked: <L1-L3 message>` | URL blocklist match or ARIA injection at save | Review skill body for suspicious patterns. |
+| `Save blocked: <message>` | Link to a blocklisted domain at save, with `BROWSE_CONTENT_FILTER=block` | Review skill body for suspicious patterns. |
 | `Save failed: empty body` | No content via stdin or `--from-file` | Pipe markdown into `$B domain-skill save`, or pass `--from-file <path>`. |
 | `Cannot save domain-skill: no top-level URL on active tab` | Tab is `about:blank` or `chrome://...` | `$B goto <target-site>` first, then save. |
-| `Cannot promote: skill is in state "quarantined"` | Skill hasn't auto-promoted yet | Use it in this project until 3 successful runs without classifier flags. |
+| `Cannot promote: skill is in state "quarantined"` | Only active skills can be promoted | Nothing moves a skill to active today; see [States](#states). |
 | `Cannot rollback: <host> has fewer than 2 versions` | Only one version exists | Use `$B domain-skill rm` to delete instead. |
 
 ## Telemetry

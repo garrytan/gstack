@@ -3095,7 +3095,9 @@ calibration gate is trustworthy.
 
 ### ML Prompt Injection Classifier — v1 SHIPPED (branch garrytan/prompt-injection-guard)
 
-**Status:** IN PROGRESS on branch `garrytan/prompt-injection-guard`. Classifier swap:
+**Status:** REMOVED. The classifiers and the sidebar chat are gone; this entry and the
+v2 follow-ups below are history. What protects people today is in ARCHITECTURE.md,
+"Prompt injection defense (side panel)". Then: classifier swap:
 **TestSavantAI** replaces DeBERTa (better on developer content — HN/Reddit/Wikipedia/tech blogs all
 score SAFE 0.98+, attacks score INJECTION 0.99+). Pre-impl gate 3 (benign corpus dry-run)
 forced this pivot — see `~/.gstack/projects/garrytan-gstack/ceo-plans/2026-04-19-prompt-injection-guard.md`.
@@ -4387,15 +4389,6 @@ can silently change graders; eval:compare deltas across a model boundary conflat
 model swap with skill regressions. Record the resolved models in the eval-store
 record and surface them in eval:compare.
 **Where:** test/helpers/eval-store.ts, llm-judge.ts, eval-compare.
-**Effort:** S (human ~2h, CC ~10min).
-
-### P3: SECURITY_BENCH periodic lane — classifier behavioral coverage runs nowhere
-
-**What:** Gating the live L4 classifier tests on SECURITY_BENCH=1 fixed local
-suite speed but left the prompt-injection classifier with no scheduled lane.
-Add SECURITY_BENCH=1 (with model-cache warmup, 112MB first run) to
-evals-periodic.yml so behavioral coverage exists weekly.
-**Where:** .github/workflows/evals-periodic.yml; browse/test/security-live-playwright.test.ts.
 **Effort:** S (human ~2h, CC ~10min).
 
 ### P3: Shared child-lifecycle helper for the two shard runners

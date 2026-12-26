@@ -1,38 +1,11 @@
 /**
- * Security module: prompt injection defense layer.
+ * Pure-string helpers for prompt-injection defense: canary tokens and a
+ * verdict combiner for classifier scores.
  *
- * This file contains the PURE-STRING / ML-FREE parts of the security stack.
- * Safe to import from the compiled `browse/dist/browse` binary because it
- * does not load onnxruntime-node or other native modules.
- *
- * Live architecture (see CEO plan 2026-04-19-prompt-injection-guard.md):
- *   L1-L3: content-security.ts (datamarking, hidden-element strip, ARIA
- *          regex, URL blocklist, envelope wrapping) — live in server.ts and
- *          the page-content read path.
- *   L4:    TestSavantAI content classifier (security-classifier.ts), hosted
- *          in the security sidecar subprocess (security-sidecar-entry.ts,
- *          spawned by security-sidecar-client.ts) — live via server.ts's
- *          /pty-inject-scan path.
- *   Canary utilities (generateCanary / injectCanary / checkCanaryInStructure)
- *          — pure functions; currently no production injector (the chat
- *          stream that injected the canary went away with sidebar-agent.ts).
- *   combineVerdict + THRESHOLDS — verdict combiner. Retains vote handling
- *          for transcript_classifier / deberta_content LayerSignal inputs
- *          even though no live layer produces them anymore (the Haiku
- *          transcript and DeBERTa ensemble layers were removed with their
- *          host process): the combiner is pure and tested, and server.ts's
- *          inline L4 path is the consumer of record.
- *
- * There is no longer any cross-process session state (#2557).
- * ~/.gstack/security/session-state.json existed to carry classifier status
- * across the server.ts / sidebar-agent.ts boundary; sidebar-agent.ts went
- * away with the PTY terminal rewrite, leaving nothing to write the file and
- * a /health.security status that reported stale or empty data — a permanent
- * 'inactive', or a false-green 'protected' wherever an old state file
- * survived on disk. getStatus / SessionState / read+writeSessionState and
- * the /health field were removed together. Per-tab decision files under
- * ~/.gstack/security/decisions/ are unaffected, and the L4 sidecar reports
- * status over its own NDJSON protocol (security-sidecar-client.ts).
+ * Nothing in the product calls these today, so they protect no one: the chat
+ * path that injected the canary and the classifiers that produced scores are
+ * gone. What does protect people is in ARCHITECTURE.md, "Prompt injection
+ * defense (side panel)".
  */
 
 import { randomBytes } from 'crypto';

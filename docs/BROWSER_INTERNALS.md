@@ -47,10 +47,11 @@ connection immediately. `Set-Cookie: gstack_pty=...` is kept as a
 fallback for non-browser callers (the cross-port `SameSite=Strict`
 cookie path doesn't survive from a chrome-extension origin).
 
-**Cross-pane PTY injection.** The toolbar's Cleanup button and the
-Inspector's "Send to Code" action both pipe text into the live claude
-PTY via `window.gstackInjectToTerminal(text)`, exposed by
-`sidepanel-terminal.js`. No `/sidebar-command` POST — the live REPL is
+**Cross-pane PTY injection.** The toolbar's Cleanup button puts gstack's own
+prompt into the live claude PTY via `window.gstackInjectToTerminal(text)`. The
+Inspector's "Send to Code" action goes through
+`window.gstackSendPageText(intro, pageText)`, which asks first. Both are exposed
+by `sidepanel-terminal.js`. No `/sidebar-command` POST — the live REPL is
 the only execution surface in the sidebar now.
 
 **`/health` MUST NOT surface any token — and it no longer does** (v1.63+).
@@ -120,48 +121,28 @@ helper preserves `ln -snf` on Unix and switches to `cp -R` / `cp -f` on Windows.
 from `_print_windows_copy_note_once` reminding them to re-run `./setup` after
 every `git pull`.
 
-**Sidebar security stack** (layered defense against prompt injection):
+**Page text and the side panel's Claude session.** What protects people, and
+what doesn't, is in
+[ARCHITECTURE.md](../ARCHITECTURE.md#prompt-injection-defense-side-panel).
+For a change here:
 
-| Layer | Module | Lives in |
-|-------|--------|----------|
-| L1-L3 | `content-security.ts` | server + read path — datamarking, hidden element strip, ARIA regex, URL blocklist, envelope wrapping |
-| L4 | `security-classifier.ts` (TestSavantAI ONNX) | **security sidecar subprocess only** (`security-sidecar-entry.ts`, driven by `security-sidecar-client.ts` from server.ts) |
-| Canary | `security.ts` (generate/inject/detect) | pure utilities — no production injector today (the chat prompt-builder that injected them was ripped) |
-| Combiner | `security.ts` (combineVerdict + THRESHOLDS) | pure, tested; retains transcript/deberta vote handling for LayerSignal inputs no live layer produces anymore |
-
-History note: an L4b Haiku transcript classifier and an opt-in DeBERTa ensemble
-(`GSTACK_SECURITY_ENSEMBLE=deberta`) existed until the chat-path agent that
-invoked them was ripped; both were deleted as dead code (zero production
-callers). Do not re-document them as live.
-
-**Critical constraint:** `security-classifier.ts` CANNOT be imported from the
-compiled browse binary. `@huggingface/transformers` v4 requires `onnxruntime-node`
-which fails to `dlopen` from Bun compile's temp extract dir — hence the sidecar
-subprocess. Only `security.ts` (pure-string operations — canary utilities,
-verdict combiner, status) is safe for `server.ts`. See
-`~/.gstack/projects/garrytan-gstack/ceo-plans/2026-04-19-prompt-injection-guard.md`
-§"Pre-Impl Gate 1 Outcome" for the original architectural decision.
-
-**Thresholds** (in `security.ts`): `BLOCK: 0.85`, `WARN: 0.75`, `LOG_ONLY: 0.40`,
-`SOLO_CONTENT_BLOCK: 0.92` (label-less content classifiers can't distinguish
-"injection" from "phishing aimed at the user", so their solo bar is higher).
-The live L4 path applies these in server.ts's sidecar-scan handling; canary
-leak always BLOCKs (deterministic).
-
-**Env knobs:**
-- `GSTACK_SECURITY_OFF=1` — emergency kill switch. Classifier stays off even if
-  warmed; the L1-L3 filters keep running.
-- Classifier model cache: `~/.gstack/models/testsavant-small/` (112MB, first run only)
-- Attack log: `~/.gstack/security/attempts.jsonl` — written by
-  `tunnel-denial-log.ts` (tunnel-surface rejections; rotates at 10MB, 5 generations)
+- Page text reaches the terminal only through `window.gstackSendPageText`
+  (`extension/sidepanel-terminal.js`): it shows the text, waits for Send, marks
+  it as untrusted and sends it as one bracketed paste.
+  `window.gstackInjectToTerminal` is for text gstack wrote itself.
+  `browse/test/sidepanel-page-text.test.ts` checks this in Chromium.
+- The panel's session holds the root token, so its `$B` output gets the
+  untrusted markers only. The filters in `content-security.ts` run for scoped
+  tokens.
+- `browse/src/security.ts` (canary tokens, verdict combiner) has no caller in
+  the product. Don't document it as a protection.
+- `~/.gstack/security/attempts.jsonl` is written by `tunnel-denial-log.ts`
+  (tunnel refusals; rotates at 10MB, 5 generations).
 
 History note (#2557): the cross-process session state
 (`~/.gstack/security/session-state.json`), `getStatus()`, the `/health`
 `security` field, and the sidepanel SEC shield were all removed — the state
 file lost its only writer when sidebar-agent.ts was ripped, so the shield
 reported a permanent 'inactive' or a stale false-green 'protected' from
-leftover disk state. The live defenses (L1-L3 filters, L4 sidecar on the
-inject-scan path) report through their own call sites, never through
-/health. `browse/test/extension-token.test.ts` pins the removal on the real
-/health body and `browse/test/pty-inject-scan.test.ts` pins the live L4
-wiring behaviorally. Do not re-document these as live.
+leftover disk state. `browse/test/extension-token.test.ts` pins the removal on
+the real /health body. Do not re-document these as live.
