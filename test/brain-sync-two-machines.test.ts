@@ -329,21 +329,26 @@ describe.skipIf(process.platform === 'win32')('two computers that both changed a
     expect(b.doctor()).toMatch(/^ok/);
   });
 
-  test('a decision log with conflict markers is not synced; the printed steps keep every decision', () => {
-    const { a, b } = pair();
-    const seed = b.read(LOG);
-    a.decide('decision on A');
-    const fromA = a.read(LOG).slice(seed.length);
-    b.decide('decision on B');
-    b.write(LOG, `${seed}<<<<<<< HEAD\n${b.read(LOG).slice(seed.length)}||||||| base\n{"id":"base only"}\n=======\n${fromA}>>>>>>> origin/main\n`);
-    const s = b.sync();
-    expect(s.status).toBe('held');
-    expect(onRemote(LOG)).toBe(seed);
-    for (const step of steps(s.held[0]!.fixes[0]!)) b.shell(step);
-    for (const rel of [LOG, SNAP]) for (const text of ['decision on A', 'decision on B']) expect(onRemote(rel)).toContain(text);
-    expect(onRemote(LOG)).not.toMatch(MARKS);
-    expect(onRemote(LOG)).not.toContain('base only');
-  });
+  for (const [name, eol] of [['', '\n'], [' (Windows line ends)', '\r\n']] as const) {
+    test(`a decision log with conflict markers is not synced; the printed steps keep every decision${name}`, () => {
+      const { a, b } = pair();
+      const seed = b.read(LOG);
+      a.decide('decision on A');
+      const fromA = a.read(LOG).slice(seed.length);
+      b.decide('decision on B');
+      const both = b.read(LOG);
+      b.decide('later on B');
+      const marked = `${seed}<<<<<<< HEAD\n${both.slice(seed.length)}||||||| base\n{"id":"base only"}\n=======\n${fromA}>>>>>>> origin/main\n${b.read(LOG).slice(both.length)}`;
+      b.write(LOG, marked.replaceAll('\n', eol));
+      const s = b.sync();
+      expect(s.status).toBe('held');
+      expect(onRemote(LOG)).toBe(seed);
+      for (const step of steps(s.held[0]!.fixes[0]!)) b.shell(step);
+      for (const rel of [LOG, SNAP]) for (const text of ['seed decision', 'decision on A', 'decision on B', 'later on B']) expect(onRemote(rel)).toContain(text);
+      expect(onRemote(LOG)).not.toMatch(/^[<|=>]{7}/m);
+      expect(onRemote(LOG)).not.toContain('base only');
+    });
+  }
 
   test('two readable versions that git combines into unreadable JSON are not published', () => {
     const { a, b } = pair();

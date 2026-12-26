@@ -176,7 +176,7 @@ remote_auth_hint() {
 conflict_code() {
   local p
   { while IFS= read -r p; do echo "$p"; git -C "$GSTACK_HOME" rev-parse -q --verify "$2:$p" || echo deleted; done <<< "$1"; } \
-    | git hash-object --stdin | cut -c1-8
+    | git -C "$GSTACK_HOME" hash-object --stdin | cut -c1-8
 }
 
 # Print what to do about the files in $CONFLICT_FILE. Returns 1, and forgets
@@ -1647,7 +1647,7 @@ def repair(path):
     rebuild = f"{q(self_bin[:-10] + 'decision-log')} --rebuild-snapshot {q(parts[1])}" if len(parts) == 3 else ""
     intro = f"{path} is not valid JSON (often git conflict markers from a merge), so it is not synced; your file is unchanged. "
     if path.endswith(".jsonl"):
-        clean = f"1. sed -i.broken -E '/^[|]{{7}}( |$)/,/^={{7}}$/d;/^(<{{7}}|={{7}}|>{{7}})( |$)/d' {q(full)} 2. "
+        clean = f"1. sed -i.broken -E '/^[|]{{7}}( |.?$)/,/^={{7}}.?$/d;/^(<{{7}}|={{7}}|>{{7}})( |.?$)/d' {q(full)} 2. "
         if rebuild and parts[2] == "decisions.jsonl":
             return intro + f"Keep both versions (if one computer had redacted and compacted away a decision, delete its line again after step 1): {clean}{rebuild} 3. {sync}"
         return intro + f"Delete the marker lines and keep both versions: {clean}{sync}"
