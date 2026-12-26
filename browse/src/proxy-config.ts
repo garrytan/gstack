@@ -339,10 +339,12 @@ export function directProxyLogLine(env: NodeJS.ProcessEnv, platform: NodeJS.Plat
  * land outside the redacted userinfo.
  * A userinfo that opens with a known scheme (`https:bob@host:3128`, the
  * slash-less spelling the URL parser reads as an `https://` URL with user
- * `bob`) is a scheme, not credentials, so it is excluded too.
+ * `bob`) is a scheme, not credentials, so it is excluded too. An unsupported
+ * scheme counts only in front of `user:pass@` (`socks4:bob:pw@host:1080`), so a
+ * proxy host or user that is really named `socks` or `ftp` keeps working (#3456).
  */
 const SCHEMELESS_PROXY_RE = /^(?:[^/\\?#@\s]+@)?(?:\[[0-9a-f:.]+\]|(?=[^:]*[a-z.])[^/\\?#@\s:[\]]+)(?::\d+)?$/i;
-const LEADING_SCHEME_RE = /^(?:https?|socks5h?):/i;
+const LEADING_SCHEME_RE = /^(?:https?|socks5h?):|^(?:socks(?:4a?)?|ftp|wss?):[^:@]*:[^@]*@/i;
 
 /**
  * Resolve the proxy for this invocation (#915). Env URLs go through

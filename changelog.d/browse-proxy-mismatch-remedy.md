@@ -1,0 +1,1 @@
+When `$B` refuses a running daemon over proxy settings on macOS or Windows, the `unset` fix now names every proxy variable that is set, so following it once is enough (#3456). A slash-less unsupported scheme with credentials, such as `socks4:user:pass@host:1080`, now warns instead of being used as an `http://` proxy.

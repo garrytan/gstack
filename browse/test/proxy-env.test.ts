@@ -118,6 +118,20 @@ describe('resolveProxy precedence', () => {
     expect(socks.warning).toContain('missing host');
   });
 
+  // Value: protects=an unsupported scheme written without slashes gets the diagnostic instead of becoming an http:// proxy whose user is the scheme
+  //   word; fails_when=LEADING_SCHEME_RE knows only the supported schemes, or matches a host or user that is merely named like one;
+  //   why_new=the case above covers supported schemes only; seam=none; no_claim=none
+  test('a slash-less unsupported scheme with credentials warns; a host or user of that name is still a proxy (#3456)', () => {
+    for (const scheme of ['socks', 'socks4', 'socks4a', 'ftp', 'ws', 'wss']) {
+      const resolved = resolveProxy(null, { HTTPS_PROXY: [scheme, 'bob', 'secret@proxy.corp:1080'].join(':') });
+      expect(resolved.url, scheme).toBeNull();
+      expect(resolved.warning, scheme).toContain(`unsupported proxy scheme '${scheme}'`);
+      expect(resolved.warning, scheme).not.toContain('secret');
+    }
+    expect(resolveProxy(null, { HTTPS_PROXY: 'socks:1080' }).url).toBe('http://socks:1080/');
+    expect(resolveProxy(null, { HTTPS_PROXY: ['ftp', 'pw@proxy.corp:3128'].join(':') }).url).toBe(['http://ftp', 'pw@proxy.corp:3128/'].join(':'));
+  });
+
   test('a scheme-less standard variable with credentials beside BROWSE_PROXY_USER is refused like its http:// spelling: mixed credential sources stay a hard error', () => {
     for (const value of ['bob:pw@proxy.corp:3128', ['http://bob', 'pw@proxy.corp:3128'].join(':')]) {
       expect(() => resolveProxy(null, { HTTPS_PROXY: value, BROWSE_PROXY_USER: 'alice' }), value).toThrow(/pick one source/);
@@ -300,6 +314,27 @@ describe('proxyMismatchLines', () => {
     expect(lines[3]).not.toContain('BROWSE_PROXY_URL=direct');
     const linux = proxyMismatchLines(extractGlobalFlags(['text'], env, 'linux'), state(), env, 'linux')!;
     expect(linux[3]).toContain('or set BROWSE_PROXY_URL=direct to use the running daemon without a proxy');
+  });
+
+  // Value: protects=following the printed unset remedy once is enough for the running daemon to be reused; fails_when=the remedy names only the
+  //   winning variable and the next one set takes over (a second refusal); why_new=the cases above set one variable and match text only;
+  //   seam=none; no_claim=the CLI run itself (the config hash is what ensureServer compares)
+  test('unsetting what the macOS/Windows remedy names matches the plain daemon, whatever else is set (#3456)', () => {
+    const plain = extractGlobalFlags(['text'], {}, 'darwin').configHash;
+    const proxy = 'http://proxy.example:3128';
+    for (const [env, named] of [
+      [{ BROWSE_PROXY_URL: 'direct', HTTPS_PROXY: proxy }, 'BROWSE_PROXY_URL and HTTPS_PROXY'],
+      [{ BROWSE_PROXY_URL: proxy, ALL_PROXY: proxy }, 'BROWSE_PROXY_URL and ALL_PROXY'],
+      [{ HTTPS_PROXY: proxy, http_proxy: proxy }, 'HTTPS_PROXY and http_proxy'],
+    ] as Array<[Record<string, string>, string]>) {
+      const fix = proxyMismatchLines(extractGlobalFlags(['text'], env, 'darwin'), state(), env, 'darwin')![3];
+      expect(fix).toContain(`or unset ${named} to use the running daemon`);
+      const after = Object.fromEntries(Object.entries(env).filter(([name]) => !named.split(' and ').includes(name)));
+      expect(extractGlobalFlags(['text'], after, 'darwin').configHash, named).toBe(plain);
+    }
+    // A Windows environment answers to both spellings, so only one is named.
+    const both = { HTTPS_PROXY: proxy, https_proxy: proxy };
+    expect(proxyMismatchLines(extractGlobalFlags(['text'], both, 'win32'), state(), both, 'win32')![3]).toContain('or unset HTTPS_PROXY to use');
   });
 
   test('a credentialed proxy is redacted on both sides', () => {
