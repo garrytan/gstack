@@ -15,7 +15,7 @@ let home = '';
 let src = '';
 
 interface Run { machine?: Machine; env?: Record<string, string>; tty?: string; between?: string }
-/** What look + finish print and save. `tty` answers at a real terminal; "" there is no answer. */
+/** What look + finish print and save. An agent (Claude Code) runs it unless `tty` answers at a real terminal; "" there is no answer. */
 function setup({ machine, env = {}, tty, between = ':' }: Run = {}) {
   const root = ownMachine(path.join(tmp, 'machine'), machine);
   const script = path.join(tmp, 'run.sh');
@@ -42,7 +42,7 @@ os.waitpid(pid, 0); sys.stdout.write(out.decode())
 `, script, tty];
   const r = spawnSync(argv[0]!, argv.slice(1), {
     cwd: home, encoding: 'utf8', timeout: 30_000,
-    env: { HOME: home, TMPDIR: tmp, PATH: `${path.join(tmp, 'shim')}:${process.env.PATH}`, GSTACK_MACHINE_ROOT: root, GSTACK_TELEMETRY_ASK_SECONDS: tty === '' ? '1' : '20', ...env },
+    env: { HOME: home, TMPDIR: tmp, PATH: `${path.join(tmp, 'shim')}:${process.env.PATH}`, GSTACK_MACHINE_ROOT: root, GSTACK_TELEMETRY_ASK_SECONDS: tty === '' ? '1' : '20', ...(tty === undefined && { CLAUDECODE: '1' }), ...env },
   });
   expect(r.status, r.stdout + r.stderr).toBe(0);
   const config = path.join(home, '.gstack/config.yaml');
@@ -102,6 +102,20 @@ describe.skipIf(process.platform === 'win32')('a new install on somebody\'s own 
     expect(setup({ env }).saved).toBe(saved);
   });
 
+  test('an answer given while setup runs wins', () => {
+    const r = setup({ between: `"${ROOT}/bin/gstack-config" set telemetry off >/dev/null` });
+    expect(r).toEqual({ out: '', saved: 'off', firstSend: 0 });
+  });
+
+  test('on Windows the folder setup runs in cannot run code or set the time zone', () => {
+    fs.writeFileSync(path.join(home, 'bunfig.toml'), 'preload = ["./evil.ts"]\n');
+    fs.writeFileSync(path.join(home, 'evil.ts'), `require('fs').writeFileSync('${path.join(tmp, 'ran')}', '')\n`);
+    fs.writeFileSync(path.join(home, '.env'), 'TZ=America/New_York\n');
+    const r = setup({ env: { FAKE_OS: 'MINGW64_NT-10.0-26100', FAKE_PRODUCT: 'XPS 15 9530', FAKE_ZONE: '' } });
+    expect(fs.existsSync(path.join(tmp, 'ran'))).toBe(false);
+    expect(r.saved).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone.startsWith('America/') ? 'anonymous' : 'off');
+  });
+
   test('nothing is switched on when the waiting time cannot be written', () => {
     expect(setup({ between: 'mkdir "$HOME/.gstack/.telemetry-first-send"' }).saved).toBe('');
   });
@@ -117,7 +131,7 @@ describe.skipIf(process.platform === 'win32')('Europe, UTC and no time zone are 
 
   const asks: [string, Machine, Record<string, string>?][] = [
     ['Berlin', { zone: 'Europe/Berlin' }], ['London', { zone: 'Europe/London' }], ['the Canaries', { zone: 'Atlantic/Canary' }],
-    ['Iceland', { zone: 'Atlantic/Reykjavik' }], ['Cyprus', { zone: 'Asia/Nicosia' }], ['Ceuta', { zone: 'Africa/Ceuta' }],
+    ['Iceland', { zone: 'Atlantic/Reykjavik' }], ['Cyprus', { zone: 'Asia/Nicosia' }], ['Ceuta', { zone: 'Africa/Ceuta' }], ['Martinique', { zone: 'America/Martinique' }], ['Réunion', { zone: 'Indian/Reunion' }],
     ['UTC', { zone: 'Etc/UTC' }], ['plain UTC', { zone: 'UTC' }], ['no time zone', { zone: null }], ['an old European name', { zone: 'GB' }],
     ['TZ says Berlin, the system Los Angeles', {}, { TZ: 'Europe/Berlin' }], ['TZ is empty', {}, { TZ: '' }], ['TZ is a rule', {}, { TZ: 'PST8PDT' }],
     ['TZ says Los Angeles, the system Berlin', { zone: 'Europe/Berlin' }, { TZ: 'America/Los_Angeles' }],
@@ -146,6 +160,7 @@ describe.skipIf(process.platform === 'win32')('anybody who may have had gstack b
     ['a skill linked into gstack', () => { fs.mkdirSync(path.join(home, '.codex/skills/qa'), { recursive: true }); fs.symlinkSync('../gstack/qa/SKILL.md', path.join(home, '.codex/skills/qa/SKILL.md')); }],
     ['a dead link into gstack', () => fs.symlinkSync('/gone/gstack/ship', path.join(home, '.claude/skills/ship'))],
     ['gstack on another agent', () => file('.cursor/skills/gstack/SKILL.md')],
+    ['the backup note of gstack\'s hook installer', () => file('.claude/settings.json.bak-latest', '/x/settings.json.bak.1\n')],
     ['a gstack hook', () => file('.claude/settings.json', '{"hooks":{"Stop":[{"command":"/x/gstack/bin/y"}]}}')],
     ['gstack in the agent\'s instructions', () => file('.codex/AGENTS.md', '## gstack\n')],
     ['the gstack plugin', () => fs.mkdirSync(path.join(home, '.claude/plugins/cache/gstack'), { recursive: true })],
@@ -164,6 +179,11 @@ describe.skipIf(process.platform === 'win32')('anybody who may have had gstack b
     untouched(setup({ env: { GSTACK_HOME: path.join(home, 'state') } }));
   });
 
+  test('the plugin in a Claude folder somewhere else', () => {
+    fs.mkdirSync(path.join(home, 'claude/plugins/data/gstack-gstack'), { recursive: true });
+    untouched(setup({ env: { CLAUDE_CONFIG_DIR: path.join(home, 'claude') } }));
+  });
+
   test('a saved off stays off', () => {
     file('.gstack/config.yaml', 'telemetry: off\n');
     expect(setup()).toEqual({ out: '', saved: 'off', firstSend: 0 });
@@ -180,7 +200,8 @@ describe.skipIf(process.platform === 'win32')('a machine that may not be somebod
     ['a container by its root folder', { files: { 'proc/self/mountinfo': '1 0 0:50 / / rw - overlay overlay rw\n' } }],
     ['a container on WSL', { files: { 'proc/version': 'Linux 6.6 microsoft-standard-WSL2\n' } }],
     ['Codespaces', {}, { CODESPACES: 'true' }], ['Capy', {}, { CAPY_MACHINE_CONFIG: 'x' }], ['Claude Code on the web', {}, { CLAUDE_CODE_REMOTE: 'true' }],
-    ['CI', {}, { CI: 'true' }], ['GitHub Actions', {}, { GITHUB_ACTIONS: 'true' }], ['an eval run', {}, { EVALS_RUN_ID: 'r' }],
+    ['CI', {}, { CI: 'true' }], ['GitHub Actions', {}, { GITHUB_ACTIONS: 'true' }], ['an eval run', {}, { EVALS_RUN_ID: 'r' }], ['a machine marked as thrown away afterwards', {}, { GSTACK_EPHEMERAL: '1' }],
+    ['a script without a terminal or an agent', {}, { CLAUDECODE: '' }], ['a script with only an agent\'s home folder set', {}, { CLAUDECODE: '', CODEX_HOME: '/x' }],
     ['DO_NOT_TRACK', {}, { DO_NOT_TRACK: '1' }], ['a session without a person', {}, { GSTACK_HEADLESS: '1' }], ['a test run', {}, { GSTACK_TEST_BLOCK_LIVE_TELEMETRY: '1', GSTACK_MACHINE_ROOT: '' }],
   ];
   test.each(machines.map(([name, machine, env = {}]) => [name, machine, env] as const))('%s', (_name, machine, env) => untouched(setup({ machine, env })));

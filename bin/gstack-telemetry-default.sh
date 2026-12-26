@@ -17,6 +17,8 @@
 _gstack_teldef_zone_asks() {
   case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
     europe/*|arctic/*|africa/ceuta|asia/nicosia|asia/famagusta|asia/istanbul) return 0 ;;
+    # Parts of the EU elsewhere.
+    america/guadeloupe|america/martinique|america/cayenne|america/marigot|indian/reunion|indian/mayotte) return 0 ;;
     atlantic/reykjavik|atlantic/canary|atlantic/madeira|atlantic/azores|atlantic/faroe|atlantic/faeroe|atlantic/jan_mayen) return 0 ;;
     africa/?*|america/?*|antarctica/?*|asia/?*|atlantic/?*|australia/?*|brazil/?*|canada/?*|chile/?*|indian/?*|mexico/?*|pacific/?*|us/?*) return 1 ;;
   esac
@@ -32,7 +34,8 @@ _gstack_teldef_asks() {
   fi
   case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*)
-      zone="$(env -u TZ bun -e 'console.log(Intl.DateTimeFormat().resolvedOptions().timeZone)' 2>/dev/null | tr -d '\r')" || zone=""
+      local GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+      zone="$(env -u TZ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'console.log(Intl.DateTimeFormat().resolvedOptions().timeZone)' 2>/dev/null | tr -d '\r')" || zone=""
       _gstack_teldef_zone_asks "$zone"
       return ;;
   esac
@@ -51,14 +54,20 @@ _gstack_teldef_asks() {
 # one. $1 is the checkout being installed.
 _gstack_teldef_used_before() {
   local src="$1" p="" dir="" link=""
+  # Every folder gstack may have kept its state in, not only the one it uses now.
+  for p in GSTACK_STATE_ROOT GSTACK_HOME GSTACK_STATE_DIR CLAUDE_PLUGIN_DATA; do
+    p="${!p:-}"
+    [ -n "$p" ] && { [ -e "$p" ] || [ -L "$p" ]; } && return 0
+  done
   gstack_state_root_select
   for p in "$_gstack_sr_root" "$HOME/.gstack" "$HOME/.gstack-dev" "$HOME/.gstack-telemetry-off" \
-    "${GSTACK_STATE_ROOT:-}" "${GSTACK_HOME:-}" "${GSTACK_STATE_DIR:-}" "${CLAUDE_PLUGIN_DATA:-}" \
     "$src/node_modules" "$src/browse/dist" "$src/.gstack-installed-hosts"; do
     [ -n "$p" ] && { [ -e "$p" ] || [ -L "$p" ]; } && return 0
   done
-  for p in "$HOME"/.claude/plugins/data/*gstack* "$HOME"/.claude/plugins/cache/*gstack* "$HOME"/.claude/plugins/marketplaces/*gstack*; do
-    { [ -e "$p" ] || [ -L "$p" ]; } && return 0
+  for dir in "$HOME/.claude" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; do
+    for p in "$dir"/plugins/data/*gstack* "$dir"/plugins/cache/*gstack* "$dir"/plugins/marketplaces/*gstack*; do
+      { [ -e "$p" ] || [ -L "$p" ]; } && return 0
+    done
   done
   for dir in "$HOME/.claude" "${CLAUDE_CONFIG_DIR:-}" "$HOME/.codex" "${CODEX_HOME:-}" "$HOME/.agents" "$HOME/.factory" \
     "$HOME/.kiro" "$HOME/.cursor" "$HOME/.config/opencode" "$HOME/.copilot" "$HOME/.gemini" "$HOME/.gemini/antigravity-cli" \
@@ -79,6 +88,8 @@ _gstack_teldef_used_before() {
       done
       [ ! -e "$p/.gstack-owned" ] || return 0
     done
+    # gstack's hook installer points here, and an uninstall leaves it.
+    [ ! -e "$dir/settings.json.bak-latest" ] || return 0
     for p in "$dir/settings.json" "$dir/CLAUDE.md" "$dir/AGENTS.md" "$dir/config.toml" "$dir/hooks.json"; do
       [ ! -e "$p" ] || { [ -r "$p" ] && ! grep -qi gstack "$p" 2>/dev/null; } || return 0
     done
@@ -96,7 +107,7 @@ _gstack_teldef_own_machine() {
       CAPY_*|GSTACK_CAPY*|CI|CONTINUOUS_INTEGRATION|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|CIRCLECI|TRAVIS|JENKINS_URL|TF_BUILD|TEAMCITY_VERSION|CODEBUILD_BUILD_ID) return 1 ;;
       CODESPACES|CODESPACE_NAME|GITPOD_*|REMOTE_CONTAINERS|REMOTE_CONTAINERS_*|DEVCONTAINER*|KUBERNETES_SERVICE_HOST|container|CLAUDE_CODE_REMOTE|CLAUDE_CODE_REMOTE_*) return 1 ;;
       REPL_ID|REPLIT_*|DAYTONA_*|E2B_*|MODAL_*|VERCEL|VERCEL_ENV|NETLIFY|FLY_*|RAILWAY_*|RENDER|DYNO|K_SERVICE|CLOUD_SHELL|CLOUDSHELL*|ECS_*|AWS_EXECUTION_ENV|AWS_LAMBDA_*|COLAB_*|KAGGLE_*|VORFLUX_*|DEVIN_*|JULES_*|IS_SANDBOX) return 1 ;;
-      EVALS_RUN_ID|GSTACK_EVAL_DIR|GSTACK_LAB_*|SUDO_USER) return 1 ;;
+      GSTACK_EPHEMERAL|EVALS_RUN_ID|GSTACK_EVAL_DIR|GSTACK_LAB_*|SUDO_USER) return 1 ;;
     esac
   done
   [ ! -e "$HOME/.capy" ] || return 1
@@ -133,16 +144,14 @@ gstack_teldef_look() {
 # Everything gstack-telemetry-sync and gstack-update-check send, in words.
 # Change it together with them.
 _gstack_teldef_list() {
-  cat <<'EOT'
-  Sent, after a skill runs and when gstack checks for updates: which gstack skills ran,
-    when and for how long, who started them, how they ended, whether their checks passed
-    and whether they used the browser; which coding agent and kind of model ran them; how
-    many agent sessions were open, and a random number for each session; what kind of
-    project gstack first saw; what /gstack and /office-hours led to next; whether
-    gstack's instructions and hooks are set up; which setup steps and upgrades worked;
-    your gstack version and your kind of system.
-  Never sent: your code, prompts, file or repository names, or the text of errors.
-EOT
+  printf '%s\n' '  Sent, after a skill runs and when gstack checks for updates: which gstack skills ran,' \
+    '    when and for how long, who started them, how they ended, whether their checks passed' \
+    '    and whether they used the browser; which coding agent and kind of model ran them; how' \
+    '    many agent sessions were open, and a number for each session; what kind of project' \
+    '    gstack first saw; what /gstack and /office-hours led to next; whether gstack'"\'"'s' \
+    '    instructions and hooks are set up; which setup steps and upgrades worked, and when an' \
+    '    update was offered; your gstack version and your kind of system.' \
+    '  Never sent: your code, prompts, file or repository names, or the text of errors.'
 }
 
 # gstack_teldef_finish <checkout> — never fails setup.
@@ -155,13 +164,16 @@ gstack_teldef_finish() {
   [ "$("$src/bin/gstack-session-kind" 2>/dev/null)" = interactive ] || return 0
   [ -z "${GSTACK_TEST_BLOCK_LIVE_TELEMETRY:-}" ] || [ -n "${GSTACK_MACHINE_ROOT:-}" ] || return 0
   _gstack_teldef_own_machine || return 0
+  # An answer saved while setup ran wins.
+  [ -z "$(gstack_read_config_key telemetry)" ] || return 0
   gstack_state_root_select; root="$_gstack_sr_root"
   bin="$src/bin"
   case "$bin" in "$HOME"/*[!A-Za-z0-9._/-]*) bin="\"$bin\"" ;; "$HOME"/*) bin="~${bin#"$HOME"}" ;; *[!A-Za-z0-9._/-]*) bin="\"$bin\"" ;; esac
-  { [ -t 0 ] && [ -t 1 ]; } || human=0
   for name in $(compgen -e); do
-    case "$name" in CLAUDECODE|CLAUDE_CODE_*|CODEX_*|CURSOR_AGENT|GEMINI_CLI|OPENCODE|OPENCODE_*|AI_AGENT|AGENT|COPILOT_*|OPENCLAW_*|HERMES_*|FACTORY_*|CONDUCTOR_*) [ "$name" = CODEX_HOME ] || human=0 ;; esac
+    case "$name" in CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CODEX_CI|CODEX_THREAD_ID|CURSOR_AGENT|GEMINI_CLI|OPENCODE|AI_AGENT|AGENT|COPILOT_CLI|HERMES_AGENT|CONDUCTOR_WORKSPACE_PATH) [ -z "${!name}" ] || human=0 ;; esac
   done
+  # Neither a person at a terminal nor an agent that can pass the notice on: a script or a log file.
+  [ "$human" -eq 0 ] || { [ -t 0 ] && [ -t 1 ]; } || return 0
 
   if ! _gstack_teldef_asks; then
     { printf '\ngstack is open source. Garry Tan is constantly gardening it, and this helps him make it better:\n'

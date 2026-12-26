@@ -16,8 +16,9 @@ nothing is saved yet:
   setup, it saves `off` and hands the agent the question to ask you.
 - **Whenever setup can't tell that this is your first gstack on your own
   computer, nothing is switched on:** an update, a reinstall over anything an
-  earlier gstack left, a virtual machine, a container, a cloud agent's machine
-  or CI. The next skill you start asks once, as before.
+  earlier gstack left, a virtual machine, a container, a cloud agent's machine,
+  CI, or a script with neither a person at a terminal nor an agent to pass the
+  notice on. The next skill you start asks once, as before.
 
 Setting `DO_NOT_TRACK=1` in your environment turns them off too, whatever is
 saved: then nothing is logged or sent, and gstack doesn't ask. An install that
@@ -26,7 +27,7 @@ switched counts on by default also stays silent in CI.
 - **What's sent, per skill run:** skill name, event type, outcome
   (success/error/abort), duration, gstack version, OS and CPU architecture,
   whether the browser was used, whether the run was live or a test, a session
-  id, the count of live session markers (below) and the error class (why an
+  id (the agent's process number, the start time and a random part), the count of live session markers (below) and the error class (why an
   error run ended, from the `exit_reason` list below). The skill name,
   outcome and session id are short labels gstack or your agent fills in. A row
   whose label holds a space or other characters a label never has, or is over

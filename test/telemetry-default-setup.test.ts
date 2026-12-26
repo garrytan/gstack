@@ -45,7 +45,7 @@ done
 printf 200
 `, 0o755);
   const machine = ownMachine(join(f.dir, 'machine'));
-  const env = { ...f.env, GSTACK_SUPABASE_URL: 'https://collector.fixture.invalid', GSTACK_SUPABASE_ANON_KEY: 'k', GSTACK_REMOTE_URL: 'https://version.fixture.invalid/VERSION' };
+  const env = { ...f.env, GSTACK_SUPABASE_URL: 'https://collector.fixture.invalid', GSTACK_SUPABASE_ANON_KEY: 'k', GSTACK_REMOTE_URL: 'https://version.fixture.invalid/VERSION', CLAUDECODE: '1' };
   const saved = (text = existsSync(join(f.home, '.gstack/config.yaml')) ? readFileSync(join(f.home, '.gstack/config.yaml'), 'utf8') : '') => /^telemetry: *(\S+)/m.exec(text)?.[1] ?? '';
   return {
     home: f.home, saved,
