@@ -19,7 +19,7 @@
 #
 # Refuses with exit 3 and changes nothing (UPGRADE_REFUSED) when the directory
 # is not a gstack checkout, HEAD is detached or not on the remote default
-# branch (a pin), any tracked byte is dirty (the root SKILL.md exactly as
+# branch (a pin; the stable branch is none when the channel is stable), any tracked byte is dirty (the root SKILL.md exactly as
 # gstack-relink renders it for this install is not, #4704), a local commit diverged, the
 # incoming release's Bun floor holds, or another updater holds the setup
 # lock, unless the caller holds it and names its pid in GSTACK_SETUP_LOCK_OWNER;
@@ -109,7 +109,6 @@ DEFAULT=$(printf '%s\n' "$LS_OUT" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)
 DEFAULT_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "HEAD" { print $1; exit }')
 STABLE_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "refs/heads/stable" { print $1; exit }')
 [ -n "$DEFAULT" ] || fetch_failed "git ls-remote origin HEAD failed"
-[ "$BRANCH" = "$DEFAULT" ] || refuse "on branch $BRANCH, not the remote default branch $DEFAULT (a pin)" "git -C $ROOT checkout $DEFAULT, then re-run"
 # Channel (bin/gstack-update-channel.sh, docs/releases.md): a team install
 # follows refs/heads/stable, the weekly release, which is always a commit on
 # the default branch's history, so the fast-forward rules below are unchanged.
@@ -117,6 +116,12 @@ STABLE_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "refs/heads/stable" { print $1
 # A stable commit without a release tag on origin is not a release: the
 # install stays where it is, says so, and is current (exit 0).
 CHANNEL=$(gstack_update_channel "$ROOT" 2>/dev/null) || CHANNEL=main
+# A clone of the stable branch follows it there; every other branch is a pin.
+if [ "$BRANCH" != "$DEFAULT" ] && ! { [ "$BRANCH" = stable ] && [ "$CHANNEL" = stable ] && [ -n "$STABLE_SHA" ]; }; then
+  ADD=""
+  git -C "$ROOT" rev-parse -q --verify "refs/remotes/origin/$DEFAULT" >/dev/null || ADD="git -C $ROOT remote set-branches --add origin $DEFAULT && git -C $ROOT fetch origin && "
+  refuse "on branch $BRANCH, not the remote default branch $DEFAULT (a pin)" "${ADD}git -C $ROOT checkout $DEFAULT, then re-run"
+fi
 FOLLOW=$DEFAULT
 EXPECTED_SHA="$DEFAULT_SHA"
 if [ "$CHANNEL" = stable ]; then

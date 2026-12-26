@@ -35,10 +35,15 @@ Which channel an install gets:
   so the key stays `auto`, when the checkout is a contributor's:
   `git config gstack.contributor true` (what `bin/dev-setup` writes) or
   `GSTACK_CONTRIBUTOR=1`, `CI` set, a directory that is not its own git
-  repository, a detached HEAD, a branch other than origin's default, no
+  repository, a detached HEAD, a branch other than origin's default or `stable`, no
   upstream branch, or commits the upstream does not have. Setup prints the
   reason.
-- **An existing install keeps what it had.** `auto` resolves to `stable` when
+- **A clone of `stable` alone follows `stable`.** `git clone --branch stable`
+  with `--single-branch` or `--depth` brings no `main`, so `auto` means `stable`
+  there. `gstack-config set update_channel main` still switches it. Versions up
+  to 1.115.0.0 looked for `main` in such a clone and `/gstack-upgrade` stopped; run
+  `gstack-config set update_channel stable` once, then upgrade.
+- **An existing install keeps what it had.** Otherwise `auto` resolves to `stable` when
   `team_mode` is true and to `main` otherwise, so installs set up before this
   default keep following `main` (team installs keep `stable`) and nothing is
   switched under them. The updater never moves a checkout backwards, so an
@@ -94,8 +99,8 @@ no such check. If your installs update from your own copy of gstack, copy the
 release tags along with the branch (`git push <your copy> stable --tags`), or
 they stay where they are.
 
-The local branch stays `main` either way. A stable install is a `main`
-checkout parked at the last released commit, which is why fast-forward-only
+The local branch stays what it was, `main` unless you cloned `stable`. A stable
+install is a checkout of main's history parked at the last released commit, which is why fast-forward-only
 still holds and nothing about version stamping changed.
 
 ## Upgrading
