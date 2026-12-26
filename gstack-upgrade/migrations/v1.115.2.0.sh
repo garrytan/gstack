@@ -14,9 +14,9 @@ MODULES="$INSTALL/node_modules"
 [ "${GSTACK_CONTRIBUTOR:-}" != "1" ] || exit 0
 [ "$(git -C "$INSTALL" config --bool --get gstack.contributor 2>/dev/null)" != "true" ] || exit 0
 if grep -q '"@huggingface/transformers"' "$INSTALL/package.json"; then exit 0; fi
-eval "$("$INSTALL/bin/gstack-paths" 2>/dev/null)"
-[ -n "${GSTACK_STATE_ROOT:-}" ] || exit 0
-[ -z "$(ls -A "$GSTACK_STATE_ROOT/voice-preview/models" 2>/dev/null)" ] || exit 0
+STATE="$("$INSTALL/bin/gstack-paths" --get GSTACK_STATE_ROOT 2>/dev/null)"
+[ -n "$STATE" ] || exit 0
+[ -z "$(ls -A "$STATE/voice-preview/models" 2>/dev/null)" ] || exit 0
 rm -rf "$MODULES/onnxruntime-node" "$MODULES/onnxruntime-web" "$MODULES/onnxruntime-common" "$MODULES/@huggingface/transformers" ||
   echo "gstack: could not remove the unused speech packages in $MODULES; they do no harm there." >&2
 exit 0
