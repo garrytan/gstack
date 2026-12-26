@@ -1,0 +1,1 @@
+On Windows, updating gstack now finishes while an old gstack program is still open, such as a design board, and says which one to close; before, the update stopped halfway and the old programs stayed. Thanks to @alexanderhaire, who found the cause and how to fix it (#5732).

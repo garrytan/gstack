@@ -3374,6 +3374,10 @@ if [ "$NEEDS_BUILD" -eq 1 ]; then
     for _bin in browse/dist/browse browse/dist/find-browse design/dist/design make-pdf/dist/pdf bin/gstack-global-discover; do
       _bin_path="$SOURCE_GSTACK_DIR/$_bin"
       [ -f "$_bin_path" ] && [ -x "$_bin_path" ] || continue
+      # A setup that stopped in this loop left its backup (about 85 MB each).
+      for _bin_bak in "$_bin_path".gstack-presign.*; do
+        kill -0 "${_bin_bak##*.}" 2>/dev/null || rm -f "$_bin_bak"
+      done
       _bin_bak="$_bin_path.gstack-presign.$$"
       if ! cp -p "$_bin_path" "$_bin_bak" 2>/dev/null; then
         rm -f "$_bin_bak"
@@ -3384,7 +3388,8 @@ if [ "$NEEDS_BUILD" -eq 1 ]; then
       # otool prints the signature's dataoff+datasize; if the file is larger,
       # the extra bytes are Bun padding that breaks strict validation.
       _sig_end=$(otool -l "$_bin_path" 2>/dev/null | awk '/LC_CODE_SIGNATURE/{f=1} f&&/dataoff/{o=$2} f&&/datasize/{print o+$2; exit}')
-      _fsize=$(stat -f%z "$_bin_path" 2>/dev/null)
+      # wc, not stat: Apple's `stat -f%z` fails when GNU coreutils is first on PATH.
+      _fsize=$(wc -c < "$_bin_path" | tr -d ' ')
       if [ -n "$_sig_end" ] && [ -n "$_fsize" ] && [ "$_sig_end" -gt 0 ] 2>/dev/null && [ "$_sig_end" -lt "$_fsize" ] 2>/dev/null; then
         _trunc_tmp=$(mktemp 2>/dev/null) || _trunc_tmp=""
         if [ -n "$_trunc_tmp" ] && head -c "$_sig_end" "$_bin_path" > "$_trunc_tmp" 2>/dev/null; then
@@ -7054,6 +7059,15 @@ EOF
 }
 if [ "$IS_WINDOWS" -eq 1 ]; then
   _windows_launch_summary
+fi
+if [ "$IS_WINDOWS" -eq 1 ]; then
+  # scripts/build.sh set these aside because they were open.
+  _STILL_OPEN="$(cd "$SOURCE_GSTACK_DIR/.gstack/old-programs" 2>/dev/null && ls ./*.exe 2>/dev/null | sed 's|^\./[0-9]*-||' | sort -u | tr '\n' ' ' || true)"
+  if [ -n "$_STILL_OPEN" ]; then
+    log ""
+    log "gstack is updated, but an old copy of ${_STILL_OPEN% } is still open and keeps running the old version."
+    log "  Close it when you're done with it (design.exe is an open design board): end it in Task Manager or restart Windows. A later update deletes its file."
+  fi
 fi
 
 # ─── Chromium bootstrap summary (best-effort browser, see # 2) ───────────────
