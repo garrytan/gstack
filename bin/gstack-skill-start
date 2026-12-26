@@ -722,6 +722,17 @@ Always run: \`touch "$_GH/.telemetry-prompted"\`.
 EOI
 fi
 
+# Setup's notice that usage counts are on, until the agent says it was shown (bin/gstack-telemetry-default.sh).
+if [ "$_SESSION_KIND" = "interactive" ] && [ "${_TEL:-off}" != "off" ] && [ -f "$_GH/.telemetry-notice" ]; then
+  _emit_block telemetry-notice <<EOI
+Show the user this notice, word for word, then continue with their task:
+
+$(cat "$_GH/.telemetry-notice")
+
+Then run: \`$_BIN/gstack-telemetry-sync --seen\`.
+EOI
+fi
+
 # Proactive-suggestions opt-in (interactive; a stored off answered it above).
 if [ "$_PROACTIVE_PROMPTED" = "no" ] && [ "$_TEL_PROMPTED" = "yes" ]; then
   _emit_block proactive-prompt <<EOI

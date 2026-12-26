@@ -1,17 +1,35 @@
 # Privacy & Telemetry
 
-gstack sends nothing about how you use it unless you opt in. Three kinds of
-network traffic exist, and each has its own switch.
+New installs of gstack send anonymous usage counts by default; nobody who had
+gstack before was switched on. Three kinds of network traffic exist, and each
+has its own switch.
 
-**Telemetry (opt-in, default off).** On first run gstack asks once. You can say
-no, and `gstack-config set telemetry off` turns it off at any time. Setting
-`DO_NOT_TRACK=1` in your environment turns it off too, whatever is saved: then
-nothing is logged or sent, and gstack doesn't ask.
+**Usage counts (telemetry).** `gstack-config set telemetry off` turns them off
+at any time, and off stays off through updates and reinstalls. What you get when
+nothing is saved yet:
+
+- **A new install on your own computer:** `./setup` shows what is sent and how
+  to turn it off, then saves `telemetry: anonymous`. The first counts go out a
+  day later at the earliest. When an agent runs setup, nothing goes out until a
+  day after the agent says it showed you the notice; every skill repeats it until
+  then.
+- **In a European time zone, on UTC, or without a time zone:** setup asks, and
+  sends nothing unless you say yes. No answer means no. When an agent runs
+  setup, it saves `off` and hands the agent the question to ask you.
+- **Whenever setup can't tell that this is your first gstack on your own
+  computer, nothing is switched on:** an update, a reinstall over anything an
+  earlier gstack left, a virtual machine, a container, a cloud agent's machine,
+  CI, or a script with neither a person at a terminal nor an agent to pass the
+  notice on. The next skill you start asks once, as before.
+
+Setting `DO_NOT_TRACK=1` in your environment turns them off too, whatever is
+saved: then nothing is logged or sent, and gstack doesn't ask. An install that
+switched counts on by default also stays silent in CI.
 
 - **What's sent, per skill run:** skill name, event type, outcome
   (success/error/abort), duration, gstack version, OS and CPU architecture,
   whether the browser was used, whether the run was live or a test, a session
-  id, the count of live session markers (below) and the error class (why an
+  id (the agent's process number, the start time and a random part), the count of live session markers (below) and the error class (why an
   error run ended, from the `exit_reason` list below). The skill name,
   outcome and session id are short labels gstack or your agent fills in. A row
   whose label holds a space or other characters a label never has, or is over
@@ -40,6 +58,10 @@ nothing is logged or sent, and gstack doesn't ask.
     and never reused, so it links the skills of one session and nothing
     across sessions or machines. It is sent on both tiers, except under a
     harness that runs every session in one process (Capy's capy-server).
+  - A few events beside skill runs, each with a fixed label: which setup steps
+    worked, what kind of project the first skill saw (such as `greenfield` or
+    `code_node`), whether `/gstack` found a skill for a request, and whether
+    you took up `/office-hours`' offer to keep going.
   - Upgrades send one `upgrade_completed` event: success or the failure
     reason (`refused_dirty`, `busy`, `fetch_failed`, `setup_failed`,
     `other`) and the version you came from. `--check` and unattended
@@ -82,7 +104,8 @@ nothing is logged or sent, and gstack doesn't ask.
   so you can verify what's collected. The publishable key in the repo is a
   public key that can neither read nor write those tables; every write goes
   through edge functions that enforce schema checks, event allowlists and
-  field length limits. gstack never uses Supabase sign-in, and signed-in users
+  field length limits. The server sees your IP address, as any website does;
+  those functions don't store it. gstack never uses Supabase sign-in, and signed-in users
   are denied everything too. gstack's own test suite never sends telemetry
   to the live project.
 

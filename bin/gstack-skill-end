@@ -114,7 +114,7 @@ if [ "$_TEL" != "off" ] && [ "$_SESSION_KIND" != "unattended" ] && [ "$_SE_LAB_A
   echo '{"skill":"'"$SKILL_NAME"'","duration_s":"'"$_TEL_DUR"'","outcome":"'"$OUTCOME"'","browse":"'"$USED_BROWSE"'","session":"'"$SESSION_ID"'","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"}' >> "$_GH/analytics/skill-usage.jsonl" 2>/dev/null || true
 fi
 
-# Remote telemetry (opt-in, requires binary).
+# Remote telemetry (only when usage counts are on, requires binary).
 if [ "$_TEL" != "off" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
   # Which agent ran this: GSTACK_ACTIVE_HOST names an env-var host; otherwise
   # Claude Code sets CLAUDECODE and Codex sets CODEX_THREAD_ID.

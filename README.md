@@ -120,7 +120,7 @@ Run `~/.claude/skills/gstack/bin/gstack-doctor`. It's free and prints a fix for 
 
 ## Privacy
 
-gstack sends no usage data unless you opt in. When another model gives a second look, your code or plan goes to Codex or Claude Code under your own login. One setting turns that off. [Details](docs/privacy.md).
+A new install counts how gstack is used, without your name or an ID for you or your computer. Setup tells you before anything is sent, asks first in Europe, and `gstack-config set telemetry off` turns it off. If you already had gstack, your setting stays as it was. When another model gives a second look, your code or plan goes to Codex or Claude Code under your own login. One setting turns that off. [Details](docs/privacy.md).
 
 ## More
 

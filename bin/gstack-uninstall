@@ -113,7 +113,13 @@ RESOLVED_ROOT="$_gstack_sr_root"
 RESOLVED_VAR="$_gstack_sr_var"
 _TEL_SAVED="$(gstack_read_config_key telemetry 2>/dev/null || true)"
 # Set up before, but never answered: that counts as a no too.
-[ -n "$_TEL_SAVED" ] || [ ! -f "$STATE_DIR/.last-setup-version" ] || _TEL_SAVED=unanswered
+# With the state somewhere else, setup leaves only an empty projects/ here.
+if [ -z "$_TEL_SAVED" ]; then
+  for _p in .last-setup-version installs.tsv config.yaml sessions analytics; do
+    if [ -e "$STATE_DIR/$_p" ] || [ -e "$RESOLVED_ROOT/$_p" ]; then _TEL_SAVED=unanswered; fi
+  done
+  if [ -d "$STATE_DIR/projects" ] && [ -z "$(ls -A "$STATE_DIR/projects" 2>/dev/null)" ]; then _TEL_SAVED=unanswered; fi
+fi
 _GIT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 CLAUDE_SKILLS="$HOME/.claude/skills"
 CODEX_ROOT="${CODEX_HOME:-$HOME/.codex}"
@@ -1876,17 +1882,18 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
       else
         continue
       fi
-      # A reinstall would look like a first install: remember that usage counts
-      # were off, so it leaves them off. A file already there may be somebody's.
-      case "$_TEL_SAVED" in
-        ''|anonymous|community) ;;
-        *) if [ ! -e "$HOME/.gstack-telemetry-off" ] && [ ! -L "$HOME/.gstack-telemetry-off" ] && : 2>/dev/null > "$HOME/.gstack-telemetry-off"; then
-             echo "Kept $HOME/.gstack-telemetry-off, an empty file, so a reinstall leaves usage counts off. Delete it if you don't need that."
-           fi ;;
-      esac
       ;;
   esac
 done
+
+# A reinstall would look like a first install: remember that usage counts were
+# off, so it leaves them off. A file already there may be somebody's.
+case "$KEEP_STATE:$_TEL_SAVED" in
+  1:*|0:|0:anonymous|0:community) ;;
+  *) if [ ! -e "$HOME/.gstack-telemetry-off" ] && [ ! -L "$HOME/.gstack-telemetry-off" ] && : 2>/dev/null > "$HOME/.gstack-telemetry-off"; then
+       echo "Kept $HOME/.gstack-telemetry-off, an empty file, so a reinstall leaves usage counts off. Delete it if you don't need that."
+     fi ;;
+esac
 
 for _PRUNE_DIR in ${_PLAN_PRUNE_PARENTS[@]+"${_PLAN_PRUNE_PARENTS[@]}"}; do
   rmdir "$_PRUNE_DIR" 2>/dev/null || true

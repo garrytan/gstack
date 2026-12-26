@@ -9,6 +9,8 @@
 #   gstack-telemetry-sync          send what is waiting
 #   gstack-telemetry-sync --show   print the rows the next send would hold, as
 #                                  they would leave this machine, and send nothing
+#   gstack-telemetry-sync --seen   the person saw setup's notice about usage
+#                                  counts: the day before the first send starts
 #
 # Env overrides (for testing):
 #   GSTACK_HOME           — relocate the state root (chain: bin/gstack-state-root.sh)
@@ -16,11 +18,12 @@
 #   GSTACK_SUPABASE_URL        — override Supabase project URL
 set -uo pipefail
 
-SHOW=0
+SHOW=0; SEEN=0
 case "${1:-}" in
   '') ;;
   --show) SHOW=1 ;;
-  *) echo "usage: gstack-telemetry-sync [--show]" >&2; exit 2 ;;
+  --seen) SEEN=1 ;;
+  *) echo "usage: gstack-telemetry-sync [--show|--seen]" >&2; exit 2 ;;
 esac
 GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 _lab_early_active=0
@@ -46,6 +49,11 @@ fi
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 STATE_DIR="$_gstack_sr_root"
+if [ "$SEEN" -eq 1 ]; then
+  [ -e "$STATE_DIR/.telemetry-notice" ] || exit 0
+  printf '%s\n' "$(( $(date +%s) + 86400 ))" > "$STATE_DIR/.telemetry-first-send" && rm -f "$STATE_DIR/.telemetry-notice"
+  exit
+fi
 
 # Egress receipt helpers (_receipted_curl): receipt-before-send, fail-closed.
 . "$GSTACK_DIR/bin/gstack-egress-lib.sh"
@@ -109,7 +117,8 @@ if [ "$SHOW" -eq 1 ]; then
     TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" 2>/dev/null || true)"
     [ "${TIER:-off}" != "off" ] || { echo "Usage counts are off: nothing is sent."; exit 0; }
     gstack_telemetry_wait_select
-    echo "Usage counts are on ($TIER). Nothing is sent before $(date -u -d "@$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || date -u -r "$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || echo "$_gstack_tel_wait")."
+    if [ "$_gstack_tel_wait" = 99999999999 ]; then echo "Usage counts are on ($TIER). Nothing is sent until you have seen the notice about them."
+    else echo "Usage counts are on ($TIER). Nothing is sent before $(date -u -d "@$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || date -u -r "$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || echo "$_gstack_tel_wait")."; fi
   else
     echo "Usage counts are on ($TIER)."
   fi

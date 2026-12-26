@@ -141,16 +141,30 @@ describe.skipIf(process.platform === 'win32')('rows that stay on the machine', (
 
 describe.skipIf(process.platform === 'win32')('uninstall remembers a no', () => {
   const trace = () => fs.existsSync(path.join(home, '.gstack-telemetry-off'));
-  test.each([['telemetry: off\n', true], ['telemetry: false\n', true], ['', false], ['telemetry: anonymous\n', false]])('%j', (config, left) => {
+  test.each([['telemetry: off\n', true], ['telemetry: false\n', true], ['auto_upgrade: true\n', true], ['telemetry: anonymous\n', false]])('%j', (config, left) => {
     fs.writeFileSync(path.join(state, 'config.yaml'), config);
     run(`"${BIN}/gstack-uninstall" --force`);
     expect(fs.existsSync(state)).toBe(false);
     expect(trace()).toBe(left);
   });
 
-  test('somebody who set gstack up and never answered', () => {
-    fs.writeFileSync(path.join(state, 'config.yaml'), 'auto_upgrade: true\n');
-    fs.writeFileSync(path.join(state, '.last-setup-version'), '1.0.0.0\n');
+  // An OpenClaw or Hermes install writes no .last-setup-version.
+  test.each(['.last-setup-version', 'installs.tsv', 'sessions/1'])('somebody who never answered, known by %s', name => {
+    fs.rmSync(state, { recursive: true });
+    fs.mkdirSync(path.dirname(path.join(state, name)), { recursive: true });
+    fs.writeFileSync(path.join(state, name), '');
+    run(`"${BIN}/gstack-uninstall" --force`);
+    expect(trace()).toBe(true);
+  });
+
+  test('somebody who never answered and keeps gstack\'s state somewhere else', () => {
+    fs.rmSync(state, { recursive: true });
+    fs.mkdirSync(path.join(home, 'elsewhere'));
+    fs.writeFileSync(path.join(home, 'elsewhere/installs.tsv'), '');
+    run(`"${BIN}/gstack-uninstall" --force`, { GSTACK_STATE_ROOT: path.join(home, 'elsewhere') });
+    expect(trace()).toBe(true);
+    fs.rmSync(path.join(home, '.gstack-telemetry-off'));
+    fs.mkdirSync(path.join(state, 'projects'), { recursive: true });
     run(`"${BIN}/gstack-uninstall" --force`);
     expect(trace()).toBe(true);
   });

@@ -64,7 +64,9 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #
 # ─── Telemetry ───────────────────────────────────────────────────────
 # telemetry: off            # off | anonymous | community
-#                           #   off       — no data sent, no local analytics (default)
+#                           #   off       — no data sent, no local analytics (default until
+#                           #               something is saved here; ./setup saves anonymous
+#                           #               on a new install, docs/privacy.md)
 #                           #   anonymous — counter only, no device ID
 #                           #   community — usage data + stable device ID
 #                           # Opted in, each skill run is also logged locally to
@@ -1107,6 +1109,9 @@ $_gstack_legacy_root"
     ;;
   set)
     _gstack_config_guard_lab_state_write "$(cd "$(dirname "$0")" && pwd)"
+    # set --if-unset <key> <value>: keep a value that is already saved (exit 3), looked at under the write lock.
+    ONLY_UNSET=0
+    if [ "${2:-}" = "--if-unset" ]; then ONLY_UNSET=1; shift; fi
     KEY="${2:?Usage: gstack-config set <key> <value>}"
     if [ "$#" -lt 3 ]; then
       echo "Usage: gstack-config set <key> <value>" >&2
@@ -1467,6 +1472,11 @@ $_gstack_legacy_root"
     # Locked read-modify-write; the annotated header is written on first creation.
     config_lock
     config_edit_begin
+    if [ "$ONLY_UNSET" -eq 1 ] && [ -n "$(_cfg_get "$KEY")" ]; then
+      rm -f "$_cfg_tmp"
+      config_unlock
+      exit 3
+    fi
     if [ "$KEY" = "transcript_ingest_mode" ] && [ "${VALUE%+repos}" != "$VALUE" ] && [ -z "$(_cfg_get transcript_repos)" ]; then
       rm -f "$_cfg_tmp"
       echo "Error: transcript_ingest_mode '$VALUE' needs a repo allowlist, but transcript_repos is not set. Existing value left unchanged. fix: gstack-config set transcript_repos <remotes>, then set transcript_ingest_mode ${VALUE%+repos}" >&2
