@@ -2375,13 +2375,20 @@ first. Never force-push.
 <a id="push-git-failed"></a>
 ### `PUSH_GIT_FAILED`
 
-**Meaning.** `git ls-remote` could not read the remote branch, or
+**Meaning.** The remote could not be read (by the dry-run push that finds the
+remote branch, or by `git ls-remote` after the pre-push guards could not read
+the base policy), or
 `git push` failed for a reason other than a rejection: authentication, a
-pre-push hook or the network. Nothing was pushed.
+pre-push hook, the network, or the step budget running out
+([`--step-timeout` or `step_timeout_s`](../../docs/pregate.md#step-timeout)).
+Nothing was pushed, unless the step budget ran out: the remote can still finish
+an update it had already received, or could not be read to check. A rerun prints
+`already_pushed` when the commit is there.
 
 **Fix.** Repair the cause git printed in the `STOP:` line, repeat Step 16
 (even when the content is unchanged), then rerun push. Never bypass a failed
-guard.
+guard. When the step budget ran out, git and its pre-push hook were stopped;
+rerun push with a larger `--step-timeout`.
 
 <a id="queue-not-ready"></a>
 ### `QUEUE_NOT_READY`

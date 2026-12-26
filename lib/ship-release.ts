@@ -33,7 +33,7 @@ import { parseGitHost, readHostFlag } from './git-host';
 import { gitPath } from './git-path';
 import { firstPushSecrets, pushSecrets } from './ship-push-secrets';
 import { isWtreeCachePath } from './wtree-cache';
-import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, git, laneLine, lanes, mappedLanes, openReadyReviewNumber, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
+import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, git, gitAsync, laneLine, lanes, mappedLanes, openReadyReviewNumber, pregateStepTimeoutArgs, pregateTimeLimit, pushBudget, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
 
 export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (ship/SKILL.md)
 
@@ -52,7 +52,8 @@ export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (s
       Wait for final-tree CI (default 170 seconds), carry mapped lanes, check freshness and rerun pregate.
 
 --step-timeout <s> (finish, accept, push): the whole gstack-pregate run's budget, 1 to 86400; unset, the base .gstack/pregate.json
-  step_timeout_s applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out
+  step_timeout_s applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out.
+  push gives the same budget again to git push, which runs the repository's pre-push hook; there step_timeout_s counts as at least 600 s
 
 At most 30 lines each; STOP: names what the agent must decide or repair, and nothing after it ran.
 Exit codes: 0 ok · 2 usage · 3 STOP`;
@@ -510,6 +511,15 @@ export async function push(argv: readonly string[], cwd: string): Promise<Report
   return r.add(await pushOnce(argv, cwd, r));
 }
 
+/** Links the branch to origin, which gh pr create needs. A push stopped at its limit can land without moving the tracking ref, so refresh moves it, as a finished push does. */
+function linkUpstream(cwd: string, branch: string, head: string, r: Report, refresh: boolean): void {
+  const tracking = `refs/remotes/origin/${branch}`;
+  const steps = [['config', `branch.${branch}.remote`, 'origin'], ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]];
+  if (refresh) steps.push(['update-ref', tracking, head]);
+  const failed = steps.map(args => git(cwd, args)).find(x => x.status !== 0);
+  if (failed) r.add(`UPSTREAM: ${branch} is not fully linked to origin/${branch} (${firstLine(failed.stderr)})`);
+}
+
 async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promise<string> {
   const { flag, has } = flagReader(argv);
   const refuse = (what: string, code: PushFailure = 'PUSH_REFUSED') => { r.stop(what); return pushFailedLine(code); };
@@ -548,19 +558,32 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const keys = guards.noBase ? firstPushSecrets(cwd, local, branch) : pushSecrets(cwd, local, flag('--base'));
   r.add(keys.line + early);
   if (keys.stop) return refuse(keys.stop);
-  const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
-  if (remote.status !== 0) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
-  if (remote.stdout.split(/\s/)[0] === local) { r.next('Step 18'); return `PUSH: already_pushed remote=origin ref=${branch} head=${local}`; }
+  const urls = pushUrls(cwd, 'origin');
+  // A dry run asks every push URL, with the remote's own settings, where the branch is: = at HEAD, * new. Exit 1 is a rejected update, which the push below reports.
+  const ask = () => {
+    const x = git(cwd, ['push', '--dry-run', '--no-verify', '--no-follow-tags', '--porcelain', 'origin', `${local}:refs/heads/${branch}`], 120_000);
+    const states: string[] = x.stdout.match(/^[ =*!+-](?=\t)/gm) ?? [];
+    return { read: states.length > 0 && (x.status === 0 || x.status === 1), error: firstLine(x.stderr) || 'git push would send no branch', isNew: states.includes('*'), holds: x.status === 0 && states.every(s => s === '=') };
+  };
+  const remote = ask();
+  if (!remote.read) return refuse(`cannot verify the remote branch (${remote.error}): restore access before pushing`, 'PUSH_GIT_FAILED');
+  if (remote.holds) { linkUpstream(cwd, branch, local, r, true); r.next('Step 18'); return `PUSH: already_pushed remote=origin ref=${branch} head=${local}`; }
   let plain: PlainFinding[] = [];
-  try { if (!remote.stdout.trim()) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
+  try { if (remote.isNew) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
   if (plain.length) r.add(`BRANCH: warning ${plain.map(f => `"${f.match}"`).join(', ')} not plain words (docs/ship-policy.md#plain-titles); pushing it as named`);
-  const messages = scanPushedMessages(cwd, { localSha: local, urls: pushUrls(cwd, 'origin') });
+  const messages = scanPushedMessages(cwd, { localSha: local, urls });
   if ('error' in messages) return refuse(`the commit messages could not be scanned for secrets (${messages.error}): repair it, then rerun push`);
   if (messages.secrets.length) return refuse(`a commit message holds a secret, and a pushed message is public: ${describeMessages(messages.secrets)}; ${messages.fix}, then rerun push`);
   if (messages.other.length) r.add(`COMMITS: warning a message may hold private data, and a pushed message is public: ${describeMessages(messages.other)}`);
-  const p = git(cwd, ['push', 'origin', `${local}:refs/heads/${branch}`], 600_000);
-  if (p.status !== 0) {
+  // git push runs the repository's own pre-push hook; at the limit both are stopped.
+  const step = pushBudget(cwd, resolveBaseBranch(cwd, flag('--base')), flag('--step-timeout'));
+  const p = await gitAsync(cwd, ['push', 'origin', `${local}:refs/heads/${branch}`], step.seconds * 1000);
+  // The remote can take the update before the limit stops git, so the remote says whether it landed.
+  const now = p.timedOut ? ask() : null;
+  const landed = now?.holds === true;
+  if (p.timedOut && !landed) return refuse(`git push ran past its ${step.seconds} s budget (${step.source}) and was stopped, with any pre-push hook it started; ${now?.read ? 'origin does not show this commit yet' : 'the remote could not be read, so the commit may be on it'}: rerun push with --step-timeout <s> above ${step.seconds} (a repo sets its default with step_timeout_s; docs/pregate.md#step-timeout)`, 'PUSH_GIT_FAILED');
+  if (p.status !== 0 && !landed) {
     if (/^remote: error: GH007:|\[remote rejected\][^\n]*\(push declined due to email privacy restrictions\)/m.test(p.stderr)) return refuse(`GitHub refused the push (GH007): a commit carries the private email address your account blocks from command-line pushes. Set git config user.email to your GitHub noreply address (github.com/settings/emails), rewrite every commit that carries the private one (git rebase origin/${flag('--base') ?? '<base>'} --exec 'git commit --amend --reset-author --no-edit'), repeat Step 16, then push; a fetch and merge will not fix it`, 'PUSH_REJECTED');
     if (/^ ! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)$/m.test(p.stderr)) return refuse('non-fast-forward: fetch and merge the remote under Step 3\'s conflict rules, run Steps 5-16, then push again; never force-push', 'PUSH_REJECTED');
     const declined = (/^remote: error: (GH\d{3}:.+)$/m.exec(p.stderr) ?? /^remote: error: (.+)$/m.exec(p.stderr) ?? /^ ! \[remote rejected\][^(\n]*\(([^)\n]+)\)$/m.exec(p.stderr))?.[1];
@@ -568,8 +591,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
     if (declined) return refuse(`the remote refused the push (${quoted ? quoted.slice(0, 240) : 'its reason is withheld: the secret scanner could not redact it'}): change what it names, repeat Step 16, then push; a fetch and merge will not fix it; never force-push or bypass a guard`, 'PUSH_REJECTED');
     return refuse(`push failed (${firstLine(p.stderr)}): repair the auth, hook or network cause, repeat Step 16, then push; never bypass a guard`, 'PUSH_GIT_FAILED');
   }
-  git(cwd, ['config', `branch.${branch}.remote`, 'origin']);
-  git(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
+  linkUpstream(cwd, branch, local, r, landed);
   r.next('Step 18');
   return `PUSH: pushed remote=origin ref=${branch} head=${local}`;
 }
