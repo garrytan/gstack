@@ -16,7 +16,7 @@ import { safeUnlink, safeUnlinkQuiet, safeKill, isProcessAlive } from './error-h
 import { readPidStartTime, readPidCmdline } from './xvfb';
 import { writeSecureFile, mkdirSecure } from './file-permissions';
 import { resolveConfig, ensureStateDir, assertTrustedRelocatedStateFile, readVersionHash, isPairAgentEnabled, resolveChromiumProfile } from './config';
-import { resolveProxy, computeConfigHash, explicitDirect, ProxyConfigError, PROXY_TROUBLESHOOTING } from './proxy-config';
+import { resolveProxy, computeConfigHash, explicitDirect, ProxyConfigError, PROXY_TROUBLESHOOTING, STANDARD_PROXY_VARS } from './proxy-config';
 import { publicOnlyFromEnv, PublicOnlyConfigError } from './public-only';
 import { redactProxyUrl } from './proxy-redact';
 import { spawnTerminalAgent, bunChildFlags } from './terminal-agent-control';
@@ -620,9 +620,12 @@ export function proxyMismatchLines(flags: GlobalFlags, state: ServerState, env: 
   const variable = sameProxy ? 'NO_PROXY' : fromEnv(flags.proxySource) ? flags.proxySource : state.proxySource ?? 'BROWSE_PROXY_URL';
   const remedies = [`run 'browse stop' to restart the daemon with this session's proxy settings`];
   if (state.proxy) remedies.push(`or run this session with the daemon's ${variable} so the settings match`);
-  else if (flags.explicitDirect && !state.proxyDirect) remedies.push(`or unset BROWSE_PROXY_URL to use the running daemon with the system proxy settings`);
-  else if (state.proxyDirect || platform === 'linux') remedies.push(`or set BROWSE_PROXY_URL=direct to use the running daemon without a proxy`);
-  else remedies.push(`or unset ${variable} to use the running daemon with the system proxy settings`);
+  else if (state.proxyDirect || (platform === 'linux' && !flags.explicitDirect)) remedies.push(`or set BROWSE_PROXY_URL=direct to use the running daemon without a proxy`);
+  else {
+    // Unsetting only the winning variable hands over to the next one set, which this daemon would refuse too (#3456). Windows reads both spellings as one variable.
+    const names = ['BROWSE_PROXY_URL', ...STANDARD_PROXY_VARS].filter(name => env[name] && (platform !== 'win32' || name === name.toUpperCase()));
+    remedies.push(`or unset ${[...new Set([variable, ...names])].join(' and ')} to use the running daemon with the system proxy settings`);
+  }
   return [
     `the running browse daemon was started with different proxy settings (${variable} differs), so it was not reused.`,
     `  daemon:  ${daemon}`,
