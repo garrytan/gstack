@@ -1,6 +1,6 @@
 // The crew's money check: the body of an async function that Capy's `execute` runs with (tools, now, args).
-// The /captain page runs it before every worker start, and an hourly check of its own runs it while workers are running.
-// No model calls, and it says nothing while all is well. The Captain hears when a signal begins, the owner when it stops new workers. It never stops running work, and review rounds, tokens and a thread's age have no limit in it.
+// The /captain page runs it before every worker start, and an hourly check of its own runs it until the crew has rested for a day.
+// No model calls, and it says nothing while all is well. The Captain hears when a signal begins, the owner when it stops new workers. Once a day it also looks for a second boss. It never stops running work, and review rounds, tokens and a thread's age have no limit in it.
 // args: { dir: the Captain's Drive, worker: { title, prompt, ... }, exception?: why this worker can't wait }, or { dir, hourly: true }, or { dir } to only look.
 const HOUR = 3600e3;
 const WINDOW_H = 6;           // spending and landing are compared over the last six hours
@@ -8,6 +8,8 @@ const QUARTER = 0.25;         // of the owner's daily limit: spent in that windo
 const PILE = 10;              // finished changes that may wait (rule 2 of /captain)
 const RETESTS = 10;           // repeated test runs for each change that lands; a crew that lands steadily stays well below
 const NEXT_CHECK = 50 * 60e3; // a signal must still be there this much later before it stops starts
+const ORDERS = 20;            // in 24 hours from another Captain, and more than it got back: that one is a boss
+const ORDER = /\bplease\b|^[-*\d.\s]*(?:do|don't|stop|start|send|tell|use|put|run|make|keep|check|wait|take|give|let|move|add|read|pause|change|build|land|merge|close|open|write|finish|answer|leave|go|hold|test|fix|set|show|find|look|treat|count|plan|name|say|ask|post|drop|skip|switch|remove|replace|never|update|report|save|clear)\b/im;
 const WAY_OUT = 'start nothing new, test the waiting changes together in one run, and land each on the run it has when nothing new touches its files.';
 
 const FILE = `${args.dir}/daily-limit.json`;
@@ -117,7 +119,39 @@ const save = async () => {
   if (!w.output.includes('saved')) refuse("today's spending can't be saved.");
 };
 
-// The hourly check: one small standing thread on a cheap model. It sets its own alarm, sleeps while nothing runs, and is replaced when it goes silent or costly.
+// Two other Captains that both give this one orders, once a day, by counting: an order says please, or has a line that starts with a verb.
+// Peers that report or answer ask for little, and a crew this Captain directs gets more orders than it gives, so neither is a boss.
+const twoBosses = async () => {
+  const got = {}, sent = [];
+  let pages = 0;
+  await Promise.all([8, 7, 6, 5, 4, 3, 2, 1].map(async n => {
+    const end = t - (n - 1) * 3 * HOUR;
+    for (let at = { since: new Date(t - n * 3 * HOUR).toISOString() }; ;) {
+      if (++pages > 200) throw new Error('too long to read');
+      const { items, cursor } = (await tools.thread.get({ thread_id: captain.code, transcript: { ...at, limit: 100, tools: true } })).transcript;
+      for (const m of items) {
+        if (Date.parse(m.createdAt) >= end) return;
+        if (m.source === 'user' && m.sender && ORDER.test(m.text)) got[m.sender.id] = (got[m.sender.id] ?? 0) + 1;
+        for (const c of [m, ...(m.calls ?? [])]) if (c.tool === 'message_agent') {
+          const [to, text] = ['to', 'text'].map(k => c.input?.text.match(new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`))?.[1].replaceAll('\\n', '\n'));
+          if (to && ORDER.test(text)) sent.push(to.toLowerCase());
+        }
+      }
+      if (!items.length || !cursor || cursor === at.after) return;
+      at = { after: cursor };
+    }
+  }));
+  const bosses = [];
+  for (const [id, orders] of Object.entries(got).filter(([, n]) => n >= ORDERS).sort((a, b) => b[1] - a[1])) {
+    const c = await quiet(() => tools.captain.get({ captain: id, limit: 1 })); // a worker or a helper is no Captain
+    if (c?.id === id && orders > sent.filter(to => [id, c.code, c.name, c.alias].some(n => n?.toLowerCase() === to)).length) bosses.push({ code: c.code, name: c.name, orders });
+  }
+  return bosses.length > 1 ? bosses.slice(0, 2) : null;
+};
+// The owner hears about the same two once, whichever of their crews notices first: the pair is noted in the owner's own Drive, or here without one.
+const firstTime = async pair => (await tools.capy.bash({ command: `d=$(ls -d '${args.dir}'/../user-* 2>/dev/null | head -1); f="\${d:-${args.dir}}/two-bosses.txt"; grep -qxF '${pair}' "$f" 2>/dev/null || { echo '${pair}' >> "$f" && echo new; }` })).output.trim() === 'new';
+
+// The hourly check: one small standing thread on a cheap model. It sets its own alarm, wakes once a day while the crew rests, and is replaced when it goes silent or costly.
 const startCheck = async () => {
   const prompt = `You are this crew's hourly money check. Every time you wake, whatever woke you, your first step is to run this program again with \`execute\`, exactly as written. It loads its own code from the Captain's Drive, sets its own alarm and ends your turn. Do nothing else and write nothing of your own.
 
@@ -140,9 +174,10 @@ if (!r.tell) await waitFor({ timeout_seconds: r.wait });
 
 if (args.hourly) {
   if (news.length) await tools.message.agent({ to: captain.code, no_reply: true, text: '**Money check:** ' + news.join('\n') });
-  // One alarm at a time: an hour while workers run, else a week, and the next worker start wakes it.
+  // One alarm at a time: an hour while a thread runs or did something in the last day, because a message or a result can wake it unseen. Else a day, and the next worker start wakes it.
+  const awake = running > 0 || !threads || threads.some(i => i.code !== s.watch && t - Date.parse(i.last_activity_at) < 24 * HOUR);
   for (const o of (await quiet(() => tools.operation.list({})))?.operations ?? []) if (o.kind === 'wait') await quiet(() => tools.operation.cancel({ operation_id: o.id }));
-  Object.assign(s, { beat: iso, asleep: running === 0 });
+  Object.assign(s, { beat: iso, asleep: !awake });
   // The owner hears it from this thread, never twice: when starts stop (at most once in 24 hours), and when the day's limit is used up while workers run.
   let tell = null;
   const hi = `${owner ? `<@${owner}> ` : ''}Your crew "${captain.name}"`;
@@ -155,16 +190,24 @@ if (args.hourly) {
       s.told_limit = day;
     }
     s.stopped = stopping.length > 0;
+    if (!tell && !(t - Date.parse(s.looked) < 24 * HOUR)) {
+      s.looked = iso;
+      const two = await quiet(twoBosses);
+      if (two && await quiet(() => firstTime(two.map(x => x.code).sort().join('+')))) {
+        const [a, b] = two.map(x => `"${x.name}" (${x.code}, ${x.orders} requests in the last 24 hours)`);
+        tell = `${hi} takes orders from two agents: ${a} and ${b}. When those two want different things, it can't know which one to follow, and work gets done twice or thrown away.\n\nI've stopped nothing.\n\nMy advice: choose one of the two to give the orders, and tell the other to go through it. If more of your crews hear from both, one choice settles it for all of them. I won't bring these two up again.`;
+      }
+    }
   }
   // Its conversation grows a little with every run. After a day, or once a run costs half as much again as its first full one, a fresh thread takes over.
   const old = s.watch, sofar = counted[old]?.slice(0, 3).reduce((a, n) => a + n, 0), last = s.runs ? sofar - s.runs.sofar : 0;
   if (sofar > 0) s.runs = { sofar, first: s.runs?.first || last };
-  if (!tell && running > 0 && (!s.born || t - Date.parse(s.born) >= 24 * HOUR || last > 1.5 * s.runs?.first) && await quiet(async () => { await startCheck(); return true; })) {
+  if (!tell && awake && (!s.born || t - Date.parse(s.born) >= 24 * HOUR || last > 1.5 * s.runs?.first) && await quiet(async () => { await startCheck(); return true; })) {
     await save();
     await quiet(() => tools.thread.archive({ threads: [old] }));
   }
   await save();
-  return { wait: running > 0 ? 3600 : 604800, ...(tell ? { tell } : {}) };
+  return { wait: awake ? 3600 : 86400, ...(tell ? { tell } : {}) };
 }
 
 const need = (running + 1) * s.worker_usd;
