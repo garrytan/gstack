@@ -102,10 +102,10 @@ const PROSE_REFERENCED_KEYS = [
 ];
 
 describe('gstack-skill-start contract', () => {
-  // Value: protects=a project whose instructions still say to run the removed /qa or /design-review gets one line saying what to do instead;
+  // Value: protects=a project whose instructions still say to run the removed /qa, /design-review or a developer-experience review gets one line saying what to do instead;
   //   fails_when=the line is missing, fires on a path or another skill (/ios-qa, docs/qa/), or speaks over a user's own qa skill or command;
   //   why_new=the line is new with the removal; seam=none; no_claim=that the agent follows it
-  test('CLAUDE.md or AGENTS.md naming the removed /qa or /design-review prints one REMOVED_SKILL line each, unless the user has their own', () => {
+  test('CLAUDE.md or AGENTS.md naming a removed skill prints one REMOVED_SKILL line each, unless the user has their own', () => {
     const removed = (file: string, text: string, own?: string) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-qa-'));
       try {
@@ -123,6 +123,11 @@ describe('gstack-skill-start contract', () => {
       expect(removed('CLAUDE.md', text), text).toEqual([expect.stringContaining(`REMOVED_SKILL: CLAUDE.md names /${name}, which gstack removed.`)]);
     }
     expect(removed('CLAUDE.md', '- Visual polish → invoke /design-review\n')).toEqual([expect.stringContaining('REMOVED_SKILL: CLAUDE.md names /design-review, which gstack removed.')]);
+    expect(removed('CLAUDE.md', 'Run /plan-devex-review on the plan and /devex-review after shipping.\n')).toEqual([
+      expect.stringMatching(/names \/plan-devex-review, .* read the plan as the developer who will use it/),
+      expect.stringMatching(/names \/devex-review, .* follow the getting-started docs yourself as a new developer/),
+    ]);
+    expect(removed('CLAUDE.md', 'Run /devex-review.\n', '.claude/skills/devex-review/SKILL.md')).toEqual([]);
     for (const text of ['Run /qa, then /design-review.\n', '/qa /design-review /qa\n']) expect(removed('CLAUDE.md', text), text).toHaveLength(2);
     expect(removed('CLAUDE.md', 'Use /plan-design-review or /ios-design-review.\n')).toEqual([]);
     expect(removed('CLAUDE.md', 'Run /design-review.\n', '.claude/skills/design-review/SKILL.md')).toEqual([]);

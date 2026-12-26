@@ -20,7 +20,7 @@
       "executedTests": 5,
       "skippedTests": 0,
       "budget": {
-        "timeoutMs": 2520000,
+        "timeoutMs": 1920000,
         "source": "registered",
         "policyId": "skill-e2e-plan-mode-no-op-existing-retry-v1"
       }

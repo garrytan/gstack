@@ -75,7 +75,7 @@ const ADAPTER_ONLY: readonly string[] = [
 
 const CLAUDE_ONLY: Readonly<Record<ClaudeOnlyReason, readonly string[]>> = {
   pty: ['office-hours-auto-mode', 'plan-ceo-finding-floor', 'plan-ceo-review-plan-mode',
-    'plan-design-with-ui-scope', 'plan-devex-finding-floor', 'plan-devex-review-plan-mode', 'plan-mode-no-op'],
+    'plan-design-with-ui-scope', 'plan-mode-no-op'],
   sdk: ['auq-format-gate'],
   subagents: [],
   'skill-tool': ['skillify-approval-reject', 'skillify-happy-path', 'skillify-provenance-refusal'],

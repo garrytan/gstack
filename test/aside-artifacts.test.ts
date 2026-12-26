@@ -31,7 +31,7 @@ function asideScripts(doc: string): Array<[string, string]> {
 describe('#4784: generated skill docs never copy artifacts out of the Aside session directory', () => {
   test('the generated docs exist and some of them save Aside artifacts', () => {
     expect(GENERATED.length).toBeGreaterThan(40);
-    expect(GENERATED.filter(f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes('saveArtifact(')).length).toBeGreaterThanOrEqual(8);
+    expect(GENERATED.filter(f => fs.readFileSync(path.join(ROOT, f), 'utf8').includes('saveArtifact(')).length).toBeGreaterThanOrEqual(7);
   });
 
   for (const file of GENERATED) {

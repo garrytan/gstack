@@ -1363,7 +1363,6 @@ describe('BENEFITS_FROM resolver', () => {
     const renders: Array<[string, string]> = [
       ['plan-ceo-review', ceoContent],
       ['plan-eng-review', engContent],
-      ['plan-devex-review', readSkillUnion('plan-devex-review')],
     ];
     for (const [skill, content] of renders) {
       const offer = extractMarkdownSection(content, '## Prerequisite Skill Offer');
@@ -1522,7 +1521,7 @@ describe('INVOKE_SKILL resolver', () => {
   test('loader skip lists name the shared-preamble pointer that the loaded skills carry', () => {
     const entry = `- ${SHARED_POINTER_HEADING.replace(/^## /, '')}\n`;
     expect(ceoContent).toContain(entry);
-    for (const skill of ['office-hours', 'plan-ceo-review', 'plan-design-review', 'plan-devex-review', 'plan-eng-review']) {
+    for (const skill of ['office-hours', 'plan-ceo-review', 'plan-design-review', 'plan-eng-review']) {
       expect(fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8'), skill).toContain(`\n${SHARED_POINTER_HEADING}\n`);
     }
   });
@@ -1819,15 +1818,6 @@ describe('Design approval reconciliation', () => {
     const report = extractMarkdownSection(section, '### Write to the report file');
     expect(report).toContain('**Blocked outcome**');
     expect(report.replace(/\s+/g, ' ')).toMatch(/follow \*\*Blocked outcome\*\* before Review Log or decision logging/i);
-  });
-
-  test('approval entry does not alter other review Exit checklists', () => {
-    for (const skill of ['plan-devex-review']) {
-      const gate = extractMarkdownSection(readSkillUnion(skill), '## EXIT PLAN MODE GATE (BLOCKING)');
-      expect(gate).not.toContain('0. Approvals:');
-      expect(gate).toContain('1. Read the plan file');
-      expect(gate).toContain('5. If a plan file is in context');
-    }
   });
 
 });
@@ -2863,7 +2853,6 @@ describe('setup script validation', () => {
     expect(setupContent).toContain('create_opencode_runtime_root');
     expect(setupContent).toContain('.opencode/skills');
     expect(setupContent).toContain('review/specialists');
-    expect(setupContent).toContain('dx-hall-of-fame.md');
     expect(setupContent).toContain('$opencode_gstack/lib');
   });
 
@@ -3577,7 +3566,6 @@ describe('plan-mode-info resolver (handshake-replacement)', () => {
     'plan-ceo-review',
     'plan-eng-review',
     'plan-design-review',
-    'plan-devex-review',
   ];
 
   // Header for the vestigial handshake that was removed. If it ever reappears,
@@ -3711,7 +3699,7 @@ function renderPlanReportAndGate(): string {
   const { generatePlanFileReviewReport } = require('../scripts/resolvers/review-dashboard');
   const { generateExitPlanModeGate } = require('../scripts/resolvers/plan-gates');
   const { HOST_PATHS } = require('../scripts/resolvers/types');
-  const skills = ['codex', 'devex-review', 'plan-ceo-review', 'plan-design-review', 'plan-devex-review', 'plan-eng-review'];
+  const skills = ['codex', 'plan-ceo-review', 'plan-design-review', 'plan-eng-review'];
   return ALL_HOST_CONFIGS.flatMap((host) => skills.map((skillName) => {
     const ctx = { skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, host: host.name, paths: HOST_PATHS[host.name] };
     return `${generatePlanFileReviewReport(ctx)}\n${generateExitPlanModeGate(ctx)}`;
@@ -3731,7 +3719,6 @@ describe('GSTACK REVIEW REPORT delete-then-append flow', () => {
   const PLAN_REVIEW_SKILLS = [
     'plan-ceo-review',
     'plan-design-review',
-    'plan-devex-review',
     'plan-eng-review',
   ];
 
@@ -3810,8 +3797,7 @@ describe('LEARNINGS_SEARCH resolver: query parameter', () => {
 });
 
 describe('EXIT PLAN MODE GATE placement', () => {
-  // Fresh skill list — do NOT reuse REVIEW_SKILLS upstream (3 entries, missing plan-devex).
-  const planSkills = ['plan-eng-review', 'plan-ceo-review', 'plan-design-review', 'plan-devex-review'];
+  const planSkills = ['plan-eng-review', 'plan-ceo-review', 'plan-design-review'];
 
   // Strip fenced code blocks before matching headings — PLAN_FILE_REVIEW_REPORT
   // already contains `## GSTACK REVIEW REPORT` inside a markdown example fence,
@@ -3941,23 +3927,19 @@ describe('scope-gate exceptions drift-guard', () => {
 
 describe('GSTACK REVIEW REPORT mandatory unresolved-decisions status', () => {
   // Report text rides in PLAN_FILE_REVIEW_REPORT → every report consumer gets it.
-  // devex-review is a report consumer but NOT a gate consumer, so the two target
-  // sets differ (CP5/CX5). Regression guard: a future token-cut that drops the
+  // Regression guard: a future token-cut that drops the
   // unresolved-status line again fails here. See plan-flag-unresolved-issues.
   const REPORT_CONSUMERS = [
     'plan-ceo-review',
     'plan-eng-review',
     'plan-design-review',
-    'plan-devex-review',
     'codex',
-    'devex-review',
   ];
   // Gate text rides in EXIT_PLAN_MODE_GATE (lives in SKILL.md, not sections).
   const GATE_SKILLS = [
     'plan-ceo-review',
     'plan-eng-review',
     'plan-design-review',
-    'plan-devex-review',
     'codex',
   ];
 

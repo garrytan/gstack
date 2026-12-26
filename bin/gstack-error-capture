@@ -1,4 +1,0 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
-import { dxErrorCaptureMain } from '../lib/dx-error-capture';
-
-process.exit(await dxErrorCaptureMain(process.argv.slice(2)));

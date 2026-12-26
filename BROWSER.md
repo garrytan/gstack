@@ -2,7 +2,7 @@
 
 gstack's browser surface in one document. Every skill that opens a web page —
 `/browse`, `/canary`, `/benchmark`,
-`/scrape`, `/devex-review`, and the third-party web actions inside `/gstack-ship`,
+`/scrape`, and the third-party web actions inside `/gstack-ship`,
 `/spec`, `/land-and-deploy`, `/setup-deploy`, and `/office-hours` — drives the
 [Aside](https://aside.com) AI browser first (macOS 15+). It is your real
 browser: real cookies, real logged-in accounts, your actual tabs. The agent
@@ -101,9 +101,8 @@ navigation.
 | `/canary` | One `aside repl` script per page per cycle: console errors, `performance` entries, screenshots against the pre-deploy baseline. |
 | `/benchmark` | Navigation and resource timings read from the page's own `performance` entries on a real load. |
 | `/scrape` | Prototype the extraction with `aside repl`, hand back the table, list, or prices as structured data. Read-only. |
-| `/devex-review` | Walk the real onboarding flow and time it, carrying the cookbook inline. |
 | `/gstack-ship`, `/spec`, `/land-and-deploy`, `/setup-deploy`, `/office-hours` | Third-party web actions (vendor dashboards, API keys, webhooks) offered as an Aside drive across your real sessions, with the one-question consent gate for anything mutating. |
-| `/plan-ceo-review`, `/plan-eng-review`, `/plan-devex-review`, `/design-consultation`, `/review`, `/office-hours` | Web research runs through `aside exec` in your real browser (`{{ASIDE_RESEARCH}}`), one read-only request per question, answers treated as untrusted content. No Aside → the same queries go to the host's WebSearch tool; no WebSearch either → "Search unavailable" once and the skill proceeds on in-distribution knowledge. |
+| `/plan-ceo-review`, `/plan-eng-review`, `/design-consultation`, `/review`, `/office-hours` | Web research runs through `aside exec` in your real browser (`{{ASIDE_RESEARCH}}`), one read-only request per question, answers treated as untrusted content. No Aside → the same queries go to the host's WebSearch tool; no WebSearch either → "Search unavailable" once and the skill proceeds on in-distribution knowledge. |
 
 ### Local-HTML rendering
 
@@ -174,7 +173,7 @@ target; on a real site every HEAD request would carry the user's cookies, so
 links print as `LINK ?` unfetched), performance, PDF, element screenshot,
 `aside exec` research — live in `generateAsideCookbook()` in
 [`scripts/resolvers/aside.ts`](scripts/resolvers/aside.ts) and render as
-`{{ASIDE_COOKBOOK}}` into `/browse` and `/devex-review` (read the generated
+`{{ASIDE_COOKBOOK}}` into `/browse` (read the generated
 [browse/SKILL.md](browse/SKILL.md) for the current copy). Every script there
 was executed against Aside CLI 1.26 before it was written down; edit the
 resolver, never a rendered copy.

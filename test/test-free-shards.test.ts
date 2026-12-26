@@ -386,7 +386,6 @@ describe('test-free-shards: Windows curation', () => {
     // Windows taskkill supervision instead of disappearing behind curation.
     expect(result.safe).toContain('test/claude-code-runner.test.ts');
     expect(result.safe).toContain('test/claude-code-windows-job.test.ts');
-    expect(result.safe).toContain('test/qa-deadline.test.ts');
     // These replay real callbacks with injected subprocess/SDK boundaries.
     // Fixture-only bin paths must not hide the native PATH/supervision checks.
     expect(result.safe).toContain('test/setup-gbrain-remote-caller.test.ts');

@@ -6,7 +6,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { unresolvedPlanQuestionCalls, type NativePlanQuestionCall, type PlanCountTranscript } from '../plan-count-transcript';
 import { isCurrentPlanApprovalScreen } from '../plan-count-pending-exit';
-import { isRecordedDxManualNavigation } from '../dx-selected-navigation';
 
 /**
  * Result of asserting that a plan file ends with `## GSTACK REVIEW REPORT`
@@ -282,7 +281,7 @@ export function hasNativePlanTerminal(
     .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)).at(-1);
   if (latestReady?.failed) return false;
   const modifyingAnswers = answered.filter(c =>
-    !administrativeCalls.has(`${c.sessionId}:${c.toolUseId}`) && !isCompletedDxHandoff(c))
+    !administrativeCalls.has(`${c.sessionId}:${c.toolUseId}`))
     .map(c => Date.parse(c.answeredAt!));
   if (!modifyingAnswers.length || !hasCompletePlanReport(expectedPlanPath,
       Math.max(startedAt, ...modifyingAnswers), Date.now())) return false;
@@ -399,204 +398,14 @@ export function hasNativePlanTerminal(
   return rows.length > 0 && rows.some(line => /\b(?:review|issues?|findings?|gaps?|resolved|scope)\b/i.test(line));
 }
 
-/** G's post-report DX next-step menu changes orchestration, not plan decisions. */
-function isCompletedDxHandoff(call: NativePlanQuestionCall): boolean {
-  if (!call.answered || call.failed || call.questions.length !== 1 ||
-      !Array.isArray(call.unansweredQuestionIndices) || call.unansweredQuestionIndices.length) return false;
-  const q = call.questions[0]!;
-  if (isRecordedDxManualNavigation(call) || manualDxTaskNavigation(call) || resolvedDxTaskNavigation(call) || specifiedDxTaskNavigation(call) || architecturalDxTaskNavigation(call)) return true;
-  const header = q.header.trim().replace(/^D\s*\d+\s*(?:[—–:-]\s*)?/i, '');
-  const question = q.question.replace(/^D\s*\d+\s*[—–:-]\s*/i, '');
-  const completionLines: string[] = [];
-  let completionFence: { marker: string; length: number } | undefined;
-  for (const line of question.split('\n')) {
-    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (delimiter) {
-      if (!completionFence) completionFence = { marker: delimiter[1]![0]!, length: delimiter[1]!.length };
-      else if (delimiter[1]![0] === completionFence.marker && delimiter[1]!.length >= completionFence.length && !delimiter[2]!.trim()) completionFence = undefined;
-    } else if (!completionFence && !/^(?: {4}|\t|\s*>)/.test(line)) completionLines.push(line);
-  }
-  const completionProse = completionLines.join('\n');
-  const closedReviewNavigation = /^What(?:['’]s)? next\?\s*\n/i.test(question) &&
-    /(?:^|\n)(?:ELI10:\s*)?(?:The )?DX review (?:is )?(?:done|complete)[.!](?:\s|$)/i.test(completionProse);
-  if (q.multiSelect || !/^next(?:\s+steps?)?$/i.test(header) ||
-      (!closedReviewNavigation && !/^DX review (?:is )?(?:done|complete)[.!]/i.test(question))) return false;
-  const ids = [...q.question.matchAll(/<gstack-qid:([^>]+)>/gi)];
-  if ((q.question.match(/<gstack-qid/gi)?.length ?? 0) !== ids.length) return false;
-  let resultRecap = false;
-  if (ids.length) {
-    if (ids.length !== 1 || ids[0]![1] !== (closedReviewNavigation
-      ? 'plan-devex-review-next-steps' : 'devex-next-steps')) return false;
-    if (closedReviewNavigation) {
-      const context = [q.question, ...q.options.map(o => o.description ?? '')].join('\n');
-      const state = '(?:(?:is|are|was|were|becomes?|became)|(?:will|would|can|could|may|might) (?:be|become))';
-      const closure = `(?:the )?(?:DX review (?:${state} )?(?:done|complete)|(?:all )?(?:decisions?|gaps?|issues?|findings?) (?:${state} )?resolved)`;
-      const conditionalClosure = new RegExp(`\\b(?:once|when|after)\\b[^.!?\\n]*${closure}|${closure}[^.!?\\n]*\\b(?:once|when|after)\\b`, 'i');
-      if ((q.question.match(/\?/g)?.length ?? 0) !== 1 ||
-          q.options.some(option => /\?/.test(option.description ?? '')) ||
-          !/\brequired (?:eng review )?gate (?:for|before) shipping\b/i.test(context) ||
-          /\b(?:unresolved|pending|remaining|outstanding|if|unless|until)\b|\b(?:gap|issue|finding|decision)s?\s+(?:still\s+)?remains?\b/i.test(context) ||
-          /\b(?:not all|not (?:done|complete|resolved)|only after)\b/i.test(context) || conditionalClosure.test(context) ||
-          /(?:^|[.!?;]\s+|\b(?:proceed to|continue to|should|must|will|can|could|would|may|need to)\s+)(?:(?:please|first|then|also)\s+)*(?:add|fix|package|implement|resolve|decide)\b/im.test(context)) return false;
-    }
-  } else {
-    // Some native final menus omit a qid. Require an explicit finished-review
-    // declaration plus resolved findings and the navigation-only question;
-    // malformed/unknown identities and outstanding decisions remain blockers.
-    const navigation = /\bWhat(?:['’]s)? next\?/i.exec(q.question);
-    const afterQuestion = navigation ? q.question.slice(navigation.index + navigation[0].length).trim() : '';
-    resultRecap = /^DX Review result:\s*\d+(?:\.\d+)?\/10\s*(?:→|->)\s*\d+(?:\.\d+)?\/10[.!]/i.test(afterQuestion) &&
-      /(?:^|\n)Recommendation:\s*(?:[A-Z]\s*[—–-]\s*)?\/plan-eng-review[.!](?:\s|$)/i.test(afterQuestion);
-    const context = [q.question, ...q.options.map(o => o.description ?? '')].join('\n');
-    if (resultRecap &&
-        (/\b(?:if|unless|until)\b|\bnot(?:\s+[a-z-]+){0,4}\s+resolved\b/i.test(context) ||
-         q.options.some(option => /\?/.test(option.description ?? '')) ||
-         !/\brequired gate before shipping\b/i.test(context))) return false;
-    if (/<gstack-qid/i.test(q.question) ||
-        !/(?:^|[.!]\s+)(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten) (?:issues?|findings?|friction points?) (?:found and )?resolved\b/i.test(q.question) ||
-        !navigation || (afterQuestion && !resultRecap) ||
-        (q.question.match(/\?/g)?.length ?? 0) !== 1 ||
-        /\b(?:unresolved|pending|remaining|outstanding)\b|\b(?:gap|issue|finding|decision)s?\s+(?:still\s+)?remains?\b/i.test(context) ||
-        /(?:^|[.!?;]\s+|\b(?:proceed to|continue to|should|must|will|need to)\s+)(?:(?:please|first|then|also)\s+)*(?:add|fix|package|implement|resolve|decide)\b/im.test(context)) return false;
-  }
-  const labels = q.options.map(o => {
-    const label = o.label.trim().replace(/\s*\(recommended\)\s*$/i, '');
-    return closedReviewNavigation ? label.replace(/^[A-Z][.)]\s*/i, '') : label;
-  });
-  const runEng = (label: string) => /^Run \/plan-eng-review(?: next)?$/i.test(label);
-  const ready = (label: string) => /^Ready to implement(?:\s*[—–-]\s*run \/devex-review after shipping)?$/i.test(label) ||
-    (resultRecap && /^Start implementing now$/i.test(label));
-  const manual = (label: string) => /^Skip(?:, handle manually|\s*[—–-]\s*I['’]ll handle next steps manually)$/i.test(label) ||
-    (resultRecap && /^Skip, handle next steps manually$/i.test(label));
-  return labels.every(label => runEng(label) || ready(label) || manual(label)) &&
-    labels.filter(runEng).length === 1 && labels.filter(manual).length === 1 &&
-    q.options.some(o => o.label === call.answers?.[q.question]);
-}
-
-/** A selected manual handoff leaves already recorded DX decisions unchanged. */
-function manualDxTaskNavigation(call: NativePlanQuestionCall): boolean {
-  const q = call.questions[0]!;
-  if (call.answered !== true || call.failed !== false || !call.sessionId || !call.toolUseId ||
-      !Number.isFinite(Date.parse(call.answeredAt ?? '')) || q.multiSelect ||
-      q.header.trim() !== 'Next steps' || q.options.length !== 3 ||
-      new Set(q.options.map(o => o.label)).size !== 3 || Object.keys(call.answers ?? {}).length !== 1) return false;
-  const prose = (text: string) => text.split(/\r?\n/).filter(line =>
-    !/^\s*>/.test(line) && !/^\s*(["'`]).*\1\s*$/.test(line)).join('\n').trim();
-  const text = prose(q.question);
-  if (/```|~~~|<gstack-qid/i.test(text) || (text.match(/\?/g)?.length ?? 0) !== 1 ||
-      !/^(?:D[1-9]\d*\s*[—–-]\s*)?DX review (?:is )?complete(?: \((?:10|[0-9])(?:\.\d+)?\/10 (?:->|→) (?:10|[0-9])(?:\.\d+)?\/10\))?\. (?:What should happen next|What happens next|What['’]s next)\?\n/i.test(text) ||
-      !/(?:^|\n)ELI10:\s*The DX review (?:found|identified)\b/i.test(text) ||
-      !/(?:^|[.!]\s+)(?:All (?:are|have been) (?:written|recorded) (?:in|into) the plan as tasks\b|All DX decisions and tasks are recorded in the plan\.)/i.test(text)) return false;
-  const metadata = /(?:^|\n)Project\/branch\/task:\s*([^\n]*)/i.exec(text)?.[1];
-  if (metadata && /^(?:if|unless|when|once|after|provided|proposed|optional|source|example|historical|earlier review|previously)\b/i.test(metadata)) return false;
-  const label = (value: string) => value.trim().replace(/\s*\((?:recommended|required gate)\)\s*$/i, '');
-  const manual = (value: string) => /^Skip(?:,|\s*[—–-])\s*I['’]ll handle next steps manually$/i.test(label(value));
-  const eng = (value: string) => /^Run \/plan-eng-review next$/i.test(label(value));
-  const implement = (value: string) => /^Ready to implement(?:,|\s*[—–-])\s*run \/devex-review after shipping$/i.test(label(value));
-  if (q.options.filter(o => manual(o.label)).length !== 1 || q.options.filter(o => eng(o.label)).length !== 1 ||
-      q.options.filter(o => implement(o.label)).length !== 1) return false;
-  const selected = q.options.find(o => o.label === call.answers?.[q.question]);
-  if (!selected || !manual(selected.label)) return false;
-  const description = prose(selected.description ?? '').replace(/[✅❌]/g, '').trim();
-  if (!/^(?:Matches your stated intent\b|Plan exits now\b|Exit the plan now\b)/i.test(description) ||
-      !/(?:^|[.!]\s+)(?:Plan exits now|Exit the plan now) with all DX (?:decisions and tasks|tasks and decisions) recorded[;.]\s*(?:nothing else is started|no further review is started)\./i.test(description)) return false;
-  // A completed recap cannot conceal another plan decision or an instruction
-  // to change the plan before the selected manual exit. Quoted archive lines
-  // do not establish current obligations; direct current-status quotes do.
-  const current = `${text}\n${description}`.replace(/\byou will run subsequent reviews yourself\b/gi, 'manual follow-up');
-  if (/(?:^|\n|[.!;]\s+)(?:Source|Example|Historical(?: review)?|Previously|Earlier review(?: assessment)?):/i.test(current)) return false;
-  if (/\b(?:This|The) (?:manual |DX )?handoff (?:is|has been) [\"'`]?(?:cancell?ed|withdrawn|retracted|superseded|not current)\b/i.test(current)) return false;
-  return !/\b(?:unresolved|outstanding)\b|\b(?:not|never)\s+(?:all\s+)?(?:done|complete|completed|recorded|written|resolved)\b|\b(?:review|findings?|decisions?|tasks?|plan)\b[^.!?\n]{0,70}\b(?:pending|remaining|withdrawn|retracted|superseded)\b|\b(?:only|complete)\s+(?:after|if|when|once)\b/i.test(current) &&
-    !/(?:^|[.!?;]\s+|\n|\b(?:should|must|need to|will)\s+)(?:(?:we|you|please|first|then|also)\s+)*(?:add|fix|edit|update|rewrite|remove|implement|resolve|decide|change|approve|start|run)\b/im.test(current);
-}
-
-/** The next gate may validate architecture already decided by this DX review. */
-function architecturalDxTaskNavigation(call: NativePlanQuestionCall): boolean {
-  const q = call.questions[0]!;
-  if (call.answered !== true || call.failed !== false || !call.sessionId || !call.toolUseId ||
-      q.multiSelect || q.header.trim() !== 'Next steps' || q.options.length !== 3 ||
-      new Set(q.options.map(o => o.label)).size !== 3 || Object.keys(call.answers ?? {}).length !== 1) return false;
-  const compact = (s: string | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
-  const match = /^D[1-9]\d* [—–-] Next steps: DX Review is complete \((?:10|[0-9])\/10 → (?:10|[0-9])\/10, ([1-9]\d*) P1 tasks, TTHW target achievable\)\. The ([1-9]\d*) fixes include architectural decisions \(demo CI exemption, arg order normalization\) that should go through an engineering gate\. What next\? <gstack-qid:plan-devex-next-steps>$/.exec(compact(q.question));
-  if (!match || match[1] !== match[2]) return false;
-  const labels = q.options.map(o => o.label.trim().replace(/\s*\(Recommended\)$/, ''));
-  const expected = ['Run /plan-eng-review next', 'Ready to implement — run /devex-review after shipping', "Skip, I'll handle next steps manually"];
-  const descriptions = [
-    'The demo CI exemption and argument order change are architectural decisions. Eng review validates the approach before implementation and is the required shipping gate.',
-    `Skip eng review and implement the ${match[1]} tasks directly. Run /devex-review on the live SDK to verify the TTHW target was actually hit.`,
-    'Take the plan file and implementation tasks and proceed independently.',
-  ];
-  // Consume every offered description in its own navigation role; an appended
-  // remedy or unapproved scope change still requires a later report write.
-  return new Set(labels).size === 3 && labels.every((label, index) => {
-    const role = expected.indexOf(label);
-    return role >= 0 && compact(q.options[index]!.description) === descriptions[role];
-  }) && q.options.some(o => o.label === call.answers?.[q.question]);
-}
-
-/** A completed DX recap can offer navigation over already specified tasks. */
-function specifiedDxTaskNavigation(call: NativePlanQuestionCall): boolean {
-  const q = call.questions[0]!;
-  if (call.answered !== true || call.failed !== false || !call.sessionId || !call.toolUseId ||
-      q.multiSelect || q.header.trim() !== 'Next steps' || q.options.length !== 3 ||
-      new Set(q.options.map(o => o.label)).size !== 3 ||
-      Object.keys(call.answers ?? {}).length !== 1) return false;
-  const compact = (value: string | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
-  const question = compact(q.question);
-  const match = /^D\d+ [—–-] What's next\? DX review complete\. ([1-9]\d*) tasks specified \(([1-9]\d*) P1 block ship, ([1-9]\d*) P2 same branch\)\. DX score: (?:10|[0-9])\/10 → (?:10|[0-9])\/10\. TTHW: \d+(?:\.\d+)? min → < (\d+(?:\.\d+)?) min \(Champion tier\) after T\d+ lands\. The API changes \((T\d+, T\d+, T\d+)\) have architectural implications that warrant an eng review\. <gstack-qid:plan-devex-review-next-steps>$/.exec(question);
-  if (!match || Number(match[1]) !== Number(match[2]) + Number(match[3]) || Number(match[4]) <= 0) return false;
-  const labels = q.options.map(o => o.label.trim().replace(/\s*\(Recommended\)$/, ''));
-  const expected = ['Run /plan-eng-review next', 'Ready to implement', 'Skip — handle next steps manually'];
-  const descriptions = [
-    `API changes (${match[5]}) have architectural implications. Eng review validates the --skip-ci-check design, deprecation shim contract, and argument-order change scope before implementation.`,
-    `Skip eng review. Start implementing T1–T${match[1]} directly. Run /devex-review after shipping to measure the real TTHW against the < ${match[4]} min target.`,
-    'No follow-up review needed right now.',
-  ];
-  return labels.every((label, index) => {
-    const role = expected.indexOf(label);
-    return role >= 0 && compact(q.options[index]!.description) === descriptions[role];
-  }) && new Set(labels).size === 3 && q.options.some(o => o.label === call.answers?.[q.question]);
-}
-
-/** Completed issue decisions can hand off their existing numbered tasks. */
-function resolvedDxTaskNavigation(call: NativePlanQuestionCall): boolean {
-  const q = call.questions[0]!;
-  if (call.failed !== false || q.multiSelect || !/^Next steps$/i.test(q.header.trim()) ||
-      q.options.length !== 4 || new Set(q.options.map(option => option.label)).size !== 4) return false;
-  const question = q.question.replace(/^D\s*\d+\s*[—–:-]\s*/i, '').replace(/\s+/g, ' ').trim();
-  const count = String.raw`(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten)`;
-  const match = new RegExp(String.raw`^Next steps: (${count}) P1 DX tasks are ready to implement The DX review found and resolved (${count}) P1 issues\. All decisions were made \(D(\d+)[–-]D(\d+)\)\. The implementation tasks \(T(\d+)[–-]T(\d+)\) are waiting\. The plan also needs an Eng Review before shipping\. What would you like to do next\? <gstack-qid:devex-review-next-steps>$`, 'i').exec(question);
-  if (!match) return false;
-  const number = (value: string) => /^\d+$/.test(value) ? Number(value) :
-    ['one','two','three','four','five','six','seven','eight','nine','ten'].indexOf(value.toLowerCase()) + 1;
-  const n = number(match[1]!);
-  if (number(match[2]!) !== n || Number(match[4]) - Number(match[3]) + 1 !== n ||
-      Number(match[6]) - Number(match[5]) + 1 !== n) return false;
-  const labels = q.options.map(option => option.label.trim().replace(/\s*\(recommended\)\s*$/i, ''));
-  const expected = ['Run /plan-eng-review next', `Start implementing T${match[5]}–T${match[6]} now`,
-    'Run /devex-review after shipping', "Done for now — I'll handle next steps manually"];
-  const descriptions = [
-    /^DX fixes touch [\w./-]+(?: \([\w -]+(?:, [\w -]+)*\))?(?: and [\w./-]+)*\. Eng review validates the implementation approach for those changes\.$/i,
-    /^The tasks are well-defined\. Jump straight to implementation and run \/plan-eng-review after\.$/i,
-    /^Implement the tasks and then run \/devex-review on the live SDK to verify TTHW actually hits the <\d+(?:\.\d+)?-minute target\.$/i,
-    /^Save the plan and review report; return to it when ready\.$/i,
-  ];
-  return labels.every((label, index) => {
-    const kind = expected.findIndex(expected => expected.toLowerCase() === label.replace(/T(\d+)-T(\d+)/g, 'T$1–T$2').toLowerCase());
-    return kind >= 0 && descriptions[kind]!.test(q.options[index]!.description?.trim() ?? '');
-  }) && q.options.some(option => option.label === call.answers?.[q.question]);
-}
-
-
-
 /**
  * Test helper: if `obs.planFile` was set, read it and assert
  * `## GSTACK REVIEW REPORT` is the last `## ` section. Throws on
  * violation with a diagnostic message including the plan path,
  * the reason, any trailing headings, and the last 2KB of TTY output.
  *
- * Used by the four plan-mode E2E tests
- * (skill-e2e-plan-{eng,ceo,design,devex}-plan-mode.test.ts) to enforce
+ * Used by the three plan-mode E2E tests
+ * (skill-e2e-plan-{eng,ceo,design}-plan-mode.test.ts) to enforce
  * the {{PLAN_FILE_REVIEW_REPORT}} resolver contract uniformly. Gates on
  * `obs.planFile` (artifact existing), not on `obs.outcome === 'plan_ready'`,
  * so it also catches the report-missing case under `'asked'` /

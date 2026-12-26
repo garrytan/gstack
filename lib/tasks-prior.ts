@@ -23,7 +23,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-export const TASK_PHASES = ['ceo-review', 'design-review', 'eng-review', 'devex-review'] as const;
+export const TASK_PHASES = ['ceo-review', 'design-review', 'eng-review'] as const;
 export type TaskPhase = (typeof TASK_PHASES)[number];
 export type TaskRow = Record<string, unknown> & { phase?: string; run_id?: string; branch?: string; id?: string };
 export interface TaskFile { file: string; rows: TaskRow[]; malformed: number[] }

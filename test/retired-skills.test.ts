@@ -3,7 +3,7 @@
  * each as a disabled skill that config cannot re-enable (GSTACK_RETIRED_SKILLS),
  * so an existing gstack-owned entry is removed on the next setup or upgrade and
  * a user's own same-name skill stays. /investigate is retired (GST-1717), and
- * so are /cso (GST-3920), /qa, /qa-only and /design-review.
+ * so are /cso (GST-3920), /qa, /qa-only, /design-review, /plan-devex-review and /devex-review.
  * /plan-eng-review was retired in GST-1698 and came back in GST-2726: every host
  * registers it again.
  */
@@ -24,7 +24,7 @@ test('setup and gstack-relink retire the same skills as the generator', () => {
   const r = spawnSync('bash', ['-c', '. "$1" && printf %s "$GSTACK_RETIRED_SKILLS"', '_', REGISTRY], { encoding: 'utf8', timeout: 10_000 });
   expect(r.status, r.stderr).toBe(0);
   expect(r.stdout.split(/\s+/).filter(Boolean)).toEqual(RETIRED_SKILLS);
-  expect(RETIRED_SKILLS.join(' ')).toBe('investigate verify cso qa qa-only design-review');
+  expect(RETIRED_SKILLS.join(' ')).toBe('investigate verify cso qa qa-only design-review plan-devex-review devex-review');
 });
 
 describe('gstack-relink after an upgrade removed /investigate (GST-1717)', () => {
@@ -116,6 +116,37 @@ describe('gstack-relink after an upgrade removed /investigate (GST-1717)', () =>
     for (const name of ['qa', 'design-review']) expect(fs.readFileSync(path.join(skills, name, 'SKILL.md'), 'utf8'), name).toBe(own(name));
     expect(fs.readFileSync(plan, 'utf8')).toBe('plan\n');
     expect(fs.readFileSync(design, 'utf8')).toBe('design\n');
+  });
+
+  // Value: protects=upgrading past the /plan-devex-review and /devex-review removal takes out every gstack-made entry for them, says so, and keeps a user's own skill and saved reviews;
+  //   fails_when=an old link stays and answers "/devex-review" from a file that is gone, a name picked at install makes the upgrade fail, or a user's skill or saved review is deleted;
+  //   why_new=these two were picked by name (skill_includes), the qa case above installs by default; seam=none; no_claim=external hosts (setup's prune tests below)
+  test("the dangling plan-devex-review and devex-review entries of someone who picked them are removed and named, a user's own skill and saved reviews stay", () => {
+    const names = ['plan-devex-review', 'devex-review'];
+    const saved = path.join(tmp, 'state', 'projects', 'me-app', 'main-reviews.jsonl');
+    fs.mkdirSync(path.dirname(saved), { recursive: true });
+    fs.writeFileSync(saved, '{"skill":"plan-devex-review","status":"clean"}\n');
+    fs.writeFileSync(path.join(tmp, 'state', 'config.yaml'), `skill_includes: ${names.join(',')}\n`);
+    for (const name of names) {
+      fs.mkdirSync(path.join(skills, name));
+      fs.symlinkSync(path.join(install, name, 'SKILL.md'), path.join(skills, name, 'SKILL.md'));
+      fs.writeFileSync(path.join(skills, name, '.gstack-owned'), `${install}\n`);
+      fs.symlinkSync(path.join(install, name), path.join(skills, `gstack-${name}`));
+    }
+    const r = relink();
+    expect(r.status, r.stderr).toBe(0);
+    for (const name of names.flatMap(n => [n, `gstack-${n}`])) {
+      expect(fs.lstatSync(path.join(skills, name), { throwIfNoEntry: false }), name).toBeUndefined();
+      expect(r.stdout, name).toContain(`removed /${name}: gstack no longer has it (what to do instead: docs/cut-skills.md)`);
+    }
+    const own = '---\nname: devex-review\ndescription: mine\n---\nmy own checklist\n';
+    fs.mkdirSync(path.join(skills, 'devex-review'));
+    fs.writeFileSync(path.join(skills, 'devex-review', 'SKILL.md'), own);
+    const again = relink();
+    expect(again.status, again.stderr).toBe(0);
+    expect(again.stdout + again.stderr).not.toMatch(/removed \/|skipped (plan-)?devex-review|foreign entr/);
+    expect(fs.readFileSync(path.join(skills, 'devex-review', 'SKILL.md'), 'utf8')).toBe(own);
+    expect(fs.readFileSync(saved, 'utf8')).toBe('{"skill":"plan-devex-review","status":"clean"}\n');
   });
 
   test("a user's own investigate skill is left alone", () => {
@@ -511,20 +542,26 @@ describe('/cso stays removed (GST-3920)', () => {
   });
 });
 
-describe('/qa, /qa-only and /design-review stay removed', () => {
+describe('/qa, /qa-only, /design-review, /plan-devex-review and /devex-review stay removed', () => {
   const REMOVED_FILES = [
     'bin/gstack-design-build',
+    'bin/gstack-error-capture',
+    'bin/gstack-qa-deadline',
     'bin/gstack-qa-evidence',
     'design-review/templates/preview-fixtures.mjs',
     'lib/design-build.ts',
     'lib/dom-dump-script.ts',
     'lib/dom-dump.js',
+    'lib/dx-error-capture.ts',
+    'lib/dx-error-contract.ts',
+    'lib/qa-deadline.ts',
     'lib/qa-evidence.ts',
+    'scripts/resolvers/dx.ts',
     'scripts/resolvers/qa.ts',
   ];
 
   test('their folders and helper files are gone, and no skill, setup step or build script still runs one', () => {
-    expect([...REMOVED_FILES, 'qa', 'qa-only', 'design-review'].filter(f => fs.existsSync(path.join(ROOT, f)))).toEqual([]);
+    expect([...REMOVED_FILES, 'qa', 'qa-only', 'design-review', 'plan-devex-review', 'devex-review'].filter(f => fs.existsSync(path.join(ROOT, f)))).toEqual([]);
     const templates = fs.readdirSync(ROOT, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules')
       .map(d => path.join(d.name, 'SKILL.md.tmpl')).filter(f => fs.existsSync(path.join(ROOT, f)));
     expect(templates.length).toBeGreaterThan(20);

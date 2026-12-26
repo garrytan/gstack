@@ -1819,8 +1819,8 @@ fi
 # scanning its skills root would discover as a duplicate skill.
 # Also the files the skills read on demand as "$GSTACK_ROOT/<path>" (#1077
 # residue): the preamble's jargon list, question registry and AskUserQuestion
-# docs, the review checklists and specialists, /plan-devex-review's Hall of
-# Fame, /autoplan's DRIVER.md, the test-value bar and VERSION.
+# docs, the review checklists and specialists, /autoplan's DRIVER.md, the
+# test-value bar and VERSION.
 # And crew/lib, which bin and lib import (the crew/ move, GST-1833), plus the
 # scripts/ modules they import: a root whose bin and lib are copies (Windows)
 # needs them beside it to start (/review and /gstack-ship's review planner imports
@@ -1864,11 +1864,19 @@ _link_runtime_dists() {
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
     packs/skill-packs.json packs/opt-in-manifest.json \
     review/greptile-triage.md review/TODOS-format.md review/second-look.md \
-    plan-devex-review/dx-hall-of-fame.md autoplan/DRIVER.md; do
+    autoplan/DRIVER.md; do
     [ -f "$1/$f" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$f" ] || [ ! -e "$2/$f" ]; then
       case "$f" in */*) mkdir -p "$2/${f%/*}" ;; esac
       _link_or_copy "$1/$f" "$2/$f"
+    fi
+  done
+  # A file an older release linked here and this one no longer has: the link is
+  # dead and points at its own place in the checkout, so setup made it.
+  for f in "$2"/* "$2"/*/*; do
+    if [ -L "$f" ] && [ ! -e "$f" ] && [ "$(readlink "$f")" = "$1/${f#"$2"/}" ]; then
+      rm -f "$f"
+      [ "${f%/*}" = "$2" ] || rmdir "${f%/*}" 2>/dev/null || true
     fi
   done
 }
@@ -4088,6 +4096,18 @@ _link_skill_runtime_assets() {
     if [ "$IS_WINDOWS" -eq 1 ] && [ -d "$dst_dir/$asset_name" ] && [ ! -L "$dst_dir/$asset_name" ]; then
       find "$dst_dir/$asset_name" -type d \( -name node_modules -o -name .build -o -name dist \) -prune -exec rm -rf {} + 2>/dev/null || true
     fi
+  done
+  # Assets an older release linked here and this one no longer has: a dead link
+  # that points at its own place in the checkout or the render, so setup made it.
+  for asset in "$dst_dir"/* "$dst_dir"/*/*; do
+    [ -L "$asset" ] && [ ! -e "$asset" ] || continue
+    asset_name="${asset#"$dst_dir"/}"
+    case "$(readlink "$asset")" in
+      "$src_dir/$asset_name"|"${render_dir:-$src_dir}/$asset_name") ;;
+      *) continue ;;
+    esac
+    rm -f "$asset"
+    [ "${asset%/*}" = "$dst_dir" ] || rmdir "${asset%/*}" 2>/dev/null || true
   done
 }
 

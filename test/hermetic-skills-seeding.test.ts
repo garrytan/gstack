@@ -172,7 +172,7 @@ describe('hermeticSkillsConfigDir', () => {
 
   test('all installed runtime assets are discoverable beside the skill', () => {
     // Match setup's runtime exclusion contract, rather than whitelisting
-    // sections: DevEx also reads dx-hall-of-fame.md, review reads checklists,
+    // sections: review reads checklists,
     // and other skills ship templates and executable helpers.
     for (const rel of skillCensus(ROOT).physicalSkillFiles) {
       if (rel === 'SKILL.md') continue;

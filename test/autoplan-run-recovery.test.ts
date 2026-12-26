@@ -30,7 +30,6 @@ describe('next/submit loop', () => {
     expect(run.status).toBe('awaiting_result');
     expect(run.phase_order).toEqual(['ceo', 'eng']);
     expect(run.phases.design.skipped).toBeTruthy();
-    expect(run.phases.dx.skipped).toBeTruthy();
     expect(run.phases.ceo.native.status).toBe('running');
     expect(fs.existsSync(path.join(out, 'ceo-native-prompt.md'))).toBe(true);
     expect(fs.readFileSync(path.join(out, 'ceo-outside-prompt.md'), 'utf8')).toContain('IMPORTANT: Do NOT read or execute any SKILL.md');
@@ -63,7 +62,7 @@ describe('next/submit loop', () => {
     r = autoplan(['submit', '--out', out, '--phase', 'ceo', '--voice', 'native', '--result', resultOf(out, 'ceo', 'native'), '--model', 'claude-opus-4-7', '--attempt', 'nope-a9']);
     expect(r.status).toBe(3);
     expect(r.stderr).toMatch(/\(ATTEMPT_MISMATCH\)$/m);
-    r = autoplan(['submit', '--out', out, '--phase', 'dx', '--voice', 'native', '--result', resultOf(out, 'ceo', 'native'), '--model', 'claude-opus-4-7', '--attempt', ids.native]);
+    r = autoplan(['submit', '--out', out, '--phase', 'design', '--voice', 'native', '--result', resultOf(out, 'ceo', 'native'), '--model', 'claude-opus-4-7', '--attempt', ids.native]);
     expect(r.status).toBe(3);
     expect(r.stderr).toMatch(/\(PHASE_NOT_AWAITING\)$/m);
     expect(fs.readFileSync(path.join(out, 'run.json'), 'utf8')).toBe(before);
@@ -248,14 +247,14 @@ describe('recovery', () => {
 });
 
 describe('the wave plan through the loop', () => {
-  test('docs/archive/MULTI_AGENT_WAVE_2026_10_10.md runs ceo → dx → eng with the fixture reviewer and validates', () => {
+  test('docs/archive/MULTI_AGENT_WAVE_2026_10_10.md runs ceo → design → eng with the fixture reviewer and validates', () => {
     const dir = path.join(TMP, 'wave');
     fs.mkdirSync(dir, { recursive: true });
     const out = path.join(dir, 'run');
-    const first = autoplan(['next', '--out', out, '--plan', WAVE_PLAN, '--full', '--no-ui', '--developer-tool', '--agent-primary']);
+    const first = autoplan(['next', '--out', out, '--plan', WAVE_PLAN, '--full', '--ui']);
     expect(first.status, first.stderr).toBe(0);
-    expect(first.stdout).toMatch(/^PHASE: ceo snapshot=[0-9a-f]{64} order=ceo,dx,eng$/m);
-    for (const phase of ['ceo', 'dx', 'eng']) {
+    expect(first.stdout).toMatch(/^PHASE: ceo snapshot=[0-9a-f]{64} order=ceo,design,eng$/m);
+    for (const phase of ['ceo', 'design', 'eng']) {
       const r = runPhase(out, phase);
       expect(r.native.status, r.native.stderr).toBe(0);
       expect(r.outside.status, r.outside.stderr).toBe(0);

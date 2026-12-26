@@ -1,1 +1,1 @@
-{"blob":"9f5990da89e6e5a824cc2119152bfba544fad4ce","since":11,"nonBehavioral":"Only plan-devex-finding-floor uses this path, and only where the driver used to stop typing on a damaged screen and time out after 600 s without a verdict; prompts, assessments and verdict rules are unchanged"}
+{"blob":"695c7dd4f29e883dd2ddac5c935cccc11bd659f6","since":11,"nonBehavioral":"Removed the branches that only drove /plan-devex-review and /devex-review; what a run of any other skill sends, reads and accepts is unchanged."}

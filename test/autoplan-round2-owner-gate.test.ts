@@ -68,7 +68,7 @@ const CAPTAIN = ['--by', 'agent:GBRA-108', '--words-by', 'agent:GBRA-108', '--ow
 function roundTwo(round2: unknown[], o: { v1?: Parameters<typeof plan>[0]; v2?: Parameters<typeof plan>[0]; captainApproved?: boolean; buildQuote?: boolean; putBackCut?: boolean } = {}) {
   const dir = path.join(r.host.base, `round2-${++n}`);
   const out = path.join(dir, 'run');
-  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan(o.v1)), '--no-ui', '--no-dx']).status).toBe(0);
+  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan(o.v1)), '--no-ui']).status).toBe(0);
   phaseVia(r, out, 'ceo', { native: o.captainApproved ? [{ id: 'H1', severity: 'High', title: 'Jitter bounds are untested', fix: 'add a jitter bounds test' }] : [SCOPE, NARROW1], outside: [] });
   expect(phaseVia(r, out, 'eng', NONE).outside.stdout).toContain('status=gate_pending');
   const g1 = gateOf(out);

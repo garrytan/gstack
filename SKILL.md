@@ -110,7 +110,6 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to review architecture, lock in the plan, "does this design make sense" → invoke `/plan-eng-review`
 - User asks about design system, brand, visual identity, "how should this look" → invoke `/design-consultation`
 - User asks to review design of a plan → invoke `/plan-design-review`
-- User asks about developer experience of a plan, API/CLI/SDK design → invoke `/plan-devex-review`
 - User wants a plan written and brought to them for approval → invoke `/autoplan` (`--full` when they ask for every plan review)
 - User asks to test the site, find bugs, QA, "does this work", "check the deploy" → test it yourself, as step 1 says
 - User asks to review code, check the diff, pre-landing review, "look at my changes" → invoke `/review`
@@ -120,7 +119,6 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to explore visual directions, generate AI design variants, or compare mockups → invoke `/design-shotgun`
 - User asks to animate a component or UI, or loop an approved design as MP4/GIF → invoke `/design-motion`
 - User asks to measure a URL or screenshot into a design taste specimen with verified tokens → invoke `/design-taste`
-- User asks to audit the live developer experience, time-to-hello-world → invoke `/devex-review`
 - User asks to run the checks, make the tests pass, "check my work" while building → invoke `/build-check`
 - User asks to ship, push, create a PR, "let's land this", "send it" → invoke `/gstack-ship` (deploying is `/land-and-deploy`, below)
 - User asks for a read-only ship queue, version queue, or landing status dashboard → invoke `/landing-report`
@@ -165,7 +163,6 @@ Generic “second opinion”, “outside review”, or “cross-model review” 
 - Voice trigger "open the browser", "look at this page" → invoke `/browse`
 - Voice trigger "code x", "code ex", "get another opinion" → invoke `/codex`
 - Voice trigger "build the design", "code the mockup", "make it real" → invoke `/design-html`
-- Voice trigger "dx audit", "test the developer experience", "try the onboarding", "developer experience test" → invoke `/devex-review`
 - Voice trigger "upgrade the tools", "update the tools", "gee stack upgrade", "g stack upgrade" → invoke `/gstack-upgrade`
 - Voice trigger "clean the iOS debug bridge", "remove DebugBridge", "strip the gstack iOS instrumentation" → invoke `/ios-clean`
 - Voice trigger "review the iOS design", "audit the iPhone app's visuals", "design QA the iPhone app" → invoke `/ios-design-review`
@@ -175,7 +172,6 @@ Generic “second opinion”, “outside review”, or “cross-model review” 
 - Voice trigger "make this a pdf", "make it a pdf", "export to pdf", "turn this into a pdf", "turn this markdown into a pdf", "generate a pdf", "make a pdf from", "pdf this markdown" → invoke `/make-pdf`
 - Voice trigger "show me the browser" → invoke `/open-gstack-browser`
 - Voice trigger "pair agent", "connect agent", "share my browser", "remote browser access" → invoke `/pair-agent`
-- Voice trigger "dx review", "developer experience review", "devex review", "devex audit", "API design review", "onboarding review" → invoke `/plan-devex-review`
 - Voice trigger "tech review", "technical review", "plan engineering review" → invoke `/plan-eng-review`
 
 **Route only to skills in your available-skills list.** A rule above whose skill is

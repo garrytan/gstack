@@ -30,7 +30,7 @@ function preOwner(round1: Voices, round2: Voices | ((ceo1: { native: any[]; outs
   const dir = path.join(r.host.base, 'carry-' + (++n));
   const plan = writePlan(dir, PLAN);
   const out = path.join(dir, 'run');
-  expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--no-dx', ...(o.args ?? [])]).status).toBe(0);
+  expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', ...(o.args ?? [])]).status).toBe(0);
   phaseVia(r, out, 'ceo', round1);
   const eng1 = phaseVia(r, out, 'eng', NONE);
   expect(readRunJson(out).status).toBe('gate_pending');
@@ -165,7 +165,7 @@ describe('what the owner already answered stays answered (#4904), and a held gat
   test('recommend on a held gate (GATE_WILL_REOPEN_REVIEW: yes) prints no RELAY line; at the cap it does', () => {
     const dir = path.join(r.host.base, 'recommend');
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, PLAN), '--no-ui', '--no-dx', '--max-rounds', '2']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, PLAN), '--no-ui', '--max-rounds', '2']).status).toBe(0);
     phaseVia(r, out, 'ceo', { native: [HIGH, { ...HIGH, title: 'Jitter bounds are untested', line: 4 }], outside: [] });
     const eng = phaseVia(r, out, 'eng', NONE);
     expect(eng.outside.stdout + eng.next.stdout).toMatch(/^GATE_WILL_REOPEN_REVIEW: yes/m);

@@ -59,7 +59,7 @@ gstack/
 ├── captain/         # /captain (also /crew): one page on running a crew of agents: a daily limit, and each worker lands its own change
 ├── plan-ceo-review/ # /plan-ceo-review skill
 ├── plan-eng-review/ # /plan-eng-review skill
-├── autoplan/        # /autoplan skill (auto-review pipeline: CEO → design → DX → eng, eng always last)
+├── autoplan/        # /autoplan skill (auto-review pipeline: CEO → design → eng, eng always last)
 ├── benchmark/       # /benchmark skill (performance regression detection)
 ├── runaway-stopper/ # /runaway-stopper skill (money spent without landing work: check.js, run by /captain before each start and once an hour)
 ├── ubicloud/        # /ubicloud skill (ephemeral Ubicloud VMs: TTL + reaper, quota preflight, watchdog, verify; bin/gstack-ubi)

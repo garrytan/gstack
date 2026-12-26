@@ -176,7 +176,6 @@ exec ${quote(Bun.which('cat')!)} "$@"
 const BOUNDED_OUTSIDE_VOICE_SITES = new Set([
   'plan-ceo-review/sections/review-sections.md',
   'plan-eng-review/sections/review-sections.md',
-  'plan-devex-review/sections/review-sections.md',
 ]);
 function boundedOutsideVoice(content: string): string {
   // Host postprocessing can expand the preceding CODEX_MODE list (for example
@@ -323,7 +322,6 @@ const GENERATED_WITH_GUIDANCE = [
   'plan-ceo-review/sections/review-sections.md',
   'plan-ceo-review/sections/review-sections.md',
   'plan-design-review/SKILL.md',
-  'plan-devex-review/sections/review-sections.md',
   'plan-eng-review/sections/review-sections.md',
 ];
 

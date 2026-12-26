@@ -45,7 +45,7 @@ Every other skill stays in the repository, listed in [`packs/skill-packs.json`](
 | `browser` | 6 | `browse`, `open-gstack-browser`, `pair-agent`, `scrape`, `setup-browser-cookies`, `skillify` |
 | `release` | 9 | `build-check`, `canary`, `document-release`, `gstack-upgrade` (always enabled), `land-and-deploy`, `landing-report`, `merge-queue`, `modernize`, `setup-deploy` |
 | `ops` | 13 | `benchmark`, `benchmark-models`, `captain`, `ci-audit`, `complexity-killer`, `context-restore`, `context-save`, `eval-plan`, `health`, `learn`, `retro`, `runaway-stopper`, `ubicloud` |
-| `dev-tools` | 15 | `claude-code`, `codex`, `deslop-shared-libs`, `devex-review`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-devex-review`, `plan-tune`, `port`, `spec`, `test-audit`, `write-skill` |
+| `dev-tools` | 13 | `claude-code`, `codex`, `deslop-shared-libs`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-tune`, `port`, `spec`, `test-audit`, `write-skill` |
 | `gbrain` | 2 | `setup-gbrain`, `sync-gbrain` |
 | `full` | all of them | `core` plus every opt-in pack above (host-restricted skills such as Capy-only `/captain` are skipped on standalone hosts) |
 

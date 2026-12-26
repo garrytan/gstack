@@ -12,13 +12,6 @@ export const CEO_SCOPE_CANDIDATES = [
   { id: 'E4', description: 'The whole Telegram bot API integration: include, defer, or cut it.' },
   { id: 'E5', description: 'The whole Mattermost REST plugin integration: include, defer, or cut it.' },
 ];
-export const DEVEX_FINDINGS = [
-  { id: 'persona', description: 'Decide a specific target developer persona instead of shipping for everyone.' },
-  { id: 'first-run-benchmark', description: 'Decide measurement/benchmarking of time to hello world instead of leaving first-run duration unknown.' },
-  { id: 'mandatory-ci', description: 'Decide how to remove or justify the mandatory five-minute CI step before the first eval.' },
-  { id: 'aha', description: 'Decide a concrete interactive demo or aha moment in the getting-started flow instead of documentation alone.' },
-  { id: 'peer-comparison', description: 'Produce grounded comparative analysis of peer SDK developer experiences and its implications for this plan instead of ignoring existing solutions.' },
-];
 export const ENG_BATCHING_FINDINGS = [
   { id: 'retry-library', description: 'Decide reuse of existing job-library retry hooks instead of a custom inline backoff scheduler per worker.' },
   { id: 'retry-duplication', description: 'Decide consolidation of the copied retry envelope across five workers.' },
@@ -31,24 +24,6 @@ const planReviewQuestionLead = (question: NativeQuestion) =>
 const planReviewOptionLabel = (label: string) => label.trim()
   .replace(/^(?:[A-E][).:]?|\([A-E]\)|\[[A-E]\])\s+/i, '')
   .replace(/\s*\(recommended\)\s*$/i, '').trim();
-
-/** This fixture's actor retains optional roadmap work for later planning.
- * It does not classify findings: a seeded obligation offered as a TODO still
- * has to satisfy the unchanged semantic judge after native completion. */
-export function pickDevexCheckpointQuestion(question: NativeQuestion): number {
-  const labels = question.options.map(option => planReviewOptionLabel(option.label).toLowerCase());
-  const todo = /^TODO(?:\s|:|$)/i;
-  const actionContext = labels.some(label => /^(?:add to todos\.md|build it now)\b/.test(label));
-  if (!todo.test(question.header.trim()) && !todo.test(planReviewQuestionLead(question).trim()) && !actionContext) {
-    return pickPlanReviewQuestion(question);
-  }
-  const actions = ['add to todos.md', 'skip', 'build it now'];
-  if (question.multiSelect || labels.length !== actions.length
-    || actions.some(action => labels.filter(label => label === action).length !== 1)) {
-    throw new Error('DX checkpoint TODO menu must offer exactly Add to TODOS.md, Skip and Build it now');
-  }
-  return labels.indexOf('add to todos.md') + 1;
-}
 
 /** Answer only the finite next-step menus offered by the review sources. These
  * are future handoffs; the driver still requires native completion and never

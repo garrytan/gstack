@@ -12,8 +12,8 @@
  * call ExitPlanMode without ever firing AskUserQuestion — the user had to
  * manually call out the missing per-issue questions.
  *
- * Why this skill is special: unlike plan-eng-review / plan-design-review /
- * plan-devex-review (whose smokes accept either 'asked' or 'plan_ready'),
+ * Why this skill is special: unlike plan-eng-review / plan-design-review
+ * (whose smokes accept either 'asked' or 'plan_ready'),
  * plan-ceo-review's template mandates the Step 0 question flow, including
  * Step 0E mode selection, BEFORE proceeding with the review. There is no
  * legitimate path to plan_ready that does not first emit a skill-question

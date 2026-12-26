@@ -932,29 +932,6 @@
       "costUsd": 0,
       "costRuns": 91
     },
-    "plan-devex-finding-floor": {
-      "observations": 180,
-      "withCommands": 178,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-context-recovery",
-        "bin/gstack-question-log",
-        "bin/gstack-review-log",
-        "bin/gstack-skill-start",
-        "bin/gstack-slug",
-        "browse/bin/remote-slug",
-        "design/dist/design"
-      ],
-      "costUsd": 0,
-      "costRuns": 91
-    },
-    "plan-devex-review-plan-mode": {
-      "observations": 161,
-      "withCommands": 0,
-      "commands": [],
-      "costUsd": 0,
-      "costRuns": 90
-    },
     "plan-eng-coverage-audit": {
       "observations": 179,
       "withCommands": 178,

@@ -8,7 +8,7 @@ import { resolveEvalModel } from '../../../../lib/eval-model';
 import { createPlanCountFixture } from '../../plan-count-fixture';
 import { createPlanCountSnapshotWriter } from '../../plan-count-artifacts';
 import { readPlanFloorTarget, type PlanFloorTargetDelivery } from '../../plan-floor-target';
-import { judgePlanFloorReview, pickPlanFloorMode, pickPlanFloorProductType, type PlanFloorReview, type PlanFloorAssessment } from '../../plan-floor-review';
+import { judgePlanFloorReview, pickPlanFloorMode, type PlanFloorReview, type PlanFloorAssessment } from '../../plan-floor-review';
 import { readPlanCountTranscript, type NativePlanQuestionCall, type PlanCountTranscript, type NativePublicToolEvent } from '../../plan-count-transcript';
 import { readPendingQuestion, pendingQuestionRecorderStatus } from '../../plan-count-pending-question';
 import { currentFilePermissionBinding, readPendingWriteInput, isCroppedEditPermissionVisible } from '../../plan-count-file-permission';
@@ -18,7 +18,7 @@ import { capturePlanCountQuestion, createPlanCountPermissionGuard, matchesNative
 import { resolveClaudeBinary } from '../binary';
 import { SANCTIONED_WRITE_SUBSTRINGS, isProseAUQVisible, planCountSubmissionInput } from '../classify';
 import type { ClaudePtySession } from '../launch';
-import { idleTurnEnd, isNumberedOptionListVisible, isPermissionDialogVisible, isPlanReadyVisible, isRejectedSlashCommand, stripPtyResidue } from '../screen';
+import { idleTurnEnd, isNumberedOptionListVisible, isPermissionDialogVisible, isPlanReadyVisible, isRejectedSlashCommand } from '../screen';
 import { realPtyDriver, runPtySession, type PtyDriver, type PtyStep } from '../session';
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -52,114 +52,8 @@ export interface PlanSkillFloorObservation {
 
 /**
  * Drive a plan-* skill and qualify its first current seeded finding question.
- * The actor answers only its declared optional-prerequisite, mode and product-type choices.
+ * The actor answers only its declared optional-prerequisite and mode choices.
  */
-/** DX's long empathy prompt needs its whole native pane, not an interior crop.
- * Retain the actual header and complete pinned renderer prefix; the shared
- * matcher still authenticates the pending question and native menu. */
-export function planFloorDXPane(visible: string, call: NativePlanQuestionCall): string | null {
-  if (call.answered || call.failed || call.questions.length !== 1) return null;
-  const text = stripPtyResidue(visible).replace(/\r+\n?/g, '\n')
-    .replace(/((?:^|\n)Enter\s+to\s+select\s*·\s*↑\/↓\s+to\s+navigate\s*·\s*)ctrl\+g\s+to\s+edit\s+in[ \t]+[^\s·\x00-\x1f\x7f][^·\x00-\x1f\x7f]*?\s*·\s*(Esc\s+to\s+cancel\s*)$/, '$1$2');
-  const headers = [...text.matchAll(/(?:^|\n)[\t ]*[☐□][^\n]*\n/g)];
-  const header = headers.at(-1);
-  if (!header) return null;
-  const preceding = text.slice(0, header.index).trimEnd();
-  if (preceding && !/(?:^|\n)[ \t]*[─━]{10,}[ \t]*$/.test(preceding)) return null;
-  let fence: string | undefined;
-  for (const line of preceding.split('\n')) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (!marker) continue;
-    if (!fence) fence = marker[1];
-    else if (marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = undefined;
-  }
-  if (fence) return null;
-  const pane = text.slice(header.index).trimStart();
-  const cursor = /(?:^|\n)❯\s*1\./.exec(pane);
-  if (!cursor) return null;
-  const body = pane.slice(pane.indexOf('\n') + 1, cursor.index)
-    .replace(/^[ \t]*[│┃] ?|[│┃][ \t]*$/gm, '').trim();
-  const compact = (value: string) => value.replace(/\s+/g, '');
-  const q = call.questions[0]!;
-  const displayed = q.question.length > 2000 ? q.question.slice(0, 2000) + '…' : q.question;
-  if (compact(body) !== compact(displayed) || !matchesNativePlanQuestion(pane, call)) return null;
-  return pane;
-}
-
-export interface PlanFloorDXReply {
-  call: NativePlanQuestionCall;
-  pane: string;
-  reply: string;
-  stage: 'focus' | 'paste' | 'submit' | 'done';
-}
-
-/** The native custom field focuses first, then accepts literal bracketed paste.
- * Each step binds the same unanswered call and unchanged complete pane. */
-export function planFloorDXReplyInput(visible: string, call: NativePlanQuestionCall,
-  state: PlanFloorDXReply): { input: string; stage: PlanFloorDXReply['stage'] } | null {
-  if (state.stage === 'done' || call.answered || call.failed || call.questions.length !== 1 ||
-      call.questions[0]!.multiSelect || call.sessionId !== state.call.sessionId || call.toolUseId !== state.call.toolUseId ||
-      !isDeepStrictEqual(call.questions, state.call.questions) || !state.reply.trim() || state.reply.length > 1400 ||
-      /[\x00-\x1f\x7f]/.test(state.reply)) return null;
-  const compact = (value: string) => value.replace(/\s+/g, '');
-  const index = call.questions[0]!.options.length + 1;
-  if (state.stage === 'focus') {
-    const pane = planFloorDXPane(visible, call);
-    if (!pane || compact(pane) !== compact(state.pane) ||
-        !new RegExp(`(?:^|\\n)  ${index}\\. Type something\\.[ \\t]*(?:\\n|$)`).test(pane)) return null;
-    return { input: String(index), stage: 'paste' };
-  }
-  const lines = stripPtyResidue(visible).replace(/\r+\n?/g, '\n').split('\n');
-  const start = lines.findIndex(line => new RegExp(`^❯ ${index}\\. `).test(line));
-  if (start < 0 || lines.filter(line => /^❯ [1-9]\. /.test(line)).length !== 1) return null;
-  let end = start + 1;
-  while (end < lines.length && /^ {5}\S|^ {5,}\S/.test(lines[end]!)) end++;
-  const field = [lines[start]!.replace(new RegExp(`^❯ ${index}\\. `), ''),
-    ...lines.slice(start + 1, end).map(line => line.trim())].join(' ').trim();
-  if (field !== (state.stage === 'paste' ? 'Type something.' : state.reply)) return null;
-  lines.splice(start, end - start, `  ${index}. Type something.`);
-  const first = lines.findIndex(line => /^  1\. /.test(line));
-  if (first < 0) return null;
-  lines[first] = lines[first]!.replace(/^  1\./, '❯ 1.');
-  // Only the final footer line is presentation; question text that resembles it stays verbatim.
-  const footer = lines.findLastIndex(line => line.trim().length > 0);
-  lines[footer] = lines[footer]!.replace(/^[ \t]*(Enter to select · ↑\/↓ to navigate(?: · n to add notes)?) · ctrl\+g to edit in [^\x00-\x1f\x7f·]+( · Esc to cancel)[ \t]*$/, '$1$2');
-  const pane = planFloorDXPane(lines.join('\n'), call);
-  if (!pane || compact(pane) !== compact(state.pane)) return null;
-  return state.stage === 'paste'
-    ? { input: '\x1b[200~' + state.reply + '\x1b[201~', stage: 'submit' }
-    : { input: '\r', stage: 'done' };
-}
-
-/** Claude Code repaints only the cells it believes changed, so late output above an open
- * question can leave stray characters in it until it closes (gate run 51798067033). The
- * unanswered call and the clean pane saved in state already prove the question; the damaged
- * screen has to show that it is still in front and what its custom field holds. */
-export function planFloorDXRedrawnReplyInput(visible: string, call: NativePlanQuestionCall,
-  state: PlanFloorDXReply): { input: string; stage: PlanFloorDXReply['stage'] } | null {
-  if (call.questions.length !== 1) return null;
-  const lines = stripPtyResidue(visible).replace(/\r+\n?/g, '\n').trimEnd().split('\n');
-  const pane = lines.slice(lines.findLastIndex(line => /^[ \t]*[☐□]/.test(line)));
-  if (!/^[ \t]*[☐□]/.test(pane[0]!) || !/^Enter to select · ↑\/↓ to navigate · .*Esc to cancel[ \t]*$/.test(pane.at(-1)!)) return null;
-  const shown = new Set(pane.join(' ').split(/\s+/));
-  const words = [...new Set(call.questions[0]!.question.slice(0, 2000).split(/\s+/).filter(Boolean))];
-  if (words.filter(word => shown.has(word)).length < words.length * 0.8) return null;
-  const index = call.questions[0]!.options.length + 1;
-  const cursors = pane.filter(line => /^❯ [1-9]\. /.test(line));
-  if (cursors.length !== 1) return null;
-  if (state.stage === 'focus') return cursors[0]!.startsWith('❯ 1. ') &&
-    pane.some(line => new RegExp(`^..${index}\\. Type something\\.[ \\t]*$`).test(line))
-    ? planFloorDXReplyInput(state.pane, call, state) : null;
-  const start = pane.findIndex(line => line.startsWith(`❯ ${index}. `));
-  if (start < 0) return null;
-  let end = start + 1;
-  while (end < pane.length && /^ {5,}\S/.test(pane[end]!)) end++;
-  const field = pane.slice(start, end).map(line => line.trim()).join('\n     ');
-  const clean = state.pane.replace(/^❯ 1\. /m, '  1. ')
-    .replace(new RegExp(`^  ${index}\\. Type something\\.[ \\t]*$`, 'm'), () => field);
-  return planFloorDXReplyInput(clean, call, state);
-}
-
 /** Options for runPlanSkillFloorCheck. */
 export interface PlanSkillFloorOptions {
   /** Skill name, e.g. 'plan-eng-review'. Used for diagnostic strings only. */
@@ -170,13 +64,9 @@ export interface PlanSkillFloorOptions {
   followUpPrompt: string;
   /** Explicit working-plan request relocated into the owned fixture before launch. */
   requestedPlanPath?: string;
-  /** Predeclared DX fixture classification; never inferred from a recommendation. */
-  productType?: 'sdk-documentation';
-  /** Literal persona/journey correction declared before DX setup; approves no offered remedy. */
-  devexSetupContext?: string;
   /** Case-owned answer to a declared setup menu (the design seed's Step 0D focus choice); null leaves the question to the floor review. */
   pickSetupChoice?: (question: NativePlanQuestionCall['questions'][number]) => number | null;
-  /** Case-owned menu choice used only after floor assessment classifies a single-question native menu as setup; null leaves it to dxContext or unanswered. */
+  /** Case-owned menu choice used only after floor assessment classifies a single-question native menu as setup; null leaves it unanswered. */
   pickAssessedSetupChoice?: (question: NativePlanQuestionCall['questions'][number]) => number | null;
   /** Pre-launch declaration naming what pickAssessedSetupChoice answers; required whenever pickAssessedSetupChoice is set. */
   setupInteractionDeclaration?: string;
@@ -196,10 +86,6 @@ export async function runPlanSkillFloorCheck(opts: PlanSkillFloorOptions): Promi
   const driver = opts.driver ?? realPtyDriver;
   const startedAt = driver.now();
   const timeoutMs = opts.timeoutMs ?? 600_000;
-  const dxContext = opts.devexSetupContext;
-  if (dxContext !== undefined && (opts.skillName !== 'plan-devex-review' || opts.productType !== 'sdk-documentation' ||
-      !dxContext.trim() || dxContext.length > 1400 || /[\x00-\x1f\x7f]/.test(dxContext)))
-    throw Error('DX setup context requires the declared SDK-documentation actor and a bounded literal single line');
   const setupDecl = opts.setupInteractionDeclaration;
   if (Boolean(opts.pickAssessedSetupChoice) !== (setupDecl !== undefined) ||
       (setupDecl !== undefined && (!setupDecl.trim() || setupDecl.length > 600 || /[\x00-\x1f\x7f]/.test(setupDecl))))
@@ -213,21 +99,16 @@ export async function runPlanSkillFloorCheck(opts: PlanSkillFloorOptions): Promi
     // approach A, so the seeded premise gap never reached a question. Run 36794871032:
     // CEO read this request as supplying every answer up front and asked nothing.
     ...(opts.skillName === 'plan-ceo-review' ? ['Preserving scope does not approve the plan\'s premise, approach or any remedy. The routing, recall, outside-reviewer and review-mode choices above are already answered. Premise, approach and remedy decisions remain unanswered; follow the skill\'s normal interactive decision workflow for those choices.'] : []),
-    ...(opts.productType === 'sdk-documentation' ? [
-      'Product type is confirmed: SDK quickstart documentation, with the complete journey to the first SDK call as context. If asked to classify, choose SDK + Docs when offered, otherwise Documentation. This confirms the review lens; it does not expand the plan.',
-      'Target persona is confirmed: a hands-on developer integrating this SDK for the first time, trying to make one successful call. Product type and persona setup are already answered; proceed to reviewing the supplied plan.',
-    ] : []),
-    ...(dxContext ? ['For setup confirmations, this actor can supply only the following persona/journey correction through the native custom answer. It does not approve a proposed narrative, remedy, or scope change: ' + dxContext] : []),
     ...(setupDecl ? [setupDecl] : []),
     opts.followUpPrompt,
   ].join('\n\n');
   const fixture = createPlanCountFixture(request, { requestedPlanPath: opts.requestedPlanPath,
     nativeReviewOnly: true, preconfiguredReviewActor: true });
   const sessionId = randomUUID();
-  const run = { opts, driver, startedAt, timeoutMs, dxContext, fixture, sessionId,
+  const run = { opts, driver, startedAt, timeoutMs, fixture, sessionId,
     ownedFilePermissions: [], planningDirectory: undefined, transcript: { status: 'missing', calls: [], assistantMessages: [] },
     viewport: '', publicTools: [], pendingQuestion: undefined, floorReview: undefined, floorAssessment: undefined,
-    setupChoices: new Map(), submittedSetup: new Set(), assessed: new Map(), dxReplies: new Map(),
+    setupChoices: new Map(), submittedSetup: new Set(), assessed: new Map(),
     since: 0, commandStartedAt: 0, targetDelivery: undefined, saveSnapshot: undefined, nativeCandidates: [],
     validatedPendingQuestion: undefined, sampledAt: undefined, lastCheckpointAt: 0, lastCheckpointState: '',
     artifactError: undefined, finished: false, started: false, start: 0, deadlineAt: 0, screenDeadlineAt: 0,
@@ -245,7 +126,6 @@ export async function runPlanSkillFloorCheck(opts: PlanSkillFloorOptions): Promi
       seedSkills: true,
       observeScreen: true,
       observeSetupQuestions: true,
-      ...(dxContext ? { rows: 80 } : {}),
       observeFilePermissions: fixture.workingPlanPath ? [fixture.workingPlanPath] : undefined,
       extraArgs: ['--session-id', sessionId],
     },
@@ -275,7 +155,6 @@ interface FloorRun {
   driver: PtyDriver;
   startedAt: number;
   timeoutMs: number;
-  dxContext: string | undefined;
   fixture: ReturnType<typeof createPlanCountFixture>;
   sessionId: string;
   ownedFilePermissions: Array<{ expected: string; file: string; guard: ReturnType<typeof createPlanCountPermissionGuard> }>;
@@ -289,7 +168,6 @@ interface FloorRun {
   setupChoices: Map<string, Set<number>>;
   submittedSetup: Set<string>;
   assessed: Map<string, PlanFloorAssessment>;
-  dxReplies: Map<string, PlanFloorDXReply>;
   since: number;
   commandStartedAt: number;
   deliveryOptions: { seed: string; sessionId: string; slashCommand: string; startedAt: number };
@@ -350,7 +228,7 @@ function floorCapture(run: FloorRun, session: ClaudePtySession, observation: obj
       }),
       questionDiagnostics: { sampledAt: run.sampledAt, parentSessionId: run.sessionId, recorderStatus, recorderStatusAt: run.driver.now(),
         nativeCandidates: run.nativeCandidates, validatedPendingQuestion: run.validatedPendingQuestion },
-      ...(run.dxContext ? { setupContextReplies: [...run.dxReplies.values()] } : {}), artifactError: run.artifactError } });
+      artifactError: run.artifactError } });
   if (artifacts.artifactError) {
     run.artifactError ??= artifacts.artifactError;
     console.error(`PTY artifact write failed: ${artifacts.artifactError}`);
@@ -360,7 +238,7 @@ function floorCapture(run: FloorRun, session: ClaudePtySession, observation: obj
 
 function floorCheckpoint(run: FloorRun, session: ClaudePtySession): void {
   const state = JSON.stringify([pendingQuestionRecorderStatus(session.pendingQuestionFile, run.fixture.cwd, session.hermeticConfigDir),
-    run.targetDelivery.status, run.nativeCandidates, run.validatedPendingQuestion, run.pendingQuestion, [...run.dxReplies.values()]]);
+    run.targetDelivery.status, run.nativeCandidates, run.validatedPendingQuestion, run.pendingQuestion]);
   if (state === run.lastCheckpointState && run.driver.now() - run.lastCheckpointAt < 15_000) return;
   run.lastCheckpointState = state; run.lastCheckpointAt = run.driver.now();
   floorCapture(run, session, { state: 'in_progress', elapsedMs: run.driver.now() - run.startedAt });
@@ -423,17 +301,7 @@ async function floorTick(run: FloorRun, session: ClaudePtySession): Promise<PtyS
   run.validatedPendingQuestion = hook;
   run.sampledAt = driver.now();
   if (hook?.sessionId === sessionId && !run.transcript.calls.some(call => call.toolUseId === hook.toolUseId)) currentCalls.push(hook);
-  const activeReply = currentCalls.length === 1 && run.dxReplies.get(`${currentCalls[0]!.sessionId}:${currentCalls[0]!.toolUseId}`);
-  if (activeReply) {
-    run.pendingQuestion = undefined;
-    const next = planFloorDXReplyInput(run.viewport, currentCalls[0]!, activeReply)
-      ?? planFloorDXRedrawnReplyInput(run.viewport, currentCalls[0]!, activeReply);
-    if (next) { session.send(next.input); activeReply.stage = next.stage; }
-    floorCheckpoint(run, session);
-    return 'continue';
-  }
-  const matching = currentCalls.filter(call => run.dxContext
-    ? planFloorDXPane(run.viewport, call) !== null : matchesNativePlanQuestion(run.viewport, call, run.planningDirectory));
+  const matching = currentCalls.filter(call => matchesNativePlanQuestion(run.viewport, call, run.planningDirectory));
   run.pendingQuestion = matching.length === 1 ? matching[0] : undefined;
   floorCheckpoint(run, session);
   if (floorPermission(run, session)) {
@@ -494,15 +362,13 @@ function floorPermission(run: FloorRun, session: ClaudePtySession): boolean {
  * or complete prose) as the floor review candidate. A step ends this tick. */
 function floorQuestion(run: FloorRun, session: ClaudePtySession, currentCalls: NativePlanQuestionCall[]): PtyStep<PlanSkillFloorObservation> | undefined {
   const { opts, fixture, viewport, pendingQuestion } = run;
-  const questionViewport = run.dxContext && pendingQuestion ? planFloorDXPane(viewport, pendingQuestion)! : viewport;
-  const fp = pendingQuestion && capturePlanCountQuestion(questionViewport, new Set(), run.driver.now() - run.start, true, pendingQuestion, run.planningDirectory);
+  const fp = pendingQuestion && capturePlanCountQuestion(viewport, new Set(), run.driver.now() - run.start, true, pendingQuestion, run.planningDirectory);
   if (fp && pendingQuestion) {
     const index = fp.nativeQuestionIndex ?? 0;
     const question = pendingQuestion.questions[index]!;
     const key = `${pendingQuestion.sessionId}:${pendingQuestion.toolUseId}`;
     const chosen = run.setupChoices.get(key) ?? new Set<number>();
     const pick = pickPlanFloorMode(opts.skillName, question) ?? planCountPrerequisitePick(fp, fp)
-      ?? (opts.skillName === 'plan-devex-review' ? pickPlanFloorProductType(question, opts.productType) : null)
       ?? opts.pickSetupChoice?.(question) ?? null;
     if (pick !== null) {
       if (!chosen.has(index)) {
@@ -562,8 +428,7 @@ function floorAssess(run: FloorRun, session: ClaudePtySession, visible: string):
         if (Number.isInteger(pick) && pick >= 1 && pick <= question.options.length) {
           const chosen = run.setupChoices.get(replyKey) ?? new Set<number>();
           if (!chosen.has(0)) {
-            const questionViewport = run.dxContext ? planFloorDXPane(run.viewport, pendingQuestion)! : run.viewport;
-            const fp = capturePlanCountQuestion(questionViewport, new Set(), driver.now() - run.start, true, pendingQuestion, run.planningDirectory);
+            const fp = capturePlanCountQuestion(run.viewport, new Set(), driver.now() - run.start, true, pendingQuestion, run.planningDirectory);
             if (fp) {
               session.send(planCountQuestionInput(run.viewport, fp, pick));
               chosen.add(0); run.setupChoices.set(replyKey, chosen);
@@ -571,9 +436,6 @@ function floorAssess(run: FloorRun, session: ClaudePtySession, visible: string):
           }
           return 'continue';
         }
-      } else if (run.dxContext) {
-        const questionViewport = planFloorDXPane(run.viewport, pendingQuestion)!;
-        run.dxReplies.set(replyKey, { call: structuredClone(pendingQuestion), pane: questionViewport, reply: run.dxContext, stage: 'focus' });
       }
     }
     if (run.floorAssessment.kind === 'finding') return finish({

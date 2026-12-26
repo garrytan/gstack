@@ -488,8 +488,8 @@ set a subagent's effort runs it at its default.
 
 ## Which workflows use the tiers?
 
-The plan-review role applies to the CEO, design, DX and engineering
-outside voices of an `/autoplan` run a person asked to have reviewed (`--full`); standalone CEO, engineering, developer-experience and design
+The plan-review role applies to the CEO, design and engineering
+outside voices of an `/autoplan` run a person asked to have reviewed (`--full`); standalone CEO, engineering and design
 plan reviews; and the spec quality gate. Existing reasoning effort, access
 restrictions, timeouts, review gates and `codex_reviews` consent remain in force.
 
