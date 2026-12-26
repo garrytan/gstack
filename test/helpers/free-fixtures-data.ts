@@ -142,6 +142,7 @@ export const FREE_FIXTURES: Readonly<Record<string, readonly string[]>> = {
   'test/fixtures/impeccable-antipatterns.json': ['test/design-catalog.test.ts', 'test/impeccable-fixtures.test.ts'],
   'test/fixtures/impeccable-captures.meta.json': ['test/design-detect-contract.test.ts', 'test/impeccable-fixtures.test.ts'],
   'test/fixtures/impeccable-detect-help.txt': ['test/impeccable-fixtures.test.ts'],
+  'test/fixtures/impeccable-detect-sample.json': ['test/impeccable-fixtures.test.ts'],
   'test/fixtures/inventory-grandfathered.json': ['test/inventory.test.ts'],
   'test/fixtures/judge-calibration/**': ['test/judge-calibration.test.ts'],
   'test/fixtures/judge-panel-replay-2026-10-05.json': ['test/judge-panel-median.test.ts'],

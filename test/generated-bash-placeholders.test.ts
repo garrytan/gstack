@@ -152,7 +152,7 @@ describe('identifier grammars (CEO-12, ENG-8)', () => {
   });
 
   test('numeric ids are digits only', () => {
-    for (const key of ['<comment-id>', '<PID>', '<run-id>', '<check-number>']) {
+    for (const key of ['<comment-id>', '<run-id>', '<check-number>']) {
       expect(IDENTIFIER_PLACEHOLDERS[key].grammar.test('12345')).toBe(true);
       expect(IDENTIFIER_PLACEHOLDERS[key].grammar.test('123 4')).toBe(false);
       expect(IDENTIFIER_PLACEHOLDERS[key].grammar.test('0x1f')).toBe(false);

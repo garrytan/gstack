@@ -1749,13 +1749,6 @@ describe('DESIGN_HARD_RULES resolver', () => {
     expect(content).not.toContain('Font recommendations by purpose');
   });
 
-  test('design-html blacklist lines carry catalog ids', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
-    expect(content).toMatch(/AI slop blacklist/i);
-    expect(content).toContain('Purple/blue gradients as default <!-- ai-color-palette -->');
-    expect(content).toContain('lib/design-catalog.ts');
-  });
-
 });
 
 describe('Design approval reconciliation', () => {
@@ -1870,12 +1863,9 @@ describe('Design approval reconciliation', () => {
 
 });
 
-// --- {{DESIGN_DETECTOR}} resolver tests ---
+// --- Aside script quoting ---
 
-describe('DESIGN_DETECTOR resolver', () => {
-  const designHtml = () => fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
-  const bashBlocksOf = (content: string) => [...content.matchAll(/```bash\n([\s\S]*?)```/g)].map(m => m[1]);
-
+describe('Aside scripts', () => {
   test('every rendered Aside script is single-quoted: a page-controlled <url> is never inside a double-quoted bash string', () => {
     const files = [...fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'SKILL.md'))).map(d => path.join(ROOT, d, 'SKILL.md')),
       ...fs.readdirSync(ROOT).flatMap(d => fs.existsSync(path.join(ROOT, d, 'sections')) ? fs.readdirSync(path.join(ROOT, d, 'sections')).filter(f => f.endsWith('.md')).map(f => path.join(ROOT, d, 'sections', f)) : [])];
@@ -1883,58 +1873,6 @@ describe('DESIGN_DETECTOR resolver', () => {
     for (const f of files) {
       const c = fs.readFileSync(f, 'utf-8');
       expect(c, path.relative(ROOT, f)).not.toMatch(/^aside repl "/m);
-    }
-  });
-
-  test('the E2E fixture slice markers exist in the rendered design skills (a template rename fails here, not in paid CI)', () => {
-    const dh = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
-    for (const [a, b] of [['**Design detector (optional, deterministic):**', '## Step 0: Input Detection'], ['### Slop Gate\n', '### Verification Screenshots']]) {
-      expect(sliceBetween(dh, a, b).length, `${a} .. ${b}`).toBeGreaterThan(100);
-    }
-  });
-
-  test('design-html carries the probe and the slop gate', () => {
-    const c = designHtml();
-    expect(c).toContain('IMPECCABLE_READY');
-    expect(c).toContain('DESIGN_DETECTOR_INSTALL_OFFER');
-    // the consent-gated install: offered once, only on the probe's say-so, never in spawned sessions, never via npx
-    const offer = readSkillUnion('design-html');
-    expect(offer).toContain('gstack-design-detect.ts install --host claude');
-    expect(offer).toContain("Install impeccable's design detector engine?");
-    expect(offer).toContain('gstack-config set design_detector_install_prompted true');
-    expect(offer).toContain('`SESSION_KIND: spawned` or a headless run, never install and never ask');
-    expect(c).toContain('gstack-design-detect.ts probe --host claude');
-    expect(c).toContain('### Slop Gate\n');
-    expect(c).toContain('Stop when none is left, a fix changes nothing (the rescan prints the same findings), or the user decides.');
-    expect(c).toContain('With one still open, never report DONE.');
-    expect(c).toContain('impeccable-disable <rule>: <reason>');
-  });
-
-  test('every rendered invocation uses bun --no-env-file and ends a scan with the exit echo; no bash block runs npx impeccable', () => {
-    for (const content of [readSkillUnion('design-html'), readSkillUnion('ship'), readSkillUnion('review')]) {
-      for (const block of bashBlocksOf(content)) {
-        expect(block).not.toContain('npx impeccable');
-        for (const line of block.split('\n')) {
-          if (!line.includes('gstack-design-detect.ts')) continue;
-          expect(line).toContain('bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ');
-          if (/gstack-design-detect\.ts scan /.test(line)) expect(line).toContain('echo "DETECT_EXIT_CODE=$?"');
-        }
-      }
-    }
-  });
-
-  test('--host is rendered per host', () => {
-    // Fresh codex render into a temp out-dir: the tracked tree is Claude-only and
-    // the gitignored .agents/ copy may be stale.
-    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-detector-host-'));
-    try {
-      const r = Bun.spawnSync(['bun', 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', out], { cwd: ROOT, timeout: 120_000 });
-      expect(r.exitCode).toBe(0);
-      const codex = fs.readFileSync(path.join(out, '.agents', 'skills', 'gstack-design-html', 'SKILL.md'), 'utf-8');
-      expect(codex).toContain('gstack-design-detect.ts probe --host codex');
-      expect(codex).not.toContain('probe --host claude');
-    } finally {
-      fs.rmSync(out, { recursive: true, force: true });
     }
   });
 });
@@ -1957,9 +1895,7 @@ describe('DESIGN_MD_CHECK resolver and open DESIGN.md adoption', () => {
     expect(c).not.toContain('## Product Context\n- **What this is:**');
   });
 
-  test('design-html writes the spec form and plan-design-review names tokens', () => {
-    const dh = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
-    expect(dh).toContain('# gstack: design-md-format=spec');
+  test('plan-design-review names tokens the way DESIGN.md does', () => {
     const pdr = readSkillUnion('plan-design-review');
     expect(pdr).toContain('{colors.primary}');
   });

@@ -350,8 +350,6 @@
     "test/design-daemon-windows-identity.test.ts": 94,
     "test/design-detect-contract.test.ts": 207,
     "test/design-doc-data-guard.test.ts": 40,
-    "test/design-html-pretext-embed.test.ts": 298,
-    "test/design-html-section-completion.test.ts": 5578,
     "test/design-lint-assets.test.ts": 228,
     "test/design-lint-chrome.test.ts": 267,
     "test/design-lint-color.test.ts": 185,
