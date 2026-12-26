@@ -1058,9 +1058,10 @@ where it came from, with credentials redacted.
   credentials for every scheme, and `\` in `http://` and `https://`
   credentials), or credentials that are not valid percent-encoding. A
   credential-free value with a path (`http://proxy.corp:3128/pac`) is refused
-  the same way, where it used to be read with the path dropped. `$B` connects directly (on Linux,
-  Chromium is told so and does not read the variable itself) instead of failing
-  every command. Fix: `export HTTPS_PROXY=http://host:port` (or `socks5://`),
+  the same way, where it used to be read with the path dropped. `$B` sets no proxy instead of
+  failing every command, and the warning says what that means: on Linux it connects directly
+  (Chromium is told so and does not read the variable itself); on macOS and Windows Chromium
+  follows the system proxy settings. Fix: `export HTTPS_PROXY=http://host:port` (or `socks5://`),
   or set `BROWSE_PROXY_URL=direct` to silence the warning (on macOS and
   Windows that also makes Chromium bypass the system proxy settings). A bad `--proxy` or
   `BROWSE_PROXY_URL` is still an error, because those are explicit browse

@@ -1648,7 +1648,7 @@ export function extractGlobalFlags(rawArgs: string[], env: NodeJS.ProcessEnv, pl
   // creds embedded (server reads BROWSE_PROXY_URL from env, which passes to
   // the child without ps-aux exposure).
   const publicOnly = publicOnlyFromEnv(env, publicOnlyFlag);
-  const proxy = resolveProxy(proxyUrl, env, publicOnly.on);
+  const proxy = resolveProxy(proxyUrl, env, publicOnly.on, platform);
   const direct = !proxy.url && explicitDirect(env, platform);
   if (publicOnly.on && headed) {
     throw new PublicOnlyConfigError('drop --headed, or run without --public-only and BROWSE_PUBLIC_ONLY', '--public-only cannot be combined with --headed yet');

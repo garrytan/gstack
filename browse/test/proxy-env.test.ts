@@ -143,6 +143,19 @@ describe('resolveProxy precedence', () => {
     }
   });
 
+  // Value: protects=the ignored-variable warning states the route Chromium really takes; fails_when=it says "connects directly" on macOS or Windows,
+  //   where no switch is passed and Chromium follows the system proxy settings; why_new=the case above never looked at the outcome or the platform;
+  //   seam=none; no_claim=Chromium's own routing (proxy-direct-launch-args.test.ts)
+  test('the warning for an ignored variable says where traffic goes on each platform (#3454)', () => {
+    const warning = (platform: NodeJS.Platform, extra: Record<string, string> = {}) => extractGlobalFlags(['text'], { HTTPS_PROXY: 'ftp://proxy.corp:21', ...extra }, platform).proxyWarning;
+    expect(warning('linux')).toContain('so browse connects directly. fix:');
+    for (const platform of ['darwin', 'win32'] as const) {
+      expect(warning(platform), platform).toContain('so browse sets no proxy and Chromium follows the system proxy settings. fix:');
+      // The public-only guard is itself Chromium's proxy, so the system settings do not apply.
+      expect(warning(platform, { BROWSE_PUBLIC_ONLY: '1' }), platform).toContain('so browse connects directly. fix:');
+    }
+  });
+
   test('--proxy and BROWSE_PROXY_URL are explicit and still fail closed, scheme required', () => {
     expect(() => resolveProxy('proxy.corp:8080', {})).toThrow(/unsupported proxy scheme/);
     expect(() => resolveProxy(null, { BROWSE_PROXY_URL: 'proxy.corp:8080' })).toThrow(/unsupported proxy scheme/);
