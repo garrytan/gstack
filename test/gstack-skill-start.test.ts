@@ -807,11 +807,12 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
     status: code, held_count: 0, drainable: 0, last_drain_at: NOW(), last_push_at: NOW(), ts: NOW(), held: [], message: 'm', ...extra,
   });
 
-  const FIXTURES: Record<string, { status: () => Record<string, unknown>; queued?: number; n?: number; names?: string; pullStatus?: () => Record<string, unknown> }> = {
+  const FIXTURES: Record<string, { status: () => Record<string, unknown>; queued?: number; n?: number; names?: string; conflict?: string; pullStatus?: () => Record<string, unknown> }> = {
     held: { status: () => status('held', { held_count: 2 }), n: 2 },
     'case-collision': { status: () => status('collision', { case_held: 2, case_names: 'MyApp,myapp' }), n: 2, names: 'MyApp,myapp' },
     blocked: { status: () => status('blocked') },
     push_failed: { status: () => status('push_failed') },
+    conflict: { status: () => status('push_failed'), conflict: 'developer-profile.json\n' },
     error: { status: () => status('error') },
     unknown: { status: () => status('rebooting') },
     'stale-push': { status: () => status('idle', { drainable: 3, last_push_at: OLD() }), queued: 3 },
@@ -840,6 +841,7 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       const fx = FIXTURES[row.state];
       expect(fx).toBeDefined();
       const gh = syncHome(fx.status(), fx.queued ?? 0, fx.pullStatus?.() ?? null);
+      if (fx.conflict) fs.writeFileSync(path.join(gh, '.brain-conflict'), fx.conflict);
       try {
         const expected = row.line.replaceAll('<bin>', SYNC).replaceAll('<N>', String(fx.n ?? 0)).replaceAll('<names>', fx.names ?? '');
         expect(attention(runStart([], { GSTACK_HOME: gh }))).toEqual([expected]);

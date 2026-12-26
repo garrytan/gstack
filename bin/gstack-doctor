@@ -385,9 +385,9 @@ check_sync() {
     row "not configured" "artifacts sync" "artifacts_sync_mode off; cross-machine artifacts sync is unavailable" "$BIN/gstack-config set artifacts_sync_mode artifacts-only"
     return
   fi
-  for f in "$STATE_ROOT/developer-profile.json" "$STATE_ROOT"/projects/*/decisions.active.json; do
+  for f in "$STATE_ROOT/developer-profile.json" "$STATE_ROOT"/projects/*/decisions.active.json "$STATE_ROOT"/projects/*/*.jsonl; do
     [ -f "$f" ] && grep -qE '^(<{7}|>{7})( |$)' "$f" 2>/dev/null || continue
-    row warn "artifacts sync" "${f#"$STATE_ROOT"/} holds git conflict markers and does not parse" "repair the file, or restore it from git -C $STATE_ROOT log -- ${f#"$STATE_ROOT"/}"
+    row warn "artifacts sync" "${f#"$STATE_ROOT"/} holds git conflict markers and does not parse" "$BIN/gstack-brain-sync --once (it prints the commands that repair the file)"
     return
   done
   for f in "$STATE_ROOT/.brain-queue.d"/*.json; do [ -f "$f" ] && queue=$((queue + 1)); done
@@ -417,6 +417,10 @@ check_sync() {
   push=$(epoch_of "$(json_field last_push_at "$json")")
   [ -n "$push" ] || push=$(epoch_of "$(head -1 "$STATE_ROOT/.brain-last-push" 2>/dev/null)")
   now=$(date +%s)
+  if [ "$status" = push_failed ] && [ -s "$STATE_ROOT/.brain-conflict" ]; then
+    row warn "artifacts sync" "sync stopped: two computers changed $(head -c 300 "$STATE_ROOT/.brain-conflict" | paste -sd' ' -); both versions are safe" "$fix"
+    return
+  fi
   case "$status" in
     held)
       json_held=$(printf '%s' "$json" | grep -o '"rule": *"invalid-json"' | wc -l | tr -d ' ')
