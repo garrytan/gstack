@@ -2,14 +2,13 @@
 
 > **Scope:** domain-skills are a feature of gstack's own browser engine (`$B`), the **fallback** that runs when the Aside browser is absent (Linux, Windows, a closed Aside app). Skills driving Aside record per-project learnings through `/learn` instead. See [BROWSER.md](../BROWSER.md).
 
-Per-site notes the agent writes for itself. Compounds across sessions: once an
-agent figures out something non-obvious about a website, it saves a skill, and
-future sessions on that host get the note injected into their prompt context.
+Per-site notes the agent writes for itself: once it figures out something
+non-obvious about a website, it saves a skill. gstack doesn't put these notes
+into a prompt by itself today; `$B domain-skill show <host>` prints an active one.
 
 This is gstack's borrow from [browser-use/browser-harness](https://github.com/browser-use/browser-harness).
 gstack copies the per-site-notes pattern, NOT the self-modifying-runtime
-pattern. Skills are markdown text loaded into prompts; they are not executable
-code.
+pattern. Skills are markdown text; they are not executable code.
 
 ## How agents use it
 
@@ -43,12 +42,12 @@ $B domain-skill rm linkedin.com
 
 ## States
 
-A new save lands as **quarantined** and is not read into prompts. Only **active**
-and **global** skills are. Nothing promotes a quarantined skill to active today:
+A new save lands as **quarantined**: `list` shows that it exists, but `show`
+doesn't print it. It prints only **active** and **global** skills. Nothing promotes a quarantined skill to active today:
 the check that decided it is gone, and gstack doesn't promote a note no check has
 passed. Skills that are already active keep working.
 
-To make a skill fire across projects (for example, "I want my LinkedIn skill
+To make an active skill available across projects (for example, "I want my LinkedIn skill
 on every gstack project I work on"), explicitly run
 `$B domain-skill promote-to-global <host>`. This is opt-in by design (Codex T4
 outside-voice review): blanket cross-project compounding leaks context across
@@ -74,7 +73,7 @@ read so a crash mid-write doesn't poison subsequent reads.
 
 ## Security model
 
-Skills are agent-authored content loaded into future prompt context. That makes
+Skills are agent-authored content that a later session can read. That makes
 them a classic agent-to-agent prompt-injection vector. The plan explicitly
 addresses this:
 
@@ -115,7 +114,7 @@ Hostname only — no body content, no agent text. Disable entirely with
 
 Two browser primitives in gstack's own engine (the fallback path when Aside isn't there) compound the agent over time:
 
-- **`$B domain-skill save`** — agent saves a per-site note (e.g., "LinkedIn's Apply button lives in an iframe") that fires automatically next time it visits that hostname. Quarantined → active after 3 successful uses → optional cross-project promotion via `$B domain-skill promote-to-global`. Storage lives alongside `/learn`'s per-project learnings file.
+- **`$B domain-skill save`** — agent saves a per-site note (e.g., "LinkedIn's Apply button lives in an iframe"). New notes stay quarantined today (see [States](#states)); an active one can go cross-project via `$B domain-skill promote-to-global`. Storage lives alongside `/learn`'s per-project learnings file.
 - **`$B cdp <Domain.method>`** — raw Chrome DevTools Protocol escape hatch for the rare case curated commands miss. Deny-default: methods must be explicitly added to `browse/src/cdp-allowlist.ts` with a one-line justification. Two-tier mutex serializes browser-scoped CDP calls against per-tab work. Output for data-exfil methods is wrapped in the UNTRUSTED envelope.
 
 > Want raw CDP with no rails, no allowlist, no daemon — just thin transport from agent to Chrome? [browser-use/browser-harness-js](https://github.com/browser-use/browser-harness-js) is a different philosophy (agent-authored helpers vs gstack's curated commands) and a good fit if you don't want gstack's security stack. The two can coexist: gstack's `$B cdp` and harness can both attach to the same Chrome via Playwright's `newCDPSession`.

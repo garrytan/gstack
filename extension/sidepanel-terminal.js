@@ -464,13 +464,15 @@
   /**
    * Put a string into the live PTY as a paste, so Claude Code takes it as text
    * for its prompt and never as key presses. Returns true if the bytes went
-   * out, false if no live session.
+   * out, false if there's no live session or its program doesn't take pastes
+   * now (Claude still starting, or something else running), where every line
+   * break would be an Enter.
    *
    * Only for text gstack wrote itself (the Cleanup prompt). Anything that comes
    * from a web page goes through gstackSendPageText.
    */
   window.gstackInjectToTerminal = function (text) {
-    if (!text || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (!text || !ws || ws.readyState !== WebSocket.OPEN || !term?.modes.bracketedPasteMode) return false;
     try {
       ws.send(new TextEncoder().encode(`\x1b[200~${text}\x1b[201~`));
       return true;
@@ -507,13 +509,14 @@
     const note = document.getElementById('page-text-review-note');
     const send = document.getElementById('page-text-review-send');
     document.getElementById('page-text-review-text').textContent = shown;
+    document.getElementById('page-text-review-lines').textContent = shown.split('\n').length.toLocaleString();
     note.textContent = '';
     return new Promise((resolve) => {
       let sent = false;
       send.onclick = () => {
         sent = window.gstackInjectToTerminal(message);
         if (sent) dialog.close();
-        else note.textContent = 'Claude isn\'t running in the terminal. Start it there, then press Send again.';
+        else note.textContent = 'Not sent: Claude isn\'t ready in the terminal. If it\'s starting, press Send again in a moment. Otherwise press Don\'t send and start it there first.';
       };
       document.getElementById('page-text-review-cancel').onclick = () => dialog.close();
       dialog.onclose = () => resolve(sent);

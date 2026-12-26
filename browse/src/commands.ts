@@ -226,9 +226,9 @@ export const DOM_CONTENT_COMMANDS = new Set([
 /** Wrap output from untrusted-content commands with trust boundary markers */
 export function wrapUntrustedContent(result: string, url: string): string {
   // Sanitize URL: remove newlines to prevent marker injection via history.pushState
-  const safeUrl = url.replace(/[\n\r]/g, '').slice(0, 200);
-  // Escape marker strings in content to prevent boundary escape attacks
-  const safeResult = result.replace(/--- (BEGIN|END) UNTRUSTED EXTERNAL CONTENT/g, '--- $1 UNTRUSTED EXTERNAL C\u200BONTENT');
+  const safeUrl = url.replace(/[\n\r\u2028\u2029]/g, '').slice(0, 200);
+  // Escape marker strings in content, in any case and spacing, to prevent boundary escape attacks
+  const safeResult = result.replace(/((?:BEGIN|END)\s+UNTRUSTED\s+EXTERNAL\s+C)(ONTENT)/gi, '$1\u200B$2');
   return `--- BEGIN UNTRUSTED EXTERNAL CONTENT (source: ${safeUrl}) ---\n${safeResult}\n--- END UNTRUSTED EXTERNAL CONTENT ---`;
 }
 
@@ -330,7 +330,7 @@ export const COMMAND_DESCRIPTIONS: Record<string, { category: string; descriptio
   // UX Audit
   'ux-audit': { category: 'Inspection', description: 'Extract page structure for UX behavioral analysis — site ID, nav, headings, text blocks, interactive elements. Returns JSON for agent interpretation.', usage: 'ux-audit' },
   // Domain skills (per-site notes the agent writes for itself)
-  'domain-skill': { category: 'Meta', description: 'Per-site notes the agent writes for itself. Host is derived from the active tab. Lifecycle: `save` adds a quarantined note, which is stored but not read into prompts; nothing promotes a new note to "active" today. `promote-to-global` lifts an active note to the global tier (machine-wide, all projects). Use `list` / `show` to inspect, `edit` to revise, `rollback` to demote, `rm` to tombstone.', usage: 'domain-skill save|list|show|edit|promote-to-global|rollback|rm <host?>' },
+  'domain-skill': { category: 'Meta', description: 'Per-site notes the agent writes for itself. Host is derived from the active tab. Lifecycle: `save` adds a quarantined note, which is stored but not shown by `show`; nothing promotes a new note to "active" today. `promote-to-global` lifts an active note to the global tier (machine-wide, all projects). Use `list` / `show` to inspect, `edit` to revise, `rollback` to demote, `rm` to tombstone.', usage: 'domain-skill save|list|show|edit|promote-to-global|rollback|rm <host?>' },
   // Browser-skills (hand-written or generated Playwright scripts the runtime spawns)
   'skill':        { category: 'Meta', description: 'Run a browser-skill: deterministic Playwright script that drives the daemon over loopback HTTP. 3-tier lookup (project > global > bundled). Spawned scripts get a per-spawn scoped token (read+write only) — never the daemon root token.', usage: 'skill list|show|run|test|rm <name?> [--arg k=v]... [--timeout=Ns]' },
   // CDP escape hatch (deny-default; see browse/src/cdp-allowlist.ts)

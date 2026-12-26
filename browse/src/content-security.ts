@@ -192,7 +192,7 @@ const ENVELOPE_END = '═══ END UNTRUSTED WEB CONTENT ═══';
 
 /**
  * Defuse envelope sentinels that appear inside attacker-controlled page
- * content. Any raw BEGIN/END marker inside `content` gets a zero-width
+ * content. Any BEGIN/END marker inside `content`, in any case and spacing, gets a zero-width
  * space spliced through CONTENT so the marker still renders visibly but
  * no longer matches the envelope grep the LLM anchors on.
  *
@@ -203,10 +203,7 @@ const ENVELOPE_END = '═══ END UNTRUSTED WEB CONTENT ═══';
  * forge a fake "trusted" section in the LLM's view.
  */
 export function escapeEnvelopeSentinels(content: string): string {
-  const zwsp = '\u200B';
-  return content
-    .replace(/═══ BEGIN UNTRUSTED WEB CONTENT ═══/g, `═══ BEGIN UNTRUSTED WEB C${zwsp}ONTENT ═══`)
-    .replace(/═══ END UNTRUSTED WEB CONTENT ═══/g, `═══ END UNTRUSTED WEB C${zwsp}ONTENT ═══`);
+  return content.replace(/((?:BEGIN|END)\s+UNTRUSTED\s+WEB\s+C)(ONTENT)/gi, '$1\u200B$2');
 }
 
 /**

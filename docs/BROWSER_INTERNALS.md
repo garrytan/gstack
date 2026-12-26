@@ -128,7 +128,8 @@ For a change here:
 
 - Page text reaches the terminal only through `window.gstackSendPageText`
   (`extension/sidepanel-terminal.js`): it shows the text, waits for Send, marks
-  it as untrusted and sends it as one bracketed paste.
+  it as untrusted and sends it as one bracketed paste, and only while the
+  terminal's program has bracketed paste on (otherwise a line break is an Enter).
   `window.gstackInjectToTerminal` is for text gstack wrote itself.
   `browse/test/sidepanel-page-text.test.ts` checks this in Chromium.
 - The panel's session holds the root token, so its `$B` output gets the

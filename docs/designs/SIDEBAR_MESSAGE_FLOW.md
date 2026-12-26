@@ -164,7 +164,7 @@ of the Terminal pane:
 
 | Button | Behavior |
 |--------|----------|
-| 🧹 Cleanup | `window.gstackInjectToTerminal(prompt)` — pipes a "remove ads/banners" instruction into the live PTY. claude in the terminal sees it and acts. |
+| 🧹 Cleanup | `window.gstackInjectToTerminal(prompt)` — puts a "remove ads/banners" instruction into claude's prompt in the live PTY; it runs when the person presses Enter. |
 | 📸 Screenshot | `POST /command screenshot` — direct browse-server call, no PTY involvement. |
 | 🍪 Cookies | Navigates to the `/cookie-picker` page. |
 

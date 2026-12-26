@@ -77,7 +77,7 @@ function formatSavedOk(row: DomainSkillRow, slug: string): string {
     `Version: ${row.version}`,
     `Stored at: ~/.gstack/projects/${slug}/learnings.jsonl`,
     '',
-    `Next: the skill is stored as quarantined, so it won't fire in prompts, and`,
+    `Next: the skill is stored as quarantined, so "show" won't print it, and`,
     `      nothing promotes it to active today. Run $B domain-skill list to see state.`,
   ].join('\n');
 }

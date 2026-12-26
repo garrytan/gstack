@@ -43,7 +43,7 @@ const server: Server<undefined> = Bun.serve({
     return pathname !== '/' && await file.exists() ? new Response(file) : new Response(null, { status: 404 });
   },
   websocket: {
-    open(ws) { socket = ws; },
+    open(ws) { socket = ws; ws.sendBinary(Buffer.from('\x1b[?2004h')); },
     message(_ws, data) { if (typeof data !== 'string') sent.push(data.toString('utf8')); },
   },
 });
@@ -136,6 +136,30 @@ describe('text from a web page', () => {
     expect(await page.textContent('#page-text-review-note')).not.toBe('');
     expect(await page.isVisible('#page-text-review')).toBe(true);
     expect(sent).toEqual([]);
+  }, 30_000);
+
+  test('stays on screen while the terminal would take its line breaks as Enter, and goes once it takes pastes', async () => {
+    socket!.sendBinary(Buffer.from('\x1b[?2004l'));
+    await settle();
+    await pick('plain');
+    await page.click('#inspector-send-btn');
+    await page.click('#page-text-review-send', { timeout: 3000 });
+    await settle();
+    expect(sent).toEqual([]);
+    expect(await page.textContent('#page-text-review-note')).not.toBe('');
+    socket!.sendBinary(Buffer.from('\x1b[?2004h'));
+    await settle();
+    await page.click('#page-text-review-send');
+    await page.waitForSelector('#page-text-review', { state: 'hidden' });
+    await settle();
+    expect(sent).toHaveLength(1);
+  }, 30_000);
+
+  test('comes with its length, so a part far below is not missed', async () => {
+    await pick('plain');
+    await page.click('#inspector-send-btn');
+    const shown = (await page.textContent('#page-text-review-text', { timeout: 3000 }))!;
+    expect(await page.textContent('#page-text-review-lines')).toBe(String(shown.split('\n').length));
   }, 30_000);
 });
 

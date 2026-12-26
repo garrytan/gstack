@@ -870,7 +870,7 @@ site (not deterministic scripts). One per hostname. Lifecycle:
 1. `domain-skill save <host>` — agent writes a note about the site (e.g.,
    "GitHub: PR creation needs `--draft` flag for non-staff", "X.com: timeline
    uses cursor pagination, not page numbers"). Default state: **quarantined**.
-2. **active** notes are the ones agents read. Nothing promotes a new note to
+2. `domain-skill show` prints only **active** and global notes. Nothing promotes a new note to
    active today, so it stays quarantined.
 3. `domain-skill promote-to-global <host>` lifts it to the global tier
    (machine-wide, all projects). It accepts active notes only.
