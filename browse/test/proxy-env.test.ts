@@ -143,6 +143,16 @@ describe('resolveProxy precedence', () => {
     }
   });
 
+  test('the warning says where traffic goes: direct on Linux and in public-only mode, the system proxy settings on macOS and Windows', () => {
+    const env = { HTTPS_PROXY: 'ftp://proxy.corp:21' };
+    const system = 'so browse sets no proxy, but the system proxy settings can still apply. fix: ';
+    for (const platform of ['darwin', 'win32'] as const) {
+      expect(extractGlobalFlags(['text'], env, platform).proxyWarning).toContain(system);
+      expect(resolveProxy(null, env, true, platform).warning).toContain('so browse connects directly. fix: ');
+    }
+    expect(extractGlobalFlags(['text'], env, 'linux').proxyWarning).toContain('so browse connects directly. fix: ');
+  });
+
   test('--proxy and BROWSE_PROXY_URL are explicit and still fail closed, scheme required', () => {
     expect(() => resolveProxy('proxy.corp:8080', {})).toThrow(/unsupported proxy scheme/);
     expect(() => resolveProxy(null, { BROWSE_PROXY_URL: 'proxy.corp:8080' })).toThrow(/unsupported proxy scheme/);
@@ -259,7 +269,7 @@ describe('proxyMismatchLines', () => {
   });
 
   test('a direct session meeting an env-proxied daemon names the daemon variable', () => {
-    const lines = proxyMismatchLines(extractGlobalFlags(['text'], {}), state(proxied), {})!;
+    const lines = proxyMismatchLines(extractGlobalFlags(['text'], {}, 'linux'), state(proxied), {}, 'linux')!;
     expect(lines[0]).toContain('(HTTPS_PROXY differs)');
     expect(lines[2]).toBe('  session: no proxy');
     expect(lines[3]).toContain("or run this session with the daemon's HTTPS_PROXY");
@@ -267,18 +277,18 @@ describe('proxyMismatchLines', () => {
 
   test('an explicit direct session meeting a system-proxy daemon (macOS/Windows) names BROWSE_PROXY_URL and offers stop or unset (#3440)', () => {
     const env = { BROWSE_PROXY_URL: 'direct' };
-    const lines = proxyMismatchLines(extractGlobalFlags(['text'], env, 'darwin'), state(), env)!;
+    const lines = proxyMismatchLines(extractGlobalFlags(['text'], env, 'darwin'), state(), env, 'darwin')!;
     expect(lines[0]).toContain('(BROWSE_PROXY_URL differs)');
-    expect(lines[1]).toBe('  daemon:  no proxy');
+    expect(lines[1]).toBe('  daemon:  the system proxy settings');
     expect(lines[2]).toBe('  session: no proxy (BROWSE_PROXY_URL=direct)');
     expect(lines[3]).toBe("fix: run 'browse stop' to restart the daemon with this session's proxy settings, or unset BROWSE_PROXY_URL to use the running daemon with the system proxy settings.");
   });
 
   test('a default session meeting an explicit-direct daemon (macOS/Windows) shows the daemon opt-out and offers stop or direct (#3440)', () => {
-    const lines = proxyMismatchLines(extractGlobalFlags(['text'], {}, 'darwin'), state({ proxyDirect: true }), {})!;
+    const lines = proxyMismatchLines(extractGlobalFlags(['text'], {}, 'darwin'), state({ proxyDirect: true }), {}, 'darwin')!;
     expect(lines[0]).toContain('(BROWSE_PROXY_URL differs)');
     expect(lines[1]).toBe('  daemon:  no proxy (BROWSE_PROXY_URL=direct)');
-    expect(lines[2]).toBe('  session: no proxy');
+    expect(lines[2]).toBe('  session: the system proxy settings');
     expect(lines[3]).toContain('or set BROWSE_PROXY_URL=direct to use the running daemon without a proxy');
   });
 
