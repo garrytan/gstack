@@ -417,14 +417,10 @@ Tests on templates and generated SKILL.md use `test/helpers/prompt-structure.ts`
 exactly, safety rules as case-insensitive keyword co-occurrence in one sentence. Don't pin English
 sentences; see [the test value bar](docs/test-value-bar.md).
 
-Follow [Validation discipline in AGENTS.md](AGENTS.md#validation-discipline):
-reproduce known failures with focused checks, verify adjacent source and
-generation contracts, then run the affected and remaining required selected
-evaluations. Finish review fixes and release preparation before running the
-full free suite once on the frozen code. During repairs, focused checks replace
-a full-suite run before every commit. Before every push, run
-`bun run test:before-push`, and fix every known review and CI failure in that
-one push.
+While you repair something, run the smallest test that shows the failure and the
+tests next to it, not the full suite before every commit; CI runs that. Before
+every push, run `bun run test:before-push`, and fix every known review and CI
+failure in that one push. The short version is [AGENTS.md](AGENTS.md#test-it).
 
 ### Tier 1: Static validation (free)
 
@@ -448,7 +444,7 @@ Don't type bare `bun test` for the suite: it walks the whole repo, loads paid
 eval files, and misses the strict classifier. No API keys needed.
 
 - **Skill parser tests** (`test/skill-parser.test.ts`) — Extracts every `$B` command from SKILL.md bash code blocks and validates against the command registry in `browse/src/commands.ts`. Catches typos, removed commands, and invalid snapshot flags.
-- **Skill validation tests** (`test/skill-validation.test.ts`) — Validates that SKILL.md files reference only real commands and flags, and that command descriptions meet quality thresholds. Also cross-checks the skill inventory in AGENTS.md and docs/skills.md.
+- **Skill validation tests** (`test/skill-validation.test.ts`) — Validates that SKILL.md files reference only real commands and flags, and that command descriptions meet quality thresholds. Also cross-checks the skill inventory in docs/skills.md.
 - **Aside driver contract** (`test/aside-driver.test.ts`) — Browser behaviour in skills is written against `scripts/resolvers/aside.ts` (`{{ASIDE_SETUP}}`) and verified live against the Aside CLI on a Mac. CI cannot run Aside, so the Aside E2E tests self-skip where `aside` is not installed; the static pins (detection, fallback hand-off, consent, credential, one-flow-per-script, sentinel) are what CI proves.
 - **Aside render wrapper** (`test/aside-render.test.ts`) — Pins the option mapping and generated script of `lib/aside-render.ts` everywhere, and drives both engines hermetically with fake `aside` / `browse` executables (probe classification, the stdout contract, loopback-server policy, failure paths, the timeout kill, engine choice and the mid-run fallback); the live render (PDF + screenshot through a real Aside) runs only where Aside is open and self-skips elsewhere. make-pdf's render gates (`make-pdf/test/e2e/*-gate.test.ts`) and `test/skill-e2e-diagram.test.ts` are engine-agnostic: they run through whichever engine resolves (`browserAvailable()` — Aside, or the browse binary `bun run build:gates` compiles, which is what Linux CI does) and skip only when neither exists.
 - **Render CLI** (`test/gstack-render-cli.test.ts`) — Pins `bin/gstack-render.ts` against a fake daemon (`GSTACK_SKIP_ASIDE=1` + `GSTACK_BROWSE_BIN`): argv guards exit 1 with the usage line, `--help` exits 0, `ENGINE=` first then `OK <path>` then fenced `EVAL` / `PAGE_ERRORS`, `--serve-root` containment, the no-browser first line, and prompt exit after a successful render. `make-pdf/test/cli-exit-codes.test.ts` and `make-pdf/test/setup-smoke.test.ts` pin the `pdf` binary's error-to-exit-code map and `$P setup`'s engine report.
@@ -684,7 +680,13 @@ untracked output fails. Local ignored host caches, including symlinked caches,
 are left untouched; the checker works without them. A generation failure cannot
 produce a successful check of partial output.
 
-For template authoring best practices (natural language over bash-isms, dynamic branch detection, `{{BASE_BRANCH_DETECT}}` usage), see CLAUDE.md's "Writing SKILL templates" section.
+A template is a prompt an agent reads, not a script:
+
+- Say logic and state in words ("the base branch from Step 0"). Each bash block runs in its own shell, so variables don't carry over; a block that needs an earlier value restates it.
+- Write conditions as numbered steps ("1. If X, do Y. 2. Otherwise, do Z."), not nested `if/else` in bash.
+- Never hardcode a branch: `{{BASE_BRANCH_DETECT}}` finds it for skills that target a pull request. Write "the base branch" in prose and `<base>` in code.
+- Never hardcode a framework, a test command or a folder. Read the project's own instructions; if they don't say, ask the user and save the answer there.
+- In a test that starts an agent, give it only the section it needs, never a whole `SKILL.md`: long files make those tests slow and flaky.
 
 Browser steps in skills are `aside repl` scripts that follow the cookbook in `scripts/resolvers/aside.ts`, each paired with its `$B` equivalent for the fallback engine; run the Aside shape against the Aside CLI before committing. To add a browse command, add it to `browse/src/commands.ts`. To add a snapshot flag, add it to `SNAPSHOT_FLAGS` in `browse/src/snapshot.ts`. Then rebuild.
 
@@ -735,7 +737,7 @@ bun run audit:manifest   # slices of templates, resolvers, overlays, CLAUDE.md a
    obeys it both before and after the change.
 4. Work through the "tests that pin skill wording" slices last. Where prose
    changed, replace exact-sentence pins with structural or meaning checks
-   (the prompt-bytes rule in CLAUDE.md's testing section).
+   ([the test value bar](docs/test-value-bar.md), "Prompt-byte contract").
 5. `test/archaeology-lint.test.ts` keeps issue numbers and incident stories out
    of the generated text; its failure names the source file to fix.
 

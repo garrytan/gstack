@@ -1,6 +1,6 @@
 # Testing internals: env keys, hermetic E2E
 
-Moved verbatim from CLAUDE.md (token-load reduction). Read this before
+Read this before
 writing or debugging E2E tests, passing `env:` to a runner, or touching
 `test/helpers/hermetic-env.ts`.
 
@@ -1233,8 +1233,6 @@ disappears either ([Flake ledger](#flake-ledger)).
 
 ## Test selection and tiers
 
-Moved verbatim from CLAUDE.md (#2096 size limit).
-
 **Diff-based test selection:** the sharded paid runner (`test:pr`, `eval:bg:pr`,
 `test:gate:sharded`) selects tests based on `git diff` against the base branch.
 Each test declares its file dependencies in `test/helpers/touchfiles.ts`. Changes
@@ -1527,8 +1525,6 @@ maps. A shallow checkout says which `git fetch --shallow-since` to run. Logic:
 `crew/lib/gate-cost.ts`; tests: `crew/test/gate-cost.test.ts`.
 
 ## Free suite runner, judge reuse and engine skips
-
-Moved verbatim from CLAUDE.md (#2096 size limit).
 
 `bun run test` routes through `scripts/test-free-shards.ts` (N concurrent
 shard processes, serial within each, packed by recorded per-file durations
@@ -2288,9 +2284,6 @@ agreeing on the reports it did answer. Agreement alone hid that; the anchors
 caught it.
 
 ## Running evals as an agent: detach
-
-Moved verbatim from CLAUDE.md (#2096 size limit). The short rule stays in
-CLAUDE.md; this is the full mechanism.
 
 When **you (an agent/harness)** launch a long eval/benchmark run, run it through
 `bin/gstack-detach` — NEVER as a plain backgrounded Bash task. A plain background

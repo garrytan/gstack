@@ -1,6 +1,5 @@
 # Project structure
 
-Moved verbatim from CLAUDE.md (token-load reduction).
 
 ## Directory tree
 

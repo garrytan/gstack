@@ -1270,17 +1270,6 @@ describe('Doc inventory cross-check', () => {
     return dirs.sort();
   }
 
-  test('every skill is documented in AGENTS.md', () => {
-    const agents = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf-8');
-    const missing: string[] = [];
-    for (const skill of discoverSkillDirs()) {
-      // Match `/skill-name` as a token boundary.
-      const invoked = PREFIXED_SKILLS.includes(skill) ? `gstack-${skill}` : skill;
-      if (!new RegExp(`/${invoked}\\b`).test(agents)) missing.push(skill);
-    }
-    expect(missing).toEqual([]);
-  });
-
   test('every skill is documented in docs/skills.md', () => {
     const docs = fs.readFileSync(path.join(ROOT, 'docs', 'skills.md'), 'utf-8');
     const missing: string[] = [];
@@ -1424,11 +1413,10 @@ describe('Bug reports: the router has no bug-fix route, other surfaces keep thei
     expect(router).not.toContain('/investigate');
   });
 
-  test('the routing section gstack offered for CLAUDE.md, and this repo\'s own, fix bugs directly behind a cause check, with no failing-test-first step (gstack-evals#426)', () => {
+  test('the routing section gstack offered for CLAUDE.md fixes bugs directly behind a cause check, with no failing-test-first step (gstack-evals#426)', () => {
     const bugRule = readShippedSkillRouting().section.split('\n').find(line => line.startsWith('- Bugs/errors'));
     expect(bugRule).toBe('- Bugs/errors → fix them directly: one read-only check of the cause, then fix it');
     expect(bugRule).not.toContain('/investigate');
-    expect(fs.readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf-8').split('\n')).toContain(bugRule!);
   });
 
   test('/ship fixes a pre-existing failure through the same bounded triage', () => {

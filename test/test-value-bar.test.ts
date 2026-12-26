@@ -284,7 +284,6 @@ describe('docs and registration', () => {
 
   test('/test-audit appears in every registration list', () => {
     const lists: [string, string][] = [
-      ['AGENTS.md', '| `/test-audit` |'],
       ['docs/skills.md', '`/write-skill`, `/test-audit`, `/deslop-shared-libs`'],
       ['docs/skills.md', '| [`/test-audit`](#test-audit) |'],
       ['docs/skills.md', '## `/test-audit`'],
