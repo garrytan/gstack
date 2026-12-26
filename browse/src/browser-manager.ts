@@ -517,7 +517,7 @@ export class BrowserManager {
   private tabGuardrailHardHit = false;
 
   /**
-   * Called from context.on('page') after a new tab is tracked. Emits at
+   * Called after a tab that a page or the user opened is tracked. Emits at
    * most one activity entry per upward crossing of each threshold.
    */
   private checkTabGuardrails(): void {
@@ -753,6 +753,7 @@ export class BrowserManager {
         void handleChromiumDisconnect(this.browser);
       });
       for (const page of this.context.pages()) await page.close().catch(() => {});
+      this.trackOpenedPages(this.context);
       if (Object.keys(this.extraHeaders).length > 0) {
         await this.context.setExtraHTTPHeaders(this.extraHeaders);
       }
@@ -814,6 +815,7 @@ export class BrowserManager {
     }
 
     this.context = await this.browser.newContext(contextOptions);
+    this.trackOpenedPages(this.context);
 
     if (Object.keys(this.extraHeaders).length > 0) {
       await this.context.setExtraHTTPHeaders(this.extraHeaders);
@@ -2177,6 +2179,7 @@ export class BrowserManager {
         contextOptions.userAgent = this.customUserAgent;
       }
       this.context = await this.browser.newContext(contextOptions);
+      this.trackOpenedPages(this.context);
 
       // Re-apply stealth: newContext() is a fresh context with no init scripts,
       // so a useragent / viewport --scale rebuild would otherwise drop the
@@ -2209,6 +2212,7 @@ export class BrowserManager {
           contextOptions.userAgent = this.customUserAgent;
         }
         this.context = await this.browser!.newContext(contextOptions);
+        this.trackOpenedPages(this.context);
         // Stealth applies to the fallback blank context too.
         const { applyStealth } = await import('./stealth');
         await applyStealth(this.context);
@@ -2419,6 +2423,7 @@ export class BrowserManager {
       this.pages = new Map();
       this.tabSessions = new Map();
       this.tabOwnership = new Map();
+      this.trackOpenedPages(newContext);
 
       // Same Layer C stealth as launch()/launchHeaded(). Must run BEFORE
       // restoreState() navigates so the init scripts apply to the restored
@@ -2558,6 +2563,43 @@ export class BrowserManager {
         }
       }).finally(() => { guard.pending.delete(check); });
       guard.pending.add(check);
+    });
+  }
+
+  /**
+   * Track every window a page opens (target=_blank, window.open) as a tab of its
+   * opener's owner, without moving the active tab (#5848). A page with no opener
+   * that is still blank is one gstack made with newPage() and registers itself.
+   * launchHeaded() has its own listener.
+   */
+  private trackOpenedPages(context: BrowserContext): void {
+    context.on('page', async (page) => {
+      const blank = page.url() === 'about:blank';
+      const opener = await page.opener();
+      if ((!opener && blank) || this.context !== context) return;
+      const id = this.nextTabId++;
+      this.pendingPageTabIds.set(page, id);
+      const openerId = opener ? this.getTabIdForPage(opener) : undefined;
+      const owner = openerId === undefined ? undefined : this.tabOwnership.get(openerId);
+      // Set before the check below, so revoking the owner during it releases this tab too.
+      if (owner) this.tabOwnership.set(id, owner);
+      this.wirePageEvents(page);
+      // Playwright reports the page after its first response, too late for
+      // guardNavigations to see that request, so check where it landed before listing it.
+      const reason = await blockedNavigationReason(page.url());
+      if (reason) {
+        console.warn(`[browse] ${reason} (pop-up closed)`);
+        await page.close().catch(() => {});
+      }
+      if (reason || page.isClosed() || this.context !== context) {
+        this.tabOwnership.delete(id);
+        return;
+      }
+      this.pages.set(id, page);
+      this.tabSessions.set(id, new TabSession(page));
+      this.pendingPageTabIds.delete(page);
+      console.log(`[browse] New tab detected (id=${id}, total=${this.pages.size})`);
+      this.checkTabGuardrails();
     });
   }
 
