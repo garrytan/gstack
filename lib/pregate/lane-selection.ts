@@ -12,7 +12,7 @@ import { GENERATED_PATH } from '../regen';
 import { runBashSync } from '../script-invocation';
 import { matchesAny } from '../ship-policy';
 import { ALWAYS_RUN_PATH, alwaysRunTests, parseAlwaysRun } from './always-run';
-import { PREGATE_CONFIG_PATH } from './config';
+import { dependencyTargetWarnings, PREGATE_CONFIG_PATH } from './config';
 import { isDocsEmptyLane, isInertNoTests, isProtectedTree } from './docs-lane';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -711,6 +711,7 @@ export function selectLanes(ctx: PregateContext): Selection {
   }
   const kept = skip.tiers.length ? [...local].filter(t => !alwaysRun.has(t)) : [];
   const localSkipKept = skip.tiers.map(d => ({ glob: d.glob, tests: kept.filter(t => matchesAny([d.glob], t)) })).filter(k => k.tests.length);
+  provenance.push(...dependencyTargetWarnings(ctx.config));
   if (local.size && tiers.size === 0) tiers.add('unit');
   return { noLane: noLane.sort(), removed: removed.sort((a, b) => a.file.localeCompare(b.file)), emptyLane: emptyLane.sort(), inert: inert.sort(), stampOnly: stampOnly.sort(), declaredTier: declaredTier.filter(d => d.tests.length), localSkipKept, tests: selected, localTests: [...local].sort(), gateTests, remote, tiersRan: [...tiers].sort(), laneSets, provenance };
 }
