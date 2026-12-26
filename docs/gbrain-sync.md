@@ -274,9 +274,10 @@ snapshot before committing.
 `--compact` deletes its text. What stays in `decisions.jsonl` is a marker: the
 decision's id and the date, no text. When another computer still has the
 decision, its next sync finds the marker, deletes the text from that computer's
-`decisions.jsonl` and `decisions.archive.jsonl`, doesn't push it, and says
-`removed the text of 1 redacted decision(s) from this computer: <id>`. Nothing
-else in those files changes. A new decision can't use a redacted id.
+`decisions.jsonl`, `decisions.archive.jsonl` and `decisions.active.json`,
+doesn't push it, and says
+`removed the text of 1 redacted decision(s) from this computer: <id>`. No other
+decision changes. A new decision can't use a redacted id.
 
 Two things a redaction doesn't do:
 

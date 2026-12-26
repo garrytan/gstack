@@ -429,11 +429,9 @@ if (args.includes("--compact")) {
 
 /** A decision under a redacted id would never show, and the next sync would remove it. */
 function refuseRedactedId(event: DecisionEvent): DecisionEvent {
-  if (readEvents(paths).some((e) => e.kind === "redact" && e.supersedes === event.id)) {
-    process.stderr.write(`gstack-decision-log: the decision with id ${event.id} was redacted; log this one under another id, or leave id out\n`);
-    process.exit(1);
-  }
-  return event;
+  if (!readEvents(paths).some((e) => e.kind === "redact" && e.supersedes === event.id)) return event;
+  process.stderr.write(`gstack-decision-log: the decision with id ${event.id} was redacted; log this one under another id, or leave id out\n`);
+  process.exit(1);
 }
 
 const ref = parseRefTarget();

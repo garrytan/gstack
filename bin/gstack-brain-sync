@@ -1085,95 +1085,121 @@ EOF
 }
 
 # A decision whose id has a redact marker in its project's log is private text
-# the person took back: take it out of that log and its archive, on disk and,
-# with $1 = merge, in the merge's index, so it is neither kept nor pushed. Every
-# other line stays as it is. Returns 1 when a file could not be cleaned; the
-# caller must not push then.
+# the person took back: take it out of that log, its archive and its snapshot, on
+# disk and, with $1 = merge, in the merge's index, so it is neither kept nor
+# pushed. Every other decision stays as it is. Returns 1 when a file could not be
+# cleaned; the caller must not push then.
 drop_redacted_decisions() {
-  local prog out p ids mode sha stage new
+  local prog out p mode sha stage new
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME")
   grep -lF '"redact"' "$GSTACK_HOME"/projects/*/decisions.jsonl >/dev/null 2>&1 || return 0
-  # $2 = disk, or a file in the index whose content comes in on stdin and goes
-  # out cleaned on stdout.
+  # $2 = scan (name the files to clean), disk (clean them), or a file in the index
+  # whose content comes in on stdin and goes out cleaned on stdout.
   IFS= read -r -d '' prog <<'PYEOF' || true
-import glob, json, os, shutil, sys, tempfile
+import glob, json, os, re, shutil, sys, tempfile, time
 home, target = sys.argv[1], sys.argv[2]
 sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape", newline="\n")
 
-def event(line):
+def parse(data):
     try:
-        e = json.loads(line)
+        return json.loads(data)
     except ValueError:
-        return {}
-    return e if isinstance(e, dict) else {}
-
-def redacted_in(log):
-    return {e["supersedes"] for e in map(event, read(log).splitlines()) if e.get("kind") == "redact" and isinstance(e.get("supersedes"), str)}
-
-def clean(data, redacted):
-    kept, gone = [], []
-    for line in data.splitlines(True):
-        e = event(line)
-        if e.get("kind") == "decide" and isinstance(e.get("id"), str) and e["id"] in redacted:
-            gone.append(e["id"])
-        else:
-            kept.append(line)
-    return b"".join(kept), gone
+        return None
 
 def read(path):
     with open(path, "rb") as f:
         return f.read()
 
-if target != "disk":
+def redacted_in(log):
+    events = [e for e in map(parse, read(log).splitlines()) if isinstance(e, dict)]
+    return {e["supersedes"] for e in events if e.get("kind") == "redact" and isinstance(e.get("supersedes"), str)}
+
+def clean(name, data, redacted):
+    def is_gone(e):
+        return isinstance(e, dict) and e.get("kind") == "decide" and isinstance(e.get("id"), str) and e["id"] in redacted
+    if name.endswith(".json"):
+        items = parse(data)
+        gone = [e["id"] for e in items if is_gone(e)] if isinstance(items, list) else []
+        if gone:
+            data = json.dumps([e for e in items if not is_gone(e)], ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")
+        return data, gone
+    lines = [(line, parse(line)) for line in data.splitlines(True)]
+    return b"".join(line for line, e in lines if not is_gone(e)), [e["id"] for _, e in lines if is_gone(e)]
+
+def rewrite(path, redacted):
+    with open(path, "rb") as old:
+        before = old.read()
+        kept, gone = clean(path, before, redacted)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".decisions-")
+        with os.fdopen(fd, "wb") as f:
+            f.write(kept)
+        shutil.copymode(path, tmp)
+        if os.name == "nt":
+            old.close()
+        if read(path) != before:
+            os.unlink(tmp)
+            sys.exit(f"{path} is being written")
+        os.replace(tmp, path)
+        late = b"" if old.closed else old.read()
+        if late:
+            with open(path, "ab") as f:
+                f.write(late)
+    return gone
+
+# compact() in lib/gstack-decision.ts holds this lock for well under a second, so
+# an old one was left by a process that died.
+def take_lock(lock):
+    try:
+        if os.path.exists(lock) and time.time() - os.path.getmtime(lock) > 300:
+            os.unlink(lock)
+        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except OSError as e:
+        sys.exit(str(e))
+
+if target not in ("scan", "disk"):
     log = os.path.join(home, os.path.dirname(target), "decisions.jsonl")
-    sys.stdout.buffer.write(clean(sys.stdin.buffer.read(), redacted_in(log))[0])
+    sys.stdout.buffer.write(clean(target, sys.stdin.buffer.read(), redacted_in(log))[0])
     sys.exit()
 
 for log in sorted(glob.glob(os.path.join(glob.escape(home), "projects", "*", "decisions.jsonl"))):
-    rel = os.path.relpath(log, home).replace(os.sep, "/")
+    if not os.path.isfile(log):
+        continue
     redacted = redacted_in(log)
-    for path, name in ((log, rel), (log[:-6] + ".archive.jsonl", rel[:-6] + ".archive.jsonl")):
-        for attempt in range(6):
-            if os.path.islink(path) or not os.path.isfile(path):
-                break
-            before = read(path)
-            kept, gone = clean(before, redacted)
-            if not gone:
-                break
-            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".decisions-")
-            with os.fdopen(fd, "wb") as f:
-                f.write(kept)
-            shutil.copymode(path, tmp)
-            if read(path) == before:
-                os.replace(tmp, path)
-                for i in gone:
-                    print(f"{name}\t{i}")
-                break
-            os.unlink(tmp)
-        else:
-            sys.exit(f"{path} keeps changing")
+    paths = [p for p in (log, log[:-6] + ".archive.jsonl", log[:-6] + ".active.json") if os.path.isfile(p) and not os.path.islink(p)]
+    dirty = [p for p in paths if redacted and clean(p, read(p), redacted)[1]]
+    if target == "scan":
+        for p in dirty:
+            print(os.path.relpath(p, home).replace(os.sep, "/"))
+    elif dirty:
+        take_lock(log + ".compact.lock")
+        try:
+            for p in dirty:
+                for i in rewrite(p, redacted):
+                    print(re.sub(r"[^A-Za-z0-9._-]", "", i))
+        finally:
+            os.unlink(log + ".compact.lock")
 PYEOF
   if [ "$1" = merge ]; then
-    out=$(git -C "$GSTACK_HOME" ls-files -s -- ':(glob)projects/*/decisions.jsonl' ':(glob)projects/*/decisions.archive.jsonl') || return 1
+    out=$(git -C "$GSTACK_HOME" ls-files -s -- ':(glob)projects/*/decisions.jsonl' ':(glob)projects/*/decisions.archive.jsonl' ':(glob)projects/*/decisions.active.json') || return 1
     while read -r mode sha stage p; do
       [ "$stage" = 0 ] && grep -qF '"redact"' "$GSTACK_HOME/${p%/*}/decisions.jsonl" 2>/dev/null || continue
       new=$("${lit[@]}" cat-file blob "$sha" | python3 -I -c "$prog" "$GSTACK_HOME" "$p" | "${lit[@]}" hash-object -w --stdin) || return 1
       [ "$new" = "$sha" ] || "${lit[@]}" update-index --cacheinfo "$mode,$new,$p" || return 1
     done <<< "$out"
+  else
+    # Queue first: a run that dies after cleaning a file would find nothing left to queue.
+    out=$(python3 -I -c "$prog" "$GSTACK_HOME" scan </dev/null) || return 1
+    [ -n "$out" ] || return 0
+    while IFS= read -r p; do
+      GSTACK_SESSION_KIND="" GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-brain-enqueue" "${p%$'\r'}" || return 1
+    done <<< "$out"
   fi
   out=$(python3 -I -c "$prog" "$GSTACK_HOME" disk </dev/null) || return 1
   [ -n "$out" ] || return 0
-  out=$(tr -d '\r' <<< "$out")
-  if [ "$1" != merge ]; then
-    while IFS= read -r p; do
-      case "$p" in */decisions.jsonl) GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "$(basename "$(dirname "$p")")" >/dev/null || return 1 ;; esac
-      GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-brain-enqueue" "$p"
-    done < <(cut -f1 <<< "$out" | sort -u)
-  fi
-  ids=$(cut -f2 <<< "$out" | LC_ALL=C tr -cd 'A-Za-z0-9._\n-' | sort -u)
-  ids="removed the text of $(grep -c '' <<< "$ids") redacted decision(s) from this computer: $(paste -sd' ' - <<< "$ids")"
-  ST_NOTE="$ST_NOTE; $ids"
-  [ "$1" = merge ] || echo "BRAIN_SYNC: $ids" >&2
+  out=$(tr -d '\r' <<< "$out" | sort -u)
+  out="removed the text of $(grep -c '' <<< "$out") redacted decision(s) from this computer: $(paste -sd' ' - <<< "$out")"
+  ST_NOTE="$ST_NOTE; $out"
+  [ "$1" = merge ] || echo "BRAIN_SYNC: $out" >&2
 }
 
 rebuild_conflicted_snapshots() {

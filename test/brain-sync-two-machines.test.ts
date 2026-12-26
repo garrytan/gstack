@@ -334,6 +334,58 @@ describe.skipIf(process.platform === 'win32')('two computers that both changed a
     }
   });
 
+  test('a merge that takes the other computer\'s snapshot whole leaves the redacted text out of it', () => {
+    const { a, b } = pair();
+    const id = a.decide('private words');
+    a.decide('kept words – 0.5 "ünï"');
+    expect(a.sync().status).toBe('ok');
+    b.ok('gstack-decision-log', ['--redact', id]);
+    expect(b.sync().status).toBe('ok');
+    for (const rel of [LOG, SNAP]) for (const text of [b.read(rel), onRemote(rel)]) {
+      expect(text).not.toContain('private words');
+      expect(text).toContain('seed decision');
+      expect(text).toContain('kept words – 0.5');
+    }
+  });
+
+  test('a cleanup that stopped halfway is finished by the next sync, for any id', () => {
+    const { a } = pair();
+    const id = 'two\nlines\tid';
+    a.ok('gstack-decision-log', [JSON.stringify({ id, decision: 'private words', rationale: 'r', scope: 'repo', source: 'user' })]);
+    expect(a.sync().status).toBe('ok');
+    const snapshot = a.read(SNAP);
+    a.ok('gstack-decision-log', ['--redact', id]);
+    a.ok('gstack-decision-log', ['--compact']);
+    expect(a.once().status).toBe('ok');
+    a.write(SNAP, snapshot);
+    expect(a.git('commit', '-qam', 'cut short').status).toBe(0);
+    expect(a.git('push', '-q', 'origin', 'HEAD').status).toBe(0);
+    expect(onRemote(SNAP)).toContain('private words');
+    expect(a.once()).toMatchObject({ status: 'ok' });
+    for (const text of [a.read(SNAP), onRemote(SNAP)]) {
+      expect(text).not.toContain('private words');
+      expect(text).toContain('seed decision');
+    }
+  });
+
+  test('while a compact holds the log, sync changes and pushes nothing, and the next one finishes', () => {
+    const { a } = pair();
+    const id = a.decide('private words');
+    expect(a.sync().status).toBe('ok');
+    a.ok('gstack-decision-log', ['--redact', id]);
+    const [mine, pushed] = [a.read(LOG), onRemote(LOG)];
+    a.write(`${LOG}.compact.lock`, '');
+    expect(a.once()).toMatchObject({ status: 'error' });
+    expect(a.read(LOG)).toBe(mine);
+    expect(onRemote(LOG)).toBe(pushed);
+    expect(fs.existsSync(path.join(a.state, `${LOG}.compact.lock`))).toBe(true);
+
+    fs.rmSync(path.join(a.state, `${LOG}.compact.lock`));
+    expect(a.once().status).toBe('ok');
+    for (const rel of [LOG, SNAP]) expect(onRemote(rel)).not.toContain('private words');
+    expect(fs.existsSync(path.join(a.state, `${LOG}.compact.lock`))).toBe(false);
+  });
+
   test('a decision an older gstack redacted and compacted away: sync says so each time, and the documented steps settle it', () => {
     const { a, b } = pair();
     const seedId = JSON.parse(b.read(LOG).trim()).id as string;
