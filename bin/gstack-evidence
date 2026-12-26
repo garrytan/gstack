@@ -22,7 +22,7 @@
  * `tests_ran` (zero-run green, W3 of docs/designs/HONEST_WORK_GATE_INTEGRITY.md)
  * is parsed from a bounded tail of the streamed output for the supported
  * runners only: bun (shard-engine's summary parser where importable; executed =
- * pass + fail, so an all-skip run is 0), jest, vitest, pytest, rspec, Go's
+ * pass + fail, so an all-skip run is 0), jest, vitest, Playwright, pytest, rspec, Go's
  * zero-only case (every package `[no test files]`), gstack's own shard runner
  * (`bun run test:free` / `test:ubicloud`: the sum of its per-shard
  * `[test:free] PASS — N tests` epilogues, or a files-from run's
@@ -107,6 +107,7 @@ import { bashCommandInvocation, runScriptSync, wtreeFingerprint } from "../lib/s
 import { carriedFromLine, findCarry, laneMapping, mappingCoverage, perFileCommand } from "../lib/ci-carry";
 import { DEFAULT_MAX_AGE_HOURS, rerunByRun, rerunMarker, runChanged } from "../lib/run-evidence";
 import { isConfigUnavailable, loadConfigFromBase } from "../lib/pregate/config";
+import { parseSummary } from "../lib/pregate/summary";
 import { buildRunCheck } from "../lib/pregate/run-check";
 import { readTestLaneExceptions, testLaneExceptionText, type BoundLaneException } from "../lib/test-lane-exception";
 
@@ -164,6 +165,7 @@ interface EvidenceRecord {
 
 /** Bytes of streamed output kept for the tests_ran parse (the 2MB log would truncate the summary). */
 const TAIL_MAX_BYTES = 64 * 1024;
+const PLAYWRIGHT_START = /^Running (\d+) tests? using \d+ workers?(?:, shard \d+ of \d+)?(?:, shuffle seed \d+)?$/;
 
 /**
  * Ring of the last TAIL_MAX_BYTES of each child stream, kept per stream: the
@@ -172,6 +174,7 @@ const TAIL_MAX_BYTES = 64 * 1024;
  * Lines leaving the ring that bun's shard sum reads (a "--shard=i/N: running"
  * line, " N pass", " N fail", "Ran N tests across") are kept in order ahead of
  * the tail, so every shard of a long sharded run still counts (GBEV-3).
+ * Preserve the Playwright total too: a list reporter can easily fill the tail before its footer.
  */
 class OutputTail {
   private readonly decoders = { stdout: new TextDecoder("utf-8"), stderr: new TextDecoder("utf-8") };
@@ -180,7 +183,7 @@ class OutputTail {
   private trim(origin: "stdout" | "stderr", text: string): string {
     const cut = text.lastIndexOf("\n", text.length - TAIL_MAX_BYTES);
     if (cut < 0) return text.slice(-TAIL_MAX_BYTES);
-    const lines = text.slice(0, cut).split("\n").filter((l) => /^(?:--shard=\d+\/\d+: running |\s*\d+ (?:pass|fail)\s*$|Ran \d+ tests? across )/.test(strip(l)));
+    const lines = text.slice(0, cut).split("\n").filter((l) => PLAYWRIGHT_START.test(strip(l)) || /^(?:--shard=\d+\/\d+: running |\s*\d+ (?:pass|fail)\s*$|Ran \d+ tests? across )/.test(strip(l)));
     this.kept[origin] = [...this.kept[origin], ...lines].slice(-4096);
     return text.slice(cut + 1);
   }
@@ -311,6 +314,25 @@ function shardRunnerTestsRan(lines: string[]): number | "unknown" | undefined {
   return counts.length >= expected ? counts.reduce((sum, n) => sum + Number(n), 0) : "unknown";
 }
 
+/** Only pair an actual console footer with its own run. A skipped-only run is zero, a partial report is unknown. */
+function playwrightTestsRan(lines: string[], exitCode: number): { at: number; ran: number | "unknown" } | null {
+  const start = lines.findLastIndex(l => PLAYWRIGHT_START.test(l));
+  if (start < 0) return null;
+  const total = Number(PLAYWRIGHT_START.exec(lines[start])![1]);
+  const footer = /^  \d+ (?:failed|skipped|passed \(\d+(?:\.\d+)?(?:ms|[smhd])\)|flaky|interrupted|did not run|errors? (?:was|were) not a part of any test, see above for details)$/;
+  const at = lines.findLastIndex(l => footer.test(l));
+  if (at <= start) return { at: start, ran: "unknown" };
+  const rows = lines.slice(start + 1, at + 1).filter(l => footer.test(l));
+  // The shared parser takes the last count per status. Reject duplicate or incomplete footers before it does.
+  const kinds = rows.map(l => l.trim().split(" ")[1]);
+  const expected = ["failed", "skipped", "passed"].filter(k => kinds.includes(k));
+  if (kinds.join() !== expected.join()) return { at, ran: "unknown" };
+  const { executed, skipped, failed } = parseSummary(rows.join("\n"), "playwright test");
+  // Never reuse a partial run, a flaky retry, or failures masked by a successful wrapper.
+  const complete = executed !== null && skipped !== null && executed + skipped === total && (!failed || exitCode !== 0);
+  return { at, ran: complete ? executed : "unknown" };
+}
+
 function otherRunnersTestsRan(lines: string[]): { at: number; ran: number } | null {
   const hits: { at: number; ran: number }[] = [];
   const last = (re: RegExp) => {
@@ -357,12 +379,12 @@ function otherRunnersTestsRan(lines: string[]): { at: number; ran: number } | nu
 }
 
 /** The runner-reported test count from the output tail (see the header for which runners report executed vs ran), 0, or "unknown". Never throws into the caller's exit path. */
-async function parseTestsRan(tail: string): Promise<number | "unknown"> {
+async function parseTestsRan(tail: string, exitCode: number): Promise<number | "unknown"> {
   if (process.env.GSTACK_EVIDENCE_FAULT === "tests_ran") throw new Error("injected tests_ran parser fault");
   const lines = tail.split("\n").map(strip);
   const shard = shardRunnerTestsRan(lines);
   if (shard !== undefined) return shard;
-  const candidates = [await bunTestsRan(lines), otherRunnersTestsRan(lines)].filter((c): c is { at: number; ran: number } => c !== null);
+  const candidates = [await bunTestsRan(lines), otherRunnersTestsRan(lines), playwrightTestsRan(lines, exitCode)].filter(c => c !== null);
   if (candidates.length === 0) return "unknown";
   return candidates.reduce((a, b) => (b.at > a.at ? b : a)).ran;
 }
@@ -589,7 +611,7 @@ async function cmdRun(argv: string[]): Promise<number> {
   // can only change the receipt, never the code this wrapper returns.
   let testsRan: number | "unknown" = "unknown";
   try {
-    testsRan = await parseTestsRan(tail.end());
+    testsRan = await parseTestsRan(tail.end(), exitCode);
   } catch (e: any) {
     warn(`tests_ran parse failed (${e?.message ?? e}) — recorded as unknown; the command result stands`);
   }
