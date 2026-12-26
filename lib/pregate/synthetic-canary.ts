@@ -26,6 +26,7 @@ export const SYNTHETIC_TEST_CANARY_FINDING_IDS = [
   'env.kv',
   'env.kv.go',
   'env.kv.js',
+  'env.kv.json',
   'env.kv.rust',
   'auth.bearer',
 ] as const;
