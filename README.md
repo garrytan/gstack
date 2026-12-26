@@ -54,16 +54,18 @@ Checked on v1.115.0.0, December 25, 2026:
 - **The command guard catches most destructive commands, if you're there to answer.** In [a replay of 254,322 commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) agents had run, it caught 931 of 948 destructive ones. With nobody there to answer (`claude -p`, the Agent SDK), its questions become warnings and the command runs: it blocked 5 of the 948. In the same replay it wrongly questioned or blocked 990 of 253,084 harmless ones (0.39%). gstack improved the guard on this same set, so that's no forecast for new commands.
 - **The skills did what their instructions say** in all 79 release checks on Claude Opus 5.6, one of them on its second try ([test run](https://github.com/garrytan/gstack/actions/runs/51798067033)). That doesn't tell you whether they make your agent's work better.
 
-To find out whether they do, we compare gstack with the same model working without it. We publish the losses too, and we delete what loses. For this version, `/review` is being tested now in [gstack-evals](https://github.com/garrytan/gstack-evals), and no skill has shown a benefit yet, so the answer is still open.
+To find out whether they do, we compare gstack with the same model working without it. We publish the losses too, and we delete what loses. For this version, no skill has shown a benefit yet, and `/review` is being tested again in [gstack-evals](https://github.com/garrytan/gstack-evals), so the answer is still open.
 
 | On Claude Opus 5.6 | Compared with no gstack |
 |---|---|
-| `/review` | Being tested now |
+| `/review` | [Unclear so far](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md). Same bugs caught, at a much higher cost, on too few cases to settle it. Numbers below. |
 | `/gstack-ship` | [No benefit shown](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-994-plain-opus-shipping-result.md). Plain Opus 5.6, simply asked to ship, handled 9 of 11 tricky branches correctly in all three tries. That left too little room to show whether the skill helps, so we didn't run it. |
 | `/plan-eng-review`, `/autoplan` | Not compared on this version. In November, on Opus 5.5, an older version of their engineering review [made no clear difference](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-11-23-geva-543-eng-review-planted-results/README.md) to the code built on 64 real bugs, against a plain review of the plan. |
 | `/plan-ceo-review`, `/office-hours` | Not compared on this version |
 | `/qa` | Tie: as many planted bugs found, at about twice the cost. **Removed.** |
 | `/design-review` | Loss: the plain request gave better pages for less money. **Removed.** |
+
+**The `/review` numbers:** on 11 pull requests with a proven serious bug, `/review` and the same model simply asked for a review caught the same 7. `/review` averaged $9.36 and 24 minutes, the plain review $0.58 and 3 minutes. Eleven cases are too few to rule out a difference. `/review` also named more other problems, which we couldn't score. A version that costs less is being tested now.
 
 [What we removed, the numbers, and what to ask instead](docs/cut-skills.md) · [Results for older versions, wins and losses](https://github.com/garrytan/gstack-evals#results-at-a-glance)
 
