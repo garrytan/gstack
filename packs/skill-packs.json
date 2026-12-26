@@ -61,6 +61,7 @@
         "landing-report",
         "merge-queue",
         "modernize",
+        "outcome",
         "setup-deploy"
       ]
     },

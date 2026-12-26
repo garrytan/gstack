@@ -23,7 +23,7 @@ The README introduces the Core tier and names a few of the others. Removed skill
 | Tier | What it covers | Skills |
 |------|----------------|--------|
 | **Core** | Start here; enough to know if gstack is for you | `/office-hours`, `/review`, `/gstack-ship` |
-| **Sprint** | The rest of a plan-build-ship sprint | `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review`, `/build-check`, `/careful`, `/land-and-deploy`, `/retro` |
+| **Sprint** | The rest of a plan-build-ship sprint | `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review`, `/build-check`, `/careful`, `/outcome`, `/land-and-deploy`, `/retro` |
 | **Review, test and safety** | Deeper reviews, second opinions, guards and post-ship checks | `/digital-twin`, `/codex`, `/claude-code`, `/guard`, `/freeze`, `/unfreeze`, `/canary`, `/benchmark`, `/setup-deploy`, `/document-release`, `/spec` |
 | **Design** | Design systems, mockups, HTML, taste specimens and motion | `/design-consultation`, `/design-shotgun`, `/design-taste`, `/design-html`, `/design-motion` |
 | **Browser** | The browser every other browser skill stands on | `/browse`, `/open-gstack-browser`, `/setup-browser-cookies`, `/scrape`, `/skillify`, `/pair-agent` |
@@ -88,6 +88,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/digital-twin`](#digital-twin) | untested | **Digital Twin E2E** | Headless end-to-end tests for external APIs, webhooks, OAuth, billing, email, and workers using local contract-checked fakes, loopback-only `BASE_URL` guards, and mandatory `bin/gstack-e2e-receipt` verification. |
 | [`/landing-report`](../landing-report/SKILL.md) | untested | **Ship Queue Dashboard** | Read-only snapshot of the workspace-aware ship queue. Which version slots are claimed, which sibling workspaces have WIP. |
 | [`/merge-queue`](merge-queue.md) | untested | **Merge readiness** | See what can land, who can unblock the rest, and where finished work waited. Read-only inventory, dry-run drain preview, and retro. Install with `./setup --add-include merge-queue` (or `./setup --pack release`). |
+| [`/outcome`](#outcome) | untested | **Result Owner** | Say what should be true for a user, or "ship this when it's good". It writes a test of the user's own path, builds, merges, deploys, and says "works" only after walking that path on the live version. |
 | [`/captain`](#captain) | untested | **Crew Controller** (Capy only: [crew/](../crew/README.md)) | Run a crew of coding agents on one page of rules. A daily spending limit decides how many workers run, and each worker lands its own change. Also answers to `/crew`. |
 | [`/benchmark-models`](../benchmark-models/SKILL.md) | untested | **Model Benchmark** | Side-by-side cross-model benchmark for skills (Claude vs GPT vs Gemini, plus particle-1 and DeepSeek V4.1 Flash through OpenRouter). Latency, tokens, cost, optional LLM-judged quality. |
 | [`/eval-plan`](#eval-plan) | untested | **Eval Planner** | Try a private experiment within the approved budget or check an eval before publishing numbers. |
@@ -1422,6 +1423,21 @@ Full safety mode — combines `/careful` + `/freeze` in one command. Destructive
 Remove the `/freeze` boundary that applies to this session, allowing edits everywhere again. Other sessions keep theirs. The hooks stay registered for the session — they just allow everything. Run `/freeze` again to set a new boundary.
 
 ---
+
+## `/outcome`
+
+You say what should be true for a user: "a returning customer signs in on a phone in under 15 seconds
+without a password". The agent turns that into something it can measure and shows you the line, writes a
+test of the user's path that fails today, builds it, and takes it through conflicts, CI, merge and
+deployment as far as your project's rules allow. Then it walks the same path on the live version. You get
+"works" only with that proof, otherwise "not verified" and what's missing. It keeps watching for a while and
+goes back to the version before if things got worse.
+
+If the change is already there, say "ship this when it's good".
+
+```text
+You: /outcome Someone who clicks "Export" gets a CSV that opens in Excel, in under 5 seconds.
+```
 
 ## `/captain`
 

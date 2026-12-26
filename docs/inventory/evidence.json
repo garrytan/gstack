@@ -42,6 +42,13 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: canary: untested (never measured)"
     },
+    "outcome": {
+      "status": "untested",
+      "reason": "new skill: one page from a user's result to proof on the live version; whether it beats plain Opus 5.6 isn't known yet",
+      "plan": "docs/evals/outcome-prereg.md",
+      "owner": "garrytan/gstack maintainers",
+      "measure_by": "2027-01-31"
+    },
     "captain": {
       "status": "untested",
       "grandfathered": true,

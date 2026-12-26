@@ -53,6 +53,7 @@ Conventions:
 - [/modernize](modernize/SKILL.md): Bring an aging PR onto its current base and decide: MODERNIZE, REWORK or CLOSE.
 - [/office-hours](office-hours/SKILL.md): YC Office Hours: Startup mode (product/demand validation) and Builder mode (side-project/OSS ideation to design doc); not for narrow code/schema Q&A.
 - [/open-gstack-browser](open-gstack-browser/SKILL.md): Launch GStack Browser: AI-controlled Chromium with the sidebar extension baked in.
+- [/outcome](outcome/SKILL.md): Say what should be true for a user; get it built, live and proven there.
 - [/pair-agent](pair-agent/SKILL.md): Pair a remote AI agent with your browser.
 - [/plan-ceo-review](plan-ceo-review/SKILL.md): CEO/founder-mode plan review.
 - [/plan-design-review](plan-design-review/SKILL.md): Designer's eye plan review (interactive).

@@ -52,7 +52,7 @@
     },
     "release": {
       "description": "Deployments, post-ship canary monitoring, release docs, upgrades, and modernization.",
-      "count": 9,
+      "count": 10,
       "skills": [
         "build-check",
         "canary",
@@ -62,6 +62,7 @@
         "landing-report",
         "merge-queue",
         "modernize",
+        "outcome",
         "setup-deploy"
       ]
     },
@@ -416,6 +417,14 @@
       "description": "Launch GStack Browser: AI-controlled Chromium with the sidebar extension baked in. Use for: open gstack browser, launch chromium. (gstack)",
       "path": "open-gstack-browser/SKILL.md",
       "template_path": "open-gstack-browser/SKILL.md.tmpl"
+    },
+    {
+      "name": "outcome",
+      "dir": "outcome",
+      "pack": "release",
+      "description": "Say what should be true for a user; get it built, live and proven there. Use for: ship this when it's good, make it true for users. (gstack)",
+      "path": "outcome/SKILL.md",
+      "template_path": "outcome/SKILL.md.tmpl"
     },
     {
       "name": "pair-agent",

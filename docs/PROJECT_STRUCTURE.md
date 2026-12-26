@@ -56,6 +56,7 @@ gstack/
 ├── ci-audit/        # Opt-in CI & GitHub Actions speed, critical-path, and cost/hygiene audit skill (bin/gstack-ci-audit)
 ├── port/            # Opt-in incremental migration & rewrite orchestration skill (bin/gstack-port)
 ├── eval-plan/       # Preregistered paid evals: prereg, arms, $0 dry run, priced pilot (bin/gstack-eval-plan)
+├── outcome/         # /outcome: say what should be true for a user; build, land, deploy and prove it on the live version
 ├── captain/         # /captain (also /crew): one page on running a crew of agents: a daily limit, and each worker lands its own change
 ├── plan-ceo-review/ # /plan-ceo-review skill
 ├── plan-eng-review/ # /plan-eng-review skill

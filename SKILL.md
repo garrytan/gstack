@@ -121,6 +121,7 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to measure a URL or screenshot into a design taste specimen with verified tokens → invoke `/design-taste`
 - User asks to run the checks, make the tests pass, "check my work" while building → invoke `/build-check`
 - User asks to ship, push, create a PR, "let's land this", "send it" → invoke `/gstack-ship` (deploying is `/land-and-deploy`, below)
+- User says what should be true for users and wants it live and proven, "ship this when it's good", "tell me when it works" → invoke `/outcome`
 - User asks for a read-only ship queue, version queue, or landing status dashboard → invoke `/landing-report`
 - Explicit `/merge-queue` only (opt-in)
 - User asks to plan or run capped migration slices for a large rewrite → invoke `/port`

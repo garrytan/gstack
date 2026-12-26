@@ -158,6 +158,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'land-and-deploy': BROWSER,
   'benchmark-models': CLAUDE_ONLY,
   captain: CLAUDE_ONLY,
+  outcome: CLAUDE_ONLY,
   careful: CLAUDE_ONLY,
   'ci-audit': CLAUDE_ONLY,
   'complexity-killer': CLAUDE_ONLY,
