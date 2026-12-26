@@ -806,10 +806,11 @@ KEEP_CODE=""
 # bytes (#4174). When a stopped merge's only conflicts are snapshots whose
 # logs merged cleanly and only grew on both sides, each is rebuilt from its
 # merged log and the merge is concluded. The jsonl-append driver takes the
-# union of base, ours and theirs, so a log that lost lines on one side
-# (--compact expunging a redacted decision) would get them back; that merge
-# is left to abort as before. Anything else returns 1 and the caller aborts
-# the merge, which also undoes a partial rebuild. Works without the
+# union of base, ours and theirs, so a decision that one side dropped comes
+# back. drop_redacted_decisions takes it out again when its redaction left a
+# marker; without one (an older gstack compacted it away) that merge is left to
+# abort. Anything else returns 1 and the caller aborts the merge, which also
+# undoes a partial rebuild. Works without the
 # .gitattributes line, so repositories initialized before it recover too.
 is_project_repo_identity_path() {
   local rel="$1" slug
@@ -1083,6 +1084,128 @@ EOF
   return 0
 }
 
+# A decision whose id has a redact marker in its project's log is private text
+# the person took back: take it out of that log, its archive and its snapshot, on
+# disk and, with $1 = merge, in the merge's index, so it is neither kept nor
+# pushed. Every other decision stays as it is. Returns 1 when a file could not be
+# cleaned; the caller must not push then.
+drop_redacted_decisions() {
+  local prog out p mode sha stage new files=""
+  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME")
+  grep -lF '"redact"' "$GSTACK_HOME"/projects/*/decisions.jsonl >/dev/null 2>&1 || return 0
+  # $2 = scan (name the files to clean), disk (clean them), or a file in the index
+  # whose content comes in on stdin and goes out cleaned on stdout.
+  IFS= read -r -d '' prog <<'PYEOF' || true
+import glob, json, os, re, shutil, sys, tempfile, time
+home, target = sys.argv[1], sys.argv[2]
+sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape", newline="\n")
+
+def parse(data):
+    try:
+        return json.loads(data)
+    except ValueError:
+        return None
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+def redacted_in(log):
+    events = [e for e in map(parse, read(log).splitlines()) if isinstance(e, dict)]
+    return {e["supersedes"] for e in events if e.get("kind") == "redact" and isinstance(e.get("supersedes"), str)}
+
+def clean(name, data, redacted):
+    def is_gone(e):
+        return isinstance(e, dict) and e.get("kind") == "decide" and isinstance(e.get("id"), str) and e["id"] in redacted
+    if name.endswith(".json"):
+        items = parse(data)
+        gone = [e["id"] for e in items if is_gone(e)] if isinstance(items, list) else []
+        if gone:
+            data = json.dumps([e for e in items if not is_gone(e)], ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")
+        return data, gone
+    lines = [(line, parse(line)) for line in data.splitlines(True)]
+    return b"".join(line for line, e in lines if not is_gone(e)), [e["id"] for _, e in lines if is_gone(e)]
+
+def rewrite(path, redacted):
+    with open(path, "rb") as old:
+        before = old.read()
+        kept, gone = clean(path, before, redacted)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".decisions-")
+        with os.fdopen(fd, "wb") as f:
+            f.write(kept)
+        shutil.copymode(path, tmp)
+        if os.name == "nt":
+            old.close()
+        if read(path) != before:
+            os.unlink(tmp)
+            sys.exit(f"{path} is being written")
+        os.replace(tmp, path)
+        late = b"" if old.closed else old.read()
+        if late:
+            with open(path, "ab") as f:
+                f.write(late)
+    return gone
+
+# compact() in lib/gstack-decision.ts holds this lock for well under a second, so
+# an old one was left by a process that died.
+def take_lock(lock):
+    try:
+        if os.path.exists(lock) and time.time() - os.path.getmtime(lock) > 300:
+            os.unlink(lock)
+        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except OSError as e:
+        sys.exit(str(e))
+
+if target not in ("scan", "disk"):
+    log = os.path.join(home, os.path.dirname(target), "decisions.jsonl")
+    sys.stdout.buffer.write(clean(target, sys.stdin.buffer.read(), redacted_in(log))[0])
+    sys.exit()
+
+for log in sorted(glob.glob(os.path.join(glob.escape(home), "projects", "*", "decisions.jsonl"))):
+    if not os.path.isfile(log):
+        continue
+    redacted = redacted_in(log)
+    paths = [p for p in (log, log[:-6] + ".archive.jsonl", log[:-6] + ".active.json") if os.path.isfile(p) and not os.path.islink(p)]
+    dirty = [p for p in paths if redacted and clean(p, read(p), redacted)[1]]
+    if target == "scan":
+        for p in dirty:
+            print(os.path.relpath(p, home).replace(os.sep, "/"))
+    elif dirty:
+        take_lock(log + ".compact.lock")
+        try:
+            for p in dirty:
+                for i in rewrite(p, redacted):
+                    print(re.sub(r"[^A-Za-z0-9._-]", "", i))
+        finally:
+            os.unlink(log + ".compact.lock")
+PYEOF
+  if [ "$1" = merge ]; then
+    out=$(git -C "$GSTACK_HOME" ls-files -s -- ':(glob)projects/*/decisions.jsonl' ':(glob)projects/*/decisions.archive.jsonl' ':(glob)projects/*/decisions.active.json') || return 1
+    while read -r mode sha stage p; do
+      [ "$stage" = 0 ] && grep -qF '"redact"' "$GSTACK_HOME/${p%/*}/decisions.jsonl" 2>/dev/null || continue
+      new=$("${lit[@]}" cat-file blob "$sha" | python3 -I -c "$prog" "$GSTACK_HOME" "$p" | "${lit[@]}" hash-object -w --stdin) || return 1
+      [ "$new" = "$sha" ] || "${lit[@]}" update-index --cacheinfo "$mode,$new,$p" || return 1
+    done <<< "$out"
+  else
+    # Queue first: a run that dies after cleaning a file would find nothing left to queue.
+    files=$(python3 -I -c "$prog" "$GSTACK_HOME" scan </dev/null | tr -d '\r') || return 1
+    [ -n "$files" ] || return 0
+    while IFS= read -r p; do
+      GSTACK_SESSION_KIND="" GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-brain-enqueue" "$p" || return 1
+    done <<< "$files"
+  fi
+  out=$(python3 -I -c "$prog" "$GSTACK_HOME" disk </dev/null) || return 1
+  # The snapshot is clean by now; a rebuild only adds what it missed of the log.
+  while IFS= read -r p; do
+    case "$p" in */decisions.jsonl) p=${p%/*}; GSTACK_STATE_ROOT="$GSTACK_HOME" "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "${p##*/}" >/dev/null 2>&1 || true ;; esac
+  done <<< "$files"
+  [ -n "$out" ] || return 0
+  out=$(tr -d '\r' <<< "$out" | sort -u)
+  out="removed the text of $(grep -c '' <<< "$out") redacted decision(s) from this computer: $(paste -sd' ' - <<< "$out")"
+  ST_NOTE="$ST_NOTE; $out"
+  [ "$1" = merge ] || echo "BRAIN_SYNC: $out" >&2
+}
+
 rebuild_conflicted_snapshots() {
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME" -c user.email=gstack@localhost -c user.name=gstack-brain-sync) slugs=()
   local p slug base side
@@ -1109,7 +1232,9 @@ rebuild_conflicted_snapshots() {
     if "${lit[@]}" cat-file -e "$base:$p" 2>/dev/null; then
       for side in HEAD MERGE_HEAD; do
         [ -z "$(LC_ALL=C comm -23 <("${lit[@]}" show "$base:$p" 2>/dev/null | LC_ALL=C sort -u) \
-          <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u))" ] || return 1
+          <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u) \
+          | LC_ALL=C comm -12 - <("${lit[@]}" show ":0:$p" 2>/dev/null | LC_ALL=C sort -u) \
+          | grep -vE '"kind":"(supersede|redact)"')" ] || return 1
       done
     fi
     GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" \
@@ -1141,6 +1266,7 @@ finish_merge() {
     files=$(merge_conflicts) || return 1
   fi
   if [ -z "$files" ]; then
+    drop_redacted_decisions merge || { MERGE_ERR="a decision that was redacted could not be removed from this computer's files"; return 1; }
     files=$("${lit[@]}" ls-files --unmerged)
     if [ -z "$files" ]; then "${lit[@]}" commit -q --no-verify --no-edit >/dev/null 2>&1; return; fi
     rebuild_conflicted_snapshots && return 0
@@ -1252,9 +1378,13 @@ merge_origin_keeping_local_edits() {
     done
   fi
   out=$("${lit[@]}" -c merge.renames=false merge --no-edit --no-commit --no-overwrite-ignore "origin/$branch" 2>&1) || rc=$?
-  if finish_merge "$rc"; then rc=0; else rc=1; fi
+  local note="$ST_NOTE"
+  if finish_merge "$rc"; then
+    rc=0
+    [ -n "$KEEP" ] || [ "$ST_NOTE" = "$note" ] || echo "BRAIN_SYNC: ${ST_NOTE#"$note; "}" >&2
+  else rc=1 ST_NOTE="$note"; fi
   if [ "$rc" -ne 0 ]; then
-    MERGE_ERR=$(printf '%s\n' "$out" | grep -m1 -E '^(CONFLICT|error|fatal)' || printf '%s\n' "$out" | head -1)
+    [ -n "$MERGE_ERR" ] || MERGE_ERR=$(printf '%s\n' "$out" | grep -m1 -E '^(CONFLICT|error|fatal)' || printf '%s\n' "$out" | head -1)
     "${lit[@]}" merge --abort >/dev/null 2>&1 || true
     if [ -n "$id_backup_dir" ]; then
       id_idx=0
@@ -2128,6 +2258,12 @@ subcmd_once() {
   # live writer's write→rename window, so a fresh tmp (an in-flight enqueue)
   # is never touched. Runs inside the run lock, so it can't race the drain.
   find "$QUEUE_DIR" -maxdepth 1 -type f -name '.tmp-*' -mmin +60 -delete 2>/dev/null || true
+
+  # Before anything below pushes: the marker can have come with a pull.
+  if ! drop_redacted_decisions disk; then
+    write_status "error" "a decision that was redacted could not be removed from this computer's files; nothing was pushed and the queue is kept, the next sync retries"
+    exit 0
+  fi
 
   local mode
   mode=$("$CONFIG_BIN" get artifacts_sync_mode 2>/dev/null || echo off)

@@ -905,7 +905,6 @@
       "observations": 166,
       "withCommands": 166,
       "commands": [
-        "bin/gstack-design-detect.ts",
         "bin/gstack-learnings-log",
         "bin/gstack-redact",
         "bin/gstack-skill-end",

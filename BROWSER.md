@@ -229,7 +229,7 @@ What changes when the fallback is active:
 | Sign-in wall: sign in inside Aside, say "done" | `$B handoff` opens a visible Chrome at the same page; `$B resume` continues |
 | One `aside repl` script per flow, fresh session each time | Persistent daemon: cookies, tabs, and localStorage carry over between `$B` calls |
 | Evidence lines from the cookbook (`CONSOLE_ERRORS=`, `DIFF_START…DIFF_END`, `SAVED=`, `GSTACK_STEP_OK`) | `$B` prints raw output; the skill labels it with the same evidence lines (`URL=`, `CONSOLE_ERRORS=`, `DIFF_START`/`DIFF_END`) so the report reads identically. No `gstack-aside-repl` wrapper — `$B screenshot <path>` is already on disk |
-| Durable per-site automation belongs to Aside's own skills | `/scrape` → `/skillify` codifies a flow into a browser-skill; domain-skills keep per-site notes |
+| Durable per-site automation belongs to Aside's own skills | `/scrape` → `/skillify` codifies a flow into a browser-skill |
 | Other agents open their own Aside tabs | `/pair-agent` shares the daemon over a scoped tunnel |
 | Aside keeps the browsing history | The daemon logs to `.gstack/*.log` and writes egress receipts for tunnel starts |
 
@@ -311,26 +311,25 @@ $B connect                       # headed Chromium + Side Panel extension
 4. [Command reference](#command-reference)
 5. [Snapshot system + ref-based selection](#snapshot-system)
 6. [Browser-skills runtime](#browser-skills-runtime)
-7. [Domain-skills (per-site agent notes)](#domain-skills)
-8. [Real-browser mode (`$B connect`)](#real-browser-mode) — including [`--headed` + `--proxy` + `--navigate` (v1.28.0.0)](#headed-mode--proxy--browser-native-downloads-v12800), [Aside and third-party drives (v1.72.0.0+)](#aside-and-third-party-drives-v17200) and [Public-only mode](#public-only-mode)
-9. [Side Panel + sidebar agent](#side-panel--sidebar-agent)
-10. [Pair-agent — remote agents over an ngrok tunnel](#pair-agent)
-11. [Authentication + tokens](#authentication)
-12. [Prompt injection](#security-stack) — including [TLS trust: the bundled Chromium's root store](#tls-trust-the-bundled-chromiums-root-store)
-13. [Screenshots, PDFs, visual inspection](#screenshots-pdfs-visual)
-14. [Local HTML — `goto file://` vs `load-html`](#local-html)
-15. [Batch endpoint](#batch-endpoint)
-16. [Console, network, dialog capture](#capture)
-17. [JS execution — `js` + `eval`](#js-execution)
-18. [Tabs, frames, state, watch, inbox](#tabs-frames-state)
-19. [CDP escape hatch + CSS inspector](#cdp)
-20. [Performance + scale](#performance)
-21. [Multi-workspace isolation](#multi-workspace)
-22. [Environment variables](#environment-variables)
-23. [Source map](#source-map)
-24. [Development + testing](#development)
-25. [Cross-references](#cross-references)
-26. [Acknowledgments](#acknowledgments)
+7. [Real-browser mode (`$B connect`)](#real-browser-mode) — including [`--headed` + `--proxy` + `--navigate` (v1.28.0.0)](#headed-mode--proxy--browser-native-downloads-v12800), [Aside and third-party drives (v1.72.0.0+)](#aside-and-third-party-drives-v17200) and [Public-only mode](#public-only-mode)
+8. [Side Panel + sidebar agent](#side-panel--sidebar-agent)
+9. [Pair-agent — remote agents over an ngrok tunnel](#pair-agent)
+10. [Authentication + tokens](#authentication)
+11. [Prompt injection](#security-stack) — including [TLS trust: the bundled Chromium's root store](#tls-trust-the-bundled-chromiums-root-store)
+12. [Screenshots, PDFs, visual inspection](#screenshots-pdfs-visual)
+13. [Local HTML — `goto file://` vs `load-html`](#local-html)
+14. [Batch endpoint](#batch-endpoint)
+15. [Console, network, dialog capture](#capture)
+16. [JS execution — `js` + `eval`](#js-execution)
+17. [Tabs, frames, state, watch, inbox](#tabs-frames-state)
+18. [CDP escape hatch + CSS inspector](#cdp)
+19. [Performance + scale](#performance)
+20. [Multi-workspace isolation](#multi-workspace)
+21. [Environment variables](#environment-variables)
+22. [Source map](#source-map)
+23. [Development + testing](#development)
+24. [Cross-references](#cross-references)
+25. [Acknowledgments](#acknowledgments)
 
 ---
 
@@ -728,12 +727,6 @@ pass `--force-restart` to replace it explicitly (see "Daemon lifecycle" above).
 | `skill test <name>` | Run the skill's `script.test.ts` against bundled fixtures |
 | `skill rm <name> [--global]` | Tombstone a user-tier skill |
 
-### Domain-skills
-
-| Command | Description |
-|---------|-------------|
-| `domain-skill save\|list\|show\|edit\|promote-to-global\|rollback\|rm <host?>` | Per-site agent notes (host derived from active tab). A new note is quarantined, and nothing promotes it to active today; active → global by explicit promote |
-
 Aliases: `setcontent`, `set-content`, `setContent` → `load-html` (canonicalized
 before scope checks, so a read-scoped token can't use the alias to run a
 write command).
@@ -859,28 +852,6 @@ rename. Tests fail or user rejects = staging vanishes.
 
 See [`docs/designs/BROWSER_SKILLS_V1.md`](docs/designs/BROWSER_SKILLS_V1.md)
 for the full design rationale.
-
----
-
-## Domain-skills
-
-Different mental model from browser-skills: agent-authored *notes* about a
-site (not deterministic scripts). One per hostname. Lifecycle:
-
-1. `domain-skill save <host>` — agent writes a note about the site (e.g.,
-   "GitHub: PR creation needs `--draft` flag for non-staff", "X.com: timeline
-   uses cursor pagination, not page numbers"). Default state: **quarantined**.
-2. `domain-skill show` prints only **active** and global notes. Nothing promotes a new note to
-   active today, so it stays quarantined.
-3. `domain-skill promote-to-global <host>` lifts it to the global tier
-   (machine-wide, all projects). It accepts active notes only.
-4. `domain-skill rollback <host>` demotes; `domain-skill rm <host>` tombstones.
-
-Storage:
-- Per-project: `<project>/.gstack/domain-skills/<host>.md`
-- Global: `~/.gstack/domain-skills/<host>.md`
-
-Source: `browse/src/domain-skills.ts`, `domain-skill-commands.ts`.
 
 ---
 
@@ -1868,8 +1839,6 @@ browse/
 │   ├── browser-skill-commands.ts # $B skill list/show/run/test/rm + spawnSkill
 │   ├── browser-skill-write.ts   # D3 atomic stage/commit/discard helper for /skillify
 │   ├── skill-token.ts           # mintSkillToken / revokeSkillToken (per-spawn, scoped)
-│   ├── domain-skills.ts         # Per-site agent notes (state machine: quarantined→active→global)
-│   ├── domain-skill-commands.ts # $B domain-skill save/list/show/edit/promote/rollback/rm
 │   ├── cdp-allowlist.ts         # Deny-default CDP method allowlist
 │   ├── cdp-bridge.ts            # CDP session lifecycle bridge
 │   ├── cdp-commands.ts          # $B cdp dispatcher
@@ -1888,7 +1857,6 @@ browse/
 │   ├── path-security.ts         # validateOutputPath / validateReadPath / validateTempPath
 │   ├── url-validation.ts        # URL safety checks for goto (plus the non-public address ranges public-only mode refuses)
 │   ├── content-security.ts      # L1-L3: datamarking, hidden strip, ARIA, URL blocklist, envelopes
-│   ├── security.ts              # Canary and verdict helpers; nothing in the product calls them
 │   ├── terminal-agent.ts        # Side Panel Claude PTY manager (auth + lifecycle)
 │   ├── cookie-import-browser.ts # Decrypt + import cookies from real Chromium browsers
 │   ├── cookie-database.ts       # Read-only Bun/Node SQLite with integer-safe cookie timestamps
@@ -1901,7 +1869,6 @@ browse/
 │   ├── cookie-picker-ui.ts      # Self-contained HTML/CSS/JS for cookie picker
 │   ├── network-capture.ts       # Network request capture for $B network
 │   ├── media-extract.ts         # Media element extraction for $B media
-│   ├── project-slug.ts          # Project slug derivation for state paths
 │   ├── error-handling.ts        # safeUnlink / safeKill / isProcessAlive
 │   ├── platform.ts              # OS detection (macOS, Linux, Windows)
 │   ├── telemetry.ts             # Anonymous opt-in usage telemetry

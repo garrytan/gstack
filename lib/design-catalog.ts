@@ -9,7 +9,6 @@
 //     ├─ scripts/resolvers/constants.ts          AI_SLOP_BLACKLIST: the 11 legacy lines, verbatim, in order
 //     ├─ scripts/resolvers/design.ts             DESIGN_HARD_RULES, OVERUSED_FONTS and
 //     │                                          DESIGN_SLOP_BULLETS
-//     ├─ bin/gstack-design-detect.ts             normalizes engine findings by impeccableId
 //     ├─ lib/design-lint/rules/ids.ts            copy-tier ids but empty-mount-node print the catalog's `fix` (test-enforced)
 //     └─ design/src/brief.ts                     MOCKUP_NEVER_NAMES in the image-generation prompt
 //
@@ -854,17 +853,9 @@ export const FONTS_VERIFIED_FREE = {
 // ── Lookups ──
 
 const BY_ID = new Map(DESIGN_SLOP_CATALOG.map(e => [e.id, e]));
-const BY_IMPECCABLE_ID = new Map(
-  DESIGN_SLOP_CATALOG.filter(e => e.impeccableId).map(e => [e.impeccableId as string, e]),
-);
 
 export function catalogEntry(id: string): DesignSlopEntry | undefined {
   return BY_ID.get(id);
-}
-
-/** The catalog entry for a detector rule id, or undefined when the id is unmapped. */
-export function entryForImpeccableId(impeccableId: string): DesignSlopEntry | undefined {
-  return BY_IMPECCABLE_ID.get(impeccableId);
 }
 
 // ── Rendering ──

@@ -162,6 +162,9 @@ does not offer it. Merge by hand:
 2. For each project named, open `projects/<slug>/decisions.jsonl`: keep the lines
    of both computers, delete any `<<<<<<<`, `=======` and `>>>>>>>` lines, and
    delete the line of a decision that one computer had redacted and compacted away.
+   Look for it in `decisions.archive.jsonl` too. This is only needed after a
+   compact by an older gstack: a newer one leaves [a marker](gbrain-sync.md#redacted-decisions),
+   and sync removes the text itself.
 3. Rebuild that project's list:
    `~/.claude/skills/gstack/bin/gstack-decision-log --rebuild-snapshot <slug>`
 4. `git add -f projects/<slug>/decisions.jsonl projects/<slug>/decisions.active.json`,

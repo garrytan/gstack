@@ -5,7 +5,7 @@ import { binaryAssignment } from './runtime-root';
 import { AI_SLOP_BLACKLIST, OPENAI_HARD_REJECTIONS, OPENAI_LITMUS_CHECKS, CC_BACKGROUND_DEFAULT_SINCE, FOREGROUND_IF_AVAILABLE, BACKGROUND_RECOVERY } from './constants';
 import { CODEX_SUBAGENT_CALL } from '../../hosts/codex';
 import { OVERUSED_FONTS_DISPLAY, BANNED_FONTS, FONTS_BODY_UI_OK, FONTS_MONO_OK, FONTS_VERIFIED_FREE, catalogEntries, renderCatalog, detectorSlopEntries, judgmentTellEntries } from '../../lib/design-catalog';
-import { SENTINEL } from '../../lib/design-detect-contract';
+import { SENTINEL } from '../../lib/design-md-contract';
 
 export function generateDesignSketch(ctx: TemplateContext): string {
   return `## Visual Sketch (UI ideas only)

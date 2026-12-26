@@ -57,9 +57,9 @@ describe('sender-auth policy (unit)', () => {
     expect(senderAuth.isExtensionPageSender(PAGE_SENDER, OWN_ID)).toBe(true);
   });
 
-  test('own popup page is allowed (any own-extension page path)', () => {
-    const popup = { id: OWN_ID, url: `chrome-extension://${OWN_ID}/popup.html` };
-    expect(senderAuth.denialFor('getPort', popup, OWN_ID)).toBeNull();
+  test('another own page is allowed (any own-extension page path)', () => {
+    const page = { id: OWN_ID, url: `chrome-extension://${OWN_ID}/welcome.html` };
+    expect(senderAuth.denialFor('getPort', page, OWN_ID)).toBeNull();
   });
 
   test('own content script (sender.tab + page URL) is denied for every privileged type', () => {
