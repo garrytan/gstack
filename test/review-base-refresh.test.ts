@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -6,6 +6,9 @@ import { spawnSync } from 'node:child_process';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const roots: string[] = [];
+/** A state root of its own: a real fetch writes an egress receipt there. */
+const GSTACK_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'review-base-state-'));
+afterAll(() => fs.rmSync(GSTACK_HOME, { recursive: true, force: true }));
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
 function git(cwd: string, ...args: string[]) {
@@ -43,7 +46,7 @@ function clone() {
 }
 
 const run = (cwd: string, script: string, extraEnv?: Record<string, string>) =>
-  spawnSync('bash', ['-c', script], { cwd, env: { ...process.env, GSTACK_OFFLINE: '0', ...extraEnv }, encoding: 'utf8', timeout: 20_000 });
+  spawnSync('bash', ['-c', script], { cwd, env: { ...process.env, GSTACK_HOME, GSTACK_OFFLINE: '0', ...extraEnv }, encoding: 'utf8', timeout: 20_000 });
 
 describe('/review Step 1 base refresh', () => {
   test('a failed fetch reports stale base coverage and still finds the diff', () => {
@@ -115,7 +118,7 @@ describe('/review Step 1 base refresh', () => {
         { mode: 0o755 },
       );
 
-      const env = { ...process.env, PATH: `${shimDir}:${origPath}`, GSTACK_OFFLINE: '0' };
+      const env = { ...process.env, PATH: `${shimDir}:${origPath}`, GSTACK_HOME, GSTACK_OFFLINE: '0' };
       const result = spawnSync('bash', ['-c', stepOneBlock('main')], { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
       expect(result.status).toBe(0);
       expect(result.stderr).toBe('');
@@ -150,7 +153,7 @@ describe('/review Step 1 base refresh', () => {
         { mode: 0o755 },
       );
 
-      const env = { ...process.env, PATH: `${shimDir}:${origPath}`, GSTACK_OFFLINE: '1' };
+      const env = { ...process.env, PATH: `${shimDir}:${origPath}`, GSTACK_HOME, GSTACK_OFFLINE: '1' };
       const result = spawnSync('bash', ['-c', stepOneBlock('main')], { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
       expect(result.status).toBe(0);
       expect(result.stderr).toBe('');
