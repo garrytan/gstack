@@ -33,7 +33,8 @@ in your gstack checkout prints the doctor's absolute path). It prints one row
 each for the install, state root, Bun, hooks, Codex, the cached Codex model
 check, artifacts sync, the browse bundle, the other compiled binaries,
 Claude Code, the largest session journal and recent
-/autoplan guard codes. Each row is `ok`, `warn`,
+/autoplan guard codes. On a Mac it also says when the screen is locked or
+asleep, because an agent can't click there then. Each row is `ok`, `warn`,
 `not configured` or `fail` with its fix; only `fail` exits non-zero. It makes
 no paid call: the Codex rows report the cached model check and its age, and
 `--live` runs that check once. Paste its output into bug reports.

@@ -20,7 +20,7 @@
 #
 # Rows: install root, rescue refs, state root, bun, hooks, windows bash (on
 # Windows only), codex, codex hooks (when hooks.json holds gstack's), codex probe, artifacts sync, browse bundle, binaries,
-# claude code, session journal, CLAUDE.md, spotlight (on macOS only). Each row is
+# claude code, session journal, CLAUDE.md, spotlight and screen (on macOS only). Each row is
 # `ok`, `warn`, `not configured` or `fail`; a row that is not ok carries a fix
 # line, and every gstack helper in a fix line is an absolute path under this
 # install root. Exit 1 when any row is `fail`, 2 on a usage error, else 0.
@@ -740,6 +740,29 @@ check_spotlight() {
   fi
 }
 
+# check_screen — macOS-only: an agent can't click while the Mac is locked or its
+# displays are asleep. ioreg's registry root holds IOConsoleLocked, which is also
+# Yes while nobody is logged in; system_profiler prints "Display Asleep: Yes"
+# under each sleeping display.
+check_screen() {
+  local displays asleep
+  case "$(ioreg -n Root -d1 2>/dev/null)" in
+    *'"IOConsoleLocked" = Yes'*)
+      row warn screen "locked, or nobody is logged in: an agent can't click on this Mac now" "unlock the Mac's screen"
+      return ;;
+    *'"IOConsoleLocked" = No'*) ;;
+    *) row ok screen "lock state unknown (ioreg did not report it)"; return ;;
+  esac
+  displays=$(perl -e 'alarm 5; exec @ARGV' system_profiler SPDisplaysDataType 2>/dev/null)
+  case "$displays" in *Resolution:*) ;; *) row ok screen "unlocked; no display reported"; return ;; esac
+  asleep=$(printf '%s\n' "$displays" | grep -c 'Display Asleep: Yes')
+  if [ "$asleep" -ge "$(printf '%s\n' "$displays" | grep -c '^ *Resolution:')" ]; then
+    row warn screen "asleep: an agent can't click on this Mac now" "caffeinate -u -t 2"
+  else
+    row ok screen "unlocked and awake"
+  fi
+}
+
 if ! . "$BIN/gstack-state-root.sh" 2>/dev/null; then
   row fail "state root" "$BIN/gstack-state-root.sh is missing" "reinstall gstack from a fresh checkout of https://github.com/garrytan/gstack, then run its ./setup"
   exit 1
@@ -787,5 +810,6 @@ check_claude
 check_journal
 check_claude_md
 [ "$DARWIN" -eq 1 ] && check_spotlight
+[ "$DARWIN" -eq 1 ] && check_screen
 echo "$N_OK ok, $N_WARN warn, $N_NC not configured, $N_FAIL fail"
 [ "$N_FAIL" -eq 0 ]
