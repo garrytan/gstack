@@ -1066,26 +1066,44 @@ describe("install / chaining", () => {
     }
   });
 
-  test("a hook its owner edits while a push replaces an earlier one is kept, whenever the edit lands", async () => {
-    const mod = (await import(REDACT)) as {
-      installPrepushHookAt: (dir: string, prepushBin: string, io?: Record<string, unknown>, onlyOver?: readonly string[]) => { exitCode: number };
+  test("an edit its owner saves at the moment a push replaces an earlier hook is kept, and so is the replaced hook", async () => {
+    const { replaceEarlierPrepushHook } = (await import(REDACT)) as {
+      replaceEarlierPrepushHook: (dir: string, prepushBin: string, exchange: (a: string, b: string) => boolean, say: (s: string) => void) => void;
     };
+    const { exchangeFiles } = await import("../lib/exchange-files");
     const hookDir = path.join(repo, ".git", "hooks");
     fs.mkdirSync(hookDir, { recursive: true });
     const hook = path.join(hookDir, "pre-push");
-    const earlier = "#!/usr/bin/env bash\n# gstack-redact pre-push (managed)\nearlier\n";
+    const earlier = ["#!/usr/bin/env bash", "# gstack-redact pre-push (managed)", "set -euo pipefail", '_input="$(cat)"', '_local="$(git rev-parse --git-path hooks/pre-push.local)"',
+      'if [ -x "$_local" ]; then', `  printf '%s' "$_input" | "$_local" "$@" || exit $?`, "fi", `printf '%s' "$_input" | bun ${JSON.stringify(PREPUSH)} "$@"`, ""].join("\n");
     const edited = `${earlier}echo mine\n`;
     let said = "";
-    const io = { writeStdout: (s: string) => { said += s; }, writeStderr: () => {} };
+    const replace = (exchange: typeof exchangeFiles) => { said = ""; replaceEarlierPrepushHook(hookDir, PREPUSH, exchange, (s) => { said += s; }); };
+    const names = () => fs.readdirSync(hookDir).filter((n) => n.includes("pre-push") && !n.endsWith(".sample")).sort();
+    const saveThen = (save: () => void) => { let saved = false; return (a: string, b: string) => { if (!saved) save(); saved = true; return exchangeFiles(a, b); }; };
 
-    fs.writeFileSync(hook, edited, { mode: 0o755 });
-    expect(mod.installPrepushHookAt(hookDir, PREPUSH, io, [earlier]).exitCode).toBe(0);
-    expect(fs.readFileSync(hook, "utf8")).toBe(edited);
-    expect(said).toBe("");
+    for (const save of [() => fs.writeFileSync(hook, edited), () => { fs.writeFileSync(`${hook}.swp`, edited); fs.renameSync(`${hook}.swp`, hook); }]) {
+      fs.writeFileSync(hook, earlier, { mode: 0o755 });
+      replace(saveThen(save));
+      expect(fs.readFileSync(hook, "utf8")).toBe(edited);
+      expect(names()).toEqual(["pre-push"]);
+      expect(said).toBe("");
+    }
 
     fs.writeFileSync(hook, earlier, { mode: 0o755 });
-    expect(mod.installPrepushHookAt(hookDir, PREPUSH, io, [earlier]).exitCode).toBe(0);
-    expect(fs.readFileSync(hook, "utf8")).not.toContain("\nearlier\n");
+    replace(saveThen(() => fs.unlinkSync(hook)));
+    expect(names()).toEqual([]);
+
+    fs.writeFileSync(hook, earlier, { mode: 0o755 });
+    replace(() => false);
+    expect(fs.readFileSync(hook, "utf8")).toBe(earlier);
+    expect(said).toContain("gstack-redact install-prepush-hook");
+
+    if (process.platform === "win32") return;
+    replace(exchangeFiles);
+    expect(fs.readFileSync(hook, "utf8")).toContain("_refs()");
+    expect(fs.readFileSync(`${hook}.earlier`, "utf8")).toBe(earlier);
+    expect(names()).toEqual(["pre-push", "pre-push.earlier"]);
   });
 
   // Regression: install returned early on ANY hook carrying the managed marker,

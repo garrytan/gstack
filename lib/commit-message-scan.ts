@@ -15,7 +15,7 @@ export const isCredential = (f: Finding): boolean => f.tier === 'HIGH' || f.cate
 /** `Co-authored-by: Name <address>` and its kin publish an address on purpose. */
 const PERSON_TRAILER = /^[A-Za-z][A-Za-z-]*-by: /;
 /** Trailers tools write whose name ends in "session" or whose path does, so env.kv reads the rest as that name's secret. */
-const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
+const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Copilot-Session: [0-9a-f-]{36}|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
 /**
  * What can follow a value on its line and still be a secret: a long run assigned or quoted with a digit in it, or any digit joined on
  * with `+`. The counts keep a very long line from stalling the push.
@@ -26,8 +26,10 @@ const LATER_VALUE = /(?:[=|?"'`]|:(?!\/\/))>?\s*(?=\S{8})[^\s\d]{0,400}\d|["'`\w
 const ASSIGNED = /=["'`]?$/;
 const SPACED = /\s=["'`]?$/;
 const isAssigned = (before: string): boolean => ASSIGNED.test(before) && !SPACED.test(before);
-/** A name right before a `=`, wherever it stands on its line. */
-const NAMED = /(?<![\w.-])([\w.-]+)["'`]?=/g;
+/** A name right before a `=`, wherever it stands on its line, and whether it starts a word of its own or could be part of a value. */
+const NAMED = /(?<![\w.-])(?<=(^|[\s&;,?|])?["'`]?)([\w.-]+)["'`]?=/g;
+/** Enough of a value to judge it by. */
+const VALUE_MAX = 400;
 /** A name for a password or secret with its value after a colon or a spaced `=`. */
 const PASSWORD_NAME = /(?:password|passwd|secret)["'`]?\s*[:=]\s*["'`]?$/i;
 
@@ -35,23 +37,46 @@ const PASSWORD_NAME = /(?:password|passwd|secret)["'`]?\s*[:=]\s*["'`]?$/i;
  * Whether a finding stops the push. A named value without a digit stops it when it is assigned (`DB_PASSWORD=<letters>`), or when
  * it is all that follows a password's or secret's name on a line that isn't a `password: <word>` subject. Otherwise it only warns:
  * `auth: centralize logic` and a letters-only password look the same. The engine reports one finding for
- * `auth: rotated secret=<value>`, so every other assignment on the line is read as a line of its own.
+ * `auth: rotated secret=<value>`, so a value further along with a digit in it stops the push too.
  */
-function refuses(f: Finding, line: string): boolean {
+function refuses(f: Finding, raw: string): boolean {
   if (f.id !== 'env.kv') return isCredential(f);
-  const before = line.slice(0, f.col - 1);
-  const from = line.slice(f.col - 1);
+  // In the text the engine matched: a zero-width space or a `&quot;` from a pasted page changes nothing.
+  const { normalized: line, map } = normalizeWithMap(raw);
+  const at = map.findIndex(offset => offset >= f.col - 1);
+  const before = line.slice(0, at);
+  const from = line.slice(at);
   const quote = /["'`]$/.exec(before)?.[0];
   const end = quote ? from.indexOf(quote) + 1 : 0;
   const value = from.slice(0, end) + /^\S*/.exec(from.slice(end))![0];
   if (!value || /\d/.test(value) || LATER_VALUE.test(from)) return true;
   if (isAssigned(before)) return true;
-  const names = [...line.matchAll(NAMED)];
-  const alone = names.map((n, i) => `${n[1]}=${line.slice(n.index + n[0].length, names[i + 1]?.index)}`);
-  const others = scan(alone.join('\n'));
-  if (others.oversize || others.findings.some(g => g.id === 'env.kv' && isAssigned(alone[g.line - 1]!.slice(0, g.col - 1)))) return true;
   const title = f.line === 1 && !/=\s*["'`]?$/.test(before);
   return !title && PASSWORD_NAME.test(before) && !from.slice(value.length).trim();
+}
+
+/**
+ * The lines on which a secret's name is assigned a value anywhere, as in `Rotate DB_PASSWORD=<value>`: the engine looks for a name
+ * where a line starts, so each one is scanned as a line of its own, up to the next name and past it. Null when that is too much to scan.
+ */
+function assignedLines(message: string): Set<number> | null {
+  const alone: Array<{ line: number; text: string }> = [];
+  normalizeWithMap(message).normalized.split('\n').forEach((text, i) => {
+    const names = [...text.matchAll(NAMED)];
+    let end: number | undefined;
+    for (const n of names.reverse()) {
+      const from = n.index + n[0].length;
+      const value = text.slice(from, from + VALUE_MAX);
+      for (const v of end === undefined || end >= from + value.length ? [value] : [value, value.slice(0, end - from)]) alone.push({ line: i + 1, text: `${n[2]}=${v}` });
+      if (n[1] !== undefined) end = n.index;
+    }
+  });
+  const result = scan(alone.map(a => a.text).join('\n'), { maxBytes: 16 * 1024 * 1024 });
+  if (result.oversize) return null;
+  return new Set(result.findings.flatMap(f => {
+    const { line, text } = alone[f.line - 1] ?? { line: 0, text: '' };
+    return f.id === 'env.kv' && isAssigned(normalizeWithMap(text.slice(0, f.col - 1)).normalized) ? [line] : [];
+  }));
 }
 
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */
@@ -126,17 +151,16 @@ export function scanPushedMessages(cwd: string, push: { localSha: string; urls: 
   let oldestIsRoot = false;
   for (const { commit, root, message } of read) {
     const result = scan(message);
-    // A named value is judged by the text the engine matched: a zero-width space or a `&quot;` from a pasted page changes nothing.
-    const plain = normalizeWithMap(message).normalized;
-    const named = plain === message ? result : scan(plain);
-    if (result.oversize || named.oversize) return { error: `the message of commit ${commit.slice(0, 12)} is too large to scan` };
-    const text = plain.split('\n');
-    for (const f of [...result.findings.filter(f => f.id !== 'env.kv'), ...named.findings.filter(f => f.id === 'env.kv')]) {
+    const assigned = result.oversize ? null : assignedLines(message);
+    if (!assigned) return { error: `the message of commit ${commit.slice(0, 12)} is too large to scan` };
+    const text = message.split('\n');
+    for (const f of result.findings) {
       const line = text[f.line - 1] ?? '';
-      if (f.tier === 'LOW' || (f.id === 'pii.email' && PERSON_TRAILER.test(line)) || (f.id === 'env.kv' && TOOL_TRAILER.test(line))) continue;
+      if (f.tier === 'LOW' || (f.id === 'pii.email' && PERSON_TRAILER.test(line)) || (f.id === 'env.kv' && (assigned.has(f.line) || TOOL_TRAILER.test(line)))) continue;
       (refuses(f, line) ? found.secrets : found.other).push({ id: f.id, commit, line: f.line });
-      if (found.secrets.at(-1)?.commit === commit) oldestIsRoot = root;
     }
+    for (const line of assigned) if (!TOOL_TRAILER.test(text[line - 1] ?? '')) found.secrets.push({ id: 'env.kv', commit, line });
+    if (found.secrets.at(-1)?.commit === commit) oldestIsRoot = root;
   }
   if (found.secrets.length) found.fix = howToFix(cwd, push.localSha, found.secrets, oldestIsRoot);
   return found;

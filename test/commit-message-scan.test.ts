@@ -91,7 +91,7 @@ describe('which commits are read', () => {
 
 describe('what refuses', () => {
   // Value: protects=a value with a digit and every provider key refuse, while subjects such as "auth: centralize logic" only warn; fails_when=ordinary subjects stop a push, or a letters-only word hides a real secret later on its line;
-  //   why_new=env.kv reads "auth: <word>" as a secret named auth and stops there; seam=the real scanner; no_claim=a letters-only value with other words on its line, or after a colon in a subject, which warns
+  //   why_new=env.kv reads "auth: <word>" as a secret named auth and stops there; seam=the real scanner; no_claim=a letters-only value after a colon with other words on its line, or in a subject, which warns
   test('ordinary words after a name warn; an assigned or lone letters-only value and one with a digit refuse, even later on the same line', () => {
     const f = fixture();
     const letters = 'qzwkvhtr' + 'mplxgbnd';
@@ -118,6 +118,21 @@ describe('what refuses', () => {
   });
 
   // Value: protects=the reword advice works on the commit it names; fails_when=a root commit is told to rebase onto a parent it lacks; why_new=<root>^ is not a revision; seam=git rebase; no_claim=merge-heavy histories
+  test('a value assigned with = refuses wherever it stands, also with = in it or written with entities; a tool\'s own trailer passes', () => {
+    const f = fixture();
+    const letters = 'qzwkvhtr' + 'mplxgbnd', value = 'hV7q' + 'Zp2Lw9Xt';
+    f.commit(`Rotate the key\n\nCopilot-Session: ${'0f8e2c1a-9b7d-4e63-' + '8a52-c4d1e0f9b3a7'}`);
+    expect(named(f.check())).toEqual([]);
+    f.git(['push', '-q', 'origin', 'main']);
+    for (const text of [`Rotate DB_PASSWORD=${letters}`, `Run it with --password=${value} (once)`, `auth: centralize API_KEY=${letters}==`, `auth: centralize DB_PASSWORD="${letters.slice(0, 8)}=${letters.slice(8)}"`,
+      `DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `Use DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `DB_PASSWORD=&l\u200bt;${value}&g\u200bt;`, `auth: centralize API_KEY=${letters}==&mode=example`, `See https://example.com/?page=2&api_key=${letters}`,
+      `Rotate DB_PASSWORD=${letters.slice(0, 5)}&${letters.slice(5)}=`]) {
+      const bad = f.commit(text);
+      expect(named(f.check()), text).toEqual([`${bad} 1 env.kv`]);
+      f.git(['reset', '-q', '--hard', 'HEAD^']);
+    }
+  });
+
   test('the advice fits the newest, an older and the root commit', () => {
     const f = fixture();
     const root = f.commit(`Use ${AWS}`);

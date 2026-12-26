@@ -44,6 +44,7 @@ import {
   mayHoldCredential,
 } from "../lib/redact-engine";
 import { mkdirpSync } from "../lib/fs-utils";
+import { exchangeFiles } from "../lib/exchange-files";
 
 const MAX_STDIN_MIB = 16;
 const MAX_STDIN_BYTES = MAX_STDIN_MIB * 1024 * 1024; // hard ceiling before the engine cap
@@ -180,11 +181,34 @@ printf '%s' "$_input" | bun "${prepushBin}" "$@"
 export function refreshEarlierPrepushHook(): void {
   try {
     const r = spawnSync("git", ["rev-parse", "--git-path", "hooks"], { encoding: "utf8" });
-    if (r.status !== 0) return;
-    const prepushBin = path.join(import.meta.dir, "gstack-redact-prepush");
-    // A second push may replace it at the same moment; the one that comes second has nothing to say.
-    installPrepushHookAt(r.stdout.trim(), prepushBin, { writeStdout: DEFAULT_HOOK_IO.writeStderr, writeStderr: () => {} }, earlierPrepushWrappers(prepushBin));
+    if (r.status === 0) replaceEarlierPrepushHook(r.stdout.trim(), path.join(import.meta.dir, "gstack-redact-prepush"));
   } catch { /* the old hook stays, and the next push tries again */ }
+}
+
+/**
+ * Nothing is overwritten or deleted: the two files trade names, so an edit saved at that very moment comes out under the
+ * temporary name and goes straight back. The replaced hook stays as `pre-push.earlier`.
+ */
+export function replaceEarlierPrepushHook(dir: string, prepushBin: string, exchange = exchangeFiles, say = DEFAULT_HOOK_IO.writeStderr): void {
+  const hookPath = path.join(dir, "pre-push");
+  const isEarlier = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isFile() && earlierPrepushWrappers(prepushBin).includes(fs.readFileSync(p, "utf8"));
+  if (!isEarlier(hookPath)) return;
+  const wrapper = buildPrepushWrapper(prepushBin);
+  const staged = stageExecutableTemp(DEFAULT_HOOK_IO, dir, wrapper);
+  const dropStaged = () => { if (fs.readFileSync(staged, "utf8") === wrapper) fs.unlinkSync(staged); };
+  if (!exchange(staged, hookPath)) {
+    dropStaged();
+    if (isEarlier(hookPath)) say(`gstack-redact: ${hookPath} is from an earlier gstack. Replace it with: gstack-redact install-prepush-hook\n`);
+    return;
+  }
+  if (!isEarlier(staged)) {
+    exchange(staged, hookPath);
+    dropStaged();
+    return;
+  }
+  const kept = `${hookPath}.earlier`;
+  try { fs.linkSync(staged, kept); fs.unlinkSync(staged); } catch { /* it stays under its temporary name */ }
+  say(`gstack-redact: refreshed stale managed pre-push hook at ${hookPath}\n`);
 }
 
 function stageExecutableTemp(io: HookIo, dir: string, content: string): string {
@@ -493,8 +517,6 @@ export function installPrepushHookAt(
   dir: string,
   prepushBin: string,
   ioOverrides: Partial<HookIo> = {},
-  /** When given, only a regular file holding exactly one of these texts is replaced; anything else is left as it is. */
-  onlyOver?: readonly string[],
 ): { exitCode: number } {
   const io: HookIo = { ...DEFAULT_HOOK_IO, ...ioOverrides };
   const hookPath = path.join(dir, "pre-push");
@@ -506,7 +528,6 @@ export function installPrepushHookAt(
     io.writeStderr(inspected.message);
     return { exitCode: 1 };
   }
-  if (onlyOver && !(inspected.kind === "file" && onlyOver.includes(inspected.existing))) return { exitCode: 0 };
   if (inspected.kind !== "absent" && inspected.isManaged && inspected.existing === wrapper) {
     io.writeStdout("gstack-redact: pre-push hook already installed.\n");
     return { exitCode: 0 };
