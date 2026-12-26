@@ -177,7 +177,7 @@ This launches GStack Browser (rebranded Chromium) in headed mode with:
 - The gstack sidebar extension auto-loaded via `launchPersistentContext`
 - Anti-bot stealth patches (sites like Google and NYTimes work without captchas)
 - Custom user agent and GStack Browser branding in Dock/menu bar
-- A sidebar agent process for chat commands
+- A terminal in the side panel that runs Claude Code
 
 The `connect` command auto-discovers the extension from the gstack install
 directory. It always uses port **34567** so the extension can auto-connect.
@@ -225,7 +225,7 @@ Use AskUserQuestion:
 >    already show the gstack icon if the extension loaded successfully
 > 2. Click the **puzzle piece** → find **gstack browse** → click the **pin icon**
 > 3. Click the pinned **gstack icon** in the toolbar
-> 4. The Side Panel should open on the right showing a live activity feed
+> 4. The Side Panel should open on the right with Claude Code in a terminal
 >
 > **Port:** 34567 (auto-detected — the extension connects automatically in the
 > Playwright-controlled Chrome).
@@ -275,22 +275,20 @@ Wait 2 seconds, then:
 $B snapshot -i
 ```
 
-Tell the user: "Check the Side Panel — you should see the `goto` and `snapshot`
-commands appear in the activity feed. Every command Claude runs shows up here
-in real time."
+Tell the user: "In the Side Panel, click `debug` at the bottom, then **Activity**.
+You should see the `goto` and `snapshot` commands. Every browse command shows
+up here in real time. Click `debug` again to go back to the terminal."
 
-## Step 5: Sidebar chat
+## Step 5: The side panel's terminal
 
-After the activity feed demo, tell the user about the sidebar chat:
+After the activity feed demo, tell the user about the terminal:
 
-> The Side Panel also has a **chat tab**. Try typing a message like "take a
-> snapshot and describe this page." A sidebar agent (a child Claude instance)
-> executes your request in the browser — you'll see the commands appear in
-> the activity feed as they happen.
+> The Side Panel runs Claude Code in a **terminal**. Try typing "take a
+> snapshot and describe this page."
 >
-> The sidebar agent can navigate pages, click buttons, fill forms, and read
-> content. Each task gets up to 5 minutes. It runs in an isolated session, so
-> it won't interfere with this Claude Code window.
+> It's a separate Claude Code session: it doesn't know what we said here, but
+> it drives the same browser, so let one session finish before you use the
+> other. **Restart** in the toolbar above it starts a new session.
 
 ## Step 6: What's next
 
@@ -300,14 +298,14 @@ Tell the user:
 >
 > **Watch Claude work in real time:**
 > - Run any gstack skill (`/browse`, `/canary`, `/benchmark`) and watch
->   every action happen in the visible Chrome window + Side Panel feed
+>   every action happen in the visible Chrome window
 > - No cookie import needed — the Playwright browser shares its own session
 >
 > **Control the browser directly:**
-> - **Sidebar chat** — type natural language in the Side Panel and the sidebar
->   agent executes it (e.g., "fill in the login form and submit")
+> - **Side Panel terminal** — tell the Claude Code session there what to do
+>   (e.g., "fill in the login form and submit")
 > - **Browse commands** — `$B goto <url>`, `$B click <sel>`, `$B fill <sel> <val>`,
->   `$B snapshot -i` — all visible in Chrome + Side Panel
+>   `$B snapshot -i` — all visible in Chrome
 >
 > **Window management:**
 > - `$B focus` — bring Chrome to the foreground anytime
