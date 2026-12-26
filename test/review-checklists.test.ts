@@ -15,8 +15,7 @@ import * as path from 'node:path';
 import { SECTION_SCOPES, sectionLoadFor, sectionScopeOff, type Scope } from '../lib/autoplan-prompts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SKILLS = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'] as const;
-const PHASE: Record<string, 'ceo' | 'eng' | 'design' | 'dx'> = { 'plan-ceo-review': 'ceo', 'plan-eng-review': 'eng', 'plan-design-review': 'design', 'plan-devex-review': 'dx' };
+const SKILLS = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review'] as const;
 
 const read = (...p: string[]) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
 const headings = (text: string) => text.split('\n').flatMap(l => { const m = /^#{2,3}\s+(.+?)\s*$/.exec(l); return m ? [m[1]!] : []; });
@@ -89,25 +88,22 @@ describe('review checklists (plan B4)', () => {
   });
 
   test('the runner loads the checklist in light mode, keeps always sections, and falls back to the deep section when scope is uncertain', () => {
-    const detectedNoUi: Scope = { ui: false, dx: true, ui_matches: 0, dx_matches: 4, developer_tool: false, agent_primary: false, sources: { ui: 'detected', dx: 'detected' } };
+    const detectedNoUi: Scope = { ui: false, ui_matches: 0, sources: { ui: 'detected' } };
     const light = sectionLoadFor('ceo', detectedNoUi, 'light');
     expect(light.checklist).toContain('## Checklist (runner profile)');
     expect(light.loaded).toEqual(['review-sections']);
     expect(light.skipped).toEqual([]);
-    expect(light.line).toBe('Skipped sections: none (scope: ui=no,dx=yes,source=ui:detected,dx:detected)');
+    expect(light.line).toBe('Skipped sections: none (scope: ui=no,source=ui:detected)');
     const full = sectionLoadFor('ceo', detectedNoUi, 'full');
     expect(full.checklist).toBeNull();
     expect(full.loaded).toEqual(['review-sections']);
     // a scoped section is skipped only when its scope is off by flags or detected with zero matches; weak detection keeps it
     expect(sectionScopeOff('ui', detectedNoUi)).toBe(true);
     expect(sectionScopeOff('ui', { ...detectedNoUi, ui_matches: 1 })).toBe(false);
-    expect(sectionScopeOff('ui', { ...detectedNoUi, sources: { ui: 'flag', dx: 'detected' } })).toBe(true);
-    expect(sectionScopeOff('ui', { ...detectedNoUi, sources: { ui: 'flag', dx: 'detected' }, ui: true })).toBe(false);
-    expect(sectionScopeOff('ui', { ...detectedNoUi, ui_matches: 1, sources: { ui: 'marker', dx: 'detected' } })).toBe(true);
-    expect(sectionScopeOff('dx', { ...detectedNoUi, dx: false, dx_matches: 2, sources: { ui: 'detected', dx: 'flag' } })).toBe(true);
+    expect(sectionScopeOff('ui', { ...detectedNoUi, sources: { ui: 'flag' } })).toBe(true);
+    expect(sectionScopeOff('ui', { ...detectedNoUi, sources: { ui: 'flag' }, ui: true })).toBe(false);
+    expect(sectionScopeOff('ui', { ...detectedNoUi, ui_matches: 1, sources: { ui: 'marker' } })).toBe(true);
     expect(sectionScopeOff('ui', { ...detectedNoUi, sources: undefined as never, source: 'flags', ui_matches: 1 })).toBe(true);
-    expect(sectionScopeOff('dx', { ...detectedNoUi, dx: false, dx_matches: 0 })).toBe(true);
-    expect(sectionScopeOff('dx', { ...detectedNoUi, dx: false, dx_matches: 2 })).toBe(false);
-    for (const s of ['always', 'db', 'perf', 'security', 'incident'] as const) expect(sectionScopeOff(s, { ...detectedNoUi, ui: false, dx: false, dx_matches: 0 })).toBe(false);
+    for (const s of ['always', 'db', 'perf', 'security', 'incident'] as const) expect(sectionScopeOff(s, { ...detectedNoUi, ui: false })).toBe(false);
   });
 });

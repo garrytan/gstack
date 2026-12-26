@@ -6,7 +6,6 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hasNativePlanCompletion, hasNativePlanTerminal, isPlanReadyVisible, classifyPlanCountFrame, isNumberedOptionListVisible, isPermissionDialogVisible, isProseAUQVisible } from './helpers/claude-pty-runner';
 import type { PlanCountTranscript } from './helpers/plan-count-transcript';
-import capturedL from './fixtures/devex-review-l-calls.json';
 import designStatusCapture from './fixtures/design-count-native-issue-fields.json';
 import designEnvelope from './fixtures/design-completion-envelope-90f.json';
 import { nativePlanCallFingerprint, isNativeCompletionSummary } from './helpers/claude-pty-runner';
@@ -19,8 +18,6 @@ import fs_ceo_handoff_y from 'node:fs';
 import os_ceo_handoff_y from 'node:os';
 import path_ceo_handoff_y from 'node:path';
 import fixture_ceo_handoff_y from './fixtures/ceo-handoff-y-call.json';
-import captured_dx_manual_handoff_ao from './fixtures/dx-manual-handoff-ao.json';
-import fixture_plan_count_dx_handoff_o from './fixtures/devex-handoff-o-call.json';
 import actual_eng_next_handoff_ah from './fixtures/eng-next-handoff-ah.json';
 import { isCurrentPlanApprovalScreen } from './helpers/plan-count-pending-exit';
 import { createHash } from 'node:crypto';
@@ -601,39 +598,6 @@ const CAPTURED_ENG_STREAM = {
     }
   ]
 };
-const CAPTURED_DX_HANDOFF = {
-  "sessionId": "cc1b321f-f306-4086-a236-34dd30f457be",
-  "toolUseId": "toolu_01AGy3uosDrjJJUv1aKGkhRY",
-  "questions": [
-    {
-      "question": "DX review done. 5 findings resolved, 7 implementation tasks written. What's next?\n\nEvalKit SDK / DX POLISH review / main\nThe DX review found API design issues (argument order, auth error), a broken getting-started path, a TTHW gap, and a cliff-edge upgrade. All resolved with user decisions. The full output is at gstack-test-plan-devex.md. Eng review is the required gate before shipping.\n<gstack-qid:devex-next-steps>",
-      "header": "Next step",
-      "multiSelect": false,
-      "options": [
-        {
-          "label": "Run /plan-eng-review (Recommended)",
-          "description": "Required gate. The arg-order fix and --skip-ci flag both have architectural implications that eng review should validate."
-        },
-        {
-          "label": "Ready to implement",
-          "description": "Start building the 7 tasks. Run /devex-review after shipping to measure actual TTHW vs the <2-min target."
-        },
-        {
-          "label": "Skip, handle manually",
-          "description": "You'll manage next steps outside this session."
-        }
-      ]
-    }
-  ],
-  "answered": true,
-  "failed": false,
-  "answers": {
-    "DX review done. 5 findings resolved, 7 implementation tasks written. What's next?\n\nEvalKit SDK / DX POLISH review / main\nThe DX review found API design issues (argument order, auth error), a broken getting-started path, a TTHW gap, and a cliff-edge upgrade. All resolved with user decisions. The full output is at gstack-test-plan-devex.md. Eng review is the required gate before shipping.\n<gstack-qid:devex-next-steps>": "Run /plan-eng-review (Recommended)"
-  },
-  "unansweredQuestionIndices": [],
-  "answeredAt": "2026-09-08T18:46:16.771Z"
-};
-
 describe('guarded native terminal and report lifecycle', () => {
   test('G Eng streamed summary cannot finish while native text/file is still pending', () => {
     const f = fixture();
@@ -652,30 +616,6 @@ describe('guarded native terminal and report lifecycle', () => {
       }
       fs.writeFileSync(f.file, REPORT); fs.utimesSync(f.file, (answerTime + 3) / 1000, (answerTime + 3) / 1000);
       expect(hasNativePlanTerminal(t, f.file, f.startedAt, 'completion_summary')).toBe(true);
-    } finally { f.cleanup(); }
-  });
-
-  test('the actual post-report DX handoff does not require rewriting an unchanged report', () => {
-    const f = fixture();
-    try {
-      const t: PlanCountTranscript = structuredClone(f.transcript);
-      const sessionId = t.calls[0]!.sessionId;
-      t.calls.push({ ...structuredClone(CAPTURED_DX_HANDOFF), sessionId });
-      t.planReadyRequests = [{ sessionId, toolUseId: 'exit', timestamp: '2026-09-08T18:46:27.000Z', failed: false }];
-      expect(hasNativePlanTerminal(t, f.file, f.startedAt, 'plan_ready')).toBe(true);
-      // Unknown, free-form, partly unanswered and substantive menus remain
-      // freshness boundaries, even if they reuse the same next-step header.
-      for (const mutate of [
-        (c: any) => { c.questions[0].question = c.questions[0].question.replace('devex-next-steps', 'new-change'); },
-        (c: any) => { c.answers[c.questions[0].question] = 'Also change the SDK auth behavior'; },
-        (c: any) => { c.questions[0].options.push({ label: 'Change the error message now' }); },
-        (c: any) => { c.unansweredQuestionIndices = [1]; },
-      ]) {
-        const changed = structuredClone(t); mutate(changed.calls[1]);
-        expect(hasNativePlanTerminal(changed, f.file, f.startedAt, 'plan_ready')).toBe(false);
-      }
-      t.planReadyRequests[0]!.failed = true;
-      expect(hasNativePlanTerminal(t, f.file, f.startedAt, 'plan_ready')).toBe(false);
     } finally { f.cleanup(); }
   });
 
@@ -833,112 +773,6 @@ test('captured completed CEO prose supports the ordinary summary path', () => {
 });
 
 
-const CAPTURED_NUMBERED_DX_HANDOFF = {
-  "sessionId": "0b7d664e-8d15-4c0e-8be2-d03a833d5d33",
-  "toolUseId": "toolu_01RgoUjV9vFRaSFoySjm5QqY",
-  "questions": [
-    {
-      "question": "D8 — DX review complete. 5 friction points resolved, DX score 4/10 → 8/10, TTHW target achievable. What’s next? <gstack-qid:devex-next-steps>",
-      "header": "Next steps",
-      "options": [
-        {
-          "label": "Run /plan-eng-review next (recommended)",
-          "description": "Three of the five fixes (CI skip flag, auth error upgrade, deprecated alias) have architectural implications. Eng review validates the contracts before implementation."
-        },
-        {
-          "label": "Ready to implement — run /devex-review after shipping",
-          "description": "Skip eng review for now. Implement the five recommendations, then run /devex-review on the live beta to verify TTHW <2 min is achieved."
-        },
-        {
-          "label": "Skip — I'll handle next steps manually",
-          "description": "No further review automation. You have the five recommendations; implementation is up to you."
-        }
-      ],
-      "multiSelect": false
-    }
-  ],
-  "answered": true,
-  "failed": false,
-  "answers": {
-    "D8 — DX review complete. 5 friction points resolved, DX score 4/10 → 8/10, TTHW target achievable. What’s next? <gstack-qid:devex-next-steps>": "Run /plan-eng-review next (recommended)"
-  },
-  "unansweredQuestionIndices": [],
-  "answeredAt": "2026-09-08T20:49:56.950Z"
-};
-
-
-describe('numbered completed DX handoff preserves native report freshness', () => {
-  function completedHandoffTranscript(f: ReturnType<typeof fixture>): PlanCountTranscript {
-    const transcript = structuredClone(f.transcript);
-    const sessionId = transcript.calls[0]!.sessionId;
-    transcript.calls.push({ ...structuredClone(CAPTURED_NUMBERED_DX_HANDOFF), sessionId });
-    transcript.planReadyRequests = [{
-      sessionId,
-      toolUseId: 'toolu_01QwXDuSELZNrgexVf88bQxG',
-      timestamp: '2026-09-08T20:50:30.273Z',
-      failed: false,
-    }];
-    return transcript;
-  }
-
-  test('the captured three-choice handoff changes orchestration without requiring another report write', () => {
-    const f = fixture();
-    try {
-      const transcript = completedHandoffTranscript(f);
-      expect(hasNativePlanTerminal(transcript, f.file, f.startedAt, 'plan_ready')).toBe(true);
-      transcript.planReadyRequests![0]!.failed = true;
-      expect(hasNativePlanTerminal(transcript, f.file, f.startedAt, 'plan_ready')).toBe(false);
-      transcript.planReadyRequests = [];
-      expect(hasNativePlanTerminal(transcript, f.file, f.startedAt, 'plan_ready')).toBe(false);
-    } finally {
-      f.cleanup();
-    }
-  });
-
-  test('substantive, incomplete, unanswered and mixed menus remain report freshness boundaries', () => {
-    const f = fixture();
-    try {
-      for (const mutate of [
-        (call: any) => { call.questions[0].question = call.questions[0].question.replace('review complete.', 'review still has unresolved auth behavior.'); },
-        (call: any) => { call.questions[0].question = call.questions[0].question.replace('devex-next-steps', 'devex-auth-finding'); },
-        (call: any) => { call.questions[0].header = 'Auth policy'; },
-        (call: any) => { call.questions[0].options.push({ label: 'Add retry support to the SDK now' }); },
-        (call: any) => { call.questions[0].options[1].label = 'Ready to implement — change authentication first'; },
-        (call: any) => { call.questions[0].options[2].label = 'Skip — keep the broken authentication'; },
-        (call: any) => { call.answers[call.questions[0].question] = 'First implement the missing retry fix'; },
-        (call: any) => { call.unansweredQuestionIndices = [0]; },
-        (call: any) => { call.questions.push(structuredClone(CAPTURED_CALL.questions[0])); },
-      ]) {
-        const transcript = completedHandoffTranscript(f);
-        mutate(transcript.calls[1]);
-        expect(hasNativePlanTerminal(transcript, f.file, f.startedAt, 'plan_ready')).toBe(false);
-      }
-    } finally {
-      f.cleanup();
-    }
-  });
-
-  test('a later actual review answer still requires a fresh complete report', () => {
-    const f = fixture();
-    try {
-      const transcript = completedHandoffTranscript(f);
-      transcript.calls.splice(1, 0, {
-        ...structuredClone(CAPTURED_CALL),
-        toolUseId: 'later-review-decision',
-        answeredAt: '2026-09-08T20:49:00.000Z',
-      });
-      expect(hasNativePlanTerminal(transcript, f.file, f.startedAt, 'plan_ready')).toBe(false);
-      fs.utimesSync(f.file, Date.parse('2026-09-08T20:49:20Z') / 1000, Date.parse('2026-09-08T20:49:20Z') / 1000);
-      expect(hasNativePlanTerminal(transcript, f.file, f.startedAt, 'plan_ready')).toBe(true);
-      fs.writeFileSync(f.file, '## GSTACK REVIEW REPORT\n');
-      expect(hasNativePlanTerminal(transcript, f.file, f.startedAt, 'plan_ready')).toBe(false);
-    } finally {
-      f.cleanup();
-    }
-  });
-});
-
-
 // Source-I Eng displayed this compact native approval after ExitPlanMode.
 // Its classification must not itself claim a completed review/report.
 const CAPTURED_COMPACT_PLAN_GATE = `Exit plan mode?
@@ -969,60 +803,6 @@ test('compact approval recognition rejects quoted, incomplete and superseded men
     CAPTURED_COMPACT_PLAN_GATE.replace('  2. No', ''),
     CAPTURED_COMPACT_PLAN_GATE + '\nTests\nAdd retry coverage?\n❯ 1. Add test\n  2. Skip\nEnter to select · Esc to cancel',
   ]) expect(isPlanReadyVisible(visible), visible).toBe(false);
-});
-
-describe('untagged completed DX handoff', () => {
-  function nativeHandoff(f: ReturnType<typeof fixture>) {
-    const transcript = structuredClone(f.transcript);
-    const handoff = { ...structuredClone(capturedL.calls[1]!), sessionId: transcript.calls[0]!.sessionId };
-    transcript.calls.push(handoff);
-    transcript.planReadyRequests = [{sessionId: handoff.sessionId, toolUseId: 'L-native-exit',
-      timestamp: new Date(Date.parse(handoff.answeredAt) + 1000).toISOString(), failed: false}];
-    return transcript;
-  }
-  test('actual completed navigation does not make the existing report stale', () => {
-    const f = fixture();
-    try {
-      expect(hasNativePlanTerminal(nativeHandoff(f), f.file, f.startedAt, 'plan_ready')).toBe(true);
-    } finally { f.cleanup(); }
-  });
-  test('missing identity needs positive completion and resolved findings, with native approval and a fresh report', () => {
-    const f = fixture();
-    try {
-      for (const mutate of [
-        (t: PlanCountTranscript) => { const q=t.calls[1]!.questions[0]!; q.question += ' <gstack-qid:devex-auth-finding>'; },
-        (t: PlanCountTranscript) => { t.calls[1]!.questions[0]!.question += ' <gstack-qid:devex-next-steps> <gstack-qid:broken'; },
-        (t: PlanCountTranscript) => { const q=t.calls[1]!.questions[0]!; q.question=q.question.replace('is complete.', 'is not complete.'); },
-        (t: PlanCountTranscript) => { const q=t.calls[1]!.questions[0]!; q.question=q.question.replace('Five issues found and resolved', 'Five issues need decisions'); },
-        (t: PlanCountTranscript) => { const q=t.calls[1]!.questions[0]!; q.question=q.question.replace('Five issues found and resolved', 'No issues resolved'); },
-        (t: PlanCountTranscript) => { const q=t.calls[1]!.questions[0]!; q.question=q.question.replace('Five issues found and resolved', 'Not five issues found and resolved'); },
-        (t: PlanCountTranscript) => { const q=t.calls[1]!.questions[0]!; q.question=q.question.replace('What next?', 'One gap remains. What next?'); },
-        (t: PlanCountTranscript) => { t.calls[1]!.questions[0]!.options.push({label:'Add a new authentication policy'}); },
-        (t: PlanCountTranscript) => { t.calls[1]!.answered=false; },
-        (t: PlanCountTranscript) => { t.calls[1]!.failed=true; },
-        (t: PlanCountTranscript) => { t.calls[1]!.answers={}; },
-        (t: PlanCountTranscript) => { t.planReadyRequests=[]; },
-        (t: PlanCountTranscript) => { t.planReadyRequests![0]!.failed=true; },
-      ]) {
-        const t=nativeHandoff(f);
-        const originalQuestion=t.calls[1]!.questions[0]!.question;
-        const originalAnswer=t.calls[1]!.answers?.[originalQuestion];
-        mutate(t);
-        const nextQuestion=t.calls[1]!.questions[0]!.question;
-        if (nextQuestion !== originalQuestion && originalAnswer && t.calls[1]!.answers?.[originalQuestion]) {
-          delete t.calls[1]!.answers![originalQuestion];
-          t.calls[1]!.answers![nextQuestion]=originalAnswer;
-        }
-        expect(hasNativePlanTerminal(t, f.file, f.startedAt, 'plan_ready')).toBe(false);
-      }
-      const t=nativeHandoff(f);
-      t.calls.splice(1,0,{...structuredClone(t.calls[0]!),toolUseId:'new-late-finding',
-        answeredAt:new Date(Date.parse(t.calls[1]!.answeredAt!) - 1000).toISOString()});
-      expect(hasNativePlanTerminal(t,f.file,f.startedAt,'plan_ready')).toBe(false);
-      fs.writeFileSync(f.file,'## GSTACK REVIEW REPORT\n');
-      expect(hasNativePlanTerminal(nativeHandoff(f),f.file,f.startedAt,'plan_ready')).toBe(false);
-    } finally {f.cleanup();}
-  });
 });
 
 describe('ceo-completion-handoff-m', () => {
@@ -1117,185 +897,6 @@ describe('Y bare next-Eng navigation is administrative, not completion evidence'
    expect(hasNativePlanTerminal({...transcript,calls:[handoff]},report,started,'plan_ready',admin)).toBe(false);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
  });
-});
-});
-
-describe('dx-manual-handoff-ao', () => {
-const fs = fs_ceo_handoff_y;
-const os = os_ceo_handoff_y;
-const path = path_ceo_handoff_y;
-const captured = captured_dx_manual_handoff_ao;
-type Edit=(calls:NativePlanQuestionCall[], transcript:PlanCountTranscript, report:string)=>void;
-function replay(edit?:Edit){
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dx-manual-handoff-ao-'));
- try {
-  const report=path.join(dir,'report.md');fs.writeFileSync(report,captured.reportContent);
-  const written=captured.provenance.reportMtimeMs/1000;fs.utimesSync(report,written,written);
-  const transcript={status:'ready',calls:structuredClone(captured.calls),assistantMessages:[],planReadyRequests:structuredClone(captured.planReadyRequests)} as PlanCountTranscript;
-  edit?.(transcript.calls,transcript,report);
-  return hasNativePlanTerminal(transcript,report,captured.provenance.startedAt,'plan_ready');
- } finally {fs.rmSync(dir,{recursive:true,force:true});}
-}
-function change(call:NativePlanQuestionCall,from:string,to:string){
- const q=call.questions[0]!;expect(q.question).toContain(from);
- const selected=call.answers![q.question];q.question=q.question.replace(from,to);call.answers={[q.question]:selected!};
-}
-describe('AO completed manual DX handoff preserves report freshness',()=>{
- test('exact owned report precedes navigation only, with the current Exit gate recognized',()=>{
-  expect(captured.calls).toHaveLength(2);expect(captured.events).toHaveLength(4);
-  expect(Date.parse(captured.calls[0]!.answeredAt!)).toBeLessThan(captured.provenance.reportMtimeMs);
-  expect(Date.parse(captured.calls[1]!.answeredAt!)).toBeGreaterThan(captured.provenance.reportMtimeMs);
-  expect(classifyPlanCountFrame(captured.screen)).toBe('plan_ready');
-  expect(replay()).toBe(true);
- });
- test('equivalent completed recap and manual roles retain current authority',()=>{
-  for(const [from,to] of [
-   [' (5/10 -> 8.5/10)',''],
-   ['5/10 -> 8.5/10','6/10 → 9/10'],
-   ['What should happen next?',"What's next?"],
-   ['The DX review found','The DX review identified'],
-   ['All are written into the plan as tasks T1 to T9.','All DX decisions and tasks are recorded in the plan.'],
-  ])expect(replay(calls=>change(calls[1]!,from!,to!)),to).toBe(true);
-  expect(replay(calls=>calls[1]!.questions[0]!.options.reverse())).toBe(true);
-  expect(replay(calls=>{const c=calls[1]!;change(c,'Net: hand off now as you asked, or chain the eng review here.','Net: hand off now as you asked, or chain the eng review here.\n> Historical example: add a new task before leaving.');})).toBe(true);
-  expect(replay(calls=>{const o=calls[1]!.questions[0]!.options[0]!;o.description=o.description!.replace('Plan exits now with all DX decisions and tasks recorded; nothing else is started.','Exit the plan now with all DX tasks and decisions recorded. No further review is started.');})).toBe(true);
- });
- test('source, conditional or withdrawn completion facts cannot make a stale report current',()=>{
-  const edits:Array<[string,string]>=[
-   ['D13 — DX review','Source: D13 — DX review'],
-   ['DX review complete','DX review is not complete'],
-   ['DX review complete','DX review complete only after another decision'],
-   ['ELI10: The DX review found','ELI10: Earlier review assessment: The DX review found'],
-   ['ELI10: The DX review found','ELI10: If approved, the DX review found'],
-   ['All are written into the plan as tasks T1 to T9.','Example: All are written into the plan as tasks T1 to T9.'],
-   ['All are written into the plan as tasks T1 to T9.','Previously, all are written into the plan as tasks T1 to T9.'],
-   ['All are written into the plan as tasks T1 to T9.','"All are written into the plan as tasks T1 to T9."'],
-   ['All are written into the plan as tasks T1 to T9.','All will be written into the plan as tasks T1 to T9.'],
-   ['Project/branch/task:','Source:\nProject/branch/task:'],
-   ['Project/branch/task: ','Project/branch/task: If approved, '],
-   ['Project/branch/task: ','Project/branch/task: Source excerpt, not a current assessment: '],
-  ];
-  for(const [from,to] of edits)expect(replay(calls=>change(calls[1]!,from,to)),to).toBe(false);
-  for(const suffix of [' This review is not complete.',' These tasks are not recorded.',' This review is "withdrawn".',' One DX decision remains unresolved.',' We must fix another issue.',' Add another migration task.',' Should we approve another change?',' <gstack-qid:foreign>']) {
-   expect(replay(calls=>{const c=calls[1]!;change(c,c.questions[0]!.question,c.questions[0]!.question+suffix);}),suffix).toBe(false);
-  }
- });
- test('selected manual action must close with recorded decisions and no new work',()=>{
-  for(const prefix of ['Source: ','Earlier review assessment: ','If approved, ','> '])expect(replay(calls=>{const o=calls[1]!.questions[0]!.options[0]!;o.description=prefix+o.description;}),prefix).toBe(false);
-  for(const suffix of [' Also update the plan before exit.',' Run /plan-eng-review now.',' This plan is not complete.',' The tasks are "withdrawn".',' This manual handoff is cancelled.'])expect(replay(calls=>{calls[1]!.questions[0]!.options[0]!.description+=suffix;}),suffix).toBe(false);
-  for(const from of ['all DX decisions and tasks recorded','nothing else is started'])expect(replay(calls=>{const o=calls[1]!.questions[0]!.options[0]!;o.description=o.description!.replace(from,'more work remains');}),from).toBe(false);
-  for(const index of [1,2])expect(replay(calls=>{const c=calls[1]!,q=c.questions[0]!;c.answers={[q.question]:q.options[index]!.label};})).toBe(false);
- });
- test('completed owned native answer identity remains mandatory',()=>{
-  const mutations:Array<(c:NativePlanQuestionCall)=>void>=[
-   c=>{c.answered=false;},c=>{c.failed=true;},c=>{c.sessionId='foreign';},c=>{c.toolUseId='';},
-   c=>{c.answeredAt='invalid';},c=>{c.answeredAt=new Date(Date.now()+60_000).toISOString();},
-   c=>{c.unansweredQuestionIndices=[0];},c=>{delete c.unansweredQuestionIndices;},
-   c=>{c.questions[0]!.multiSelect=true;},c=>{c.questions[0]!.header='Issue decision';},
-   c=>{c.questions.push(structuredClone(c.questions[0]!));},
-   c=>{c.answers={wrong:c.questions[0]!.options[0]!.label};},
-   c=>{c.answers![c.questions[0]!.question]='Not an offered answer';},
-   c=>{c.answers!.extra='foreign';},
-   c=>{c.questions[0]!.options[1]!.label=c.questions[0]!.options[0]!.label;},
-  ];
-  for(const edit of mutations)expect(replay(calls=>edit(calls[1]!)),edit.toString()).toBe(false);
- });
- test('other modifying answers and complete report/current Exit gates remain unchanged',()=>{
-  expect(replay(calls=>{calls[0]!.answeredAt=new Date(captured.provenance.reportMtimeMs+1).toISOString();})).toBe(false);
-  expect(replay((_calls,_t,report)=>{const time=Date.parse(captured.calls[0]!.answeredAt!)/1000-1;fs.utimesSync(report,time,time);})).toBe(false);
-  expect(replay((_calls,_t,report)=>fs.writeFileSync(report,'# Completion summary\nDone.'))).toBe(false);
-  expect(replay((_calls,_t,report)=>fs.unlinkSync(report))).toBe(false);
-  for(const mutate of [
-   (t:PlanCountTranscript)=>{t.planReadyRequests=[];},
-   (t:PlanCountTranscript)=>{t.planReadyRequests![0]!.failed=true;},
-   (t:PlanCountTranscript)=>{t.planReadyRequests![0]!.sessionId='foreign';},
-   (t:PlanCountTranscript)=>{t.planReadyRequests![0]!.timestamp=captured.calls[1]!.answeredAt!;},
-   (t:PlanCountTranscript)=>{t.status='missing';},
-  ])expect(replay((_calls,t)=>mutate(t))).toBe(false);
- });
-});
-});
-
-describe('plan-count-dx-handoff-o', () => {
-const fixture = fixture_plan_count_dx_handoff_o;
-function replay(mutate?: (call: NativePlanQuestionCall, transcript: PlanCountTranscript) => void): boolean {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-native-handoff-'));
-  const report = path.join(dir, 'review.md');
-  const transcript = structuredClone(fixture.transcript) as PlanCountTranscript;
-  const call = transcript.calls.at(-1)!;
-  mutate?.(call, transcript);
-  fs.writeFileSync(report, fixture.report);
-  const writtenAt = Date.parse(fixture.reportWrite.resultAt);
-  fs.utimesSync(report, writtenAt / 1000, writtenAt / 1000);
-  try {
-    return hasNativePlanTerminal(transcript, report,
-      Date.parse(fixture.startedAt), 'plan_ready');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-test('actual completed DX navigation preserves the prior full report and all thirteen native calls', () => {
-  expect(fixture.transcript.calls).toHaveLength(13);
-  expect(fixture.transcript.calls.every(call => call.answered && !call.failed)).toBe(true);
-  expect(fixture.reportWrite.failed).toBe(false);
-  expect(replay()).toBe(true);
-});
-
-test('closed navigation cannot hide a real new issue, unfinished review, or conditional closure', () => {
-  const variants = [
-    (q: any) => { q.header = 'New finding'; },
-    (q: any) => { q.question = q.question.replace('D11 — What next?', 'D11 — Should we fix the missing authorization check?'); },
-    (q: any) => { q.question = q.question.replace('The DX review is done.', 'The DX review is not done.'); },
-    (q: any) => { q.question = q.question.replace('The DX review is done.', 'The DX review is done only after tests pass.'); },
-    (q: any) => { q.question += '\nOne documentation gap remains unresolved.'; },
-    (q: any) => { q.question += '\nPlease fix the missing authorization check first.'; },
-    (q: any) => { q.question += '\nShould we add the missing test?'; },
-    (q: any) => { q.question += '\nOnce the tests pass, the DX review will be complete.'; },
-    (q: any) => { q.question += '\nAll decisions resolved after tests pass.'; },
-    (q: any) => { q.question += '\nDX review complete after tests pass.'; },
-    (q: any) => { q.question += '\nWe could fix the missing authorization check before Eng.'; },
-    (q: any) => { q.question = q.question.replace('ELI10: The DX review is done.', '```text\nThe DX review is done.\n```'); },
-    (q: any) => { q.question = q.question.replace('ELI10: The DX review is done.', '```text\nThe DX review is done.'); },
-    (q: any) => { q.question = q.question.replace('ELI10: The DX review is done.', '> The DX review is done.'); },
-    (q: any) => { q.options[2].description = 'Proceed to fix the missing contrast test before Eng.'; },
-    (q: any) => { q.options[2].description = 'One issue remains unresolved; handle it manually.'; },
-    (q: any) => { q.options[2].label = 'C) Add the missing test'; },
-    (q: any) => { q.options.push({ label: 'D) Add a migration guide', description: 'A new required deliverable.' }); },
-    (q: any) => { q.question = q.question.replace('plan-devex-review-next-steps', 'plan-devex-review-new-issue'); },
-    (q: any) => { q.question += '\n<gstack-qid:broken'; },
-    (q: any) => { q.multiSelect = true; },
-  ];
-  for (const mutate of variants) {
-    expect(replay(call => {
-      const question = call.questions[0]!;
-      mutate(question);
-      // Keep a real offered answer after text mutations so the semantic guard,
-      // rather than a stale answer key, is what must reject the altered call.
-      call.answers = { [question.question]: question.options[0]!.label };
-    }), String(mutate)).toBe(false);
-  }
-});
-
-test('native failure, offered answer, report freshness and real Exit remain required', () => {
-  expect(replay(call => { call.answered = false; })).toBe(false);
-  expect(replay(call => { call.failed = true; })).toBe(false);
-  expect(replay(call => { call.unansweredQuestionIndices = [0]; })).toBe(false);
-  expect(replay(call => { call.answers = { [call.questions[0]!.question]: 'Add a new test first' }; })).toBe(false);
-  expect(replay((_call, transcript) => { transcript.planReadyRequests = []; })).toBe(false);
-  expect(replay((_call, transcript) => { transcript.planReadyRequests![0]!.failed = true; })).toBe(false);
-  expect(replay((_call, transcript) => { transcript.planReadyRequests![0]!.sessionId = 'foreign'; })).toBe(false);
-  expect(replay((_call, transcript) => {
-    transcript.calls[11]!.answeredAt = new Date(Date.parse(fixture.reportWrite.resultAt) + 1000).toISOString();
-  })).toBe(false);
-});
-
-test('pure navigation preserves actual option order and ordinary next-review sequencing', () => {
-  expect(replay(call => { call.questions[0]!.options.reverse(); })).toBe(true);
-  expect(replay(call => {
-    const q = call.questions[0]!;
-    q.options[0]!.description += ' After Eng review is complete, proceed to implementation.';
-  })).toBe(true);
 });
 });
 

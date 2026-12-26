@@ -326,7 +326,7 @@ describe('parity with the measured prototype', () => {
   /** Files the shipped function reaches beyond the prototype, each with the reviewed edge class behind it. */
   const REVIEWED_SUPERSET: Record<string, string> = {
     setup: './setup, $ROOT/setup and join(..., "setup") exec edges (plan A2-2); setup is a full-gate file, so the closure stops there',
-    'lib/bun-isolation.ts': 'GSTA-56: every bun launcher (script-invocation, restamp, qa-deadline, the hooks) imports it, so it reaches every consumer of those launchers',
+    'lib/bun-isolation.ts': 'GSTA-56: every bun launcher (script-invocation, restamp, the hooks) imports it, so it reaches every consumer of those launchers',
     'lib/instruction-sections.ts': 'bin/gstack-instructions imports it and bin/gstack-skill-start runs that, so it reaches every consumer of the skill start',
     'lib/eval-plan-checks.ts': 'lib/eval-plan.ts and bin/gstack-eval-plan import it (the result checks), so it reaches every consumer of the eval planner',
     'lib/eval-frontier.ts': 'lib/pricing.ts, lib/eval-plan.ts and lib/eval-plan-checks.ts import it (the newest eval model per seat), so it reaches every consumer of the price table and the eval planner',

@@ -364,10 +364,10 @@ gstack_disabled_normalize() {
 # are still removed. verify is now build-check (#4593): its old gstack-owned
 # entry would hide Claude Code's built-in /verify. cso's source is gone
 # (GST-3920), and its old entries are still removed. qa's and qa-only's source
-# is gone (GSTA-1738), and design-review's (GSTA-1745), and their old entries
-# are still removed. Same list as
+# is gone (GSTA-1738), and design-review's (GSTA-1745), and plan-devex-review's
+# and devex-review's (GSTA-1780), and their old entries are still removed. Same list as
 # RETIRED_SKILLS in scripts/discover-skills.ts (test/retired-skills.test.ts).
-GSTACK_RETIRED_SKILLS="investigate verify cso qa qa-only design-review"
+GSTACK_RETIRED_SKILLS="investigate verify cso qa qa-only design-review plan-devex-review devex-review"
 
 # GSTACK_RENAMED_SKILLS — old:new skill names. A user's disabled_skills entry
 # under an old name still turns off the skill's new name (#4593). Same map as

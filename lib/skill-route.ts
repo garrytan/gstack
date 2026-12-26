@@ -783,7 +783,6 @@ function bestWindowMatch(clauses: string[][], content: string[], span: number): 
 /** Read-only review/inspection skills win score ties over edit-making skills such as /build-check. */
 const READ_ONLY_SKILLS = new Set([
   'review', 'plan-ceo-review', 'plan-eng-review', 'plan-design-review',
-  'plan-devex-review', 'devex-review',
 ]);
 const isReadOnlySkill = (c: RouteCandidate) => c.gstack && READ_ONLY_SKILLS.has(baseName(c.skill));
 

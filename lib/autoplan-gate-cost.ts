@@ -49,7 +49,7 @@ const usd = (n: number) => n.toFixed(2);
  * (`p1c`/`p1e`) reopens nothing; an override of the recommendation counts as answerGate counts it. A plan
  * change is absorbed by `revise`, which reopens every phase whose snapshot the edited plan changes
  * and re-detects scope, so it can add a phase the run skipped: every phase the scope flags do not
- * pin off is counted (`--no-ui` keeps Design out, `--no-dx` keeps DX out). A round grant (`cap`
+ * pin off is counted (`--no-ui` keeps Design out). A round grant (`cap`
  * item, option `b`) reopens its phase and Eng. Phases already at their cap are not reopened by
  * revise, but the bound does not subtract them: the gate lists their delta as its own item instead.
  * A run whose accepted changes apply without re-review (appliesWithoutRereview) reopens nothing on a plan change.
@@ -57,7 +57,7 @@ const usd = (n: number) => n.toFixed(2);
 export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' | 'scope_flags' | 'lean' | 'direct' | 'crossfire'>, prior: Record<string, string> = {}): string[] {
   const flags = run.scope_flags ?? {};
   const noRereview = appliesWithoutRereview(run);
-  const bound = noRereview ? [] : run.lean ? [...run.phase_order] : PHASES.filter(p => run.phase_order.includes(p) || (p === 'design' ? flags.ui !== false : p === 'dx' ? flags.dx !== false : true));
+  const bound = noRereview ? [] : run.lean ? [...run.phase_order] : PHASES.filter(p => run.phase_order.includes(p) || p !== 'design' || flags.ui !== false);
   // The effective choice is parseReply's: an answer recorded at this gate, else the carried choice, else the recommendation.
   const choiceOf = (item: GateList['items'][number]) => prior[item.id] ?? item.carried?.chosen ?? item.recommended;
   const plan = list.items.find(i => i.id === 'p1');

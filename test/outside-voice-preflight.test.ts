@@ -112,7 +112,7 @@ test('plan-review and doc-review run headers admit only the CODEX_MODE values th
     .flatMap(fence => [...fence[1].matchAll(/(?:echo 'CODEX_MODE: |_CODEX_MODE=")([a-z_]+)/g)].map(match => match[1])))].sort();
   const headers = (output: string) => [...output.matchAll(/^\*\*If \`CODEX_MODE:[^\n]*$/gm)].map(match => match[0]);
   for (const host of ALL_HOST_CONFIGS) {
-    for (const skillName of ['plan-ceo-review', 'plan-eng-review', 'plan-devex-review']) {
+    for (const skillName of ['plan-ceo-review', 'plan-eng-review']) {
       const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
       const output = generateCodexPlanReview(ctx);
       const where = `${host.name} ${skillName}`;
@@ -120,7 +120,7 @@ test('plan-review and doc-review run headers admit only the CODEX_MODE values th
       expect(headers(output), where).toEqual([`**If \`CODEX_MODE: ready\` — run ${outsideVoiceFor(ctx).label}:**`]);
       const run = output.slice(output.indexOf(headers(output)[0]), output.indexOf('**Native fallback'));
       expect(run, where).not.toMatch(/\bor `?unverified|CODEX_MODE[^\n]*unverified/);
-      if (skillName !== 'plan-devex-review') expect(run, where).toContain('Run this block for \`ready\`, in the one foreground Bash call');
+      expect(run, where).toContain('Run this block for \`ready\`, in the one foreground Bash call');
       const routing = output.indexOf('**Outcome routing:**');
       if (routing >= 0) {
         const row = output.slice(routing).match(/^\| Any other mode \(([^)]*)\) \|/m);

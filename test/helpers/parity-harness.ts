@@ -214,9 +214,7 @@ const MONOLITH_INVARIANTS: ParityInvariant[] = [
  * (EQ1: single source of truth). Each carve's skeleton-shrink floor
  * (maxSkeletonBytes), union floor (minUnionBytes), and content invariants
  * (mustContain) live in carve-guards.ts; this just projects them into the parity
- * shape. Adding a carve there auto-adds its union guard here — which is how
- * plan-devex-review (previously in SECTIONS_EXTRACTED but missing a sectioned
- * parity invariant) is now guarded.
+ * shape. Adding a carve there auto-adds its union guard here.
  */
 const CARVED_INVARIANTS: ParityInvariant[] = Object.values(CARVE_GUARDS).map((g) => ({
   skill: g.skill,

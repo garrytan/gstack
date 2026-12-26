@@ -71,7 +71,7 @@ const record = {
   codexHome, codexConfig:fs.readFileSync(path.join(codexHome,'config.toml'),'utf8'),
   codexAuthPreserved:JSON.parse(fs.readFileSync(path.join(codexHome,'auth.json'),'utf8')).fixture_auth === true,
   browserCache:process.env.PLAYWRIGHT_BROWSERS_PATH,
-  discovery: ['plan-design-review/sections/review-sections.md', 'plan-devex-review/dx-hall-of-fame.md', 'plan-devex-review/sections/review-sections.md', 'review/gate-integrity.md'].map(relative => {
+  discovery: ['plan-design-review/sections/review-sections.md', 'plan-ceo-review/sections/review-sections.md', 'review/gate-integrity.md'].map(relative => {
     const homePath = path.join(process.env.HOME, '.claude', 'skills', relative);
     const configPath = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME, '.claude'), 'skills', relative);
     const configRuntimePath = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME, '.claude'), 'skills', 'gstack', relative);

@@ -28,7 +28,7 @@ import type { DecisionRow, FindingRow } from './headless-artifacts';
 import { sha256File } from './headless-artifacts';
 
 export const CEO_ONLY_FLAG = '--ceo-only';
-export const CEO_ONLY_CONFLICTS = ['--ui', '--developer-tool', '--agent-primary'] as const;
+export const CEO_ONLY_CONFLICTS = ['--ui'] as const;
 export const CEO_ONLY_REPORT = 'ceo-review.md';
 
 /**

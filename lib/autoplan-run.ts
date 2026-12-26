@@ -25,7 +25,7 @@ import { readScopeMarker } from './autoplan-scope';
 import type { ShadowSwitch } from './autoplan-shadow';
 import { GSTACK_VERSION } from './autoplan-migrate';
 import { driftLine, normalizeFindingFile, reviewHash, scaffold, wrapBare } from './autoplan-plan-text';
-import { PHASES, READER_PHASES, SNAPSHOT_TOOL, attemptFile, bindPromptResult, detectScope, driverFile, extractHeading, phaseOrder, reviewSkillFile, scopeLines, scopeSourceLabel, sectionLoadFor, snapshotTool, writePrompts, type Phase, type ReviewPhase, type Scope, type ScopeFlags } from './autoplan-prompts';
+import { PHASES, READER_PHASES, REMOVED_PHASES, SNAPSHOT_TOOL, attemptFile, bindPromptResult, detectScope, driverFile, extractHeading, phaseOrder, reviewSkillFile, scopeLines, scopeSourceLabel, sectionLoadFor, snapshotTool, writePrompts, type Phase, type ReviewPhase, type Scope, type ScopeFlags } from './autoplan-prompts';
 import { recoverRevise } from './autoplan-revise';
 import { crossfireFamilyConflict, extractOriginalGoal, formatCrossfireCoverageLine, formatCrossfirePlanLine, isOffline, planCrossfire, seatsForCount, type AmbitionLevel, type CrossfireMode, type CrossfirePlan } from './autoplan-crossfire';
 import { FILES, RunError, journal, now, pendingAmendments, readDecisions, readJournal, readState, seatState, seatsOf, syncSeatProjection, voiceTerminal, writeState, type AttemptState, type PhaseState, type RunState, type Voice, type VoiceState } from './autoplan-state';
@@ -39,7 +39,7 @@ import { attemptEstimate, overCap, resumeStop, roundCap, roundOf, roundsLine, st
 import { annotateConfirm, confirmBlock } from './autoplan-confirm';
 import { ownerWordsLine, parseOwnerWords } from './autoplan-owner-text';
 import { captureDraft, checkDraftReceipt, draftLine } from './autoplan-draft';
-import { adoptOlderReader, asksForReviewers, noReader, openRead, readDisclosures, readerLine } from './autoplan-direct';
+import { adoptOlderReader, asksForReviewers, dropRemovedPhases, noReader, openRead, readDisclosures, readerLine } from './autoplan-direct';
 import { checkAuthor, readerHint } from './autoplan-reader';
 import { groundPlan, loadPriorArtRuntime, researchLines } from './autoplan-prior-art-cli';
 
@@ -173,8 +173,8 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   }
   const outsideOn = !!crossfire && crossfire.planned_seats >= 2 && (o.outsideEnabled ?? true) && !offline && !consentMissing;
   const phases: Record<string, PhaseState> = {};
-  const why = (p: Phase) => scope.docs_only ? 'docs-only plan' : p === 'design' ? 'no UI scope detected' : 'no developer-facing scope detected';
-  for (const p of PHASES) if (!order.includes(p)) phases[p] = { skipped: o.ceoOnly ? 'ceo-only run' : direct ? 'not asked for; one model reads the whole plan instead' : why(p), native: { status: 'skipped' }, outside: { status: 'skipped' } };
+  const why = scope.docs_only ? 'docs-only plan' : 'no UI scope detected';
+  for (const p of PHASES) if (!order.includes(p)) phases[p] = { skipped: o.ceoOnly ? 'ceo-only run' : direct ? 'not asked for; one model reads the whole plan instead' : why, native: { status: 'skipped' }, outside: { status: 'skipped' } };
   const state: RunState = {
     schema_version: 1, run, status: 'running', required_phases: order, phases, artifacts: {}, revision: 0, out,
     plan_source: init.sourcePlan, active_plan: init.activePlan, restore: init.restorePath, scope, phase_order: order,
@@ -235,12 +235,12 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
     journal(state.out, { event: 'phase_opened', phase, snapshot: ps.snapshot, draft: ps.draft, prompts: { outside: path.relative(state.out, ps.prompts!.outside) } });
     return;
   }
-  if (phase === 'harm') return;
+  if (phase === 'harm' || phase === 'dx') return;
   if (state.crossfire) Object.assign(state, groundPlan({ planText: fs.readFileSync(state.active_plan, 'utf8'), scope: state.scope, crossfire: state.crossfire, kind: state.lean?.kind, existing: state.prior_art }));
   const methodology = snapshotTool(['methodology', phase, reviewSkillFile(phase), state.restore], cwd);
   const snap = snapshotTool(['create', phase, state.active_plan, state.restore, methodology.methodologyPath], cwd);
   // Every later phase reviews with its closed predecessors' consensus as data
-  // (not only Eng): a DX or design reviewer who never saw the CEO consensus
+  // (not only Eng): a design reviewer who never saw the CEO consensus
   // re-raises what the CEO phase already reconciled (field gate rev 2).
   const prior: Array<{ phase: string; text: string }> = [];
   for (const p of state.phase_order) {
@@ -331,6 +331,7 @@ export function nextStep(o: NextOptions): NextResult {
   }
   if (state.direct && o.nativeModel) { checkAuthor(o.nativeModel); state.native_model = o.nativeModel; }
   adoptOlderReader(state);
+  lines.push(...dropRemovedPhases(state));
   let phase = currentPhase(state);
   while (phase && !state.phases[phase]?.snapshot && overCap(state, phase)) {
     lines.push(...closeDeferred(state, phase, { reason: `round cap: round ${roundOf(state, phase)} would pass max ${roundCap(state, phase)}`, by: 'runner', cause: 'cap' }).lines);
@@ -355,7 +356,7 @@ export function nextStep(o: NextOptions): NextResult {
   if (ps.outside?.reason === 'consent_missing') lines.push(`OUTSIDE: ${phase} not_run reason=consent_missing`, String(ps.outside.detail));
   if (ps.outside?.reason === 'offline') lines.push(`OUTSIDE: ${phase} not_run reason=offline`, String(ps.outside.detail));
   if (ps.outside?.reason === 'docs_only') lines.push(`OUTSIDE: ${phase} not_run reason=docs_only (native voice only)`);
-  if (ps.sections) lines.push(`Skipped sections: ${ps.sections.skipped.length ? ps.sections.skipped.join(',') : 'none'} (scope: ui=${state.scope.ui ? 'yes' : 'no'},dx=${state.scope.dx ? 'yes' : 'no'},source=${scopeSourceLabel(state.scope)}; checklist=${ps.sections.checklist ? 'loaded' : 'none'})`);
+  if (ps.sections) lines.push(`Skipped sections: ${ps.sections.skipped.length ? ps.sections.skipped.join(',') : 'none'} (scope: ui=${state.scope.ui ? 'yes' : 'no'},source=${scopeSourceLabel(state.scope)}; checklist=${ps.sections.checklist ? 'loaded' : 'none'})`);
   const activeSeats = seatsOf(ps);
   if (o.estimateUsd !== undefined) state.estimate_usd = o.estimateUsd;
   const estimate = attemptEstimate(state, o.estimateUsd, process.env);
@@ -727,8 +728,8 @@ export function resumeRun(out: string): ResumeResult {
 }
 
 export function statusLines(state: RunState): string[] {
-  const lines = [`RUN: ${state.run} status=${state.status} revision=${state.revision} out=${state.out}`, `SCOPE: ui=${state.scope.ui} dx=${state.scope.dx} order=${state.phase_order.join(',')} gate_rev=${state.gate_rev ?? 0}`];
-  for (const p of [...PHASES, ...READER_PHASES.filter(r => state.phases[r])]) {
+  const lines = [`RUN: ${state.run} status=${state.status} revision=${state.revision} out=${state.out}`, `SCOPE: ui=${state.scope.ui} order=${state.phase_order.join(',')} gate_rev=${state.gate_rev ?? 0}`];
+  for (const p of [...PHASES, ...REMOVED_PHASES.filter(r => state.phases[r]), ...READER_PHASES.filter(r => state.phases[r])]) {
     const ps = state.phases[p];
     if (!ps) { lines.push(`PHASE: ${p} pending`); continue; }
     if (ps.skipped) { lines.push(`PHASE: ${p} skipped (${ps.skipped})`); continue; }

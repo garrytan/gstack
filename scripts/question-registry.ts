@@ -17,7 +17,7 @@
  *
  * v1 coverage target: the ~30-50 most-common recurring question categories across
  * ship, review, office-hours, plan-ceo-review, plan-eng-review, plan-design-review,
- * plan-devex-review, qa, and land-and-deploy. One-way doors 100%.
+ * and land-and-deploy. One-way doors 100%.
  *
  * Adding a new entry
  * ------------------
@@ -389,35 +389,6 @@ export const QUESTIONS = {
     options: ['fix-now', 'defer', 'skip'],
     signal_key: 'design-care',
     description: "Design issue flagged — fix now, defer to TODOs, or skip?",
-  },
-
-  // -----------------------------------------------------------------------
-  // /plan-devex-review — developer experience plan audit
-  // -----------------------------------------------------------------------
-  'plan-devex-review-persona': {
-    id: 'plan-devex-review-persona',
-    skill: 'plan-devex-review',
-    category: 'clarification',
-    door_type: 'two-way',
-    description: "Who is your target developer? (Determines persona for review.)",
-  },
-  'plan-devex-review-mode': {
-    id: 'plan-devex-review-mode',
-    skill: 'plan-devex-review',
-    category: 'routing',
-    door_type: 'two-way',
-    options: ['expand', 'polish', 'triage'],
-    signal_key: 'devex-care',
-    description: "DX review depth: expand for competitive advantage, polish every touchpoint, or triage critical gaps?",
-  },
-  'plan-devex-review-friction-fix': {
-    id: 'plan-devex-review-friction-fix',
-    skill: 'plan-devex-review',
-    category: 'approval',
-    door_type: 'two-way',
-    options: ['fix-now', 'defer', 'skip'],
-    signal_key: 'devex-care',
-    description: "Friction point in the developer journey — fix now, defer, or skip?",
   },
 
   // -----------------------------------------------------------------------

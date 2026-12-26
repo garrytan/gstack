@@ -116,12 +116,6 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: deslop-shared-libs: untested (never measured)"
     },
-    "devex-review": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-11 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: devex-review: untested (never measured)"
-    },
     "port": {
       "status": "untested",
       "plan": "docs/evals/port-prereg.md",
@@ -380,12 +374,6 @@
       "grandfathered": true,
       "plan": "GEVA-2 registry row R56-7 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
       "seed": "GEVA-2, 2026-11-02: plan-design-review: untested (never measured)"
-    },
-    "plan-devex-review": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-6 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: plan-devex-review: untested (never measured)"
     },
     "plan-eng-review": {
       "status": "untested",

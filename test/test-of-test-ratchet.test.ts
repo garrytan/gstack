@@ -70,10 +70,8 @@ const BASELINE = [
   'test/detector-corpus-plan-design-review-plan-mode.test.ts', // B1 replay corpus: census captures through the paid case's checker; slices test/skill-e2e-design.test.ts source (flagged once the ratchet learned paid-source slicing)
   'test/detector-corpus-plan-eng-multi-finding-batching.test.ts', // B1 replay corpus (GSTA-23 red 37228573062): census captures through the paid case's review-question counter
   'test/detector-corpus-shared-libs-plan-callers.test.ts', // B1 replay corpus: census captures through the paid case's actor (approved plan item)
-  'test/devex-peer-comparison-calibration.test.ts',
   'test/diagram-render-drift.test.ts',
   'test/disabled-dated-record-at.test.ts',
-  'test/dx-selected-navigation-ap.test.ts',
   'test/eng-batching-current-ledger.test.ts',
   'test/eng-batching-native-replay.test.ts',
   'test/eng-batching-saved-ledger.test.ts',
@@ -142,7 +140,6 @@ const BASELINE = [
   'test/plan-count-collection-completion.test.ts',
   'test/plan-count-completion.test.ts',
   'test/plan-count-cropped-wrap.test.ts',
-  'test/plan-count-dx-handoff.test.ts',
   'test/plan-count-empty-review.test.ts',
   'test/plan-count-file-permission.test.ts',
   'test/plan-count-history.test.ts',
@@ -162,7 +159,6 @@ const BASELINE = [
   'test/plan-design-sdk-fixture.test.ts', // slices test/skill-e2e-design.test.ts source (recorded 2026-10 when the ratchet learned paid-source slicing)
   'test/plan-edit-cropped-permission.test.ts',
   'test/plan-eng-resume.test.ts', // harness owner for the plan-eng-review-artifact checkpoint: proves its resume point before paid spend
-  'test/plan-floor-dx-actor.test.ts',
   'test/plan-floor-edit-wrap.test.ts', // B3: replays PR run 37176835584's viewport through the floor runner's edit-preview parser
   'test/plan-floor-review.test.ts',
   'test/plan-format-approach-prompt.test.ts', // D2: pins the refusal-free capture prompt of a paid fixture (provider refusal evidence in the commit)

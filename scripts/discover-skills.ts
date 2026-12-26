@@ -19,11 +19,13 @@ const SKIP = new Set(['node_modules', '.git', 'dist']);
  * audit request found more than it did (GST-3920), and its source is gone.
  * qa and qa-only were cut after plain Claude Code found as many bugs for the same
  * money (GSTA-1738), and their source is gone. design-review was cut after pages
- * came out worse with it than without (GSTA-1745), and its source is gone. setup
+ * came out worse with it than without (GSTA-1745), and its source is gone.
+ * plan-devex-review and devex-review were cut as long, hardly used and never shown
+ * to help (GSTA-1780), and their source is gone. setup
  * and gstack-relink read the same list from GSTACK_RETIRED_SKILLS in
  * bin/gstack-install-registry.sh.
  */
-export const RETIRED_SKILLS = ['investigate', 'verify', 'cso', 'qa', 'qa-only', 'design-review'];
+export const RETIRED_SKILLS = ['investigate', 'verify', 'cso', 'qa', 'qa-only', 'design-review', 'plan-devex-review', 'devex-review'];
 
 /**
  * Old skill name → new name. A user's disabled_skills entry under the old name

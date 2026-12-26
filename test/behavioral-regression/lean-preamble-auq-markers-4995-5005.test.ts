@@ -17,7 +17,6 @@ const EXPECTED_INTERACTIVE = [
   'plan-ceo-review',
   'plan-eng-review',
   'plan-design-review',
-  'plan-devex-review',
   'office-hours',
   'ship',
   'review',

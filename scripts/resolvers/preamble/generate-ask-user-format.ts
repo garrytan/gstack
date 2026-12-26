@@ -4,7 +4,7 @@ import { RECOVERABLE_SPEED_CARD_GUIDANCE, RECOVERABLE_SPEED_CARD_SELF_CHECK } fr
 export function generateAskUserFormat(ctx: TemplateContext): string {
   // Q3 (#2719, PR #2729): office-hours asks open-ended diagnostic questions, which have no option set.
   const openQuestions = ctx.skillName === 'office-hours';
-  const planReview = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'].includes(ctx.skillName);
+  const planReview = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review'].includes(ctx.skillName);
   return `## AskUserQuestion Format
 
 ### Tool resolution (read first)

@@ -314,13 +314,13 @@ describe('docs/cut-skills.md', () => {
   const rows = page.split('\n').filter(l => /^\| `\/[a-z-]+`/.test(l));
   const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, LEDGER_PATH), 'utf8'));
 
-  test('every deleted skill is really gone, has no ledger row, and links its published result', () => {
-    expect(rows.map(r => /`\/([a-z-]+)`/.exec(r)![1])).toEqual(['qa', 'qa-only', 'design-review', 'cso', 'investigate']);
+  test('every deleted skill is really gone, has no ledger row, and links its published result or says there is none', () => {
+    expect(rows.map(r => /`\/([a-z-]+)`/.exec(r)![1])).toEqual(['plan-devex-review', 'devex-review', 'qa', 'qa-only', 'design-review', 'cso', 'investigate']);
     for (const row of rows) {
       const name = /`\/([a-z-]+)`/.exec(row)![1]!;
       expect(fs.existsSync(path.join(ROOT, name)), name).toBe(false);
       expect(ledger.parts[name], name).toBeUndefined();
-      expect(row, name).toMatch(/https:\/\/github\.com\/garrytan\/(gstack-evals\/blob\/|gstack\/releases\/tag\/v)|\| Not published yet \|$/);
+      expect(row, name).toMatch(/https:\/\/github\.com\/garrytan\/(gstack-evals\/blob\/|gstack\/releases\/tag\/v)|\| (Not published yet|Never tested) \|$/);
     }
   });
 

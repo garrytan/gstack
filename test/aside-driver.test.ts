@@ -37,10 +37,10 @@ const setupProbe = setup.match(/```bash\n([\s\S]*?)```/)![1];
 const BARE_ASIDE_EXEC = /^\s*aside exec "/m;
 
 /** Skills whose generated docs must drive the browser through Aside, with the `$B` fallback. */
-const BROWSING_SKILLS = ['browse', 'scrape', 'benchmark', 'canary', 'land-and-deploy', 'devex-review', 'design-consultation'];
+const BROWSING_SKILLS = ['browse', 'scrape', 'benchmark', 'canary', 'land-and-deploy', 'design-consultation'];
 
 /** Skills that inline no scripts of their own and therefore carry the cookbook too. */
-const COOKBOOK_SKILLS = ['browse', 'devex-review'];
+const COOKBOOK_SKILLS = ['browse'];
 
 describe('Aside driver contract ({{ASIDE_SETUP}})', () => {
   test('is registered as a resolver', () => {
@@ -481,7 +481,7 @@ describe('web research ({{ASIDE_RESEARCH}})', () => {
   });
 
   test('every template carrying {{ASIDE_RESEARCH}} renders the section exactly once', () => {
-    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-devex-review', 'plan-eng-review']));
+    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-eng-review']));
     for (const { skill, renderedRel } of carrierEntries) {
       const md = fs.readFileSync(path.join(ROOT, renderedRel), 'utf-8');
       expect({ skill, count: md.split('## Web research runs in Aside').length - 1 }).toEqual({ skill, count: 1 });
@@ -525,7 +525,6 @@ describe('browser consolidation tripwires', () => {
     const generated = [
       'browse/SKILL.md',
       'canary/SKILL.md',
-      'devex-review/SKILL.md',
       'land-and-deploy/sections/canary.md',
       'scrape/SKILL.md',
     ];

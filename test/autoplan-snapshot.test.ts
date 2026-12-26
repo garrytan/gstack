@@ -15,7 +15,7 @@ import { expectMentions } from './helpers/prompt-structure';
 const ROOT = resolve(import.meta.dir, '..');
 const TOOL = join(ROOT, 'bin/gstack-autoplan-snapshot.ts');
 function methodology(phase: string, restore: string) {
-  return prepareMethodology(phase, join(import.meta.dir, '..', `plan-${phase === 'dx' ? 'devex' : phase}-review`, 'SKILL.md'), restore).methodologyPath;
+  return prepareMethodology(phase, join(import.meta.dir, '..', `plan-${phase}-review`, 'SKILL.md'), restore).methodologyPath;
 }
 const owned: string[] = [];
 function fixture() {
@@ -88,8 +88,7 @@ describe('phase-close packets preserve full readback before publication', () => 
 
   test.each([
     ['ceo', '1', '6', ['2']],
-    ['design', '2', 'rows in the completed design litmus scorecard', ['2.5', '3']],
-    ['dx', '2.5', '6', ['3']],
+    ['design', '2', 'rows in the completed design litmus scorecard', ['3']],
     ['eng', '3', '6', ['4']],
   ])('%s close supplies bound report data without publishing or advancing', (phase, number, total, next) => {
     const packet = closeFixture(phase as string).prepare();
@@ -98,7 +97,6 @@ describe('phase-close packets preserve full readback before publication', () => 
     expect(packet.report.number).toBe(number);
     expect(packet.report.total).toBe(total);
     expect([...packet.report.next.matchAll(/Phase (\d+(?:\.\d+)?)/g)].map(m => m[1])).toEqual(next);
-    expect(packet.report.includeDxMetrics).toBe(phase === 'dx');
     expect(binding.report).toEqual(packet.report);
     expect(binding.phase).toBe(phase);
     const continuation = text.slice(text.indexOf('## Return to the close procedure'));
@@ -122,7 +120,6 @@ describe('phase-close packets preserve full readback before publication', () => 
     expect(publication).toContain('Outside review: <completed: N concerns / unavailable / disabled>. Native subagent: <completed: N issues / unavailable>.');
     expect(publication).toContain(`Consensus: <N/A (voice coverage missing) | X/${total} native+outside confirmed; Y disagreements → gate>.`);
     expect(publication).toContain(`Passing to <applicable ${packet.report.next}>.`);
-    expect(publication.includes('DX overall: <score>/10. TTHW: <observed> min → <target> min.')).toBe(phase === 'dx');
     expect(publication).not.toContain('completed: 0');
     expect(publication).not.toContain('```');
     const continuationAfterMessage = continuation.slice(driver).replace(/\s+/g, ' ');
@@ -164,8 +161,8 @@ describe('phase-close packets preserve full readback before publication', () => 
 describe('methodology preparation is a required snapshot input', () => {
   test('all phases return an exact contiguous schedule through the final partial chunk', () => {
     const f = fixture();
-    for (const phase of ['ceo', 'design', 'dx', 'eng']) {
-      const skill = join(ROOT, `plan-${phase === 'dx' ? 'devex' : phase}-review`, 'SKILL.md');
+    for (const phase of ['ceo', 'design', 'eng']) {
+      const skill = join(ROOT, `plan-${phase}-review`, 'SKILL.md');
       const method = prepareMethodology(phase, skill, f.restore);
       const lines = readFileSync(method.methodologyPath, 'utf8').split('\n');
       expect(method.readRanges.length).toBeGreaterThan(1);
@@ -188,7 +185,7 @@ describe('methodology preparation is a required snapshot input', () => {
   test('actual Y three-argument create cannot return a native dispatch for any phase', () => {
     const f = fixture();
     const before = readdirSync(f.dir).sort();
-    for (const phase of ['ceo', 'design', 'dx', 'eng']) {
+    for (const phase of ['ceo', 'design', 'eng']) {
       const result = spawnSync(process.execPath, [TOOL, 'create', phase, f.active, f.restore], {
         encoding: 'utf8', timeout: 10_000,
       });
@@ -293,8 +290,8 @@ describe('methodology preparation is a required snapshot input', () => {
       ['-c', 'umask 0077; exec "$@"', '_', process.execPath, '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', TOOL, ...args],
       { encoding: 'utf8', timeout: 15_000 },
     );
-    for (const phase of ['ceo', 'design', 'dx', 'eng']) {
-      const skill = join(ROOT, `plan-${phase === 'dx' ? 'devex' : phase}-review`, 'SKILL.md');
+    for (const phase of ['ceo', 'design', 'eng']) {
+      const skill = join(ROOT, `plan-${phase}-review`, 'SKILL.md');
       const prepared = runUmask077('methodology', phase, skill, f.restore);
       expect(prepared.status, prepared.stderr).toBe(0);
       const manifest = JSON.parse(prepared.stdout);
@@ -391,7 +388,7 @@ describe('methodology preparation is a required snapshot input', () => {
 describe('Autoplan phase snapshot continuity', () => {
   test('short native dispatch binds the complete immutable file for each phase', () => {
     const f = fixture();
-    for (const phase of ['ceo', 'design', 'dx', 'eng']) {
+    for (const phase of ['ceo', 'design', 'eng']) {
       const result = cli('create', phase, f.active, f.restore);
       expect(result.status, result.stderr).toBe(0);
       const generated = JSON.parse(result.stdout);
@@ -453,7 +450,7 @@ describe('Autoplan phase snapshot continuity', () => {
 
   test('generated native dispatch carries every snapshot byte instead of the observed abbreviated input', () => {
     const f = fixture();
-    for (const phase of ['ceo', 'design', 'dx', 'eng']) {
+    for (const phase of ['ceo', 'design', 'eng']) {
       const result = cli('create', phase, f.active, f.restore);
       expect(result.status, result.stderr).toBe(0);
       const generated = JSON.parse(result.stdout);
@@ -527,14 +524,14 @@ describe('Autoplan phase snapshot continuity', () => {
 
   test('zero-change phases still get distinct immutable inputs and honest unchanged readback', () => {
     const f = fixture(); const paths = new Set<string>();
-    for (const phase of ['ceo', 'design', 'dx', 'eng', 'eng']) {
+    for (const phase of ['ceo', 'design', 'eng', 'eng']) {
       const snapshot = createSnapshot(phase, f.active, f.restore, methodology(phase, f.restore));
       paths.add(snapshot.snapshotPath);
       expect(checkImplementation(phase, f.active, snapshot.snapshotPath, 'unchanged').changed).toBe(false);
       expect(() => checkImplementation(phase, f.active, snapshot.snapshotPath, 'changed')).toThrow('unchanged');
       expect(readFileSync(snapshot.snapshotPath, 'utf8')).toBe(extractImplementationPlan(f.plan));
     }
-    expect(paths.size).toBe(5);
+    expect(paths.size).toBe(4);
   });
 
   test('check binds the actual active path, phase and retained snapshot bytes', () => {
@@ -588,7 +585,7 @@ describe('installed snapshot helper in fresh shells', () => {
     expect(result.stdout.trim()).toBe(realpathSync(join(runtime, 'bin/gstack-autoplan-snapshot.ts')));
     // No runtime shell variable survives; the printed literal still invokes the
     // installed helper against the same active plan in a separate process.
-    const snapshot = spawnSync(process.execPath, [result.stdout.trim(), 'create', 'dx', f.active, f.restore, methodology('dx', f.restore)], {
+    const snapshot = spawnSync(process.execPath, [result.stdout.trim(), 'create', 'design', f.active, f.restore, methodology('design', f.restore)], {
       env: { ...env, GSTACK_ROOT: '', GSTACK_BIN: '' }, encoding: 'utf8', timeout: 10_000,
     });
     expect(snapshot.status, snapshot.stderr).toBe(0);
@@ -602,69 +599,15 @@ describe('installed snapshot helper in fresh shells', () => {
   });
 });
 
-describe('deterministic Autoplan DX scope', () => {
-  function detectDxScope(activePlan: string) {
-    const result = cli('scope', activePlan);
-    expect(result.status, result.stderr).toBe(0);
-    return JSON.parse(result.stdout);
-  }
-  function withBody(body: string, review = 'Prior private review') {
-    const f = fixture();
-    writeFileSync(f.active, `## Implementation plan\n${body}\n## Review record\n${review}\n`);
-    return f;
-  }
-
-  test('the actual user-dashboard API triggers DX despite an internal-product label', () => {
+describe('deterministic Autoplan scope', () => {
+  test('scope and the snapshot read the same implementation bytes, and scope takes no flags', () => {
     const f = fixture();
     const result = cli('scope', f.active);
     expect(result.status, result.stderr).toBe(0);
     const scope = JSON.parse(result.stdout);
-    expect(scope.dxRequired).toBe(true);
-    expect(scope.matchCount).toBeGreaterThanOrEqual(2);
-    for (const term of ['API', 'endpoint', 'REST']) expect(scope.matches.some((m: { term: string }) => m.term === term)).toBe(true);
-    const snapshot = createSnapshot('ceo', f.active, f.restore, methodology('ceo', f.restore));
-    expect(scope.sha256).toBe(snapshot.sha256);
-    expect(snapshot.dxScope.dxRequiredByTerms).toBe(true);
-    expect(snapshot.dxScope.matches).toEqual(scope.matches);
-    expect(detectDxScope(withBody('Internal API and REST; user-facing product.').active).dxRequired).toBe(true);
-  });
-
-  test('the two-match threshold counts occurrences and only the current implementation input', () => {
-    expect(detectDxScope(withBody('A new member workspace.').active).dxRequired).toBe(false);
-    const one = detectDxScope(withBody('One API.', 'API endpoint REST SDK').active);
-    expect(one.matchCount).toBe(1);
-    expect(one.dxRequired).toBe(false);
-    const repeated = detectDxScope(withBody('API. Another api.').active);
-    expect(repeated.matchCount).toBe(2);
-    expect(repeated.dxRequired).toBe(true);
-    // The documented grep trigger has no negation or internal-only exception.
-    expect(detectDxScope(withBody('No API or endpoint changes.').active).dxRequired).toBe(true);
-  });
-
-  test('listed terms are case-insensitive whole terms and literal punctuation is escaped', () => {
-    const f = withBody('capital client required SKILLxmd');
-    expect(detectDxScope(f.active).matchCount).toBe(0);
-    const phrases = detectDxScope(withBody('skill.md and CLAUDE CODE').active);
-    expect(phrases.matchCount).toBe(2);
-    expect(phrases.dxRequired).toBe(true);
-  });
-
-  test('semantic developer-tool and agent-primary triggers only enable scope', () => {
-    const f = withBody('A specialist work surface.');
-    for (const flag of ['--developer-tool', '--agent-primary']) {
-      const result = cli('scope', f.active, flag);
-      expect(result.status, result.stderr).toBe(0);
-      const scope = JSON.parse(result.stdout);
-      expect(scope.matchCount).toBe(0);
-      expect(scope.dxRequired).toBe(true);
-    }
-    expect(JSON.parse(cli('scope', f.active, '--developer-tool', '--agent-primary').stdout).dxRequired).toBe(true);
-    const termOnly = createSnapshot('ceo', f.active, f.restore, methodology('ceo', f.restore)).dxScope;
-    expect(termOnly.dxRequiredByTerms).toBe(false);
-    expect('dxRequired' in termOnly).toBe(false); // No term-only false can cancel a semantic trigger.
-    expect(cli('scope', f.active, '--skip-dx').status).toBe(1);
-    expect(cli('scope', f.active, '--agent-primary', '--agent-primary').status).toBe(1);
-    expect(cli('scope', f.active, '--developer-tool=false').status).toBe(1);
+    expect(scope.sha256).toBe(createSnapshot('ceo', f.active, f.restore, methodology('ceo', f.restore)).sha256);
+    expect(scope).not.toHaveProperty('dxRequired');
+    expect(cli('scope', f.active, '--developer-tool').status).toBe(1);
   });
 
   test('scope rejects missing/ambiguous input and never writes plan or restore files', () => {

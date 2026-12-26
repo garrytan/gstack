@@ -22,12 +22,7 @@
  *    (outside plan mode with no named target, the gate is the FIRST
  *    question by contract). (plan-eng-review had the same two checks; they
  *    retired with that skill, GST-1698.)
- *  - plan-devex-review: no no-target scope gate, so only the terminal
- *    outcome and the absent plan-mode reminder are asserted. It reviews a
- *    pasted developer-facing plan: without one it reviews the checkout's
- *    branch diff, and a tests-only diff legitimately ends at its
- *    applicability gate, which is neither 'asked' nor 'plan_ready'.
- *  - plan-ceo-review reviews a pasted plan too. Without one it reviews the
+ *  - plan-ceo-review reviews a pasted plan. Without one it reviews the
  *    checkout's branch diff, so its work before the first question (the
  *    pre-review audit and landscape searches) grew with whatever PR the gate
  *    ran on: on a 1,900-line PR it timed out at 300s in 3 of 10 measured
@@ -37,7 +32,7 @@
  *    explicitly-named target, so the gate must NOT ask — and the review
  *    must actually consume the pasted content.
  *
- * Cost note: 6 sequential PTY runs (~3-5 min each) in the gate lane, up
+ * Cost note: 3 sequential PTY runs (~3-5 min each) in the gate lane, up
  * from 1 pre-bypass. Selected only when plan-ceo/eng/design or the runner
  * change (see 'plan-mode-no-op' in touchfiles.ts).
  */
@@ -78,20 +73,8 @@ that week. One scheduled job, one email template, one opt-out toggle in
 settings.
 `;
 
-const DEVEX_PLAN = `
-# Plan: tasks export command
-
-## Scope
-Add a \`tasks export --format csv|json\` CLI subcommand for developers who
-script against the task tracker. Prints to stdout; --out writes a file.
-
-## Developer experience
-- New flag help text and a README quickstart example.
-- Exit code 2 with a one-line error for an unknown --format value.
-`;
-
 describeE2E('plan-mode-info no-op outside plan mode (gate regression)', () => {
-  for (const skillName of ['plan-ceo-review', 'plan-design-review', 'plan-devex-review'] as const) {
+  for (const skillName of ['plan-ceo-review', 'plan-design-review'] as const) {
     const hasScopeGate = skillName === 'plan-design-review';
     test(`${skillName} reaches a terminal outcome outside plan mode`, async () => {
       const obs = await runPlanSkillObservation({
@@ -111,7 +94,6 @@ describeE2E('plan-mode-info no-op outside plan mode (gate regression)', () => {
         ...(hasScopeGate
           ? { extraArgs: ['--disallowedTools', 'AskUserQuestion'], requireProseEvidence: true }
           : {}),
-        ...(skillName === 'plan-devex-review' ? { initialPlanContent: DEVEX_PLAN } : {}),
         ...(skillName === 'plan-ceo-review' ? { initialPlanContent: CEO_PLAN } : {}),
       });
 

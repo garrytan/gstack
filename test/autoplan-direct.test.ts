@@ -486,11 +486,11 @@ test('the code behind the routine reviewers stays deleted', () => {
 
 describe('a named request still starts reviewers', () => {
   for (const [name, extra, prompts] of [
-    ['--full', ['--full', '--no-ui', '--no-dx'], ['ceo-native-prompt.md', 'ceo-outside-prompt.md']],
+    ['--full', ['--full', '--no-ui'], ['ceo-native-prompt.md', 'ceo-outside-prompt.md']],
     ['--ceo-only', ['--ceo-only'], ['ceo-native-prompt.md', 'ceo-outside-prompt.md']],
-    ['--crossfire 1', ['--crossfire', '1', '--no-ui', '--no-dx'], ['ceo-native-prompt.md']],
-    ['--crossfire 1 --no-outside', ['--crossfire', '1', '--no-outside', '--no-ui', '--no-dx'], ['ceo-native-prompt.md']],
-    ['--crossfire 3', ['--crossfire', '3', '--no-ui', '--no-dx'], ['ceo-native-prompt.md', 'ceo-outside-prompt.md', 'ceo-seat-2-prompt.md']],
+    ['--crossfire 1', ['--crossfire', '1', '--no-ui'], ['ceo-native-prompt.md']],
+    ['--crossfire 1 --no-outside', ['--crossfire', '1', '--no-outside', '--no-ui'], ['ceo-native-prompt.md']],
+    ['--crossfire 3', ['--crossfire', '3', '--no-ui'], ['ceo-native-prompt.md', 'ceo-outside-prompt.md', 'ceo-seat-2-prompt.md']],
   ] as Array<[string, string[], string[]]>) test(name, () => {
     const dir = name.replace(/\W+/g, '');
     const out = path.join(TMP, dir, 'run');
@@ -507,7 +507,7 @@ describe('a named request still starts reviewers', () => {
     const capy = capyRunner({ leanDefault: true });
     try {
       const out = path.join(TMP, 'capy-full', 'run');
-      const r = capy.ap(['next', '--out', out, '--plan', plan('capy-full', SMALL_PLAN), '--full', '--no-ui', '--no-dx', '--base', 'HEAD']);
+      const r = capy.ap(['next', '--out', out, '--plan', plan('capy-full', SMALL_PLAN), '--full', '--no-ui', '--base', 'HEAD']);
       expect(r.status, r.stderr).toBe(0);
       expect(readRun(out).phase_order).toEqual(['ceo', 'eng']);
     } finally { capy.cleanup(); }

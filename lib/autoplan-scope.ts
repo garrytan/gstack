@@ -84,15 +84,17 @@ export function detectDocsOnly(implementationPlan: string, root: string): DocsOn
   return { docsOnly: paths.length > 0 && code.length === 0, paths, code };
 }
 
-export interface ScopeFlags { ui?: boolean; developerTool?: boolean; agentPrimary?: boolean; dx?: boolean; docsOnly?: boolean; firstVersion?: boolean; ambition?: 'narrow' | 'standard' | 'ambitious'; crossfire?: 'auto' | '1' | '2' | '3' | 'off' }
-export const SCOPE_FLAG_TOKENS = ['--ui', '--no-ui', '--no-dx', '--developer-tool', '--agent-primary', '--docs-only', '--first-version'] as const;
+export interface ScopeFlags { ui?: boolean; docsOnly?: boolean; firstVersion?: boolean; ambition?: 'narrow' | 'standard' | 'ambitious'; crossfire?: 'auto' | '1' | '2' | '3' | 'off' }
+export const SCOPE_FLAG_TOKENS = ['--ui', '--no-ui', '--docs-only', '--first-version'] as const;
+/** The removed DX phase's flags: a saved plan or script that names one still runs, and it does nothing. */
+export const IGNORED_SCOPE_TOKENS: readonly string[] = ['--no-dx', '--developer-tool', '--agent-primary'];
 export const MARKER_RE = /^<!--\s*gstack-autoplan-scope:(.*?)-->\s*$/;
 const AMBITION_TOKEN_RE = /^--ambition=(narrow|standard|ambitious)$/;
 const CROSSFIRE_TOKEN_RE = /^--crossfire=(auto|1|2|3|off)$/;
 
 export function scopeTokens(f: ScopeFlags): string[] {
-  return [...(f.ui === true ? ['--ui'] : f.ui === false ? ['--no-ui'] : []), ...(f.dx === false ? ['--no-dx'] : []),
-    ...(f.developerTool ? ['--developer-tool'] : []), ...(f.agentPrimary ? ['--agent-primary'] : []), ...(f.docsOnly ? ['--docs-only'] : []), ...(f.firstVersion ? ['--first-version'] : []),
+  return [...(f.ui === true ? ['--ui'] : f.ui === false ? ['--no-ui'] : []),
+    ...(f.docsOnly ? ['--docs-only'] : []), ...(f.firstVersion ? ['--first-version'] : []),
     ...(f.ambition ? [`--ambition=${f.ambition}`] : []), ...(f.crossfire ? [`--crossfire=${f.crossfire}`] : [])];
 }
 
@@ -101,7 +103,7 @@ export function parseScopeTokens(tokens: readonly string[], where: string): Scop
   let crossfire: ScopeFlags['crossfire'];
   const unknown: string[] = [];
   for (const t of tokens) {
-    if ((SCOPE_FLAG_TOKENS as readonly string[]).includes(t)) continue;
+    if ((SCOPE_FLAG_TOKENS as readonly string[]).includes(t) || IGNORED_SCOPE_TOKENS.includes(t)) continue;
     const am = AMBITION_TOKEN_RE.exec(t);
     if (am) { ambition = am[1] as ScopeFlags['ambition']; continue; }
     const cf = CROSSFIRE_TOKEN_RE.exec(t);
@@ -112,9 +114,6 @@ export function parseScopeTokens(tokens: readonly string[], where: string): Scop
   if (tokens.includes('--ui') && tokens.includes('--no-ui')) throw new Error(`${where}: --ui and --no-ui conflict`);
   return {
     ...(tokens.includes('--ui') ? { ui: true } : tokens.includes('--no-ui') ? { ui: false } : {}),
-    ...(tokens.includes('--no-dx') ? { dx: false } : {}),
-    ...(tokens.includes('--developer-tool') ? { developerTool: true } : {}),
-    ...(tokens.includes('--agent-primary') ? { agentPrimary: true } : {}),
     ...(tokens.includes('--docs-only') ? { docsOnly: true } : {}),
     ...(tokens.includes('--first-version') ? { firstVersion: true } : {}),
     ...(ambition ? { ambition } : {}),
@@ -128,6 +127,6 @@ export const scopeMarker = (tokens: readonly string[]) => `<!-- gstack-autoplan-
 export function readScopeMarker(planText: string, file: string): { tokens: string[]; flags: ScopeFlags } | null {
   const m = MARKER_RE.exec(planText.split('\n', 1)[0]!.replace(/^\uFEFF/, '').trimEnd());
   if (!m) return null;
-  const tokens = m[1]!.trim().split(/\s+/).filter(Boolean);
+  const tokens = m[1]!.trim().split(/\s+/).filter(t => t && !IGNORED_SCOPE_TOKENS.includes(t));
   return { tokens, flags: parseScopeTokens(tokens, `scope marker in ${file}`) };
 }

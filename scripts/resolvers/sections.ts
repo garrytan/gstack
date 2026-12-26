@@ -61,7 +61,7 @@ interface SectionEntry {
   title: string;
   trigger: string;
   /** Plan B4: read by bin/gstack-autoplan alone; interactive renders ignore it. Default `always`. */
-  scope?: 'always' | 'ui' | 'dx' | 'db' | 'perf' | 'security' | 'incident';
+  scope?: 'always' | 'ui' | 'db' | 'perf' | 'security' | 'incident';
   /** Plan B4: a runner-profile section (the checklist) stays out of the Section index. */
   runner_only?: boolean;
 }

@@ -28,7 +28,7 @@ describe('next --ceo-only runs the CEO phase alone and ends reviewed', () => {
     expect(run.ceo_only).toBe(true);
     expect(run.phase_order).toEqual(['ceo']);
     expect(run.required_phases).toEqual(['ceo']);
-    for (const p of ['design', 'eng', 'dx']) expect(run.phases[p].skipped).toBe('ceo-only run');
+    for (const p of ['design', 'eng']) expect(run.phases[p].skipped).toBe('ceo-only run');
     expect(journal(out).find(r => r.event === 'init').ceo_only).toBe(true);
   });
 
@@ -168,7 +168,7 @@ describe('--ceo-only is a command-line flag for one run', () => {
   const plan = (name: string, text = SMALL_PLAN) => { fs.mkdirSync(dir(name), { recursive: true }); const f = path.join(dir(name), 'plan.md'); fs.writeFileSync(f, text); return f; };
 
   test('a phase-adding flag beside it refuses before anything is written', () => {
-    for (const flag of ['--ui', '--developer-tool', '--agent-primary']) {
+    for (const flag of ['--ui']) {
       const out = path.join(dir(`conflict${flag}`), 'run');
       const r = autoplan(['next', '--out', out, '--plan', plan(`conflict${flag}`), '--ceo-only', flag]);
       expect(r.status, flag).toBe(3);
@@ -187,7 +187,7 @@ describe('--ceo-only is a command-line flag for one run', () => {
   });
 
   test('a scope marker that adds a phase conflicts with the flag', () => {
-    for (const token of ['--ui', '--developer-tool', '--agent-primary']) {
+    for (const token of ['--ui']) {
       const marked = plan(`marker${token}`, `<!-- gstack-autoplan-scope: ${token} -->
 ${SMALL_PLAN}`);
       const out = path.join(dir(`marker${token}`), 'run');

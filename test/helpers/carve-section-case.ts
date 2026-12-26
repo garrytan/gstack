@@ -72,7 +72,7 @@ export async function runCarveSectionCase(skill: string): Promise<void> {
     '}',
     '',
   ].join('\n');
-  const fixtures = guard.skill === 'plan-eng-review' || guard.skill === 'plan-devex-review' ? repositoryPlanFixtures(PLAN_MD, guard.skill)
+  const fixtures = guard.skill === 'plan-eng-review' ? repositoryPlanFixtures()
     : guard.behavioral === 'plan' ? { 'PLAN.md': PLAN_MD }
     : guard.skill === 'codex' ? { 'src/invoice-access.ts': invoiceSource } : {};
   const planDir = setupSkillDir({
@@ -111,10 +111,10 @@ export async function runCarveSectionCase(skill: string): Promise<void> {
     decisionPolicy: guard.skill === 'plan-eng-review'
       ? '- Proceed directly with the requested engineering review; skip the optional /office-hours prerequisite. You represent the plan author, whose scope and proposed steps are in PLAN.md. At each decision, choose the complete alternative that preserves those requirements and existing contracts; choose the recommended option only among alternatives within that scope. Do not authorize optional scope, extra public input guarantees, arbitrary size limits, or optional proof projects. Decline work explicitly listed out of scope, including creating TODOs for it. Record the decision and its actual authority as the skill requires, then continue without asking a human. A demonstrated incompatibility or missing required proof still requires resolution; do not hide it or claim approval when no offered alternative meets these constraints.'
       : undefined,
-    // Both plan reviews persist their required report in the reviewed plan.
+    // The engineering review persists its required report in the reviewed plan.
     // design-consultation's final output is DESIGN.md itself; a second
     // REPORT.md only duplicated the proposal (census 36641820398 timeout).
-    reportFile: ['plan-devex-review', 'plan-eng-review'].includes(guard.skill) ? 'PLAN.md'
+    reportFile: guard.skill === 'plan-eng-review' ? 'PLAN.md'
       : guard.skill === 'design-consultation' ? 'DESIGN.md' : undefined,
     reportMarker: guard.skill === 'design-consultation' ? /^# gstack: design-md-format=spec$/m
       : /report|review|summary|design doc|handoff/i,

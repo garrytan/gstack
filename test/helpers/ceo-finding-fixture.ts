@@ -54,7 +54,7 @@ export function seedCeoPaymentProject(projectDir: string, plan: string): void {
   git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
 }
 
-export function seedPlanReviewProject(projectDir: string, plan: string, skill: 'plan-ceo-review' | 'plan-eng-review' | 'plan-design-review' | 'plan-devex-review', design?: string): void {
+export function seedPlanReviewProject(projectDir: string, plan: string, skill: 'plan-ceo-review' | 'plan-eng-review' | 'plan-design-review', design?: string): void {
   if (!fs.lstatSync(projectDir).isDirectory() || fs.readdirSync(projectDir).length !== 0) {
     throw new Error('Plan review fixture requires a fresh private directory');
   }

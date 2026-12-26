@@ -48,7 +48,7 @@ describe('phase timing', () => {
   test('close without a start measures from the previous close, else the run start, else now', () => {
     const file = path.join(tmp, 'timing.json');
     const analytics = path.join(tmp, 'a.jsonl');
-    expect(phaseClose(file, 'r2', 'dx', { env: {}, analytics }).entry.wall_s).toBe(0);
+    expect(phaseClose(file, 'r2', 'design', { env: {}, analytics }).entry.wall_s).toBe(0);
     const file2 = path.join(tmp, 'run2', 'timing.json');
     runStart(file2, 'r3', new Date('2026-10-10T20:30:00Z'));
     const ceo = phaseClose(file2, 'r3', 'ceo', { now: new Date('2026-10-10T20:45:00Z'), env: {}, analytics });

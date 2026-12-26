@@ -230,7 +230,7 @@ describe('gstack-tasks add', () => {
 
 describe('the rendered emit block', () => {
   test('every plan review reads the prior list and writes through gstack-tasks with no free text on a command line', () => {
-    for (const [skill, phase] of [['plan-eng-review', 'eng-review'], ['plan-ceo-review', 'ceo-review'], ['plan-design-review', 'design-review'], ['plan-devex-review', 'devex-review']] as const) {
+    for (const [skill, phase] of [['plan-eng-review', 'eng-review'], ['plan-ceo-review', 'ceo-review'], ['plan-design-review', 'design-review']] as const) {
       const out = generateTasksSectionEmit({ skillName: skill } as TemplateContext, [phase]);
       expect(out).toContain(`gstack-tasks prior --phase ${phase}`);
       expect(out).toContain(`.gstack/tmp/tasks-${phase}-rows.jsonl`);

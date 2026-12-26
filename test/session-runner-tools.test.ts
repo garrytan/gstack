@@ -545,7 +545,7 @@ describe.skipIf(process.platform === 'win32')('session-runner explicit tool avai
     expect(literal).toBeDefined();
     const policy = new Function('return ' + literal)() as string;
     await withFakeClaude(async (dir, observed) => {
-      const fixtures = repositoryPlanFixtures('# Ignored Eng seed', 'plan-eng-review');
+      const fixtures = repositoryPlanFixtures();
       for (const [relative, contents] of Object.entries(fixtures)) {
         const target = path.resolve(dir, relative);
         expect(path.relative(dir, target).startsWith('..')).toBe(false);
