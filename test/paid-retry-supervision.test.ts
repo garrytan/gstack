@@ -46,7 +46,7 @@ test('paid evals never retry: every paid file and registered row runs once', () 
 
 test('registration covers exactly the eleven demonstrated full-file retry gaps', () => {
   expect(Object.fromEntries(newBudgets.map(row => [row.file, row.shardMs]))).toEqual(expectedWalls);
-  expect(new Set(FILE_RETRY_BUDGETS.map(row => row.file)).size).toBe(13);
+  expect(new Set(FILE_RETRY_BUDGETS.map(row => row.file)).size).toBe(12);
   expect(STRICT_RETRY_CASE_BUDGETS.map(row => row.file)).toEqual([
     ...FINDING_RETRY_BUDGETS.map(row => row.file), AUQ_CONSISTENCY_RETRY_BUDGET.file,
   ]);

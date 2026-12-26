@@ -244,10 +244,9 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
     && touched.every(p => state.phases[p]?.closed_at) && (!!state.lean || !(state.scope.docs_only && !detected.docs_only));
   // A removed review can't run again, so a revision that would reopen it leaves it out.
   const removed = quiet ? [] : touched.filter(p => (REMOVED_PHASES as readonly Phase[]).includes(p));
-  touched = touched.filter(p => !removed.includes(p));
   // A phase that used its last round is not reopened: the delta becomes an owner gate item, so the cap neither loops nor hides it.
-  const capped = quiet ? [] : touched.filter(p => atCap(state, p));
-  const reopen = quiet ? [] : touched.filter(p => !capped.includes(p));
+  const capped = quiet ? [] : touched.filter(p => !removed.includes(p) && atCap(state, p));
+  const reopen = quiet ? [] : touched.filter(p => !removed.includes(p) && !capped.includes(p));
   const delta = capped.length || quiet ? diffStat(lineDiff(fs.readFileSync(state.active_plan, 'utf8'), fs.readFileSync(path.join(staging, FILES.active), 'utf8'))) : { added: 0, removed: 0 };
   const atGate = state.status === 'gate_pending' ? state.gate_rev : undefined;
   journal(out, { event: 'revise_intent', k, staging: path.relative(out, staging), plan: file, old_plan_sha256: oldHash, new_plan_sha256: newHash, at_gate_rev: atGate ?? null, incorporates, withdraw, settle });
@@ -268,8 +267,7 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
     ps.snapshot = newHash;
   }
   for (const p of added) state.phases[p] = {};
-  state.phase_order = order; state.required_phases = order;
-  removePhases(state, removed, 'this gstack no longer has this review');
+  state.phase_order = order; state.required_phases = order; removePhases(state, removed, 'this gstack no longer has this review');
   state.scope = { ...detected, ui: detected.ui || state.scope.ui };
   if (reopen.length || added.length) state.status = 'running';
   const inputFrom = state.plan_input !== file ? state.plan_input : undefined;

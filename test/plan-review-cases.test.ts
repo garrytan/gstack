@@ -230,11 +230,11 @@ describe('plan report persistence precedes completion logging', () => {
         }
         expect(report).toMatch(/prior review entries/i);
         expect(report).toContain('current Completion Summary');
+        expect(report).not.toContain('DX Scorecard');
         if (['plan-ceo-review', 'plan-eng-review'].includes(skillName)) {
-          expect(report).not.toContain('DX Scorecard');
           expect(report).toContain('`clean` as CLEAR and `issues_open` as ISSUES OPEN');
           expect(report).toMatch(/not-persisted labels/i);
-        } else expect(report).toContain('current Completion Summary or DX Scorecard');
+        }
         expectAll(report, [/add exactly one to its prior run count/i, /do not pre-log this run/i]);
         if (skillName === 'plan-ceo-review') {
           const writer = compactProse(report.slice(report.indexOf('### Write to the plan file')));
@@ -824,7 +824,7 @@ describe('plan-review manual handoff selection', () => {
       'Handoff', "D24 — What's next?\nProject: payment review\nRecommendation: A"))).toBe(2);
   });
   test.each([
-    ['ceo', 3], ['design', 5], ['devex', 4], ['eng', 3],
+    ['ceo', 3], ['design', 5], ['eng', 3],
   ] as const)('supports every current %s review source handoff option', (skill, selected) => {
     const source = readFileSync(`plan-${skill}-review/sections/review-sections.md.tmpl`, 'utf8');
     const handoff = source.split('## Next Steps — Review Chaining')[1]?.split('\n## ')[0] ?? '';
