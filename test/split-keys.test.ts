@@ -174,6 +174,11 @@ test('that copy also passes after a revert, a rename or a mode change in the sam
   mode.git('reset', '-q', '--hard');
   mode.commit({ 'sms.txt': `${old}token ${HEX}\n` });
   passes(mode);
+  mode.commit({ 'sms.txt': null, 'moved.txt': old, 'other.txt': `token ${HEX}\n` });
+  passes(mode);
+  const twin = repo({ 'sms.txt': old, 'z.txt': `${old}last\n` });
+  twin.commit({ 'z.txt': old, 'sms.txt': `${old}token ${HEX}\n` });
+  passes(twin);
 });
 
 test('a key added and marked in the push stays refused through a later rename and a revert', () => {
@@ -191,6 +196,15 @@ test('long runs of slashes, dashes, stars and plus signs are read quickly', () =
   const started = performance.now();
   r.both();
   expect(performance.now() - started).toBeLessThan(10_000);
+});
+
+test('a great many equal or marked key lines are read quickly', () => {
+  const r = repo({ 'same.txt': 'x\n', 'marks.txt': 'x\n' });
+  const line = (i: number) => `${String(i).padStart(6, 'aB3')}${BODY[0]!.slice(6)}`;
+  r.commit({ 'same.txt': `${edge('BEGIN')}\n${`${BODY[0]}\n`.repeat(3_000)}`, 'marks.txt': `${edge('BEGIN').repeat(3_000)}\n${Array.from({ length: 3_000 }, (_, i) => `${line(i)}\n`).join('')}` });
+  const started = performance.now();
+  for (const [name, found] of r.both()) expect(found, name).toMatchObject({ refused: true });
+  expect(performance.now() - started).toBeLessThan(20_000);
 });
 
 test('a line with a great many marks is read once', () => {

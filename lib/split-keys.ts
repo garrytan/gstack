@@ -19,7 +19,7 @@ const NEAR = PATTERNS.filter(p => p.category === 'secret' && p.nearRegex);
 const everywhere = (re: RegExp) => new RegExp(re.source, `${re.flags.replace('g', '')}g`);
 const PEM_END = /-----END [A-Z ]*KEY-----/;
 /** A line of a private key's body, with what a string literal or a comment puts around it. */
-const PEM_BODY = /^[^A-Za-z0-9+/]*(?:(?:\/{2,3}|\/\*|\+(?=[\s"'`]))[^A-Za-z0-9+/]*)?(?=[A-Za-z0-9+/])(?=\S*[A-Z])(?=\S*[a-z])(?=\S*\d)[A-Za-z0-9+/]{32,}(?![A-Za-z0-9+/])={0,2}(?:\\[rn])*[^A-Za-z0-9]*$/;
+const PEM_BODY = /^[^A-Za-z0-9+/]*(?:(?:\/{2,3}|\/\*|\+(?=[\s"'`]))[^A-Za-z0-9+/]*){0,3}(?=[A-Za-z0-9+/])(?=\S*[A-Z])(?=\S*[a-z])(?=\S*\d)[A-Za-z0-9+/]{32,}(?![A-Za-z0-9+/])={0,2}(?:\\[rn])*[^A-Za-z0-9]*$/;
 /** Lines without key text (the `Proc-Type:` lines of a PEM file, a blank one) that may stand between a BEGIN line and its key. */
 const PEM_GAP = 5;
 /** What every such value has, for a quick first look; `holds` decides. */
@@ -48,7 +48,7 @@ export function splitKeys(commits: readonly string[], added: readonly CommitAddi
     for (const rule of held) rules.add(rule);
     const key = lineKey(text);
     if (!origins.has(key)) origins.set(key, []);
-    origins.get(key)!.push({ from, line: from.lines[i]!, text });
+    if (origins.get(key)!.at(-1)?.from !== from) origins.get(key)!.push({ from, line: from.lines[i]!, text });
   });
   if (!commits.length || !origins.size) return [];
   const files = new Set([...origins.values()].flatMap(o => o.map(({ from }) => from.file)));
@@ -60,7 +60,10 @@ export function splitKeys(commits: readonly string[], added: readonly CommitAddi
   const out = new Map<string, CommitAddition>();
   for (const blob of blobs(made, run)) for (const text of readings(blob)) for (const { rule, mark, values } of marked(text, rules, origins)) {
     const own = new Map<CommitAddition, Array<{ text: string; line: number }>>();
-    for (const value of values) if (!old.has(`${rule.id}\n${value}`)) for (const { from, ...at } of origins.get(value)!) own.set(from, [...(own.get(from) ?? []), at]);
+    for (const value of values) if (!old.has(`${rule.id}\n${value}`)) for (const { from, ...at } of origins.get(value)!) {
+      if (!own.has(from)) own.set(from, []);
+      own.get(from)!.push(at);
+    }
     for (const [from, lines] of own) {
       const text = [mark, ...new Set(lines.map(l => l.text)), ...(rule === PEM ? [] : [mark])];
       out.set([from.commit, from.file, rule.id, ...text].join('\n'), { ...from, only: rule.id, text: text.join('\n'), lines: text.map(() => lines[0]!.line) });
@@ -70,7 +73,7 @@ export function splitKeys(commits: readonly string[], added: readonly CommitAddi
 }
 
 /** The values of `origins` that stand beside their marking text in a file, as keys of `origins`. Text around several marks is scanned once. */
-function* marked(text: string, rules: ReadonlySet<typeof PEM>, origins: ReadonlyMap<string, unknown>): Generator<{ rule: typeof PEM; mark: string; values: string[] }> {
+function* marked(text: string, rules: ReadonlySet<typeof PEM>, origins: ReadonlyMap<string, unknown>): Generator<{ rule: typeof PEM; mark: string; values: Set<string> }> {
   const plain = matchable(text);
   const lines = text.split('\n');
   const wanted = lines.map(line => origins.has(lineKey(line)));
@@ -80,12 +83,15 @@ function* marked(text: string, rules: ReadonlySet<typeof PEM>, origins: Readonly
     const spans: Array<{ mark: string; first: number; last: number }> = [];
     let at = 0;
     let here = 0;
+    let read = -1;
     for (const { 0: mark, index } of plain.matchAll(everywhere(rule.nearRegex ?? rule.regex))) {
       here += newlines(plain.slice(at, index));
       at = index;
       if (rule === PEM) {
-        const values = pemBody(lines, here + 1).filter(line => origins.has(line));
-        if (values.length) yield { rule, mark, values };
+        if (here === read) continue;
+        read = here;
+        const values = new Set(pemBody(lines, here + 1).filter(line => origins.has(line)));
+        if (values.size) yield { rule, mark, values };
         continue;
       }
       const first = here - newlines(plain.slice(Math.max(0, index - window), index));
@@ -94,11 +100,15 @@ function* marked(text: string, rules: ReadonlySet<typeof PEM>, origins: Readonly
       if (span && first <= span.last) span.last = Math.max(span.last, last);
       else spans.push({ mark, first, last });
     }
+    const named = new Set<string>();
     for (const { mark, first, last } of spans) {
       if (!wanted.slice(first, last + 1).includes(true)) continue;
       const around = lines.slice(first, last + 1);
       for (const f of scan(around.join('\n'), { processEnv: {}, maxBytes: MAX_BLOB_BYTES }).findings) {
-        if (f.id === rule.id && wanted[first + f.line - 1] && holds(rule, matchable(around[f.line - 1]!))) yield { rule, mark, values: [lineKey(around[f.line - 1]!)] };
+        const value = lineKey(around[f.line - 1]!);
+        if (f.id !== rule.id || named.has(value) || !origins.has(value) || !holds(rule, matchable(around[f.line - 1]!))) continue;
+        named.add(value);
+        yield { rule, mark, values: new Set([value]) };
       }
     }
   }
@@ -121,37 +131,35 @@ function pemBody(lines: readonly string[], start: number): string[] {
 }
 
 /**
- * `made`: every version `commits` made of `files`, under any name they gave them, each once; `before`: the versions they started
- * from, which no earlier commit of the push made. `commits` has children before parents. Of a merge, the files that differ from
- * every parent: the others are a parent's own.
+ * `made`: every version `commits` made of `files`, under any name they gave them, each once. Of a merge, the files that differ
+ * from every parent: the others are a parent's own. `before`: those files in the commits the push starts from.
  */
 function changedBlobs(commits: readonly string[], files: ReadonlySet<string>, run: DiffRun): { made: string[]; before: string[] } {
-  const changes: Array<{ file: string; from: string[]; id: string }> = [];
+  const changes: Array<{ file: string; id: string }> = [];
   const wanted = new Set(files);
-  const raw = gitBytes(['diff-tree', '--stdin', '-r', '--root', '-c', '--raw', '-z', '-M', '--no-abbrev'], { ...run, input: commits.join('\n') + '\n' }).toString('utf8').split('\0');
+  const input = commits.join('\n') + '\n';
+  const raw = gitBytes(['diff-tree', '--stdin', '-r', '--root', '-c', '--raw', '-z', '-M', '--no-abbrev'], { ...run, input }).toString('utf8').split('\0');
   for (let i = 0; i < raw.length; i++) {
     const parents = /^:*/.exec(raw[i]!)![0].length;
     if (!parents) continue;
     const fields = raw[i]!.slice(parents).split(' ');
     const status = fields.at(-1)!;
-    const renamed = parents === 1 && status.startsWith('R');
-    if (renamed) i++;
+    const from = parents === 1 && status.startsWith('R') ? raw[++i] : undefined;
     const file = raw[++i]!;
     if (!/^(?:100|120)/.test(fields[parents]!)) continue;
-    changes.push({ file, from: fields.slice(parents + 1, 2 * parents + 1).filter((_, n) => /^(?:100|120)/.test(fields[n]!)), id: fields[2 * parents + 1]! });
-    if (renamed || (parents > 1 && /[AR]/.test(status))) wanted.add(file);
+    changes.push({ file, id: fields[2 * parents + 1]! });
+    if (from !== undefined) wanted.add(from);
+    if (from !== undefined || (parents > 1 && /[AR]/.test(status))) wanted.add(file);
   }
-  const earlier = new Set<string>();
-  const made = new Set<string>();
-  const before = new Set<string>();
-  for (const { file, from, id } of changes.reverse()) {
-    if (wanted.has(file)) {
-      for (const old of from) if (!earlier.has(old)) before.add(old);
-      made.add(id);
-    }
-    earlier.add(id);
-  }
-  return { made: [...made], before: [...before] };
+  const made = new Set(changes.filter(c => wanted.has(c.file)).map(c => c.id));
+
+  const pushed = new Set(commits);
+  const parents = gitBytes(['rev-list', '--no-walk', '--parents', '--stdin'], { ...run, input }).toString('latin1').split('\n').flatMap(line => line.split(' ').slice(1));
+  const starts = [...new Set(parents)].filter(id => !pushed.has(id));
+  const names = [...wanted].filter(file => !file.includes('\n'));
+  const asked = starts.flatMap(start => names.map(file => `${start}:${file}\n`)).join('');
+  const found = asked ? gitBytes(['cat-file', '--batch-check=%(objecttype) %(objectname)'], { ...run, input: asked }).toString('utf8').matchAll(/^blob ([0-9a-f]+)$/gm) : [];
+  return { made: [...made], before: [...new Set([...found].map(m => m[1]!))] };
 }
 
 /** The text of each blob, but one over MAX_BLOB_BYTES. */
