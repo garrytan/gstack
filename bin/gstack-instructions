@@ -15,6 +15,7 @@ import { chmodSync, existsSync, readFileSync, realpathSync, statSync } from 'nod
 import { join, sep } from 'node:path';
 import { atomicWriteSync } from '../lib/fs-atomic';
 import { addGbrainLine, refreshSections } from '../lib/instruction-sections';
+import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
 
 const [command, ...flags] = process.argv.slice(2);
@@ -33,7 +34,7 @@ if (top.status !== 0) {
 const root = realpathSync(top.stdout.trim());
 
 const teamSection = (mode: string): string => {
-  const r = spawnSync('bash', [join(import.meta.dir, 'gstack-team-init'), 'section', mode], { encoding: 'utf8', timeout: 10_000 });
+  const r = runScriptSync(join(import.meta.dir, 'gstack-team-init'), ['section', mode], { encoding: 'utf8', timeout: 10_000 });
   if (r.status !== 0 || !r.stdout.trim()) throw new Error('gstack-team-init section ' + mode + ' failed: ' + (r.stderr || '').trim());
   return r.stdout;
 };

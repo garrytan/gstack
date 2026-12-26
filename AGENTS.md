@@ -15,7 +15,7 @@ When two rules pull apart, the earlier one wins.
 
 ## Change it
 
-- Start with `bun install`.
+- Start with `bun install` and `bun run gen:skill-docs --host all`: some tests read files the second one makes that aren't in git.
 - `SKILL.md` files and most `sections/*.md` are generated. Edit the `.tmpl` next to them, or `scripts/resolvers/` for text that several skills share, then run `bun run gen:skill-docs --host all` and commit both. After a merge conflict in a generated file, fix the template and generate again; never pick a side.
 - A skill runs in anyone's project, so it never assumes a framework, a test command or a branch name: it reads the project's own instructions, or asks. Each bash block runs in a new shell and keeps no variables. How to write one: [CONTRIBUTING.md](CONTRIBUTING.md#editing-skillmd-files).
 - Leave `VERSION`, the version in `package.json`, `CHANGELOG.md` and `docs/context-bill.md` alone. The release writes them.
