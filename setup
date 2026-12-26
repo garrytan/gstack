@@ -1871,6 +1871,14 @@ _link_runtime_dists() {
       _link_or_copy "$1/$f" "$2/$f"
     fi
   done
+  # A file an older release linked here and this one no longer has: the link is
+  # dead and points at its own place in the checkout, so setup made it.
+  for f in "$2"/* "$2"/*/*; do
+    if [ -L "$f" ] && [ ! -e "$f" ] && [ "$(readlink "$f")" = "$1/${f#"$2"/}" ]; then
+      rm -f "$f"
+      [ "${f%/*}" = "$2" ] || rmdir "${f%/*}" 2>/dev/null || true
+    fi
+  done
 }
 
 # _copy_runtime_skill_refs RENDER_SKILLS ROOT — skills that read another
@@ -4088,6 +4096,18 @@ _link_skill_runtime_assets() {
     if [ "$IS_WINDOWS" -eq 1 ] && [ -d "$dst_dir/$asset_name" ] && [ ! -L "$dst_dir/$asset_name" ]; then
       find "$dst_dir/$asset_name" -type d \( -name node_modules -o -name .build -o -name dist \) -prune -exec rm -rf {} + 2>/dev/null || true
     fi
+  done
+  # Assets an older release linked here and this one no longer has: a dead link
+  # that points at its own place in the checkout or the render, so setup made it.
+  for asset in "$dst_dir"/* "$dst_dir"/*/*; do
+    [ -L "$asset" ] && [ ! -e "$asset" ] || continue
+    asset_name="${asset#"$dst_dir"/}"
+    case "$(readlink "$asset")" in
+      "$src_dir/$asset_name"|"${render_dir:-$src_dir}/$asset_name") ;;
+      *) continue ;;
+    esac
+    rm -f "$asset"
+    [ "${asset%/*}" = "$dst_dir" ] || rmdir "${asset%/*}" 2>/dev/null || true
   done
 }
 
