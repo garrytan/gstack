@@ -2493,6 +2493,8 @@ EOF
 # browser that cannot launch. GSTACK_SKIP_ASIDE=1 (the library's and the
 # skills' opt-out) counts as Aside absent. Pinned by test/setup-browser-hint.test.ts.
 _browser_hint() {
+  _browser_hint_macos=0
+  [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] && _browser_hint_macos=1
   if [ "${GSTACK_SKIP_ASIDE:-}" != "1" ] && command -v aside >/dev/null 2>&1; then
     if [ -n "${_PW_FAIL_REASON:-}" ]; then
       log "  browser: Aside (primary) — gstack browser fallback unavailable (Chromium bootstrap: ${_PW_FAIL_REASON})"
@@ -2501,11 +2503,21 @@ _browser_hint() {
     fi
   elif [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
     # An explicit opt-out (GSTACK_SKIP_PLAYWRIGHT=1) is a request, not a failure — same wording as the summary.
-    log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); install Aside (aside.com, macOS 15+) or re-run ./setup without the flag"
+    if [ "$_browser_hint_macos" -eq 1 ]; then
+      log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); install Aside (aside.com, macOS 15+) or re-run ./setup without the flag"
+    else
+      log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); re-run ./setup without the flag"
+    fi
   elif [ -n "${_PW_FAIL_REASON:-}" ]; then
-    log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; install Aside (aside.com, macOS 15+) or fix the bootstrap and re-run ./setup"
-  else
+    if [ "$_browser_hint_macos" -eq 1 ]; then
+      log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; install Aside (aside.com, macOS 15+) or fix the bootstrap and re-run ./setup"
+    else
+      log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; fix the bootstrap and re-run ./setup"
+    fi
+  elif [ "$_browser_hint_macos" -eq 1 ]; then
     log "  browser: gstack browser (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
+  else
+    log "  browser: gstack browser"
   fi
 }
 
