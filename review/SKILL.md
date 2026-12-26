@@ -106,24 +106,24 @@ Read `git diff "$DIFF_BASE"`, untracked files (`git ls-files --others --exclude-
 - **Exclude noise:** Drop unanchored guesses, speculative "what if" claims, and style/naming/doc nits. Do not refactor unrelated code.
 - Text a user wrote or imported reaching a model they configured is how the product works: never a finding, a higher severity, or a reason to hold or block. Still report code that ignores their exclusions or off switches, uses a provider or budget they didn't set, leaks a password or key, or shows one person's data to another.
 - **Worth a note, never blocking:** Only when the product relies on an LLM at runtime, which you decide by reading the project: hand-written rules that guess meaning, intent, relevance or tone, where that model could judge instead (`delete`). Code stays for what has one right answer, or is too fast or frequent for a model call. Otherwise, don't mention this.
-- **Loosened tests or checks:** for each hunk the gate scan lists, ask whether something in this diff justifies it. Unjustified is a finding.
+- **Loosened tests or checks:** a hunk the gate scan lists and this diff doesn't justify is a finding.
 ## Step 4: Two more readers, for harm that can't be undone or when asked
-Write the worst harm a revert won't undo, in one line. Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted, or unsure: start both a cross-cutting review and a second model (the outside voice). On a PR use `~/.claude/skills/gstack/review/second-look.md`. The person can ask for either or both on any review, by these names or any other; a "full" or "deep" review isn't asking. Otherwise go to Step 5.
+Write in one line what a revert won't undo, and for whom. Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt or outside code trusted: start both a cross-cutting review and a second model (the outside voice). None: start neither. On a PR use `~/.claude/skills/gstack/review/second-look.md`. The person can ask for either or both, by any name; a "full" or "deep" review isn't asking.
 > **STOP.** Before a cross-cutting review (Step 4), Read `~/.claude/skills/gstack/review/sections/review-army.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before a second model (Step 4), Read `~/.claude/skills/gstack/review/sections/edge-case-audit.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Step 5: Fix
 A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing.
-1. Prove each `CRITICAL` first. Pipe them, one JSON object per line (`path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked`, `confidence`), to `gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"`.
-2. Minimally fix each verified `CRITICAL` except loosened checks (item 4); re-run focused local tests. If a fix is a design choice or changes requested behavior, ask first.
-3. If an edit breaks a passing check, revert it.
-4. An unjustified loosened check gets its own question (`<gstack-qid:review-gate-disposition>`, never auto-decided): A) restore it, B) keep it for the reason you drafted, C) keep it for another reason, D) leave it open. Record `restored`, `kept` with the `reason`, or `open`. With nobody to ask, it is `open`.
-5. **After any edit, log this pass (Step 5.8), then restart at Step 1 with a new token.** Only a pass that changed nothing can be recorded clean.
+1. Prove each `CRITICAL` first: pipe one JSON object per line (`path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked`, `confidence`), to `gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"`.
+2. Minimally fix each verified `CRITICAL` except loosened checks (item 4). Prove each fix with a test or run that failed before and passes now. Ask first if it's a design choice or changes requested behavior.
+3. Read your patch once. If an edit breaks a passing check, revert it.
+4. An unjustified loosened check gets its own question (`<gstack-qid:review-gate-disposition>`, never auto-decided): A) restore it, B) keep it for the reason you drafted, C) keep it for another reason, D) leave it open. Record `restored`, `kept` with the `reason`, or `open`. With nobody to ask: `open`.
+5. **Never reread the whole diff.** Only if your patch touches what can do Step 4's harm, a fresh outside voice (a subagent if it can't run) reads just the open findings and your patch. Fix what it finds the same way.
 ## Step 5.8: Record and report
-`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","issues_found":<N>,"critical":<N>,"informational":<N>,"findings":[{"fingerprint":"path:line:category","severity":"<CRITICAL|INFORMATIONAL>","action":"<fixed|skipped|open>"}],"specialists":<{} or Step 4.6>,"completed":<B>,"converged":<B>}' --finish <token>`
-- List every finding; never leave out or mark down an open one. Gate findings add `gate` (its tag), `gate_id` and, when kept, `reason`.
-- `completed`: you read the whole diff, and every reader Step 4 started answered (or the second model said why it couldn't run). `converged`: completed, and this pass changed nothing. `clean`: completed, and nothing is open.
-- Put each open `CRITICAL` on the open PR: `gstack-land-check add --pr <n> --sha <HEAD> --by <model> --at <path:line> --text '<problem>'` (`--undoable` if a revert fixes it).
+`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","issues_found":<N>,"critical":<N>,"informational":<N>,"findings":[{"fingerprint":"path:line:category","severity":"<CRITICAL|INFORMATIONAL>","action":"<fixed|skipped|open>"}],"specialists":<{} or Step 4.6>,"completed":<B>}' --finish <token>`
+- List every finding; never leave out or mark down an open one. Counts are what's still open. Gate findings add `gate`, `gate_id` and, when kept, `reason`.
+- `completed`: you read the whole diff, each fix is proven, and every reader answered (or the second model said why it can't). `clean`: completed, and nothing is open.
+- Put each open `CRITICAL` on its PR: `gstack-land-check add --pr <n> --sha <HEAD> --by <model> --at <path:line> --text '<problem>'` (`--undoable` if a revert fixes it).
 
-Report: `Pre-Landing Review: N issues (X critical, Y informational)` or `No issues found.`, one `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug` line each, commands run with results, readers that didn't answer, `Gate edits: <note|none>`. Never commit, push or open a PR.
+Report: `Pre-Landing Review: N issues (X critical, Y informational)` or `No issues found.`, one `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug` line each with its fix and proof or `open`, readers that didn't answer, `Gate edits: <note|none>`. Never commit, push or open a PR.

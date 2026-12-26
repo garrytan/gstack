@@ -1038,7 +1038,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(content).toContain('gstack-review-precision gate');
       expect(content).toContain('--read-only');
       expect(content).toContain('One root cause = one finding');
-      expect(content).toContain('Otherwise go to Step 5.');
+      expect(content).toContain('None: start neither.');
       expect(content).toContain('stripped bundles');
       if (fullPath === targets[0]) expect(content).toContain('precision_gate: true');
       expect(content).toContain('glab mr view');

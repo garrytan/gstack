@@ -307,9 +307,9 @@ Every review (CEO, Eng, Design) logs its result. At the end of each review, you 
 
 Eng Review is the only required gate (disable with `gstack-config set skip_eng_review true`). CEO and Design are informational — recommended for product and UI changes respectively.
 
-Diff reviews use the `review_freshness` grade computed by `gstack-review-read`, shared by `/gstack-ship` and `/land-and-deploy`. CURRENT requires a clean, reviewer-reported completed and converged pass whose captured start and finish fingerprints match the current working-tree content. Tracked edits and non-ignored untracked source both count; an identical commit hash or zero commits since review is not a fallback. The one exception is a head that holds only clean merges of the base on top of the reviewed commit, with the branch's own patch unchanged: it still grades CURRENT, and the reason names the reviewed base ([ship policy](ship-policy.md)).
+Diff reviews use the `review_freshness` grade computed by `gstack-review-read`, shared by `/gstack-ship` and `/land-and-deploy`. CURRENT requires a clean review, reported complete, of the content that is checked out now. `/review`'s own fixes count as part of what it read: it proves each one and reads its patch before it logs. Tracked edits and non-ignored untracked source both count; an identical commit hash or zero commits since review is not a fallback. The one exception is a head that holds only clean merges of the base on top of the reviewed commit, with the branch's own patch unchanged: it still grades CURRENT, and the reason names the reviewed base ([ship policy](ship-policy.md)).
 
-A captured pass with different start/end content grades STALE, as does a previously verified pass whose fingerprint no longer matches. Missing or reused start receipts, legacy log-only records, incomplete or nonconverged passes, and unresolved findings cannot grade CURRENT; missing evidence grades UNVERIFIED. Ship telemetry is not a review pass. After fixes, run a genuine full re-review with a new start receipt rather than capturing one only to log the result. Completion remains reviewer-reported, not independent proof that a model read the source.
+Content that changed during a review, other than by fixes `/review` logged, grades STALE, as does a previously verified pass whose fingerprint no longer matches. Missing or reused start receipts, legacy log-only records, incomplete reviews, and unresolved findings cannot grade CURRENT; missing evidence grades UNVERIFIED. Ship telemetry is not a review pass. Completion remains reviewer-reported, not independent proof that a model read the source.
 
 Plan-file reviews use the commit comparison and an optional plan-hash comparison; repository-content rules do not apply to them. No review record expires because of its age: it goes stale only when the reviewed code or plan changes. A diff review must grade CURRENT before it can clear Eng Review, in addition to the dashboard's clean-status requirement.
 
@@ -992,7 +992,7 @@ This is my **Spend Warden**.
 A crew of agents can spend all day and land almost nothing: finished changes pile up faster than they merge, and every
 new worker makes the queue longer. `/runaway-stopper` notices that and says what it costs in dollars. It is one program
 with no model calls, `runaway-stopper/check.js`, which `/captain` runs before every worker start and a small standing
-thread runs once an hour while workers run. The first worker start switches it on.
+thread runs once an hour, or once a day after the crew has rested for a day. The first worker start switches it on.
 
 - **Three kinds of waste stop new workers.** Finished changes pile up while money goes out. Long conversations are stored
   again on every wake. Changes are tested again and again, more than ten times for each one that lands. Each counts only
@@ -1001,6 +1001,8 @@ thread runs once an hour while workers run. The first worker start switches it o
   your word.
 - **You hear it too, once,** in plain words: what is wasted, what the check did, what you can do. Also once a day when
   your limit is used up while workers still run. While all is well it says nothing.
+- **It tells you when a crew has two bosses.** If two other agents both send your crew a lot of orders on one day, you
+  hear once who they are, and that it's better to choose one. It stops nothing and never names the same two again.
 - **It judges waste, never effort.** There is no limit on tokens, a thread's age or review rounds, and running work is
   never cut off. It compares with your daily limit, never with what the crew usually spends.
 

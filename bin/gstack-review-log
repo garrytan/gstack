@@ -10,13 +10,13 @@
 #   batch; refuses (exit 1, BUDGET_CHECK_SKIPPED) without an unspent one, and
 #   --finish settles it with the pass's other dispatch reservations of that
 #   step. Without a cap no marker exists and nothing changes.
-# After that pass: gstack-review-log --finish TOKEN '{...,"completed":true,"converged":true}'
+# After that review: gstack-review-log --finish TOKEN '{...,"completed":true}'
 #   (or gstack-review-log '{...}' --finish TOKEN)
 # Help: gstack-review-log --help | -h (prints usage to stdout, exits 0)
 # Exit: 0 written · 1 rejected (binding or validation failed; stderr says why) · 2 usage.
 # Diff reviews get wtree only from a consumed, matching start capture on an
-# unchanged tree. Completion/convergence are reviewer-reported, not proof that
-# a model read the code. Caller-supplied binding fields are always discarded.
+# unchanged tree, or one that /review itself changed (a finding it logs as fixed
+# or restored). Completion is reviewer-reported, not proof that a model read the code. Caller-supplied binding fields are always discarded.
 # A review finish that consumed its own start also records finish_wtree, a fingerprint
 # of the checkout as it stands, and saves it under review-finishes/ in the state
 # root so the Stop hook can tell whether anything changed after the review.
