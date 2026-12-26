@@ -1066,6 +1066,28 @@ describe("install / chaining", () => {
     }
   });
 
+  test("a hook its owner edits while a push replaces an earlier one is kept, whenever the edit lands", async () => {
+    const mod = (await import(REDACT)) as {
+      installPrepushHookAt: (dir: string, prepushBin: string, io?: Record<string, unknown>, onlyOver?: readonly string[]) => { exitCode: number };
+    };
+    const hookDir = path.join(repo, ".git", "hooks");
+    fs.mkdirSync(hookDir, { recursive: true });
+    const hook = path.join(hookDir, "pre-push");
+    const earlier = "#!/usr/bin/env bash\n# gstack-redact pre-push hook (managed)\nearlier\n";
+    const edited = `${earlier}echo mine\n`;
+    let said = "";
+    const io = { writeStdout: (s: string) => { said += s; }, writeStderr: () => {} };
+
+    fs.writeFileSync(hook, edited, { mode: 0o755 });
+    expect(mod.installPrepushHookAt(hookDir, PREPUSH, io, [earlier]).exitCode).toBe(0);
+    expect(fs.readFileSync(hook, "utf8")).toBe(edited);
+    expect(said).toBe("");
+
+    fs.writeFileSync(hook, earlier, { mode: 0o755 });
+    expect(mod.installPrepushHookAt(hookDir, PREPUSH, io, [earlier]).exitCode).toBe(0);
+    expect(fs.readFileSync(hook, "utf8")).not.toContain("\nearlier\n");
+  });
+
   // Regression: install returned early on ANY hook carrying the managed marker,
   // so the only writer was unreachable once a hook existed. Every fix to the
   // wrapper — including the `printf x` fail-open fix of v1.64.0.0 — stopped at
