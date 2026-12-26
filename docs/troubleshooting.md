@@ -1708,6 +1708,25 @@ Windows allows the binaries, re-run `./setup`; the message goes away.
 **Expected result.** setup prints no "Windows blocked" line, and
 `gstack-doctor` shows `ok` for `browse bundle` and `binaries`.
 
+<a id="windows-exe-in-use"></a>
+### `error: cannot replace .../browse.exe; another program probably has it open` / `failed to move executable to ...browse.exe: EPERM`
+
+**Meaning.** Windows does not let setup replace an `.exe` that is running, such
+as the design board's background `design.exe`, or that another program, such as
+an antivirus, has open. setup moves the old file aside and compiles again, so an
+`EPERM` line in a setup that finishes needs nothing from you. The old file waits
+as `.gstack/design.exe.old.<number>`. setup deletes it the next time it compiles,
+normally at your next update, if nothing runs from it by then. The `error:` line
+means the other program did not allow the move either; the old `.exe` stays in
+place.
+
+**Fix.** Re-run `./setup` after a minute: a virus scan ends by itself. If the
+`error:` line comes back, close the program that has the file open. Resource
+Monitor (`resmon`) names it: on the CPU tab, search Associated Handles for the
+`.exe` in the message.
+
+**Expected result.** setup ends with `gstack ready`.
+
 <a id="setup-ps1-unexpected-eof"></a>
 ### `setup: -c: line 1: unexpected EOF while looking for matching '"'` / `setup: -c: line 2: syntax error: unexpected end of file` from `.\setup.ps1`
 

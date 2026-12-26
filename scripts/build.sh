@@ -46,15 +46,42 @@ else
     "$BUN_CMD" run gen:skill-docs --host "$render_host"
   done
 fi
-"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig browse/src/cli.ts --outfile browse/dist/browse
-"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig browse/src/find-browse.ts --outfile browse/dist/find-browse
-"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig design/src/cli.ts --outfile design/dist/design
-"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig make-pdf/src/cli.ts --outfile make-pdf/dist/pdf
-"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig bin/gstack-global-discover.ts --outfile bin/gstack-global-discover
+# Windows will not let Bun replace an .exe that is running (the design daemon
+# stays up for a day) or that another program, such as an antivirus, has open:
+# the compile fails with EPERM. Such a file can usually still be renamed, which
+# is how `bun upgrade` replaces its own running bun.exe. So compile again with
+# the old file moved aside, and put it back if that fails too.
+recompile_with_old_exe_aside() {
+  # Not beside the new one: setup copies dist/ and bin/ to other hosts.
+  local exe="$2.exe" old=".gstack/${2##*/}.exe.old.$$"
+  [ -f "$exe" ] || return 1
+  mkdir -p .gstack
+  # An antivirus scan refuses the rename too, but only for a few seconds.
+  for _ in 1 2 3 4; do mv "$exe" "$old" 2>/dev/null && break; sleep 1; done
+  if [ -f "$exe" ] && ! mv "$exe" "$old"; then
+    echo "error: cannot replace $ROOT/$exe; another program probably has it open. Wait a minute or close that program, then run ./setup again (docs/troubleshooting.md#windows-exe-in-use)." >&2
+    return 1
+  fi
+  echo "Compiling again with the old $exe moved aside" >&2
+  "$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig "$1" --outfile "$2" && return 0
+  mv "$old" "$exe"
+  return 1
+}
+"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig browse/src/cli.ts --outfile browse/dist/browse || recompile_with_old_exe_aside browse/src/cli.ts browse/dist/browse
+"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig browse/src/find-browse.ts --outfile browse/dist/find-browse || recompile_with_old_exe_aside browse/src/find-browse.ts browse/dist/find-browse
+"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig design/src/cli.ts --outfile design/dist/design || recompile_with_old_exe_aside design/src/cli.ts design/dist/design
+"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig make-pdf/src/cli.ts --outfile make-pdf/dist/pdf || recompile_with_old_exe_aside make-pdf/src/cli.ts make-pdf/dist/pdf
+"$BUN_CMD" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig bin/gstack-global-discover.ts --outfile bin/gstack-global-discover || recompile_with_old_exe_aside bin/gstack-global-discover.ts bin/gstack-global-discover
 bash browse/scripts/build-node-server.sh
 bash scripts/write-version-files.sh browse/dist/.version design/dist/.version make-pdf/dist/.version
 chmod +x browse/dist/browse browse/dist/find-browse design/dist/design make-pdf/dist/pdf bin/gstack-global-discover
 rm -f .*.bun-build
+# Delete the old .exe files moved aside above or by an earlier build. One that
+# still runs cannot be opened for writing: leave it for a later build, because
+# Git Bash's rm would only move it to the Recycle Bin, over 100 MB each time.
+for old in .gstack/*.exe.old.*; do
+  if [ -f "$old" ] && { true >> "$old"; } 2>/dev/null; then rm -f "$old"; fi
+done
 if [ "$BUN_CMD_WAS_COPIED" -eq 1 ]; then
   rm -rf "$ROOT/.tmp-bun-bin"
 fi
