@@ -14,16 +14,16 @@ function git(cwd: string, ...args: string[]) {
   return r.stdout.trim();
 }
 
-/** Step 1 item 1's commands from the /review template, run in order, with `<base>` bound. */
+/** Step 1 item 1's command from the /review template, with `<base>` bound and this checkout's bin. */
 function stepOneBlock(base: string): string {
   const body = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8');
-  const start = body.indexOf('1. `[ "${GSTACK_OFFLINE:-0}" = 0 ]');
-  if (start < 0) throw new Error('Step 1 item 1 offline guard moved');
-  const item = body.slice(start, body.indexOf('\n2. ', start));
-  const commands = [...item.matchAll(/`(\[ "\$\{GSTACK_OFFLINE:-0\}" = 0 \] [^`]+|DIFF_BASE=[^`]+)`/g)].map(m => m[1]!);
-  if (commands.length !== 2) throw new Error('Step 1 item 1 commands moved');
-  return commands.join('\n').replaceAll('<base>', base);
+  const command = /^1\. `(gstack-review-precision base-refresh <base>)`/m.exec(body)?.[1];
+  if (!command) throw new Error('Step 1 item 1 command moved');
+  return `'${path.join(ROOT, 'bin').replaceAll("'", "'\\''")}'/${command.replaceAll('<base>', base)}`;
 }
+
+/** The git subcommands the shim saw, past any `-c key=value` options. */
+const subcommands = (logFile: string) => fs.readFileSync(logFile, 'utf8').trim().split('\n').map(line => line.replace(/^(?:-c \S+ )+/, '').split(' ')[0]);
 
 function clone() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'review-base-refresh-')));
@@ -111,7 +111,7 @@ describe('/review Step 1 base refresh', () => {
       fs.mkdirSync(shimDir);
       fs.writeFileSync(
         path.join(shimDir, 'git'),
-        `#!/usr/bin/env bash\necho "$1" >> ${shQuote(logFile)}\nPATH=${shQuote(origPath)} exec ${shQuote(realGit)} "$@"\n`,
+        `#!/usr/bin/env bash\necho "$*" >> ${shQuote(logFile)}\nPATH=${shQuote(origPath)} exec ${shQuote(realGit)} "$@"\n`,
         { mode: 0o755 },
       );
 
@@ -123,7 +123,7 @@ describe('/review Step 1 base refresh', () => {
       expect(result.stdout).toContain(`BASE_REFRESH: stale ${rev}`);
       expect(result.stdout).toMatch(/app\.ts \| 2 \+-/);
 
-      const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n');
+      const calls = subcommands(logFile);
       expect(calls).toContain('remote');
       expect(calls).toContain('rev-parse');
       expect(calls).toContain('merge-base');
@@ -146,7 +146,7 @@ describe('/review Step 1 base refresh', () => {
       fs.mkdirSync(shimDir);
       fs.writeFileSync(
         path.join(shimDir, 'git'),
-        `#!/usr/bin/env bash\necho "$1" >> ${shQuote(logFile)}\nPATH=${shQuote(origPath)} exec ${shQuote(realGit)} "$@"\n`,
+        `#!/usr/bin/env bash\necho "$*" >> ${shQuote(logFile)}\nPATH=${shQuote(origPath)} exec ${shQuote(realGit)} "$@"\n`,
         { mode: 0o755 },
       );
 
@@ -158,7 +158,7 @@ describe('/review Step 1 base refresh', () => {
       expect(result.stdout).toContain(`BASE_REFRESH: stale ${rev}`);
       expect(result.stdout).toMatch(/app\.ts \| 2 \+-/);
 
-      const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n');
+      const calls = subcommands(logFile);
       expect(calls).toContain('rev-parse');
       expect(calls).toContain('merge-base');
       expect(calls).toContain('diff');
@@ -175,7 +175,7 @@ describe('/review Step 1 base refresh', () => {
 
     for (const [label, raw] of [['template', tmpl], ['claude', claude]] as const) {
       const body = raw.replace(/\s+/g, ' ');
-      expect(body, label).toContain('[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base>');
+      expect(body, label).toContain('`gstack-review-precision base-refresh <base>`');
       expect(body, label).toContain('(offline: `GSTACK_OFFLINE=1`)');
       expect(body, label).toContain('`stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.');
       expect(body, label).toContain('--finish <token>');
