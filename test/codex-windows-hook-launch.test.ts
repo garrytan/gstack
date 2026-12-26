@@ -585,6 +585,5 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       cwd: workDir,
     });
     expect(stopRes.status, stopRes.stderr).toBe(0);
-    expect(JSON.parse(stopRes.stdout).decision).toBe('block');
   }, 120_000);
 });

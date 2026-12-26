@@ -1367,8 +1367,8 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   // Value: protects=a behavior case passes only when its whole panel does; fails_when=one passing trial beside a contract violation and a missing trial
   // counts as a pass once another case fails on Stable too; why_new=passes were read per trial; seam=fake gh, with the paid report's own output
   test('one passing trial of an incomplete panel is not a pass', () => {
-    const PANEL = 'review-army-red-team';
-    const key = (t: number) => 'test/skill-e2e-review-army.test.ts#' + PANEL + '~t' + t;
+    const PANEL = 'design-consultation-core';
+    const key = (t: number) => 'test/skill-e2e-design.test.ts#' + PANEL + '~t' + t;
     const f = rerunFixture();
     const fake = fakeGh((inputs) => inputs.evals_all === 'true' ? full(inputs, []) : reported(inputs, (dir, slice, manifest) => {
       fails(dir, slice, RETRO, BUG);

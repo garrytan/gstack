@@ -461,13 +461,13 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
       const render = row[8];
       expect(render).toStartWith(join(f.home, '.gstack/render/installs/claude-'));
       renders.add(render);
-      const md = join(skills, 'review/SKILL.md');
-      expect(realpathSync(md)).toBe(join(realpathSync(render), 'review/SKILL.md'));
+      const md = join(skills, 'plan-ceo-review/SKILL.md');
+      expect(realpathSync(md)).toBe(join(realpathSync(render), 'plan-ceo-review/SKILL.md'));
       const text = readSkillStartup(md);
       expect(text).not.toContain('~/.claude/skills/gstack/');
       const start = fence(text, '## Preamble');
       const named = start.slice(0, start.indexOf('/bin/gstack-skill-start'));
-      expect(start).toBe(`${named}/bin/gstack-skill-start --skill "review" --model "claude"`);
+      expect(start).toBe(`${named}/bin/gstack-skill-start --skill "plan-ceo-review" --model "claude"`);
       expect(named).toMatch(/^\/[A-Za-z0-9_.@+\/-]+$/);
       expect(realpathSync(named)).toBe(realpathSync(root));
       expect(named === root).toBe(!/\s/.test(root));
@@ -479,12 +479,12 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     }
     expect(renders.size).toBe(2);
     // The tracked render stays portable; no default install was created.
-    expect(readFileSync(join(renamed, 'review/SKILL.md'), 'utf8')).toContain('~/.claude/skills/gstack/bin/gstack-skill-start --skill "review"');
+    expect(readFileSync(join(renamed, 'plan-ceo-review/SKILL.md'), 'utf8')).toContain('~/.claude/skills/gstack/bin/gstack-skill-start --skill "plan-ceo-review"');
     expect(existsSync(join(f.home, '.claude/skills/gstack'))).toBe(false);
     // A later relink keeps serving the recorded render.
     const relink = Bun.spawnSync(['bash', join(renamed, 'bin/gstack-relink')], { cwd: f.home, env: f.env, timeout: 60_000 });
     expect(relink.exitCode, relink.stderr.toString()).toBe(0);
-    expect(realpathSync(join(f.home, '.claude/skills/review/SKILL.md')).startsWith(realpathSync(join(f.home, '.gstack/render/installs')))).toBe(true);
+    expect(realpathSync(join(f.home, '.claude/skills/plan-ceo-review/SKILL.md')).startsWith(realpathSync(join(f.home, '.gstack/render/installs')))).toBe(true);
   }, 120_000);
 
   test('CLAUDE_CONFIG_DIR and CODEX_HOME installs name their own roots (#1882, #2906)', () => {
@@ -497,10 +497,10 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
       const r = runSetup(f, join(src, 'setup'), ['--host', host], { cwd: src, env });
       expect(r.status, r.stdout + r.stderr).toBe(0);
     }
-    const claude = readFileSync(join(config, 'skills/review/SKILL.md'), 'utf8');
-    expect(claude).toContain(`\n${src}/bin/gstack-skill-start --skill "review" --model "claude"\n`);
-    const codex = readFileSync(join(codexHome, 'skills/gstack-review/SKILL.md'), 'utf8');
-    expect(codex).toContain(`"${codexHome}/skills/gstack/bin/gstack-skill-start" --skill "review"`);
+    const claude = readFileSync(join(config, 'skills/plan-ceo-review/SKILL.md'), 'utf8');
+    expect(claude).toContain(`\n${src}/bin/gstack-skill-start --skill "plan-ceo-review" --model "claude"\n`);
+    const codex = readFileSync(join(codexHome, 'skills/gstack-plan-ceo-review/SKILL.md'), 'utf8');
+    expect(codex).toContain(`"${codexHome}/skills/gstack/bin/gstack-skill-start" --skill "plan-ceo-review"`);
     expect(readFileSync(join(codexHome, 'skills/gstack-review/sections/edge-case-audit.md'), 'utf8')).toContain(`GSTACK_ROOT="${codexHome}/skills/gstack"`);
     expect(realpathSync(join(codexHome, 'skills/gstack/bin'))).toBe(realpathSync(join(src, 'bin')));
     const rows = registryRows(f);

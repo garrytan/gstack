@@ -41,10 +41,10 @@ import { SHARED_POINTER_HEADING, readSharedSections, readSkillEffective } from '
 /** /review E2E (sql-injection, enum-completeness): the core
  *  review workflow without the shared preamble, outside voice, or Fix-First. */
 export const REVIEW_E2E_SECTIONS = [
-  'Security and authority boundaries (mandatory)',
-  'Step 1: Find the diff',
-  'Step 3: Review it',
-  'Step 4: Two more readers, for harm that can\'t be undone or when asked',
+  '1. Load the change',
+  '2. Independent readers',
+  '4. Repair',
+  '5. Record and report',
 ];
 
 /** /retro E2E (retro, retro-base-branch): the repo-scoped retro flow
@@ -67,10 +67,10 @@ export const RETRO_E2E_SECTIONS = [
  *  (.agents/skills/gstack-review/SKILL.md). Same core workflow as
  *  REVIEW_E2E_SECTIONS. */
 export const CODEX_REVIEW_E2E_SECTIONS = [
-  'Security and authority boundaries (mandatory)',
-  'Step 1: Find the diff',
-  'Step 3: Review it',
-  'Step 4: Two more readers, for harm that can\'t be undone or when asked',
+  '1. Load the change',
+  '2. Independent readers',
+  '4. Repair',
+  '5. Record and report',
 ];
 
 // ─── Parsing internals ──────────────────────────────────────────────────────

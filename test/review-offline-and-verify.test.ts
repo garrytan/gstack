@@ -269,7 +269,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
   });
 
   test('skill-contract outside-voice check accepts CODEX_MODE: offline from real rendered preflight and rejects spoofed echo', () => {
-    const skillFile = path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review', 'SKILL.md');
+    const skillFile = path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-page.md');
     const found = lookupContract('review', path.dirname(skillFile), skillFile);
     if (!('contract' in found)) throw new Error(found.error);
     const contract: Contract = { ...found.contract, items: [...found.contract.items, { id: 'outside-voice', kind: 'outside_voice', pass: 'edge-case-audit' } as Contract['items'][number]] };

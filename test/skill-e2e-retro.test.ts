@@ -21,7 +21,7 @@ const evalCollector = createEvalCollector('e2e-retro');
 // retro/sections/report-format.md (the skeleton Step 14 is a STOP-Read
 // pointer). The fixture ships skeleton + section + bin/gstack-retro-metrics —
 // still an extraction, not a full-file copy (sections ARE the minimal
-// on-demand units; same pattern as skill-e2e-review-army.test.ts).
+// on-demand units; same pattern as skill-e2e-plan.test.ts).
 const RETRO_SKELETON_SECTIONS = [
   'Step 0: Detect platform and base branch',
   'User-invocable',

@@ -19,7 +19,7 @@ function stepOneBlock(base: string): string {
   const body = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
   const command = body.match(/^\S+gstack-review-precision base-refresh <base>$/m)?.[0];
   if (!command) throw new Error('/review no longer refreshes its base first');
-  return `OUT="$(${command.replace('~/.claude/skills/gstack', ROOT).replace('<base>', base)} 2>&1)"; echo "$OUT"; DIFF_BASE=$(echo "$OUT" | sed -n 's/^DIFF_BASE: //p'); git diff --stat "$DIFF_BASE"`;
+  return `OUT="$(${command.replace('~/.claude/skills/gstack', ROOT.replaceAll('\\', '/')).replace('<base>', base)} 2>&1)"; echo "$OUT"; DIFF_BASE=$(echo "$OUT" | sed -n 's/^DIFF_BASE: //p'); git diff --stat "$DIFF_BASE"`;
 }
 
 function clone() {

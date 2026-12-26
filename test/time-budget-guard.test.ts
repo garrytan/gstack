@@ -531,7 +531,7 @@ describe('skill-contract TIME_BUDGET handling and tamper resistance', () => {
     - { id: outside-voice, kind: outside_voice, pass: edge-case }
 `;
   const realReviewContract = () => {
-    const fm = (readFrontmatter(path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review', 'SKILL.md')) ?? '').replace('  items:\n', m => m + readers);
+    const fm = (readFrontmatter(path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-page.md')) ?? '').replace('  items:\n', m => m + readers);
     const parsed = parseContract(fm);
     if (!parsed || !('contract' in parsed)) throw new Error('review/SKILL.md has invalid contract');
     return parsed.contract;
