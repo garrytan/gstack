@@ -556,7 +556,6 @@ export const WINDOWS_PROBE_SAFE: string[] = [
   'browse/test/error-handling.test.ts',
   'browse/test/learnings-injection.test.ts',
   'browse/test/pdf-flags.test.ts',
-  'browse/test/security-adversarial.test.ts',
   'browse/test/tunnel-gate-unit.test.ts',
   'browse/test/xprotect-heal.test.ts',
   'design/test/feedback-roundtrip.test.ts',

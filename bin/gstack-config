@@ -261,16 +261,6 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # browse_extension_id:      # Forks and self-built extensions: the 32-letter (a-p)
 #                           #   Chrome extension ID the browse sidebar terminal accepts.
 #                           #   Empty = the gstack extension. "" clears it.
-# design_detector_install_prompted: false
-#                           #   true once you answered the one-time offer from the
-#                           #   design skills to download the impeccable engine with
-#                           #   "never ask again"; flip back to false to be asked again.
-# design_detector: auto     # gstack-design-detect, which scans a page with a user-installed
-#                           #   impeccable engine. No skill runs it now. auto = use the engine when the probe
-#                           #   finds one (gstack never installs or downloads it);
-#                           #   off = no probe, no scan, no hint, no /impeccable
-#                           #   handoff lines. An invalid value is REJECTED (existing
-#                           #   value preserved) so a typo cannot silently disable it.
 # plan_record:              # off | warn | require. The plan check on this machine
 #                           #   (docs/ship-policy.md#plan-record) for a repo that
 #                           #   commits no .gstack/ship-policy.json; a tracked
@@ -353,8 +343,6 @@ lookup_default() {
     codex_reviews) echo "enabled" ;;
     autoplan_shadow) echo "off" ;; # on | off — autoplan shadow mode, fixed at each run's first next (lib/autoplan-shadow.ts)
     autoplan_shadow_model) echo "claude-opus-5-6" ;; # the shadow decider's model; needs a lib/pricing.ts row and its family's API key
-    design_detector) echo "auto" ;; # auto | off — impeccable engine pre-pass in the design skills
-    design_detector_install_prompted) echo "false" ;; # true once the user answered the one-time engine install offer with "never ask again"
     gstack_contributor) echo "false" ;;
     skip_eng_review) echo "false" ;;
     workspace_root) echo "$HOME/conductor/workspaces" ;;
@@ -1347,19 +1335,6 @@ $_gstack_legacy_root"
           exit 1 ;;
         esac ;;
     esac
-    # design_detector_install_prompted records "never ask again" for the one-time
-    # engine install offer. Rejecting a typo keeps the offer from silently coming
-    # back (or never coming back) because of a mistyped value.
-    if [ "$KEY" = "design_detector_install_prompted" ] && [ "$VALUE" != "true" ] && [ "$VALUE" != "false" ]; then
-      echo "Error: design_detector_install_prompted '$VALUE' not recognized. Valid values: true, false. Existing value left unchanged." >&2
-      exit 1
-    fi
-    # design_detector gates a third-party binary the user installed. Reject a typo
-    # rather than coerce it: "of" must not silently re-enable or disable the scan.
-    if [ "$KEY" = "design_detector" ] && [ "$VALUE" != "auto" ] && [ "$VALUE" != "off" ]; then
-      echo "Error: design_detector '$VALUE' not recognized. Valid values: auto, off. Existing value left unchanged." >&2
-      exit 1
-    fi
     # verify_before_commit is retired (#4593): /verify is now /build-check, so
     # Claude Code no longer runs it before each commit and nothing reads the key.
     # Old scripts that set it still succeed; the note says why nothing changes.
@@ -1595,7 +1570,7 @@ $_gstack_legacy_root"
                skill_prefix skill_packs skill_includes explain_level plan_mode_preamble operational_learnings claude_loadout \
                codex_reviews autoplan_shadow autoplan_shadow_model gstack_contributor skip_eng_review workspace_root \
                artifacts_sync_mode artifacts_sync_mode_prompted artifacts_sync_removals plan_tune_hooks \
-               timeline_stop_hook design_detector design_detector_install_prompted memorable_recall \
+               timeline_stop_hook memorable_recall \
                browse_extension_id ship_measure_rule_trials ship_measure_behavior_panels \
                ship_measure_judge_outputs ship_measure_ask_per_trial_usd ship_measure_budget_usd \
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
@@ -1621,7 +1596,7 @@ $_gstack_legacy_root"
                skill_prefix skill_packs skill_includes explain_level plan_mode_preamble operational_learnings claude_loadout \
                codex_reviews autoplan_shadow autoplan_shadow_model gstack_contributor skip_eng_review workspace_root \
                artifacts_sync_mode artifacts_sync_mode_prompted artifacts_sync_removals plan_tune_hooks \
-               timeline_stop_hook design_detector design_detector_install_prompted memorable_recall \
+               timeline_stop_hook memorable_recall \
                browse_extension_id ship_measure_rule_trials ship_measure_behavior_panels \
                ship_measure_judge_outputs ship_measure_ask_per_trial_usd ship_measure_budget_usd \
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \

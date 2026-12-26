@@ -61,7 +61,6 @@ function scaffoldFixture(workDir: string): { workDir: string; stateRoot: string;
     'psychographic-signals.ts',
     'archetypes.ts',
     'one-way-doors.ts',
-    'declared-annotation.ts',
     'qid-marker.ts',
   ]) {
     const src = path.join(ROOT, 'scripts', f);

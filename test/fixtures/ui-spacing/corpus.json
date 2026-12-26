@@ -8,12 +8,6 @@
       "what": "the browse welcome page"
     },
     {
-      "path": "extension/popup.html",
-      "within": "body",
-      "waitFor": "body",
-      "what": "the extension popup"
-    },
-    {
       "path": "browse/test/fixtures/forms.html",
       "within": "body",
       "waitFor": "body",

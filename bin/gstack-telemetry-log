@@ -92,7 +92,7 @@ while [ $# -gt 0 ]; do
     --error-message|--failed-step) shift; [ $# -gt 0 ] && shift ;;
     --event-type)    EVENT_TYPE="$2"; shift 2 ;;
     --source)        SOURCE="$2"; shift 2 ;;
-    # Security event fields — emitted by browse/src/security.ts logAttempt()
+    # Security event fields: nothing in gstack sends them today; the row keeps its shape.
     --url-domain)    SEC_URL_DOMAIN="$2"; shift 2 ;;
     --payload-hash)  SEC_PAYLOAD_HASH="$2"; shift 2 ;;
     --confidence)    SEC_CONFIDENCE="$2"; shift 2 ;;
