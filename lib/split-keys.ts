@@ -19,7 +19,7 @@ const NEAR = PATTERNS.filter(p => p.category === 'secret' && p.nearRegex);
 const everywhere = (re: RegExp) => new RegExp(re.source, `${re.flags.replace('g', '')}g`);
 const PEM_END = /-----END [A-Z ]*KEY-----/;
 /** A line of a private key's body, with what a string literal or a comment puts around it. */
-const PEM_BODY = /^(?:[^A-Za-z0-9+/]|\/[/*]|\+(?=[\s"'`]))*(?=[A-Za-z0-9+/])(?=\S*[A-Z])(?=\S*[a-z])(?=\S*\d)[A-Za-z0-9+/]{32,}={0,2}(?:\\[rn])*[^A-Za-z0-9]*$/;
+const PEM_BODY = /^[^A-Za-z0-9+/]*(?:(?:\/{2,3}|\/\*|\+(?=[\s"'`]))[^A-Za-z0-9+/]*)?(?=[A-Za-z0-9+/])(?=\S*[A-Z])(?=\S*[a-z])(?=\S*\d)[A-Za-z0-9+/]{32,}(?![A-Za-z0-9+/])={0,2}(?:\\[rn])*[^A-Za-z0-9]*$/;
 /** Lines without key text (the `Proc-Type:` lines of a PEM file, a blank one) that may stand between a BEGIN line and its key. */
 const PEM_GAP = 5;
 /** What every such value has, for a quick first look; `holds` decides. */
@@ -122,7 +122,8 @@ function pemBody(lines: readonly string[], start: number): string[] {
 
 /**
  * `made`: every version `commits` made of `files`, under any name they gave them, each once; `before`: the versions they started
- * from. Of a merge, the files that differ from every parent: the others are a parent's own.
+ * from, which no earlier commit of the push made. `commits` has children before parents. Of a merge, the files that differ from
+ * every parent: the others are a parent's own.
  */
 function changedBlobs(commits: readonly string[], files: ReadonlySet<string>, run: DiffRun): { made: string[]; before: string[] } {
   const changes: Array<{ file: string; from: string[]; id: string }> = [];
@@ -140,9 +141,17 @@ function changedBlobs(commits: readonly string[], files: ReadonlySet<string>, ru
     changes.push({ file, from: fields.slice(parents + 1, 2 * parents + 1).filter((_, n) => /^(?:100|120)/.test(fields[n]!)), id: fields[2 * parents + 1]! });
     if (renamed || (parents > 1 && /[AR]/.test(status))) wanted.add(file);
   }
-  const all = new Set(changes.map(c => c.id));
-  const read = changes.filter(c => wanted.has(c.file));
-  return { made: [...new Set(read.map(c => c.id))], before: [...new Set(read.flatMap(c => c.from))].filter(id => !all.has(id)) };
+  const earlier = new Set<string>();
+  const made = new Set<string>();
+  const before = new Set<string>();
+  for (const { file, from, id } of changes.reverse()) {
+    if (wanted.has(file)) {
+      for (const old of from) if (!earlier.has(old)) before.add(old);
+      made.add(id);
+    }
+    earlier.add(id);
+  }
+  return { made: [...made], before: [...before] };
 }
 
 /** The text of each blob, but one over MAX_BLOB_BYTES. */

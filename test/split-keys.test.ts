@@ -153,6 +153,46 @@ test('a copy of a line that stood marked in the file before the push passes, the
   refuses(r, r.commit({ 'sms.txt': `sid ${SID}\ntoken ${HEX}\ntoken ${[...HEX].reverse().join('')}\n${far}` }), 'sms.txt');
 });
 
+test('that copy also passes after a revert, a rename or a mode change in the same push', () => {
+  const old = `sid ${SID}\ntoken ${HEX}\n${'an ordinary line\n'.repeat(60)}`;
+  const start = () => repo({ 'sms.txt': old });
+  const reverted = start();
+  reverted.commit({ 'sms.txt': `${old}token ${HEX}\n` });
+  reverted.commit({ 'sms.txt': old });
+  passes(reverted);
+  const later = start();
+  later.commit({ README: 'other\n' });
+  later.commit({ 'sms.txt': `${old}token ${HEX}\n` });
+  later.commit({ 'sms.txt': old });
+  passes(later);
+  const renamed = start();
+  renamed.commit({ 'sms.txt': null, 'moved.txt': old, 'other.txt': `token ${HEX}\n` });
+  passes(renamed);
+  const mode = start();
+  mode.git('update-index', '--chmod=+x', 'sms.txt');
+  mode.git('commit', '-qm', 'mode');
+  mode.git('reset', '-q', '--hard');
+  mode.commit({ 'sms.txt': `${old}token ${HEX}\n` });
+  passes(mode);
+});
+
+test('a key added and marked in the push stays refused through a later rename and a revert', () => {
+  const r = repo({ 'deploy.txt': `${NAME} =\n` });
+  const bad = r.commit({ 'deploy.txt': `${NAME} =\n${AWS}\n` });
+  r.commit({ 'deploy.txt': null, 'moved.txt': `${NAME} =\n${AWS}\n` });
+  r.commit({ 'moved.txt': null, 'deploy.txt': `${NAME} =\n` });
+  refuses(r, bad, 'deploy.txt');
+});
+
+test('long runs of slashes, dashes, stars and plus signs are read quickly', () => {
+  const r = repo({ 'x.js': `${edge('BEGIN')}\n` });
+  const tail = 'Aa1 x\n';
+  r.commit({ 'x.js': `${edge('BEGIN')}\n${['/', '-', '*', '+', '/*', '+"', 'aA1/'].map(run => run.repeat(20_000) + tail).join('')}` });
+  const started = performance.now();
+  r.both();
+  expect(performance.now() - started).toBeLessThan(10_000);
+});
+
 test('a line with a great many marks is read once', () => {
   const doc = (extra: string) => JSON.stringify({ sample: 'Bearer YOUR_ACCESS_TOKEN_GOES_HERE', uses: Array.from({ length: 1_500 }, (_, i) => ({ in: 'header', name: 'Authorization', id: i })), extra }) + '\n';
   const r = repo({ 'api.json': doc('a') });
