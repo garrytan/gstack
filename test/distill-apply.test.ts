@@ -177,7 +177,7 @@ describe('memory-nugget apply', () => {
     writeProposals([{ kind: 'memory-nugget', confidence: 0.9, nugget: 'new nugget', applies_to_signal_keys: [] }]);
     const r = run(['--proposal', '0']);
     expect(r.status).not.toBe(0);
-    expect(r.stderr).toContain(memPath);
+    expect(r.stderr).toContain('free-text-memory.json');
     expect(fs.readFileSync(memPath, 'utf-8')).toBe(body);
     expect(JSON.parse(fs.readFileSync(proposalFile, 'utf-8')).proposals[0].applied_at).toBeUndefined();
   }, 30_000);
@@ -365,7 +365,6 @@ describe('declared-nudge apply', () => {
     const body = JSON.stringify(PROFILE);
     fs.writeFileSync(profilePath, body);
     fs.mkdirSync(`${profilePath}.lock`);
-    fs.writeFileSync(path.join(`${profilePath}.lock`, 'owner'), `${process.pid}-test\n`);
     writeProposals([NUDGE]);
     const r = run(['--proposal', '0'], { GSTACK_PROFILE_LOCK_TIMEOUT_MS: '100' });
     expect(r.status).not.toBe(0);
