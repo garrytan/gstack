@@ -7060,6 +7060,15 @@ EOF
 if [ "$IS_WINDOWS" -eq 1 ]; then
   _windows_launch_summary
 fi
+if [ "$IS_WINDOWS" -eq 1 ]; then
+  # scripts/build.sh set these aside because they were open.
+  _STILL_OPEN="$(cd "$SOURCE_GSTACK_DIR/.gstack/old-programs" 2>/dev/null && ls ./*.exe 2>/dev/null | sed 's|^\./[0-9]*-||' | sort -u | tr '\n' ' ' || true)"
+  if [ -n "$_STILL_OPEN" ]; then
+    log ""
+    log "gstack is updated, but an old copy of ${_STILL_OPEN% } is still open and keeps running the old version."
+    log "  Close it when you're done with it (design.exe is an open design board): end it in Task Manager or restart Windows. A later update deletes its file."
+  fi
+fi
 
 # ─── Chromium bootstrap summary (best-effort browser, see # 2) ───────────────
 # Printed LAST so it is the thing the user sees, after every skill registered.
