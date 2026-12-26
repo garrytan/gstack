@@ -143,17 +143,50 @@ function buildPrepushWrapper(prepushBin: string): string {
   // Without it, a chained shell pre-push.local built on `while read` silently
   // drops the final (often only) ref line and exits 0 — the guard reports
   // success having scanned nothing, i.e. it fails OPEN.
+  // A hook may exit before it has read its input. Only its own exit code counts:
+  // the writer must not turn that success into 141 (SIGPIPE) under pipefail.
   return `#!/usr/bin/env bash
 ${MANAGED_MARKER}
 set -euo pipefail
 _input="$(cat; printf x)"
 _input="\${_input%x}"
+_refs() { trap '' PIPE; printf '%s' "$_input" 2>/dev/null || :; }
+_local="$(git rev-parse --git-path hooks/pre-push.local)"
+if [ -x "$_local" ]; then
+  _refs | "$_local" "$@" || exit $?
+fi
+_refs | bun "${prepushBin}" "$@"
+`;
+}
+
+/** The exact text earlier releases installed for `prepushBin`: before v1.64.0.0, and up to v1.115.0.0. */
+function earlierPrepushWrappers(prepushBin: string): string[] {
+  return ['_input="$(cat)"', '_input="$(cat; printf x)"\n_input="${_input%x}"'].map((read) => `#!/usr/bin/env bash
+${MANAGED_MARKER}
+set -euo pipefail
+${read}
 _local="$(git rev-parse --git-path hooks/pre-push.local)"
 if [ -x "$_local" ]; then
   printf '%s' "$_input" | "$_local" "$@" || exit $?
 fi
 printf '%s' "$_input" | bun "${prepushBin}" "$@"
-`;
+`);
+}
+
+/**
+ * Installed hooks are copies, one per repository, and an upgrade doesn't know where they are. So the push that runs an old
+ * one replaces it, when its text is exactly what an earlier release wrote. It never stops the push.
+ */
+export function refreshEarlierPrepushHook(): void {
+  try {
+    const r = spawnSync("git", ["rev-parse", "--git-path", "hooks"], { encoding: "utf8" });
+    if (r.status !== 0) return;
+    const dir = r.stdout.trim();
+    const hook = path.join(dir, "pre-push");
+    const prepushBin = path.join(import.meta.dir, "gstack-redact-prepush");
+    if (!fs.lstatSync(hook).isFile() || !earlierPrepushWrappers(prepushBin).includes(fs.readFileSync(hook, "utf8"))) return;
+    installPrepushHookAt(dir, prepushBin, { writeStdout: DEFAULT_HOOK_IO.writeStderr });
+  } catch { /* the old hook stays, and the next push tries again */ }
 }
 
 function stageExecutableTemp(io: HookIo, dir: string, content: string): string {

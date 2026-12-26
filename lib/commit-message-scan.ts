@@ -22,17 +22,29 @@ const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w
  */
 const LATER_VALUE = /(?:[=|?"'`]|:(?!\/\/))>?\s*(?=\S{8})[^\s\d]{0,400}\d|["'`\w$]\s*\+\s*["'`\w$]\D{0,400}\d/;
 
+/** `NAME=` right against its value: nobody writes a sentence that way. */
+const ASSIGNED = /=["'`]?$/;
+const SPACED = /\s=["'`]?$/;
+/** A name for a password or secret with its value after a colon or a spaced `=`. */
+const PASSWORD_NAME = /(?:password|passwd|secret)["'`]?\s*[:=]\s*["'`]?$/i;
+
 /**
- * Whether a finding stops the push. A named value without a digit only warns: `auth: centralize logic` and a letters-only password
- * look the same. The engine reports one finding for `auth: rotated secret=<value>`, so the rest of the line is checked too.
+ * Whether a finding stops the push. A named value without a digit stops it when it is assigned (`DB_PASSWORD=<letters>`), or when
+ * it is all that follows a password's or secret's name on a line that isn't a `password: <word>` subject. Otherwise it only warns:
+ * `auth: centralize logic` and a letters-only password look the same. The engine reports one finding for
+ * `auth: rotated secret=<value>`, so the rest of the line is checked too.
  */
 function refuses(f: Finding, line: string): boolean {
   if (f.id !== 'env.kv') return isCredential(f);
+  const before = line.slice(0, f.col - 1);
   const from = line.slice(f.col - 1);
   const quote = /["'`]/.exec(line[f.col - 2] ?? '')?.[0];
   const end = quote ? from.indexOf(quote) + 1 : 0;
   const value = from.slice(0, end) + /^\S*/.exec(from.slice(end))![0];
-  return !value || /\d/.test(value) || LATER_VALUE.test(from);
+  if (!value || /\d/.test(value) || LATER_VALUE.test(from)) return true;
+  if (ASSIGNED.test(before) && !SPACED.test(before)) return true;
+  const title = f.line === 1 && !/=\s*["'`]?$/.test(before);
+  return !title && PASSWORD_NAME.test(before) && !from.slice(value.length).trim();
 }
 
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */

@@ -1021,6 +1021,51 @@ describe("install / chaining", () => {
     expect(r.status).toBe(1);
   });
 
+  test("a pre-push.local that exits without reading its input decides by its own exit code", () => {
+    const hookDir = path.join(repo, ".git", "hooks");
+    fs.mkdirSync(hookDir, { recursive: true });
+    spawnSync("bun", [REDACT, "install-prepush-hook"], { cwd: repo, timeout: 30_000, env: gitEnv() });
+    // More than a pipe holds, so the wrapper is still writing when the hook exits.
+    const refs = Array.from({ length: 2_000 }, (_, i) => `refs/heads/b${i} ${"b".repeat(40)} refs/heads/b${i} ${ZERO}\n`).join("");
+    for (const code of [0, 3]) {
+      fs.writeFileSync(path.join(hookDir, "pre-push.local"), `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 });
+      const r = spawnSync("bash", [path.join(hookDir, "pre-push")], {
+        cwd: repo,
+        input: Buffer.from(refs),
+        encoding: "utf8",
+        env: gitEnv({ GSTACK_REDACT_PREPUSH: "skip", GSTACK_HOME: stateHome }),
+        timeout: 30_000,
+      });
+      expect(r.status).toBe(code);
+      expect(r.stderr).not.toContain("roken pipe");
+    }
+  });
+
+  test("a push through a hook an earlier release installed replaces it, and leaves an edited one alone", () => {
+    const hookDir = path.join(repo, ".git", "hooks");
+    fs.mkdirSync(hookDir, { recursive: true });
+    const hook = path.join(hookDir, "pre-push");
+    const earlier = (...read: string[]) => ["#!/usr/bin/env bash", "# gstack-redact pre-push (managed)", "set -euo pipefail", ...read,
+      '_local="$(git rev-parse --git-path hooks/pre-push.local)"', 'if [ -x "$_local" ]; then', `  printf '%s' "$_input" | "$_local" "$@" || exit $?`, "fi",
+      `printf '%s' "$_input" | bun ${JSON.stringify(PREPUSH)} "$@"`, ""].join("\n");
+    const first = earlier('_input="$(cat)"');
+    const second = earlier('_input="$(cat; printf x)"', '_input="${_input%x}"');
+    const local = "#!/bin/sh\ncat > /dev/null\n";
+    fs.writeFileSync(path.join(hookDir, "pre-push.local"), local, { mode: 0o755 });
+    const origin = path.join(stateHome, "origin.git");
+    git(["init", "-q", "--bare", origin]);
+    for (const [i, text] of [first, second, `${second}echo mine\n`].entries()) {
+      fs.writeFileSync(hook, text, { mode: 0o755 });
+      const r = spawnSync("git", ["push", "-q", origin, `HEAD:refs/heads/b${i}`], { cwd: repo, encoding: "utf8", timeout: 30_000, env: gitEnv({ GSTACK_HOME: stateHome }) });
+      expect(r.status, r.stderr).toBe(0);
+      const after = fs.readFileSync(hook, "utf8");
+      if (i === 2) expect(after).toBe(text);
+      else expect(after).not.toContain(`printf '%s' "$_input" | "$_local"`);
+      expect(fs.readFileSync(path.join(hookDir, "pre-push.local"), "utf8")).toBe(local);
+      expect(git(["ls-remote", origin, `refs/heads/b${i}`])).not.toBe("");
+    }
+  });
+
   // Regression: install returned early on ANY hook carrying the managed marker,
   // so the only writer was unreachable once a hook existed. Every fix to the
   // wrapper — including the `printf x` fail-open fix of v1.64.0.0 — stopped at

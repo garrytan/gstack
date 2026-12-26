@@ -135,7 +135,11 @@ determined leaker (a CHANGELOG line that does would fail a hostile screenshotter
   `gstack-ship-release push` also scan the
   messages of the commits being pushed (`lib/commit-message-scan.ts`): a
   credential, HIGH or MEDIUM, refuses, and other private data warns. A named
-  value without a digit (`auth: centralize logic`) warns too.
+  value without a digit refuses when it is assigned (`DB_PASSWORD=<letters>`) or
+  stands alone after a password's or secret's name. Anywhere else, such as
+  `auth: centralize logic` or a `password: <word>` subject, it only warns,
+  because it can't be told from an ordinary sentence. A hook an earlier release
+  installed is replaced by the first push that gets through it.
 - **Skill docs are generated** from `scripts/resolvers/redact-doc.ts`
   (`{{REDACT_INVOCATION_BLOCK:<sink>}}`) so /spec,
   /gstack-ship, /document-release, /document-generate never drift from the engine.

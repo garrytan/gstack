@@ -43,8 +43,9 @@
  *     suppressed; every push that carries entries lists what they suppressed.
  *   - The messages of the commits being pushed are scanned too
  *     (lib/commit-message-scan.ts): a credential, HIGH or MEDIUM, blocks;
- *     other private data, and a named value without a digit, warns. The
- *     allowlist does not apply: reword instead.
+ *     other private data warns, and so does a named value without a digit
+ *     unless it is assigned (`DB_PASSWORD=<letters>`) or stands alone after a
+ *     password's or secret's name. The allowlist does not apply: reword instead.
  *   - GSTACK_REDACT_PREPUSH=skip → log + exit 0 (escape valve).
  *   - A repo with a `sealed` key in .gstack/pregate.json (base branch ∪ pushed
  *     commit): lib/sealed-guard.ts checks every commit the push publishes for
@@ -57,6 +58,7 @@
 import { spawnSync } from "../lib/spawn-sync";
 import * as fs from "fs";
 import * as path from "path";
+import { refreshEarlierPrepushHook } from "./gstack-redact";
 import { normalizeWithMap, scan, type Finding, type ScanOptions } from "../lib/redact-engine";
 import { mkdirpSync } from "../lib/fs-utils";
 import { commitAdditions, commitsBeyond, takeOutOfCommits } from "../lib/commit-additions";
@@ -734,6 +736,7 @@ function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): Se
 }
 
 function main() {
+  refreshEarlierPrepushHook();
   if ((process.env.GSTACK_REDACT_PREPUSH || "").toLowerCase() === "skip") {
     logSkip(process.env.GSTACK_REDACT_PREPUSH_REASON || "env-skip");
     process.stderr.write("gstack-redact-prepush: skipped via GSTACK_REDACT_PREPUSH=skip\n");
