@@ -175,10 +175,9 @@ describe('contract-done-means renderer', () => {
     expect(render([specialists, { ...audit, inline_under: undefined }])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
   });
 
-  test('points to check and waive in the routing-and-contracts doc, never the off switch', () => {
-    expect(out).toContain(BT + HOST_PATHS.claude.binDir + '/gstack-skill-contract check' + BT);
+  test('names waive, never check (it needs a transcript path the model does not have) or the off switch', () => {
+    expect(out).not.toContain('gstack-skill-contract check');
     expect(out).toContain(BT + HOST_PATHS.claude.binDir + '/gstack-skill-contract waive <item> --reason "<why>"' + BT);
-    expect(out).toContain('docs/skill-routing-and-contracts.md');
     expect(out).not.toContain('skill_contracts');
   });
 
@@ -211,7 +210,7 @@ describe('contract-done-means renderer', () => {
     });
   }
 
-  test('check and waive appear only once bin/gstack-skill-contract ships', () => {
+  test('waive appears only once bin/gstack-skill-contract ships', () => {
     const shipped = existsSync(join(ROOT, 'bin', 'gstack-skill-contract'));
     expect(CONTRACT_CHECKER_SHIPPED, 'CONTRACT_CHECKER_SHIPPED in scripts/resolvers/contract-done-means.ts must be ' + shipped + ' while bin/gstack-skill-contract ' + (shipped ? 'exists' : 'is missing') + '. Fix: set it, then bun run gen:skill-docs').toBe(shipped);
     for (const skill of ['review']) {
@@ -221,13 +220,12 @@ describe('contract-done-means renderer', () => {
     expect(renderDoneMeans(all, HOST_PATHS.claude.binDir, false)).not.toContain('gstack-skill-contract');
   });
 
-  test('check and waive run the checker through the host-resolved bin path, like every other gstack bin', () => {
+  test('waive runs the checker through the host-resolved bin path, like every other gstack bin', () => {
     for (const skill of ['review']) {
       for (const [host, paths] of Object.entries(HOST_PATHS)) {
         const out = generateContractDoneMeans({ skillName: skill, tmplPath: join(ROOT, skill, 'SKILL.md.tmpl'), host, paths } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
-        for (const command of ['check', 'waive']) {
-          expect(out, skill + ' on ' + host + ': the Done-means list must run ' + paths.binDir + '/gstack-skill-contract ' + command + '. Fix: render ctx.paths.binDir in scripts/resolvers/contract-done-means.ts, then bun run gen:skill-docs').toContain(paths.binDir + '/gstack-skill-contract ' + command);
-        }
+        expect(out, skill + ' on ' + host + ': the Done-means list must run ' + paths.binDir + '/gstack-skill-contract waive. Fix: render ctx.paths.binDir in scripts/resolvers/contract-done-means.ts, then bun run gen:skill-docs').toContain(paths.binDir + '/gstack-skill-contract waive');
+        expect(out, skill + ' on ' + host + ': every checker command in the list must run as written').not.toContain('gstack-skill-contract check');
         expect(out.match(/\u0060gstack-skill-contract /g), skill + ' on ' + host + ': a bare gstack-skill-contract is not on PATH in a standard install').toBeNull();
       }
       expect(read(skill + '/SKILL.md')).toContain(HOST_PATHS.claude.binDir + '/gstack-skill-contract waive');
