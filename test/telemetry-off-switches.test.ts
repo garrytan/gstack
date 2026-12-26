@@ -149,7 +149,7 @@ describe.skipIf(process.platform === 'win32')('uninstall remembers a no', () => 
   });
 
   // An OpenClaw or Hermes install writes no .last-setup-version.
-  test.each(['.last-setup-version', 'installs.tsv', 'sessions/1'])('somebody who never answered, known by %s', name => {
+  test.each(['.setup-ran', '.last-setup-version', 'installs.tsv', 'sessions/1'])('somebody who never answered, known by %s', name => {
     fs.rmSync(state, { recursive: true });
     fs.mkdirSync(path.dirname(path.join(state, name)), { recursive: true });
     fs.writeFileSync(path.join(state, name), '');
@@ -162,10 +162,6 @@ describe.skipIf(process.platform === 'win32')('uninstall remembers a no', () => 
     fs.mkdirSync(path.join(home, 'elsewhere'));
     fs.writeFileSync(path.join(home, 'elsewhere/installs.tsv'), '');
     run(`"${BIN}/gstack-uninstall" --force`, { GSTACK_STATE_ROOT: path.join(home, 'elsewhere') });
-    expect(trace()).toBe(true);
-    fs.rmSync(path.join(home, '.gstack-telemetry-off'));
-    fs.mkdirSync(path.join(state, 'projects'), { recursive: true });
-    run(`"${BIN}/gstack-uninstall" --force`);
     expect(trace()).toBe(true);
   });
 

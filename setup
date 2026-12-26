@@ -3997,6 +3997,8 @@ if [ "$LAB_MODE" -eq 1 ]; then
   mkdir -p "$GSTACK_STATE_ROOT/projects"
 else
   mkdir -p "$HOME/.gstack/projects"
+  # For gstack-uninstall, also when the state itself is somewhere else.
+  : 2>/dev/null > "$HOME/.gstack/.setup-ran" || true
 fi
 
 # OpenClaw and Hermes: gstack-harness copies this checkout's render for the

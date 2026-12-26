@@ -116,6 +116,15 @@ describe.skipIf(process.platform !== 'linux')('usage counts after ./setup', () =
     expect(g.saved()).toBe(saved);
   }, 300_000);
 
+  test('state kept somewhere else, then uninstalled from a shell that doesn\'t know: a reinstall stays off', () => {
+    const g = firstInstall();
+    g.setup({ GSTACK_STATE_ROOT: join(g.home, 'elsewhere'), CI: 'true' });
+    put(join(g.home, '.gstack/projects/x/timeline.jsonl'), '{}\n');
+    g.run('./gstack-uninstall --force');
+    expect(existsSync(join(g.home, '.gstack'))).toBe(false);
+    expect(existsSync(join(g.home, '.gstack-telemetry-off'))).toBe(true);
+  }, 300_000);
+
   test.each([
     ['CI', { CI: 'true' }], ['DO_NOT_TRACK', { DO_NOT_TRACK: '1' }], ['a cloud machine without history', { CAPY_MACHINE_CONFIG: 'x' }],
   ] as [string, Record<string, string>][])('a first install under %s switches nothing on', (_name, env) => {
