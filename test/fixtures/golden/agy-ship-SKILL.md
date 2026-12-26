@@ -70,7 +70,7 @@ Run the project's own tests on that commit, and the evals it requires for a chan
 
 - Fix the cause of a failure. Never delete, skip or loosen a test or a check to get a pass. If the diff already does, put it back or give the reason in the pull request.
 - A failure is yours until the same test fails the same way on `origin/<base>` in a separate worktree. Then name it in the pull request and go on.
-- A run that executed no tests isn't a pass. If the project has none, say so in the pull request.
+- A run that executed no tests isn't a pass, and neither is one on an older commit. If they can't run here, stop before the push and say what's missing. If the project has none, say so in the pull request.
 
 ## 3. Can a revert undo it?
 
@@ -84,7 +84,7 @@ Name the worst harm that's still there after a revert. Only these count: Data lo
 ## 4. Push
 
 ```bash
-~/.gemini/antigravity-cli/skills/gstack/bin/gstack-ship-release push --branch <branch> --base <base> --sha <the commit you tested>
+~/.gemini/antigravity-cli/skills/gstack/bin/gstack-ship-release push --branch "$(git branch --show-current)" --base <base> --sha <tested-sha>
 ```
 
 It scans every commit origin doesn't have, because a key that a later commit deleted is still in the history. On `STOP:`, repair what it names and go back to step 2.

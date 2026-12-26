@@ -143,7 +143,7 @@ describe('identifier grammars (CEO-12, ENG-8)', () => {
   }
 
   test('git accepts branch names with shell metacharacters; the ref grammar does not, and keeps valid refs', () => {
-    const ref = IDENTIFIER_PLACEHOLDERS['<branch-name>'].grammar;
+    const ref = IDENTIFIER_PLACEHOLDERS['<base>'].grammar;
     for (const name of ['fix;id', 'fix`id`', 'x;curl-evil', 'a$(id)']) {
       expect(spawnSync('git', ['check-ref-format', '--branch', name], { timeout: 10_000 }).status).toBe(0);
       expect(ref.test(name)).toBe(false);
