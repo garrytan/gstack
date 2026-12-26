@@ -419,7 +419,7 @@ describe('gen-skill-docs', () => {
   });
 
   test('tier 2+ skills point to ELI10 rules on the hot path and references/preamble-full.md holds full format', () => {
-    const content = readSkillStartup(path.join(ROOT, 'review', 'SKILL.md'));
+    const content = readSkillStartup(path.join(ROOT, 'ship', 'SKILL.md'));
     expect(content).toContain('ELI10');
     expect(content).toContain('references/preamble-full.md');
     const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
@@ -574,7 +574,6 @@ describe('gen-skill-docs', () => {
     const PREAMBLE_SKILLS = [
       { dir: '.', name: 'gstack' },
       { dir: 'ship', name: 'ship' },
-      { dir: 'review', name: 'review' },
       { dir: 'retro', name: 'retro' },
     ];
     for (const skill of PREAMBLE_SKILLS) {
@@ -831,14 +830,6 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
     expect(artifact).toContain('without an origin, write `local-only`');
   });
 
-  test('review mode fixes first and dispatches the cross-cutting review', () => {
-    expect(reviewSkill).toContain('Fix-First');
-    expect(reviewSkill).toContain('INFORMATIONAL');
-    expect(reviewSkill).toContain('## Step 4: Cross-cutting review');
-    expect(reviewSkill).toContain('## Step 4.8: Outside voice');
-    expect(reviewSkill).not.toContain('Specialist Dispatch');
-  });
-
   test('plan mode does NOT include ship-specific content', () => {
     expect(planSkill).not.toContain('Before/after test count');
     expect(planSkill).not.toContain('30 code paths max');
@@ -850,28 +841,6 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
     expect(reviewSkill).not.toContain('eng-review-test-plan');
     expect(reviewSkill).not.toContain('ship-test-plan');
   });
-
-  test('review/specialists/ directory has all expected checklist files', () => {
-    const specDir = path.join(ROOT, 'review', 'specialists');
-    const expected = ['cross-cutting.md'];
-    for (const f of expected) {
-      expect(fs.existsSync(path.join(specDir, f))).toBe(true);
-    }
-  });
-
-  test('each specialist file has standard header with scope and output format', () => {
-    const specDir = path.join(ROOT, 'review', 'specialists');
-    const files = fs.readdirSync(specDir).filter(f => f.endsWith('.md'));
-    for (const f of files) {
-      const content = fs.readFileSync(path.join(specDir, f), 'utf-8');
-      // All specialist files must have Scope and Output/JSON in header
-      expect(content).toContain('Scope:');
-      expect(content.toLowerCase()).toMatch(/output|json/);
-      // Must define NO FINDINGS behavior
-      expect(content).toContain('NO FINDINGS');
-    }
-  });
-
 });
 
 // --- {{TEST_FAILURE_TRIAGE}} resolver tests ---
@@ -2205,8 +2174,7 @@ describe('Codex generation (--host codex)', () => {
   });
 
   test('Codex preamble resolves runtime assets from repo-local or global gstack roots', () => {
-    // Check a skill that has a preamble (review is a good candidate)
-    const content = fs.readFileSync(path.join(AGENTS_DIR, 'gstack-review', 'SKILL.md'), 'utf-8');
+    const content = fs.readFileSync(path.join(AGENTS_DIR, 'gstack-ship', 'SKILL.md'), 'utf-8');
     const workflow = fs.readFileSync(path.join(AGENTS_DIR, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf-8');
     expect(content).toContain('GSTACK_ROOT');
     expect(content).toContain('GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/gstack');
@@ -3118,7 +3086,7 @@ describe('telemetry', () => {
   });
 
   test('gstack-skill-start telemetry hooks appear in all skill files that use PREAMBLE', () => {
-    const skills = ['ship', 'review', 'plan-ceo-review', 'plan-eng-review', 'retro'];
+    const skills = ['ship', 'plan-ceo-review', 'plan-eng-review', 'retro'];
     for (const skill of skills) {
       const skillPath = path.join(ROOT, skill, 'SKILL.md');
       if (fs.existsSync(skillPath)) {

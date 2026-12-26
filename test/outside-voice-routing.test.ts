@@ -138,8 +138,8 @@ for (const host of ['claude', 'codex'] as const) {
     try {
       const dir = installOutsideReviewFixture(output, host, repo, ROOT);
       const text = readFileSync(join(dir, 'SKILL.md'), 'utf8');
-      expect(text).toContain('Step 1: Find the diff');
-      expect(text).toContain('Step 3: Review it');
+      expect(text).toContain('1. Load the change');
+      expect(text).toContain('4. Repair');
       expect(text).toContain('Step 4.8: Outside voice');
       expect(text).toContain(host === 'codex' ? 'gstack-claude-code' : 'gstack-outside-voice" run --runner codex-cli');
       expect(text).not.toContain('## Preamble (run first)');

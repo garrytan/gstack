@@ -53,7 +53,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Lock in architecture, data flow, diagrams, edge cases, and tests. Forces hidden assumptions into the open. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
-| [`/review`](#review) | untested | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Fixes what it proves. One reader, plus a red team and a second model when a revert won't undo the harm or you ask. In v1.115.0.0, on Opus 5.6, it caught the same 7 of 11 serious bugs as a plain request, at 16 times the cost, on too few cases to rule out a difference ([result](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md)). An older version was ahead of plain ([older results](https://github.com/garrytan/gstack-evals#results-at-a-glance)). |
+| [`/review`](#review) | untested | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Several readers go through the change without seeing each other's findings, then one pass fixes what's real; another company's model reads too when a revert won't undo the harm or you ask. The numbers here are from the version before this one: in v1.115.0.0In v1.115.0.0, on Opus 5.6, it caught the same 7 of 11 serious bugs as a plain request, at 16 times the cost, on too few cases to rule out a difference ([result](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md)). An older version was ahead of plain ([older results](https://github.com/garrytan/gstack-evals#results-at-a-glance)). |
 | [`/build-check`](#build-check) | untested | **Build Loop** | Run the repo's checks and the tests `/gstack-ship`'s pre-gate would pick for your change, fix, repeat until green, then hand off to `/gstack-ship`. Never green on an unmapped change. |
 | [`/design-shotgun`](#design-shotgun) | untested | **Design Explorer** | Generate multiple AI design variants, open a comparison board in your browser, and iterate until you approve a direction. Taste memory biases toward your preferences. |
 | [`/design-taste`](../design-taste/SKILL.md) | untested | **Taste Extractor** | Measure a reference URL or screenshot into an interactive specimen canvas (`taste-canvas.js`), verify palette/font/token fidelity with `gstack-design-measure.ts check`, and optionally emit `DESIGN.md`. |
@@ -591,21 +591,17 @@ This is a structural audit, not a style nitpick pass. I want the model to look f
 
 ### Fixes
 
-Findings get fixed, not just listed. `/review` proves each blocking finding against the code, makes the smallest fix, and reruns the tests around it. It asks you first when a fix is a design choice or changes behavior you asked for. After any edit it reviews again from the start. Ask for a review only, and it edits nothing.
+Findings get fixed, not just listed. `/review` checks each finding against the code, writes a test that fails, makes the smallest fix and sees the test pass. It asks you first when a fix is a design choice or changes behavior you asked for. Ask for a review only, and it edits nothing.
 
-### The review itself
+### The readers
 
-The agent running `/review` reads your diff and the code around it against one page: five boundaries it may not cross (read-only while reviewing, no secrets printed, serious findings stay blocking, no self-approval, nothing sent outside), what counts as a blocking finding, and the edge cases to check before reporting clean. It is the only reader when a revert would undo any harm.
+The agent loads your change, the code around it and your repository's own page about threats or principles, if it has one. Then it starts four readers, or two for a small change. All get the same short, plain request, and none of them sees what another one found. In Claude Code they start from what the agent has already read, so you pay for loading the change once. After that the agent puts the findings together, looks for what everyone missed, drops what isn't real and fixes the serious bugs.
 
-### Two more readers
+When a revert won't undo the harm (data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted) or when you ask, a model from another company (Codex from Claude Code, Claude Code from Codex) reads the change too. When none is installed, the review says so.
 
-Both start on their own when a revert won't undo the harm: data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted, or when the agent isn't sure. You can ask for either or both on any other change, for example "/review, and have a red team and a second model read it too".
+`/gstack-ship` starts no reviewer for a change you can undo: tests and CI decide.
 
-The **red team** (the command calls it the cross-cutting review) is a subagent that looks for harm the tests would miss: exposed private data or a skipped permission check, lost or damaged data, a bypassed confirmation, unlimited spend, and anything sent or published that can't be taken back. The **outside voice** is a model from another family (Codex from Claude Code, Claude Code from Codex) reading the same diff; when it can't run, the review says so. A "full" or "deep" review doesn't start either one.
-
-`/gstack-ship` starts no reviewer for a change you can undo: tests and CI decide. It runs both of these on the same kinds of change.
-
-There is no checklist, specialist panel, edge-case audit or second native reader, and no `--army` or `--deep`. The results for `/review --army` in [gstack-evals](https://github.com/garrytan/gstack-evals#results-at-a-glance) and the notes in [context-bill.md](context-bill.md) describe the earlier version.
+There is no checklist, no red team and no `--army` or `--deep`. The results for `/review --army` in [gstack-evals](https://github.com/garrytan/gstack-evals#results-at-a-glance) and the notes in [context-bill.md](context-bill.md) describe earlier versions.
 
 ### Example
 

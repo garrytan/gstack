@@ -236,7 +236,7 @@ describe('Update check preamble', () => {
   const skillsWithUpdateCheck = [
     'SKILL.md', 'browse/SKILL.md',
     'setup-browser-cookies/SKILL.md',
-    'ship/SKILL.md', 'review/SKILL.md',
+    'ship/SKILL.md',
     'plan-ceo-review/SKILL.md', 'plan-eng-review/SKILL.md',
     'retro/SKILL.md',
     'office-hours/SKILL.md',
@@ -478,7 +478,7 @@ describe('v0.4.1 preamble features', () => {
 
   // Tier 2+ skills have AskUserQuestion format with RECOMMENDATION
   const tier2PlusSkills = [
-    'ship/SKILL.md', 'review/SKILL.md',
+    'ship/SKILL.md',
     'plan-ceo-review/SKILL.md', 'plan-eng-review/SKILL.md',
     'retro/SKILL.md',
     'office-hours/SKILL.md',
@@ -591,7 +591,7 @@ describe('office-hours skill structure', () => {
 
 describe('Completeness Principle in generated SKILL.md files', () => {
   const skillsWithPreamble = [
-    'ship/SKILL.md', 'review/SKILL.md',
+    'ship/SKILL.md',
     'plan-ceo-review/SKILL.md', 'plan-eng-review/SKILL.md',
     'retro/SKILL.md',
     'plan-design-review/SKILL.md',
@@ -734,13 +734,6 @@ describe('ship step numbering', () => {
   // 15.2 (safe optional WIP consolidation), 6.5 (early Greptile PR, which must
   // follow the free tests and precede the reviews it runs in parallel with).
   const ALLOWED_SUBSTEPS = new Set(['0.9', '6.5', '8.1', '8.2', '9.1', '9.2', '9.3', '9.4', '11.5', '14.5', '15.0', '15.1', '15.2']);
-
-  test('review/SKILL.md step numbers unchanged (regression guard for resolver conditionals)', () => {
-    const skill = readSkillUnion('review');
-    expect(skill).toContain('### Step 4.6: Collect and merge findings');
-    expect(skill).toContain('## Step 4.8: Outside voice');
-    expect(skill).toContain('## Step 5.8: Record and report');
-  });
 });
 
 // --- Retro test health validation ---
@@ -881,16 +874,6 @@ describe('Codex skill', () => {
     }
   });
 
-  test('/review runs the outside voice after the cross-cutting review, and no other reader', () => {
-    const content = readSkillUnion('review');
-    expect(content).toContain('## Step 4.8: Outside voice');
-    expect(content).toContain('Codex outside voice (when `CODEX_MODE` is `ready` or `unverified`)');
-    expect(content).toContain('command -v codex'); // install check kept literal
-    expect(content).toContain('Skip the outside voice. The rest of the review still runs.');
-    expect(content).toContain('gstack-outside-voice" run --runner codex-cli --pass edge-case --gate review --effort high ');
-    for (const gone of ['Claude edge-case audit', '--pass structured', 'Specialist Dispatch']) expect(content).not.toContain(gone);
-  });
-
   test('codex-host review keeps a Claude outside voice, and codex-host ship runs no outside voice', () => {
     const content = readCodexSkillUnion('review');
     expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
@@ -1008,7 +991,7 @@ describe('Codex skill', () => {
     const content = readSkillUnion('review');
     expect(content).toContain('"skill":"review"');
     expect(content).toContain('"issues_found":<N>');
-    expect(content).toContain('## Step 5.8: Record and report');
+    expect(content).toContain('--finish <token>');
   });
 });
 

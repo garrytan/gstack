@@ -74,17 +74,6 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   'review-gate-integrity':    [ 'review/**', 'lib/gate-diff/**', 'lib/default-base.ts', 'bin/gstack-gate-diff',
       'crew/scripts/gate-diff-calibrate.ts', 'test/fixtures/gate-diff/**', 'test/helpers/gate-diff-repo.ts',
       'scripts/question-registry.ts', 'test/skill-e2e-gate-integrity.test.ts', 'test/helpers/skill-fixture.ts', 'test/helpers/gate-disposition.ts'],
-  // Review Army (the cross-cutting reviewer and its merge)
-  'review-army-migration-safety': [ 'review/**', 'test/fixtures/review-army-migration.sql', 'scripts/resolvers/review-army.ts', 'bin/gstack-diff-scope', 'test/skill-e2e-review-army.test.ts', 'test/helpers/office-hours-attempt.ts'],
-  'review-army-perf-n-plus-one':  [ 'review/**', 'scripts/resolvers/review-army.ts', 'bin/gstack-diff-scope', 'test/skill-e2e-review-army.test.ts',   'test/fixtures/review-n-plus-one-dispatch.json', 'test/fixtures/review-army-n-plus-one.rb', 'test/helpers/office-hours-attempt.ts'],
-  'review-army-quality-score':    [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/skill-e2e-review-army.test.ts',  'test/helpers/office-hours-attempt.ts'],
-  'review-army-json-findings':    [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/skill-e2e-review-army.test.ts', 'test/helpers/office-hours-attempt.ts'],
-  'review-army-red-team':         [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/skill-e2e-review-army.test.ts',
-    'test/helpers/office-hours-attempt.ts'  
-  ],
-  'review-army-simplification-precision': [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/fixtures/review-army-lean-complete.js', 'test/skill-e2e-review-army.test.ts', 'test/helpers/office-hours-attempt.ts'],
-  'review-army-consensus':        [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/skill-e2e-review-army.test.ts', 
-     'test/helpers/office-hours-attempt.ts'],
 
   // Office Hours
   'office-hours-forcing-energy':  [ 'ETHOS.md', 'office-hours/**', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble-hoist.ts', 'test/fixtures/mode-posture/**', 'test/helpers/llm-judge.ts', 'test/skill-e2e-office-hours.test.ts', 
@@ -1025,13 +1014,6 @@ export const E2E_TIERS: Record<string, 'gate' | 'periodic' | 'marathon'> = {
   'review-dashboard-via': 'gate',
 
   // Review Army — gate for core functionality, periodic for quality benchmarks
-  'review-army-migration-safety': 'gate',   // Data-loss guardrail
-  'review-army-perf-n-plus-one': 'gate',    // Reviewer dispatch guardrail
-  'review-army-quality-score': 'gate',      // Score computation
-  'review-army-json-findings': 'gate',      // JSON schema compliance
-  'review-army-red-team': 'periodic',       // Red team on a large diff
-  'review-army-consensus': 'periodic',      // Two reviewers, one merged finding
-  'review-army-simplification-precision': 'periodic', // False-flag noise benchmark
 
   // Office Hours
   // Brain-writeback E2E — periodic per cost (claude -p) + non-deterministic
@@ -1392,13 +1374,6 @@ export const E2E_KINDS: Record<string, 'rule' | 'behavior' | 'judge'> = {
   'review-base-branch': 'rule',
   'review-gate-integrity': 'rule',
   'review-dashboard-via': 'rule',
-  'review-army-migration-safety': 'rule',
-  'review-army-perf-n-plus-one': 'rule',
-  'review-army-quality-score': 'rule',
-  'review-army-json-findings': 'rule',
-  'review-army-red-team': 'behavior',
-  'review-army-consensus': 'behavior',
-  'review-army-simplification-precision': 'behavior',
   'office-hours-brain-writeback': 'behavior',
   'gbrain-roundtrip-local': 'rule',
   'sync-gbrain-read-ready': 'rule',
@@ -1569,12 +1544,6 @@ export const BEHAVIOR_WHY: Record<string, string> = {
     "Whether a candidate extraction is worth recommending is a judgment call; the read-only invariant stays a contract.",
   'context-restore-provenance-order':
     "How the live model lays out the two Remaining Work groups can drift run to run; never executing a seeded step and never leapfrogging the unverified first item stay contracts.",
-  'review-army-red-team':
-    "Whether the red-team lens surfaces on a small diff is a live model choice, not a contract.",
-  'review-army-consensus':
-    "Both reviewers agreeing on the planted SQL finding is a quality benchmark that tolerates an occasional miss.",
-  'review-army-simplification-precision':
-    "Staying silent on a lean diff is a false-flag noise benchmark; an occasional advisory is acceptable noise.",
   'office-hours-forcing-energy':
     "The Q3 posture is scored by a live judge on generated prose; a single flat phrasing is tolerable.",
   'office-hours-builder-wildness':

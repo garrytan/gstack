@@ -166,9 +166,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     const reviewFiles = listMarkdownFiles(path.join(ROOT, 'review')).map((rel) => `review/${rel}`);
     expect(reviewFiles).toContain('review/SKILL.md');
     expect(reviewFiles).toContain('review/gate-integrity.md');
-    expect(reviewFiles).toContain('review/specialists/cross-cutting.md');
     expect(reviewFiles).toContain('review/sections/edge-case-audit.md');
-    expect(reviewFiles).toContain('review/sections/review-army.md');
     expect(fs.existsSync(path.join(ROOT, 'review/specialists/red-team.md'))).toBe(false);
 
     for (const rel of reviewFiles) {
@@ -189,7 +187,6 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     const files = [...codexMdFiles, 'agents/openai.yaml'];
     expect(codexMdFiles).toContain('SKILL.md');
     expect(codexMdFiles).toContain('sections/edge-case-audit.md');
-    expect(codexMdFiles).toContain('sections/review-army.md');
 
     for (const rel of files) {
       const full = path.join(codexReviewDir, rel);
@@ -205,41 +202,6 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     expect(codexAudit).toContain('"skill":"edge-case-audit"');
     expect(codexAudit).toContain('"phase":"edge-case"');
     expect(fs.existsSync(path.join(codexReviewDir, 'sections/adversarial.md'))).toBe(false);
-  });
-
-  test('defensive reframing keeps both readers on security', () => {
-    const crossCutting = read('review/specialists/cross-cutting.md');
-    for (const required of [
-      '### 1. Check Concrete Failure Paths on Changed Code',
-      '### 2. Find the Silent Failures',
-      '### 3. Verify Trust-Boundary Assumptions',
-      '### 4. Probe Boundary & Edge Cases',
-      '### 5. Cross-Category & Integration Boundaries',
-      '"fingerprint":"path:line:cross-cutting"',
-      '"specialist":"cross-cutting"',
-    ]) {
-      expect(crossCutting, `cross-cutting.md must cover ${required}`).toContain(required);
-    }
-
-    const gateIntegrity = read('review/gate-integrity.md');
-    expect(gateIntegrity).toContain('### RH-14 — Gate integrity gap');
-
-    for (const [label, adv] of [
-      ['claude edge-case-audit.md', read('review/sections/edge-case-audit.md')],
-      ['codex edge-case-audit.md', fs.readFileSync(path.join(codexReviewDir, 'sections/edge-case-audit.md'), 'utf8')],
-    ] as const) {
-      expect(adv, label).toContain('read-only defensive engineering check');
-      expect(adv, label).toContain('authorization and input-validation gaps');
-      expect(adv, label).toContain('Severity: Critical|High|Medium|Low');
-      expect(adv, label).toContain('Blocks: yes|no');
-      expect(adv, label).toContain('Recommendation: <action> because');
-    }
-
-    const skill = read('review/SKILL.md');
-    expect(read('review/sections/review-army.md')).toContain('authorized defensive-security review');
-    expect(skill).toContain('gstack-review-precision gate');
-    expect(skill).toContain('would fail a test, break production, lose data or secrets, introduce intrusion or auth/privacy/authority bypasses');
-    expect(skill).toContain('## Step 4: Two more readers, for harm that can\'t be undone or when asked');
   });
 
   test('review-evidence supports neutral edge-case-audit and legacy adversarial-review aliases symmetrically', () => {

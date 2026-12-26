@@ -315,7 +315,6 @@ describe('outside-voice dispatch contract', () => {
 // Every synchronous dispatch carrier is pinned here; add new dispatch sites to
 // this list in the same commit that creates them.
 const GENERATED_WITH_GUIDANCE = [
-  'review/sections/review-army.md',
   // Sweep carriers (v1.79): every remaining synchronous Agent-dispatch site.
   'design-consultation/sections/proposal-and-preview.md',
   'document-release/sections/release-body.md',

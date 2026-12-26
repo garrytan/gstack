@@ -118,7 +118,7 @@ describe('gen-skill-docs --operational-learnings=off', () => {
     expect(refOff).not.toContain('gstack-learnings-log');
     expect(refOff).toContain('## Telemetry (run last)');
 
-    const fullReviewEff = readSkillEffective(path.join(tmp, 'full-off', 'review/SKILL.md'));
+    const fullReviewEff = readSkillEffective(path.join(tmp, 'full-off', 'ship/SKILL.md'));
     expect(fullReviewEff).not.toContain(OP_HEADING);
     expect(fullReviewEff).toContain('## Telemetry (run last)');
   });
@@ -488,11 +488,11 @@ describe.skipIf(process.platform === 'win32')('./setup with operational_learning
       render: 'user',
       operational_learnings: 'off',
     });
-    const renderedReviewSkill = fs.readFileSync(path.join(defaultRender(f), 'review/SKILL.md'), 'utf8');
-    const preambleMatch = renderedReviewSkill.match(/([^\s`"']+\/review\/sections\/preamble\.md)/);
+    const renderedReviewSkill = fs.readFileSync(path.join(defaultRender(f), 'ship/SKILL.md'), 'utf8');
+    const preambleMatch = renderedReviewSkill.match(/([^\s`"']+\/ship\/sections\/preamble\.md)/);
     expect(preambleMatch, 'installed skill prints rendered preamble section path').not.toBeNull();
     const resolvedPreamble = preambleMatch![1]!.replace(/^~\//, f.home + '/');
-    expect(resolvedPreamble).toBe(path.join(defaultRender(f), 'review/sections/preamble.md'));
+    expect(resolvedPreamble).toBe(path.join(defaultRender(f), 'ship/sections/preamble.md'));
     const renderedPreamble = fs.readFileSync(resolvedPreamble, 'utf8');
     const fullRefMatch = renderedPreamble.match(/Full:([^\s\n]+)/);
     expect(fullRefMatch, 'rendered preamble stub prints Full: preamble reference path').not.toBeNull();

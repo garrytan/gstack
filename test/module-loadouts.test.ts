@@ -361,11 +361,11 @@ describe('bin/gstack-modules', () => {
     const out = path.join(tmp, 'cli-bind');
     const result = run('render', '--host', 'claude', '--loadout', 'lite', '--bind-model', 'anthropic/claude-opus-5-5', '--full-root', '/opt/full', '--out-dir', out);
     expect(result.code).toBe(0);
-    expect(fs.readFileSync(path.join(out, 'review/SKILL.md'), 'utf-8')).toContain(`--skill "review" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
+    expect(fs.readFileSync(path.join(out, 'ship/SKILL.md'), 'utf-8')).toContain(`--skill "ship" --model "claude" --loadout 'lite' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
     expect(JSON.parse(fs.readFileSync(path.join(out, LOCK_FILE), 'utf-8'))).toMatchObject({ loadout: 'lite', loadout_model: 'claude-opus-5-5', full_root: '/opt/full' });
     const fullOut = path.join(tmp, 'cli-bind-full');
     expect(run('render', '--host', 'claude', '--loadout', 'full', '--bind-model', 'claude-opus-5-5', '--full-root', '/opt/full', '--out-dir', fullOut).code).toBe(0);
-    expect(fs.readFileSync(path.join(fullOut, 'review/SKILL.md'), 'utf-8')).toContain(`--skill "review" --model "claude" --loadout 'full' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
+    expect(fs.readFileSync(path.join(fullOut, 'ship/SKILL.md'), 'utf-8')).toContain(`--skill "ship" --model "claude" --loadout 'full' --loadout-model 'claude-opus-5-5' --full-root '/opt/full'`);
     const refused = path.join(tmp, 'cli-bind-refused');
     for (const args of [['--loadout', 'lean', '--bind-model', 'claude-opus-5-5', '--full-root', '/opt/full'], ['--loadout', 'lite', '--bind-model', 'claude-opus-5-5'], ['--loadout', 'lite', '--bind-model', 'a$(id)', '--full-root', '/opt/full'], ['--loadout', 'lite', '--bind-model', 'claude-opus-5-5', '--full-root', 'rel']]) {
       expect(run('render', '--host', 'claude', ...args, '--out-dir', refused)).toMatchObject({ code: 2, stderr: expect.stringContaining('MODULE_SPEC_INVALID') });

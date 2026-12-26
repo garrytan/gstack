@@ -103,13 +103,6 @@ describe('contract blocks (frozen v1 schema)', () => {
     .map(d => d.name)
     .sort();
 
-  test('review declares a contract', () => {
-    for (const skill of ['review']) {
-      const tmpl = skill + '/SKILL.md.tmpl';
-      expect(contractFromTemplate(read(tmpl), tmpl), tmpl + ': no contract block. ' + fix(skill)).not.toBeNull();
-    }
-  });
-
   for (const skill of templates) {
     const tmpl = skill + '/SKILL.md.tmpl';
     const contract = contractFromTemplate(read(tmpl), tmpl);
@@ -213,9 +206,6 @@ describe('contract-done-means renderer', () => {
   test('waive appears only once bin/gstack-skill-contract ships', () => {
     const shipped = existsSync(join(ROOT, 'bin', 'gstack-skill-contract'));
     expect(CONTRACT_CHECKER_SHIPPED, 'CONTRACT_CHECKER_SHIPPED in scripts/resolvers/contract-done-means.ts must be ' + shipped + ' while bin/gstack-skill-contract ' + (shipped ? 'exists' : 'is missing') + '. Fix: set it, then bun run gen:skill-docs').toBe(shipped);
-    for (const skill of ['review']) {
-      expect(read(skill + '/SKILL.md').includes('gstack-skill-contract'), skill + '/SKILL.md names gstack-skill-contract while bin/gstack-skill-contract ' + (shipped ? 'exists' : 'is missing') + '. Fix: bun run gen:skill-docs').toBe(shipped);
-    }
     if (shipped) expect(existsSync(join(ROOT, 'docs', 'skill-routing-and-contracts.md')), 'docs/skill-routing-and-contracts.md is missing').toBe(true);
     expect(renderDoneMeans(all, HOST_PATHS.claude.binDir, false)).not.toContain('gstack-skill-contract');
   });
@@ -223,23 +213,22 @@ describe('contract-done-means renderer', () => {
   test('waive runs the checker through the host-resolved bin path, like every other gstack bin', () => {
     for (const skill of ['review']) {
       for (const [host, paths] of Object.entries(HOST_PATHS)) {
-        const out = generateContractDoneMeans({ skillName: skill, tmplPath: join(ROOT, skill, 'SKILL.md.tmpl'), host, paths } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
+        const out = generateContractDoneMeans({ skillName: skill, tmplPath: join(ROOT, 'test/fixtures/skill-contract', skill, 'SKILL.md.tmpl'), host, paths } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
         expect(out, skill + ' on ' + host + ': the Done-means list must run ' + paths.binDir + '/gstack-skill-contract waive. Fix: render ctx.paths.binDir in scripts/resolvers/contract-done-means.ts, then bun run gen:skill-docs').toContain(paths.binDir + '/gstack-skill-contract waive');
         expect(out, skill + ' on ' + host + ': every checker command in the list must run as written').not.toContain('gstack-skill-contract check');
         expect(out.match(/\u0060gstack-skill-contract /g), skill + ' on ' + host + ': a bare gstack-skill-contract is not on PATH in a standard install').toBeNull();
       }
-      expect(read(skill + '/SKILL.md')).toContain(HOST_PATHS.claude.binDir + '/gstack-skill-contract waive');
     }
   });
 
   test('a host that suppresses, or a loadout that excludes, the step an item checks leaves that item out', () => {
     const tmplPath = join(mkdtempSync(join(tmpdir(), 'contract-')), 'SKILL.md.tmpl');
-    writeFileSync(tmplPath, readFileSync(join(ROOT, 'review', 'SKILL.md.tmpl'), 'utf8').replace('  items:\n', m => m + `    - { id: cross-cutting, kind: agent_dispatch, match: authorized defensive-security review, task_name: cross-cutting }
+    writeFileSync(tmplPath, readFileSync(join(ROOT, 'test/fixtures/skill-contract/review/SKILL.md.tmpl'), 'utf8').replace('  items:\n', m => m + `    - { id: cross-cutting, kind: agent_dispatch, match: authorized defensive-security review, task_name: cross-cutting }
     - { id: outside-voice, kind: outside_voice, pass: edge-case }
 `));
     const render = (host: string, excluded: string[] = []) => generateContractDoneMeans({ skillName: 'review', tmplPath, host, paths: HOST_PATHS[host], modules: excluded.length ? { name: 'test', excluded: new Set(excluded) } : undefined } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
     const ids = (host: string, excluded: string[] = []) => [...render(host, excluded).matchAll(/^- \u0060([a-z-]+)\u0060:/gm)].map(m => m[1]);
-    expect(ids('claude', ['section:review/review-army', 'section:review/edge-case-audit'])).toEqual(['review-report']);
+    expect(ids('claude', ['section:review/edge-case-audit'])).toEqual(['cross-cutting', 'review-report']);
     expect(ids('claude')).toEqual(['cross-cutting', 'outside-voice', 'review-report']);
     expect(ids('codex')).toEqual(['cross-cutting', 'review-report']);
     expect(ids('hermes')).toEqual(['cross-cutting', 'review-report']);

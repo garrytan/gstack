@@ -88,9 +88,9 @@ describe('start hook: the note and the plugin files', () => {
   test('the note fits its budget and names the helper every rendered preamble runs', () => {
     expect(START_NOTE.length).toBeLessThanOrEqual(START_NOTE_MAX);
     expect(START_NOTE).toContain('gstack-skill-start');
-    const review = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
-    expect(review).toContain('## Preamble');
-    expect(review).toMatch(/bin\/gstack-skill-start --skill "review"/);
+    const ship = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf8');
+    expect(ship).toContain('## Preamble');
+    expect(ship).toMatch(/bin\/gstack-skill-start --skill "ship"/);
   });
 
   test('plugin code is fixed text: no install path in it, and it reads note.txt from its own folder', () => {

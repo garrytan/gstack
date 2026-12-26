@@ -96,8 +96,8 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(shipOut).not.toMatch(/No invented scope\/data\/compliance restrictions/i);
   });
 
-  test('the red team and the outside voice are told a user\'s own text may reach the model they set up', () => {
-    for (const rel of ['review/sections/review-army.md', 'review/sections/edge-case-audit.md']) expect(flat(read(rel)), rel).toContain(flat(USER_TEXT_RULE));
+  test('the outside voice is told a user\'s own text may reach the model they set up', () => {
+    for (const rel of ['review/sections/edge-case-audit.md']) expect(flat(read(rel)), rel).toContain(flat(USER_TEXT_RULE));
   });
 
   test('capy/skill/gstack/captain.md enforces rules 1-4 and verbatim bulk-approval relay', () => {

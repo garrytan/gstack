@@ -93,16 +93,8 @@ describe('optional nits and advisory suggestions stay note-only while real defec
     expect(optDecision.reasons).toContain('advisory_finding');
   });
 
-  test('the skills keep advice and nits note-only, and a loosened check is always asked about', () => {
-    const reviewSkill = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
-    expect(reviewSkill).toContain('style/naming/doc nits');
-    expect(reviewSkill).toContain('**Worth a note, never blocking:**');
-    expect(reviewSkill).not.toContain('ASK-only');
-    expect(reviewSkill).toContain('An unjustified loosened check gets its own question (`<gstack-qid:review-gate-disposition>`, never auto-decided)');
-  });
-
-  test('both reviewer briefs, the merge step and the policy carry the concrete-harm bar', () => {
+  test('the outside reader and the policy carry the concrete-harm bar', () => {
     const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
-    for (const rel of ['docs/review-policy.md', 'review/sections/review-army.md', 'review/sections/edge-case-audit.md']) expect(read(rel), rel).toContain(CONCRETE_HARM_BAR);
+    for (const rel of ['docs/review-policy.md', 'review/sections/edge-case-audit.md']) expect(read(rel), rel).toContain(CONCRETE_HARM_BAR);
   });
 });

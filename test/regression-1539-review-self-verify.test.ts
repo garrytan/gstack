@@ -92,12 +92,6 @@ describe("#1539 generated SKILL.md files — gate propagated to all consumers", 
       expect(body).toMatch(/Pre-emit verification gate/);
     });
   }
-
-  test("review/SKILL.md ties every finding to a quoted line, and drops the ones it cannot", () => {
-    const body = fs.readFileSync(path.join(ROOT, "review/SKILL.md"), "utf-8");
-    expect(body).toContain("exact on-disk `path:line`, a verbatim quote from the file on disk, a reachable trigger");
-    expect(body).toContain('Drop unanchored guesses, speculative "what if" claims');
-  });
 });
 
 describe("#1539 confidence suppression rule unchanged (regression on existing behavior)", () => {

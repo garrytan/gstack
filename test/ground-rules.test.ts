@@ -44,7 +44,7 @@ describe('Ground Rules preamble section', () => {
   });
 
   test('renders its lean ground rules inline in tier 1 and in tier 2+ sections/preamble.md, and full prose in references/preamble-full.md', () => {
-    for (const rel of ['browse/SKILL.md', 'review/sections/preamble.md']) {
+    for (const rel of ['browse/SKILL.md', 'retro/sections/preamble.md']) {
       const text = read(rel);
       expect(text, rel).toContain(GROUND_RULES_HEADING);
       for (const cmd of ['`env`', 'bare `printenv`', '`set`/`-x`', '`export`/`-p`/`-n`/`$(...)`', '`declare -p`/`-x`', '`typeset -p`', '`git config --list`/`-l`', '`ps aux`/`-ef`/`-o args`', '`docker top ... args`', '`docker inspect` Env', 'git config --get', '[ -n "${NAME:-}" ] && echo set', 'gstack-pr-wait <n> --until green', '~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT']) {

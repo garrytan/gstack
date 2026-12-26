@@ -276,7 +276,7 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
   });
 
   test('lean preamble emits real telemetry enum + --used-browse, unquoted opt-in descriptions, and host-rewritten preamble-full.md', () => {
-    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'preamble.md'), 'utf8');
+    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'preamble.md'), 'utf8');
     expect(reviewPreamble).toContain('gstack-skill-end');
     expect(reviewPreamble).toContain('--outcome success|error|abort|unknown');
     expect(reviewPreamble).toContain('--used-browse yes|no');
