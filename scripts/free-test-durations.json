@@ -1290,7 +1290,6 @@
     "test/regression-1834-retro-recommendations.test.ts": 13,
     "test/regression-2922-memory-ingest-sources.test.ts": 537,
     "test/regression-3749-retro-history-worktree.test.ts": 487,
-    "test/regression-3799-sync-gbrain-artifacts-source.test.ts": 14,
     "test/regression-dot-leading-slug.test.ts": 113,
     "test/regression-issue2091-bsd-mktemp.test.ts": 119,
     "test/regression-issue3024-zsh-sourced-helpers.test.ts": 971,

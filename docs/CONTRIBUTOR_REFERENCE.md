@@ -1,9 +1,8 @@
 # Contributor reference
 
-Contributor-only detail moved verbatim from CLAUDE.md, which Claude Code
-loads into every session and caps at 40,000 characters (#2096,
-`test/claude-md-size.test.ts`). CLAUDE.md keeps a one-line pointer to each
-section here.
+Detail for people who change gstack. `AGENTS.md` holds only what every session
+needs (`test/claude-md-size.test.ts` keeps it and `CLAUDE.md` short), so look here
+when you touch one of these parts.
 
 ## Skill size budgets
 
