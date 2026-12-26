@@ -32,18 +32,18 @@ For **"ship this when it's good"** the change is already there. Skip this step a
 
 ## 2. Write the test first
 
-Walk the path the way the user does: the same page, command or request, from their first step to what they get. Calling the function behind it isn't the path. Make the address a setting, so the same test runs here and on the live version.
+Set the project up as its instructions say. Then walk the path the way the user does: the same page, command or request, from their first step to what they get. Calling the function behind it isn't the path. Make the address a setting, so the same test runs here and on the live version.
 
-Run it on today's version. It has to fail, for the reason the user has. If it passes, either it's already true or you're testing the wrong thing: find out which. Commit it on its own branch, together with what this change could break for people who already use it.
+Run it on today's version. It has to fail, for the reason the user has. If it passes, either it's already true or you're testing the wrong thing: find out which. Commit it on your branch, and list what this change could break for people who already use it.
 
 ## 3. Build it and land it
 
-- **Before the merge,** the path passes on the exact commit you'll merge, started the way the live version starts. Green checks don't replace that.
+- **Before the merge,** the path passes on the exact commit you'll merge, started the way the live version starts, and together with what's live now: the released version, data shaped like the real data. A stand-in built from your branch hides what breaks there. Green checks don't replace this. If somebody would be worse off than today, fix that first or ask.
 - **A conflict:** find out what the other change was for and keep both. Then run its tests and yours.
 - **A red check:** read its log and fix the cause. Never loosen or skip a test or a check. It's yours until the same check fails without your change.
 - **The pull request** says what will be true, how to run the path, and how to undo it. After an interruption, that's where you pick up.
 - **Merge** that commit and no other (`gh pr merge <n> --match-head-commit <sha>`, or the project's own way).
-- **Before you deploy,** note which version is live, how to get back to it, and today's errors and speed.
+- **Before you deploy,** note which version is live, how to get back to it, and today's errors and speed. Where the merge is the deployment, as with a README, do this before the merge.
 - **A deployment that stops half way:** look at which version each part runs before you do anything. Then finish it or go back, until every part runs the same one.
 
 ## 4. Look at the live version
@@ -52,11 +52,11 @@ Check that every live part runs your commit. Then walk the path from step 2 ther
 
 - **It passes:** "works".
 - **It fails:** go back to the version before if people are worse off, fix it, and start again at step 3.
-- **You can't walk it there:** "not verified", with what's missing. Never "should work".
+- **You can't walk it there, or a part of it can't happen yet:** "not verified" for that part, with what's missing. You may simulate it, but say so. Never "should work".
 
 ## 5. Watch it
 
-Watch errors, speed and the path for as long as the project says, otherwise 15 minutes. If it's worse than the numbers from step 3, go back first and look for the cause after. Undo only your own change: if others shipped after you, or the old version can't read the new data, revert or repair just your part. Then check that people are well again.
+Watch errors, speed and the path for as long as the project says, otherwise 15 minutes. If nothing runs there, as with a page of text, looking once is enough. If it's worse than the numbers from step 3, go back first and look for the cause after. Take the change out of the base branch too, or the next deployment brings it back. Undo only your own change: if others shipped after you, or the old version can't read the new data, revert or repair just your part. Then check that people are well again.
 
 ## After an interruption
 
@@ -64,4 +64,4 @@ Trust what's there, not what you remember. Look at the branch, the pull request,
 
 ## At the end
 
-Three lines at most: **works**, **not verified** or **went back**; what you did on the live version, on which commit, when, and what you measured; what's left for the person, if anything.
+A few short lines: **works**, **not verified** or **went back**; what you did on the live version, on which commit, when, and what you measured; what's left for the person, if anything.
