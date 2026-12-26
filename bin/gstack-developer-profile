@@ -32,10 +32,14 @@
 #                       move one declared value, kept between 0 and 1 (an unset
 #                       one starts at 0.5). gstack-distill-apply calls it.
 #                       Refuses, exit 1, when the profile can't be read.
+#   --set-declared <dimension> <value> [<dimension> <value> ...]
+#                       set declared values, each between 0 and 1. /plan-tune
+#                       calls it. Refuses, exit 1, and changes nothing on an
+#                       unknown dimension, a bad value or an unreadable profile.
 #
-# Writers (--derive, --log-session, --reconcile, --migrate, --nudge-declared) hold
-# developer-profile.json.lock for their read-modify-write and exit 5 when
-# another writer keeps it past the give-up window (#3437).
+# Writers (--derive, --log-session, --reconcile, --migrate, --nudge-declared,
+# --set-declared) hold developer-profile.json.lock for their read-modify-write
+# and exit 5 when another writer keeps it past the give-up window (#3437).
 #
 # Profile file: ~/.gstack/developer-profile.json (unified schema — see
 # docs/designs/PLAN_TUNING_V0.md). Event file: ~/.gstack/projects/{SLUG}/
@@ -86,8 +90,7 @@ shift || true
 # died before writing one; cleanup removes a takeover lock this writer holds. Both locks
 # are taken with gstack_lock_take (bin/gstack-lock.sh): mkdir's exit status is not
 # a lock on Ubuntu 26.04's uutils mkdir, so the owner file is created with O_EXCL. A writer that cannot get the lock within the
-# give-up window writes nothing and exits 5. /plan-tune's declared edits do not
-# take it yet.
+# give-up window writes nothing and exits 5.
 # -----------------------------------------------------------------------
 LOCK_DIR="$PROFILE_FILE.lock"
 TAKEOVER_DIR="$LOCK_DIR.takeover"
@@ -381,6 +384,49 @@ do_nudge_declared() {
     profile.declared_at = new Date().toISOString();
     fs.writeFileSync(process.env.TMPOUT_PATH, JSON.stringify(profile, null, 2));
     console.log('declared.' + dimension + ' ' + current + ' → ' + profile.declared[dimension]);
+  "
+
+  mv "$PROFILE_TMP" "$PROFILE_FILE"
+  PROFILE_TMP=""
+  "$SCRIPT_DIR/gstack-brain-enqueue" "developer-profile.json" 2>/dev/null &
+}
+
+# -----------------------------------------------------------------------
+# Set: write declared dimensions exactly as the user stated them.
+# -----------------------------------------------------------------------
+do_set_declared() {
+  if [ "$#" -lt 2 ] || [ $(($# % 2)) -ne 0 ]; then
+    echo "gstack-developer-profile: --set-declared needs <dimension> <value> pairs" >&2
+    exit 1
+  fi
+  acquire_lock
+  ensure_profile
+
+  PROFILE_TMP=$(mktemp "$GSTACK_HOME/developer-profile.json.tmp.XXXXXX")
+
+  PROFILE_FILE_PATH="$PROFILE_FILE" PAIRS="$*" TMPOUT_PATH="$PROFILE_TMP" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+    const fs = require('fs');
+    const refuse = why => {
+      console.error('gstack-developer-profile: ' + why + ', so nothing was changed.');
+      process.exit(1);
+    };
+    const DIMENSIONS = ['scope_appetite', 'risk_tolerance', 'detail_preference', 'autonomy', 'architecture_care'];
+    const file = process.env.PROFILE_FILE_PATH, args = process.env.PAIRS.split(' ');
+    const updates = {};
+    for (let i = 0; i < args.length; i += 2) {
+      const dimension = args[i], raw = args[i + 1] ?? '', value = Number(raw);
+      if (!DIMENSIONS.includes(dimension)) refuse('unknown dimension ' + dimension + ' (use ' + DIMENSIONS.join(', ') + ')');
+      if (raw === '' || !(value >= 0 && value <= 1)) refuse(dimension + ' needs a number between 0 and 1');
+      updates[dimension] = value;
+    }
+    let profile;
+    try { profile = JSON.parse(fs.readFileSync(file, 'utf-8')); } catch (e) { refuse(file + ' cannot be read (' + e.message + '); repair it and try again'); }
+    const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!isObject(profile) || !isObject(profile.declared ?? {})) refuse(file + ' is not a developer profile; repair it and try again');
+    profile.declared = { ...profile.declared, ...updates };
+    profile.declared_at = new Date().toISOString();
+    fs.writeFileSync(process.env.TMPOUT_PATH, JSON.stringify(profile, null, 2));
+    for (const [dimension, value] of Object.entries(updates)) console.log('declared.' + dimension + ' = ' + value);
   "
 
   mv "$PROFILE_TMP" "$PROFILE_FILE"
@@ -881,6 +927,7 @@ case "$CMD" in
   --log-session) do_log_session "$@" ;;
   --reconcile) do_reconcile ;;
   --nudge-declared) do_nudge_declared "$@" ;;
+  --set-declared) do_set_declared "$@" ;;
   --kill-check) do_kill_check "$@" ;;
   --help|-h) sed -n '1,/^set -euo/p' "$0" | sed 's|^# \?||' ;;
   *)

@@ -65,6 +65,22 @@ describe('gstack-review-log', () => {
     expect(parsed.status).toBe('clean');
   });
 
+  test('an engineering review with open findings cannot be logged as clean', () => {
+    const row = (over: Record<string, unknown>) => JSON.stringify({ skill: 'plan-eng-review', status: 'clean', issues_found: 0, unresolved: 0, critical_gaps: 0, ...over });
+    const written = () => fs.readdirSync(slugDir, { recursive: true }).filter(name => String(name).endsWith('.jsonl'));
+    for (const [over, named] of [[{ issues_found: 3 }, 'issues_found 3'], [{ unresolved: 1 }, 'unresolved 1'], [{ critical_gaps: '2' }, 'critical_gaps 2']] as const) {
+      const refused = run(row(over), { expectFail: true });
+      expect(refused.exitCode, named).not.toBe(0);
+      expect(refused.stdout).toContain(named);
+      expect(refused.stdout).toContain('"status":"issues_open"');
+      expect(written()).toEqual([]);
+    }
+    expect(run(row({ issues_found: 3, status: 'issues_open' })).exitCode).toBe(0);
+    expect(run(row({})).exitCode).toBe(0);
+    // Other reviews count fixed findings and may still be clean.
+    expect(run(row({ skill: 'plan-design-review', issues_found: 3 })).exitCode).toBe(0);
+  }, 30_000);
+
   test('rejects non-JSON input with non-zero exit code', () => {
     const result = run('not json at all', { expectFail: true });
     expect(result.exitCode).not.toBe(0);

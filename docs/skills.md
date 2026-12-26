@@ -911,9 +911,8 @@ table holds a filled row for every arm, each `<model>#no-gstack` row beside its
 variants (`EVAL_REPORT_NO_GSTACK_ROW`); it also checks a model judge's `--labels`,
 unplanted zeros (`EVAL_REPORT_UNPLANTED_ZERO`) and failures columns without an
 `answer-only` column (`EVAL_REPORT_NO_ANSWER_ONLY`); no number leaves the run before it passes.
-The skill's closing section lists the tier-3 items (instrument audit, steady
-state, sealed paths, off-machine persistence, memory preflight, power tables, QA
-soak) as `tier 3, after P7`; none of them run yet.
+Not built yet: instrument audit, steady state, sealed paths, off-machine
+persistence, memory preflight, power tables and QA soak (`TODOS.md`).
 
 ## `/benchmark`
 

@@ -148,7 +148,7 @@ QM_EDITION.skills.push(
       {
         file: 'review/SKILL.md.tmpl', heading: 'Step 3: Review it', level: 2,
         dropBlocks: ['Loosened tests or checks'],
-        replaceText: [['Step 3: Review it', 'What counts as a finding'], ['Read `git diff "$DIFF_BASE"`, untracked files (`git ls-files --others --exclude-standard`), and directly affected callers/guards:\n', '']],
+        replaceText: [['Step 3: Review it', 'What counts as a finding'], ['Read `git diff <DIFF_BASE>`, untracked files (`git ls-files --others --exclude-standard`), and directly affected callers/guards:\n', '']],
       },
     ],
     firstStep: { command: 'gstack-diff-base <base>', marker: '\\bgstack-diff-base\\b|\\bgit\\s+(diff|merge-base)\\b' },

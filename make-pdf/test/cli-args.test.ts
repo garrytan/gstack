@@ -92,3 +92,13 @@ describe("#2514 boolean flags do not swallow positionals", () => {
     expect(missing).toEqual([]);
   });
 });
+
+test("running with no arguments names every flag, because the skill sends readers there", () => {
+  const cli = path.resolve(import.meta.dir, "..", "src", "cli.ts");
+  const r = Bun.spawnSync([process.execPath, cli], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  const usage = r.stdout.toString() + r.stderr.toString();
+  for (const flag of ["style", "margins", "page-size", "cover", "toc", "no-chapter-breaks", "watermark", "header-template", "footer-template",
+    "no-confidential", "to", "strict", "page-numbers", "tagged", "outline", "quiet", "verbose", "allow-network", "title", "author", "date"]) {
+    expect(usage).toMatch(new RegExp(`--${flag}\\b`));
+  }
+});
