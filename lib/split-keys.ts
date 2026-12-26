@@ -44,8 +44,8 @@ type Change = { from: string; old?: string; id: string };
 type Commit = { parents: string[]; changes: Array<Map<string, Change>> };
 /** A mark in a file and the lines beside it with a value. */
 type Marked = { rule: typeof PEM; mark: string; lines: MarkedLine[] };
-/** `line`: from 0. `matches`: everything the rule matches in `text`; `near`: beside the mark, says the scan. */
-type MarkedLine = { line: number; text: string; matches: Array<{ at: number; value: string; near: boolean }> };
+/** `line`: from 0. `matches`: everything the rule matches in `text`; `key`: the key in it, however it is laid out; `near`: beside the mark, says the scan. */
+type MarkedLine = { line: number; text: string; matches: Array<{ at: number; value: string; key: string; near: boolean }> };
 
 /** `commits`: the ones whose files are read; `pushed`: every commit this push publishes; `added`: the lines each of those adds (commitAdditions). */
 export function splitKeys(commits: readonly string[], pushed: readonly string[], added: readonly CommitAddition[], readings: Readings, run: DiffRun): CommitAddition[] {
@@ -76,21 +76,21 @@ export function splitKeys(commits: readonly string[], pushed: readonly string[],
     const from = adder(version, line.line + 1);
     if (!from) continue;
     const place = [rule.id, from.line, from.commit, from.file].join('\n');
-    const own = new Set(line.matches.filter(m => m.near && !named.has(`${place}\n${m.value}`)).map(m => m.value));
-    for (const value of own) named.add(`${place}\n${value}`);
+    const own = new Set(line.matches.filter(m => m.near && !named.has(`${place}\n${m.key}`)).map(m => m.key));
+    for (const key of own) named.add(`${place}\n${key}`);
     if (own.size) found.push({ rule, mark, line, own, from });
   }
   if (!found.length) return [];
 
   const before = new Set<string>();
   for (const [, text] of blobs(startsOf(history, files, run), run)) for (const reading of readings(text)) for (const { rule, lines } of marked(reading, rules, line => LIKELY.test(line))) {
-    for (const { matches } of lines) for (const m of matches) if (m.near) before.add(`${rule.id}\n${m.value}`);
+    for (const { matches } of lines) for (const m of matches) if (m.near) before.add(`${rule.id}\n${m.key}`);
   }
 
   const out = new Map<string, CommitAddition>();
   let last: { rule: typeof PEM; mark: string; place: string } | undefined;
   for (const { rule, mark, line: { text, matches }, own, from: { line, ...version } } of found) {
-    for (const value of own) if (before.has(`${rule.id}\n${value}`)) own.delete(value);
+    for (const key of own) if (before.has(`${rule.id}\n${key}`)) own.delete(key);
     if (!own.size) continue;
     const place = [rule.id, version.commit, version.file].join('\n');
     // The lines of one private key stay under one BEGIN line.
@@ -103,6 +103,9 @@ export function splitKeys(commits: readonly string[], pushed: readonly string[],
   }
   return [...out.values()];
 }
+
+/** A line of a private key's body. Slashes in front may be a comment's. */
+const keyLine = (text: string) => { const { 0: value, index: at } = KEY_TEXT.exec(text)!; return { at, value, key: value.replace(/^\/+/, ''), near: true }; };
 
 /** Where a file holds a value beside its marking text, on the lines `wants` picks. Text around several marks is scanned once. */
 function* marked(text: string, rules: ReadonlySet<typeof PEM>, wants: (line: string) => boolean): Generator<Marked> {
@@ -123,7 +126,7 @@ function* marked(text: string, rules: ReadonlySet<typeof PEM>, wants: (line: str
         if (here === read) continue;
         read = here;
         const body = pemBody(lines, here + 1).filter(line => wanted[line]);
-        if (body.length) yield { rule, mark, lines: body.map(line => ({ line, text: lines[line]!, matches: [{ at: 0, value: KEY_TEXT.exec(matchable(lines[line]!))![0], near: true }] })) };
+        if (body.length) yield { rule, mark, lines: body.map(line => ({ line, text: lines[line]!, matches: [keyLine(matchable(lines[line]!))] })) };
         continue;
       }
       const first = here - newlines(plain.slice(Math.max(0, index - window), index));
@@ -158,7 +161,7 @@ function matchesOf(rule: typeof PEM, line: string, columns: readonly number[]): 
   let n = 0;
   const matches = [...text.matchAll(everywhere(rule.regex))].map(({ 0: value, 1: inner, index }) => {
     while (n < starts.length && starts[n]! < index) n++;
-    return { at: index, value, near: starts[n]! < index + value.length && !(rule.id === 'aws.secret_key' && COMMIT_ID.test(inner!)) };
+    return { at: index, value, key: inner ?? value, near: starts[n]! < index + value.length && !(rule.id === 'aws.secret_key' && COMMIT_ID.test(inner!)) };
   });
   return { text, matches };
 }
@@ -166,7 +169,7 @@ function matchesOf(rule: typeof PEM, line: string, columns: readonly number[]): 
 /** The line with every match but `own` made spaces: a mark put next to the line must not mark the others. */
 function masked(text: string, matches: MarkedLine['matches'], own: ReadonlySet<string>): string {
   let [out, end] = ['', 0];
-  for (const { at, value } of matches) if (!own.has(value)) { out += text.slice(end, at) + ' '.repeat(value.length); end = at + value.length; }
+  for (const { at, value, key } of matches) if (!own.has(key)) { out += text.slice(end, at) + ' '.repeat(value.length); end = at + value.length; }
   return out + text.slice(end);
 }
 

@@ -250,9 +250,10 @@ Two stages with separate clocks, both printed:
   check reads the whole file at every pushed commit that changes it
   (`lib/split-keys.ts`), so the two may come from different commits. Only a value a
   pushed commit added counts, and the row names that commit; an old key on a
-  line nobody touched never fails, nor does one put back or repeated that stood
-  beside its marking text before the push. A file over 64 MiB is read by its added
-  lines alone.
+  line nobody touched never fails, nor does one put back, repeated or indented
+  anew that stood beside its marking text in that file before the push. One copied
+  from another file, or a private key wrapped at another width, counts as new. A
+  file over 64 MiB is read by its added lines alone.
 - `strays`: a new file at the repository root (outside conventional root files such as `README`, `LICENSE`, `CITATION.cff`, and standard manifests), a new top-level directory, or a
   scratch name (`zz-*`, or `tmp` or `scratch` as the whole name stem, optionally
   numbered: `tmp.js`, `tmp2.js`, `tmp_1.txt`, `scratch.md`, but not

@@ -196,6 +196,16 @@ test('a marked line taken out and put back, repeated beside itself or written an
   passes(r);
 });
 
+test('an old sample laid out another way passes, and a new key laid out that way is refused', () => {
+  const bearer = (space: string, key: string) => `Authorization\nBearer${space}${key}\n`;
+  const comment = (space: string, key: string) => `// ${edge('BEGIN')}\n//${space}${key}\n`;
+  const [first, second] = BODY as [string, string];
+  const r = repo({ 'auth.txt': bearer(' ', AWS), 'key.ts': comment(' ', first) });
+  r.commit({ 'auth.txt': bearer('  ', AWS), 'key.ts': comment('', first) });
+  passes(r);
+  refuses(r, r.commit({ 'key.ts': comment('', second) }), 'key.ts');
+});
+
 test('only the value beside the mark is named, not another one further along its line', () => {
   const r = repo({ 'sms.txt': `sid ${SID}\n` });
   const bad = r.commit({ 'sms.txt': `sid ${SID}\n${HEX} ${'- '.repeat(300)}${[...HEX].reverse().join('')}\n` });
