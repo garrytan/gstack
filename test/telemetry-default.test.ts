@@ -105,6 +105,9 @@ describe.skipIf(process.platform === 'win32')('a new install on somebody\'s own 
 
   test('nothing leaves until the agent says the person saw the notice, and every skill start repeats it', () => {
     setup();
+    const notice = fs.readFileSync(path.join(home, '.gstack/.telemetry-notice'), 'utf8');
+    expect(notice).toContain("whether gstack's\n");
+    expect(notice).not.toContain('\\');
     const env = { HOME: home, PATH: `${path.join(tmp, 'shim')}:${process.env.PATH}`, GSTACK_SESSION_KIND: 'interactive' };
     const sh = (script: string) => spawnSync('bash', ['-c', script], { cwd: home, encoding: 'utf8', timeout: 30_000, env }).stdout;
     fs.writeFileSync(path.join(home, '.gstack/.telemetry-first-send'), '1\n');

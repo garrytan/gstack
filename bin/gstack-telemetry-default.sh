@@ -148,7 +148,7 @@ _gstack_teldef_list() {
     '    when and for how long, who started them, how they ended, whether their checks passed' \
     '    and whether they used the browser; which coding agent and kind of model ran them; how' \
     '    many agent sessions were open, and a number for each session; what kind of project' \
-    '    gstack first saw; what /gstack and /office-hours led to next; whether gstack'"\'"'s' \
+    "    gstack first saw; what /gstack and /office-hours led to next; whether gstack's" \
     '    instructions and hooks are set up; which setup steps and upgrades worked, and when an' \
     '    update was offered; your gstack version and your kind of system.' \
     '  Never sent: your code, prompts, file or repository names, or the text of errors.'
