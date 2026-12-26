@@ -120,14 +120,14 @@ export function generateBrowseSetup(ctx: TemplateContext): string {
 
 \`\`\`bash
 ${binaryAssignment(ctx, 'browse')}
-if [ -x "$B" ] && "\${B%/browse/*}/bin/gstack-browser-ensure"; then
+if [ -x "$B" ] && "\${B%/browse/*}/bin/gstack-browser-ensure" --check; then
   echo "READY: $B"
 else
   echo "NEEDS_SETUP"
 fi
 \`\`\`
 
-\`gstack-browser-ensure\` installs Chromium on first use when the install skipped it (lazy browser); it prints \`BROWSER_OK\` or \`BROWSER_UNAVAILABLE <reason>\` first.
+\`gstack-browser-ensure --check\` only probes Chromium availability; it never installs or downloads anything. It prints \`BROWSER_OK\` or \`BROWSER_UNAVAILABLE <reason>\`. After the user approves setup, \`./setup\` installs Chromium if needed.
 
 If \`NEEDS_SETUP\`:
 1. Tell the user: "gstack browse needs a one-time build (~10 seconds). OK to proceed?" Then STOP and wait.
@@ -178,7 +178,7 @@ export function generateBrowseFallback(ctx: TemplateContext): string {
 
 \`\`\`bash
 ${binaryAssignment(ctx, 'browse')}
-[ -x "$B" ] && "\${B%/browse/*}/bin/gstack-browser-ensure" && echo "READY: $B" || echo "NEEDS_SETUP"
+[ -x "$B" ] && "\${B%/browse/*}/bin/gstack-browser-ensure" --check && echo "READY: $B" || echo "NEEDS_SETUP"
 \`\`\`
 
 ${ctx.skillName === 'design-consultation'
