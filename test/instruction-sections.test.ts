@@ -11,7 +11,6 @@ import { DESIGN_SECTION, GBRAIN_LINE } from '../lib/instruction-sections';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const TOOL = path.join(ROOT, 'bin/gstack-instructions');
-const old = (name: string) => fs.readFileSync(path.join(ROOT, 'test/fixtures/old-instruction-sections', `${name}.md`), 'utf8');
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-instr-')));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
 
@@ -33,6 +32,148 @@ const team = (mode: string) => spawnSync('bash', [path.join(ROOT, 'bin/gstack-te
 
 const TOP = '# My app\n\nMy rule:   keep  these   spaces.\n\n';
 const REST = '\n## Mine\n\n- never deploy on Friday\n';
+
+/** Sections as older versions wrote them, word for word. */
+const OLD: Record<string, string> = {
+  'routing': `## Skill routing
+
+When the user's request matches an available skill, invoke it via the Skill tool. Route only to skills in the session's available-skills list; answer directly for quick questions or small scoped edits.
+
+Key routing rules:
+- Product ideas/brainstorming → invoke /office-hours
+- Strategy/scope → invoke /plan-ceo-review
+- Architecture → invoke /plan-eng-review
+- Design system/plan review → invoke /design-consultation or /plan-design-review
+- Full review pipeline → invoke /autoplan
+- Bugs/errors → fix them directly: one read-only check of the cause, or a focused failing test first when the cause is unclear; then fix it and run that test
+- QA/testing site behavior → invoke /qa or /qa-only
+- Code review/diff check → invoke /review
+- Visual polish → invoke /design-review
+- Building UI → once it renders, invoke /design-review --build <preview url> (opt-in)
+- Ship/deploy/PR → invoke /ship (merge + deploy: the user types /land-and-deploy)
+- Save progress → invoke /context-save
+- Resume context → invoke /context-restore
+- Author a backlog-ready spec/issue → invoke /spec
+`,
+  'gbrain-search': `## GBrain Search Guidance (configured by /sync-gbrain)
+<!-- gstack-gbrain-search-guidance:start -->
+
+This worktree's pinned code source answered a source-scoped page read. This
+does not verify semantic search or write availability. Prefer gbrain over Grep
+when the question is semantic or when you don't know the exact identifier yet;
+if a query fails, report that failure rather than assuming the index is healthy.
+
+**This worktree is pinned to a worktree-scoped code source** via the
+\`.gbrain-source\` file in the repo root (kubectl-style context).
+\`gbrain code-def\`, \`code-refs\`, \`code-callers\`, \`code-callees\`, \`search\`, and
+\`query\` from anywhere under this worktree route to that source by default —
+no \`--source\` flag needed (gbrain >= 0.41.38.0; on older gbrain the call-graph
+commands need \`--source "$(cat .gbrain-source)"\`). Conductor sibling worktrees
+of the same repo each have their own pin and their own indexed pages, so
+semantic results match the code on disk here.
+
+Call-graph queries (\`code-callers\`/\`code-callees\`) also need the graph to be
+built first. A \`count: 0\` has several causes, and only one is fixed by
+\`/sync-gbrain --dream\` (or \`--full\`): the graph was never built. Check the others
+first: the source may hold no code at all (\`gbrain code-def <any-symbol>
+--source <id>\` answers \`status: out_of_scope\`), the symbol may be dotted (these
+verbs take a bare name), or \`--all-sources\` was used. \`--dream\` also needs a
+schema pack that extracts code symbols; on another pack it completes, the graph
+stays empty and it reports a WARN. \`code-def\`/\`code-refs\` need the same
+extraction.
+
+Two indexed corpora available via the \`gbrain\` CLI:
+- This worktree's code (auto-pinned via \`.gbrain-source\`).
+- \`~/.gstack/\` curated memory: the \`gstack-artifacts-<user>\` source, named after
+  the repo \`gstack-artifacts-init\` creates (lowercased and cut to 32 characters;
+  \`gbrain sources list\` shows the exact id).
+
+Prefer gbrain when:
+- "Where is X handled?" / semantic intent, no exact string yet:
+    \`gbrain search "<terms>"\` or \`gbrain query "<question>"\`
+- "Where is symbol Y defined?" / symbol-based code questions:
+    \`gbrain code-def <symbol>\` or \`gbrain code-refs <symbol>\`
+- "What calls Y?" / "What does Y depend on?":
+    \`gbrain code-callers <symbol>\` / \`gbrain code-callees <symbol>\`
+- "What did we decide last time?" / past plans, retros, learnings:
+    \`gbrain search "<terms>" --source gstack-artifacts-<user>\`
+
+Grep is still right for known exact strings, regex, multiline patterns, and
+file globs. Run \`/sync-gbrain\` after meaningful code changes. For ongoing
+auto-sync across all worktrees, gbrain can add a background job once per
+machine. Before you add it, tell the user this one line: "Adding a background
+job called com.gbrain.autopilot that keeps gbrain's index of your repos fresh
+on a schedule. You'll see it under System Settings → General → Login Items on
+a Mac, or as gbrain-autopilot.service in \`systemctl --user\` on Linux. Remove it
+with: gbrain autopilot --uninstall". Then run \`gbrain autopilot --install\`.
+
+Safety: don't run \`/sync-gbrain\` while \`gbrain autopilot\` is active — the
+orchestrator refuses destructive source ops when it detects a running autopilot
+to avoid racing it. Prefer registering user repos with \`gbrain sources
+add --path <dir>\` (no \`--url\`): URL-managed sources can auto-reclone, and the
+sync code walk for them requires an explicit \`--allow-reclone\` opt-in.
+
+<!-- gstack-gbrain-search-guidance:end -->
+`,
+  'design': `## Design System
+Always read DESIGN.md before making any visual or UI decisions.
+All font choices, colors, spacing, and aesthetic direction are defined there.
+Do not deviate without explicit user approval.
+In QA mode, flag any code that doesn't match DESIGN.md.
+`,
+  'team-recommended': `## gstack (recommended)
+
+This project uses [gstack](https://github.com/garrytan/gstack) for AI-assisted workflows.
+Install it for the best experience:
+
+\`\`\`bash
+git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
+cd ~/.claude/skills/gstack && ./setup --team
+\`\`\`
+
+Default install includes the core skills (such as /review and /gstack-ship); your AI coding tool lists installed skills automatically.
+If the optional browser pack is installed (\`./setup --pack browser\`), use /browse for web browsing (Aside first, the bundled gstack browser as fallback). Use ~/.claude/skills/gstack/... for gstack file paths.
+`,
+  'team-required': `## gstack (REQUIRED — global install)
+
+**Before doing ANY work, verify gstack is installed:**
+
+\`\`\`bash
+_GS=""
+for _D in "\${GSTACK_ROOT:-}" "$HOME/.claude/skills/gstack" "$HOME/.codex/skills/gstack" "$HOME/.factory/skills/gstack" "$HOME/.kiro/skills/gstack" "$HOME/.config/opencode/skills/gstack" "$HOME/.slate/skills/gstack" "$HOME/.cursor/skills/gstack" "$HOME/.openclaw/skills/gstack" "$HOME/.hermes/skills/gstack" "$HOME/.gbrain/skills/gstack" "$HOME/.copilot/skills/gstack" "$HOME/.gemini/antigravity-cli/skills/gstack" "$HOME/.gemini/skills/gstack" "$HOME/.gstack/repos/gstack"; do
+  [ -z "$_GS" ] && [ -n "$_D" ] && [ -d "$_D/bin" ] && _GS="$_D"
+done
+[ -n "$_GS" ] && echo "GSTACK_OK: $_GS" || echo "GSTACK_MISSING"
+\`\`\`
+
+If GSTACK_MISSING: STOP. Do not proceed. Tell the user:
+
+> gstack is required for all AI-assisted work in this repo.
+> Install it:
+> \`\`\`bash
+> git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
+> cd ~/.claude/skills/gstack && ./setup --team
+> \`\`\`
+> Then restart your AI coding tool.
+
+Do not skip skills, ignore gstack errors, or work around missing gstack.
+
+Using gstack skills: Default install includes the core skills (such as
+/review and /gstack-ship); your AI coding tool lists installed skills
+automatically. If the optional browser pack is installed
+(\`./setup --pack browser\`), use /browse for web browsing (Aside first, the
+bundled gstack browser as fallback).
+Use the resolved install path above for gstack file paths
+(default: ~/.claude/skills/gstack).
+
+The Skill gate in .claude/settings.json runs .claude/hooks/check-gstack.cjs with
+Node.js and blocks when it cannot run. If a skill is blocked with "node: not
+found", tell the user to install Node.js (https://nodejs.org); if it is blocked
+with "Cannot find module ... check-gstack.cjs", the hook file is missing from
+this checkout. Do not work around either block.
+`,
+};
+const old = (name: string) => OLD[name]!;
 
 describe('gstack-instructions refresh', () => {
   // Value: protects=an upgrade shortens gstack's own old sections and returns every line around them unchanged;
