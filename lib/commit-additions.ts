@@ -13,8 +13,8 @@ import { diffHeaderPath } from './diff-header';
 import { gitDiffLines, type DiffRun } from './diff-parts';
 import { spawnSync } from './spawn-sync';
 
-/** Lines `commit` adds to `file`: `lines[i]` is the line number, in that version of the file, of the i-th line of `text`; `blob` is that version. */
-export interface CommitAddition { commit: string; file: string; text: string; lines: number[]; blob: string }
+/** Lines `commit` adds to `file`: `lines[i]` is the line number, in that version of the file, of the i-th line of `text`; `blob` is that version. With `only`, the text was put together by lib/split-keys.ts and just that rule's findings count. */
+export interface CommitAddition { commit: string; file: string; text: string; lines: number[]; blob: string; only?: string }
 
 /** `<commit>`, or `<tree> <tree>` when two trees are compared. */
 const SECTION_LINE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})(?: (?:[0-9a-f]{40}|[0-9a-f]{64}))?$/;
@@ -23,12 +23,13 @@ const DIFF_TREE = ['diff-tree', '--stdin', '-r', '--root', '-p', '-M', '--full-i
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */
 const REAL_HISTORY = '--no-replace-objects';
 const realEnv = (env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...(env ?? process.env), GIT_GRAFT_FILE: os.devNull });
-function git(args: string[], run: DiffRun): Buffer {
+/** What git prints, on the real history. A call that did not finish throws. */
+export function gitBytes(args: string[], run: DiffRun): Buffer {
   const r = spawnSync('git', [REAL_HISTORY, ...args], { cwd: run.cwd, env: realEnv(run.env), input: run.input, timeout: run.timeout, maxBuffer: 1024 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`git ${args[0]} did not finish (${String(r.stderr ?? '').trim().split('\n').pop() || r.error?.message || `killed by ${r.signal}`})`);
   return r.stdout as unknown as Buffer;
 }
-const outLines = (args: string[], run: DiffRun) => git(args, run).toString('utf8').split('\n').filter(Boolean);
+const outLines = (args: string[], run: DiffRun) => gitBytes(args, run).toString('utf8').split('\n').filter(Boolean);
 
 /** The commits reachable from `tip` and from none of `published` (commit ids or `--remotes=<glob>`), newest first. */
 export function commitsBeyond(tip: string, published: readonly string[], run: DiffRun): string[] {
@@ -38,7 +39,7 @@ export function commitsBeyond(tip: string, published: readonly string[], run: Di
 }
 
 /** The bytes of a blob. */
-export const blobBytes = (oid: string, run: DiffRun): Buffer => git(['cat-file', 'blob', oid], run);
+export const blobBytes = (oid: string, run: DiffRun): Buffer => gitBytes(['cat-file', 'blob', oid], run);
 
 /** What each of `commits` adds, one entry per commit and file. */
 export function commitAdditions(commits: readonly string[], run: DiffRun): CommitAddition[] {
