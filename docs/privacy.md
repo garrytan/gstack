@@ -10,7 +10,8 @@ nothing is saved yet:
 
 - **A new install on your own computer:** `./setup` shows what is sent and how
   to turn it off, then saves `telemetry: anonymous`. The first counts go out a
-  day later at the earliest.
+  day later at the earliest. When an agent runs setup, nothing goes out until the
+  agent says it showed you the notice; every skill repeats it until then.
 - **In a European time zone, on UTC, or without a time zone:** setup asks, and
   sends nothing unless you say yes. No answer means no. When an agent runs
   setup, it saves `off` and hands the agent the question to ask you.

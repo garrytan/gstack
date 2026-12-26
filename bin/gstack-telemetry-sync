@@ -109,7 +109,8 @@ if [ "$SHOW" -eq 1 ]; then
     TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" 2>/dev/null || true)"
     [ "${TIER:-off}" != "off" ] || { echo "Usage counts are off: nothing is sent."; exit 0; }
     gstack_telemetry_wait_select
-    echo "Usage counts are on ($TIER). Nothing is sent before $(date -u -d "@$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || date -u -r "$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || echo "$_gstack_tel_wait")."
+    if [ "$_gstack_tel_wait" = 99999999999 ]; then echo "Usage counts are on ($TIER). Nothing is sent until you have seen the notice about them."
+    else echo "Usage counts are on ($TIER). Nothing is sent before $(date -u -d "@$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || date -u -r "$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || echo "$_gstack_tel_wait")."; fi
   else
     echo "Usage counts are on ($TIER)."
   fi

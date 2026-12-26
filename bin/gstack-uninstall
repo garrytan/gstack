@@ -113,7 +113,9 @@ RESOLVED_ROOT="$_gstack_sr_root"
 RESOLVED_VAR="$_gstack_sr_var"
 _TEL_SAVED="$(gstack_read_config_key telemetry 2>/dev/null || true)"
 # Set up before, but never answered: that counts as a no too.
-[ -n "$_TEL_SAVED" ] || [ ! -f "$STATE_DIR/.last-setup-version" ] || _TEL_SAVED=unanswered
+if [ -z "$_TEL_SAVED" ]; then
+  for _p in .last-setup-version installs.tsv config.yaml sessions analytics; do [ ! -e "$STATE_DIR/$_p" ] || _TEL_SAVED=unanswered; done
+fi
 _GIT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 CLAUDE_SKILLS="$HOME/.claude/skills"
 CODEX_ROOT="${CODEX_HOME:-$HOME/.codex}"

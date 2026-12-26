@@ -140,6 +140,8 @@ gstack_telemetry_wait_select() {
   gstack_state_root_select; gstack_legacy_root_select
   local _gstack_tel_root="" _gstack_tel_at=""
   for _gstack_tel_root in "$_gstack_sr_root" "$_gstack_legacy_root"; do
+    # The notice an agent hasn't passed on yet (setup wrote it, the agent removes it).
+    if [ -n "$_gstack_tel_root" ] && [ -e "$_gstack_tel_root/.telemetry-notice" ]; then _gstack_tel_wait=99999999999; fi
     [ -n "$_gstack_tel_root" ] && [ -e "$_gstack_tel_root/.telemetry-first-send" ] || continue
     _gstack_tel_at=""
     IFS= read -r _gstack_tel_at 2>/dev/null < "$_gstack_tel_root/.telemetry-first-send" || true

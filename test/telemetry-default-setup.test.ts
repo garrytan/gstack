@@ -77,11 +77,14 @@ describe.skipIf(process.platform !== 'linux')('usage counts after ./setup', () =
 
     writeFileSync(join(g.home, '.gstack/.telemetry-first-send'), `${Math.floor(Date.now() / 1000) - 1}\n`);
     g.run(RUN);
+    expect(g.sent()).toBe('');
+    g.run('rm "$HOME/.gstack/.telemetry-notice"');
+    g.run(RUN);
     const posts = g.sent().trim().split('\n').map(l => [l.slice(0, l.indexOf(' ')), JSON.parse(l.slice(l.indexOf(' ') + 1))] as const);
     expect(posts.map(([url]) => url.replace(/.*\/functions\/v1\//, '')).sort()).toEqual(['telemetry-ingest', 'update-check']);
     for (const [url, body] of posts) {
       if (url.endsWith('update-check')) { expect(Object.keys(body)).toEqual(['version', 'os']); continue; }
-      expect(body).toHaveLength(2);
+      expect(body).toHaveLength(3);
       for (const row of body) {
         expect(Object.keys(row).sort()).toEqual(['arch', 'checks', 'duration_s', 'error_class', 'event_type', 'exit_reason', 'from_version', 'gstack_version', 'harness_session_id', 'host', 'invoked',
           'model_family', 'os', 'outcome', 'routing', 'security_confidence', 'security_layer', 'security_payload_hash', 'security_url_domain', 'security_verdict',

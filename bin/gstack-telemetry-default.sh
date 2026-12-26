@@ -156,7 +156,7 @@ _gstack_teldef_list() {
 
 # gstack_teldef_finish <checkout> — never fails setup.
 gstack_teldef_finish() {
-  local src="$1" bin="" root="" name="" human=1 reply=""
+  local src="$1" bin="" root="" name="" human=1 reply="" notice=""
   [ "${_GSTACK_TELDEF_NEW:-0}" = 1 ] || return 0
   _GSTACK_TELDEF_NEW=0
   # Nobody could read the notice, or nobody chose this run.
@@ -176,22 +176,29 @@ gstack_teldef_finish() {
   [ "$human" -eq 0 ] || { [ -t 0 ] && [ -t 1 ]; } || return 0
 
   if ! _gstack_teldef_asks; then
-    { printf '\ngstack is open source. Garry Tan is constantly gardening it, and this helps him make it better:\n'
+    notice="$(
+      printf 'gstack is open source. Garry Tan is constantly gardening it, and this helps him make it better:\n'
       printf "gstack counts how it's used, without your name or an ID for you or your computer.\n"
       _gstack_teldef_list
       printf 'Nothing has been sent yet. The first counts go out tomorrow at the earliest.\n'
       printf 'Turn it off: %s/gstack-config set telemetry off\nSee what is sent: %s/gstack-telemetry-sync --show\n' "$bin" "$bin"
-      [ "$human" -eq 1 ] || printf '\nAgent: show the person the notice above, word for word, before you go on.\n'
-    } || return 0
+    )"
+    printf '\n%s\n' "$notice" || return 0
+    # An agent may never read this output, so nothing is sent until it says it
+    # passed the notice on; gstack-skill-start repeats it until then.
+    if [ "$human" -eq 0 ]; then
+      { printf '%s\n' "$notice" > "$root/.telemetry-notice"; } 2>/dev/null || return 0
+      printf '\nAgent: show the person the notice above, word for word, before you go on.\nThen run: rm -f "%s/.telemetry-notice"\n' "$root"
+    fi
     # The waiting time comes first: without it nothing is switched on.
     { printf '%s\n' "$(( $(date +%s) + 86400 ))" > "$root/.telemetry-first-send"; } 2>/dev/null || return 0
-    "$src/bin/gstack-config" set telemetry anonymous >/dev/null 2>&1 || return 0
+    "$src/bin/gstack-config" set --if-unset telemetry anonymous >/dev/null 2>&1 || return 0
     : 2>/dev/null > "$root/.telemetry-prompted" || true
     return 0
   fi
 
   # No answer means no, so the no is saved before anybody is asked.
-  "$src/bin/gstack-config" set telemetry off >/dev/null 2>&1 || return 0
+  "$src/bin/gstack-config" set --if-unset telemetry off >/dev/null 2>&1 || return 0
   : 2>/dev/null > "$root/.telemetry-prompted" || true
   printf '\ngstack is open source. Garry Tan is constantly gardening it, and this helps him make it better:\n'
   printf "May gstack count how it's used, without your name or an ID for you or your computer?\n"

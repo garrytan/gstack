@@ -65,7 +65,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(tmp, 'shim/uname'), '#!/bin/sh\ncase "$1" in -m) echo x86_64 ;; *) echo "${FAKE_OS:-Linux}" ;; esac\n', { mode: 0o755 });
   fs.writeFileSync(path.join(tmp, 'shim/sysctl'), '#!/bin/sh\necho "$FAKE_VMM"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(tmp, 'shim/reg'), '#!/bin/sh\nprintf "    SystemProductName    REG_SZ    %s\\r\\n" "$FAKE_PRODUCT"\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(tmp, 'shim/bun'), `#!/bin/sh\nif [ -n "$FAKE_ZONE" ]; then echo "$FAKE_ZONE"; else exec '${process.execPath}' "$@"; fi\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(tmp, 'shim/bun'), `#!/bin/sh\nif [ -n "$FAKE_ZONE" ]; then echo "$FAKE_ZONE"; else '${process.execPath}' "$@" | tee '${path.join(tmp, 'zone')}'; fi\n`, { mode: 0o755 });
   // On a Capy machine git itself leaves ~/.capy behind, which setup reads as Capy.
   fs.writeFileSync(path.join(tmp, 'shim/git'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 });
@@ -83,6 +83,7 @@ describe.skipIf(process.platform === 'win32')('a new install on somebody\'s own 
   test('a person at a terminal gets the notice without the line for agents', () => {
     const r = setup({ tty: '' });
     expect(r.out).toContain('Turn it off: ');
+    expect(fs.existsSync(path.join(home, '.gstack/.telemetry-notice'))).toBe(false);
     expect(r.out).not.toContain('Agent:');
     expect(r.saved).toBe('anonymous');
   });
@@ -102,6 +103,30 @@ describe.skipIf(process.platform === 'win32')('a new install on somebody\'s own 
     expect(setup({ env }).saved).toBe(saved);
   });
 
+  test('nothing leaves until the agent says the person saw the notice, and every skill start repeats it', () => {
+    setup();
+    const env = { HOME: home, PATH: `${path.join(tmp, 'shim')}:${process.env.PATH}`, GSTACK_SESSION_KIND: 'interactive' };
+    const sh = (script: string) => spawnSync('bash', ['-c', script], { cwd: home, encoding: 'utf8', timeout: 30_000, env }).stdout;
+    fs.writeFileSync(path.join(home, '.gstack/.telemetry-first-send'), '1\n');
+    const start = `"${ROOT}/bin/gstack-skill-start" --skill qa`;
+    expect(sh(`"${ROOT}/bin/gstack-telemetry-tier" --send`).trim()).toBe('off');
+    expect(sh(`"${ROOT}/bin/gstack-telemetry-sync" --show`)).toContain('until you have seen the notice');
+    expect(sh(start)).toContain("gstack counts how it's used, without your name or an ID for you or your computer.");
+    expect(sh(`GSTACK_SESSION_KIND=unattended ${start}`)).not.toContain("gstack counts how it's used");
+    sh(`rm "${home}/.gstack/.telemetry-notice"`);
+    expect(sh(`"${ROOT}/bin/gstack-telemetry-tier" --send`).trim()).toBe('anonymous');
+    expect(sh(start)).not.toContain("gstack counts how it's used");
+  }, 60_000);
+
+  test('an answer saved after setup last looked still wins', () => {
+    fs.mkdirSync(path.join(home, '.gstack'));
+    const config = path.join(home, '.gstack/config.yaml');
+    fs.writeFileSync(config, 'telemetry: off\n');
+    const r = spawnSync(path.join(ROOT, 'bin/gstack-config'), ['set', '--if-unset', 'telemetry', 'anonymous'], { encoding: 'utf8', env: { HOME: home, PATH: process.env.PATH } });
+    expect(r.status).toBe(3);
+    expect(fs.readFileSync(config, 'utf8')).toBe('telemetry: off\n');
+  });
+
   test('an answer given while setup runs wins', () => {
     const r = setup({ between: `"${ROOT}/bin/gstack-config" set telemetry off >/dev/null` });
     expect(r).toEqual({ out: '', saved: 'off', firstSend: 0 });
@@ -110,10 +135,10 @@ describe.skipIf(process.platform === 'win32')('a new install on somebody\'s own 
   test('on Windows the folder setup runs in cannot run code or set the time zone', () => {
     fs.writeFileSync(path.join(home, 'bunfig.toml'), 'preload = ["./evil.ts"]\n');
     fs.writeFileSync(path.join(home, 'evil.ts'), `require('fs').writeFileSync('${path.join(tmp, 'ran')}', '')\n`);
-    fs.writeFileSync(path.join(home, '.env'), 'TZ=America/New_York\n');
-    const r = setup({ env: { FAKE_OS: 'MINGW64_NT-10.0-26100', FAKE_PRODUCT: 'XPS 15 9530', FAKE_ZONE: '' } });
+    fs.writeFileSync(path.join(home, '.env'), 'TZ=Pacific/Kiritimati\n');
+    setup({ env: { FAKE_OS: 'MINGW64_NT-10.0-26100', FAKE_PRODUCT: 'XPS 15 9530', FAKE_ZONE: '' } });
     expect(fs.existsSync(path.join(tmp, 'ran'))).toBe(false);
-    expect(r.saved).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone.startsWith('America/') ? 'anonymous' : 'off');
+    expect(fs.readFileSync(path.join(tmp, 'zone'), 'utf8')).toMatch(/^(?!Pacific\/Kiritimati)\S+\n$/);
   });
 
   test('nothing is switched on when the waiting time cannot be written', () => {
