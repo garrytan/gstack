@@ -99,7 +99,7 @@ describe.skipIf(process.platform === 'win32')('usage counts that nobody may log 
     expect(sent()).toBe('');
   });
 
-  test.each(['CI', 'GITHUB_ACTIONS', 'EVALS_RUN_ID'])('%s: an install that switched counts on itself logs and sends nothing', name => {
+  test.each(['CI', 'GITHUB_ACTIONS', 'JENKINS_URL', 'TEAMCITY_VERSION', 'TF_BUILD', 'CODEBUILD_BUILD_ID', 'EVALS_RUN_ID'])('%s: an install that switched counts on itself logs and sends nothing', name => {
     firstSend(now() - 1);
     run(`${LOG}; ${CHECK}`, { [name]: 'true' });
     expect(rows()).toEqual([]);
@@ -146,6 +146,22 @@ describe.skipIf(process.platform === 'win32')('uninstall remembers a no', () => 
     run(`"${BIN}/gstack-uninstall" --force`);
     expect(fs.existsSync(state)).toBe(false);
     expect(trace()).toBe(left);
+  });
+
+  test('somebody who set gstack up and never answered', () => {
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'auto_upgrade: true\n');
+    fs.writeFileSync(path.join(state, '.last-setup-version'), '1.0.0.0\n');
+    run(`"${BIN}/gstack-uninstall" --force`);
+    expect(trace()).toBe(true);
+  });
+
+  test.each(['a file', 'a link'])('%s already there keeps its content', kind => {
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'telemetry: off\n');
+    const mine = path.join(home, kind === 'a link' ? 'mine' : '.gstack-telemetry-off');
+    fs.writeFileSync(mine, 'mine\n');
+    if (kind === 'a link') fs.symlinkSync(mine, path.join(home, '.gstack-telemetry-off'));
+    run(`"${BIN}/gstack-uninstall" --force`);
+    expect(fs.readFileSync(mine, 'utf8')).toBe('mine\n');
   });
 
   test('--keep-state keeps the setting itself, so it leaves no extra file', () => {

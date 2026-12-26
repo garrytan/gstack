@@ -10,7 +10,7 @@ If gstack is installed on your machine:
 
 This handles skills, symlinks, harness registrations (the files `gstack-harness` wrote into OpenClaw, Hermes, a Dot or another harness, from their ledgers, plus the [start hook](hosts.md#start-hook), which it turns off through the harness's own CLI), gstack's entries in Codex's `${CODEX_HOME:-~/.codex}/hooks.json` (your own hooks there stay), global state (`~/.gstack/`), project-local state, browse daemons, and temp files. Use `--keep-state` to preserve config and analytics; it also keeps the repo's `.gstack/` and `.gstack-worktrees/`. Use `--force` to skip confirmation.
 
-If you had turned usage counts off, uninstall leaves one empty file, `~/.gstack-telemetry-off`, so that installing gstack again later keeps them off. Delete it if you don't need that.
+If you had turned usage counts off or never answered the question about them, uninstall leaves one empty file, `~/.gstack-telemetry-off`, so that installing gstack again later keeps them off. Delete it if you don't need that. A file already there stays as it is.
 
 Uninstall removes only entries it can prove gstack installed. The confirmation preview, the safety checks and the removal all use the same list, so nothing is deleted that the preview did not show. Anything in a skills folder that is not provably gstack's, such as a `gstack-*` folder you wrote yourself, a symlink that points somewhere else, a plain file, or a folder mixing gstack files with your own, is left in place and listed under `Left in place (not provably gstack-managed)`. If an entry changes between the preview and the removal so it no longer looks gstack-managed, uninstall stops with exit 2 and removes nothing.
 
@@ -80,9 +80,9 @@ rm -rf ~/.claude/skills/_gstack-command ~/.claude/skills/connect-chrome 2>/dev/n
 # 3. Remove gstack
 gstack_rm_checked ~/.claude/skills/gstack
 
-# 4. Remove global state (if you had turned usage counts off, an empty file
+# 4. Remove global state (unless you had turned usage counts on, an empty file
 #    keeps them off should you install gstack again; delete it if you don't need that)
-grep -Eq '^telemetry:[[:space:]]*("?off|false|none|no)' ~/.gstack/config.yaml 2>/dev/null && touch ~/.gstack-telemetry-off
+grep -Eq '^telemetry:[[:space:]]*"?(anonymous|community)' ~/.gstack/config.yaml 2>/dev/null || touch ~/.gstack-telemetry-off
 gstack_rm_checked ~/.gstack
 
 # 5. Remove integrations (skip any you never installed)

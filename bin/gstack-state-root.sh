@@ -154,7 +154,7 @@ gstack_telemetry_wait_select() {
 # install switched usage counts on itself, so nobody chose them for this run.
 gstack_telemetry_muted() {
   case "${DO_NOT_TRACK:-}" in ''|0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) ;; *) return 0 ;; esac
-  case "${CI:-}${GITHUB_ACTIONS:-}${EVALS_RUN_ID:-}${GSTACK_EVAL_DIR:-}" in ''|0|false) return 1 ;; esac
+  case "${CI:-}${GITHUB_ACTIONS:-}${JENKINS_URL:-}${TEAMCITY_VERSION:-}${TF_BUILD:-}${CODEBUILD_BUILD_ID:-}${EVALS_RUN_ID:-}${GSTACK_EVAL_DIR:-}" in ''|0|false) return 1 ;; esac
   gstack_telemetry_wait_select
   [ -n "$_gstack_tel_wait" ]
 }
