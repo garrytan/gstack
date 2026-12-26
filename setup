@@ -6914,7 +6914,7 @@ if [ -n "$_HOOKS_DEFAULT_OFF_REMOVED" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_SKILL
   log ""
   log "Note: skill_contracts (Stop hook) is now off by default, and its previous default registration was removed."
   log "  Opt back in anytime: ./setup --skill-contracts (Claude Code) or ./setup --host codex --skill-contracts (Codex)."
-  log "  Offline check remains available: gstack-skill-contract check"
+  log "  Offline check remains available: gstack-skill-contract check --transcript <path> --skill <name>"
   log "  Docs: docs/skill-routing-and-contracts.md"
   mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null && : > "$_SKILL_CONTRACTS_OFF_MARKER" 2>/dev/null || true
 fi

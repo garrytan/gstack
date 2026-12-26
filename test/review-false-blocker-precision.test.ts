@@ -550,6 +550,34 @@ describe('pre-report source verification and root-cause deduplication', () => {
     expect(formatCanonicalFinding(aliased.needsEvidence[0]!)).toContain('missing: missing_trigger_or_trace');
   });
 
+  test('takes what models write in caller_guard_checked: the callers they read count as the check and its evidence', () => {
+    const repo = makeTempRepo({ 'src/pay.ts': 'export const pay = (n: number) => bank.transfer(n * 100);\n' });
+    const gate = (caller_guard_checked: unknown) => {
+      const r = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(ROOT, 'bin', 'gstack-review-precision'), 'gate', '--repo', repo], {
+        input: JSON.stringify({
+          path: 'src/pay.ts', line: 1, severity: 'CRITICAL', confidence: 9, summary: 'Sends a fraction of a cent to the bank.',
+          quote: 'bank.transfer(n * 100)', trigger: 'pay(0.29)', executionTrace: '0.29 * 100 is 28.999999999999996', caller_guard_checked,
+        }),
+        encoding: 'utf8', timeout: 30_000,
+      });
+      expect(r.status).toBe(0);
+      return JSON.parse(r.stdout) as ReturnType<typeof verifyAndDeduplicateFindings>;
+    };
+    for (const text of ['transfer passes the result straight to bank.transfer; no later rounding or check', 'no try/catch or rollback around save in payDue']) {
+      const res = gate(text);
+      expect(res.dropped, text).toHaveLength(0);
+      expect(res.acceptedBlockers, text).toHaveLength(1);
+      expect(res.acceptedBlockers[0]!.callerGuardEvidence).toBe(text);
+    }
+    expect(gate('true').acceptedBlockers).toHaveLength(1);
+    for (const text of ['false', 'no', 'no, not yet', 'not checked', 'Unverified', 'n/a', '']) {
+      const res = gate(text);
+      expect(res.acceptedBlockers, text).toHaveLength(0);
+      expect(res.needsEvidence[0]?.downgradeReasons, text).toEqual(['missing_caller_guard_check']);
+    }
+    expect(gate(7).dropped[0]!.reasons).toEqual(['malformed_candidate']);
+  });
+
   test('does not merge distinct same-category findings near each other and preserves blocker text', () => {
     const res = verifyAndDeduplicateFindings(
       [
