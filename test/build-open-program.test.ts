@@ -9,7 +9,8 @@ import { runBashScript } from './helpers/bash-script';
 // stopped at the compile while a design board was open. The real parts of
 // scripts/build.sh run here with a compiler that fails while the old program
 // is in place, as Bun's does.
-const build = fs.readFileSync(path.resolve(import.meta.dir, '../scripts/build.sh'), 'utf8');
+const ROOT = path.resolve(import.meta.dir, '..');
+const build = fs.readFileSync(path.join(ROOT, 'scripts/build.sh'), 'utf8');
 const between = (from: string, to: string) => build.slice(build.indexOf(from), build.indexOf(to, build.indexOf(from)) + to.length);
 const replaceOpen = between('OLD_PROGRAMS=', '\n}\n');
 const compile = build.split('\n').find(l => l.includes('|| replace_open design/src/cli.ts'))!;
