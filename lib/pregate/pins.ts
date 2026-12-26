@@ -17,7 +17,7 @@ import type { PinState } from './allowlist';
 import { isPinEntry, type AllowlistEntry } from './config';
 
 /** Secret ids a pin may name without --accept: generic shapes that vendored code and fixtures carry as placeholders. Every provider-format key (and a private key) needs --accept <id>. */
-export const GENERIC_PIN_IDS = ['env.kv', 'env.kv.go', 'env.kv.js', 'env.kv.rust', 'db.url_with_password', 'creds.basic_auth_url', 'creds.basic_auth_url_reserved_host'] as const;
+export const GENERIC_PIN_IDS = ['env.kv', 'env.kv.go', 'env.kv.js', 'env.kv.json', 'env.kv.rust', 'db.url_with_password', 'creds.basic_auth_url', 'creds.basic_auth_url_reserved_host'] as const;
 const CONVERSIONS = ['filter', 'ident', 'working-tree-encoding'] as const;
 export const UNREVIEWED_POLICY = 'the policy is the branch\'s own unreviewed copy (--policy-from head with no base policy), so its pins do not count; land the pin on the base branch';
 

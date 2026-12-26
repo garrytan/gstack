@@ -143,3 +143,52 @@ test('old keys on lines nobody touched, and ordinary lines beside old names, pas
   r.commit({ 'old.txt': null, 'old.key': null });
   passes(r);
 });
+
+test('a copy of a line that stood marked in the file before the push passes, the same line with another value does not', () => {
+  const far = Array.from({ length: 40 }, (_, i) => `an ordinary line ${i}\n`).join('');
+  const old = `sid ${SID}\ntoken ${HEX}\n${far}`;
+  const r = repo({ 'sms.txt': old });
+  r.commit({ 'sms.txt': `${old}token ${HEX}\n` });
+  passes(r);
+  refuses(r, r.commit({ 'sms.txt': `sid ${SID}\ntoken ${HEX}\ntoken ${[...HEX].reverse().join('')}\n${far}` }), 'sms.txt');
+});
+
+test('a line with a great many marks is read once', () => {
+  const doc = (extra: string) => JSON.stringify({ sample: 'Bearer YOUR_ACCESS_TOKEN_GOES_HERE', uses: Array.from({ length: 1_500 }, (_, i) => ({ in: 'header', name: 'Authorization', id: i })), extra }) + '\n';
+  const r = repo({ 'api.json': doc('a') });
+  r.commit({ 'api.json': doc('b') });
+  const started = performance.now();
+  r.both();
+  expect(performance.now() - started).toBeLessThan(10_000);
+});
+
+describe('the whole file is read the way the scanner reads it', () => {
+  test('a merge that joins the lines under a new file name', () => {
+    const middle = Array.from({ length: 12 }, (_, i) => `line ${i}\n`).join('');
+    const r = repo({ 'a.txt': `top\n${middle}` });
+    const bad = r.commit({ 'a.txt': `top\n${AWS}\n${middle}` });
+    r.git('checkout', '-q', 'main');
+    r.commit({ 'a.txt': null, 'b.txt': `${NAME}\ntop\n${middle}` });
+    r.git('push', '-q', 'origin', 'main');
+    r.git('checkout', '-q', 'feat');
+    r.git('merge', '-q', '--no-edit', 'main');
+    refuses(r, bad, 'a.txt');
+  });
+
+  test('a private key with invisible characters, in comments, or joined with a leading +', () => {
+    for (const shape of [(l: string) => `${l.slice(0, 9)}\u200b${l.slice(9)}`, (l: string) => `// ${l}`, (l: string) => `  + "${l}\\n"`]) {
+      const r = repo({ 'server.txt': `${edge('BEGIN')}\n` });
+      refuses(r, r.commit({ 'server.txt': `${edge('BEGIN')}\n${BODY.map(shape).join('\n')}\n` }), 'server.txt');
+    }
+  });
+
+  test('a control character beside the value, in a file with a NUL', () => {
+    const r = repo({ 'x.txt': `bin\0ary\n\n\n${NAME} =\n` });
+    refuses(r, r.commit({ 'x.txt': `bin\0ary\n\n\n${NAME} =\n\x01 ${AWS}\n` }), 'x.txt');
+  });
+
+  test('a line just under the size one scan takes', () => {
+    const r = repo({ 'x.txt': `${NAME} =\n` });
+    refuses(r, r.commit({ 'x.txt': `${NAME} =\n${AWS} ${'ab '.repeat(349_500)}\n` }), 'x.txt');
+  });
+});

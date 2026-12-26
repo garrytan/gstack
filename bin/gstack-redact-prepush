@@ -920,7 +920,7 @@ function main() {
     const lineTexts = part.text.split("\n");
     for (const f of findings) {
       if (f.severity !== "HIGH" && !(f.severity === "MEDIUM" && f.category === "secret")) continue;
-      if (part.only && f.id !== part.only) continue;
+      if (part.only && f.id !== part.only && !f.id.startsWith("engine.")) continue;
       if (part.binary && f.category !== "secret") continue;
       const key = highKey(f, part, lineTexts);
       const line = `  ${f.severity}  ${f.id}  ${findingWhere(f, part)}\n`;

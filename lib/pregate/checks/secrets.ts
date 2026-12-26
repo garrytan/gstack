@@ -357,7 +357,7 @@ function scanCommits(ctx: Scope, additions: readonly CommitAddition[], tmp: stri
     if ('failed' in scan) return null;
     const where = `commit ${commit.slice(0, 12)}`;
     for (const line of scan.unsplit) out.unsplit.push(`${where}, ${line}`);
-    if (only) scan = { ...scan, findings: scan.findings.filter(f => f.id === only) };
+    if (only) scan = { ...scan, findings: scan.findings.filter(f => f.id === only || f.id.startsWith('engine.')) };
     if (!scan.findings.some(isCredential)) continue;
     const bytes = blobBytes(blob, gitRun(ctx));
     if (!only && LEXICAL_CONTEXT_SOURCE.test(file) && !binary && bytes.length <= WHOLE_FILE_MAX_BYTES) scan = scanReadings([{ file, texts: [bytes.toString('utf8')], keep: lines }], tmp, opts);
