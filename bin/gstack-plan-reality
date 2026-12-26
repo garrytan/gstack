@@ -2,7 +2,7 @@
 /**
  * gstack-plan-reality — the reality rows of a plan review (plan D1).
  *
- *   gstack-plan-reality rows --phase <ceo|eng|dx|design> [--scope <csv>] [--deep] [--json]
+ *   gstack-plan-reality rows --phase <ceo|eng|design> [--scope <csv>] [--deep] [--json]
  *   gstack-plan-reality check --phase <p> <review-file|-> [--scope <csv>] [--session-kind <kind>] [--plan <reviewed plan>] [--root <dir>]... [--json]
  *
  * Logic: lib/plan-reality.ts, lib/plan-reality-receipts.ts. Codes: lib/result-codes.ts (REALITY_ROW_MISSING, REALITY_RECEIPT_MISSING, REALITY_RECEIPT_UNRESOLVED).
@@ -43,7 +43,7 @@ function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   const phase = flag(rest, '--phase');
-  if (!phase || !/^[a-z-]+$/.test(phase)) return usage('--phase <ceo|eng|dx|design> is required');
+  if (!phase || !/^[a-z-]+$/.test(phase)) return usage('--phase <ceo|eng|design> is required');
   const { scopes, unknown } = parseScopes(flag(rest, '--scope'));
   if (unknown.length) return usage(`unknown scope ${unknown.join(', ')} (known: ${REALITY_SCOPES.join(', ')})`);
   const json = rest.includes('--json');

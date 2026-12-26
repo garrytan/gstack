@@ -4,7 +4,7 @@
  *
  *   gstack-autoplan-timing start    --run <id> --phase <p> --out <dir>
  *   gstack-autoplan-timing close    --run <id> --phase <p> --out <dir> [--outside-s N] [--native-s N] [--session-kind K] [--json]
- *   gstack-autoplan-timing estimate [--phases ceo,design,dx,eng] [--json]
+ *   gstack-autoplan-timing estimate [--phases ceo,design,eng] [--json]
  *   gstack-autoplan-timing summary  --run <id> --out <dir> [--phases ...] [--json]
  *
  * Writes <out>/timing.json (lib/headless-artifacts.ts `timing` v1) and appends to
@@ -46,7 +46,7 @@ function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   const json = rest.includes('--json');
-  const phases = (flag(rest, '--phases') ?? 'ceo,design,dx,eng').split(',').map(s => s.trim()).filter(Boolean);
+  const phases = (flag(rest, '--phases') ?? 'ceo,design,eng').split(',').map(s => s.trim()).filter(Boolean);
 
   if (cmd === 'estimate') {
     const run0 = flag(rest, '--run');

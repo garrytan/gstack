@@ -1,5 +1,5 @@
 /**
- * Lightweight telemetry — DX D9 from /plan-devex-review.
+ * Lightweight telemetry.
  *
  * Piggybacks on ~/.gstack/analytics/skill-usage.jsonl pattern (existing
  * gstack telemetry). Hostname + aggregate counters only; no body content,

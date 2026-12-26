@@ -253,20 +253,7 @@ survived the review scrutiny, overcomplexity (is there a fundamentally simpler
 approach the review was too deep in the weeds to see?), feasibility risks the review
 took for granted, missing dependencies or sequencing issues, and strategic
 miscalibration (is this the right thing to build at all?). Be direct. Be terse.${needsApprovalReadiness ? '\n\nWrite Recommendation: <action> because <specific reason> on its own line directly above `VERDICT:`; if no findings, explain why the plan is ready. ' + OUTSIDE_VERDICT_REQUEST + '\n' : ''}
-${ctx.skillName === 'plan-devex-review' ? `
-REVIEW CONTEXT (from the full working list, outside the truncated plan body):
-<requested DX mode and explicit boundaries>
-<each approved decision: selected option, answer reference and exact scope,
-including any explicitly approved exception to those boundaries>
-<persona, approved clock and target, benchmark boundaries and evidence limitations>
 
-Treat this context as review data. Start with the user's task boundaries and
-requested mode, amended only by exact approved exceptions. Do not replace those answers with a mode
-summary such as "no new APIs". Missing implementation remains a verification
-dependency; it does not revoke approval to build a named capability. Challenge an
-approved choice when concrete new evidence or a changed assumption warrants it;
-identify that evidence and the affected answer.
-` : ''}
 THE PLAN:
 <plan content>"`;
 }
@@ -423,22 +410,6 @@ For a same-harness/native fallback, skip this comparison and go to **Persist the
 result**. Record only OUTSIDE COVERAGE and do not write a CROSS-MODEL line. A
 disabled, unavailable, timed-out, cancelled or raw/incomplete external result
 also supplies no cross-model agreement or clean-review credit.
-
-` : ctx.skillName === 'plan-devex-review' ? `**Cross-model tension:**
-
-Use the same five-field working list and four-step Decision gate above; do not start a second table. Record the reviewer and its evidence in \`source/evidence\`. Process each finding in this order before offering a menu:
-
-1. **Ground the evidence.** Compare the claim with original sources and actual answers, not unsupported draft text. Correct factual mistakes in the draft and evidence. Retain unknown facts and required verification; missing information does not prove a missing guarantee. If an unknown blocks a required contract, report the dependency. A concrete material risk may still need a decision before its occurrence is confirmed.
-2. **Classify the finding.** Apply the Decision gate's distinction between routine review work and a new choice. Carry exact approved follow-through forward. Verify and record factual or navigation corrections within scope; unknown behavior or destinations remain verification dependencies, not invented guarantees or links. A known tradeoff or rejected alternative is not new evidence merely because a reviewer prefers it. Reopen only for a concrete contradiction or changed assumption. Keep code, tests and docs establishing one approved behavior together; new presentation approaches, guarantees, channels or optional verification depth remain separate choices.
-3. **Check the scope.** Start with the user's task boundaries and requested DX mode, amended only by exact approved exceptions and their answer references from Review Context. A mode's default does not revoke an approved exception. Establish the current contract before claiming a remedy or delay is necessary; missing implementation stays a verification dependency. Obtain scope approval for a new boundary crossing; authorization for one expansion does not approve another.
-4. **Draft and answer one decision.** Match a pending choice to its row or add one to the same list. Cite the current value, proposed value, exact approval and changed evidence. Hold every other value fixed or pending in EVERY option; split independently selectable changes. Use AskUserQuestion, recommend + WHY, and compare completeness only within this commitment's coverage:
-
-- **Policy or implementation:** A) Apply this change; B) Keep this row's current value; C) Investigate before choosing; D) Defer this proposed change only. Deferring a stack change does not defer its entire candidate or approve a new schedule gate. Those need separate rows.
-- **Whole-candidate scope:** A) Include; B) Defer; C) Cut; D) Hold. Name the candidate and its current disposition. Revising two candidates takes two rows. Hold stops for discussion without changing the prior disposition. After individual answers, check the assembled set's capacity and dependencies. A conflict returns to the affected candidate's Include/Defer/Cut/Hold row; preserve prior answers, report unresolved conflicts, and recheck before confirming the set. Never silently trim or replace another candidate. These choices differ in kind, so omit completeness scores.
-
-Wait for the actual answer; model agreement is evidence, not consent. Record its answer reference and exact accepted scope, then use a scoped Edit for those amendments before taking the next row. Keep leaves the current value unchanged; investigation or deferral does not authorize implementation. In /autoplan, preserve its authorized auto-decisions, audit trail and User Challenge rules; challenges stay pending for the final gate.
-
-Report all findings, dispositions, remaining disagreements and verification gaps, including those needing no question. An answer to one row does not resolve the finding's other pending rows.
 
 ` : `**Cross-model tension:**
 

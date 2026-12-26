@@ -32,7 +32,7 @@ export const AUTOPLAN_RESULT_CODES = {
   },
   CEO_ONLY_CONFLICT: {
     anchor: 'ceo-only-conflict', doc: 'crew/docs/troubleshooting.md',
-    summary: '--ceo-only was combined with a flag that adds a phase (--ui, --developer-tool, --agent-primary), or a plan\'s scope marker names it',
+    summary: '--ceo-only was combined with --ui, which adds a phase, or a plan\'s scope marker names it',
     fix: 'drop the conflicting flag, or run without --ceo-only for the full review; --ceo-only goes on the command line of the first next only, never in a gstack-autoplan-scope marker',
   },
   CEO_ONLY_AFTER_INIT: {

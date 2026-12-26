@@ -1,6 +1,0 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
-import { qaDeadlineMain } from '../lib/qa-deadline';
-
-const args = process.argv.slice(2);
-const worker = args[0] === '--receipt-worker';
-process.exit(await qaDeadlineMain(worker ? (process.send ? args.slice(1) : []) : args, worker && !!process.send));

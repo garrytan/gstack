@@ -58,8 +58,8 @@ const PENDING_FIX: Record<string, string> = {
 export const generateAutoplanDisclosures: ResolverFn = () => DISCLOSURE_TEMPLATE;
 
 export const generateAutoplanDriverPhases: ResolverFn = () => [
-  `Order: ${PHASES.join(' → ')}. Design runs only with UI scope, DX only with DX scope, Eng always and last.`,
-  `Scope flags on the first \`next\`: ${SCOPE_FLAG_TOKENS.map(t => `\`${t}\``).join(', ')}. \`--developer-tool\` and \`--agent-primary\` only enable DX.`,
+  `Order: ${PHASES.join(' → ')}. Design runs only with UI scope, Eng always and last.`,
+  `Scope flags on the first \`next\`: ${SCOPE_FLAG_TOKENS.map(t => `\`${t}\``).join(', ')}.`,
 ].join('\n');
 
 export const generateAutoplanDriverCommands: ResolverFn = () =>

@@ -378,12 +378,12 @@ for _RF in CLAUDE.md AGENTS.md; do
   fi
 done
 echo "HAS_ROUTING: $_HAS_ROUTING"
-# /qa, /qa-only and /design-review are gone: a project whose instructions still name one
+# /qa, /qa-only, /design-review, /plan-devex-review and /devex-review are gone: a project whose instructions still name one
 # gets the answer here, unless the user or the project has its own skill or command of that name.
 _RSAID=" "
 for _RF in CLAUDE.md AGENTS.md; do
   [ -f "$_RF" ] || continue
-  _RT="$(grep -oE '((^|[^[:alnum:]_./-])/(gstack-)?(qa|qa-only|design-review))+([^[:alnum:]_/-]|$)' "$_RF" 2>/dev/null)"
+  _RT="$(grep -oE '((^|[^[:alnum:]_./-])/(gstack-)?(qa|qa-only|design-review|plan-devex-review|devex-review))+([^[:alnum:]_/-]|$)' "$_RF" 2>/dev/null)"
   for _RN in ${_RT//[^a-z-]/ }; do
     case "$_RSAID" in *" $_RN "*) continue ;; esac
     for _RM in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${CODEX_HOME:-$HOME/.codex}" "$HOME/.config/opencode" "$HOME/.gemini/antigravity-cli" .github {"$HOME/",}.{claude,agents,codex,gemini,kiro,opencode,cursor,factory,copilot}; do
@@ -391,6 +391,8 @@ for _RF in CLAUDE.md AGENTS.md; do
     done
     case "$_RN" in
       *design-review) _RM="open the page yourself at desktop and phone width and fix what looks wrong" ;;
+      *plan-devex-review) _RM="read the plan as the developer who will use it: how many steps until it first works, and what each error tells them to do" ;;
+      *devex-review) _RM="follow the getting-started docs yourself as a new developer, time it, and report where you got stuck" ;;
       *) _RM="test the app yourself (run it, use it, report what you saw)" ;;
     esac
     echo "REMOVED_SKILL: $_RF names /$_RN, which gstack removed. Where it asks for that, $_RM, and tell the user once to change that line."

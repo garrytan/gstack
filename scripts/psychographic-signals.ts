@@ -167,18 +167,6 @@ export const SIGNAL_MAP: Record<string, Record<string, DimensionDelta[]>> = {
   },
 
   // -----------------------------------------------------------------------
-  // devex-care — DX is UX for developers; proxies architecture_care
-  // -----------------------------------------------------------------------
-  'devex-care': {
-    expand: [{ dim: 'architecture_care', delta: +0.04 }],
-    polish: [{ dim: 'architecture_care', delta: +0.02 }],
-    triage: [{ dim: 'architecture_care', delta: -0.02 }],
-    'fix-now': [{ dim: 'architecture_care', delta: +0.02 }],
-    defer: [{ dim: 'architecture_care', delta: -0.01 }],
-    skip: [{ dim: 'architecture_care', delta: -0.03 }],
-  },
-
-  // -----------------------------------------------------------------------
   // distribution-care — does the user care about how code reaches users?
   // -----------------------------------------------------------------------
   'distribution-care': {
