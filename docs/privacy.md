@@ -4,15 +4,18 @@ gstack sends nothing about how you use it unless you opt in. Three kinds of
 network traffic exist, and each has its own switch.
 
 **Telemetry (opt-in, default off).** On first run gstack asks once. You can say
-no, and `gstack-config set telemetry off` turns it off at any time.
+no, and `gstack-config set telemetry off` turns it off at any time. Setting
+`DO_NOT_TRACK=1` in your environment turns it off too, whatever is saved: then
+nothing is logged or sent, and gstack doesn't ask.
 
 - **What's sent, per skill run:** skill name, event type, outcome
   (success/error/abort), duration, gstack version, OS and CPU architecture,
   whether the browser was used, whether the run was live or a test, a session
   id, the count of live session markers (below) and the error class (why an
   error run ended, from the `exit_reason` list below). The skill name,
-  outcome and session id are short labels gstack or your agent fills in, cut
-  to 200 characters; your machine doesn't check them against a list.
+  outcome and session id are short labels gstack or your agent fills in. A row
+  whose label holds a space or other characters a label never has, or is over
+  100 characters, stays on your machine, because it could be a sentence.
   `community` adds a stable device ID; `anonymous` sends no device ID. Prompt-injection detections add the attacking
   page's domain, a payload hash, a confidence score, the detection layer and
   the verdict.
@@ -64,12 +67,15 @@ no, and `gstack-config set telemetry off` turns it off at any time.
   stopped. Updating also covers runs an older version logged but hadn't
   uploaded yet: they go out without those two fields. It doesn't delete what
   was already sent, or the copy in your own log below.
+- **See it yourself:** `gstack-telemetry-sync --show` prints the rows the next
+  send would hold, exactly as they would leave your machine, and sends nothing.
 - **What stays on your machine:** opted in, each run is also logged to
   `~/.gstack/analytics/skill-usage.jsonl` (under your state root; see
   [docs/state-root.md](state-root.md)) with the repo name and branch, so
   `gstack-analytics` can show your own dashboard. `gstack-telemetry-sync`
   deletes those two fields (and, for `anonymous`, the device ID), and any
-  error text an older version logged there, before anything is uploaded. With telemetry off, gstack logs no usage analytics at
+  error text an older version logged there, before anything is uploaded. Lines in
+  that file that `gstack-telemetry-log` didn't write are never uploaded. With telemetry off, gstack logs no usage analytics at
   all; nothing new is written there.
 - **Where it goes:** [Supabase](https://supabase.com) (an open-source Firebase
   alternative). The schema is in [`supabase/migrations/`](../supabase/migrations/),

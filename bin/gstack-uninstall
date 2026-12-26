@@ -111,6 +111,9 @@ _STATE_DOC="https://github.com/garrytan/gstack/blob/main/docs/state-root.md"
 gstack_state_root_select
 RESOLVED_ROOT="$_gstack_sr_root"
 RESOLVED_VAR="$_gstack_sr_var"
+_TEL_SAVED="$(gstack_read_config_key telemetry 2>/dev/null || true)"
+# Set up before, but never answered: that counts as a no too.
+[ -n "$_TEL_SAVED" ] || [ ! -f "$STATE_DIR/.last-setup-version" ] || _TEL_SAVED=unanswered
 _GIT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 CLAUDE_SKILLS="$HOME/.claude/skills"
 CODEX_ROOT="${CODEX_HOME:-$HOME/.codex}"
@@ -1873,6 +1876,14 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
       else
         continue
       fi
+      # A reinstall would look like a first install: remember that usage counts
+      # were off, so it leaves them off. A file already there may be somebody's.
+      case "$_TEL_SAVED" in
+        ''|anonymous|community) ;;
+        *) if [ ! -e "$HOME/.gstack-telemetry-off" ] && [ ! -L "$HOME/.gstack-telemetry-off" ] && : 2>/dev/null > "$HOME/.gstack-telemetry-off"; then
+             echo "Kept $HOME/.gstack-telemetry-off, an empty file, so a reinstall leaves usage counts off. Delete it if you don't need that."
+           fi ;;
+      esac
       ;;
   esac
 done

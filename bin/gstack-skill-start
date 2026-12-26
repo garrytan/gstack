@@ -263,6 +263,8 @@ echo "LAKE_INTRO: $_LAKE_SEEN"
 if [ "$_CFG_LOADED" = "1" ]; then _TEL="${_gstack_cfg_b_telemetry:-off}"
 else _TEL=$("$_BIN/gstack-config" get telemetry 2>/dev/null || true); fi
 _TEL_PROMPTED="no"; [ -f "$_GH/.telemetry-prompted" ] && _TEL_PROMPTED="yes"
+# DO_NOT_TRACK already answered the question below.
+if gstack_telemetry_muted; then _TEL=off; _TEL_PROMPTED="yes"; fi
 _LEASE_RC=0
 if [ -n "$_LEASE_PID" ]; then
   wait "$_LEASE_PID" 2>/dev/null || _LEASE_RC=$?
