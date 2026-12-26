@@ -1,8 +1,7 @@
 name: Platform qualification
 
 # Opt-in tests with a real product guarantee whose prerequisites no PR or
-# weekly lane has: the ML prompt-injection classifier model (~112 MB), the
-# pinned gitleaks binary, and a macOS Swift toolchain. In the free suite these
+# weekly lane has: the pinned gitleaks binary and a macOS Swift toolchain. In the free suite these
 # files self-skip without their opt-in variable; this workflow is the owned
 # lane that sets it. It runs on dispatch and once a quarter as the reminder
 # that these guarantees are still checked. Each job is a few minutes.
@@ -20,29 +19,6 @@ permissions:
   contents: read
 
 jobs:
-  security-ml:
-    # browse/test/security-bench.test.ts and the L4 cases of
-    # browse/test/security-live-playwright.test.ts: the TestSavant classifier
-    # keeps its detection rate on the BrowseSafe-Bench sample and does not
-    # flag benign product copy.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.4
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-      - name: Install Chromium
-        run: bunx playwright install --with-deps chromium
-      - name: Download the classifier model
-        run: bun -e "const m = await import('./browse/src/security-classifier.ts'); await m.loadTestsavant(msg => console.log(msg)); const s = m.getClassifierStatus(); console.log(JSON.stringify(s)); if (s.testsavant !== 'ok') process.exit(1);"
-      - name: Run ML security tests
-        env:
-          SECURITY_BENCH: "1"
-        run: bun test browse/test/security-bench.test.ts browse/test/security-live-playwright.test.ts
-
   gitleaks:
     # test/gstack-memory-ingest.test.ts and test/gstack-memory-helpers.test.ts:
     # memory ingest imports clean pages and blocks recognized secrets through

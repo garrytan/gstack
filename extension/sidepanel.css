@@ -1583,6 +1583,85 @@ footer {
   transform: scale(0.98);
 }
 
+/* ─── Page text review ────────────────────────────────── */
+
+.page-text-review {
+  width: calc(100% - 24px);
+  max-width: 640px;
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: 16px;
+  background: var(--bg-surface);
+  color: var(--text-body);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-family: var(--font-system);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.page-text-review[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.page-text-review::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.page-text-review h2 {
+  color: var(--text-heading);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.page-text-review pre {
+  flex: 1 1 auto;
+  min-height: 80px;
+  overflow: auto;
+  padding: 8px;
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.page-text-review-note {
+  color: var(--warning);
+}
+
+.page-text-review-note:empty {
+  display: none;
+}
+
+.page-text-review-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.page-text-review-actions button {
+  flex: 1;
+  height: 32px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-heading);
+  font-family: var(--font-system);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.page-text-review-actions #page-text-review-send {
+  background: var(--amber-500);
+  border-color: var(--amber-500);
+  color: #000;
+}
+
 /* ─── Accessibility ───────────────────────────────────── */
 :focus-visible {
   outline: 2px solid var(--amber-500);

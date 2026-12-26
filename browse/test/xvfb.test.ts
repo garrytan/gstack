@@ -438,7 +438,7 @@ describe.skipIf(process.platform !== 'linux')('daemon-owned display lifecycle', 
         CHROMIUM_PROFILE: path.join(root, 'profile'), BROWSE_STATE_FILE: stateFile,
         BROWSE_PORT: '0', BROWSE_PARENT_PID: '0', GSTACK_STATE_WATCH_MS: '0',
         BROWSE_HEADED: mode === 'headless' ? '' : '1',
-        GSTACK_CHROMIUM_NO_SANDBOX: '1', GSTACK_SECURITY_OFF: '1',
+        GSTACK_CHROMIUM_NO_SANDBOX: '1',
         PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), '.cache', 'ms-playwright'),
       });
       const log = fs.openSync(path.join(root, 'daemon.log'), 'w', 0o600);
@@ -538,7 +538,7 @@ describe.skipIf(process.platform !== 'linux')('daemon-owned display lifecycle', 
           HOME: root, GSTACK_HOME: path.join(root, 'home-state'),
           CHROMIUM_PROFILE: path.join(root, 'profile'), BROWSE_STATE_FILE: stateFile,
           BROWSE_PORT: '0', BROWSE_PARENT_PID: '0', GSTACK_STATE_WATCH_MS: '0',
-          GSTACK_CHROMIUM_NO_SANDBOX: '1', GSTACK_SECURITY_OFF: '1',
+          GSTACK_CHROMIUM_NO_SANDBOX: '1',
           PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), '.cache', 'ms-playwright'),
         });
         if (mode === 'existing') {

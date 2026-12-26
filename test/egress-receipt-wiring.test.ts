@@ -174,8 +174,6 @@ const SCANNER_EXEMPT: Record<string, string> = {
     'read-only `git ls-remote -- https://github.com/<owner>/<repo>.git HEAD` fallback (15 s timeout, prompts off) when `gstack-first-use links` checks a user-specified login_gated private GitHub repository URL and `gh` is unavailable or unauthenticated — reachability probe only, no gstack state leaves the machine',
   'bin/gstack-redact-prepush':
     'git push mentions are hook documentation strings (bypass instructions)',
-  'browse/src/security-classifier.ts':
-    'HF model download: bodyless GET of a public classifier model (variable URL)',
   'browse/src/write-commands.ts':
     'user-directed page fetch — the browser command surface fetches what the user asked for',
   'browse/src/cli.ts':

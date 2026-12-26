@@ -94,7 +94,6 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/pty-restart', body: '{}', local: ROOT_BEARER },
   { method: 'POST', path: '/pty-dispose', body: '{}', local: ROOT_BEARER },
   { method: 'POST', path: '/internal/lease-refresh', body: '{}', local: ROOT_BEARER },
-  { method: 'POST', path: '/pty-inject-scan', local: ROOT_BEARER },
   { method: 'POST', path: '/token', body: 'not json', local: { kind: 'deny', allow: ['root'], denial: MINT_ROOT_ONLY } },
   { method: 'DELETE', path: '/token/matrix-nobody', local: ROOT_TOKEN },
   { method: 'GET', path: '/agents', local: ROOT_TOKEN },

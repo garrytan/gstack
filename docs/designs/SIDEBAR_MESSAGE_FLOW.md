@@ -164,12 +164,13 @@ of the Terminal pane:
 
 | Button | Behavior |
 |--------|----------|
-| 🧹 Cleanup | `window.gstackInjectToTerminal(prompt)` — pipes a "remove ads/banners" instruction into the live PTY. claude in the terminal sees it and acts. |
+| 🧹 Cleanup | `window.gstackInjectToTerminal(prompt)` — puts a "remove ads/banners" instruction into claude's prompt in the live PTY; it runs when the person presses Enter. |
 | 📸 Screenshot | `POST /command screenshot` — direct browse-server call, no PTY involvement. |
 | 🍪 Cookies | Navigates to the `/cookie-picker` page. |
 
-The Inspector's "Send to Code" button uses the same `gstackInjectToTerminal`
-path to forward CSS inspector data into claude.
+The Inspector's "Send to Code" button shows the CSS inspector data first and
+forwards it into claude only if the person presses Send
+(`window.gstackSendPageText`).
 
 ## Debug surfaces (Activity / Refs / Inspector)
 

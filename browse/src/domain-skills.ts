@@ -354,8 +354,8 @@ export async function promoteToGlobal(host: string, projectSlug: string): Promis
   if (current.state !== 'active') {
     throw new Error(
       `Cannot promote: skill for ${normalized} is in state "${current.state}", expected "active".\n` +
-        `Cause: skill must be active in this project (used ${PROMOTE_THRESHOLD}+ times without flag) before global promotion.\n` +
-        'Action: use the skill in this project until it auto-promotes to active.'
+        'Cause: only an active skill can go global, and nothing moves a quarantined skill to active today.\n' +
+        'Action: save what it says with /learn instead.'
     );
   }
   const now = new Date().toISOString();
