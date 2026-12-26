@@ -8,9 +8,9 @@
 #   gstack-brain-sync --skip-file <p>  permanently exclude <p> (and any coupled
 #                                      group it belongs to) from future syncs
 #   gstack-brain-sync --unskip-file <p>  undo --skip-file and queue <p> again
-#   gstack-brain-sync --keep <this-computer|other-computer>
-#                                      after two computers changed the same
-#                                      file, sync that computer's version of it
+#   gstack-brain-sync --keep <this-computer|other-computer> <code>
+#                                      sync that computer's version of the files
+#                                      two computers changed (code: see --status)
 #   gstack-brain-sync --drop-queue --yes   clear queue without committing
 #   gstack-brain-sync --discover-new   scan allowlist dirs, enqueue changed files
 #   gstack-brain-sync --attention      print skill start's attention lines
@@ -53,7 +53,7 @@
 #                fix:     the fix <bin> --status names (usually: gh auth status)
 #   conflict     trigger: status=push_failed while .brain-conflict names files two computers changed; replaces the push_failed line
 #                line:    ARTIFACTS_SYNC: attention: status=push_failed. This computer and another one changed the same synced file, so sync stopped; both versions are safe. See the file and the command that fixes it: <bin> --status
-#                fix:     <bin> --keep this-computer or <bin> --keep other-computer
+#                fix:     the --keep command <bin> --status names
 #   error        trigger: status=error: the drain stopped before committing and kept the queue
 #                line:    ARTIFACTS_SYNC: attention: status=error. The last sync stopped before committing; the queue is kept and retried. See the cause: <bin> --status
 #                fix:     the cause <bin> --status names (git index lock, commit hook, git add failure)
@@ -171,21 +171,34 @@ remote_auth_hint() {
   esac
 }
 
+# The code a --keep command carries: it names the files in $1 and the other
+# computer's version of each, in commit $2, so the answer fits what was shown.
+conflict_code() {
+  local p
+  { while IFS= read -r p; do echo "$p"; git -C "$GSTACK_HOME" rev-parse -q --verify "$2:$p" || echo deleted; done <<< "$1"; } \
+    | git hash-object --stdin | cut -c1-8
+}
+
 # Print what to do about the files in $CONFLICT_FILE. Returns 1, and forgets
 # them, once this computer's history holds the other computer's.
 conflict_message() {
   [ -s "$CONFLICT_FILE" ] || return 1
-  local ref names show safe="Nothing is lost: both versions are in git."
+  local ref names files p code show="" safe="Nothing is lost: both versions are in git."
   ref="origin/$(git -C "$GSTACK_HOME" rev-parse --abbrev-ref HEAD 2>/dev/null)"
   git -C "$GSTACK_HOME" merge-base --is-ancestor "$ref" HEAD 2>/dev/null && { rm -f "$CONFLICT_FILE"; return 1; }
+  files=$(cat "$CONFLICT_FILE")
   names=$(paste -sd, "$CONFLICT_FILE" | sed 's/,/, /g')
-  show=$(sed "s|.*| git -C '$GSTACK_HOME' show '$ref:&';|" "$CONFLICT_FILE" | tr -d '\n')
   printf '%s' "Sync stopped: this computer and another one hold different versions of $names. "
-  if grep -qE "$DECISION_FILES" "$CONFLICT_FILE"; then
+  if grep -qE "$DECISION_FILES" <<< "$files"; then
     printf '%s' "$safe Sync will not choose between decision logs; merge them by hand: https://github.com/garrytan/gstack/blob/main/docs/gbrain-sync-errors.md#two-computers."
-  else
-    printf '%s' "$safe 1. See the other computer's version:$show 2. Choose which computer's version to sync: '$SELF_BIN' --keep this-computer or '$SELF_BIN' --keep other-computer (the other one stays in git)."
+    return 0
   fi
+  while IFS= read -r p; do
+    if git -C "$GSTACK_HOME" cat-file -e "$ref:$p" 2>/dev/null; then show="$show $(printf 'git -C %q show %q;' "$GSTACK_HOME" "$ref:$p")"; else show="$show (it deleted $p);"; fi
+  done <<< "$files"
+  code=$(conflict_code "$files" "$ref")
+  printf '%s 1. See the other computer'"'"'s version:%s 2. Choose which computer'"'"'s version to sync: %q --keep this-computer %s or %q --keep other-computer %s (the other one stays in git).' \
+    "$safe" "$show" "$SELF_BIN" "$code" "$SELF_BIN" "$code"
 }
 
 # Status file schema (one JSON object; readers: --status, --attention, doctor):
@@ -785,9 +798,9 @@ transcripts_consented() {
 # stays in the kept stash entry, which the status names with the command
 # that restores it.
 MERGE_ERR=""
-# --keep: the side to take (HEAD or MERGE_HEAD) and the files the person was shown.
+# --keep: the side to take (HEAD or MERGE_HEAD) and the code of what was shown.
 KEEP=""
-KEEP_SEEN=""
+KEEP_CODE=""
 # decisions.active.json is derived from decisions.jsonl (rebuildSnapshot in
 # lib/gstack-decision.ts), so two machines' snapshots are never merged as
 # bytes (#4174). When a stopped merge's only conflicts are snapshots whose
@@ -1106,20 +1119,24 @@ rebuild_conflicted_snapshots() {
   "${lit[@]}" commit -q --no-edit >/dev/null 2>&1
 }
 
-# Finish the `git merge --no-commit` under way. Files it could not combine are
-# written to $CONFLICT_FILE and the merge fails, unless --keep chose a side and
-# the person was shown every one of them: then each becomes that computer's
-# whole version. Decision logs and snapshots are never chosen between.
+# Finish the `git merge --no-commit` that exited $1. Files it could not combine
+# are written to $CONFLICT_FILE and the merge fails, unless --keep chose a side
+# for exactly these: then each becomes that computer's whole version. Decision
+# logs and snapshots are never chosen between. An exit above 1 means git did not
+# start, for one because an earlier run was killed before its commit.
 finish_merge() {
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME" -c user.email=gstack@localhost -c user.name=gstack-brain-sync)
   local files p other=HEAD
+  [ "$1" -le 1 ] || return 1
   "${lit[@]}" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || return "$1"
   files=$(merge_conflicts) || return 1
-  if [ -n "$KEEP" ] && [ -n "$files" ] && ! grep -qvxF -e "$KEEP_SEEN" <<< "$files" && ! grep -qE "$DECISION_FILES" <<< "$files"; then
+  if [ -n "$KEEP" ] && [ -n "$files" ] && [ "$(conflict_code "$files" MERGE_HEAD)" = "$KEEP_CODE" ] && ! grep -qE "$DECISION_FILES" <<< "$files"; then
     [ "$KEEP" = HEAD ] && other=MERGE_HEAD
     while IFS= read -r p; do
-      "${lit[@]}" checkout -q "$KEEP" -- "$p" 2>/dev/null || "${lit[@]}" checkout -q "$other" -- "$p" 2>/dev/null || return 1
-      ST_NOTE="$ST_NOTE; the version of $p that was not kept: git -C '$GSTACK_HOME' show '$("${lit[@]}" rev-parse "$other"):$p'"
+      if "${lit[@]}" cat-file -e "$KEEP:$p" 2>/dev/null; then "${lit[@]}" checkout -q "$KEEP" -- "$p" 2>/dev/null || return 1
+      else "${lit[@]}" rm -q -f -- "$p" >/dev/null 2>&1 || return 1; fi
+      "${lit[@]}" cat-file -e "$other:$p" 2>/dev/null || continue
+      ST_NOTE="$ST_NOTE; the version of $p that was not kept: $(printf 'git -C %q show %q' "$GSTACK_HOME" "$("${lit[@]}" rev-parse "$other"):$p")"
     done <<< "$files"
     files=$(merge_conflicts) || return 1
   fi
@@ -1197,6 +1214,9 @@ merge_origin_keeping_local_edits() {
   fi
   while IFS= read -r -d '' p; do
     "${lit[@]}" diff --quiet --no-renames HEAD "origin/$branch" -- "$p" 2>/dev/null || blocking+=("$p")
+    [ -z "$KEEP" ] || "${lit[@]}" diff --quiet --no-renames "$diff_base" "origin/$branch" -- "$p" 2>/dev/null \
+      || "${lit[@]}" diff --quiet --no-renames "origin/$branch" -- "$p" 2>/dev/null \
+      || { MERGE_ERR="your latest edit to $p is not saved in git yet, so nothing was chosen; run the command again"; return 1; }
   done < <("${lit[@]}" diff -z --no-renames --name-only HEAD 2>/dev/null)
   if [ "${#blocking[@]}" -gt 0 ]; then
     stash_before=$("${lit[@]}" rev-parse -q --verify refs/stash 2>/dev/null)
@@ -1231,7 +1251,7 @@ merge_origin_keeping_local_edits() {
       id_idx=$((id_idx + 1))
     done
   fi
-  out=$("${lit[@]}" merge --no-edit --no-commit --no-overwrite-ignore "origin/$branch" 2>&1) || rc=$?
+  out=$("${lit[@]}" -c merge.renames=false merge --no-edit --no-commit --no-overwrite-ignore "origin/$branch" 2>&1) || rc=$?
   if finish_merge "$rc"; then rc=0; else rc=1; fi
   if [ "$rc" -ne 0 ]; then
     MERGE_ERR=$(printf '%s\n' "$out" | grep -m1 -E '^(CONFLICT|error|fatal)' || printf '%s\n' "$out" | head -1)
@@ -1618,19 +1638,24 @@ hold_case_collisions() {
 # for each unreadable file: its last commit that reads.
 plan_holds() {
   python3 -I - "$@" "$SELF_BIN" "$GSTACK_HOME" <<'PYEOF'
-import json, sys
+import json, shlex, sys
 hits_path, groups_path, blobs_path, staged_path, held_out, unstage_out, wait_out, good_path, self_bin, home = sys.argv[1:11]
 
 def repair(path):
-    full, sync, parts = f"{home}/{path}", f"'{self_bin}' --once", path.split("/")
+    q, parts = shlex.quote, path.split("/")
+    full, sync = f"{home}/{path}", f"{q(self_bin)} --once"
+    rebuild = f"{q(self_bin[:-10] + 'decision-log')} --rebuild-snapshot {q(parts[1])}" if len(parts) == 3 else ""
     intro = f"{path} is not valid JSON (often git conflict markers from a merge), so it is not synced; your file is unchanged. "
     if path.endswith(".jsonl"):
-        return intro + f"Delete the marker lines and keep both versions: 1. sed -i.broken -E '/^(<{{7}}|[|]{{7}}|={{7}}|>{{7}})( |$)/d' '{full}' 2. {sync}"
-    if len(parts) == 3 and parts[2] == "decisions.active.json":
-        return intro + f"Rebuild it from the decision log: 1. '{self_bin[:-10]}decision-log' --rebuild-snapshot '{parts[1]}' 2. {sync}"
+        clean = f"1. sed -i.broken -E '/^[|]{{7}}( |$)/,/^={{7}}$/d;/^(<{{7}}|={{7}}|>{{7}})( |$)/d' {q(full)} 2. "
+        if rebuild and parts[2] == "decisions.jsonl":
+            return intro + f"Keep both versions (if one computer had redacted and compacted away a decision, delete its line again after step 1): {clean}{rebuild} 3. {sync}"
+        return intro + f"Delete the marker lines and keep both versions: {clean}{sync}"
+    if rebuild and parts[2] == "decisions.active.json":
+        return intro + f"Rebuild it from the decision log: 1. {rebuild} 2. {sync}"
     edit = f"open {full}, keep what you want of both versions, delete the <<<<<<<, ======= and >>>>>>> lines, then run {sync}"
     if path in good:
-        return intro + f"To go back to its last good version: 1. cp '{full}' '{full}.broken' 2. git -C '{home}' checkout {good[path]} -- '{path}' 3. {sync}. Or {edit}"
+        return intro + f"To go back to its last good version: 1. cp {q(full)} {q(full + '.broken')} 2. git -C {q(home)} checkout {good[path]} -- {q(path)} 3. {sync}. Or {edit}"
     return intro + f"To fix it, {edit}"
 
 def lines(path):
@@ -1801,7 +1826,7 @@ hold_flagged_paths() {
   # Plus the queued paths: a file committed broken before has no staged diff.
   { cat "$scan.names"; tr -d '\r' < "$paths_file" | tr '\n' '\0'; } > "$scan.json"
   [ "$rc" -eq 0 ] && { append_invalid_json_hits "$scan.json" "$scan.hits" || rc=1; }
-  tr -d '\r' < "$scan.hits" | sed -n 's/^invalid-json	//p' | while IFS= read -r p; do
+  tr -d '\r' < "$scan.hits" | sed -n 's/^invalid-json	\(.*\.json\)$/\1/p' | while IFS= read -r p; do
     for sha in $(git --literal-pathspecs -C "$GSTACK_HOME" log -n 50 --format=%h -- "$p" 2>/dev/null); do
       git -C "$GSTACK_HOME" show "$sha:$p" 2>/dev/null | python3 -I -c 'import json, sys; json.load(sys.stdin.buffer)' 2>/dev/null || continue
       printf '%s\t%s\n' "$sha" "$p"
@@ -2040,7 +2065,7 @@ fetch_merge_push() {
     bash -c 'git -C "$1" fetch origin 2>/dev/null' _ "$GSTACK_HOME" || return 1
   branch=$(git -C "$GSTACK_HOME" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
   merge_origin_keeping_local_edits "$branch" && guard_unpublished_range || return 1
-  validate_outgoing_paths || exit 0
+  validate_outgoing_paths || { [ -z "$KEEP" ]; exit; }
   GSTACK_HOME="$GSTACK_HOME" _receipted_git closed brain-sync "$host" curated-memory-git-push "artifacts_sync_mode!=off" \
     bash -c 'git -C "$1" push origin HEAD 2>/dev/null' _ "$GSTACK_HOME" || return 1
   date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
@@ -2048,29 +2073,29 @@ fetch_merge_push() {
   rm -f "$PULL_STATUS_FILE" 2>/dev/null || true
 }
 
-# The person's answer to conflict_message. It covers only the files that message
-# named: this computer's latest edits are committed first, and a file that
-# conflicts since then gets its own question.
+# The person's answer to conflict_message. This computer's latest edits are
+# committed first; when the files or the other computer's version of them are no
+# longer the ones that message showed, nothing is chosen and it is shown again.
 subcmd_keep() {
   local side
-  case "${1:-}" in this-computer) side=HEAD ;; other-computer) side=MERGE_HEAD ;; *) echo "Usage: $SELF_BIN --keep <this-computer|other-computer>" >&2; exit 1 ;; esac
+  case "${1:-} ${2:+code}" in "this-computer code") side=HEAD ;; "other-computer code") side=MERGE_HEAD ;; *) echo "Usage: $SELF_BIN --keep <this-computer|other-computer> <code>. The whole command is in: $SELF_BIN --status" >&2; exit 1 ;; esac
   sync_active || { echo "BRAIN_SYNC: artifacts sync is not active; nothing to keep" >&2; exit 1; }
-  KEEP_SEEN=$(cat "$CONFLICT_FILE" 2>/dev/null)
   "$SELF_BIN" --discover-new
   "$SELF_BIN" --once 2>/dev/null
   [ -s "$CONFLICT_FILE" ] || { echo "No file is waiting for a choice."; exit 0; }
   gstack_brain_lock_acquire "$GSTACK_HOME" wait || { echo "BRAIN_SYNC: another sync is running; try again" >&2; exit 1; }
   BRAIN_ADVANCE_ARMED=1
   trap 'advance_brain_worktree; gstack_brain_lock_release; sync_advanced_brain_worktree' EXIT
-  trap 'BRAIN_ADVANCE_ARMED=0; gstack_brain_lock_release' INT TERM
-  KEEP=$side
+  trap 'BRAIN_ADVANCE_ARMED=0' INT TERM
+  KEEP=$side KEEP_CODE=$2
   if fetch_merge_push "$(remote_host)"; then
     write_status ok "kept the version from $1"
     echo "Synced. Kept the version from $1$ST_NOTE"
     exit 0
   fi
   write_status push_failed "${PUSH_BLOCKED:-${MERGE_ERR:-the push failed; the next sync retries}}"
-  conflict_message >/dev/null || echo "BRAIN_SYNC: kept the version from $1$ST_NOTE; not pushed yet: ${PUSH_BLOCKED:-the next sync retries}" >&2
+  if conflict_message >/dev/null; then echo "BRAIN_SYNC: nothing was chosen: ${MERGE_ERR:-the other computer could not be reached}. If the files changed since you looked, use the command above" >&2
+  else echo "BRAIN_SYNC: kept the version from $1$ST_NOTE; not pushed yet: ${PUSH_BLOCKED:-the next sync retries}" >&2; fi
   exit 1
 }
 
@@ -3064,7 +3089,7 @@ case "${1:-}" in
   --status) subcmd_status ;;
   --skip-file) [ "$_bs_lab_active" -eq 1 ] && _bs_lab_refuse --skip-file; shift; subcmd_skip_file "${1:-}" ;;
   --unskip-file) [ "$_bs_lab_active" -eq 1 ] && _bs_lab_refuse --unskip-file; shift; subcmd_unskip_file "${1:-}" ;;
-  --keep) [ "$_bs_lab_active" -eq 1 ] && _bs_lab_refuse --keep; shift; subcmd_keep "${1:-}" ;;
+  --keep) [ "$_bs_lab_active" -eq 1 ] && _bs_lab_refuse --keep; shift; subcmd_keep "$@" ;;
   --drop-queue) [ "$_bs_lab_active" -eq 1 ] && _bs_lab_refuse --drop-queue; shift; subcmd_drop_queue "${1:-}" ;;
   --discover-new) [ "$_bs_lab_active" -eq 1 ] && exit 0; subcmd_discover_new ;;
   --attention) subcmd_attention ;;

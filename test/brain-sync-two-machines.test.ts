@@ -77,13 +77,14 @@ class Machine {
 
 const pair = () => ({ a: new Machine('a'), b: new Machine('b') });
 const onRemote = (rel: string) => spawnSync('git', ['--git-dir', remote, 'show', `main:${rel}`], { encoding: 'utf-8', timeout: 30_000 }).stdout;
-const keepCommand = (message: string, side: string) => new RegExp(`'[^']+' --keep ${side}`).exec(message)![0];
+const keepCommand = (message: string, side: string) => new RegExp(`(?:\\\\.|\\S)+ --keep ${side} \\w+`).exec(message)![0];
+const showCommand = (message: string) => /git -C (?:\\.|\S)+ show (?:\\.|[^\s;])+/.exec(message)![0];
 /** The numbered steps of a printed repair. */
 const steps = (fix: string) => [...fix.matchAll(/\d\. (.+?)(?= \d\. |\. Or |$)/g)].map((m) => m[1]!);
 
 describe.skipIf(process.platform === 'win32')('two computers that both changed a synced file (#3763)', () => {
   beforeAll(() => {
-    const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'brain two-')));
+    const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "brain two's-")));
     root = path.join(scratch, 'run');
     seeded = path.join(scratch, 'seeded');
     remote = path.join(root, 'remote.git');
@@ -131,12 +132,12 @@ describe.skipIf(process.platform === 'win32')('two computers that both changed a
       expect(b.doctor()).toMatch(/^warn.*two computers changed developer-profile\.json/);
 
       const message = b.once().message;
-      expect(b.shell(/git -C '[^']+' show '[^']+'/.exec(message)![0])).toBe(published);
+      expect(b.shell(showCommand(message))).toBe(published);
       const done = b.shell(keepCommand(message, side));
       const [kept, other] = side === 'this-computer' ? [mine, published] : [published, mine];
       expect(b.read(PROFILE)).toBe(kept);
       expect(onRemote(PROFILE)).toBe(kept);
-      expect(b.shell(/git -C '[^']+' show '[^']+'/.exec(done)![0])).toBe(other);
+      expect(b.shell(showCommand(done))).toBe(other);
 
       expect(b.once().status).toBe('idle');
       expect(b.doctor()).toMatch(/^ok/);
@@ -183,6 +184,76 @@ describe.skipIf(process.platform === 'win32')('two computers that both changed a
     expect(b.once().status).toBe('idle');
   });
 
+  test('a choice does not cover a newer version from the other computer', () => {
+    const { a, b } = pair();
+    a.session('from A');
+    a.sync();
+    b.session('from B');
+    const asked = b.sync().message;
+    a.session('A again', '2026-12-05T10:00:00Z');
+    expect(a.sync().status).toBe('ok');
+    const newest = onRemote(PROFILE);
+    const r = b.spawn('bash', ['-c', keepCommand(asked, 'this-computer')]);
+    expect(r.status).toBe(1);
+    expect(onRemote(PROFILE)).toBe(newest);
+    expect(b.shell(showCommand(r.out))).toBe(newest);
+    b.shell(keepCommand(r.out, 'other-computer'));
+    expect(b.read(PROFILE)).toBe(newest);
+  });
+
+  test('nothing is chosen while an edit the choice would touch is not saved in git', () => {
+    const { a, b } = pair();
+    for (const m of [a, b]) m.write(JOURNEY, `# Journey\n\nrewritten on ${m.name}\n`);
+    a.session('from A');
+    expect(a.sync().status).toBe('ok');
+    const published = onRemote(JOURNEY);
+    const asked = b.sync().message;
+    const edit = `<<<<<<< HEAD\n${b.read(PROFILE)}`;
+    b.write(PROFILE, edit);
+    const r = b.spawn('bash', ['-c', keepCommand(asked, 'this-computer')]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(`your latest edit to ${PROFILE} is not saved in git yet`);
+    expect(b.read(PROFILE)).toBe(edit);
+    expect(onRemote(JOURNEY)).toBe(published);
+  });
+
+  for (const side of ['this-computer', 'other-computer'] as const) {
+    test(`a file the other computer deleted: keeping the version from ${side}`, () => {
+      const { a, b } = pair();
+      a.git('rm', '-q', JOURNEY);
+      a.git('commit', '-qm', 'delete');
+      expect(a.git('push', 'origin', 'HEAD').status).toBe(0);
+      b.write(JOURNEY, '# Journey\n\nrewritten on B\n');
+      const message = b.sync().message;
+      expect(message).toContain(`it deleted ${JOURNEY}`);
+      const done = b.shell(keepCommand(message, side));
+      if (side === 'this-computer') {
+        expect(onRemote(JOURNEY)).toContain('rewritten on B');
+      } else {
+        expect(onRemote(JOURNEY)).toBe('');
+        expect(fs.existsSync(path.join(b.state, JOURNEY))).toBe(false);
+        expect(b.shell(showCommand(done))).toContain('rewritten on B');
+      }
+    });
+  }
+
+  test('a choice killed before its merge was committed does not undo the other computer\'s changes', () => {
+    const { a, b } = pair();
+    for (const m of [a, b]) m.write(JOURNEY, `# Journey\n\nrewritten on ${m.name}\n`);
+    a.session('from A');
+    expect(a.sync().status).toBe('ok');
+    const published = onRemote(PROFILE);
+    const keep = keepCommand(b.sync().message, 'this-computer');
+    b.ok('gstack-brain-sync', ['--skip-file', PROFILE]);
+    b.git('merge', '--no-commit', 'origin/main');
+    b.git('checkout', 'HEAD', '--', JOURNEY);
+    for (let i = 0; i < 3 && b.spawn('bash', ['-c', keep]).status !== 0; i++) expect(onRemote(PROFILE)).toBe(published);
+    expect(onRemote(PROFILE)).toBe(published);
+    expect(b.read(PROFILE)).toBe(published);
+    expect(onRemote(JOURNEY)).toContain('rewritten on b');
+    expect(b.once().status).toBe('idle');
+  });
+
   test('a decision log is never settled by choosing a side', () => {
     const { a, b } = pair();
     b.git('config', 'merge.jsonl-append.driver', 'false');
@@ -193,7 +264,7 @@ describe.skipIf(process.platform === 'win32')('two computers that both changed a
     const s = b.sync();
     expect(s.message).toContain(LOG);
     expect(s.message).not.toContain('--keep');
-    expect(b.run('gstack-brain-sync', ['--keep', 'other-computer']).status).toBe(1);
+    expect(b.run('gstack-brain-sync', ['--keep', 'other-computer', 'abcd1234']).status).toBe(1);
     expect(b.read(LOG)).toBe(mine);
   });
 
@@ -259,16 +330,19 @@ describe.skipIf(process.platform === 'win32')('two computers that both changed a
   });
 
   test('a decision log with conflict markers is not synced; the printed steps keep every decision', () => {
-    const { b } = pair();
+    const { a, b } = pair();
     const seed = b.read(LOG);
+    a.decide('decision on A');
+    const fromA = a.read(LOG).slice(seed.length);
     b.decide('decision on B');
-    b.write(LOG, `${seed}<<<<<<< HEAD\n${b.read(LOG).slice(seed.length)}=======\n>>>>>>> origin/main\n`);
+    b.write(LOG, `${seed}<<<<<<< HEAD\n${b.read(LOG).slice(seed.length)}||||||| base\n{"id":"base only"}\n=======\n${fromA}>>>>>>> origin/main\n`);
     const s = b.sync();
     expect(s.status).toBe('held');
     expect(onRemote(LOG)).toBe(seed);
     for (const step of steps(s.held[0]!.fixes[0]!)) b.shell(step);
-    expect(onRemote(LOG)).toContain('decision on B');
+    for (const rel of [LOG, SNAP]) for (const text of ['decision on A', 'decision on B']) expect(onRemote(rel)).toContain(text);
     expect(onRemote(LOG)).not.toMatch(MARKS);
+    expect(onRemote(LOG)).not.toContain('base only');
   });
 
   test('two readable versions that git combines into unreadable JSON are not published', () => {

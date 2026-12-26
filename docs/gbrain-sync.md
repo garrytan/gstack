@@ -246,7 +246,7 @@ command that brings it back.
 JSON files such as `developer-profile.json` have no merge driver. When two
 machines changed the same one, brain-sync stops, leaves your files as they are
 and says at every sync which file it is, until you choose a version with
-`gstack-brain-sync --keep this-computer` or `--keep other-computer`
+the `--keep this-computer` or `--keep other-computer` command it prints
 ([the steps](gbrain-sync-errors.md#two-computers)). The other version stays in git.
 
 A merge you run yourself, or an older sync, can leave conflict markers in a file.
