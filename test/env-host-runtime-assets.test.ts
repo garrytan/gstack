@@ -26,9 +26,8 @@ const renderDir = path.join(tmp, 'render');
 
 // Lookups that probe Claude-layout installs on purpose and fall through when
 // absent: /gstack-upgrade's install-type detection and the optional Chrome
-// extension path. design-html's vendored pretext.js is an optional probe too.
+// extension path.
 const PROBE_FILES = /[\\/]gstack-(?:upgrade|open-gstack-browser|connect-chrome)[\\/]SKILL\.md$/;
-const OPTIONAL_ROOT_PATHS = ['design-html/vendor'];
 
 function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
@@ -77,7 +76,7 @@ describe('env-var host fences reach runtime files through their runtime root', (
         for (const body of fences(fs.readFileSync(file, 'utf8'))) {
           for (const m of body.matchAll(/\$\{?GSTACK_ROOT\}?\/([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)/g)) {
             const rel = m[1]!;
-            const covered = [...provided, ...OPTIONAL_ROOT_PATHS].some(p => rel === p || rel.startsWith(`${p}/`));
+            const covered = provided.some(p => rel === p || rel.startsWith(`${p}/`));
             if (!covered) problems.push(`${host.name}: ${path.relative(renderDir, file)}: $GSTACK_ROOT/${rel}`);
           }
         }

@@ -561,8 +561,6 @@
     "test/design-doc-data-guard.test.ts": 18,
     "test/design-doc-plan-copy.test.ts": 225,
     "test/design-flag-utils.test.ts": 29,
-    "test/design-html-pretext-embed.test.ts": 11228,
-    "test/design-html-section-completion.test.ts": 3286,
     "test/design-lint-app-contract.test.ts": 815,
     "test/design-lint-app-profile.test.ts": 32541,
     "test/design-lint-assets.test.ts": 116,

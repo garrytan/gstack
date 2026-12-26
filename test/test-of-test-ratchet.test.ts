@@ -65,7 +65,6 @@ const BASELINE = [
   'test/deps-smoke.test.ts',
   'test/design-completion-handoff-scored.test.ts',
   'test/design-daemon-windows-identity.test.ts',
-  'test/design-html-section-completion.test.ts',
   'test/detector-corpus-auto-decide-preserved.test.ts', // B1 replay corpus: census captures through the paid case's detectors (approved plan item)
   'test/detector-corpus-plan-ceo-section-loading.test.ts', // B1 replay corpus: census captures through the paid case's detectors (approved plan item)
   'test/detector-corpus-plan-design-review-plan-mode.test.ts', // B1 replay corpus: census captures through the paid case's checker; slices test/skill-e2e-design.test.ts source (flagged once the ratchet learned paid-source slicing)

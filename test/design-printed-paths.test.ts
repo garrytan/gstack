@@ -11,13 +11,6 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
-/** The one reasoned exception, anchored on content rather than a line number. */
-const ALLOWLIST = [{
-  file: 'design-html/SKILL.md',
-  line: '_VARIANTS=$(ls -t "$GSTACK_STATE_ROOT/projects/$SLUG/designs/"*/variant-*.png 2>/dev/null | head -1)',
-  reason: 'cross-session discovery probe: design-html runs no generator, it only detects that earlier rounds exist; its approved image comes from approved.json',
-}];
-
 const GENERATOR = /(?:\$D|"\$D")\s+(generate|variants|iterate|evolve)\b/;
 const CONSUMER = /^\s*(?:\$D|"\$D")\s+(compare|check)\b/m;
 
@@ -48,7 +41,6 @@ function argAfter(line: string, flag: string): string | null {
 /** Concrete bans only; returns one message per violation. */
 export function scanForBannedReads(file: string, text: string): string[] {
   const violations: string[] = [];
-  const allowed = new Set(ALLOWLIST.filter(a => a.file === file).map(a => a.line.trim()));
   const outputs = new Set<string>();
   for (const line of text.split('\n')) {
     if (GENERATOR.test(line)) {
@@ -58,7 +50,6 @@ export function scanForBannedReads(file: string, text: string): string[] {
   }
   text.split('\n').forEach((line, i) => {
     const where = `${file}:${i + 1}`;
-    if (allowed.has(line.trim())) return;
     if (/variant-[A-Z]\.png/.test(line)) violations.push(`${where} fixed variant name: ${line.trim()}`);
     if (/variant-\*\.png/.test(line)) violations.push(`${where} variant glob: ${line.trim()}`);
     if (/variant-\{letter\}/.test(line) && !/gstack-design-claim/.test(line)) violations.push(`${where} variant-{letter} placeholder read: ${line.trim()}`);
@@ -81,15 +72,6 @@ describe('design printed-paths tripwire', () => {
   test('generated skills and resolvers read only printed paths', () => {
     const violations = files.flatMap(f => scanForBannedReads(f, read(f)));
     expect(violations).toEqual([]);
-  });
-
-  // Value: protects=the allowlist cannot rot into a blanket pass; fails_when=the probe line changes and the entry no longer anchors;
-  //   why_new=content-anchored allowlist; seam=none
-  test('the allowlist entry still anchors to real content', () => {
-    for (const a of ALLOWLIST) {
-      expect(read(a.file).split('\n').map(l => l.trim())).toContain(a.line);
-      expect(a.reason.length).toBeGreaterThan(20);
-    }
   });
 
   // Value: protects=the scanner actually catches each banned form; fails_when=a regex is loosened until it matches nothing;

@@ -113,6 +113,7 @@ fi
 # Local analytics (gated on telemetry setting; an opted-in Capy session sends
 # its one telemetry row below and still records no usage of its own).
 if [ "$_TEL" != "off" ] && [ "$_SESSION_KIND" != "unattended" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ]; then
+  [ -d "$_GH/analytics" ] || mkdir -p "$_GH/analytics" 2>/dev/null || true
   echo '{"skill":"'"$SKILL_NAME"'","duration_s":"'"$_TEL_DUR"'","outcome":"'"$OUTCOME"'","browse":"'"$USED_BROWSE"'","session":"'"$SESSION_ID"'","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"}' >> "$_GH/analytics/skill-usage.jsonl" 2>/dev/null || true
 fi
 
@@ -175,12 +176,13 @@ if [ "$_TEL" != "off" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ] && [ -x "$_BIN/gstack-tel
   # error_class: an error run's exit reason, from exit_reason's own fixed list.
   _ERR_CLASS=""
   [ "$OUTCOME" = error ] && case "$EXIT_REASON" in blocked|tool_error|test_failed|context_limit|gave_up) _ERR_CLASS="$EXIT_REASON" ;; esac
-  "$_BIN/gstack-telemetry-log" \
+  # Its own process group: Codex kills the finished command's group, and the row with it.
+  ( set -m; "$_BIN/gstack-telemetry-log" \
     --skill "$SKILL_NAME" --duration "$_TEL_DUR" --outcome "$OUTCOME" \
     --used-browse "$USED_BROWSE" --session-id "$SESSION_ID" \
     --error-class "$_ERR_CLASS" \
     --host "$_HOST" --routing "$_ROUTING" --harness-session "$_HSESS" \
-    --exit-reason "$EXIT_REASON" --invoked "$INVOKED" --model-family "$MODEL_FAMILY" --checks "$CHECKS" 2>/dev/null &
+    --exit-reason "$EXIT_REASON" --invoked "$INVOKED" --model-family "$MODEL_FAMILY" --checks "$CHECKS" & ) 2>/dev/null
 fi
 # The skill that just ended may have installed gbrain (/setup-gbrain): notice it
 # now, so the next planning skill already has its gbrain steps.

@@ -268,8 +268,8 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   true once you answered the one-time offer from the
 #                           #   design skills to download the impeccable engine with
 #                           #   "never ask again"; flip back to false to be asked again.
-# design_detector: auto     # Deterministic design pre-pass through a user-installed
-#                           #   impeccable engine (/design-html). auto = use the engine when the probe
+# design_detector: auto     # gstack-design-detect, which scans a page with a user-installed
+#                           #   impeccable engine. No skill runs it now. auto = use the engine when the probe
 #                           #   finds one (gstack never installs or downloads it);
 #                           #   off = no probe, no scan, no hint, no /impeccable
 #                           #   handoff lines. An invalid value is REJECTED (existing

@@ -608,36 +608,6 @@ do not launch the downstream skill or open a browser.`,
 
   // ── Token-reduction Phase 4 wave 4 (v1.69.x branch): design doctrine carve ──
   // (D3A: read-on-demand doctrine, requiredReads-guarded + loading eval)
-  'design-html': {
-    skill: 'design-html',
-    expectedSections: ['doctrine.md', 'pretext-patterns.md', 'craft.md', 'detector-install-offer.md'],
-    requiredReads: ['doctrine.md', 'pretext-patterns.md', 'craft.md'],
-    scenario:
-      'Walk /design-html in SIMULATION — do not run bash, start servers, launch a browser, or take screenshots. Treat Step 0 as already resolved: no CEO plan, no approved mockup, no variants, no DESIGN.md, no prior finalized.html — freeform mode (Case C option D), screen name "pricing", the user wants a pricing page for a developer-tools SaaS (dark, dense, three tiers, monospace-leaning). Do NOT use AskUserQuestion — proceed with the stated assumptions. Read each pointed section before doing its step, then execute Steps 1-3: produce the implementation spec, state the chosen Pretext tier and why, and generate the complete Pretext-native HTML — include the HTML in your report instead of writing files. Stop there: skip Step 3.5, Step 4, and Step 5.',
-    staticInvariants: {
-      mustStayInSkeleton: [
-        '## Step 0: Input Detection',
-        '## Step 2: Smart Pretext API Routing',
-        '### HTML Generation',
-        'AI slop blacklist',
-        '## Step 4: Preview + Refinement Loop',
-        '## Important Rules',
-      ],
-      mustPrecedeStop: ['## DESIGN SETUP'],
-      mustMoveToSection: [
-        '### The Three Laws of Usability',
-        '### The Goodwill Reservoir',
-        '### Pretext Wiring Patterns',
-        '### Pretext API Reference',
-      ],
-      gateAfterStop: undefined, // operational skill, no plan-mode gate
-    },
-    behavioral: 'prompt',
-    maxSkeletonBytes: 34_826, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 34_819. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 34_427. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 34,427 (before: 34,410 on a141e94). Before that: GSTA-96 hoist merged with v1.91.274.0 (#3507, 2026-10-27): lowered from 56_200 by the shared preamble that moved to sections/preamble.md, keeping main's headroom of 366 bytes; measured 34,044 on the merged tree. Before: measured 55,834 on the merged tree with main f27a760 (2026-10-27, #3507: the Step 4 lint line); 55,786 (2026-10-25): the craft section pointer, its index row and the Step 4 craft-check line (GSTA-92); before that 55,262 (2026-09-09): the detector install offer pointer + its sections-table row (the brief itself lives in sections/detector-install-offer.md); before that 54,545 for the review-cycle trust prose, the Slop Gate's Decisions-Log clause, and the blacklist header's override sentence + Honest Work wave merged (W2/W3 gate integrity in review/ship, W4 kernel + DONE line in every tier-2+ skill, W5/W7 in spec/ship): re-measured on the integrated tree (2026-10-10).
-    maxSizeRatio: 1.0545, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 1.0542. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was the 1.05 default. 
-    minUnionBytes: 49_500, // GST-4723 / B1.2a lean preamble (sections/preamble.md 23.3 KB -> 1.3 KB); measured union 55,077
-    mustContain: ["Don't make me think", "Users scan, they don't read", 'The Goodwill Reservoir', 'PRETEXT API CHEATSHEET', 'Pattern 3: Text around obstacles'],
-  },
   'design-shotgun': {
     skill: 'design-shotgun',
     expectedSections: ['doctrine.md', 'live-variants.md'],

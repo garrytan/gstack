@@ -116,24 +116,20 @@ export async function runCarveSectionCase(skill: string): Promise<void> {
     // REPORT.md only duplicated the proposal (census 36641820398 timeout).
     reportFile: ['plan-devex-review', 'plan-eng-review'].includes(guard.skill) ? 'PLAN.md'
       : guard.skill === 'design-consultation' ? 'DESIGN.md' : undefined,
-    // This scenario produces an HTML implementation, whose complete
-    // document need not contain any of the prose report keywords.
-    reportMarker: guard.skill === 'design-html'
-      ? /<!doctype\s+html\s*>\s*<html\b[^>]*>[\s\S]*?<head\b[^>]*>[\s\S]*?<\/head\s*>[\s\S]*?<body\b[^>]*>[\s\S]*?<\/body\s*>\s*<\/html\s*>/i
-      : guard.skill === 'design-consultation' ? /^# gstack: design-md-format=spec$/m
+    reportMarker: guard.skill === 'design-consultation' ? /^# gstack: design-md-format=spec$/m
       : /report|review|summary|design doc|handoff/i,
     testName: `${guard.skill} section-loading`,
     runId,
     // 480s, not the helper's 300s default: the heavy full-workflow
-    // scenarios (plan-eng-review, design-html) satisfy
+    // scenarios (plan-eng-review) satisfy
     // their required section reads inside 60s but need 300-450s of
     // wall clock to finish the report on slower sandboxes — a timeout
     // there reads as a loading failure when the carve invariant held.
     timeout: 480_000,
   });
-  // Require the HTML artifact itself; a terminal-only claim is insufficient.
+  // Require DESIGN.md itself; a terminal-only claim is insufficient.
   // captureSectionReads already requires a successful native completion.
-  const reportProduced = completionMarked && (!['design-html', 'design-consultation'].includes(guard.skill) || reportWritten);
+  const reportProduced = completionMarked && (guard.skill !== 'design-consultation' || reportWritten);
 
   const missing = guard.requiredReads.filter((s) => !readSections.has(s));
   // Named failure output (codex #2): skill + expected + observed.

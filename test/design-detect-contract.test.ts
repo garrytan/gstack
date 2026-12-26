@@ -4,8 +4,8 @@
  * DESIGN_MD_*, DOM_DUMP_*) that appears in something the agent reads
  * (generated SKILL.md files, sections, the design checklist, the resolvers)
  * must be a contract constant, so prose cannot invent a sentinel the bin never
- * prints. Reverse direction: every sentinel the agent must act on is taught
- * somewhere the agent reads; self-describing ones (a path or reason follows
+ * prints. Reverse direction: every sentinel of a command a skill runs is taught
+ * somewhere the agent reads (no skill runs gstack-design-detect today); self-describing ones (a path or reason follows
  * the colon) are exempt.
  */
 import { describe, test, expect } from 'bun:test';
@@ -91,11 +91,13 @@ describe('contract shape', () => {
   });
 });
 
-describe('every printable sentinel is mentioned somewhere the agent reads', () => {
+describe('every sentinel of a command a skill runs is mentioned somewhere the agent reads', () => {
   test('generated SKILL.md files, sections, or the checklist name each one', () => {
     const corpus = [...agentReadableFiles()].filter(f => !f.includes(`${path.sep}scripts${path.sep}`)).map(f => fs.readFileSync(f, 'utf-8')).join('\n');
     const selfDescribing = new Set(SELF_DESCRIBING_SENTINELS);
-    const missing = Object.values(SENTINEL).filter(v => !selfDescribing.has(v) && !corpus.includes(v));
+    const skillText = [...agentReadableFiles()].filter(f => f.endsWith(`${path.sep}SKILL.md`) || f.includes(`${path.sep}sections${path.sep}`)).map(f => fs.readFileSync(f, 'utf-8')).join('\n');
+    const skillRunsDetector = skillText.includes('gstack-design-detect');
+    const missing = Object.values(SENTINEL).filter(v => (skillRunsDetector || v.startsWith('DESIGN_MD_')) && !selfDescribing.has(v) && !corpus.includes(v));
     expect(missing).toEqual([]);
     // self-describing ones are still contract-owned and still printed by the bin
     for (const v of SELF_DESCRIBING_SENTINELS) expect(Object.values<string>(SENTINEL)).toContain(v);
