@@ -17,7 +17,7 @@ export const REVIEW_BOUNDARIES = `1. **Read-only / non-mutating review boundary 
 /** Which of two instructions wins when boundary 3 and gstack's ship rules differ. */
 export const BOUNDARY_PRECEDENCE = 'Boundary 3 decides how you mark a finding, even where other gstack text is looser; gstack\'s code, not you, decides whether one left open stops a ship.';
 
-export const REVIEW_CRITERIA = `- **\`CRITICAL\` (blocking):** Verified concrete behavioral defects (wrong output, crash/unhandled error, race/TOCTOU, data/state corruption or loss, security/auth/validation/safety bypass, broken CLI/API/exit-code contract, silent regression). One root cause = one finding (keep highest severity).
+export const REVIEW_CRITERIA = `- **\`CRITICAL\` (blocking):** Verified concrete behavioral defects (wrong output, crash/unhandled error, race/TOCTOU, data/state corruption or loss, security/auth/validation/safety bypass, weak password hashing or predictable randomness for passwords/tokens/secrets, broken CLI/API/exit-code contract, silent regression). One root cause = one finding (keep highest severity).
 - **Edge cases to check before reporting clean:** sentinels (\`null\`/\`undefined\`/\`0\`/\`""\`/falsy confusion), side effects (\`process.env\`, module/shared state), call ordering before throws/returns, and widened guards.
 - **Exclude noise:** Drop unanchored guesses, speculative "what if" claims, and style/naming/doc nits. Do not refactor unrelated code.
 - ${USER_TEXT_RULE}
