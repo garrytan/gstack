@@ -47,7 +47,7 @@ beforeEach(() => {
     const result = spawnSync('git', args, { cwd: a, encoding: 'utf8', timeout: 10000 });
     expect(result.status, result.stderr).toBe(0);
   }
-  env = { ...process.env, HOME: join(root, 'home'), GSTACK_HOME: join(root, 'state'), CLAUDE_PLUGIN_DATA: '', CLAUDE_PLUGIN_ROOT: '' };
+  env = { ...process.env, HOME: join(root, 'home'), GSTACK_HOME: join(root, 'state'), CLAUDE_PLUGIN_DATA: '', CLAUDE_PLUGIN_ROOT: '', CLAUDECODE: '', CLAUDE_CODE_SESSION_ID: '', CODEX_SESSION_ID: '', CODEX_THREAD_ID: '' };
   mkdirSync(env.GSTACK_HOME!);
   state = join(env.GSTACK_HOME!, 'freeze-dir.txt');
   for (const file of ['freeze/bin/check-freeze.sh', 'freeze/bin/freeze-state.sh', 'careful/bin/hook-extract.sh', 'bin/gstack-paths', 'bin/gstack-state-root.sh', 'bin/gstack-lock.sh']) {

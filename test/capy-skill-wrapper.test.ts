@@ -2217,7 +2217,7 @@ describe('capy skill: R75 edges (review)', () => {
   });
 });
 
-describe('capy skill: an open /ship, review or eval run defers the upgrade (R75, GST-1677)', () => {
+describe('capy skill: an open review or eval run defers the upgrade (R75, GST-1677)', () => {
   const STALE_INSTALLER = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} stale=${GSTACK_CAPY_STALE:-none} fix=${GSTACK_CAPY_BEHIND_FIX:-none} blocked=${GSTACK_CAPY_BEHIND_BLOCKED:-none}"\n';
   const rerun = `GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan`;
   const behindBy = (ageHours: number) => {
@@ -2227,50 +2227,27 @@ describe('capy skill: an open /ship, review or eval run defers the upgrade (R75,
     return { ...f, run: (args: string[] = [], extra: Record<string, string> = {}) => f.run(args, { GSTACK_UPDATE_CHANNEL: 'main', ...extra }) };
   };
   const ago = (file: string, hours: number) => { const t = Date.now() / 1000 - hours * 3600; fs.utimesSync(file, t, t); };
-  /** A ship-budget ledger the way gstack-ship-budget start writes it (lib/ship-budget.ts writeLedger), under the fixture's state root. */
-  const shipLedger = (f: { host: CapyHost }, closed = false) => {
-    const run = 'ship-20261106T120000-abc123';
-    const file = path.join(f.host.stateRoot, 'ship-runs', run, 'budget.json');
-    write(file, JSON.stringify({ schema_version: 1, kind: 'gstack-ship-budget', run, created_at: new Date().toISOString(), ...(closed ? { closed_at: new Date().toISOString() } : {}) }, null, 2) + '\n');
-    return { run, file };
+  /** A review start the way gstack-review-log --start captures it, under the fixture's state root. */
+  const reviewStart = (f: { host: CapyHost }) => {
+    const id = '0b0e4a52-1111-4222-8333-944445555666';
+    const file = path.join(f.host.stateRoot, 'projects/garrytan-gstack/.review-starts', `${id}.json`);
+    write(file, JSON.stringify({ skill: 'review', started_at: new Date().toISOString() }));
+    return { id, file };
   };
 
-  // Value: protects=an install run inside an open /ship (its ship-budget ledger has no closed_at) keeps the installed gstack, says so in one line
-  // naming the run, and stays ok; the same install after Step 22 closes the ledger upgrades; --check says the upgrade is deferred; an unreasoned
-  // pin is not overridden mid-run either; fails_when=gstack moves under a /ship (GST-1677: 1.96.0.0 -> 1.97.0.0 in gstack-evals#252's docs
-  // audit); why_new=GST-1677; seam=the ledger file and its mtime; no_claim=ledgers written with a custom --ledger path
-  test('an open ship ledger defers the upgrade and names the run; a closed one does not', () => {
-    const f = behindBy(1);
-    const { run, file } = shipLedger(f);
-    const deferred = `${run} (${file}) is open on this machine, so gstack stays at 1.0.1 until it ends (R75: upgrades wait for the workflow boundary); fix: ${rerun} once the run ends (UPGRADE_BUSY)`;
-    const r = f.run(['--for', 'autoplan']);
-    expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(r.stdout).toContain(`SELF_UPGRADE: deferred (/ship run ${deferred})`);
-    expect(r.stdout).not.toContain('SELF_UPGRADE: done');
-    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
-    expect(r.last).toBe(`gstack: ok 1.0.1 for=autoplan behind=1 stale=none fix=${rerun} blocked=/ship run ${deferred}`);
-    const check = f.run(['--check', '--for', 'autoplan']);
-    expect(check.stdout).toContain(`gstack-capy-session: upgrade deferred (/ship run ${deferred})`);
-
-    shipLedger(f, true);
-    const closed = f.run(['--for', 'autoplan']);
-    expect(closed.stdout).toMatch(/^SELF_UPGRADE: done 1\.0\.1 -> 1\.0\.2$/m);
-    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
-  });
-
-  // Value: protects=a ledger idle for over 6 hours (an abandoned /ship) does not hold the upgrade back, and an open one also stops the unreasoned
-  // pin override, leaving the detached HEAD where it was; fails_when=an abandoned ledger pins the machine, or the override switches a pin
-  // mid-run; why_new=GST-1677; seam=the ledger's mtime and a detached HEAD; no_claim=none
-  test('an idle ship ledger does not defer; an open one stops the pin override too', () => {
-    const idle = behindBy(1);
-    ago(shipLedger(idle).file, 7);
-    expect(idle.run(['--for', 'autoplan']).stdout).toMatch(/^SELF_UPGRADE: done 1\.0\.1 -> 1\.0\.2$/m);
+  // Value: protects=a run record an older /ship left open never holds the upgrade back, while an open review also stops the unreasoned pin
+  // override; fails_when=a leftover from an older version pins the machine, or the override switches a pin mid-review; why_new=GST-1677;
+  // seam=<state root>/ship-runs, .review-starts and a detached HEAD; no_claim=none
+  test('an old /ship ledger does not defer; an open review stops the pin override too', () => {
+    const old = behindBy(1);
+    write(path.join(old.host.stateRoot, 'ship-runs/ship-20261106T120000-abc123/budget.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-ship-budget' }) + '\n');
+    expect(old.run(['--for', 'autoplan']).stdout).toMatch(/^SELF_UPGRADE: done 1\.0\.1 -> 1\.0\.2$/m);
 
     const pinned = behindBy(25);
     pinned.git(['checkout', '-q', '--detach']);
-    shipLedger(pinned);
+    reviewStart(pinned);
     const p = pinned.run(['--for', 'autoplan']);
-    expect(p.stdout).toContain('SELF_UPGRADE: deferred (/ship run ');
+    expect(p.stdout).toContain('SELF_UPGRADE: deferred (review run ');
     expect(p.stdout).not.toContain('pin overridden');
     expect(pinned.git(['rev-parse', 'HEAD'])).toBe(pinned.b);
     expect(spawnSync('git', ['-C', pinned.root, 'symbolic-ref', '-q', 'HEAD'], { timeout: 10_000 }).status).not.toBe(0);
@@ -2281,10 +2258,10 @@ describe('capy skill: an open /ship, review or eval run defers the upgrade (R75,
   // why_new=GST-1677; seam=<state root>/projects/<slug>/.review-starts/<token>.json; no_claim=reviews on another machine
   test('an unconsumed review start defers the upgrade; a stale one does not', () => {
     const f = behindBy(1);
-    const start = path.join(f.host.stateRoot, 'projects/garrytan-gstack/.review-starts/0b0e4a52-1111-4222-8333-944445555666.json');
-    write(start, JSON.stringify({ skill: 'review', started_at: new Date().toISOString() }));
+    const { id, file: start } = reviewStart(f);
     const r = f.run(['--for', 'autoplan']);
-    expect(r.stdout).toContain(`SELF_UPGRADE: deferred (review run 0b0e4a52-1111-4222-8333-944445555666 (${start}) is open on this machine`);
+    expect(r.stdout).toContain(`SELF_UPGRADE: deferred (review run ${id} (${start}) is open on this machine`);
+    expect(f.run(['--check', '--for', 'autoplan']).stdout).toContain(`upgrade deferred (review run ${id}`);
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     ago(start, 3);
     expect(f.run(['--for', 'autoplan']).stdout).toMatch(/^SELF_UPGRADE: done 1\.0\.1 -> 1\.0\.2$/m);
@@ -2295,7 +2272,7 @@ describe('capy skill: an open /ship, review or eval run defers the upgrade (R75,
   // seam=fixture clone at A (1.0.0 < 1.0.1); no_claim=a clean below-floor install, which the frozen bootstrapper fast-forwards as before
   test('below the floor an open run still refuses the session', () => {
     const f = fixture();
-    shipLedger(f);
+    reviewStart(f);
     const check = f.run(['--check', '--for', 'autoplan']);
     expect(check.status).toBe(1);
     expect(check.last).toMatch(/^gstack: fail revision — installed 1\.0\.0 is below the supported minimum 1\.0\.1 .*\(REVISION_BELOW_MINIMUM\)$/);

@@ -310,57 +310,10 @@ describe('bin/gstack-prose-lint', () => {
 describe('wiring', () => {
   const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 
-  test('/ship Step 13 lints the added CHANGELOG lines and Step 19 reads the body drafts before composing, and neither gates', () => {
-    const changelog = read('ship/sections/changelog.md.tmpl');
-    expect(changelog).toContain('gstack-prose-lint CHANGELOG.md --base origin/<base>`');
-    for (const f of ['changelog.md', 'pr-body.md', 'capy-pr.md']) expect(read(`ship/sections/${f}`), f).not.toMatch(/gstack-prose-lint[^\n`]*--gate|--mode refuse/);
-    expect(read('ship/DRIVER.md')).not.toMatch(/gstack-prose-lint[^\n`]*--gate|--mode refuse/);
-    const prBody = read('ship/sections/pr-body.md.tmpl');
-    const compose = prBody.slice(prBody.indexOf(': "${DOCS_SECTION_FILE:?'), prBody.indexOf('echo "PR_BODY_FILE: $PR_BODY_FILE"'));
-    expect(compose).toContain(`gstack-prose-lint "$BODY_TOP_FILE" --sections 'Why,What changed,Blast radius' >&2 ||`);
-    expect(compose).not.toContain('Summary,');
-    expect(compose).not.toContain('gstack-prose-lint "$BODY_REST_FILE"');
-    expect(compose.indexOf('gstack-prose-lint')).toBeGreaterThan(compose.indexOf('is empty, so the body was never written'));
-    expect(compose.indexOf('gstack-prose-lint')).toBeLessThan(compose.indexOf('{ awk 1 "$BODY_TOP_FILE"'));
-    for (const host of ['claude', 'codex', 'factory', 'agy']) expect(fs.existsSync(path.join(ROOT, 'test', 'fixtures', 'golden', host + '-ship-SKILL.md'))).toBe(true);
-  });
-
-  test('the PR body leads with the problem and carries a Blast radius item, on both the standard and the Capy path', () => {
-    const prBody = read('ship/sections/pr-body.md.tmpl');
-    const summary = prBody.slice(prBody.indexOf('## What changed'), prBody.indexOf('## Test Coverage'));
-    expect(summary).toContain("Open with the problem in the user's words");
-    expect(summary).toContain('Never an inventory or a commit list.');
-    expect(summary).toMatch(/BAD: ".+" GOOD: "/s);
-    expect(summary).toContain('## Blast radius');
-    expect(summary).toContain('the one fact that makes that safe');
-    expect(summary).toContain('file:line read, walked failure path, script ran, repro');
-    expect(summary).not.toContain('/investigate');
-    expect(prBody).toContain('names what the user gets, not the mechanism');
-    const capy = read('ship/sections/capy-pr.md.tmpl');
-    expect(capy).toContain('`## What changed`, `## Why` and `## Blast radius`');
-    expect(capy).toMatch(/\*\*`## Why`:\*\* two or three sentences\. The first states the problem in the person's words/);
-    expect(capy).toMatch(/BAD "[\s\S]+" GOOD "/);
-    expect(capy).toContain("**`## Blast radius`:** the body template's item, written once");
-    expect(capy).toContain('the evidence-ladder rung it reached (file:line read, walked failure path, script ran, repro)');
-    expect(capy).not.toContain('/investigate');
-  });
-
   test('the quality gate runs the lint over the [Unreleased] block, and NOTICE.md credits unslop', () => {
     const wf = read('.github/workflows/quality-gate.yml');
     expect(wf).toContain('bun --no-env-file --config=/dev/null bin/gstack-prose-lint CHANGELOG.md --unreleased --annotate');
     expect(read('NOTICE.md')).toContain('## pstack (unslop) — Copyright Lauren Tan — MIT License');
     expect(read('docs/troubleshooting.md')).toContain('<a id="prose-lint-found"></a>');
-  });
-
-  // Value: protects=report mode (no --gate) exits 0 with a trailer even over a file full of findings, which is what lets the templates and docs keep their em dashes; fails_when=a finding exits nonzero without --gate, or a template run prints no trailer or writes to stderr; why_new=the earlier row accepted ok or found over the templates alone and so proved nothing about findings; seam=none; no_claim=the templates' own findings count is not pinned (it moves with every prose edit, and ok is as valid as found)
-  test('report mode never gates: the slopped fixture exits 0 without --gate, and the shipped templates get a trailer and no stderr', () => {
-    const slop = run([path.join(FIXTURES, 'slopped-changelog.md')]);
-    expect(slop.code).toBe(0);
-    expect(slop.out).toMatch(/PROSE_LINT: found=\d+ files=1\n$/);
-    expect(slop.err).toBe('');
-    const r = run(['ship/sections/changelog.md.tmpl', 'ship/sections/capy-pr.md.tmpl', 'ship/sections/pr-body.md.tmpl']);
-    expect(r.code).toBe(0);
-    expect(r.out).toMatch(/PROSE_LINT: (ok|found=\d+) files=3\n$/);
-    expect(r.err).toBe('');
   });
 });

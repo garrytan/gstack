@@ -22,10 +22,10 @@ const temps: string[] = [];
 const tmp = (prefix: string) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); temps.push(dir); return dir; };
 afterAll(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 
-const A = 'ship-triage';
-const B = 'ship-unmanaged-hook-consent';
-const C = 'ship-managed-hook-refresh';
-const Q = 'ship-local-hook-preservation';
+const A = 'review-base-branch';
+const B = 'shared-libs-read-only';
+const C = 'canary-workflow';
+const Q = 'benchmark-workflow';
 
 function record(id: string, run: number, failed: boolean, extra: Partial<TrialOutcomeRecord> = {}): TrialOutcomeRecord {
   return {

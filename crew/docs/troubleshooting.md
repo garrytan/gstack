@@ -277,116 +277,6 @@ whose Plan line differs from the PR body's current line.
 
 **Meaning.** The build has not cleared its first-use check, so `message` prints no try-it message and `check` prints no `FIRST_USE: pass` line. The detail lists every reason: `build_mismatch`, `source_changed` (the day-one rows or the owner's quotes changed), `source_missing`, `try_text_changed`, `step_<n>_not_played`, `step_<n>_broken`, `step_<n>_wrong`, `step_<n>_needs_lookup` (the step asks the owner for something an agent could look up or do), `step_<n>_thin` (only for a day-one action, which comes from the owner's words, or the one user task, which must finish start to finish), `step_<n>_evidence_stale`, `link_unchecked`, `link_down`, `link_stale` (over 15 minutes old), `no_predicted_score`, `record_unreadable`, for a play spec with crowded screens `full_house_unchecked` (no layout receipt for this build and these frozen state and waiver files), `full_house_open` (cut-off or overlapping text at the declared limits) and `full_house_incomplete` (a state or viewport wasn't measured; the reason names its app-profile code), and on UI platforms (`ios`, `android`, `web`, `macos`) or opted-in `server` runs the pre-handoff visual & taste gate reasons `visual_gate_unchecked`, `visual_gate_stale_build`, `visual_gate_screenshots_missing`, `visual_gate_evidence_stale`, `visual_gate_benchmark_missing`, `visual_gate_same_family_judge`, `visual_gate_insufficient_judges`, `visual_gate_judge_failed`, `visual_gate_open_defects`, and `visual_gate_invalid`. Exit 3. **Fix.** Fix the build or the step and replay it, rerun `links` right before sending, run `gstack-first-use layout --run <dir>` after fixing a crowded screen, resolve open P0/P1 visual/layout/truncation/taste defects and record a clean `gstack-first-use visual-gate --run <dir>` receipt with target-form-factor screenshots, a real reference benchmark, and >=2 non-builder visual judge families, or start a new run for a new build, changed day-one rows or changed quotes.
 
-## /gstack-ship token budget and fresh-context handoffs (gstack-ship-budget)
-
-The flow, the BUDGET line field by field and the meters are in [ship-budget.md](../../docs/ship-budget.md).
-Exit 2 lines go to stderr; exit 3 lines (a stop) go to stdout with the STOP, RECOVER and
-GSTACK_RESULT lines.
-
-<a id="budget-cap-reached"></a>
-### `gstack-ship-budget: ... (BUDGET_CAP_REACHED)`
-
-**Meaning.** The next step, or the first reader of a dispatch batch, would push used + open
-reservations + unknown charges + its projection + the tail and stop reserve past the admission
-cap, so it did not start. Exit 3. A batch that partly fits is not refused: `check` admits the
-largest prefix that fits and prints `ADMIT: k of n (remaining=<roles>)`. `gstack-review-log --start` prints the same code (exit 1) for a dispatch
-after the run stopped. The cap admits work; it cannot stop a turn already running, so the
-overshoot is bounded by the misprojection of work admitted before the stop.
-
-**Fix.** The run ended status=incomplete with a resumable record. Before resuming or asking
-for a raise, audit what spend bought against existing receipts, prior findings (including
-triaged notes), CI status, and remaining commitments, and diagnose any underlying defect
-or waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, explicit non-owner cap adjustments belong to the Captain, never an
-owner picker; escalate to the owner only for an explicit owner-set cap or restriction,
-external spend, or another owner-only hold (or when running without a Captain). Run the
-printed `RECOVER:` line through the supported resume command with
-`--approved-by <who> --words "<their words>"` naming the authorizing Captain or owner (no
-self-approval or bypass).
-
-<a id="budget-reading-missing"></a>
-### `gstack-ship-budget: ... (BUDGET_READING_MISSING)`
-
-**Meaning.** The run's meter is the agent's own Capy jam counter, a cap is set, and the command got no
-`--reading`. Exit 2. No gstack binary can call Capy's API, so the agent reads it. `resume --meter capy`
-that moves a run onto the Capy counter from another meter refuses the same way, cap or not, because without the
-new epoch's baseline the thread's whole counter would count as the run's use (GST-4109).
-
-**Fix.** In the execute program that runs the command, read
-`(await tools.thread.get({ thread_id: "<your own jam id>" })).cost.tokens` and pass it as `--reading <n>`.
-
-<a id="meter-scope-parent"></a>
-### `gstack-ship-budget: ... (METER_SCOPE_PARENT)`
-
-**Meaning.** `start` was told the run is a subagent (`--subagent` or `GSTACK_SHIP_SUBAGENT=1`) reading
-`"this"` (`--reading-from this`), the root thread's counter, which also holds every sibling lane, and
-asked for `--meter-scope self`. A self scope would print that counter as the run's own cost. Exit 2;
-no run started.
-
-**Fix.** Start with `--meter-scope tree`. Every cost line then prints
-`METER: tree (root counter, upper bound)`. Exact per-run cost comes from a root replay thread
-(`docs/ship-budget.md`).
-
-<a id="budget-reading-rejected"></a>
-### `gstack-ship-budget: ... (BUDGET_READING_REJECTED)`
-
-**Meaning.** The reading breaks the run's meter contract: it is lower than the last reading
-of the same epoch, `--prior-reading` or `--dispatched-at` is above `--reading`, or `--reading` went to a meter that
-reads its own source (Claude Code journals, the estimate). Exit 2; nothing changed.
-
-**Fix.** Pass the counter the run started with (the BUDGET line names meter, unit and epoch).
-A successor thread's counter opens a new epoch that keeps prior usage:
-`gstack-ship-budget resume --run <id> --meter-source <its jam id> --reading <n> --credits <c>`
-([Successor handoff](../../docs/ship-budget.md#successor-handoff)). A different meter opens one too:
-`gstack-ship-budget resume --run <id> --meter <m>`.
-
-<a id="budget-meter-unavailable"></a>
-### `gstack-ship-budget: ... (BUDGET_METER_UNAVAILABLE)`
-
-**Meaning.** A cap is set and no meter is readable: no `--reading`, no bound Claude Code
-session, no `--meter estimate`; or a `--session`/`--nonce` matched zero or several journals.
-The line names what it tried. Exit 2.
-
-**Fix.** Capy: `--reading <n>`. Claude Code: `--session <id>`, or echo the nonce the line prints
-once and rerun with `--nonce <value>`. Elsewhere, with the owner's consent, `--meter estimate`.
-
-<a id="budget-ledger-invalid"></a>
-### `gstack-ship-budget: ... (BUDGET_LEDGER_INVALID)`
-
-**Meaning.** The ledger (`<state root>/ship-runs/<run>/budget.json`), the record's
-gstack-budget block, a handoff brief's block or a checkpoint is missing, unparseable, from
-another schema version, or not bound to the run (identity or sha256 mismatch). The line names
-the path, the schema version and the parse location. Exit 2.
-
-**Fix.** After a machine change, `gstack-ship-budget resume --run <id>` restores the ledger and
-record from the Drive checkpoint. Otherwise rebuild:
-`resume --record <path> --rebuild-from-record --reading <n>`, plus `--credits <c>` when the run
-metered credits (every `ship/DRIVER.md` run does); open reservations are charged as unknown.
-
-<a id="budget-check-skipped"></a>
-### `gstack-review-log: ... (BUDGET_CHECK_SKIPPED)` / `gstack-ship-budget: ... role=<r> step=<s> started=<t> spend=unknown (BUDGET_CHECK_SKIPPED)`
-
-**Meaning.** Under a cap, `gstack-review-log --start` got no reservation id, an id from another run
-or a step reservation (mismatched), or an id already used (one-shot); it refused before the
-dispatch (exit 1, nothing captured). From `close`: a review-log row of this run had no
-reservation before it started; one line per dispatch, and the run ends status=incomplete (exit 3).
-
-**Fix.** Run `gstack-ship-budget check --run <id> --step <s> --next dispatch:<roles>` before the
-batch and pass the printed id once with `--reservation`. A reservation is never created after the
-fact: the owner accepts the unreserved spend with `close --approved-by <who> --words "<their words>"`
-or the dispatches rerun under reservations.
-
-<a id="handoff-pin-moved"></a>
-### `gstack-ship-budget: ... (HANDOFF_PIN_MOVED)`
-
-**Meaning.** `verify-handoff` found the brief no longer matches its tree: HEAD, the merge base
-with the base ref, the working-tree fingerprint (`gstack-wtree`) or the reviewed tree moved, or the
-brief's sha256 is not the one the parent recorded. Each line names the pin with its expected
-and actual value. Main moving alone keeps the merge base and never refuses. Exit 3; the child
-wrote its return with status=refused.
-
-**Fix.** The parent reconciles the refusal and regenerates the handoff at the current tree
-(`gstack-ship-budget handoff ...`) or stops. The reconcile stops the run (`reason=child_refused`): every check refuses until a regenerated child reconciles complete or the authorizing Captain or owner runs `gstack-ship-budget resume`.
-
 ## Unattended runs and artifacts
 
 Workflow commands (`gstack-artifact`, `gstack-gate`, `gstack-autoplan-timing`,
@@ -760,7 +650,7 @@ predecessor's head in a throwaway worktree, and that merge conflicts. The
 branch is untouched.
 
 **Fix.** Merge the predecessor (or the base once it merges) into the branch
-under `/gstack-ship` Step 3's conflict rules, then run `--after` again.
+then run `--after` again.
 
 <a id="restamp-release-tool-failed"></a>
 ### `RESTAMP_RELEASE_TOOL_FAILED`
@@ -1179,7 +1069,7 @@ file name no root has, a sha a shallow clone lacks) prints
 evidence lives in another checkout, run `check` with `--root <dir>` for it
 (repeatable; the default is the git top level of the working directory).
 
-## Pre-gate: generated-file registry, gstack-pregate, issue links
+## Pre-gate: generated-file registry, gstack-pregate
 
 Both tools read their pin file (`.gstack/generated.json`, `.gstack/pregate.json`)
 from `origin/<base>`, never the working tree, and run repo-declared commands only
@@ -1438,8 +1328,7 @@ two routes:
 
 1. Land the policy change in its own PR first (the reviewed route), then merge
    the base into this branch and rerun.
-2. Rerun with `--policy-from head --allow-repo-commands` (in /gstack-ship,
-   `gstack-ship-preflight --tests-only --policy-from head`). The run uses the
+2. Rerun with `--policy-from head --allow-repo-commands`. The run uses the
    trusted policy plus the lanes the branch adds, and its record says
    `policy head (unreviewed)`, so a reviewer sees that the gate ran under a
    policy nobody has reviewed yet; `gstack-ship-queue` never accepts a
@@ -1448,14 +1337,6 @@ two routes:
 
 An allowlist entry or a `[]` declaration the branch adds to its own
 `pregate.json` counts only once it is on the base.
-
-/gstack-ship's own reruns on the final tree (`gstack-ship-release accept`, and
-`finish` when it reruns the whole pregate) pass `--policy-from head`
-themselves when the branch's copy differs from the one it forked from in
-nothing but added test lanes and `.gstack/generated.json` matches the base
-tip's, and print `POLICY: head (unreviewed) …`; any other difference keeps the
-base policy and prints `POLICY: base … (the branch's copy <what differs> …)`
-([accept's policy choice](../../docs/pregate.md#accept-head-policy), GST-1595).
 
 <a id="pregate-head-policy-loosens"></a>
 ### `PREGATE_HEAD_POLICY_LOOSENS`
@@ -1528,15 +1409,12 @@ the CI run.
 <a id="pregate-time-limit-hit"></a>
 ### `PREGATE: time limit hit`
 
-**Meaning.** `gstack-ship-preflight` or `gstack-ship-release` (`finish`,
-`accept` or `push`) stopped the `gstack-pregate` run it started because the
-whole run passed the step's budget: `--step-timeout`, else `step_timeout_s` in
+**Meaning.** `gstack-ship-release push` stopped the `gstack-pregate` guards it
+started because the whole run passed its budget: `--step-timeout`, else `step_timeout_s` in
 the base branch's `.gstack/pregate.json`, else 3600 s. The line names which
 of the three applied. There is no verdict: the tests neither passed nor failed.
 
-**Fix.** Let CI's full run carry the long lanes (map them in
-`ship_lanes_from`, push, `gstack-ci-carry wait --base <base>`, then rerun the
-command), or rerun with a larger `--step-timeout <s>`, or land a larger
+**Fix.** Rerun with a larger `--step-timeout <s>`, or land a larger
 `step_timeout_s` on the base branch for every run. See
 [the step budget](../../docs/pregate.md#step-timeout).
 
@@ -1701,33 +1579,6 @@ branch declares run profiles, `clear --remote <lane> --run <id|url>` clears a
 lane from verified GitHub Actions runs on this tree (for the remote gate, one
 run per `remote_gate_runs` profile, with `--allow-repo-commands`); a profiled
 lane refuses `--bundle-lane` ([run evidence](../../docs/pregate.md#run-evidence)).
-
-<a id="issue-unreadable"></a>
-### `ISSUE_UNREADABLE`
-
-**Meaning.** An issue named by a `Fixes #N`/`Closes #N` trailer or `--issue N`
-could not be read through `gstack-issue-guard`.
-
-**Fix.** Check `gh auth status` (`glab auth status` on GitLab) and the number. Until it reads, the link is
-rendered as `Refs #N`, never `Fixes`.
-
-<a id="issue-lookup-failed"></a>
-### `ISSUE_LOOKUP_FAILED`
-
-**Meaning.** `gstack-issue-links` could not resolve the repository, list the open
-PRs that close an issue this PR fixes, search the flake issues naming a
-`--ci-run` id, or tell this PR's author: `gh` runs as an app (`…[bot]`) and
-neither the HEAD commit (unpushed, or not linked to a GitHub user) nor a
-user-owned repository names one, so the owner's own open PRs stay in the
-`Related:` lines. The closure and reference lines are still printed; `--json`
-lists each failure under `unavailable`.
-
-**Fix.** Check `gh auth status` (`glab auth status` on GitLab), pass `--host github|gitlab`
-when the remote host is not recognized, `--repo <owner/repo>` to name the repository
-and `--author <login>` when `gh` runs as an app, then rerun. On GitLab the `--ci-run`
-flake lookup and `Related:` auto-links are unsupported and always report this code
-(`--no-auto-links` omits the auto-links one). If it still fails, say in the handoff
-which lookup is missing; never present the body as complete.
 
 ## The pre-archive check and issue close on land
 
@@ -2345,8 +2196,7 @@ origin cannot be reached, from its local stable ref and release tags.
 
 **Meaning.** `gstack-ship-release push` stopped before `git push` ran and
 ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
-branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
-findings on a ready PR, sealed output, the early secrets scan, the pre-push
+branch or commit than the command names, sealed output, the secrets scan, the pre-push
 guards, a secret in the branch name or a commit message, or an invalid
 `.gstack/plain-titles.json`. Nothing was
 pushed. [The push line](../../docs/unattended.md#push-line).
@@ -2361,15 +2211,15 @@ pushed. [The push line](../../docs/unattended.md#push-line).
 branch lacks (non-fast-forward), or the remote refused the update. Nothing
 was pushed.
 
-**Fix.** For a non-fast-forward, fetch and inspect the remote, merge it under
-Step 3's conflict rules, run Steps 5-16 again, then rerun push. When the remote
+**Fix.** For a non-fast-forward, fetch the remote branch, merge it, run the
+tests again, then rerun push. When the remote
 refused the update, the `STOP:` line quotes its reason; a merge will not help,
 so change what it names instead. GitHub's `GH007` means a commit carries an
 email address your account keeps private: set `git config user.email` to your
 GitHub noreply address (shown at github.com/settings/emails), rewrite every
 commit that carries the private one
 (`git rebase origin/<base> --exec 'git commit --amend --reset-author --no-edit'`),
-repeat Step 16 and push. The quoted reason passes through the secret scanner
+run the tests again and push. The quoted reason passes through the secret scanner
 first. Never force-push.
 
 <a id="push-git-failed"></a>
@@ -2379,8 +2229,7 @@ first. Never force-push.
 `git push` failed for a reason other than a rejection: authentication, a
 pre-push hook or the network. Nothing was pushed.
 
-**Fix.** Repair the cause git printed in the `STOP:` line, repeat Step 16
-(even when the content is unchanged), then rerun push. Never bypass a failed
+**Fix.** Repair the cause git printed in the `STOP:` line, then rerun push. Never bypass a failed
 guard.
 
 <a id="queue-not-ready"></a>
@@ -3241,7 +3090,7 @@ merge's parent, so it cannot say the constituents landed. Nothing was commented 
 ### `BASE_RED_UNCONFIGURED`
 
 **Meaning.** `origin/<base>`'s ship policy has no `base_red` block, so
-`gstack-base-red` cannot reproduce a failure there and every Step 5 failure
+`gstack-base-red` cannot reproduce a failure there and every failure
 stays in-branch. An invalid ship policy on the base counts the same (the
 invalid key is printed first). `wait` prints it when the block was removed
 after the pause.
@@ -3291,7 +3140,7 @@ owns the base's red.
 
 **Meaning.** A base-relative step (`gstack-ship-queue ready`, `land` and
 `train` binding, `gstack-pregate`,
-`gstack-gate-diff`, `gstack-diff-scope`, `gstack-docs-candidate snapshot`)
+`gstack-gate-diff`, `gstack-diff-scope`)
 was given a base that is the head or already contains it, while the branch
 has commits its real base lacks. The comparison would read the branch against
 itself and report no changes, a false green. The usual cause is a checkout
@@ -3622,40 +3471,6 @@ is accepted and marked `rerun=<files> attempts=<list>`
 out. Then dispatch a fresh run at the same head and rerun
 `gstack-ci-carry wait`.
 
-<a id="ship-run-abandon-refused"></a>
-### `SHIP_RUN_ABANDON_REFUSED`
-
-**Meaning.** `gstack-ship-run abandon` left the run record as it was. Either
-the run beat (preflight, a review start or finish, stub or stop) in the
-last 60 minutes, so it may still be working; or the record names another run,
-or already ended (finished or abandoned); or the record is unreadable and the
-`--sha256` given isn't its digest. `--by` naming gstack itself is a usage error.
-
-A run whose owner process is provably gone (preflight records the harness it
-ran under; that process exited or the machine restarted) is taken at any age,
-and no longer holds gstack upgrades either (`gstack-ship-run live`, GST-3546).
-On Capy every session runs under one shared harness, so there the 60 minutes
-still apply to an open or stopped run; once abandoned or finished it releases
-the upgrade hold at once.
-
-**Fix.** Run `gstack-ship-run status`. It prints the run, its state, its
-`beat_age` and the exact abandon command. Wait until the earliest abandon time
-when the run may still be working, and pass the run the record names. Abandon
-completes in one call: after `RUN_ABANDONED` the record is ended, so never
-rerun it.
-
-<a id="ship-run-record-unreadable"></a>
-### `SHIP_RUN_RECORD_UNREADABLE`
-
-**Meaning.** This checkout's /gstack-ship run record (the git dir's `gstack-ship-run`)
-is neither a run record nor a bare run id. Every guard reads it as an open run
-(it fails closed), so preflight and test-lane exceptions stop until it is ended.
-
-**Fix.** If no /gstack-ship run is working on this checkout, run the command
-`gstack-ship-run status` prints once:
-`gstack-ship-run abandon --run unknown --sha256 <digest> --by <lane or Captain> --reason "<one line>"`.
-The digest binds the abandon to the bytes you inspected.
-
 <a id="docs-audit-blocked"></a>
 ### `DOCS_AUDIT_BLOCKED`
 
@@ -3663,60 +3478,7 @@ The digest binds the abandon to the bytes you inspected.
 `docs.caps` byte cap, or absent.
 
 **Fix.** Trim the file the `DOCS_CAP: … over` line names, or raise its cap in a separate
-pull request to the base branch. A documentation audit that ends blocked stops
-`gstack-ship-release finish` instead: repair it and rerun Step 14.5, or, when the owner
-accepts the named risk, record it in `.gstack/tmp/docs-audit.json` as `exception:
-{ accepted_by, date, via, reason }` and save the snapshot again with
-`gstack-docs-candidate snapshot --exception .gstack/tmp/docs-audit.json`.
-
-<a id="docs-result-invalid"></a>
-### `DOCS_RESULT_INVALID`
-
-**Meaning.** `gstack-docs-candidate result` read the /document-release child's
-last nonempty line and it does not meet /gstack-ship Step 14.5's result contract: a key
-is missing, unknown or appears twice once whitespace around keys is trimmed, a
-field has the wrong type, the audit id, schema version or status invariant is
-wrong, a `files_updated` or `files_reviewed` entry is a duplicate, an absolute
-path or a glob (a path holding `*`, `?`, `[` or `]` counts as a file only when that
-exact file exists from the repository root, so a route such as
-`app/api/items/[id]/route.ts` passes), or `documentation_section` is empty, a placeholder (such as `"x"`) or
-carries a `## Documentation` heading. Whitespace around a key is trimmed first and reported as
-`KEYS_TRIMMED:`, so `" documentation_section"` counts as `documentation_section`.
-The line names each problem. Nothing was saved: the audit's result cannot be
-used, but this is a malformed reply, not a blocked audit.
-
-**Fix.** When the line's only fault is its shape (keys, types or the section;
-the line is still one JSON object with the right audit id and a consistent
-status), the command prints `FORMAT_REPAIR:` instead of a retry note:
-send `gstack-docs-candidate repair-prompt <output> --audit-id <id>`
-to one fresh agent with no tools (never the audit child, which can still edit), save its one-line
-reply and run `result <reply> --audit-id <id> --out-dir <dir> --repair-of <output>`.
-The reply passes only if every value the first line gave correctly is
-unchanged, and each audit gets one repair. Text after a JSON line that carries
-the audit id (`text follows the JSON result line`) gets the same re-ask for
-the whole line, but only when every such line is free of content problems (a
-content problem needs a new audit). A blocked status and its blockers on any
-such line must survive the reply, which may add blockers; nothing else from the
-earlier line is kept or accepted. The same holds when the last line is a JSON
-result that drops an earlier blocked status or blocker for the audit (`the last
-JSON line drops the blocked result an earlier line gave for this audit`): it is
-never accepted, and its re-ask must stay blocked. Otherwise audit again
-with the printed `RETRY_NOTE:` text appended to its prompt,
-word for word; it quotes the exact keys
-([ship/sections/documentation.md](../../ship/sections/documentation.md)).
-
-<a id="docs-run-folder-missing"></a>
-### `DOCS_RUN_FOLDER_MISSING`
-
-**Meaning.** `gstack-docs-candidate snapshot`, /gstack-ship Step 14.5's Prepare
-snapshot, was given an `--out` path whose folder does not exist yet,
-usually because the /ship run folder (the invocation record's directory) was not
-created before the docs audit. It refused before reading the repository or
-writing anything, and no audit child was launched (GSKI-1 #13).
-
-**Fix.** Create the run folder, or correct the path, and rerun the same
-snapshot
-([ship/sections/documentation.md](../../ship/sections/documentation.md)).
+pull request to the base branch.
 
 ## Eval plans, lane ownership, evidence verification, the owner brief
 

@@ -1,4 +1,0 @@
-{
-  "bytes": 7,
-  "why": "Restore pre-#5195 AskUserQuestion Pros/cons wording while keeping PLAN MODE EXCEPTION and all 11 telemetry flags within 1400B cap"
-}

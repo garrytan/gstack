@@ -9,7 +9,6 @@
 import { describe, expect, test } from 'bun:test';
 import { findCarry, recordCiResult } from '../lib/ci-carry';
 import { RESULT_CODES } from '../lib/result-codes';
-import { laneLine } from '../lib/ship-bin-common';
 import { NoArtifactError, runProfileErrors, runReceiptFields, verifyRun, type ApiJob, type ApiRun, type ApiStep, type RunDeps, type RunProfile, type TreeRecord } from '../lib/run-evidence';
 
 const REPO = 'garrytan/harness-evals';
@@ -200,13 +199,12 @@ describe('a log tree.json gets every check an artifact does', () => {
   });
 });
 
-describe('the receipt and the lane line say a tree.json came from a job log (rule 4)', () => {
+describe('the record says a tree.json came from a job log (rule 4)', () => {
 
-  // Value: protects=the LANE line /ship prints; fails_when=record-ci's marker is not parsed into the lane result
-  test('record-ci\'s recorded line carries tree_source into the LANE line', () => {
+  // Value: protects=what a guard reports about its CI run; fails_when=record-ci's marker is not parsed
+  test('record-ci\'s recorded line carries tree_source into its result', () => {
     const got = recordCiResult(`gstack-evidence: recorded label=tests exit=0 tests_ran=2 unit=files log=- source=ci runs=${RUN_ID}/1 tree_source=job-log policy=origin/main@abc`);
     expect(got).toMatchObject({ runs: `${RUN_ID}/1`, tests: '2', files: true, treeSource: 'job-log' });
-    expect(laneLine({ label: 'tests', exit: 0, testsRan: '2 (files)', log: '-', carried: got.runs, treeSource: got.treeSource }).line).toBe(`LANE: tests carried run=${RUN_ID}/1 tests_ran=2 (files) tree_source=job-log`);
     expect(recordCiResult(`gstack-evidence: recorded label=tests exit=0 tests_ran=2 log=- source=ci runs=${RUN_ID}/1 policy=p`).treeSource).toBeUndefined();
   });
 });

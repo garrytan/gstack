@@ -21,6 +21,10 @@ BASH_COMPAT=50
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 
+for _ti_arg in "$@"; do
+  case "$_ti_arg" in -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+done
+
 MODE="${1:-}"
 PRINT_ONLY=0
 if [ "$MODE" = "section" ]; then

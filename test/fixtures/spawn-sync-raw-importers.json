@@ -52,7 +52,6 @@
     "lib/pregate/supervise.ts",
     "lib/qa-deadline.ts",
     "lib/repo-state-clean.ts",
-    "lib/ship-clock.ts",
     "lib/stamp-only.ts",
     "make-pdf/src/pdftotext.ts",
     "scripts/bump-harness-version.ts",
@@ -60,7 +59,6 @@
     "scripts/exercised-map.ts",
     "scripts/gen-ship-goldens.ts",
     "scripts/lib/free-ci-health.ts",
-    "scripts/size-ledger.ts",
     "scripts/test-free-shards.ts"
   ]
 }

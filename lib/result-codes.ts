@@ -7,7 +7,6 @@
  */
 import { RELEASE_RESULT_CODES } from './result-codes-release';
 import { CAPY_RESULT_CODES } from './result-codes-capy';
-import { BUDGET_RESULT_CODES } from './result-codes-budget';
 import { EVAL_RESULT_CODES } from './result-codes-eval';
 import { PLAN_RESULT_CODES } from './result-codes-plan';
 import { AUTOPLAN_RESULT_CODES } from './result-codes-autoplan';
@@ -187,7 +186,7 @@ export const RESULT_CODES = {
   REPO_COMMANDS_NOT_ALLOWED: {
     anchor: 'repo-commands-not-allowed', doc: 'crew/docs/troubleshooting.md',
     summary: 'repo commands not executed: the policy declares commands and this invocation did not opt in',
-    fix: 'pass --allow-repo-commands (what /ship does), or run without the release tool',
+    fix: 'pass --allow-repo-commands, or run without the release tool',
   },
   QUEUE_STALE: {
     anchor: 'queue-stale', doc: 'crew/docs/troubleshooting.md',
@@ -202,7 +201,7 @@ export const RESULT_CODES = {
   RESTAMP_MERGE_CONFLICT: {
     anchor: 'restamp-merge-conflict', doc: 'crew/docs/troubleshooting.md',
     summary: 'the gate-ahead merge of the branch and its predecessor conflicts; nothing written',
-    fix: 'merge the predecessor into the branch under /ship Step 3’s conflict rules, then run --after again',
+    fix: 'merge the predecessor into the branch, then run --after again',
   },
   RESTAMP_RELEASE_TOOL_FAILED: {
     anchor: 'restamp-release-tool-failed', doc: 'crew/docs/troubleshooting.md',
@@ -396,16 +395,6 @@ export const RESULT_CODES = {
     anchor: 'pregate-remote-uncleared', doc: 'crew/docs/troubleshooting.md',
     summary: 'a requires-remote lane obligation (a platform lane this machine cannot run) has no matching receipt',
     fix: 'dispatch the named workflow job, then pass its run id with `gstack-pregate clear --remote <workflow/job> --run-url <url>` (or an evidence bundle lane) before publishing',
-  },
-  ISSUE_UNREADABLE: {
-    anchor: 'issue-unreadable', doc: 'crew/docs/troubleshooting.md',
-    summary: 'an issue a closure trailer or --issue names could not be read through gstack-issue-guard, so its link is Refs, never Fixes',
-    fix: 'check `gh auth status` and the issue number; rerun gstack-issue-links once the issue reads',
-  },
-  ISSUE_LOOKUP_FAILED: {
-    anchor: 'issue-lookup-failed', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-issue-links could not read the repository, this PR\'s author, the open PRs closing a fixed issue, or the flake issues naming a CI run, so Related or Flake lines may be missing or list the owner\'s own PRs',
-    fix: 'check `gh auth status` and the repository (`--repo <owner/repo>`), pass `--author <login>` when gh runs as an app, then rerun gstack-issue-links; report the gap in the handoff if it still fails',
   },
   // PR E (multi-agent wave): gstack-eval-plan, gstack-lane-check, gstack-evidence verify,
   // gstack-owner-brief, gstack-contributor-mode, gstack-banned-terms.
@@ -728,7 +717,6 @@ export const RESULT_CODES = {
   },
   ...RELEASE_RESULT_CODES,
   ...CAPY_RESULT_CODES,
-  ...BUDGET_RESULT_CODES,
   ...EVAL_RESULT_CODES,
   ...PLAN_RESULT_CODES,
   ...AUTOPLAN_RESULT_CODES,

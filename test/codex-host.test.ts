@@ -55,7 +55,7 @@ describe('host selection: Claude-only cases skip with a reason, never fail', () 
     for (const id of gateCases) expect(hostSkipReason(id, 'claude')).toBeNull();
     for (const id of adapterCases) expect(hostSkipReason(id, 'codex')).toBeNull();
     expect(hostSkipReason('plan-mode-no-op', 'codex')).toBe(`Claude-only on the codex host: ${CLAUDE_ONLY_REASONS.pty}`);
-    expect(hostSkipReason('ship-docsync-store', 'codex')).toContain('not ported to the Codex host');
+    expect(hostSkipReason('shared-libs-read-only', 'codex')).toContain('not ported to the Codex host');
     expect(hostSkipReason('plan-ceo-review', 'codex')).toContain('no Codex host metadata');
   });
 
@@ -88,7 +88,7 @@ describe('host selection: Claude-only cases skip with a reason, never fail', () 
     const hostExcluded = manifest.entries.filter(entry => entry.status === 'excluded' && entry.reason?.includes('Claude-only on the codex host'));
     expect(hostExcluded.length).toBeGreaterThan(0);
     for (const entry of hostExcluded) expect(entry.reason, entry.file).toStartWith('skipped: ');
-    expect(manifest.entries.some(entry => entry.file === 'test/skill-e2e-ship-docsync.test.ts#ship-docsync-store' && entry.status === 'excluded')).toBe(true);
+    expect(manifest.entries.some(entry => entry.file === 'test/skill-e2e-shared-libs.test.ts#shared-libs-read-only' && entry.status === 'excluded')).toBe(true);
   });
 
   test('the Claude host plans exactly as before, with no host on the manifest', () => {
@@ -128,13 +128,13 @@ describe('per-case host metadata', () => {
     for (const id of Object.keys(E2E_HOSTS)) expect(Object.hasOwn(E2E_TOUCHFILES, id), id).toBe(true);
   });
 
-  test('classifies 43 adapter-only, 19 Claude-specific, 16 rework and 1 host-neutral case', () => {
+  test('classifies 38 adapter-only, 15 Claude-specific, 4 rework and 1 host-neutral case', () => {
     const counts: Record<string, number> = {};
     for (const support of Object.values(E2E_HOSTS)) counts[support] = (counts[support] ?? 0) + 1;
-    expect(counts.both).toBe(43);
-    expect(counts.rework).toBe(16);
+    expect(counts.both).toBe(38);
+    expect(counts.rework).toBe(4);
     expect(counts['host-neutral']).toBe(1);
-    expect(['pty', 'sdk', 'subagents', 'skill-tool', 'hermetic', 'self-host'].reduce((sum, reason) => sum + (counts[reason] ?? 0), 0)).toBe(19);
+    expect(['pty', 'sdk', 'subagents', 'skill-tool', 'hermetic', 'self-host'].reduce((sum, reason) => sum + (counts[reason] ?? 0), 0)).toBe(15);
   });
 });
 

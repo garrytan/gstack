@@ -101,7 +101,7 @@ describe('Agent SDK system prompt tripwire', () => {
     const problems = files.flatMap(file => scanSource(file, fs.readFileSync(path.join(ROOT, file), 'utf8')));
     expect(problems).toEqual([]);
     const callers = files.filter(file => /(?<![\w.])runAgentSdkTest\(/.test(fs.readFileSync(path.join(ROOT, file), 'utf8')));
-    expect(callers).toContain('test/helpers/ship-hook-actor.ts');
+    expect(callers).toContain('test/helpers/overlay-case.ts');
     expect(callers.length).toBeGreaterThan(10);
   });
 

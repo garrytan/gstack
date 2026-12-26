@@ -26,22 +26,20 @@ into a collapsed section (a `<details>` fold) when it posts, so you never write
 HTML by hand. Say each thing once. Link long logs and review output instead of
 pasting them.
 
-The last section is **Agent notes**, which `/gstack-ship` adds. It holds the lines
-gstack's tools read: issue links, approvals, review counts and the `/gstack-ship`
-record. Nothing comes after it except a bot's badge.
+Lines that only tools read, such as an approval, go in a last section called
+**Agent notes**. Nothing comes after it except a bot's badge.
 
 Here is how a body looks on GitHub before anyone clicks:
 
 ```
-/gstack-ship's reviewers now end their reply with one count line, and gstack checks it against the findings it read.
+Exports with more than 10,000 rows now finish instead of timing out.
 
-Why: the findings reader misread free-form review prose, so a real problem could be lost.
+Why: the monthly report failed for every large customer.
 
-Nothing to do: replies without the line are read exactly as before.
+Nothing to do: smaller exports work as before.
 
 ▸ What changed
 ▸ Tests
-▸ Agent notes
 ```
 
 To see a body folded without posting it, run

@@ -147,15 +147,15 @@ describe('the five recorded variant-c misses on this checkout', () => {
   test('skill-start reds stay in the shadow of a gstack-skill-start change', () => {
     const shadow = shadowOf('bin/gstack-skill-start');
     expect(shadow.error).toBeUndefined();
-    for (const id of ['ship-docsync-store', 'operational-learning']) expect(shadow.e2e, id).toContain(id);
+    for (const id of ['document-release', 'operational-learning']) expect(shadow.e2e, id).toContain(id);
   }, 60_000);
 
-  test('gstack-config reaches the PTY case that records no commands; redact-patterns reaches ship-docsync-store', () => {
+  test('gstack-config reaches the PTY case that records no commands; redact-patterns reaches review-sql-injection', () => {
     expect(shadowOf('bin/gstack-config').e2e).toContain('plan-mode-no-op');
     const committed = parseExercisedMap(fs.readFileSync(path.join(ROOT, EXERCISED_MAP_PATH), 'utf8'));
     const ex = exercisedConsumers(PR_PROFILE_MAPS, ROOT, { observed: committed, stopAt: PR_FULL_GATE_FILES });
     expect(ex.closure('plan-mode-no-op').get('bin/gstack-config')).toStartWith('skill bash via');
-    expect(ex.closure('ship-docsync-store').has('lib/redact-patterns.ts')).toBe(true);
+    expect(ex.closure('review-sql-injection').has('lib/redact-patterns.ts')).toBe(true);
   }, 60_000);
 });
 
@@ -309,15 +309,15 @@ describe('recorded commands and MAP_GAP', () => {
     const live = fs.mkdtempSync(path.join(os.tmpdir(), 'exercised-live-'));
     const committed = parseExercisedMap(fs.readFileSync(path.join(ROOT, EXERCISED_MAP_PATH), 'utf8'));
     const ex = exercisedConsumers(PR_PROFILE_MAPS, ROOT, { observed: committed, stopAt: PR_FULL_GATE_FILES });
-    const outside = fs.readdirSync(path.join(ROOT, 'bin')).map(name => `bin/${name}`).find(file => /^bin\/gstack-[a-z-]+$/.test(file) && !ex.closure('ship-docsync-store').has(file))!;
-    fs.mkdirSync(path.join(live, 'paid-slice-2-a1/shards/skill-e2e-ship-docsync--ship-docsync-store.t1'), { recursive: true });
-    fs.writeFileSync(path.join(live, 'paid-slice-2-a1/shards/skill-e2e-ship-docsync--ship-docsync-store.t1/r.json'),
-      JSON.stringify({ tests: [{ name: 'ship-docsync-store', transcript: [{ type: 'tool_use', input: { command: `${path.basename(outside)} --help` } }] }] }));
-    const line = `MAP_GAP ship-docsync-store ${outside}: non-blocking for this PR; the next census refresh widens the map (docs/TESTING_INTERNALS.md#exercised-path-map)`;
-    expect(formatMapGap({ id: 'ship-docsync-store', command: outside })).toBe(line);
-    expect(reportMapGaps(live, new Set(['ship-docsync-store']), ROOT)).toEqual([line]);
+    const outside = fs.readdirSync(path.join(ROOT, 'bin')).map(name => `bin/${name}`).find(file => /^bin\/gstack-[a-z-]+$/.test(file) && !ex.closure('shared-libs-read-only').has(file))!;
+    fs.mkdirSync(path.join(live, 'paid-slice-2-a1/shards/skill-e2e-shared-libs--shared-libs-read-only.t1'), { recursive: true });
+    fs.writeFileSync(path.join(live, 'paid-slice-2-a1/shards/skill-e2e-shared-libs--shared-libs-read-only.t1/r.json'),
+      JSON.stringify({ tests: [{ name: 'shared-libs-read-only', transcript: [{ type: 'tool_use', input: { command: `${path.basename(outside)} --help` } }] }] }));
+    const line = `MAP_GAP shared-libs-read-only ${outside}: non-blocking for this PR; the next census refresh widens the map (docs/TESTING_INTERNALS.md#exercised-path-map)`;
+    expect(formatMapGap({ id: 'shared-libs-read-only', command: outside })).toBe(line);
+    expect(reportMapGaps(live, new Set(['shared-libs-read-only']), ROOT)).toEqual([line]);
     expect(fs.readFileSync(path.join(live, 'map-gaps.txt'), 'utf8')).toBe(`${line}\n`);
-    expect(reportMapGaps(live, new Set(['ship-docsync-store']), path.join(live, 'no-checkout'))).toEqual([]);
+    expect(reportMapGaps(live, new Set(['shared-libs-read-only']), path.join(live, 'no-checkout'))).toEqual([]);
     expect(fs.readFileSync(path.join(live, 'map-gaps.txt'), 'utf8')).toStartWith('MAP_GAP unavailable:');
   }, 60_000);
 });
@@ -331,9 +331,7 @@ describe('parity with the measured prototype', () => {
     'lib/eval-plan-checks.ts': 'lib/eval-plan.ts and bin/gstack-eval-plan import it (the result checks), so it reaches every consumer of the eval planner',
     'lib/eval-frontier.ts': 'lib/pricing.ts, lib/eval-plan.ts and lib/eval-plan-checks.ts import it (the newest eval model per seat), so it reaches every consumer of the price table and the eval planner',
     'lib/ship-receipt-docs.ts': 'bin/gstack-ship-receipt imports it (the docs audit record and doc caps), so it reaches every consumer of the receipt binary',
-    'lib/ship-clock.ts': 'G2: bin/gstack-ship-receipt (write --budget-record), lib/ship-budget-cli.ts (note, resume) and lib/ship-phase.ts import it, so it reaches every consumer of the receipt and budget binaries',
     'scripts/resolvers/load-injection.ts': 'GST-3157: the preamble resolvers (generate-preamble-bash, preamble-hoist) and scripts/gen-skill-docs.ts import it, so it reaches every consumer of the generated skills',
-    'lib/ship-run-record.ts': 'GST-3260: lib/ruled-notes.ts, lib/gate-dispositions.ts, the preflight, release and receipt libraries and bins, gstack-review-log and gstack-skill-end read or beat the run record, so it reaches every consumer of those guards',
     'lib/autoplan-reader.ts': 'bin/gstack-autoplan and lib/autoplan-run.ts import it (the one read of the plan by another model), so it reaches every consumer of gstack-autoplan',
     'lib/owner-brief-choice.ts': 'GST-4437: lib/autoplan-gate.ts (answer), lib/captain-brief.ts and lib/owner-brief.ts import it (the gate choice id and letters), so it reaches every consumer of gstack-autoplan and gstack-owner-brief',
     'lib/choice-page.ts': 'GST-4437: lib/owner-brief-choice.ts, lib/autoplan-gate.ts, lib/captain-brief.ts and bin/gstack-choice-page import it (choice ids, reply reading, the page), so it reaches every consumer of the gate answer and the owner brief',

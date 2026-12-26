@@ -597,15 +597,6 @@
         "capy/skill/gstack/factory.md (Capy context)"
       ],
       "note": "loads only in Capy sessions, which the claude_code preset fair test cannot reach yet; needs a Captain call on how to test it"
-    },
-    "ship-docs-audit": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "folded into GEVA-2 registry row R56-4 (ship); proposed, not yet preregistered",
-      "seed": "GEVA-2, 2026-11-02: ship: docs audit (Step 14.5): untested (never measured)",
-      "aliases": [
-        "ship: docs audit (Step 14.5)"
-      ]
     }
   },
   "unmapped": [

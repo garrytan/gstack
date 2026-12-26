@@ -28,7 +28,6 @@ export const SHARED_PARTS: SharedPart[] = [
   { key: 'catalog', label: 'skill catalog (every skill\'s frontmatter)', load: 'every session', files: [] },
   { key: 'capy-skill', label: 'capy/skill/gstack/SKILL.md', load: 'every Capy session', files: ['capy/skill/gstack/SKILL.md'] },
   { key: 'capy-factory', label: 'capy/skill/gstack/factory.md', load: 'every Capy session', files: ['capy/skill/gstack/factory.md'] },
-  { key: 'ship-docs-audit', label: '/gstack-ship docs audit (Step 14.5)', load: 'every /gstack-ship run', files: ['ship/sections/documentation.md'] },
 ];
 export const SHARED_KEYS = SHARED_PARTS.map(p => p.key);
 
@@ -37,9 +36,6 @@ export interface Dispatch { skill: 'ship' | 'autoplan'; what: string; count: str
 export const DISPATCHES: Dispatch[] = [
   { skill: 'ship', what: 'review of a change that can be undone', count: 'none', file: 'review/second-look.md', quote: 'A change that can be undone needs tests and CI, and no reader.' },
   { skill: 'ship', what: 'second look at a change that can\'t be undone', count: '2 readers', file: 'review/second-look.md', quote: '## 2. Get two readers' },
-  { skill: 'ship', what: 'audits (Steps 7, 8 and 14.5)', count: '3', file: 'lib/ship-budget-calibration.json', quote: 'each audit dispatch (Steps 7, 8, 14.5)' },
-  { skill: 'ship', what: 'measured: one /gstack-ship child (gstack-evals#31)', count: '10 review dispatches', file: 'lib/ship-budget-calibration.json', quote: 'its 10 review dispatches' },
-  { skill: 'ship', what: 'prior cost of one dispatch on the Capy meter', count: '7,430,000 tokens', file: 'lib/ship-budget-calibration.json', quote: '"per_dispatch": 7430000' },
   { skill: 'autoplan', what: 'with --full: voices per phase (native and outside)', count: '2', file: 'autoplan/DRIVER.md.tmpl', quote: 'per voice. Dispatch the native prompt to a subagent on your model and the outside prompt to' },
   { skill: 'autoplan', what: 'default run', count: '1 reader from another model family, or 0 when none can run', file: 'autoplan/DRIVER.md.tmpl', quote: 'One top model from another family reads the whole plan, once' },
   { skill: 'autoplan', what: 'with --full: review rounds per phase', count: 'no limit unless someone types --max-rounds', file: 'lib/autoplan-budget.ts', quote: 'never limited by default' },

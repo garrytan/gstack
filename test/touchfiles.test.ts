@@ -19,12 +19,10 @@ import {
 } from './helpers/touchfiles';
 
 import { paidTestClosure, isCovered } from './helpers/touchfile-closure';
-import { ASK_QUESTIONS_HEADING, readWorkflowExcerpt } from './helpers/workflow-excerpt';
 import { sharedLibsPlanExcerpt } from './helpers/shared-libs-plan-excerpt';
 import { readSkillEffective } from './helpers/skill-startup';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SHIP_GUARD_ONLY = ['ship-managed-hook-refresh', 'ship-unmanaged-hook-consent', 'ship-local-hook-preservation'];
 
 function registeredJudgeTestNames(source: string): string[] {
   // Inspect registrations, not arbitrary `name` fields such as Error.name.
@@ -114,38 +112,26 @@ describe('selectTests', () => {
   test('testing resolver source selects the same E2E consumers as its generated content', () => {
     const consumers = [
       ['plan-eng-review/sections/review-sections.md', 'TEST_COVERAGE_AUDIT_PLAN'],
-      ['ship/sections/tests.md', 'TEST_BOOTSTRAP:detect'],
-      ['ship/sections/test-bootstrap.md', 'TEST_BOOTSTRAP:setup'],
-      ['ship/sections/test-coverage.md', 'TEST_COVERAGE_AUDIT_SHIP'],
     ];
     for (const [output, token] of consumers) {
       expect(fs.readFileSync(path.join(ROOT, `${output}.tmpl`), 'utf8')).toContain(`{{${token}}}`);
     }
     const generated = selectTests(consumers.map(([output]) => output), E2E_TOUCHFILES);
     // The bounded Code Quality fixture stops before Test review.
-    const expected = [...new Set(generated.selected.filter(id => id !== 'shared-libs-plan-callers' && !SHIP_GUARD_ONLY.includes(id)))].sort();
+    const expected = [...new Set(generated.selected.filter(id => id !== 'shared-libs-plan-callers'))].sort();
     const actual = selectTests(['scripts/resolvers/testing.ts'], E2E_TOUCHFILES);
     expect(actual.reason).toBe('diff');
     expect(actual.selected.sort()).toEqual(expected);
-    for (const id of ['plan-eng-multi-finding-batching', 'ship-section-loading']) {
+    for (const id of ['plan-eng-multi-finding-batching']) {
       expect(actual.selected).toContain(id);
       expect(E2E_TIERS[id]).toBe('periodic');
     }
-    for (const id of ['plan-eng-coverage-audit', 'ship-coverage-audit']) {
+    for (const id of ['plan-eng-coverage-audit']) {
       expect(actual.selected).toContain(id);
       expect(E2E_TIERS[id]).toBe('gate');
     }
     for (const unrelated of ['browse-basic', 'retro', 'office-hours-section-loading', 'qa-fix-loop', 'qa-quick']) {
       expect(actual.selected).not.toContain(unrelated);
-    }
-  });
-
-  test('testing resolver does not select guard-only ship actors', () => {
-    const resolver = selectTests(['scripts/resolvers/testing.ts'], E2E_TOUCHFILES);
-    const ship = selectTests(['ship/SKILL.md'], E2E_TOUCHFILES);
-    for (const id of SHIP_GUARD_ONLY) {
-      expect(ship.selected).toContain(id);
-      expect(resolver.selected).not.toContain(id);
     }
   });
 

@@ -1,7 +1,6 @@
 /**
  * Deterministic tool and OS cache paths excluded when UNTRACKED from
- * working-tree content fingerprints (bin/gstack-wtree, lib/worktree-fingerprint.ts)
- * and pre-ship snapshots (bin/gstack-docs-candidate).
+ * working-tree content fingerprints (bin/gstack-wtree, lib/worktree-fingerprint.ts).
  *
  * Python bytecode is excluded only inside __pycache__/ (never bare *.pyc/*.pyo
  * outside __pycache__/, which CPython can import as sourceless modules).

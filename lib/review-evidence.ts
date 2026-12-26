@@ -8,7 +8,6 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import { recordFinishProof } from './review-finish-proof';
-import { thisRunOwner } from './ship-run-record';
 
 const EDGE_CASE = ['edge-case-audit', 'adversarial-review'];
 const DIFF_REVIEWS = new Set(['review', ...EDGE_CASE, 'codex-review', 'design-review-lite']);
@@ -26,10 +25,10 @@ export function captureReviewStart(skill: string, env = process.env): string {
     throw new Error('cannot capture a diff review without a working-tree fingerprint');
   }
   mkdirSync(join(env.GSTACK_REVIEW_DIR!, '.review-starts'), { recursive: true, mode: 0o700 });
-  const token = randomUUID(), owner = thisRunOwner();
+  const token = randomUUID();
   writeFileSync(startFile(env.GSTACK_REVIEW_DIR!, token), JSON.stringify({
     skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH, wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(),
-    ...(owner ? { owner } : {}), ...stampToolProvenance(env),
+    ...stampToolProvenance(env),
   }), { mode: 0o600, flag: 'wx' });
   return token;
 }

@@ -492,8 +492,8 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
 });
 
 describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and telemetry-sync', () => {
-  test('bin/gstack-ship-release blocks push, finish (commit), and version with 0 commits/pushes/writes; normal when unset', () => {
-    const { bare, work, head } = setupTempGitRepo();
+  test('bin/gstack-ship-release blocks push and version with 0 commits/pushes/writes; normal when unset', () => {
+    const { bare, work } = setupTempGitRepo();
     const remoteBefore = runGit(bare, ['for-each-ref', '--format=%(refname) %(objectname)']);
     const versionBefore = fs.readFileSync(path.join(work, 'VERSION'), 'utf8');
 
@@ -502,23 +502,11 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
     expect(pushRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
     expect(pushRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:push target=feat/sample');
 
-    // Finish (commit) blocked
-    fs.writeFileSync(path.join(work, 'VERSION'), '0.1.1.0\n');
-    const finishRes = runBin(SHIP_RELEASE_BIN, ['finish', '--base', 'main', '--reviewed-tree', 'abc', '--docs-post', 'none.json'], { GSTACK_DRY_RUN: '1' }, work);
-    expect(finishRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
-    expect(finishRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:finish target=main');
-    expect(runGit(work, ['rev-parse', 'HEAD'])).toBe(head);
-
-    // Restore VERSION and verify version, accept, and nested -h cannot bypass dry-run
-    fs.writeFileSync(path.join(work, 'VERSION'), versionBefore);
+    // version and a nested -h cannot bypass dry-run
     const verRes = runBin(SHIP_RELEASE_BIN, ['version', '--base', 'main', '--bump', 'micro'], { GSTACK_DRY_RUN: 'true' }, work);
     expect(verRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
     expect(verRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:version target=main');
     expect(fs.readFileSync(path.join(work, 'VERSION'), 'utf8')).toBe(versionBefore);
-
-    const acceptRes = runBin(SHIP_RELEASE_BIN, ['accept', '--base', 'main', '--lane', 'tests=true'], { GSTACK_DRY_RUN: '1' }, work);
-    expect(acceptRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
-    expect(acceptRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:accept target=main');
 
     const nestedH = runBin(SHIP_RELEASE_BIN, ['push', '--branch', 'feat/sample', '-h'], { GSTACK_DRY_RUN: '1' }, work);
     expect(nestedH.status).toBe(EXIT_DRY_RUN_BLOCKED);
@@ -528,7 +516,7 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
     expect(runGit(bare, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(remoteBefore);
     // Dry-run intents logged
     const entries = fs.readFileSync(dryRunLogPath(makeEnv()), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    expect(entries.map(e => e.action)).toEqual(['ship-release:push', 'ship-release:finish', 'ship-release:version', 'ship-release:accept', 'ship-release:push']);
+    expect(entries.map(e => e.action)).toEqual(['ship-release:push', 'ship-release:version', 'ship-release:push']);
 
     // Top-level and nested --help still work under GSTACK_DRY_RUN=1 (matching lib/ship-release.ts)
     expect(runBin(SHIP_RELEASE_BIN, ['--help'], { GSTACK_DRY_RUN: '1' }, work).status).toBe(EXIT_OK);

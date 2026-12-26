@@ -11,7 +11,6 @@ import * as os from 'os';
 import * as path from 'path';
 import { projectMarkerRoot, readVersionedSlugCache, slugFromEnvironment } from '../lib/bin-context';
 import { defaultUserConfigPath } from '../lib/pregate/context';
-import { reviewPaths } from '../lib/ship-budget';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const SLUG = path.join(ROOT, 'bin', 'gstack-slug');
@@ -312,25 +311,16 @@ describe('gstack-slug: .gstack-project marker', () => {
     expect(fs.existsSync(path.join(state, 'projects', 'org-backend', 'repo-mode.json'))).toBe(true);
   });
 
-  test('the ship-budget pointer and the review log stay with the repository when a marker appears mid-run', () => {
+  test('the review log stays with the repository when a marker appears mid-run', () => {
     const { proj } = workspace();
     git(['-C', proj, 'commit', '-q', '--allow-empty', '-m', 'init']);
-    const before = reviewPaths(proj, env());
-    expect(before.marker).toContain(path.join('projects', 'me-workspace') + path.sep);
+    expect(run(path.join(ROOT, 'bin', 'gstack-review-read'), proj).stdout).toContain('NO_REVIEWS');
     mark(proj);
     expect(slug(proj)).toBe('org-proj');
-    expect(reviewPaths(proj, env())).toEqual(before);
     const branch = run(SLUG, proj, ['--get', 'BRANCH']).stdout.trim();
     fs.mkdirSync(path.join(state, 'projects', 'me-workspace'), { recursive: true });
     fs.writeFileSync(path.join(state, 'projects', 'me-workspace', `${branch}-reviews.jsonl`), '{"skill":"review","status":"clean"}\n');
     expect(run(path.join(ROOT, 'bin', 'gstack-review-read'), proj).stdout).toContain('"skill":"review"');
-  });
-
-  test('sibling repos under an umbrella keep separate ship-budget pointers', () => {
-    const { top, backend, frontend } = umbrella();
-    mark(top);
-    expect(reviewPaths(backend, env()).marker).not.toBe(reviewPaths(frontend, env()).marker);
-    expect(reviewPaths(backend, env()).reviewLog).toContain(path.join('projects', 'org-backend') + path.sep);
   });
 
   test('recovered checkpoints keep the repository they were saved in', () => {
