@@ -8,4 +8,5 @@
 ### Changed
 - Eight skills find the branch your change will merge into with one command, `gstack-base-branch`, not a page of steps. It works for GitHub, GitLab and company-hosted versions of both, and falls back to git when neither tool answers.
 - `/land-and-deploy` remembers a confirmed deploy setup with `gstack-deploy-fingerprint`. The calculation was written out in two places, and a change to one would have made it ask again for no reason. Setups you already confirmed still count.
+- `/review` refreshes the base branch with the command its Gemini version already used, so every host does it the same way.
 - `make-pdf`, `retro`, `eval-plan`, `design-shotgun`, `document-release`, `canary`, `spec` and the OpenClaw CEO review are shorter. The removed lines repeated rules stated earlier in the same skill, listed flags that `make-pdf` prints itself, or described features that don't exist yet.
