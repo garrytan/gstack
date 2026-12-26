@@ -712,14 +712,8 @@ function rewriteGeminiRuntimeRoot(content: string): string {
  */
 function rewriteGeminiReviewShellCommands(content: string): string {
   return rewriteGeminiRuntimeRoot(content)
-    .replace(
-      '`[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base> && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"` (offline: `GSTACK_OFFLINE=1`); `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`',
-      '`~/.gemini/skills/gstack/bin/gstack-review-precision base-refresh <base>` (offline: `GSTACK_OFFLINE=1`) — prints `BASE_REFRESH:`, `DIFF_BASE:`, and `git diff --stat`',
-    )
-    .replaceAll(', then `gstack-gate-diff "$DIFF_BASE"`', ', then in the next shell call `gstack-gate-diff <DIFF_BASE>` with the `DIFF_BASE` item 1 printed')
-    .replaceAll('gstack-gate-diff "$DIFF_BASE"', 'gstack-gate-diff <DIFF_BASE>')
-    .replaceAll('Read `git diff "$DIFF_BASE"`', 'Read `git diff <DIFF_BASE>`')
-    .replaceAll('gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"', 'gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
+    .replace('`gstack-review-precision base-refresh <base>`', '`~/.gemini/skills/gstack/bin/gstack-review-precision base-refresh <base>`')
+    .replaceAll('gstack-review-precision gate --repo . [--read-only] --format text --diff-base <DIFF_BASE>', 'gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
 }
 
 function escapeRegExp(value: string): string {

@@ -444,9 +444,9 @@ describe('diff-locus enforcement', () => {
     expect(badParsed.acceptedBlockers).toHaveLength(2);
   });
 
-  test('review/SKILL.md wires --diff-base "$DIFF_BASE" into gstack-review-precision gate', () => {
+  test('review/SKILL.md wires --diff-base <DIFF_BASE> into gstack-review-precision gate', () => {
     const skillDoc = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
-    expect(skillDoc).toContain('gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"');
+    expect(skillDoc).toContain('gstack-review-precision gate --repo . [--read-only] --format text --diff-base <DIFF_BASE>');
   });
 });
 

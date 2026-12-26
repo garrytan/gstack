@@ -2,6 +2,17 @@
 
 ## NEXT PRIORITY
 
+### P3: `/eval-plan` ideas not built yet (moved here from the skill's instructions, 2026-12-26)
+
+Deferred until P7 adoption:
+- Generated-world audit: check duplicate IDs, word-like codes, generic phrases; bidirectional mutation tests.
+- Steady state: background queues empty at snapshot time, queue depth gated.
+- Sealed paths: declared in plan; refuse quotes, self-check n-grams, emit provenance line.
+- Off-machine sync: `gstack-detach --sync-cmd <cmd> --sync-every <min>`.
+- Memory preflight: concurrency x per-process RAM, refuse >70% RAM.
+- Power tables: cite committed power output + rule-alternative sensitivity table.
+- QA soak: multi-hour mixed ingest with `CPU pinned, no progress` watchdog.
+
 ### P3: `/plan-eng-review` return follow-up (filed 2026-11-15, GST-2726)
 
 - **Decide whether `plan-eng-multi-finding-batching` rejoins the weekly lane.** The cut of the standalone skill (GST-1698) took it out through `PERIODIC_CI_EXCLUDE`, because /autoplan Phase 3 auto-decides findings. The standalone `/plan-eng-review` is back (GST-2726) and asks one question per eng finding again, so the case reaches a shipped entry. Running it weekly is paid spend, so the call belongs to the measurement plan in GST-1966. The standalone paid cases deleted with the cut (`plan-eng-plan-mode`, `plan-eng-finding-floor`, `plan-eng-review-artifact-full`) are not restored either. **Effort:** S. **Priority:** P3.
