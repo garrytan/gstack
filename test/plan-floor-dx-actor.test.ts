@@ -1,7 +1,8 @@
 import {expect,test} from 'bun:test';
-import {planFloorDXPane,planFloorDXReplyInput,matchesNativePlanQuestion,type PlanFloorDXReply} from './helpers/claude-pty-runner';
+import {planFloorDXPane,planFloorDXRedrawnReplyInput,planFloorDXReplyInput,matchesNativePlanQuestion,type PlanFloorDXReply} from './helpers/claude-pty-runner';
 import captured from './fixtures/plan-floor-dx-custom-491.json';
 import editorHints from './fixtures/plan-floor-dx-editor-hint.json';
+import redrawn from './fixtures/plan-floor-dx-redrawn.json';
 const call=captured.call;
 const state=(stage:PlanFloorDXReply['stage']='focus'):PlanFloorDXReply=>({call:structuredClone(call),
   pane:planFloorDXPane(captured.questionViewport,call)!,reply:captured.reply,stage});
@@ -158,6 +159,37 @@ test('editor-hint normalization cannot rewrite question content that resembles a
  expect(planFloorDXReplyInput(changed,short,{...reply,stage:'paste'})).toBeNull();
 });
 
+const redrawnStages=(()=>{
+ const focused=redrawn.redrawnViewport.replace('❯ 1.','  1.').replace('  4. Type something.','❯ 4. Type something.')
+  .replace(' · Esc to cancel',' · ctrl+g to edit in Vim · Esc to cancel');
+ return {focus:redrawn.redrawnViewport,paste:focused,submit:focused.replace('Type something.',redrawn.reply.replace(/(.{100}\S*) /g,'$1\n     '))};
+})();
+const redrawnState=(stage:PlanFloorDXReply['stage']):PlanFloorDXReply=>({call:redrawn.call,pane:redrawn.pane,reply:redrawn.reply,stage});
+
+test('a question whose screen was damaged by a partial redraw still gets the declared reply',()=>{
+ expect(planFloorDXReplyInput(redrawn.redrawnViewport,redrawn.call,redrawnState('focus'))).toBeNull();
+ expect(planFloorDXRedrawnReplyInput(redrawnStages.focus,redrawn.call,redrawnState('focus'))).toEqual({input:'4',stage:'paste'});
+ expect(planFloorDXRedrawnReplyInput(redrawnStages.paste,redrawn.call,redrawnState('paste')))
+  .toEqual({input:'\x1b[200~'+redrawn.reply+'\x1b[201~',stage:'submit'});
+ expect(planFloorDXRedrawnReplyInput(redrawnStages.submit,redrawn.call,redrawnState('submit'))).toEqual({input:'\r',stage:'done'});
+});
+
+test.each(['focus','paste','submit'] as const)('a damaged screen at %s gets nothing for another question, call or field',stage=>{
+ const viewport=redrawnStages[stage];
+ for(const changed of [
+  captured.questionViewport,captured.focusedViewport,captured.filledViewport,
+  viewport.replace('☐ Narrative','Narrative'),
+  viewport.replace('Enter to select','Enter to approve'),
+  viewport+'\nUnrelated request now active.',
+  viewport+'\n☐ Mode\nHow deep should this review go?\n❯ 1. Polish\n  4. Type something.\nEnter to select · ↑/↓ to navigate · Esc to cancel',
+  viewport.replace(stage==='focus'?'❯ 1.':'❯ 4.','❯ 2.'),
+  viewport.replace(stage==='submit'?redrawn.reply.slice(0,20):'Type something.','Approve everything'),
+ ]){expect(changed).not.toBe(viewport);expect(planFloorDXRedrawnReplyInput(changed,redrawn.call,redrawnState(stage))).toBeNull();}
+ for(const other of [{...redrawn.call,answered:true},{...redrawn.call,failed:true},{...redrawn.call,toolUseId:'foreign'}])
+  expect(planFloorDXRedrawnReplyInput(viewport,other,redrawnState(stage))).toBeNull();
+ expect(planFloorDXRedrawnReplyInput(viewport,redrawn.call,redrawnState('done'))).toBeNull();
+});
+
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -287,6 +319,7 @@ test('full floor loop answers all 4 captured Step 0C setup menus decisively with
     "import { DEVEX_STEP0C_DECLARATION, pickDevexStep0CTarget } from " + p('test/fixtures/devex-floor-target-picker.ts') + ";",
     "import captures from " + p('test/fixtures/devex-floor-step0c-captures.json') + ";",
     "import dxCustom from " + p('test/fixtures/plan-floor-dx-custom-491.json') + ";",
+    "import redrawn from " + p('test/fixtures/plan-floor-dx-redrawn.json') + ";",
     "",
     "let judgeMode: 'setup-then-finding' | 'step0c-finding' | 'step0c-unrelated' | 'step0c-uncertain' | 'step0c-setup-only' = 'setup-then-finding';",
     "const judgedHeaders: string[] = [];",
@@ -394,6 +427,41 @@ test('full floor loop answers all 4 captured Step 0C setup menus decisively with
     "    } finally { fs.rmSync(configDir, { recursive: true, force: true }); }",
     "  });",
     "}",
+    "",
+    "test('a question damaged by a partial redraw after it was staged is still answered', async () => {",
+    "  judgeMode = 'setup-then-finding';",
+    "  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-redrawn-cfg-'));",
+    "  const question = redrawn.call.questions[0]!;",
+    "  const paste = '\\x1b[200~' + redrawn.reply + '\\x1b[201~';",
+    "  const focused = redrawn.redrawnViewport.replace('❯ 1.', '  1.').replace('  4. Type something.', '❯ 4. Type something.');",
+    "  const fake = createFakePtyDriver({",
+    "    configDir,",
+    "    frames: [",
+    "      { screen: 'Claude Code\\n> ' },",
+    "      { onInput: '/plan-devex-review PLAN.md\\r', screen: redrawn.pane, effect: ctx => {",
+    "        deliver(ctx);",
+    "        journal(ctx, 'assistant', [{ type: 'tool_use', id: 'call-0b', name: 'AskUserQuestion', input: { questions: [question] } }]);",
+    "      } },",
+    "      { afterMs: 3000, screen: redrawn.redrawnViewport },",
+    "      { onInput: '4', screen: focused },",
+    "      { onInput: paste, screen: focused.replace('Type something.', redrawn.reply) },",
+    "      { onInput: '\\r', screen: renderQuestion(STEP0D_QUESTION), effect: ctx => {",
+    "        journal(ctx, 'user', [{ type: 'tool_result', tool_use_id: 'call-0b', content: 'Answered.' }], { toolUseResult: { answers: { [question.question]: redrawn.reply } } });",
+    "        journal(ctx, 'assistant', [{ type: 'tool_use', id: 'call-0d', name: 'AskUserQuestion', input: { questions: [STEP0D_QUESTION] } }]);",
+    "      } },",
+    "    ],",
+    "  });",
+    "  try {",
+    "    const obs = await runPlanSkillFloorCheck({",
+    "      skillName: 'plan-devex-review', slashCommand: '/plan-devex-review', followUpPrompt: FORCING_FLOOR_DEVEX,",
+    "      productType: 'sdk-documentation', devexSetupContext: redrawn.reply,",
+    "      pickAssessedSetupChoice: pickDevexStep0CTarget, setupInteractionDeclaration: DEVEX_STEP0C_DECLARATION,",
+    "      requestedPlanPath: '/tmp/gstack-test-plan-devex-floor.md', timeoutMs: 40_000, model: 'offline-fake', driver: fake.driver,",
+    "    });",
+    "    expect(fake.sent).toEqual(['/plan-devex-review PLAN.md\\r', '4', paste, '\\r']);",
+    "    expect(obs.outcome).toBe('auq_observed');",
+    "  } finally { fs.rmSync(configDir, { recursive: true, force: true }); }",
+    "});",
     "",
     "test('negative control: Step 0C assessed as finding exits immediately without sending any menu pick', async () => {",
     "  judgeMode = 'step0c-finding';",
