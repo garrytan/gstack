@@ -1,0 +1,1 @@
+`gstack-pregate validate` now warns about a `dependencies` entry that can never select a test, because the file it names is missing or is not one pregate recognises as a test (#5377). Before, it said the policy was valid and the entry did nothing.

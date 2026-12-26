@@ -1525,6 +1525,24 @@ describe('Ember-style -test files (#5377)', () => {
     ]) expect(isTestFile(f)).toBe(false);
   });
 
+  // Value: protects=validate names a dependencies target that can never select a test, and only that one; fails_when=such an entry passes in
+  //   silence, or a helper a test imports, a real test or a [] declaration is reported; why_new=validate checked the shape of dependencies, never
+  //   whether a target selects anything; seam=none; no_claim=the lanes check's own no-lane text
+  test('validate warns about a dependencies target no test can come from, and still passes', () => {
+    const repo = fixture();
+    write(repo.work, 'tools/check-map.test.sh', 'true\n');
+    write(repo.work, 'test/shared-setup.js', 'exports.x = 1;\n');
+    write(repo.work, 'test/uses-setup.test.js', "require('./shared-setup');\n");
+    write(repo.work, '.gstack/pregate.json', JSON.stringify({ dependencies: {
+      'tools/**': ['tools/check-map.test.sh'], 'data/**': ['test/shared-setup.js'], 'lib/**': ['test/uses-setup.test.js', 'test/gone.test.js'], 'docs/**': [],
+    } }));
+    const v = runBin(repo, 'gstack-pregate', ['validate']);
+    expect(v.status).toBe(EXIT.ok);
+    expect(v.out).toContain('PREGATE_CONFIG_VALID: .gstack/pregate.json');
+    expect([...v.err.matchAll(/^PREGATE_DEPENDENCY_WARN: dependencies\["(.+?)"\] names "(.+?)", which/gm)].map(m => [m[1], m[2]]))
+      .toEqual([['tools/**', 'tools/check-map.test.sh'], ['lib/**', 'test/gone.test.js']]);
+  });
+
   // Value: protects=real Ember JS/TS and Glimmer .gjs/.gts files (including class-body <template>, expression <template>,
   //   Handlebars @args/#each, and extensionless .gjs/.gts imports) build import edges so touching app code selects the test;
   //   fails_when=SOURCE_EXT/RESOLVE_EXT omit gjs/gts or Bun.Transpiler throws on <template> syntax; why_new=verifies actual discovery;

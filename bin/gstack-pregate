@@ -35,6 +35,7 @@ import { PREGATE_CONFIG_PATH, explainConfig, loadConfigFromHead } from '../lib/p
 import { describeDraft, draftConfig } from '../lib/pregate/init-draft';
 import { cmdPin } from '../lib/pregate/pin-command';
 import { entryPatterns, patternRisk } from '../lib/pregate/config';
+import { deadDependencies } from '../lib/pregate/import-graph';
 import { buildRunCheck } from '../lib/pregate/run-check';
 import { buildContext, defaultUserConfigPath, describeRefusal, loadedDotenvFiles } from '../lib/pregate/context';
 import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, pregateMirrorPath, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
@@ -75,7 +76,8 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
                   them; without --grant it prints the row to record (pregate only; docs/pregate.md#flaky-exception)
   lanes           print every CI lane with its platform tier (from .github/workflows/*.yml)
   validate | init the working-tree ${PREGATE_CONFIG_PATH}; validate also warns (PREGATE_PATTERN_WARN, never a failure) on an allowlist
-                  pattern that can backtrack heavily (a nested or doubled unbounded quantifier, a backreference)
+                  pattern that can backtrack heavily (a nested or doubled unbounded quantifier, a backreference), and
+                  (PREGATE_DEPENDENCY_WARN) on a dependencies target that can never select a test
   pin <path>... --source "<upstream repository@commit and the command that built it>" --reason "<why>" [--accept <id>]... [--into <index>]
                   print the allowlist pin entry for tracked files: each file's SHA-256 and the finding ids the secrets scan
                   reports in it, with PIN_EVIDENCE lines (count per id, masked previews) for the policy PR; a provider-format
@@ -589,6 +591,7 @@ async function main(argv: string[]): Promise<number> {
     if ('unavailable' in loaded) return EXIT.refused;
     for (const e of loaded.errors) process.stderr.write(resultLine('gstack-pregate validate', e.code, `${e.message} at ${e.path || PREGATE_CONFIG_PATH}`) + '\n');
     if (!loaded.errors.length) loaded.config.allowlist.forEach((entry, i) => entryPatterns(entry).forEach((p, j) => { const why = patternRisk(p); if (why) process.stderr.write(`PREGATE_PATTERN_WARN: allowlist[${i}].${'patterns' in entry ? `patterns[${j}]` : 'pattern'} ${why}; the check tests it on at most 4096 characters from the finding, but a pattern like this can still take seconds on a long line (a warning, not a failure)\n`); }));
+    if (!loaded.errors.length) for (const { glob, target } of deadDependencies(root, loaded.config.dependencies)) process.stderr.write(`PREGATE_DEPENDENCY_WARN: dependencies[${JSON.stringify(glob)}] names ${JSON.stringify(target)}, which is missing or not a test file pregate recognises, and no test uses it, so this entry never selects a test (a warning, not a failure)\n`);
     process.stdout.write(loaded.errors.length ? `PREGATE_CONFIG_INVALID: ${loaded.errors.length} error(s)\n` : `PREGATE_CONFIG_VALID: ${loaded.present ? PREGATE_CONFIG_PATH : `no ${PREGATE_CONFIG_PATH} (defaults apply)`}\n`);
     return loaded.errors.length ? EXIT.fail : EXIT.ok;
   }

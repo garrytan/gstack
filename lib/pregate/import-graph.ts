@@ -691,6 +691,17 @@ export function testsFor(graph: Graph, file: string, declarations: Record<string
   return { file, tests: [...tests].sort(), provenance, declaredNone };
 }
 
+/**
+ * Declared `dependencies` targets that can never select a test: missing or not recognised as a test, with no test that
+ * reaches them (a helper a test imports is a working target). `testsFor` drops them without a word (#5377).
+ */
+export function deadDependencies(repoRoot: string, declarations: Record<string, string[]>): Array<{ glob: string; target: string }> {
+  const suspects = Object.entries(declarations).flatMap(([glob, targets]) => targets.filter(t => !isTestFile(t) || !fs.existsSync(path.join(repoRoot, t))).map(target => ({ glob, target })));
+  if (!suspects.length) return [];
+  const graph = buildGraph(repoRoot, { declarations });
+  return suspects.filter(({ target }) => testsFor(graph, target).tests.length === 0);
+}
+
 /** Why the graph may have missed a file's tests: unresolved repo-path specifiers in test files and unfollowed `extends`. */
 function noLaneExplanation(graph: Graph, file: string): string[] {
   const seen = [...(graph.unresolved ?? new Map<string, string[]>())].sort(([a], [b]) => a.localeCompare(b));

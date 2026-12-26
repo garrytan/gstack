@@ -150,7 +150,10 @@ be read, or a symlink on its path that points nowhere, refuses the same way
 instead of falling back to defaults. A base copy git cannot read (and
 `git ls-tree` cannot confirm is absent) refuses with `POLICY_SOURCE_UNAVAILABLE`
 instead of handing the run to the user file.
-`gstack-pregate validate` / `init` cover the working-tree file.
+`gstack-pregate validate` / `init` cover the working-tree file. `validate` also
+warns (`PREGATE_DEPENDENCY_WARN`, never a failure) about a `dependencies` target
+that is missing or not a recognised test file and that no test uses, because
+such an entry never selects a test.
 
 <a id="no-policy"></a>
 **No policy yet.** A repository with no `.gstack/pregate.json` on the base
