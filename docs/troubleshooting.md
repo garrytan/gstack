@@ -2675,8 +2675,8 @@ cannot repair it.
 
 **Fix.** Keep the checkout frozen (no edits, commits, merges or pushes) from a pass's start
 until every reviewer in it has returned and its row is logged. If the mid-pass change was
-your own fix to that pass's findings, log the pass with `"converged":false` and the fix
-as `"action":"fixed"`, then review the fix.
+your own fix in `/review`, log that finding as `"action":"fixed"`; the review then stands for
+the fixed files, and the whole diff isn't read again.
 
 **Expected result.** `gstack-review-read` shows the record with
 `review_freshness` `CURRENT`.

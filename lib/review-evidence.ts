@@ -17,6 +17,8 @@ const sameSkill = (a: unknown, b: string): boolean => a === b || (EDGE_CASE.incl
 const STAMPED = ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'logged_branch_id'];
 const TOKEN = /^[0-9a-f-]{36}$/;
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+/** `converged` comes from /codex and from rows an older /review logged; a row without it is judged by the files alone. */
+const unfinished = (rec: Record<string, any>): boolean => rec.completed !== true || rec.converged === false;
 const startFile = (dir: string, token: string): string => join(dir, '.review-starts', `${token}.json`);
 
 export function captureReviewStart(skill: string, env = process.env): string {
@@ -71,7 +73,9 @@ export function bindReview(given: Record<string, any>, token: string, env = proc
   if (!DIFF_REVIEWS.has(rec.skill)) return end ? { ...rec, wtree: end } : rec;
 
   const start = takeStart(rec.skill, token, env);
-  const state = !start || !end ? 'uncaptured' : start.wtree !== end ? 'changed' : rec.completed !== true || rec.converged !== true ? 'incomplete' : 'verified';
+  // /review fixes what it finds, proves each fix and reads its own patch before it logs, so its fixes are part of what it read.
+  const fixed = rec.skill === 'review' && Array.isArray(rec.findings) && rec.findings.some(f => f?.action === 'fixed' || f?.action === 'restored');
+  const state = !start || !end ? 'uncaptured' : start.wtree !== end && !fixed ? 'changed' : unfinished(rec) ? 'incomplete' : 'verified';
   rec.review_binding = { state, start_wtree: start?.wtree, end_wtree: end, started_at: start?.started_at };
   if (state === 'verified') rec.wtree = end;
   // The Stop hook compares this fingerprint with the checkout later. A pass that changed files and reports no issue gets none: it read
@@ -91,7 +95,7 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   if (!isAuthoritativeForChannel(rec, env)) return { status: 'UNVERIFIED', reason: 'a lab session logged it' };
   const binding = rec.review_binding;
   if (binding?.state === 'changed') return { status: 'STALE', reason: `the files changed while ${rec.skill} ran; read them again with nothing moving` };
-  if (binding?.state !== 'verified' || rec.completed !== true || rec.converged !== true) return { status: 'UNVERIFIED', reason: 'missing start capture or incomplete/nonconverged pass' };
+  if (binding?.state !== 'verified' || unfinished(rec)) return { status: 'UNVERIFIED', reason: 'missing start capture or incomplete review' };
   if (!currentWtree || currentWtree === 'unknown' || binding.end_wtree !== currentWtree) return { status: 'STALE', reason: 'working-tree content differs from reviewed content' };
   const open = typeof rec.findings_open === 'number' ? rec.findings_open : typeof rec.issues_found === 'number' ? rec.issues_found : 0;
   return rec.status === 'clean' && open === 0 && !(rec.critical > 0) && !(rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0))

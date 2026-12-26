@@ -215,7 +215,7 @@ describe('ship source controller', () => {
     const review = generateAdversarialStep({ host, skillName: 'review', tmplPath: '', paths: HOST_PATHS[host] });
     expect(review).not.toContain('Ship control flow');
     expect(review).not.toContain('Step 11.5');
-    expect(review).toContain('Return all findings to Step 5; the parent owns fixes and the rerun.');
+    expect(review).toContain('Return all findings to Step 5.');
   });
 
   // Value: protects=Step 11.5 keeps the tree finish compares, before any release write, and starts no reviewer; fails_when=the saved tree goes, or a review record is required to release again;

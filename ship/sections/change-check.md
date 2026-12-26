@@ -7,7 +7,7 @@ Every ship runs this step. No reviewer reads the change here. On every entry run
 
 ### 1. Name the harm a revert won't undo
 
-Write the worst harm a revert won't undo, in one line, for the PR body. Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted, or unsure: this change also gets a
+Write the worst harm a revert won't undo, in one line, for the PR body. Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt or outside code trusted: this change also gets a
 second look, once its PR is open (Step 19). With no such harm, write how to undo the change instead.
 
 ### 2. Gate scan

@@ -1,0 +1,4 @@
+{
+  "replay": "fix-checked-by-itself",
+  "justification": "No no-loss replay was run for this repin. Both readers' prompts, the framing and the fixture handling stay byte-identical; only the text around them changed: the cross-cutting review no longer mentions a second pass over a fix range, and the outside voice's record no longer has a converged field, because /review stopped starting over after a fix. test/short-review.test.ts pins what replaced it."
+}

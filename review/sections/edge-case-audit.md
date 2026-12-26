@@ -116,11 +116,11 @@ Queue its findings for Step 5 Fix-First without editing during Step 4.8.
 
 Wait until the outside voice has finished or is confirmed stopped, then save one record per attempt, before the parent applies queued fixes.
 `--finish PASS_START` consumes that attempt's own token. If it never started because it was unavailable or disabled,
-omit `--finish PASS_START` and set completed/converged false. Never create or borrow a token just to save a result.
+omit `--finish PASS_START` and set completed false. Never create or borrow a token just to save a result.
 ```bash
-~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"claude","outside_provider":"codex","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START
+~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"claude","outside_provider":"codex","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED}' --finish PASS_START
 ```
-- COMPLETED is true only with a completed response. CONVERGED also requires that the attempt made no edits.
+- COMPLETED is true only with a completed response.
 - SOURCE is the outside provider. OUTSIDE_STATUS is its actual status.
 - STATUS is "clean" for a completed pass without findings, "issues_found" for a completed pass with findings, or "unavailable" for an incomplete one.
 
@@ -128,6 +128,6 @@ omit `--finish PASS_START` and set completed/converged false. Never create or bo
 
 Record `"skill":"edge-case-audit"`; add `"host":"claude","outside_provider":"codex","outside_status":"completed|unavailable|disabled|skipped","phase":"edge-case"`. Record differing attempt outcomes separately. `source:"codex"` requires completed CLI output; native uses `source:"in-host"` (historical `source:"claude"`: native Claude). Availability/native fallback is not outside completion. Preserve all reported modelUsage; unknown model identity stays unknown. Under `GSTACK_CODEX_NO_SANDBOX=1` add `"codex_sandbox":"danger-full-access"`.
 
-Return all findings to Step 5; the parent owns fixes and the rerun.
+Return all findings to Step 5.
 
 ---
