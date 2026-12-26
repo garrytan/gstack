@@ -207,6 +207,15 @@ describe('gstack-team-init', () => {
     expect(result.stderr).toContain('Usage');
   });
 
+  // Value: protects=asking for help never sets up the repository, in any argument position; fails_when=a mode before --help runs, or --help alone is an error;
+  // why_new=`required --help` wrote CLAUDE.md, a hook and settings.json into the caller's project; seam=none; no_claim=the wording of the help
+  test.each(['--help', '-h', 'required --help', 'optional -h', 'section required --help'])('%s prints the usage, exits 0 and changes nothing', (args) => {
+    const result = run(`${TEAM_INIT} ${args}`, { cwd: tmpDir });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('gstack-team-init required');
+    expect(run('git status --porcelain --ignored', { cwd: tmpDir }).stdout).toBe('');
+  });
+
   test('errors outside a git repo', () => {
     const nonGitDir = mkTmpDir();
     const result = run(`${TEAM_INIT} optional`, { cwd: nonGitDir });
