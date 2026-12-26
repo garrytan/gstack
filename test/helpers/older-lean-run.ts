@@ -20,7 +20,7 @@ export const OLDER_LEAN_RUN = path.resolve(import.meta.dir, 'older-lean-run.ts')
 export function initOlderLeanRun(o: InitOptions): RunState {
   // An explicit mode skips the two-voice minimum --full gives a small plan; the older run started one reader there.
   const state = initRun({ ...o, full: true, crossfireExplicit: true });
-  for (const p of ['ceo', 'design', 'dx']) state.phases[p] = { skipped: 'covered by the merged eng review (lean run)', native: { status: 'skipped' }, outside: { status: 'skipped' } };
+  for (const p of ['ceo', 'design']) state.phases[p] = { skipped: 'covered by the merged eng review (lean run)', native: { status: 'skipped' }, outside: { status: 'skipped' } };
   delete state.phases.eng;
   state.phase_order = ['eng'];
   state.required_phases = ['eng'];

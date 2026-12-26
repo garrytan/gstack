@@ -546,6 +546,63 @@ describe.skipIf(process.platform === 'win32')('setup: cycle-3 hardening — asse
   });
 });
 
+// Value: protects=an upgrade leaves no link to a file the new release no longer ships (gstack-ship/DRIVER.md, design-html/vendor, the DX hall of fame) and touches nothing a person put beside it;
+//   fails_when=a dead gstack link stays in a skill folder or a host runtime root, or a person's file, dead link or folder is removed;
+//   why_new=the other cases remove whole retired skills, not one file of a skill that stays; seam=none; no_claim=real copies on Windows
+describe.skipIf(process.platform === 'win32')('setup: links to files this release no longer has are removed', () => {
+  const gone = (p: string) => fs.lstatSync(p, { throwIfNoEntry: false }) === undefined;
+
+  test('in a skill folder: gstack-ship/DRIVER.md goes, a render section goes with its emptied folder, a person\'s own links stay', () => {
+    const t = mkTree();
+    try {
+      const src = path.join(t.payload, 'ship');
+      const dst = path.join(t.skills, 'gstack-ship');
+      const render = path.join(t.tmp, 'render', 'ship');
+      for (const d of [path.join(src, 'references'), path.join(dst, 'sections'), path.join(dst, 'mine'), render]) fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(src, 'SKILL.md'), GENERATED('gstack-ship'));
+      fs.writeFileSync(path.join(src, 'references', 'a.md'), 'a\n');
+      fs.symlinkSync(path.join(src, 'SKILL.md'), path.join(dst, 'SKILL.md'));
+      fs.symlinkSync(path.join(src, 'DRIVER.md'), path.join(dst, 'DRIVER.md'));
+      fs.symlinkSync(path.join(render, 'sections', 'old.md'), path.join(dst, 'sections', 'old.md'));
+      fs.symlinkSync(path.join(t.tmp, 'unmounted', 'notes.md'), path.join(dst, 'notes.md'));
+      fs.symlinkSync(path.join(src, 'DRIVER.md'), path.join(dst, 'mine', 'driver-link.md'));
+      const r = bash(['set -e', 'IS_WINDOWS=0', extractFn('_link_or_copy'), extractFn('_link_skill_runtime_assets'),
+        `_link_skill_runtime_assets "${src}" "${dst}" 1 "${render}"`], t.tmp);
+      expect(r.status, r.stderr).toBe(0);
+      expect(gone(path.join(dst, 'DRIVER.md'))).toBe(true);
+      expect(gone(path.join(dst, 'sections'))).toBe(true);
+      expect(gone(path.join(dst, 'notes.md'))).toBe(false);
+      expect(gone(path.join(dst, 'mine', 'driver-link.md'))).toBe(false);
+      expect(fs.readFileSync(path.join(dst, 'references', 'a.md'), 'utf8')).toBe('a\n');
+      expect(fs.existsSync(path.join(dst, 'SKILL.md'))).toBe(true);
+    } finally {
+      fs.rmSync(t.tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('in a host runtime root: design-html/vendor and the DX hall of fame go, a folder with a person\'s file stays', () => {
+    const t = mkTree();
+    try {
+      const root = path.join(t.tmp, 'host', 'gstack');
+      for (const d of ['design-html', 'plan-devex-review']) fs.mkdirSync(path.join(root, d), { recursive: true });
+      fs.writeFileSync(path.join(t.payload, 'VERSION'), '9.9.9.9\n');
+      fs.symlinkSync(path.join(t.payload, 'design-html', 'vendor'), path.join(root, 'design-html', 'vendor'));
+      fs.symlinkSync(path.join(t.payload, 'plan-devex-review', 'dx-hall-of-fame.md'), path.join(root, 'plan-devex-review', 'dx-hall-of-fame.md'));
+      fs.writeFileSync(path.join(root, 'plan-devex-review', 'notes.md'), 'mine\n');
+      fs.symlinkSync(path.join(t.tmp, 'unmounted'), path.join(root, 'elsewhere'));
+      const r = bash(['set -e', 'IS_WINDOWS=0', extractFn('_link_or_copy'), extractFn('_link_runtime_dists'),
+        `_link_runtime_dists "${t.payload}" "${root}"`], t.tmp);
+      expect(r.status, r.stderr).toBe(0);
+      expect(gone(path.join(root, 'design-html'))).toBe(true);
+      expect(fs.readdirSync(path.join(root, 'plan-devex-review'))).toEqual(['notes.md']);
+      expect(gone(path.join(root, 'elsewhere'))).toBe(false);
+      expect(fs.readFileSync(path.join(root, 'VERSION'), 'utf8')).toBe('9.9.9.9\n');
+    } finally {
+      fs.rmSync(t.tmp, { recursive: true, force: true });
+    }
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('setup --status: ignores non-gstack skills and placeholder tokens while failing closed on owned broken links (#5624)', () => {
   interface StatusFixture {
     tmp: string;

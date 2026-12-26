@@ -24,8 +24,8 @@ const BIN = '~/.claude/skills/gstack/bin/gstack-plan-reality';
 
 function phaseFor(ctx: TemplateContext, arg: string | undefined): string {
   if (arg && arg !== 'deep' && arg !== 'summary') return arg;
-  const m = /^plan-(ceo|eng|devex|design)-review$/.exec(ctx.skillName);
-  return m ? (m[1] === 'devex' ? 'dx' : m[1]) : 'eng';
+  const m = /^plan-(ceo|eng|design)-review$/.exec(ctx.skillName);
+  return m ? m[1]! : 'eng';
 }
 
 export function generatePlanRealityRows(ctx: TemplateContext, args?: string[]): string {

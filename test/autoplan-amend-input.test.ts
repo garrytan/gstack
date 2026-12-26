@@ -103,8 +103,8 @@ test('an explicit unchanged None record produces a current input without inventi
 test('all four phase handoffs preserve preceding requirements and use their own amendment checkpoint', () => {
   const f = fixture(), first = prepare(f);
   expect(first.status, first.stderr).toBe(0);
-  for (const phase of ['design', 'dx', 'eng']) {
-    const method = prepareMethodology(phase, join(ROOT, `plan-${phase === 'dx' ? 'devex' : phase}-review/SKILL.md`), f.restore);
+  for (const phase of ['design', 'eng']) {
+    const method = prepareMethodology(phase, join(ROOT, `plan-${phase}-review/SKILL.md`), f.restore);
     const checkpoint = createSnapshot(phase, f.active, f.restore, method.methodologyPath);
     const before = readFileSync(checkpoint.snapshotPath);
     const requirement = `- Synthetic ${phase} requirement: verify the existing dashboard contract before completing this phase.`;
@@ -128,8 +128,8 @@ test('a new CEO invocation archives applied edit history and retains all four ph
   const f = fixture();
   expect(prepare(f).status).toBe(0);
   const priorBlocks: string[] = [];
-  for (const phase of ['design', 'dx', 'eng']) {
-    const method = prepareMethodology(phase, join(ROOT, `plan-${phase === 'dx' ? 'devex' : phase}-review/SKILL.md`), f.restore);
+  for (const phase of ['design', 'eng']) {
+    const method = prepareMethodology(phase, join(ROOT, `plan-${phase}-review/SKILL.md`), f.restore);
     const checkpoint = createSnapshot(phase, f.active, f.restore, method.methodologyPath);
     const block = `<!-- autoplan-accepted:${phase} -->\n- Synthetic accepted ${phase} requirement: preserve this phase's existing result.\n<!-- /autoplan-accepted:${phase} -->`;
     priorBlocks.push(block);

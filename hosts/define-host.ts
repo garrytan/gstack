@@ -90,7 +90,6 @@ export function sharedRuntimeRoot(extraSymlinks: string[] = []): HostConfig['run
       'review': ['greptile-triage.md', 'TODOS-format.md', 'second-look.md'],
       'scripts': ['jargon-list.json', 'question-registry.ts'],
       'docs': ['askuserquestion-split.md', 'askuserquestion-cjk.md', 'test-value-bar.md'],
-      'plan-devex-review': ['dx-hall-of-fame.md'],
       'autoplan': ['DRIVER.md'],
       'office-hours': ['SKILL.md'],
       'plan-design-review': ['SKILL.md'],

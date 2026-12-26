@@ -350,7 +350,7 @@ describe('CEO finding fixture establishes scope before launch', () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
-  test.each(['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'] as const)('%s receives its own committed target and role-scoped routing', skill => {
+  test.each(['plan-ceo-review', 'plan-eng-review', 'plan-design-review'] as const)('%s receives its own committed target and role-scoped routing', skill => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'review-fixture-'));
     try {
       const plan = '# Review this specific plan\nKeep every finding.\n';
@@ -360,7 +360,7 @@ describe('CEO finding fixture establishes scope before launch', () => {
       // The Design outside critic inherited this file and recursively invoked
       // the interactive skill. Keep primary routing while preserving its own task.
       expect(guide).toContain(`For the primary review request, review the supplied plan with /${skill}.`);
-      expect(guide.match(/\/plan-(?:ceo|eng|design|devex)-review/g)).toEqual([`/${skill}`]);
+      expect(guide.match(/\/plan-(?:ceo|eng|design)-review/g)).toEqual([`/${skill}`]);
       expect(guide).toContain('Delegated independent critics follow their assigned read-only critique');
       expect(guide).toContain('return findings to the parent');
       expect(guide).toContain('Start an interactive skill only when the delegated task explicitly requests that workflow');

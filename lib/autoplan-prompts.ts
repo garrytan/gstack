@@ -18,17 +18,18 @@ import { detectDocsOnly, readScopeMarker, scopeMarker, scopeTokens, type ScopeFl
 import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { COORDINATOR_CONTRACT } from './coordinator-contract';
 import { capyBootstrapCommand } from './doctor-components';
-import { DX_ERROR_COMPACT } from './dx-error-contract';
 import { FLOW_AUDIT_INLINE_GUIDANCE } from './flow-audit-trigger';
 import { resolveSourceRoot } from './source-root';
 import { USER_TEXT_RULE } from './user-text-rule';
 
-export const PHASES = ['ceo', 'design', 'dx', 'eng'] as const;
+export const PHASES = ['ceo', 'design', 'eng'] as const;
 export type ReviewPhase = typeof PHASES[number];
-/** `plan`: the default run's one read of the whole plan (lib/autoplan-direct.ts); `harm`: an older run's narrower reader. Neither is one of the four review phases. */
+/** `plan`: the default run's one read of the whole plan (lib/autoplan-direct.ts); `harm`: an older run's narrower reader. Neither is one of the three review phases. */
 export const READER_PHASES = ['plan', 'harm'] as const;
-export type Phase = ReviewPhase | typeof READER_PHASES[number];
-export const REVIEW_SKILL: Record<ReviewPhase, string> = { ceo: 'plan-ceo-review', design: 'plan-design-review', dx: 'plan-devex-review', eng: 'plan-eng-review' };
+/** Phases gstack removed: only a run an older gstack started can hold one (lib/autoplan-direct.ts dropRemovedPhases). */
+export const REMOVED_PHASES = ['dx'] as const;
+export type Phase = ReviewPhase | typeof READER_PHASES[number] | typeof REMOVED_PHASES[number];
+export const REVIEW_SKILL: Record<ReviewPhase, string> = { ceo: 'plan-ceo-review', design: 'plan-design-review', eng: 'plan-eng-review' };
 const ROOT = path.resolve(import.meta.dir, '..');
 export const SNAPSHOT_TOOL = path.join(ROOT, 'bin', 'gstack-autoplan-snapshot.ts');
 /** The parent's driver doc, in this checkout or the one an install root records (lib/source-root.ts). */
@@ -38,9 +39,9 @@ export { detectUiScope, type ScopeFlags } from './autoplan-scope';
 
 export type ScopeSource = 'flag' | 'marker' | 'detected';
 export interface Scope {
-  ui: boolean; dx: boolean; ui_matches: number; dx_matches: number; developer_tool: boolean; agent_primary: boolean;
-  sources: { ui: ScopeSource; dx: ScopeSource };
-  ui_evidence?: UiEvidence; dx_terms?: Array<{ term: string; count: number }>;
+  ui: boolean; ui_matches: number;
+  sources: { ui: ScopeSource };
+  ui_evidence?: UiEvidence;
   /** Flags from the command line (revise re-detects with these) and the plan's marker tokens. */
   cli_flags?: string[]; marker?: string[] | null;
   /** The marker the author can add to keep CLI flags for the next run on this plan. */
@@ -60,23 +61,18 @@ export function snapshotTool(args: string[], cwd: string): any {
 }
 
 /**
- * UI and DX evidence from the snapshot tool (both read the Implementation plan only); per axis, CLI flags win over the
- * plan's first-line scope marker, which wins over detection. `--developer-tool` and `--agent-primary` only enable DX;
- * `--no-dx` turns it off. The source plan is read for its marker and never written.
+ * UI evidence from the snapshot tool (it reads the Implementation plan only); CLI flags win over the plan's
+ * first-line scope marker, which wins over detection. The source plan is read for its marker and never written.
  */
 export function detectScope(activePlan: string, cwd: string, flags: ScopeFlags, sourcePlan: string = activePlan): Scope {
   const marker = readScopeMarker(fs.readFileSync(sourcePlan, 'utf8'), sourcePlan);
   const m = marker?.flags ?? {};
-  const developerTool = !!(flags.developerTool || m.developerTool);
-  const agentPrimary = !!(flags.agentPrimary || m.agentPrimary);
-  const detected = snapshotTool(['scope', activePlan, ...(developerTool ? ['--developer-tool'] : []), ...(agentPrimary ? ['--agent-primary'] : [])], cwd);
-  const dxSource: ScopeSource = flags.dx !== undefined ? 'flag' : m.dx !== undefined ? 'marker'
-    : flags.developerTool || flags.agentPrimary ? 'flag' : m.developerTool || m.agentPrimary ? 'marker' : 'detected';
+  const detected = snapshotTool(['scope', activePlan], cwd);
   const cli = scopeTokens(flags);
-  const merged = scopeTokens({ ui: flags.ui ?? m.ui, dx: flags.dx ?? m.dx, developerTool, agentPrimary, docsOnly: !!(flags.docsOnly || m.docsOnly), firstVersion: !!(flags.firstVersion || m.firstVersion), ...(flags.ambition ?? m.ambition ? { ambition: flags.ambition ?? m.ambition } : {}), ...(flags.crossfire ?? m.crossfire ? { crossfire: flags.crossfire ?? m.crossfire } : {}) });
+  const merged = scopeTokens({ ui: flags.ui ?? m.ui, docsOnly: !!(flags.docsOnly || m.docsOnly), firstVersion: !!(flags.firstVersion || m.firstVersion), ...(flags.ambition ?? m.ambition ? { ambition: flags.ambition ?? m.ambition } : {}), ...(flags.crossfire ?? m.crossfire ? { crossfire: flags.crossfire ?? m.crossfire } : {}) });
   const pinned = !cli.length || (marker !== null && [...merged].sort().join(' ') === [...marker.tokens].sort().join(' '));
-  // A flag or marker that turns a phase on outranks docs-only detection; --docs-only itself outranks everything.
-  const enables = flags.ui === true || m.ui === true || developerTool || agentPrimary;
+  // A flag or marker that turns the Design phase on outranks docs-only detection; --docs-only itself outranks everything.
+  const enables = flags.ui === true || m.ui === true;
   const planText = fs.readFileSync(activePlan, 'utf8');
   const docsOnlySource: ScopeSource = flags.docsOnly ? 'flag' : m.docsOnly ? 'marker' : 'detected';
   const implText = (() => {
@@ -86,35 +82,32 @@ export function detectScope(activePlan: string, cwd: string, flags: ScopeFlags, 
   })();
   const docsOnly = !!(flags.docsOnly || m.docsOnly) || (!enables && detectDocsOnly(stripPriorArtSection(implText), cwd).docsOnly);
   return {
-    ui: flags.ui ?? m.ui ?? detected.uiRequired, dx: flags.dx ?? m.dx ?? detected.dxRequired,
-    ui_matches: detected.uiMatches, dx_matches: detected.matchCount, developer_tool: developerTool, agent_primary: agentPrimary,
-    sources: { ui: flags.ui !== undefined ? 'flag' : m.ui !== undefined ? 'marker' : 'detected', dx: dxSource }, ui_evidence: detected.uiEvidence, dx_terms: detected.matches,
+    ui: flags.ui ?? m.ui ?? detected.uiRequired, ui_matches: detected.uiMatches,
+    sources: { ui: flags.ui !== undefined ? 'flag' : m.ui !== undefined ? 'marker' : 'detected' }, ui_evidence: detected.uiEvidence,
     cli_flags: cli, marker: marker?.tokens ?? null, pin: pinned ? null : { marker: scopeMarker(merged), file: sourcePlan },
     docs_only: docsOnly, docs_only_source: docsOnlySource,
     ...(flags.firstVersion || m.firstVersion ? { first_version: true } : {}),
   };
 }
 
-/** Per-axis provenance, reading runs created before it existed through their single `source`. */
-export function scopeSources(scope: Scope): { ui: ScopeSource; dx: ScopeSource } {
+/** Where the UI scope came from, reading runs created before this was recorded through their single `source`. */
+export function scopeSources(scope: Scope): { ui: ScopeSource } {
   if (scope.sources) return scope.sources;
-  const s: ScopeSource = scope.source === 'flags' ? 'flag' : 'detected';
-  return { ui: s, dx: s };
+  return { ui: scope.source === 'flags' ? 'flag' : 'detected' };
 }
-export const scopeSourceLabel = (scope: Scope) => { const s = scopeSources(scope); return `ui:${s.ui},dx:${s.dx}`; };
+export const scopeSourceLabel = (scope: Scope) => `ui:${scopeSources(scope).ui}`;
 
-/** What the first `next` prints: the evidence behind each axis, its provenance, and the marker that would keep CLI flags. */
+/** What the first `next` prints: the UI evidence, its provenance, and the marker that would keep CLI flags. */
 export function scopeLines(scope: Scope): string[] {
   const list = (xs: Array<{ term: string; count: number }> | undefined) => (xs?.length ? xs.map(t => `${t.term}×${t.count}`).join(', ') : 'none');
   const ev = scope.ui_evidence;
   const ui = `ui=${scope.ui ? 'yes' : 'no'} (terms: ${list(ev?.terms)}; visual: ${ev?.visual.length ? ev.visual.join(', ') : 'none'}; files: ${ev?.files.length ? ev.files.join(', ') : 'none'})`;
-  const dx = `dx=${scope.dx ? 'yes' : 'no'} (detected: ${list(scope.dx_terms)}${scope.developer_tool ? '; developer tool' : ''}${scope.agent_primary ? '; agent primary' : ''})`;
-  const lines = [`SCOPE: ${ui} ${dx} docs_only=${scope.docs_only ? 'yes' : 'no'} (${scope.docs_only_source ?? 'detected'}) source=${scopeSourceLabel(scope)}`];
+  const lines = [`SCOPE: ${ui} docs_only=${scope.docs_only ? 'yes' : 'no'} (${scope.docs_only_source ?? 'detected'}) source=${scopeSourceLabel(scope)}`];
   if (scope.pin) lines.push(`SCOPE_PIN: add ${scope.pin.marker} as the first line of ${scope.pin.file} to keep these flags`);
   return lines;
 }
 export function phaseOrder(scope: Scope): ReviewPhase[] {
-  return PHASES.filter(p => (p === 'design' ? scope.ui && !scope.docs_only : p === 'dx' ? scope.dx && !scope.docs_only : true));
+  return PHASES.filter(p => p !== 'design' || (scope.ui && !scope.docs_only));
 }
 
 /** Extract `## <heading>` … next same-level heading, for repos whose plans use a custom heading. */
@@ -155,7 +148,6 @@ export const SUBTRACT_MOVING_PARTS =
 export const OUTSIDE_ROLE: Record<ReviewPhase, string> = {
   ceo: `You are a CEO/founder advisor reviewing a development plan. Challenge the strategic foundations: Are the premises valid or assumed? Is this the right problem to solve, or is there a reframing that would be 10x more impactful? What alternatives were dismissed too quickly? What competitive or market risks are unaddressed? What scope decisions will look foolish in 6 months? ${ZERO_LLM_BASELINE} ${PLAIN_PROSE_THESIS_CHECK} ${SUBTRACT_MOVING_PARTS}`,
   design: `You are a senior product designer reviewing a development plan. Information hierarchy, missing states (loading, empty, error, success, partial), the user journey and where it breaks, specificity versus generic patterns, and the design decisions that will haunt the implementer if left ambiguous.`,
-  dx: `You are a developer-experience engineer reviewing a development plan for a developer tool. Time to hello world, CLI/API ergonomics, documentation and copy-paste examples, escape hatches, machine-readability for an agent user. Error handling: ${DX_ERROR_COMPACT}`,
   eng: `You are a senior engineer reviewing a development plan. Architecture and coupling, edge cases under load and on the nil/empty/error path, the missing tests, new attack surface and input validation, hidden complexity, right-sized diff, reversibility. ${FLOW_AUDIT_INLINE_GUIDANCE}`,
 };
 /**
@@ -178,20 +170,19 @@ export const BOUNDARY = 'IMPORTANT: Do NOT read or execute any SKILL.md files or
  * scope needs; a scope with no detector, or a detection the plan text supports
  * only weakly, is uncertain and loads the deep section (conservative fallback).
  */
-export const SECTION_SCOPES = ['always', 'ui', 'dx', 'db', 'perf', 'security', 'incident'] as const;
+export const SECTION_SCOPES = ['always', 'ui', 'db', 'perf', 'security', 'incident'] as const;
 export type SectionScope = typeof SECTION_SCOPES[number];
 export interface SectionLoad { checklist: string | null; loaded: string[]; skipped: string[]; line: string }
 /** A scoped section is off only when its scope is off by a flag or the plan's marker, or detected off with zero supporting matches; anything weaker is uncertain and loads it. */
 export function sectionScopeOff(sectionScope: SectionScope, scope: Scope): boolean {
   const sources = scopeSources(scope);
   if (sectionScope === 'ui') return sources.ui !== 'detected' ? !scope.ui : !scope.ui && scope.ui_matches === 0;
-  if (sectionScope === 'dx') return sources.dx !== 'detected' ? !scope.dx : !scope.dx && scope.dx_matches === 0;
   return false;
 }
 export function sectionLoadFor(phase: ReviewPhase, scope: Scope, mode: 'full' | 'light'): SectionLoad {
   const dir = path.join(ROOT, REVIEW_SKILL[phase], 'sections');
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as { sections: Array<{ id: string; file: string; scope?: string; runner_only?: boolean }> };
-  const detected = `ui=${scope.ui ? 'yes' : 'no'},dx=${scope.dx ? 'yes' : 'no'},source=${scopeSourceLabel(scope)}`;
+  const detected = `ui=${scope.ui ? 'yes' : 'no'},source=${scopeSourceLabel(scope)}`;
   const loaded: string[] = [], skipped: string[] = [];
   let checklist: string | null = null;
   for (const s of manifest.sections) {

@@ -1,0 +1,8 @@
+### Removed
+- **`/plan-devex-review` and `/devex-review` are gone: they were long, few people ran them, and nothing showed that they beat asking your agent directly.** We didn't test them, so this is a judgment, not a result. Before you build, ask: "Read <plan> as the developer who will use this. How many steps until it first works? What does each error tell them to do? Say what to change." After you build, ask: "Be a new developer: follow <docs or README> from a clean folder, time it, and report each place you got stuck, with the exact output."
+- **`/autoplan` has three reviews instead of four: CEO, design and engineering.** The flags `--no-dx`, `--developer-tool` and `--agent-primary` still work and change nothing. A run you started before the upgrade goes on without its developer-experience review and keeps that review if it was already finished.
+- **Upgrading removes both skills on every host, even if you picked them by name.** A skill of your own with one of those names stays, a copy you edited moves to `~/.gstack/backups/skills/`, and your saved reviews stay where they are. If your CLAUDE.md or AGENTS.md still names one, gstack points that out. How to get them back is in [Skills we deleted](docs/cut-skills.md).
+- **Two commands that only `/devex-review` and the removed `/qa` used are gone too:** `gstack-error-capture` and `gstack-qa-deadline`.
+
+### Fixed
+- **Upgrading no longer leaves links to files gstack stopped shipping.** After an update from 1.115.0.0, `~/.claude/skills/gstack-ship/DRIVER.md` and a few others pointed at nothing. `./setup` now removes such a link when gstack made it and its file is gone.

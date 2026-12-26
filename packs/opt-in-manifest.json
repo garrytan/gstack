@@ -85,19 +85,17 @@
       ]
     },
     "dev-tools": {
-      "description": "Second-opinion models, devex/spec reviews, diagrams, PDFs, skill authoring, and test audits.",
-      "count": 15,
+      "description": "Second-opinion models, spec reviews, diagrams, PDFs, skill authoring, and test audits.",
+      "count": 13,
       "skills": [
         "claude-code",
         "codex",
         "deslop-shared-libs",
-        "devex-review",
         "diagram",
         "digital-twin",
         "document-generate",
         "guard",
         "make-pdf",
-        "plan-devex-review",
         "plan-tune",
         "port",
         "spec",
@@ -258,14 +256,6 @@
       "description": "Find duplicated utilities and deduplicate shared code in recent work (report-only). Use for: find code worth sharing. (gstack)",
       "path": "deslop-shared-libs/SKILL.md",
       "template_path": "deslop-shared-libs/SKILL.md.tmpl"
-    },
-    {
-      "name": "devex-review",
-      "dir": "devex-review",
-      "pack": "dev-tools",
-      "description": "Live developer experience audit. Use for: live dx audit, test developer experience. (gstack)",
-      "path": "devex-review/SKILL.md",
-      "template_path": "devex-review/SKILL.md.tmpl"
     },
     {
       "name": "diagram",
@@ -442,14 +432,6 @@
       "description": "Designer's eye plan review (interactive). Use for: design plan review, review ux plan. (gstack)",
       "path": "plan-design-review/SKILL.md",
       "template_path": "plan-design-review/SKILL.md.tmpl"
-    },
-    {
-      "name": "plan-devex-review",
-      "dir": "plan-devex-review",
-      "pack": "dev-tools",
-      "description": "Interactive developer experience plan review. Use for: developer experience review, dx plan review. (gstack)",
-      "path": "plan-devex-review/SKILL.md",
-      "template_path": "plan-devex-review/SKILL.md.tmpl"
     },
     {
       "name": "plan-tune",

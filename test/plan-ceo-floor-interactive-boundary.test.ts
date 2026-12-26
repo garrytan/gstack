@@ -7,7 +7,7 @@ import { createFakePtyDriver, type FakeFrame, type FakeSessionContext } from './
 import { readPlanCountTranscript, type NativePublicToolEvent } from './helpers/plan-count-transcript';
 import type { PlanFloorReview, PlanFloorAssessment } from './helpers/plan-floor-review';
 import { CAPTURE_LONG_MS } from './helpers/eval-budgets';
-import { FORCING_FLOOR_CEO, FORCING_FLOOR_ENG, FORCING_FLOOR_DESIGN, FORCING_FLOOR_DEVEX } from './fixtures/forcing-finding-seeds';
+import { FORCING_FLOOR_CEO, FORCING_FLOOR_ENG, FORCING_FLOOR_DESIGN } from './fixtures/forcing-finding-seeds';
 import captured from './fixtures/plan-ceo-floor-unasked-decisions-872e154.json';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -19,14 +19,7 @@ const SHARED = [
   'This actor has already declined routing setup, cross-project recall and outside reviewers.',
   'Preserve the supplied product scope. For review-mode questions choose HOLD SCOPE (CEO), DX POLISH (DX), or the full BIG CHANGE review (Eng). Design: review all seven dimensions.',
 ].join('\n\n');
-const SEEDS = { ceo: FORCING_FLOOR_CEO, eng: FORCING_FLOOR_ENG, design: FORCING_FLOOR_DESIGN, devex: FORCING_FLOOR_DEVEX };
-const DX_CONTEXT = [
-  'Confirmed persona: a hands-on developer making a first SDK call.',
-  'The declared onboarding facts are:',
-  FORCING_FLOOR_DEVEX.split('## Onboarding flow\n')[1]!,
-  'No measured turnaround, outputs, or runtime behavior were supplied. Keep predictions and unknowns labeled.',
-  'This supplies persona and empathy context only; proposed fixes and scope changes remain undecided.',
-].join(' ').replace(/\s+/g, ' ');
+const SEEDS = { ceo: FORCING_FLOOR_CEO, eng: FORCING_FLOOR_ENG, design: FORCING_FLOOR_DESIGN };
 const QUESTION = {
   header: 'Premise', question: 'Pricing is assumed to block adoption without developer interviews. Should we test that premise before launch?',
   multiSelect: false, options: [
@@ -40,7 +33,7 @@ const render = (question: typeof QUESTION) => ['☐ ' + question.header, questio
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const cases = [
   'CEO request declares pre-answered setup and interactive decisions before launch, with unchanged seed',
-  'non-CEO requests remain byte-identical, including the declared DX setup correction',
+  'non-CEO requests remain byte-identical',
   'literal public projection and final viewport preserve the original plan_ready failure',
   'every captured narration made fully visible still earns no finding credit',
   'saved-brief narration without ExitPlanMode or its menu remains a failure',
@@ -110,7 +103,7 @@ if (!workerCase) {
 
   async function exercise(options: {
     kind?: keyof typeof SEEDS; inputOnly?: boolean; messagesVisible?: boolean; exit?: boolean;
-    question?: 'owned' | 'foreign' | 'quoted' | 'mode'; delivery?: boolean; dxSetup?: boolean;
+    question?: 'owned' | 'foreign' | 'quoted' | 'mode'; delivery?: boolean;
   } = {}) {
     assessmentCalls = 0; invocationCalls = 0;
     const kind = options.kind ?? 'ceo', skill = `plan-${kind}-review`;
@@ -160,7 +153,6 @@ if (!workerCase) {
     try {
       const observation = await runPlanSkillFloorCheck({ skillName: skill, slashCommand: '/' + skill,
         followUpPrompt: SEEDS[kind], requestedPlanPath: `/tmp/gstack-test-plan-${kind}-floor.md`,
-        ...(options.dxSetup ? { productType: 'sdk-documentation' as const, devexSetupContext: DX_CONTEXT } : {}),
         timeoutMs: CAPTURE_LONG_MS, model: 'offline-fake', driver: fake.driver,
         env: { QUESTION_TUNING: 'false', EXPLAIN_LEVEL: 'default' } });
       const tools: NativePublicToolEvent[] = [];
@@ -195,13 +187,9 @@ if (!workerCase) {
       return;
     }
     if (workerCase === cases[1]) {
-      for (const kind of ['eng', 'design', 'devex'] as const) for (const dxSetup of kind === 'devex' ? [false, true] : [false]) {
-        const result = await exercise({ kind, dxSetup, inputOnly: true });
-        const expected = [SHARED, ...(dxSetup ? [
-          'Product type is confirmed: SDK quickstart documentation, with the complete journey to the first SDK call as context. If asked to classify, choose SDK + Docs when offered, otherwise Documentation. This confirms the review lens; it does not expand the plan.',
-          'Target persona is confirmed: a hands-on developer integrating this SDK for the first time, trying to make one successful call. Product type and persona setup are already answered; proceed to reviewing the supplied plan.',
-          'For setup confirmations, this actor can supply only the following persona/journey correction through the native custom answer. It does not approve a proposed narrative, remedy, or scope change: ' + DX_CONTEXT,
-        ] : []), SEEDS[kind]].join('\n\n');
+      for (const kind of ['eng', 'design'] as const) {
+        const result = await exercise({ kind, inputOnly: true });
+        const expected = [SHARED, SEEDS[kind]].join('\n\n');
         expect(result.request.replace(path.join(result.cwd, `gstack-test-plan-${kind}-floor.md`), `/tmp/gstack-test-plan-${kind}-floor.md`)).toBe(expected);
         expect(result.fake.sent).toEqual([`/plan-${kind}-review PLAN.md\r`]);
         expect(assessmentCalls).toBe(0);

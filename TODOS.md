@@ -59,7 +59,7 @@ The 158 older open issues were re-checked against main 5cb5e1c (v1.91.83.0). Of 
   - #542: an office-hours design doc written in host plan mode lands in `~/.claude/plans/`, which `bin/gstack-design-doc-find` never reads, so the two copies drift. Pick one authority and warn on a stale copy. **Effort:** M. **Priority:** P2.
   - #1048: "smallest clear diff" in `plan-eng-review/SKILL.md.tmpl` and `plan-ceo-review/SKILL.md.tmpl` has no schema-design carve-out, so it biases reviews toward JSON blobs. Add one tradeoff bullet, with a paid before/after case. **Effort:** S. **Priority:** P3.
   - #1791: every plan-eng-review run writes a fresh `tasks-eng-review-<ts>.jsonl` with no branch in the name and no reconciliation (`scripts/resolvers/tasks-section.ts`). Put the branch in the name and supersede earlier sets. **Effort:** M. **Priority:** P3.
-  - #1957: /autoplan Phase 0 prints no matched-terms line for UI scope and keeps UI and DX terms in two places (`bin/gstack-autoplan-snapshot.ts`, `lib/autoplan-prompts.ts`). One shared terms module, and a `borderline` flag in the printed line. **Effort:** M. **Priority:** P3.
+  - #1957: /autoplan Phase 0 says nothing when a UI scope match is close. A `borderline` flag in the printed line. **Effort:** M. **Priority:** P3.
 - **Office hours and design**
   - #340: the approved sketch stays in a purgeable `mktemp` dir and no downstream design skill reads it (`scripts/resolvers/design.ts`). Copy it next to the design doc and have plan-design-review and design-review read it. **Effort:** S. **Priority:** P3.
 - **Questions**
@@ -1574,8 +1574,7 @@ to `PERIODIC_CI_EXCLUDE` with its failing run links, a tracking entry and a re-e
 ### P3: Collapse the native-completion negative table
 
 **What:** After the 2026-09 audit the 14-mutation "native completion and menu ownership" table survives
-only in `test/eng-first-review.test.ts` (14 per-incident copies), `test/plan-count-completion.test.ts`
-and `test/dx-selected-navigation-ap.test.ts`. One shared table run once against a canonical call is sound
+only in `test/eng-first-review.test.ts` (14 per-incident copies) and `test/plan-count-completion.test.ts`. One shared table run once against a canonical call is sound
 only after `engFirstReviewAUQ` checks native completion once at entry; today each branch gates it
 separately, so the change alters a paid verdict and needs its own paid run.
 
@@ -2597,24 +2596,6 @@ made opt-in. Lower priority than the gbrain-side perf issue above.
 **Effort:** M (human: ~1 week / CC: ~1 day)
 **Priority:** P2
 **Depends on:** v1.8.0.0 in production for ~1 month to measure JSONL pain (compactor frequency, partial-line drops, write contention).
-
----
-
-### P2: Remove plan-mode handshake from `/plan-devex-review` SKILL.md.tmpl
-
-**What:** `/plan-devex-review` has a "Plan Mode Handshake" section at the top that contradicts the preamble's "Skill Invocation During Plan Mode" contract (which says AskUserQuestion satisfies plan mode's end-of-turn requirement). The handshake forces an extra exit-plan-mode step that no other interactive review skill needs. `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review` all run fine in plan mode without it.
-
-**Why:** Found during the v1.8.0.0 DevEx review. The inconsistency cost a turn and confused the flow. Either remove the handshake from `plan-devex-review` (clean fix, recommended) OR add it to every interactive skill for consistency.
-
-**Pros:** Fixes a real DX bug for anyone running `/plan-devex-review` in plan mode. Five-minute change.
-
-**Cons:** Need to think about WHY it was added in the first place — there may be context this TODO is missing.
-
-**Context:** The handshake section in `plan-devex-review/SKILL.md.tmpl` says it's needed because plan mode's "this supersedes any other instructions" warning could otherwise bypass the skill's per-finding STOP gates. But the same warning exists for the other review skills, and they all work fine because AskUserQuestion satisfies the end-of-turn contract.
-
-**Effort:** S (human: ~15 min / CC: ~5 min)
-**Priority:** P2
-**Depends on:** Nothing.
 
 ---
 
@@ -4506,15 +4487,15 @@ failed.
 
 **Effort:** S (human ~2h, CC ~20min)
 
-### P2: Extend brain-writeback E2E to the other 4 planning skills
+### P2: Extend brain-writeback E2E to the other 3 planning skills
 
 **What:** `test/skill-e2e-office-hours-brain-writeback.test.ts` covers
 the brain-writeback path for `/office-hours` only. Adding parallel
-tests for `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review`,
-and `/plan-devex-review` would bring per-skill agent-obedience coverage
+tests for `/plan-ceo-review`, `/plan-eng-review` and `/plan-design-review`
+would bring per-skill agent-obedience coverage
 to parity with the resolver unit test
 (`test/resolvers-gbrain-save-results.test.ts`, which covers wiring for
-all 5).
+all 4).
 
 **Why:** The resolver test proves the right instructions get emitted;
 the E2E proves the agent actually obeys. Today we only have that

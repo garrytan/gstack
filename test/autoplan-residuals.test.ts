@@ -4,7 +4,7 @@
  *     silent alias `all` take every recommendation, plan changes included;
  *     `as-is` keeps every direction; the render prints the `rec` resolution
  *     from the parser that applies it.
- *  R2 every later phase sees its predecessors' consensus: the DX prompt
+ *  R2 every later phase sees its predecessors' consensus: the Eng prompt
  *     carries the CEO consensus, not only the Eng prompt.
  *  R3 lib code spawns the Bun that runs it (`process.execPath`), never `bun`
  *     by PATH name, so the snapshot tool and restamp cannot silently run the
@@ -212,15 +212,15 @@ describe('GST-1819: rec_hash binds to its run; a gate rendered before that keeps
 });
 
 describe('R2: later phases see their predecessors\' consensus', () => {
-  test('the DX prompt carries the CEO consensus block', () => {
-    const out = startSmallRun(path.join(TMP, 'dx-consensus'), ['--developer-tool']);
-    expect(readRun(out).phase_order).toEqual(['ceo', 'dx', 'eng']);
+  test('the Eng prompt carries the CEO consensus block', () => {
+    const out = startSmallRun(path.join(TMP, 'eng-consensus'));
+    expect(readRun(out).phase_order).toEqual(['ceo', 'eng']);
     runPhase(out, 'ceo');
     expect(autoplan(['next', '--out', out]).status).toBe(0);
-    const dx = fs.readFileSync(path.join(out, 'dx-native-prompt.md'), 'utf8');
-    expect(dx).toContain('PRIOR-PHASE CONSENSUS');
-    expect(dx).toContain('### CEO');
-    expect(fs.readFileSync(path.join(out, 'dx-outside-prompt.md'), 'utf8')).toContain('### CEO');
+    const eng = fs.readFileSync(path.join(out, 'eng-native-prompt.md'), 'utf8');
+    expect(eng).toContain('PRIOR-PHASE CONSENSUS');
+    expect(eng).toContain('### CEO');
+    expect(fs.readFileSync(path.join(out, 'eng-outside-prompt.md'), 'utf8')).toContain('### CEO');
   });
 });
 

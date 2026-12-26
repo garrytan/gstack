@@ -848,10 +848,9 @@ the last `next` printed (`ATTEMPT: ... phase=<p> voice=<v>`).
 <a id="ceo-only-conflict"></a>
 ### `CEO_ONLY_CONFLICT`
 
-**Meaning.** `gstack-autoplan next --ceo-only` was combined with `--ui`,
-`--developer-tool` or `--agent-primary` (on the command line or in the plan's
-`gstack-autoplan-scope` marker), each of which adds a phase a CEO-only run
-never opens; or the marker names `--ceo-only` (the mode is a command-line
+**Meaning.** `gstack-autoplan next --ceo-only` was combined with `--ui`
+(on the command line or in the plan's `gstack-autoplan-scope` marker), which
+adds a phase a CEO-only run never opens; or the marker names `--ceo-only` (the mode is a command-line
 choice for one run, so a plan can't pin it); or the plan is `<out>/ceo-review.md`
 (directly, through a symlink or a hard link), the report the run would write
 over it. The finish checks that last case again before it writes the report.

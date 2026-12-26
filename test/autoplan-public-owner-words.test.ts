@@ -66,7 +66,7 @@ interface Bundle { v2?: string; wa?: string; wb?: string; ceo?: { native?: strin
 function ownerBundle({ v2 = V2, wa = WA, wb = WB, ceo = { native: QUOTE_A, outside: REFLOW_B }, eng = { native: CONTROL } }: Bundle = {}): { out: string; dir: string } {
   const dir = path.join(r.host.base, `owner${++n}`);
   const out = path.join(dir, 'run');
-  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir), '--no-ui', '--no-dx']).status).toBe(0);
+  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir), '--no-ui']).status).toBe(0);
   phaseVia(r, out, 'ceo', AGREE);
   expect(phaseVia(r, out, 'eng', { native: [], outside: [] }).outside.stdout).toContain('status=gate_pending');
   const first = r.ap(['answer', '--out', out, '--gate-rev', '1', '--reply', 'uc1b', '--by', 'agent:gstack-minder', '--owner-reply', wa]);
@@ -88,7 +88,7 @@ function ownerBundle({ v2 = V2, wa = WA, wb = WB, ceo = { native: QUOTE_A, outsi
 function deferredRun(reason: string, plan = SMALL_PLAN): { out: string; dir: string } {
   const dir = path.join(r.host.base, `owner${++n}`);
   const out = path.join(dir, 'run');
-  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan), '--no-ui', '--no-dx']).status).toBe(0);
+  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan), '--no-ui']).status).toBe(0);
   expect(r.review(path.join(out, 'ceo-native-prompt.md'), { FIXTURE_FINDINGS: JSON.stringify([{ id: 'F1', severity: 'Critical', title: 'Retries can storm the webhook target' }]) }).status).toBe(0);
   const bind = r.ap(['submit', '--out', out, '--phase', 'ceo', '--voice', 'native', '--result', resultOf(out, 'ceo', 'native'), '--model', 'anthropic/claude-opus-5-5', '--attempt', readRunJson(out).phases.ceo.native.attempt, '--runner', 'host-subagent']);
   expect(bind.status, bind.stderr).toBe(0);
@@ -238,7 +238,7 @@ describe("export --public drops the owner's own words (GST-1243)", () => {
     const early = 'Hold off on jitter until we know how the single proxy host behaves under a storm of retries.';
     const dir = path.join(r.host.base, `owner${++n}`);
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir), '--no-ui', '--no-dx']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir), '--no-ui']).status).toBe(0);
     phaseVia(r, out, 'ceo', AGREE);
     expect(phaseVia(r, out, 'eng', { native: [], outside: [] }).outside.stdout).toContain('status=gate_pending');
     expect(r.ap(['answer', '--out', out, '--gate-rev', '1', '--reply', 'uc1b p1c', '--by', 'agent:gstack-minder', '--owner-reply', early]).stdout).toContain('interrogate recorded');
@@ -277,7 +277,7 @@ describe("export --public drops the owner's own words (GST-1243)", () => {
   test("a human's one-word deferral reason never rewrites an agent's longer reason that starts with it", () => {
     const dir = path.join(r.host.base, `owner${++n}`);
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir), '--no-ui', '--no-dx']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir), '--no-ui']).status).toBe(0);
     expect(r.ap(['close', '--out', out, '--phase', 'ceo', '--deferred', 'budget', '--by', 'human']).status).toBe(0);
     expect(r.ap(['next', '--out', out]).status).toBe(0);
     expect(r.ap(['close', '--out', out, '--phase', 'eng', '--deferred', 'budget went to the CEO phase', '--by', 'agent:gstack-minder']).status).toBe(0);
@@ -357,7 +357,7 @@ describe('a first-version export keeps no fragment of any owner quote (GST-3608)
   test('accented, CJK and emoji quotes leave no 3+ character fragment, raw or normalized, anywhere in the public bytes', () => {
     const dir = path.join(r.host.base, `owner${++n}`);
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan), '--no-ui', '--no-dx', '--first-version']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan), '--no-ui', '--first-version']).status).toBe(0);
     const narrowing = [{ id: 'F1', severity: 'Medium', title: 'The summary does less than the owner asked', changes: 'scope', narrows_quote: 2 }];
     phaseVia(r, out, 'ceo', { native: narrowing, outside: [] });
     expect(phaseVia(r, out, 'eng', { native: [], outside: [] }).outside.stdout).toContain('status=gate_pending');
@@ -445,7 +445,7 @@ describe('every attribution, line and quote shape reads as the merge base read i
     expect(parseOwnerWords(plan).quotes).toHaveLength(ROWS.length);
     const dir = path.join(r.host.base, `owner${++n}`);
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan), '--no-ui', '--no-dx', '--first-version']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan), '--no-ui', '--first-version']).status).toBe(0);
     phaseVia(r, out, 'ceo', { native: [{ id: 'F1', severity: 'Medium', title: 'The summary does less than the owner asked', changes: 'scope', narrows_quote: 2 }], outside: [] });
     expect(phaseVia(r, out, 'eng', { native: [], outside: [] }).outside.stdout).toContain('status=gate_pending');
     const pub = path.join(dir, 'public');
@@ -497,7 +497,7 @@ describe("short owner quotes and leave-out reasons stay out of a first-version e
   const exported = () => {
     const dir = path.join(r.host.base, `owner${++n}`);
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan), '--no-ui', '--no-dx', '--first-version']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan), '--no-ui', '--first-version']).status).toBe(0);
     phaseVia(r, out, 'ceo', { native: [{ id: 'F1', severity: 'Medium', title: 'The summary does less than the owner asked', changes: 'scope', narrows_quote: 1 }], outside: [] });
     expect(phaseVia(r, out, 'eng', { native: [], outside: [] }).outside.stdout).toContain('status=gate_pending');
     const pub = path.join(dir, 'public');

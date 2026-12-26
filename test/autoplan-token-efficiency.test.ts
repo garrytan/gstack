@@ -20,15 +20,15 @@ afterAll(() => r.cleanup());
 let n = 0;
 const NONE = { native: [], outside: [] };
 const V2 = SMALL_PLAN.replace('cap 30 s', 'cap 30 s, jitter drawn from a seeded source');
-const DX_V2 = SMALL_PLAN.replace('Tests cover', 'Add a CLI flag --max-retries and an error message for a bad value. Tests cover');
+const UI_V2 = SMALL_PLAN.replace('Tests cover', 'Add a retry button to the settings page. Tests cover');
 const DOCS_PLAN = '# Retry docs\n\n## Implementation plan\n\nRewrite README.md and docs/howto-retry.md so they explain the retry backoff, and add a CHANGELOG.md entry.\n\n## Review record\n';
 const journal = (out: string) => readJsonl(path.join(out, 'attempts.jsonl'));
 const voices = (stdout: string) => stdout.split('\n').filter(l => l.startsWith('ATTEMPT: ')).map(l => /voice=(\w+)/.exec(l)![1]);
-function start(args: string[] = [], text = SMALL_PLAN) {
+function start(args: string[] = [], text = SMALL_PLAN, ui: string[] = ['--no-ui']) {
   const dir = path.join(r.host.base, `tok${++n}`);
   const plan = writePlan(dir, text);
   const out = path.join(dir, 'run');
-  const first = r.ap(['next', '--out', out, '--plan', plan, '--no-ui', ...args]);
+  const first = r.ap(['next', '--out', out, '--plan', plan, ...ui, ...args]);
   if (first.status !== 0) throw new Error(`first next failed: ${first.stderr}\n${first.stdout}`);
   return { out, dir, plan, first };
 }
@@ -38,8 +38,8 @@ const disagreement = (native: string, outside: string) => ({
   outside: [{ id: 'O1', severity: outside, title: 'Jitter source is unstated', file: 'lib/worker.ts', line: 19, fix: 'name the source' }],
 });
 /** A run gated on one ceo disagreement d1, answered with its plan-changing option: amend_pending on d1. */
-function amended(native: string, outside: string, args: string[] = []) {
-  const s = start(args);
+function amended(native: string, outside: string, args: string[] = [], ui?: string[]) {
+  const s = start(args, SMALL_PLAN, ui);
   phaseVia(r, s.out, 'ceo', disagreement(native, outside));
   expect(phaseVia(r, s.out, 'eng', NONE).outside.stdout).toContain('status=gate_pending');
   const res = r.ap(['answer', '--by', 'human', '--out', s.out, '--gate-rev', '1', '--reply', 'all except d1b']);
@@ -138,10 +138,10 @@ describe('revise by severity', () => {
   }, 30_000);
 
   test('a below-High edit that brings a phase into scope reopens and adds it', () => {
-    const g = amended('Medium', 'Informational');
-    const rev = r.ap(['revise', '--out', g.out, '--plan', v2File(g.dir, DX_V2), '--incorporates', 'd1']);
+    const g = amended('Medium', 'Informational', [], []);
+    const rev = r.ap(['revise', '--out', g.out, '--plan', v2File(g.dir, UI_V2), '--incorporates', 'd1']);
     expect(rev.status, rev.stderr).toBe(0);
-    expect(rev.stdout).toMatch(/^REVISED: plan=\S+ reopened=ceo,eng added=dx$/m);
+    expect(rev.stdout).toMatch(/^REVISED: plan=\S+ reopened=ceo,eng added=design$/m);
     expect(rev.stdout).not.toContain('APPLIED:');
   }, 30_000);
 
@@ -191,7 +191,7 @@ describe('docs-only', () => {
 
   test('detected: CEO dispatches the native voice only, Eng both; SCOPE reports it; DISPATCHES counts what ran', () => {
     const s = start([], DOCS_PLAN);
-    expect(s.first.stdout).toMatch(/^SCOPE: ui=no .* docs_only=yes \(detected\) source=ui:flag,dx:detected$/m);
+    expect(s.first.stdout).toMatch(/^SCOPE: ui=no .* docs_only=yes \(detected\) source=ui:flag$/m);
     expect(s.first.stdout).toMatch(/^PHASE: ceo snapshot=[0-9a-f]{64} order=ceo,eng$/m);
     expect(s.first.stdout).toContain('OUTSIDE: ceo not_run reason=docs_only (native voice only)');
     expect(voices(s.first.stdout)).toEqual(['native']);
@@ -212,15 +212,15 @@ describe('docs-only', () => {
   }, 30_000);
 
   test('--docs-only on the first next forces CEO + Eng on a code plan; a phase-enabling flag outranks detection', () => {
-    const flagged = start(['--docs-only', '--developer-tool']);
+    const flagged = start(['--docs-only'], SMALL_PLAN, ['--ui']);
     expect(flagged.first.stdout).toMatch(/ docs_only=yes \(flag\) source=/m);
     expect(readRunJson(flagged.out).phase_order).toEqual(['ceo', 'eng']);
     const code = start();
     expect(code.first.stdout).toMatch(/ docs_only=no \(detected\) source=/m);
     expect(voices(code.first.stdout)).toEqual(['native', 'outside']);
-    const dx = start(['--developer-tool'], DOCS_PLAN);
-    expect(dx.first.stdout).toMatch(/ docs_only=no \(detected\) source=/m);
-    expect(readRunJson(dx.out).phase_order).toEqual(['ceo', 'dx', 'eng']);
+    const ui = start([], DOCS_PLAN, ['--ui']);
+    expect(ui.first.stdout).toMatch(/ docs_only=no \(detected\) source=/m);
+    expect(readRunJson(ui.out).phase_order).toEqual(['ceo', 'design', 'eng']);
   });
 });
 

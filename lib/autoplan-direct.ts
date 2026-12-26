@@ -18,7 +18,7 @@ import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { captureDraft, draftBlock } from './autoplan-draft';
 import { isOffline } from './autoplan-crossfire';
 import { reopenPhases } from './autoplan-gate';
-import { BOUNDARY } from './autoplan-prompts';
+import { BOUNDARY, REMOVED_PHASES, type Phase } from './autoplan-prompts';
 import { researchGaps } from './autoplan-prior-art';
 import { inspectPlanPriorArt } from './autoplan-prior-art-cli';
 import { reviewHash, wrapBare } from './autoplan-plan-text';
@@ -168,6 +168,22 @@ export function adoptOlderReader(state: RunState): void {
   state.phase_order = none ? [] : ['plan'];
   state.required_phases = state.phase_order;
   if (none) state.direct.no_reader = none;
+}
+
+/** A run an older gstack left with its DX review unfinished goes on without it: gstack no longer has one. A finished one stays in the run. */
+export function dropRemovedPhases(state: RunState): string[] {
+  const open = state.phase_order.filter(p => (REMOVED_PHASES as readonly Phase[]).includes(p) && !state.phases[p]?.closed_at);
+  if (!open.length) return [];
+  const reason = 'this gstack no longer has this review';
+  const started = open.filter(p => state.phases[p]?.snapshot);
+  if (started.length) reopenPhases(state, started, state.gate_rev ?? 0, reason);
+  removePhases(state, open, reason);
+  return open.map(p => `SKIPPED: ${p} (${reason})`);
+}
+export function removePhases(state: RunState, phases: Phase[], reason: string): void {
+  for (const p of phases) state.phases[p] = { skipped: reason, native: { status: 'skipped' }, outside: { status: 'skipped' } };
+  state.phase_order = state.phase_order.filter(p => !phases.includes(p));
+  state.required_phases = state.phase_order;
 }
 
 /** The reader's prompt, the draft code beside it, and the hash its INPUT line must name. */

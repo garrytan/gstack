@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 
-const PHASES = ['ceo', 'design', 'dx', 'eng'];
+const PHASES = ['ceo', 'design', 'eng'];
 const sha256 = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 
 /** True for a POSIX read-only data file mode: owner-readable with no write, execute, or special bits (0400/0440/0404/0444). */
@@ -13,20 +13,7 @@ export function isImmutableReadOnlyMode(mode: number): boolean {
   return (perms & 0o400) !== 0 && (perms & ~0o444) === 0;
 }
 
-// Exact terms from Autoplan's existing Phase 0 DX trigger. Count occurrences,
-// not a subjective reinterpretation of whether an API is internal or external.
-const DX_TERMS = ["API", "endpoint", "REST", "GraphQL", "gRPC", "webhook", "CLI", "command", "flag", "argument", "terminal", "shell", "SDK", "library", "package", "npm", "pip", "import", "require", "SKILL.md", "skill template", "Claude Code", "MCP", "agent", "OpenClaw", "action", "developer docs", "getting started", "onboarding", "integration", "debug", "implement", "error message"];
-
-function dxTermsFor(content: string) {
-  const matches = DX_TERMS.map(term => {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return { term, count: [...content.matchAll(new RegExp(`\\b${escaped}\\b`, 'gi'))].length };
-  }).filter(match => match.count > 0);
-  const matchCount = matches.reduce((sum, match) => sum + match.count, 0);
-  return { threshold: 2, matches, matchCount, dxRequiredByTerms: matchCount >= 2 };
-}
-
-/** Byte-bound scope evidence; semantic product/user triggers can only enable DX. UI evidence (lib/autoplan-scope.ts) loads only here, so every other command still runs from a lone copy of this file. */
+/** Byte-bound scope evidence. UI evidence (lib/autoplan-scope.ts) loads only here, so every other command still runs from a lone copy of this file. */
 const SNAP_PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|live[\s-]+verification\b|live[\s-]+status\b|contrary[\s-]+evidence\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|prior[\s-]+art[\s-]+(?:budget|sources?|candidates?|licen[cs]es?|reuse)\b|local[\s-]+reuse\b)/i;
 const normSnapHeading = (t: string) => t.replace(/[ \t]+#+[ \t]*$/, '').trim().replace(/^[`*_~]+|[`*_~]+$/g, '').trim();
 function stripPriorArtSubsection(content: string): string {
@@ -51,20 +38,15 @@ function stripPriorArtSubsection(content: string): string {
   return out.join('\n');
 }
 
-export function detectDxScope(activePlan: string, developerTool = false, agentPrimary = false) {
+export function detectPlanScope(activePlan: string) {
   const source = realpathSync(activePlan);
   const content = extractImplementationPlan(readFileSync(source, 'utf8'));
-  const scopeContent = stripPriorArtSubsection(content);
-  const terms = dxTermsFor(scopeContent);
-  return { activePlan: source, sha256: sha256(content), ...terms, developerTool, agentPrimary,
-    dxRequired: terms.dxRequiredByTerms || developerTool || agentPrimary, ...(require('../lib/autoplan-scope') as typeof import('../lib/autoplan-scope')).detectUiScope(scopeContent, process.cwd()) };
+  return { activePlan: source, sha256: sha256(content),
+    ...(require('../lib/autoplan-scope') as typeof import('../lib/autoplan-scope')).detectUiScope(stripPriorArtSubsection(content), process.cwd()) };
 }
 
 // The native dispatch payload is assembled from the same immutable bytes as
 // the outside reviewer input. Keep full role criteria here, not a hand summary.
-// dx criterion 3 is DX_ERROR_COMPACT from lib/dx-error-contract.ts, copied as a
-// literal because this file runs alone in installed copies;
-// test/dx-error-contract.test.ts keeps them identical.
 const NATIVE_REVIEWS: Record<string, string> = {
   ceo: `You are an independent CEO/strategist
 reviewing this plan. You have NOT seen any prior review. Evaluate:
@@ -81,14 +63,6 @@ reviewing this plan. You have NOT seen any prior review. Evaluate:
 3. User journey: what's the emotional arc? Where does it break?
 4. Specificity: does the plan describe SPECIFIC UI or generic patterns?
 5. What design decisions will haunt the implementer if left ambiguous?
-For each finding: what's wrong, severity (critical/high/medium), and the fix.`,
-  dx: `You are an independent DX engineer
-reviewing this plan. You have NOT seen any prior review. Evaluate:
-1. Getting started: how many steps from zero to hello world? What's the TTHW?
-2. API/CLI ergonomics: naming consistency, sensible defaults, progressive disclosure?
-3. Error handling: Score every error path against the agent-ready error contract (https://github.com/garrytan/gstack/blob/main/docs/agent-ready-errors.md): what (operation and actual values), fix (a safe, authorized command or edit on the first or last line, or what a human must provide), recovery (retry, fix and retry, do X first, or ask a human; side effects none/partial/complete/unknown, reconcile before retrying an unknown outcome, a retry bound), code (stable, with a doc anchor), context (versions, config, env var names, the underlying cause; caller-safe only for remote services), trace (unexpected failures only: a compact trace or its file path locally, a correlation id remotely), redaction (no secret values anywhere), channel (the surface's native failure signal: non-zero exit and stderr for a CLI, status plus RFC 9457 body for an API, a typed error for an SDK, isError for an MCP tool). Usage and validation errors rejected before any work need only what, fix, code, redaction and channel; items apply per surface, N/A needs a reason, an item the plan never specifies for a path it introduces is a gap, and unknown is reserved for existing behavior you could not inspect. Report a leaked secret, a failure signalled as success, an unsafe fix, or a block on a terminal (a hang, or a no-terminal failure naming no non-interactive alternative such as --yes) as a Critical finding titled "CAP4:<path>:<item> <what fails>" (caps Error Messages at 4/10); report a missing applicable fix, recovery, context or trace as a High finding titled "CAP6:<path>:<item> <what fails>" (caps it at 6/10).
-4. Documentation: copy-paste examples? Information architecture? Interactive elements?
-5. Escape hatches: can developers override every opinionated default?
 For each finding: what's wrong, severity (critical/high/medium), and the fix.`,
   eng: `You are an independent senior engineer
 reviewing this plan. You have NOT seen any prior review. Evaluate:
@@ -464,7 +438,7 @@ export function initializePlan(sourcePlan: string, activePlan: string, restorePa
   const result = (original: Buffer, reused: boolean) => ({
     sourcePlan: source, activePlan: active.file, restorePath: restore.file,
     originalSha256: sha256(original.toString('utf8')), originalBytes: original.length,
-    reused, scope: detectDxScope(active.file),
+    reused, scope: detectPlanScope(active.file),
   });
   if (restore.bytes) {
     if (!active.bytes?.equals(normalized(restore.bytes)) || (source !== active.file && !sourceBytes.equals(restore.bytes))) {
@@ -540,7 +514,7 @@ export function initializePlan(sourcePlan: string, activePlan: string, restorePa
 }
 
 function phaseName(phase: string): string {
-  if (!PHASES.includes(phase)) throw new Error('Phase must be ceo, design, dx or eng');
+  if (!PHASES.includes(phase)) throw new Error('Phase must be ceo, design or eng');
   return phase;
 }
 
@@ -582,7 +556,7 @@ export function adaptMacOsAsideBlocks(text: string, platform: NodeJS.Platform = 
 
 function methodologyContent(phase: string, skillFile: string, platform: NodeJS.Platform = process.platform) {
   phaseName(phase);
-  const skill = `plan-${phase === 'dx' ? 'devex' : phase}-review`;
+  const skill = `plan-${phase}-review`;
   if (!isAbsolute(skillFile) || (basename(skillFile) !== 'SKILL.md' && basename(skillFile) !== `${skill}.md`)) throw new Error('Expected an absolute installed SKILL.md path');
   const readPart = (file: string) => {
     const resolved = realpathSync(file);
@@ -746,8 +720,7 @@ Only after the full successful read, return your review starting with INPUT: ${p
 If the file cannot be fully read, report the read failure instead of a completed review.`;
     const manifest = { schemaVersion: 2, phase, activePlan: source, snapshotPath, sha256: contentHash, methodology,
       sourceSnapshotPath, sourceSha256: sha256(sourceContent), sourceBytes: Buffer.byteLength(sourceContent),
-      nativePromptPath, nativePromptSha256, nativePromptBytes, nativePromptLines, nativeDispatchPrompt,
-      dxScope: dxTermsFor(content) };
+      nativePromptPath, nativePromptSha256, nativePromptBytes, nativePromptLines, nativeDispatchPrompt };
     writeFileSync(sourceSnapshotPath, sourceContent, { flag: 'wx', mode: 0o444 });
     writeFileSync(snapshotPath, content, { flag: 'wx', mode: 0o444 });
     writeFileSync(nativePromptPath, nativePrompt, { flag: 'wx', mode: 0o444 });
@@ -837,8 +810,7 @@ export function preparePhaseClose(phase: string, activePlan: string, checkpointP
     const implementation = readFileSync(prepared.reviewInputPath, 'utf8');
     const report = {
       ceo: { number: '1', total: '6', next: 'Phase 2 (Design Review; the driver skips it if no UI scope)' },
-      design: { number: '2', total: 'rows in the completed design litmus scorecard', next: '[Phase 2.5 (DX Review) if DX scope was detected; otherwise Phase 3 (Eng Review)]' },
-      dx: { number: '2.5', total: '6', next: 'Phase 3 (Eng Review — the required gate reviews the final amended plan)' },
+      design: { number: '2', total: 'rows in the completed design litmus scorecard', next: 'Phase 3 (Eng Review — the required gate reviews the final amended plan)' },
       eng: { number: '3', total: '6', next: 'Phase 4 (Final Gate)' },
     }[phase]!; // prepareAmendedInput has already validated the phase.
     // Preserve every input byte; an embedded fence cannot close the data block.
@@ -847,7 +819,7 @@ export function preparePhaseClose(phase: string, activePlan: string, checkpointP
     const fence = '`'.repeat(fenceLength);
     const binding = { phase, activePlan: prepared.activePlan, checkpointPath: prepared.checkpointPath,
       reviewInputPath: prepared.reviewInputPath, reviewInputSha256: prepared.reviewInputSha256,
-      sourceSha256: prepared.sourceSha256, report: { ...report, includeDxMetrics: phase === 'dx' } };
+      sourceSha256: prepared.sourceSha256, report };
     const content = `# Current phase close packet
 
 Binding: ${JSON.stringify(binding)}
@@ -885,7 +857,7 @@ both voices. Resolve the handoff using the driver's applicable scope/skip rules.
 The following unfilled template is not a completed report:
 
 **Phase ${binding.report.number} complete.**
-${binding.report.includeDxMetrics ? 'DX overall: <score>/10. TTHW: <observed> min → <target> min.\n' : ''}Outside review: <completed: N concerns / unavailable / disabled>. Native subagent: <completed: N issues / unavailable>.
+Outside review: <completed: N concerns / unavailable / disabled>. Native subagent: <completed: N issues / unavailable>.
 Consensus: <N/A (voice coverage missing) | X/${binding.report.total} native+outside confirmed; Y disagreements → gate>.
 Passing to <applicable ${binding.report.next}>.
 
@@ -927,9 +899,8 @@ if (import.meta.main) {
       process.stdout.write(JSON.stringify(preparePhaseClose(args[0]!, args[1]!, args[2]!, args[3]!, args[4]!)) + '\n');
     } else if (command === 'scope') {
       const [activePlan, ...flags] = args;
-      if (!activePlan || flags.some(flag => !['--developer-tool', '--agent-primary'].includes(flag)) ||
-          new Set(flags).size !== flags.length) throw new Error('Usage: scope ACTIVE_PLAN [--developer-tool] [--agent-primary]');
-      process.stdout.write(JSON.stringify(detectDxScope(activePlan, flags.includes('--developer-tool'), flags.includes('--agent-primary'))) + '\n');
+      if (!activePlan || flags.length) throw new Error('Usage: scope ACTIVE_PLAN');
+      process.stdout.write(JSON.stringify(detectPlanScope(activePlan)) + '\n');
     } else {
       const [phase, active, location, expected, ...extra] = args;
       if (!phase || !active || !location || extra.length || (command === 'amend' && expected)) throw new Error('Usage: amend PHASE ACTIVE_PLAN SNAPSHOT_PATH | check PHASE ACTIVE_PLAN SNAPSHOT_PATH changed|unchanged');

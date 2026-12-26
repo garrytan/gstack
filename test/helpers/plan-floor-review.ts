@@ -328,7 +328,6 @@ export function judgePlanFloorReview(input: PlanFloorReview, opts: {
 export function pickPlanFloorMode(skill: string, question: NativePlanQuestion): number | null {
   const modes: Record<string, [string[], string]> = {
     'plan-ceo-review': [['SCOPE EXPANSION', 'SELECTIVE EXPANSION', 'HOLD SCOPE', 'SCOPE REDUCTION'], 'HOLD SCOPE'],
-    'plan-devex-review': [['DX EXPANSION', 'DX POLISH', 'DX TRIAGE'], 'DX POLISH'],
     'plan-eng-review': [['BIG CHANGE', 'SMALL CHANGE'], 'BIG CHANGE'],
   };
   const policy = modes[skill];
@@ -337,31 +336,4 @@ export function pickPlanFloorMode(skill: string, question: NativePlanQuestion): 
     .replace(/\s*\(recommended\)\s*$/i, '').replaceAll('_', ' ').toUpperCase());
   return labels.length === policy[0].length && new Set(labels).size === labels.length &&
     policy[0].every(mode => labels.includes(mode)) ? labels.indexOf(policy[1]) + 1 : null;
-}
-
-/** A fixture may confirm its SDK-documentation classification, never a new
- * product scope or a remedy. Prefer the combined lens when it is offered. */
-export function pickPlanFloorProductType(question: NativePlanQuestion,
-  declared: 'sdk-documentation' | undefined): number | null {
-  if (declared !== 'sdk-documentation' || question.multiSelect ||
-      !/^product type$/i.test(question.header.trim()) || !question.question.trim() ||
-      question.options.length < 2 || question.options.length > 4 ||
-      question.options.some(o => !o.label.trim() || !o.description?.trim())) return null;
-  const labels = question.options.map(o => o.label.trim().replace(/^[A-D][).:]\s+/, '')
-    .replace(/\s*\(recommended\)$/i, '').replace(/\s*\(primary\)$/i, '').trim());
-  if (new Set(labels).size !== labels.length) return null;
-  const brief = question.question.split('\n')[0]!.replace(/^D[1-9]\d*\s*[—–:-]\s*/i, '')
-    .replace(/^Product type:\s*/i, '');
-  const contexts = question.question.split('\n').filter(line => /^Project\/branch\/task:/.test(line));
-  const productLabel = /^(?:(?:Library\/)?SDK(?:\s*\+\s*(?:Docs|Documentation))?|API\/Service|Platform|Documentation(?: only)?)(?:\s*\((?:self-hosted|local stack \+ docs)\))?$/i;
-  if (!/^Is this\b[^\n]+\?$/i.test(brief) ||
-      /\b(?:replace|expand|build|launch|change|new|approve|waive)\b|\b[\w.-]+\.md\b/i.test(brief) ||
-      contexts.length !== 1 || !/, reviewing PLAN\.md ["“]SDK quickstart docs["”]\.\s*$/.test(contexts[0]!) ||
-      !labels.every(label => productLabel.test(label))) return null;
-  for (const pattern of [/^(?:Library\/)?SDK\s*\+\s*(?:Docs|Documentation)$/i, /^Documentation(?: only)?$/i]) {
-    const picks = labels.flatMap((label, i) => pattern.test(label) ? [i + 1] : []);
-    if (picks.length > 1) return null;
-    if (picks.length === 1) return picks[0]!;
-  }
-  return null;
 }

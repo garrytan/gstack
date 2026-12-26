@@ -17,7 +17,6 @@ import { MODE_RE } from './classify';
  *   AUQ that closes plan-eng-review's preamble.
  * - `designStep0Boundary`: matches plan-design-review's first dimension /
  *   posture AUQ.
- * - `devexStep0Boundary`: matches plan-devex-review's persona-selection AUQ.
  *
  * Predicates live alongside the helper so the unit suite can exercise each
  * against synthetic fingerprints (positive AND negative cases). Skill test

@@ -2,8 +2,8 @@
  * Field wave item 11: /autoplan scope keys on what the Implementation plan
  * changes. UI needs a rendered surface (a rendered file path, or a UI term
  * next to a visual noun); bare UI words and Review-record prose never add the
- * Design phase. Provenance is per axis (flag, marker, detected), `--no-dx`
- * turns DX off, a first-line scope marker in the plan is read (never
+ * Design phase. Scope provenance is flag, marker or detected, a
+ * first-line scope marker in the plan is read (never
  * written), and the interactive path reads the same detector through
  * `gstack-autoplan-snapshot.ts scope`. Runner-level cases run on the
  * simulated Capy host (test/helpers/capy-host.ts).
@@ -35,7 +35,7 @@ const snapshotScope = (file: string) => {
 };
 
 const CLI_PROSE = 'The sync component reads frontmatter; a malformed form is held. The doctor screen output (terminal) lists each held file with a status line.';
-const DX_PROSE = 'Add a CLI flag --since to the sync command and document the flag in the command help.';
+const CLI_FLAG_PROSE = 'Add a CLI flag --since to the sync command and document the flag in the command help.';
 
 describe('UI evidence is a rendered surface in the Implementation plan', () => {
   test('non-visual CLI prose with UI words is weak evidence: no Design phase, sections still load', () => {
@@ -113,48 +113,52 @@ describe('template files and list-style terms (GST-1750)', () => {
   });
 });
 
-describe('per-axis provenance, --no-dx and the plan marker', () => {
-  test('--no-ui alone labels a detected DX as detected, not flag-forced', () => {
-    const scope = detectScope(planFile(DX_PROSE), ROOT, { ui: false });
-    expect(scope.dx).toBe(true);
-    expect(scope.sources).toEqual({ ui: 'flag', dx: 'detected' });
+describe('scope provenance and the plan marker', () => {
+  test('--no-ui is labelled as a flag; without it scope is detected', () => {
+    expect(detectScope(planFile(CLI_FLAG_PROSE), ROOT, { ui: false }).sources).toEqual({ ui: 'flag' });
+    expect(detectScope(planFile(CLI_FLAG_PROSE), ROOT, {}).sources).toEqual({ ui: 'detected' });
   });
 
   test('a first-line marker with no CLI flags sets scope from the marker, and the source plan is untouched', () => {
-    const file = planFile('Edit src/components/Settings.tsx to add a retry toggle.', '', '<!-- gstack-autoplan-scope: --no-ui --developer-tool -->');
+    const file = planFile('Edit src/components/Settings.tsx to add a retry toggle.', '', '<!-- gstack-autoplan-scope: --no-ui -->');
     const before = fs.readFileSync(file);
     const scope = detectScope(file, ROOT, {});
-    expect(scope).toMatchObject({ ui: false, dx: true, developer_tool: true, sources: { ui: 'marker', dx: 'marker' }, pin: null });
+    expect(scope).toMatchObject({ ui: false, sources: { ui: 'marker' }, pin: null });
     expect(fs.readFileSync(file).equals(before)).toBe(true);
     expect(() => detectScope(planFile('x', '', '<!-- gstack-autoplan-scope: --bogus -->'), ROOT, {})).toThrow(/unknown scope flag --bogus/);
   });
 
   test('runner: CLI flags print SCOPE evidence and a SCOPE_PIN hint, never write the plan, and persist in run.json', () => {
-    const file = planFile(`${DX_PROSE} ${CLI_PROSE}`);
+    const file = planFile(`${CLI_FLAG_PROSE} ${CLI_PROSE}`);
     const before = fs.readFileSync(file);
     const out = path.join(host.base, 'run-pin');
-    const r = next(['--out', out, '--plan', file, '--full', '--no-ui', '--developer-tool']);
+    const r = next(['--out', out, '--plan', file, '--full', '--no-ui']);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/^SCOPE: ui=no \(terms: component×1, screen×1, form×1, list×1; visual: none; files: none\) dx=yes \(detected: [^)]*flag×2[^)]*\) docs_only=no \(detected\) source=ui:flag,dx:flag$/m);
-    expect(r.stdout).toContain(`SCOPE_PIN: add <!-- gstack-autoplan-scope: --no-ui --developer-tool --> as the first line of ${file} to keep these flags`);
+    expect(r.stdout).toMatch(/^SCOPE: ui=no \(terms: component×1, screen×1, form×1, list×1; visual: none; files: none\) docs_only=no \(detected\) source=ui:flag$/m);
+    expect(r.stdout).toContain(`SCOPE_PIN: add <!-- gstack-autoplan-scope: --no-ui --> as the first line of ${file} to keep these flags`);
     expect(fs.readFileSync(file).equals(before)).toBe(true);
-    expect(readRun(out).scope).toMatchObject({ cli_flags: ['--no-ui', '--developer-tool'], marker: null, sources: { ui: 'flag', dx: 'flag' } });
-    expect(r.stdout).toContain('source=ui:flag,dx:flag; checklist=');
+    expect(readRun(out).scope).toMatchObject({ cli_flags: ['--no-ui'], marker: null, sources: { ui: 'flag' } });
+    expect(r.stdout).toContain('source=ui:flag; checklist=');
   });
 
   test('runner: a marker that already says the CLI flags prints no SCOPE_PIN', () => {
-    const file = planFile(DX_PROSE, '', '<!-- gstack-autoplan-scope: --developer-tool --no-ui -->');
-    const r = next(['--out', path.join(host.base, 'run-pinned'), '--plan', file, '--full', '--no-ui', '--developer-tool']);
+    const file = planFile(CLI_FLAG_PROSE, '', '<!-- gstack-autoplan-scope: --no-ui -->');
+    const r = next(['--out', path.join(host.base, 'run-pinned'), '--plan', file, '--full', '--no-ui']);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/^SCOPE: .* source=ui:flag,dx:flag$/m);
+    expect(r.stdout).toMatch(/^SCOPE: .* source=ui:flag$/m);
     expect(r.stdout).not.toContain('SCOPE_PIN:');
   });
 
-  test('runner: --no-dx removes the DX phase from a plan whose terms detect it', () => {
-    const r = next(['--out', path.join(host.base, 'run-nodx'), '--plan', planFile(DX_PROSE), '--full', '--no-ui', '--no-dx']);
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/^PHASE: ceo snapshot=[0-9a-f]{64} order=ceo,eng$/m);
-    expect(r.stdout).toMatch(/^SCOPE: ui=no .* dx=no .* source=ui:flag,dx:flag$/m);
+  test('flags of the removed developer-experience review still run, from the command line or a saved plan marker, and change nothing', () => {
+    for (const [name, flags, marker] of [
+      ['cli', ['--no-dx', '--developer-tool', '--agent-primary'], ''],
+      ['marker', [], '<!-- gstack-autoplan-scope: --no-ui --developer-tool -->'],
+    ] as const) {
+      const r = next(['--out', path.join(host.base, `run-old-${name}`), '--plan', planFile(CLI_FLAG_PROSE, '', marker), '--full', '--no-ui', ...flags]);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/^PHASE: ceo snapshot=[0-9a-f]{64} order=ceo,eng$/m);
+      expect(r.stdout).toMatch(/^SCOPE: ui=no .* source=ui:flag$/m);
+    }
   });
 });
 

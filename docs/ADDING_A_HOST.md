@@ -415,7 +415,7 @@ That expands to the full `HostConfig` with these defaults:
 - `runtimeRoot`: `sharedRuntimeRoot()`, every file the skills run or read as
   `$GSTACK_ROOT/<path>` (`bin`, `lib`, the compiled tools, `freeze/bin`, the
   review checklists and specialists, the jargon list and question registry,
-  the AskUserQuestion docs, the DX Hall of Fame, the browser `extension`,
+  the AskUserQuestion docs, the browser `extension`,
   `VERSION`, `BROWSER.md`, and the office-hours, plan-design-review,
   document-release and browse `SKILL.md` copies). It mirrors setup's
   `_link_runtime_dists` and `_copy_runtime_skill_refs`;

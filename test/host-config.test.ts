@@ -410,7 +410,6 @@ describe('host-config-export.ts CLI', () => {
     expect(lines).toContain('browse/bin');
     expect(lines).toContain('review/greptile-triage.md');
     expect(lines).toContain('review/specialists');
-    expect(lines).toContain('plan-devex-review/dx-hall-of-fame.md');
   });
 
   test('symlinks with missing host exits 1', () => {

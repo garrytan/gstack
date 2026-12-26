@@ -13,7 +13,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readerPoints, reviewStatement } from './autoplan-direct';
-import { PHASES, READER_PHASES } from './autoplan-prompts';
+import { PHASES, READER_PHASES, REMOVED_PHASES } from './autoplan-prompts';
 import type { ConsensusRecord } from './autoplan-reconcile';
 import { RULING_ORIGIN, carriedFindings } from './autoplan-confirm';
 import { decisionId } from './gate-list';
@@ -106,12 +106,12 @@ function runLog(state: RunState, findings: number, tasks: number, decisions: { t
   const lines = [
     `### gstack-autoplan run log (run ${state.run}, session_kind ${state.session_kind}, status ${state.status})`,
     '',
-    `Host: ${state.host}. Scope: UI ${state.scope.ui ? 'yes' : 'no'} (${state.scope.ui_matches} matches); DX ${state.scope.dx ? 'yes' : 'no'} (${state.scope.dx_matches} term matches${state.scope.developer_tool ? ', developer tool' : ''}${state.scope.agent_primary ? ', agent primary' : ''}). Phase order: ${state.phase_order.join(' → ') || 'none'}.`,
+    `Host: ${state.host}. Scope: UI ${state.scope.ui ? 'yes' : 'no'} (${state.scope.ui_matches} matches). Phase order: ${state.phase_order.join(' → ') || 'none'}.`,
     ...(state.direct ? [reviewStatement(state)] : []),
     ...(state.deviations ?? []).map(d => `Deviation: ${d}`),
     '',
   ];
-  for (const phase of [...PHASES, ...READER_PHASES.filter(p => state.phases[p])]) {
+  for (const phase of [...PHASES, ...REMOVED_PHASES.filter(p => state.phases[p]), ...READER_PHASES.filter(p => state.phases[p])]) {
     const ps = state.phases[phase];
     if (!ps) { lines.push(`#### ${phase}: not reached`, ''); continue; }
     if (ps.skipped) { lines.push(`#### ${phase}: skipped (${ps.skipped})`, ''); continue; }

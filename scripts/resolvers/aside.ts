@@ -1,8 +1,8 @@
 /**
  * {{ASIDE_SETUP}} — the browser driver contract (detection + rules) for every
  * gstack skill that opens a web page. {{ASIDE_COOKBOOK}} — the verified script
- * shapes; carried by skills that do not inline their own scripts (/browse,
- * /devex-review) so the ~6KB cookbook is not paid by every skill.
+ * shapes; carried by /browse, so the ~6KB cookbook is not paid by every skill
+ * that inlines its own scripts.
  *
  * Aside first, gstack's own browser as fallback. The Aside AI browser
  * (macOS 15+, aside.com) is the primary browser: real cookies, real logged-in

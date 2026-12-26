@@ -96,7 +96,7 @@ test('Eng alone defers canonical question rules until scope and keeps one counte
       .replace('at every decision point under this rule', 'at every decision point per the Spawned session block')
       .replace('follow Tool resolution item 1', 'defer to the **Spawned session** block'))
       .toBe(generateAskUserFormat({...ctx, skillName: 'plan-ceo-review'}));
-    for (const skillName of ['plan-ceo-review', 'plan-design-review', 'plan-devex-review', 'office-hours']) {
+    for (const skillName of ['plan-ceo-review', 'plan-design-review', 'office-hours']) {
       const other = generateAskUserFormat({...ctx, skillName});
       expect(other).toContain(standard);
       expect(other).not.toContain(exception);
