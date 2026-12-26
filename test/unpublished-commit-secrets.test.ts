@@ -378,15 +378,14 @@ describe('gstack-ship-release push', () => {
   test('a key added and deleted after a passing pregate leaves the same tree and is still refused', () => {
     const f = shipFixture();
     try {
-      f.markPrompted();
-      expect(f.run(RELEASE, ['push', '--branch', 'feat']).stdout).toContain('SECRETS: pass');
+      expect(f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat']).stdout).toContain('SECRETS: pass');
       const tree = f.git('rev-parse', 'HEAD^{tree}').stdout;
       f.write({ 'k.env': `T=${KEY}\n` }); f.commit('add');
       const bad = f.git('rev-parse', 'HEAD').stdout.trim();
       f.git('rm', '-q', 'k.env'); f.git('commit', '-qm', 'drop');
       expect(f.git('rev-parse', 'HEAD^{tree}').stdout).toBe(tree);
       for (const early of [[], ['--early']]) {
-        const r = f.run(RELEASE, ['push', '--branch', 'feat', ...early]);
+        const r = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat', ...early]);
         expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
         expectRefusal({ refused: r.status !== 0, text: r.stdout }, bad, 'k.env');
       }
@@ -397,30 +396,28 @@ describe('gstack-ship-release push', () => {
   test('a first push to an origin with no base branch is read too', () => {
     const f = shipFixture();
     try {
-      f.markPrompted();
       f.git('--git-dir', f.origin, 'update-ref', '-d', 'refs/heads/main');
       f.git('update-ref', '-d', 'refs/remotes/origin/main');
       f.git('symbolic-ref', '-d', 'refs/remotes/origin/HEAD');
       f.write({ 'k.env': `T=${KEY}\n` }); f.commit('add');
       const bad = f.git('rev-parse', 'HEAD').stdout.trim();
       f.git('rm', '-q', 'k.env'); f.git('commit', '-qm', 'drop');
-      const r = f.run(RELEASE, ['push', '--branch', 'feat'], { GSTACK_REDACT_PREPUSH: 'skip' });
+      const r = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat'], { GSTACK_REDACT_PREPUSH: 'skip' });
       expectRefusal({ refused: r.status !== 0, text: r.stdout }, bad, 'k.env');
       f.git('reset', '-q', '--hard', `${bad}^`);
-      expect(lineOf(f.run(RELEASE, ['push', '--branch', 'feat']).stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+      expect(lineOf(f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat']).stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
     } finally { f.cleanup(); }
   });
 
   test('a commit made while the scan runs is not pushed', () => {
     const f = shipFixture();
     try {
-      f.markPrompted();
       const scanned = f.git('rev-parse', 'HEAD').stdout.trim();
       const real = Bun.which('git')!;
       const moved = path.join(f.root, 'moved');
       const as = `"${real}" -c user.name=F -c user.email=f@example.com`;
       fs.writeFileSync(path.join(f.stubDir, 'git'), `#!/bin/sh\ncase " $* " in *" diff-tree --stdin -r --root "*) if [ ! -e "${moved}" ]; then : > "${moved}"; ${as} commit -q --allow-empty -m moved; fi ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
-      const r = f.run(RELEASE, ['push', '--branch', 'feat']);
+      const r = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat']);
       expect(fs.existsSync(moved)).toBe(true);
       expect(lineOf(r.stdout, 'PUSH')).toBe(`PUSH: pushed remote=origin ref=feat head=${scanned}`);
       expect(f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout).toStartWith(scanned);

@@ -151,21 +151,21 @@ describe('telemetry env tier + cache semantics', () => {
 describe('enforcement: logTelemetry writes only with granted consent', () => {
   test('config-tier opt-out suppresses the JSONL append', async () => {
     const dir = tmpHomeWith('telemetry: off\n');
-    await logTelemetry({ event: 'domain_skill_fired', host: 'example.com' });
+    await logTelemetry({ event: 'cdp_method_called', domain: 'Page' });
     expect(fs.existsSync(path.join(dir, 'analytics', 'browse-telemetry.jsonl'))).toBe(false);
   });
 
   test('no consent ever recorded (absent key) suppresses the JSONL append', async () => {
     const dir = tmpHomeWith('pair_agent: on\n');
-    await logTelemetry({ event: 'domain_skill_fired', host: 'example.com' });
+    await logTelemetry({ event: 'cdp_method_called', domain: 'Page' });
     expect(fs.existsSync(path.join(dir, 'analytics', 'browse-telemetry.jsonl'))).toBe(false);
   });
 
   test('granted `community` tier appends the event', async () => {
     const dir = tmpHomeWith('telemetry: community\n');
-    await logTelemetry({ event: 'domain_skill_fired', host: 'example.com' });
+    await logTelemetry({ event: 'cdp_method_called', domain: 'Page' });
     const file = path.join(dir, 'analytics', 'browse-telemetry.jsonl');
     expect(fs.existsSync(file)).toBe(true);
-    expect(fs.readFileSync(file, 'utf-8')).toContain('domain_skill_fired');
+    expect(fs.readFileSync(file, 'utf-8')).toContain('cdp_method_called');
   });
 });

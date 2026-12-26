@@ -50,14 +50,11 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<key>': { grammar: ID, what: 'option key' },
   '<summary-slug>': { grammar: ID, what: 'question summary as a kebab-case slug' },
   '<comment-id>': { grammar: NUM, what: 'GitHub comment id from the fetched JSON' },
-  '<opened-at>': { grammar: NUM, what: 'EARLY_PR_OPENED_AT epoch seconds printed by gstack-greptile-early open' },
-  '<pr-number>': { grammar: NUM, what: 'PR/MR number from the open-PR lookup or the early-PR create output' },
-  '<new-version>': { grammar: /^[0-9]+(?:\.[0-9]+)*$/, what: 'NEW_VERSION from the version bump (dot-separated digits)' },
+  '<pr-number>': { grammar: NUM, what: 'PR/MR number from the open-PR lookup' },
   '<issue-number>': { grammar: /^[0-9]*$/, what: 'filed issue number, or empty when none was filed' },
   '<check-number>': { grammar: NUM, what: 'canary check number' },
   '<cap-usd>': { grammar: NUMBER, what: 'spend cap in USD' },
   '<run-id>': { grammar: NUM, what: 'GitHub Actions run id' },
-  '<PID>': { grammar: NUM, what: 'process id printed by an earlier block' },
   '<VARIANT>': { grammar: /^[A-Z]$/, what: 'variant letter' },
   '<SCREEN>': { grammar: ID, what: 'screen name slug' },
   '<screen-name>': { grammar: ID, what: 'screen name slug' },
@@ -80,10 +77,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<Q4_VALUE>': { grammar: NUMBER, what: 'profile answer value' },
   '<Q5_VALUE>': { grammar: NUMBER, what: 'profile answer value' },
   '<actual-harness>': { grammar: oneOf('claude', 'codex'), what: 'harness name' },
-  '<suite>': { grammar: ID, what: 'eval suite name' },
   '<picked-models>': { grammar: /^[A-Za-z0-9._:,-]+$/, what: 'comma-separated model ids' },
-  '<github-username>': { grammar: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, what: 'GitHub login' },
-  '<gitlab-username>': { grammar: /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/, what: 'GitLab username' },
 
   // Dates.
   '<today>': { grammar: DATE, what: 'YYYY-MM-DD' },
@@ -96,11 +90,9 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<base>': { grammar: REF, what: 'base branch detected by the skill' },
   '<default>': { grammar: REF, what: 'default branch detected by the skill' },
   '<diff-base>': { grammar: REF, what: 'diff base ref detected by the skill' },
-  '<detected-base-branch>': { grammar: REF, what: 'base branch detected by the skill' },
-  '<branch-name>': { grammar: REF, what: 'current branch (git branch --show-current)' },
+  '<tested-sha>': { grammar: /^[0-9a-f]{40}$/, what: 'the full commit the tests ran on' },
 
   // Paths printed by earlier gstack blocks or chosen by the skill.
-  '<body-file-name>': { grammar: ID, what: 'basename of the mktemp body file printed by the previous block' },
   '<title-file-name>': { grammar: ID, what: 'basename of the mktemp title file printed by the previous block' },
   '<gate-file-name>': { grammar: ID, what: 'basename of the mktemp gate-command file printed by the previous block (/eval-plan price-gate)' },
   '<reply-file-name>': { grammar: ID, what: 'basename of the mktemp reply file printed by the previous block' },
@@ -114,7 +106,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<run-dir>': { grammar: QUOTED, what: 'run directory printed by an earlier block', quoted: true },
   '<the FILE path printed above>': { grammar: QUOTED, what: 'file path printed by the previous block', quoted: true },
   '<install dir from Step 2>': { grammar: QUOTED, what: 'install directory printed by Step 2', quoted: true },
-  '<APPROVED path>': { grammar: QUOTED, what: 'approved design path', quoted: true },
   '<first path from the printed saved list>': { grammar: QUOTED, what: 'image path printed by the design tool', quoted: true },
   '<design-path>': { grammar: QUOTED, what: 'design doc path', quoted: true },
   '<review-directory>': { grammar: QUOTED, what: 'review directory printed by mktemp', quoted: true },
@@ -127,20 +118,14 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<stagedDir>': { grammar: QUOTED, what: 'staged directory printed by an earlier block', quoted: true },
   '<outdir>': { grammar: PATH, what: 'output directory' },
   '<path>': { grammar: PATH, what: 'repository path from discovery' },
-  '<plan-path>': { grammar: PATH, what: 'bound plan file path' },
   '<prereg-path>': { grammar: PATH, what: 'preregistration file path' },
   '<results-path>': { grammar: PATH, what: 'results table file path' },
   '<labels-path>': { grammar: PATH, what: 'hand-label JSONL file path' },
   '<sketch-dir>': { grammar: PATH, what: 'sketch directory printed by an earlier block' },
-  '<path-to-finalized.html>': { grammar: PATH, what: 'finalized HTML path' },
-  '<finalized.html>': { grammar: PATH, what: 'finalized HTML path' },
   '<motion-dir>': { grammar: PATH, what: 'run directory printed by the /design-motion Step 0 MOTION_DIR line' },
-  '<approved-variant.png>': { grammar: PATH, what: 'approved variant image path' },
-  '<failing-test-file>': { grammar: PATH, what: 'test file path' },
   '<source-file-under-test>': { grammar: PATH, what: 'source file path' },
   '<scope>': { grammar: PATHS, what: 'path or glob', list: true },
 
-  '<project eval command>': { grammar: /^[A-Za-z0-9._/@+:,%=~ -]+$/, what: 'the eval command the project documents (words and flags only)', list: true },
 
   // Quoted-only values: URLs, selectors, search words and commands.
   '<url>': { grammar: URL, what: 'http(s) URL', quoted: true },
@@ -149,13 +134,11 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<site>': { grammar: URL, what: 'http(s) URL', quoted: true },
   '<row-selector>': { grammar: QUOTED, what: 'CSS selector', quoted: true },
   '<title-selector>': { grammar: QUOTED, what: 'CSS selector', quoted: true },
-  '<your-keyword>': { grammar: QUOTED, what: 'search words', quoted: true },
   '<keywords>': { grammar: QUOTED, what: 'search words', quoted: true },
   '<keyword1>': { grammar: QUOTED, what: 'search word', quoted: true },
   '<keyword2>': { grammar: QUOTED, what: 'search word', quoted: true },
   '<keyword3>': { grammar: QUOTED, what: 'search word', quoted: true },
   '<tests>': { grammar: QUOTED, what: 'test command', quoted: true },
-  '<vitest>': { grammar: QUOTED, what: 'test command', quoted: true },
 
   // External-host renders: Claude Code outside voice and the gbrain page save.
   '<gstack-runtime-root>': { grammar: QUOTED, what: 'installed runtime path', quoted: true },
@@ -172,9 +155,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   // the benchmark prompt path and the sync-gbrain orchestrator flags.
   '<focus-file-name>': { grammar: ID, what: 'basename of the mktemp Codex review focus file printed by the free-text block' },
   '<receipt line>': { grammar: /^OFFICE_HOURS_VERDICT round=[1-9][0-9]* sha256=[0-9a-f]{64} path=\/[^'"`$\\\n]+$/, what: 'office-hours reviewer verdict receipt (one line)', quoted: true },
-  '<body-top-file-name>': { grammar: ID, what: 'basename of the mktemp PR body draft (through ## Documentation) printed by the free-text block' },
-  '<body-rest-file-name>': { grammar: ID, what: 'basename of the mktemp PR body draft (after the documentation section) printed by the free-text block' },
-  '<rejected-file-name>': { grammar: ID, what: 'basename of the mktemp rejected-test list printed by the free-text block' },
   '<new|resume>': { grammar: oneOf('new', 'resume'), what: 'Codex consult session mode' },
   '<prompt-path>': { grammar: QUOTED, what: 'benchmark prompt file path', quoted: true },
   '<user-args>': {

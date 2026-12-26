@@ -86,9 +86,9 @@ describe('the per-process test fixture root (GST-1695)', () => {
       const wtree = fx.run(path.join(binDir, 'gstack-wtree'), []);
       expect(wtree.status, wtree.stderr).toBe(0);
       expect(wtree.stdout.trim()).toMatch(/^[0-9a-f]{40,64}$/);
-      const docs = fx.run(path.join(binDir, 'gstack-docs-candidate'), ['--help']);
-      expect(docs.status, docs.stderr).toBe(0);
-      expect(docs.stdout).toContain('gstack-docs-candidate');
+      const release = fx.run(RELEASE, ['--help']);
+      expect(release.status, release.stderr).toBe(0);
+      expect(release.stdout).toContain('gstack-ship-release');
     } finally { fx.cleanup(); }
   });
 });

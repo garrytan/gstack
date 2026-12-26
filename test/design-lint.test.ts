@@ -309,12 +309,8 @@ describe('design-lint: the copy tier', () => {
     expect(all.filter((f) => f.rule === 'layout-transition').map((f) => f.source)).toEqual(['static']);
   });
 
-  test('a finished page is clean: CSS 100%, in-page anchors, a showAlert helper and inlined Pretext are not flagged', () => {
+  test('a finished page is clean: CSS 100%, in-page anchors and a showAlert helper are not flagged', () => {
     expect(copy(CLEAN)).toEqual([]);
-    const pretext = fs.readFileSync(path.join(ROOT, 'design-html', 'vendor', 'pretext.js'), 'utf-8');
-    expect(copy(CLEAN.replace('</body>', `<script type="module">${pretext}</script></body>`))).toEqual([]);
-    const embed = fs.readFileSync(path.join(ROOT, 'design-html', 'vendor', 'pretext-embed.html'), 'utf-8').replace('PRETEXT_BUNDLE', () => pretext);
-    expect(copy(CLEAN.replace('</body>', `${embed}</body>`))).toEqual([]);
   });
 
   test('every copy-tier id is a lint rule; each but the shell check is a grep-detectable catalog entry whose fix the lint prints', () => {
@@ -342,20 +338,15 @@ describe('design-lint: the copy tier', () => {
     for (const id of ['marketing-buzzword', 'layout-transition']) expect(rendered.has(id), id).toBe(true);
   });
 
-  test('BUZZWORDS covers every word the catalog heuristic and the craft section name, and matches stems, not look-alikes', () => {
+  test('BUZZWORDS covers every word the catalog heuristic names, and matches stems, not look-alikes', () => {
     const heuristic = catalogEntry('marketing-buzzword')?.heuristic ?? '';
     const words = heuristic.replace(/^.*?for /, '').replace(/\.$/, '').split(/,\s*/);
     expect(words.length).toBeGreaterThan(5);
     for (const word of words) expect(BUZZWORDS).toContain(word);
-    const section = fs.readFileSync(path.join(ROOT, 'design-html', 'sections', 'craft.md.tmpl'), 'utf-8');
-    const buzz = section.match(/No buzzwords: ([^\n]+)\.\n/)?.[1].replace(/"/g, '').split(/,\s*/) ?? [];
-    expect(buzz.length).toBeGreaterThan(10);
-    for (const word of buzz) expect(BUZZWORDS).toContain(word);
+    for (const word of ['elevate', 'seamless', 'effortless', 'supercharge', 'streamline', 'revolutionize', 'unlock', 'empower', 'unleash', 'next-gen', 'game-changer', 'delve', 'tapestry', 'in the world of']) expect(BUZZWORDS).toContain(word);
     expect(copy('<p>Unlocking seamless, next gen workflows that elevate teams</p>').map((f) => f.evidence)).toEqual(['a marketing buzzword: "Unlocking", "seamless", "next gen", "elevate"']);
     expect(copy('<p>Take the elevator to the elevation map; streamers sold here</p>')).toEqual([]);
-    const names = section.match(/No placeholder people or brands \(([^)]+)\)/)?.[1].split(/,\s*/) ?? [];
-    expect(names.length).toBe(5);
-    for (const name of names) expect(ids(`<p>${name}</p>`)).toEqual([/Doe/.test(name) ? 'placeholder-name' : 'placeholder-brand']);
+    for (const name of ['John Doe', 'Jane Doe', 'Acme', 'Nexus', 'SmartFlow']) expect(ids(`<p>${name}</p>`)).toEqual([/Doe/.test(name) ? 'placeholder-name' : 'placeholder-brand']);
   });
 
   test('the skip link is judged by position and target; aria-current is required only for route navigation', () => {

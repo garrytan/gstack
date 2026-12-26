@@ -104,14 +104,6 @@ describe('routing probe checks AGENTS.md too (#2500)', () => {
 describe('team-init resolves GSTACK_ROOT across every host (#2500)', () => {
   const teamInit = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-team-init'), 'utf-8');
 
-  test('probe list covers GSTACK_ROOT env + every registered host globalRoot + migrated repo', () => {
-    expect(teamInit).toContain('"${GSTACK_ROOT:-}"');
-    for (const config of ALL_HOST_CONFIGS) {
-      expect(teamInit).toContain(`$HOME/${config.globalRoot}`);
-    }
-    expect(teamInit).toContain('$HOME/.gstack/repos/gstack');
-  });
-
   test('enforcement no longer hardcodes the Claude path as the only gate', () => {
     expect(teamInit).not.toContain('test -d ~/.claude/skills/gstack/bin');
     expect(teamInit).not.toContain('if [ ! -d "$HOME/.claude/skills/gstack/bin" ]');

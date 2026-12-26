@@ -13,9 +13,9 @@
  *
  * Brain-aware planning (T4 / v1.48 plan): adds two resolvers powered by
  * the bin/gstack-brain-cache CLI and scripts/brain-cache-spec.ts. The new
- * resolvers fire only for the 5 planning skills registered in
+ * resolvers fire only for the 4 planning skills registered in
  * SKILL_DIGEST_SUBSETS (office-hours, plan-ceo-review, plan-eng-review,
- * plan-design-review, plan-devex-review).
+ * plan-design-review).
  */
 import type { TemplateContext } from './types';
 import {
@@ -42,9 +42,7 @@ const skillSaveMap: Record<string, SkillSaveMeta> = {
   'plan-ceo-review':      { slugPrefix: 'ceo-plans',       title: 'CEO Plan',        tag: 'ceo-plan' },
   'plan-eng-review':      { slugPrefix: 'eng-reviews',     title: 'Eng Review',      tag: 'eng-review' },
   'plan-design-review':   { slugPrefix: 'design-reviews',  title: 'Design Review',   tag: 'design-review' },
-  'plan-devex-review':    { slugPrefix: 'devex-reviews',   title: 'Devex Review',    tag: 'devex-review' },
   'retro':                { slugPrefix: 'retros',          title: 'Retro',           tag: 'retro' },
-  'ship':                 { slugPrefix: 'releases',        title: 'Release',         tag: 'release' },
   'design-consultation':  { slugPrefix: 'design-systems',  title: 'Design System',   tag: 'design-system' },
 };
 
@@ -144,9 +142,7 @@ export function generateBrainPreflight(ctx: TemplateContext): string {
     goals: 'If `goals` digest lists active goals, frame recommendations against them.',
     'recent-decisions': 'If `recent-decisions` digest names a prior scope/architecture choice, flag if this plan contradicts.',
     'user-profile': 'If `user-profile` digest carries calibration pattern statements ("tends to over-engineer security"), surface them when relevant.',
-    'developer-persona': 'If `developer-persona` digest describes the builder workflow or friction tolerance, adapt the DX recommendations.',
     brand: 'If `brand` digest names visual principles or constraints, use them before asking about design taste.',
-    'competitive-intel': 'If `competitive-intel` digest names peer products or workflow expectations, use them as comparison context.',
     salience: 'If `salience` digest surfaces recent local context, treat it as a pointer to verify rather than a standalone fact.',
   };
   const usageLines = subset

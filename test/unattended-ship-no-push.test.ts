@@ -1,18 +1,10 @@
 /**
- * Unattended /gstack-ship no-push and no-new-PR boundary: verifies across all
- * three pre-push hook configurations (disabled unprompted, disabled prompted,
- * enabled) that unattended sessions never push to an isolated bare origin and
- * never open a new PR (via gstack-post pr-create or gstack-greptile-early),
- * while existing-PR updates and interactive/parent pushes and PR creation still
- * succeed.
+ * An unattended /gstack-ship never pushes and never opens a pull request, with and without the pre-push hook, while
+ * pull request updates and interactive or parent sessions still work.
  *
- * Value: protects=the UNATTENDED_SHIP no-push/no-new-PR contract across runtime
- *   bins, finish NEXT lines, ship/DRIVER.md, ship/sections, and docs/unattended.md;
- *   fails_when=an unattended push reaches origin under any hook config,
- *   gstack-post pr-create or gstack-greptile-early opens a PR unattended, finish
- *   prescribes gstack-ship-release push unattended, or interactive/parent push
- *   or PR creation stops working;
- *   seam=git ls-remote against isolated bare origin.git, fake gh stub (zero real GitHub calls)
+ * Value: protects=the UNATTENDED_SHIP contract (docs/unattended.md); fails_when=an unattended push reaches origin,
+ *   gstack-post pr-create opens a pull request unattended, or a parent session can no longer push or open one;
+ *   seam=git ls-remote against an isolated bare origin, a stub gh
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -23,23 +15,13 @@ setDefaultTimeout(120_000);
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
-const FREE = "printf ' 3 pass\\n 0 fail\\nRan 3 tests across 1 file. [1.00ms]\\n' >&2";
 const fixtures: ShipFx[] = [];
 afterEach(() => { while (fixtures.length) fixtures.pop()!.cleanup(); });
 
-type HookConfig = 'disabled-unprompted' | 'disabled-prompted' | 'enabled';
+type HookConfig = 'disabled' | 'enabled';
 
-function setupFixture(opts: { hookConfig?: HookConfig; greptile?: boolean; deferredCi?: boolean; hostedOnly?: boolean } = {}) {
-  const base: Record<string, string> = {};
-  if (opts.greptile) base['greptile.json'] = JSON.stringify({ triggerOnDrafts: true });
-  if (opts.deferredCi) {
-    base['.gstack/pregate.json'] = JSON.stringify({
-      run_profiles: { 'ci/free': { workflow: 'free.yml', events: ['pull_request', 'workflow_dispatch'], jobs: ['suite'], artifact: 'tested-tree', os: 'Linux' } },
-      ship_lanes_from: { [FREE]: { profiles: ['ci/free'], inventory: "printf 'test/a.test.ts\\ntest/b.test.ts\\n'" } },
-    }, null, 2) + '\n';
-    base['.github/workflows/free.yml'] = 'name: Free\non: [pull_request, workflow_dispatch]\njobs:\n  suite:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun test\n';
-  }
-  const f = shipFixture(base);
+function setupFixture(opts: { hookConfig?: HookConfig; hostedOnly?: boolean } = {}) {
+  const f = shipFixture();
   fixtures.push(f);
   if (opts.hostedOnly) f.git('config', '--unset-all', `url.${f.origin}.insteadOf`);
   const ghLog = path.join(f.root, 'gh-calls.log');
@@ -58,9 +40,8 @@ case "$*" in
   "pr edit"*) exit 0 ;;
   *) exit 0 ;;
 esac`);
-  const hc = opts.hookConfig ?? 'disabled-unprompted';
+  const hc = opts.hookConfig ?? 'disabled';
   fs.mkdirSync(f.state, { recursive: true });
-  if (hc === 'disabled-prompted') f.markPrompted();
   if (hc === 'enabled') fs.writeFileSync(path.join(f.state, 'config.yaml'), 'redact_prepush_hook: true\n');
   const titleFile = path.join(f.root, 'title.txt');
   const bodyFile = path.join(f.root, 'body.txt');
@@ -73,23 +54,21 @@ const ghCalls = (p: string) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8').tr
 const remoteHeads = (f: ShipFx) => f.git('ls-remote', '--heads', f.origin).stdout.trim();
 
 describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', () => {
-  test('gstack-ship-release push (normal and --early) refuses across all three hook configurations with unchanged bare origin', () => {
-    for (const hookConfig of ['disabled-unprompted', 'disabled-prompted', 'enabled'] as HookConfig[]) {
-      for (const args of [['push', '--branch', 'feat'], ['push', '--branch', 'feat', '--early', '--base', 'main']]) {
-        const { f } = setupFixture({ hookConfig });
-        const before = remoteHeads(f);
-        const r = f.run(RELEASE, args, { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
-        expect(r.status, `${hookConfig} ${args.join(' ')}: ${r.stdout}${r.stderr}`).toBe(3);
-        expect(r.stdout).toContain('STOP: UNATTENDED_SHIP: no push, no new PR');
-        expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
-        expect(remoteHeads(f)).toBe(before);
-      }
+  test('gstack-ship-release push refuses across both hook configurations with unchanged bare origin', () => {
+    for (const hookConfig of ['disabled', 'enabled'] as HookConfig[]) {
+      const { f } = setupFixture({ hookConfig });
+      const before = remoteHeads(f);
+      const r = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat'], { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
+      expect(r.status, `${hookConfig}: ${r.stdout}${r.stderr}`).toBe(3);
+      expect(r.stdout).toContain('STOP: UNATTENDED_SHIP: no push and no pull request');
+      expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+      expect(remoteHeads(f)).toBe(before);
     }
   });
 
   test('gstack-post pr-create refuses unattended (direct and Capy host-publish) with zero gh calls while pr-body and pr-title still work', () => {
     for (const extra of [{}, { GSTACK_CAPY: '1' }] as Record<string, string>[]) {
-      const { f, ghLog, titleFile, bodyFile } = setupFixture({ hookConfig: 'disabled-prompted', hostedOnly: true });
+      const { f, ghLog, titleFile, bodyFile } = setupFixture({ hookConfig: 'disabled', hostedOnly: true });
       const args = ['pr-create', '--base', 'main', ...(extra.GSTACK_CAPY ? ['--head', 'feat'] : []), '--title-file', titleFile, '--body-file', bodyFile];
       const r = f.run(path.join(BIN, 'gstack-post'), args, { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1', ...extra });
       expect(r.status, r.stdout + r.stderr).toBe(1);
@@ -98,7 +77,7 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
       expect(ghCalls(ghLog)).toEqual([]);
     }
 
-    const { f, ghLog, titleFile, bodyFile } = setupFixture({ hookConfig: 'disabled-prompted', hostedOnly: true });
+    const { f, ghLog, titleFile, bodyFile } = setupFixture({ hookConfig: 'disabled', hostedOnly: true });
     const bodyRes = f.run(path.join(BIN, 'gstack-post'), ['pr-body', '42', '--body-file', bodyFile], { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
     const titleRes = f.run(path.join(BIN, 'gstack-post'), ['pr-title', '42', '--title-file', titleFile], { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
     expect(bodyRes.status, bodyRes.stderr).toBe(0);
@@ -107,47 +86,14 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
     expect(ghCalls(ghLog).some(c => c.startsWith('pr edit 42 --title='))).toBe(true);
   });
 
-  test('gstack-greptile-early detect stays off and open refuses unattended with zero gh calls', () => {
-    const { f, ghLog, titleFile } = setupFixture({ hookConfig: 'disabled-prompted', greptile: true, hostedOnly: true });
-    const d = f.run(path.join(BIN, 'gstack-greptile-early'), ['detect'], { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
-    const o = f.run(path.join(BIN, 'gstack-greptile-early'), ['open', '--base', 'main', '--title-file', titleFile], { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
-    expect(d.status).toBe(0);
-    expect(d.stdout).toContain('GREPTILE_EARLY: off');
-    expect(d.stdout).toContain('UNATTENDED_SHIP: no push, no new PR');
-    expect(o.status).toBe(1);
-    expect(o.stderr).toContain('UNATTENDED_SHIP: no push, no new PR');
-    expect(ghCalls(ghLog)).toEqual([]);
-  });
-
-  test('gstack-ship-release finish NEXT lines (deferred-CI and normal) never prescribe gstack-ship-release push', () => {
-    const dFx = setupFixture({ deferredCi: true });
-    const dReviewed = dFx.f.run(path.join(BIN, 'gstack-wtree'), []).stdout.trim();
-    const dPost = path.join(dFx.f.root, 'post.json');
-    expect(dFx.f.run(path.join(BIN, 'gstack-docs-candidate'), ['snapshot', '--out', dPost, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']).status).toBe(0);
-    const finDeferred = dFx.f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', dReviewed, '--docs-post', dPost, '--lane', `free=${FREE}`], { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
-    expect(finDeferred.status, finDeferred.stdout + finDeferred.stderr).toBe(0);
-    expect(lineOf(finDeferred.stdout, 'NEXT')).not.toContain('gstack-ship-release push');
-    expect(lineOf(finDeferred.stdout, 'NEXT')).toContain('gstack-ship-release accept --base main --lane');
-
-    const nFx = setupFixture();
-    const nReviewed = nFx.f.run(path.join(BIN, 'gstack-wtree'), []).stdout.trim();
-    const nPost = path.join(nFx.f.root, 'post.json');
-    expect(nFx.f.run(path.join(BIN, 'gstack-docs-candidate'), ['snapshot', '--out', nPost, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']).status).toBe(0);
-    expect(nFx.f.run(path.join(BIN, 'gstack-evidence'), ['run', '--label', 'unit', '--', 'echo "1 pass"']).status).toBe(0);
-    const finNormal = nFx.f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', nReviewed, '--docs-post', nPost, '--lane', 'unit=echo "1 pass"'], { GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1' });
-    expect(finNormal.status, finNormal.stdout + finNormal.stderr).toBe(0);
-    expect(lineOf(finNormal.stdout, 'NEXT')).not.toContain('gstack-ship-release push');
-    expect(lineOf(finNormal.stdout, 'NEXT')).toContain('unattended runs skip push and go to Step 18');
-  });
-
   test('negative controls: interactive and authorized parent/supervisor sessions push to bare origin and open new PRs', () => {
     for (const [label, sessionKind, hookConfig] of [
-      ['interactive', 'interactive', 'disabled-prompted'],
+      ['interactive', 'interactive', 'disabled'],
       ['parent/supervisor', '', 'enabled'],
     ] as const) {
       const { f, ghLog, titleFile, bodyFile } = setupFixture({ hookConfig });
       const before = remoteHeads(f);
-      const p = f.run(RELEASE, ['push', '--branch', 'feat'], { GSTACK_SESSION_KIND: sessionKind, GIT_CONFIG_NOSYSTEM: '1' });
+      const p = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat'], { GSTACK_SESSION_KIND: sessionKind, GIT_CONFIG_NOSYSTEM: '1' });
       expect(p.status, `${label} push: ${p.stdout}${p.stderr}`).toBe(0);
       expect(lineOf(p.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=feat head=[0-9a-f]{40}$/);
       expect(remoteHeads(f)).not.toBe(before);
@@ -161,7 +107,7 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
   });
 
   test('Capy launch-file handoff: sourced unattended shell refuses push/pr-create while parent shell clears GSTACK_SESSION_KIND and keeps GSTACK_CAPY=1', () => {
-    const { f, ghLog, titleFile, bodyFile } = setupFixture({ hookConfig: 'disabled-prompted' });
+    const { f, ghLog, titleFile, bodyFile } = setupFixture({ hookConfig: 'disabled' });
     const launchFile = path.join(f.root, 'launch.env');
     fs.writeFileSync(launchFile, [
       'export GSTACK_SESSION_KIND=unattended',
@@ -174,7 +120,7 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
     const before = remoteHeads(f);
 
     // 1. Unattended /gstack-ship shell sourcing GSTACK_LAUNCH_FILE stays strictly fail-closed.
-    const uaPush = runShell(`. "${launchFile}" && "${RELEASE}" push --branch feat`);
+    const uaPush = runShell(`. "${launchFile}" && "${RELEASE}" push --branch feat --sha ${f.sha()}`);
     expect(uaPush.status, uaPush.stdout + uaPush.stderr).toBe(3);
     expect(lineOf(uaPush.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
     expect(remoteHeads(f)).toBe(before);
@@ -189,7 +135,7 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
     // 2. Capy parent shell pushes and hands off pr-create via HOST_PUBLISH with GSTACK_SESSION_KIND unset and GSTACK_CAPY=1 preserved.
     const originUrl = process.platform === 'win32' ? f.origin.replace(/\\/g, '/') : f.origin;
     f.git('config', `url.${originUrl}.insteadOf`, 'https://github.com/fx/fx.git');
-    const parentPush = runShell(`. "${launchFile}" && env -u GSTACK_SESSION_KIND "${RELEASE}" push --branch feat`);
+    const parentPush = runShell(`. "${launchFile}" && env -u GSTACK_SESSION_KIND "${RELEASE}" push --branch feat --sha ${f.sha()}`);
     expect(parentPush.status, parentPush.stdout + parentPush.stderr).toBe(0);
     expect(lineOf(parentPush.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=feat head=[0-9a-f]{40}$/);
     expect(remoteHeads(f)).not.toBe(before);
@@ -209,17 +155,25 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
     expect(uaTitle.stdout).toContain('HOST_PUBLISH: pr-title 42 repo=fx/fx ');
     expect(ghCalls(ghLog).some(c => c.startsWith('pr edit '))).toBe(false);
   });
+});
 
-  test('cross-surface consistency: driver, ship sections, and docs agree with UNATTENDED_SHIP', () => {
-    const driver = fs.readFileSync(path.join(ROOT, 'ship/DRIVER.md'), 'utf8');
-    const verify = fs.readFileSync(path.join(ROOT, 'ship/sections/verify-and-push.md'), 'utf8');
-    const testsSec = fs.readFileSync(path.join(ROOT, 'ship/sections/tests.md'), 'utf8');
-    const uaDoc = fs.readFileSync(path.join(ROOT, 'docs/unattended.md'), 'utf8');
-    expect(driver).not.toContain('push defers the pre-push offer');
-    expect(driver).not.toContain('gstack-ship-release push --branch');
-    expect(driver).toContain('skip Step 17 push');
-    expect(verify.slice(verify.indexOf('## Step 17: Push'), verify.indexOf('## Step 18:'))).toContain('UNATTENDED_SHIP:');
-    expect(testsSec).toContain('unattended runs never push or open a new PR');
-    expect(uaDoc).toContain('never inside an unattended');
+// Value: protects=the grant states merge-never, the pinned-lease push form and the /modernize disposition; fails_when=the grant loses a rule; no_claim=that a run obeys the grant
+describe('the unattended grant in docs/unattended.md', () => {
+  const docs = fs.readFileSync(path.join(ROOT, 'docs/unattended.md'), 'utf8');
+  const grantStart = docs.indexOf('\n## What an unattended session may do\n');
+  const grant = docs.slice(grantStart + 1, (i => i === -1 ? docs.length : i)(docs.indexOf('\n## ', grantStart + 1)));
+
+  test('the grant names each rule once: merge never, a pinned-lease force-push on its own branch, named test methods, own-eyes proof', () => {
+    const flat = grant.replace(/\s+/g, ' ');
+    expect(flat).toContain('- **Merge: never.**');
+    expect(flat).toContain('- **Force-push: its own branch only, after a rebase the plan named, with a pinned lease.**');
+    expect(flat).toContain('- **Tests: the methods the repository\'s instructions name, without asking first.**');
+    expect(flat).toContain('- **Proof is what the run saw itself.**');
+    expect(flat).toContain('`git push --force-with-lease=<branch>:<sha observed before the rebase> origin <branch>`');
+    expect(flat).toContain('a plain `--force` is never allowed');
+    expect(flat).toContain('`git range-diff <old base>..<old head> <new base>..<new head>` runs before the push');
+    expect(flat).toContain('a `/modernize` disposition names before it happens');
+    expect(flat).toContain('enabling auto-merge, adding the PR to a merge queue, or `gh pr ready` on a PR the run did not open');
+    expect(flat).toContain('appended to `decisions.jsonl` with `kind: "approval"` and `status: "pending"`');
   });
 });

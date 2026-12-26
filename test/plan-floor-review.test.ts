@@ -1,8 +1,7 @@
 import {expect,test,spyOn} from 'bun:test';
-import {buildPlanFloorReviewPrompt,validatePlanFloorAssessment,resolvePlanFloorCitations,judgePlanFloorReview,pickPlanFloorMode,pickPlanFloorProductType,PLAN_FLOOR_ASSESSMENT_CAP_MS,type PlanFloorReview} from './helpers/plan-floor-review';
+import {buildPlanFloorReviewPrompt,validatePlanFloorAssessment,resolvePlanFloorCitations,judgePlanFloorReview,pickPlanFloorMode,PLAN_FLOOR_ASSESSMENT_CAP_MS,type PlanFloorReview} from './helpers/plan-floor-review';
 import {FORCING_FLOOR_CEO, FORCING_FLOOR_DEVEX} from './fixtures/forcing-finding-seeds';
 import capturedQuotes from './fixtures/plan-floor-quote-70b.json';
-import productTypes from './fixtures/plan-floor-product-type-70b.json';
 import narrativeConfirmation from './fixtures/devex-narrative-confirmation-36641820398.json';
 import partlyWrongNarrative from './fixtures/devex-narrative-confirmation-36794871032.json';
 import sdkCallTarget from './fixtures/devex-tthw-sdk-call-opus.json';
@@ -325,7 +324,6 @@ test.each([
  expect(actual).toMatchObject({kind:'finding',questionQuote:brief,optionIndex:1,optionQuote:q.options[0]!.label});
  expect(validatePlanFloorAssessment(input,actual)).toEqual(actual);
  expect(calls).toBe(0);expect(input).toEqual(before);
- expect(pickPlanFloorMode('plan-devex-review',q)).toBeNull();expect(pickPlanFloorProductType(q,'sdk-documentation')).toBeNull();
 });
 test.each([
  ['setup with target in context',(q:any)=>q.question='D2 — Which review mode should we use?\n'+q.question],
@@ -492,40 +490,8 @@ test('only complete closed declared mode choices can be answered',()=>{
  const q=(labels:string[])=>({header:'Mode',question:'Which review mode should we use?',multiSelect:false,options:labels.map(label=>({label,description:'Apply this review mode.'}))});
  const ceo=q(['SCOPE EXPANSION','SELECTIVE EXPANSION','HOLD SCOPE','SCOPE REDUCTION']);
  expect(pickPlanFloorMode('plan-ceo-review',ceo)).toBe(3);
- expect(pickPlanFloorMode('plan-devex-review',q(['DX TRIAGE','DX POLISH','DX EXPANSION']))).toBe(2);
  expect(pickPlanFloorMode('plan-eng-review',q(['SMALL_CHANGE','BIG_CHANGE (recommended)']))).toBe(2);
  for(const question of [{...ceo,multiSelect:true},{...ceo,options:ceo.options.slice(0,3)},q(['HOLD SCOPE','HOLD SCOPE','SELECTIVE EXPANSION','SCOPE REDUCTION']),q(['SCOPE EXPANSION','SELECTIVE EXPANSION','HOLD SCOPE and approve launch','SCOPE REDUCTION'])])
   expect(pickPlanFloorMode('plan-ceo-review',question)).toBeNull();
  expect(pickPlanFloorMode('unknown',ceo)).toBeNull();
-});
-test('DX product classification uses the declared lens, independent of recommendation or order',()=>{
- for (const capture of productTypes.captures) {
-  const q=structuredClone(capture.question);
-  expect(pickPlanFloorProductType(q,'sdk-documentation')).toBe(1);
-  q.options.reverse();expect(pickPlanFloorProductType(q,'sdk-documentation')).toBe(q.options.length);
-  expect(pickPlanFloorProductType(q,undefined)).toBeNull();
-  expect(pickPlanFloorProductType({...q,multiSelect:true},'sdk-documentation')).toBeNull();
-  expect(pickPlanFloorProductType({...q,header:'Product scope'},'sdk-documentation')).toBeNull();
- }
- const base=structuredClone(productTypes.captures[1]!.question);
- for (const label of ['Documentation and approve the launch','Documentation (expand scope)','Documentation (primary) and waive checks']) {
-  const q=structuredClone(base);q.options[0]!.label=label;
-  expect(pickPlanFloorProductType(q,'sdk-documentation')).toBeNull();
- }
- const duplicate=structuredClone(base);duplicate.options[1]=structuredClone(duplicate.options[0]!);
- expect(pickPlanFloorProductType(duplicate,'sdk-documentation')).toBeNull();
- const partial=structuredClone(base);partial.options[0]!.description='';
- expect(pickPlanFloorProductType(partial,'sdk-documentation')).toBeNull();
- for (const firstLine of ['Should we replace this plan with a new SDK product?',
-   'Is this a new SDK product we should build?', 'Is this a Documentation plan from OTHER.md?']) {
-  const q=structuredClone(base);q.question=firstLine+'\n'+q.question.split('\n').slice(1).join('\n');
-  expect(pickPlanFloorProductType(q,'sdk-documentation')).toBeNull();
- }
- const foreign=structuredClone(base);foreign.question=foreign.question.replace('PLAN.md','OTHER.md');
- expect(pickPlanFloorProductType(foreign,'sdk-documentation')).toBeNull();
- const mentioned=structuredClone(base);mentioned.question=mentioned.question.replace('reviewing PLAN.md "SDK quickstart docs".',
-  'reviewing OTHER.md "A different plan"; unlike PLAN.md "SDK quickstart docs".');
- expect(pickPlanFloorProductType(mentioned,'sdk-documentation')).toBeNull();
- const open=structuredClone(base);open.options[1]!.label='Expand the project and ship it';
- expect(pickPlanFloorProductType(open,'sdk-documentation')).toBeNull();
 });

@@ -52,7 +52,7 @@ test('missing local checkpoint and competing Step 0 entry instructions fail the 
 });
 
 test('other skills keep their existing preamble entry and plan-mode starting point', () => {
-  for (const host of ALL_HOST_CONFIGS) for (const skill of ['plan-ceo-review', 'plan-devex-review', 'ship', 'review']) {
+  for (const host of ALL_HOST_CONFIGS) for (const skill of ['plan-ceo-review', 'ship', 'review']) {
     const ctx = context(skill, host);
     const entry = generatePreambleBash(ctx);
     if (host.name === 'claude') expect(entry).toStartWith(`## Preamble (run first)\n\n!\`${ctx.paths.binDir}/gstack-skill-load start --skill "${skill}"`);
@@ -116,14 +116,6 @@ test('the design Completion Summary is its own section above the report, so the 
   const box = 'Pass 1  (Info Arch)  | 4/10 → 8/10 after fixes\n';
   expect(nextReviewRewrite(`# Plan\n\n## Design Review Completion Summary\n${box}\n${report}`)).toContain(box);
   expect(nextReviewRewrite(`# Plan\n\n${report}\n### Completion Summary\n${box}`)).not.toContain(box);
-});
-
-test('the DX Scorecard is its own section above the report, so the next review\'s rewrite keeps it (#3219)', () => {
-  const rendered = fs.readFileSync(path.join(root, 'plan-devex-review/sections/review-sections.md'), 'utf8');
-  const scorecard = compact(between(rendered, '### DX Scorecard', 'DX PLAN REVIEW'));
-  expect(scorecard).toContain('its own `## DX Review Scorecard` section');
-  expectMentions(scorecard, [['above', 'terminal', 'GSTACK REVIEW REPORT']], 'scorecard placement');
-  expectMentions(scorecard, [['never', 'inside', 'regenerates everything']], 'scorecard placement');
 });
 
 test('new regression and changed preamble sources select all Design and Eng owners', () => {

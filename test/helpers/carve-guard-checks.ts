@@ -60,8 +60,8 @@ export function checkOrdering(root: string, guard: CarveGuard): string[] {
   }
   const union = readUnion(root, guard.skill);
 
-  // 1. The skeleton routes to sections via a Section index + STOP-Read directives.
-  if (!skeleton.includes('## Section index')) {
+  // 1. The skeleton routes to sections via STOP-Read directives, and an index when there are several.
+  if (guard.expectedSections.length > 1 && !skeleton.includes('## Section index')) {
     failures.push('skeleton is missing the "## Section index" table');
   }
   if (!skeleton.includes(STOP)) {

@@ -8,7 +8,7 @@ GSTACK_DOCTOR_COMPONENTS="claude codex patch codex-cli browse-bundle browser hel
 GSTACK_DOCTOR_CORE="runtime pins state-root privacy cores revision floor wrapper"
 GSTACK_DOCTOR_HOSTS="claude codex"
 GSTACK_DOCTOR_OPTIONAL="codex-cli"
-GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse design-consultation design-html design-motion design-taste devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit complexity-killer claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report merge-queue learn write-skill modernize port retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
+GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-tune office-hours spec review ship codex browse design-consultation design-html design-motion design-taste scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit complexity-killer claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report merge-queue learn write-skill modernize port retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
 GSTACK_BROWSER_LAZY_REASON="lazy; gstack-browser-ensure installs on first use"
 GSTACK_DOCTOR_HELPERS="gstack-pregate gstack-plan-reality gstack-artifact gstack-autoplan"
 GSTACK_DOCTOR_NOT_NEEDED="none"
@@ -63,9 +63,9 @@ gstack_doctor_component_kind() {
 # gstack_doctor_skill_requires SKILL — the non-core ids the skill needs; returns 1 for an unknown skill.
 gstack_doctor_skill_requires() {
   case "$1" in
-    autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'claude codex patch' ;;
+    autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'claude codex patch' ;;
     codex) printf '%s' 'claude codex patch codex-cli' ;;
-    browse|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'claude codex patch browse-bundle browser' ;;
+    browse|design-consultation|design-html|design-motion|design-taste|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'claude codex patch browse-bundle browser' ;;
     benchmark-models|captain|careful|ci-audit|complexity-killer|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
     review-voice) printf '%s' 'helpers' ;;
     *) return 1 ;;
@@ -75,9 +75,9 @@ gstack_doctor_skill_requires() {
 # gstack_doctor_skill_optional SKILL — ids that SKIP when absent; returns 1 for an unknown skill.
 gstack_doctor_skill_optional() {
   case "$1" in
-    autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'codex-cli' ;;
+    autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'codex-cli' ;;
     codex) printf '%s' '' ;;
-    browse|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'codex-cli' ;;
+    browse|design-consultation|design-html|design-motion|design-taste|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'codex-cli' ;;
     benchmark-models|captain|careful|ci-audit|complexity-killer|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
     review-voice) printf '%s' '' ;;
     *) return 1 ;;
@@ -87,7 +87,7 @@ gstack_doctor_skill_optional() {
 # gstack_doctor_skill_pins_advisory SKILL — true for a planning-only workflow (a repo test-pin mismatch SKIPs pins).
 gstack_doctor_skill_pins_advisory() {
   case "$1" in
-    autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|office-hours) return 0 ;;
+    autoplan|plan-ceo-review|plan-eng-review|plan-design-review|office-hours) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -181,8 +181,6 @@ gstack_result_anchor() {
     PREGATE_RECEIPT_INVALID) printf '%s' 'pregate-receipt-invalid' ;;
     PREGATE_STALE) printf '%s' 'pregate-stale' ;;
     PREGATE_REMOTE_UNCLEARED) printf '%s' 'pregate-remote-uncleared' ;;
-    ISSUE_UNREADABLE) printf '%s' 'issue-unreadable' ;;
-    ISSUE_LOOKUP_FAILED) printf '%s' 'issue-lookup-failed' ;;
     EVAL_PRICE_MISSING) printf '%s' 'eval-price-missing' ;;
     EVAL_DRY_RUN_FAILED) printf '%s' 'eval-dry-run-failed' ;;
     EVAL_ARMS_UNRESOLVED) printf '%s' 'eval-arms-unresolved' ;;
@@ -231,20 +229,6 @@ gstack_result_anchor() {
     EVAL_MODEL_DENIED) printf '%s' 'eval-model-denied' ;;
     EVAL_MODEL_OLD_GENERATION) printf '%s' 'eval-model-old-generation' ;;
     EVAL_MODEL_GENERATION_UNRESOLVED) printf '%s' 'eval-model-generation-unresolved' ;;
-    DX_CAPTURE_USAGE) printf '%s' 'dx-capture-usage' ;;
-    DX_CAPTURE_BAD_DEADLINE) printf '%s' 'dx-capture-bad-deadline' ;;
-    DX_CAPTURE_BAD_MAX_BYTES) printf '%s' 'dx-capture-bad-max-bytes' ;;
-    DX_CAPTURE_BAD_PASS_ENV) printf '%s' 'dx-capture-bad-pass-env' ;;
-    DX_CAPTURE_BAD_CWD) printf '%s' 'dx-capture-bad-cwd' ;;
-    DX_CAPTURE_APPROVAL_REQUIRED) printf '%s' 'dx-capture-approval-required' ;;
-    DX_CAPTURE_CONFIG_REFUSED) printf '%s' 'dx-capture-config-refused' ;;
-    DX_CAPTURE_NOT_FOUND) printf '%s' 'dx-capture-not-found' ;;
-    DX_CAPTURE_TEMP_DIR) printf '%s' 'dx-capture-temp-dir' ;;
-    DX_CAPTURE_CONTAINMENT_UNAVAILABLE) printf '%s' 'dx-capture-containment-unavailable' ;;
-    DX_CAPTURE_SUPERVISOR_FAILED) printf '%s' 'dx-capture-supervisor-failed' ;;
-    DX_CAPTURE_INTERRUPTED) printf '%s' 'dx-capture-interrupted' ;;
-    DX_CAPTURE_REDACTION_FAILED) printf '%s' 'dx-capture-redaction-failed' ;;
-    DX_CAPTURE_INTERNAL) printf '%s' 'dx-capture-internal' ;;
     POLICY_GSTACK_TOO_OLD) printf '%s' 'policy-gstack-too-old' ;;
     POLICY_FLOOR_ABOVE_STABLE) printf '%s' 'policy-floor-above-stable' ;;
     STABLE_RELEASE_UNKNOWN) printf '%s' 'stable-release-unknown' ;;
@@ -315,11 +299,7 @@ gstack_result_anchor() {
     PROSE_LINT_FOUND) printf '%s' 'prose-lint-found' ;;
     CI_CARRY_TREE_LOG_UNBOUND) printf '%s' 'ci-carry-tree-log-unbound' ;;
     CI_CARRY_RERUN_MALFORMED) printf '%s' 'ci-carry-rerun-malformed' ;;
-    SHIP_RUN_ABANDON_REFUSED) printf '%s' 'ship-run-abandon-refused' ;;
-    SHIP_RUN_RECORD_UNREADABLE) printf '%s' 'ship-run-record-unreadable' ;;
     DOCS_AUDIT_BLOCKED) printf '%s' 'docs-audit-blocked' ;;
-    DOCS_RESULT_INVALID) printf '%s' 'docs-result-invalid' ;;
-    DOCS_RUN_FOLDER_MISSING) printf '%s' 'docs-run-folder-missing' ;;
     CHANGELOG_FRAGMENT_INVALID) printf '%s' 'changelog-fragment-invalid' ;;
     QUEUE_LAND_LOCKED) printf '%s' 'queue-land-locked' ;;
     QUEUE_TRAIN_UNSTAMPED) printf '%s' 'queue-train-unstamped' ;;
@@ -379,14 +359,6 @@ gstack_result_anchor() {
     FIRST_USE_NO_PRIVATE_DRIVE) printf '%s' 'first-use-no-private-drive' ;;
     FIRST_USE_RECORD_INVALID) printf '%s' 'first-use-record-invalid' ;;
     FIRST_USE_REFUSED) printf '%s' 'first-use-refused' ;;
-    BUDGET_CAP_REACHED) printf '%s' 'budget-cap-reached' ;;
-    BUDGET_READING_MISSING) printf '%s' 'budget-reading-missing' ;;
-    METER_SCOPE_PARENT) printf '%s' 'meter-scope-parent' ;;
-    BUDGET_READING_REJECTED) printf '%s' 'budget-reading-rejected' ;;
-    BUDGET_METER_UNAVAILABLE) printf '%s' 'budget-meter-unavailable' ;;
-    BUDGET_LEDGER_INVALID) printf '%s' 'budget-ledger-invalid' ;;
-    BUDGET_CHECK_SKIPPED) printf '%s' 'budget-check-skipped' ;;
-    HANDOFF_PIN_MOVED) printf '%s' 'handoff-pin-moved' ;;
     PREREG_INCOMPLETE) printf '%s' 'prereg-incomplete' ;;
     PREREG_DIAGNOSTIC_UNTESTED) printf '%s' 'prereg-diagnostic-untested' ;;
     PREREG_NO_GSTACK_ARM) printf '%s' 'prereg-no-gstack-arm' ;;
@@ -635,8 +607,6 @@ gstack_result_doc() {
     PREGATE_RECEIPT_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_STALE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_REMOTE_UNCLEARED) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    ISSUE_UNREADABLE) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    ISSUE_LOOKUP_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_PRICE_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_DRY_RUN_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_ARMS_UNRESOLVED) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -685,20 +655,6 @@ gstack_result_doc() {
     EVAL_MODEL_DENIED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_MODEL_OLD_GENERATION) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_MODEL_GENERATION_UNRESOLVED) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    DX_CAPTURE_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_BAD_DEADLINE) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_BAD_MAX_BYTES) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_BAD_PASS_ENV) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_BAD_CWD) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_APPROVAL_REQUIRED) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_CONFIG_REFUSED) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_NOT_FOUND) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_TEMP_DIR) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_CONTAINMENT_UNAVAILABLE) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_SUPERVISOR_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_INTERRUPTED) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_REDACTION_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
-    DX_CAPTURE_INTERNAL) printf '%s' 'docs/troubleshooting.md' ;;
     POLICY_GSTACK_TOO_OLD) printf '%s' 'crew/docs/troubleshooting.md' ;;
     POLICY_FLOOR_ABOVE_STABLE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     STABLE_RELEASE_UNKNOWN) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -769,11 +725,7 @@ gstack_result_doc() {
     PROSE_LINT_FOUND) printf '%s' 'docs/troubleshooting.md' ;;
     CI_CARRY_TREE_LOG_UNBOUND) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CI_CARRY_RERUN_MALFORMED) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    SHIP_RUN_ABANDON_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    SHIP_RUN_RECORD_UNREADABLE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     DOCS_AUDIT_BLOCKED) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    DOCS_RESULT_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    DOCS_RUN_FOLDER_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CHANGELOG_FRAGMENT_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     QUEUE_LAND_LOCKED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     QUEUE_TRAIN_UNSTAMPED) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -833,14 +785,6 @@ gstack_result_doc() {
     FIRST_USE_NO_PRIVATE_DRIVE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     FIRST_USE_RECORD_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     FIRST_USE_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    BUDGET_CAP_REACHED) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    BUDGET_READING_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    METER_SCOPE_PARENT) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    BUDGET_READING_REJECTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    BUDGET_METER_UNAVAILABLE) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    BUDGET_LEDGER_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    BUDGET_CHECK_SKIPPED) printf '%s' 'crew/docs/troubleshooting.md' ;;
-    HANDOFF_PIN_MOVED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREREG_INCOMPLETE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREREG_DIAGNOSTIC_UNTESTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREREG_NO_GSTACK_ARM) printf '%s' 'crew/docs/troubleshooting.md' ;;

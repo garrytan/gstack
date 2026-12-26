@@ -44,18 +44,6 @@ export function freeTextFileBash(files: FreeTextFile[]): string {
 
 export const FREE_TEXT_WRITE_RULE = 'Write the text into each printed file with your file-write tool (Claude Code\'s Write tool needs a Read of the empty file first), exactly as it should appear. The text never goes into a shell command, heredoc or quoted argument. If a write fails or is refused, do not send: print the cause, the file path and the command below for sending by hand.';
 
-/**
- * First lines of a later block: rebuild each path from the printed basename
- * (`placeholder`) and refuse, with the manual command, when a write never
- * happened. `manual` is echoed inside double quotes: escape `"` and `$(`.
- */
-export function freeTextFileUse(files: Array<{ variable: string; placeholder: string }>, manual: string): string {
-  return [
-    ...files.map(f => `${f.variable}=${FREE_TEXT_DIR.slice(0, -1)}/${f.placeholder}"`),
-    `${files.map(f => `[ -s "$${f.variable}" ]`).join(' && ')} || { echo "Not sent: ${files.map(f => `$${f.variable}`).join(' or ')} is missing or empty, so the text was never written. Write it, then send by hand: ${manual}" >&2; exit 1; }`,
-  ].join('\n');
-}
-
 export function generateFreeTextFile(_ctx: TemplateContext, args?: string[]): string {
   return `\`\`\`bash\n${freeTextFileBash(parse(args))}\n\`\`\`\n\n${FREE_TEXT_WRITE_RULE}`;
 }

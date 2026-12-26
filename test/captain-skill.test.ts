@@ -4,8 +4,9 @@
  * Runs the program exactly as the page prints it, against fake Capy tools, and checks that no other shipped page
  * still teaches the rules the page replaced.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -20,12 +21,14 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
 const HOUR = 3600e3;
 type Item = { state: string; repo?: string; number?: number };
-interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[] }
+interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[]; active?: string; status?: string }
 interface Run {
   file?: string; total?: number; working?: number; waiting?: number; queued?: number; at?: number;
   prs?: Item[] | 'unreadable'; merged?: number | 'unreadable'; args?: string; check?: string; asleepThreadGone?: boolean; noHourly?: boolean;
-  threads?: Thread[]; tested?: string;
+  threads?: Thread[]; tested?: string; heard?: Heard[] | 'unreadable'; drive?: string;
 }
+interface Heard { source: string; text: string; createdAt: string; sender?: { id: string }; tool?: string; input?: { text: string }; calls?: { tool: string; input: { text: string } }[] }
+const CAPTAINS = [['jam_a', 'CAP-A', 'Planner'], ['jam_b', 'CAP-B', 'Office'], ['jam_c', 'CAP-C', 'Billing']].map(([id, code, name]) => ({ id, code, name }));
 
 const ago = (hours: number) => new Date(DAY - hours * HOUR).toISOString();
 const cost = (w: Thread) => ({ token_kinds: { cache_write: w.stored, cache_read: w.reread, uncached_input: 0, output: w.written ?? 0 }, routes: [{ kind: 'llm', dollars: `$${w.usd.toFixed(2)}` }, { kind: 'vm', dollars: '$1,000.00' }] });
@@ -33,6 +36,7 @@ const cost = (w: Thread) => ({ token_kinds: { cache_write: w.stored, cache_read:
 /** One run of the page's program with the real check. `file` is daily-limit.json's content, `total` the crew's spending so far. */
 async function run(o: Run) {
   let file = o.file;
+  let looks = 0;
   const started: any[] = [], hourly: any[] = [], messages: any[] = [], archived: string[] = [], cancelled: string[] = [];
   const tools = {
     capy: {
@@ -40,19 +44,28 @@ async function run(o: Run) {
         if (command.startsWith('cp ')) return { output: o.check ?? read('runaway-stopper/check.js') };
         if (command.startsWith('gh api graphql')) return { output: o.merged === 'unreadable' ? 'gh: down' : `${o.merged ?? 1}\n` };
         if (command.startsWith('for r in acme/app;')) return { output: `${o.tested ?? '3 2'}\n` };
+        if (command.startsWith('d=')) return { output: Bun.spawnSync(['bash', '-c', command.replaceAll('<your Captain Drive>', o.drive!)], { timeout: 10_000 }).stdout.toString() };
         expect(command).toContain(FILE);
         if (command.startsWith('cat ')) return { output: file ?? '{}\n' };
         file = Buffer.from(command.split(' ')[1]!, 'base64').toString();
         return { output: 'saved\n' };
       },
     },
-    captain: { status: async () => ({ captain: { code: 'CAP-1', name: 'Acme' }, spend: { total_list_usd: o.total }, crew: { by_status: { working: o.working ?? 0, waiting: o.waiting ?? 0, queued_claude: 0, queued_worker: o.queued ?? 0 } } }) },
+    captain: { status: async () => ({ captain: { code: 'CAP-1', name: 'Acme' }, spend: { total_list_usd: o.total }, crew: { by_status: { working: o.working ?? 0, waiting: o.waiting ?? 0, queued_claude: 0, queued_worker: o.queued ?? 0 } } }),
+      get: async (a: any) => { const c = CAPTAINS.find(x => x.id === a.captain); if (!c) throw new Error('Not a Captain'); return c; },
+    },
     thread: {
       list: async () => { if (o.prs === 'unreadable') throw new Error('down'); return { items: [
         { code: 'CAP-3', open_pull_requests: (o.prs ?? []).map(p => ({ repo: 'acme/app', ...p })) },
-        ...(o.threads ?? []).map(w => ({ code: w.code, open_pull_requests: (w.prs ?? []).map(number => ({ repo: 'acme/app', number, state: 'pending' })), cost: cost(w) })),
+        ...(o.threads ?? []).map(w => ({ code: w.code, status: w.status, last_activity_at: w.active, open_pull_requests: (w.prs ?? []).map(number => ({ repo: 'acme/app', number, state: 'pending' })), cost: cost(w) })),
       ], cursor: null }; },
-      get: async () => ({ owner: { user_id: 'user_1' }, cost: cost({ code: 'CAP-1', usd: 0, stored: 0, reread: 0 }) }),
+      get: async (a: any) => a.transcript ? (() => {
+        looks++;
+        if (!Array.isArray(o.heard)) throw new Error('down');
+        const from = a.transcript.after ? Number(a.transcript.after) : o.heard.findIndex(m => m.createdAt >= a.transcript.since);
+        const items = from < 0 ? [] : o.heard.slice(from, from + 7);
+        return { transcript: { items, cursor: items.length ? String(from + items.length) : null } };
+      })() : ({ owner: { user_id: 'user_1' }, cost: cost({ code: 'CAP-1', usd: 0, stored: 0, reread: 0 }) }),
       create: async (a: any) => {
         const isCheck = a.threads[0].title === 'Hourly money check';
         if (isCheck && o.noHourly) throw new Error('no room');
@@ -67,7 +80,7 @@ async function run(o: Run) {
   const code = o.args ? program.replace('{ dir: DIR, worker }', o.args) : program;
   let error = '', result: any;
   try { result = await new AsyncFunction('tools', 'now', code)(tools, async () => o.at ?? DAY); } catch (e) { error = (e as Error).message; }
-  return { started: started.length, error, file, result, hourly, messages, archived, cancelled, state: file?.startsWith('{') ? JSON.parse(file) : null };
+  return { started: started.length, error, file, result, hourly, messages, archived, cancelled, looks, state: file?.startsWith('{') ? JSON.parse(file) : null };
 }
 const limit = (more: object = {}) => JSON.stringify({ limit_usd: 100, worker_usd: 10, ...more });
 
@@ -238,6 +251,17 @@ describe('the money check notices waste', () => {
     expect(second.state.log.at(-1).running).toBe(0);
   });
 
+  test('a check that has gone silent still isn\'t counted as a worker', async () => {
+    // $200 a day, $35 a worker, five unfinished threads, one of them the check, silent for four hours.
+    const start = (total: number, status?: string) => run({
+      file: limit({ limit_usd: 200, worker_usd: 35, day: '2026-12-24', spent: 0, total: 5000, watch: 'CAP-9', beat: ago(4.3), born: ago(19) }),
+      total, working: 1, waiting: 4, threads: status ? [{ code: 'CAP-9', usd: 0.1, stored: 1000, reread: 0, status }] : [],
+    });
+    expect((await start(5025, 'waiting')).started).toBe(1);
+    expect((await start(5040, 'waiting')).error).toContain('$40.00 of $200 spent today (UTC), and 4 unfinished plus this one need $175.');
+    for (const gone of ['idle', undefined]) expect((await start(5025, gone)).error).toContain('5 unfinished plus this one need $210.');
+  });
+
   test('a sleeping check is woken, a silent or missing one replaced, a switched off one left off', async () => {
     const asleep = await run({ file: wasteful({ asleep: true, beat: '2026-12-20T00:00:00Z' }), total: 5000 });
     expect(asleep.hourly).toHaveLength(0);
@@ -271,9 +295,25 @@ describe('the money check notices waste', () => {
     const again = await run({ file: r.file, total: 5031, working: 1, waiting: 2, prs: ready(12), args: HOURLY, at: DAY + HOUR });
     expect(again.messages).toHaveLength(0);
     const idle = await run({ file: r.file, total: 5031, working: 1, args: HOURLY });
-    expect(idle.result.wait).toBe(604800);
+    expect(idle.result.wait).toBe(86400);
     expect(idle.state.asleep).toBe(true);
     expect((await run({ file: r.file, total: undefined, args: HOURLY })).result.wait).toBe(3600);
+  });
+
+  const calm = limit({ day: '2026-12-24', spent: 0, total: 5000, watch: 'CAP-9', beat: BEAT, born: BEAT, log: [] });
+
+  test('a worker that rested is woken by a message: the check is still awake and sees it', async () => {
+    const at = (hours: number, more: Partial<Run>, active: string, file = calm) => run({ file, total: 5000, args: HOURLY, at: DAY + hours * HOUR, threads: [
+      { code: 'CAP-9', usd: 0.1, stored: 1000, reread: 0, active: new Date(DAY + hours * HOUR).toISOString() },
+      { code: 'CAP-4', usd: 5, stored: 1000, reread: 0, active },
+    ], ...more });
+    const rests = await at(0, { waiting: 1 }, ago(0.1));
+    expect(rests).toMatchObject({ result: { wait: 3600 }, state: { asleep: false } });
+    const works = await at(1, { waiting: 1, working: 1, total: 5120 }, ago(-0.9), rests.file);
+    expect(works.result).toMatchObject({ wait: 3600, tell: expect.stringContaining('used up today\'s limit') });
+    const day = await at(26, {}, ago(-1.5), works.file);
+    expect(day).toMatchObject({ result: { wait: 86400 }, state: { asleep: true } });
+    expect((await at(0, { prs: 'unreadable' }, ago(0.1))).result.wait).toBe(3600);
   });
 
   test('the owner hears it once when starts stop, in plain words with the dollars and what to do', async () => {
@@ -325,6 +365,90 @@ My advice: leave it stopped. If you want it to go on anyway, tell the Captain.`)
     expect(hourly[0].prompt).toContain('word for word and with nothing added');
   });
 
+  const roots: string[] = [];
+  afterAll(() => roots.forEach(r => fs.rmSync(r, { recursive: true, force: true })));
+  const drives = (...crews: string[]) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'two-bosses-'));
+    roots.push(root);
+    for (const d of crews) fs.mkdirSync(path.join(root, d));
+    return (crew: string) => path.join(root, crew);
+  };
+  const heard = (n: number, id: string | null, text: string, hours = 20) => Array.from({ length: n }, (_, i): Heard => ({ source: 'user', text, createdAt: new Date(DAY - (hours - i / 2) * HOUR).toISOString(), ...(id ? { sender: { id } } : {}) }));
+  const said = (n: number, to: string, text: string): Heard[] => heard(n, null, '').map((m, i) => {
+    const input = { text: JSON.stringify({ to, text }) };
+    return i % 2 ? { ...m, source: 'tool', tool: 'message_agent', input } : { ...m, source: 'tool', tool: 'execute', calls: [{ tool: 'message_agent', input }] };
+  });
+  const by = (...m: Heard[][]) => m.flat().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const ask = 'Two changes for tonight.\n\n- **Move the release** to 20:00.', report = 'The release is out since 20:00, and all tests passed.';
+
+  test('two Captains that both give orders are told to the owner once, in plain words, and nothing stops', async () => {
+    const at = drives('captain-acme', 'captain-other', 'user-owner');
+    const o = { file: calm, total: 5000, working: 2, args: HOURLY, drive: at('captain-acme'), heard: by(heard(25, 'jam_b', 'Please check the invoice page.'), heard(30, 'jam_a', ask)) };
+    const r = await run(o);
+    expect(r.result.tell).toBe(`<@user_1> Your crew "Acme" takes orders from two agents: "Planner" (CAP-A, 30 requests in the last 24 hours) and "Office" (CAP-B, 25 requests in the last 24 hours). When those two want different things, it can't know which one to follow, and work gets done twice or thrown away.
+
+I've stopped nothing.
+
+My advice: choose one of the two to give the orders, and tell the other to go through it. If more of your crews hear from both, one choice settles it for all of them. I won't bring these two up again.`);
+    expect(r).toMatchObject({ messages: [], archived: [] });
+    expect((await run({ file: r.file, total: 5000, working: 1 })).started).toBe(1);
+    const nextHour = await run({ ...o, file: r.file, at: DAY + HOUR });
+    expect(nextHour).toMatchObject({ looks: 0, result: { wait: 3600 } });
+    const nextDay = await run({ ...o, file: JSON.stringify({ ...r.state, looked: ago(24) }) });
+    expect(nextDay.looks).toBeGreaterThan(8);
+    expect(nextDay.result.tell).toBeUndefined();
+    expect((await run({ ...o, drive: at('captain-other') })).result.tell).toBeUndefined();
+    expect(fs.readFileSync(path.join(at('user-owner'), 'two-bosses.txt'), 'utf8')).toBe('CAP-A+CAP-B\n');
+    expect((await run({ ...o, drive: at('captain-other'), heard: by(heard(30, 'jam_a', ask), heard(25, 'jam_c', ask)) })).result.tell).toContain('"Billing"');
+  });
+
+  test('without a Drive of the owner, the crew remembers the two itself', async () => {
+    const o = { file: calm, total: 5000, working: 2, args: HOURLY, drive: drives('captain-acme')('captain-acme'), heard: by(heard(25, 'jam_b', ask), heard(30, 'jam_a', ask)) };
+    expect((await run(o)).result.tell).toBeDefined();
+    expect((await run(o)).result.tell).toBeUndefined();
+  });
+
+  test('reports, answers, own workers, the person, scheduled wakes and old orders are no second boss', async () => {
+    const quiet = async (...second: Heard[][]) => {
+      const r = await run({ file: calm, total: 5000, working: 2, args: HOURLY, drive: drives('captain-acme')('captain-acme'), heard: by(heard(30, 'jam_a', ask), ...second) });
+      expect(r.looks).toBeGreaterThan(8);
+      expect(r.result).toEqual({ wait: 3600 });
+    };
+    await quiet();
+    await quiet(heard(35, 'jam_b', report));
+    await quiet(heard(19, 'jam_b', ask));
+    await quiet(heard(30, 'jam_worker', ask));
+    await quiet(heard(30, null, ask));
+    await quiet(heard(12, 'jam_b', ask), heard(20, 'jam_b', ask, 40));
+    await quiet(heard(25, 'jam_b', ask), said(13, 'CAP-B', ask), said(12, 'office', ask));
+  });
+
+  test('a Captain that answers its boss still has two, and a day that can\'t be read stays silent', async () => {
+    const o = { file: calm, total: 5000, working: 2, args: HOURLY, drive: drives('captain-acme')('captain-acme') };
+    expect((await run({ ...o, heard: 'unreadable' })).result).toEqual({ wait: 3600 });
+    expect((await run({ ...o, heard: by(heard(30, 'jam_a', ask), heard(25, 'jam_b', ask), said(30, 'CAP-B', report), said(24, 'CAP-B', ask)) })).result.tell).toContain('"Office"');
+  });
+
+  test('the hourly thread waits for a Drive that is still loading, and gives up after a while', async () => {
+    const { hourly } = await run({ file: limit({ total: 5000 }), total: 5000 });
+    const own = hourly[0].prompt.match(/```js\n([^]*?)\n```/)![1];
+    const wake = async (refusals: number, sleepRefused = false) => {
+      const waits: any[] = [], printed: string[] = [], slept: unknown[] = [];
+      const bash = async ({ command }: { command: string }) => {
+        if (command.startsWith('sleep') && !sleepRefused) { slept.push(command); return { output: '' }; }
+        if (command.startsWith('sleep') || refusals-- > 0) throw new Error('Not run: still syncing');
+        return { output: 'return { wait: 77 };' };
+      };
+      await new AsyncFunction('tools', 'now', 'waitFor', 'console', 'sleep', own)({ capy: { bash } }, async () => DAY, async (a: any) => waits.push(a), { log: (x: string) => printed.push(x) }, async (ms: number) => { slept.push(ms); });
+      return { waits, slept, printed: printed.join() };
+    };
+    expect(await wake(2)).toEqual({ waits: [{ timeout_seconds: 77 }], slept: ['sleep 20', 'sleep 20'], printed: '{"wait":77}' });
+    expect(await wake(1, true)).toMatchObject({ waits: [{ timeout_seconds: 77 }], slept: [3000] });
+    const never = await wake(99);
+    expect(never).toMatchObject({ waits: [{ timeout_seconds: 3600 }], slept: Array(5).fill('sleep 20') });
+    expect(never.printed).toContain('still syncing');
+  });
+
   test('looking changes nothing, and a missing check starts nothing', async () => {
     const file = wasteful();
     const look = await run({ file, total: 5030, prs: ready(12), args: '{ dir: DIR }' });
@@ -354,7 +478,7 @@ describe('the pages around it', () => {
     const links = [...doc.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)].map(m => m[1]!).filter(l => !/^https?:/.test(l));
     expect(links.length).toBeGreaterThan(5);
     for (const l of links) expect(fs.existsSync(path.resolve(ROOT, 'crew', 'docs', l)), l).toBe(true);
-    for (const f of ['README.md', 'AGENTS.md', 'docs/skills.md', 'SKILL.md.tmpl', 'docs/PROJECT_STRUCTURE.md']) expect(read(f), f).toMatch(/\/captain\b/);
+    for (const f of ['README.md', 'docs/skills.md', 'SKILL.md.tmpl', 'docs/PROJECT_STRUCTURE.md']) expect(read(f), f).toMatch(/\/captain\b/);
   });
 
   test('the lane start card cites real SKILL.md sections and keeps the tool parameters', () => {

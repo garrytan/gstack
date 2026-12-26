@@ -582,13 +582,11 @@ Use real token values, no placeholders; omit invented `components` entries and u
 
 ```markdown
 ## Design System
-Read DESIGN.md before visual or UI work: it defines the fonts, colors, spacing, and
-aesthetic direction. Ask the user before departing from it. When reviewing or QA-ing
-UI, flag code that doesn't match DESIGN.md.
+Read DESIGN.md before visual work, and ask before departing from it.
 ```
 
 After shipping DESIGN.md, if the session produced screen-level mockups or page layouts
 (not just system-level tokens), suggest:
-"Want to see this design system as working Pretext-native HTML? Run /design-html."
+"Want to see this design system as a finished page? Run /design-html."
 
 ---

@@ -20,7 +20,7 @@ function fixture() {
   return { dir, source, active, restore };
 }
 function cli(...args: string[]) {
-  if (args[0] === 'create' && args.length === 4) args.push(prepareMethodology(args[1]!, join(ROOT, `plan-${args[1] === 'dx' ? 'devex' : args[1]}-review`, 'SKILL.md'), args[3]!).methodologyPath);
+  if (args[0] === 'create' && args.length === 4) args.push(prepareMethodology(args[1]!, join(ROOT, `plan-${args[1]}-review`, 'SKILL.md'), args[3]!).methodologyPath);
   return spawnSync(process.execPath, [TOOL, ...args], {
     cwd: ROOT, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024,
   });
@@ -46,8 +46,6 @@ test('actual raw R input initializes before scope and reaches a complete CEO dis
   expect(initialized.originalSha256).toBe(hash(original));
   expect(readFileSync(f.restore)).toEqual(original);
   expect(initialized.scope.sha256).toBe(hash(original));
-  expect(initialized.scope.matchCount).toBe(21);
-  expect(initialized.scope.dxRequired).toBe(true);
   expect(invoke('scope', f.source)).toEqual(initialized.scope);
   const ceo = invoke('create', 'ceo', f.source, f.restore);
   expect(readFileSync(ceo.snapshotPath)).toEqual(original);
@@ -81,7 +79,6 @@ test('the observed missing harness plans directory is initialized without a sepa
   const initialized = invoke('init', f.source, active, restore);
   expect(initialized.activePlan).toBe(canonicalDestination(active));
   expect(initialized.restorePath).toBe(canonicalDestination(restore));
-  expect(initialized.scope.dxRequired).toBe(true);
   expect(readFileSync(f.source)).toEqual(original);
   expect(readFileSync(restore)).toEqual(original);
   expect(invoke('init', f.source, active, restore).reused).toBe(true);

@@ -23,30 +23,8 @@ function rendered(rel: string): string {
 
 describe('content-binding template drift', () => {
 
-  test('ship eval selection scopes the Rails example below the project-native path', () => {
-    const text = rendered('ship/sections/tests.md');
-    const native = text.indexOf('**Project-native path:**');
-    const rails = text.indexOf('**Rails example only');
-    expect(native).toBeGreaterThan(-1);
-    expect(rails).toBeGreaterThan(native);
-    expect(text).not.toContain('**If no matches:**');
-    expect(text).toContain('If any eval fails');
-  });
 
-  test('ship Step 16 carries the evidence check (mechanized IRON LAW)', () => {
-    const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
-    expect(ship).toMatch(/gstack-evidence check --label tests --expect-cmd '[^']+' --label vitest --expect-cmd '[^']+' --max-age 24 --allow-paths CHANGELOG\.md,VERSION,package\.json/);
-    expect(ship.replace(/\s+/g, ' ')).toContain("| STALE/MISSING: changed content, command or age, or no proven run | Run `~/.claude/skills/gstack/bin/gstack-evidence run --label <lane> -- '<command>'`, read the result and recheck once");
-    expect(ship.replace(/\s+/g, ' ')).toContain("**New, changed or unwaived test failure:** STOP publication. Run Steps 5–15, starting with Step 5's triage, then return to Step 16 stage 1");
-    expect(ship).toContain('return to Step 16 stage 1');
-  });
 
-  test('ship Step 5 lanes run wrapped with per-lane labels', () => {
-    const tests = rendered('ship/sections/tests.md');
-    expect(tests).toContain('gstack-ship-preflight --tests-only --base <base> --lane <label>=<command>');
-    expect(tests).toContain('Each lane runs as `gstack-evidence run --label <label> -- \'<command>\'`');
-    expect(tests).toContain('use the same lane labels and exact commands again in Step 16');
-  });
 
   test('land-and-deploy asks gstack-land-check about the pinned head and checks test evidence', () => {
     // Carved (prompt-token-load-reduction): Step 3.5 moved out of the skeleton
@@ -59,36 +37,26 @@ describe('content-binding template drift', () => {
 
   test('the review dashboard staleness rule is wtree-first for diff-scoped rows', () => {
     // The dashboard text is generated into every skill that embeds
-    // {{REVIEW_DASHBOARD}}; ship is the canonical carrier.
-    const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
-    expect(ship).toContain('---WTREE---');
-    expect(ship).toContain('Content-first rule');
-    expect(ship).toContain('A failed command means UNKNOWN, treated as stale');
+    // {{REVIEW_DASHBOARD}}; plan-eng-review is the canonical carrier.
+    const plan = rendered('plan-eng-review/sections/review-sections.md');
+    expect(plan).toContain('---WTREE---');
+    expect(plan).toContain('Content-first rule');
+    expect(plan).toContain('A failed command means UNKNOWN, treated as stale');
   });
 
-  test('the review dashboard rejects missing capture instead of falling back to HEAD', () => {
-    for (const file of ['ship/sections/preflight.md']) {
-      const text = rendered(file);
-      expect(text).toContain('review_freshness');
-      expect(text).toContain('UNVERIFIED');
-      expect(text).toContain('Never fall back');
-      expect(text).toMatch(/(?:0|zero) commits/);
-      expect(text.toLowerCase()).toMatch(/plan-tier|plan records/);
-    }
-  });
 
   test('diff callers capture before reading and consume the original token', () => {
     const review = rendered('review/SKILL.md');
     expect(review.indexOf('gstack-review-log --start review')).toBeGreaterThan(-1);
     expect(review.indexOf('gstack-review-log --start review')).toBeLessThan(review.indexOf('Read `git diff "$DIFF_BASE"`'));
     expect(review).toContain('--finish <token>');
-    expect(review).toContain('"completed":<B>,"converged":<B>');
+    expect(review).toContain('"completed":<B>}');
   });
 
-  test('dashboard selection and freshness precede a verdict without replacing the live ship gate', () => {
+  test('dashboard selection and freshness precede a verdict on every host', () => {
     for (const host of ALL_HOST_CONFIGS) {
-      const text = generateReviewDashboard({ host: host.name, skillName: 'ship',
-        tmplPath: 'ship/SKILL.md.tmpl', paths: HOST_PATHS[host.name] }).replace(/\s+/g, ' ');
+      const text = generateReviewDashboard({ host: host.name, skillName: 'plan-eng-review',
+        tmplPath: 'plan-eng-review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] }).replace(/\s+/g, ' ');
       const positions = ['**1. Choose the records', '**2. Check freshness',
         '**3. Choose the historical verdict', '**4. Display the dashboard'].map(marker => text.indexOf(marker));
       expect(positions.every(position => position >= 0)).toBe(true);
@@ -100,8 +68,6 @@ describe('content-binding template drift', () => {
       expect(text).not.toMatch(/7[- ]days?|seven[- ]day/i);
       expect(text).toContain('STALE or UNVERIFIED cannot clear Eng Review');
       expect(text).toContain('Missing `review_freshness`, including legacy log-only records, means UNVERIFIED');
-      expect(text).toContain('This verdict never skips Step 9');
-      expect(text).toContain('Continue Step 1 even when history is NOT CLEARED');
     }
   });
 

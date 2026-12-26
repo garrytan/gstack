@@ -13,14 +13,19 @@
 # ./setup records it once, on a fresh state root (gstack_update_channel_initial):
 # stable for a user's checkout, the GSTACK_UPDATE_CHANNEL value when one is set,
 # and nothing for a contributor checkout. auto, which every install set up
-# before that record existed still has, is stable when team_mode is true and
-# main otherwise, so an existing install keeps the branch it followed.
+# before that record existed still has, is stable when team_mode is true or the
+# clone has only the stable branch (gstack_stable_only_clone), and main
+# otherwise, so an existing install keeps the branch it followed.
 # GSTACK_UPDATE_CHANNEL overrides the config (tests, a one-off command, Capy
 # sessions: bin/gstack-capy-session defaults to stable). Any other value counts as auto.
 #
 # Functions (never fail; a broken config means main, the behaviour before
 # channels existed):
 #   gstack_update_channel <install dir>          prints stable | main
+#   gstack_stable_only_clone <install dir>       true for a clone of the stable
+#                                                branch alone (git clone --branch
+#                                                stable with --single-branch or
+#                                                --depth): it has no main to follow
 #   gstack_update_channel_refspec <channel>      prints the fetch refspec for
 #                                                stable, "" for main (callers
 #                                                keep their @{upstream} /
@@ -68,7 +73,14 @@ gstack_update_channel() {
   esac
   _uc_team=""
   [ -x "$_uc_dir/bin/gstack-config" ] && { _uc_team=$("$_uc_dir/bin/gstack-config" get team_mode 2>/dev/null) || _uc_team=""; }
-  if [ "$_uc_team" = true ]; then printf 'stable\n'; else printf 'main\n'; fi
+  if [ "$_uc_team" = true ] || gstack_stable_only_clone "$_uc_dir"; then printf 'stable\n'; else printf 'main\n'; fi
+}
+
+gstack_stable_only_clone() {
+  _uc_head=""
+  IFS= read -r _uc_head 2>/dev/null < "$1/.git/HEAD" || true
+  [ "$_uc_head" = "ref: refs/heads/stable" ] \
+    && [ "$(git -C "$1" config --get-all remote.origin.fetch 2>/dev/null)" = "$(gstack_update_channel_refspec stable)" ]
 }
 
 gstack_update_channel_refspec() {
@@ -102,7 +114,8 @@ gstack_unreleased_note() {
 # is an existing install: it keeps auto, so nothing changes under it. A contributor checkout keeps
 # auto too: gstack.contributor (bin/dev-setup) or GSTACK_CONTRIBUTOR=1, CI, a
 # checkout that is not its own git repository, a detached HEAD, a branch other
-# than origin's default, no upstream, or commits the upstream does not have.
+# than origin's default or its stable, no upstream, or commits the upstream does
+# not have.
 gstack_update_channel_initial() {
   _uc_dir=$1 _uc_state=$2
   for _uc_m in "$_uc_state/.last-setup-version" "$_uc_state/config.yaml" "$HOME/.gstack/.last-setup-version" "$HOME/.gstack/config.yaml"; do
@@ -117,7 +130,7 @@ gstack_update_channel_initial() {
   [ -n "$_uc_top" ] && [ "$_uc_top" = "$(cd "$_uc_dir" && pwd -P)" ] || { printf 'auto not a git checkout of its own\n'; return 0; }
   _uc_branch=$(git -C "$_uc_dir" symbolic-ref -q --short HEAD 2>/dev/null) || { printf 'auto contributor checkout: HEAD is detached\n'; return 0; }
   _uc_default=$(git -C "$_uc_dir" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || _uc_default=origin/main
-  [ "$_uc_branch" = "${_uc_default#origin/}" ] || { printf 'auto contributor checkout: on branch %s\n' "$_uc_branch"; return 0; }
+  [ "$_uc_branch" = "${_uc_default#origin/}" ] || [ "$_uc_branch=$(git -C "$_uc_dir" rev-parse -q --verify --symbolic-full-name '@{upstream}' 2>/dev/null)" = stable=refs/remotes/origin/stable ] || { printf 'auto contributor checkout: on branch %s\n' "$_uc_branch"; return 0; }
   _uc_up=$(git -C "$_uc_dir" rev-parse -q --verify '@{upstream}' 2>/dev/null) || { printf 'auto contributor checkout: no upstream branch\n'; return 0; }
   [ "$(git -C "$_uc_dir" rev-list --count "$_uc_up..HEAD" 2>/dev/null)" = 0 ] || { printf 'auto contributor checkout: local commits\n'; return 0; }
   printf 'stable new install\n'
@@ -163,6 +176,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       printf 'HEAD\n'; exit 0
     fi
   fi
-  _receipted_git open gstack-upgrade "${_uc_host:-unknown}" gstack-self-update-pull "user ran /gstack-upgrade" git -C "$_uc_root" fetch -q origin 2>/dev/null || true
+  _receipted_git open gstack-upgrade "${_uc_host:-unknown}" gstack-self-update-pull "user ran /gstack-upgrade" git -C "$_uc_root" fetch -q origin +refs/heads/main:refs/remotes/origin/main 2>/dev/null || true
   printf 'origin/main\n'
 fi

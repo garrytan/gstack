@@ -102,10 +102,10 @@ const PROSE_REFERENCED_KEYS = [
 ];
 
 describe('gstack-skill-start contract', () => {
-  // Value: protects=a project whose instructions still say to run the removed /qa or /design-review gets one line saying what to do instead;
+  // Value: protects=a project whose instructions still say to run the removed /qa, /design-review or a developer-experience review gets one line saying what to do instead;
   //   fails_when=the line is missing, fires on a path or another skill (/ios-qa, docs/qa/), or speaks over a user's own qa skill or command;
   //   why_new=the line is new with the removal; seam=none; no_claim=that the agent follows it
-  test('CLAUDE.md or AGENTS.md naming the removed /qa or /design-review prints one REMOVED_SKILL line each, unless the user has their own', () => {
+  test('CLAUDE.md or AGENTS.md naming a removed skill prints one REMOVED_SKILL line each, unless the user has their own', () => {
     const removed = (file: string, text: string, own?: string) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-qa-'));
       try {
@@ -123,6 +123,11 @@ describe('gstack-skill-start contract', () => {
       expect(removed('CLAUDE.md', text), text).toEqual([expect.stringContaining(`REMOVED_SKILL: CLAUDE.md names /${name}, which gstack removed.`)]);
     }
     expect(removed('CLAUDE.md', '- Visual polish → invoke /design-review\n')).toEqual([expect.stringContaining('REMOVED_SKILL: CLAUDE.md names /design-review, which gstack removed.')]);
+    expect(removed('CLAUDE.md', 'Run /plan-devex-review on the plan and /devex-review after shipping.\n')).toEqual([
+      expect.stringMatching(/names \/plan-devex-review, .* read the plan as the developer who will use it/),
+      expect.stringMatching(/names \/devex-review, .* follow the getting-started docs yourself as a new developer/),
+    ]);
+    expect(removed('CLAUDE.md', 'Run /devex-review.\n', '.claude/skills/devex-review/SKILL.md')).toEqual([]);
     for (const text of ['Run /qa, then /design-review.\n', '/qa /design-review /qa\n']) expect(removed('CLAUDE.md', text), text).toHaveLength(2);
     expect(removed('CLAUDE.md', 'Use /plan-design-review or /ios-design-review.\n')).toEqual([]);
     expect(removed('CLAUDE.md', 'Run /design-review.\n', '.claude/skills/design-review/SKILL.md')).toEqual([]);
@@ -455,7 +460,7 @@ describe('gstack-skill-start behavior', () => {
     expect(evalPlan).not.toContain('gate list');
     const ship = blocks.ship;
     expect(ship).toContain('`GSTACK_RESULT: skill=ship status=complete head=<sha> run=-`');
-    expect(ship).toContain('`GSTACK_RESULT: skill=ship status=refused run=-`');
+    expect(ship).toContain('`status=incomplete` or `status=refused`');
     expect(ship).not.toContain('writes no run directory');
     const records: Record<string, string> = {
       review: 'gstack-review-read',
@@ -472,14 +477,14 @@ describe('gstack-skill-start behavior', () => {
     }
   }, 60_000);
 
-  test('unattended /ship alone prints the UNATTENDED_SHIP status line naming the handoff, the existing-PR body update and the result line (GSTA-88, rule 22)', () => {
-    const line = /^UNATTENDED_SHIP: no push, no new PR; an open PR at HEAD gets its body updated \(pr-body section\), else Step 18 takes the handoff section; end with Step 22's result line$/gm;
+  test('unattended /ship alone prints the UNATTENDED_SHIP status line naming the handoff and the result line (GSTA-88, rule 22)', () => {
+    const line = /^UNATTENDED_SHIP: push nothing and open no pull request; .* end with GSTACK_RESULT: skill=ship status=complete head=<sha> run=-$/gm;
     const ship = runStart(['--skill', 'ship'], { GSTACK_SESSION_KIND: 'unattended' });
     expect(ship.match(line)).toHaveLength(1);
     expect((ship.match(/^GSTACK_INSTRUCTION_BEGIN: (\S+)/gm) ?? []).map((h) => h.replace(/^GSTACK_INSTRUCTION_BEGIN: /, ''))).toEqual(['unattended-session']);
     expect(ship).toContain('`GSTACK_RESULT: skill=ship status=complete head=<sha> run=-`');
-    expect(ship).toContain("update that PR's body and title through the pr-body section's existing-PR path (never pr-create, never a push, and never `gh pr ready`");
-    expect(ship).toContain("otherwise the handoff section's message tells the parent what it needs");
+    expect(ship).toContain('Push nothing and open or change no pull request.');
+    expect(ship).toContain('The parent pushes that commit and opens the pull request.');
     for (const skill of ['review', 'browse', 'autoplan']) {
       expect(runStart(['--skill', skill], { GSTACK_SESSION_KIND: 'unattended' })).not.toContain('UNATTENDED_SHIP');
     }
@@ -807,11 +812,12 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
     status: code, held_count: 0, drainable: 0, last_drain_at: NOW(), last_push_at: NOW(), ts: NOW(), held: [], message: 'm', ...extra,
   });
 
-  const FIXTURES: Record<string, { status: () => Record<string, unknown>; queued?: number; n?: number; names?: string; pullStatus?: () => Record<string, unknown> }> = {
+  const FIXTURES: Record<string, { status: () => Record<string, unknown>; queued?: number; n?: number; names?: string; conflict?: string; pullStatus?: () => Record<string, unknown> }> = {
     held: { status: () => status('held', { held_count: 2 }), n: 2 },
     'case-collision': { status: () => status('collision', { case_held: 2, case_names: 'MyApp,myapp' }), n: 2, names: 'MyApp,myapp' },
     blocked: { status: () => status('blocked') },
     push_failed: { status: () => status('push_failed') },
+    conflict: { status: () => status('push_failed'), conflict: 'developer-profile.json\n' },
     error: { status: () => status('error') },
     unknown: { status: () => status('rebooting') },
     'stale-push': { status: () => status('idle', { drainable: 3, last_push_at: OLD() }), queued: 3 },
@@ -840,6 +846,7 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       const fx = FIXTURES[row.state];
       expect(fx).toBeDefined();
       const gh = syncHome(fx.status(), fx.queued ?? 0, fx.pullStatus?.() ?? null);
+      if (fx.conflict) fs.writeFileSync(path.join(gh, '.brain-conflict'), fx.conflict);
       try {
         const expected = row.line.replaceAll('<bin>', SYNC).replaceAll('<N>', String(fx.n ?? 0)).replaceAll('<names>', fx.names ?? '');
         expect(attention(runStart([], { GSTACK_HOME: gh }))).toEqual([expected]);

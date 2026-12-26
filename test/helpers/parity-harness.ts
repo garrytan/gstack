@@ -23,7 +23,6 @@ import * as path from 'path';
 import type { ParityBaseline, SkillBaselineEntry } from './capture-parity-baseline';
 import { captureBaseline } from './capture-parity-baseline';
 import { CARVE_GUARDS } from './carve-guards';
-import { ledgerFailure, readSizeLedger } from './size-ledger';
 
 export interface ParityInvariant {
   skill: string;
@@ -51,8 +50,6 @@ export interface ParityInvariant {
   sectioned?: boolean;
   /** Max bytes for the always-loaded skeleton SKILL.md (carved skills only). */
   maxSkeletonBytes?: number;
-  /** Size ledger directory (test/helpers/size-ledger.ts): union bytes must equal its total; replaces maxSizeRatio. */
-  sizeLedger?: string;
 }
 
 export interface ParityCheckResult {
@@ -124,10 +121,7 @@ export function checkSkillParity(
   }
 
   // SIZE checks (union bytes for carved skills, skeleton bytes for monoliths)
-  if (invariant.sizeLedger !== undefined) {
-    const failure = ledgerFailure(invariant.skill, checkBytes, readSizeLedger(repoRoot, invariant.sizeLedger), baseline?.skillMdBytes);
-    if (failure) failures.push(failure);
-  } else if (invariant.maxSizeRatio !== undefined && baseline) {
+  if (invariant.maxSizeRatio !== undefined && baseline) {
     const ratio = checkBytes / baseline.skillMdBytes;
     if (ratio > invariant.maxSizeRatio) {
       failures.push(`size ratio ${ratio.toFixed(3)} > maxSizeRatio ${invariant.maxSizeRatio}`);
@@ -220,9 +214,7 @@ const MONOLITH_INVARIANTS: ParityInvariant[] = [
  * (EQ1: single source of truth). Each carve's skeleton-shrink floor
  * (maxSkeletonBytes), union floor (minUnionBytes), and content invariants
  * (mustContain) live in carve-guards.ts; this just projects them into the parity
- * shape. Adding a carve there auto-adds its union guard here — which is how
- * plan-devex-review (previously in SECTIONS_EXTRACTED but missing a sectioned
- * parity invariant) is now guarded.
+ * shape. Adding a carve there auto-adds its union guard here.
  */
 const CARVED_INVARIANTS: ParityInvariant[] = Object.values(CARVE_GUARDS).map((g) => ({
   skill: g.skill,
@@ -231,7 +223,7 @@ const CARVED_INVARIANTS: ParityInvariant[] = Object.values(CARVE_GUARDS).map((g)
   minBytes: g.minUnionBytes,
   mustContain: g.mustContain,
   mustHaveHeadings: g.noPreamble ? [] : ['## Preamble'],
-  ...(g.sizeLedger ? { sizeLedger: g.sizeLedger } : { maxSizeRatio: g.maxSizeRatio ?? 1.05 }),
+  maxSizeRatio: g.maxSizeRatio ?? 1.05,
 }));
 
 export const PARITY_INVARIANTS: ParityInvariant[] = [

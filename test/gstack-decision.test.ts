@@ -160,14 +160,19 @@ describe("snapshot + compaction (real files)", () => {
     expect(r.archivedCount).toBe(1);   // super1
     expect(r.expungedCount).toBe(1);   // secret1
 
-    // log = active only
-    expect(readEvents(paths).map((e) => e.id)).toEqual(["active1"]);
+    // log = the active decision and the redaction's marker (an id, no text)
+    const kept = readEvents(paths);
+    expect(kept.filter((e) => e.kind === "decide").map((e) => e.id)).toEqual(["active1"]);
+    expect(kept.filter((e) => e.kind !== "decide")).toMatchObject([{ kind: "redact", supersedes: "secret1" }]);
     // archive has the superseded decision...
     const archive = readFileSync(paths.archive, "utf-8");
     expect(archive).toContain("super1");
     // ...but NOT the redacted one (expunged everywhere)
     expect(archive).not.toContain("secret1");
-    expect(readFileSync(paths.log, "utf-8")).not.toContain("secret1");
+    for (const text of ["had a secret", "redact me"]) expect(readFileSync(paths.log, "utf-8")).not.toContain(text);
+    // the marker is still there after the next compact, once
+    expect(compact(paths).expungedCount).toBe(0);
+    expect(readEvents(paths)).toEqual(kept);
     cleanup();
   });
 
@@ -183,9 +188,9 @@ describe("snapshot + compaction (real files)", () => {
   it("compact on an empty log yields zero counts and an empty (0-byte) log", () => {
     const { paths, cleanup } = freshPaths();
     appendEvent(paths, decide("only"));
-    appendEvent(paths, makeRefEvent("redact", "only")); // the only decide is redacted
+    appendEvent(paths, makeRefEvent("supersede", "only")); // the only decide is superseded
     const r = compact(paths);
-    expect(r).toEqual({ activeCount: 0, archivedCount: 0, expungedCount: 1 });
+    expect(r).toEqual({ activeCount: 0, archivedCount: 1, expungedCount: 0 });
     expect(readFileSync(paths.log, "utf-8")).toBe(""); // no stray leading newline
     expect(readSnapshot(paths)).toEqual([]);
     cleanup();

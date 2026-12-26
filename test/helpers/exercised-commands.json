@@ -696,17 +696,6 @@
       "costUsd": 0,
       "costRuns": 106
     },
-    "docsync-spawned": {
-      "observations": 181,
-      "withCommands": 180,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 1.2246,
-      "costRuns": 107
-    },
     "document-release": {
       "observations": 155,
       "withCommands": 155,
@@ -916,7 +905,6 @@
       "observations": 166,
       "withCommands": 166,
       "commands": [
-        "bin/gstack-design-detect.ts",
         "bin/gstack-learnings-log",
         "bin/gstack-redact",
         "bin/gstack-skill-end",
@@ -943,29 +931,6 @@
       ],
       "costUsd": 0,
       "costRuns": 91
-    },
-    "plan-devex-finding-floor": {
-      "observations": 180,
-      "withCommands": 178,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-context-recovery",
-        "bin/gstack-question-log",
-        "bin/gstack-review-log",
-        "bin/gstack-skill-start",
-        "bin/gstack-slug",
-        "browse/bin/remote-slug",
-        "design/dist/design"
-      ],
-      "costUsd": 0,
-      "costRuns": 91
-    },
-    "plan-devex-review-plan-mode": {
-      "observations": 161,
-      "withCommands": 0,
-      "commands": [],
-      "costUsd": 0,
-      "costRuns": 90
     },
     "plan-eng-coverage-audit": {
       "observations": 179,
@@ -1253,192 +1218,6 @@
         "bin/gstack-slug"
       ],
       "costUsd": 0.9375,
-      "costRuns": 107
-    },
-    "ship-docsync-completion": {
-      "observations": 152,
-      "withCommands": 151,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-session-kind",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 3.5392,
-      "costRuns": 110
-    },
-    "ship-docsync-current": {
-      "observations": 153,
-      "withCommands": 152,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-session-kind",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 3.2887,
-      "costRuns": 110
-    },
-    "ship-docsync-failure": {
-      "observations": 156,
-      "withCommands": 155,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 2.028,
-      "costRuns": 110
-    },
-    "ship-docsync-late-result": {
-      "observations": 170,
-      "withCommands": 168,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 0.9185,
-      "costRuns": 109
-    },
-    "ship-docsync-launch-failure": {
-      "observations": 154,
-      "withCommands": 153,
-      "commands": [
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 0.4608,
-      "costRuns": 110
-    },
-    "ship-docsync-missing-asset": {
-      "observations": 148,
-      "withCommands": 147,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 1.3017,
-      "costRuns": 109
-    },
-    "ship-docsync-missing-marker": {
-      "observations": 175,
-      "withCommands": 174,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 0.5063,
-      "costRuns": 110
-    },
-    "ship-docsync-recovery": {
-      "observations": 160,
-      "withCommands": 159,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 1.0055,
-      "costRuns": 110
-    },
-    "ship-docsync-stale-after": {
-      "observations": 172,
-      "withCommands": 171,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 1.1196,
-      "costRuns": 110
-    },
-    "ship-docsync-stale-before": {
-      "observations": 165,
-      "withCommands": 164,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 1.1591,
-      "costRuns": 110
-    },
-    "ship-docsync-store": {
-      "observations": 154,
-      "withCommands": 153,
-      "commands": [
-        "bin/gstack-docs-candidate",
-        "bin/gstack-session-kind",
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 3.5563,
-      "costRuns": 110
-    },
-    "ship-docsync-timeout-unsettled": {
-      "observations": 167,
-      "withCommands": 166,
-      "commands": [
-        "bin/gstack-skill-end",
-        "bin/gstack-skill-start"
-      ],
-      "costUsd": 0.5324,
-      "costRuns": 110
-    },
-    "ship-local-hook-preservation": {
-      "observations": 161,
-      "withCommands": 161,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-paths",
-        "bin/gstack-redact"
-      ],
-      "costUsd": 0.307,
-      "costRuns": 107
-    },
-    "ship-local-workflow": {
-      "observations": 157,
-      "withCommands": 156,
-      "commands": [
-        "bin/gstack-bun-version.sh",
-        "bin/gstack-config",
-        "bin/gstack-paths",
-        "bin/gstack-update-check",
-        "bin/gstack-upgrade"
-      ],
-      "costUsd": 0,
-      "costRuns": 107
-    },
-    "ship-managed-hook-refresh": {
-      "observations": 160,
-      "withCommands": 160,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-paths",
-        "bin/gstack-redact"
-      ],
-      "costUsd": 0.2737,
-      "costRuns": 107
-    },
-    "ship-triage": {
-      "observations": 180,
-      "withCommands": 180,
-      "commands": [],
-      "costUsd": 0,
-      "costRuns": 92
-    },
-    "ship-unmanaged-hook-consent": {
-      "observations": 161,
-      "withCommands": 161,
-      "commands": [
-        "bin/gstack-config",
-        "bin/gstack-paths",
-        "bin/gstack-redact"
-      ],
-      "costUsd": 0.3538,
       "costRuns": 107
     },
     "skillify-approval-reject": {

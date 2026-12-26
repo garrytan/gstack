@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import actual from './fixtures/eng-devex-s-first-calls.json';
-import retry from './fixtures/eng-devex-s-retry-calls.json';
 import { nativePlanCallFingerprint, engFirstReviewAUQ, engStep0Boundary, engSetupAUQ, planCountQuestionPhase } from './helpers/claude-pty-runner';
 import type { NativePlanQuestionCall } from './helpers/plan-count-transcript';
 const fp = (call: NativePlanQuestionCall) => nativePlanCallFingerprint(call, 0, true);
@@ -39,18 +38,15 @@ describe('S completed native review accounting', () => {
       const duplicateId = changeQuestion(copy(original), s => s + ' <gstack-qid:second>'); expect(predicate(fp(duplicateId))).toBe(false);
       const foreign = fp(copy(original)); foreign.signature = 'foreign:call'; expect(predicate(foreign)).toBe(false);
       const screen = fp(copy(original)); delete screen.nativeCall;
-      // The legacy text-only API already recognizes the retry's full CI prose.
-      // This change adds no text-only credit; the counter consumes native calls.
-      expect(predicate(screen)).toBe(name === 'DX retry CI repair');
+      // No text-only credit: the counter consumes native calls.
+      expect(predicate(screen)).toBe(false);
     });
     test(`${name} does not convert setup or navigation into an approval`, () => {
       for (const suffix of ['mode', 'setup', 'next-steps', 'scope', 'routing', 'prerequisite']) {
-        const c = changeQuestion(copy(original), s => s.replace(/<gstack-qid:[^>]+>/, `<gstack-qid:plan-${name.startsWith('DX') ? 'devex-review' : 'eng-arch'}-${suffix}>`));
+        const c = changeQuestion(copy(original), s => s.replace(/<gstack-qid:[^>]+>/, `<gstack-qid:plan-eng-arch-${suffix}>`));
         expect(predicate(fp(c))).toBe(false);
       }
-      const c = changeQuestion(copy(original), s => name === 'DX retry CI repair'
-        ? s.replace(/^.*$/m, 'Which benchmark tier should we use? <gstack-qid:plan-devex-review-tthw-ci-block>')
-        : s.replace(/How should [^?]+\?/i, 'Should we begin the review?'));
+      const c = changeQuestion(copy(original), s => s.replace(/How should [^?]+\?/i, 'Should we begin the review?'));
       expect(predicate(fp(c))).toBe(false);
     });
   }

@@ -174,7 +174,6 @@ jobs:
         #   bun-isolation-launch (1.1): Bun entries ignore .env and bunfig under Git Bash (#3415)
         #   gstack-lease-git-bash (3.7): the skill-start lease under Git Bash (#3330)
         #   gstack-wtree-windows-paths (1.3): /review and /ship record a start on C:/ paths (#3101)
-        #   ship-hook-windows-paths (2.3): /ship's pre-push guard in a Windows worktree (#2805)
         #   find-browse (0.1): /browse resolves its binary (.exe)
         #   cli-chain-stdin (0.3): /browse chain reads its flow from stdin on Windows (#3039)
         #   windows-spawn-hide (0.1): /browse's spawns hide their console window (#1835)
@@ -196,7 +195,6 @@ jobs:
           test/bun-isolation-launch.test.ts
           test/gstack-lease-git-bash.test.ts
           test/gstack-wtree-windows-paths.test.ts
-          test/ship-hook-windows-paths.test.ts
           browse/test/find-browse.test.ts
           browse/test/cli-chain-stdin.test.ts
           browse/test/windows-spawn-hide.test.ts

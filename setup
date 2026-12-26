@@ -1819,8 +1819,8 @@ fi
 # scanning its skills root would discover as a duplicate skill.
 # Also the files the skills read on demand as "$GSTACK_ROOT/<path>" (#1077
 # residue): the preamble's jargon list, question registry and AskUserQuestion
-# docs, the review checklists and specialists, /plan-devex-review's Hall of
-# Fame, /autoplan's DRIVER.md, the test-value bar, design-html's vendored pretext.js and VERSION.
+# docs, the review checklists and specialists, /autoplan's DRIVER.md, the
+# test-value bar and VERSION.
 # And crew/lib, which bin and lib import (the crew/ move, GST-1833), plus the
 # scripts/ modules they import: a root whose bin and lib are copies (Windows)
 # needs them beside it to start (/review and /gstack-ship's review planner imports
@@ -1840,7 +1840,7 @@ _link_runtime_dists() {
   else
     printf '%s\n' "$1" > "$2/.source-path"
   fi
-  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists design-html/vendor extension crew/lib digital-twin/references; do
+  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists extension crew/lib digital-twin/references; do
     [ -d "$1/$d" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$d" ] || [ ! -e "$2/$d" ]; then
       case "$d" in */*) mkdir -p "$2/${d%/*}" ;; esac
@@ -1859,23 +1859,31 @@ _link_runtime_dists() {
     done
   fi
   for f in VERSION BROWSER.md scripts/jargon-list.json scripts/question-registry.ts \
-    scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
+    scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
     packs/skill-packs.json packs/opt-in-manifest.json \
     review/greptile-triage.md review/TODOS-format.md review/second-look.md \
-    plan-devex-review/dx-hall-of-fame.md autoplan/DRIVER.md; do
+    autoplan/DRIVER.md; do
     [ -f "$1/$f" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$f" ] || [ ! -e "$2/$f" ]; then
       case "$f" in */*) mkdir -p "$2/${f%/*}" ;; esac
       _link_or_copy "$1/$f" "$2/$f"
     fi
   done
+  # A file an older release linked here and this one no longer has: the link is
+  # dead and points at its own place in the checkout, so setup made it.
+  for f in "$2"/* "$2"/*/*; do
+    if [ -L "$f" ] && [ ! -e "$f" ] && [ "$(readlink "$f")" = "$1/${f#"$2"/}" ]; then
+      rm -f "$f"
+      [ "${f%/*}" = "$2" ] || rmdir "${f%/*}" 2>/dev/null || true
+    fi
+  done
 }
 
 # _copy_runtime_skill_refs RENDER_SKILLS ROOT — skills that read another
 # skill's instructions as "$GSTACK_ROOT/<skill>/SKILL.md" get that host's
-# rendered copy there: plan-eng-review's inline office-hours step (#2449) and
+# rendered copy there: plan-eng-review's inline office-hours step (#2449), and
 # the plan-design-review sections. Real-file copies, like every SKILL.md in a
 # runtime root, and only the SKILL.md, never the skill's source directory.
 _copy_runtime_skill_refs() {
@@ -3374,6 +3382,10 @@ if [ "$NEEDS_BUILD" -eq 1 ]; then
     for _bin in browse/dist/browse browse/dist/find-browse design/dist/design make-pdf/dist/pdf bin/gstack-global-discover; do
       _bin_path="$SOURCE_GSTACK_DIR/$_bin"
       [ -f "$_bin_path" ] && [ -x "$_bin_path" ] || continue
+      # A setup that stopped in this loop left its backup (about 85 MB each).
+      for _bin_bak in "$_bin_path".gstack-presign.*; do
+        kill -0 "${_bin_bak##*.}" 2>/dev/null || rm -f "$_bin_bak"
+      done
       _bin_bak="$_bin_path.gstack-presign.$$"
       if ! cp -p "$_bin_path" "$_bin_bak" 2>/dev/null; then
         rm -f "$_bin_bak"
@@ -3384,7 +3396,8 @@ if [ "$NEEDS_BUILD" -eq 1 ]; then
       # otool prints the signature's dataoff+datasize; if the file is larger,
       # the extra bytes are Bun padding that breaks strict validation.
       _sig_end=$(otool -l "$_bin_path" 2>/dev/null | awk '/LC_CODE_SIGNATURE/{f=1} f&&/dataoff/{o=$2} f&&/datasize/{print o+$2; exit}')
-      _fsize=$(stat -f%z "$_bin_path" 2>/dev/null)
+      # wc, not stat: Apple's `stat -f%z` fails when GNU coreutils is first on PATH.
+      _fsize=$(wc -c < "$_bin_path" | tr -d ' ')
       if [ -n "$_sig_end" ] && [ -n "$_fsize" ] && [ "$_sig_end" -gt 0 ] 2>/dev/null && [ "$_sig_end" -lt "$_fsize" ] 2>/dev/null; then
         _trunc_tmp=$(mktemp 2>/dev/null) || _trunc_tmp=""
         if [ -n "$_trunc_tmp" ] && head -c "$_sig_end" "$_bin_path" > "$_trunc_tmp" 2>/dev/null; then
@@ -4083,6 +4096,18 @@ _link_skill_runtime_assets() {
     if [ "$IS_WINDOWS" -eq 1 ] && [ -d "$dst_dir/$asset_name" ] && [ ! -L "$dst_dir/$asset_name" ]; then
       find "$dst_dir/$asset_name" -type d \( -name node_modules -o -name .build -o -name dist \) -prune -exec rm -rf {} + 2>/dev/null || true
     fi
+  done
+  # Assets an older release linked here and this one no longer has: a dead link
+  # that points at its own place in the checkout or the render, so setup made it.
+  for asset in "$dst_dir"/* "$dst_dir"/*/*; do
+    [ -L "$asset" ] && [ ! -e "$asset" ] || continue
+    asset_name="${asset#"$dst_dir"/}"
+    case "$(readlink "$asset")" in
+      "$src_dir/$asset_name"|"${render_dir:-$src_dir}/$asset_name") ;;
+      *) continue ;;
+    esac
+    rm -f "$asset"
+    [ "${asset%/*}" = "$dst_dir" ] || rmdir "${asset%/*}" 2>/dev/null || true
   done
 }
 
@@ -6914,7 +6939,7 @@ if [ -n "$_HOOKS_DEFAULT_OFF_REMOVED" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_SKILL
   log ""
   log "Note: skill_contracts (Stop hook) is now off by default, and its previous default registration was removed."
   log "  Opt back in anytime: ./setup --skill-contracts (Claude Code) or ./setup --host codex --skill-contracts (Codex)."
-  log "  Offline check remains available: gstack-skill-contract check"
+  log "  Offline check remains available: gstack-skill-contract check --transcript <path> --skill <name>"
   log "  Docs: docs/skill-routing-and-contracts.md"
   mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null && : > "$_SKILL_CONTRACTS_OFF_MARKER" 2>/dev/null || true
 fi
@@ -7054,6 +7079,15 @@ EOF
 }
 if [ "$IS_WINDOWS" -eq 1 ]; then
   _windows_launch_summary
+fi
+if [ "$IS_WINDOWS" -eq 1 ]; then
+  # scripts/build.sh set these aside because they were open.
+  _STILL_OPEN="$(cd "$SOURCE_GSTACK_DIR/.gstack/old-programs" 2>/dev/null && ls ./*.exe 2>/dev/null | sed 's|^\./[0-9]*-||' | sort -u | tr '\n' ' ' || true)"
+  if [ -n "$_STILL_OPEN" ]; then
+    log ""
+    log "gstack is updated, but an old copy of ${_STILL_OPEN% } is still open and keeps running the old version."
+    log "  Close it when you're done with it (design.exe is an open design board): end it in Task Manager or restart Windows. A later update deletes its file."
+  fi
 fi
 
 # ─── Chromium bootstrap summary (best-effort browser, see # 2) ───────────────

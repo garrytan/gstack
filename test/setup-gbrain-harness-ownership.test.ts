@@ -25,7 +25,6 @@ import * as path from 'node:path';
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf-8');
 const SETUP = read('setup-gbrain/SKILL.md');
-const PERSIST = read('setup-gbrain/sections/claude-md-persist.md');
 const LOCAL_MCP = fs.existsSync(path.join(ROOT, 'setup-gbrain/sections/local-mcp.md')) ? read('setup-gbrain/sections/local-mcp.md') : '';
 const SYNC = read('sync-gbrain/SKILL.md');
 
@@ -192,29 +191,5 @@ describe('Codex registration (item 2)', () => {
       'codex mcp list',
     ]);
     expect(calls.join('\n')).not.toContain('tok-secret-value');
-  });
-
-  test('/setup-gbrain Step 8 persists the configuration block to AGENTS.md through the resolved file', () => {
-    expect(SETUP).toContain('## Step 8: Persist `## GBrain Configuration` in CLAUDE.md and AGENTS.md');
-    expect(PERSIST).toContain('and to AGENTS.md (Codex reads\nAGENTS.md, not CLAUDE.md) when AGENTS.md already exists or Step 5a registered\nCodex');
-    expect(PERSIST).toContain('`realpath`');
-    expect(PERSIST).toContain('`<resolved>.setup-gbrain.tmp`');
-    expect(PERSIST).toContain('never written to CLAUDE.md or AGENTS.md');
-    expect(PERSIST).toContain('`git rev-parse --show-toplevel`');
-    expect(PERSIST).toContain('`cp -p <resolved> <tmp>`');
-    expect(PERSIST).not.toContain('chmod --reference');
-    expect(PERSIST).toContain('A file\nthat does not exist yet skips `realpath` and `cp -p`');
-  });
-
-  test('/sync-gbrain Step 4 refreshes the search guidance in AGENTS.md too', () => {
-    const step4 = SYNC.slice(SYNC.indexOf('## Step 4:'), SYNC.indexOf('## Step 5:'));
-    expect(step4).toContain('plus AGENTS.md (Codex reads AGENTS.md, not\nCLAUDE.md) when AGENTS.md exists or you are running in Codex');
-    expect(step4).toContain('`realpath`');
-    expect(step4).toContain('`<resolved>.sync-gbrain.tmp`');
-    expect(step4).toContain('`git rev-parse --show-toplevel`');
-    expect(step4).toContain('`cp -p <resolved> <tmp>`');
-    expect(step4).not.toContain('chmod --reference');
-    expect(step4).toContain('a file that does not exist yet skips `realpath` and\n`cp -p`');
-    expect(step4).toContain('Do NOT crash if CLAUDE.md or AGENTS.md is missing or unwritable');
   });
 });

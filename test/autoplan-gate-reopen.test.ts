@@ -27,7 +27,7 @@ const list = (recommended: 'a' | 'b'): GateList => ({
     { id: 'p1', title: 'Plan approval', options: [{ key: 'a', text: 'approve as-is' }], recommended: 'a', kind: 'approval' },
   ],
 });
-const base = { phase_order: ['ceo', 'eng'], outside_enabled: true, spend_cap_usd: null, scope_flags: { ui: false, dx: false }, max_rounds: 2, history: [] as Array<Record<string, unknown>> };
+const base = { phase_order: ['ceo', 'eng'], outside_enabled: true, spend_cap_usd: null, scope_flags: { ui: false }, max_rounds: 2, history: [] as Array<Record<string, unknown>> };
 const reopened = [{ event: 'reopened', phase: 'ceo' }, { event: 'reopened', phase: 'eng' }];
 
 describe('GATE_WILL_REOPEN_REVIEW: whether relaying this gate now means a second owner ask', () => {
@@ -46,9 +46,9 @@ describe('GATE_WILL_REOPEN_REVIEW: whether relaying this gate now means a second
     expect(willReopenLine(no({ max_rounds: 1 }), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (every phase rec reopens is at its round cap)');
     expect(willReopenLine(no({ lean: { kind: 'feature' }, max_rounds: 1, phase_order: ['eng'] }), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (accepted changes apply without re-review)');
     expect(willReopenLine(no({ max_rounds: null as unknown as number, history: reopened }), '/o')).toStartWith('GATE_WILL_REOPEN_REVIEW: yes (rec reopens ceo,eng): ');
-    // a phase revise might add (Design, DX) never ran, so it has no round to finish first
+    // a phase revise might add (Design) never ran, so it has no round to finish first
     const unpinned = no({ scope_flags: {} as typeof base.scope_flags, history: reopened });
-    expect(unpinned.reopens).toEqual(['ceo', 'design', 'dx', 'eng']);
+    expect(unpinned.reopens).toEqual(['ceo', 'design', 'eng']);
     expect(unpinned.will_reopen).toEqual([]);
     // a round the cap cannot fund would stop the run incomplete, so the gate relays as it is
     const broke = path.join(TMP, 'broke'); fs.mkdirSync(broke, { recursive: true });
@@ -71,7 +71,7 @@ function roundOneGate(name: string): { out: string; plan: string; gateOut: strin
   const dir = path.join(r.host.base, name);
   const plan = writePlan(dir, PLAN);
   const out = path.join(dir, 'run');
-  expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--no-dx', '--max-rounds', '2']).status).toBe(0);
+  expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--max-rounds', '2']).status).toBe(0);
   phaseVia(r, out, 'ceo', { native: [challenge('F1')], outside: [challenge('O1')] });
   const eng = phaseVia(r, out, 'eng', { native: [], outside: [] });
   expect(readRunJson(out).status).toBe('gate_pending');

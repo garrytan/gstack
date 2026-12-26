@@ -1,6 +1,6 @@
 # Testing internals: env keys, hermetic E2E
 
-Moved verbatim from CLAUDE.md (token-load reduction). Read this before
+Read this before
 writing or debugging E2E tests, passing `env:` to a runner, or touching
 `test/helpers/hermetic-env.ts`.
 
@@ -81,7 +81,7 @@ also approves changes cannot authorize edits. Captured native questions exercise
 the actual answer callback, and native turn-limit failures still fail even after
 a question was answered.
 
-The engineering and DX finding fixtures check coverage of their seeded issues
+The engineering finding fixtures check coverage of their seeded issues
 rather than cap the total number of review questions. Each decision needs a
 distinct, completed native question with an offered answer; accepting, rejecting,
 or deferring a recommendation all count as reviewing it. Engineering's mandatory
@@ -540,9 +540,9 @@ after its rerun binds RED and is never reused. Train runs take the same
 ### Ship measure
 
 **Measure-then-fix: diagnostic trials are not verdicts** (`scripts/ship-measure.ts`).
-When a paid case goes red during /gstack-ship, /gstack-ship measures that case alone before it
-reruns the full gate: classify the red line, measure, fix at the cause,
-re-measure, then run the gate once (`ship/sections/measure.md`). The repeated
+When a paid case goes red, measure that case alone before you
+rerun the full gate: classify the red line, measure, fix at the cause,
+re-measure, then run the gate once. The repeated
 runs are **diagnostic measurement, not verdict retries**, so they fit the
 no-retry rule above: they never change the recorded verdict of the run that
 failed, every trial and measurement file says `"label": "diagnostic"` and
@@ -626,9 +626,7 @@ state root and flake ledger and with `GSTACK_FREE_RETRY_FLAKY=0`, under a
 10-minute wall cap that reports a partial count. Browse daemons in a rerun pick
 free random ports, as in the normal suite. `ship_rerun_backend=ubicloud` runs the
 reruns on one Ubicloud VM through `bun run test:ubicloud --diagnostic`, which
-also sets the flaky retry off. The seeded paid case `ship-measure-seeded-flake`
-(periodic, `behavior`) drives /gstack-ship through this loop against a stub eval
-command that fails trial slots 2, 5 and 9 until its list is sorted. The weekly
+also sets the flaky retry off. The weekly
 [off-ship sweep](#ship-measure-sweep) measures main's flakiest gate cases with
 the same runner and bar.
 
@@ -1233,8 +1231,6 @@ disappears either ([Flake ledger](#flake-ledger)).
 
 ## Test selection and tiers
 
-Moved verbatim from CLAUDE.md (#2096 size limit).
-
 **Diff-based test selection:** the sharded paid runner (`test:pr`, `eval:bg:pr`,
 `test:gate:sharded`) selects tests based on `git diff` against the base branch.
 Each test declares its file dependencies in `test/helpers/touchfiles.ts`. Changes
@@ -1528,8 +1524,6 @@ maps. A shallow checkout says which `git fetch --shallow-since` to run. Logic:
 
 ## Free suite runner, judge reuse and engine skips
 
-Moved verbatim from CLAUDE.md (#2096 size limit).
-
 `bun run test` routes through `scripts/test-free-shards.ts` (N concurrent
 shard processes, serial within each, packed by recorded per-file durations
 when `scripts/free-test-durations.json` exists — refresh it with
@@ -1620,7 +1614,7 @@ and the quick tier (`quick-bun-default`) uploads
 Free-suite flake rules:
 
 - Bun gives a child `stdio: 'pipe'` a unix socketpair. A test that must hold a
-  write blocked uses a FIFO the test never reads (`test/qa-deadline.test.ts`), not a paused child stream: socket capacity follows
+  write blocked uses a FIFO the test never reads, not a paused child stream: socket capacity follows
   `net.core.{w,r}mem_default` and the parent's reader.
 - A test that rewrites CI provenance variables (`CI`, `GITHUB_*`, `CI_*`)
   restores them. Free shards run many files in one process, and a later browse
@@ -2288,9 +2282,6 @@ agreeing on the reports it did answer. Agreement alone hid that; the anchors
 caught it.
 
 ## Running evals as an agent: detach
-
-Moved verbatim from CLAUDE.md (#2096 size limit). The short rule stays in
-CLAUDE.md; this is the full mechanism.
 
 When **you (an agent/harness)** launch a long eval/benchmark run, run it through
 `bin/gstack-detach` — NEVER as a plain backgrounded Bash task. A plain background

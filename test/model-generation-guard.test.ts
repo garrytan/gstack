@@ -53,7 +53,6 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'docs/OVERLAY_BENCHMARK_CONTRACT.md': { ids: ['claude-opus-5-5'], why: 'names the prior overlay series to distinguish historical results from the new reader' },
   'docs/hero/README.md': { ids: ['claude-opus-5-5'], why: 'describes the recorded hero-loop.gif capture run on Opus 5.5' },
   'docs/hero/storyboard.html': { ids: ['claude-opus-5-5'], why: 'source storyboard for the recorded hero-loop.gif capture run on Opus 5.5' },
-  'lib/ship-budget-calibration.json': { ids: ['claude-opus-5-5'], why: 'historical calibration observation measured on Opus 5.5 (2026-10-29)' },
   'docs/TESTING_INTERNALS.md': { ids: ['gpt-6.1-sol', 'claude-opus-4-7', 'gpt-6-astra', 'claude-fable-5-1', 'claude-opus-4-5'], why: 'R116 check: frozen plans and examples of refused older ids' },
   'docs/eval-models.md': { ids: ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-fable-5-1', 'gpt-6.2-astra', 'gpt-6.1-sol'], why: 'example families list, newest first, so it names older ids on purpose' },
   'crew/docs/troubleshooting.md': { ids: ['claude-opus-5'], why: 'example of an arm identity that does not cover the newest id' },

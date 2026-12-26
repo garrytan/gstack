@@ -53,7 +53,7 @@ branch that changes the policy.
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
-| `bump` | `patch` \| `ask` \| `never` | `ask` | `patch` skips the MINOR/MAJOR prompt in `/gstack-ship` Step 12 and `gstack-restamp --next` bumps PATCH; `ask` keeps the prompt, and in a session no person answers any version Step 12 would write (`--bump` on a fresh branch, `--version <v>` on a bumped one) stops with `BUMP_ANSWER_REQUIRED` until `--answer "<the owner's words>"`; `never` is for a repo whose unit PRs never change VERSION: Step 12 keeps it with no question, refuses `--bump`, and `gstack-restamp --next` needs an explicit `--bump` or `--version` (the release process bumps). CI's Version Gate passes a head that keeps VERSION; a release PR that moves it takes the ordinary bump and collision rules. `never` needs `min_gstack_version` at its introducing release and cannot be combined with `queue_mode: stamp-at-merge`, `train` or `changelog_fragments`, which stamp a version at every merge. |
+| `bump` | `patch` \| `ask` \| `never` | `ask` | `patch` skips the MINOR/MAJOR prompt in `/gstack-ship` and `gstack-restamp --next` bumps PATCH; `ask` keeps the prompt, and in a session no person answers any version `/gstack-ship` would write (`--bump` on a fresh branch, `--version <v>` on a bumped one) stops with `BUMP_ANSWER_REQUIRED` until `--answer "<the owner's words>"`; `never` is for a repo whose unit PRs never change VERSION: `/gstack-ship` keeps it with no question, refuses `--bump`, and `gstack-restamp --next` needs an explicit `--bump` or `--version` (the release process bumps). CI's Version Gate passes a head that keeps VERSION; a release PR that moves it takes the ordinary bump and collision rules. `never` needs `min_gstack_version` at its introducing release and cannot be combined with `queue_mode: stamp-at-merge`, `train` or `changelog_fragments`, which stamp a version at every merge. |
 | `queue_mode` | `claim-at-open` \| `stamp-at-merge` | `claim-at-open` | See [stamp-at-merge](#stamp-at-merge). `claim-at-open` is today's queue (`gstack-next-version` claims a slot when the PR opens). |
 | `release_tool` | command or `null` | `null` | The repo's own release command (`bun run release:restamp`). Runs in an isolated staging worktree under the [release-tool contract](#release-tool-contract). |
 | `release_outputs` | globs | `[]` | Paths the release tool may write beyond the version files, lockfiles, CHANGELOG and `stamp_paths`. Anything else is `RESTAMP_OUTPUT_OUTSIDE_ALLOWED`. |
@@ -75,16 +75,16 @@ branch that changes the policy.
 | `review_exclude_paths` | git glob pathspecs | `[]` | Files whose lines `gstack-land-check brief` leaves out of what a reader gets; it names them. Read from the base only; see [review_exclude_paths](#review-exclude-paths). Needs `min_gstack_version`. |
 | `readers` | `{ forbid_fetch?, forbid_paths?, brief_note? }` | `{ [], [], null }` | What the readers of a second look may not fetch or open; see [readers](#readers). Read from the base only. Needs `min_gstack_version`. |
 | `min_gstack_version` | version or `null` | `null` | The oldest gstack that may read the file; see the compatibility rule above. |
-| `docs` | `{ caps: [{ path, max_bytes }] }` or `null` | `null` | Documentation files with a byte cap. `/gstack-ship` Step 14.5 runs `gstack-ship-receipt docs-caps --base <base>` (the caps come from `origin/<base>`'s policy, never the branch's copy; `--policy <file>` is for a repository bootstrapping its policy) before the verification gate and prints one `DOCS_CAP: <path> <bytes>/<max> ok\|over` line per cap; any `over` (an absent file counts) exits 1 and blocks the ship until the file is trimmed or the cap raised on the base branch (`DOCS_AUDIT_BLOCKED`). At most 64 caps, each path contained. See [the ship receipt](#ship-receipt). Needs `min_gstack_version`. |
+| `docs` | `{ caps: [{ path, max_bytes }] }` or `null` | `null` | Documentation files with a byte cap. Before a push `/gstack-ship` runs `gstack-ship-receipt docs-caps --base <base>` (the caps come from `origin/<base>`'s policy, never the branch's copy; `--policy <file>` is for a repository bootstrapping its policy) and prints one `DOCS_CAP: <path> <bytes>/<max> ok\|over` line per cap; any `over` (an absent file counts) exits 1 and blocks the ship until the file is trimmed or the cap raised on the base branch (`DOCS_AUDIT_BLOCKED`). At most 64 caps, each path contained. See [the ship receipt](#ship-receipt). Needs `min_gstack_version`. |
 | `train` | `{ gate_workflow, free_workflow, full_gate_check, record_artifact, max_size, fill_hours, screen_selection, trial_reservation_usd, land? }`, `{ gates, land, max_size, fill_hours }` or `null` | `null` | Turns on [merge trains](#run-a-merge-train), read from the base revision only. Every field is required and an unknown field is `POLICY_INVALID`: `max_size` 1 to 6, `fill_hours` above 0 and at most 24, `screen_selection` `gstack-paid` \| `none`, `trial_reservation_usd` above 0 and at most 100. A block with `gates` ([any repository](#train-gates)) takes `max_size` 1 to 5 and needs `min_gstack_version` at least `TRAIN_GATES_KEY_VERSION`. `null` keeps the per-PR queue exactly as it is. Needs `min_gstack_version`. |
 | `merge` | `train` \| `direct` | `train` | `direct` lands each READY PR at its own green head with [`land --pr <n> --pin <sha>`](#land-direct): no train and no stamp commit, and `train build` refuses. A PR then leaves VERSION, the `package.json` version and the CHANGELOG at its merge base, and the release sets them. Needs `changelog_fragments`, and the stamping `land --pr <n>` refuses under it. `train` keeps merge trains. Read from the base revision only. Needs `min_gstack_version`. |
 | `land` | `{ merged_checks?, docs_only_skip?, merge_commit_paths?, merged_ci? }` or `null` | `null` | Under `merge: direct`, the shell commands (1 to 16, one line of at most 512 characters each, 15 minutes each) [`land --pin`](#land-direct) runs on the pin merged onto the base tip when the base moved past the pin's merge base; it lands only when every one exits 0. They are repo commands, so land runs them only with `--allow-repo-commands`, never under `--dry-run`. `null` lands a stale base untested with a `STALE_BASE: warn` line. `docs_only_skip` lists `merged_checks` commands to skip for a docs-only pin ([pregate.md](pregate.md#docs-only)) and needs `min_gstack_version` at its own release (`LAND_DOCS_ONLY_SKIP_KEY_VERSION`), because older releases refuse it. `merge_commit_paths` (1 to 64 git glob pathspecs, no `..`) makes every land form keep a merge commit, with the plain subject and body, for a PR that changes a matching path, such as an eval results PR whose run records point to its own commits; with it, `merged_checks` may be left out, and it needs `min_gstack_version` at its own release (`LAND_MERGE_COMMIT_PATHS_KEY_VERSION`). `merged_ci` (`{ workflow, profile }`) dispatches that workflow on the merged commit after any `merged_checks` pass, or waits on an earlier land's run of it on the same merged tree, and lands only when that run passes the named run profile of `.gstack/pregate.json` ([land --pin](#land-direct)); with it, `merged_checks` may be left out, and an older gstack ignores it with a warning. Any other key under `land` is a warning, ignored. Read from the base revision only. Needs `min_gstack_version`. |
 | `docs_only` | `{ allow, deny?, tests? }` or `null` | `null` | Human-docs paths beyond `README.md`, `docs/**.md` and `changelog.d/*.md` for the [docs-only class](pregate.md#repo-docs-paths) (`{ "allow": ["wiki/board/**.md"] }`). `allow` (1 to 16) takes narrow Markdown globs: each ends in `.md`, starts with a literal directory or file name, and passes through no hidden, code, test or agent directory; `**`, `*`, `*.md` and patterns naming agent files are `POLICY_INVALID` with an example of a narrow one. `deny` (up to 64 globs) removes paths, built-in ones included. `tests` (up to 16 test files) are the repository's checks for those directories: the docs lane runs them, and a non-prose file that reads an allowed directory refuses the class unless it is tied to one; a listed test missing from the branch refuses it too. The built-in deny list always wins. Any other key under `docs_only` is a warning, and the classifier then ignores `allow`. Read from the base revision only; a pull request that edits this file is never docs-only. Needs `min_gstack_version`. |
 | `release_gate` | `{ cadence_hours, gate_workflow, branch, stable_ref, check_name }` or `null` | `null` | One full paid gate on main every `cadence_hours` (8 to 168) instead of the per-push main backstop, feeding the stable release; see [release_gate](#release-gate). Every field is required. `null` keeps the per-push backstop. Needs `min_gstack_version`. |
-| `test_code` | glob list | `[]` | Root-anchored globs of test files the built-in test names miss, never under `.gstack/` or `.github/` (`["tests/**/*.gd"]` for GDScript checks). See [test code](#test-code). Read from the base only. |
-| `plan_record` | `off` \| `warn` \| `require` | `off` | <a id="plan-record"></a>Whether `gstack-ship-queue ready` and `land` (direct, stamp and train land) and `/gstack-ship`'s `gstack-ship-release finish --plan "<line>"` check the PR body's `Plan:` line (GST-1751). The line is the brief's (`Plan: approved: <run id or row id>`, `Plan: exempt: <reason>` or `Plan: required`), written under `## Approvals` by `gstack-approvals render --plan`. `ready` resolves it with lib/plan-record.ts against every branch's approval rows on the lane machine: a run id needs the newest gate revision's plan approval answered `approved`, in the owner's words, with no decision of that revision left unanswered; a row id needs an approved row that is not a ruling or grant, and a row from an autoplan run stands for that run's gate the same way; a broken or unreadable store refuses (`PLAN_STORE_UNAVAILABLE`) and never throws, and under `off` changes nothing; an exemption must be one crew/docs/captain.md lists or `crew:<rule>`; a diff of changelog fragments only needs no line. `finish` resolves the brief's line the same way before its first stage. `ready` (train ready included) prints `PLAN:` and writes the resolved record into the READY note; `land` checks that the note carries the PR body's current line and never reads the store. `warn` prints and continues; `require` refuses (`PLAN_RECORD_MISSING`, `PLAN_UNRESOLVED`, `PLAN_NOT_APPROVED`, `PLAN_EXEMPT_UNKNOWN`, `PLAN_STORE_UNAVAILABLE`, `QUEUE_PLAN_MISMATCH`). When this key is `off` or absent, the mode comes from `GSTACK_PLAN_RECORD` (a crew's opt-in), then `plan_record` in `<state root>/config.yaml` (`gstack-config set plan_record off|warn|require`: the untracked source for a repo that commits no `.gstack/`; a typo is rejected, and the `PLAN:` line names the file), then `warn` in a Capy session (`GSTACK_CAPY=1`), then `off`; a machine's key never loosens a tracked `warn` or `require`. A repo with no tracked policy gets the check at `ready` and `finish` only: ready writes no READY note there and `land` refuses before its plan step. Capy's state root does not survive a fresh machine, so a Capy crew that wants more than `warn` sets `GSTACK_PLAN_RECORD` in its project env. On a public or unknown-visibility repository `render --plan` writes `Plan: approved (record r-<12 hex>)`, an opaque id of the approval row (opaque, not secret), so no run id, row id or path reaches the PR body or the READY note pushed to origin; `ready` resolves it by hashing every row id it reads and then applies the row-id rules, and render refuses with no output when an approved line does not resolve. gstack never infers a feature from the diff, title or changelog. Read from the base revision only. Needs `min_gstack_version`. |
-| `ci_record_timeout_s` | integer seconds, at least 60 | `600` | <a id="ci-record-timeout"></a>How long one `gstack-evidence record-ci` may spend finding and verifying the CI run before it stops that lane as `ci_record_timeout`, in `gstack-ship-release accept` and finish and in `gstack-ship-preflight`'s Step 5. A value over 3600 is clamped to 3600. accept and preflight print the bound they used as `CI_RECORD_TIMEOUT: <n>s (default)`, `(origin/<base> ci_record_timeout_s)` or `(… <value> is over the 3600s ceiling)`. The local runs that follow, a per_file remainder of CI-skipped files or an exception preflight, start once record-ci prints `CI_RECORD_PHASE: local`; they don't count against it and get up to an hour more, so a long remainder no longer needs a higher bound (harness-evals #538 ran 445 remainder tests in about 880 s against 900). Read from the base revision only, so a branch can't raise its own bound. Needs `min_gstack_version`. |
-| `base_red` | `{ setup, select, timeout_sec }` or `null` | `null` | How `/gstack-ship` Step 5 proves a failure is the base branch's own before pausing on it; see [base_red](#base-red). Read from the base revision only. Needs `min_gstack_version`. |
+| `test_code` | glob list | `[]` | <a id="test-code"></a>Not used any more: it told an older `/gstack-ship` which files are tests. Still accepted, so a policy that has it keeps working. |
+| `plan_record` | `off` \| `warn` \| `require` | `off` | <a id="plan-record"></a>Whether `gstack-ship-queue ready` and `land` (direct, stamp and train land) check the PR body's `Plan:` line (GST-1751). The line is the brief's (`Plan: approved: <run id or row id>`, `Plan: exempt: <reason>` or `Plan: required`), written under `## Approvals` by `gstack-approvals render --plan`. `ready` resolves it with lib/plan-record.ts against every branch's approval rows on the lane machine: a run id needs the newest gate revision's plan approval answered `approved`, in the owner's words, with no decision of that revision left unanswered; a row id needs an approved row that is not a ruling or grant, and a row from an autoplan run stands for that run's gate the same way; a broken or unreadable store refuses (`PLAN_STORE_UNAVAILABLE`) and never throws, and under `off` changes nothing; an exemption must be one crew/docs/captain.md lists or `crew:<rule>`; a diff of changelog fragments only needs no line. `ready` (train ready included) prints `PLAN:` and writes the resolved record into the READY note; `land` checks that the note carries the PR body's current line and never reads the store. `warn` prints and continues; `require` refuses (`PLAN_RECORD_MISSING`, `PLAN_UNRESOLVED`, `PLAN_NOT_APPROVED`, `PLAN_EXEMPT_UNKNOWN`, `PLAN_STORE_UNAVAILABLE`, `QUEUE_PLAN_MISMATCH`). When this key is `off` or absent, the mode comes from `GSTACK_PLAN_RECORD` (a crew's opt-in), then `plan_record` in `<state root>/config.yaml` (`gstack-config set plan_record off|warn|require`: the untracked source for a repo that commits no `.gstack/`; a typo is rejected, and the `PLAN:` line names the file), then `warn` in a Capy session (`GSTACK_CAPY=1`), then `off`; a machine's key never loosens a tracked `warn` or `require`. A repo with no tracked policy gets the check at `ready` only: ready writes no READY note there and `land` refuses before its plan step. Capy's state root does not survive a fresh machine, so a Capy crew that wants more than `warn` sets `GSTACK_PLAN_RECORD` in its project env. On a public or unknown-visibility repository `render --plan` writes `Plan: approved (record r-<12 hex>)`, an opaque id of the approval row (opaque, not secret), so no run id, row id or path reaches the PR body or the READY note pushed to origin; `ready` resolves it by hashing every row id it reads and then applies the row-id rules, and render refuses with no output when an approved line does not resolve. gstack never infers a feature from the diff, title or changelog. Read from the base revision only. Needs `min_gstack_version`. |
+| `ci_record_timeout_s` | integer seconds, at least 60 | `600` | <a id="ci-record-timeout"></a>How long one `gstack-evidence record-ci` may spend finding and verifying the CI run before it stops that lane as `ci_record_timeout`, in an older `/gstack-ship`. Nothing reads it any more; it is still accepted, so a policy that has it keeps working. Needs `min_gstack_version`. |
+| `base_red` | `{ setup, select, timeout_sec }` or `null` | `null` | How `/gstack-ship` proves a failure is the base branch's own before pausing on it; see [base_red](#base-red). Read from the base revision only. Needs `min_gstack_version`. |
 | `changelog_fragments` | `{ dir, required_checks? }` or `null` | `null` | PRs carry unversioned [CHANGELOG fragments](#changelog-fragments) in `dir` (one flat, repo-relative directory, no `..`) and the merge step ([`land`](#land)) assigns the version (under `merge: direct`, the [release PR](#release-stamp) does). `required_checks` (up to 50 distinct names) are the checks [`train land`](#stamped-trains-under-changelog_fragments-train-land) requires present and green on a stamp commit. `null` keeps `[Unreleased]` sections and per-PR stamps. Needs `min_gstack_version`. |
 
 Containment, checked by `validate` and again at write time: paths and globs are
@@ -924,25 +924,8 @@ commit after a `--no-commit` base merge can no longer drop the stamp (#3527). Th
 only while the moved version is older than the base's at the build, so the
 restamp, not the receipt, is what keeps the base's key in place.
 
-**Size caps compose; nothing re-pins at the slot.** Ship's union-size cap is a
-ledger, `test/size-ledger/ship/`: `base.json` plus one `<branch>.json` per
-branch that changed ship's union bytes (`{ "bytes": <signed>, "why": "…" }`),
-and the parity suite requires ship's union bytes to equal the base plus every
-entry, exactly. A lane records its own change once, before /gstack-ship, with `bun
---no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/size-ledger.ts record ship --why
-"<what changed>"`. The entry is a property of the branch's own diff, so it
-stays right across base merges, and each prefix carries the entries of the
-slots in it, so T<k> passes with no re-pin and the stamp commit stays the four
-files (a cap re-pinned at the slot would be a fifth file on a tree the gate
-never ran). A clean merge adds byte deltas exactly; overlapping hunks are a
-train conflict anyway, and two branches making an identical edit (git keeps
-one copy, both entries count) fail closed with the same record command as the
-fix. A branch that grows ship beyond its entry, or shrinks it without a
-negative one, fails on its own tree and on every prefix that includes it.
-`scripts/size-ledger.ts check ship` prints the ledger; `fold ship
---measured-at <tree>` moves the entries into `base.json` in a tidy-up PR,
-never in a stamp commit. Other skills keep their `maxSizeRatio` caps in
-`test/helpers/carve-guards.ts`.
+**Size caps.** Every carved skill, `/gstack-ship` included, has fixed caps in
+`test/helpers/carve-guards.ts`; nothing re-pins them at the slot.
 
 **A stacked child whose parent merged earlier.** When the pin was stacked on a
 PR that squash-merged in an earlier slot or train, the base merge conflicts
@@ -1278,34 +1261,24 @@ next push again, and release-cut reads its check runs as before.
 <a id="ship"></a>
 ## What `/gstack-ship` reads from it
 
-`/gstack-ship` Step 3 runs `show-effective --base <base>` and follows its `ship:` lines,
+`/gstack-ship` runs `show-effective --base <base>` and follows its `ship:` lines,
 which carry the workflow consequences the skill prose would otherwise spell out:
 
 | Line | Effect |
 |---|---|
 | `ship: history merge-only: …` | never rebase, squash or force-push; `check-history --plan <merge\|squash\|rebase>` refuses a rewrite plan (`HISTORY_POLICY_VIOLATION`, exit 3) |
-| `ship: queue_mode stamp-at-merge: …` | Step 12 items 1–4 are replaced by `gstack-restamp --next --base <base> --pr <n> --expect-base <sha>` when the PR is next, `--after <predecessor-pr>` when it is not; the restamp's own `next:` line says what follows: under `stamp-at-merge`, `commit and push only the stamp diff above (FILES), with no edit of your own` and the merge's expected head (the stamp commit holds restamp's output alone); under the per-PR queue, NEW_VERSION and the CHANGELOG entry text |
-| `ship: shared merge queue: …` | in a coordinator-run queue, `gstack-ship-queue ready`, `gate-ahead` and `stamp` replace the restamp calls; see [Run a shared merge queue](#run-a-shared-merge-queue) |
-| `ship: gate-ahead: …` | with `.gstack/tmp/gate-ahead.json` present, Step 16 reuses only the lanes `gstack-tree-receipt … --json > .gstack/tmp/tree-receipt.json` marks reusable; stamp-sensitive and not-eligible lanes run live; `--force-gate <reason>` is the coordinator's call |
-| `ship: bump patch: …` | Step 12 never asks for MINOR or MAJOR; PATCH or MICRO by size |
-| `ship: bump never: …` | Step 12 prints `VERSION: <v> kept (policy: bump never; no write)`, asks nothing and refuses `--bump`; a branch that moved VERSION stops until it is put back |
-| `ship: bump ask: …` | Step 12 asks for MINOR and MAJOR; on FRESH, `--keep-current` (or `--version <current>`) keeps VERSION, and in a session no person answers any version Step 12 would write waits for `--answer` |
+| `ship: queue_mode stamp-at-merge: …` | write no version; the merge stamps it |
+| `ship: gate_command: …` | the repository's own full check before a merge |
+| `ship: merge direct: …` | when the person asked for the merge, `gstack-ship-queue land --pin <sha>` does it |
+| `ship: bump patch: …` | never ask for a minor or major version; patch or micro by size |
+| `ship: bump never: …` | keep the version; `gstack-ship-release version` refuses `--bump`, and a branch that moved VERSION stops until it is put back |
+| `ship: bump ask: …` | a minor or major version is the owner's choice; `--keep-current` keeps VERSION, and in a session no person answers any bump waits for `--answer` |
+| `ship: docs caps: …` | `gstack-ship-receipt docs-caps` must pass before the push |
+| `ship: base_red: …` | `gstack-base-red classify` tells whether a failure is the base branch's own ([base_red](#base-red)) |
+| `ship: plan_record <mode>: …` | the description needs a `Plan:` line |
 | `ship: preregistration: …` | `gstack-evidence ancestor --from-policy --base <base>` must print only `ANCESTOR: ok` before push |
 | `ship: release_tool: …` | the command runs only inside `gstack-restamp` (staging worktree, outputs confined to `release_outputs`) |
-| `ship: changelog_fragments <dir>: …` | Step 12 writes no version; Step 13 writes the entry as `<dir>/<branch-slug>.md` (entry text only, `bump:` front matter only when the change warrants more than the policy bump), never an `[Unreleased]` section, linted with `gstack-prose-lint <file>` (warnings only); `gstack-ship-queue land` assigns the version; see [changelog fragments](#changelog-fragments) |
-
-<a id="preflight-result-codes"></a>
-`gstack-ship-preflight` stops with a named code where a quiet fallback would cost
-an hour or hide an empty diff (GST-3019):
-
-| Code | When | Next |
-|---|---|---|
-| `SHIP_LANE_NOT_CARRIED` | A preflight, full or `--tests-only`, was given a lane `ship_lanes_from` maps, and no verified CI run carries it at this tree, whatever the `CI_CARRY: none` reason. Nothing runs, not even the other lanes. | Start the reviewers while CI runs, once quick tests pass. Push and dispatch the workflow the `NEXT:` line names, or, when it cannot be dispatched, push a merge of the base (or ask the pull request's author to); `gstack-ci-carry wait`, rerun; or rerun with `--run-uncarried-here` to run it here. [Troubleshooting](troubleshooting.md#ship-lane-not-carried) |
-| `SHIP_BASE_UNKNOWN` | `--audit --base <base>` resolves to no commit: a sha-like value is tried as a commit first, then `origin/<base>`. | Fetch the base branch or the commit, then rerun. [Troubleshooting](troubleshooting.md#ship-base-unknown) |
-
-A lane carries from a run at an earlier commit when git reads that commit's tree as HEAD's (a base merge
-that changed no file); the LANE line names it as `from=<sha> (same tree as HEAD)`. See
-[same-tree commits](pregate.md#same-tree-commits).
+| `ship: changelog_fragments <dir>: …` | write no version; the entry goes in `<dir>/<branch-slug>.md` (its text only, `bump:` front matter only when the change warrants more than the policy bump), never an `[Unreleased]` section; `gstack-ship-queue land` assigns the version; see [changelog fragments](#changelog-fragments) |
 
 <a id="land-check"></a>
 ## The land check: three questions before a merge
@@ -1377,8 +1350,8 @@ Older gstack versions wrote a ```` ```gstack-ship-receipt ```` block into the pu
 request's description: who read the change, in how many rounds, on which commit. No
 command writes one any more and none needs one. An old block neither helps nor blocks a
 merge; `gstack-post` keeps it when it reposts a description. The one command left under
-that name is `gstack-ship-receipt docs-caps --base <base>`. `/gstack-ship` Step 14.5 runs
-it: it prints one `DOCS_CAP: <path> <bytes>/<max> ok|over` line per `docs.caps` entry in
+that name is `gstack-ship-receipt docs-caps --base <base>`. `/gstack-ship` runs
+it when the policy has `docs.caps`: it prints one `DOCS_CAP: <path> <bytes>/<max> ok|over` line per `docs.caps` entry in
 `origin/<base>`'s policy (`absent/<max> over` for a file that isn't there) and exits 1 on
 any `over`. Trim the file; don't raise the cap in the same pull request. `--policy <file>`
 is for a repository that is writing its first policy.
@@ -1425,18 +1398,6 @@ A repository that holds sealed data says what no reader of a second look may rea
 `gstack-land-check brief` reads all three from the base branch. They are instructions to a
 model, not a lock: keep what must never be read out of the checkout a reader gets.
 
-<a id="what-ends-a-run"></a>
-## What ends a `/gstack-ship` run
-
-Preflight opens the run in the checkout's run record
-(`git rev-parse --git-path gstack-ship-run`), so two runs don't change one checkout at the
-same time. While a record is `open`, `legacy` or `unreadable`, a full preflight stops, and
-the owner's test-lane exceptions wait. A run ends when `finish` removes the record, when
-`gstack-skill-end` or the run's own `gstack-ship-budget close` marks it finished, or with
-`gstack-ship-run abandon`, for a run that stopped working. `abandon` is refused within 60
-minutes of the run's last sign of life unless the process it ran under is gone. No timer
-ends a run. The record guards against mistakes; it is no proof of who the owner is.
-
 <a id="security-findings-stay-private"></a>
 ## Security findings stay private
 
@@ -1456,7 +1417,7 @@ exposure, or for explicit owner-set caps and external spend; anyone else asks th
 <a id="test-lane-exceptions"></a>
 ## Test-lane exceptions
 
-`gstack-ship-release accept` refuses a test lane it takes over from CI with
+`gstack-evidence record-ci` refuses a test lane it takes over from CI with
 `inventory_uncovered` when a test file ran in none of the CI jobs; when bun hid it under a
 file that imports it, the refusal says so ([pregate.md](pregate.md#carry-imported-tests)).
 The owner, never the lane, can say that the lane counts anyway, at one pushed commit and
@@ -1472,13 +1433,13 @@ lines, a `--by` that names gstack itself (a `GStack <Name>` crew may grant), and
 while this checkout has an open `/gstack-ship` run. `gstack-evidence record-ci` uses a grant
 only at that commit, for exactly those files, and after each of them passed on its own
 here with the lane's `per_file` runner. Two lanes at one commit each need their own.
-`accept` then prints `TEST_LANE_EXCEPTION: …`. A new push needs a new grant.
+A new push needs a new grant.
 
 <a id="base-red"></a>
-## `base_red`: pausing `/gstack-ship` on a red base
+## `base_red`: a base branch that is already red
 
-When the base branch is red for a reason outside the pull request, `/gstack-ship` Step 5 can
-prove that and pause instead of asking. The base branch's policy says how:
+When the base branch is red for a reason outside the pull request, `gstack-base-red` can
+prove it. The base branch's policy says how:
 
 ```json
 "base_red": { "setup": "bun install --frozen-lockfile", "select": "bun test {files}", "timeout_sec": 900 },
@@ -1500,35 +1461,19 @@ only when all of these hold:
    and at HEAD, each output naming the same test and the same first error line (digits and
    whitespace normalized). A setup that fails is `BASE_RED_REPRO_ERROR`.
 
-Anything else is `IN_BRANCH`, and `/gstack-ship` goes on with its usual questions. A base-red
-run writes a pause record (`PAUSE: <file>` under `$GSTACK_STATE_ROOT/ship/base-red/`, valid
-for 24 hours), finishes every other step and ends `SHIP_PAUSED`. The pull request doesn't
+Anything else is `IN_BRANCH`: fix it. With `--pause` a base-red result also writes a pause
+record (`PAUSE: <file>` under `$GSTACK_STATE_ROOT/ship/base-red/`, valid for 24 hours). The pull request doesn't
 land while its own CI is red: `gstack-ship-queue ready --base-red`, which used to let such
 a pull request ride behind its fix, is refused.
 
 To go on, run `gstack-base-red wait --pause <file>` in the background. On each new base head
 it reruns `setup` and `select` on the paused files and exits 0 (`BASE_GREEN: <sha>`) on the
 first head that passes. It exits 3 on its timeout (`BASE_RED_WAIT_TIMEOUT`) or when the
-pause runs out (`BASE_RED_PAUSE_EXPIRED`). Then `/gstack-ship --resume <record>` runs Step 5
-again on HEAD merged with the new base in a scratch worktree.
-
-<a id="test-code"></a>
-## `test_code`: test files with unusual names
-
-A base policy can declare test files the built-in names miss, such as Godot's:
-
-```json
-"test_code": ["tests/**/*.gd"]
-```
-
-After `/gstack-ship`'s documentation audit, `finish` stops when a product file changed, since
-the audit didn't see it. A matching file counts as a test there, like `*.test.ts`, so
-editing it doesn't ask for a new audit. Shared `helpers/` and `fixtures/` files don't count.
-The list is read from the base only.
+pause runs out (`BASE_RED_PAUSE_EXPIRED`). Then merge the base and run `/gstack-ship` again.
 
 ## What `/land-and-deploy` reads from it
 
-Step 3.4 runs `show-effective --base <base>` before the merge and prints one
+It runs `show-effective --base <base>` before the merge and prints one
 `VERSION_CHECK:` verdict for the PR head:
 
 | Policy | Stops when | Passes |
@@ -1674,7 +1619,7 @@ is `CHANGELOG_FRAGMENT_INVALID`, and nothing is allocated. Only fragments the
 branch adds against the base count.
 
 **/gstack-ship.** `show-effective` prints a `ship: changelog_fragments` line, so /gstack-ship
-writes no version in Step 12 and writes Step 13's entry as
+writes no version and writes the changelog entry as
 `<dir>/<branch-slug>.md`, linted with `gstack-prose-lint <file>` (warnings only), never an
 `[Unreleased]` section.
 
@@ -1902,7 +1847,7 @@ body plain: they become main's history.
 - <a id="ci-carry-base-moved"></a>**A green run carries across a base move
   when only the base moved (GST-3567).** When main has moved past your
   branch's fork point, that merge commit's tree is not your head's tree. The
-  lane carry (`gstack-ship-release accept`, `gstack-evidence record-ci`,
+  lane carry (`gstack-evidence record-ci`,
   `gstack-ci-carry`, and pregate's own carry and `clear --run`) still counts
   the green run for your head when the merge commit's parents are a commit on
   main and then your pushed head, and your pull request's own added and
@@ -1972,7 +1917,7 @@ release-file rows):
 Release outputs (the agents digest) are checked by the Version Gate, which must
 be green at the pin: it accepts an output only when it equals what the release
 tool generates at the merge base's VERSION. A green PR merged onto newer
-commits can still break main (#3886 pushed ship/DRIVER.md past its size cap
+commits can still break main (#3886 pushed a skill file past its size cap
 that way). So when the base moved, land builds the pin merged onto the tip of
 `origin/main` in a fresh clone outside the checkout, with its own `.git` and a
 copy of the checkout's `node_modules`, runs each `land.merged_checks` command there in order, and prints
@@ -2028,8 +1973,7 @@ as typecheck plus the size ratchets takes about two minutes, against a main
 merge and a CI round per PR. gstack's own policy runs
 typecheck, the generated-docs freshness check, and the size and budget guards
 plus the core files of `test:quick` through the strict free runner on
-`test/land-merged-checks.txt` (`test/ship-driver.test.ts` holds the
-`ship/DRIVER.md` cap #3886 broke). Raw `bun test` exits 0 when a test calls
+`test/land-merged-checks.txt`. Raw `bun test` exits 0 when a test calls
 `process.exit(0)` or a listed file is missing; the runner fails both. It
 doesn't run `test:quick` itself, because its browser tests find no Chromium
 under the throwaway `HOME`. Without the key, land prints

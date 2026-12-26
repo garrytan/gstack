@@ -67,7 +67,6 @@ describe('/modernize skill', () => {
 
   test('is listed where every skill is listed', () => {
     expect(read('docs/skills.md')).toMatch(/^\| \*\*Maintainer\*\* \|.*`\/modernize`/m);
-    expect(read('AGENTS.md')).toMatch(/^\| `\/modernize` \| /m);
     expect(read('docs/skills.md')).toMatch(/^\| \[`\/modernize`\]\(#modernize\) \| /m);
     expect(read('docs/skills.md')).toContain('## `/modernize`');
     expect(read('SKILL.md.tmpl')).toContain('type `/modernize`');

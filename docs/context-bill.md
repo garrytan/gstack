@@ -18,6 +18,8 @@ Generated deterministically by `bun --no-env-file --config=/dev/null --tsconfig-
 
 Default `./setup` installs the Core pack (9 skills) plus always-enabled `/gstack-upgrade` (10 top-level skills; 54 opt-in skills omitted), cutting passive session-start frontmatter by ~6,545 tok (79%) vs all 64 shipped top-level skills (pack membership alone: 9 core vs 64 total is ~6,619 tok, 80%).
 
+By file size, core currently loads ~1,704 tokens of passive frontmatter at session start (~1,778 tokens including `/gstack-upgrade`, cutting passive overhead by 79% compared with all 64 shipped top-level skills). That counts each skill's whole header, so it is higher than what a session really gains: the default install of v1.115.0.0 added 710 tokens to a new Claude Code session, router included. We sent the same prompt with `claude -p` with and without gstack, twice, on Claude Code 2.1.358 and `claude-opus-5-6`: 18,433 against 17,723 input tokens, then 18,603 against 17,893.
+
 Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 15.6 KB (~3,791 tok) body (tracked separately from the 64 top-level skills).
 
 ## Top 10 heaviest invoked bodies

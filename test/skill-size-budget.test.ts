@@ -200,7 +200,9 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     //   $B command reference + snapshot-flag tables inline. /browse drives the
     //   Aside browser first and carries the Aside contract in the skeleton; the
     //   command tables live in the carved browse/sections/command-list.md.
+    // - design-html: rewritten as one page that loads nothing else.
     const INTENTIONAL_SHRINKS = new Set<string>([
+      'design-html',
       'spec',
       'scrape', 'diagram', 'open-gstack-browser',
       'landing-report', 'pair-agent', 'skillify',
@@ -215,7 +217,6 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       'benchmark-models': 9_100,
       'canary': 23_400,
       'context-save': 4_200, // Minimal housekeeping tier (preamble-tier: 0, no shared preamble; measured startup 5,037 B)
-      'devex-review': 46_900,
       'document-generate': 17_800,
       'health': 16_200,
       'ios-clean': 6_100,

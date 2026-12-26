@@ -35,7 +35,7 @@ Your agent reads the setup recipe from `README.md` and runs the matching install
 
 Bare `./setup` installs the **core** pack plus the always-enabled `/gstack-upgrade` updater (10 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship` (`/gstack-ship`), `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
 
-The other 52 specialized skills stay in the repository (62 leaf skills total in [`packs/skill-packs.json`](../packs/skill-packs.json)) and are installed only when you opt in:
+Every other skill stays in the repository, listed in [`packs/skill-packs.json`](../packs/skill-packs.json), and is installed only when you opt in:
 
 | Pack | Skills | What it adds |
 |------|--------|--------------|
@@ -45,20 +45,20 @@ The other 52 specialized skills stay in the repository (62 leaf skills total in 
 | `browser` | 6 | `browse`, `open-gstack-browser`, `pair-agent`, `scrape`, `setup-browser-cookies`, `skillify` |
 | `release` | 9 | `build-check`, `canary`, `document-release`, `gstack-upgrade` (always enabled), `land-and-deploy`, `landing-report`, `merge-queue`, `modernize`, `setup-deploy` |
 | `ops` | 13 | `benchmark`, `benchmark-models`, `captain`, `ci-audit`, `complexity-killer`, `context-restore`, `context-save`, `eval-plan`, `health`, `learn`, `retro`, `runaway-stopper`, `ubicloud` |
-| `dev-tools` | 14 | `claude-code`, `codex`, `deslop-shared-libs`, `devex-review`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-devex-review`, `plan-tune`, `spec`, `test-audit`, `write-skill` |
+| `dev-tools` | 13 | `claude-code`, `codex`, `deslop-shared-libs`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-tune`, `port`, `spec`, `test-audit`, `write-skill` |
 | `gbrain` | 2 | `setup-gbrain`, `sync-gbrain` |
-| `full` | all 61 registry entries | `core` plus every opt-in pack above (host-restricted skills such as Capy-only `/captain` are skipped on standalone hosts) |
+| `full` | all of them | `core` plus every opt-in pack above (host-restricted skills such as Capy-only `/captain` are skipped on standalone hosts) |
 
 ```bash
 ~/.claude/skills/gstack/setup                            # default core + /gstack-upgrade
 ~/.claude/skills/gstack/setup --add-include digital-twin # add opt-in skills without replacing saved packs/includes
 ~/.claude/skills/gstack/setup --pack design,browser      # set the complete saved opt-in pack list (replaces skill_packs)
-~/.claude/skills/gstack/setup --pack full                # enable every pack in the registry (63 entries)
+~/.claude/skills/gstack/setup --pack full                # enable every pack in the registry
 ~/.claude/skills/gstack/setup --include codex,retro      # replace saved single-skill includes ("" clears)
 GSTACK_SKILL_PACKS=design ~/.claude/skills/gstack/setup  # one-shot override without changing saved config
 ```
 
-`--pack` replaces the saved `skill_packs` list (include every opt-in pack you want active together, or use `--add-include` to add skills incrementally without dropping existing packs). Both flags work with `--host codex` and other supported hosts, and `bin/gstack-relink` respects saved `skill_packs` and `skill_includes`. Re-running `~/.claude/skills/gstack/setup --pack core` drops saved opt-in packs while keeping saved single-skill includes; add `--include ""` (`~/.claude/skills/gstack/setup --pack core --include ""`) to clear saved includes too and restore a core-only install (user-owned skills are left untouched). See [docs/skills.md](skills.md#default-install-core-10-and-opt-in-packs) for skill descriptions.
+`--pack` replaces the saved `skill_packs` list (include every opt-in pack you want active together, or use `--add-include` to add skills incrementally without dropping existing packs). Both flags work with `--host codex` and other supported hosts, and `bin/gstack-relink` respects saved `skill_packs` and `skill_includes`. Re-running `~/.claude/skills/gstack/setup --pack core` drops saved opt-in packs while keeping saved single-skill includes; add `--include ""` (`~/.claude/skills/gstack/setup --pack core --include ""`) to clear saved includes too and restore a core-only install (user-owned skills are left untouched). See [docs/skills.md](skills.md#default-install-core-and-opt-in-packs) for skill descriptions.
 
 ### What an upgrade keeps
 
@@ -103,7 +103,7 @@ Swap `required` for `optional` if you'd rather nudge teammates than block them.
 
 ## Hooks that `./setup` registers
 
-`./setup` registers the hooks below in `~/.claude/settings.json`, every one pointing at the canonical install. In team mode it registers the `SessionStart` auto-update hook (`gstack-session-update`; `./setup --no-team` skips it). It asks before registering the AskUserQuestion `PreToolUse` (preference enforcement) and `PostToolUse` (deterministic answer capture) hooks that `/plan-tune` uses at runtime; `./setup` never writes them silently. `docs/uninstall.md` lists the same families when telling you what to remove by hand.
+`./setup` registers the hooks below in `~/.claude/settings.json`, every one pointing at the canonical install. In team mode it registers the `SessionStart` auto-update hook (`gstack-session-update`; `./setup --no-team` skips it). It asks before registering the AskUserQuestion `PreToolUse` (preference enforcement) and `PostToolUse` (deterministic answer capture) hooks that `/plan-tune` uses at runtime; `./setup` never writes them silently (`--plan-tune-hooks` says yes and `--no-plan-tune-hooks` says no without the question). `docs/uninstall.md` lists the same families when telling you what to remove by hand.
 
 `./setup` also registers one default-on Stop hook:
 `gstack-timeline-stop` (closes dangling session-timeline entries when a session

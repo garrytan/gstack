@@ -1,11 +1,13 @@
-# Skills we deleted because a plain prompt beat them
+# Skills we deleted
 
-A gstack skill stays only while it beats asking the agent plainly. We test that in public in [gstack-evals](https://github.com/garrytan/gstack-evals), and when a skill loses, we delete it. On this page "lost" means a plain request found more, or did just as well for less money.
+A gstack skill should do better work than asking the agent plainly. We test that in public in [gstack-evals](https://github.com/garrytan/gstack-evals), and when a skill loses, we delete it. On this page "lost" means a plain request found more, or did just as well for less money.
 
-These skills were removed on that evidence. Each entry gives the test and its numbers, with a link where the result is published. Upgrading gstack removes them; your own skills with the same names are left alone.
+Most of these skills lost such a test: their entries give the numbers, with a link where the result is published. Two went without a test: `/plan-devex-review` and `/devex-review` were long, hardly used, and nothing showed that they beat a plain request. Upgrading gstack removes them; your own skills with the same names are left alone.
 
 | Skill | Removed | What it did | What the test found | Result |
 |---|---|---|---|---|
+| `/plan-devex-review` | The release after 1.115.0.0 | Reviewed a plan for an API, CLI, SDK or docs from the point of view of the developer who will use it | We didn't test it. It was one of the longest skills in gstack, and few people ran it. | Never tested |
+| `/devex-review` | The release after 1.115.0.0 | Followed your getting-started docs, timed them and tried your error messages | We didn't test it, for the same reasons. | Never tested |
 | `/qa` | The release after 1.114.1.0 | Tested an app, API or CLI, reported the bugs and fixed them | In 54 runs on six small apps with Claude Opus 5.6, `/qa` found as many planted bugs as Claude Code without gstack (57 of 60 each) and took about twice the time and money: 4 minutes and $0.80 a run against 2 minutes and $0.42. It found more real bugs nobody had planted, 46 against 38, but two plain runs at about the same total cost together found about as many. On four larger apps, one round for the same money, it was 27 real bugs against about 26. | [Release notes](https://github.com/garrytan/gstack/releases/tag/v1.114.1.0) |
 | `/qa-only` | The release after 1.114.1.0 | The same test, without fixing anything | It was `/qa` without the fixing step, so the same result applies. | [Release notes](https://github.com/garrytan/gstack/releases/tag/v1.114.1.0) |
 | `/design-review` | The release after 1.114.1.0 | Looked at a running site, fixed what looked wrong and showed before and after screenshots | On 16 pages, two runs each, with Claude Opus 5.6, against the same request without the skill: `/design-review` won 4, lost 15, and 13 were too close to call. The average was -0.52 on a scale from -3 to +3 (95% range -0.91 to -0.12). A session cost $1.45 against $0.94. | Not published yet |
@@ -14,6 +16,7 @@ These skills were removed on that evidence. Each entry gives the test and its nu
 
 ## What the numbers do and don't say
 
+- **/plan-devex-review and /devex-review:** there are no numbers. They may have helped some people; nobody measured it.
 - **/qa and /qa-only:** the planted bugs were too easy to show a difference, and neither test proves that `/qa` finds more or fewer bugs. We removed it because it cost about twice as much without a clear gain. Fixing what was found, and testing an API or a command-line tool, were not compared.
 - **/design-review:** both versions made the starting pages better; the plain request made them better more often, for less. The test ran on one model and on web pages we picked.
 - **/cso:** the Opus range rules out the gain the test was looking for but doesn't show a loss on its own; particle-1's range is all below zero. The judge that marked which advisories were found was checked against another model's labels, not people.
@@ -21,6 +24,11 @@ These skills were removed on that evidence. Each entry gives the test and its nu
 
 ## What to do instead
 
+- **For `/plan-devex-review`,** ask your agent: "Read <plan> as the developer who will use this. How many steps until it first works? What does each error tell them to do? Say what to change."
+- **For `/devex-review`,** ask your agent: "Be a new developer: follow <docs or README> from a clean folder, time it, and report each place you got stuck, with the exact output."
+  - **When your CLAUDE.md or AGENTS.md names either one,** replace that line with the request above. gstack's skills say so when they see one.
+  - **`/autoplan` no longer has a developer-experience phase.** `--no-dx`, `--developer-tool` and `--agent-primary` still work and change nothing. A run you started before the upgrade goes on without that phase.
+  - **Your saved reviews stay** in `~/.gstack/projects/`.
 - **For `/qa` and `/qa-only`,** ask your agent: "Test <address or command> like a user would. Report what you saw happen; don't fix anything yet." Then ask it to fix what you choose, with a failing test first.
   - **When a missed bug would be expensive,** ask twice, in two fresh sessions. In our test, two plain runs together found about as many bugs as one `/qa` run, for about the same money.
   - **When the app has real users' data,** say what the agent may change, or give it a copy.
@@ -34,7 +42,17 @@ These skills were removed on that evidence. Each entry gives the test and its nu
 
 ## How to get one back
 
-The last release with `/qa`, `/qa-only` and `/design-review` is [v1.114.1.0](https://github.com/garrytan/gstack/releases/tag/v1.114.1.0). They use other parts of gstack, so go back to that whole release instead of copying one folder:
+The last release with `/plan-devex-review` and `/devex-review` is [v1.115.0.0](https://github.com/garrytan/gstack/releases/tag/v1.115.0.0). The last one with `/qa`, `/qa-only` and `/design-review` is [v1.114.1.0](https://github.com/garrytan/gstack/releases/tag/v1.114.1.0). They use other parts of gstack, so go back to that whole release instead of copying one folder. For the two developer-experience skills:
+
+```bash
+~/.claude/skills/gstack/bin/gstack-config set auto_upgrade false
+cd ~/.claude/skills/gstack
+git fetch --depth 1 origin tag v1.115.0.0
+git checkout v1.115.0.0
+./setup --add-include plan-devex-review,devex-review
+```
+
+For the other three:
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-config set auto_upgrade false

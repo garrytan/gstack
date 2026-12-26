@@ -378,12 +378,12 @@ for _RF in CLAUDE.md AGENTS.md; do
   fi
 done
 echo "HAS_ROUTING: $_HAS_ROUTING"
-# /qa, /qa-only and /design-review are gone: a project whose instructions still name one
+# /qa, /qa-only, /design-review, /plan-devex-review and /devex-review are gone: a project whose instructions still name one
 # gets the answer here, unless the user or the project has its own skill or command of that name.
 _RSAID=" "
 for _RF in CLAUDE.md AGENTS.md; do
   [ -f "$_RF" ] || continue
-  _RT="$(grep -oE '((^|[^[:alnum:]_./-])/(gstack-)?(qa|qa-only|design-review))+([^[:alnum:]_/-]|$)' "$_RF" 2>/dev/null)"
+  _RT="$(grep -oE '((^|[^[:alnum:]_./-])/(gstack-)?(qa|qa-only|design-review|plan-devex-review|devex-review))+([^[:alnum:]_/-]|$)' "$_RF" 2>/dev/null)"
   for _RN in ${_RT//[^a-z-]/ }; do
     case "$_RSAID" in *" $_RN "*) continue ;; esac
     for _RM in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${CODEX_HOME:-$HOME/.codex}" "$HOME/.config/opencode" "$HOME/.gemini/antigravity-cli" .github {"$HOME/",}.{claude,agents,codex,gemini,kiro,opencode,cursor,factory,copilot}; do
@@ -391,12 +391,22 @@ for _RF in CLAUDE.md AGENTS.md; do
     done
     case "$_RN" in
       *design-review) _RM="open the page yourself at desktop and phone width and fix what looks wrong" ;;
+      *plan-devex-review) _RM="read the plan as the developer who will use it: how many steps until it first works, and what each error tells them to do" ;;
+      *devex-review) _RM="follow the getting-started docs yourself as a new developer, time it, and report where you got stuck" ;;
       *) _RM="test the app yourself (run it, use it, report what you saw)" ;;
     esac
     echo "REMOVED_SKILL: $_RF names /$_RN, which gstack removed. Where it asks for that, $_RM, and tell the user once to change that line."
     _RSAID="$_RSAID$_RN "
   done
 done
+# Sections older gstack versions wrote into the project's instructions: say so
+# once a skill runs here. Never edit them from here, the user's tree may be busy.
+if grep -qsE '^(When the user.s request matches an available skill, (ALWAYS )?invoke it |GBrain is set up and synced on this machine\. The agent |This worktree.s pinned code source answered |## GBrain Configuration \(configured by |\*\*Before doing ANY work, verify gstack is installed|This project uses \[gstack\].* for AI-assisted w)' CLAUDE.md AGENTS.md GEMINI.md; then
+  _RT="$("$_BIN/gstack-instructions" refresh --check 2>/dev/null | grep -c '^CAN_SHORTEN: ')"
+  if [ "${_RT:-0}" -gt 0 ]; then
+    echo "OLD_SECTIONS: $_RT section(s) an older gstack wrote into this project's CLAUDE.md or AGENTS.md cost tokens in every session. Tell the user once that \`$_BIN/gstack-instructions refresh\` shortens them and leaves their own text alone; run it only if they say yes."
+  fi
+fi
 _VENDORED="no"
 if [ -d ".claude/skills/gstack" ] && [ ! -L ".claude/skills/gstack" ]; then
   if [ -f ".claude/skills/gstack/VERSION" ] || [ -d ".claude/skills/gstack/.git" ]; then
@@ -447,7 +457,7 @@ echo "GSTACK_PLAN_MODE: $GSTACK_PLAN_MODE"
 # GSTACK_SESSION_KIND=spawned override must light this up too.
 [ "$_SESSION_KIND" = "spawned" ] && echo "SPAWNED_SESSION: true" || true
 [ "$_SESSION_KIND" = "unattended" ] && echo "UNATTENDED_SESSION: true" || true
-[ "$_SESSION_KIND" = "unattended" ] && [ "$SKILL_NAME" = "ship" ] && echo "UNATTENDED_SHIP: no push, no new PR; an open PR at HEAD gets its body updated (pr-body section), else Step 18 takes the handoff section; end with Step 22's result line" || true
+[ "$_SESSION_KIND" = "unattended" ] && [ "$SKILL_NAME" = "ship" ] && echo "UNATTENDED_SHIP: push nothing and open no pull request; stop after the tests and hand over the branch, the commit, the test results and the pull request text; end with GSTACK_RESULT: skill=ship status=complete head=<sha> run=-" || true
 
 # ---------------------------------------------------------------------------
 # Artifacts sync (the former "Artifacts Sync (skill start)" fence, verbatim
@@ -493,7 +503,7 @@ if [ "$_HAS_GBRAIN" -eq 1 ] && [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG
     if [ -n "$_GBRAIN_PIN_PATH" ]; then
       echo "GBrain configured. Prefer \`gbrain search\`/\`gbrain query\` over Grep for"
       echo "semantic questions; use \`gbrain code-def\`/\`code-refs\`/\`code-callers\` for"
-      echo "symbol-aware code lookup. See \"## GBrain Search Guidance\" in CLAUDE.md."
+      echo "symbol-aware code lookup."
       echo "Run /sync-gbrain to refresh."
     elif [ "$_GBRAIN_REPO_TIER" = "read-only" ]; then
       echo "GBrain configured, but this repo's gbrain policy is read-only, so its code is"
@@ -785,7 +795,7 @@ if [ "$_SESSION_KIND" = "unattended" ]; then
   case "$SKILL_NAME" in
     autoplan)  _UA_RECORD="This skill writes a run directory through gstack-autoplan (plan.md, review-record.md, tasks.jsonl, decisions.jsonl, findings.jsonl, timing.json, run.json, gate.json): the plan is thought through and written once, one model from another family reads it once through gstack-autoplan (the one send this run makes, unless the owner's settings turn it off), and this run ENDS at the owner's approval step with \`GSTACK_RESULT: skill=autoplan status=gate_pending run=<dir>\`. The one exception: when the owner's own reply to that gate is relayed to you, record it with \`gstack-autoplan answer --by agent:<id> --owner-reply-file <file>\` as autoplan/DRIVER.md says, never on your own judgment and never handed back to the owner to run." ;;
     eval-plan) _UA_RECORD="This run ENDS at the Step 4 spend approval, left pending, with \`GSTACK_RESULT: skill=eval-plan status=gate_pending run=<outdir>\`, where <outdir> is the pilot's --out directory. No helper writes a gate.json for this skill yet, so the parent reads the pilot report and spend ledger in <outdir>." ;;
-    ship)      _UA_RECORD="This skill ends with \`GSTACK_RESULT: skill=ship status=complete head=<sha> run=-\` (Step 22) and writes no run record: the parent compares that head to the pull request and runs \`gstack-land-check\`. A run that stops earlier prints \`GSTACK_RESULT: skill=ship status=incomplete run=-\` or \`GSTACK_RESULT: skill=ship status=refused run=-\`. The one publication allowed here: when an open PR for this branch exists and HEAD is its pushed head, update that PR's body and title through the pr-body section's existing-PR path (never pr-create, never a push, and never \`gh pr ready\`: the draft-state items there concern an early PR this run never opened); otherwise the handoff section's message tells the parent what it needs." ;;
+    ship)      _UA_RECORD="Push nothing and open or change no pull request. Stop after the tests, hand over the branch, the commit, the test results and the pull request text (title, body, and whether a revert undoes the change), and end with \`GSTACK_RESULT: skill=ship status=complete head=<sha> run=-\`. The parent pushes that commit and opens the pull request. A run that stops earlier ends with \`status=incomplete\` or \`status=refused\` instead." ;;
     review)    _UA_RECORD="$_UA_NONE The parent reads the review-log rows (\`gstack-review-read\`)." ;;
     *)         _UA_RECORD="$_UA_NONE The parent reads this skill's own record (docs/unattended.md)." ;;
   esac

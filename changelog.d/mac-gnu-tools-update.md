@@ -1,0 +1,1 @@
+Updating gstack no longer stops on Apple Silicon Macs where Homebrew's GNU tools come first in the `PATH`; the update also deletes the 85 MB backups that each stopped try left behind. Thanks to @ikraamg, who found the cause (#5842).

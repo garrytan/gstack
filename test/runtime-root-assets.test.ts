@@ -7,7 +7,7 @@
  * bin/, lib/ and the compiled tools, but not the files the shared preamble and
  * several skills read on demand: the jargon list and question registry, the
  * AskUserQuestion split and CJK docs, the DX Hall of Fame, the test-value bar,
- * VERSION, design-html's vendored pretext.js and plan-design-review/SKILL.md.
+ * VERSION and plan-design-review/SKILL.md.
  * Those reads failed silently on every non-Claude host.
  *
  * This test renders every host, builds each runtime root with setup's own
@@ -159,7 +159,7 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
     const paths = referencedPaths('codex');
     // Lean hot-path preamble points to references/preamble-full.md (which holds the
     // on-demand jargon/question-registry/AUQ-split refs); skill-level refs stay in SKILL.md.
-    for (const rel of ['references/preamble-full.md', 'plan-devex-review/dx-hall-of-fame.md']) {
+    for (const rel of ['references/preamble-full.md']) {
       expect(paths.has(rel), rel).toBe(true);
     }
     const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
@@ -254,7 +254,6 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
       expect(fs.readFileSync(path.join(root, dir, 'SKILL.md'), 'utf8')).toContain('$GSTACK_ROOT');
     }
     expect(fs.existsSync(path.join(root, 'design-html', 'SKILL.md'))).toBe(false);
-    expect(fs.existsSync(path.join(root, 'plan-devex-review', 'SKILL.md'))).toBe(false);
   });
 
   test('the Kiro arm uses the same shared asset helpers as every other root', () => {

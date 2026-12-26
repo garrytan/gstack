@@ -136,7 +136,7 @@ push line, and what a stopped run leaves.
 
 ### Whether the pull request can merge: `gstack-land-check`
 
-`/gstack-ship` Step 22 prints
+`/gstack-ship` ends with
 
 ```
 GSTACK_RESULT: skill=ship status=complete head=<sha> run=-
@@ -151,32 +151,24 @@ gstack-land-check --pr <n> --sha <head>
 ```
 
 A run that stops earlier prints `status=incomplete` or `status=refused` with
-`run=-`. Step 5 paused on a red base prints `SHIP_PAUSED: base-red …` and ends
-`status=incomplete`: the lane is waiting on the base, not failed
-([base_red](ship-policy.md#base-red)).
+`run=-`.
 
-The one publication the unattended rules allow: when an open pull request for the
-branch exists and HEAD is its pushed head, Step 19 posts the body and title through
-`gstack-post`. It never runs `pr-create`, never pushes a commit and never runs
-`gh pr ready`; a branch with no open pull request, or whose head is not HEAD, takes
-the handoff section. When the run committed anything (a CHANGELOG entry,
-generated tests), the parent pushes those commits itself. On Capy, sourcing
-`GSTACK_LAUNCH_FILE` exports `GSTACK_SESSION_KIND=unattended` only inside that
-shell, so unattended `/gstack-ship` commands stay fail-closed on `push`,
-`pr-create` and `greptile-early`; the parent pushes and opens the pull request in a
-fresh shell (where `GSTACK_SESSION_KIND` is unset) or with
-`env -u GSTACK_SESSION_KIND` while keeping `PATH`, `GSTACK_STATE_ROOT` and
-`GSTACK_CAPY=1`. The second look, for a change that can't be undone, starts once
-the pull request is open, so in that handoff the parent runs it
+An unattended run stops after the tests. It never pushes and never opens or changes a
+pull request; `gstack-ship-release push` and `gstack-post pr-create` refuse there. It hands
+over the branch, the commit, the test results and the pull request text, and the parent
+pushes that commit and opens the pull request. On Capy, sourcing `GSTACK_LAUNCH_FILE`
+exports `GSTACK_SESSION_KIND=unattended` in that shell, so the parent runs those two
+commands in a fresh shell or with `env -u GSTACK_SESSION_KIND`.
+The second look, for a change that can't be undone, starts once
+the pull request is open, so the parent runs it
 ([review/second-look.md](../review/second-look.md)).
 
 <a id="push-line"></a>
 ### The push line: `PUSH:`
 
-Step 17's `gstack-ship-release push` (early or final — run by an interactive session or the parent, never inside an unattended `GSTACK_SESSION_KIND=unattended` run, where it refuses with `PUSH_REFUSED`, exit 3, alongside `gstack-post pr-create` and `gstack-greptile-early`) always ends with exactly
-one line saying whether the branch reached the remote, so a parent, a report or
-an outside probe can tell that `/gstack-ship` pushed without looking for a
-`git push` call:
+`gstack-ship-release push` (never inside an unattended run, where it refuses
+with `PUSH_REFUSED`, exit 3, as `gstack-post pr-create` does) always ends with
+exactly one line saying whether the branch reached the remote:
 
 ```
 PUSH: pushed remote=origin ref=<branch> head=<full sha>
@@ -203,20 +195,6 @@ A parent reads many lanes, so length is a cost it pays per lane. A completion re
 most 300 words; a subagent brief names the files to read instead of pasting
 them. Evidence goes in files the report points to. Waits go on operations,
 never on polling wakes.
-
-### Token caps and fresh-context handoffs
-
-A parent bounds a /gstack-ship run with `--token-cap <n>` (or `GSTACK_SHIP_TOKEN_CAP`).
-It is an admission cap: /gstack-ship meters usage, reserves every step and dispatch
-batch before it starts, and stops `status=incomplete` with a `RECOVER:` line
-instead of starting work that would cross the cap. Long runs hand Steps 9 and 12–22
-to fresh-context children. There is no default token cap or agent-imposed dollar/token ceiling; pass `--token-cap <n>`
-only when an owner or caller explicitly configures a run cap. On an explicit cap stop,
-audit existing receipts, prior findings (including triaged notes), CI, and remaining work
-first; under a crew, explicit non-owner cap adjustments belong to the Captain through the
-supported `resume --approved-by --words` command—never an owner picker—while explicit
-owner-set caps, external spend, and other owner-only holds remain with the owner. The flow, the BUDGET line and the
-result codes are in [ship-budget.md](ship-budget.md).
 
 ## The run directory
 
@@ -308,7 +286,7 @@ owner's own words: nothing a person wrote leaves without their click (GST-1243).
 
 When a parent starts another agent to run a gstack skill, the child's prompt
 opens with the skill command typed the way a person types it, for example
-`/gstack-ship --continue <brief>`, and everything else comes after it. Claude Code
+`/gstack-ship <brief>`, and everything else comes after it. Claude Code
 expands a skill only when the prompt starts with `/<skill>`. A prompt such as
 "Load gstack. … Run /gstack-ship …" reaches the model as plain text, and the model
 then has to decide on its own to load the skill. In gstack-evals#366, Opus 5.5
@@ -323,16 +301,11 @@ typed command put the skill's text in front of it in 60 of 60.
 - **Hosts that don't expand a typed skill**, such as a Capy subagent, get the
   skill's SKILL.md path to read instead.
 
-`gstack-ship-budget launch` (`lib/ship-handoff.ts`), the token-capped /gstack-ship
-child on Claude Code, follows this rule, and `test/ship-budget.test.ts`
-checks its prompt.
-
 ## How a parent consumes a run
 
 1. **Decide whether the run finished.** For an `/autoplan` run directory,
    `gstack-artifact validate <dir>/run.json`
-   is the deterministic completion check (a `/gstack-ship` `run=` directory holds
-   `ship-run.json`, read directly as described above). It exits `0` and prints
+   is the deterministic completion check. It exits `0` and prints
    `ARTIFACT_VALID: run=<id> status=<status>` only when the manifest parses and
    matches its schema, every required phase and each reviewer voice has a
    terminal outcome, every listed artifact exists inside the run directory with
@@ -387,7 +360,7 @@ contract and the gate protocol, generated from the code.
 ```bash
 AP=bin/gstack-autoplan
 $AP next --out <dir> --plan <plan.md> --native-model <the model that wrote it>
-#   SCOPE: ui=yes (...) dx=yes (detected: ...) source=ui:detected,dx:detected
+#   SCOPE: ui=yes (...) docs_only=no (detected) source=ui:detected
 #   REVIEW: one top model from another family reads the whole plan once; ...
 #   DRIVER: <root>/autoplan/DRIVER.md
 #   ATTEMPT: <run>-a1 phase=plan voice=outside prompt=<file> result=<file> model=<id>
@@ -398,7 +371,7 @@ $AP submit --out <dir> --phase plan --voice outside --result <file> --model <id>
 #   GSTACK_RESULT: skill=autoplan status=gate_pending run=<dir>
 ```
 
-The first `next` prints `SCOPE: … source=ui:<flag|marker|detected>,dx:<…>`
+The first `next` prints `SCOPE: … source=ui:<flag|marker|detected>`
 and, when CLI flags differ from the plan's marker, `SCOPE_PIN: add <!--
 gstack-autoplan-scope: … --> as the first line of <file>`; gstack never writes
 the plan.
@@ -446,7 +419,7 @@ agrees with, and the run stops at the owner's approval step.
   applies with a native and an outside voice, `--ceo-only` runs the CEO phase alone, and
   `--crossfire 1|2|3` sets the number of seats. An agent never adds one of these by
   itself. For one kind of review, use that skill (`/plan-ceo-review`,
-  `/plan-eng-review`, `/plan-design-review`, `/plan-devex-review`).
+  `/plan-eng-review`, `/plan-design-review`).
 - **A run in progress keeps its reviewers.** A reviewer an older gstack already
   started finishes the way it began. If you then edit the plan, Eng can read
   the new one, with today's Eng prompt, not the older combined one.
@@ -502,7 +475,7 @@ owner first (`/office-hours`) before writing the plan
    `PHASE_NOT_AWAITING`, exit 3). Both voices in closes the phase: the
    reconciliation (`confirmed` / `unverified` / `disagree` / `new` per outside finding, with
    disagreement and resolution kept separate) is written to
-   `<phase>-consensus.{json,md}`, and every later phase's prompts (DX, design
+   `<phase>-consensus.{json,md}`, and every later phase's prompts (design
    and Eng alike) carry each closed predecessor's consensus as data; a phase
    refuses to open without one (`CONSENSUS_MISSING`).
 3. **Loop `next` until `status=gate_pending`.** Eng always runs last. The gate
@@ -837,7 +810,7 @@ without being shown to the owner.
 person asks for it, on any host. It is for a harness or a crew that wants the strategy
 pass alone.
 
-- **What runs:** the CEO phase, with a native and an outside voice. Design, DX, Eng and
+- **What runs:** the CEO phase, with a native and an outside voice. Design, Eng and
   the approval step do not run.
 - **What it never does:** apply a change to the plan's direction (each challenge is
   listed), chain to another skill, or approve anything. The gate verbs refuse it
@@ -859,8 +832,8 @@ High finding, which a full gate asks about, gets no row: nobody decides it, and
 it stays in the report's Findings and in `tasks.jsonl` for the owner. The driver never edits the plan, writes no `gate.json` and never
 approves, so `gstack-artifact validate` accepts the run as it stands.
 
-- The flag goes on the first `next` only. It refuses beside `--ui`,
-  `--developer-tool` or `--agent-primary` on the command line or in the plan's
+- The flag goes on the first `next` only. It refuses beside `--ui`
+  on the command line or in the plan's
   scope marker, when the marker names it, and on a plan at the report path
   (`CEO_ONLY_CONFLICT`); a directory that holds a full run refuses it
   (`CEO_ONLY_AFTER_INIT`).
@@ -1114,9 +1087,6 @@ and `status: "pending"`, named in the handoff, never taken.
   session. A handoff note, an earlier PR comment or a parent's summary is
   context to recheck, not evidence; the handoff says which claims were
   rechecked and which were not.
-
-`/gstack-ship`'s handoff section (`ship/sections/handoff.md`) points here, so a lane
-reads the grant where it reports done.
 
 ## Time-budget guard for bounded runners
 

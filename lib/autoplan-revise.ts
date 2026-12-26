@@ -29,12 +29,12 @@ import { carryLines, keepPlanFile, voidPendingCheck } from './autoplan-carry';
 import { atCap, OWNER_RECS_AT_CAP, ownerTookRecs, pendingDeltas, roundCap, roundOf, unreviewedLine, unreviewedRevisions } from './autoplan-budget';
 import { isGstackActor, OWNER_REF, OWNER_REF_SHAPE } from './actors';
 import { diffStat, earlierRows, lineDiff } from './autoplan-confirm';
-import { planPartSha, readDisclosures } from './autoplan-direct';
+import { planPartSha, readDisclosures, removePhases } from './autoplan-direct';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';
 import { sectionHeadings } from '../bin/gstack-autoplan-snapshot';
 import { normalizeRevision, reviewHash, scaffold } from './autoplan-plan-text';
 import { parseScopeTokens } from './autoplan-scope';
-import { PHASES, detectScope, extractHeading, phaseOrder, type Phase, type ScopeFlags } from './autoplan-prompts';
+import { REMOVED_PHASES, detectScope, extractHeading, phaseOrder, type Phase, type ReviewPhase, type ScopeFlags } from './autoplan-prompts';
 import { escalateCrossfirePlan, isOffline } from './autoplan-crossfire';
 import { groundPlan } from './autoplan-prior-art-cli';
 import { hasUnansweredCoverageDegradation } from './autoplan-gate-crossfire';
@@ -49,7 +49,7 @@ const amendmentLine = (state: RunState) => `AMENDMENTS: pending=${pendingAmendme
 /** The research the revised plan needs, never less than before; a refusal leaves the run as it was. */
 function groundRevision(state: RunState, detected: RunState['scope'], text: string, staging: string): void {
   if (!state.crossfire && !state.direct) return;
-  const scope = { ...detected, ui: detected.ui || state.scope.ui, dx: detected.dx || state.scope.dx };
+  const scope = { ...detected, ui: detected.ui || state.scope.ui };
   try {
     Object.assign(state, groundPlan({ planText: text, scope, crossfire: state.crossfire, kind: state.lean?.kind, existing: state.prior_art }));
   } catch (e) { fs.rmSync(staging, { recursive: true, force: true }); throw e; }
@@ -198,11 +198,11 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   fs.writeFileSync(path.join(staging, FILES.active), normalizeRevision(text, state.restore));
   fs.writeFileSync(path.join(staging, FILES.source), text);
 
-  const flags = (state.scope_flags ?? (state.scope.cli_flags ? parseScopeTokens(state.scope.cli_flags, 'run.json') : { ui: state.scope.source === 'flags' ? state.scope.ui : undefined, developerTool: state.scope.developer_tool, agentPrimary: state.scope.agent_primary })) as ScopeFlags;
+  const flags = (state.scope_flags ?? (state.scope.cli_flags ? parseScopeTokens(state.scope.cli_flags, 'run.json') : { ui: state.scope.source === 'flags' ? state.scope.ui : undefined })) as ScopeFlags;
   const detected = detectScope(path.join(staging, FILES.active), o.cwd, flags, file);
   // No edit starts a second read on a direct run; an older lean run keeps its one phase.
   const direct = !!state.direct;
-  const order: Phase[] = direct || state.lean ? state.phase_order : PHASES.filter(p => state.phase_order.includes(p) || phaseOrder(detected).includes(p));
+  const order: Phase[] = direct || state.lean ? state.phase_order : (['ceo', 'design', ...REMOVED_PHASES, 'eng'] as Phase[]).filter(p => state.phase_order.includes(p) || phaseOrder(detected).includes(p as ReviewPhase));
   const added = order.filter(p => !state.phase_order.includes(p));
   const opened = state.phase_order.filter(p => state.phases[p]?.snapshot);
   const changed = opened.filter(p => state.phases[p]!.snapshot !== newHash);
@@ -242,16 +242,18 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   // An older lean run has one gate revision: the owner's accepted changes apply without re-review unless risk escalated to high_risk_irreversible.
   const quiet = !direct && !highRiskNoQuiet && severities.length > 0 && (!!state.lean || severities.every(([, sev]) => BELOW_HIGH.includes(sev))) && touched.length > 0 && !added.length
     && touched.every(p => state.phases[p]?.closed_at) && (!!state.lean || !(state.scope.docs_only && !detected.docs_only));
+  // A removed review can't run again, so a revision that would reopen it leaves it out.
+  const removed = quiet ? [] : touched.filter(p => (REMOVED_PHASES as readonly Phase[]).includes(p));
   // A phase that used its last round is not reopened: the delta becomes an owner gate item, so the cap neither loops nor hides it.
-  const capped = quiet ? [] : touched.filter(p => atCap(state, p));
-  const reopen = quiet ? [] : touched.filter(p => !capped.includes(p));
+  const capped = quiet ? [] : touched.filter(p => !removed.includes(p) && atCap(state, p));
+  const reopen = quiet ? [] : touched.filter(p => !removed.includes(p) && !capped.includes(p));
   const delta = capped.length || quiet ? diffStat(lineDiff(fs.readFileSync(state.active_plan, 'utf8'), fs.readFileSync(path.join(staging, FILES.active), 'utf8'))) : { added: 0, removed: 0 };
   const atGate = state.status === 'gate_pending' ? state.gate_rev : undefined;
   journal(out, { event: 'revise_intent', k, staging: path.relative(out, staging), plan: file, old_plan_sha256: oldHash, new_plan_sha256: newHash, at_gate_rev: atGate ?? null, incorporates, withdraw, settle });
   voidPendingCheck(state, 'the plan was revised');
 
   const regateDirect = direct && atGate !== undefined;
-  const renames = reopen.length || regateDirect ? planReopen(state, reopen, state.gate_rev ?? 0, `revise v${k}`) : [];
+  const renames = reopen.length || removed.length || regateDirect ? planReopen(state, [...reopen, ...removed], state.gate_rev ?? 0, `revise v${k}`) : [];
   const words = capped.length ? ownerTookRecs(state, [...incorporates, ...settle]) : undefined;
   const approved = words ? { decided_at: at, basis: OWNER_RECS_AT_CAP, decisions: [...incorporates, ...settle] } : {};
   for (const phase of capped) {
@@ -265,8 +267,8 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
     ps.snapshot = newHash;
   }
   for (const p of added) state.phases[p] = {};
-  state.phase_order = order; state.required_phases = order;
-  state.scope = { ...detected, ui: detected.ui || state.scope.ui, dx: detected.dx || state.scope.dx };
+  state.phase_order = order; state.required_phases = order; removePhases(state, removed, 'this gstack no longer has this review');
+  state.scope = { ...detected, ui: detected.ui || state.scope.ui };
   if (reopen.length || added.length) state.status = 'running';
   const inputFrom = state.plan_input !== file ? state.plan_input : undefined;
   state.plan_input = file; state.plan_source = path.join(out, `plan-source.v${k}.md`); state.plan_revision = k;

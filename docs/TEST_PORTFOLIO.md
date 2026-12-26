@@ -20,7 +20,7 @@ different things even when they mention the same skill.
 | Stochastic consistency and verbose/carved comparison | Independent captures, with separate stability and A/B oracles | One successful sample reused as three trials, or one prompt version standing in for the other |
 | Decisions, findings and report completion | Per-skill native workflow fixtures | The first question alone, screen text without native evidence, or a generic question count |
 | Offline deployment and canary report construction | The explicitly simulated workflow fixtures | A real GitHub merge, deployment, rollback or production health check |
-| Multi-phase ordering and hand-offs (`/autoplan --full`) | The runner's own state machine, pinned by the free `test/autoplan-*.test.ts` files | A live model completing CEO → Design → DX → Eng |
+| Multi-phase ordering and hand-offs (`/autoplan --full`) | The runner's own state machine, pinned by the free `test/autoplan-*.test.ts` files | A live model completing CEO → Design → Eng |
 | External reviewers, other model providers, browser engines and platform behavior | Their respective live integration fixtures | Prompt parity or a mock transport |
 
 Overlay efficacy experiments retain their full fixture/model/arm/trial matrix.
@@ -57,9 +57,6 @@ depends on measured duration or an explicit `QUICK_CORE` entry, not this table.
 
 | Contract | Deterministic owner | Necessary live boundary | Host and lane |
 | --- | --- | --- | --- |
-| Smoke expiry preserves required plan checks | `qa-deadline` | none | Free deadline/dispatch controls |
-| Late changes invalidate affected results | `qa-deadline-publication-observer` | The late-input documentation handoff | Free stale-input controls plus selected PR gate |
-| Documentation completes before publication and respects protected files | `docsync-authority`, `docsync-atomic-writes`, `docsync-report-interface`, `docsync-lifecycle-interface` | `skill-e2e-ship-docsync`, `skill-e2e-docsync-spawned` | Free state/permission controls; registered gate/periodic scenarios retain their tiers |
 | Cancellation drains owned work before another attempt | `shared-libs-cancellation`, `session-runner-stream-lifecycle`, `agent-sdk-runner`, `paid-shard-settlement` | Existing actual shared-library/SDK caller scenarios | Free real-callback/process controls; registered live gate/periodic trials remain independent |
 | Missing tools or incomplete results never become verified coverage | `qa-probe-gates`, `qa-supervision-selection`, `test-free-shards`, `test-free-shards-capture`, `paid-shards` | Existing reporting-boundary sessions | Free negative controls plus selected PR gate; unsupported hosts remain unexecuted |
 
@@ -296,8 +293,8 @@ cases are not flaky, their entry point is gone.
 | `plan-eng-review-artifact` (PTY checkpoint) | kept | Phase 3 must leave a test plan on disk; the case's Test review writes it from the same section. |
 | `journey-plan-eng` | kept, retargeted back | #4108 routed architecture-review requests to /autoplan; GST-2726 routes them to /plan-eng-review again. |
 | `plan-eng-multi-finding-batching` | retired, excluded | Checks one interactive question per finding; Phase 3 auto-decides findings. `PERIODIC_CI_EXCLUDE` stops its weekly run; with the standalone skill back, whether it runs weekly again is a TODOS.md item for GST-1966. |
-| `plan-eng-review-plan-mode` | retired, deleted | Standalone plan-mode handshake; the ceo, design and devex plan-mode cases and `plan-mode-no-op` keep the shared contract. |
-| `plan-eng-finding-floor` | retired, deleted | Interactive first-finding question; the ceo, design and devex floors keep the shared floor. |
+| `plan-eng-review-plan-mode` | retired, deleted | Standalone plan-mode handshake; the ceo and design plan-mode cases and `plan-mode-no-op` keep the shared contract. |
+| `plan-eng-finding-floor` | retired, deleted | Interactive first-finding question; the ceo and design floors keep the shared floor. |
 | `plan-eng-review-artifact-full` | retired, deleted | Fresh standalone marathon run; the checkpoint case keeps the artifact requirement. |
 | `plan-eng-review-format-coverage`, `plan-eng-review-format-kind` | retired, deleted | Format of standalone questions; the ceo format cases keep the shared question format. |
 | `carve-section-loading-plan-eng-review` | retired, deleted | Model-driven section loading on standalone entry; Phase 3 gets the methodology through the snapshot instead. |

@@ -13,13 +13,14 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Tutorial: your first sprint with gstack](tutorial-first-sprint.md) | tutorial | End-to-end walkthrough from `./setup` (core default) through `/office-hours` → `/review` → `/gstack-ship`. |
 | [Tutorial: generate docs for a feature in 90 seconds](tutorial-document-generate.md) | tutorial | Guided walkthrough of `/document-generate` to produce a four-quadrant doc set and coverage map. |
 | [Why gstack, and how it works](why-gstack.md) | explanation | The story behind gstack, measured results with caveats, and how the skills map onto engineering failure modes. |
-| [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/qa`, `/qa-only`, `/design-review`, `/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
+| [Skills we deleted](cut-skills.md) | reference | Skills we removed (`/plan-devex-review`, `/devex-review`, `/qa`, `/qa-only`, `/design-review`, `/cso`, `/investigate`), what the tests found where there was one, and what to use instead. |
 | [On the LOC controversy](ON_THE_LOC_CONTROVERSY.md) | explanation | Essay unpacking the lines-of-code debate in AI-assisted engineering and what the numbers actually measure. |
 | [AI research and audits](research/README.md) | explanation | Public multi-agent engineering trace compendiums, factory audits, and empirical LLM harness surveys under `docs/research/`. |
 | [Install details](install.md) | reference | Setup requirements, timing, team mode, hooks registered by `./setup`, agent harness registration, and install help. |
 | [Claude Code plugin](claude-plugin.md) | how-to | Install gstack from the Claude Code plugin marketplace, keep state pinned to your normal root, and see why native plugin packaging stays deferred. |
 | [Running gstack on other agents](hosts.md) | how-to | Use gstack across Codex, Cursor, OpenCode, OpenClaw, Hermes, and other coding agents, with per-host notes and model tiers. |
 | [Support tiers](support-tiers.md) | reference | Full support (macOS, Linux, Claude, OpenAI) vs minimal support (Windows, Gemini) and what each tier promises. |
+| [A `/review` run, start to finish](example-review.md) | reference | One real run on a small demo shop: the change, and everything `/review` answered. |
 | [Skill deep dives](skills.md) | reference | Philosophy, workflows, and examples for every gstack skill, including review-bot triage. |
 | [Per-skill context bill](context-bill.md) | reference | Passive frontmatter, invoked body, full-run tokens (entry plus every section and in-skill reference), 10-turn and 25-turn cached re-read tokens, and counted eval deltas vs plain Opus for every shipped top-level skill. |
 | [Repo agent-prose bill (gstack-prose-bill)](prose-bill.md) | reference | Measure any repository's always-on, scoped, on-demand, and optional reference-doc agent prose footprint, flag static bloat, and enforce CI token budgets. |
@@ -48,8 +49,6 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Complexity Killer (`/complexity-killer`)](complexity-killer.md) | how-to | Audit CI workflows, hooks, rules, and instructions read-only and rank safe simplifications in four crisp parts with code-enforced safety locks via `/complexity-killer` and `bin/gstack-complexity-killer`. |
 | [Incremental porting & rewrite orchestration](port.md) | how-to | Plan capped migration slices, gate slice PRs, track trunk drift, verify base syncs, and run isolated mutation audits with `/port` and `bin/gstack-port`. |
 | [Merge readiness, dry-run drain preview, and wait times (`/merge-queue`)](merge-queue.md) | how-to | Rank open pull requests by what can land and who can unblock the rest, preview a read-only drain order, and measure handoff-to-landing wait times with `/merge-queue` and `bin/gstack-merge-queue`. |
-| [Command deadlines](reference-qa-deadlines.md) | reference | Command interface, time budgets and exit behavior of `gstack-qa-deadline`. |
-| [Domain skills (fallback browser)](domain-skills.md) | how-to | Save and reuse per-site markdown notes and raw CDP escape hatches in gstack's fallback `$B` browser engine across sessions. |
 | [Remote browser access](REMOTE_BROWSER_ACCESS.md) | how-to | Pair a remote agent with a live GStack Browser session via `/pair-agent`, including connection flow and scopes. |
 | [gstack and OpenClaw integration](OPENCLAW.md) | how-to | Integrate gstack skills and dispatch routing with OpenClaw's ACP runtime. |
 | [GBrain with gstack: quick tour](gbrain-quick-tour.md) | how-to | Overview of connecting GBrain persistent memory with `/setup-gbrain`, trust tiers, and memory sync. |
@@ -78,7 +77,6 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [The pre-gate (`.gstack/pregate.json`)](pregate.md) | reference | Free pre-gate checks: generated-file freshness, docs-only lanes, CI carry, and credential scanning. |
 | [Crew troubleshooting](../crew/docs/troubleshooting.md) | reference | Lookup table for Capy crew, pre-gate, ship-queue, receipt, token-budget, unattended-artifact, and field-wave result codes. |
 | [Release-cut runbook](../crew/docs/release-cut.md) | reference | Maintainer runbook for direct merges, `changelog.d/` fragments, release PRs, the daily check, security/regression cuts, weekly benchmark holds, and rollbacks. |
-| [/gstack-ship token budget and handoffs](ship-budget.md) | reference | Token caps (`--token-cap`), observe-mode metering, and fresh-context segment handoffs. |
 | [Unattended runs: artifact contract](unattended.md) | reference | Contract for `GSTACK_SESSION_KIND=unattended` runs driven by a parent agent or CI workflow. |
 | [Working across agent systems](working-across-agent-systems.md) | how-to | Coordinate multiple agent platforms on one repository using one sender per boundary and PR-based replies. |
 | [Check a first version before its owner tries it](first-use-check.md) | how-to | Verify a first build with a second model family on the exact delivered target (`gstack-first-use`), and clear the pre-handoff visual & taste gate on UI platforms (`gstack-first-use visual-gate`), before handoff. |
@@ -111,7 +109,6 @@ Contribute to gstack itself: repository layout, host configs, browser internals,
 | [gstack inventory](inventory.md) | reference | Generated inventory of every skill and shared part, its per-run token load, and its evidence status. |
 | [Module loadouts](loadouts.md) | reference | Module loadout definitions (`modules/loadouts.json`), model rungs, and commands for leaner skill renders. |
 | [Slop-scan guidance](SLOP_SCAN.md) | how-to | Which `slop-scan` findings to fix and which intentional patterns to leave alone. |
-| [Agent-ready error messages](agent-ready-errors.md) | reference | Error-message rubric (`agent-ready-v1`) scored by DX reviews so unattended agents can act on failures directly. |
 | [AskUserQuestion split rule](askuserquestion-split.md) | reference | Full specification and worked examples for splitting questions with more than four options cleanly. |
 | [AskUserQuestion non-ASCII / CJK characters](askuserquestion-cjk.md) | explanation | Why non-ASCII and CJK text in question JSON must stay literal UTF-8 instead of `\uXXXX` escapes. |
 | [Why gstack uses Diataxis (and docs site assessment)](explanation-diataxis-in-gstack.md) | explanation | Why `/document-release` and `/document-generate` use Diataxis, plus the assessment of a hosted docs site vs indexed GitHub docs. |

@@ -166,7 +166,7 @@ function plainWords(item: ContractItem, host: string, inlineBelow: false | 'unde
 /** Whether bin/gstack-skill-contract ships. The PR that adds it flips this, regenerates and re-pins; test/skill-descriptions.test.ts fails while the two disagree. */
 export const CONTRACT_CHECKER_SHIPPED = true;
 
-/** The list; checker adds the check and waive commands (run through the host's binDir), which only a tree that ships the checker may mention. */
+/** The list; checker adds the waive command (run through the host's binDir), which only a tree that ships the checker may mention. check needs the session's transcript path, which the model does not have, so the list leaves it out. */
 export function renderDoneMeans(contract: SkillContract, binDir: string, checker = CONTRACT_CHECKER_SHIPPED, host = 'claude'): string {
   if (contract.items.length === 0) return '';
   const inlineAfter = (at: number): false | 'under' | 'default' => {
@@ -181,8 +181,7 @@ export function renderDoneMeans(contract: SkillContract, binDir: string, checker
     'Finish only when each of these exists (contract v1):',
     '',
     ...contract.items.map((item, at) => '- ' + code(item.id) + ': ' + plainWords(item, host, inlineAfter(at)) + '.'),
-    ...(checker ? ['', code(binDir + '/gstack-skill-contract check') + ' reads them from the transcript (docs/skill-routing-and-contracts.md). ' +
-      'For an item that truly does not apply, run ' + code(binDir + '/gstack-skill-contract waive <item> --reason "<why>"') + ' (this session only; it counts as a miss).'] : []),
+    ...(checker ? ['', 'For an item that truly does not apply, run ' + code(binDir + '/gstack-skill-contract waive <item> --reason "<why>"') + ' (this session only; it counts as a miss).'] : []),
   ].join('\n');
 }
 

@@ -321,7 +321,7 @@ stored setting.
 
 - **Tier 1 (preflight — `tier1_preflight`):** changes to auth/security paths (including
   containment, contamination, and crypto modules), storage/migrations/WAL/OCC/sync/merge
-  gates (including leases, S3/archive modules, `ship-preflight`, and tracked
+  gates (including leases, S3/archive modules, and tracked
   `.gstack/ship-policy.json` / `.gstack/pregate.json`), money/billing/spend/budget/pricing
   paths, production/P0/red-`main` surfaces, `>10`-file cross-system refactors across two or
   more subsystems, or explicit `hard` / `p0` / `mission-critical` / `security` / `auth` /
@@ -385,7 +385,7 @@ review routes to the non-Google frontier model (`claude-fable-5-2` or `gpt-6.3-a
 
 ### Guardrails
 
-- **Per-leg budget cap and outside opt-out:** `cap_usd` stays strictly in `[$25, $100]` per escalated leg (never rounded up; `<$5` for the read-only preflight audit). Callers bind escalated legs against `autoplan`'s `spend_cap_usd` or `gstack-ship-budget`, and preflight audits skip outside providers when `--no-outside` or `codex_reviews: disabled` is active.
+- **Per-leg budget cap and outside opt-out:** `cap_usd` stays strictly in `[$25, $100]` per escalated leg (never rounded up; `<$5` for the read-only preflight audit). Callers bind escalated legs against `autoplan`'s `spend_cap_usd`, and preflight audits skip outside providers when `--no-outside` or `codex_reviews: disabled` is active.
 - **Maximum hops:** `classify` is stateless and writes nothing to disk; callers pass incremented `--hops <n>` (using `next_hops`) on repeat invocations. `max_hops` is `2`, and `--hops >= 2` refuses escalation with `escalate: false` and `reason: "max_hops_reached"`.
 - **Eval-subject immunity:** When `--eval-subject`, `GSTACK_EVAL_SUBJECT=1`, `EVALS_RUN_ID`, or `GSTACK_EVAL_DIR` is set, `classify` always returns `escalate: false` with `reason: "eval_subject_immune"` so models under test are never swapped.
 
@@ -481,19 +481,15 @@ set, because a higher effort would spend the time the gate is sized for.
 `gstack-models list` prints the effective effort and where it came from
 (`--json`: `codexEffort`). The Claude Code runner takes no effort setting.
 
-### Review effort tiers
+### Review effort
 
-The readers of a second look run at `full` effort, the lane's reasoning. Only work that
-cannot block runs `light`, the same model at a medium or low setting and never a cheaper
-model family: the coverage, plan-completion and docs audits, decision-trail reviewers and
-watchers. A host that cannot set a subagent's effort runs it at its default.
-`gstack-config set review_effort_tiers off` (default `on`) runs the audits and watchers at
-the host default too.
+The readers of a second look run at full effort, the lane's reasoning. A host that cannot
+set a subagent's effort runs it at its default.
 
 ## Which workflows use the tiers?
 
-The plan-review role applies to the CEO, design, DX and engineering
-outside voices of an `/autoplan` run a person asked to have reviewed (`--full`); standalone CEO, engineering, developer-experience and design
+The plan-review role applies to the CEO, design and engineering
+outside voices of an `/autoplan` run a person asked to have reviewed (`--full`); standalone CEO, engineering and design
 plan reviews; and the spec quality gate. Existing reasoning effort, access
 restrictions, timeouts, review gates and `codex_reviews` consent remain in force.
 

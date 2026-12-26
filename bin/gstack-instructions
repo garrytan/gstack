@@ -1,0 +1,84 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+/**
+ * gstack-instructions: keep what gstack writes into this repository's CLAUDE.md,
+ * AGENTS.md and GEMINI.md short.
+ *
+ * Usage:
+ *   gstack-instructions refresh [--check]   shorten the long sections older gstack versions wrote
+ *   gstack-instructions gbrain [--agents]   the same, then add the one line about gbrain to CLAUDE.md,
+ *                                           and to AGENTS.md if it exists or --agents is given
+ *
+ * --check writes nothing. A section someone edited stays as it is and is
+ * reported as KEPT. Exit 0, or 1 when a file could not be read or written.
+ */
+import { chmodSync, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { atomicWriteSync } from '../lib/fs-atomic';
+import { addGbrainLine, refreshSections } from '../lib/instruction-sections';
+import { runScriptSync } from '../lib/script-invocation';
+import { spawnSync } from '../lib/spawn-sync';
+
+const [command, ...flags] = process.argv.slice(2);
+const allowed = command === 'refresh' ? ['--check'] : command === 'gbrain' ? ['--agents'] : null;
+if (!allowed || flags.some(f => !allowed.includes(f))) {
+  console.error('Usage: gstack-instructions refresh [--check] | gbrain [--agents]');
+  process.exit(command === '--help' || command === '-h' ? 0 : 2);
+}
+const check = flags.includes('--check');
+
+const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 10_000 });
+if (top.status !== 0) {
+  console.log('SKIPPED: not in a git repository');
+  process.exit(0);
+}
+const root = realpathSync(top.stdout.trim());
+
+const teamSection = (mode: string): string => {
+  const r = runScriptSync(join(import.meta.dir, 'gstack-team-init'), ['section', mode], { encoding: 'utf8', timeout: 10_000 });
+  if (r.status !== 0 || !r.stdout.trim()) throw new Error('gstack-team-init section ' + mode + ' failed: ' + (r.stderr || '').trim());
+  return r.stdout;
+};
+
+let failed = false;
+const seen = new Set<string>();
+for (const name of ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']) {
+  const wanted = command === 'gbrain' && (name === 'CLAUDE.md' || (name === 'AGENTS.md' && flags.includes('--agents')));
+  try {
+    let file = join(root, name);
+    const exists = existsSync(file);
+    if (!exists && !wanted) continue;
+    if (exists) file = realpathSync(file);
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!file.startsWith(root + sep)) {
+      console.log(`SKIPPED: ${name} is a link to a file outside this repository`);
+      continue;
+    }
+    const before = exists ? readFileSync(file) : Buffer.alloc(0);
+    const input = before.toString('utf8');
+    if (!Buffer.from(input, 'utf8').equals(before)) {
+      console.log(`SKIPPED: ${name} is not UTF-8 text`);
+      continue;
+    }
+    const { text, changes } = refreshSections(input, teamSection);
+    const gbrain = command === 'gbrain' && (wanted || name === 'AGENTS.md');
+    const output = gbrain ? addGbrainLine(text) : text;
+    for (const c of changes) {
+      if (c.action === 'kept') console.log(`KEPT: ${name}:${c.line} "${c.heading}" was changed by someone, so it stays as it is`);
+      else console.log(`${check ? 'CAN_SHORTEN' : c.action.toUpperCase()}: ${name}:${c.line} "${c.heading}"`);
+    }
+    if (output !== text) console.log(`ADDED: ${name} one line about gbrain`);
+    if (check || output === input) continue;
+    if (exists && !readFileSync(file).equals(before)) throw new Error('it changed while this ran; run it again');
+    if (exists) {
+      const mode = statSync(file).mode & 0o777;
+      atomicWriteSync(file, output, { mode });
+      chmodSync(file, mode);
+    }
+    else atomicWriteSync(file, output, { noReplace: true });
+  } catch (error) {
+    failed = true;
+    console.error(`FAILED: ${name}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+process.exit(failed ? 1 : 0);

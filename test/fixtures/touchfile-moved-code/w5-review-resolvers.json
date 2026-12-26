@@ -7,12 +7,10 @@
         "carve-section-loading-browse",
         "carve-section-loading-codex",
         "carve-section-loading-design-consultation",
-        "carve-section-loading-design-html",
         "carve-section-loading-design-shotgun",
         "carve-section-loading-document-release",
         "carve-section-loading-land-and-deploy",
         "carve-section-loading-plan-design-review",
-        "carve-section-loading-plan-devex-review",
         "carve-section-loading-retro",
         "carve-section-loading-review",
         "carve-section-loading-setup-gbrain",
@@ -29,8 +27,6 @@
         "plan-ceo-split-overflow",
         "plan-design-finding-floor",
         "plan-design-review-plan-mode",
-        "plan-devex-finding-floor",
-        "plan-devex-review-plan-mode",
         "plan-eng-coverage-audit",
         "plan-eng-multi-finding-batching",
         "plan-eng-review",
@@ -46,7 +42,6 @@
       "e2e": [
         "design-consultation-core",
         "design-consultation-research",
-        "design-html-slop-gate",
         "plan-design-with-ui-scope"
       ],
       "llmJudge": []
@@ -63,9 +58,6 @@
       "scripts/resolvers/review.ts"
     ],
     "scripts/resolvers/outside-voice-steps.ts": [
-      "scripts/resolvers/review.ts"
-    ],
-    "scripts/resolvers/review-scope.ts": [
       "scripts/resolvers/review.ts"
     ],
     "scripts/resolvers/outside-voice.ts": [

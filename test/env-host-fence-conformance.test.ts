@@ -341,7 +341,7 @@ describe('INV-3: negative controls (planted bad fences fail each check)', () => 
     // Commit trailers with a mail address are literal text, not placeholders.
     expect(rules("git commit -m \"$(cat <<'EOF'\nfix: tidy\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\"")).toEqual([]);
     // Allowlisted identifiers pass; quoted-only identifiers must sit inside quotes.
-    expect(rules('git diff origin/<base>...HEAD --name-only; kill <PID>')).toEqual([]);
+    expect(rules('git diff origin/<base>...HEAD --name-only; gh run view <run-id>')).toEqual([]);
     expect(rules('aside repl \'openTab("<url>")\'; $B goto "<url>"')).toEqual([]);
     expect(rules('$B goto <url>')).toEqual(['free-text-placeholder']);
     expect(lintFence('$B goto <url>')[0].detail).toContain('<url> (unquoted)');

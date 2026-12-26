@@ -1,1 +1,1 @@
-{"blob":"e31429f42d156372520f2a2f7b7f70c9c246637e","since":11,"nonBehavioral":"Removes the cases whose files were deleted and names the new /review section headings; every other case launches and is judged as before"}
+{"blob":"36239f87d3564f692d21f25d44c58c04483dbcc4","since":11,"nonBehavioral":"Removed the branches that only drove /plan-devex-review and /devex-review; what a run of any other skill sends, reads and accepts is unchanged."}

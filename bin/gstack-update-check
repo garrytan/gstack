@@ -149,6 +149,9 @@ case "$_uc_raw" in
   *)
     if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
       if [ -x "$GSTACK_DIR/bin/gstack-config" ] && [ "${_gstack_cfg_b_team_mode:-}" = "true" ]; then CHANNEL=stable; else CHANNEL=main; fi
+      _uc_head=""
+      IFS= read -r _uc_head 2>/dev/null < "$GSTACK_DIR/.git/HEAD" || true
+      if [ "$_uc_head" = "ref: refs/heads/stable" ] && . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null && gstack_stable_only_clone "$GSTACK_DIR"; then CHANNEL=stable; fi
     else
       . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || gstack_update_channel() { echo main; }
       CHANNEL=$(gstack_update_channel "$GSTACK_DIR" 2>/dev/null) || CHANNEL=main

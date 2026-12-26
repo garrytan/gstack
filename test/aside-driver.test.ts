@@ -17,8 +17,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { generateAsideSetup, generateAsideCookbook, generateAsideResearch, asideExecPrelude, asideResearchSend, ASIDE_LOCAL_HOST_RULE } from '../scripts/resolvers/aside';
-import { generateTestBootstrap } from '../scripts/resolvers/testing';
+import { generateAsideSetup, generateAsideCookbook, generateAsideResearch, asideExecPrelude, ASIDE_LOCAL_HOST_RULE } from '../scripts/resolvers/aside';
 import { generateBrowseFallback, generateBrowseSetup, generateUntrustedContentWarning } from '../scripts/resolvers/browse';
 import { RESOLVERS } from '../scripts/resolvers/index';
 import { HOST_PATHS } from '../scripts/resolvers/types';
@@ -38,10 +37,10 @@ const setupProbe = setup.match(/```bash\n([\s\S]*?)```/)![1];
 const BARE_ASIDE_EXEC = /^\s*aside exec "/m;
 
 /** Skills whose generated docs must drive the browser through Aside, with the `$B` fallback. */
-const BROWSING_SKILLS = ['browse', 'scrape', 'benchmark', 'canary', 'land-and-deploy', 'devex-review', 'design-consultation'];
+const BROWSING_SKILLS = ['browse', 'scrape', 'benchmark', 'canary', 'land-and-deploy', 'design-consultation'];
 
 /** Skills that inline no scripts of their own and therefore carry the cookbook too. */
-const COOKBOOK_SKILLS = ['browse', 'devex-review'];
+const COOKBOOK_SKILLS = ['browse'];
 
 describe('Aside driver contract ({{ASIDE_SETUP}})', () => {
   test('is registered as a resolver', () => {
@@ -481,19 +480,8 @@ describe('web research ({{ASIDE_RESEARCH}})', () => {
     expect(cookbookBlock.split('\n')[0]).toBe(prelude);
   });
 
-  test('the test-bootstrap research step (B2) routes through the same _aside_exec prelude', () => {
-    const bootstrap = generateTestBootstrap(ctx);
-    // CEO-12: the query travels in an agent-written file and goes out through the shared research send block.
-    expect(bootstrap).toContain('PROMPT_FILE=$(mktemp "${_GT:?}/aside-prompt.XXXXXX")');
-    expect(bootstrap).toContain('Prompt file text: `the best [runtime] test framework');
-    expect(bootstrap).toContain('```bash\n' + asideResearchSend(ctx) + '\n```');
-    expect(asideResearchSend(ctx).startsWith(asideExecPrelude(ctx) + '\n')).toBe(true);
-    expect(bootstrap).not.toMatch(BARE_ASIDE_EXEC);
-    // Same degradation ladder: WebSearch when the host has it, built-in table last.
-  });
-
   test('every template carrying {{ASIDE_RESEARCH}} renders the section exactly once', () => {
-    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-devex-review', 'plan-eng-review']));
+    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-eng-review']));
     for (const { skill, renderedRel } of carrierEntries) {
       const md = fs.readFileSync(path.join(ROOT, renderedRel), 'utf-8');
       expect({ skill, count: md.split('## Web research runs in Aside').length - 1 }).toEqual({ skill, count: 1 });
@@ -537,7 +525,6 @@ describe('browser consolidation tripwires', () => {
     const generated = [
       'browse/SKILL.md',
       'canary/SKILL.md',
-      'devex-review/SKILL.md',
       'land-and-deploy/sections/canary.md',
       'scrape/SKILL.md',
     ];

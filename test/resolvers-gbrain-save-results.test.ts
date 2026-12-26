@@ -3,8 +3,8 @@
  * generateGBrainContextLoad (compressed in v1.50.0.0).
  *
  * Two coverage stories:
- *   1. **Wiring symmetry**: all 5 planning skills (office-hours, plan-ceo-review,
- *      plan-eng-review, plan-design-review, plan-devex-review) get the correct
+ *   1. **Wiring symmetry**: all 4 planning skills (office-hours, plan-ceo-review,
+ *      plan-eng-review, plan-design-review) get the correct
  *      slug prefix + tag in the emitted save instructions.
  *   2. **Token-budget pin**: post-compression, each block stays under a chars
  *      ceiling so a future "let me just add one more line" refactor doesn't
@@ -41,7 +41,6 @@ const PLANNING_SKILLS: Array<{ skill: string; slugPrefix: string; tag: string; t
   { skill: 'plan-ceo-review',    slugPrefix: 'ceo-plans/',       tag: 'ceo-plan',      title: 'CEO Plan' },
   { skill: 'plan-eng-review',    slugPrefix: 'eng-reviews/',     tag: 'eng-review',    title: 'Eng Review' },
   { skill: 'plan-design-review', slugPrefix: 'design-reviews/',  tag: 'design-review', title: 'Design Review' },
-  { skill: 'plan-devex-review',  slugPrefix: 'devex-reviews/',   tag: 'devex-review',  title: 'Devex Review' },
 ];
 
 describe('generateGBrainSaveResults — wiring + compression pin', () => {
@@ -70,7 +69,7 @@ describe('generateGBrainSaveResults — wiring + compression pin', () => {
     },
   );
 
-  test('all 5 planning skills produce output under ~600 chars (~150 tokens)', () => {
+  test('all 4 planning skills produce output under ~600 chars (~150 tokens)', () => {
     // Token-budget pin. Naive un-suppression would emit ~1000 tokens (~4000 chars)
     // per skill. Compressed target: ~150 tokens (~600 chars). Generous ceiling
     // at 750 chars to leave room for the heredoc structure without inviting a

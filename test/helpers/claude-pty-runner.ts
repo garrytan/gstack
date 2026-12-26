@@ -26,5 +26,5 @@ export { runPlanSkillObservation } from './pty/runners/observation';
 export type { PlanSkillObservation, PlanSkillObservationOptions } from './pty/runners/observation';
 export { runPlanSkillCounting, countingCapture, isNativeCompletionSummary, readEngTestPlans } from './pty/runners/counting';
 export type { EngTestPlan, PlanSkillCountObservation, PlanSkillCountingOptions, CountingRun } from './pty/runners/counting';
-export { planFloorDXPane, planFloorDXReplyInput, runPlanSkillFloorCheck } from './pty/runners/floor';
-export type { PlanSkillFloorObservation, PlanFloorDXReply } from './pty/runners/floor';
+export { runPlanSkillFloorCheck } from './pty/runners/floor';
+export type { PlanSkillFloorObservation } from './pty/runners/floor';

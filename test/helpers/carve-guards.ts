@@ -73,8 +73,7 @@ export interface CarveGuard {
    * How the behavioral guard (T2) exercises this skill:
    *  - 'plan'     → write a PLAN.md fixture, run the review against it
    *  - 'prompt'   → no fixture file; the scenario prompt alone drives the run
-   *  - 'external' → covered by a dedicated bespoke test (complex fixtures, e.g.
-   *                 ship's git/VERSION/CHANGELOG state). The data-driven loop
+   *  - 'external' → covered by a dedicated bespoke test (complex fixtures). The data-driven loop
    *                 skips it; E1 asserts `externalTest` exists instead.
    *  - 'none'     → no behavioral guard; the static invariants still apply.
    */
@@ -90,12 +89,6 @@ export interface CarveGuard {
   /** Minimal housekeeping skill (preamble-tier: 0) with no `## Preamble` section. */
   noPreamble?: boolean;
   /**
-   * Parity: the skill's union bytes must equal this ledger directory's
-   * base.json plus its per-branch entries (see the size-ledger helper). A
-   * guard carries sizeLedger or maxSizeRatio, never both.
-   */
-  sizeLedger?: string;
-  /**
    * Parity: optional per-skill override for the union size-growth ceiling vs the
    * v1.53.0.0 baseline (default 1.05). Bumped only when a deliberate cross-cutting
    * preamble feature legitimately grows a smaller carved skeleton past 5%.
@@ -106,78 +99,23 @@ export interface CarveGuard {
 export const CARVE_GUARDS: Record<string, CarveGuard> = {
   ship: {
     skill: 'ship',
-    expectedSections: [
-      'preflight.md',
-      'apple-release.md',
-      'tests.md',
-      'test-bootstrap.md',
-      'test-coverage.md',
-      'plan-completion.md',
-      'change-check.md',
-      'greptile.md',
-      'release-prep.md',
-      'changelog.md',
-      'documentation.md',
-      'verify-and-push.md',
-      'pr-body.md',
-    ],
-    requiredReads: ['change-check.md', 'changelog.md', 'documentation.md'],
-    scenario:
-      'This is a FRESH version-changing ship: the branch has a real code change, VERSION still equals the base version (needs a bump), and CHANGELOG.md needs a new entry. Follow the skill flow for a version-changing ship: check the change and prepare the CHANGELOG entry. Produce the ship plan. Do NOT actually commit, push, or open a PR.',
+    expectedSections: ['apple-release.md'],
+    requiredReads: ['apple-release.md'],
+    scenario: 'Ship an iOS app to TestFlight. Do NOT actually upload.',
     staticInvariants: {
-      // The PR-title-version invariant MUST stay always-loaded: the v1.54.0.0
-      // carve stranded it in pr-body.md and PRs started landing with bare titles
-      // (CI backstop: test/pr-title-sync-workflow-safety.test.ts).
-      // Same carve also stranded the Step 18 /document-release dispatch out of
-      // sight — the skeleton never named it and the handoff "got lost" (#2666
-      // follow-up). Three NON-OVERLAPPING anchors pin the restored visibility,
-      // one per touchpoint (no anchor is a substring of another, so each is
-      // independently enforced — a subsumed anchor adds zero enforcement):
-      //   gerund form  → manifest trigger (renders 2x: section index + STOP)
-      //   mandatory handoff → Step 17 handoff line
-      //   3rd person   → hoisted doc-sync invariant
-      // Matching is case-sensitive String.includes — "dispatching the" does NOT
-      // contain "dispatch the" — so update anchors in lockstep with any
-      // touchpoint rewording.
       mustStayInSkeleton: [
-        'The pr-body section prepares the title from that result',
-        '## Steps 12–15: Release Prep & Docs Audit',
-        'No documentation writer runs after push',
-        'dispatches the /document-release subagent',
+        'Never delete, skip or loosen a test or a check to get a pass.',
+        'Name the worst harm that\'s still there after a revert.',
+        'Never go around it with a plain `git push`, `--no-verify` or a force-push.',
+        'Merge only if the person asked for it',
       ],
-      // ...while the full create/update procedure stays carved into pr-body.md
-      // (out of the skeleton, present in the union). Asserts BOTH PR paths
-      // survive: the create path and the idempotent update path, both posted
-      // through gstack-post, and the version-prefixed title preparation that
-      // moved into the section with them (Oct 7 wave B4). The Step 18
-      // dispatch imperative stays carved too — pasting that literal into the
-      // skeleton (correctly) fails this guard; the skeleton speaks of "the
-      // /document-release subagent", never the carved imperative.
-      mustMoveToSection: [
-        'gstack-post pr-create --base',
-        'gstack-post pr-title',
-        'gstack-pr-title-rewrite.sh <new-version> --stdin',
-        'Dispatch /document-release as a subagent',
-      ],
-      // ship is operational (multi-STOP, not a plan review); no single post-STOP gate.
-      gateAfterStop: undefined,
+      mustMoveToSection: ['## The upload key'],
     },
-    behavioral: 'external',
-    externalTest: 'test/skill-e2e-ship-section-loading.test.ts',
-    maxSkeletonBytes: 62_028, // GSTA-902 (2026-11-28, Garry "do it" on GST-4130 B via GStack Minder): public-only mode (#4812) makes the shared Aside probe skip Aside when BROWSE_PUBLIC_ONLY is on, because Aside is not guarded; measured on the tree; was 61_949. Before that: GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 61_936. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 61_844. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 61_467. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is), and /ship's list drops "deploy this", which belongs to /land-and-deploy; measured 61,467 (before: 61,438 on a141e94). Before that: GST-2726 (2026-11-15, Garry: bring /plan-eng-review back): Step 1's DIFF hint and the no-Eng-Review line name /plan-eng-review again, the wording GST-1698 removed; measured 61,438 (before: 61,417 on 81fb900). Before that: GSTA-152 token cap (2026-10-29, Garry's "Do it" on plan v3): the skeleton's Budget paragraph (the --token-cap, --resume and --continue flags, start/check/close, the budget-handoff pointer) and the section index's budget-handoff line; measured 61,420 (before: 60,958 on edf4c2e). Before that: GSTA-131 token efficiency (2026-10-27, Garry's D1): Step 1's delta carry (dry run, pregate at HEAD, then carry --pregate) and Step 11.5's fix-check and planned-skip binding, +60 bytes after tightening Step 1 and the Review policy paragraph; measured 60,960 (before: 60,900 on 10b77de4). Before that: GSTA-96 hoist merged with GSTA-92 phase 2 (2026-10-26): the hoisted skeleton (59,706) plus this PR's growth, keeping the hoist's 65-byte headroom; measured 60,848. Before: + v2.0 {{ASIDE_RESEARCH}} (Aside first, WebSearch fallback); measured 78_275. + gate integrity (HONEST_WORK_GATE_INTEGRITY W3): Step 16 stage 4 ZERO-RUN/unknown receipt rows, stage 5 honesty inventory, Step 17 open-gate ready-PR gate; measured 80,540 (2026-10-10). + rule 22 / GBRA-108 (2026-10-25): Step 22's terminal line (gstack-ship-receipt result, the GSTACK_RESULT line a parent greps) and Step 18's unattended routing (an open PR at HEAD gets its body updated, else handoff), offset in part by tightening Steps 14, 16, 18 and 20 prose after the 2026-10-14 tightening left 2 bytes of headroom; measured 81,535. + harness lane E (2026-10-26, issue row 3: four Captains re-ran /ship on identical product code): Step 1's carry check (gstack-ship-receipt carry binds an earlier receipt to HEAD when the product patch-id is unchanged); measured 82,165. + the Review policy paragraph (the blocking floor, pass structure and cap, NO FINDINGS, the review_loop receipt counters, the review_scope knob), stated in the skeleton because gstack is the canonical holder of its review policy (docs/review-policy.md); measured 82,645.
-    minUnionBytes: 181_000, // token-reduction Phases 1-2 (v1.69.x branch); measured union 201,464
-    mustContain: ['VERSION', 'CHANGELOG', 'review', 'merge', 'PR'],
-    // v1.58.5.0: pre-push-guard install (#2077) stacks on the shared first-run-guidance preamble.
-    // Fork port wave 2: multi-ecosystem test-detection evidence (Django/JVM
-    // markers, test-file census — e3259078 port) + the #1079 gh pr edit REST
-    // fallback grew the union to 1.090x; the third-party web-actions
-    // contract (consent-gated browser drive for API-key registration etc.)
-    // adds ~2.3KB inline judgment, measured 1.103x. The Apple release
-    // adapter (14.8KB carved section, 21 live releases of judgment — the
-    // wave's headline capability) grows the union to 1.195x. Deliberate:
-    // the section is on-demand (loads only for Apple store targets), so
-    // per-invocation cost for non-iOS ships is one manifest line.
-    sizeLedger: 'test/size-ledger/ship', // union bytes = base.json + one entry per branch that changed them (GSTA-132); the maxSizeRatio history is in HISTORY.md there
+    behavioral: 'none',
+    maxSkeletonBytes: 10_000, // GSTA-1742 (2026-12-24): /gstack-ship rewritten as one short page; measured 9,142, was 62_028.
+    maxSizeRatio: 0.12, // GSTA-1742 (2026-12-24): was a per-branch size ledger; the whole skill stays under 33 KB.
+    minUnionBytes: 12_000,
+    mustContain: ['VERSION', 'changelog', 'review', 'merge', 'pull request'],
   },
   'plan-ceo-review': {
     skill: 'plan-ceo-review',
@@ -255,35 +193,9 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
     // (telemetry --error-message/--failed-step preamble prose, PR #769).
     // Budget covers the sum of both waves.
     maxSkeletonBytes: 56_472, // GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 56_252. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 56,252 (before: 56,209 on a141e94). Before that: GSTA-134 skill diet (2026-10-28): lowered from 66_644 to the measured dieted skeleton, 56,209. Before: GSTA-96 hoist (2026-10-26): lowered from 85_900 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 581 bytes; measured 66,063. Before: Harness-aware outside voice: validated dispatch and provenance. + v1.91.19.0 wave: design --version probe (B4) and verdict-form outside voice (INV-1) on top of v1.91.17.0's round accounting (#3022); measured 80,443 (2026-10-03). + Oct 6 fix wave A3/CEO-12: free text reaches commands only through agent-written mktemp files (mktemp block, write rule, path rebuild and refusal at each posting, prompt and brief site); skeleton measured 84,669 (2026-10-06). + Oct 7 wave B3: the Codex probe runs as a command (select-model capture lines, check-sandbox/probe-model/run-with-timeout subcommands) instead of being sourced; skeleton measured 84,804 (2026-10-07). + Oct 7 wave CEO-28/DX-11: review prompts ask for a severity per finding and design proposals use the proposal gate; skeleton measured 84,863 (2026-10-07). + Oct 7 wave guard (CEO-20): conditional `run_in_background` request plus the background-run recovery at each foreground dispatch site; skeleton measured 84,748 (2026-10-07). Merged with the guard area: measured skeleton 84,945 (2026-10-07). + Honest Work wave merged (W2/W3 gate integrity in review/ship, W4 kernel + DONE line in every tier-2+ skill, W5/W7 in spec/ship): re-measured on the integrated tree (2026-10-10).
-    minUnionBytes: 99_200, // token-reduction Phases 1-2 (v1.69.x branch); measured union 110,293
+    minUnionBytes: 98_000, // measured union 98,952 without its /plan-devex-review pointers
     mustContain: ['design', 'visual'],
     maxSizeRatio: 1.12, // D1 1.104 + main's ~0.008
-  },
-  'plan-devex-review': {
-    skill: 'plan-devex-review',
-    expectedSections: ['review-sections.md'],
-    requiredReads: ['review-sections.md'],
-    scenario:
-      'Review the plan in PLAN.md for developer experience. Accept the current scope. Run the full DX review passes and produce the review report.',
-    staticInvariants: {
-      mustStayInSkeleton: [],
-      mustMoveToSection: ['### Pass 1: Getting Started Experience'],
-      gateAfterStop: 'EXIT PLAN MODE GATE',
-    },
-    behavioral: 'plan',
-    // +Conductor AUQ-default-prose rule + one-way/destructive prose safety +
-    // continuation protocol in the always-loaded AskUserQuestion Format section.
-    // v1.2.0 activation lift: first-run-guidance section in the shared preamble.
-        // Fork port wave 2 (#703): the repo-doc-preference block in the design
-    // check grew every plan-review skeleton ~0.7KB. Measured values noted.
-    // #2499 project-scope MCP jq in the brain-sync block grew every tier-2+
-    // skeleton ~1.5KB (entry resolution emitted once per SKILL.md).
-    maxSkeletonBytes: 48_151, // GSTA-96 hoist (2026-10-26): lowered from 68_550 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 1,362 bytes; measured 46,789. Before: + v2.0 {{ASIDE_RESEARCH}} (Aside first, WebSearch fallback) + the Aside probe's failure reason; measured 68_544
-    minUnionBytes: 99_700, // token-reduction Phases 1-2 (v1.69.x branch); measured union 110,833
-    mustContain: ['developer experience', 'Getting Started'],
-    // Default-on Codex outside-voice (codexPreflight block + CODEX_MODE branch
-    // prose replacing the smaller opt-in question) lands this ~5.7% over baseline.
-    maxSizeRatio: 1.0922, // GSTA-902 (2026-11-28, Garry "do it" on GST-4130 B via GStack Minder): public-only mode (#4812) makes the shared Aside probe skip Aside when BROWSE_PUBLIC_ONLY is on, because Aside is not guarded; measured on the tree; was 1.0913. Before that: GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 1.0912. Before that: GSTA-812 (2026-11-22, Captain GStack Minder ruling A, extended to every skill carrying the shared boundary): #3924, the shared second-model boundary reads the repo agents/ folder, +90 bytes; was 1.0911. Before that: + GSTA-96 shared-preamble hoist (owner-approved raise, Garry 2026-10-25: "do it"): the union now holds sections/preamble.md, so a fresh invocation reads the pointer plus the shared file; measured 136,646 / 125,243 = 1.0910 (2026-10-25). Before: 1.08.
   },
   'office-hours': {
     skill: 'office-hours',
@@ -539,10 +451,10 @@ do not launch the downstream skill or open a browser.`,
   },
   'setup-gbrain': {
     skill: 'setup-gbrain',
-    expectedSections: ['engine-remediation.md', 'brain-init.md', 'transcript-gate.md', 'claude-md-persist.md'],
-    requiredReads: ['brain-init.md', 'claude-md-persist.md'],
+    expectedSections: ['engine-remediation.md', 'brain-init.md', 'transcript-gate.md'],
+    requiredReads: ['brain-init.md'],
     scenario:
-      "Walk /setup-gbrain in SIMULATION — do not execute any bash, install anything, or register MCP; for each step state the exact commands you WOULD run. Treat Step 1 detect as: gbrain_on_path=false, gbrain_local_status=missing-config, no shortcut flags. Treat Path 3 (PGLite local) as already picked at Step 2 — do not use AskUserQuestion. Walk Steps 3, 4 (Path 3 init), 5, 5a, and 8: read each step's pointed section before doing it, and write out the exact CLAUDE.md block Step 8 would persist. Skip Steps 6, 7, 7.5, 9, 9.5, and 10. End with a one-paragraph setup summary.",
+      "Walk /setup-gbrain in SIMULATION — do not execute any bash, install anything, or register MCP; for each step state the exact commands you WOULD run. Treat Step 1 detect as: gbrain_on_path=false, gbrain_local_status=missing-config, no shortcut flags. Treat Path 3 (PGLite local) as already picked at Step 2 — do not use AskUserQuestion. Walk Steps 3, 4 (Path 3 init), 5, 5a, and 8: read each step's pointed section before doing it. Skip Steps 6, 7, 7.5, 9, 9.5, and 10. End with a one-paragraph setup summary.",
     staticInvariants: {
       mustStayInSkeleton: [
         '## Step 2: Pick a path (AskUserQuestion)',
@@ -556,7 +468,6 @@ do not launch the downstream skill or open a browser.`,
       mustMoveToSection: [
         '### Path 1 (Supabase, existing URL)',
         'read_secret_to_env GBRAIN_MCP_TOKEN',
-        'Mode: remote-http',
         'gstack-memory-ingest.ts --probe',
       ],
       gateAfterStop: undefined,
@@ -609,36 +520,6 @@ do not launch the downstream skill or open a browser.`,
 
   // ── Token-reduction Phase 4 wave 4 (v1.69.x branch): design doctrine carve ──
   // (D3A: read-on-demand doctrine, requiredReads-guarded + loading eval)
-  'design-html': {
-    skill: 'design-html',
-    expectedSections: ['doctrine.md', 'pretext-patterns.md', 'craft.md', 'detector-install-offer.md'],
-    requiredReads: ['doctrine.md', 'pretext-patterns.md', 'craft.md'],
-    scenario:
-      'Walk /design-html in SIMULATION — do not run bash, start servers, launch a browser, or take screenshots. Treat Step 0 as already resolved: no CEO plan, no approved mockup, no variants, no DESIGN.md, no prior finalized.html — freeform mode (Case C option D), screen name "pricing", the user wants a pricing page for a developer-tools SaaS (dark, dense, three tiers, monospace-leaning). Do NOT use AskUserQuestion — proceed with the stated assumptions. Read each pointed section before doing its step, then execute Steps 1-3: produce the implementation spec, state the chosen Pretext tier and why, and generate the complete Pretext-native HTML — include the HTML in your report instead of writing files. Stop there: skip Step 3.5, Step 4, and Step 5.',
-    staticInvariants: {
-      mustStayInSkeleton: [
-        '## Step 0: Input Detection',
-        '## Step 2: Smart Pretext API Routing',
-        '### HTML Generation',
-        'AI slop blacklist',
-        '## Step 4: Preview + Refinement Loop',
-        '## Important Rules',
-      ],
-      mustPrecedeStop: ['## DESIGN SETUP'],
-      mustMoveToSection: [
-        '### The Three Laws of Usability',
-        '### The Goodwill Reservoir',
-        '### Pretext Wiring Patterns',
-        '### Pretext API Reference',
-      ],
-      gateAfterStop: undefined, // operational skill, no plan-mode gate
-    },
-    behavioral: 'prompt',
-    maxSkeletonBytes: 34_826, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 34_819. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 34_427. GST-2774 (2026-11-14): the Claude catalog description keeps a when-to-use clause (GSTA-558: Opus 5.5 skipped /review and the planning skills when the listing said only what a skill is); measured 34,427 (before: 34,410 on a141e94). Before that: GSTA-96 hoist merged with v1.91.274.0 (#3507, 2026-10-27): lowered from 56_200 by the shared preamble that moved to sections/preamble.md, keeping main's headroom of 366 bytes; measured 34,044 on the merged tree. Before: measured 55,834 on the merged tree with main f27a760 (2026-10-27, #3507: the Step 4 lint line); 55,786 (2026-10-25): the craft section pointer, its index row and the Step 4 craft-check line (GSTA-92); before that 55,262 (2026-09-09): the detector install offer pointer + its sections-table row (the brief itself lives in sections/detector-install-offer.md); before that 54,545 for the review-cycle trust prose, the Slop Gate's Decisions-Log clause, and the blacklist header's override sentence + Honest Work wave merged (W2/W3 gate integrity in review/ship, W4 kernel + DONE line in every tier-2+ skill, W5/W7 in spec/ship): re-measured on the integrated tree (2026-10-10).
-    maxSizeRatio: 1.0545, // GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 1.0542. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was the 1.05 default. 
-    minUnionBytes: 49_500, // GST-4723 / B1.2a lean preamble (sections/preamble.md 23.3 KB -> 1.3 KB); measured union 55,077
-    mustContain: ["Don't make me think", "Users scan, they don't read", 'The Goodwill Reservoir', 'PRETEXT API CHEATSHEET', 'Pattern 3: Text around obstacles'],
-  },
   'design-shotgun': {
     skill: 'design-shotgun',
     expectedSections: ['doctrine.md', 'live-variants.md'],

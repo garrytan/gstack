@@ -55,7 +55,7 @@ describe('Capy Captain flow', () => {
     const dir = path.join(r.host.base, 'captain');
     const plan = writePlan(dir, PLAN);
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--no-dx']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui']).status).toBe(0);
     phaseVia(r, out, 'ceo');
     const eng = phaseVia(r, out, 'eng');
     const gateOut = eng.outside.stdout + eng.next.stdout;
@@ -97,7 +97,7 @@ describe('Capy Captain flow', () => {
     const dir = path.join(r.host.base, 'plain');
     const plan = writePlan(dir, PLAN);
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--no-dx']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui']).status).toBe(0);
     phaseVia(r, out, 'ceo');
     expect(r.ap(['next', '--out', out]).status).toBe(0);
     for (const voice of ['native', 'outside']) expect(r.review(path.join(out, `eng-${voice}-prompt.md`)).status).toBe(0);

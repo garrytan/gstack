@@ -2,6 +2,7 @@ import { afterAll, expect } from 'bun:test';
 import { runSkillTest, type SkillTestResult } from './helpers/session-runner';
 import { createReadinessFixture } from './helpers/sync-gbrain-readiness-fixture';
 import { readinessVerdictProblems } from './helpers/sync-gbrain-readiness-verdict';
+import { GBRAIN_LINE } from '../lib/instruction-sections';
 import { describeE2ETier } from './helpers/e2e-gate';
 import { createEvalCollector, finalizeEvalCollector, describeIfSelected, testIfSelected, recordE2E, runId } from './helpers/e2e-helpers';
 
@@ -30,8 +31,7 @@ async function runReadiness(kind: 'ready' | 'unknown', name: string) {
     const content = fixture.content();
     expect(fixture.sourceIntact()).toBe(true);
     if (kind === 'ready') {
-      expect(content).toContain('## GBrain Search Guidance');
-      expect(content).toContain('<!-- gstack-gbrain-search-guidance:start -->');
+      expect(content).toContain(GBRAIN_LINE);
     } else {
       expect(content).toContain(fixture.guidance);
     }

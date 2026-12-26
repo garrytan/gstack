@@ -26,7 +26,6 @@
     "browse/src/browser-skills.ts",
     "browse/src/bun-polyfill.cjs",
     "browse/src/cli.ts",
-    "browse/src/domain-skill-commands.ts",
     "browse/src/session-name.ts",
     "browse/src/terminal-agent-control.ts",
     "browser-skills/hackernews-frontpage/_lib/browse-client.ts",
@@ -50,9 +49,7 @@
     "lib/pregate/checks/lanes.ts",
     "lib/pregate/runtime.ts",
     "lib/pregate/supervise.ts",
-    "lib/qa-deadline.ts",
     "lib/repo-state-clean.ts",
-    "lib/ship-clock.ts",
     "lib/stamp-only.ts",
     "make-pdf/src/pdftotext.ts",
     "scripts/bump-harness-version.ts",
@@ -60,7 +57,6 @@
     "scripts/exercised-map.ts",
     "scripts/gen-ship-goldens.ts",
     "scripts/lib/free-ci-health.ts",
-    "scripts/size-ledger.ts",
     "scripts/test-free-shards.ts"
   ]
 }

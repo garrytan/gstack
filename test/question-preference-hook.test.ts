@@ -795,15 +795,13 @@ describe('Conductor spawned deny (#2733)', () => {
   });
 
   test('cross-surface destructive-policy drift guard: every spawned surface carries the canonical phrase', () => {
-    // The conservative-continue destructive policy lives on four surfaces
-    // (shared hook constant, AUQ resolver rule, skill-start spawned block,
-    // ship dispatch prompt). Phrasings vary; the canonical core must not.
+    // The conservative-continue destructive policy lives on several surfaces
+    // (shared hook constant, AUQ resolver rule, skill-start spawned block). Phrasings vary; the canonical core must not.
     const surfaces = [
       path.join(ROOT, 'hosts', 'claude', 'hooks', 'spawned-directive.ts'),
       path.join(ROOT, 'hosts', 'claude', 'hooks', 'auq-error-fallback-hook.ts'),
       path.join(ROOT, 'scripts', 'resolvers', 'preamble', 'generate-ask-user-format.ts'),
       path.join(ROOT, 'bin', 'gstack-skill-start'),
-      path.join(ROOT, 'ship', 'sections', 'documentation.md.tmpl'),
     ];
     for (const f of surfaces) {
       const src = fs.readFileSync(f, 'utf-8');

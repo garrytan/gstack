@@ -159,10 +159,8 @@ there is refused with the usual `--for <skill>` fix.
    workflow lease of the
    current run or a live eval run (gstack-detach's
    `~/.gstack/locks/gstack-evals.lock`, probed with `flock`, else python3 or
-   perl) defers every self-upgrade (`UPGRADE_BUSY`). So does a /gstack-ship or review
-   run open on the state root, whatever the lease's age (GST-1677): a
-   ship-budget ledger (`<state root>/ship-runs/<run>/budget.json`) with no
-   `closed_at` that was written in the last 6 hours, or a review start
+   perl) defers every self-upgrade (`UPGRADE_BUSY`). So does a review
+   run open on the state root, whatever the lease's age (GST-1677): a review start
    (`<state root>/projects/<slug>/.review-starts/<token>.json`) under 120
    minutes old that `gstack-review-log --finish` has not consumed. The session
    prints `SELF_UPGRADE: deferred (<kind> run <id> (<file>) is open on this
@@ -280,10 +278,7 @@ holds the lock, or it cannot be taken at all, `touch` exits 3 without writing
 (`gstack-skill-start` reports that the session holds no lease) and a reclaim
 keeps the lease. `bin/gstack-lease list` shows `alive|idle|dead|stale`, and
 `GSTACK_UPGRADE_FORCE=1` overrides. `bin/gstack-lease open --run <id> [--pid <p> | --from <pid>]`
-answers for one run (exit 0 while it is open on a live holder);
-`gstack-ship-preflight` opens /gstack-ship runs on the project checkout's own lease and
-uses it to refuse a base merge under an open run
-([troubleshooting](troubleshooting.md#ship-preflight-run-open)).
+answers for one run (exit 0 while it is open on a live holder).
 
 ## What the installer does
 
@@ -546,7 +541,7 @@ GSTACK_LAUNCH_FILE: <verdict file without .json>.env
 0600, beside the verdict under the state root; the PATH prepend is idempotent).
 The file also appends the checkout's `bin/` directory to PATH, after everything
 already there and only once, so a shell that sourced only this file runs a bare
-`gstack-ship-budget` (GSTA-167: a /gstack-ship child got `command not found`, exit 127).
+`gstack-land-check`.
 Then it appends `crew/bin/` the same way, so the crew commands that live there
 (`gstack-release-gate`, `gstack-coauthor-trailers`; see crew/README.md) keep
 their bare names on Capy. Nothing outside this launch file puts `crew/bin/` on

@@ -207,6 +207,15 @@ describe('gstack-team-init', () => {
     expect(result.stderr).toContain('Usage');
   });
 
+  // Value: protects=asking for help never sets up the repository, in any argument position; fails_when=a mode before --help runs, or --help alone is an error;
+  // why_new=`required --help` wrote CLAUDE.md, a hook and settings.json into the caller's project; seam=none; no_claim=the wording of the help
+  test.each(['--help', '-h', 'required --help', 'optional -h', 'section required --help'])('%s prints the usage, exits 0 and changes nothing', (args) => {
+    const result = run(`${TEAM_INIT} ${args}`, { cwd: tmpDir });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('gstack-team-init required');
+    expect(run('git status --porcelain --ignored', { cwd: tmpDir }).stdout).toBe('');
+  });
+
   test('errors outside a git repo', () => {
     const nonGitDir = mkTmpDir();
     const result = run(`${TEAM_INIT} optional`, { cwd: nonGitDir });
@@ -228,7 +237,7 @@ describe('gstack-team-init', () => {
     expect(result.exitCode).toBe(0);
     const claude = fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8');
     expect(claude).toContain('## gstack (REQUIRED');
-    expect(claude).toContain('GSTACK_MISSING');
+    expect(claude).toMatch(/if it is missing, stop/i);
   });
 
   test('required: creates enforcement hook', () => {
@@ -366,7 +375,7 @@ describe('gstack-team-init', () => {
     expect(matches).toHaveLength(1);
   });
 
-  test('stamped CLAUDE.md names /gstack-ship (not /ship), qualifies /browse on browser pack, and wraps block in hash markers (#5071)', () => {
+  test('stamped CLAUDE.md names no command that is gone, and wraps block in hash markers (#5071)', () => {
     for (const mode of ['optional', 'required'] as const) {
       const repo = mkTmpDir();
       try {
@@ -376,10 +385,7 @@ describe('gstack-team-init', () => {
         const claude = fs.readFileSync(path.join(repo, 'CLAUDE.md'), 'utf-8');
         expect(claude).toMatch(/^<!-- gstack:begin team-init hash:[0-9a-f]{40,64} -->$/m);
         expect(claude).toMatch(/^<!-- gstack:end team-init -->$/m);
-        expect(claude).toContain('/gstack-ship');
         expect(claude).not.toMatch(/(?<![a-z0-9-])\/ship\b/);
-        expect(claude).toContain('./setup --pack browser');
-        expect(claude).not.toContain('Use /browse for all web browsing');
       } finally {
         fs.rmSync(repo, { recursive: true, force: true });
       }
@@ -405,7 +411,7 @@ describe('gstack-team-init', () => {
     const afterRequired = fs.readFileSync(path.join(tmpDir, 'CLAUDE.md'), 'utf-8');
     expect(afterRequired).toContain('# Team Repo\n\nIntro before block.');
     expect(afterRequired).toContain('Footer after block.');
-    expect(afterRequired).toContain('/gstack-ship');
+    expect(afterRequired).toContain('./setup --team');
     expect(afterRequired).not.toContain('Old release text');
 
     // Switching modes (required -> optional) refreshes CLAUDE.md AND removes the managed enforcement hook
@@ -576,8 +582,8 @@ describe('gstack-team-init', () => {
     run(`${TEAM_INIT} optional`, { cwd: tmpDir });
     const claudePath = path.join(tmpDir, 'CLAUDE.md');
     const edited = fs.readFileSync(claudePath, 'utf-8').replace(
-      'core skills',
-      'core skills plus our custom team note',
+      'This project uses',
+      'Our custom team note. This project uses',
     );
     fs.writeFileSync(claudePath, edited);
     const rEdited = run(`${TEAM_INIT} required`, { cwd: tmpDir });

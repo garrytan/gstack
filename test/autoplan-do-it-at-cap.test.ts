@@ -213,7 +213,7 @@ describe('the grant cost line, and cuts that carry only on unchanged words', () 
   test('a cut whose words changed, a renamed command included, is asked again; an unchanged cut carries its answer', () => {
     const dir = path.join(r.host.base, `cuts${++n}`);
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan('share')), '--no-ui', '--no-dx']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, plan('share')), '--no-ui']).status).toBe(0);
     phaseVia(r, out, 'ceo', FLAG);
     expect(phaseVia(r, out, 'eng', NONE).outside.stdout).toMatch(/^GATE: gate_rev=1 /m);
     const cut1 = gateOf(out).items.find((i: any) => i.item_class === 'cut' && i.title.includes('share'));

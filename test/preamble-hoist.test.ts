@@ -27,7 +27,7 @@ import { SHARED_POINTER_HEADING, SHARED_PREAMBLE_FILE, readSkillEffective } from
 import { expectAbsent, expectMentions } from './helpers/prompt-structure';
 
 const SKILLS = ['ship', 'review', 'qa', 'investigate', 'retro', 'office-hours', 'plan-ceo-review', 'plan-eng-review',
-  'plan-design-review', 'plan-devex-review', 'make-pdf', 'gstack-upgrade', 'ios-fix'];
+  'plan-design-review', 'make-pdf', 'gstack-upgrade', 'ios-fix'];
 const OPTIONS: Partial<TemplateContext>[] = [{}, { interactive: true }, { interactive: false }, { explainLevel: 'terse' }, { planMode: false }, { model: 'opus-4-7' }];
 
 const contexts = (): TemplateContext[] => ALL_HOST_NAMES.flatMap(host => SKILLS.flatMap(skillName => [1, 2, 3, 4].flatMap(tier =>

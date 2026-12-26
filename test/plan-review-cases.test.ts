@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { pickDevexCheckpointQuestion, pickPlanReviewQuestion } from './helpers/plan-review-cases';
+import { pickPlanReviewQuestion } from './helpers/plan-review-cases';
 import type { NativeQuestion } from './helpers/plan-skill-questions';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -182,7 +182,7 @@ describe('plan report persistence precedes completion logging', () => {
       }
     } finally { rmSync(root, {recursive: true, force: true}); }
   });
-  const plans = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'];
+  const plans = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review'];
   for (const skill of plans) {
     test(`${skill}: save/readback gate precedes its log and dashboard`, () => {
       const template = readFileSync(`${skill}/sections/review-sections.md.tmpl`, 'utf8');
@@ -230,11 +230,11 @@ describe('plan report persistence precedes completion logging', () => {
         }
         expect(report).toMatch(/prior review entries/i);
         expect(report).toContain('current Completion Summary');
+        expect(report).not.toContain('DX Scorecard');
         if (['plan-ceo-review', 'plan-eng-review'].includes(skillName)) {
-          expect(report).not.toContain('DX Scorecard');
           expect(report).toContain('`clean` as CLEAR and `issues_open` as ISSUES OPEN');
           expect(report).toMatch(/not-persisted labels/i);
-        } else expect(report).toContain('current Completion Summary or DX Scorecard');
+        }
         expectAll(report, [/add exactly one to its prior run count/i, /do not pre-log this run/i]);
         if (skillName === 'plan-ceo-review') {
           const writer = compactProse(report.slice(report.indexOf('### Write to the plan file')));
@@ -248,7 +248,7 @@ describe('plan report persistence precedes completion logging', () => {
         expect(report.indexOf('Read-back gate')).toBeGreaterThan(report.indexOf(skillName === 'plan-eng-review' ? '### Write to the report file' : '### Write to the plan file'));
         expect(report).not.toContain('review log output you already have');
       }
-      for (const skillName of ['codex', 'devex-review']) {
+      for (const skillName of ['codex']) {
         const report = generatePlanFileReviewReport({ skillName, host: host.name, paths: HOST_PATHS[host.name]! } as TemplateContext);
       }
     });
@@ -672,7 +672,7 @@ describe('outside-voice commitment queue', () => {
     }
   });
 
-  const skills = ['plan-ceo-review', 'plan-eng-review', 'plan-devex-review'];
+  const skills = ['plan-ceo-review', 'plan-eng-review'];
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name}: separates changed commitments and preserves scope revision choices`, () => {
       for (const skillName of skills) {
@@ -691,10 +691,8 @@ describe('outside-voice commitment queue', () => {
         expectAll(compactProse(queue), [/revising two candidates takes two rows/i, /hold stops for discussion without changing the prior disposition/i,
           /assembled set's capacity and dependencies/i, /returns? to the affected candidate's Include\/Defer\/Cut\/Hold row/i,
           /report unresolved conflicts/i, /never silently trim or replace another candidate/i]);
-        if (skillName !== 'plan-devex-review') {
-          expect(queue).toContain("A) Apply this change; B) Keep this row's current value; C) Investigate before choosing; D) Defer this proposed change only");
-          expectAll(queue, [/D leaves this proposal row unresolved/i, /ask separately before changing them/i]);
-        }
+        expect(queue).toContain("A) Apply this change; B) Keep this row's current value; C) Investigate before choosing; D) Defer this proposed change only");
+        expectAll(queue, [/D leaves this proposal row unresolved/i, /ask separately before changing them/i]);
         if (skillName === 'plan-ceo-review') {
           expectAll(queue, [/same six-column ledger/i, /use 0D for new or reopened choices/i, /do not start a second procedure/i,
             /original input, inspected source and exact approvals/i, /correct false premises without changing accepted behavior/i,
@@ -826,7 +824,7 @@ describe('plan-review manual handoff selection', () => {
       'Handoff', "D24 — What's next?\nProject: payment review\nRecommendation: A"))).toBe(2);
   });
   test.each([
-    ['ceo', 3], ['design', 5], ['devex', 4], ['eng', 3],
+    ['ceo', 3], ['design', 5], ['eng', 3],
   ] as const)('supports every current %s review source handoff option', (skill, selected) => {
     const source = readFileSync(`plan-${skill}-review/sections/review-sections.md.tmpl`, 'utf8');
     const handoff = source.split('## Next Steps — Review Chaining')[1]?.split('\n## ')[0] ?? '';
@@ -1347,80 +1345,6 @@ test('Design decision register grounds new items before offering design choices'
   ordered(register, [/cite an actual in-scope element/i, /each decision = one AskUserQuestion/i]);
   expectAll(register, [/do not establish that a control exists/i, /keep the item conditional/i,
     /do not invent controls or reopen accepted treatments/i]);
-});
-
-
-
-describe('DX checkpoint optional TODO actor', () => {
-  const capture = JSON.parse(readFileSync('test/fixtures/devex-checkpoint-todos.json', 'utf8')) as {
-    cases: Array<{ name: string; question: NativeQuestion }>;
-  };
-  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
-  for (const entry of capture.cases) {
-    test(`${entry.name}: retains captured optional work for later in every offered order`, () => {
-      for (const order of orders) {
-        const question = { ...entry.question, options: order.map(index => entry.question.options[index]!) };
-        const selected = pickDevexCheckpointQuestion(question);
-        expect(question.options[selected - 1]!.label.replace(/\s*\(recommended\)\s*$/i, '')).toBe('Add to TODOS.md');
-      }
-    });
-  }
-
-  test('normalizes existing option markers and recommendation without approving Build it now', () => {
-    const question = menu(['C) Build it now (recommended)', '[A] Add to TODOS.md', '(B) Skip'], 'TODO 1/1', 'D12 — TODO 1 of 1 — Future documentation work?');
-    expect(pickDevexCheckpointQuestion(question)).toBe(2);
-    expect(pickPlanReviewQuestion(question)).toBe(1);
-    const fromLead = { ...question, header: 'Follow-up' };
-    expect(pickDevexCheckpointQuestion(fromLead)).toBe(2);
-  });
-
-  test.each([
-    ['Add to TODOS.md', 'Add to TODOS.md (recommended)', 'Skip'],
-    ['Add to TODOS.md', 'Skip'],
-    ['Add to TODOS.md', 'Skip', 'Build it now', 'Expand scope'],
-    ['Add to TODOS.md and build it now', 'Skip', 'Build it now'],
-    ['Add to TODOS.md', 'Skip', 'Build it now and deploy'],
-    ['Add to TODOS.md', 'Skip', 'Decide for me'],
-    ['Add to TODOS.md (optional)', 'Skip', 'Build it now'],
-  ])('refuses an incomplete, ambiguous or extended TODO action set: %j', (...labels) => {
-    expect(() => pickDevexCheckpointQuestion(menu(labels, 'TODO 1/1', 'TODO 1 of 1 — Future work?'))).toThrow('DX checkpoint TODO menu');
-  });
-
-  test('recognizes the finite actions without a TODO title and regardless of action casing', () => {
-    for (const order of orders) {
-      const labels = ['aDd To ToDoS.Md', 'sKiP', 'bUiLd It NoW (Recommended)'];
-      const question = menu(order.map(index => labels[index]!), 'Later work', 'Keep this for later or include it now?');
-      expect(order[pickDevexCheckpointQuestion(question) - 1]).toBe(0);
-    }
-  });
-
-  test.each([
-    ['Add to TODOS.md', 'Skip', 'Build it now', 'Expand scope'],
-    ['Add to TODOS.md', 'Skip'],
-    ['Build it now', 'Skip'],
-    ['Add to TODOS.md and build it now', 'Skip', 'Something else'],
-    ['Build it now and deploy', 'Skip', 'Something else'],
-    ['Add to TODOS.md', 'Add to TODOS.md (recommended)', 'Skip'],
-  ])('refuses malformed or extended recognized actions without relying on the header: %j', (...labels) => {
-    expect(() => pickDevexCheckpointQuestion(menu(labels, 'Later work', 'Choose a disposition'))).toThrow('DX checkpoint TODO menu');
-  });
-
-  test('refuses multiselect rather than claiming a single disposition', () => {
-    expect(() => pickDevexCheckpointQuestion({
-      ...menu(['Add to TODOS.md', 'Skip', 'Build it now'], 'TODO 1/1', 'TODO 1 of 1 — Future work?'), multiSelect: true,
-    })).toThrow('DX checkpoint TODO menu');
-  });
-
-  test('delegates ordinary finding choices, next-review handoffs and malformed recommendations', () => {
-    const questions = [
-      menu(['Everyone', 'Python app developers (recommended)'], 'Persona', 'Who is the primary developer?'),
-      menu(['Move the first-run check (recommended)', 'Keep the existing check'], 'Current remedy', 'Choose the current remedy.\nTODO work is discussed separately.'),
-      menu(['Run /plan-eng-review (recommended)', 'Skip, handle manually']),
-    ];
-    for (const question of questions) expect(pickDevexCheckpointQuestion(question)).toBe(pickPlanReviewQuestion(question));
-    const ambiguous = menu(['First (recommended)', 'Second (recommended)'], 'Current remedy', 'Choose a remedy');
-    expect(() => pickDevexCheckpointQuestion(ambiguous)).toThrow('multiple recommended');
-  });
 });
 
 // CEO split-overflow call floor: stored call shapes for the scope validator.

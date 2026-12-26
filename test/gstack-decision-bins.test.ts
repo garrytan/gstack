@@ -222,6 +222,17 @@ describe("gstack-decision-search", () => {
     const archive = path.join(tmpDir, "projects", "garrytan-gstack", "decisions.archive.jsonl");
     if (fs.existsSync(archive)) expect(fs.readFileSync(archive, "utf-8")).not.toContain("secretish-call");
   });
+  test("a new decision can't take the id of a redacted one, before or after compact", () => {
+    log('{"id":"db","decision":"old-call","scope":"repo","source":"user"}');
+    logFlag("--redact db");
+    for (let i = 0; i < 2; i++) {
+      const again = log('{"id":"db","decision":"new-call","scope":"repo","source":"user"}', true);
+      expect(again.code).not.toBe(0);
+      logFlag("--compact");
+    }
+    log('{"id":"db-2","decision":"new-call","scope":"repo","source":"user"}');
+    expect(search()).toContain("new-call");
+  });
   test("--json emits an array", () => {
     log('{"decision":"json-call","scope":"repo","source":"user"}');
     const out = search("--json");

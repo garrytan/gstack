@@ -116,12 +116,6 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: deslop-shared-libs: untested (never measured)"
     },
-    "devex-review": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-11 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: devex-review: untested (never measured)"
-    },
     "port": {
       "status": "untested",
       "plan": "docs/evals/port-prereg.md",
@@ -381,12 +375,6 @@
       "plan": "GEVA-2 registry row R56-7 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
       "seed": "GEVA-2, 2026-11-02: plan-design-review: untested (never measured)"
     },
-    "plan-devex-review": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "GEVA-2 registry row R56-6 (org-gstack-gbrain/research/gstack-part-evidence.json registry_rows; proposed, not yet preregistered)",
-      "seed": "GEVA-2, 2026-11-02: plan-devex-review: untested (never measured)"
-    },
     "plan-eng-review": {
       "status": "untested",
       "grandfathered": true,
@@ -597,15 +585,6 @@
         "capy/skill/gstack/factory.md (Capy context)"
       ],
       "note": "loads only in Capy sessions, which the claude_code preset fair test cannot reach yet; needs a Captain call on how to test it"
-    },
-    "ship-docs-audit": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "folded into GEVA-2 registry row R56-4 (ship); proposed, not yet preregistered",
-      "seed": "GEVA-2, 2026-11-02: ship: docs audit (Step 14.5): untested (never measured)",
-      "aliases": [
-        "ship: docs audit (Step 14.5)"
-      ]
     }
   },
   "unmapped": [

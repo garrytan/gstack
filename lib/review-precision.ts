@@ -66,8 +66,9 @@ export interface CandidateFinding {
   evidence_paths?: string[]; helper_target?: HelperTarget; fingerprint?: string; fix?: string;
 }
 
-export type CandidateFindingInput = Omit<CandidateFinding, 'path' | 'summary' | 'severity'> & {
+export type CandidateFindingInput = Omit<CandidateFinding, 'path' | 'summary' | 'severity' | 'caller_guard_checked'> & {
   path?: string;
+  caller_guard_checked?: boolean | string;
   summary?: string;
   severity: CandidateSeverityInput;
 };
@@ -282,6 +283,16 @@ function resolveBoolWithAliases(
   return undefined;
 }
 
+const GUARD_NOT_CHECKED_RE = /^(?:(?:false|no)(?:[.!,:;]|$)|(?:not|un)[\s-]*(?:yet\s+)?(?:checked|verified)\b)/i;
+
+/** Models often name the callers and guards they read instead of writing true; that text is the check and its evidence. */
+function readGuardText(raw: string): { checked: boolean; evidence?: string } {
+  const text = raw.trim();
+  if (/^(?:true|yes)[.!]?$/i.test(text)) return { checked: true };
+  if (!text || GUARD_NOT_CHECKED_RE.test(text) || PLACEHOLDER_TEXT_RE.test(text)) return { checked: false };
+  return { checked: true, evidence: text };
+}
+
 function normalizeSeverity(raw: unknown): ReviewSeverity | null {
   if (typeof raw !== 'string') return null;
   switch (raw.trim().toUpperCase()) {
@@ -307,7 +318,8 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
   const resolvedQuote = typeof rawQuote === 'string' && SCHEMA_PLACEHOLDER_RE.test(rawQuote.trim()) ? undefined : rawQuote;
   const trigger = optStr(r.trigger);
   const resolvedExecutionTrace = resolveStrWithAliases(r, 'executionTrace', ['execution_trace', 'trace'], ['evidence']);
-  const resolvedCallerGuardChecked = resolveBoolWithAliases(
+  const guardText = typeof r.caller_guard_checked === 'string' ? readGuardText(r.caller_guard_checked) : undefined;
+  const resolvedCallerGuardChecked = guardText?.checked ?? resolveBoolWithAliases(
     r,
     'caller_guard_checked',
     ['callerGuardChecked'],
@@ -372,7 +384,7 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
     executionTrace: resolvedExecutionTrace,
     callerGuardChecked: resolvedCallerGuardChecked,
     caller_guard_checked: resolvedCallerGuardChecked,
-    callerGuardEvidence: firstStr(cge, cgeS),
+    callerGuardEvidence: firstStr(cge, cgeS, guardText?.evidence),
     secondaryPaths: secRaw as SecondaryPathAnchor[] | undefined,
     sandboxReadOnly: sro ?? sroS,
     rootCauseKey: firstStr(rck, rckS),

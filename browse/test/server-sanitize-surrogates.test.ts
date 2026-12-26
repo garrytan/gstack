@@ -162,7 +162,7 @@ describe('sanitizeLoneSurrogates — wiring invariants', () => {
   });
 
   test('non-SSE JSON egress routes use the canonical sanitizeReplacer', async () => {
-    // The non-SSE JSON egress paths (/memory snapshot, /pty-inject-scan)
+    // The non-SSE JSON egress paths (/memory snapshot)
     // moved to route modules; they pass the canonical replacer from
     // sanitize.ts through json(). /memory is exercised end to end with a
     // page-derived tab title carrying a lone surrogate.
@@ -172,7 +172,7 @@ describe('sanitizeLoneSurrogates — wiring invariants', () => {
     const text = await (await callRoute('GET', '/memory', ctx)).text();
     expect(JSON.parse(text).tabs[0].title).toBe('bad \uFFFD value');
     expect(text).not.toMatch(/\\ud800/i);
-    for (const file of ['core.ts', 'pty.ts']) {
+    for (const file of ['core.ts']) {
       const src = ROUTE_SRC(file);
       expect(src).toMatch(/import \{[^}]*sanitizeReplacer[^}]*\} from '\.\.\/sanitize'/);
       expect(src).toContain('replacer: sanitizeReplacer');
