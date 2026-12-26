@@ -371,6 +371,36 @@ function formatCodexOriginators(o: CodexOriginatorCounts): string {
   return `cli=${o.cli}, desktop=${o.desktop}, exec=${o.exec}, claude_code=${o.claude_code}, other=${o.other}`;
 }
 
+function readFirstLine(filePath: string): string | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, "r");
+    const chunks: Buffer[] = [];
+    const chunk = Buffer.alloc(64 * 1024);
+    let position = 0;
+    let total = 0;
+    while (total < 16 * 1024 * 1024) {
+      const n = readSync(fd, chunk, 0, chunk.length, position);
+      if (n <= 0) break;
+      position += n;
+      total += n;
+      const newline = chunk.subarray(0, n).indexOf(0x0a);
+      if (newline >= 0) {
+        if (newline > 0) chunks.push(Buffer.from(chunk.subarray(0, newline)));
+        break;
+      }
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return chunks.length ? Buffer.concat(chunks).toString("utf8") : "";
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
 function scanCodex(since: Date): Session[] {
   const sessionsDir = process.env.CODEX_SESSIONS_DIR || join(homedir(), ".codex", "sessions");
   if (!existsSync(sessionsDir)) return [];
@@ -408,15 +438,12 @@ function scanCodex(since: Date): Session[] {
             }
 
             // Codex session_meta lines embed the full system prompt in
-            // base_instructions (~15KB as of CLI v0.117+). A 4KB buffer
-            // truncates the line and JSON.parse fails. 128KB covers current
-            // sizes with room for growth.
+            // base_instructions (~15KB as of CLI v0.117+, unbounded in
+            // practice). Read the first line in chunks instead of a fixed
+            // 128KB buffer so a larger line is not truncated and dropped.
             try {
-              const fd = openSync(filePath, "r");
-              const buf = Buffer.alloc(131072);
-              const bytesRead = readSync(fd, buf, 0, 131072, 0);
-              closeSync(fd);
-              const firstLine = buf.toString("utf-8", 0, bytesRead).split("\n")[0];
+              const firstLine = readFirstLine(filePath);
+              if (firstLine === null) throw new Error(`could not read ${filePath}`);
               if (!firstLine) continue;
               const meta = JSON.parse(firstLine);
               if (meta.type === "session_meta" && meta.payload?.cwd) {
