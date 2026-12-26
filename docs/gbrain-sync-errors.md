@@ -41,6 +41,7 @@ cause, the held files and the fix.
 | `held` | The secret scan or the JSON check held back flagged files and synced the rest | `status=held held=<N>. Sync is holding back <N> file(s) that the secret scan flagged or that are not valid JSON; everything else still syncs. See which files and how to fix them: <bin> --status` | Edit the file so the scan no longer matches, or `<bin> --skip-file <path>` (permanent; undo with `--unskip-file <path>`), or repair a file that is not valid JSON |
 | `blocked` | A re-scan still flagged after the hold, or a file would be held during an unfinished git merge, so nothing was committed | `status=blocked. Sync committed nothing: a flagged file could not be held back on its own, or held files are part of an unfinished git merge. See the fix: <bin> --status` | Edit or skip the files `--status` names, or clear the batch with `<bin> --drop-queue --yes`. For an unfinished merge, repair the held files or finish the merge; skipping files or dropping the queue does not clear it |
 | `push_failed` | A commit is saved locally but the push failed | `status=push_failed. Synced files are committed locally but the push failed; it retries at skill start. See the cause: <bin> --status` | The fix `--status` names (usually `gh auth status`) |
+| `push_failed`, two computers | `push_failed` while `~/.gstack/.brain-conflict` names files two computers changed | `status=push_failed. This computer and another one changed the same synced file, so sync stopped; both versions are safe. See the file and the command that fixes it: <bin> --status` | The `--keep` command `--status` prints; [the steps](#two-computers) |
 | `error` | The drain stopped before committing and kept the queue | `status=error. The last sync stopped before committing; the queue is kept and retried. See the cause: <bin> --status` | The cause `--status` names: a git index lock, a commit hook, a `git add` failure |
 | `unknown` | The status file holds a status code outside this table | `status=unknown. The sync status file is unreadable. See it: <bin> --status` | Run `<bin> --once` to rewrite it |
 | stale-push | No push for 24 hours while the drain's `drainable` count is above zero | `stale-push. Files are ready to sync but nothing has been pushed for over 24 hours. See why: <bin> --status` | The waiting reason `--status` names (a coupled group waiting for a consistent generation, a `git add` failure) |
@@ -120,8 +121,8 @@ git's error appears after the colon.
 or repo access revoked. The line is git's own error, not its `To <remote>`
 banner or `hint:` lines. After a rejected push, brain-sync fetches and merges
 the other machine's commits; when that merge fails, the status adds
-`; merging origin failed: <reason>` (for example `CONFLICT (content): Merge
-conflict in developer-profile.json`).
+`; merging origin failed: <reason>`. If the reason is a conflict, see
+[the next section](#two-computers).
 
 **Fix.** Look at `~/.gstack/.brain-sync-status.json` for more detail, or run:
 ```bash
@@ -129,6 +130,42 @@ cd ~/.gstack && git status && git push origin HEAD
 ```
 to see git's full error. The queue is cleared after any push attempt, but
 your local commit still exists — the next skill run will retry the push.
+
+---
+
+<a id="two-computers"></a>
+## `Sync stopped: this computer and another one hold different versions of <files>`
+
+**Problem.** Two computers changed the same file between syncs, and sync never
+combines two versions of a profile or a journey by itself. Until you choose,
+this computer neither pushes nor pulls. Nothing is lost: both versions are in
+git and your files are unchanged. Every sync repeats the message.
+
+**Fix.** Look at the other computer's version, then choose which one to sync.
+The message has both commands ready to copy, for example:
+
+```bash
+git -C ~/.gstack show origin/main:developer-profile.json
+~/.claude/skills/gstack/bin/gstack-brain-sync --keep this-computer 1a2b3c4d   # or: --keep other-computer 1a2b3c4d
+```
+
+The choice covers every file the message names, whole; a file the kept computer
+had deleted is deleted. The code at the end stands for exactly the versions you
+were shown: when the other computer has synced again since, nothing is chosen
+and you get a new message. The command prints how to read the version that was
+not kept; to bring part of it back, edit the file and the next sync publishes it.
+
+**When a decision log is named.** Choosing a side would drop decisions, so sync
+does not offer it. Merge by hand:
+
+1. `cd ~/.gstack && git fetch origin && git merge origin/main`
+2. For each project named, open `projects/<slug>/decisions.jsonl`: keep the lines
+   of both computers, delete any `<<<<<<<`, `=======` and `>>>>>>>` lines, and
+   delete the line of a decision that one computer had redacted and compacted away.
+3. Rebuild that project's list:
+   `~/.claude/skills/gstack/bin/gstack-decision-log --rebuild-snapshot <slug>`
+4. `git add -f projects/<slug>/decisions.jsonl projects/<slug>/decisions.active.json`,
+   then `git commit --no-edit && git push origin HEAD`
 
 ---
 
