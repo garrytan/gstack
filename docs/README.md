@@ -20,6 +20,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Claude Code plugin](claude-plugin.md) | how-to | Install gstack from the Claude Code plugin marketplace, keep state pinned to your normal root, and see why native plugin packaging stays deferred. |
 | [Running gstack on other agents](hosts.md) | how-to | Use gstack across Codex, Cursor, OpenCode, OpenClaw, Hermes, and other coding agents, with per-host notes and model tiers. |
 | [Support tiers](support-tiers.md) | reference | Full support (macOS, Linux, Claude, OpenAI) vs minimal support (Windows, Gemini) and what each tier promises. |
+| [A `/review` run, start to finish](example-review.md) | reference | One real run on a small demo shop: the change, and everything `/review` answered. |
 | [Skill deep dives](skills.md) | reference | Philosophy, workflows, and examples for every gstack skill, including review-bot triage. |
 | [Per-skill context bill](context-bill.md) | reference | Passive frontmatter, invoked body, full-run tokens (entry plus every section and in-skill reference), 10-turn and 25-turn cached re-read tokens, and counted eval deltas vs plain Opus for every shipped top-level skill. |
 | [Repo agent-prose bill (gstack-prose-bill)](prose-bill.md) | reference | Measure any repository's always-on, scoped, on-demand, and optional reference-doc agent prose footprint, flag static bloat, and enforce CI token budgets. |

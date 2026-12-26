@@ -31,6 +31,8 @@ export const DEFAULT_CORE_SKILLS: readonly string[] = [
 export const RE_READ_TURNS = [10, 25] as const;
 
 export const PENDING_DELTA_TEXT = "pending counted run";
+const MEASURED_SESSION_START_TEXT =
+  "That counts each skill's whole header, so it is higher than what a session really gains: the default install of v1.115.0.0 added 710 tokens to a new Claude Code session, router included. We sent the same prompt with `claude -p` with and without gstack, twice, on Claude Code 2.1.358 and `claude-opus-5-6`: 18,433 against 17,723 input tokens, then 18,603 against 17,893.";
 export const DEFAULT_MEASURED_REL_PATH = "docs/context-bill-measured.json";
 export const DEFAULT_PACKS_REL_PATH = "packs/skill-packs.json";
 
@@ -774,6 +776,7 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
     const savedPackPct = Math.round((savedPackTok / data.totalSummary.passiveTokens) * 100);
     const upgradeRow = data.rows.find((r) => r.id === "gstack-upgrade" && r.pack === "opt-in");
     let phrasing: string;
+    let sessionStart: string | null = null;
     if (data.packSource === "built-in core fallback") {
       phrasing = `Using only the core subset (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills would cut passive session-start frontmatter by ${fmtTokExactness(savedPackTok, exact)} (${savedPackPct}%).`;
     } else if (upgradeRow) {
@@ -783,10 +786,13 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
       const savedInstallTok = data.totalSummary.passiveTokens - installedPassiveTok;
       const savedInstallPct = Math.round((savedInstallTok / data.totalSummary.passiveTokens) * 100);
       phrasing = `Default \`./setup\` installs the Core pack (${data.coreSummary.count} skills) plus always-enabled \`/gstack-upgrade\` (${installedCount} top-level skills; ${omittedCount} opt-in skills omitted), cutting passive session-start frontmatter by ${fmtTokExactness(savedInstallTok, exact)} (${savedInstallPct}%) vs all ${data.totalSummary.count} shipped top-level skills (pack membership alone: ${data.coreSummary.count} core vs ${data.totalSummary.count} total is ${fmtTokExactness(savedPackTok, exact)}, ${savedPackPct}%).`;
+      const approx = exact ? "" : "~";
+      sessionStart = `By file size, core currently loads ${approx}${fmtInt(data.coreSummary.passiveTokens)} tokens of passive frontmatter at session start (${approx}${fmtInt(installedPassiveTok)} tokens including \`/gstack-upgrade\`, cutting passive overhead by ${savedInstallPct}% compared with all ${data.totalSummary.count} shipped top-level skills). ${MEASURED_SESSION_START_TEXT}`;
     } else {
       phrasing = `Pack membership comparison: the Core pack (${data.coreSummary.count} skills) vs all ${data.totalSummary.count} shipped top-level skills differs by ${fmtTokExactness(savedPackTok, exact)} (${savedPackPct}%) of passive session-start frontmatter.`;
     }
     lines.push(phrasing, "");
+    if (sessionStart) lines.push(sessionStart, "");
   }
 
   if (data.rootRouter) {
