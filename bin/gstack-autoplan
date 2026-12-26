@@ -3,7 +3,7 @@
  * gstack-autoplan — the unattended /autoplan runner as an explicit, durable state machine (plan B2).
  *
  *   gstack-autoplan next    --kind fix                 a bug fix: no plan, status=skipped, nothing written (run --kind fix too)
- *   gstack-autoplan next    --out <dir> [--plan <file>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--docs-only] [--first-version] [--ceo-only]
+ *   gstack-autoplan next    --out <dir> [--plan <file>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--docs-only] [--first-version] [--tracked-only] [--ceo-only]
  *                           [--no-outside] [--light] [--spend-cap <usd>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
  *   gstack-autoplan submit  --out <dir> --phase <p> --voice native|outside --result <file> | --record <file> [--attest <reason>]
  *                           --model <id> [--attempt <id>] [--runner <r>] [--usage-usd <n>] [--reconcile <jsonl>] [--json]
@@ -75,7 +75,7 @@ DRIVER: ${driverFile()}
 
   next    --kind fix   a bug fix needs no plan: prints AUTOPLAN: not needed and status=skipped, writes nothing (no --out or --plan);
           the PR still needs the bug's proof (a repro on current main or a failing test written first)
-  next    --out <dir> [--plan <file>] [--native-model <id>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--scaffold] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--no-dx] [--docs-only] [--first-version] [--ceo-only]
+  next    --out <dir> [--plan <file>] [--native-model <id>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--scaffold] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--no-dx] [--docs-only] [--first-version] [--tracked-only] [--ceo-only]
           [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--classify-only|--dry-run]
           [--no-outside] [--light] [--spend-cap <usd>] [--max-rounds <n>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
           the default (--kind feature is the same): one top model from another family than --native-model (the model that wrote the plan) reads the
@@ -87,6 +87,7 @@ DRIVER: ${driverFile()}
           --docs-only (first next; also detected when every Implementation-plan path is docs-class): CEO (native voice only) + Eng
           --first-version (first next, or the scope marker): the plan is a first version even without a ### Day one section, so the gate asks for the owner's quoted words, a line per quote and a letter per cut
           --ceo-only (first next, command line only): the CEO phase alone, no gate; ends status=reviewed with <out>/ceo-review.md, never approved
+          --tracked-only (first next; also a scope marker): exclude untracked files from the draft diff; by default untracked files are included
           --estimate-usd: reserved per new attempt, kept for the rest of the run; with --spend-cap any run (or an unattended run on Capy) reserves a default so the cap binds
           --scaffold (first next): a plan missing one of its two sections is reviewed from <out>/plan-source.md with the heading added
           --light puts each phase's checklist in its native prompt (the unattended default); other sections are only recorded, never sent; without it an interactive kind sends no checklist
@@ -394,7 +395,7 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
     initRun({ plan, out, cwd, nativeModel: flag(rest, '--native-model'), full: rest.includes('--full'), base: flag(rest, '--base'), planHeading: flag(rest, '--plan-heading'), outsideEnabled: !rest.includes('--no-outside'), spendCap: num(rest, '--spend-cap') ?? null, maxRounds,
       carryForward: !rest.includes('--no-carry-forward'), carryCheckCapUsd, ceoOnly, shadow: shadow.shadow,
       ambition: cfArgs.ambition, crossfire: cfArgs.crossfire, crossfireExplicit: cfArgs.crossfireExplicit,
-      deadlineMin: num(rest, '--deadline'), light: rest.includes('--light'), scaffold: rest.includes('--scaffold'), scope: { ui, developerTool: rest.includes('--developer-tool'), agentPrimary: rest.includes('--agent-primary'), dx: rest.includes('--no-dx') ? false : undefined, ...(rest.includes('--docs-only') ? { docsOnly: true } : {}), ...(rest.includes('--first-version') ? { firstVersion: true } : {}), ...(cfArgs.ambition ? { ambition: cfArgs.ambition } : {}), ...(cfArgs.crossfire ? { crossfire: cfArgs.crossfire } : {}) } }, initLines);
+      deadlineMin: num(rest, '--deadline'), light: rest.includes('--light'), scaffold: rest.includes('--scaffold'), scope: { ui, developerTool: rest.includes('--developer-tool'), agentPrimary: rest.includes('--agent-primary'), dx: rest.includes('--no-dx') ? false : undefined, ...(rest.includes('--docs-only') ? { docsOnly: true } : {}), ...(rest.includes('--first-version') ? { firstVersion: true } : {}), ...(rest.includes('--tracked-only') ? { trackedOnly: true } : {}), ...(cfArgs.ambition ? { ambition: cfArgs.ambition } : {}), ...(cfArgs.crossfire ? { crossfire: cfArgs.crossfire } : {}) } }, initLines);
   }
   const redispatch = rest.flatMap((a, i) => (a === '--redispatch' && rest[i + 1] ? [rest[i + 1]!] : []));
   const r = nextStep({ out, cwd, nativeModel: flag(rest, '--native-model'), estimateUsd: num(rest, '--estimate-usd'), redispatch, price });
