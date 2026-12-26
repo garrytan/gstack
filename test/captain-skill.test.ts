@@ -21,7 +21,7 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
 const HOUR = 3600e3;
 type Item = { state: string; repo?: string; number?: number };
-interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[]; active?: string }
+interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[]; active?: string; status?: string }
 interface Run {
   file?: string; total?: number; working?: number; waiting?: number; queued?: number; at?: number;
   prs?: Item[] | 'unreadable'; merged?: number | 'unreadable'; args?: string; check?: string; asleepThreadGone?: boolean; noHourly?: boolean;
@@ -57,7 +57,7 @@ async function run(o: Run) {
     thread: {
       list: async () => { if (o.prs === 'unreadable') throw new Error('down'); return { items: [
         { code: 'CAP-3', open_pull_requests: (o.prs ?? []).map(p => ({ repo: 'acme/app', ...p })) },
-        ...(o.threads ?? []).map(w => ({ code: w.code, last_activity_at: w.active, open_pull_requests: (w.prs ?? []).map(number => ({ repo: 'acme/app', number, state: 'pending' })), cost: cost(w) })),
+        ...(o.threads ?? []).map(w => ({ code: w.code, status: w.status, last_activity_at: w.active, open_pull_requests: (w.prs ?? []).map(number => ({ repo: 'acme/app', number, state: 'pending' })), cost: cost(w) })),
       ], cursor: null }; },
       get: async (a: any) => a.transcript ? (() => {
         looks++;
@@ -251,6 +251,17 @@ describe('the money check notices waste', () => {
     expect(second.state.log.at(-1).running).toBe(0);
   });
 
+  test('a check that has gone silent still isn\'t counted as a worker', async () => {
+    // $200 a day, $35 a worker, five unfinished threads, one of them the check, silent for four hours.
+    const start = (total: number, status?: string) => run({
+      file: limit({ limit_usd: 200, worker_usd: 35, day: '2026-12-24', spent: 0, total: 5000, watch: 'CAP-9', beat: ago(4.3), born: ago(19) }),
+      total, working: 1, waiting: 4, threads: status ? [{ code: 'CAP-9', usd: 0.1, stored: 1000, reread: 0, status }] : [],
+    });
+    expect((await start(5025, 'waiting')).started).toBe(1);
+    expect((await start(5040, 'waiting')).error).toContain('$40.00 of $200 spent today (UTC), and 4 unfinished plus this one need $175.');
+    for (const gone of ['idle', undefined]) expect((await start(5025, gone)).error).toContain('5 unfinished plus this one need $210.');
+  });
+
   test('a sleeping check is woken, a silent or missing one replaced, a switched off one left off', async () => {
     const asleep = await run({ file: wasteful({ asleep: true, beat: '2026-12-20T00:00:00Z' }), total: 5000 });
     expect(asleep.hourly).toHaveLength(0);
@@ -416,6 +427,26 @@ My advice: choose one of the two to give the orders, and tell the other to go th
     const o = { file: calm, total: 5000, working: 2, args: HOURLY, drive: drives('captain-acme')('captain-acme') };
     expect((await run({ ...o, heard: 'unreadable' })).result).toEqual({ wait: 3600 });
     expect((await run({ ...o, heard: by(heard(30, 'jam_a', ask), heard(25, 'jam_b', ask), said(30, 'CAP-B', report), said(24, 'CAP-B', ask)) })).result.tell).toContain('"Office"');
+  });
+
+  test('the hourly thread waits for a Drive that is still loading, and gives up after a while', async () => {
+    const { hourly } = await run({ file: limit({ total: 5000 }), total: 5000 });
+    const own = hourly[0].prompt.match(/```js\n([^]*?)\n```/)![1];
+    const wake = async (refusals: number, sleepRefused = false) => {
+      const waits: any[] = [], printed: string[] = [], slept: unknown[] = [];
+      const bash = async ({ command }: { command: string }) => {
+        if (command.startsWith('sleep') && !sleepRefused) { slept.push(command); return { output: '' }; }
+        if (command.startsWith('sleep') || refusals-- > 0) throw new Error('Not run: still syncing');
+        return { output: 'return { wait: 77 };' };
+      };
+      await new AsyncFunction('tools', 'now', 'waitFor', 'console', 'sleep', own)({ capy: { bash } }, async () => DAY, async (a: any) => waits.push(a), { log: (x: string) => printed.push(x) }, async (ms: number) => { slept.push(ms); });
+      return { waits, slept, printed: printed.join() };
+    };
+    expect(await wake(2)).toEqual({ waits: [{ timeout_seconds: 77 }], slept: ['sleep 20', 'sleep 20'], printed: '{"wait":77}' });
+    expect(await wake(1, true)).toMatchObject({ waits: [{ timeout_seconds: 77 }], slept: [3000] });
+    const never = await wake(99);
+    expect(never).toMatchObject({ waits: [{ timeout_seconds: 3600 }], slept: Array(5).fill('sleep 20') });
+    expect(never.printed).toContain('still syncing');
   });
 
   test('looking changes nothing, and a missing check starts nothing', async () => {
