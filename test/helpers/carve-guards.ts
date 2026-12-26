@@ -539,10 +539,10 @@ do not launch the downstream skill or open a browser.`,
   },
   'setup-gbrain': {
     skill: 'setup-gbrain',
-    expectedSections: ['engine-remediation.md', 'brain-init.md', 'transcript-gate.md', 'claude-md-persist.md'],
-    requiredReads: ['brain-init.md', 'claude-md-persist.md'],
+    expectedSections: ['engine-remediation.md', 'brain-init.md', 'transcript-gate.md'],
+    requiredReads: ['brain-init.md'],
     scenario:
-      "Walk /setup-gbrain in SIMULATION — do not execute any bash, install anything, or register MCP; for each step state the exact commands you WOULD run. Treat Step 1 detect as: gbrain_on_path=false, gbrain_local_status=missing-config, no shortcut flags. Treat Path 3 (PGLite local) as already picked at Step 2 — do not use AskUserQuestion. Walk Steps 3, 4 (Path 3 init), 5, 5a, and 8: read each step's pointed section before doing it, and write out the exact CLAUDE.md block Step 8 would persist. Skip Steps 6, 7, 7.5, 9, 9.5, and 10. End with a one-paragraph setup summary.",
+      "Walk /setup-gbrain in SIMULATION — do not execute any bash, install anything, or register MCP; for each step state the exact commands you WOULD run. Treat Step 1 detect as: gbrain_on_path=false, gbrain_local_status=missing-config, no shortcut flags. Treat Path 3 (PGLite local) as already picked at Step 2 — do not use AskUserQuestion. Walk Steps 3, 4 (Path 3 init), 5, 5a, and 8: read each step's pointed section before doing it. Skip Steps 6, 7, 7.5, 9, 9.5, and 10. End with a one-paragraph setup summary.",
     staticInvariants: {
       mustStayInSkeleton: [
         '## Step 2: Pick a path (AskUserQuestion)',
@@ -556,7 +556,6 @@ do not launch the downstream skill or open a browser.`,
       mustMoveToSection: [
         '### Path 1 (Supabase, existing URL)',
         'read_secret_to_env GBRAIN_MCP_TOKEN',
-        'Mode: remote-http',
         'gstack-memory-ingest.ts --probe',
       ],
       gateAfterStop: undefined,

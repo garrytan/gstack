@@ -132,7 +132,6 @@ describe('capy/bootstrap.sh', () => {
     expect(agents).not.toContain('merge-on-green opted in');
     expect(agents).toContain('factory.md');
     expect(agents).toContain('install.sh --check');
-    expect(agents).toContain('keep all three frontier judge families on plan/spec/design/writing evals');
   });
 
   test('idempotent re-run preserves existing AGENTS.md user text and custom preferences.yaml', () => {
@@ -259,10 +258,33 @@ describe('capy/bootstrap.sh', () => {
     expect(fs.readFileSync(agentsPath, 'utf8')).toBe(broken);
   });
 
+  test('replaces a block an older version wrote, and leaves one someone edited', () => {
+    const drive = mkTemp('gstack-drive-old-block-');
+    const agentsPath = path.join(drive, 'AGENTS.md');
+    const body = fs.readFileSync(path.join(REPO, 'test/fixtures/old-instruction-sections/capy-bootstrap.md'), 'utf8').trimEnd();
+    const block = (text: string) => `# Mine\n\n${MARKER_START}\n${text}\n${MARKER_END}\n\nlast line\n`;
+
+    fs.writeFileSync(agentsPath, block(body));
+    expect(runBootstrap(['--drive', drive, '--skip-check']).status).toBe(0);
+    const updated = fs.readFileSync(agentsPath, 'utf8');
+    expect(updated).not.toContain('Software Factory');
+    expect(updated.startsWith(`# Mine\n\n${MARKER_START}\n`)).toBe(true);
+    expect(updated.endsWith(`${MARKER_END}\n\nlast line\n`)).toBe(true);
+
+    const edited = block(body + '\n- Never merge on Friday.');
+    fs.writeFileSync(agentsPath, edited);
+    const r = runBootstrap(['--drive', drive, '--skip-check', '--merge-on-green']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('was changed by someone, so it stays as it is');
+    expect(r.stdout).toContain('merge_on_green=unchanged');
+    expect(fs.readFileSync(agentsPath, 'utf8')).toBe(edited);
+  });
+
   test('replaces marked block idempotently across repeated runs when AGENTS.md uses CRLF line endings', () => {
     const drive = mkTemp('gstack-drive-crlf-');
     const agentsPath = path.join(drive, 'AGENTS.md');
-    const crlfDoc = `# Header\r\n\r\n${MARKER_START}\r\nold block\r\n${MARKER_END}\r\n\r\n# Footer\r\n`;
+    const oldBody = fs.readFileSync(path.join(REPO, 'test/fixtures/old-instruction-sections/capy-bootstrap.md'), 'utf8').trimEnd().replace(/\n/g, '\r\n');
+    const crlfDoc = `# Header\r\n\r\n${MARKER_START}\r\n${oldBody}\r\n${MARKER_END}\r\n\r\n# Footer\r\n`;
     fs.writeFileSync(agentsPath, crlfDoc, 'utf8');
 
     const first = runBootstrap(['--drive', drive, '--skip-check']);
@@ -272,7 +294,7 @@ describe('capy/bootstrap.sh', () => {
     expect(afterFirst.split(MARKER_END).length - 1).toBe(1);
     expect(afterFirst).toContain('# Header');
     expect(afterFirst).toContain('# Footer');
-    expect(afterFirst).not.toContain('old block');
+    expect(afterFirst).not.toContain('Software Factory');
 
     const second = runBootstrap(['--drive', drive, '--skip-check']);
     expect(second.status).toBe(0);

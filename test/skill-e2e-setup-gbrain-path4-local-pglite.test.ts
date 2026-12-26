@@ -39,7 +39,7 @@ describeE2E('/setup-gbrain Path 4 + Step 4d Yes → local PGLite for code', () =
     const binary = resolveClaudeBinary();
     const fixture = await createSetupGbrainSandbox({
       name: 'local-pglite', status: 200,
-      sections: ['brain-init.md', 'claude-md-persist.md'], originalClaudeMd: '# Test project\n',
+      sections: ['brain-init.md'], originalClaudeMd: '# Test project\n',
     });
     const askLog: Array<{ question: string; choice: string }> = [];
     await runSetupGbrainAttempt(fixture, {

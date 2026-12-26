@@ -17,7 +17,7 @@ Four paths, pick one:
 
 After init, the skill offers to register gbrain as an MCP server for Claude Code and Codex, whichever are installed (on macOS and Linux through gbrain's own `gbrain setup claude-code --no-hooks` / `gbrain setup codex --no-hooks`), so `gbrain search`, `gbrain put`, etc. show up as first-class typed tools — not bash shell-outs.
 
-**Keeping the brain current.** Run `/sync-gbrain` from any repo to re-index its code into gbrain (incremental by default, `--full` for a full reindex, `--dry-run` to preview). The skill registers the cwd as a federated source via `gbrain sources add`, runs `gbrain sync --strategy code`, and writes a `## GBrain Search Guidance` block to your project's CLAUDE.md (and AGENTS.md, which Codex reads) so the agent prefers `gbrain search`/`code-def`/`code-refs` over Grep. The block is removed automatically if the capability check fails — no stale guidance pointing at tools that aren't installed.
+**Keeping the brain current.** Run `/sync-gbrain` from any repo to re-index its code into gbrain (incremental by default, `--full` for a full reindex, `--dry-run` to preview). The skill registers the cwd as a federated source via `gbrain sources add`, runs `gbrain sync --strategy code`, and adds one line to your project's CLAUDE.md (and AGENTS.md, which Codex reads) so the agent finds code by meaning with `gbrain search` and `code-def`. The line starts with "If `gbrain` is installed", so it does no harm on a machine without it.
 
 **Per-remote trust policy.** Each repo on your machine gets one of three tiers:
 

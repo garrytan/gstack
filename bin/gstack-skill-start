@@ -397,6 +397,14 @@ for _RF in CLAUDE.md AGENTS.md; do
     _RSAID="$_RSAID$_RN "
   done
 done
+# Sections older gstack versions wrote into the project's instructions: say so
+# once a skill runs here. Never edit them from here, the user's tree may be busy.
+if grep -qsE '^(When the user.s request matches an available skill, (ALWAYS )?invoke it |GBrain is set up and synced on this machine\. The agent |This worktree.s pinned code source answered |## GBrain Configuration \(configured by |\*\*Before doing ANY work, verify gstack is installed|This project uses \[gstack\].* for AI-assisted w)' CLAUDE.md AGENTS.md GEMINI.md; then
+  _RT="$("$_BIN/gstack-instructions" refresh --check 2>/dev/null | grep -c '^CAN_SHORTEN: ')"
+  if [ "${_RT:-0}" -gt 0 ]; then
+    echo "OLD_SECTIONS: $_RT section(s) an older gstack wrote into this project's CLAUDE.md or AGENTS.md cost tokens in every session. Tell the user once that \`$_BIN/gstack-instructions refresh\` shortens them and leaves their own text alone; run it only if they say yes."
+  fi
+fi
 _VENDORED="no"
 if [ -d ".claude/skills/gstack" ] && [ ! -L ".claude/skills/gstack" ]; then
   if [ -f ".claude/skills/gstack/VERSION" ] || [ -d ".claude/skills/gstack/.git" ]; then
@@ -493,7 +501,7 @@ if [ "$_HAS_GBRAIN" -eq 1 ] && [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG
     if [ -n "$_GBRAIN_PIN_PATH" ]; then
       echo "GBrain configured. Prefer \`gbrain search\`/\`gbrain query\` over Grep for"
       echo "semantic questions; use \`gbrain code-def\`/\`code-refs\`/\`code-callers\` for"
-      echo "symbol-aware code lookup. See \"## GBrain Search Guidance\" in CLAUDE.md."
+      echo "symbol-aware code lookup."
       echo "Run /sync-gbrain to refresh."
     elif [ "$_GBRAIN_REPO_TIER" = "read-only" ]; then
       echo "GBrain configured, but this repo's gbrain policy is read-only, so its code is"
