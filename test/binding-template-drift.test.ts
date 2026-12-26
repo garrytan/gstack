@@ -82,7 +82,7 @@ describe('content-binding template drift', () => {
     expect(review.indexOf('gstack-review-log --start review')).toBeGreaterThan(-1);
     expect(review.indexOf('gstack-review-log --start review')).toBeLessThan(review.indexOf('Read `git diff "$DIFF_BASE"`'));
     expect(review).toContain('--finish <token>');
-    expect(review).toContain('"completed":<B>,"converged":<B>');
+    expect(review).toContain('"completed":<B>}');
   });
 
   test('dashboard selection and freshness precede a verdict without replacing the live ship gate', () => {
