@@ -28,8 +28,12 @@
 #   --reconcile         backfill count-only sessions[] entries from office-hours
 #                       `completed` events in projects/*/timeline.jsonl.
 #                       Idempotent; backfilled rows count for tenure only.
+#   --nudge-declared <dimension> <delta>
+#                       move one declared value, kept between 0 and 1 (an unset
+#                       one starts at 0.5). gstack-distill-apply calls it.
+#                       Refuses, exit 1, when the profile can't be read.
 #
-# Writers (--derive, --log-session, --reconcile, --migrate) hold
+# Writers (--derive, --log-session, --reconcile, --migrate, --nudge-declared) hold
 # developer-profile.json.lock for their read-modify-write and exit 5 when
 # another writer keeps it past the give-up window (#3437).
 #
@@ -82,8 +86,8 @@ shift || true
 # died before writing one; cleanup removes a takeover lock this writer holds. Both locks
 # are taken with gstack_lock_take (bin/gstack-lock.sh): mkdir's exit status is not
 # a lock on Ubuntu 26.04's uutils mkdir, so the owner file is created with O_EXCL. A writer that cannot get the lock within the
-# give-up window writes nothing and exits 5. Writers outside this binary
-# (gstack-distill-apply, /plan-tune's declared edits) do not take it yet.
+# give-up window writes nothing and exits 5. /plan-tune's declared edits do not
+# take it yet.
 # -----------------------------------------------------------------------
 LOCK_DIR="$PROFILE_FILE.lock"
 TAKEOVER_DIR="$LOCK_DIR.takeover"
@@ -338,6 +342,45 @@ do_log_session() {
     profile.topics = Array.from(topicSet);
 
     fs.writeFileSync(process.env.TMPOUT_PATH, JSON.stringify(profile, null, 2));
+  "
+
+  mv "$PROFILE_TMP" "$PROFILE_FILE"
+  PROFILE_TMP=""
+  "$SCRIPT_DIR/gstack-brain-enqueue" "developer-profile.json" 2>/dev/null &
+}
+
+# -----------------------------------------------------------------------
+# Nudge: move one declared dimension and leave the rest of the profile alone.
+# -----------------------------------------------------------------------
+do_nudge_declared() {
+  local DIMENSION="${1:-}" DELTA="${2:-}"
+  if [ -z "$DIMENSION" ] || [ -z "$DELTA" ]; then
+    echo "gstack-developer-profile: --nudge-declared needs a dimension and a delta" >&2
+    exit 1
+  fi
+  acquire_lock
+  ensure_profile
+
+  PROFILE_TMP=$(mktemp "$GSTACK_HOME/developer-profile.json.tmp.XXXXXX")
+
+  PROFILE_FILE_PATH="$PROFILE_FILE" DIMENSION="$DIMENSION" DELTA="$DELTA" TMPOUT_PATH="$PROFILE_TMP" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+    const fs = require('fs');
+    const refuse = why => {
+      console.error('gstack-developer-profile: ' + why + ', so nothing was changed.');
+      process.exit(1);
+    };
+    const file = process.env.PROFILE_FILE_PATH, dimension = process.env.DIMENSION, delta = Number(process.env.DELTA);
+    if (!Number.isFinite(delta)) refuse('the delta is not a number');
+    let profile;
+    try { profile = JSON.parse(fs.readFileSync(file, 'utf-8')); } catch (e) { refuse(file + ' cannot be read (' + e.message + '); repair it and try again'); }
+    const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!isObject(profile) || !isObject(profile.declared ?? {})) refuse(file + ' is not a developer profile; repair it and try again');
+    profile.declared = profile.declared ?? {};
+    const current = typeof profile.declared[dimension] === 'number' ? profile.declared[dimension] : 0.5;
+    profile.declared[dimension] = +Math.max(0, Math.min(1, current + delta)).toFixed(3);
+    profile.declared_at = new Date().toISOString();
+    fs.writeFileSync(process.env.TMPOUT_PATH, JSON.stringify(profile, null, 2));
+    console.log('declared.' + dimension + ' ' + current + ' → ' + profile.declared[dimension]);
   "
 
   mv "$PROFILE_TMP" "$PROFILE_FILE"
@@ -837,6 +880,7 @@ case "$CMD" in
   --migrate) do_migrate ;;
   --log-session) do_log_session "$@" ;;
   --reconcile) do_reconcile ;;
+  --nudge-declared) do_nudge_declared "$@" ;;
   --kill-check) do_kill_check "$@" ;;
   --help|-h) sed -n '1,/^set -euo/p' "$0" | sed 's|^# \?||' ;;
   *)

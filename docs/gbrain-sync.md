@@ -243,11 +243,16 @@ is kept in a git stash; `gstack-brain-sync --status` names the stash and the
 `git -C ~/.gstack --literal-pathspecs restore --source=<stash> -- <path>`
 command that brings it back.
 
-JSON files such as `developer-profile.json` have no merge driver, so a
-merge can leave conflict markers in them. The sync parses every staged
-`.json` file and holds back one that does not parse (status `held`, rule
-`invalid-json`) until you repair it, and `gstack-doctor` warns when a synced profile or
-decision snapshot holds conflict markers.
+JSON files such as `developer-profile.json` have no merge driver. When two
+machines changed the same one, brain-sync stops, leaves your files as they are
+and says at every sync which file it is, until you choose a version with
+the `--keep this-computer` or `--keep other-computer` command it prints
+([the steps](gbrain-sync-errors.md#two-computers)). The other version stays in git.
+
+A merge you run yourself, or an older sync, can leave conflict markers in a file.
+The sync parses every `.json` file and looks for markers in every `.jsonl` file
+before it commits, holds back one that fails (status `held`, rule `invalid-json`)
+and prints the commands that repair it. `gstack-doctor` warns about markers too.
 
 A project's decision snapshot, `decisions.active.json`, is never merged: it
 is rebuilt from that project's `decisions.jsonl`, which merges like any other
