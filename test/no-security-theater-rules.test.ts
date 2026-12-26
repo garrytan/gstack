@@ -87,7 +87,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
       paths: HOST_PATHS.claude,
       preambleTier: 3,
     });
-    for (const skill of ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review']) {
+    for (const skill of ['plan-ceo-review', 'plan-eng-review', 'plan-design-review']) {
       const out = generateAskUserFormat(makeCtx(skill));
       expect(out, skill).toMatch(/No invented scope\/data\/compliance restrictions without concrete named harm/i);
       expect(out, skill).toMatch(/narrowing option states result\/coverage cost and is never \(recommended\) without named harm/i);

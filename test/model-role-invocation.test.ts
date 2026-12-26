@@ -146,7 +146,6 @@ describe('plan-review role membership in shared generators', () => {
     ['spec', ctx => RESOLVERS.OUTSIDE_INVOCATION(ctx, ['spec'])],
     ['plan-ceo-review', generateCodexPlanReview],
     ['plan-eng-review', generateCodexPlanReview],
-    ['plan-devex-review', generateCodexPlanReview],
     ['plan-design-review', generateDesignOutsideVoices],
   ];
   const noRole: Array<[string, (ctx: TemplateContext) => string]> = [

@@ -1,1 +1,1 @@
-{"blob":"e74c41f7c4be51899ec7973afe20426807770cbb","since":11,"nonBehavioral":"Removes the paid cases, budgets and selection rows of the old /ship page's sections; no remaining case's prompt, grader, budget or threshold changes"}
+{"blob":"36239f87d3564f692d21f25d44c58c04483dbcc4","since":11,"nonBehavioral":"Removed the branches that only drove /plan-devex-review and /devex-review; what a run of any other skill sends, reads and accepts is unchanged."}

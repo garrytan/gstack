@@ -400,7 +400,7 @@ describe('end-to-end resolveGateReply and answerGate reject dangling except/but 
       plan_source: planFile,
       active_plan: planFile,
       restore: '',
-      scope: { ui: false, ui_matches: 0, dx: false, dx_matches: 0, developer_tool: false, agent_primary: false, sources: { ui: 'flag', dx: 'flag' } },
+      scope: { ui: false, ui_matches: 0, sources: { ui: 'flag' } },
       required_phases: ['ceo', 'eng'],
       phase_order: ['ceo', 'eng'],
       phases: {},

@@ -133,7 +133,7 @@ export function classifyReds(runs: GatedRun[], deps: ClassifyDeps, diagnosed: { 
 export const SCREEN_CANARY_CASES: Readonly<Record<string, string>> = {
   'skill start, claude -p (skillmd-* cases)': 'skillmd-outside-git',
   'skill start, PTY (PTY cases outside plan mode)': 'office-hours-auto-mode',
-  'plan mode, PTY (*-plan-mode and plan-mode-no-op)': 'plan-devex-review-plan-mode',
+  'plan mode, PTY (*-plan-mode and plan-mode-no-op)': 'plan-ceo-review-plan-mode',
   'AskUserQuestion format': 'auq-format-gate',
   'bins every skill runs (cases declaring scripts/resolvers/preamble.ts)': 'operational-learning',
   'hermetic sentinels (1 of 2)': 'hermetic-canary',

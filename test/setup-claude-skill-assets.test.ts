@@ -121,7 +121,6 @@ describe('link_claude_skill_dirs installs every runtime asset (#2317, #2454)', (
 
   test('the #2454 affected-skills table is fully installed', () => {
     const expected: Array<[string, string]> = [
-      ['plan-devex-review', 'dx-hall-of-fame.md'],
       ['gstack-upgrade', 'migrations'],
       ['careful', 'bin'],
       ['freeze', 'bin'],

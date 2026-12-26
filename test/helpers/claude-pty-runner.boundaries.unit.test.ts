@@ -15,7 +15,6 @@ import {
   designStep0Boundary,
   planCountQuestionPhase,
   nativePlanCallFingerprint,
-  devexStep0Boundary,
   type AskUserQuestionFingerprint,
 } from './claude-pty-runner';
 
@@ -452,9 +451,6 @@ describe('Step0BoundaryPredicate per-skill', () => {
       '☐DEIGN.md TODO │D6 — TODO: Create a DESIGN.md file codifying the5 decisions mdein this revew <gstack-qid:plan-design-review-todo-designmd>',
       '☐PartialfailTODO │D7—TODO:Specifythepartial-failurestate—whatdoestheuserseeifSavesucceedsforsomefieldsbutfailsfor others? <gstack-qid:plan-design-review-todo-partialfail>',
     ];
-  });
-
-  describe('devexStep0Boundary', () => {
   });
 });
 

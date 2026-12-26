@@ -916,7 +916,7 @@ describe('Codex skill', () => {
   // sections/review-sections.md (the skeleton points at it). plan-design-review uses
   // DESIGN_OUTSIDE_VOICES, not CODEX_PLAN_REVIEW, so it is excluded here.
   test('plan reviews run the Codex outside voice default-on (no opt-in question)', () => {
-    for (const skill of ['plan-eng-review', 'plan-ceo-review', 'plan-devex-review']) {
+    for (const skill of ['plan-eng-review', 'plan-ceo-review']) {
       const content = fs.readFileSync(
         path.join(ROOT, skill, 'sections', 'review-sections.md'), 'utf-8');
       expect(content).not.toContain('Want an outside voice');

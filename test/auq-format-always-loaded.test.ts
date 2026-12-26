@@ -67,10 +67,6 @@ const PER_SKILL_RULES: Record<string, RegExp[]> = {
   'plan-ceo-review': [/One decision unit = one AskUserQuestion call/i],
   'plan-eng-review': [/one\s+question object for one choice/i, /independently selectable changes separate IDs/i],
   'plan-design-review': [/One issue = one AskUserQuestion call/i],
-  'plan-devex-review': [
-    /One new or reopened decision = one AskUserQuestion call/i,
-    /Never combine independent decisions, including in separate question tabs/i,
-  ],
   // /codex emits its recommendation as prose; the instruction must stay in the
   // always-loaded skeleton because codex has no on-demand section.
   codex: [/Synthesis recommendation/i, /Recommendation\s*:\s*<action>\s*because/i],
@@ -114,7 +110,6 @@ const EXPECTED_INTERACTIVE = [
   'plan-ceo-review',
   'plan-eng-review',
   'plan-design-review',
-  'plan-devex-review',
   'office-hours',
   'ship',
   'review',

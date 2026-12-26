@@ -57,8 +57,6 @@ depends on measured duration or an explicit `QUICK_CORE` entry, not this table.
 
 | Contract | Deterministic owner | Necessary live boundary | Host and lane |
 | --- | --- | --- | --- |
-| Smoke expiry preserves required plan checks | `qa-deadline` | none | Free deadline/dispatch controls |
-| Late changes invalidate affected results | `qa-deadline-publication-observer` | The late-input documentation handoff | Free stale-input controls plus selected PR gate |
 | Cancellation drains owned work before another attempt | `shared-libs-cancellation`, `session-runner-stream-lifecycle`, `agent-sdk-runner`, `paid-shard-settlement` | Existing actual shared-library/SDK caller scenarios | Free real-callback/process controls; registered live gate/periodic trials remain independent |
 | Missing tools or incomplete results never become verified coverage | `qa-probe-gates`, `qa-supervision-selection`, `test-free-shards`, `test-free-shards-capture`, `paid-shards` | Existing reporting-boundary sessions | Free negative controls plus selected PR gate; unsupported hosts remain unexecuted |
 

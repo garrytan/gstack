@@ -7,13 +7,13 @@ import { createSnapshot, prepareMethodology, adaptMacOsAsideBlocks } from '../bi
 
 const ROOT = resolve(import.meta.dir, '..');
 const owned: string[] = [];
-const phases = ['ceo', 'design', 'dx', 'eng'];
+const phases = ['ceo', 'design', 'eng'];
 afterEach(() => { for (const dir of owned.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 function fixture(phase: string, layout: string) {
   const dir = mkdtempSync(join(tmpdir(), 'gstack-method-names-'));
   owned.push(dir);
-  const skill = `plan-${phase === 'dx' ? 'devex' : phase}-review`;
+  const skill = `plan-${phase}-review`;
   if (layout === 'inlineCodex') {
     const home = join(dir, 'home');
     mkdirSync(home);

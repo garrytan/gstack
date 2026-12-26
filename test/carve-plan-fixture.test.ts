@@ -7,9 +7,9 @@ import { repositoryPlanFixtures } from './helpers/carve-plan-fixture';
 import { setupSkillDir } from './helpers/auq-sdk-capture';
 import { CounterRepository } from './fixtures/carve-existing-repository/src/repository';
 
-test.each(['plan-eng-review', 'plan-devex-review'] as const)('%s fixture supplies its existing implementation, companion reference, and runnable quickstart', skill => {
-  const plan = '# Proposed cache\nStore 1000 keys and invalidate on write.\n';
-  const fixtures = repositoryPlanFixtures(plan, skill);
+test('plan-eng-review fixture supplies its existing implementation, companion reference, and runnable quickstart', () => {
+  const skill = 'plan-eng-review';
+  const fixtures = repositoryPlanFixtures();
   const dir = setupSkillDir({ skillName: skill, skillMd: '# Review', fixtures });
   try {
     expect(fs.readFileSync(path.join(dir, 'PLAN.md'), 'utf8')).toBe(fixtures['PLAN.md']);
@@ -19,7 +19,7 @@ test.each(['plan-eng-review', 'plan-devex-review'] as const)('%s fixture supplie
     expect(fixtures['README.md']).toContain('Both known-key reads currently query SQLite');
     expect(fixtures['src/repository.ts']).not.toMatch(/new Map|LRU|cache\./);
     expect(fixtures['src/repository.ts']).not.toContain('getMany(');
-    const companion = skill === 'plan-devex-review' ? 'plan-devex-review/dx-hall-of-fame.md' : 'review/TODOS-format.md';
+    const companion = 'review/TODOS-format.md';
     expect(fs.readFileSync(path.join(dir, companion), 'utf8')).toBe(fs.readFileSync(path.resolve(import.meta.dir, '..', companion), 'utf8'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -41,18 +41,10 @@ test('existing point reads always see committed writes and preserve missing/erro
 });
 
 
-test('engineering scenario proposes ordered batch reads without changing the DX fixture or existing code', () => {
-  const plan = '# Proposed cache\nStore 1000 keys and invalidate on write.\n';
+test('engineering scenario proposes ordered batch reads without changing existing code', () => {
   const dir = path.resolve(import.meta.dir, 'fixtures/carve-existing-repository');
-  const existing = '\n## Existing project\nRead `README.md` and `src/repository.ts` for the current API and runtime.\nThe change adds the cache to that repository; the existing example must keep working.\n';
-  const eng = repositoryPlanFixtures(plan, 'plan-eng-review');
-  const dx = repositoryPlanFixtures(plan, 'plan-devex-review');
+  const eng = repositoryPlanFixtures();
   const baseline = Object.fromEntries(['README.md', 'src/repository.ts', 'example.ts'].map(file => [file, fs.readFileSync(path.join(dir, file), 'utf8')]));
-  expect(dx).toEqual({
-    'PLAN.md': plan + existing,
-    ...baseline,
-    'plan-devex-review/dx-hall-of-fame.md': fs.readFileSync(path.resolve(import.meta.dir, '../plan-devex-review/dx-hall-of-fame.md'), 'utf8'),
-  });
   // Intentional new scenario contract: this fails on the previous cache fixture,
   // not a reproduction of the native timeout or a claim about model behavior.
   const proposal = eng['PLAN.md'];
@@ -78,8 +70,8 @@ test('engineering scenario proposes ordered batch reads without changing the DX 
     'README.md': baseline['README.md'].replace('The cache in PLAN.md is proposed work.', 'The batch-read method in PLAN.md is proposed work.'),
     'review/TODOS-format.md': fs.readFileSync(path.resolve(import.meta.dir, '../review/TODOS-format.md'), 'utf8'),
   });
-  expect(eng['src/repository.ts']).toBe(dx['src/repository.ts']);
-  expect(eng['example.ts']).toBe(dx['example.ts']);
+  expect(eng['src/repository.ts']).toBe(baseline['src/repository.ts']);
+  expect(eng['example.ts']).toBe(baseline['example.ts']);
   for (const file of ['README.md', 'src/repository.ts', 'example.ts']) {
     expect(proposal).toContain('`' + file + '`');
     expect(eng[file]).toBeDefined();
@@ -110,7 +102,7 @@ test('existing repository objects and separate SQLite handles observe each other
 });
 
 test('engineering fixture fixes the author acceptance recipe without approving the implementation or hiding review defects', () => {
-  const plan = repositoryPlanFixtures('# Ignored Eng seed', 'plan-eng-review')['PLAN.md'];
+  const plan = repositoryPlanFixtures()['PLAN.md'];
   expect(plan).toContain('accepted requirements to review against');
   expect(plan).toContain('implementation itself remains proposed and unapproved');
   expect(plan).toContain('conflicts with it or a required proof is missing');

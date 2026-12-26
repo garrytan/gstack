@@ -197,32 +197,6 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
     mustContain: ['design', 'visual'],
     maxSizeRatio: 1.12, // D1 1.104 + main's ~0.008
   },
-  'plan-devex-review': {
-    skill: 'plan-devex-review',
-    expectedSections: ['review-sections.md'],
-    requiredReads: ['review-sections.md'],
-    scenario:
-      'Review the plan in PLAN.md for developer experience. Accept the current scope. Run the full DX review passes and produce the review report.',
-    staticInvariants: {
-      mustStayInSkeleton: [],
-      mustMoveToSection: ['### Pass 1: Getting Started Experience'],
-      gateAfterStop: 'EXIT PLAN MODE GATE',
-    },
-    behavioral: 'plan',
-    // +Conductor AUQ-default-prose rule + one-way/destructive prose safety +
-    // continuation protocol in the always-loaded AskUserQuestion Format section.
-    // v1.2.0 activation lift: first-run-guidance section in the shared preamble.
-        // Fork port wave 2 (#703): the repo-doc-preference block in the design
-    // check grew every plan-review skeleton ~0.7KB. Measured values noted.
-    // #2499 project-scope MCP jq in the brain-sync block grew every tier-2+
-    // skeleton ~1.5KB (entry resolution emitted once per SKILL.md).
-    maxSkeletonBytes: 48_151, // GSTA-96 hoist (2026-10-26): lowered from 68_550 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 1,362 bytes; measured 46,789. Before: + v2.0 {{ASIDE_RESEARCH}} (Aside first, WebSearch fallback) + the Aside probe's failure reason; measured 68_544
-    minUnionBytes: 99_700, // token-reduction Phases 1-2 (v1.69.x branch); measured union 110,833
-    mustContain: ['developer experience', 'Getting Started'],
-    // Default-on Codex outside-voice (codexPreflight block + CODEX_MODE branch
-    // prose replacing the smaller opt-in question) lands this ~5.7% over baseline.
-    maxSizeRatio: 1.0922, // GSTA-902 (2026-11-28, Garry "do it" on GST-4130 B via GStack Minder): public-only mode (#4812) makes the shared Aside probe skip Aside when BROWSE_PUBLIC_ONLY is on, because Aside is not guarded; measured on the tree; was 1.0913. Before that: GST-3654 (2026-11-24, Garry "Do it" on B1): /ship installs as /gstack-ship because Claude Code keeps the name ship for its own built-in (#4775), so each line that names it grows by 7 bytes; was 1.0912. Before that: GSTA-812 (2026-11-22, Captain GStack Minder ruling A, extended to every skill carrying the shared boundary): #3924, the shared second-model boundary reads the repo agents/ folder, +90 bytes; was 1.0911. Before that: + GSTA-96 shared-preamble hoist (owner-approved raise, Garry 2026-10-25: "do it"): the union now holds sections/preamble.md, so a fresh invocation reads the pointer plus the shared file; measured 136,646 / 125,243 = 1.0910 (2026-10-25). Before: 1.08.
-  },
   'office-hours': {
     skill: 'office-hours',
     expectedSections: ['preflight.md', 'premises.md', 'alternatives.md', 'design-and-handoff.md', 'phase-2a-startup-diagnostic.md', 'phase-2b-builder-brainstorm.md', 'phase-2c-pivot-discovery.md', 'landscape.md', 'third-party-actions.md'],

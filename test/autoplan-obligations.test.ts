@@ -11,7 +11,7 @@ const captured = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/autopla
 const lost = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/autoplan/u-ceo-original-loss.json'), 'utf8'));
 const dangling = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/autoplan/v-ceo-dangling-references.json'), 'utf8'));
 function methodology(phase: string, restore: string) {
-  return prepareMethodology(phase, join(import.meta.dir, '..', `plan-${phase === 'dx' ? 'devex' : phase}-review`, 'SKILL.md'), restore).methodologyPath;
+  return prepareMethodology(phase, join(import.meta.dir, '..', `plan-${phase}-review`, 'SKILL.md'), restore).methodologyPath;
 }
 const owned: string[] = [];
 afterEach(() => { for (const dir of owned.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -137,7 +137,7 @@ test('new reference checks do not bind a later phase to an earlier phase review 
   const design = createSnapshot('design', f.active, f.restore, methodology('design', f.restore));
   appendRecord(f.active, block('design', '- Run tests in Section 6 before rollout.'));
   expect(invoke('amend', 'design', f.active, design.snapshotPath).status).toBe(0);
-  expect(() => createSnapshot('dx', f.active, f.restore, methodology('dx', f.restore))).not.toThrow();
+  expect(() => createSnapshot('design', f.active, f.restore, methodology('design', f.restore))).not.toThrow();
 });
 
 test('actual T changed-only plan cannot close with accepted obligations only in its review', () => {
@@ -281,7 +281,7 @@ test('later exact baseline revisions preserve earlier accepted blocks and reject
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout).implementation).toContain(ceo);
   expect(JSON.parse(result.stdout).implementation.startsWith('Use green.\n')).toBe(true);
-  const next = createSnapshot('dx', f.active, f.restore, methodology('dx', f.restore));
+  const next = createSnapshot('design', f.active, f.restore, methodology('design', f.restore));
   expect(readFileSync(next.snapshotPath, 'utf8')).toContain('Preserve owner authorization.');
   expect(next.nativePrompt).not.toContain('sourceSha256');
 });

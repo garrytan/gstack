@@ -25,10 +25,9 @@ function mkFixture() {
 describe('autoplan methodology platform-conditional Aside loading', () => {
   test('darwin keeps every source byte; linux changes only the Aside block, and keeps a WebSearch route with its safety rules', () => {
     const f = mkFixture();
-    const phases: Array<['ceo' | 'design' | 'dx' | 'eng', string, boolean]> = [
+    const phases: Array<['ceo' | 'design' | 'eng', string, boolean]> = [
       ['ceo', join(ROOT, 'plan-ceo-review', 'SKILL.md'), true],
       ['design', join(ROOT, 'plan-design-review', 'SKILL.md'), false],
-      ['dx', join(ROOT, 'plan-devex-review', 'SKILL.md'), true],
       ['eng', join(ROOT, 'plan-eng-review', 'SKILL.md'), true],
     ];
 
@@ -73,9 +72,6 @@ describe('autoplan methodology platform-conditional Aside loading', () => {
         expect(linText).toContain('## Brain Context (preflight)');
         expect(linText).toContain('## Prerequisite Skill Offer');
         expect(linText).toContain('## Decision procedure');
-      }
-      if (phase === 'dx') {
-        expect(linText).toContain('## Step 0: DX Investigation (before scoring)');
       }
 
       // createSnapshot accepts both bundles on their matching platform

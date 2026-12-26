@@ -1614,7 +1614,7 @@ and the quick tier (`quick-bun-default`) uploads
 Free-suite flake rules:
 
 - Bun gives a child `stdio: 'pipe'` a unix socketpair. A test that must hold a
-  write blocked uses a FIFO the test never reads (`test/qa-deadline.test.ts`), not a paused child stream: socket capacity follows
+  write blocked uses a FIFO the test never reads, not a paused child stream: socket capacity follows
   `net.core.{w,r}mem_default` and the parent's reader.
 - A test that rewrites CI provenance variables (`CI`, `GITHUB_*`, `CI_*`)
   restores them. Free shards run many files in one process, and a later browse

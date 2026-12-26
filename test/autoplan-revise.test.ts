@@ -14,6 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { RESULT_CODES } from '../lib/result-codes';
 import { SMALL_PLAN } from './helpers/autoplan-run-fixture';
+import { asOlderDxRun } from './helpers/older-dx-run';
 import { capyRunner, phaseVia, readJsonl, readRunJson, writePlan } from './helpers/autoplan-capy';
 
 const r = capyRunner();
@@ -21,12 +22,12 @@ afterAll(() => r.cleanup());
 let n = 0;
 const V2 = SMALL_PLAN.replace('cap 30 s', 'cap 60 s, dead-letter after 8 attempts');
 const RECORD_ONLY = SMALL_PLAN + '\nReviewed once; notes only.\n';
-const DX_V2 = SMALL_PLAN.replace('Tests cover', 'Add a CLI flag --max-retries and an error message for a bad value. Tests cover');
+const UI_V2 = SMALL_PLAN.replace('Tests cover', 'Add a retry button to the settings page. Tests cover');
 function start(args: string[] = [], text = SMALL_PLAN): { out: string; dir: string; plan: string } {
   const dir = path.join(r.host.base, `rev${++n}`);
   const plan = writePlan(dir, text);
   const out = path.join(dir, 'run');
-  const first = r.ap(['next', '--out', out, '--plan', plan, '--no-ui', ...args]);
+  const first = r.ap(['next', '--out', out, '--plan', plan, ...(args.includes('--ui') || args.includes('--full') ? [] : ['--no-ui']), ...args]);
   if (first.status !== 0) throw new Error(`first next failed: ${first.stderr}\n${first.stdout}`);
   return { out, dir, plan };
 }
@@ -39,15 +40,15 @@ function gated(args: string[] = []): { out: string; dir: string; plan: string } 
 }
 
 describe('revise', () => {
-  test('revise after ceo closes reopens ceo, and dx and eng then review the v2 snapshot', () => {
-    const s = start(['--developer-tool']);
+  test('revise after ceo closes reopens ceo, and design and eng then review the v2 snapshot', () => {
+    const s = start(['--ui']);
     phaseVia(r, s.out, 'ceo', { native: [], outside: [] });
     const v1 = readRunJson(s.out).phases.ceo.snapshot;
     const rev = r.ap(['revise', '--out', s.out, '--plan', v2File(s.dir)]);
     expect(rev.status, rev.stderr).toBe(0);
     expect(rev.stdout).toMatch(/^REVISED: plan=[0-9a-f]{12} reopened=ceo$/m);
     expect(rev.stdout).toContain('GSTACK_RESULT: skill=autoplan status=running');
-    for (const phase of ['ceo', 'dx', 'eng']) {
+    for (const phase of ['ceo', 'design', 'eng']) {
       const p = phaseVia(r, s.out, phase, { native: [], outside: [] });
       expect(p.next.stdout).toMatch(new RegExp(`^PHASE: ${phase} snapshot=`, 'm'));
       expect(fs.readFileSync(path.join(s.out, `${phase}-native-prompt.md`), 'utf8')).toContain('dead-letter after 8 attempts');
@@ -55,7 +56,7 @@ describe('revise', () => {
     }
     const run = readRunJson(s.out);
     expect(run.status).toBe('gate_pending');
-    expect(new Set(['ceo', 'dx', 'eng'].map(p => run.phases[p].snapshot)).size).toBe(1);
+    expect(new Set(['ceo', 'design', 'eng'].map(p => run.phases[p].snapshot)).size).toBe(1);
     expect(run.phases.ceo.snapshot).not.toBe(v1);
     expect(readJsonl(path.join(s.out, 'attempts.jsonl')).filter(e => e.event === 'plan_revised')).toHaveLength(1);
     expect(fs.existsSync(path.join(s.out, 'ceo-native-prompt.r0.md'))).toBe(true);
@@ -107,17 +108,50 @@ describe('revise', () => {
   });
 
   test('revise adds a newly in-scope phase and never removes one', () => {
-    const s = start();
+    const s = start(['--full']);
     expect(readRunJson(s.out).phase_order).toEqual(['ceo', 'eng']);
-    const rev = r.ap(['revise', '--out', s.out, '--plan', v2File(s.dir, DX_V2)]);
+    const rev = r.ap(['revise', '--out', s.out, '--plan', v2File(s.dir, UI_V2)]);
     expect(rev.status, rev.stderr).toBe(0);
     const run = readRunJson(s.out);
-    expect(run.phase_order).toEqual(['ceo', 'dx', 'eng']);
-    expect(run.required_phases).toEqual(['ceo', 'dx', 'eng']);
-    expect(run.phases.dx.skipped).toBeUndefined();
+    expect(run.phase_order).toEqual(['ceo', 'design', 'eng']);
+    expect(run.required_phases).toEqual(['ceo', 'design', 'eng']);
+    expect(run.phases.design.skipped).toBeUndefined();
     expect(r.ap(['revise', '--out', s.out, '--plan', v2File(s.dir)]).status).toBe(0);
-    expect(readRunJson(s.out).phase_order).toEqual(['ceo', 'dx', 'eng']);
+    expect(readRunJson(s.out).phase_order).toEqual(['ceo', 'design', 'eng']);
   });
+
+  test('a run an older gstack left with its removed DX review waiting, open or finished still ends at the gate', () => {
+    for (const at of ['waiting', 'open', 'closed'] as const) {
+      const s = start(['--ui']);
+      phaseVia(r, s.out, 'ceo', { native: [], outside: [] });
+      if (at === 'open') expect(r.ap(['next', '--out', s.out]).stdout).toMatch(/^PHASE: design /m);
+      if (at === 'closed') phaseVia(r, s.out, 'design', { native: [], outside: [] });
+      asOlderDxRun(s.out);
+      const eng = phaseVia(r, s.out, 'eng', { native: [], outside: [] });
+      expect(eng.next.stdout.includes('SKIPPED: dx (this gstack no longer has this review)'), at).toBe(at !== 'closed');
+      expect(eng.outside.stdout, at).toContain('status=gate_pending');
+      const run = readRunJson(s.out);
+      expect(run.phase_order, at).toEqual(at === 'closed' ? ['ceo', 'dx', 'eng'] : ['ceo', 'eng']);
+      const v = r.validate(s.out);
+      expect(v.status, at + v.stdout + v.stderr).toBe(0);
+    }
+  }, 60_000);
+
+  test('revising an older run keeps its finished DX review when nothing in the plan changed, and drops it when the plan did', () => {
+    for (const [text, order] of [[RECORD_ONLY, ['ceo', 'dx', 'eng']], [V2, ['ceo', 'eng']]] as const) {
+      const s = start(['--ui']);
+      phaseVia(r, s.out, 'ceo', { native: [], outside: [] });
+      phaseVia(r, s.out, 'design', { native: [], outside: [] });
+      asOlderDxRun(s.out);
+      const rev = r.ap(['revise', '--out', s.out, '--plan', v2File(s.dir, text)]);
+      expect(rev.status, rev.stderr).toBe(0);
+      expect(readRunJson(s.out).phase_order).toEqual([...order]);
+      if (text === V2) phaseVia(r, s.out, 'ceo', { native: [], outside: [] });
+      expect(phaseVia(r, s.out, 'eng', { native: [], outside: [] }).outside.stdout).toContain('status=gate_pending');
+      const v = r.validate(s.out);
+      expect(v.status, v.stdout + v.stderr).toBe(0);
+    }
+  }, 60_000);
 
   test('an attested bind is refused when the plan was revised after its attempt was dispatched', () => {
     const s = start();
