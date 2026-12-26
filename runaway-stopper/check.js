@@ -21,17 +21,7 @@ const refuse = why => { if (args.worker) throw new Error('NOT STARTED: ' + why);
 const s = JSON.parse((await tools.capy.bash({ command: `cat '${FILE}' 2>/dev/null || echo '{}'` })).output);
 if (!(s.limit_usd > 0 && s.worker_usd > 0)) return refuse('no daily limit. Ask the owner for one.');
 const { captain, spend, crew } = await tools.captain.status({});
-const b = crew.by_status, total = spend.total_list_usd;
-const watching = Boolean(s.watch) && s.watch !== 'off' && (s.asleep || t - Date.parse(s.beat) < 3 * HOUR); // the hourly check is one of the crew's waiting threads
-const running = Math.max(0, b.working + b.waiting + b.queued_claude + b.queued_worker + (b.queued_concurrency ?? 0) - (args.hourly || watching ? 1 : 0));
-if (!(total >= 0 && running >= 0)) return refuse("today's spending can't be read.");
-
-// Money
-s.spent = (s.day === day ? s.spent : 0) + Math.max(0, total - (s.total ?? 0));
-s.day = day; s.total = total;
-const left = s.limit_usd - s.spent;
-
-// The crew's threads, their finished changes, and what landed. Left out when it can't be read: a gap never stops a start.
+// The crew's threads. Left out when it can't be read: a gap never stops a start.
 let owner;
 const threads = await quiet(async () => {
   const all = [];
@@ -44,6 +34,19 @@ const threads = await quiet(async () => {
   owner = self?.owner?.user_id;
   return self ? [...all, { code: captain.code, cost: self.cost }] : all;
 });
+
+const b = crew.by_status, total = spend.total_list_usd;
+const watching = Boolean(s.watch) && s.watch !== 'off' && (s.asleep || t - Date.parse(s.beat) < 3 * HOUR);
+const standing = args.hourly || watching || Boolean(s.watch) && threads?.some(i => i.code === s.watch && ['working', 'waiting'].includes(i.status)); // the hourly check is one of the crew's waiting threads, never a worker, even when it has gone silent
+const running = Math.max(0, b.working + b.waiting + b.queued_claude + b.queued_worker + (b.queued_concurrency ?? 0) - (standing ? 1 : 0));
+if (!(total >= 0 && running >= 0)) return refuse("today's spending can't be read.");
+
+// Money
+s.spent = (s.day === day ? s.spent : 0) + Math.max(0, total - (s.total ?? 0));
+s.day = day; s.total = total;
+const left = s.limit_usd - s.spent;
+
+// Their finished changes, and what landed.
 const open = threads?.flatMap(i => i.open_pull_requests ?? []);
 if (open) s.repos = [...new Set([...(s.repos ?? []), ...open.map(p => p.repo)])];
 const ready = open ? open.filter(p => p.state === 'ready').length : null;
@@ -161,7 +164,9 @@ Only when it prints \`tell\` is the alarm not set yet: send that text with \`mes
 let r = { wait: 3600 };
 try {
   const DIR = ${JSON.stringify(args.dir)};
-  const { output } = await tools.capy.bash({ command: \`cat '\${DIR}/money-check.js'\` });
+  let output;
+  for (let n = 1; output === undefined; n++) try { ({ output } = await tools.capy.bash({ command: \`cat '\${DIR}/money-check.js'\` })); }
+  catch (e) { if (n > 5) throw e; await tools.capy.bash({ command: "sleep 20" }).catch(() => sleep(3000)); } // just woken, the machine still loads the Drive
   r = await new (async () => {}).constructor("tools", "now", "args", output)(tools, now, { dir: DIR, hourly: true });
 } catch (e) { r.error = String(e); }
 console.log(JSON.stringify(r));
