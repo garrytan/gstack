@@ -43,7 +43,6 @@ export const META_COMMANDS = new Set([
   'state',
   'frame',
   'ux-audit',
-  'domain-skill',
   'skill',
   'cdp',
   'memory',
@@ -329,8 +328,6 @@ export const COMMAND_DESCRIPTIONS: Record<string, { category: string; descriptio
   'prettyscreenshot': { category: 'Visual', description: 'Clean screenshot with optional cleanup, scroll positioning, and element hiding', usage: 'prettyscreenshot [--scroll-to sel|text] [--cleanup] [--hide sel...] [--width px] [path]' },
   // UX Audit
   'ux-audit': { category: 'Inspection', description: 'Extract page structure for UX behavioral analysis — site ID, nav, headings, text blocks, interactive elements. Returns JSON for agent interpretation.', usage: 'ux-audit' },
-  // Domain skills (per-site notes the agent writes for itself)
-  'domain-skill': { category: 'Meta', description: 'Per-site notes the agent writes for itself. Host is derived from the active tab. Lifecycle: `save` adds a quarantined note, which is stored but not shown by `show`; nothing promotes a new note to "active" today. `promote-to-global` lifts an active note to the global tier (machine-wide, all projects). Use `list` / `show` to inspect, `edit` to revise, `rollback` to demote, `rm` to tombstone.', usage: 'domain-skill save|list|show|edit|promote-to-global|rollback|rm <host?>' },
   // Browser-skills (hand-written or generated Playwright scripts the runtime spawns)
   'skill':        { category: 'Meta', description: 'Run a browser-skill: deterministic Playwright script that drives the daemon over loopback HTTP. 3-tier lookup (project > global > bundled). Spawned scripts get a per-spawn scoped token (read+write only) — never the daemon root token.', usage: 'skill list|show|run|test|rm <name?> [--arg k=v]... [--timeout=Ns]' },
   // CDP escape hatch (deny-default; see browse/src/cdp-allowlist.ts)
@@ -420,6 +417,10 @@ export function buildUnknownCommandError(
   aliasMap: Record<string, string> = COMMAND_ALIASES,
   newInVersion: Record<string, string> = NEW_IN_VERSION,
 ): string {
+  if (command === 'domain-skill') {
+    return "'domain-skill' was removed: gstack never read the saved notes back. Save what you learn about a site with gstack-learnings-log.";
+  }
+
   let msg = `Unknown command: '${command}'.`;
 
   // Suggestion via Levenshtein, gated on input length to avoid noisy short-input matches.
