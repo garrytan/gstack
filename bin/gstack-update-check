@@ -440,13 +440,15 @@ fi
 _SUPA_URL="${GSTACK_SUPABASE_URL:-}"
 _SUPA_KEY="${GSTACK_SUPABASE_ANON_KEY:-}"
 # Ping only on an exact anonymous or community. Anything else, such as false,
-# OFF, none or a quoted "off", is off, as gstack-telemetry-tier reads it.
+# OFF, none or a quoted "off", is off, as gstack-telemetry-tier reads it; that
+# also holds the ping back for DO_NOT_TRACK and until a new install's first send.
 if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
   _TEL_TIER="${_gstack_cfg_b_telemetry:-}"
 else
   _TEL_TIER="$("$GSTACK_DIR/bin/gstack-config" get telemetry 2>/dev/null || true)"
 fi
-if [ -n "$_SUPA_URL" ] && [ -n "$_SUPA_KEY" ] && [[ "$_TEL_TIER" == anonymous || "$_TEL_TIER" == community ]]; then
+if [ -n "$_SUPA_URL" ] && [ -n "$_SUPA_KEY" ] && [[ "$_TEL_TIER" == anonymous || "$_TEL_TIER" == community ]] \
+  && [ "$("$GSTACK_DIR/bin/gstack-telemetry-tier" --send 2>/dev/null || echo off)" != off ]; then
   _OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
   # Receipted (fail-open) and fully backgrounded: the receipt write happens
   # inside the background subshell, so it can never block this script's exit.

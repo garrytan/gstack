@@ -23,12 +23,12 @@ Your agent reads the setup recipe from `README.md` and runs the matching install
   ```
 - **Claude Code:** clones into `~/.claude/skills/gstack` and runs `./setup` (core skills plus `/gstack-upgrade` by default; pass `--yes` in non-interactive shells if Bun is missing or below 1.3.3). Claude Code lists installed skills itself, so `CLAUDE.md` needs no skill list — add the `/browse` rule only if you opt into the `browser` pack (`./setup --pack browser` or `./setup --add-include browse`):
   ```bash
-  git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup
+  git clone --branch stable --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && GSTACK_UPDATE_CHANNEL=stable ./setup
   ```
   Or install the [Claude Code plugin](claude-plugin.md) with `/plugin marketplace add garrytan/gstack` and `/plugin install gstack@gstack` (or `/plugin install gstack --marketplace garrytan/gstack` on Claude Code 2.1.275+), then run `/gstack:gstack-setup`.
 - **OpenAI Codex CLI:** clones and runs `./setup --host codex` (or `~/.claude/skills/gstack/setup --host codex` if already installed for Claude Code), then invokes skills with `$` mentions (`$review`, `$gstack-ship`, `$office-hours`):
   ```bash
-  git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && ./setup --host codex
+  git clone --branch stable --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && GSTACK_UPDATE_CHANNEL=stable ./setup --host codex
   ```
 
 ## Skill packs (core default and opt-in packs)
@@ -77,7 +77,7 @@ To go down to the ten, run `./setup --refresh-registered --pack core --include "
 
 ## Which updates you get
 
-A new install follows the `stable` channel, the tagged release (Monday and Thursday at most once every 72 hours, an important fix within about a day, never more than a week stale, plus verified security and regression fixes), instead of every merge to main. `./setup` records this the first time it runs on a machine and prints it. The clone itself starts at main's latest commit, and the updater never moves a checkout backwards, so it moves onto releases at the next cut that passes it (within a few days). A gstack contributor's checkout (marked by `bin/dev-setup`, on a branch other than origin's default `main`, or carrying local commits) and a Capy crew machine (its installer records `main`) follow `main` instead, and an install set up before stable became the default keeps following `main`. To switch, run `~/.claude/skills/gstack/bin/gstack-config set update_channel main` (every merge) or `~/.claude/skills/gstack/bin/gstack-config set update_channel stable` (releases only). Details: [docs/releases.md](releases.md#channels).
+A new install follows the `stable` channel, the tagged release (Monday and Thursday at most once every 72 hours, an important fix within about a day, never more than a week stale, plus verified security and regression fixes), instead of every merge to main. `./setup` records this the first time it runs on a machine and prints it. The Claude Code and Codex commands above clone the release itself. A clone of `main` starts at main's latest commit, and the updater never moves a checkout backwards, so it moves onto releases at the next cut that passes it (within a few days). If you had gstack before and `~/.gstack` is still there, your old channel stays. Should `/gstack-upgrade` then stop with `origin/main does not name a commit`, run `gstack-config set update_channel stable` as below and upgrade again. A gstack contributor's checkout (marked by `bin/dev-setup`, on a branch other than origin's default `main`, or carrying local commits) and a Capy crew machine (its installer records `main`) follow `main` instead, and an install set up before stable became the default keeps following `main`. To switch, run `~/.claude/skills/gstack/bin/gstack-config set update_channel main` (every merge) or `~/.claude/skills/gstack/bin/gstack-config set update_channel stable` (releases only). Details: [docs/releases.md](releases.md#channels).
 
 ## How long setup takes
 

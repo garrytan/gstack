@@ -1117,6 +1117,8 @@ SOURCE_GSTACK_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # One state root for everything setup writes (bin/gstack-state-root.sh, docs/state-root.md).
 . "$SOURCE_GSTACK_DIR/bin/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SOURCE_GSTACK_DIR/bin/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+# Is this somebody's first gstack? Asked before this run leaves any trace itself.
+if . "$SOURCE_GSTACK_DIR/bin/gstack-telemetry-default.sh" 2>/dev/null; then gstack_teldef_look "$SOURCE_GSTACK_DIR"; fi
 # Canonicalize a path even when leaf components do not exist yet, collapsing
 # trailing slashes, repeated slashes, '/.' segments, and symlinks on the nearest
 # existing ancestor so default-$HOME isolation checks cannot be bypassed.
@@ -3995,6 +3997,8 @@ if [ "$LAB_MODE" -eq 1 ]; then
   mkdir -p "$GSTACK_STATE_ROOT/projects"
 else
   mkdir -p "$HOME/.gstack/projects"
+  # For gstack-uninstall, also when the state itself is somewhere else.
+  : 2>/dev/null > "$HOME/.gstack/.setup-ran" || true
 fi
 
 # OpenClaw and Hermes: gstack-harness copies this checkout's render for the
@@ -4021,6 +4025,7 @@ if [ -n "$INSTALL_HARNESS" ]; then
   _setup_print_summary
   [ "$_HARNESS_RC" -eq 4 ] && exit 4
   printf '%s' "$_SETUP_ROWS" | _setup_ready_line
+  if [ "${_GSTACK_TELDEF_NEW:-0}" = 1 ] && [ "$LAB_MODE" -eq 0 ] && [ "$QUIET" -eq 0 ]; then gstack_teldef_finish "$SOURCE_GSTACK_DIR"; fi
   exit 0
 fi
 
@@ -7253,3 +7258,4 @@ _macos_spotlight_hint() {
 }
 _macos_spotlight_hint || true
 printf '%s' "$_SETUP_ROWS" | _setup_ready_line
+if [ "${_GSTACK_TELDEF_NEW:-0}" = 1 ] && [ "$LAB_MODE" -eq 0 ] && [ "$QUIET" -eq 0 ]; then gstack_teldef_finish "$SOURCE_GSTACK_DIR"; fi

@@ -48,7 +48,7 @@ describe('content-binding template drift', () => {
   test('diff callers capture before reading and consume the original token', () => {
     const review = rendered('review/SKILL.md');
     expect(review.indexOf('gstack-review-log --start review')).toBeGreaterThan(-1);
-    expect(review.indexOf('gstack-review-log --start review')).toBeLessThan(review.indexOf('Read `git diff "$DIFF_BASE"`'));
+    expect(review.indexOf('gstack-review-log --start review')).toBeLessThan(review.indexOf('Read `git diff <DIFF_BASE>`'));
     expect(review).toContain('--finish <token>');
     expect(review).toContain('"completed":<B>}');
   });

@@ -591,20 +591,11 @@ describe('gen-skill-docs', () => {
 describe('BASE_BRANCH_DETECT resolver', () => {
   const baseBranchContent = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
 
-  test('resolver output contains PR base detection command', () => {
-    expect(baseBranchContent).toContain('gh pr view --json baseRefName');
-  });
-
-  test('resolver output contains repo default branch detection command', () => {
-    expect(baseBranchContent).toContain('gh repo view --json defaultBranchRef');
-  });
-
-  test('resolver output contains GitLab CLI commands', () => {
-    expect(baseBranchContent).toContain('glab');
-  });
-
-  test('resolver output contains git-native fallback', () => {
-    expect(baseBranchContent).toContain('git symbolic-ref');
+  // The lookup order lives in the command: test/base-branch.test.ts runs it.
+  test('resolver output runs gstack-base-branch and says to use its answer', () => {
+    expect(baseBranchContent).toContain('gstack-base-branch');
+    expect(baseBranchContent).toContain('BASE_BRANCH');
+    expect(baseBranchContent).toContain('PLATFORM');
   });
 });
 
@@ -615,8 +606,8 @@ describe('GitLab support in generated skills', () => {
     expect(retroContent).toContain('[#!]');
   });
 
-  test('retro uses BASE_BRANCH_DETECT (contains glab)', () => {
-    expect(retroContent).toContain('glab');
+  test('retro learns the platform from gstack-base-branch', () => {
+    expect(retroContent).toContain('gstack-base-branch');
   });
 });
 

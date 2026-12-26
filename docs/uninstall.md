@@ -10,6 +10,8 @@ If gstack is installed on your machine:
 
 This handles skills, symlinks, harness registrations (the files `gstack-harness` wrote into OpenClaw, Hermes, a Dot or another harness, from their ledgers, plus the [start hook](hosts.md#start-hook), which it turns off through the harness's own CLI), gstack's entries in Codex's `${CODEX_HOME:-~/.codex}/hooks.json` (your own hooks there stay), global state (`~/.gstack/`), project-local state, browse daemons, and temp files. Use `--keep-state` to preserve config and analytics; it also keeps the repo's `.gstack/` and `.gstack-worktrees/`. Use `--force` to skip confirmation.
 
+If you had turned usage counts off or never answered the question about them, uninstall leaves one empty file, `~/.gstack-telemetry-off`, so that installing gstack again later keeps them off. Delete it if you don't need that. A file already there stays as it is.
+
 Uninstall removes only entries it can prove gstack installed. The confirmation preview, the safety checks and the removal all use the same list, so nothing is deleted that the preview did not show. Anything in a skills folder that is not provably gstack's, such as a `gstack-*` folder you wrote yourself, a symlink that points somewhere else, a plain file, or a folder mixing gstack files with your own, is left in place and listed under `Left in place (not provably gstack-managed)`. If an entry changes between the preview and the removal so it no longer looks gstack-managed, uninstall stops with exit 2 and removes nothing.
 
 A plain uninstall keeps the git-tracked files under `.gstack/` (such as ship policy) and removes only the ones git ignores. It stops with exit 2, before removing anything, when a checkout under `.gstack-worktrees/` has uncommitted changes, has commits no branch or tag holds, or is not a worktree this repo registered. Pass `--force-worktrees` to delete those checkouts anyway. Every checkout is checked, including a worktree created inside another checkout under `.gstack-worktrees/`. A git submodule inside a clean checkout is deleted with it only when every commit it holds is on a remote-tracking branch; otherwise it stops the uninstall. A locked worktree (`git worktree lock`) always stops the uninstall, even with `--force-worktrees`; unlock it with `git worktree unlock <path>` if you want it gone. If `git worktree list` fails, the uninstall stops too, even with `--force-worktrees`, and so it does on git older than 2.36, which cannot list worktrees with `-z`. The check runs again after you confirm, before anything is removed, so a checkout you edit while the confirmation prompt waits is kept: uninstall exits 2 and removes nothing. Run from inside the gstack install itself, a `.gstack/` that holds its own git repository also stops the uninstall, because deleting the install would take it along. A `.gstack/` that is its own git repository is kept, with a message saying so, because its commits may exist nowhere else. When `.gstack-worktrees` is a symlink, uninstall removes only the link and never follows it, so the folder it points at and the worktrees there are kept.
@@ -78,7 +80,9 @@ rm -rf ~/.claude/skills/_gstack-command ~/.claude/skills/connect-chrome 2>/dev/n
 # 3. Remove gstack
 gstack_rm_checked ~/.claude/skills/gstack
 
-# 4. Remove global state
+# 4. Remove global state (unless you had turned usage counts on, an empty file
+#    keeps them off should you install gstack again; delete it if you don't need that)
+grep -Eq '^telemetry:[[:space:]]*"?(anonymous|community)' ~/.gstack/config.yaml 2>/dev/null || touch ~/.gstack-telemetry-off
 gstack_rm_checked ~/.gstack
 
 # 5. Remove integrations (skip any you never installed)
