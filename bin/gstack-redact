@@ -186,8 +186,9 @@ export function refreshEarlierPrepushHook(): void {
 }
 
 /**
- * Nothing is overwritten or deleted: the two files trade names, so an edit saved at that very moment comes out under the
- * temporary name and goes straight back. The replaced hook stays as `pre-push.earlier`.
+ * The two files trade names, so nothing is overwritten: an edit saved at that very moment comes out under the temporary name
+ * and goes straight back. A file that has been the hook is never deleted, since an editor may still be writing to it: the
+ * replaced one stays as `pre-push.earlier`, and in the rare races below one stays under its temporary name.
  */
 export function replaceEarlierPrepushHook(dir: string, prepushBin: string, exchange = exchangeFiles, say = DEFAULT_HOOK_IO.writeStderr): void {
   const hookPath = path.join(dir, "pre-push");
@@ -196,16 +197,14 @@ export function replaceEarlierPrepushHook(dir: string, prepushBin: string, excha
   const isEarlier = (p: string) => holds(p, earlierPrepushWrappers(prepushBin));
   if (!isEarlier(hookPath)) return;
   const staged = stageExecutableTemp(DEFAULT_HOOK_IO, dir, wrapper);
-  const dropStaged = () => { if (holds(staged, [wrapper])) fs.unlinkSync(staged); };
   if (!exchange(staged, hookPath)) {
-    dropStaged();
+    fs.unlinkSync(staged);
     if (isEarlier(hookPath)) say(`gstack-redact: ${hookPath} is from an earlier gstack. Replace it with: gstack-redact install-prepush-hook\n`);
     return;
   }
   if (!isEarlier(staged)) {
     // Another push may have been first; then there is nothing to put back.
     if (!holds(staged, [wrapper])) exchange(staged, hookPath);
-    dropStaged();
     return;
   }
   const kept = `${hookPath}.earlier`;

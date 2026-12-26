@@ -1080,14 +1080,16 @@ describe("install / chaining", () => {
     let said = "";
     const replace = (exchange: typeof exchangeFiles) => { said = ""; replaceEarlierPrepushHook(hookDir, PREPUSH, exchange, (s) => { said += s; }); };
     const names = () => fs.readdirSync(hookDir).filter((n) => n.includes("pre-push") && !n.endsWith(".sample")).sort();
+    const temporary = () => names().filter((n) => n.endsWith(".tmp")).map((n) => fs.readFileSync(path.join(hookDir, n), "utf8"));
     const saveThen = (save: () => void) => { let saved = false; return (a: string, b: string) => { if (!saved) save(); saved = true; return exchangeFiles(a, b); }; };
 
     for (const save of [() => fs.writeFileSync(hook, edited), () => { fs.writeFileSync(`${hook}.swp`, edited); fs.renameSync(`${hook}.swp`, hook); }]) {
       fs.writeFileSync(hook, earlier, { mode: 0o755 });
       replace(saveThen(save));
       expect(fs.readFileSync(hook, "utf8")).toBe(edited);
-      expect(names()).toEqual(["pre-push"]);
       expect(said).toBe("");
+      for (const n of names()) if (n.endsWith(".tmp")) fs.unlinkSync(path.join(hookDir, n));
+      expect(names()).toEqual(["pre-push"]);
     }
 
     fs.writeFileSync(hook, earlier, { mode: 0o755 });
@@ -1100,10 +1102,18 @@ describe("install / chaining", () => {
     expect(said).toContain("gstack-redact install-prepush-hook");
 
     if (process.platform === "win32") return;
-    replace(saveThen(() => replaceEarlierPrepushHook(hookDir, PREPUSH, exchangeFiles, () => {})));
+    let open = -1;
+    replace(saveThen(() => {
+      replaceEarlierPrepushHook(hookDir, PREPUSH, exchangeFiles, () => {});
+      open = fs.openSync(hook, "a");
+    }));
+    fs.writeSync(open, "echo mine\n");
+    fs.closeSync(open);
     expect(fs.readFileSync(hook, "utf8")).toContain("_refs()");
-    expect(names()).toEqual(["pre-push", "pre-push.earlier"]);
+    expect(fs.readFileSync(`${hook}.earlier`, "utf8")).toBe(earlier);
+    expect(temporary()).toEqual([expect.stringContaining("echo mine")]);
     expect(said).toBe("");
+    for (const n of names()) if (n.endsWith(".tmp")) fs.unlinkSync(path.join(hookDir, n));
 
     fs.unlinkSync(`${hook}.earlier`);
     fs.writeFileSync(hook, earlier, { mode: 0o755 });

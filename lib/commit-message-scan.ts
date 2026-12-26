@@ -44,7 +44,9 @@ function refuses(f: Finding, raw: string): boolean {
   // In the text the engine matched: a zero-width space or a `&quot;` from a pasted page changes nothing.
   const { normalized: line, map } = normalizeWithMap(raw);
   const start = map.findIndex(offset => offset >= f.col - 1);
-  const at = start + /^(?:[:=]+["'`]?)?/.exec(line.slice(start))![0].length;
+  let at = start;
+  // One character that stands for `==` or `::=` belongs to the name, although the engine can only point at its start.
+  if (map[start + 1] === map[start]) while (map[at] === map[start] && /[:=]/.test(line[at]!)) at++;
   const before = line.slice(0, at);
   const from = line.slice(at);
   const quote = /["'`]$/.exec(before)?.[0];
@@ -67,8 +69,9 @@ function assignedLines(message: string): Set<number> | null {
     const names = [...text.matchAll(NAMED)];
     let end: number | undefined;
     for (const n of names.reverse()) {
-      const from = map[n.index + n[0].length]!;
-      const value = raw.slice(from, from + VALUE_MAX);
+      const start = n.index + n[0].length;
+      const from = map[start]!;
+      const value = raw.slice(from, map[Math.min(start + VALUE_MAX, text.length)]);
       for (const v of end === undefined || end >= from + value.length ? [value] : [value, value.slice(0, end - from)]) alone.push({ line: i + 1, text: `${n[2]}=${v}` });
       if (n[1] !== undefined) end = map[n.index]!;
     }

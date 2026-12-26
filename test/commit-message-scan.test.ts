@@ -103,7 +103,8 @@ describe('what refuses', () => {
     f.git(['push', '-q', 'origin', 'main']);
     const value = 'hV7q' + 'Zp2Lw9Xt';
     for (const [message, line, id] of [[`Rotate\n\nadmin_password: ${value}`, 3, 'env.kv'], [`token: ${value} for staging`, 1, 'env.kv'], [`auth: rotate ${AWS}`, 1, 'aws.access_key'],
-      [`ADMIN_PASSWORD=${letters}`, 1, 'env.kv'], [`Set it up\n\nexport API_TOKEN="${letters}" for staging`, 3, 'env.kv'], [`Set it up\n\nadmin_password: ${letters}`, 3, 'env.kv'], [`password = '${letters}'`, 1, 'env.kv'],
+      [`ADMIN_PASSWORD=${letters}`, 1, 'env.kv'], [`Set it up\n\nexport API_TOKEN="${letters}" for staging`, 3, 'env.kv'], [`Set it up\n\nadmin_password: ${letters}`, 3, 'env.kv'], [`password = '${letters}'`, 1, 'env.kv'], [`password = =${letters}`, 1, 'env.kv'],
+      [`Set it up\n\npassword: ":${letters}"`, 3, 'env.kv'], [`Set it up\n\npassword: :${letters}`, 3, 'env.kv'],
       ...[`auth: centralize password=${letters}`, `password: production DB_PASSWORD="${letters}"`, `DB_PASSWORD=&quot;${letters}&quot;`, `DB_PASSWORD\uff1d${letters}`, `Set it up\n\npassword\u200b: ${letters}\u200b`,
         `DB_PASSWORD\u2a75${letters}`, `auth: centralize https://example.com?sortKey=asc&api_key=${letters}&mode=example`, `auth: centralize cookie=placeholder;session=${letters}`,
         `auth: centralize "DB_PASSWORD"="${letters}"`, `auth: centralize DB_PASSWORD={${letters}}`]
@@ -125,7 +126,7 @@ describe('what refuses', () => {
     expect(named(f.check())).toEqual([]);
     f.git(['push', '-q', 'origin', 'main']);
     for (const text of [`Rotate DB_PASSWORD=${letters}`, `Run it with --password=${value} (once)`, `auth: centralize API_KEY=${letters}==`, `auth: centralize DB_PASSWORD="${letters.slice(0, 8)}=${letters.slice(8)}"`,
-      `DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `Use DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `DB_PASSWORD=&l\u200bt;${value}&g\u200bt;`, `Use DB_PASSWORD=&l\u200bt;${letters}&g\u200bt;`, `Use DB_PASSWORD=&amp;lt;${value}&amp;gt;`, `password\u2a74${letters}`, `Use password\u2a74${letters}`, `Rotate\n\npassword \u2a75${letters}`, `Rotate DB_PASSWORD=${letters.slice(0, 4)}&amp;quot;${letters.slice(4)}`, `auth: centralize API_KEY=${letters}==&mode=example`, `See https://example.com/?page=2&api_key=${letters}`,
+      `DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `Use DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `DB_PASSWORD=&l\u200bt;${value}&g\u200bt;`, `Use DB_PASSWORD=&l\u200bt;${letters}&g\u200bt;`, `Use DB_PASSWORD=&amp;lt;${value}&amp;gt;`, `password\u2a74${letters}`, `Use password\u2a74${letters}`, `Rotate DB_PASSWORD=h${'\u200b'.repeat(400)}${value}`, `Rotate\n\npassword \u2a75${letters}`, `Rotate DB_PASSWORD=${letters.slice(0, 4)}&amp;quot;${letters.slice(4)}`, `auth: centralize API_KEY=${letters}==&mode=example`, `See https://example.com/?page=2&api_key=${letters}`,
       `Rotate DB_PASSWORD=${letters.slice(0, 5)}&${letters.slice(5)}=`]) {
       const bad = f.commit(text);
       expect(named(f.check()), text).toEqual([`${bad} ${text.split('\n').length} env.kv`]);
