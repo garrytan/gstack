@@ -86,13 +86,13 @@ describe('#5386: Hermes and external host renders under a .claude/skills/gstack 
     expect(intactSkillStart).toBeGreaterThan(50);
     expect(intactGstackRoot).toBeGreaterThan(0);
 
-    const reviewSkill = fs.readFileSync(path.join(hermesBase, 'gstack-review', 'SKILL.md'), 'utf8');
-    expect(reviewSkill).toContain(`"${POSIX_ROOT}/bin/gstack-skill-start"`);
-    expect(reviewSkill).not.toContain('/home/user/.hermes/skills/gstack');
+    const shipSkill = fs.readFileSync(path.join(hermesBase, 'gstack-ship', 'SKILL.md'), 'utf8');
+    expect(shipSkill).toContain(`"${POSIX_ROOT}/bin/gstack-skill-start"`);
+    expect(shipSkill).not.toContain('/home/user/.hermes/skills/gstack');
 
-    const reviewPreamble = fs.readFileSync(path.join(hermesBase, 'gstack-review', 'sections', 'preamble.md'), 'utf8');
-    expect(reviewPreamble).toContain(`GSTACK_ROOT="${POSIX_ROOT}"`);
-    expect(reviewPreamble).not.toContain('/home/user/.hermes/skills/gstack');
+    const shipPreamble = fs.readFileSync(path.join(hermesBase, 'gstack-ship', 'sections', 'preamble.md'), 'utf8');
+    expect(shipPreamble).toContain(`GSTACK_ROOT="${POSIX_ROOT}"`);
+    expect(shipPreamble).not.toContain('/home/user/.hermes/skills/gstack');
 
     const fullPreamble = fs.readFileSync(path.join(hermesBase, 'gstack', 'references', 'preamble-full.md'), 'utf8');
     expect(fullPreamble).toContain(`GSTACK_ROOT="${POSIX_ROOT}"`);
@@ -157,9 +157,9 @@ describe('#5386: Hermes and external host renders under a .claude/skills/gstack 
 
   test('Codex render also preserves a .claude/skills/gstack installRoot', () => {
     const codexBase = path.join(codexPosixDir, '.agents', 'skills');
-    const reviewSkill = fs.readFileSync(path.join(codexBase, 'gstack-review', 'SKILL.md'), 'utf8');
-    expect(reviewSkill).toContain(`"${TRAILING_ROOT}/bin/gstack-skill-start"`);
-    expect(reviewSkill).not.toContain('/Users/foo/.agents/skills/gstack');
+    const shipSkill = fs.readFileSync(path.join(codexBase, 'gstack-ship', 'SKILL.md'), 'utf8');
+    expect(shipSkill).toContain(`"${TRAILING_ROOT}/bin/gstack-skill-start"`);
+    expect(shipSkill).not.toContain('/Users/foo/.agents/skills/gstack');
   });
 });
 

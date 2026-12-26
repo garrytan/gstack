@@ -114,7 +114,7 @@ SECOND OPINION (${outsideVoiceFor(ctx).nativeLabel} subagent):
 If A: revise the premise and note the revision. If B: proceed (and note that the user defended this premise with reasoning — this is a founder signal if they articulate WHY they disagree, not just dismiss).`;
 }
 
-// ─── Outside voice: one of a code review's two reviewers (the other is the Red Team, review-army.ts) ───
+// ─── Outside voice: a model from another company reads the change too ───
 
 function outsideVoicePass(ctx: TemplateContext): string {
   const v = outsideVoiceFor(ctx);

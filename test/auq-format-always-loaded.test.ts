@@ -112,7 +112,6 @@ const EXPECTED_INTERACTIVE = [
   'plan-design-review',
   'office-hours',
   'ship',
-  'review',
   'codex',
   'autoplan',
   'retro',

@@ -57,7 +57,6 @@ export const CASE_SHARDED_FILES: readonly string[] = [
   'test/skill-e2e-deploy.test.ts',
   'test/skill-e2e-design.test.ts',
   'test/skill-e2e-plan.test.ts',
-  'test/skill-e2e-review-army.test.ts',
   'test/skill-e2e-shared-libs.test.ts',
 ];
 

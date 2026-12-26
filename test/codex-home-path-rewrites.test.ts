@@ -170,12 +170,12 @@ describe.skipIf(process.platform === 'win32')('#5260: ./setup --status verifies 
     expect(fs.readFileSync(sidecarDoc, 'utf8')).toContain('document-release');
     expect(fs.existsSync(path.join(src, '.agents', 'skills', 'gstack', 'extension'))).toBe(true);
 
-    const docSection = path.join(f.home, '.codex', 'skills', 'gstack-review', 'sections', 'review-army.md');
+    const docSection = path.join(f.home, '.codex', 'skills', 'gstack-review', 'sections', 'edge-case-audit.md');
     const orig = fs.readFileSync(docSection, 'utf8');
     fixtureWriteFileSync(docSection, orig + '\nRead `${HOME}/.agents/skills/gstack/document-release/SKILL.md`\n');
 
     const badStatus = runSetup(f, path.join(src, 'setup'), ['--status']);
     expect(badStatus.status).toBe(1);
-    expect(badStatus.stdout).toContain('gstack-review/sections/review-army.md names ${HOME}/.agents/skills/gstack/document-release/SKILL.md');
+    expect(badStatus.stdout).toContain('gstack-review/sections/edge-case-audit.md names ${HOME}/.agents/skills/gstack/document-release/SKILL.md');
   }, 60_000);
 });

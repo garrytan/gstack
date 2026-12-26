@@ -144,9 +144,9 @@ QM_EDITION.skills.push(
       '4. Report only proven bugs you would block the merge on, most severe first; usually that is one to three. For each: `file:line`, one line on what breaks and for which input, one line on the fix. No informational, style, naming, test-coverage or "consider" items unless the user asks for them. When the user asks for a specific output format or explicitly asks for both blocking and non-blocking findings, follow their format and severity split, and still prove every finding from the code (or a scratch repro when it can run) before you report it. If nothing blocks the merge, say `No blocking issues found`: that is a complete review.',
     ].join('\n'),
     parts: [
-      { file: 'review/SKILL.md.tmpl', heading: 'Security and authority boundaries (mandatory)', level: 2, replaceText: [['{{SECTION_INDEX:review}}', '']] },
+      { file: 'hosts/qm/review-source.md', heading: 'Security and authority boundaries (mandatory)', level: 2, replaceText: [['{{SECTION_INDEX:review}}', '']] },
       {
-        file: 'review/SKILL.md.tmpl', heading: 'Step 3: Review it', level: 2,
+        file: 'hosts/qm/review-source.md', heading: 'Step 3: Review it', level: 2,
         dropBlocks: ['Loosened tests or checks'],
         replaceText: [['Step 3: Review it', 'What counts as a finding'], ['Read `git diff "$DIFF_BASE"`, untracked files (`git ls-files --others --exclude-standard`), and directly affected callers/guards:\n', '']],
       },

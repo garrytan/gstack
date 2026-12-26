@@ -3,18 +3,14 @@
   "skills": {
     "review": {
       "SKILL.md": [
-        "## Step 1: Find the diff",
-        "## Step 3: Review it",
-        "## Step 4: Two more readers, for harm that can't be undone or when asked",
-        "## Step 5: Fix",
-        "## Step 5.8: Record and report"
+        "## 1. Load the change",
+        "## 2. Independent readers",
+        "## 3. Can a revert undo it?",
+        "## 4. Repair",
+        "## 5. Record and report"
       ],
       "sections/edge-case-audit.md": [
         "## Step 4.8: Outside voice"
-      ],
-      "sections/review-army.md": [
-        "## Step 4: Cross-cutting review",
-        "### Step 4.6: Collect and merge findings"
       ]
     },
     "ship": {

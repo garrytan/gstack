@@ -69,7 +69,7 @@ test('Enum missing current report fails the mandatory existence assertion',async
 test('Enum prompt scopes a focused read-only core enum review with real fixture boundaries and a clean finish',async()=>{
   const x=await exercise(['success']);const prompt=x.calls[0].prompt;
   expect(prompt).toContain('focused, read-only core review');
-  expect(prompt).toContain("run only Step 3's static read");
+  expect(prompt).toContain('do one static read of this diff yourself, start no readers and repair nothing');
   expect(prompt).toContain('Do not run the full /review lifecycle, QA or exploratory probes, Greptile, hosting/PR/review-log setup');
   expect(prompt).toContain('only static Ruby source with no configured runnable application, dependencies or runtime/test harness; base main is local and there is no remote or PR');
   expect(prompt).toContain('any tools that happen to be installed on the host do not expand this scope');

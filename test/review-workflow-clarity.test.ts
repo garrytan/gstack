@@ -1,18 +1,18 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { generateReviewArmy } from '../scripts/resolvers/review-army';
+import { generateReviewReads } from '../scripts/resolvers/review-reads';
 import { generateConfidenceCalibration } from '../scripts/resolvers/confidence';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { expectMentions } from './helpers/prompt-structure';
 
 const root = join(import.meta.dir, '..');
 
-test('a failed cross-cutting review is never clean', () => {
-  const army = generateReviewArmy({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl',
-    host: 'claude', paths: HOST_PATHS.claude });
-  expectMentions(army.replace(/\s+/g, ' '), [['failed', 'incomplete', 'never clean']], 'review army');
-  expect(army).not.toContain('skip silently');
+test('a reader that never answers is named in the report, on every host', () => {
+  for (const host of ['claude', 'codex', 'gemini'] as const) {
+    const reads = generateReviewReads({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', host, paths: HOST_PATHS[host]! });
+    expect(reads, host).toContain('the report says how many read the change');
+  }
 });
 
 test('a failed outside voice is missing coverage, never a pass', () => {

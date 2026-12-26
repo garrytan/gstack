@@ -16,13 +16,12 @@ open, and [the land check](ship-policy.md#land-check) asks for it before the mer
 page describes `/review`. Of the records an older gstack
 wrote (round counts, stages, receipts), only a hold someone typed still stops a merge.
 
-**A change that a revert won't undo gets two more readers in `/review`:** the **Red Team** (`/review`
-calls it the cross-cutting review) and the **outside voice** (a model from another family). You can
-also ask `/review` for either or both on any change. If the agent can't name what a revert wouldn't undo, neither starts.
+**`/review` starts a few readers that don't see each other's findings** (four, or two for a small change), then the agent
+repairs what's real. **For a change that a revert won't undo, the outside voice** (a model from another company) reads it
+too. You can also ask for that on any change.
 
-**A fix is checked by itself.** The agent proves it with a test or a run that failed before and passes now, and reads its
-own patch once. Only if the patch touches the part that can do the named harm does a fresh outside voice read the open
-findings and the patch. Nobody reads the whole diff again.
+**A fix is checked by itself.** The agent proves it with a test that failed before and passes now, and runs the tests that
+cover the change. Nobody reads the whole diff again.
 
 An open serious finding on the pull request and a hold block a merge, whoever raised them.
 
@@ -52,7 +51,7 @@ is a real bug a caller will hit inside the intended case; a **nit** is the rest 
 the diff past what the request needs, cut that growth first.
 
 Before a merged finding counts, the parent applies lead judgment
-(`review/sections/review-army.md`, stage 4 of the merge): a reviewer whose whole return is nits found nothing; a defect names
+(step 4 of `review/SKILL.md`): a reviewer whose whole return is nits found nothing; a defect names
 the call site or input that reaches it, or it is a note; structure for a case
 nothing takes is advisory; "I would have done it differently" is not a finding;
 a finding that assumes a rule the repository documents otherwise is dropped with
@@ -176,10 +175,9 @@ trailers, appended }`.
 
 ## Where this lives
 
-- `lib/short-review.ts`: the five boundaries and the finding criteria that `/review` and the QM edition share.
+- `lib/short-review.ts`: the five boundaries and the finding criteria of the QM edition, and the list of harms a revert won't undo that `/review` and `/gstack-ship` share.
 - `lib/review-bar.ts`: the blocking floor and the concrete-harm bar, word for word.
-- `scripts/resolvers/review-army.ts`: the two extra readers' prompts and the merge of their findings, rendered into
-  `review/sections/review-army.md`.
+- `scripts/resolvers/review-reads.ts`: the readers' prompt and how each host starts them, rendered into `review/SKILL.md`.
 - `lib/land-check.ts`, `bin/gstack-land-check`: the three questions before a merge.
 - `lib/no-stop.ts`, `bin/gstack-no-stop`: the [no-stop defaults](#no-stop) and their ledger.
 - `crew/bin/gstack-coauthor-trailers`: the credit trailers of a rewrite.

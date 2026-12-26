@@ -215,7 +215,7 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preamble-fresh-'));
     try {
       for (const host of ALL_HOST_CONFIGS.filter(h => h.usesEnvVars)) {
-        const preambleFile = path.join(ROOT, host.hostSubdir, 'skills', 'gstack-review', 'sections', 'preamble.md');
+        const preambleFile = path.join(ROOT, host.hostSubdir, 'skills', 'gstack-ship', 'sections', 'preamble.md');
         if (!fs.existsSync(preambleFile)) continue;
         const content = fs.readFileSync(preambleFile, 'utf-8');
         const m = content.match(/```bash\n([\s\S]*?)\n```/);
@@ -276,13 +276,13 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
   });
 
   test('lean preamble emits real telemetry enum + --used-browse, unquoted opt-in descriptions, and host-rewritten preamble-full.md', () => {
-    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'preamble.md'), 'utf8');
+    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'preamble.md'), 'utf8');
     expect(reviewPreamble).toContain('gstack-skill-end');
     expect(reviewPreamble).toContain('--outcome success|error|abort|unknown');
     expect(reviewPreamble).toContain('--used-browse yes|no');
     expect(reviewPreamble).toContain('~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT');
     expect(reviewPreamble).not.toContain('`bin/gstack-paths');
-    const codexPreamble = fs.readFileSync(path.join(ROOT, '.agents', 'skills', 'gstack-review', 'sections', 'preamble.md'), 'utf8');
+    const codexPreamble = fs.readFileSync(path.join(ROOT, '.agents', 'skills', 'gstack-ship', 'sections', 'preamble.md'), 'utf8');
     expect(codexPreamble).toContain('$GSTACK_BIN/gstack-paths --get GSTACK_STATE_ROOT');
     expect(reviewPreamble).not.toContain('--outcome <status>');
     expect(reviewPreamble).toContain('CONDUCTOR_SESSION: true');

@@ -53,11 +53,9 @@ function assertProtectedHardBlockLanguage(text: string, label: string): void {
 
 function assertCompactReviewSkillHardBlockFloor(text: string, label: string): void {
   const flat = text.replace(/\s+/g, ' ');
-  expect(flat, `${label} must keep boundary 3`).toContain('MUST remain a `CRITICAL` hard blocker and NEVER be downgraded to `INFORMATIONAL`, waived, or self-certified');
-  for (const harm of ['would fail a test', 'break production', 'lose data or secrets', 'auth/privacy/authority bypasses', 'silently skip/weaken a safety, upgrade, validation, or policy gate', 'break a CLI/API contract']) {
-    expect(flat, `${label} must hard-block: ${harm}`).toContain(harm);
-  }
-  expect(flat, `${label} must leave the stop to gstack's code`).toContain("gstack's code, not you, decides whether one left open stops a ship");
+  expect(flat, `${label} must never mark a serious bug down`).toContain("Never mark one down because it's hard to fix");
+  expect(flat, `${label} must leave a loosened check to the person`).toContain('Only the person decides');
+  expect(flat, `${label} must record a serious open bug on the pull request`).toContain('gstack-land-check add');
 }
 
 function assertReversibleNonVetoLanguage(text: string, label: string): void {

@@ -10,7 +10,7 @@ export function installOutsideReviewFixture(rendered: string, host: 'claude' | '
   const name = host === 'claude' ? 'review' : 'gstack-review';
   const destination = join(repo, host === 'claude' ? '.claude' : '.agents', 'skills', name);
   mkdirSync(destination, { recursive: true });
-  const head = extractSkillSections(source, ['Step 1: Find the diff', 'Step 3: Review it']);
+  const head = extractSkillSections(source, ['1. Load the change', '4. Repair']);
   const sectionPath = join(source, 'sections', 'edge-case-audit.md');
   const section = existsSync(sectionPath) ? readFileSync(sectionPath, 'utf8')
     : extractSkillSections(source, ['Step 4.8: Outside voice']).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');

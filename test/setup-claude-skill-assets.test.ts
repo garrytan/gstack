@@ -109,14 +109,10 @@ describe('link_claude_skill_dirs installs every runtime asset (#2317, #2454)', (
       'greptile-triage.md',
       'TODOS-format.md',
       'second-look.md',
-      'specialists',
     ]) {
       expect(fs.existsSync(path.join(review, asset))).toBe(true);
     }
-    // specialists/ resolves to real content, not an empty shell
-    const specialists = fs.readdirSync(path.join(review, 'specialists'));
-    expect(specialists.length).toBeGreaterThan(0);
-    expect(specialists).toContain('cross-cutting.md');
+
   });
 
   test('the #2454 affected-skills table is fully installed', () => {
@@ -223,12 +219,12 @@ describe('two-class referenced-paths (ENG-OV7)', () => {
   test('the referenced-path scan actually sees the review section refs (self-check)', () => {
     // Guard against the extraction regex silently rotting: the review skill's
     // section refs are KNOWN to exist. Since #2518 they anchor at the
-    // installed gstack root (class 2: gstack/review/sections/review-army.md), not the
+    // installed gstack root (class 2: gstack/review/sections/edge-case-audit.md), not the
     // alias-relative form — if the scanner stops seeing them, the class-2
     // assertion is vacuous.
     const refs = collectRefs();
     expect(refs.length).toBeGreaterThan(0);
-    expect(refs.some((r) => r.skillName === 'gstack' && r.rel === 'review/sections/review-army.md')).toBe(true);
+    expect(refs.some((r) => r.skillName === 'gstack' && r.rel === 'review/sections/edge-case-audit.md')).toBe(true);
   });
 
   test('KNOWN_BROKEN_CLASS2 entries are still actually broken (ratchet)', () => {

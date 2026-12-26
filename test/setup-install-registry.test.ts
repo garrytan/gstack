@@ -150,8 +150,8 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     expect(rowsAfterFirst[0][8]).not.toBe('committed');
     expect(rowsAfterFirst[1][8]).not.toBe('committed');
     expect(rowsAfterFirst[0][8]).not.toBe(rowsAfterFirst[1][8]);
-    expect(readFileSync(join(codexA, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain(`"${join(codexA, 'skills/gstack/bin/gstack-skill-start')}" --skill "review" --model "gpt-5.6-sol"`);
-    expect(readFileSync(join(codexB, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain(`"${join(codexB, 'skills/gstack/bin/gstack-skill-start')}" --skill "review" --model "gpt-6-astra"`);
+    expect(readFileSync(join(codexA, 'skills/gstack-ship/SKILL.md'), 'utf8')).toContain(`"${join(codexA, 'skills/gstack/bin/gstack-skill-start')}" --skill "ship" --model "gpt-5.6-sol"`);
+    expect(readFileSync(join(codexB, 'skills/gstack-ship/SKILL.md'), 'utf8')).toContain(`"${join(codexB, 'skills/gstack/bin/gstack-skill-start')}" --skill "ship" --model "gpt-6-astra"`);
     expect(readFileSync(join(codexA, 'skills/gstack-review/sections/edge-case-audit.md'), 'utf8')).toContain(`GSTACK_ROOT="${join(codexA, 'skills/gstack')}"`);
     expect(readFileSync(join(codexB, 'skills/gstack-review/sections/edge-case-audit.md'), 'utf8')).toContain(`GSTACK_ROOT="${join(codexB, 'skills/gstack')}"`);
     expect(readFileSync(join(codexA, 'skills/my-work-skill/SKILL.md'), 'utf8')).toContain('name: my-work-skill');
@@ -213,8 +213,8 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     expect(rows[0][8]).toBe('committed');
     expect(rows[1][8]).not.toBe('committed');
     // Refreshing codex-custom last must not rewrite shared .agents/skills to gpt-5.6-sol.
-    expect(readFileSync(join(f.home, '.codex/skills/gstack-review/SKILL.md'), 'utf8')).toContain('--skill "review" --model "gpt-6-astra"');
-    expect(readFileSync(join(codexCustom, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain('--skill "review" --model "gpt-5.6-sol"');
+    expect(readFileSync(join(f.home, '.codex/skills/gstack-ship/SKILL.md'), 'utf8')).toContain('--skill "ship" --model "gpt-6-astra"');
+    expect(readFileSync(join(codexCustom, 'skills/gstack-ship/SKILL.md'), 'utf8')).toContain('--skill "ship" --model "gpt-5.6-sol"');
   }, 120_000);
 
   test('--refresh-registered failure reports the registered CODEX_HOME destination and retry command', () => {
@@ -526,8 +526,8 @@ describe.skipIf(process.platform === 'win32')('Antigravity CLI shares ~/.gemini 
     expect(tree(join(f.home, '.gemini/antigravity-cli'))).toEqual(agyTree);
     expect(registryRows(f).map(row => [row[0], row[3]]).sort()).toEqual([
       ['agy', join(f.home, '.gemini/antigravity-cli/skills')], ['gemini', join(f.home, '.gemini/skills')]]);
-    expect(readFileSync(join(f.home, '.gemini/skills/gstack-review/SKILL.md'), 'utf8')).toContain('**Gemini CLI tool names:**');
-    expect(readFileSync(join(f.home, '.gemini/antigravity-cli/skills/gstack-review/SKILL.md'), 'utf8')).toContain('**Antigravity tool names:**');
+    expect(readFileSync(join(f.home, '.gemini/skills/gstack-ship/SKILL.md'), 'utf8')).toContain('**Gemini CLI tool names:**');
+    expect(readFileSync(join(f.home, '.gemini/antigravity-cli/skills/gstack-ship/SKILL.md'), 'utf8')).toContain('**Antigravity tool names:**');
   }, 180_000);
 });
 

@@ -101,11 +101,10 @@ type Pins = ReturnType<typeof readPins>;
 const MUST_PIN = [
   'review/gate-integrity.md',
   'review/sections/edge-case-audit.md',
-  'review/sections/review-army.md',
 ];
 
-/** MUST_PIN entries and specialist checklists under root with no pin. */
-const unpinned = (pins: Pins, root: string) => [...MUST_PIN, ...fs.readdirSync(path.join(root, 'review/specialists')).filter(f => f.endsWith('.md')).map(f => `review/specialists/${f}`)]
+/** MUST_PIN entries with no pin. */
+const unpinned = (pins: Pins, root: string) => MUST_PIN
   .filter(f => !Object.hasOwn(pins.files, f));
 
 /** Pinned files whose LF-normalized bytes under root no longer hash to their pin. */
@@ -133,11 +132,6 @@ describe('reviewer briefs stay at their no-loss-tested bytes (GSTA-167)', () => 
     expect(unadmitted(PINNED)).toEqual([]);
   });
 
-  test('the pins cover every specialist checklist', () => {
-    const specialists = fs.readdirSync(path.join(ROOT, 'review/specialists')).filter(f => f.endsWith('.md')).map(f => `review/specialists/${f}`);
-    expect(specialists.filter(f => !Object.hasOwn(PINNED.files, f))).toEqual([]);
-  });
-
   test('every source a reviewer brief, checklist or depth rule comes from has a pin (GST-1084)', () => {
     expect(unpinned(PINNED, ROOT)).toEqual([]);
   });
@@ -158,16 +152,16 @@ describe('reviewer briefs stay at their no-loss-tested bytes (GSTA-167)', () => 
       expect(stalePins(readPins(pins), src)).toEqual([`review/gate-integrity.md (a repin needs a passing no-loss replay; the current pin names ${PINNED.files['review/gate-integrity.md']!.replay})`]);
 
       const pin = (file: string, value: unknown) => fs.writeFileSync(path.join(pins, 'files', `${file}.json`), `${JSON.stringify(value)}\n`);
-      pin('review/sections/review-army.md', { sha: PINNED.files['review/sections/review-army.md']!.sha, replay: 'GST-0000' });
+      pin('review/gate-integrity.md', { sha: PINNED.files['review/gate-integrity.md']!.sha, replay: 'GST-0000' });
       pin('review/sections/edge-case-audit.md', { sha: PINNED.files['review/sections/edge-case-audit.md']!.sha, replay: 'toString' });
       fs.writeFileSync(path.join(pins, 'replays', 'GST-0001.json'), `${JSON.stringify({ replay: 'GST-0001', justification: 'reviewed by hand' })}\n`);
-      expect(unadmitted(readPins(pins))).toEqual(['review/sections/edge-case-audit.md names unknown replay toString', 'review/sections/review-army.md names unknown replay GST-0000',
+      expect(unadmitted(readPins(pins))).toEqual(['review/gate-integrity.md names unknown replay GST-0000', 'review/sections/edge-case-audit.md names unknown replay toString',
         'replay GST-0001 is not a no-loss replay or re-score']);
 
       expect(unpinned(readPins(pins), ROOT)).toEqual([]);
       fs.rmSync(path.join(pins, 'files', 'review/sections/edge-case-audit.md.json'));
-      fs.rmSync(path.join(pins, 'files', 'review/specialists/cross-cutting.md.json'));
-      expect(unpinned(readPins(pins), ROOT)).toEqual(['review/sections/edge-case-audit.md', 'review/specialists/cross-cutting.md']);
+      fs.rmSync(path.join(pins, 'files', 'review/gate-integrity.md.json'));
+      expect(unpinned(readPins(pins), ROOT)).toEqual(['review/gate-integrity.md', 'review/sections/edge-case-audit.md']);
 
       pin('review/gate-integrity.md', { ...PINNED.files['review/gate-integrity.md'], note: 'extra' });
       fs.writeFileSync(path.join(pins, 'replays', 'GST-0002.json'), `${JSON.stringify({ replay: 'GST-0003', justification: 'a no-loss replay' })}\n`);
@@ -192,7 +186,7 @@ describe('reviewer briefs stay at their no-loss-tested bytes (GSTA-167)', () => 
       fs.writeFileSync(path.join(root, 'replays', `${replaySlug(replay)}.json`), `${JSON.stringify({ replay, justification: `${replay} no-loss replay` })}\n`);
     };
     const seed = (root: string) => fs.cpSync(PINS, root, { recursive: true });
-    const army = 'review/sections/review-army.md', adversarial = 'review/sections/edge-case-audit.md';
+    const army = 'review/gate-integrity.md', adversarial = 'review/sections/edge-case-audit.md';
     const merges: PinMerge[] = [];
     try {
       const clean = mergePinEdits(seed, repin(army, 'a'.repeat(64), 'GST-9001+GST-967'), repin(adversarial, 'b'.repeat(64), 'GST-9002'));

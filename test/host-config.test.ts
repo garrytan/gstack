@@ -230,7 +230,7 @@ describe('validateHostConfig', () => {
 
   test('valid suppressedResolvers pass when resolver names provided', () => {
     const c = makeValid();
-    c.suppressedResolvers = ['DESIGN_OUTSIDE_VOICES', 'REVIEW_ARMY'];
+    c.suppressedResolvers = ['DESIGN_OUTSIDE_VOICES', 'REVIEW_READS'];
     expect(validateHostConfig(c, RESOLVER_NAMES)).toEqual([]);
   });
 
@@ -619,7 +619,7 @@ describe('host config correctness', () => {
   });
 
   test('codex renders both code reviewers', () => {
-    for (const resolver of ['REVIEW_ARMY', 'CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'CODEX_DOC_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
+    for (const resolver of ['REVIEW_READS', 'CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'CODEX_DOC_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
       expect(codex.suppressedResolvers).not.toContain(resolver);
     }
   });
@@ -808,7 +808,7 @@ describe('Copilot host render (#393)', () => {
   });
 
   test('the tool-name glossary lands ahead of the preamble STATUS rules', () => {
-    const md = read('gstack-review');
+    const md = read('gstack-ship');
     const glossary = md.indexOf('**GitHub Copilot tool names:**');
     expect(glossary).toBeGreaterThan(-1);
     expect(glossary).toBeLessThan(md.indexOf('Read the echoed `KEY: value` STATUS lines'));
@@ -890,14 +890,14 @@ describe('Antigravity CLI host render', () => {
       expect(md).not.toContain('.codex/skills');
       expect(md).not.toMatch(/\.gemini\/(?:config\/)?skills/);
     }
-    expect(read('gstack-review')).toContain('GSTACK_ROOT=~/.gemini/antigravity-cli/skills/gstack');
+    expect(read('gstack-ship')).toContain('GSTACK_ROOT=~/.gemini/antigravity-cli/skills/gstack');
     expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_r=~/.gemini/antigravity-cli/skills/gstack');
     expect(read('gstack-upgrade')).toContain('$HOME/.gemini/antigravity-cli/skills/gstack/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host agy --refresh-registered');
   });
 
   test('the tool-name glossary names the documented tools ahead of the preamble STATUS rules', () => {
-    const md = read('gstack-review');
+    const md = read('gstack-ship');
     const glossary = md.indexOf('**Antigravity tool names:**');
     expect(glossary).toBeGreaterThan(-1);
     expect(glossary).toBeLessThan(md.indexOf('Read the echoed `KEY: value` STATUS lines'));
@@ -935,8 +935,6 @@ describe('Gemini CLI host render', () => {
       expect(md).not.toContain('.codex/skills');
       expect(md).not.toContain('antigravity-cli/skills');
     }
-    expect(read('gstack-review')).toContain('_d=.gemini/skills/gstack');
-    expect(read('gstack-review')).toContain('GSTACK_ROOT=~/$_d');
     expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_d=.gemini/skills/gstack');
     expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_r=~/$_d');
     expect(read('gstack-upgrade')).toContain('$HOME/.gemini/skills/gstack/.source-path');
@@ -944,7 +942,7 @@ describe('Gemini CLI host render', () => {
   });
 
   test('the tool-name glossary names Gemini CLI 0.66.0 tools and Antigravity\'s, ahead of the preamble STATUS rules', () => {
-    const md = read('gstack-review');
+    const md = read('gstack-ship');
     const glossary = md.indexOf('**Gemini CLI tool names:**');
     expect(glossary).toBeGreaterThan(-1);
     expect(glossary).toBeLessThan(md.indexOf('Read the echoed `KEY: value` STATUS lines'));
@@ -978,7 +976,7 @@ describe('host renders name the host\'s own tools and identities (#2626, #2015, 
   const read = (subdir: string, skill: string) => fs.readFileSync(path.join(OUT, subdir, 'skills', skill, 'SKILL.md'), 'utf8');
 
   test.each([['.opencode', '`question` tool'], ['.hermes', '`clarify` tool']])('%s preamble maps AskUserQuestion to %s', (subdir, tool) => {
-    const md = read(subdir, 'gstack-review');
+    const md = read(subdir, 'gstack-ship');
     const glossary = md.indexOf(tool);
     expect(glossary).toBeGreaterThan(-1);
     expect(glossary).toBeLessThan(md.indexOf('Read the echoed `KEY: value` STATUS lines'));

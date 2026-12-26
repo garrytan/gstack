@@ -161,6 +161,10 @@ _dc_check_patch() {
     _dc_fail_or_skip patch "no review skill in the Codex render at $_dc_hs_dest" "$fix" COMPONENT_MISSING "not needed; no Codex review render"
     return
   fi
+  # /review carries no preamble since its 2.0.0 page; the patch is then read from /gstack-ship.
+  if [ ! -f "${file%/SKILL.md}/sections/preamble.md" ] && ! grep -qF 'Model-Specific Behavioral Patch (' "$file"; then
+    for f in "$_dc_hs_dest/gstack-ship/SKILL.md" "$_dc_hs_dest/ship/SKILL.md"; do [ ! -f "${f%/SKILL.md}/sections/preamble.md" ] || { file="$f"; break; }; done
+  fi
   # A tier 2+ render keeps the patch in the shared sections/preamble.md its SKILL.md points to.
   for f in "$file" "${file%/SKILL.md}/sections/preamble.md"; do
     model=$(grep -F 'Model-Specific Behavioral Patch (' "$f" 2>/dev/null | sed 's/.*Model-Specific Behavioral Patch (\([^)]*\)).*/\1/' | clamp 'A-Za-z0-9._:/-' 60)

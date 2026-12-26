@@ -1,1 +1,1 @@
-{"blob":"d505b187c2283c3cee0ff1b7d390d7da82d6dcce","since":11,"nonBehavioral":"Removes the cases whose files were deleted and names the new /review section headings; every other case launches and is judged as before"}
+{"blob":"a1b319477b3bf53dc9b936b2ba590b840f258bfd","since":11,"nonBehavioral":"The /review section lists follow the page's new headings; no runner, judge or shared setting changes"}

@@ -47,7 +47,7 @@ function fixture(copy: boolean) {
   // Limit the fixture's skills, retaining real resolver calls and real native
   // lazy sections without copying unrelated skills' runtime data.
   put(path.join(root, 'SKILL.md.tmpl'), '---\nname: gstack\ndescription: Fixture router.\n---\n{{OUTSIDE_VOICE_ROUTING}}\n');
-  for (const skill of ['review', 'claude-code', 'codex']) {
+  for (const skill of ['review', 'claude-code', 'codex', 'retro']) {
     fs.mkdirSync(path.join(root, skill), { recursive: true });
     fs.copyFileSync(path.join(ROOT, skill, 'SKILL.md.tmpl'), path.join(root, skill, 'SKILL.md.tmpl'));
     const sections = path.join(ROOT, skill, 'sections');
@@ -126,7 +126,7 @@ describe.skipIf(process.platform === 'win32')('full setup repairs the installed 
         expect(fs.existsSync(f.oldRender)).toBe(false);
         expect(fs.readFileSync(path.join(f.skills, 'gstack-review/sections/edge-case-audit.md'), 'utf8')).toContain('gstack-claude-code');
         expect(fs.readFileSync(path.join(f.skills, 'gstack-review/notes.md'), 'utf8')).toBe('user notes\n');
-        expect(readSkillStartup(path.join(f.root, '.agents/skills/gstack-review/SKILL.md'))).toContain('Model-Specific Behavioral Patch (gpt-5.6-sol)');
+        expect(readSkillStartup(path.join(f.root, '.agents/skills/gstack-retro/SKILL.md'))).toContain('Model-Specific Behavioral Patch (gpt-5.6-sol)');
         expect(fs.existsSync(path.join(f.skills, 'gstack/bin/gstack-claude-code'))).toBe(true);
         expect(fs.existsSync(path.join(f.skills, 'gstack/lib/outside-review-result.ts'))).toBe(true);
         const fakeCli = path.join(f.temp, 'fake-reviewer.ts');
