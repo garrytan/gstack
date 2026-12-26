@@ -52,6 +52,7 @@ _BIN="$_SCRIPT_DIR"
 gstack_state_root_select
 _GH="$_gstack_sr_root"
 _TEL=$("$_BIN/gstack-config" get telemetry 2>/dev/null || echo off)
+gstack_telemetry_muted && _TEL=off
 # Plan B1: an unattended session writes no usage, sends no telemetry and never
 # drains or pushes the artifacts queue, whatever the inherited settings say. The
 # one exception is gstack's own use on Capy: the owner's preferences file can

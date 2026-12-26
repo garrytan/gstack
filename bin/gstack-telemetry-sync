@@ -5,12 +5,23 @@
 # Strips local-only fields and free text before sending. Respects privacy tiers.
 # Posts to the telemetry-ingest edge function (not PostgREST directly).
 #
+# Usage:
+#   gstack-telemetry-sync          send what is waiting
+#   gstack-telemetry-sync --show   print the rows the next send would hold, as
+#                                  they would leave this machine, and send nothing
+#
 # Env overrides (for testing):
 #   GSTACK_HOME           — relocate the state root (chain: bin/gstack-state-root.sh)
 #   GSTACK_DIR                 — override auto-detected gstack root
 #   GSTACK_SUPABASE_URL        — override Supabase project URL
 set -uo pipefail
 
+SHOW=0
+case "${1:-}" in
+  '') ;;
+  --show) SHOW=1 ;;
+  *) echo "usage: gstack-telemetry-sync [--show]" >&2; exit 2 ;;
+esac
 GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 _lab_early_active=0
 if [ -r "$(dirname "$0")/gstack-lab-env.sh" ]; then
@@ -28,7 +39,10 @@ elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
     fi
   fi
 fi
-[ "$_lab_early_active" -eq 1 ] && exit 0
+if [ "$_lab_early_active" -eq 1 ]; then
+  [ "$SHOW" -eq 0 ] || echo "Usage counts are off in a lab session: nothing is sent."
+  exit 0
+fi
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 STATE_DIR="$_gstack_sr_root"
@@ -39,7 +53,6 @@ ANALYTICS_DIR="$STATE_DIR/analytics"
 JSONL_FILE="$ANALYTICS_DIR/skill-usage.jsonl"
 CURSOR_FILE="$ANALYTICS_DIR/.last-sync-line"
 RATE_FILE="$ANALYTICS_DIR/.last-sync-time"
-CONFIG_CMD="$GSTACK_DIR/bin/gstack-config"
 
 # Source Supabase config if not overridden by env
 if [ -z "${GSTACK_SUPABASE_URL:-}" ] && [ -f "$GSTACK_DIR/supabase/config.sh" ]; then
@@ -52,6 +65,7 @@ ANON_KEY="${GSTACK_SUPABASE_ANON_KEY:-}"
 _gstack_dry_run="${GSTACK_DRY_RUN:-}"
 _gstack_dry_run="${_gstack_dry_run#"${_gstack_dry_run%%[![:space:]]*}"}"
 _gstack_dry_run="${_gstack_dry_run%"${_gstack_dry_run##*[![:space:]]}"}"
+[ "$SHOW" -eq 0 ] || _gstack_dry_run=""
 case "$_gstack_dry_run" in
   1|[Tt][Rr][Uu][Ee])
     if [ -n "$SUPABASE_URL" ]; then
@@ -86,23 +100,38 @@ case "$_gstack_dry_run" in
 esac
 
 # ─── Pre-checks ──────────────────────────────────────────────
-# No Supabase URL configured yet → exit silently
-[ -z "$SUPABASE_URL" ] && exit 0
-
-# No JSONL file → nothing to sync
-[ -f "$JSONL_FILE" ] || exit 0
-
-# Rate limit: once per 5 minutes
-if [ -f "$RATE_FILE" ]; then
-  STALE=$(find "$RATE_FILE" -mmin +5 2>/dev/null || true)
-  [ -z "$STALE" ] && exit 0
-fi
-
-# ─── Read tier ───────────────────────────────────────────────
-# gstack-telemetry-tier adds the Capy opt-in to this machine's setting.
-TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" 2>/dev/null || "$CONFIG_CMD" get telemetry 2>/dev/null || true)"
+# gstack-telemetry-tier adds the Capy opt-in to this machine's setting, and
+# says off until a new install's first send is due. No answer from it is off.
+TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" --send 2>/dev/null || true)"
 TIER="${TIER:-off}"
-[ "$TIER" = "off" ] && exit 0
+if [ "$SHOW" -eq 1 ]; then
+  if [ "$TIER" = "off" ]; then
+    TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" 2>/dev/null || true)"
+    [ "${TIER:-off}" != "off" ] || { echo "Usage counts are off: nothing is sent."; exit 0; }
+    gstack_telemetry_wait_select
+    echo "Usage counts are on ($TIER). Nothing is sent before $(date -u -d "@$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || date -u -r "$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || echo "$_gstack_tel_wait")."
+  else
+    echo "Usage counts are on ($TIER)."
+  fi
+  if [ "$("$GSTACK_DIR/bin/gstack-config" get update_check 2>/dev/null || true)" != "false" ]; then
+    printf 'With a check for updates: {"version":"%s","os":"%s"}\n' "$(head -1 "$GSTACK_DIR/VERSION" 2>/dev/null | tr -d '[:space:]')" "$(uname -s | tr '[:upper:]' '[:lower:]')"
+  fi
+  [ -f "$JSONL_FILE" ] || { echo "Nothing else is waiting."; exit 0; }
+else
+  # No Supabase URL configured yet → exit silently
+  [ -z "$SUPABASE_URL" ] && exit 0
+
+  # No JSONL file → nothing to sync
+  [ -f "$JSONL_FILE" ] || exit 0
+
+  # Rate limit: once per 5 minutes
+  if [ -f "$RATE_FILE" ]; then
+    STALE=$(find "$RATE_FILE" -mmin +5 2>/dev/null || true)
+    [ -z "$STALE" ] && exit 0
+  fi
+
+  [ "$TIER" = "off" ] && exit 0
+fi
 
 # ─── Read cursor ─────────────────────────────────────────────
 CURSOR=0
@@ -119,7 +148,10 @@ if [ "$CURSOR" -gt "$TOTAL_LINES" ] 2>/dev/null; then
 fi
 
 # Nothing new to sync
-[ "$CURSOR" -ge "$TOTAL_LINES" ] 2>/dev/null && exit 0
+if [ "$CURSOR" -ge "$TOTAL_LINES" ] 2>/dev/null; then
+  [ "$SHOW" -eq 0 ] || echo "Nothing else is waiting."
+  exit 0
+fi
 
 # ─── Read unsent lines ───────────────────────────────────────
 SKIP=$(( CURSOR + 1 ))
@@ -135,9 +167,9 @@ READ=0
 
 while [ "$READ" -lt "$MAX_LINES" ] && IFS= read -r LINE; do
   READ=$(( READ + 1 ))
-  # Skip empty or malformed lines
-  [ -z "$LINE" ] && continue
-  case "$LINE" in '{'*) ;; *) continue ;; esac
+  # Only gstack-telemetry-log's own rows go out. The other rows in this file
+  # are for gstack-analytics on this machine, and ingest never stored them.
+  case "$LINE" in '{"v":1,'*) ;; *) continue ;; esac
 
   # Strip local-only fields (keep v, ts, sessions as-is for edge function).
   # jq del() is structural — a value containing an escaped quote (repo names,
@@ -182,6 +214,10 @@ while [ "$READ" -lt "$MAX_LINES" ] && IFS= read -r LINE; do
     fi
   fi
 
+  # Labels are one short word each. One that isn't may be a sentence an agent
+  # wrote (a prompt, an error, a path): that row stays here.
+  if printf '%s' "$CLEAN" | LC_ALL=C grep -qE '"(event_type|skill|session_id|outcome|error_class|source)":"([^"]*[^"A-Za-z0-9._,:-]|[^"]{101})'; then continue; fi
+
   # Ingest refuses a body over 50,000 bytes (413) and the cursor would never
   # move, so each POST stays under 45,000 bytes (LC_ALL=C: ${#} counts bytes).
   if [ "$COUNT" -gt 0 ] && [ "$(LC_ALL=C; echo $(( ${#BATCH} + ${#CLEAN} + 2 )))" -gt 45000 ]; then
@@ -195,6 +231,7 @@ while [ "$READ" -lt "$MAX_LINES" ] && IFS= read -r LINE; do
     BATCH="$BATCH,"
   fi
   BATCH="$BATCH$CLEAN"
+  [ "$SHOW" -eq 0 ] || printf '%s\n' "$CLEAN"
   COUNT=$(( COUNT + 1 ))
 
   # Batch size limit
@@ -202,6 +239,11 @@ while [ "$READ" -lt "$MAX_LINES" ] && IFS= read -r LINE; do
 done < <(tail -n "+$SKIP" "$JSONL_FILE" 2>/dev/null || true)
 
 BATCH="$BATCH]"
+
+if [ "$SHOW" -eq 1 ]; then
+  [ "$COUNT" -gt 0 ] || echo "Nothing else is waiting."
+  exit 0
+fi
 
 # Nothing to send after filtering
 [ "$COUNT" -eq 0 ] && exit 0

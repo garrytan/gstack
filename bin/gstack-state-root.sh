@@ -131,6 +131,34 @@ gstack_config_select() {
   fi
 }
 
+# gstack_telemetry_wait_select — sets _gstack_tel_wait to the time (epoch
+# seconds) before which nothing may be sent, "" when none is recorded. Only an
+# install that switched usage counts on itself writes .telemetry-first-send; an
+# unreadable value counts as "not yet". Both roots count, as for the setting.
+gstack_telemetry_wait_select() {
+  _gstack_tel_wait=""
+  gstack_state_root_select; gstack_legacy_root_select
+  local _gstack_tel_root="" _gstack_tel_at=""
+  for _gstack_tel_root in "$_gstack_sr_root" "$_gstack_legacy_root"; do
+    [ -n "$_gstack_tel_root" ] && [ -e "$_gstack_tel_root/.telemetry-first-send" ] || continue
+    _gstack_tel_at=""
+    IFS= read -r _gstack_tel_at 2>/dev/null < "$_gstack_tel_root/.telemetry-first-send" || true
+    case "$_gstack_tel_at" in ''|*[!0-9]*|0*|????????????*) _gstack_tel_at=99999999999 ;; esac
+    [ -n "$_gstack_tel_wait" ] && [ "$_gstack_tel_wait" -ge "$_gstack_tel_at" ] || _gstack_tel_wait="$_gstack_tel_at"
+  done
+  return 0
+}
+
+# gstack_telemetry_muted — true when no use may be logged or sent whatever the
+# saved setting says: DO_NOT_TRACK is set, or this is CI or an eval run and the
+# install switched usage counts on itself, so nobody chose them for this run.
+gstack_telemetry_muted() {
+  case "${DO_NOT_TRACK:-}" in ''|0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) ;; *) return 0 ;; esac
+  case "${CI:-}${GITHUB_ACTIONS:-}${EVALS_RUN_ID:-}${GSTACK_EVAL_DIR:-}" in ''|0|false) return 1 ;; esac
+  gstack_telemetry_wait_select
+  [ -n "$_gstack_tel_wait" ]
+}
+
 # gstack_read_config_key KEY — print the (merged) value, no trailing newline.
 gstack_read_config_key() {
   gstack_config_select "$1"
