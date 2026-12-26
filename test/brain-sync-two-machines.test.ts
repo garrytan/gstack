@@ -15,6 +15,7 @@ const PROFILE = 'developer-profile.json';
 const JOURNEY = 'builder-journey.md';
 const LOG = 'projects/acme-app/decisions.jsonl';
 const SNAP = 'projects/acme-app/decisions.active.json';
+const ARCHIVE = 'projects/acme-app/decisions.archive.jsonl';
 const MARKS = /^(<{7}|>{7}) /m;
 
 let root = '';
@@ -60,7 +61,7 @@ class Machine {
     this.ok('gstack-developer-profile', ['--log-session', JSON.stringify({ date, mode: 'builder', project_slug: 'acme-app', assignment })]);
   }
   decide(decision: string) {
-    this.ok('gstack-decision-log', [JSON.stringify({ decision, rationale: 'r', scope: 'repo', source: 'user' })]);
+    return this.ok('gstack-decision-log', [JSON.stringify({ decision, rationale: 'r', scope: 'repo', source: 'user' })]).trim();
   }
   sync() {
     this.ok('gstack-brain-sync', ['--discover-new']);
@@ -268,11 +269,129 @@ describe.skipIf(process.platform === 'win32')('two computers that both changed a
     expect(b.read(LOG)).toBe(mine);
   });
 
-  test('a decision one computer redacted and compacted away: sync says so each time, and the documented steps settle it', () => {
+  for (const replaced of [true, false]) {
+    test(`a ${replaced ? 'replaced' : 'current'} decision one computer redacted is removed from the other one and stays off the remote`, () => {
+      const { a, b } = pair();
+      const id = a.decide('private words');
+      const next = replaced ? [JSON.stringify({ decision: 'the replacement', rationale: 'r', scope: 'repo', source: 'user' })] : [];
+      if (replaced) a.ok('gstack-decision-log', ['--supersede', id, ...next]);
+      expect(a.sync().status).toBe('ok');
+      b.ok('gstack-brain-sync', ['--pull']);
+      const torn = '{"id":"torn","decision":"half a li';
+      b.write(LOG, `${b.read(LOG)}${torn}\n`);
+      const before = b.read(LOG).split('\n');
+
+      a.ok('gstack-decision-log', ['--redact', id]);
+      a.ok('gstack-decision-log', ['--compact']);
+      expect(a.sync().status).toBe('ok');
+      expect(onRemote(LOG)).not.toContain('private words');
+      b.decide('decision on B');
+      const s = b.sync();
+      expect(s.status).toBe('ok');
+      for (const text of [s.message, s.printed]) expect(text).toContain(`removed the text of 1 redacted decision(s) from this computer: ${id}`);
+      for (const rel of [LOG, SNAP]) for (const text of [b.read(rel), onRemote(rel)]) expect(text).not.toContain('private words');
+      expect(b.read(LOG)).toBe(onRemote(LOG));
+      const after = b.read(LOG).split('\n');
+      expect(before.filter((l) => !l.includes('private words') && !after.includes(l))).toEqual([]);
+      for (const text of ['seed decision', 'decision on B', ...(replaced ? ['the replacement'] : [])]) expect(onRemote(SNAP)).toContain(text);
+      expect(b.once()).toMatchObject({ status: 'idle', printed: '' });
+
+      a.ok('gstack-brain-sync', ['--pull']);
+      a.decide('later decision on A');
+      expect(a.sync().status).toBe('ok');
+      expect(onRemote(LOG)).not.toContain('private words');
+    });
+  }
+
+  test('a redacted decision also leaves the archive, and a copy an older computer pushed back leaves the remote', () => {
+    const { a, b } = pair();
+    const id = a.decide('private words');
+    a.ok('gstack-decision-log', ['--supersede', id]);
+    expect(a.sync().status).toBe('ok');
+    b.ok('gstack-brain-sync', ['--pull']);
+    const old = b.read(LOG);
+    b.ok('gstack-decision-log', ['--compact']);
+    expect(b.sync().status).toBe('ok');
+    expect(onRemote(ARCHIVE)).toContain('private words');
+
+    a.ok('gstack-brain-sync', ['--pull']);
+    a.ok('gstack-decision-log', ['--redact', id]);
+    b.decide('decision on B');
+    expect(b.sync().status).toBe('ok');
+    expect(a.sync().status).toBe('ok');
+    for (const rel of [LOG, ARCHIVE]) for (const text of [a.read(rel), onRemote(rel)]) expect(text).not.toContain('private words');
+
+    b.git('pull', '-q', '--ff-only', 'origin', 'main');
+    b.write(LOG, b.read(LOG) + old);
+    expect(b.git('commit', '-qam', 'an older gstack').status).toBe(0);
+    expect(b.git('push', '-q', 'origin', 'HEAD').status).toBe(0);
+    expect(onRemote(LOG)).toContain('private words');
+    a.ok('gstack-brain-sync', ['--pull']);
+    expect(a.once().status).toBe('ok');
+    for (const text of [a.read(LOG), onRemote(LOG)]) {
+      expect(text).not.toContain('private words');
+      expect(text).toContain('decision on B');
+    }
+  });
+
+  test('a merge that takes the other computer\'s snapshot whole leaves the redacted text out of it', () => {
+    const { a, b } = pair();
+    const id = a.decide('private words');
+    a.decide('kept words – 0.5 "ünï"');
+    expect(a.sync().status).toBe('ok');
+    b.ok('gstack-decision-log', ['--redact', id]);
+    expect(b.sync().status).toBe('ok');
+    for (const rel of [LOG, SNAP]) for (const text of [b.read(rel), onRemote(rel)]) {
+      expect(text).not.toContain('private words');
+      expect(text).toContain('seed decision');
+      expect(text).toContain('kept words – 0.5');
+    }
+  });
+
+  test('a cleanup that stopped halfway is finished by the next sync, for any id', () => {
+    const { a } = pair();
+    const id = 'two\nlines\tid';
+    a.ok('gstack-decision-log', [JSON.stringify({ id, decision: 'private words', rationale: 'r', scope: 'repo', source: 'user' })]);
+    expect(a.sync().status).toBe('ok');
+    const snapshot = a.read(SNAP);
+    a.ok('gstack-decision-log', ['--redact', id]);
+    a.ok('gstack-decision-log', ['--compact']);
+    expect(a.once().status).toBe('ok');
+    a.write(SNAP, snapshot);
+    expect(a.git('commit', '-qam', 'cut short').status).toBe(0);
+    expect(a.git('push', '-q', 'origin', 'HEAD').status).toBe(0);
+    expect(onRemote(SNAP)).toContain('private words');
+    expect(a.once()).toMatchObject({ status: 'ok' });
+    for (const text of [a.read(SNAP), onRemote(SNAP)]) {
+      expect(text).not.toContain('private words');
+      expect(text).toContain('seed decision');
+    }
+  });
+
+  test('while a compact holds the log, sync changes and pushes nothing, and the next one finishes', () => {
+    const { a } = pair();
+    const id = a.decide('private words');
+    expect(a.sync().status).toBe('ok');
+    a.ok('gstack-decision-log', ['--redact', id]);
+    const [mine, pushed] = [a.read(LOG), onRemote(LOG)];
+    a.write(`${LOG}.compact.lock`, '');
+    expect(a.once()).toMatchObject({ status: 'error' });
+    expect(a.read(LOG)).toBe(mine);
+    expect(onRemote(LOG)).toBe(pushed);
+    expect(fs.existsSync(path.join(a.state, `${LOG}.compact.lock`))).toBe(true);
+
+    fs.rmSync(path.join(a.state, `${LOG}.compact.lock`));
+    expect(a.once().status).toBe('ok');
+    for (const rel of [LOG, SNAP]) expect(onRemote(rel)).not.toContain('private words');
+    expect(fs.existsSync(path.join(a.state, `${LOG}.compact.lock`))).toBe(false);
+  });
+
+  test('a decision an older gstack redacted and compacted away: sync says so each time, and the documented steps settle it', () => {
     const { a, b } = pair();
     const seedId = JSON.parse(b.read(LOG).trim()).id as string;
     a.ok('gstack-decision-log', ['--redact', seedId]);
     a.ok('gstack-decision-log', ['--compact']);
+    a.write(LOG, a.read(LOG).split('\n').filter((l) => !l.includes('"redact"')).join('\n'));
     a.decide('decision on A');
     expect(a.sync().status).toBe('ok');
     expect(onRemote(LOG)).not.toContain('seed decision');

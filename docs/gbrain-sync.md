@@ -259,15 +259,37 @@ is rebuilt from that project's `decisions.jsonl`, which merges like any other
 `.jsonl` file. When two machines each log a decision between pushes, their
 snapshots conflict; if every conflict in brain-sync's merge is such a snapshot,
 brain-sync rebuilds each one from the merged log, commits the merge and pushes,
-whether or not your `.gitattributes` predates this. The one exception is a log
-that lost lines on either side since the machines last agreed, as
-`gstack-decision-log --compact` does to redacted decisions: the merged log is
-the union of both sides, so a rebuild would bring the redacted decision back,
-and brain-sync aborts that merge as before. Repositories set up by
+whether or not your `.gitattributes` predates this. The one exception is a
+decision that one side dropped without leaving a [redaction marker](#redacted-decisions):
+the merged log is the union of both sides, so it would come back, and brain-sync
+aborts that merge. Repositories set up by
 `gstack-artifacts-init` also mark the snapshot `merge=binary`, so a merge you
 run by hand keeps your side without conflict markers; finish it with
 `gstack-decision-log --rebuild-snapshot <project-slug>` and `git add -f` the
 snapshot before committing.
+
+## Redacted decisions
+
+`gstack-decision-log --redact <id>` hides a decision, and the next sync or
+`--compact` deletes its text. What stays in `decisions.jsonl` is a marker: the
+decision's id and the date, no text. When another computer still has the
+decision, its next sync finds the marker, deletes the text from that computer's
+`decisions.jsonl`, `decisions.archive.jsonl` and `decisions.active.json`,
+doesn't push it, and says
+`removed the text of 1 redacted decision(s) from this computer: <id>`. No other
+decision changes. A new decision can't use a redacted id.
+
+Two things a redaction doesn't do:
+
+- **It doesn't clean git's history.** A text that was synced once stays in the
+  older commits, on the remote and in every clone. If it must be gone, treat a
+  key as leaked and replace it, and rewrite the history yourself (for example
+  with `git filter-repo`) or delete the remote and start a new one.
+- **It doesn't reach a computer with an older gstack.** That one can still push
+  its old copy, and the text is on the remote again until a computer with this
+  version syncs. An older `--compact` also deletes the marker of a decision it
+  still has. Upgrade every computer first, then redact. For a decision you
+  redacted earlier, run `--redact <id>` again: that leaves the marker.
 
 ## Cross-machine pull cadence
 
