@@ -56,8 +56,8 @@ function repo(base: Files) {
   git('remote', 'add', 'origin', origin);
   git('push', '-q', 'origin', 'main');
   git('checkout', '-qb', 'feat');
-  const hook = () => {
-    const r = run(path.join(BIN, 'gstack-redact-prepush'), ['origin', origin], `refs/heads/feat ${git('rev-parse', 'HEAD')} refs/heads/feat ${'0'.repeat(40)}\n`);
+  const hook = (refs = `refs/heads/feat ${git('rev-parse', 'HEAD')} refs/heads/feat ${'0'.repeat(40)}\n`) => {
+    const r = run(path.join(BIN, 'gstack-redact-prepush'), ['origin', origin], refs);
     return { refused: r.status !== 0, text: r.stderr };
   };
   const pregate = () => {
@@ -65,7 +65,7 @@ function repo(base: Files) {
     const check = JSON.parse(r.stdout).checks.find((c: { id: string }) => c.id === 'secrets');
     return { refused: !['pass', 'warn'].includes(check.status), text: [check.detail, ...(check.lines ?? []), check.fix ?? ''].join('\n') };
   };
-  return { dir, git, commit, both: () => [['hook', hook()], ['pregate', pregate()]] as const };
+  return { dir, git, commit, hook, both: () => [['hook', hook()], ['pregate', pregate()]] as const };
 }
 type Repo = ReturnType<typeof repo>;
 
@@ -184,13 +184,15 @@ test('a hundred small files with one token line are read quickly', () => {
   expect(performance.now() - started).toBeLessThan(60_000);
 });
 
-test('a marked line taken out and put back, or repeated beside itself, passes', () => {
+test('a marked line taken out and put back, repeated beside itself or written another way, passes', () => {
   const old = `sid ${SID}\ntoken ${HEX}\nend\n`;
   const r = repo({ 'sms.txt': old });
   r.commit({ 'sms.txt': `sid ${SID}\nend\n` });
   r.commit({ 'sms.txt': old });
   passes(r);
   r.commit({ 'sms.txt': `sid ${SID}\ntoken ${HEX}\ntoken ${HEX}\nend\n` });
+  passes(r);
+  r.commit({ 'sms.txt': `sid ${SID}\n    - the token is ${HEX},\nend\n` });
   passes(r);
 });
 
@@ -214,6 +216,62 @@ test('a commit listed in blame.ignoreRevsFile still added its lines, and a missi
   refuses(r, bad, 'deploy.txt');
   r.git('config', 'blame.ignoreRevsFile', 'no-such-file');
   refuses(r, bad, 'deploy.txt');
+});
+
+test('a line that repeats several values that stood beside a mark passes', () => {
+  const other = [...HEX].reverse().join('');
+  const line = `token ${HEX} ${'- '.repeat(100)}${other}\n`;
+  const r = repo({ 'sms.txt': `sid ${SID}\n${line}sid ${SID}\n` });
+  r.commit({ 'sms.txt': `sid ${SID}\n${line}${line}sid ${SID}\n` });
+  passes(r);
+});
+
+test('text that looks like a hunk header after a carriage return changes nothing', () => {
+  const r = repo({ 'deploy.txt': `top\n${NAME} =\nend\n` });
+  refuses(r, r.commit({ 'deploy.txt': `top\r@@ -1,1 +0,0 @@\n${NAME} =\n${AWS}\nend\r@@ -1,1 +0,0 @@\n` }), 'deploy.txt');
+});
+
+test('a second value on a line is named when only an earlier version of the file has a mark beside it', () => {
+  const real = [...HEX].reverse().join('');
+  const line = `token ${HEX} ${'- '.repeat(400)}${real}\n`;
+  const r = repo({ 'sms.txt': `sid ${SID}\nend\n` });
+  const bad = r.commit({ 'sms.txt': `sid ${SID}\n${line}end\n` });
+  const second = r.commit({ 'sms.txt': `sid ${SID}\n${line}sid ${SID}\nend\n` });
+  const third = r.commit({ 'sms.txt': `sid ${SID}\n${line}end\n` });
+  const run = { cwd: r.dir, timeout: 60_000 };
+  const commits = [third, second, bad];
+  const found = splitKeys(commits, commits, commitAdditions(commits, run), text => [text], run);
+  expect(found.map(f => f.commit)).toEqual([bad]);
+  expect(found[0]!.text).toContain(HEX);
+  expect(found[0]!.text).toContain(real);
+});
+
+test('two branches pushed at once: the value and a rename on one, the name on the other', () => {
+  const middle = Array.from({ length: 12 }, (_, i) => `line ${i}\n`).join('');
+  const r = repo({ 'a.txt': `top\n${middle}` });
+  const bad = r.commit({ 'a.txt': `top\n${AWS}\n${middle}` });
+  r.commit({ 'a.txt': null, 'b.txt': `top\n${AWS}\n${middle}` });
+  const one = r.git('rev-parse', 'HEAD');
+  r.commit({ 'b.txt': `${NAME}\n${AWS}\n${middle}` });
+  r.commit({ 'b.txt': middle });
+  const none = '0'.repeat(40);
+  const found = r.hook(`refs/heads/one ${one} refs/heads/one ${none}\nrefs/heads/feat ${r.git('rev-parse', 'HEAD')} refs/heads/feat ${none}\n`);
+  expect(found).toMatchObject({ refused: true });
+  expect(found.text).toContain(bad.slice(0, 12));
+});
+
+test('a file in the place of a submodule is read like a new one', () => {
+  const r = repo({ 'x.txt': 'x\n' });
+  r.git('update-index', '--add', '--cacheinfo', `160000,${r.git('rev-parse', 'HEAD')},sub`);
+  r.git('commit', '-qm', 'submodule');
+  r.git('push', '-q', 'origin', 'HEAD:main');
+  r.git('branch', '-f', 'main');
+  const canary = `Bearer ${['test', 'canary', '1234567890'].join('_')}`;
+  fs.rmSync(path.join(r.dir, 'sub'), { recursive: true, force: true });
+  r.commit({ sub: `Authorization\n${canary}\n` });
+  const mark = (extra: string) => r.commit({ sub: `Authorization\n${canary}\n${extra}` });
+  mark('more\n');
+  for (const [name, found] of r.both()) expect(found.text, name).not.toMatch(/did not finish|fatal|usage/);
 });
 
 test('that copy also passes after a revert, a rename or a mode change in the same push', () => {
