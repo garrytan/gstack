@@ -4,7 +4,6 @@
  */
 import * as os from 'node:os';
 import { normalizeWithMap, scan, type Finding } from './redact-engine';
-import { isCredentialShapedEnvName, isPlaceholderSpan, shannonEntropy } from './redact-patterns';
 import { spawnSync } from './spawn-sync';
 
 export interface MessageFinding { id: string; commit: string; line: number }
@@ -26,8 +25,9 @@ const LATER_VALUE = /(?:[=|?"'`]|:(?!\/\/))>?\s*(?=\S{8})[^\s\d]{0,400}\d|["'`\w
 /** `NAME=` right against its value: nobody writes a sentence that way. */
 const ASSIGNED = /=["'`]?$/;
 const SPACED = /\s=["'`]?$/;
-/** The same, further along a line that already holds a finding. */
-const LATER_ASSIGNED = /([\w.-]{0,80}(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|SESSION|PRIVATE)=)["'`]?([^\s"'`$<{(][^\s"'`]{7,})/gi;
+const isAssigned = (before: string): boolean => ASSIGNED.test(before) && !SPACED.test(before);
+/** A name right before a `=`, wherever it stands on its line. */
+const NAMED = /(?<![\w.-])([\w.-]+)["'`]?=/g;
 /** A name for a password or secret with its value after a colon or a spaced `=`. */
 const PASSWORD_NAME = /(?:password|passwd|secret)["'`]?\s*[:=]\s*["'`]?$/i;
 
@@ -35,19 +35,21 @@ const PASSWORD_NAME = /(?:password|passwd|secret)["'`]?\s*[:=]\s*["'`]?$/i;
  * Whether a finding stops the push. A named value without a digit stops it when it is assigned (`DB_PASSWORD=<letters>`), or when
  * it is all that follows a password's or secret's name on a line that isn't a `password: <word>` subject. Otherwise it only warns:
  * `auth: centralize logic` and a letters-only password look the same. The engine reports one finding for
- * `auth: rotated secret=<value>`, so the rest of the line is checked too. The line is read the way the engine read it, so a
- * zero-width space or a `&quot;` from a pasted page changes nothing.
+ * `auth: rotated secret=<value>`, so every other assignment on the line is read as a line of its own.
  */
 function refuses(f: Finding, line: string): boolean {
   if (f.id !== 'env.kv') return isCredential(f);
-  const before = normalizeWithMap(line.slice(0, f.col - 1)).normalized;
-  const from = normalizeWithMap(line.slice(f.col - 1)).normalized;
+  const before = line.slice(0, f.col - 1);
+  const from = line.slice(f.col - 1);
   const quote = /["'`]$/.exec(before)?.[0];
   const end = quote ? from.indexOf(quote) + 1 : 0;
   const value = from.slice(0, end) + /^\S*/.exec(from.slice(end))![0];
   if (!value || /\d/.test(value) || LATER_VALUE.test(from)) return true;
-  if (ASSIGNED.test(before) && !SPACED.test(before)) return true;
-  if ([...from.matchAll(LATER_ASSIGNED)].some(([, name, later]) => isCredentialShapedEnvName(name!) && !isPlaceholderSpan(later!) && shannonEntropy(later!) >= 3)) return true;
+  if (isAssigned(before)) return true;
+  const names = [...line.matchAll(NAMED)];
+  const alone = names.map((n, i) => `${n[1]}=${line.slice(n.index + n[0].length, names[i + 1]?.index)}`);
+  const others = scan(alone.join('\n'));
+  if (others.oversize || others.findings.some(g => g.id === 'env.kv' && isAssigned(alone[g.line - 1]!.slice(0, g.col - 1)))) return true;
   const title = f.line === 1 && !/=\s*["'`]?$/.test(before);
   return !title && PASSWORD_NAME.test(before) && !from.slice(value.length).trim();
 }
@@ -124,9 +126,12 @@ export function scanPushedMessages(cwd: string, push: { localSha: string; urls: 
   let oldestIsRoot = false;
   for (const { commit, root, message } of read) {
     const result = scan(message);
-    if (result.oversize) return { error: `the message of commit ${commit.slice(0, 12)} is too large to scan` };
-    const text = message.split('\n');
-    for (const f of result.findings) {
+    // A named value is judged by the text the engine matched: a zero-width space or a `&quot;` from a pasted page changes nothing.
+    const plain = normalizeWithMap(message).normalized;
+    const named = plain === message ? result : scan(plain);
+    if (result.oversize || named.oversize) return { error: `the message of commit ${commit.slice(0, 12)} is too large to scan` };
+    const text = plain.split('\n');
+    for (const f of [...result.findings.filter(f => f.id !== 'env.kv'), ...named.findings.filter(f => f.id === 'env.kv')]) {
       const line = text[f.line - 1] ?? '';
       if (f.tier === 'LOW' || (f.id === 'pii.email' && PERSON_TRAILER.test(line)) || (f.id === 'env.kv' && TOOL_TRAILER.test(line))) continue;
       (refuses(f, line) ? found.secrets : found.other).push({ id: f.id, commit, line: f.line });

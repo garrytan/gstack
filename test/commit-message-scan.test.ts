@@ -104,7 +104,9 @@ describe('what refuses', () => {
     const value = 'hV7q' + 'Zp2Lw9Xt';
     for (const [message, line, id] of [[`Rotate\n\nadmin_password: ${value}`, 3, 'env.kv'], [`token: ${value} for staging`, 1, 'env.kv'], [`auth: rotate ${AWS}`, 1, 'aws.access_key'],
       [`ADMIN_PASSWORD=${letters}`, 1, 'env.kv'], [`Set it up\n\nexport API_TOKEN="${letters}" for staging`, 3, 'env.kv'], [`Set it up\n\nadmin_password: ${letters}`, 3, 'env.kv'], [`password = '${letters}'`, 1, 'env.kv'],
-      ...[`auth: centralize password=${letters}`, `password: production DB_PASSWORD="${letters}"`, `DB_PASSWORD=&quot;${letters}&quot;`, `DB_PASSWORD\uff1d${letters}`, `Set it up\n\npassword\u200b: ${letters}\u200b`]
+      ...[`auth: centralize password=${letters}`, `password: production DB_PASSWORD="${letters}"`, `DB_PASSWORD=&quot;${letters}&quot;`, `DB_PASSWORD\uff1d${letters}`, `Set it up\n\npassword\u200b: ${letters}\u200b`,
+        `DB_PASSWORD\u2a75${letters}`, `auth: centralize https://example.com?sortKey=asc&api_key=${letters}&mode=example`, `auth: centralize cookie=placeholder;session=${letters}`,
+        `auth: centralize "DB_PASSWORD"="${letters}"`, `auth: centralize DB_PASSWORD={${letters}}`]
         .map(text => [text, text.split('\n').length, 'env.kv'] as const),
       ...['update config/secret=', 'centralize config/secret=', 'centralize password: ', 'centralize secret=', 'centralize password: documentation secret='].map(rest => [`auth: ${rest}${value}`, 1, 'env.kv'] as const),
       ...[`API_TOKEN="${letters}" DB_PASSWORD="${value}" bun run x`, `password: "${letters}" + "${value}"`, `password: "${letters.slice(0, 7)}" + "4" + '92'`, `password = documentation + "${value}"`, `password: ${letters}"${value}`, `password: "documentation of ${value}"`, `secret: (${letters}),password: ${value}`, `auth: centralize the staging password: ${value}`]

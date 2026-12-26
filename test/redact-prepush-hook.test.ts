@@ -1073,7 +1073,7 @@ describe("install / chaining", () => {
     const hookDir = path.join(repo, ".git", "hooks");
     fs.mkdirSync(hookDir, { recursive: true });
     const hook = path.join(hookDir, "pre-push");
-    const earlier = "#!/usr/bin/env bash\n# gstack-redact pre-push hook (managed)\nearlier\n";
+    const earlier = "#!/usr/bin/env bash\n# gstack-redact pre-push (managed)\nearlier\n";
     const edited = `${earlier}echo mine\n`;
     let said = "";
     const io = { writeStdout: (s: string) => { said += s; }, writeStderr: () => {} };
