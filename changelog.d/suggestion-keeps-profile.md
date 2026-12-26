@@ -1,0 +1,2 @@
+### Fixed
+- **Applying a suggestion in `/plan-tune` no longer wipes your developer profile.** When `developer-profile.json` couldn't be read, for example because a sync had left conflict markers in it, `gstack-distill-apply` replaced the whole file with the one setting it was changing and said `APPLIED`. Now it changes nothing, names the file to repair and keeps the suggestion for later. It also waits its turn when another gstack command is writing the profile, so neither change gets lost. The saved notes in `free-text-memory.json` are protected the same way.
