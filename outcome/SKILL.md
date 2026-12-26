@@ -56,7 +56,7 @@ Check that every live part runs your commit. Then walk the path from step 2 ther
 
 ## 5. Watch it
 
-Watch errors, speed and the path for as long as the project says, otherwise 15 minutes. If nothing runs there, as with a page of text, looking once is enough. If it's worse than the numbers from step 3, go back first and look for the cause after. Take the change out of the base branch too, or the next deployment brings it back. Undo only your own change: if others shipped after you, or the old version can't read the new data, revert or repair just your part. Then check that people are well again.
+Watch errors, speed and the path for as long as the project says, otherwise 15 minutes. If nothing runs there, as with a page of text, looking once is enough. Look every minute, not at the end. The moment it's worse than the numbers from step 3, go back, and look for the cause after. Take the change out of the base branch too, or the next deployment brings it back. Undo only your own change: if others shipped after you, or the old version can't read the new data, revert or repair just your part. Then check that people are well again.
 
 ## After an interruption
 
@@ -64,4 +64,4 @@ Trust what's there, not what you remember. Look at the branch, the pull request,
 
 ## At the end
 
-A few short lines: **works**, **not verified** or **went back**; what you did on the live version, on which commit, when, and what you measured; what's left for the person, if anything.
+Five short lines at most: **works**, **not verified** or **went back**; what you did on the live version, on which commit, when, and what you measured; what's left for the person, if anything.
