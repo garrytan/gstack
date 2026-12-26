@@ -28,9 +28,10 @@ Which channel an install gets:
   `Update channel: stable (new install)` with the command that switches. When
   `GSTACK_UPDATE_CHANNEL` is set during that first setup, its value is
   recorded instead, and a Capy machine (`CAPY_MACHINE_CONFIG` or
-  `~/.capy/system`) records `main`. The clone starts at main's latest
-  commit; since nothing moves a checkout backwards, a new stable install runs
-  that build until the next cut passes it, then follows releases.
+  `~/.capy/system`) records `main`. The README's Claude Code
+  and Codex commands clone the release. A clone of `main` starts at main's
+  latest commit; since nothing moves a checkout backwards, it runs that build
+  until the next cut passes it, then follows releases.
 - **A contributor checkout follows `main`.** That first setup records nothing,
   so the key stays `auto`, when the checkout is a contributor's:
   `git config gstack.contributor true` (what `bin/dev-setup` writes) or
