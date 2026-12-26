@@ -61,14 +61,14 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/design-motion`](#design-motion) | untested | **Motion Designer** | Turns an approved design into a showcase loop: rebuilds the exact frame, loads it from empty, one story per visual, then an MP4 for X, a website GIF and an 800×500 GIF after seam, rest and overflow checks. |
 | [`/scrape`](#browse) | untested | **Browser Data Extractor** | Pull structured data off a web page — tables, lists, prices — in your Aside browser with the page's real logged-in state. Same driver contract as `/browse`. On the fallback browser, a codified browser-skill answers a repeat intent in ~200ms. |
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
-| [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Sync main, run tests, explore changed behavior within a bound, audit coverage and docs before final verification, then push and open or update a PR. Bootstraps test frameworks when appropriate. |
+| [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Merge the base, run the tests, look twice at a change that can't be undone, scan for keys, then push and open or update the PR. |
 | [`/land-and-deploy`](#land-and-deploy) | untested | **Release Engineer** | Merge the PR, wait for CI and deploy, verify production health. One command from "approved" to "verified in production." |
 | [`/modernize`](#modernize) | untested | **Stale-PR Maintainer** | Bring an aging PR onto its current base and decide whether it should still exist: MODERNIZE, REWORK or CLOSE. Reads what moved under the PR for conflicts in meaning, proves the rebase with `git range-diff`, pushes with a lease pinned to the observed head, and never closes a PR on its own. |
 | [`/canary`](#canary) | untested | **SRE** | Post-deploy monitoring loop. Watches for console errors, performance regressions, and page failures in your Aside browser. |
 | [`/benchmark`](#benchmark) | untested | **Performance Engineer** | Baseline page load times, Core Web Vitals, and resource sizes. Compare before/after on every PR. Track trends over time. |
 | [`/ubicloud`](#ubicloud) | untested | **Remote Runner** | Run a suite, build or eval on an ephemeral 4-vCPU Ubicloud VM (default `standard-4`): TTL-named VMs with reaper, owner-age sweep, quota preflight, hang watchdog and committed verify. |
 | [`/runaway-stopper`](#runaway-stopper) | untested | **Spend Warden** | Notice when a crew spends money without landing work, tell its Captain the dollars and the fix, and start no new workers until it's better. On by default with `/captain`. |
-| [`/document-release`](#document-release) | untested | **Technical Writer** | Audit relevant docs on every ship before final verification; standalone runs can also update docs after a PR exists. Catches stale READMEs and reports unresolved gaps. |
+| [`/document-release`](#document-release) | untested | **Technical Writer** | Audit and update the docs a change touches, before or after its PR exists. Catches stale READMEs and reports unresolved gaps. |
 | [`/document-generate`](../document-generate/SKILL.md) | untested | **Technical Writer** | Generate Diataxis docs (tutorial / how-to / reference / explanation) for a feature from code. |
 | [`/retro`](#retro) | untested | **Eng Manager** | Team-aware weekly retro. Per-person breakdowns, shipping streaks, test health trends, growth opportunities. |
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
@@ -307,7 +307,7 @@ Every review (CEO, Eng, Design) logs its result. At the end of each review, you 
 
 Eng Review is the only required gate (disable with `gstack-config set skip_eng_review true`). CEO and Design are informational — recommended for product and UI changes respectively.
 
-Diff reviews use the `review_freshness` grade computed by `gstack-review-read`, shared by `/gstack-ship` and `/land-and-deploy`. CURRENT requires a clean review, reported complete, of the content that is checked out now. `/review`'s own fixes count as part of what it read: it proves each one and reads its patch before it logs. Tracked edits and non-ignored untracked source both count; an identical commit hash or zero commits since review is not a fallback. The one exception is a head that holds only clean merges of the base on top of the reviewed commit, with the branch's own patch unchanged: it still grades CURRENT, and the reason names the reviewed base ([ship policy](ship-policy.md)).
+Diff reviews use the `review_freshness` grade computed by `gstack-review-read`, shared by the review dashboard and `/land-and-deploy`. CURRENT requires a clean review, reported complete, of the content that is checked out now. `/review`'s own fixes count as part of what it read: it proves each one and reads its patch before it logs. Tracked edits and non-ignored untracked source both count; an identical commit hash or zero commits since review is not a fallback. The one exception is a head that holds only clean merges of the base on top of the reviewed commit, with the branch's own patch unchanged: it still grades CURRENT, and the reason names the reviewed base ([ship policy](ship-policy.md)).
 
 Content that changed during a review, other than by fixes `/review` logged, grades STALE, as does a previously verified pass whose fingerprint no longer matches. Missing or reused start receipts, legacy log-only records, incomplete reviews, and unresolved findings cannot grade CURRENT; missing evidence grades UNVERIFIED. Ship telemetry is not a review pass. Completion remains reviewer-reported, not independent proof that a model read the source.
 
@@ -635,7 +635,7 @@ Both start on their own when a revert won't undo the harm: data lost, private da
 
 The **red team** (the command calls it the cross-cutting review) is a subagent that looks for harm the tests would miss: exposed private data or a skipped permission check, lost or damaged data, a bypassed confirmation, unlimited spend, and anything sent or published that can't be taken back. The **outside voice** is a model from another family (Codex from Claude Code, Claude Code from Codex) reading the same diff; when it can't run, the review says so. A "full" or "deep" review doesn't start either one.
 
-`/gstack-ship` starts no reviewer for a change you can undo: tests, CI and its other checks decide. It runs both of these on the same kinds of change.
+`/gstack-ship` starts no reviewer for a change you can undo: tests and CI decide. It runs both of these on the same kinds of change.
 
 There is no checklist, specialist panel, edge-case audit or second native reader, and no `--army` or `--deep`. The results for `/review --army` in [gstack-evals](https://github.com/garrytan/gstack-evals#results-at-a-glance) and the notes in [context-bill.md](context-bill.md) describe the earlier version.
 
@@ -690,32 +690,18 @@ Once I have decided what to build, nailed the technical plan, and run a serious 
 
 This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer: sync with main, run the right tests, make sure the branch state is sane, update changelog or versioning if the repo expects it, push, and create or update the PR.
 
-### Test bootstrap
+One short page does it, in six steps:
 
-If your project doesn't have a test framework, `/gstack-ship` sets one up — detects your runtime, researches the best framework, installs it, writes 3-5 real tests for your actual code, sets up CI/CD (GitHub Actions), and creates TESTING.md with behavior-first rules: test observable behavior, invariants and contracts rather than internal implementation details. If an existing TESTING.md or CLAUDE.md still carries the old 100%-coverage boilerplate, `/gstack-ship` offers once to replace it, and only edits a clean, tracked file.
+1. **Get ready.** Commit what belongs to the change, merge the base branch, correct the docs the change makes wrong, and write the version and changelog entry if the project keeps them.
+2. **Test.** Run the project's own tests on that commit. It fixes the cause of a failure and never loosens a test. A failure the base branch has too is named in the pull request.
+3. **Can a revert undo it?** For most changes it can, and no reviewer starts. Data lost, private data or access exposed, money or messages sent, a permanent release, people hurt or outside code trusted gets [a second look](../review/second-look.md) by two readers. A serious problem that can't be fixed makes the pull request a draft, with that problem in its first line.
+4. **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
+5. **Pull request.** At most three plain lines on what changes for the person using it, then how to undo it and how it was tested. [writing-prs.md](writing-prs.md) has the full shape.
+6. **Finish.** It merges only if you asked, and only the exact commit it tested.
 
-### Coverage audit
-
-Every `/gstack-ship` run builds a code path map from your diff, searches for corresponding tests, and produces an ASCII coverage diagram with quality stars. Gaps get tests auto-generated. Your PR body shows the coverage: `Tests: 42 → 47 (+5 new)`. An unattended `/gstack-ship` ([ship/DRIVER.md](../ship/DRIVER.md)) skips this coverage reader, and with no plan it also skips the plan-completion audit.
-
-With a plan, `/gstack-ship` also runs the checks the plan names. It doesn't explore the product: ask your agent to test the app for that.
-
-### Review gate
-
-`/gstack-ship` displays historical review readiness in the [Review Readiness Dashboard](#review-readiness-dashboard) during preflight. A missing Eng Review is reported without an extra question. Step 9 runs the gate scan and the plan's checks. No reviewer starts: a change that can't be undone gets [its second look](../review/second-look.md) once the pull request is open.
+It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework: if the project has no tests, the pull request says so.
 
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
-
-### The PR body
-
-`/gstack-ship` writes the PR body from the diff, the receipt and the review, and a reader who was not in the session decides the merge from it. The front is for people and the end is for machines: the body opens with at most three plain lines (600 characters) saying what changed for someone using the project, why (the README goal it serves) and what the reader has to do, every other section sits under a `## ` heading that `gstack-post` folds into a collapsed section ([writing-prs.md](writing-prs.md)), and it ends with one collapsed **Agent notes** section (`<!-- gstack:agent-notes -->` then `<details><summary>Agent notes</summary>`) that holds the ship receipt, the approval and Plan lines, issue codes and the review-loop lines gstack's tools read. The title follows the same shape: plain words first, an issue code only at the end (`Stop gstack from hitting GitHub's rate limit while it waits on PRs (PROJ-123)`), checked by `gstack-plain-title` (see [Plain titles](ship-policy.md#plain-titles)). On Capy (`CAPY_PR: on`) the opening is followed by three sections, in this order, before the standard sections (Documentation, Tests and the rest); `## What changed` holds the pictures, then the template's themes:
-
-1. **`## What changed`**: one to three captioned before/after images from `gstack-pr-shots` or a UI screenshot, highest-signal first, with a collapsed text version under each.
-2. **`## Why`**: two or three sentences. The first states the problem in the person's words (the issue, the message, the failing run), then the cause and the user-visible effect.
-3. **`## Blast radius`**: what else the change touches and the one fact that makes that safe, with the evidence-ladder rung that fact reached (a test that exercises the shared path, a grep over every caller, a measured run). A change to a shared helper, a generated file, a selection list or a policy default always has one; a leaf fix says so in one line.
-`## Approvals`, the output of `gstack-approvals render` verbatim, goes inside Agent notes. On a private repository that is the table; on a public repository, or one whose visibility gh cannot read, it is only `Approved: yes|no (record <id>)`, because GitHub keeps every earlier version of a PR description. The table shows each local path in Asked, Covers and Still pending as `…/<file name>`, so the home directory, user name and Drive folder in those paths stay out of the body; Exact words stays verbatim, and `gstack-approvals list` keeps the full path. For a private repository that may go public, `render --redacted` prints the public form, byte for byte; `--redacted` with `--full` is refused.
-
-Before the body is composed, `gstack-prose-lint` reads the Why, What changed and Blast radius drafts (`--sections 'Why,What changed,Blast radius'`) and the CHANGELOG entry (`--base origin/<base>`), and each `PROSE:` line names a sentence to rewrite. These are warnings: wording never stops a ship.
 
 ### Versions: where `/gstack-ship` looks, and when it ships without one
 
@@ -735,7 +721,7 @@ It does the same, with the reason, when release-please, Changesets or semantic-r
 
 ### Third-party web actions (v1.72.0.0+)
 
-Sometimes the release work leaves the terminal: registering an API key, creating a vendor account, wiring a webhook or OAuth app. Instead of handing you a manual step list, `/gstack-ship` (and `/spec`, `/office-hours`, `/land-and-deploy`, `/setup-deploy`) offers to drive the browser for you. Aside first — it acts across your real logged-in sessions, which is exactly what vendor dashboards need. No Aside? gstack's own visible browser (headed `$B` with handoff for sign-in) is the fallback on every platform, with one pointer to aside.com (macOS 15+) per task.
+Sometimes the release work leaves the terminal: registering an API key, creating a vendor account, wiring a webhook or OAuth app. Instead of handing you a manual step list, `/spec`, `/office-hours`, `/land-and-deploy` and `/setup-deploy` offer to drive the browser for you. Aside first — it acts across your real logged-in sessions, which is exactly what vendor dashboards need. No Aside? gstack's own visible browser (headed `$B` with handoff for sign-in) is the fallback on every platform, with one pointer to aside.com (macOS 15+) per task.
 
 The consent rules are strict and pin-tested: one explicit question per task naming the exact site and actions, no standing permission, no auto-install ever (on a Mac without Aside you get one download pointer — aside.com, macOS 15+ — once per task). Passwords, payment, CAPTCHAs, and identity verification stay yours; Apple credential creation is never a drive target in any skill. A captured secret never appears in chat — it lands in an owner-only file and gets verified with one read-only API call before gstack claims success.
 
@@ -1059,7 +1045,7 @@ Claude: UBICLOUD_API_KEY: set; UBI_OWNER=lane7
 
 This is my **technical writer mode**.
 
-On every `/gstack-ship` run, including reruns and existing-PR updates, a ship-owned `/document-release` audit checks relevant authored docs against committed and selected uncommitted changes before the final commit, verification and publication. Clear factual corrections join the checked change; the ship parent owns versioning, Git and PR publication. A blocked or incomplete audit requires recovery or explicit acceptance of the named documentation risk before shipping, and never silently becomes current. You can still invoke `/document-release` standalone after a PR exists; that workflow retains its own approval, commit and PR-body steps.
+`/gstack-ship` corrects the docs your change makes wrong as part of the same commit. Run `/document-release` when you want the full pass over every project doc; it keeps its own approval, commit and PR-body steps.
 
 ```
 You:   /document-release
@@ -1519,61 +1505,15 @@ Set `auto_upgrade: true` in `~/.gstack/config.yaml` to skip the prompt entirely 
 
 ### Setup
 
-Install Greptile on your GitHub repo at [greptile.com](https://greptile.com) — it takes about 30 seconds. Once it's reviewing your PRs, gstack picks up its comments automatically. No additional configuration.
+Install Greptile on your GitHub repo at [greptile.com](https://greptile.com) — it takes about 30 seconds. `/gstack-ship` then reads its comments. No additional configuration.
 
 ### How it works
 
-The problem with any automated reviewer is triage. Greptile is good, but not every comment is a real issue. Some are false positives. Some flag things you already fixed three commits ago. Without a triage layer, the comments pile up and you start ignoring them — which defeats the purpose.
+The problem with any automated reviewer is triage. Greptile is good, but not every comment is a real issue. Some are false positives. Some flag things you already fixed three commits ago.
 
-gstack solves this. `/gstack-ship` reads your review bots' comments (Greptile, CodeRabbit, Macroscope, or any bot you name), classifies each one, and takes action:
+`/gstack-ship` reads the open pull request's reviews and comments before it pushes, bot comments included. A serious finding that is still open stops the ship until it is fixed with a test, or closed as [the page](../ship/SKILL.md) says. It writes no replies for you.
 
-- **Valid issues** get added to the critical findings and fixed before shipping
-- **Already-fixed issues** get an auto-reply acknowledging the catch
-- **False positives** get pushed back — you confirm, and a reply goes out explaining why it's wrong
-
-The result is a two-layer review: Greptile catches things asynchronously on the PR, then `/gstack-ship` triages those findings as part of the normal workflow, so every bot comment gets a decision.
-
-### Learning from history
-
-Every false positive you confirm gets saved to `~/.gstack/review-bot-history.md`, tagged with the bot that made it. Future runs auto-skip that bot's known FP patterns for your codebase. And `/retro` tracks each bot's batting average over time — so you can see whether the signal-to-noise ratio is improving.
-
-### Choosing your bots
-
-The bots are the two lists `gstack-pr-wait` uses: `gstack-config set pr_wait_gating_bots greptile,macroscope` (waited for, then triaged) and `gstack-config set pr_wait_advisory_bots coderabbit,copilot` (triaged, never waited for). Set both to `none` to turn bot triage off. Greptile's early review (`/gstack-ship` opening the PR early) runs only while `greptile` is in one of the lists.
-
-### Example
-
-```
-You:   /gstack-ship
-
-Claude: [syncs main, runs tests, pre-landing review...]
-
-        Greptile found 3 comments on this PR:
-
-        [VALID] app/services/payment_service.rb:47 — Race condition:
-        concurrent charges can double-debit. Recommend DB-level advisory
-        lock around the charge block.
-
-        [ALREADY FIXED] app/models/user.rb:12 — Missing null check
-        on email before downcase.
-        → Already fixed in commit abc1234. Auto-replying.
-
-        [FALSE POSITIVE] lib/auth.rb:88 — "Token comparison should
-        use constant-time comparison." We already use
-        ActiveSupport::SecurityUtils.secure_compare here.
-
-        Fixing the race condition in payment_service.rb...
-
-        The auth token comment is a false positive.
-        Options: A) Reply to Greptile explaining  B) Fix anyway  C) Ignore
-
-You:    A
-
-Claude: Replied to Greptile. All tests pass.
-        PR: github.com/you/app/pull/42
-```
-
-Three Greptile comments. One real fix. One auto-acknowledged. One false positive pushed back with a reply. Total extra time: about 30 seconds.
+`gstack-pr-wait` waits for the bots you name: `gstack-config set pr_wait_gating_bots greptile,macroscope` (waited for) and `gstack-config set pr_wait_advisory_bots coderabbit,copilot` (never waited for). `/retro` reports each bot's batting average from `~/.gstack/review-bot-history.md` where that history exists.
 
 ---
 

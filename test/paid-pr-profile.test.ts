@@ -25,26 +25,6 @@ const ceoManifest = () => buildRunManifest({ tier: 'gate', profile: 'pr', sliceC
   evalsAll: false, env: {}, changedFiles: ['plan-ceo-review/SKILL.md.tmpl', 'retro/SKILL.md'], discovered: CEO_FILES });
 
 describe('PR profile paid-runner integration', () => {
-  test('F5 fixture changes select exactly its three registered native gate cases', () => {
-    const cases = ['ship-local-hook-preservation', 'ship-managed-hook-refresh', 'ship-unmanaged-hook-consent'];
-    const selection = computePaidCaseSelection({ profile: 'full', env: {}, changedFiles: ['test/helpers/ship-hook-actor.ts'] });
-    expect(selection.selection.e2e?.slice().sort()).toEqual(cases);
-    expect(selection.selection.judges).toEqual([]);
-    for (const [file, expected] of [
-      ['test/skill-e2e-ship-hook-refresh.test.ts', ['ship-managed-hook-refresh']],
-      ['test/skill-e2e-ship-hook-consent.test.ts', ['ship-local-hook-preservation', 'ship-unmanaged-hook-consent']],
-    ] as const) {
-      const selected = computePaidCaseSelection({ profile: 'full', env: {}, changedFiles: [file] });
-      expect(selected.selection.e2e?.slice().sort()).toEqual([...expected]);
-      expect(fs.existsSync(path.join(ROOT, file))).toBe(true);
-      const pr = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: [file] });
-      expect(pr.selection.e2e?.slice().sort()).toEqual([...expected]);
-      expect(expectedPrCaseCount(file, pr.selection)).toBe(expected.length);
-      const pattern = new RegExp(prProfileTestNamePattern(file, pr.selection));
-      for (const id of cases) expect(pattern.test(id)).toBe(new Set<string>(expected).has(id));
-    }
-  });
-
   test('CLI defaults remain full, explicit PR profile is gated and validated', () => {
     expect(parseCliOptions([], {}).profile).toBe('full');
     expect(parseCliOptions(['--profile', 'pr'], {}).profile).toBe('pr');
@@ -173,8 +153,8 @@ describe('PR profile paid-runner integration', () => {
     expect(pick([])).toEqual([]);
     expect(pick(['VERSION', 'CHANGELOG.md', 'package.json'])).toEqual([]);
     expect(pick([], 'plan-design-review-no-ui-scope,no-such-case')).toEqual(['plan-design-review-no-ui-scope']);
-    const testOnly = pick(['test/skill-e2e-ship-hook-refresh.test.ts'], 'plan-design-review-no-ui-scope');
-    expect(testOnly).toEqual(['plan-design-review-no-ui-scope', 'ship-managed-hook-refresh']);
+    const testOnly = pick(['test/skill-e2e-safety-ship-evidence.test.ts'], 'plan-design-review-no-ui-scope');
+    expect(testOnly).toEqual(['plan-design-review-no-ui-scope', 'safety-ship-stale-evidence']);
     const product = pick(['plan-ceo-review/SKILL.md.tmpl'])!;
     const uses = gate.filter(id => E2E_TOUCHFILES[id]!.some(f => f.startsWith('plan-ceo-review/')));
     expect(uses.length).toBeGreaterThan(PR_PROFILE_CASE_IDS.filter(id => uses.includes(id)).length);

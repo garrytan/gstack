@@ -92,8 +92,8 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
     cleanupSeed();
   });
 
-  test('confidence resolver aligns ship and plan-eng-review with non-veto reversible bugs and protected hard blockers', () => {
-    for (const skillName of ['ship', 'plan-eng-review'] as const) {
+  test('confidence resolver aligns plan-eng-review with non-veto reversible bugs and protected hard blockers', () => {
+    for (const skillName of ['plan-eng-review'] as const) {
       const ctx: TemplateContext = {
         skillName,
         tmplPath: `${skillName}/SKILL.md.tmpl`,

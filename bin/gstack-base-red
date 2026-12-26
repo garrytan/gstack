@@ -1,6 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
- * gstack-base-red — /ship Step 5's red-base proof and pause (docs/ship-policy.md#base-red).
+ * gstack-base-red — proof that a failure is the base branch's own, and a wait for its fix (docs/ship-policy.md#base-red).
  *
  *   gstack-base-red classify --failures <evidence.json> [--base <branch>] [--head <sha>] [--pause] [--json]
  *   gstack-base-red wait --pause <file> [--timeout <s>] [--poll <s>] [--json]
@@ -19,10 +19,10 @@ import { resultLineWithDocs } from '../lib/result-codes';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import { git } from '../crew/lib/ship-queue-gate';
 
-const HELP = `gstack-base-red — prove a Step 5 failure is the base branch's own, and pause /ship on it
+const HELP = `gstack-base-red — prove a test failure is the base branch's own, and wait until the base is fixed
 
   classify --failures <evidence.json> [--base <branch>] [--head <sha>] [--pause] [--json]
-      evidence: { "lane": "<Step 5 label>", "total": <failures the lane reported>,
+      evidence: { "lane": "<name of the test run>", "total": <failures it reported>,
                   "failures": [{ "id": "<test name>", "file": "<test file>", "signature": "<first error line>" }] }
   wait --pause <file> [--timeout <s>] [--poll <s>] [--json]
 

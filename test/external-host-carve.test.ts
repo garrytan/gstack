@@ -49,40 +49,26 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-describe('/gstack-ship test-framework setup is read only in a project without tests', () => {
-  for (const config of ALL_HOST_CONFIGS) {
-    test(`${config.name}: tests.md keeps detection and points at the whole setup file`, () => {
-      const section = (skill: string, file: string) => fs.readFileSync(path.join(skillDir(config, renders.all, skill), 'sections', file), 'utf8');
-      const tests = section('ship', 'tests.md');
-      const setup = section('ship', 'test-bootstrap.md');
-      expect(tests).not.toMatch(/^### B\d/m);
-      expect(tests).toContain('the project has tests. **Do NOT bootstrap.**');
-      expect(tests).toContain(`there is no existing-test evidence at all — bootstrap:** Read ${sectionPath(context(config.name, 'ship'), 'ship', 'test-bootstrap')} in full and follow it, also when the user named the runtime above.`);
-      expect(setup.match(/^### B[\d.]+/gm)).toEqual(['### B2.', '### B3.', '### B4.', '### B4.5.', '### B5.', '### B5.5.', '### B6.', '### B7.', '### B8.']);
-    });
-  }
-});
-
 describe('C4: external section pointers', () => {
   for (const config of EXTERNAL) {
     test(`${config.name}: ship and plan-ceo-review point relative to the installed skill directory`, () => {
-      expect(sectionPath(context(config.name, 'ship'), 'ship', 'tests'))
-        .toBe('`sections/tests.md` relative to the installed `gstack-ship` SKILL.md directory');
+      expect(sectionPath(context(config.name, 'ship'), 'ship', 'apple-release'))
+        .toBe('`sections/apple-release.md` relative to the installed `gstack-ship` SKILL.md directory');
       expect(sectionPath(context(config.name, 'plan-ceo-review'), 'plan-ceo-review', 'review-sections'))
         .toBe('`sections/review-sections.md` relative to the installed `gstack-plan-ceo-review` SKILL.md directory');
-      expect(sectionPath(context(config.name, 'ship'), 'ship', 'tests')).not.toContain('$GSTACK_ROOT');
+      expect(sectionPath(context(config.name, 'ship'), 'ship', 'apple-release')).not.toContain('$GSTACK_ROOT');
     });
   }
 
   test('claude keeps its global-root pointer (bytes unchanged)', () => {
-    expect(sectionPath(context('claude', 'ship'), 'ship', 'tests')).toBe('`~/.claude/skills/gstack/ship/sections/tests.md`');
+    expect(sectionPath(context('claude', 'ship'), 'ship', 'apple-release')).toBe('`~/.claude/skills/gstack/ship/sections/apple-release.md`');
   });
 });
 
-describe('C4: ship, plan-ceo-review, office-hours and learn are carved on every external host', () => {
+describe('C4: plan-ceo-review, office-hours and learn are carved on every external host', () => {
   for (const config of EXTERNAL) {
     test(`${config.name}: every pointer in the carved skill resolves to a generated section file`, () => {
-      for (const skill of ['ship', 'plan-ceo-review', 'office-hours', 'learn']) {
+      for (const skill of ['plan-ceo-review', 'office-hours', 'learn']) {
         expect(usesLazySections(config.name, skill)).toBe(true);
         const dir = skillDir(config, renders.all, skill);
         const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, skill, 'sections', 'manifest.json'), 'utf8')) as { sections: Array<{ file: string }> };

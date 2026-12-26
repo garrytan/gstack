@@ -1,1 +1,1 @@
-{"blob":"8d43efd46591de7df7aec571cb1429146325594c","since":11,"nonBehavioral":"The PR profile no longer names ship-skipped-queued-finding, a case whose skill step was removed with /ship's second review; the remaining cases, prompts, runners and verdict rules are unchanged, so no remaining verdict can change"}
+{"blob":"0ffb3d25204bf160955306ce697221d55b2970f5","since":11,"nonBehavioral":"Removes the paid cases, budgets and selection rows of the old /ship page's sections; no remaining case's prompt, grader, budget or threshold changes"}

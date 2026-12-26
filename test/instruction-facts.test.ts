@@ -1,8 +1,7 @@
 /**
  * Instruction facts pinned to their sources (free, static).
  *
- * Skill templates state facts that code owns: which /ship step another skill
- * points at, and where gstack state is read and written. Each check below fails with both values, the file:line,
+ * Skill templates state facts that code owns, such as where gstack state is read and written. Each check below fails with both values, the file:line,
  * and the fix, so drift is repaired at the source instead of rediscovered by
  * an agent following stale prose.
  */
@@ -29,79 +28,14 @@ function walk(dir: string, keep: (rel: string) => boolean): string[] {
 const templates = walk('.', rel => rel.endsWith('.tmpl'));
 const resolvers = walk('scripts/resolvers', rel => rel.endsWith('.ts'));
 
-// Explicit cross-skill references to a /ship step. Each row names the step's
-// title subject; the reference's own line or enclosing heading must mention it,
-// so pointing at a different existing step fails as well as a missing one.
-// A historical row records an incident-history comment, not an instruction;
-// it is exempt from title checks but must still match its reference.
-const SHIP_STEP_REFERENCES: Array<{ file: string; step: string; title?: string; historical?: string }> = [
-  { file: 'document-release/sections/release-body.md.tmpl', step: '14', title: 'TODOS.md' },
-];
-const SHIP_REFERENCE = /\/(?:gstack-)?ship`?(?:'s)? Step (\d+(?:\.\d+)?)\b/g;
+const SHIP_REFERENCE = /\/(?:gstack-)?ship`?(?:'s)? Step \d+(?:\.\d+)?\b/g;
 
-function shipSteps(): Map<string, string> {
-  const steps = new Map<string, string>();
-  for (const rel of ['ship/SKILL.md.tmpl', ...walk('ship/sections', file => file.endsWith('.md.tmpl'))]) {
-    for (const match of read(rel).matchAll(/^#{2,4} Step (\d+(?:\.\d+)?): (.+)$/gm)) steps.set(match[1]!, match[2]!.trim());
-  }
-  return steps;
-}
-
-function shipReferenceProblems(sources: Record<string, string>): string[] {
-  const steps = shipSteps();
-  const problems: string[] = [];
-  const seen = new Set<string>();
-  for (const [file, text] of Object.entries(sources)) {
-    for (const match of text.matchAll(SHIP_REFERENCE)) {
-      const step = match[1]!;
-      const line = lineOf(text, match.index!);
-      const row = SHIP_STEP_REFERENCES.find(r => r.file === file && r.step === step);
-      if (!row) {
-        const near = SHIP_STEP_REFERENCES.filter(r => r.file === file).map(r => `Step ${r.step} (${r.title ?? 'historical'})`);
-        problems.push(`${file}:${line} references /ship Step ${step} ("${steps.get(step) ?? 'undefined'}"), but the table expects ${near.length ? near.join(', ') : 'no /ship reference here'}; fix: correct the step number, or add a row naming the step's title subject`);
-        continue;
-      }
-      seen.add(`${file}#${step}`);
-      if (row.historical) continue;
-      const title = steps.get(step);
-      if (!title) {
-        problems.push(`${file}:${line} references /ship Step ${step}, which ship/SKILL.md.tmpl and ship/sections/*.md.tmpl do not define; fix: point at the step that now owns "${row.title}"`);
-        continue;
-      }
-      if (!title.includes(row.title!)) {
-        problems.push(`${file}:${line} references /ship Step ${step} expecting "${row.title}", but that step is now "${title}"; fix: point at the step titled "${row.title}" or update the row`);
-        continue;
-      }
-      const heading = text.slice(0, match.index!).match(/^#{1,4} .+$/gm)?.at(-1) ?? '';
-      const context = `${heading}\n${text.split('\n')[line - 1]}`;
-      if (!context.includes(row.title!)) {
-        problems.push(`${file}:${line} references /ship Step ${step} ("${title}") but neither the line nor its heading "${heading}" mentions "${row.title}"; fix: reference the /ship step that matches this section's subject`);
-      }
-    }
-  }
-  for (const row of SHIP_STEP_REFERENCES) {
-    if (row.file in sources && !seen.has(`${row.file}#${row.step}`)) {
-      problems.push(`${row.file}: table row for /ship Step ${row.step} (${row.title ?? 'historical'}) matches no reference; fix: delete the stale row`);
-    }
-  }
-  return problems;
-}
-
-describe('/ship step references resolve to the step they mean', () => {
-  const sources = Object.fromEntries([...templates, ...resolvers].map(rel => [rel, read(rel)]));
-
-  test('every explicit /ship Step reference names a defined /ship step with the expected title', () => {
-    expect(shipReferenceProblems(sources)).toEqual([]);
+test('no template points at a numbered step of the old /ship: name the thing instead', () => {
+  const stale = [...templates, ...resolvers].flatMap(file => {
+    const text = read(file);
+    return [...text.matchAll(SHIP_REFERENCE)].map(match => `${file}:${lineOf(text, match.index!)} ${match[0]}`);
   });
-
-  test('negative control: moving a reference to another existing /ship step fails', () => {
-    const file = 'document-release/sections/release-body.md.tmpl';
-    const moved = sources[file]!.replace("`/gstack-ship`'s Step 14.", "`/gstack-ship`'s Step 12.");
-    expect(moved).not.toBe(sources[file]);
-    expect(shipSteps().has('12')).toBe(true);
-    const problems = shipReferenceProblems({ ...sources, [file]: moved });
-    expect(problems.some(problem => problem.startsWith(`${file}:`) && problem.includes('Step 12'))).toBe(true);
-  });
+  expect(stale).toEqual([]);
 });
 
 // Every literal default-root state path in templates and resolvers. Writers

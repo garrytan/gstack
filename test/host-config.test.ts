@@ -499,7 +499,7 @@ describe('golden-file regression', () => {
     expect(current).toBe(golden);
   });
 
-  test('Codex render names no Claude-only subagent call, and /ship starts its audits with spawn_agent and wait_agent (#4476)', () => {
+  test('Codex render names no Claude-only subagent call (#4476)', () => {
     const root = path.join(GOLDEN_OUT, '.agents', 'skills');
     const claudeOnly = /subagent_type|run_in_background|TaskStop|task-notification|\bAgent tool\b/;
     const offenders: string[] = [];
@@ -516,12 +516,6 @@ describe('golden-file regression', () => {
     };
     walk(root);
     expect(offenders).toEqual([]);
-
-    const coverage = fs.readFileSync(path.join(root, 'gstack-ship', 'sections', 'test-coverage.md'), 'utf-8');
-    expect(coverage).toContain('`spawn_agent`');
-    expect(coverage).toContain('`wait_agent`');
-    expect(coverage).toContain('Wait for its LAST-line JSON before applying the coverage gate.');
-    expect(fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'test-coverage.md'), 'utf-8')).toContain('`run_in_background: false`');
   });
 
   test('every Codex subagent start passes fork_turns: "none", so reviewers start without the parent conversation (GST-3091)', () => {

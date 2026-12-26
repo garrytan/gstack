@@ -27,7 +27,7 @@ function runCli(args: string[], extraEnv: Record<string, string | undefined> = {
 }
 
 describe('test:regression-fast runner and root resolution', () => {
-  test('discovers all 6 targeted behavioral regression contract files', () => {
+  test('discovers all 5 targeted behavioral regression contract files', () => {
     const files = discoverBehavioralRegressionFiles();
     expect(files).toEqual([
       'test/behavioral-regression/browse-nav-and-defer-4223-4284.test.ts',
@@ -35,7 +35,6 @@ describe('test:regression-fast runner and root resolution', () => {
       'test/behavioral-regression/context-checkpoint-backfill-5099-5109.test.ts',
       'test/behavioral-regression/lean-preamble-auq-markers-4995-5005.test.ts',
       'test/behavioral-regression/plan-floor-review-judge-4830-4849.test.ts',
-      'test/behavioral-regression/ship-budget-run-binding-4877-4882.test.ts',
     ]);
   });
 
@@ -97,10 +96,10 @@ describe('test:regression-fast runner and root resolution', () => {
     );
   });
 
-  test('CLI --list prints all 6 suites without running tests and rejects unmatched filters with exit 2', () => {
+  test('CLI --list prints all 5 suites without running tests and rejects unmatched filters with exit 2', () => {
     const listed = runCli(['--list']);
     expect(listed.status, listed.stderr).toBe(0);
-    expect(listed.stdout.trim().split(/\r?\n/)).toHaveLength(6);
+    expect(listed.stdout.trim().split(/\r?\n/)).toHaveLength(5);
 
     const badFilter = runCli(['no-such-pair-99999']);
     expect(badFilter.status).toBe(2);
@@ -184,7 +183,7 @@ describe('test:regression-fast runner and root resolution', () => {
   test('CLI executes a filtered cross-platform behavioral contract and prints the non-equivalence caveat', () => {
     const run = runCli(['plan-floor-review-judge']);
     expect(run.status, run.stdout + run.stderr).toBe(0);
-    expect(run.stdout).toContain('Running 1/6 targeted behavioral regression file(s)');
+    expect(run.stdout).toContain('Running 1/5 targeted behavioral regression file(s)');
     expect(run.stdout).toContain('not equivalent coverage to `bun run test` or full CI');
     expect(run.stdout).toContain('PASS (exit 0');
   });

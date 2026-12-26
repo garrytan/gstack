@@ -222,9 +222,6 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   Absent = every gate keeps its effort. GSTACK_CODEX_EFFORT
 #                           #   overrides it per run, /codex --effort per request;
 #                           #   /spec keeps medium (120 s budget).
-# review_effort_tiers: on   # on | off. on: audits, trail reviewers and watchers
-#                           #   (nothing that can block a ship) run at light effort on
-#                           #   the same model; every reviewer keeps full.
 # persistent_guard: on      # on | off. Emit a one-line safety notice at skill start
 #                           #   when an interactive Codex session runs in Persistent mode.
 # Docs: docs/model-policy.md
@@ -315,11 +312,6 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   tiers run (plan E2). The gstack-doctor cores row
 #                           #   recommends ubicloud under 8 cores; ubicloud
 #                           #   needs UBICLOUD_API_KEY and scripts/ubicloud/.
-#                           #   Invalid values are REJECTED (value kept).
-# ship_greptile_early: true # true | false — when the repo uses Greptile, /gstack-ship
-#                           #   pushes and opens a draft PR after its free tests
-#                           #   so Greptile reviews in parallel (a public repo
-#                           #   asks once). false keeps the old order.
 #                           #   Invalid values are REJECTED (value kept).
 # pr_wait_gating_bots: greptile,macroscope  # review bots gstack-pr-wait
 #                           #   --until ready waits for (comma-separated; a
@@ -426,10 +418,8 @@ lookup_default() {
     agent_model) echo "" ;; # empty = host (agents keep their own model); gstack-models resolve --role agent
     ux_design_model) echo "" ;; # empty = falls back to agent_model (then host); gstack-models resolve --role ux_design
     codex_effort) echo "" ;; # empty = each gate's own effort; /codex --effort, then GSTACK_CODEX_EFFORT, win (gstack-codex-probe run-with-timeout --effort)
-    review_effort_tiers) echo "on" ;; # on | off — the coverage and plan readers' effort tiers (docs/model-policy.md#reasoning-effort)
     persistent_guard) echo "on" ;; # on | off — interactive Codex Persistent-mode safety notice (docs/model-policy.md#persistent-mode-guardrail)
     harness_start_hook) echo "" ;; # on | off — empty = each harness registration keeps its saved choice, else on (docs/hosts.md#start-hook)
-    ship_greptile_early) echo "true" ;; # true | false — /gstack-ship's early Greptile PR
     pr_receipt_footer) echo "false" ;; # no longer used (docs/pr-receipt.md); still accepted
     pr_wait_gating_bots) echo "greptile,macroscope" ;; # review bots gstack-pr-wait --until ready waits for
     pr_wait_advisory_bots) echo "coderabbit" ;; # review bots gstack-pr-wait reports but never waits for
@@ -1265,10 +1255,6 @@ $_gstack_legacy_root"
     fi
     # codex_effort feeds model_reasoning_effort on paid Codex calls: reject a
     # typo instead of coercing it (the probe refuses an invalid stored value too).
-    if [ "$KEY" = "review_effort_tiers" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
-      echo "Error: review_effort_tiers '$VALUE' not recognized. Valid values: on, off. Existing value left unchanged." >&2
-      exit 1
-    fi
     if [ "$KEY" = "persistent_guard" ] && [ "$VALUE" != "on" ] && [ "$VALUE" != "off" ]; then
       echo "Error: persistent_guard '$VALUE' not recognized. Valid values: on, off. Existing value left unchanged." >&2
       exit 1
@@ -1337,7 +1323,7 @@ $_gstack_legacy_root"
           echo "Error: $KEY '$VALUE' is not a positive amount in USD (e.g. 25 or 2.50). Existing value left unchanged." >&2
           exit 1
         fi ;;
-      ship_greptile_early|pr_receipt_footer)
+      pr_receipt_footer)
         if [ "$VALUE" != "true" ] && [ "$VALUE" != "false" ]; then
           echo "Error: $KEY '$VALUE' not recognized. Valid values: true, false. Existing value left unchanged." >&2
           exit 1
@@ -1379,6 +1365,10 @@ $_gstack_legacy_root"
     # Old scripts that set it still succeed; the note says why nothing changes.
     if [ "$KEY" = "verify_before_commit" ]; then
       echo "Note: verify_before_commit is retired and has no effect: /verify is now /build-check, and nothing runs it before a commit any more. Nothing was changed." >&2
+      exit 0
+    fi
+    if [ "$KEY" = "review_effort_tiers" ] || [ "$KEY" = "ship_greptile_early" ]; then
+      echo "Note: $KEY is retired and has no effect: /gstack-ship no longer runs the step it controlled. Nothing was changed." >&2
       exit 0
     fi
     if [ "$KEY" = "brain_calibration_writeback" ]; then
@@ -1610,7 +1600,7 @@ $_gstack_legacy_root"
                ship_measure_judge_outputs ship_measure_ask_per_trial_usd ship_measure_budget_usd \
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier auto_escalate model_frontier_claude model_frontier_openai \
-               model_smart_claude model_smart_openai codex_effort review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
+               model_smart_claude model_smart_openai codex_effort persistent_guard agent_model ux_design_model harness_start_hook \
                skill_routing skill_contracts destructive_guard ceo_review_gate plan_record; do
       gstack_config_select "$KEY"
       VALUE="$_gstack_cfg_value"
@@ -1636,7 +1626,7 @@ $_gstack_legacy_root"
                ship_measure_judge_outputs ship_measure_ask_per_trial_usd ship_measure_budget_usd \
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
                plan_review_tier implementation_tier auto_escalate model_frontier_claude model_frontier_openai \
-               model_smart_claude model_smart_openai codex_effort review_effort_tiers persistent_guard agent_model ux_design_model harness_start_hook \
+               model_smart_claude model_smart_openai codex_effort persistent_guard agent_model ux_design_model harness_start_hook \
                skill_routing skill_contracts destructive_guard ceo_review_gate plan_record; do
       printf '  %-24s %s\n' "$KEY:" "$(lookup_default "$KEY")"
     done

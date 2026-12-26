@@ -1470,7 +1470,6 @@ describe('[→E2E] Legend oracle preservation with branch-row headless/browser q
     for (const rel of [
       'scripts/resolvers/testing.ts',
       'plan-eng-review/sections/review-sections.md',
-      'ship/sections/test-coverage.md',
     ]) {
       const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
       expect(text, `${rel} must preserve the [→E2E] Legend oracle line verbatim`).toContain(legendLine);

@@ -35,7 +35,7 @@ import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
 import { findEvalsDispatchSuites, partitionAdvisoryChecks, type AdvisoryCheck } from './ci-advisory';
 import { openQuestions } from './land-check';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
-import { finishPlanLine, readyPlan } from './plan-record';
+import { readyPlan } from './plan-record';
 import {
   QUEUE_DIR_REL, applyStampPatch, commitForTree, currentAttempt, git, listAttempts, recomputeMergeTree, sha256, writeJsonAtomic,
   type AttemptRecord, type QueueFailure,
@@ -405,7 +405,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (!questions.ok) return fail({ code: 'QUEUE_NOT_READY', message: questions.reason ?? 'not ready to land', ...(questions.fix ? { fix: questions.fix } : {}) }, lines, run);
   if (waveHold) return fail(waveHold, lines, run);
   if (stalled.length) return fail({ code: 'QUEUE_NOT_READY', message: `the trial merges (rule 14) ran out of time waiting on git fetch ${ctx.remote ?? 'origin'} ${stalled.join(' ')}`, fix: `fetch those refs by hand (git fetch ${ctx.remote ?? 'origin'} <ref>), then rerun ready; GSTACK_TRIAL_FETCH_TIMEOUT_MS raises the limit` }, lines, run);
-  const plan: ReturnType<typeof readyPlan> = policy.policy.train ? {} : readyPlan({ cwd: ctx.repoRoot, env: process.env, body: info.body ?? '', policyValue: policy.policy.plan_record, changed, fragmentsDir: policy.policy.changelog_fragments?.dir, finishLine: finishPlanLine(ctx.repoRoot, info.headRefName, head) });
+  const plan: ReturnType<typeof readyPlan> = policy.policy.train ? {} : readyPlan({ cwd: ctx.repoRoot, env: process.env, body: info.body ?? '', policyValue: policy.policy.plan_record, changed, fragmentsDir: policy.policy.changelog_fragments?.dir });
   if (plan.line) lines.push(plan.line);
   if (plan.failure) return fail(plan.failure, lines, run);
   if (!policy.policy.train && policy.policy.changelog_fragments) {

@@ -540,9 +540,9 @@ after its rerun binds RED and is never reused. Train runs take the same
 ### Ship measure
 
 **Measure-then-fix: diagnostic trials are not verdicts** (`scripts/ship-measure.ts`).
-When a paid case goes red during /gstack-ship, /gstack-ship measures that case alone before it
-reruns the full gate: classify the red line, measure, fix at the cause,
-re-measure, then run the gate once (`ship/sections/measure.md`). The repeated
+When a paid case goes red, measure that case alone before you
+rerun the full gate: classify the red line, measure, fix at the cause,
+re-measure, then run the gate once. The repeated
 runs are **diagnostic measurement, not verdict retries**, so they fit the
 no-retry rule above: they never change the recorded verdict of the run that
 failed, every trial and measurement file says `"label": "diagnostic"` and
@@ -626,9 +626,7 @@ state root and flake ledger and with `GSTACK_FREE_RETRY_FLAKY=0`, under a
 10-minute wall cap that reports a partial count. Browse daemons in a rerun pick
 free random ports, as in the normal suite. `ship_rerun_backend=ubicloud` runs the
 reruns on one Ubicloud VM through `bun run test:ubicloud --diagnostic`, which
-also sets the flaky retry off. The seeded paid case `ship-measure-seeded-flake`
-(periodic, `behavior`) drives /gstack-ship through this loop against a stub eval
-command that fails trial slots 2, 5 and 9 until its list is sorted. The weekly
+also sets the flaky retry off. The weekly
 [off-ship sweep](#ship-measure-sweep) measures main's flakiest gate cases with
 the same runner and bar.
 

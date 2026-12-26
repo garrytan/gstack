@@ -109,7 +109,6 @@ describe("docs/context-bill.md content & determinism", () => {
     expect(shipRow.displayName).toBe("`/gstack-ship` (`ship`)");
     expect(shipRow.fullRunBytes).toBeGreaterThan(shipRow.invokedBytes);
     expect(shipRow.fullRunExtraSections).toBeGreaterThan(0);
-    expect(shipRow.fullRunExtraRefs).toBeGreaterThan(0);
     expect(tableData.topHeavyFullRun.length).toBeGreaterThan(0);
     const reviewRow = tableData.rows.find((r) => r.id === "review")!;
     expect(reviewRow.fullRunBytes).toBeGreaterThan(reviewRow.invokedBytes);

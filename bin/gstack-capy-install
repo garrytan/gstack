@@ -730,7 +730,7 @@ esac
 # The launch file: the same assignments as a sourceable script, mode 0600,
 # beside the verdict. It also appends the checkout's bin directory to PATH
 # (after everything already there, so it shadows nothing): a skill's bare
-# `gstack-ship-budget` resolves in a shell that sourced only this file. `. <file>` applies them without ever printing them; the
+# `gstack-land-check` resolves in a shell that sourced only this file. `. <file>` applies them without ever printing them; the
 # line carries no secret, but a caller that re-typed it as `export $(...)`
 # ran a bare `export` when the substitution came back empty and dumped the
 # whole environment, API keys included, into its tool output (GSTA-96). The

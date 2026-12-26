@@ -1,6 +1,6 @@
 /**
  * Regression tests for Windows outside-voice Codex CLI launch (#5003) and
- * gstack-issue-links invoking gstack-issue-guard via runScriptSync (#4945).
+ * script launches through runScriptSync (#4945).
  * Written to run on both POSIX and Windows CI (windows-scoped-tests).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -719,43 +719,5 @@ process.exit(0);
     } finally {
       try { sibling.kill('SIGKILL'); } catch {}
     }
-  });
-});
-
-describe('part B (#4945): gstack-issue-links runs gstack-issue-guard via runScriptSync', () => {
-  test('preserves Fixes #42 instead of downgrading to Refs on every platform', () => {
-    const dir = fs.mkdtempSync(path.join(TMP, 'issue-links-'));
-    const repo = path.join(dir, 'repo');
-    const fakeBin = path.join(dir, 'fake-gh');
-    fs.mkdirSync(repo, { recursive: true });
-    writeCommandShim(fakeBin, 'gh', `
-const args = process.argv.slice(2);
-if (args[0] === 'issue' && args[1] === 'view' && args[2] === '42') {
-  console.log(JSON.stringify({ title: 'Windows launch fix', body: 'Details', comments: [] }));
-  process.exit(0);
-}
-process.exit(1);
-`);
-    const git = (...a: string[]) => {
-      const r = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...a], { cwd: repo, encoding: 'utf8', timeout: 30_000, windowsHide: true });
-      expect(r.status, r.stderr).toBe(0);
-    };
-    git('init', '-q', '-b', 'main');
-    fs.writeFileSync(path.join(repo, 'a.txt'), 'base\n');
-    git('add', '.');
-    git('commit', '-qm', 'base');
-    git('checkout', '-qb', 'fix-branch');
-    fs.writeFileSync(path.join(repo, 'a.txt'), 'fixed\n');
-    git('add', '.');
-    git('commit', '-qm', 'fix: keep closing link\n\nFixes #42\n');
-
-    const env = baseEnv({
-      PATH: [fakeBin, path.dirname(process.execPath), process.env.PATH ?? ''].join(path.delimiter),
-    });
-    const res = runScriptSync(path.join(BIN_DIR, 'gstack-issue-links'), ['--base', 'main', '--no-auto-links'], {
-      cwd: repo, env, encoding: 'utf8', timeout: 30_000, windowsHide: true,
-    });
-    expect(res.status, res.stderr).toBe(0);
-    expect(res.stdout.trim()).toBe('Fixes #42');
   });
 });

@@ -104,23 +104,6 @@ export function parseGitHost(raw: string | undefined): GitHost | undefined {
   return undefined;
 }
 
-/** Read the last `--host <v>` or `--host=<v>` flag from argv. */
-export function readHostFlag(argv: readonly string[]): { present: boolean; value: string | undefined } {
-  let present = false;
-  let value: string | undefined;
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!;
-    if (a === '--host') {
-      present = true;
-      value = argv[++i];
-    } else if (a.startsWith('--host=')) {
-      present = true;
-      value = a.slice('--host='.length);
-    }
-  }
-  return { present, value };
-}
-
 function normalizeHostEnv(raw: string | undefined): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;

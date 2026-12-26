@@ -561,12 +561,10 @@ Add to the standard template:
 - **For implementation:** the issue itself is the handoff. The implementer can
   open it and execute without re-asking the user.
   **Implementation model:** relay model/source from `"$HOME/.claude/skills/gstack/bin/gstack-models" resolve --role implementation --provider anthropic`. gstack cannot change this session. Recommend only; no spawn or config edits unless asked. On error, relay its repair, not a model. [Policy setup](https://github.com/garrytan/gstack/blob/main/docs/model-policy.md).
-- **`/gstack-ship` integration:** when `/gstack-ship` opens a PR for a worktree that contains
-  a `/spec` archive (frontmatter `spec_issue_number: <N>`) AND the PR delivers
-  the full spec (acceptance criteria checked off per `/gstack-ship`'s existing
-  plan-completion gate), `/gstack-ship` adds `Closes #<N>` to the PR body so merging
-  auto-closes the source issue. Conditional — partial PRs do not auto-close, and
-  the source issue is never inferred from the branch name.
+- **Closing the issue:** `/gstack-ship` adds `Closes #<N>` to the pull request when
+  the change does all of the issue it was built from. Tell the person or agent who
+  implements it the issue number. A pull request that does only part of the spec
+  leaves the issue open.
 
 ---
 

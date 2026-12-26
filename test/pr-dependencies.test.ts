@@ -185,9 +185,9 @@ describe('safe classification (A1-2)', () => {
 
 describe('derived dependencies of this checkout', () => {
   test('a bin script a skill template invokes selects that skill\'s cases', () => {
-    const consumers = real.e2e.get('bin/gstack-next-version') ?? new Set();
-    expect(consumers.has('ship-docsync-missing-marker')).toBe(true);
-    expect(real.trace('ship-docsync-missing-marker', 'bin/gstack-next-version')?.[0]).toBe('ship/sections/release-prep.md.tmpl');
+    const consumers = real.e2e.get('bin/gstack-review-log') ?? new Set();
+    expect(consumers.has('review-sql-injection')).toBe(true);
+    expect(real.trace('review-sql-injection', 'bin/gstack-review-log')?.[0]).toStartWith('review/');
   });
 
   test('a compiled design source reaches exactly the cases whose closure names the design binary', () => {
@@ -296,14 +296,6 @@ describe('deleted files (paths absent from the head tree)', () => {
     expect(result.selection.e2e).toContain('browse-basic');
   });
 
-  test('a deleted file live code still references selects the referencing files\' dependents', () => {
-    const result = pick('bin/gstack-next-version');
-    expect(result.mode).toBe('dependents');
-    expect(result.e2e).toContain('ship-docsync-missing-marker');
-    expect(result.derivedFiles[0]?.file).toBe('bin/gstack-next-version');
-    expect(real.referencers('bin/gstack-next-version')).toContain('ship/sections/release-prep.md.tmpl');
-  });
-
   test('a file the PR adds is read from the checkout under review, not from the selector\'s own tree (an older install)', () => {
     const added = 'hosts/claude/hooks/zz-added-hook.ts';
     expect(fs.existsSync(path.join(ROOT, added))).toBe(false);
@@ -394,11 +386,5 @@ describe('narrow screens leave hub files to the train gate', () => {
     const workflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'evals.yml'), 'utf8');
     expect(workflow).toContain("EVALS_SCREEN_POLICY: ${{ inputs.screen_policy || (github.event_name == 'workflow_dispatch' && 'narrow') || 'broad' }}");
     expect(workflow).not.toContain("EVALS_SCREEN_POLICY: ${{ inputs.screen_policy || 'narrow' }}");
-  });
-
-  test('size-ledger baselines select only the cases that read them, none in the gate', () => {
-    const result = plan(['test/size-ledger/ship/base.json']);
-    expect(result.coverage?.unknownFiles).toEqual([]);
-    expect(result.selection.e2e).toEqual([]);
   });
 });

@@ -17,8 +17,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { generateAsideSetup, generateAsideCookbook, generateAsideResearch, asideExecPrelude, asideResearchSend, ASIDE_LOCAL_HOST_RULE } from '../scripts/resolvers/aside';
-import { generateTestBootstrap } from '../scripts/resolvers/testing';
+import { generateAsideSetup, generateAsideCookbook, generateAsideResearch, asideExecPrelude, ASIDE_LOCAL_HOST_RULE } from '../scripts/resolvers/aside';
 import { generateBrowseFallback, generateBrowseSetup, generateUntrustedContentWarning } from '../scripts/resolvers/browse';
 import { RESOLVERS } from '../scripts/resolvers/index';
 import { HOST_PATHS } from '../scripts/resolvers/types';
@@ -479,17 +478,6 @@ describe('web research ({{ASIDE_RESEARCH}})', () => {
     const head = (b: string) => b.split('\n').slice(0, 2).join('\n');
     expect(head(dedent(researchBlock))).toBe(head(cookbookBlock));
     expect(cookbookBlock.split('\n')[0]).toBe(prelude);
-  });
-
-  test('the test-bootstrap research step (B2) routes through the same _aside_exec prelude', () => {
-    const bootstrap = generateTestBootstrap(ctx);
-    // CEO-12: the query travels in an agent-written file and goes out through the shared research send block.
-    expect(bootstrap).toContain('PROMPT_FILE=$(mktemp "${_GT:?}/aside-prompt.XXXXXX")');
-    expect(bootstrap).toContain('Prompt file text: `the best [runtime] test framework');
-    expect(bootstrap).toContain('```bash\n' + asideResearchSend(ctx) + '\n```');
-    expect(asideResearchSend(ctx).startsWith(asideExecPrelude(ctx) + '\n')).toBe(true);
-    expect(bootstrap).not.toMatch(BARE_ASIDE_EXEC);
-    // Same degradation ladder: WebSearch when the host has it, built-in table last.
   });
 
   test('every template carrying {{ASIDE_RESEARCH}} renders the section exactly once', () => {

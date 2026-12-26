@@ -115,7 +115,7 @@ describe('modules/loadouts.json', () => {
     expect(problems).toContain('default.mid names no loadout');
     expect(problems).toContain('default.light names no loadout');
     expect(problems).toContain('loadouts.noship.base names no loadout');
-    expect(problems).toContain('excludes skill:ship, which holds pinned section:ship/');
+    expect(problems).toContain('loadouts.noship excludes pinned skill:ship');
     expect(problems).toContain('matches more than one rung');
   });
 });
@@ -172,7 +172,6 @@ describe('selectModules', () => {
     expect(codeOf(() => selectModules({ loadout: 'full,-skill:office-hours' }))).toBe('MODULE_SPEC_INVALID');
     expect(codeOf(() => selectModules({ modules: 'full,-skill:nope' }))).toBe('MODULE_UNKNOWN');
     expect(codeOf(() => selectModules({ modules: 'full,-preamble:bash' }))).toBe('MODULE_PINNED');
-    expect(codeOf(() => selectModules({ modules: 'full,-section:ship/change-check' }))).toBe('MODULE_PINNED');
     expect(codeOf(() => selectModules({ modules: 'full,-skill:ship' }))).toBe('MODULE_PINNED');
     expect(codeOf(() => selectModules({ modules: 'full,-skill:autoplan' }))).toBe('MODULE_PINNED');
     expect(codeOf(() => selectModules({ loadout: 'constructor' }))).toBe('LOADOUT_UNKNOWN');

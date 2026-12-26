@@ -31,7 +31,7 @@ import { execFor, prInfo, repoSlug } from './ship-queue-train-github';
 import { loadReady, nowIso, persist, persistReadyReceipt, readyNoteUnpushed, readyPath, rebuildFromNotes, type ReadyReceipt, type ScreenChoice } from './ship-queue-train-record';
 import { baseOverlap, fetchBase, mergeCommit, outOk, outPending, outRefused, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
 import { checkWavePin } from './ship-queue-wave';
-import { finishPlanLine, readyPlan } from '../../lib/plan-record';
+import { readyPlan } from '../../lib/plan-record';
 
 const Q = 'gstack-ship-queue';
 
@@ -190,7 +190,7 @@ const screenLine = (c: ScreenChoice) => `screen: ${c.choice}${c.policy ? ` polic
 /** The brief's Plan line resolved at ready, as non-train ready does (docs/ship-policy.md#plan-record); the receipt carries the record train land reads. */
 function trainPlan(env: TrainEnv, body: string, baseSha: string, head: string, lines: string[]) {
   const changed = git(env.ctx.repoRoot, ['diff', '--name-only', `${baseSha}...${head}`]).out.split('\n').filter(Boolean);
-  const plan = readyPlan({ cwd: env.ctx.repoRoot, env: process.env, body, policyValue: env.policy.policy.plan_record, changed, fragmentsDir: env.policy.policy.changelog_fragments?.dir, finishLine: finishPlanLine(env.ctx.repoRoot, git(env.ctx.repoRoot, ['branch', '--show-current']).out.trim(), head) });
+  const plan = readyPlan({ cwd: env.ctx.repoRoot, env: process.env, body, policyValue: env.policy.policy.plan_record, changed, fragmentsDir: env.policy.policy.changelog_fragments?.dir });
   if (plan.line) lines.push(plan.line);
   return plan;
 }

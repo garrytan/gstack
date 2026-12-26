@@ -18,13 +18,13 @@
  *                                                                does the gated head's evidence still cover HEAD (lib/pregate/regate.ts)
  *                                                                the sealed-output guard (lib/sealed-guard.ts) before any push or PR creation
  *
- * Runs at the entry of /ship Step 5 (before Step 6's paid evals and any
+ * Runs before a push (and before paid evals and any
  * remote gate) under `set -o pipefail`, aggregates exit codes itself, prints
  * a table plus pregate.json (schema: gstack-artifact schema pregate). Two
  * stages with separate clocks: mechanical preflight, then test execution.
  * Pin files (.gstack/pregate.json, .gstack/generated.json) are read from
  * origin/<base>; their commands and the test runner run only with
- * --allow-repo-commands (what /ship passes). Logic: lib/pregate/*.
+ * --allow-repo-commands. Logic: lib/pregate/*.
  */
 import { spawnSync } from '../lib/spawn-sync';
 import * as fs from 'node:fs';
@@ -99,7 +99,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
                                 the same head, tree, base and policy (PREGATE_MERGED: kept …); otherwise verify refuses it
   --base <branch>               a branch on origin, not a commit (default: origin/HEAD's branch unless it is the
                                 checked-out one, else the PR's base, origin/main, origin/master; lib/default-base.ts)
-  --allow-repo-commands         run pin-file commands and the test runner (what /ship passes); without it those checks are incomplete
+  --allow-repo-commands         run pin-file commands and the test runner; without it those checks are incomplete
   --policy-from base|head       base (default, reviewed) or head (unreviewed; needs --allow-repo-commands; the head file may
                                 only add test lanes over the base copy, else PREGATE_HEAD_POLICY_LOOSENS)
   --out <file>                  pregate.json path (default ${PREGATE_OUT_REL})

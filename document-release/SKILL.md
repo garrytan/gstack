@@ -97,8 +97,7 @@ branch name wherever the instructions say "the base branch" or `<default>`.
 # Document Release: Documentation Audit and Update
 
 Keep relevant docs accurate and user-forward. Standalone `/document-release` runs after
-commit, before merge; `/gstack-ship` runs a narrowed audit before final commit/verification,
-including selected uncommitted content.
+commit, before merge. `/gstack-ship` only fixes the docs its own change makes wrong.
 
 Make factual updates directly; ask about risky or subjective decisions in standalone mode.
 

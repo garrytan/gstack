@@ -1,4 +1,0 @@
-{
-  "bytes": 115,
-  "why": "GSTA-902 public-only mode (#4812): the shared Aside probe skips Aside unless BROWSE_PUBLIC_ONLY is off or unset"
-}

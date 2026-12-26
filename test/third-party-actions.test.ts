@@ -224,12 +224,12 @@ describe("THIRD_PARTY_ACTIONS contract pins", () => {
 
   // Rule 3 sends the agent to the /browse skill doc for HOW to drive. That
   // keeps the ~10KB Aside contract out of every planning skill that embeds
-  // this section (ship, spec, setup-deploy, office-hours) while still never
+  // this section (spec, setup-deploy, office-hours) while still never
   // letting an agent write `aside repl` from memory.
   test("rule 3 points at browse/SKILL.md for HOW to drive; planning skills do not embed {{ASIDE_SETUP}}", () => {
     expect(section).toContain("Read the /browse skill (`browse/SKILL.md`");
     expect(section).toContain("one flow per script");
-    for (const skill of ["ship", "spec", "setup-deploy", "office-hours"]) {
+    for (const skill of ["spec", "setup-deploy", "office-hours"]) {
       const top = fs.readFileSync(path.join(ROOT, skill, "SKILL.md.tmpl"), "utf-8");
       const secDir = path.join(ROOT, skill, "sections");
       const sections = fs.existsSync(secDir)
@@ -383,20 +383,6 @@ describe("THIRD_PARTY_ACTIONS contract pins", () => {
     expect(section).toContain("one flow per script");
     expect(section).toContain("`closeTab(pg)` last");
     expect(section).toContain("GSTACK_STEP_OK");
-  });
-});
-
-describe("apple-release credential ban (must survive the Aside integration)", () => {
-  const BAN = "no agentic browser of any kind, for any password, key, or token, under any framing";
-
-  test("ban sentence pinned in the template source", () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, "ship", "sections", "apple-release.md.tmpl"), "utf-8");
-    expect(tmpl).toContain(BAN);
-  });
-
-  test("ban sentence pinned in the generated section", () => {
-    const generated = fs.readFileSync(path.join(ROOT, "ship", "sections", "apple-release.md"), "utf-8");
-    expect(generated).toContain(BAN);
   });
 });
 

@@ -140,7 +140,7 @@ STOP. A partial audit or unresolved required correction is `blocked`, never `cur
 
 ## Step 7: TODOS.md Cleanup
 
-This is a second pass that complements `/gstack-ship`'s Step 14. Read `review/TODOS-format.md` (if
+Read `review/TODOS-format.md` (if
 available) for the canonical TODO item format.
 
 If TODOS.md does not exist, skip this step.

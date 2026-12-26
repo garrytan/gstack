@@ -162,7 +162,7 @@ per printed `RULE:` line exactly as in the 4.5b disposition (auto-redact rewrite
 is, rerun the block with `--confirm <confirm-token>` after `--body-file "$REDACT_FILE"`.
 Any edit needs a new scan, so the token no longer applies. Exit 3: `gh` failed; report it.
 
-The last line records the spec as a durable, issue-scoped cross-session decision so a future session (or `/gstack-ship` closing the issue) inherits the core approach and why, not just the issue link. Non-interactive, best-effort (`|| true`). The approach file holds the one core approach/decision the spec settled. Only fires when the issue was actually filed.
+The last line records the spec as a durable, issue-scoped cross-session decision so a future session inherits the core approach and why, not just the issue link. Non-interactive, best-effort (`|| true`). The approach file holds the one core approach/decision the spec settled. Only fires when the issue was actually filed.
 
 If `gh` is not available, no scan for public readers has run yet. Before you show the
 text for pasting, here or in the next section, run `~/.claude/skills/gstack/bin/gstack-redact --from-file <file> --json`
@@ -204,7 +204,7 @@ issue tool, hand the printed `title-file`, `body-file`, and target `repo=<owner>
 to the user or whoever owns the work.
 
 **Capture `$ISSUE_NUMBER`** — it goes in the archive frontmatter (next step) and
-is consumed by `/gstack-ship` for auto-close.
+to the agent that builds the spec, so its pull request can close the issue.
 
 #### Archive the spec (always, local by default)
 
@@ -351,7 +351,7 @@ cd -- "${SPAWN_PATH:?SPAWN_PATH is not set: substitute the printed worktree path
 { _p=$(git rev-parse --show-prefix 2>/dev/null) && [ -z "$_p" ] && [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; } || { echo "ERROR: $SPAWN_PATH is not a git worktree root; nothing was spawned." >&2; exit 1; }
 SPAWN_PATH=$(pwd -P)
 CONTRACT=$(~/.claude/skills/gstack/bin/gstack-autoplan contract{{SPEC_WORKER:contract}}) || { echo "ERROR: gstack-autoplan contract failed; nothing was spawned." >&2; exit 1; }
-{ cat "$ARCHIVE_PATH"; printf '\n\n%s\n' "$CONTRACT"; } | (cd "$SPAWN_PATH" && GSTACK_SESSION_KIND=spawned claude -p 2>&1{{SPEC_WORKER:claude}}) &
+{ cat "$ARCHIVE_PATH"; printf '\n\n%s\n' "$CONTRACT" "${ISSUE_NUMBER:+A pull request that does all of this spec says: Closes #$ISSUE_NUMBER}"; } | (cd "$SPAWN_PATH" && GSTACK_SESSION_KIND=spawned claude -p 2>&1{{SPEC_WORKER:claude}}) &
 SPAWN_PID=$!
 echo "Spawned: PID $SPAWN_PID in $SPAWN_PATH (branch $SPAWN_BRANCH)"
 echo "Follow with: cd $SPAWN_PATH && claude --resume{{SPEC_WORKER:note}}"
@@ -359,7 +359,7 @@ echo "Follow with: cd $SPAWN_PATH && claude --resume{{SPEC_WORKER:note}}"
 
 Update archive frontmatter with `spec_worktree_path: $SPAWN_PATH` and
 `spec_executed: true` (atomic re-write). When the worktree was created, also set
-`spec_branch: $SPAWN_BRANCH`: /gstack-ship matches the archive by the branch it ships from.
+`spec_branch: $SPAWN_BRANCH`.
 
 **Stash restore safety (when B path was chosen):** Do NOT auto-restore inline
 — the spawned agent may take hours. Instead print: "Stash preserved as
