@@ -38,7 +38,9 @@ function repo(base: Files) {
   const git = (...args: string[]) => { const r = run('git', args); if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`); return r.stdout.trim(); };
   const commit = (files: Files, message = 'change') => {
     for (const [name, text] of Object.entries(files)) {
-      if (text === null) fs.rmSync(path.join(dir, name)); else fs.writeFileSync(path.join(dir, name), text);
+      if (text === null) { fs.rmSync(path.join(dir, name)); continue; }
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), text);
     }
     git('add', '-A');
     git('commit', '-qm', message);
@@ -151,6 +153,33 @@ test('a copy of a line that stood marked in the file before the push passes, the
   r.commit({ 'sms.txt': `${old}token ${HEX}\n` });
   passes(r);
   refuses(r, r.commit({ 'sms.txt': `sid ${SID}\ntoken ${HEX}\ntoken ${[...HEX].reverse().join('')}\n${far}` }), 'sms.txt');
+});
+
+test('a value nobody touched passes when a mark is put beside it, or lines between them go, and it is copied far away', () => {
+  const far = 'an ordinary line\n'.repeat(60);
+  const line = `token ${HEX}\n`;
+  const joined = repo({ 'sms.txt': `sid ${SID}\n${far}${line}${far}` });
+  joined.commit({ 'sms.txt': `sid ${SID}\n${line}${far}${line}` });
+  passes(joined);
+  const above = repo({ 'sms.txt': `${line}${far}`, 'a\nb.txt': `sid ${SID}\n${line}${far}` });
+  above.commit({ 'sms.txt': `sid ${SID}\n${line}${far}`, 'other.txt': line, 'a\nb.txt': `sid ${SID}\n${line}${far}${line}` });
+  passes(above);
+});
+
+test('a marked line in an allowed test file does not mark the same line in another file', () => {
+  const r = repo({});
+  const canary = `Bearer ${['test', 'canary', '1234567890'].join('_')}`;
+  r.commit({ 'test/auth.test.ts': `// Authorization\n// ${canary}\n`, 'docs/example.md': `${canary}\n` });
+  passes(r);
+});
+
+test('a hundred small files with one token line are read quickly', () => {
+  const names = Array.from({ length: 100 }, (_, i) => i);
+  const r = repo(Object.fromEntries(names.map(i => [`f${i}.txt`, 'x\n'])));
+  r.commit(Object.fromEntries(names.map(i => [`f${i}.txt`, `sid AC${String(i).padStart(32, 'ab12')}\ntoken ${HEX}\n`])));
+  const started = performance.now();
+  for (const [name, found] of r.both()) expect(found, name).toMatchObject({ refused: true });
+  expect(performance.now() - started).toBeLessThan(60_000);
 });
 
 test('that copy also passes after a revert, a rename or a mode change in the same push', () => {

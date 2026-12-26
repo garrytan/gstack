@@ -340,6 +340,7 @@ let unfetchedBranches = false;
 let targetNotAsked = false;
 const historyRead = new Set<string>();
 const addedInPush: CommitAddition[] = [];
+const commitsInPush = new Set<string>();
 /**
  * The lines each commit this ref publishes adds. The net diff can't show a key
  * that a later commit deleted, and the push publishes both commits. A commit an
@@ -352,7 +353,8 @@ function historyParts(localSha: string, remoteSha: string, allowlist: string[]):
   for (const c of unread) historyRead.add(key(c));
   const added = commitAdditions(unread, GIT_RUN);
   addedInPush.push(...added);
-  return { commits, parts: partsOf([...added, ...splitKeys(unread, addedInPush, scannableReadings, GIT_RUN)]) };
+  for (const c of unread) commitsInPush.add(c);
+  return { commits, parts: partsOf([...added, ...splitKeys(unread, commitsInPush, addedInPush, scannableReadings, GIT_RUN)]) };
 }
 
 /**
