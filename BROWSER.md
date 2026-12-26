@@ -1870,7 +1870,7 @@ browse/
 │   ├── media-extract.ts         # Media element extraction for $B media
 │   ├── error-handling.ts        # safeUnlink / safeKill / isProcessAlive
 │   ├── platform.ts              # OS detection (macOS, Linux, Windows)
-│   ├── telemetry.ts             # Anonymous opt-in usage telemetry
+│   ├── telemetry.ts             # Local browser counters, written only when usage counts are on
 │   ├── find-browse.ts           # Locate running daemon or bootstrap
 │   └── config.ts                # Config resolution (env / files)
 ├── test/                        # Integration tests + HTML fixtures

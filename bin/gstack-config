@@ -64,7 +64,9 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #
 # ─── Telemetry ───────────────────────────────────────────────────────
 # telemetry: off            # off | anonymous | community
-#                           #   off       — no data sent, no local analytics (default)
+#                           #   off       — no data sent, no local analytics (default until
+#                           #               something is saved here; ./setup saves anonymous
+#                           #               on a new install, docs/privacy.md)
 #                           #   anonymous — counter only, no device ID
 #                           #   community — usage data + stable device ID
 #                           # Opted in, each skill run is also logged locally to
