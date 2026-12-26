@@ -327,7 +327,7 @@ function unpublished(ctx: Scope, head: string, ask: DestinationRefs = destinatio
 /** What each commit adds, and the keys that only the whole file at a commit shows. */
 function pushedAdditions(commits: readonly string[], ctx: Scope): CommitAddition[] {
   const added = commitAdditions(commits, gitRun(ctx));
-  return [...added, ...splitKeys(commits, new Set(commits), added, scannableReadings, gitRun(ctx))];
+  return [...added, ...splitKeys(commits, commits, added, scannableReadings, gitRun(ctx))];
 }
 
 function headCommit(ctx: Scope): string {

@@ -2,14 +2,13 @@
  * split-keys — keys a check can't recognize in the lines one commit adds, because the text that marks them is on a line that
  * commit didn't add: an AWS secret whose name is a commit earlier or later, a private key put under a BEGIN line that was
  * already there. So the whole file is read, at every commit that changes it. Only a value on a line one of the commits added
- * counts, by `git blame`; an old key on a line nobody touched is never named.
+ * counts; an old key on a line nobody touched is never named, nor a value that stood beside its marking text before the push.
  *
  * What comes back has the shape of the lines a commit adds, for the same scan: the marking text beside the line with the value,
  * under the commit that added the value, held to the one rule it was found by. Shared by pregate's `secrets` check and
  * bin/gstack-redact-prepush.
  */
 import { gitBytes, type CommitAddition } from './commit-additions';
-import { diffHeaderPath } from './diff-header';
 import type { DiffRun } from './diff-parts';
 import { scan } from './redact-engine';
 import { PATTERNS } from './redact-patterns';
@@ -38,11 +37,15 @@ const MAX_BLOB_BYTES = 64 * 1024 * 1024;
 
 type Readings = (text: string) => string[];
 type Version = { commit: string; file: string; id: string };
-/** A mark in a file, and the lines (from 0) with the values beside it. */
-type Marked = { rule: typeof PEM; mark: string; at: number[] };
+/** What a commit did to a file one of its parents has as `from`, with the bytes `old`; no `old`: that parent doesn't have it. */
+type Change = { from: string; old?: string; id: string };
+/** A commit's parents, and what differs from each of them, by file. */
+type Commit = { parents: string[]; changes: Array<Map<string, Change>> };
+/** A mark in a file, the lines (from 0) with the values beside it, and their text. */
+type Marked = { rule: typeof PEM; mark: string; at: number[]; text: string[] };
 
 /** `commits`: the ones whose files are read; `pushed`: every commit this push publishes; `added`: the lines each of those adds (commitAdditions). */
-export function splitKeys(commits: readonly string[], pushed: ReadonlySet<string>, added: readonly CommitAddition[], readings: Readings, run: DiffRun): CommitAddition[] {
+export function splitKeys(commits: readonly string[], pushed: readonly string[], added: readonly CommitAddition[], readings: Readings, run: DiffRun): CommitAddition[] {
   const values = new Set<string>();
   const files = new Set<string>();
   const rules = new Set<typeof PEM>();
@@ -55,38 +58,48 @@ export function splitKeys(commits: readonly string[], pushed: ReadonlySet<string
     files.add(file);
   }
   if (!commits.length || !values.size) return [];
-  const { versions, starts } = changedFiles(commits, pushed, files, run);
+  const history = historyOf(pushed, run);
+  const versions = new Map<string, Version[]>();
+  for (const v of versionsOf(commits, history, files)) versions.set(v.id, [...(versions.get(v.id) ?? []), v]);
 
-  const out = new Map<string, CommitAddition & { only: string }>();
+  const adder = lineAdder(history, run);
+  const found: Array<Marked & { key: string[]; from: Array<Version & { line: number }> }> = [];
   const named = new Set<string>();
-  for (const [version, blob] of blobs(versions, run)) for (const text of readings(blob)) {
-    const lines = text.split('\n');
-    const found = [...marked(text, lines, rules, values)];
-    const from = addedBy(version, [...new Set(found.flatMap(m => m.at))], starts, run);
-    for (const { rule, mark, at } of found) {
-      const own = new Map<string, Array<{ line: number; text: string }>>();
-      for (const line of at) {
-        const { commit, file, line: number } = from.get(line)!;
-        const place = [commit, rule.id, file].join('\n');
-        if (!pushed.has(commit) || named.has(`${number} ${place}`)) continue;
-        named.add(`${number} ${place}`);
-        if (!out.has(place)) out.set(place, { commit, file, blob: `${commit}:${file}`, only: rule.id, text: '', lines: [] });
-        if (!own.has(place)) own.set(place, []);
-        own.get(place)!.push({ line: number, text: lines[line]! });
-      }
-      for (const [place, mine] of own) {
-        const entry = out.get(place)!;
-        const block = [mark, ...mine.map(o => o.text), ...(rule === PEM ? [] : [mark])];
-        entry.text += `${entry.lines.length ? '\n' : ''}${block.join('\n')}`;
-        entry.lines.push(mine[0]!.line, ...mine.map(o => o.line), ...(rule === PEM ? [] : [mine[0]!.line]));
-      }
+  for (const [id, text] of blobs([...versions.keys()], run)) for (const reading of readings(text)) for (const m of marked(reading, rules, values)) for (const version of versions.get(id)!) {
+    const own = m.at.map((line, i) => ({ text: m.text[i]!, from: adder(version, line + 1) })).filter(({ from }) => {
+      const place = from && [m.rule.id, from.line, from.commit, from.file].join('\n');
+      return place && !named.has(place) && named.add(place);
+    });
+    if (own.length) found.push({ ...m, text: own.map(o => o.text), key: own.map(o => `${m.rule.id}\n${lineKey(o.text)}`), from: own.map(o => o.from!) });
+  }
+  if (!found.length) return [];
+
+  const before = new Set<string>();
+  for (const [, text] of blobs(startsOf(history, files, run), run)) for (const reading of readings(text)) for (const m of marked(reading, rules, values)) for (const line of m.text) before.add(`${m.rule.id}\n${lineKey(line)}`);
+
+  const out = new Map<string, CommitAddition>();
+  for (const { rule, mark, text, key, from } of found) {
+    const blocks = new Map<string, { version: Version; text: string[]; lines: number[] }>();
+    for (const [i, { line, ...version }] of from.entries()) {
+      if (before.has(key[i]!)) continue;
+      const place = [rule.id, version.commit, version.file].join('\n');
+      if (!blocks.has(place)) blocks.set(place, { version, text: [mark], lines: [line] });
+      blocks.get(place)!.text.push(text[i]!);
+      blocks.get(place)!.lines.push(line);
+    }
+    for (const [place, { version, ...block }] of blocks) {
+      if (rule !== PEM) { block.text.push(mark); block.lines.push(block.lines[0]!); }
+      const entry = out.get(place);
+      if (entry) { entry.text += `\n${block.text.join('\n')}`; entry.lines.push(...block.lines); }
+      else out.set(place, { commit: version.commit, file: version.file, blob: version.id, only: rule.id, text: block.text.join('\n'), lines: block.lines });
     }
   }
   return [...out.values()];
 }
 
 /** The lines of a file that hold one of `values` beside its marking text. Text around several marks is scanned once. */
-function* marked(text: string, lines: readonly string[], rules: ReadonlySet<typeof PEM>, values: ReadonlySet<string>): Generator<Marked> {
+function* marked(text: string, rules: ReadonlySet<typeof PEM>, values: ReadonlySet<string>): Generator<Marked> {
+  const lines = text.split('\n');
   const wanted = lines.map(line => values.has(lineKey(line)));
   if (!wanted.includes(true)) return;
   const plain = matchable(text);
@@ -103,7 +116,7 @@ function* marked(text: string, lines: readonly string[], rules: ReadonlySet<type
         if (here === read) continue;
         read = here;
         const body = pemBody(lines, here + 1).filter(line => wanted[line]);
-        if (body.length) yield { rule, mark, at: body };
+        if (body.length) yield { rule, mark, at: body, text: body.map(line => lines[line]!) };
         continue;
       }
       const first = here - newlines(plain.slice(Math.max(0, index - window), index));
@@ -114,11 +127,29 @@ function* marked(text: string, lines: readonly string[], rules: ReadonlySet<type
     }
     for (const { mark, first, last } of spans) {
       if (!wanted.slice(first, last + 1).includes(true)) continue;
-      const hits = new Set<number>();
-      for (const f of scan(lines.slice(first, last + 1).join('\n'), { processEnv: {}, maxBytes: MAX_BLOB_BYTES }).findings) if (f.id === rule.id) hits.add(first + f.line - 1);
-      for (const line of hits) if (wanted[line] && holds(rule, matchable(lines[line]!))) yield { rule, mark, at: [line] };
+      const hits = new Map<number, Set<number>>();
+      for (const f of scan(lines.slice(first, last + 1).join('\n'), { processEnv: {}, maxBytes: MAX_BLOB_BYTES }).findings) {
+        const line = first + f.line - 1;
+        if (f.id === rule.id && wanted[line]) hits.set(line, (hits.get(line) ?? new Set()).add(f.col - 1));
+      }
+      for (const [line, columns] of hits) {
+        const only = onlyAt(rule, lines[line]!, columns);
+        if (holds(rule, matchable(only))) yield { rule, mark, at: [line], text: [only] };
+      }
     }
   }
+}
+
+/** The line, with the values the rule did not find beside a mark made spaces: a mark put next to the line must not mark them. */
+function onlyAt(rule: typeof PEM, line: string, columns: ReadonlySet<number>): string {
+  const plain = matchable(line);
+  const starts = [...columns].map(column => plain === line ? column : matchable(line.slice(0, column)).length);
+  const found = [...plain.matchAll(everywhere(rule.regex))];
+  const others = found.filter(m => !starts.some(start => start >= m.index && start < m.index + m[0].length));
+  if (others.length === found.length) return plain;
+  let out = '';
+  for (const { 0: value, index } of others) out += plain.slice(out.length, index) + ' '.repeat(value.length);
+  return out + plain.slice(out.length);
 }
 
 const newlines = (text: string) => text.split('\n').length - 1;
@@ -137,77 +168,140 @@ function pemBody(lines: readonly string[], start: number): number[] {
   return body;
 }
 
-/**
- * `versions`: each version `commits` made of `files`, under any name they gave them, once. Not a file a commit made whole: its added
- * lines are the file. Of a merge, the files that differ from every parent: the others are a parent's own. A name that isn't UTF-8
- * can't be passed to git from here. `starts`: the commits the push starts from.
- */
-function changedFiles(commits: readonly string[], pushed: ReadonlySet<string>, files: ReadonlySet<string>, run: DiffRun): { versions: Version[]; starts: string[] } {
-  const input = commits.join('\n') + '\n';
-  const wanted = new Set(files);
-  const changes: Version[] = [];
-  let commit = '';
-  const raw = gitBytes(['diff-tree', '--stdin', '-r', '--root', '-c', '--raw', '-z', '-M', '--no-abbrev'], { ...run, input }).toString('utf8').split('\0');
-  for (let i = 0; i < raw.length; i++) {
-    const parents = /^:*/.exec(raw[i]!)![0].length;
-    if (!parents) { commit = raw[i]!; continue; }
-    const fields = raw[i]!.slice(parents).split(' ');
-    const status = fields.at(-1)!;
-    const renamed = parents === 1 && status.startsWith('R');
-    if (renamed) i++;
-    const file = raw[++i]!;
-    if (!fields[parents]!.startsWith('100') || status === 'A' || file.includes('\ufffd')) continue;
-    changes.push({ commit, file, id: fields[2 * parents + 1]! });
-    if (renamed || (parents > 1 && /[AR]/.test(status))) wanted.add(file);
+/** Each of `commits` with its parents and what it changed. One pass of git for each parent a commit can have. */
+function historyOf(commits: readonly string[], run: DiffRun): Map<string, Commit> {
+  const history = new Map<string, Commit>();
+  if (!commits.length) return history;
+  for (const line of gitBytes(['rev-list', '--no-walk=unsorted', '--parents', '--stdin'], { ...run, input: commits.join('\n') + '\n' }).toString('latin1').trim().split('\n')) {
+    const [commit, ...parents] = line.split(' ');
+    history.set(commit!, { parents, changes: (parents.length ? parents : ['']).map(() => new Map()) });
   }
-  const versions = new Map<string, Version>();
-  for (const v of changes) if (wanted.has(v.file)) versions.set(`${v.id} ${v.file}`, v);
-  const parents = gitBytes(['rev-list', '--no-walk', '--parents', '--stdin'], { ...run, input }).toString('latin1').split('\n').flatMap(line => line.split(' ').slice(1));
-  return { versions: [...versions.values()], starts: [...new Set(parents)].filter(id => !pushed.has(id)) };
-}
-
-/** Which commit added each of `lines` (from 0) of a file, under which name and at which line. A commit the push starts from stands for all before it. */
-function addedBy({ commit, file }: Version, lines: readonly number[], starts: readonly string[], run: DiffRun): Map<number, { commit: string; file: string; line: number }> {
-  const out = new Map<number, { commit: string; file: string; line: number }>();
-  const names = new Map<string, string>();
-  for (let i = 0; i < lines.length; i += 1_000) {
-    const ranges = lines.slice(i, i + 1_000).map(line => `-L${line + 1},${line + 1}`);
-    let at: { commit: string; line: number; final: number } | undefined;
-    for (const line of gitBytes(['-c', 'blame.ignoreRevsFile=', 'blame', '--no-textconv', '--porcelain', ...ranges, commit, ...starts.slice(0, 1_000).map(id => `^${id}`), '--', file], run).toString('utf8').split('\n')) {
-      const start = /^([0-9a-f]{40,64}) (\d+) (\d+)/.exec(line);
-      if (start) at = { commit: start[1]!, line: Number(start[2]), final: Number(start[3]) };
-      else if (line.startsWith('filename ')) names.set(at!.commit, line.slice(9).startsWith('"') ? diffHeaderPath(`+++ "b/${line.slice(10)}`) : line.slice(9));
-      else if (line.startsWith('\t')) out.set(at!.final - 1, { commit: at!.commit, file: names.get(at!.commit)!, line: at!.line });
+  for (let n = 0; ; n++) {
+    const input = [...history].filter(([, c]) => n < c.changes.length).map(([id, c]) => `${id} ${c.parents[n] ?? ''}`.trim() + '\n').join('');
+    if (!input) return history;
+    const raw = gitBytes(['diff-tree', '--stdin', '-r', '--root', '--raw', '-z', '-M', '--no-abbrev'], { ...run, input }).toString('utf8').split('\0');
+    let changes = new Map<string, Change>();
+    for (let i = 0; i < raw.length; i++) {
+      if (!raw[i]!.startsWith(':')) { changes = history.get(raw[i]!)?.changes[n] ?? changes; continue; }
+      const [, mode, old, id, status] = raw[i]!.split(' ');
+      const from = raw[++i]!;
+      const file = status!.startsWith('R') ? raw[++i]! : from;
+      if (/^(?:100|120)/.test(mode!)) changes.set(file, { from, ...(status === 'A' ? {} : { old }), id: id! });
     }
   }
-  return out;
 }
 
-/** The text of each version, but one over MAX_BLOB_BYTES. */
-function* blobs(versions: readonly Version[], run: DiffRun): Generator<[Version, string]> {
-  const batch: Version[] = [];
+/**
+ * Every version `commits` made of `files`, under any name they gave them. Not a file a commit made whole: its added lines are the
+ * file. Of a merge, the files that differ from every parent: the others are a parent's own.
+ */
+function versionsOf(commits: readonly string[], history: ReadonlyMap<string, Commit>, files: ReadonlySet<string>): Version[] {
+  const made: Version[] = [];
+  const wanted = new Set(files);
+  for (const commit of commits) {
+    const [first, ...others] = history.get(commit)!.changes;
+    for (const [file, change] of first!) {
+      const all = [change, ...others.flatMap(o => o.get(file) ?? [])];
+      if (all.length <= others.length || all.every(c => !c.old)) continue;
+      made.push({ commit, file, id: change.id });
+      if (all.some(c => !c.old || c.from !== file)) wanted.add(file);
+    }
+  }
+  return made.filter(v => wanted.has(v.file));
+}
+
+/** The blobs of `files` in the commits the push starts from, under any name a pushed commit gave them. */
+function startsOf(history: ReadonlyMap<string, Commit>, files: ReadonlySet<string>, run: DiffRun): string[] {
+  const names = new Set(files);
+  for (const { changes } of history.values()) for (const [file, { from }] of changes.flatMap(c => [...c])) if (from !== file) names.add(from).add(file);
+  const starts = new Set([...history.values()].flatMap(c => c.parents).filter(id => !history.has(id)));
+  const ids = [...starts].flatMap(start => gitBytes(['ls-tree', '-r', '-z', '--full-tree', start], run).toString('utf8').split('\0'))
+    .flatMap(entry => { const [, type, id, file] = /^\d+ (\w+) (\w+)\t([^]*)$/.exec(entry) ?? []; return type === 'blob' && names.has(file!) ? [id!] : []; });
+  return [...new Set(ids)];
+}
+
+/**
+ * Who added a line (from 1) of a version: the pushed commit, its version of the file and the line there; nothing when any parent
+ * the push starts from has the line. `git blame` doesn't fit: a configured `blame.ignoreRevsFile` can't be turned off, and makes a
+ * listed commit's lines somebody else's.
+ */
+function lineAdder(history: ReadonlyMap<string, Commit>, run: DiffRun) {
+  type Place = { commit: string; file: string; line: number };
+  const hunks = new Map<string, Hunk[]>();
+  const known = new Map<string, (Version & { line: number }) | undefined>();
+  const keyOf = (p: Place) => `${p.commit} ${p.line} ${p.file}`;
+  /** The same line in each parent that has it. */
+  const inParents = ({ commit, file, line }: Place): Place[] => history.get(commit)!.parents.flatMap((parent, n) => {
+    const change = history.get(commit)!.changes[n]!.get(file);
+    if (!change) return [{ commit: parent, file, line }];
+    if (!change.old) return [];
+    const pair = `${change.old} ${change.id}`;
+    if (!hunks.has(pair)) hunks.set(pair, change.old === change.id ? [] : hunksOf(change.old, change.id, run));
+    const old = oldLine(hunks.get(pair)!, line);
+    return old === undefined ? [] : [{ commit: parent, file: change.from, line: old }];
+  });
+  return ({ commit, file }: Version, line: number) => {
+    const top = { commit, file, line };
+    for (const stack: Place[] = [top]; stack.length;) {
+      const place = stack.at(-1)!;
+      const parents = inParents(place);
+      const published = parents.some(p => !history.has(p.commit));
+      const open = published ? [] : parents.filter(p => !known.has(keyOf(p)));
+      if (open.length) { stack.push(...open); continue; }
+      const from = parents.map(p => known.get(keyOf(p)));
+      known.set(keyOf(place), published || from.includes(undefined) ? undefined : from[0] ?? { ...place, id: history.get(place.commit)!.changes[0]!.get(place.file)!.id });
+      stack.pop();
+    }
+    return known.get(keyOf(top));
+  };
+}
+
+/** Lines `at` up to `end` of the new text stand where the old one has lines up to `old`. */
+type Hunk = { at: number; end: number; old: number };
+
+function hunksOf(old: string, id: string, run: DiffRun): Hunk[] {
+  const diff = gitBytes(['diff', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', '--inter-hunk-context=0', old, id], run).toString('latin1');
+  return [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(m => {
+    const [removed, added] = [Number(m[2] ?? 1), Number(m[4] ?? 1)];
+    const at = Number(m[3]) + (added ? 0 : 1);
+    return { at, end: at + added, old: Number(m[1]) + (removed || 1) };
+  });
+}
+
+/** Where a line of the new text stands in the old one; nothing when it isn't there. */
+function oldLine(hunks: readonly Hunk[], line: number): number | undefined {
+  let [low, high] = [0, hunks.length];
+  while (low < high) { const middle = (low + high) >> 1; if (hunks[middle]!.at <= line) low = middle + 1; else high = middle; }
+  const last = hunks[low - 1];
+  if (!last) return line;
+  return line < last.end ? undefined : line - last.end + last.old;
+}
+
+/** The text of each blob, but one over MAX_BLOB_BYTES. */
+function* blobs(ids: readonly string[], run: DiffRun): Generator<[string, string]> {
+  const batch: string[] = [];
   let bytes = 0;
-  const sizes = versions.length ? gitBytes(['cat-file', '--batch-check=%(objectname) %(objectsize)'], { ...run, input: versions.map(v => `${v.id}\n`).join('') }).toString('latin1').trim().split('\n') : [];
-  for (const [i, entry] of sizes.entries()) {
-    const size = Number(entry.split(' ')[1]);
+  const sizes = ids.length ? gitBytes(['cat-file', '--batch-check=%(objectname) %(objectsize)'], { ...run, input: ids.join('\n') + '\n' }).toString('latin1').trim().split('\n') : [];
+  for (const entry of sizes) {
+    const [id, size] = [entry.split(' ')[0]!, Number(entry.split(' ')[1])];
     if (!Number.isInteger(size)) throw new Error(`git could not read a file of the commits being pushed (${entry})`);
     if (size > MAX_BLOB_BYTES) continue;
     if (bytes + size > MAX_BLOB_BYTES) { yield* readBatch(batch.splice(0), run); bytes = 0; }
-    batch.push(versions[i]!);
+    batch.push(id);
     bytes += size;
   }
   yield* readBatch(batch, run);
 }
 
-function* readBatch(versions: readonly Version[], run: DiffRun): Generator<[Version, string]> {
-  if (!versions.length) return;
-  const all = gitBytes(['cat-file', '--batch=%(objectsize)'], { ...run, input: versions.map(v => `${v.id}\n`).join('') });
+function* readBatch(ids: readonly string[], run: DiffRun): Generator<[string, string]> {
+  if (!ids.length) return;
+  const all = gitBytes(['cat-file', '--batch=%(objectsize)'], { ...run, input: ids.join('\n') + '\n' });
   let at = 0;
-  for (const version of versions) {
+  for (const id of ids) {
     const start = all.indexOf(10, at) + 1;
     const end = start + Number(all.toString('latin1', at, start - 1));
     if (!start || !(end < all.length)) throw new Error('git cat-file did not give every file of the commits being pushed');
-    yield [version, all.toString('utf8', start, end)];
+    yield [id, all.toString('utf8', start, end)];
     at = end + 1;
   }
 }

@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { commitAdditions } from '../lib/commit-additions';
+import { splitKeys } from '../lib/split-keys';
 import { gitEnv } from './helpers/git-env';
 
 setDefaultTimeout(120_000);
@@ -63,7 +65,7 @@ function repo(base: Files) {
     const check = JSON.parse(r.stdout).checks.find((c: { id: string }) => c.id === 'secrets');
     return { refused: !['pass', 'warn'].includes(check.status), text: [check.detail, ...(check.lines ?? []), check.fix ?? ''].join('\n') };
   };
-  return { git, commit, both: () => [['hook', hook()], ['pregate', pregate()]] as const };
+  return { dir, git, commit, both: () => [['hook', hook()], ['pregate', pregate()]] as const };
 }
 type Repo = ReturnType<typeof repo>;
 
@@ -180,6 +182,38 @@ test('a hundred small files with one token line are read quickly', () => {
   const started = performance.now();
   for (const [name, found] of r.both()) expect(found, name).toMatchObject({ refused: true });
   expect(performance.now() - started).toBeLessThan(60_000);
+});
+
+test('a marked line taken out and put back, or repeated beside itself, passes', () => {
+  const old = `sid ${SID}\ntoken ${HEX}\nend\n`;
+  const r = repo({ 'sms.txt': old });
+  r.commit({ 'sms.txt': `sid ${SID}\nend\n` });
+  r.commit({ 'sms.txt': old });
+  passes(r);
+  r.commit({ 'sms.txt': `sid ${SID}\ntoken ${HEX}\ntoken ${HEX}\nend\n` });
+  passes(r);
+});
+
+test('only the value beside the mark is named, not another one further along its line', () => {
+  const r = repo({ 'sms.txt': `sid ${SID}\n` });
+  const bad = r.commit({ 'sms.txt': `sid ${SID}\n${HEX} ${'- '.repeat(300)}${[...HEX].reverse().join('')}\n` });
+  refuses(r, bad, 'sms.txt');
+  const run = { cwd: r.dir, timeout: 60_000 };
+  const [entry, ...more] = splitKeys([bad], [bad], commitAdditions([bad], run), text => [text], run);
+  expect(more).toHaveLength(0);
+  expect(entry).toMatchObject({ commit: bad, file: 'sms.txt', only: 'twilio.auth_token', lines: [2, 2, 2] });
+  expect(entry!.text).toContain(HEX);
+  expect(entry!.text).not.toContain([...HEX].reverse().join(''));
+});
+
+test('a commit listed in blame.ignoreRevsFile still added its lines, and a missing list stops nothing', () => {
+  const r = repo({ 'deploy.txt': `${NAME} =\nnone\n` });
+  const bad = r.commit({ 'deploy.txt': `${NAME} =\n${AWS}\n` });
+  r.commit({ '.ignore-revs': `${bad}\n` });
+  r.git('config', 'blame.ignoreRevsFile', '.ignore-revs');
+  refuses(r, bad, 'deploy.txt');
+  r.git('config', 'blame.ignoreRevsFile', 'no-such-file');
+  refuses(r, bad, 'deploy.txt');
 });
 
 test('that copy also passes after a revert, a rename or a mode change in the same push', () => {
