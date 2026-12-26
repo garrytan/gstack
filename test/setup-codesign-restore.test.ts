@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -29,7 +30,8 @@ function fixture(opts: { sign: 'ok' | 'fail'; killed?: string[] }) {
   fs.mkdirSync(stubs);
   fs.writeFileSync(path.join(stubs, 'uname'), '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n', { mode: 0o755 });
   fs.writeFileSync(path.join(stubs, 'otool'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(stubs, 'stat'), '#!/bin/sh\nwc -c < "$2" | tr -d " "\n', { mode: 0o755 }); // BSD stat -f%z
+  // GNU stat, first on PATH on Macs with Homebrew's coreutils: it has no -f%z (gstack#5842).
+  fs.writeFileSync(path.join(stubs, 'stat'), '#!/bin/sh\necho "stat: invalid option" >&2\nexit 1\n', { mode: 0o755 });
   // --remove-signature mutates the file, as the real one does; signing then succeeds or fails.
   fs.writeFileSync(path.join(stubs, 'codesign'), `#!/bin/sh
 case "$1" in
@@ -79,6 +81,17 @@ describe.skipIf(process.platform === 'win32')('setup: Apple Silicon re-sign keep
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout + r.stderr).toBe('');
     expect(leftovers(fx.src)).toEqual([]);
+  });
+
+  test('backups a stopped setup left are deleted; one of a running setup and other files stay', () => {
+    const fx = fixture({ sign: 'ok' });
+    const dist = path.join(fx.src, 'browse/dist');
+    const gone = spawnSync('true').pid;
+    const names = [`browse.gstack-presign.${gone}`, `browse.gstack-presign.${process.pid}`, 'browse.mine'];
+    for (const n of names) fs.writeFileSync(path.join(dist, n), 'x');
+    const r = run(fx);
+    expect(r.status, r.stderr).toBe(0);
+    expect(names.map(n => fs.existsSync(path.join(dist, n)))).toEqual([false, true, true]);
   });
 
   test('another binary SIGKILLed after a failed re-sign keeps its warning', () => {
