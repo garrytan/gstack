@@ -8,7 +8,7 @@ const ptyIds = [
   // The two formerly keyless AUQ probes (W1b) import the same SDK capture helper as auq-format-gate, which reaches the PTY runner.
   'auq-format-gate', 'auq-consistency', 'auq-verbose-vs-carved-ab', ...['benchmark', 'browse', 'codex', 'context-restore', 'design-consultation', 'design-shotgun', 'document-release', 'land-and-deploy', 'learn',
     'plan-design-review', 'plan-devex-review', 'retro', 'review', 'setup-gbrain', 'spec'].map(skill => `carve-section-loading-${skill}`),
-  'office-hours-section-loading', 'office-hours-design-draft', 'plan-ceo-section-loading', 'ship-section-loading',
+  'office-hours-section-loading', 'office-hours-design-draft', 'plan-ceo-section-loading',
   'plan-ceo-finding-floor', 'plan-design-finding-floor', 'plan-devex-finding-floor',
   'plan-eng-multi-finding-batching', 'plan-ceo-split-overflow', 'plan-eng-review-artifact',
   // The /autoplan guard's live cases drive the same PTY runner (Oct 7 wave).

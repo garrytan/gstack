@@ -35,11 +35,11 @@ export type HistoryPolicy = 'merge-only' | 'squash-ok' | 'no-rewrite';
 
 export interface ShipPolicy {
   $schema?: string;
-  /** `patch` skips the MINOR/MAJOR prompts in /ship Step 12; `ask` keeps them; `never` keeps VERSION on every unit PR. */
+  /** `patch` skips the MINOR/MAJOR prompts in /gstack-ship; `ask` keeps them; `never` keeps VERSION on every unit PR. */
   bump: BumpPolicy;
   /** `stamp-at-merge`: no claim at PR open; stamp when the PR is next. `claim-at-open` is today's queue. */
   queue_mode: QueueMode;
-  /** The repo's own release tool (for example `bun run release:restamp`); run only under /ship or --allow-repo-commands. */
+  /** The repo's own release tool (for example `bun run release:restamp`); run only under --allow-repo-commands. */
   release_tool: string | null;
   /** Globs the release tool may write beyond the stamp files; any other output is a refusal. */
   release_outputs: string[];
@@ -82,13 +82,13 @@ export interface ShipPolicy {
   min_gstack_version: string | null;
   /** Merge trains in gstack-ship-queue (docs/ship-policy.md#run-a-merge-train); null keeps the per-PR queue. */
   train: TrainPolicy | null;
-  /** Documentation caps /ship Step 14.5 checks before the verification gate (`gstack-ship-receipt docs-caps`); null declares none. */
+  /** Documentation caps /gstack-ship checks before it pushes (`gstack-ship-receipt docs-caps`); null declares none. */
   docs: { caps: Array<{ path: string; max_bytes: number }> } | null;
-  /** How /ship reproduces a Step 5 failure on the base branch before calling it base-red (docs/ship-policy.md#base-red); null never calls one base-red. */
+  /** How gstack-base-red reproduces a failure on the base branch before calling it base-red (docs/ship-policy.md#base-red); null never calls one base-red. */
   base_red: BaseRedPolicy | null;
   /** The release gate on the base branch (docs/ship-policy.md#release-gate); null keeps the per-push main backstop. */
   release_gate: ReleaseGatePolicy | null;
-  /** Globs of test code the built-in test names miss (GDScript checks), which /ship finish routes as test code (docs/ship-policy.md#test-code); read from the base only. */ test_code: string[];
+  /** Not used any more; accepted so an older policy keeps working (docs/ship-policy.md#test-code). */ test_code: string[];
   /** `direct` lands each READY PR at its own green head (`land --pin`, docs/ship-policy.md#land-direct); `train` keeps merge trains. */ merge: 'direct' | 'train';
   /** What `land --pin` runs on the pin merged onto a base that moved past its merge base (lib/land-merged-checks.ts); null lands a stale base untested with a STALE_BASE: warn line. */ land: LandPolicy | null;
   /** Seconds accept gives each `gstack-evidence record-ci` to find and verify the CI run (docs/ship-policy.md#ci-record-timeout), clamped to 3600; read from the base only. */ ci_record_timeout_s: number;
@@ -194,15 +194,15 @@ export const RETIRED_POLICY_KEYS = ['review_scope', 'review_content_patterns', '
 
 /** What each key means, printed by `init --explain` (JSON carries no comments). */
 export const POLICY_EXPLANATIONS: Record<PolicyKey, string> = {
-  bump: 'patch | ask | never. `patch` skips the MINOR/MAJOR prompt in /ship Step 12; `ask` keeps it, and a session no person answers needs the owner\'s words (--answer) before a bump is written; `never` keeps VERSION on every unit PR (Step 12 writes nothing and asks nothing; the release process bumps). `never` needs min_gstack_version and rules out stamp-at-merge, train and changelog_fragments.',
+  bump: 'patch | ask | never. `patch` skips the MINOR/MAJOR prompt in /gstack-ship; `ask` keeps it, and a session no person answers needs the owner\'s words (--answer) before a bump is written; `never` keeps VERSION on every unit PR (/gstack-ship writes no version and asks nothing; the release process bumps). `never` needs min_gstack_version and rules out stamp-at-merge, train and changelog_fragments.',
   queue_mode: 'claim-at-open | stamp-at-merge. stamp-at-merge stamps when the PR is next (`gstack-restamp --next`), from the base branch version at that moment.',
-  release_tool: 'The repo’s own release command, run in an isolated staging worktree with an enumerated allowed-output set. Never runs without /ship or --allow-repo-commands.',
+  release_tool: 'The repo’s own release command, run in an isolated staging worktree with an enumerated allowed-output set. Never runs without --allow-repo-commands.',
   release_outputs: 'Globs the release tool may write beyond the version files, lockfiles, CHANGELOG and stamp_paths. Any other output refuses the restamp.',
   stamp_paths: 'Globs (repo-relative, no `..`) where exact `(was X)`, `since: X` and `vX` mentions of the old version are rewritten.',
   changelog: 'CHANGELOG path re-headed on a restamp (the PR’s `[Unreleased]` or old-version section moves to the top under the new version). null to skip.',
   changelog_fragments: '{ dir, required_checks? } or null: a PR adds one unversioned `<dir>/<slug>.md` fragment (optional `bump: minor|major` front matter) instead of an `[Unreleased]` section and leaves VERSION, the manifest version and released CHANGELOG sections at its merge base; the restamp folds every fragment under the allocated version and deletes the files (docs/ship-policy.md#changelog-fragments). `required_checks` lists the check runs or status contexts `train land` requires present and green on a stamp commit. null keeps `[Unreleased]`.',
   mirror: 'Relative path of a paired repo to restamp identically; writes are confined to it. null to skip.',
-  history: 'merge-only | squash-ok | no-rewrite. merge-only makes /ship refuse a squash or rebase plan and land with a merge commit; no-rewrite refuses a rebase or force-push of the branch but lands by squash, titled with the PR title (docs/writing-prs.md#the-commit-on-main), and needs min_gstack_version.',
+  history: 'merge-only | squash-ok | no-rewrite. merge-only makes /gstack-ship refuse a squash or rebase plan and land with a merge commit; no-rewrite refuses a rebase or force-push of the branch but lands by squash, titled with the PR title (docs/writing-prs.md#the-commit-on-main), and needs min_gstack_version.',
   preregistration_shas: 'Commits that must be ancestors of HEAD before push (preregistered evals); checked by `gstack-evidence ancestor`.',
   stamp_sensitive_gates: 'Evidence labels (gstack-evidence --label) that read VERSION or generated bytes; the tree receipt never marks them reusable.',
   review_exclude_paths: 'Globs, root-anchored and case-sensitive (`receipts/**`, `**/*.jsonl`; at most 256): the brief of a second look (`gstack-land-check brief`) names the files they match and leaves their lines out. Read from the base branch, so a branch cannot hide its own files (docs/ship-policy.md#review-exclude-paths).',
@@ -217,12 +217,12 @@ export const POLICY_EXPLANATIONS: Record<PolicyKey, string> = {
   gate_command: 'The repo’s full pre-merge gate command. gstack-ship-queue gate-ahead and ready print it for the caller to run (in the background or in CI); gstack never executes it. null when the repo has none.',
   full_e2e: 'true: every merge needs a passing full-gate result (gstack-ship-queue gate-ahead --record, or the lane\'s --gate-exit 0 --gate-log on the gated head) bound to a tree equal to the merging one modulo stamps; ready, stamp and verify refuse without one (QUEUE_GATE_MISSING).',
   train: '{ gate_workflow, free_workflow, full_gate_check, record_artifact, max_size, fill_hours, screen_selection, trial_reservation_usd, land? } (the gstack-evals gate) or { gates, land, max_size, fill_hours } (any repo: gates lists { kind: workflows, workflows, required_jobs, record?, post_merge_checks? } and { kind: command, command, timeout_sec, spend_cap_usd, pass_env? }, each GREEN on every prefix; land is { merge_method: squash|merge|rebase, required_checks? }) or null: turns on merge trains in gstack-ship-queue (train build|status|verdict|land|watch|init|doctor|prune, ready --screen|--no-screen, verify --train). gates and land need min_gstack_version at the release that reads them (validate names it). null keeps today\'s per-PR queue unchanged.',
-  docs: '{ caps: [{ path, max_bytes }] } or null: documentation files with a byte cap. /ship Step 14.5 runs `gstack-ship-receipt docs-caps` before the verification gate and prints one DOCS_CAP: line per cap; a file over its cap (or absent) blocks the ship until the doc is trimmed or the cap raised on the base branch. null declares none.',
-  base_red: '{ setup, select, timeout_sec } or null: how /ship Step 5 proves a failure is the base branch\'s own (docs/ship-policy.md#base-red). gstack-base-red checks out the base head and the PR head in scratch worktrees, runs setup (dependency install, or null), then select with the failing test files in its {files} slot; only the same failures in both, in files the PR does not touch, are base-red, and /ship then pauses before READY instead of failing. Read from the base branch only. null keeps every failure in-branch.',
+  docs: '{ caps: [{ path, max_bytes }] } or null: documentation files with a byte cap. /gstack-ship runs `gstack-ship-receipt docs-caps` before it pushes and prints one DOCS_CAP: line per cap; a file over its cap (or absent) blocks the ship until the doc is trimmed or the cap raised on the base branch. null declares none.',
+  base_red: '{ setup, select, timeout_sec } or null: how gstack-base-red proves a failure is the base branch\'s own (docs/ship-policy.md#base-red). gstack-base-red checks out the base head and the PR head in scratch worktrees, runs setup (dependency install, or null), then select with the failing test files in its {files} slot; only the same failures in both, in files the PR does not touch, are base-red. Read from the base branch only. null keeps every failure in-branch.',
   release_gate: RELEASE_GATE_EXPLANATION,
   land: LAND_EXPLANATION,
-  test_code: 'Root-anchored globs of test code the built-in test names miss, never under .gstack/ or .github/, for example ["tests/**/*.gd"] for GDScript checks. /ship finish routes a matching file changed after review as test code (one scoped reader of its test hunks) instead of behavior, beside the built-in globs; shared helpers and fixtures stay behavior. Read from the base branch only. Empty (default) declares none.',
-  ci_record_timeout_s: 'Seconds one `gstack-evidence record-ci` may spend finding and verifying the CI run before it stops that lane (gstack-ship-release accept and finish, gstack-ship-preflight Step 5), an integer of at least 60 (default 600). A value over 3600 is clamped to 3600, and accept prints the bound it used (`CI_RECORD_TIMEOUT:`). The local runs of a per_file remainder of CI-skipped files, or of an exception preflight, come after and do not count against it; they get up to an hour more. Read from the base branch only.',
+  test_code: 'Not used any more: it told an older /gstack-ship which files are tests. Still accepted, so a policy that has it keeps working.',
+  ci_record_timeout_s: 'Not used any more: it bounded a step of an older /gstack-ship. Still accepted, so a policy that has it keeps working.',
   plan_record: 'off (default) | warn | require. Whether `gstack-ship-queue ready` and `land` check the PR body\'s `Plan:` line (approved: <run id or row id> | exempt: <reason>) against the approval store (docs/ship-policy.md#plan-record). warn prints the PLAN: line and continues; require refuses a missing, unresolved or agent-approved plan. This key is read from the base branch only; with it off, GSTACK_PLAN_RECORD, then plan_record in <state root>/config.yaml (gstack-config set plan_record warn, for a repo that commits no .gstack/), then warn in a Capy session decide. On a public repo render --plan writes Plan: approved (record r-<id>) instead of the run id.',
   docs_only: '{ allow, deny?, tests? } or null, read from the base revision only (docs/pregate.md#repo-docs-paths). allow (1 to 16) adds human-docs globs to the docs-only allowlist (README.md, docs/**.md, changelog.d/*.md): each ends in .md, starts with a literal directory or file name and passes through no hidden, code, test or agent directory ("wiki/board/**.md"). deny (up to 64 globs) removes paths, built-in ones included. tests (up to 16 test file paths) are the repository\'s checks for those directories: the docs lane runs them, and a non-docs file that names an allowed directory ("wiki/", \'wiki\') refuses the change unless it is one of them, names one, or one names it. The built-in deny list (agent instructions, templates, prompts, preferences, tool configuration, pinned results, preregistrations, generated outputs) always wins, a path a script or test names stays pinned, and a pull request that edits this file is never docs-only. An unknown key under docs_only is a warning, and the classifier then ignores allow. Needs min_gstack_version.',
   merge: 'train (default) | direct. direct: the Captain lands each READY PR at its own green head with `gstack-ship-queue land --pr <n> --pin <sha>` (no train, no stamp commit; the PR leaves VERSION, the manifest version and the CHANGELOG at the base and the release stamps them), and train build refuses. train: merge trains as before (docs/ship-policy.md#land-direct).',
@@ -741,17 +741,20 @@ export function shipConsequences(policy: ShipPolicy, base: string): string[] {
   if (policy.history === 'merge-only') out.push('history merge-only: never rebase, squash or force-push this branch; `gstack-ship-policy check-history --plan <merge|squash|rebase>` refuses a rewrite plan (HISTORY_POLICY_VIOLATION)');
   if (policy.history === 'no-rewrite') out.push('history no-rewrite: never rebase or force-push this branch (merge the base in instead); land squashes it into one commit titled with the PR title; `gstack-ship-policy check-history --plan <merge|squash|rebase>` refuses a rebase plan (HISTORY_POLICY_VIOLATION)');
   if (policy.queue_mode === 'stamp-at-merge') {
-    out.push(`queue_mode stamp-at-merge: Step 12 items 1-4 are replaced by \`gstack-restamp --next --base ${base} --pr <pr-number> --expect-base <base-sha>\` when this PR is next in the queue (\`--after <predecessor-pr>\` gates ahead in a throwaway worktree when it is not); follow its next: line; claims are ignored`);
-    out.push(`shared merge queue: when a coordinator runs the queue, \`gstack-ship-queue ready --pr <n>\`, \`gate-ahead --after <pr> --pr <n>\` and \`stamp --pr <n> --version <X> --expect-gated <sha> --expect-base <sha>\` replace the calls above; stamp only when your slot is called, send the READY block and the QUEUE_STAMP: line; the coordinator runs \`gstack-ship-queue verify\` (docs/ship-policy.md#run-a-shared-merge-queue)${policy.gate_command ? `; gate command: \`${policy.gate_command}\`` : ''}`);
-    out.push('gate-ahead: with .gstack/tmp/gate-ahead.json present, Step 16 reuses only the lanes `gstack-tree-receipt --from .gstack/tmp/gate-ahead.json --predecessor-pr <pr> --bundle <bundle> --json > .gstack/tmp/tree-receipt.json` marks reusable; stamp-sensitive and not-eligible lanes run live; `--force-gate <reason>` is the coordinator\'s call');
-  } else out.push('queue_mode claim-at-open: Step 12 runs as written (claims through gstack-next-version)');
+    out.push('queue_mode stamp-at-merge: write no version; the merge stamps it. Where a coordinator runs the queue, `gstack-ship-queue ready --pr <n>` hands the pull request over (docs/ship-policy.md#run-a-shared-merge-queue)');
+    if (policy.gate_command) out.push(`gate_command: \`${policy.gate_command}\` is the full check before a merge`);
+  }
   const frag = policy.changelog_fragments?.dir.replace(/\/+$/, '');
-  if (frag) out.push(`changelog_fragments ${frag}: Step 12 writes no version and Step 13 writes the entry as ${frag}/<branch-slug>.md (the entry text only, no heading; \`bump: minor\` or \`bump: major\` front matter only when the change warrants more than the policy bump), never an [Unreleased] section; lint it with \`gstack-prose-lint ${frag}/<branch-slug>.md\` (warnings only); \`gstack-ship-queue land\` assigns the version at merge (docs/ship-policy.md#changelog-fragments)`);
-  out.push(policy.bump === 'patch' ? 'bump patch: Step 12 never asks for MINOR or MAJOR; PATCH or MICRO by size'
-    : policy.bump === 'never' ? 'bump never: Step 12 keeps VERSION (no write, no question) and refuses --bump; the release process bumps outside /ship'
-    : 'bump ask: Step 12 asks for MINOR and MAJOR as written; in a session no person answers, a bump waits for the owner\'s words (--answer)');
+  if (frag) out.push(`changelog_fragments ${frag}: write no version, and the changelog entry goes in ${frag}/<branch-slug>.md (its text only, no heading; \`bump: minor\` or \`bump: major\` front matter only when the change warrants more than the policy bump); \`gstack-ship-queue land\` assigns the version at merge (docs/ship-policy.md#changelog-fragments)`);
+  if (policy.merge === 'direct') out.push('merge direct: when the person asked you to merge, `gstack-ship-queue land --pin <sha>` does it');
+  out.push(policy.bump === 'patch' ? 'bump patch: never ask for a minor or major version; micro or patch by size'
+    : policy.bump === 'never' ? 'bump never: keep the version (no write, no question); the release process bumps it'
+    : 'bump ask: a minor or major version is the owner\'s choice; in a session no person answers, any bump waits for the owner\'s words (--answer)');
+  if (policy.plan_record !== 'off') out.push(`plan_record ${policy.plan_record}: the pull request body needs a \`Plan:\` line (\`gstack-approvals render --plan\` prints it, or \`Plan: exempt: <reason>\`)`);
+  if (policy.docs?.caps?.length) out.push(`docs caps: \`gstack-ship-receipt docs-caps --base ${base}\` must pass before you push`);
+  if (policy.base_red) out.push(`base_red: \`gstack-base-red classify --failures <evidence.json> --base ${base}\` tells whether a failure is the base branch's own (\`gstack-base-red --help\`)`);
   if (policy.review_exclude_paths.length) out.push(`review_exclude_paths ${policy.review_exclude_paths.join(' ')}: a second look's brief names the files these globs match and leaves their lines out (docs/ship-policy.md#review-exclude-paths)`);
-  if (policy.preregistration_shas.length) out.push(`preregistration: \`gstack-evidence ancestor --from-policy --base ${base}\` must print only ANCESTOR: ok before push; the ship receipt records the result`);
+  if (policy.preregistration_shas.length) out.push(`preregistration: \`gstack-evidence ancestor --from-policy --base ${base}\` must print only ANCESTOR: ok before you push`);
   if (policy.release_tool) out.push(`release_tool: \`${policy.release_tool}\` runs only inside gstack-restamp (staging worktree, outputs confined to release_outputs)`);
   return out;
 }

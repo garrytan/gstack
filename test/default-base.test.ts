@@ -202,22 +202,6 @@ describe('gstack-gate-diff and gstack-diff-scope defaults', () => {
   }, 120_000);
 });
 
-describe('the docs-audit base', () => {
-  // Value: protects=/ship's documentation audit selects the PR's files; fails_when=the snapshot's base is the PR head, so it
-  //   selects nothing and every later freshness check passes; seam=bin/gstack-docs-candidate snapshot
-  test('snapshot refuses a base that is HEAD; the merge base with origin/main selects the PR file like the control', () => {
-    const snap = (cwd: string, base: string, name: string) => bin('gstack-docs-candidate', ['snapshot', '--out', path.join(fx.root, `${name}.json`), '--audit-id', name, '--mode', 'read-only', '--base', base], cwd);
-    const self = snap(fx.clone, git(fx.clone, 'rev-parse', 'origin/pr-branch'), 'self');
-    expect(self.status).not.toBe(0);
-    expect(self.err).toContain('(BASE_CONTAINS_HEAD)');
-    const real = snap(fx.clone, git(fx.clone, 'merge-base', 'origin/main', 'HEAD'), 'real');
-    expect(real.status, real.err).toBe(0);
-    expect(real.out).toContain('committed: "lib/big.js"');
-    const control = snap(fx.control, git(fx.control, 'merge-base', 'origin/main', 'HEAD'), 'control');
-    expect(control.out.split('\n').slice(2).join('\n')).toBe(real.out.split('\n').slice(2).join('\n'));
-  }, 120_000);
-});
-
 describe('a remote HEAD naming the branch under another name is skipped; a real default branch is kept', () => {
   // Value: protects=a local branch tracking the PR branch, one cut from its tip, and a detached checkout of it never take the PR
   //   branch as their base, while a repository whose default is develop or trunk keeps it; fails_when=the skip compares names only,

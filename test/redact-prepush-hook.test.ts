@@ -455,13 +455,6 @@ describe("install UX surfaces (#1946 / eng review D3+D10)", () => {
     expect(setup).not.toContain("install-prepush-hook");
   });
 
-  test("ship template owns per-repo install: silent-install path + one-time offer marker", () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, "ship", "sections", "verify-and-push.md.tmpl"), "utf8");
-    expect(tmpl).toContain("install-prepush-hook");
-    expect(tmpl).toContain(".redact-prepush-prompted");
-    expect(tmpl).toContain("redact_prepush_hook");
-  });
-
   // #1946 / maintainer decision 6: setup asks ONCE for consent on a real TTY,
   // records the answer to the existing redact_prepush_hook key, and keeps the
   // hint-only posture everywhere else. Default stays FALSE; setup never

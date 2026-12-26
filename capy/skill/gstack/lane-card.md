@@ -24,7 +24,7 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 - You own your change from the first line until it's on the base branch and works. Test it, open the pull request finished, fix what CI finds, and land that exact commit yourself, with the repository's own landing command (`gstack-ship-queue land` where it uses gstack's). Land only when the owner has said the crew may merge (your crew's `CREW.md` says so); otherwise the owner merges. Write to your Captain only with a decision you need, a blocker or your result.
 - New functionality gets an `/autoplan` right after the check, and its gate goes to the Captain as `gstack-owner-brief render --captain --out <run dir>`. Build once the run reports `APPROVED`, then `gstack-approvals import --autoplan <run dir> --by "<owner>"`. Bug fixes and small changes need none (`--kind fix`): a repro on main or a failing test first.
 - Review only what can't be undone. Everything else gets tests and CI, and the pull request says how to undo it.
-- Where the repository lands through `gstack-ship-queue`, run /gstack-ship in this thread (`ship/DRIVER.md`), never in a subagent, and report the head it ends on (`GSTACK_RESULT: … head=<sha>`).
+- Where the repository lands through `gstack-ship-queue`, run /gstack-ship in this thread (`ship/SKILL.md`), never in a subagent, and report the commit it ends on.
 - A first version (an app, Mac helper, or new route on the owner's box) starts from one approved page of five day-one steps; the plan quotes the owner under `### Owner's words`, and the delivered build clears `gstack-first-use` (`docs/first-use-check.md`) before anyone asks the owner to try it.
 - UI work (recommended, never required): once the change renders, open it at desktop and phone width, fix what looks wrong, and attach the screenshots in the pull request.
 - A question for the owner goes to the Captain as a needs-you report, one [approval card](captain.md#the-approval-card) per decision. What only the owner can decide: [captain.md](captain.md) §1. Record answers with `gstack-approvals add`.
@@ -32,7 +32,7 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 
 ## Keep context cheap
 
-- Don't wait in a long conversation: end the turn and let the result wake you, with a timer only as the alarm for a message that never comes. While /gstack-ship runs, follow `ship/DRIVER.md`. New work goes in a fresh thread.
+- Don't wait in a long conversation: end the turn and let the result wake you, with a timer only as the alarm for a message that never comes. New work goes in a fresh thread.
 - Batch independent reads in one program, return 4k characters or less per call, and write long output to `~/.capy/work`.
 - Never write a file back from a truncated read: edit in place and compare `wc -l` and the tail before and after.
 - Start a subagent only for parallel throwaway work, a fresh pair of eyes, or another model family, never for a step of your own procedure.

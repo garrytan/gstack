@@ -352,7 +352,7 @@ describe('a change that can\'t be undone got its second look', () => {
 
   test('the sentences gstack\'s own pages tell the author to write are read', () => {
     const root = path.join(import.meta.dir, '..');
-    for (const page of ['review/second-look.md', 'ship/sections/pr-body.md', 'docs/ship-policy.md']) {
+    for (const page of ['review/second-look.md', 'ship/SKILL.md', 'docs/ship-policy.md']) {
       const text = fs.readFileSync(path.join(root, page), 'utf8').replace(/\s+/g, ' ');
       const undo = /This can be undone by <how>\./.exec(text)?.[0], harm = /Can't be undone: <(?:the )?harm[^>]*>/.exec(text)?.[0];
       expect(undoStatement(undo!.replace('<how>', 'a revert')).undo, page).toBe('a revert.');

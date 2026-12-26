@@ -38,7 +38,7 @@ function claudePLedgerRow(events: unknown[]): Record<string, unknown> {
   const observer = new SessionObserver(0);
   events.forEach((event, i) => observer.observe(event, i * 100));
   const verdict = observer.verdict();
-  return { key: 'claude-p:ship-docsync-store#1', test_name: 'ship-docsync-store', runner: 'claude-p', started_at: '2026-10-22T00:00:33.527Z',
+  return { key: 'claude-p:shared-libs-read-only#1', test_name: 'shared-libs-read-only', runner: 'claude-p', started_at: '2026-10-22T00:00:33.527Z',
     budget_ms: 584957, elapsed_ms: 1540, end: verdict?.end ?? 'error', ...(verdict ? { evidence: verdict.evidence } : {}), billed: true };
 }
 /** The ledger row the PTY runner writes: its observer timed out, unless the screen shows an end panel. */
@@ -83,7 +83,7 @@ describe('trial panels: classifyTrialShard', () => {
   const rejected = { sessions: [claudePLedgerRow(CAPTURE.claude_p_events) as any] };
 
   test('a rejected session makes the trial INFRA, and its error names the rejection', () => {
-    expect(classifyTrialShard(shard, 'ship-docsync-store', 1, plan, { records: [CAPTURE.claude_p_record], contract: null, ...rejected }))
+    expect(classifyTrialShard(shard, 'shared-libs-read-only', 1, plan, { records: [CAPTURE.claude_p_record], contract: null, ...rejected }))
       .toMatchObject({ outcome: 'failed', failure_class: 'infra', error: `credentials rejected: ${REJECTED}`, failure_cause: 'pre_turn_infra' });
     expect(classifyTrialShard(shard, 'c', 1, plan, { records: [{ passed: false, error: CAPTURE.agent_sdk_error }], contract: null }))
       .toMatchObject({ failure_class: 'infra' });
@@ -100,9 +100,9 @@ describe('trial panels: classifyTrialShard', () => {
 });
 
 // ── The real --report and --rerun-plan CLI paths on a trimmed two-shard capture ──
-const STORE = 'test/skill-e2e-ship-docsync.test.ts#ship-docsync-store';
+const STORE = 'test/skill-e2e-shared-libs.test.ts#shared-libs-read-only';
 const PTY = 'test/skill-e2e-plan-ceo-plan-mode.test.ts';
-const CASES = ['ship-docsync-store', 'plan-ceo-review-plan-mode'];
+const CASES = ['shared-libs-read-only', 'plan-ceo-review-plan-mode'];
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;');
 const junit = (file: string, suite: string, name: string, message: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="bun test" tests="1" assertions="0" failures="1" skipped="0" time="1.6">
@@ -116,9 +116,9 @@ const junit = (file: string, suite: string, name: string, message: string) => `<
 </testsuites>
 `;
 interface Shard { key: string; slug: string; junit: string; ledger: Record<string, unknown>; record?: Record<string, unknown>; budget?: Record<string, unknown> }
-const storeShard = (message: string, ledger: Record<string, unknown>): Shard => ({ key: STORE, slug: 'skill-e2e-ship-docsync--ship-docsync-store', ledger,
-  budget: { timeoutMs: 720000, source: 'registered', policyId: 'skill-e2e-ship-docsync-existing-retry-v1' },
-  junit: junit('test/skill-e2e-ship-docsync.test.ts', 'Ship doc-sync lifecycle > Ship doc-sync lifecycle E2E (gate)', 'ship-docsync-store', message),
+const storeShard = (message: string, ledger: Record<string, unknown>): Shard => ({ key: STORE, slug: 'skill-e2e-shared-libs--shared-libs-read-only', ledger,
+  budget: { timeoutMs: 720000, source: 'registered', policyId: 'skill-e2e-shared-libs-existing-retry-v1' },
+  junit: junit('test/skill-e2e-shared-libs.test.ts', 'Ship doc-sync lifecycle > Ship doc-sync lifecycle E2E (gate)', 'shared-libs-read-only', message),
   record: { ...CAPTURE.claude_p_record, transcript: CAPTURE.claude_p_events } });
 const ptyShard: Shard = { key: PTY, slug: 'skill-e2e-plan-ceo-plan-mode', ledger: ptyLedgerRow(CAPTURE.pty_screen),
   junit: junit(PTY, 'plan-ceo-review plan-mode smoke (gate)', 'first terminal outcome is asked (Step 0 fires before any plan write)', CAPTURE.pty_junit_message + CAPTURE.pty_screen) };
@@ -145,8 +145,8 @@ function reportDir(shards: Shard[]): string {
     fs.writeFileSync(path.join(shardDir, 'junit.xml'), s.junit);
     fs.writeFileSync(path.join(shardDir, 'session-ledger.jsonl'), JSON.stringify(s.ledger) + '\n');
     if (s.record) {
-      fs.writeFileSync(path.join(shardDir, '1.91.176-train-gate.train-437b2f2a3e80-514fbfdc9799-5bc2e6-e2e-ship-docsync-2026-10-22-0000.json'),
-        JSON.stringify({ schema_version: 2, version: '1.91.176', tier: 'e2e-ship-docsync', total_tests: 1, executed_tests: 1, passed: 0, failed: 1, total_cost_usd: 0, tests: [s.record] }));
+      fs.writeFileSync(path.join(shardDir, '1.91.176-train-gate.train-437b2f2a3e80-514fbfdc9799-5bc2e6-e2e-shared-libs-2026-10-22-0000.json'),
+        JSON.stringify({ schema_version: 2, version: '1.91.176', tier: 'e2e-shared-libs', total_tests: 1, executed_tests: 1, passed: 0, failed: 1, total_cost_usd: 0, tests: [s.record] }));
     }
   }
   fs.writeFileSync(path.join(dir, 'paid-slice-1-a1', 'slice-1.json'), JSON.stringify({ version: 1, tier: 'gate', profile: 'pr', selection, sliceIndex: 1, sliceCount: 1, attempt: 1,
@@ -186,6 +186,6 @@ describe('replay of run 39696775546 through --report and --rerun-plan', () => {
     const completed = { ...claudePLedgerRow([]), end: 'completed' };
     const dir = reportDir([{ ...storeShard(KEY_ASSERTIONS[1], completed), record: { ...CAPTURE.claude_p_record, output: 'done', exit_reason: 'success', error: KEY_ASSERTIONS[1] } }]);
     const plan = planRerun(dir);
-    expect(plan.manifest?.rerun).toEqual({ attempt: 1, cases: ['ship-docsync-store'] });
+    expect(plan.manifest?.rerun).toEqual({ attempt: 1, cases: ['shared-libs-read-only'] });
   });
 });

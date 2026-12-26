@@ -12,7 +12,6 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { capyDriveFolder, checkpointRoot } from '../lib/autoplan-checkpoint';
-import { COORDINATOR_CONTRACT } from '../lib/coordinator-contract';
 import { ROOT } from './helpers/autoplan-run-fixture';
 import { capyRunner, readRunJson, writePlan } from './helpers/autoplan-capy';
 
@@ -160,13 +159,5 @@ describe('capyDriveFolder', () => {
     fs.mkdirSync(path.join(base, 'project-user-gbrain-garry'), { recursive: true });
     expect(capyDriveFolder(env, 'gbrain')).toBe(path.join(base, 'project-user-gbrain-garry', 'autoplan-checkpoints'));
     expect(capyDriveFolder(env)).toBeUndefined();
-  });
-});
-
-describe('the WIP-push rule', () => {
-  test('the coordinator contract and the /ship handoff carry it', () => {
-    expect(COORDINATOR_CONTRACT).toContain('A lane pushes a WIP commit to its branch after each step and gates a pushed SHA.');
-    expect(fs.readFileSync(path.join(ROOT, 'autoplan', 'DRIVER.md'), 'utf8')).toContain('A lane pushes a WIP commit to its branch after each step and gates a pushed SHA.');
-    expect(fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'handoff.md'), 'utf8')).toMatch(/### Multi-lane runs\n\nLanes push a WIP commit after each step and gate a pushed SHA\./);
   });
 });

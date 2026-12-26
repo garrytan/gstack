@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
-import { generateTestCoverageAuditPlan, generateTestCoverageAuditShip } from '../scripts/resolvers/testing';
+import { generateTestCoverageAuditPlan } from '../scripts/resolvers/testing';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { generateReviewDashboard, generatePlanFileReviewReport } from '../scripts/resolvers/review-dashboard';
 import { generateExitPlanModeGate } from '../scripts/resolvers/plan-gates';
@@ -154,11 +154,8 @@ describe('engineering review routing contracts', () => {
     expect(finish).toContain('If the required log is forbidden, show fields as not persisted and take **Report-back outcome**');
   });
 
-  test('#3106: an unpersisted review gets no saved credit; /ship names the PERSIST: line or a rerun', () => {
+  test('#3106: an unpersisted review gets no saved credit', () => {
     const ctx = (skillName: string) => ({ skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, host: 'claude', paths: HOST_PATHS.claude } as TemplateContext);
-    const ship = compact(generateReviewDashboard(ctx('ship')));
-    expect(ship).toContain('With no Eng Review record, say "no saved Eng Review: run the `PERSIST:` line a read-only /plan-eng-review printed, or rerun it"');
-    expect(ship).toContain('docs/troubleshooting.md#plan-eng-review-not-persisted');
     expect(generateReviewDashboard(ctx('plan-eng-review'))).not.toContain('PERSIST:');
     const gate = compact(generateExitPlanModeGate(ctx('plan-eng-review')));
     expect(gate).toContain('Forbidden report/log persistence uses **Report-back outcome**, not this gate; an unrecovered save cannot pass');
@@ -194,9 +191,6 @@ describe('engineering review routing contracts', () => {
         expect(audit).toContain(obligation);
       }
       expect(audit).toMatch(/no skipping regression coverage/i);
-      const ship = generateTestCoverageAuditShip({ ...ctx, skillName: 'ship' });
-      expect(ship).toMatch(/for each changed file, draw an ASCII diagram/i);
-      expect(ship).not.toContain('existing or proposed');
     }
   });
 });

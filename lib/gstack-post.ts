@@ -813,7 +813,7 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
       return EXIT.cliFailed;
     }
     if (req.op === "pr-create" && hostEnv.GSTACK_SESSION_KIND === "unattended") {
-      env.err("gstack-post pr-create: refused in unattended session (UNATTENDED_SHIP: no push, no new PR); hand off via Step 18-H so the parent opens the PR. Nothing was posted.\n");
+      env.err("gstack-post pr-create: refused in unattended session (UNATTENDED_SHIP: no push, no new PR); hand the branch, the commit and the PR text to the session that started this one, which opens the PR. Nothing was posted.\n");
       return EXIT.refused;
     }
     const remote = resolveRemote(env, req.host);

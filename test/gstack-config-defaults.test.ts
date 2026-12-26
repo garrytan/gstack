@@ -326,6 +326,17 @@ describe('design_detector (auto|off, rejecting validator)', () => {
   });
 });
 
+describe('review_effort_tiers and ship_greptile_early (retired with the one-page /gstack-ship)', () => {
+  test.each(['review_effort_tiers', 'ship_greptile_early'])('%s: set succeeds with a note, stores nothing, and the key is no longer listed', key => {
+    const run = (...args: string[]) => spawnSync('bash', [CONFIG_BIN, ...args], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: STATE } });
+    const r = run('set', key, 'off');
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain(`${key} is retired and has no effect`);
+    expect(get(key)).toEqual({ out: '', code: 1 });
+    for (const verb of ['list', 'defaults']) expect(run(verb).stdout).not.toContain(key);
+  });
+});
+
 describe('verify_before_commit (retired, #4593)', () => {
   // Value: protects=an old script or config that sets the retired key still works and is told nothing changes, and list/defaults
   //   stop showing it; fails_when=set errors, stores the value silently, or the key is listed again; why_new=/verify became

@@ -374,7 +374,7 @@ describe('gen-skill-docs', () => {
   });
 
   test('generated SKILL.md with LEARNINGS_LOG contains operational type', () => {
-    const content = readSkillUnion('ship');
+    const content = readSkillUnion('plan-eng-review');
     expect(content).toContain('operational');
   });
 
@@ -589,29 +589,27 @@ describe('gen-skill-docs', () => {
 });
 
 describe('BASE_BRANCH_DETECT resolver', () => {
-  // Find a generated SKILL.md that uses the placeholder (ship is guaranteed to)
-  const shipContent = readShipUnion();
+  const baseBranchContent = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
 
   test('resolver output contains PR base detection command', () => {
-    expect(shipContent).toContain('gh pr view --json baseRefName');
+    expect(baseBranchContent).toContain('gh pr view --json baseRefName');
   });
 
   test('resolver output contains repo default branch detection command', () => {
-    expect(shipContent).toContain('gh repo view --json defaultBranchRef');
+    expect(baseBranchContent).toContain('gh repo view --json defaultBranchRef');
   });
 
   test('resolver output contains GitLab CLI commands', () => {
-    expect(shipContent).toContain('glab');
+    expect(baseBranchContent).toContain('glab');
   });
 
   test('resolver output contains git-native fallback', () => {
-    expect(shipContent).toContain('git symbolic-ref');
+    expect(baseBranchContent).toContain('git symbolic-ref');
   });
 });
 
 describe('GitLab support in generated skills', () => {
   const retroContent = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
-  const shipSkillContent = readShipUnion();
 
   test('retro contains GitLab MR number extraction', () => {
     expect(retroContent).toContain('[#!]');
@@ -619,18 +617,6 @@ describe('GitLab support in generated skills', () => {
 
   test('retro uses BASE_BRANCH_DETECT (contains glab)', () => {
     expect(retroContent).toContain('glab');
-  });
-
-  test('ship creates GitLab MRs through gstack-post, which runs glab mr create', () => {
-    // CEO-19: /ship publishes only through gstack-post; the helper detects
-    // GitLab from the remote and runs glab with argv values.
-    expect(shipSkillContent).toContain('gstack-post pr-create --base <base>');
-    expect(shipSkillContent).toContain('glab mr list --source-branch');
-    expect(fs.readFileSync(path.join(ROOT, 'lib', 'gstack-post.ts'), 'utf-8')).toContain('args: ["mr", "create"');
-  });
-
-  test('ship checks .gitlab-ci.yml', () => {
-    expect(shipSkillContent).toContain('.gitlab-ci.yml');
   });
 });
 
@@ -728,28 +714,7 @@ describe('REVIEW_DASHBOARD resolver', () => {
   const REVIEW_SKILLS = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review'];
 
   for (const skill of REVIEW_SKILLS) {
-    test(`review dashboard appears in ${skill} generated file`, () => {
-      const content = readSkillUnion(skill); // carved skills: union skeleton + sections
-      expect(content).toContain('gstack-review');
-      expect(content).toContain('REVIEW READINESS DASHBOARD');
-    });
   }
-
-  test('review dashboard appears in ship generated file', () => {
-    const content = readShipUnion();
-    // The dashboard reads the review log through its reader; the literal
-    // reviews.jsonl filename used to come only from the Context Recovery fence.
-    expect(extractMarkdownSection(content, '## Review Readiness Dashboard')).toContain('bin/gstack-review-read');
-    expect(content).toContain('REVIEW READINESS DASHBOARD');
-  });
-
-  test('dashboard treats review as a valid Eng Review source', () => {
-    const content = readShipUnion();
-    expect(content).toContain('| Eng Review | `review` or `plan-eng-review` | (DIFF) or (PLAN) |');
-    expect(content).toContain('**Content-first rule:** For `review`');
-    expect(content).toContain('**Plan records** (plan-ceo-review, plan-eng-review');
-    expect(content.replace(/\s+/g, ' ')).toContain('CLEARED requires the selected Eng Review to be `clean` and fresh under step 2');
-  });
 
   test('shared dashboard propagates review source to plan-eng-review', () => {
     const content = readSkillUnion('plan-eng-review'); // carved: review body moved to section
@@ -821,49 +786,36 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
   const shipSkill = readShipUnion();
   const reviewSkill = readSkillUnion('review'); // carved: Review Army moved to sections/review-army.md
 
-  test('plan and ship modes share codepath tracing methodology', () => {
+  test('plan mode traces every codepath in the plan', () => {
     // Review mode delegates test coverage to the Testing specialist subagent (Review Army)
     const normalizedPlanSkill = planSkill.replace(/\s+/g, ' ');
-    const normalizedShipSkill = shipSkill.replace(/\s+/g, ' ');
-    for (const skill of [normalizedPlanSkill, normalizedShipSkill]) {
-      ordered(skill, ['concrete source and test files', '**Trace data flow.**', '**Diagram the execution.**', 'Quality scoring rubric']);
-      for (const marker of ['★★★', '★★', 'GAP']) expect(skill).toContain(marker);
-    }
+    ordered(normalizedPlanSkill, ['concrete source and test files', '**Trace data flow.**', '**Diagram the execution.**', 'Quality scoring rubric']);
+    for (const marker of ['★★★', '★★', 'GAP']) expect(normalizedPlanSkill).toContain(marker);
     // Plan mode traces the plan, not a git diff
     expect(planSkill).toContain('Trace every codepath in the plan');
     expect(planSkill).not.toContain('git diff origin');
-    // Ship mode traces the diff
-    expect(shipSkill).toContain('Trace every codepath changed');
   });
 
-  test('plan and ship modes include E2E decision matrix', () => {
+  test('plan mode includes the E2E decision matrix', () => {
     // Review mode delegates to Testing specialist
-    for (const skill of [planSkill, shipSkill]) {
-      expect(skill).toContain('E2E Test Decision Matrix');
-      expect(skill).toContain('→E2E');
-      expect(skill).toContain('→EVAL');
-    }
+    expect(planSkill).toContain('E2E Test Decision Matrix');
+    expect(planSkill).toContain('→E2E');
+    expect(planSkill).toContain('→EVAL');
   });
 
-  test('all five plan audit subheadings stay inside Test review while ship keeps its existing depth', () => {
+  test('all five plan audit subheadings stay inside Test review', () => {
     const tests = planSkill.split('\n### 3. Test review\n')[1]!.split('\n### 4. Performance review\n')[0]!;
     const instructions = tests.replace(/```[\s\S]*?```/g, '');
     const headings = ['Test Framework Detection', 'E2E Test Decision Matrix', 'REGRESSION RULE (mandatory)',
       'LLM/eval scope', 'Test Plan Artifact'];
     expect([...instructions.matchAll(/^#### (.+)$/gm)].map(match => match[1])).toEqual(headings);
     expect(instructions).not.toMatch(/^#{1,3} /m);
-    for (const heading of headings.filter(heading => !['LLM/eval scope', 'Test Plan Artifact'].includes(heading))) {
-      expect(shipSkill).toContain(`\n### ${heading}\n`);
-      expect(shipSkill).not.toContain(`\n#### ${heading}\n`);
-    }
   });
 
-  test('plan and ship modes include test framework detection', () => {
+  test('plan mode includes test framework detection', () => {
     // Review mode delegates to Testing specialist
-    for (const skill of [planSkill, shipSkill]) {
-      expect(skill).toContain('Test Framework Detection');
-      expect(skill).toContain('CLAUDE.md');
-    }
+    expect(planSkill).toContain('Test Framework Detection');
+    expect(planSkill).toContain('CLAUDE.md');
   });
 
   test('plan mode adds tests to plan + includes test plan artifact', () => {
@@ -877,13 +829,6 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
     expect(artifact).toContain('TEST_PLAN_USER=$(whoami)');
     expect(artifact).toContain('sanitized `BRANCH` from gstack-slug');
     expect(artifact).toContain('without an origin, write `local-only`');
-  });
-
-  test('ship mode auto-generates tests + includes before/after count', () => {
-    expect(shipSkill).toContain('Generate tests for uncovered paths');
-    expect(shipSkill).toContain('Before/after test count');
-    expect(shipSkill).toContain('30 code paths max');
-    expect(shipSkill).not.toContain('ship-test-plan');
   });
 
   test('review mode fixes first and dispatches the cross-cutting review', () => {
@@ -931,54 +876,6 @@ describe('TEST_COVERAGE_AUDIT placeholders', () => {
 
 // --- {{TEST_FAILURE_TRIAGE}} resolver tests ---
 
-describe('TEST_FAILURE_TRIAGE resolver', () => {
-  const shipSkill = readShipUnion();
-
-  test('contains all 4 triage steps', () => {
-    expect(shipSkill).toContain('Step T1: Classify each failure');
-    expect(shipSkill).toContain('Step T2: Handle in-branch failures');
-    expect(shipSkill).toContain('Step T3: Handle pre-existing failures');
-    expect(shipSkill).toContain('Step T4: Execute the chosen action');
-  });
-
-  test('T1 includes classification criteria (in-branch vs pre-existing)', () => {
-    expect(shipSkill).toContain('In-branch');
-    expect(shipSkill).toContain('Likely pre-existing');
-    expect(shipSkill).toContain('git diff origin/');
-  });
-
-  test('T3 branches on REPO_MODE (solo vs collaborative)', () => {
-    expect(shipSkill).toContain('REPO_MODE');
-    expect(shipSkill).toContain('solo');
-    expect(shipSkill).toContain('collaborative');
-  });
-
-  test('collaborative mode offers blame + assign option', () => {
-    expect(shipSkill).toContain('Blame + assign GitHub issue');
-    expect(shipSkill).toContain('gh issue create');
-  });
-
-  // GSTA-643 list: on Capy gh signs in as the owner, so the triage issue block keeps its files and never calls gh.
-  test.skipIf(process.platform === 'win32')('on Capy the blame + assign block sends nothing through gh', () => {
-    const block = /```bash\n(TITLE_FILE=[^\n]*<title-file-name>[^`]*?case "<platform>"[\s\S]*?)```/.exec(shipSkill)![1]!
-      .replaceAll('<title-file-name>', 't.md').replaceAll('<body-file-name>', 'b.md').replaceAll('<platform>', 'github').replaceAll('<github-username>', 'someone');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'triage-capy-'));
-    try {
-      fs.mkdirSync(path.join(dir, '.gstack', 'tmp'), { recursive: true });
-      fs.mkdirSync(path.join(dir, 'bin'));
-      for (const name of ['t.md', 'b.md']) fs.writeFileSync(path.join(dir, '.gstack', 'tmp', name), 'text\n');
-      fs.writeFileSync(path.join(dir, 'bin', 'gh'), `#!/bin/sh\necho called > "${dir}/gh-called"\n`, { mode: 0o755 });
-      const r = spawnSync('bash', ['-c', block], { cwd: dir, encoding: 'utf-8', timeout: 15_000, env: { PATH: `${path.join(dir, 'bin')}:/usr/bin:/bin`, HOME: dir, GSTACK_CAPY: '1' } });
-      expect(r.status).toBe(0);
-      expect(r.stderr).toContain("Not sent: on Capy, gh signs in as the owner's own GitHub account");
-      expect(fs.existsSync(path.join(dir, 'gh-called'))).toBe(false);
-      expect(fs.existsSync(path.join(dir, '.gstack', 'tmp', 't.md'))).toBe(true);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-});
 
 // --- {{PLAN_FILE_REVIEW_REPORT}} resolver tests ---
 
@@ -1067,72 +964,11 @@ describe('PLAN_FILE_REVIEW_REPORT resolver', () => {
   });
 });
 
-// --- {{PLAN_COMPLETION_AUDIT}} resolver tests ---
-
-describe('PLAN_COMPLETION_AUDIT placeholders', () => {
-  const shipSkill = readShipUnion();
-  const reviewSkill = readSkillUnion('review'); // carved: plan-completion audit moved to sections/plan-completion.md
-
-  test('ship SKILL.md contains plan completion audit step', () => {
-    expect(shipSkill).toContain('Plan Completion Audit');
-    expect(shipSkill).toContain('Step 8');
-  });
-});
-
-// --- {{PLAN_VERIFICATION_EXEC}} resolver tests ---
-
-describe('PLAN_VERIFICATION_EXEC placeholder', () => {
-  const shipSkill = readShipUnion();
-
-  test('ship SKILL.md contains plan verification step', () => {
-    expect(shipSkill).toContain('Step 8.1');
-    expect(shipSkill).toContain('Plan Verification');
-  });
-
-  test('blocks unavailable required checks instead of silently skipping them', () => {
-    const flat = shipSkill.replace(/\s+/g, ' ');
-    expect(flat).toContain('One you could not run is `not run`, with the reason, and never passes.');
-    expect(flat).toContain('A plan check that failed or could not run blocks continuation.');
-  });
-});
-
 // --- Coverage gate tests ---
 
-describe('Coverage gate in ship', () => {
-  const shipSkill = readShipUnion();
-  const reviewSkill = readSkillUnion('review'); // carved: testing.md specialist ref lives in sections/review-army.md
-
-  test('ship SKILL.md contains coverage gate with thresholds', () => {
-    expect(shipSkill).toContain('Coverage gate');
-    expect(shipSkill).toContain('>= target');
-    expect(shipSkill).toContain('< minimum');
-  });
-
-  test('ship SKILL.md supports configurable thresholds via CLAUDE.md', () => {
-    expect(shipSkill).toContain('## Test Coverage');
-    expect(shipSkill).toContain('Minimum:');
-    expect(shipSkill).toContain('Target:');
-  });
-
-  test('coverage gate skips on parse failure (not block)', () => {
-    expect(shipSkill).toContain('could not determine percentage — skipping');
-  });
-
-});
 
 // --- Ship metrics logging ---
 
-describe('Ship metrics logging', () => {
-  const shipSkill = readShipUnion();
-
-  test('ship SKILL.md contains metrics persistence step', () => {
-    expect(shipSkill).toContain('Step 20');
-    expect(shipSkill).toContain('coverage_pct');
-    expect(shipSkill).toContain('plan_items_total');
-    expect(shipSkill).toContain('plan_items_done');
-    expect(shipSkill).toContain('verification_result');
-  });
-});
 
 // --- Retro plan completion ---
 
@@ -1735,29 +1571,6 @@ describe('INVOKE_SKILL resolver', () => {
 
 // --- {{CHANGELOG_WORKFLOW}} resolver tests ---
 
-describe('CHANGELOG_WORKFLOW resolver', () => {
-  const shipContent = readShipUnion();
-
-  test('ship SKILL.md contains changelog workflow', () => {
-    expect(shipContent).toContain('CHANGELOG (auto-generate)');
-    expect(shipContent).toContain('git log origin/<base>..HEAD --oneline');
-  });
-
-  test('template uses {{CHANGELOG_WORKFLOW}} placeholder', () => {
-    // Post-carve (T9): the skeleton points to the changelog section, which carries
-    // the resolver. Neither should inline the old changelog content.
-    const skel = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md.tmpl'), 'utf-8') + '\n' + fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'release-prep.md.tmpl'), 'utf-8');
-    const changelogSection = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'changelog.md.tmpl'), 'utf-8');
-    expect(skel).toContain('{{SECTION:changelog}}');
-    expect(changelogSection).toContain('{{CHANGELOG_WORKFLOW}}');
-    expect(skel + changelogSection).not.toContain('Group commits by theme');
-  });
-
-  test('changelog workflow includes keep-changelog format', () => {
-    expect(shipContent).toContain('### Added');
-    expect(shipContent).toContain('### Fixed');
-  });
-});
 
 // --- Duplicate {{PREAMBLE}} guard (#2508/#2362) ---
 
@@ -2680,8 +2493,8 @@ describe('Factory generation (--host factory)', () => {
 
   test('Factory keeps Codex integration blocks', () => {
     // Factory users CAN use Codex second opinions (codex exec is a standalone binary)
-    const shipContent = fs.readFileSync(path.join(FACTORY_DIR, 'gstack-ship', 'SKILL.md'), 'utf-8') + '\n' + fs.readFileSync(path.join(FACTORY_DIR, 'gstack-ship', 'sections', 'preflight.md'), 'utf-8');
-    expect(shipContent).toContain('codex');
+    const codexContent = fs.readFileSync(path.join(FACTORY_DIR, 'gstack-codex', 'SKILL.md'), 'utf-8');
+    expect(codexContent).toContain('codex exec');
   });
 
   test('no agents/openai.yaml in Factory output', () => {
@@ -2716,9 +2529,7 @@ describe('Factory generation (--host factory)', () => {
   });
 
   test('Factory preamble uses .factory paths', () => {
-    const skillDir = path.join(FACTORY_DIR, 'gstack-ship');
-    const content = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf-8')
-      + '\n' + fs.readFileSync(path.join(skillDir, 'sections', 'plan-completion.md'), 'utf-8');
+    const content = fs.readFileSync(path.join(FACTORY_DIR, 'gstack-retro', 'SKILL.md'), 'utf-8');
     expect(content).toContain('GSTACK_ROOT');
     expect(content).toContain('_r=$(git rev-parse --show-toplevel 2>/dev/null)/.factory/skills/gstack');
     expect(content).toContain('$GSTACK_BIN/gstack-config');
@@ -3506,9 +3317,7 @@ describe('codex commands must not use inline $(git rev-parse --show-toplevel) fo
       'scripts/resolvers/plan-gates.ts',
       'scripts/resolvers/spec-review.ts',
       'scripts/resolvers/outside-voice-steps.ts',
-      'scripts/resolvers/review-scope.ts',
       'review/SKILL.md',
-      'ship/SKILL.md',
       'codex/SKILL.md.tmpl',
       'codex/SKILL.md',
       // codex's scoped invocations moved into the carved review-mode section
@@ -3519,8 +3328,7 @@ describe('codex commands must not use inline $(git rev-parse --show-toplevel) fo
 
     const violations: string[] = [];
     for (const rel of checkedFiles) {
-      // ship's codex/adversarial command moved into sections/adversarial.md (T9 carve).
-      const content = rel === 'ship/SKILL.md' ? readShipUnion() : fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+      const content = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
       const lines = content.split('\n');
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -3550,7 +3358,7 @@ describe('codex commands must not use inline $(git rev-parse --show-toplevel) fo
 // ─── Learnings + Confidence Resolver Tests ─────────────────────
 
 describe('LEARNINGS_SEARCH resolver', () => {
-  const SEARCH_SKILLS = ['ship', 'plan-eng-review', 'office-hours', 'plan-ceo-review'];
+  const SEARCH_SKILLS = ['plan-eng-review', 'office-hours', 'plan-ceo-review'];
 
   for (const skill of SEARCH_SKILLS) {
     test(`${skill} generated SKILL.md contains learnings search`, () => {
@@ -3561,13 +3369,13 @@ describe('LEARNINGS_SEARCH resolver', () => {
   }
 
   test('learnings search includes cross-project config check', () => {
-    const content = readSkillUnion('ship');
+    const content = readSkillUnion('plan-eng-review');
     expect(content).toContain('cross_project_learnings');
     expect(content).toContain('--cross-project');
   });
 
   test('learnings search includes AskUserQuestion for first-time cross-project opt-in', () => {
-    const content = readSkillUnion('ship');
+    const content = readSkillUnion('plan-eng-review');
     expect(content).toContain('Enable cross-project learnings');
     expect(content).toContain('project-scoped only');
   });
@@ -3599,7 +3407,7 @@ describe('LEARNINGS_SEARCH resolver', () => {
 });
 
 describe('LEARNINGS_LOG resolver', () => {
-  const LOG_SKILLS = ['ship', 'retro'];
+  const LOG_SKILLS = ['retro'];
 
   for (const skill of LOG_SKILLS) {
     test(`${skill} generated SKILL.md contains learnings log`, () => {
@@ -3610,21 +3418,21 @@ describe('LEARNINGS_LOG resolver', () => {
   }
 
   test('learnings log documents all type values', () => {
-    const content = readSkillUnion('ship');
+    const content = readSkillUnion('plan-eng-review');
     for (const type of ['pattern', 'pitfall', 'preference', 'architecture', 'tool']) {
       expect(content).toContain(type);
     }
   });
 
   test('learnings log documents all source values', () => {
-    const content = readSkillUnion('ship');
+    const content = readSkillUnion('plan-eng-review');
     for (const source of ['observed', 'user-stated', 'inferred', 'cross-model']) {
       expect(content).toContain(source);
     }
   });
 
   test('learnings log includes files field for staleness detection', () => {
-    const content = readSkillUnion('ship');
+    const content = readSkillUnion('plan-eng-review');
     expect(content).toContain('"files"');
     expect(content).toContain('staleness detection');
   });

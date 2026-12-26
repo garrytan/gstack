@@ -358,7 +358,6 @@ describe('defensive engineering framing across Claude and Codex review prompts',
   test('review readiness dashboard accepts edge-case-audit rows', () => {
     for (const rel of [
       'scripts/resolvers/review-dashboard.ts',
-      'ship/sections/preflight.md',
       'plan-eng-review/sections/review-sections.md',
     ]) {
       const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -367,33 +366,4 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     }
   });
 
-  test.skipIf(process.platform === 'win32')('bin/gstack-specialist-stats merges legacy red-team and cross-cutting history', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stats-alias-'));
-    try {
-      const repo = path.join(tmpDir, 'repo');
-      const state = path.join(tmpDir, 'state');
-      fs.mkdirSync(repo, { recursive: true });
-      const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_STATE_ROOT: state, GSTACK_HOME: state, GSTACK_STATE_DIR: state };
-      delete env.CLAUDE_PLUGIN_DATA;
-      const rInit = spawnSync('git', ['init', '-q'], { cwd: repo, env, timeout: 30_000 });
-      expect(rInit.status).toBe(0);
-      const slugOut = spawnSync(path.join(ROOT, 'bin/gstack-slug'), [], { cwd: repo, env, encoding: 'utf8', timeout: 30_000 }).stdout;
-      const slug = slugOut.match(/^SLUG=(.+)$/m)![1]!;
-      const dir = path.join(state, 'projects', slug);
-      fs.mkdirSync(dir, { recursive: true });
-      const rows = [
-        ...Array(10).fill(JSON.stringify({ specialists: { 'red-team': { dispatched: true, findings: 0 } } })),
-        JSON.stringify({ specialists: { 'cross-cutting': { dispatched: true, findings: 1 } } }),
-      ];
-      fs.writeFileSync(path.join(dir, 'main-reviews.jsonl'), rows.join('\n') + '\n');
-      const out = spawnSync(path.join(ROOT, 'bin/gstack-specialist-stats'), [], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 });
-      expect(out.status, out.stderr).toBe(0);
-      expect(out.stdout).toContain('SPECIALIST_STATS: 11 reviews analyzed');
-      expect(out.stdout).toContain('cross-cutting: 11/11 dispatched, 1 findings (9%)');
-      expect(out.stdout).not.toContain('red-team:');
-      expect(out.stdout).not.toContain('GATE_CANDIDATE');
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
 });

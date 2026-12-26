@@ -1,5 +1,5 @@
 /**
- * Fixture for gstack-ship-preflight and gstack-ship-release tests (GSTA-167 PR 4): a bare
+ * Fixture for gstack-ship-release and CI-carry tests: a bare
  * origin and a clone under the OS temp directory, outside this checkout, with an explicit
  * seed identity on every repository, a private state root, and a stub gh on PATH whose
  * output a test sets.
@@ -12,7 +12,6 @@ import { resolveWindowsBash, runScriptSync } from '../../lib/script-invocation';
 import { CAPY_LAUNCH_MARKERS } from '../../scripts/lib/shard-engine';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
-export const PREFLIGHT = path.join(ROOT, 'bin', 'gstack-ship-preflight');
 export const RELEASE = path.join(ROOT, 'bin', 'gstack-ship-release');
 
 export interface ShipFx {
@@ -27,7 +26,8 @@ export interface ShipFx {
   setOriginUrl(url: string): void;
   gh(script: string): void;
   glab(script: string): void;
-  markPrompted(): void;
+  /** The full commit at HEAD, what `gstack-ship-release push --sha` wants. */
+  sha(): string;
   run(bin: string, args: string[], extraEnv?: Record<string, string>): { status: number | null; stdout: string; stderr: string };
   cleanup(): void;
 }
@@ -102,7 +102,7 @@ export function shipFixture(base: Record<string, string> = {}, feat: Record<stri
     },
     gh: script => writeShim('gh', script),
     glab: script => writeShim('glab', script),
-    markPrompted: () => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, '.redact-prepush-prompted'), ''); },
+    sha: () => gitIn(work, ['rev-parse', 'HEAD']).stdout.trim(),
     run: (bin, args, extraEnv = {}) => {
       const runEnv = { ...env, ...extraEnv };
       const r = runScriptSync(bin, args, { cwd: work, encoding: 'utf8', timeout: 300_000, env: runEnv }, { env: runEnv });

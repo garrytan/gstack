@@ -78,7 +78,6 @@ case "$TEL_START" in ''|*[!0-9]*) ;; *) _TEL_DUR=$(( _TEL_END - TEL_START )) ;; 
 # with its harness pid), so a finished run stops blocking gstack-upgrade (GST-1205).
 [ -n "$SESSION_ID" ] && "$_BIN/gstack-lease" release --pid "${SESSION_ID%%-*}" --run "$SESSION_ID" >/dev/null 2>&1 || true
 _SE_LAB_ACTIVE=0
-_SHIP_RUN_NAME="gstack-ship-run"
 [ -r "$_BIN/gstack-lab-env.sh" ] && . "$_BIN/gstack-lab-env.sh" 2>/dev/null || true
 if command -v gstack_lab_active >/dev/null 2>&1; then
   gstack_lab_active && _SE_LAB_ACTIVE=1
@@ -93,9 +92,6 @@ elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
     case "$(printf '%s' "$_SE_LAB_TRIM" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _SE_LAB_ACTIVE=1 ;; esac
   fi
 fi
-[ "$_SE_LAB_ACTIVE" -eq 1 ] && _SHIP_RUN_NAME="gstack-ship-run.lab"
-_SHIP_RUN=$(git rev-parse --git-path "$_SHIP_RUN_NAME" 2>/dev/null || true)
-[ -n "$SESSION_ID" ] && [ -n "$_SHIP_RUN" ] && [ -f "$_SHIP_RUN" ] && "$_BIN/gstack-ship-run" skill-end --run "$SESSION_ID" >/dev/null 2>&1 || true
 
 # Record completion before the final drain, including its durable enqueue.
 # The normal sync gates still decide publication: full may sync timelines,

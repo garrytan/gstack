@@ -57,7 +57,6 @@ import { generateSearchBeforeBuildingSection } from './preamble/generate-search-
 import { generateMakePdfSetup } from './make-pdf';
 
 // Standalone export used directly by the resolver registry
-export { generateTestFailureTriage } from './preamble/generate-test-failure-triage';
 
 // Preamble Composition (tier → sections)
 // ─────────────────────────────────────────────

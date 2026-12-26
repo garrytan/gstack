@@ -87,7 +87,7 @@ export function headPolicy(repoRoot: string, trusted: Loaded, mergeBase: string,
 }
 
 /**
- * Whether a /ship run on the final tree (gstack-ship-release accept, and finish's full pregate rerun) gates under the
+ * Whether a gstack-ship-release push gates under the
  * branch's own policy (GST-1595): only when the base branch carries a policy and the branch's file differs from the copy
  * it forked from (else the base tip's) in nothing but added test lanes, with GENERATED_PATH equal to the base tip's (a
  * head-policy run loads the regen registry from the branch, context.ts), so the gate only gets stricter. Any other difference keeps the base policy, as before. `line` names the policy and why; it is absent
