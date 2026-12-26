@@ -729,7 +729,7 @@ Show the user this notice, word for word, then continue with their task:
 
 $(cat "$_GH/.telemetry-notice")
 
-Then run: \`rm -f "$_GH/.telemetry-notice"\`.
+Then run: \`$_BIN/gstack-telemetry-sync --seen\`.
 EOI
 fi
 

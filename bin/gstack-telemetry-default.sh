@@ -184,11 +184,11 @@ gstack_teldef_finish() {
       printf 'Turn it off: %s/gstack-config set telemetry off\nSee what is sent: %s/gstack-telemetry-sync --show\n' "$bin" "$bin"
     )"
     printf '\n%s\n' "$notice" || return 0
-    # An agent may never read this output, so nothing is sent until it says it
-    # passed the notice on; gstack-skill-start repeats it until then.
+    # An agent may never read this output, so nothing is sent until a day after
+    # it says it passed the notice on; gstack-skill-start repeats it until then.
     if [ "$human" -eq 0 ]; then
       { printf '%s\n' "$notice" > "$root/.telemetry-notice"; } 2>/dev/null || return 0
-      printf '\nAgent: show the person the notice above, word for word, before you go on.\nThen run: rm -f "%s/.telemetry-notice"\n' "$root"
+      printf '\nAgent: show the person the notice above, word for word, before you go on.\nThen run: %s/gstack-telemetry-sync --seen\n' "$bin"
     fi
     # The waiting time comes first: without it nothing is switched on.
     { printf '%s\n' "$(( $(date +%s) + 86400 ))" > "$root/.telemetry-first-send"; } 2>/dev/null || return 0

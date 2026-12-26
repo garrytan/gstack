@@ -113,7 +113,11 @@ describe.skipIf(process.platform === 'win32')('a new install on somebody\'s own 
     expect(sh(`"${ROOT}/bin/gstack-telemetry-sync" --show`)).toContain('until you have seen the notice');
     expect(sh(start)).toContain("gstack counts how it's used, without your name or an ID for you or your computer.");
     expect(sh(`GSTACK_SESSION_KIND=unattended ${start}`)).not.toContain("gstack counts how it's used");
-    sh(`rm "${home}/.gstack/.telemetry-notice"`);
+    // Seen: the day starts now, however long ago setup ran.
+    sh(`"${ROOT}/bin/gstack-telemetry-sync" --seen`);
+    expect(Number(fs.readFileSync(path.join(home, '.gstack/.telemetry-first-send'), 'utf8'))).toBeGreaterThan(Date.now() / 1000 + 86_000);
+    expect(sh(`"${ROOT}/bin/gstack-telemetry-tier" --send`).trim()).toBe('off');
+    fs.writeFileSync(path.join(home, '.gstack/.telemetry-first-send'), '1\n');
     expect(sh(`"${ROOT}/bin/gstack-telemetry-tier" --send`).trim()).toBe('anonymous');
     expect(sh(start)).not.toContain("gstack counts how it's used");
   }, 60_000);
@@ -122,7 +126,7 @@ describe.skipIf(process.platform === 'win32')('a new install on somebody\'s own 
     fs.mkdirSync(path.join(home, '.gstack'));
     const config = path.join(home, '.gstack/config.yaml');
     fs.writeFileSync(config, 'telemetry: off\n');
-    const r = spawnSync(path.join(ROOT, 'bin/gstack-config'), ['set', '--if-unset', 'telemetry', 'anonymous'], { encoding: 'utf8', env: { HOME: home, PATH: process.env.PATH } });
+    const r = spawnSync(path.join(ROOT, 'bin/gstack-config'), ['set', '--if-unset', 'telemetry', 'anonymous'], { encoding: 'utf8', timeout: 30_000, env: { HOME: home, PATH: process.env.PATH } });
     expect(r.status).toBe(3);
     expect(fs.readFileSync(config, 'utf8')).toBe('telemetry: off\n');
   });

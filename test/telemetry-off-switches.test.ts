@@ -157,6 +157,18 @@ describe.skipIf(process.platform === 'win32')('uninstall remembers a no', () => 
     expect(trace()).toBe(true);
   });
 
+  test('somebody who never answered and keeps gstack\'s state somewhere else', () => {
+    fs.rmSync(state, { recursive: true });
+    fs.mkdirSync(path.join(home, 'elsewhere'));
+    fs.writeFileSync(path.join(home, 'elsewhere/installs.tsv'), '');
+    run(`"${BIN}/gstack-uninstall" --force`, { GSTACK_STATE_ROOT: path.join(home, 'elsewhere') });
+    expect(trace()).toBe(true);
+    fs.rmSync(path.join(home, '.gstack-telemetry-off'));
+    fs.mkdirSync(path.join(state, 'projects'), { recursive: true });
+    run(`"${BIN}/gstack-uninstall" --force`);
+    expect(trace()).toBe(true);
+  });
+
   test.each(['a file', 'a link'])('%s already there keeps its content', kind => {
     fs.writeFileSync(path.join(state, 'config.yaml'), 'telemetry: off\n');
     const mine = path.join(home, kind === 'a link' ? 'mine' : '.gstack-telemetry-off');
