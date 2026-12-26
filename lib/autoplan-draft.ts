@@ -37,7 +37,7 @@ export const draftLine = (d: DraftInput) =>
  * a model provider, so a file whose name looks like a secret is never diffed (tracked or untracked), and every
  * file's patch passes through the redact engine; one it cannot redact is left out with a note (GST-1164, #3914).
  */
-export function captureDraft(cwd: string, dir: string, out: string, base?: string): DraftInput {
+export function captureDraft(cwd: string, dir: string, out: string, base?: string, options?: { trackedOnly?: boolean }): DraftInput {
   const git = (args: string[], at = cwd) => spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: at, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
   const top = git(['rev-parse', '--show-toplevel']);
   if (top.status !== 0) return { base: base ?? 'origin/HEAD', none: 'not a git checkout' };
@@ -74,14 +74,17 @@ export function captureDraft(cwd: string, dir: string, out: string, base?: strin
     ...tracked.stdout.split(/^(?=diff --git )/m).map(p => redacted(p, p.slice(0, p.indexOf('\n')))),
     ...secretTracked.map(e => `# draft: ${e.join(' -> ')} left out (${e.length > 1 ? 'a rename or copy of a file whose name looks like a secret' : 'its name looks like a secret'})\n`),
   ];
+  // Respect --tracked-only flag: if set, exclude untracked files from the draft
+  const showUntracked = !(options?.trackedOnly ?? false);
   for (const f of untracked.slice(0, UNTRACKED_MAX)) {
+    if (!showUntracked) continue;
     if (SECRET_NAME.test(f)) { parts.push(`# draft: untracked ${f} left out (its name looks like a secret)\n`); continue; }
     const d = git([...raw, '--no-index', '--', '/dev/null', f], root);
     const bad = failed(d, `git diff --no-index ${f}`, [0, 1]);
     if (bad) return { base: ref, none: bad };
     parts.push(redacted(d.stdout, `untracked ${f}`));
   }
-  if (untracked.length > UNTRACKED_MAX) parts.push(`# draft: ${untracked.length - UNTRACKED_MAX} more untracked files not shown\n`);
+  if (untracked.length > UNTRACKED_MAX && showUntracked) parts.push(`# draft: ${untracked.length - UNTRACKED_MAX} more untracked files not shown\n`);
   const text = parts.join('');
   if (!text.trim()) return { base: ref, none: `no code changes against ${ref}` };
   const file = path.join(dir, 'draft.diff');

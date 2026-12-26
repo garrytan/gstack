@@ -102,7 +102,7 @@ function groundInit(planText: string, input: string, out: string, o: InitOptions
     const active = path.join(tmp, FILES.active);
     fs.writeFileSync(active, wrapBare(planText));
     const scope = detectScope(active, o.cwd, o.scope ?? {}, input);
-    const draft = o.base ? captureDraft(o.cwd, tmp, fs.existsSync(out) ? out : tmp, o.base) : undefined;
+    const draft = o.base ? captureDraft(o.cwd, tmp, fs.existsSync(out) ? out : tmp, o.base, { trackedOnly: o.scope?.trackedOnly }) : undefined;
     const probe = draft?.sha256 ? { diffText: fs.readFileSync(path.join(tmp, 'draft.diff'), 'utf8'), changedFiles: draft.files } : {};
     const found = groundPlan({ planText, scope, diffText: probe.diffText, changedFiles: probe.changedFiles, ambition: o.ambition });
     return { research: { ...found, ...(runtime ? { prior_art_runtime: runtime } : {}) }, probe };
