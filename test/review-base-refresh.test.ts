@@ -40,7 +40,7 @@ function clone() {
 }
 
 const run = (cwd: string, script: string, extraEnv?: Record<string, string>) =>
-  spawnSync('bash', ['-c', script], { cwd, env: { ...process.env, GSTACK_OFFLINE: '0', ...extraEnv }, encoding: 'utf8', timeout: 20_000 });
+  spawnSync('bash', ['-c', script], { cwd, env: { ...process.env, GSTACK_OFFLINE: '0', GSTACK_HOME: path.join(path.dirname(cwd), 'state'), GSTACK_STATE_ROOT: path.join(path.dirname(cwd), 'state'), ...extraEnv }, encoding: 'utf8', timeout: 20_000 });
 
 describe('/review Step 1 base refresh', () => {
   test('a failed fetch reports stale base coverage and still finds the diff', () => {
