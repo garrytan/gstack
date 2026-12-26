@@ -190,6 +190,17 @@ describe("env.kv: a JSON key path is a name; an environment-variable name as a v
   });
 });
 
+test("an AWS secret that starts or ends with / or + reports like any other", () => {
+  const mid = ["hV7qZp2Lw9Xt", "B3nK8mRy5Tc1", "Js6Fd4Gh0Pa", "uEo"].join("");
+  const name = ["aws", "secret", "access", "key"].join("_");
+  for (const value of [`/${mid}Q`, `+${mid}Q`, `Q${mid}/`, `Q${mid}+`, `/${mid}+`]) {
+    for (const line of [`${name} = ${value}`, `${name}=${value}`, `"${name}": "${value}",`]) {
+      expect(scan(line, {}).findings.map((f) => f.id), line.replace(mid, "~")).toContain("aws.secret_key");
+    }
+  }
+  expect(scan(`${name} = ${mid}/${mid}/`, {}).findings.map((f) => f.id)).not.toContain("aws.secret_key");
+});
+
 describe("env.kv.json: a secret in the middle of a line of JSON reports like one on its own line", () => {
   const HUMAN = j("Tr0ub4", "dor&3x");
   test("a random value reports in any text, a short password in a JSON file", () => {

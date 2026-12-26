@@ -1805,7 +1805,8 @@ export const PATTERNS: RedactPattern[] = [
     tier: "HIGH",
     category: "secret",
     description: "AWS secret access key (with aws_secret_access_key nearby)",
-    regex: /\b([A-Za-z0-9/+=]{40})\b/,
+    // One in sixteen of these secrets starts or ends with `/` or `+`, where `\b` sees no edge, so a run of exactly 40 counts too.
+    regex: /(?:(?=\b[A-Za-z0-9/+=]{40}\b)|(?<![A-Za-z0-9/+])(?=[/+]*[A-Za-z0-9])(?=[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])))([A-Za-z0-9/+=]{40})/,
     nearRegex: /aws.{0,3}secret.{0,3}access.{0,3}key/i,
     nearWindow: 100,
   },
