@@ -1038,9 +1038,9 @@ describe('test-free-shards: duration-aware packing (full-suite LPT)', () => {
     const safe = curateWindowsSafe(collectFreeTestFiles()).safe;
     const durations = loadWindowsFreeTestDurations();
     const extraUnseeded = Array.from({ length: 6 }, (_, i) => `test/synthetic-new-windows-${i}.test.ts`);
-    const plan = createWindowsCiPlan([...safe, ...extraUnseeded], 8, 720_000, durations, 'rev', 1);
+    const plan = createWindowsCiPlan([...safe, ...extraUnseeded], 8, 540_000, durations, 'rev', 1);
     expect(plan.shards.length).toBeLessThanOrEqual(16);
-    expect(plan.shards.every(s => s.predictedMs <= 720_000)).toBe(true);
+    expect(plan.shards.every(s => s.predictedMs <= 540_000)).toBe(true);
   });
 
   test('invalid shard count throws', () => {

@@ -110,9 +110,11 @@ jobs:
           bun-version: 1.4.4
       - id: plan
         name: Curate and balance the Windows-safe free suite
-        # At least eight shards, more when needed so no shard plans past 720 s,
-        # 80% of its 15-minute job (GST-3440); in-shard time ran at 0.6-0.9x
-        # recorded, plus about 70 s of job setup.
+        # At least eight shards, more when needed so no shard plans past 540 s,
+        # 60% of its 15-minute job (GST-3440). Runner speed varies: with the
+        # Dec 2026 seed, in-shard time ran at 0.6-1.26x recorded, plus 55-90 s
+        # of job setup, and shards planned at 716 s were cancelled at the limit
+        # (run 51021102588).
         env:
           JOBS_OVERRIDE: ${{ inputs.windows_jobs }}
         run: |
@@ -125,7 +127,7 @@ jobs:
           if [ "$jobs" != "$WINDOWS_FREE_JOBS" ]; then
             echo "- Sub-shard experiment: $jobs sub-shards per Windows shard (default $WINDOWS_FREE_JOBS); not a PR Windows Free Tests result" >> "$GITHUB_STEP_SUMMARY"
           fi
-          matrix=$(bun run scripts/test-free-shards.ts --windows-only --ci-plan "$RUNNER_TEMP/windows-plan.json" --shards 8 --shard-jobs "$jobs" --shard-budget-seconds 720)
+          matrix=$(bun run scripts/test-free-shards.ts --windows-only --ci-plan "$RUNNER_TEMP/windows-plan.json" --shards 8 --shard-jobs "$jobs" --shard-budget-seconds 540)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

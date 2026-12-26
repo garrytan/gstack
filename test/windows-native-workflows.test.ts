@@ -34,7 +34,7 @@ test('the Windows lane runs nightly and by hand, plans, runs one strict shard pe
   const plan = windows.jobs['windows-plan'];
   expect(plan['runs-on']).toBe('ubuntu-24.04');
   const planStep = plan.steps.find((step: any) => step.id === 'plan');
-  expect(planStep.run).toContain('--windows-only --ci-plan "$RUNNER_TEMP/windows-plan.json" --shards 8 --shard-jobs "$jobs" --shard-budget-seconds 720)');
+  expect(planStep.run).toContain('--windows-only --ci-plan "$RUNNER_TEMP/windows-plan.json" --shards 8 --shard-jobs "$jobs" --shard-budget-seconds 540)');
   expect(planStep.env.GSTACK_FREE_TEST_DURATIONS).toBeUndefined();
   const shard = windows.jobs['windows-free-shard'];
   expect(shard['runs-on']).toBe('windows-latest');
@@ -82,8 +82,8 @@ test.skipIf(!Bun.which('bash'))('windows-plan passes the one sub-shard constant,
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test.skipIf(!Bun.which('bash'))('the windows-plan step packs real Windows seed time, so no shard plans past 80% of its job limit (GST-3440)', () => {
-  const budgetMs = windows.jobs['windows-free-shard']['timeout-minutes'] * 60_000 * 0.8;
+test.skipIf(!Bun.which('bash'))('the windows-plan step packs real Windows seed time, so no shard plans past 60% of its job limit (GST-3440)', () => {
+  const budgetMs = windows.jobs['windows-free-shard']['timeout-minutes'] * 60_000 * 0.6;
   const planStep = windows.jobs['windows-plan'].steps.find((step: any) => step.id === 'plan');
   const directory = mkdtempSync(path.join(os.tmpdir(), 'windows plan budget '));
   const toShell = (p: string) => p.split(path.sep).join('/');

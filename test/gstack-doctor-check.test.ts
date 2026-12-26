@@ -409,7 +409,7 @@ describe('gstack-doctor --check', () => {
     expect(hung.status).toBe(1);
     const parsedHung = JSON.parse(hung.out);
     expect(parsedHung.rows.find((x: { id: string }) => x.id === 'browser')?.detail).toContain('timed out');
-  });
+  }, 60_000);
 
   test('state root: GSTACK_EPHEMERAL=1 reports durable=no in --check (PASS) and warns in the dashboard', () => {
     const f = makeFixture();
