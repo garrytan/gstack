@@ -517,7 +517,7 @@ export class BrowserManager {
   private tabGuardrailHardHit = false;
 
   /**
-   * Called from context.on('page') after a new tab is tracked. Emits at
+   * Called after a tab opened by a page or the user is tracked. Emits at
    * most one activity entry per upward crossing of each threshold.
    */
   private checkTabGuardrails(): void {
@@ -2561,6 +2561,35 @@ export class BrowserManager {
     });
   }
 
+  /**
+   * Track a window opened by a page (target=_blank, window.open) as a tab of the
+   * opener's owner (#5848). The active tab does not move. Headed mode's context
+   * listener runs first and has already registered it.
+   */
+  private async adoptPopup(popup: Page, opener: Page): Promise<void> {
+    if (this.getTabIdForPage(popup) !== undefined) return;
+    const pages = this.pages;
+    const openerId = this.getTabIdForPage(opener);
+    const owner = openerId === undefined ? undefined : this.tabOwnership.get(openerId); // read now: the opener may close during the check
+    const id = this.nextTabId++;
+    this.pendingPageTabIds.set(popup, id);
+    this.wirePageEvents(popup);
+    // Playwright reports a pop-up only after its first response, too late for
+    // guardNavigations to see that request, so check where it landed before listing it.
+    const reason = await blockedNavigationReason(popup.url());
+    if (reason) {
+      console.warn(`[browse] ${reason} (pop-up closed)`);
+      await popup.close().catch(() => {});
+      return;
+    }
+    if (popup.isClosed() || pages !== this.pages) return;
+    pages.set(id, popup);
+    this.tabSessions.set(id, new TabSession(popup));
+    this.pendingPageTabIds.delete(popup);
+    if (owner) this.tabOwnership.set(id, owner);
+    this.checkTabGuardrails();
+  }
+
   // ─── Console/Network/Dialog/Ref Wiring ────────────────────
   private wirePageEvents(page: Page) {
     const pages = this.pages;
@@ -2588,6 +2617,7 @@ export class BrowserManager {
       return String(err);
     };
     this.guardNavigations(page);
+    page.on('popup', (popup) => { void this.adoptPopup(popup, page); });
     // Track tab close — remove from pages and sessions maps, switch to another tab
     page.on('close', () => {
       pendingPageTabIds.delete(page);
