@@ -191,18 +191,20 @@ export function refreshEarlierPrepushHook(): void {
  */
 export function replaceEarlierPrepushHook(dir: string, prepushBin: string, exchange = exchangeFiles, say = DEFAULT_HOOK_IO.writeStderr): void {
   const hookPath = path.join(dir, "pre-push");
-  const isEarlier = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isFile() && earlierPrepushWrappers(prepushBin).includes(fs.readFileSync(p, "utf8"));
-  if (!isEarlier(hookPath)) return;
   const wrapper = buildPrepushWrapper(prepushBin);
+  const holds = (p: string, texts: string[]) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isFile() && texts.includes(fs.readFileSync(p, "utf8"));
+  const isEarlier = (p: string) => holds(p, earlierPrepushWrappers(prepushBin));
+  if (!isEarlier(hookPath)) return;
   const staged = stageExecutableTemp(DEFAULT_HOOK_IO, dir, wrapper);
-  const dropStaged = () => { if (fs.readFileSync(staged, "utf8") === wrapper) fs.unlinkSync(staged); };
+  const dropStaged = () => { if (holds(staged, [wrapper])) fs.unlinkSync(staged); };
   if (!exchange(staged, hookPath)) {
     dropStaged();
     if (isEarlier(hookPath)) say(`gstack-redact: ${hookPath} is from an earlier gstack. Replace it with: gstack-redact install-prepush-hook\n`);
     return;
   }
   if (!isEarlier(staged)) {
-    exchange(staged, hookPath);
+    // Another push may have been first; then there is nothing to put back.
+    if (!holds(staged, [wrapper])) exchange(staged, hookPath);
     dropStaged();
     return;
   }

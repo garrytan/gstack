@@ -1100,6 +1100,13 @@ describe("install / chaining", () => {
     expect(said).toContain("gstack-redact install-prepush-hook");
 
     if (process.platform === "win32") return;
+    replace(saveThen(() => replaceEarlierPrepushHook(hookDir, PREPUSH, exchangeFiles, () => {})));
+    expect(fs.readFileSync(hook, "utf8")).toContain("_refs()");
+    expect(names()).toEqual(["pre-push", "pre-push.earlier"]);
+    expect(said).toBe("");
+
+    fs.unlinkSync(`${hook}.earlier`);
+    fs.writeFileSync(hook, earlier, { mode: 0o755 });
     replace(exchangeFiles);
     expect(fs.readFileSync(hook, "utf8")).toContain("_refs()");
     expect(fs.readFileSync(`${hook}.earlier`, "utf8")).toBe(earlier);

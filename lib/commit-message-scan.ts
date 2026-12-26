@@ -15,7 +15,7 @@ export const isCredential = (f: Finding): boolean => f.tier === 'HIGH' || f.cate
 /** `Co-authored-by: Name <address>` and its kin publish an address on purpose. */
 const PERSON_TRAILER = /^[A-Za-z][A-Za-z-]*-by: /;
 /** Trailers tools write whose name ends in "session" or whose path does, so env.kv reads the rest as that name's secret. */
-const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Copilot-Session: [0-9a-f-]{36}|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
+const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Copilot-Session: [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
 /**
  * What can follow a value on its line and still be a secret: a long run assigned or quoted with a digit in it, or any digit joined on
  * with `+`. The counts keep a very long line from stalling the push.
@@ -27,7 +27,7 @@ const ASSIGNED = /=["'`]?$/;
 const SPACED = /\s=["'`]?$/;
 const isAssigned = (before: string): boolean => ASSIGNED.test(before) && !SPACED.test(before);
 /** A name right before a `=`, wherever it stands on its line, and whether it starts a word of its own or could be part of a value. */
-const NAMED = /(?<![\w.-])(?<=(^|[\s&;,?|])?["'`]?)([\w.-]+)["'`]?=/g;
+const NAMED = /(?<![\w.-])(?<=(^|[\s&;,?|#])?["'`]?)([\w.-]+)["'`]?:{0,2}=/g;
 /** Enough of a value to judge it by. */
 const VALUE_MAX = 400;
 /** A name for a password or secret with its value after a colon or a spaced `=`. */
@@ -43,7 +43,8 @@ function refuses(f: Finding, raw: string): boolean {
   if (f.id !== 'env.kv') return isCredential(f);
   // In the text the engine matched: a zero-width space or a `&quot;` from a pasted page changes nothing.
   const { normalized: line, map } = normalizeWithMap(raw);
-  const at = map.findIndex(offset => offset >= f.col - 1);
+  const start = map.findIndex(offset => offset >= f.col - 1);
+  const at = start + /^(?:[:=]+["'`]?)?/.exec(line.slice(start))![0].length;
   const before = line.slice(0, at);
   const from = line.slice(at);
   const quote = /["'`]$/.exec(before)?.[0];
@@ -61,14 +62,15 @@ function refuses(f: Finding, raw: string): boolean {
  */
 function assignedLines(message: string): Set<number> | null {
   const alone: Array<{ line: number; text: string }> = [];
-  normalizeWithMap(message).normalized.split('\n').forEach((text, i) => {
+  message.split('\n').forEach((raw, i) => {
+    const { normalized: text, map } = normalizeWithMap(raw);
     const names = [...text.matchAll(NAMED)];
     let end: number | undefined;
     for (const n of names.reverse()) {
-      const from = n.index + n[0].length;
-      const value = text.slice(from, from + VALUE_MAX);
+      const from = map[n.index + n[0].length]!;
+      const value = raw.slice(from, from + VALUE_MAX);
       for (const v of end === undefined || end >= from + value.length ? [value] : [value, value.slice(0, end - from)]) alone.push({ line: i + 1, text: `${n[2]}=${v}` });
-      if (n[1] !== undefined) end = n.index;
+      if (n[1] !== undefined) end = map[n.index]!;
     }
   });
   const result = scan(alone.map(a => a.text).join('\n'), { maxBytes: 16 * 1024 * 1024 });

@@ -125,10 +125,10 @@ describe('what refuses', () => {
     expect(named(f.check())).toEqual([]);
     f.git(['push', '-q', 'origin', 'main']);
     for (const text of [`Rotate DB_PASSWORD=${letters}`, `Run it with --password=${value} (once)`, `auth: centralize API_KEY=${letters}==`, `auth: centralize DB_PASSWORD="${letters.slice(0, 8)}=${letters.slice(8)}"`,
-      `DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `Use DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `DB_PASSWORD=&l\u200bt;${value}&g\u200bt;`, `auth: centralize API_KEY=${letters}==&mode=example`, `See https://example.com/?page=2&api_key=${letters}`,
+      `DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `Use DB_PASSWORD=&amp;quot;${letters}&amp;quot;`, `DB_PASSWORD=&l\u200bt;${value}&g\u200bt;`, `Use DB_PASSWORD=&l\u200bt;${letters}&g\u200bt;`, `Use DB_PASSWORD=&amp;lt;${value}&amp;gt;`, `password\u2a74${letters}`, `Use password\u2a74${letters}`, `Rotate\n\npassword \u2a75${letters}`, `Rotate DB_PASSWORD=${letters.slice(0, 4)}&amp;quot;${letters.slice(4)}`, `auth: centralize API_KEY=${letters}==&mode=example`, `See https://example.com/?page=2&api_key=${letters}`,
       `Rotate DB_PASSWORD=${letters.slice(0, 5)}&${letters.slice(5)}=`]) {
       const bad = f.commit(text);
-      expect(named(f.check()), text).toEqual([`${bad} 1 env.kv`]);
+      expect(named(f.check()), text).toEqual([`${bad} ${text.split('\n').length} env.kv`]);
       f.git(['reset', '-q', '--hard', 'HEAD^']);
     }
   });
