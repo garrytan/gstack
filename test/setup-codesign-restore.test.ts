@@ -86,7 +86,7 @@ describe.skipIf(process.platform === 'win32')('setup: Apple Silicon re-sign keep
   test('backups a stopped setup left are deleted; one of a running setup and other files stay', () => {
     const fx = fixture({ sign: 'ok' });
     const dist = path.join(fx.src, 'browse/dist');
-    const gone = spawnSync('true').pid;
+    const gone = spawnSync('true', [], { timeout: 30_000 }).pid;
     const names = [`browse.gstack-presign.${gone}`, `browse.gstack-presign.${process.pid}`, 'browse.mine'];
     for (const n of names) fs.writeFileSync(path.join(dist, n), 'x');
     const r = run(fx);
