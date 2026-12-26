@@ -76,14 +76,7 @@ describe('windowsHide on Windows-reachable spawns (#1835)', () => {
     // Full-census tripwire: a NEW child_process call site without windowsHide
     // fails CI. Each exemption carries a reason — an interactive console
     // child must NOT get CREATE_NO_WINDOW.
-    const EXEMPT: Array<{ file: string; needle: string; reason: string }> = [
-      {
-        file: 'domain-skill-commands.ts',
-        // tripwire-exempt: grep NEEDLE string for this census, not a call
-        needle: 'spawnSync(editor',
-        reason: "interactive $EDITOR with stdio:'inherit' — windowsHide would detach a console editor into an invisible console",
-      },
-    ];
+    const EXEMPT: Array<{ file: string; needle: string; reason: string }> = [];
 
     const srcDir = path.join(import.meta.dir, '../src');
     const offenders: string[] = [];

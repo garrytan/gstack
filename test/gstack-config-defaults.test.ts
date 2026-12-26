@@ -292,40 +292,6 @@ describe('gstack-config defaults (gate, free)', () => {
   });
 });
 
-describe('design_detector (auto|off, rejecting validator)', () => {
-  test('defaults to auto', () => {
-    expect(get('design_detector')).toEqual({ out: 'auto', code: 0 });
-  });
-
-  test('set to an invalid value exits 1 and leaves the file unchanged', () => {
-    const file = path.join(STATE, 'config.yaml');
-    const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
-    const r = spawnSync('bash', [CONFIG_BIN, 'set', 'design_detector', 'maybe'], {
-      encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: STATE },
-    });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("design_detector 'maybe' not recognized");
-    const after = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
-    expect(after).toBe(before);
-    expect(get('design_detector').out).toBe('auto');
-  });
-
-  test('list and defaults enumerate design_detector', () => {
-    for (const verb of ['list', 'defaults']) {
-      const r = spawnSync('bash', [CONFIG_BIN, verb], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: STATE } });
-      expect(r.status).toBe(0);
-      expect(r.stdout).toMatch(/design_detector:\s+auto/);
-    }
-  });
-
-  test('set off / set auto round-trip', () => {
-    spawnSync('bash', [CONFIG_BIN, 'set', 'design_detector', 'off'], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: STATE } });
-    expect(get('design_detector').out).toBe('off');
-    spawnSync('bash', [CONFIG_BIN, 'set', 'design_detector', 'auto'], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: STATE } });
-    expect(get('design_detector').out).toBe('auto');
-  });
-});
-
 describe('review_effort_tiers and ship_greptile_early (retired with the one-page /gstack-ship)', () => {
   test.each(['review_effort_tiers', 'ship_greptile_early'])('%s: set succeeds with a note, stores nothing, and the key is no longer listed', key => {
     const run = (...args: string[]) => spawnSync('bash', [CONFIG_BIN, ...args], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: STATE } });
@@ -372,27 +338,6 @@ describe('skill_routing and skill_contracts (on|off, default SWITCH_DEFAULT)', (
       expect(r.status).toBe(0);
       expect(r.stdout).toMatch(new RegExp(`skill_routing:\\s+${SWITCH_DEFAULT.skill_routing}`));
       expect(r.stdout).toMatch(new RegExp(`skill_contracts:\\s+${SWITCH_DEFAULT.skill_contracts}`));
-    }
-  });
-});
-
-describe('design_detector_install_prompted (true|false, rejecting validator)', () => {
-  const env = { ...process.env, GSTACK_STATE_ROOT: STATE };
-  test('defaults to false, rejects a typo with the file unchanged, round-trips true/false, and is enumerated', () => {
-    expect(get('design_detector_install_prompted')).toEqual({ out: 'false', code: 0 });
-    const file = path.join(STATE, 'config.yaml');
-    const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
-    const bad = spawnSync('bash', [CONFIG_BIN, 'set', 'design_detector_install_prompted', 'yes'], { encoding: 'utf-8', timeout: 30_000, env });
-    expect(bad.status).toBe(1);
-    expect(bad.stderr).toContain("design_detector_install_prompted 'yes' not recognized");
-    expect(fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null).toBe(before);
-    spawnSync('bash', [CONFIG_BIN, 'set', 'design_detector_install_prompted', 'true'], { encoding: 'utf-8', timeout: 30_000, env });
-    expect(get('design_detector_install_prompted').out).toBe('true');
-    spawnSync('bash', [CONFIG_BIN, 'set', 'design_detector_install_prompted', 'false'], { encoding: 'utf-8', timeout: 30_000, env });
-    expect(get('design_detector_install_prompted').out).toBe('false');
-    for (const verb of ['list', 'defaults']) {
-      const r = spawnSync('bash', [CONFIG_BIN, verb], { encoding: 'utf-8', timeout: 30_000, env });
-      expect(r.stdout).toMatch(/design_detector_install_prompted:\s+false/);
     }
   });
 });

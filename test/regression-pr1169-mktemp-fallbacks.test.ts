@@ -150,7 +150,6 @@ describe("G3: mktemp honors TMPDIR in logging bins and lane-owned skill bash", (
     "bin/gstack-jsonl-merge",
     "bin/gstack-distill-free-text",
     "bin/gstack-community-dashboard",
-    "bin/gstack-security-dashboard",
     "document-release/sections/release-body.md.tmpl",
   ];
   for (const rel of FILES) {

@@ -459,7 +459,7 @@ describe('zero-dependency --no-install isolation and module-size compliance', ()
         'lib/design-md-ops.ts',
         'lib/design-md-export.ts',
         'lib/design-md-diff.ts',
-        'lib/design-detect-contract.ts',
+        'lib/design-md-contract.ts',
         'lib/design-lint/color.ts',
         'lib/design-lint/css.ts',
       ];

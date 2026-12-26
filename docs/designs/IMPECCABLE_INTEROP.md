@@ -4,6 +4,8 @@
 **Last updated:** 2026-09-08
 **Authors:** garrytan (with /plan-ceo-review, /plan-eng-review, and two Codex outside-voice passes)
 
+**Since then:** no skill ran the detector after the skills became one page each, so `bin/gstack-design-detect.ts`, `lib/design-detect-contract.ts` and the `design_detector` settings were removed in December 2026. The catalog, the doctrine and the DESIGN.md format stay. What this page says about the detector is history.
+
 ## What shipped
 
 - **Detector pre-pass.** `bin/gstack-design-detect.ts` probes for an impeccable engine the user installed (never runs impeccable's installer or launcher; after the review a consent-gated download of the engine binary itself was added: one question asked once, checksum-pinned in `lib/design-detect-contract.ts`, receipted fail-closed, installing no skill and no hook) and scans local files with it. `/design-review` (source mode on a diff, DOM mode on a URL through a rendered-DOM dump), `/ship` review-lite, and `/review`'s Design specialist run it when `IMPECCABLE_READY`. Sentinel vocabulary: `lib/design-detect-contract.ts`. Off switch: `gstack-config set design_detector off`.

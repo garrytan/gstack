@@ -135,8 +135,6 @@ For a change here:
 - The panel's session holds the root token, so its `$B` output gets the
   untrusted markers only. The filters in `content-security.ts` run for scoped
   tokens.
-- `browse/src/security.ts` (canary tokens, verdict combiner) has no caller in
-  the product. Don't document it as a protection.
 - `~/.gstack/security/attempts.jsonl` is written by `tunnel-denial-log.ts`
   (tunnel refusals; rotates at 10MB, 5 generations).
 

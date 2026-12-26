@@ -26,7 +26,6 @@
     "browse/src/browser-skills.ts",
     "browse/src/bun-polyfill.cjs",
     "browse/src/cli.ts",
-    "browse/src/domain-skill-commands.ts",
     "browse/src/session-name.ts",
     "browse/src/terminal-agent-control.ts",
     "browser-skills/hackernews-frontpage/_lib/browse-client.ts",

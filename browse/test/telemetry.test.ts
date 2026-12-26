@@ -45,12 +45,12 @@ describe('telemetry: signals fire to ~/.gstack/analytics/browse-telemetry.jsonl'
   it('logTelemetry writes a JSONL line with ts injected', async () => {
     const { logTelemetry, _resetTelemetryCache } = await import('../src/telemetry');
     _resetTelemetryCache();
-    await logTelemetry({ event: 'domain_skill_saved', host: 'test.com', scope: 'project', state: 'quarantined', bytes: 42 });
+    await logTelemetry({ event: 'cdp_method_called', domain: 'Page', scope: 'read', ms: 42 });
     const events = await readEvents();
     expect(events).toHaveLength(1);
-    expect(events[0].event).toBe('domain_skill_saved');
-    expect(events[0].host).toBe('test.com');
-    expect(events[0].bytes).toBe(42);
+    expect(events[0].event).toBe('cdp_method_called');
+    expect(events[0].domain).toBe('Page');
+    expect(events[0].ms).toBe(42);
     expect(events[0].ts).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 

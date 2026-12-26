@@ -1,13 +1,11 @@
 /**
- * #1947 — security/community dashboards must never report fake zeros.
+ * #1947 — gstack-community-dashboard must never report fake zeros.
  *
  * A backend failure, a network failure, or a missing jq used to degrade to
- * "0 attacks" / "Weekly active installs: 0" — indistinguishable from a
- * genuinely healthy reading on a security-signaling surface. The contract
- * pinned here:
+ * "Weekly active installs: 0" — indistinguishable from a real reading. The
+ * contract pinned here:
  *
  *   - non-200 / network failure / error body  → "unknown", never 0
- *   - jq missing (security dashboard)         → "unknown — install jq", never 0
  *   - 200 with the new backend's status:"ok"  → figures trusted
  *   - 200 without the marker (legacy backend) → figures shown + "unverified" note
  *
@@ -29,7 +27,6 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 const ROOT = join(import.meta.dir, "..");
-const SEC_BIN = join(ROOT, "bin", "gstack-security-dashboard");
 const COMM_BIN = join(ROOT, "bin", "gstack-community-dashboard");
 // Absolute path: the jq-missing case runs with a whitelist-only PATH, so
 // "bash" itself wouldn't resolve through the child env.
@@ -123,99 +120,6 @@ function run(
   });
 }
 
-describe("gstack-security-dashboard — never reports fake zeros (#1947)", () => {
-  it("backend 503 → unknown, not 0 (human mode)", () => {
-    const r = run(SEC_BIN, { mode: "error503" });
-    expect(r.stdout).toContain("unknown — backend error (HTTP 503)");
-    expect(r.stdout).not.toContain("Attacks detected last 7 days: 0");
-  });
-
-  it("backend 503 → status unknown (json mode)", () => {
-    const r = run(SEC_BIN, { mode: "error503", json: true });
-    const parsed = JSON.parse(r.stdout.trim());
-    expect(parsed.status).toBe("unknown");
-    expect(parsed.reason).toBe("backend_error");
-    expect(parsed.security).toBeNull();
-  });
-
-  it("network failure → unknown, not 0", () => {
-    const r = run(SEC_BIN, { mode: "netfail", json: true });
-    const parsed = JSON.parse(r.stdout.trim());
-    expect(parsed.status).toBe("unknown");
-    expect(parsed.security).toBeNull();
-  });
-
-  it("jq missing → unknown with install hint, never the lossy-grep zero", () => {
-    const r = run(SEC_BIN, { mode: "ok", body: GOOD_BODY_MARKER, noJq: true });
-    expect(r.stdout).toContain("unknown — install jq");
-    expect(r.stdout).not.toContain("Attacks detected last 7 days: 0");
-    expect(r.stdout).not.toContain("Attacks detected last 7 days: 3");
-  });
-
-  it("jq missing → reason jq_missing (json mode)", () => {
-    const r = run(SEC_BIN, { mode: "ok", body: GOOD_BODY_MARKER, noJq: true, json: true });
-    const parsed = JSON.parse(r.stdout.trim());
-    expect(parsed.status).toBe("unknown");
-    expect(parsed.reason).toBe("jq_missing");
-  });
-
-  it("200 + status:ok marker → figures trusted (human mode)", () => {
-    const r = run(SEC_BIN, { mode: "ok", body: GOOD_BODY_MARKER });
-    expect(r.stdout).toContain("Attacks detected last 7 days: 3");
-    expect(r.stdout).toContain("evil.example");
-    expect(r.stdout).not.toContain("unverified");
-  });
-
-  it("200 + status:ok marker → status ok with full security section (json mode)", () => {
-    const r = run(SEC_BIN, { mode: "ok", body: GOOD_BODY_MARKER, json: true });
-    const parsed = JSON.parse(r.stdout.trim());
-    expect(parsed.status).toBe("ok");
-    expect(parsed.security.attacks_last_7_days).toBe(3);
-    // Nested arrays survive (the old lossy-grep fallback broke on these).
-    expect(parsed.security.top_attack_domains[0].domain).toBe("evil.example");
-  });
-
-  it("stale cache responses pass the stale flag through (json mode)", () => {
-    const staleBody = JSON.stringify({ ...JSON.parse(GOOD_BODY_MARKER), stale: true });
-    const r = run(SEC_BIN, { mode: "ok", body: staleBody, json: true });
-    const parsed = JSON.parse(r.stdout.trim());
-    expect(parsed.status).toBe("ok");
-    expect(parsed.stale).toBe(true);
-  });
-
-  it("stale snapshot is flagged in human mode too — frozen figures never read as current", () => {
-    const staleBody = JSON.stringify({ ...JSON.parse(GOOD_BODY_MARKER), stale: true });
-    const r = run(SEC_BIN, { mode: "ok", body: staleBody });
-    expect(r.stdout).toContain("Attacks detected last 7 days: 3");
-    expect(r.stdout).toContain("stale snapshot");
-  });
-
-  it("200 without marker (legacy backend) → figures shown with unverified note", () => {
-    const r = run(SEC_BIN, { mode: "ok", body: GOOD_BODY_LEGACY });
-    expect(r.stdout).toContain("Attacks detected last 7 days: 3");
-    expect(r.stdout).toContain("unverified");
-  });
-
-  it("200 without marker → legacy_unverified (json mode)", () => {
-    const r = run(SEC_BIN, { mode: "ok", body: GOOD_BODY_LEGACY, json: true });
-    const parsed = JSON.parse(r.stdout.trim());
-    expect(parsed.status).toBe("legacy_unverified");
-    expect(parsed.security.attacks_last_7_days).toBe(3);
-  });
-
-  it("200 with a body missing .security → unknown backend_error, never 0", () => {
-    const r = run(SEC_BIN, {
-      mode: "ok",
-      body: JSON.stringify({ weekly_active: 42, status: "ok" }),
-      json: true,
-    });
-    const parsed = JSON.parse(r.stdout.trim());
-    expect(parsed.status).toBe("unknown");
-    expect(parsed.reason).toBe("backend_error");
-    expect(parsed.security).toBeNull();
-  });
-});
-
 describe("gstack-community-dashboard — never reports fake zeros (#1947)", () => {
   it("backend 503 → unknown, not 'Weekly active installs: 0'", () => {
     const r = run(COMM_BIN, { mode: "error503" });
@@ -256,7 +160,7 @@ describe("gstack-community-dashboard — never reports fake zeros (#1947)", () =
     expect(r.stdout).not.toContain("unverified");
   });
 
-  it("stale snapshot flagged in human mode (matches security-dashboard)", () => {
+  it("stale snapshot flagged in human mode", () => {
     const staleBody = JSON.stringify({ ...JSON.parse(GOOD_BODY_MARKER), stale: true });
     const r = run(COMM_BIN, { mode: "ok", body: staleBody });
     expect(r.stdout).toContain("Weekly active installs: 42");
