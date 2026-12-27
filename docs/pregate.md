@@ -2617,7 +2617,7 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   `commits=` counts the commits scanned), and `--no-skip` scans every listed
   commit. The pre-push hook and `gstack-pregate sealed` skip the same way,
   except that both scan every listed commit when the push goes to another
-  repository than the base branch's.
+  repository than origin's: a fork's copy of the base can be out of date.
 - **Rules.** `sealed.path` and `sealed.transcript` check every path a commit
   adds, renames or copies, whatever its content (binary, empty, deleted again
   in a later commit); `sealed.answer`, `sealed.seed` and `sealed.local_path`

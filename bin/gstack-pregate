@@ -49,7 +49,7 @@ import { DEFAULT_STALL_TIMEOUT_S } from '../lib/pregate/context';
 import { cancelActive, cancelActiveGraceful } from '../lib/pregate/supervise';
 import { defaultGh, evaluateRegate, renderRegate } from '../lib/pregate/regate';
 import { GATE_AHEAD_REL } from '../lib/restamp';
-import { commitsMissingAt, evaluateSealed, publishedCommits, rangeCommits, renderSealed, sameRepository, sealedErrorReport } from '../lib/sealed-guard';
+import { commitsMissingAt, evaluateSealed, publishedCommits, rangeCommits, renderSealed, sameRepository, sealedErrorReport, withoutUserinfo } from '../lib/sealed-guard';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import { fromGateAhead } from '../lib/tree-receipt';
 import { DEFAULT_EDIT_BUDGET_S, EDIT_VERDICT_OUT_REL, formatEditVerdictLine, isForbiddenOutPath, makeEditVerdict, runEditCheck, verifyEditVerdict, withEditCancelGuard } from '../lib/pregate/edit-verdict';
@@ -498,7 +498,8 @@ function cmdSealed(root: string, rest: string[], json: boolean): number {
   const fetched = pushUrls.every(u => sameRepository(u, remoteUrl ?? ''));
   // The address the policy speaks for. Origin's refs can outlive its address: then no push address is known to be the same repository.
   const policyUrl = gitOut(root, ['remote', 'get-url', 'origin']) ?? (baseRemote && baseRemote !== remote ? null : remoteUrl);
-  const sameRepo = fetched && baseRemote === remote;
+  // A fork's copy of the base can be out of date too, so it proves nothing about what landed.
+  const sameRepo = fetched && baseRemote === remote && (remote === 'origin' || sameRepository(remoteUrl ?? '', policyUrl ?? ''));
   // Only origin's tracking refs are trusted: a fork's can outlive a branch that was deleted or rewritten there.
   const tracked = remote === 'origin' && fetched && gitOut(root, ['for-each-ref', '--count=1', `refs/remotes/${remote}/`]);
   const listed = range ? rangeCommits(root, range) : tracked || !pushUrls.length ? publishedCommits(root, { localSha: pushedSha, remoteName: remote }) : commitsMissingAt(root, pushedSha, pushUrls);
@@ -509,7 +510,7 @@ function cmdSealed(root: string, rest: string[], json: boolean): number {
   if (json) { process.stdout.write(JSON.stringify({ ...report, ok: !blocks }) + '\n'); return blocks ? EXIT.fail : EXIT.ok; }
   process.stderr.write(renderSealed(report, 'gstack-pregate sealed'));
   const unchecked = report.findings.filter(f => f.rule === 'sealed.label_join_unchecked').length;
-  const policy = report.policyLabels.length ? report.policyLabels.join(' + ') : `no sealed key on ${baseRef ?? `${remote}/${base}`} or ${end}`;
+  const policy = report.policyLabels.length ? report.policyLabels.join(' + ') : `no sealed key on ${baseRef ?? `${withoutUserinfo(remote)}/${base}`} or ${end}`;
   process.stdout.write(`SEALED: ${report.status} findings=${report.findings.length} commits=${report.commits} skipped=${report.skipped.length} visibility=${report.visibility}${report.visibility === 'unknown' ? ' (counted public)' : ''} waived=${report.waived.length} exempt=${report.exempt.length}${unchecked ? ` unchecked=${unchecked}` : ''} policy=${policy}\n`);
   return blocks ? EXIT.fail : EXIT.ok;
 }

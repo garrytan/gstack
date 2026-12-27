@@ -357,7 +357,7 @@ export function sealedErrorReport(error: string, target: string): SealedReport {
 }
 
 /** An address as it may be printed: a push URL can hold a password or a token. */
-const withoutUserinfo = (target: string) => target.replace(/:\/\/[^/\s]*@/g, '://');
+export const withoutUserinfo = (target: string) => target.replace(/:\/\/[^/\s]*@/g, '://');
 
 const MAX_PULL_REFS = 50;
 const PULL_BUDGET_MS = 20_000;
@@ -366,7 +366,7 @@ const MAX_LANDED_LISTED = 400;
 const PULL_NS = 'refs/gstack/sealed-pull';
 
 function remoteHost(url: string | null): string {
-  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]+@)?([^/:]+)/i.exec(url ?? '') ?? /^[^@/:]+@([^:/]+):/.exec(url ?? '');
+  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/]*@)?([^/:]+)/i.exec(url ?? '') ?? /^[^@/:]+@([^:/]+):/.exec(url ?? '');
   return m?.[1] ?? 'local';
 }
 

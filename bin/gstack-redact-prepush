@@ -67,7 +67,7 @@ import { diffHeaderPath, displayPath, gitMangledPath, scannableReadings } from "
 import { unpublishedCommits } from "../lib/published-commits";
 import { resolveStateRoot } from "../lib/state-root";
 import { describeMessages, destinationRefs, pushUrls, scanPushedMessages, type DestinationRefs } from "../lib/commit-message-scan";
-import { evaluateSealed, publishedCommits, renderSealed, sameRepository, sealedErrorReport, type SealedReport } from "../lib/sealed-guard";
+import { commitsMissingAt, evaluateSealed, publishedCommits, renderSealed, sameRepository, sealedErrorReport, type SealedReport } from "../lib/sealed-guard";
 
 const ZERO = /^0+$/;
 let emptyTree: string | undefined;
@@ -742,14 +742,17 @@ function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): Se
   const otherRepo = !known && (hasOrigin || target.kind === "url");
   const targets: Array<{ commits: string[]; pushedSha: string }> = [];
   for (const ref of refs) {
-    const published = publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });
+    // Only origin's tracking refs are trusted: a fork's can outlive a branch that was deleted or rewritten there.
+    const published = target.kind === "remote" && target.name !== "origin" && remoteUrl
+      ? commitsMissingAt(".", ref.localSha, [remoteUrl])
+      : publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });
     if ("error" in published) return sealedErrorReport(published.error, remoteUrl ?? "the push target");
     targets.push({ commits: published.commits, pushedSha: ref.localSha });
   }
   // Read origin's own copy where it is fetched; its base proves nothing about what another repository already holds.
   const originBase = otherRepo || target.kind === "url" ? defaultRemoteBranch({ kind: "remote", name: "origin" }) : null;
   const ownBase = defaultRemoteBranch();
-  return evaluateSealed({ repoRoot: ".", targets, baseRef: originBase ?? ownBase, denyRef: originBase && ownBase, skip: !(otherRepo && originBase), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName, otherRepo });
+  return evaluateSealed({ repoRoot: ".", targets, baseRef: originBase ?? ownBase, denyRef: originBase && ownBase, skip: !otherRepo, remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName, otherRepo });
 }
 
 function main() {

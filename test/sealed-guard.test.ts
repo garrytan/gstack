@@ -268,11 +268,31 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     expect(preflight(s, ['--remote', 'fork']).out).toMatch(/^SEALED: clear /m);
     sh(fork, s.env, ['update-ref', '-d', 'refs/heads/results']); // refs/remotes/fork/results still names it
     expect(preflight(s, ['--remote', 'fork']).err).toMatch(/sealed\.transcript\s+runs\/c1\/transcript\.jsonl/);
+    expect(hook(s, {}, ['fork', fork]).err).toMatch(/sealed\.transcript\s+runs\/c1\/transcript\.jsonl/);
     s.env.GIT_ALLOW_PROTOCOL = 'file';
-    sh(s.work, s.env, ['remote', 'set-url', '--push', 'fork', 'https://me:hunter2@git.example.invalid/a/e.git']);
+    sh(s.work, s.env, ['remote', 'set-url', '--push', 'fork', 'https://me:hun@ter2@git.example.invalid/a/e.git']);
     const shown = preflight(s, ['--remote', 'fork']), json = preflight(s, ['--remote', 'fork', '--json']);
     expect(shown.err).toContain('https://git.example.invalid/a/e.git');
-    expect(shown.out + shown.err + json.out + json.err).not.toContain('hunter2');
+    expect(shown.out + shown.err + json.out + json.err).not.toMatch(/hun@|ter2@/);
+
+    const bare = scratch({ 'a.md': 'a\n' });
+    sh(bare.work, bare.env, ['remote', 'remove', 'origin']);
+    const none = preflight(bare, ['--base', 'main', '--remote', 'https://me:hun@ter2@git.example.invalid/a/e.git']);
+    expect(none.out).toContain('https://git.example.invalid/a/e.git/main');
+    expect(none.out + none.err).not.toMatch(/hun@|ter2@/);
+
+    // The fork's copy of main can name a commit that was since taken off its main: nothing landed there.
+    const l = scratch({ 'a.md': 'a\n' });
+    const old = path.join(l.root, 'fork.git');
+    sh(l.work, l.env, ['init', '-q', '--bare', old]); sh(l.work, l.env, ['remote', 'add', 'fork', old]);
+    commit(l, { '.gstack/pregate.json': policy(SEALED) }); sh(l.work, l.env, ['push', '-q', 'fork', 'HEAD:main']);
+    const sealed = commit(l, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(l.work, l.env, ['push', '-q', 'fork', 'HEAD:main']); sh(l.work, l.env, ['fetch', '-q', 'fork']);
+    sh(fork, l.env, ['--git-dir', old, 'update-ref', 'refs/heads/main', `${sealed}~1`]);
+    sh(l.work, l.env, ['reset', '-q', '--hard', 'HEAD~1']); commit(l, { 'b.md': 'b\n' }); sh(l.work, l.env, ['cherry-pick', sealed]);
+    sh(l.work, l.env, ['update-ref', '-d', 'refs/remotes/origin/main']); sh(l.work, l.env, ['symbolic-ref', '-d', 'refs/remotes/origin/HEAD']);
+    expect(preflight(l, ['--remote', 'fork', '--base', 'main']).out).toMatch(/^SEALED: refused /m);
+    expect(hook(l, {}, ['fork', old]).err).toContain('sealed.transcript');
 
     const o = scratch({ 'a.md': 'a\n' });
     const strict = path.join(o.root, 'fork.git');
