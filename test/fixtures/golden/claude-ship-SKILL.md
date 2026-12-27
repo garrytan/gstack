@@ -99,7 +99,7 @@ Name the worst harm that's still there after a revert. Only these count: Data lo
 ~/.claude/skills/gstack/bin/gstack-ship-release push --branch "$(git branch --show-current)" --base <base> --sha <tested-sha>
 ```
 
-It scans every commit origin doesn't have, because a key that a later commit deleted is still in the history. On `STOP:`, repair what it names and go back to step 2.
+It pushes where the branch is set to push, a fork included (else to origin), and scans every commit that remote doesn't have, because a key that a later commit deleted is still in the history. On `STOP:`, repair what it names and go back to step 2.
 
 - **A key:** take it out of every commit that holds it. If it was pushed before, tell the owner to replace it.
 - Never go around it with a plain `git push`, `--no-verify` or a force-push.
@@ -119,5 +119,9 @@ A later commit repeats steps 2 and 4.
 Read the pull request back: its head must be the commit you tested.
 
 Merge only if the person asked for it: `gstack-land-check --pr <n> --sha <sha>` must say yes, then `gh pr merge <n> --match-head-commit <sha>`, or the way the project's policy names.
+
+Right before you merge, read the new comments on the pull request. If someone asks to wait, don't merge, and say who and why. If someone reports a problem that's real, fix it and go back to step 2.
+
+**If that put something live,** walk the path a user takes to what changed on the live site. Tell the person you'll look again in ten minutes, wait with `sleep 590` as a background command of its own (if its end doesn't wake you: `sleep 295` twice, each with a timeout above five minutes), and walk it again, several times in a row. Only then say how it stands. If it fails, say that first and how to go back; go back yourself only where the person or the project allows it. If you can't check it there, say so, never "works". Don't wait if nothing went live, `/canary` watched this release or the person said not to.
 
 End with the link, the commit, and what's missing.

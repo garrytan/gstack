@@ -39,6 +39,7 @@ import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTi
 import { OLD_FOOTER, bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
 import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, renderReceiptBlock, validateReceipt } from "./ship-receipt";
 import type { ShipReceipt } from "./headless-artifacts";
+import { pushDestination } from "./push-destination";
 import { canonicalRemote } from "./remote-identity";
 import { parseChangelog } from "./changelog-check";
 import { versionWidth } from "./version-source";
@@ -942,9 +943,16 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
         if (view.status !== 0 || !dest.repo) { env.err(`gstack-post: cannot resolve the repository gh would have written to (gh repo view${ghRepo ? ` ${ghRepo}` : ""} --json nameWithOwner,url: ${view.stderr.trim().split("\n")[0] || "no repository"}); nothing was handed off\n`); return EXIT.cliFailed; }
         const origin = remote.segments.join("/");
         if (req.target !== undefined && !/^[1-9][0-9]*$/.test(req.target) && origin.toLowerCase() !== dest.repo.toLowerCase()) { env.err(`gstack-post: target ${req.target} names ${origin}, but the hand-off goes to ${dest.repo}, the repository gh resolves (gh repo set-default or GH_REPO); pass the number of the ${dest.repo} pull request or issue; nothing was handed off\n`); return EXIT.usage; }
-        if (req.op === "pr-create" && head && !head.includes(":") && origin.toLowerCase() !== dest.repo.toLowerCase()) {
-          if (remote.host.toLowerCase() !== dest.host.toLowerCase() || remote.segments.length !== 2) { env.err(`gstack-post: pr-create from ${remote.host}/${origin} into ${dest.host}/${dest.repo}: the head branch is on another host or a nested namespace, so the host's PR tool cannot name it; pass --head <owner>:<branch>; nothing was handed off\n`); return EXIT.usage; }
-          head = `${remote.segments[0]}:${head}`;
+        if (req.op === "pr-create" && head && !head.includes(":")) {
+          const to = pushDestination(head, args => env.run("git", args));
+          if ("error" in to) throw new UsageError(to.error);
+          const from = to.remote === "origin" ? remote : hostedId(env.run("git", ["remote", "get-url", "--push", to.remote]).stdout);
+          if (!from) throw new UsageError(`cannot read which repository ${to.remote} pushes to; pass --head <owner>:<branch>`);
+          const pushed = from.segments.join("/");
+          if (pushed.toLowerCase() !== dest.repo.toLowerCase()) {
+            if (from.host.toLowerCase() !== dest.host.toLowerCase() || from.segments.length !== 2) { env.err(`gstack-post: pr-create from ${from.host}/${pushed} into ${dest.host}/${dest.repo}: the head branch is on another host or a nested namespace, so the host's PR tool cannot name it; pass --head <owner>:<branch>; nothing was handed off\n`); return EXIT.usage; }
+            head = `${from.segments[0]}:${head}`;
+          }
         }
       }
       let line: string;

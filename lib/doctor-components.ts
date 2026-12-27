@@ -134,6 +134,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'plan-ceo-review': PLANNING,
   'plan-eng-review': PLANNING,
   'plan-design-review': PLANNING,
+  'plan-devex-review': PLANNING,
   'plan-tune': PLANNING,
   'office-hours': PLANNING,
   spec: PLANNING,
@@ -145,6 +146,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'design-html': BROWSER,
   'design-motion': BROWSER,
   'design-taste': BROWSER,
+  'devex-review': BROWSER,
   scrape: BROWSER,
   skillify: BROWSER,
   canary: BROWSER,
@@ -205,7 +207,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
  * required.
  */
 export const PINS_ADVISORY_SKILLS: readonly string[] = [
-  'autoplan', 'plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'office-hours',
+  'autoplan', 'plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review', 'office-hours',
 ];
 
 /** Rows always evaluated and required, in print order. */

@@ -171,12 +171,13 @@ with `PUSH_REFUSED`, exit 3, as `gstack-post pr-create` does) always ends with
 exactly one line saying whether the branch reached the remote:
 
 ```
-PUSH: pushed remote=origin ref=<branch> head=<full sha>
-PUSH: already_pushed remote=origin ref=<branch> head=<full sha>
+PUSH: pushed remote=<remote> ref=<branch> head=<full sha>
+PUSH: already_pushed remote=<remote> ref=<branch> head=<full sha>
 PUSH: failed reason=<code>
 ```
 
-`pushed` means this run's `git push` updated the branch; `already_pushed`
+`<remote>` is where git pushes that branch: `branch.<branch>.pushRemote`, else
+`remote.pushDefault`, else `origin`. `pushed` means this run's `git push` updated the branch; `already_pushed`
 means the remote branch already pointed at HEAD, so nothing was sent. `failed`
 means nothing was pushed, with one of three codes:
 [`PUSH_REFUSED`](../crew/docs/troubleshooting.md#push-refused) (a check stopped it before
@@ -360,7 +361,7 @@ contract and the gate protocol, generated from the code.
 ```bash
 AP=bin/gstack-autoplan
 $AP next --out <dir> --plan <plan.md> --native-model <the model that wrote it>
-#   SCOPE: ui=yes (...) docs_only=no (detected) source=ui:detected
+#   SCOPE: ui=yes (...) dx=yes (detected: ...) source=ui:detected,dx:detected
 #   REVIEW: one top model from another family reads the whole plan once; ...
 #   DRIVER: <root>/autoplan/DRIVER.md
 #   ATTEMPT: <run>-a1 phase=plan voice=outside prompt=<file> result=<file> model=<id>
@@ -371,7 +372,7 @@ $AP submit --out <dir> --phase plan --voice outside --result <file> --model <id>
 #   GSTACK_RESULT: skill=autoplan status=gate_pending run=<dir>
 ```
 
-The first `next` prints `SCOPE: … source=ui:<flag|marker|detected>`
+The first `next` prints `SCOPE: … source=ui:<flag|marker|detected>,dx:<…>`
 and, when CLI flags differ from the plan's marker, `SCOPE_PIN: add <!--
 gstack-autoplan-scope: … --> as the first line of <file>`; gstack never writes
 the plan.
@@ -419,7 +420,7 @@ agrees with, and the run stops at the owner's approval step.
   applies with a native and an outside voice, `--ceo-only` runs the CEO phase alone, and
   `--crossfire 1|2|3` sets the number of seats. An agent never adds one of these by
   itself. For one kind of review, use that skill (`/plan-ceo-review`,
-  `/plan-eng-review`, `/plan-design-review`).
+  `/plan-eng-review`, `/plan-design-review`, `/plan-devex-review`).
 - **A run in progress keeps its reviewers.** A reviewer an older gstack already
   started finishes the way it began. If you then edit the plan, Eng can read
   the new one, with today's Eng prompt, not the older combined one.
@@ -475,7 +476,7 @@ owner first (`/office-hours`) before writing the plan
    `PHASE_NOT_AWAITING`, exit 3). Both voices in closes the phase: the
    reconciliation (`confirmed` / `unverified` / `disagree` / `new` per outside finding, with
    disagreement and resolution kept separate) is written to
-   `<phase>-consensus.{json,md}`, and every later phase's prompts (design
+   `<phase>-consensus.{json,md}`, and every later phase's prompts (DX, design
    and Eng alike) carry each closed predecessor's consensus as data; a phase
    refuses to open without one (`CONSENSUS_MISSING`).
 3. **Loop `next` until `status=gate_pending`.** Eng always runs last. The gate
@@ -810,7 +811,7 @@ without being shown to the owner.
 person asks for it, on any host. It is for a harness or a crew that wants the strategy
 pass alone.
 
-- **What runs:** the CEO phase, with a native and an outside voice. Design, Eng and
+- **What runs:** the CEO phase, with a native and an outside voice. Design, DX, Eng and
   the approval step do not run.
 - **What it never does:** apply a change to the plan's direction (each challenge is
   listed), chain to another skill, or approve anything. The gate verbs refuse it
@@ -832,8 +833,8 @@ High finding, which a full gate asks about, gets no row: nobody decides it, and
 it stays in the report's Findings and in `tasks.jsonl` for the owner. The driver never edits the plan, writes no `gate.json` and never
 approves, so `gstack-artifact validate` accepts the run as it stands.
 
-- The flag goes on the first `next` only. It refuses beside `--ui`
-  on the command line or in the plan's
+- The flag goes on the first `next` only. It refuses beside `--ui`,
+  `--developer-tool` or `--agent-primary` on the command line or in the plan's
   scope marker, when the marker names it, and on a plan at the report path
   (`CEO_ONLY_CONFLICT`); a directory that holds a full run refuses it
   (`CEO_ONLY_AFTER_INIT`).

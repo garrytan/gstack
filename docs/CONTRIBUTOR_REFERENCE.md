@@ -131,7 +131,8 @@ determined leaker (a CHANGELOG line that does would fail a hostile screenshotter
   `--auto-redact`, `--repo-visibility`, `--from-file`). `bin/gstack-redact-prepush`
   is the opt-in git hook. It reads the pushed diff and every commit the remote
   doesn't have yet, so a key that was added and then deleted still blocks
-  (`lib/commit-additions.ts`; pregate's `secrets` check does the same). It and
+  (`lib/commit-additions.ts`), and so does one whose name or `BEGIN` line another
+  commit adds (`lib/split-keys.ts`); pregate's `secrets` check does the same. It and
   `gstack-ship-release push` also scan the
   messages of the commits being pushed (`lib/commit-message-scan.ts`): a
   credential, HIGH or MEDIUM, refuses, and other private data warns. A named

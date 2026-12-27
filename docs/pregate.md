@@ -230,7 +230,8 @@ Two stages with separate clocks, both printed:
   pointer files scan as text. A merge-base diff git does not finish
   (an error, a kill or a full buffer) is `PREGATE_ENVIRONMENT`, never a pass.
   The pass line names the files read: `12 added lines clean in 3 files (1 binary)`.
-  The check then reads every commit on HEAD that origin doesn't have, because
+  The check then reads every commit on HEAD that origin doesn't have (or the remote the branch
+  pushes to, when `branch.<name>.pushRemote` or `remote.pushDefault` names another one), because
   a push publishes those too: a key that one commit adds and a later commit
   deletes still fails. It asks every repository a push to origin goes to which
   commits it has (never stopping for a passphrase or a host key), and doesn't
@@ -245,6 +246,18 @@ Two stages with separate clocks, both printed:
   commit counts only for lines neither side had. The allowlist covers these
   lines too, and a pin counts when the file at that commit has the pinned
   bytes.
+  Some keys are known only by a line near them: an AWS secret by its name, a
+  private key by its `BEGIN` line. When a pushed commit adds such a value, the
+  check reads the whole file at every pushed commit that changes it
+  (`lib/split-keys.ts`), so the two may come from different commits. Only a value a
+  pushed commit added counts, and the row names that commit; an old key on a
+  line nobody touched never fails, nor does one put back, repeated or indented
+  anew that stood beside its marking text in that file before the push. One copied
+  from another file, or a private key wrapped at another width, counts as new.
+  Some files are read by their added lines alone, so there both lines have to come
+  from one commit: a file over 64 MiB (counted after decoding), marking text
+  written with HTML entities or combining characters, and a line of a private key
+  with a string prefix (`b"…"`) or a comment after it.
 - `strays`: a new file at the repository root (outside conventional root files such as `README`, `LICENSE`, `CITATION.cff`, and standard manifests), a new top-level directory, or a
   scratch name (`zz-*`, or `tmp` or `scratch` as the whole name stem, optionally
   numbered: `tmp.js`, `tmp2.js`, `tmp_1.txt`, `scratch.md`, but not
@@ -2222,6 +2235,13 @@ those, each with its scope and its reason:
   bar about one time in six; a fallback after an environment read
   (`process.env.TOKEN ?? "<key>"`); a declaration that does not start its
   line; a value on the line after its `=`; `.vue`, `.svelte` and other files.
+- JSON in one line: a quoted field after a `{` or `,`
+  (`{"db": {"password": "<value>"}}`, also with escaped quotes) reports as
+  `env.kv.json`. In a `.json`, `.json5`, `.jsonc` or `.jsonl` file it is judged
+  like the same field on its own line. In any other text, and for a field named
+  exactly `"key"`, the value must look random, as in a JavaScript declaration
+  above. Known limits, not read by this rule: a `session` field, which mostly
+  holds an id; a secret inside an array; a name without quotes.
 - JSON key paths (GBRA-108): in a `.json`, `.json5`, `.jsonc` or `.jsonl`
   file, a field named exactly `"key"` whose value is a short lowercase path of
   words (`"key": "sources/vector-index"` in a

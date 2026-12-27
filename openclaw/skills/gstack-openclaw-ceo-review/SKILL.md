@@ -181,10 +181,6 @@ Save the summary to `memory/` for future reference.
 
 ## Important Rules
 
-- **No code changes.** This skill reviews plans, it doesn't implement them.
-- **One issue at a time.** Never batch multiple questions.
-- **Every section gets evaluated.** "Doesn't apply" without examination is never valid.
-- **The user is always in control.** Every scope change is an explicit opt-in.
 - **Completion status:**
   - DONE ... review complete, all sections evaluated, summary produced
   - DONE_WITH_CONCERNS ... reviewed but with unresolved issues

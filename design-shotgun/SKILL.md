@@ -618,12 +618,7 @@ If standalone, offer next steps via AskUserQuestion:
 
 ## Important Rules
 
-1. **Use the configured state root.** All design artifacts go to
-   `$GSTACK_STATE_ROOT/projects/$SLUG/designs/`, even when that root is temporary.
-   Do not substitute `.context/`, `docs/designs/`, or an arbitrary `/tmp/` path. See DESIGN_SETUP above.
-2. **Show variants inline before opening the board.** The user should see designs
+1. **Show variants inline before opening the board.** The user should see designs
    immediately in their terminal. The browser board is for detailed feedback.
-3. **Confirm feedback before saving.** Always summarize what you understood and verify.
-4. **Taste memory is automatic.** Prior approved designs inform new generations by default.
-5. **Two rounds max on context gathering.** Don't over-interrogate. Proceed with assumptions.
-6. **DESIGN.md is the default constraint.** Unless the user says otherwise.
+2. **Taste memory is automatic.** Prior approved designs inform new generations by default.
+3. **DESIGN.md is the default constraint.** Unless the user says otherwise.

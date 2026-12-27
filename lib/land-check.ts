@@ -34,17 +34,30 @@ const person = (s: string | undefined) => (s ?? '').toLowerCase().replace(/^[\s@
 /** Reads commits from this checkout, fetching what a checkout with only the newest commit doesn't hold. */
 export class Commits {
   private bases = new Map<string, string>();
+  private present = new Set<string>();
+  /** What git said about commits, which never change: many rounds of review ask the same again and again. */
+  private known = new Map<string, unknown>();
   constructor(private readonly ctx: QueueContext) {}
+  private once<T>(key: readonly string[], get: () => T): T {
+    const at = JSON.stringify(key);
+    if (!this.known.has(at)) this.known.set(at, get());
+    return this.known.get(at) as T;
+  }
+  /** Asks git once; `args` name every commit by its full hash. */
   run(args: string[], what: string): string {
-    const r = git(this.ctx.repoRoot, args);
-    if (!r.ok) throw new CannotCheck(`cannot read ${what} (${r.err.split('\n')[0] || 'git failed'})`);
-    return r.out;
+    return this.once(args, () => {
+      const r = git(this.ctx.repoRoot, args);
+      if (!r.ok) throw new CannotCheck(`cannot read ${what} (${r.err.split('\n')[0] || 'git failed'})`);
+      return r.out;
+    });
   }
   private shallow = () => git(this.ctx.repoRoot, ['rev-parse', '--is-shallow-repository']).out !== 'false';
   need(sha: string): string {
+    if (this.present.has(sha)) return sha;
     const has = () => git(this.ctx.repoRoot, ['cat-file', '-e', `${sha}^{commit}`]).ok;
     if (!has()) git(this.ctx.repoRoot, ['fetch', '-q', '--no-tags', ...(this.shallow() ? ['--depth=1'] : []), this.ctx.remote ?? 'origin', sha]);
     if (!has()) throw new CannotCheck(`cannot fetch commit ${sha.slice(0, 12)}`);
+    this.present.add(sha);
     return sha;
   }
   /** Gives a checkout with only one commit its `origin/<base>`, where the base's own rules are read. */
@@ -83,6 +96,9 @@ export class Commits {
   private at = (sha: string, file: string): string => this.run(['--literal-pathspecs', 'ls-tree', '--full-tree', this.need(sha), '--', file], file).split('\t')[0]!;
   /** Whether a file at `to` is anything but the change at `from` put on the base of `to`. */
   differs(from: string, to: string, file: string, read = this.base(from), base = this.base(to)): boolean {
+    return this.once(['differs', from, to, file, read, base], () => this.compare(from, to, file, read, base));
+  }
+  private compare(from: string, to: string, file: string, read: string, base: string): boolean {
     const [mine, was, now, got] = [from, read, base, to].map(c => this.at(c, file)) as [string, string, string, string];
     if (was === now || mine === now) return got !== mine;
     if (mine === was) return got !== now;
@@ -194,8 +210,23 @@ function openHolds(ctx: QueueContext, pr: string, info: PullRequest, entries: re
 }
 
 /** Whether finished looks cover the change at `pin`: one that read all of it, plus one for each later change to the code. */
-function covering(c: Commits, looks: readonly Look[], pin: string, seen: ReadonlySet<Look> = new Set()): Look[] {
-  return looks.filter(l => !seen.has(l) && c.changedSince(l.commit, pin, false, l.base).length === 0 && (!l.since || covering(c, looks, l.since, new Set([...seen, l])).length > 0));
+function covering(c: Commits, looks: readonly Look[], pin: string): Look[] {
+  // Each commit once: following every chain of looks doubles the work with each round of two readers.
+  const at = new Map<string, Look[]>();
+  for (const next = [pin]; next.length;) {
+    const sha = next.pop()!;
+    if (at.has(sha)) continue;
+    const here = looks.filter(l => c.changedSince(l.commit, sha, false, l.base).length === 0);
+    at.set(sha, here);
+    next.push(...here.flatMap(l => l.since ?? []));
+  }
+  const read = new Set<string>();
+  const whole = (l: Look) => !l.since || read.has(l.since);
+  for (let before = -1; before !== read.size;) {
+    before = read.size;
+    for (const [sha, here] of at) if (here.some(whole)) read.add(sha);
+  }
+  return at.get(pin)!.filter(whole);
 }
 
 function secondLook(ctx: QueueContext, c: Commits, pr: string, info: PullRequest, entries: readonly Entry[], pin: string): Answer {

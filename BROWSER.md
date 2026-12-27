@@ -2,7 +2,7 @@
 
 gstack's browser surface in one document. Every skill that opens a web page —
 `/browse`, `/canary`, `/benchmark`,
-`/scrape`, and the third-party web actions inside `/gstack-ship`,
+`/scrape`, `/devex-review`, and the third-party web actions inside `/gstack-ship`,
 `/spec`, `/land-and-deploy`, `/setup-deploy`, and `/office-hours` — drives the
 [Aside](https://aside.com) AI browser first (macOS 15+). It is your real
 browser: real cookies, real logged-in accounts, your actual tabs. The agent
@@ -101,8 +101,9 @@ navigation.
 | `/canary` | One `aside repl` script per page per cycle: console errors, `performance` entries, screenshots against the pre-deploy baseline. |
 | `/benchmark` | Navigation and resource timings read from the page's own `performance` entries on a real load. |
 | `/scrape` | Prototype the extraction with `aside repl`, hand back the table, list, or prices as structured data. Read-only. |
+| `/devex-review` | Walk the real onboarding flow and time it, carrying the cookbook inline. |
 | `/gstack-ship`, `/spec`, `/land-and-deploy`, `/setup-deploy`, `/office-hours` | Third-party web actions (vendor dashboards, API keys, webhooks) offered as an Aside drive across your real sessions, with the one-question consent gate for anything mutating. |
-| `/plan-ceo-review`, `/plan-eng-review`, `/design-consultation`, `/review`, `/office-hours` | Web research runs through `aside exec` in your real browser (`{{ASIDE_RESEARCH}}`), one read-only request per question, answers treated as untrusted content. No Aside → the same queries go to the host's WebSearch tool; no WebSearch either → "Search unavailable" once and the skill proceeds on in-distribution knowledge. |
+| `/plan-ceo-review`, `/plan-eng-review`, `/plan-devex-review`, `/design-consultation`, `/review`, `/office-hours` | Web research runs through `aside exec` in your real browser (`{{ASIDE_RESEARCH}}`), one read-only request per question, answers treated as untrusted content. No Aside → the same queries go to the host's WebSearch tool; no WebSearch either → "Search unavailable" once and the skill proceeds on in-distribution knowledge. |
 
 ### Local-HTML rendering
 
@@ -173,7 +174,7 @@ target; on a real site every HEAD request would carry the user's cookies, so
 links print as `LINK ?` unfetched), performance, PDF, element screenshot,
 `aside exec` research — live in `generateAsideCookbook()` in
 [`scripts/resolvers/aside.ts`](scripts/resolvers/aside.ts) and render as
-`{{ASIDE_COOKBOOK}}` into `/browse` (read the generated
+`{{ASIDE_COOKBOOK}}` into `/browse` and `/devex-review` (read the generated
 [browse/SKILL.md](browse/SKILL.md) for the current copy). Every script there
 was executed against Aside CLI 1.26 before it was written down; edit the
 resolver, never a rendered copy.
@@ -207,6 +208,7 @@ macOS (which ships neither):
 |---|---|---|
 | `READY` | Aside CLI on PATH and the app answered | Drive Aside for the whole run. |
 | `NEEDS_ASIDE` | No `aside` CLI (Linux, Windows, or a Mac without Aside) | On macOS, one line pointing at aside.com (macOS 15+; gstack never installs it); off macOS, no pitch. Then resolve `$B` per `{{BROWSE_FALLBACK}}` and run the `$B` equivalent of each cookbook step. |
+| `ASIDE_SKIPPED` | `GSTACK_SKIP_ASIDE=1` or `BROWSE_PUBLIC_ONLY` is set | Report the status, never point at Aside, and fall back as above. |
 | `ASIDE_NOT_RUNNING` | CLI present, app closed or not signed in | Ask the user once to open Aside (and sign in), then re-run the probe. If it still fails, quote the probe output and fall back as above for this run. |
 
 The decision is made once per skill run, never per step, so a run never
@@ -215,8 +217,8 @@ straddles two browsers. `lib/aside-render.ts` makes the same decision with
 present but failing is `ASIDE_NOT_RUNNING`, never "install it") for
 `/make-pdf`, `/diagram`, and design previews, and
 `{{ASIDE_RESEARCH}}` makes it for research (Aside → WebSearch → say so).
-`GSTACK_SKIP_ASIDE=1` makes all three treat Aside as absent (the probe prints
-`NEEDS_ASIDE`; the renderer and `./setup`'s browser summary follow), which is
+`GSTACK_SKIP_ASIDE=1` makes all three treat Aside as absent without asking anyone to install it (the probe prints
+`ASIDE_SKIPPED`; the renderer and `./setup`'s browser summary follow), which is
 how the fallback path is exercised on a Mac with Aside open.
 
 What changes when the fallback is active:
@@ -1870,7 +1872,7 @@ browse/
 │   ├── media-extract.ts         # Media element extraction for $B media
 │   ├── error-handling.ts        # safeUnlink / safeKill / isProcessAlive
 │   ├── platform.ts              # OS detection (macOS, Linux, Windows)
-│   ├── telemetry.ts             # Anonymous opt-in usage telemetry
+│   ├── telemetry.ts             # Local browser counters, written only when usage counts are on
 │   ├── find-browse.ts           # Locate running daemon or bootstrap
 │   └── config.ts                # Config resolution (env / files)
 ├── test/                        # Integration tests + HTML fixtures

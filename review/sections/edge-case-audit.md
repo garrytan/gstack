@@ -1,6 +1,6 @@
 <!-- AUTO-GENERATED from edge-case-audit.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
-## Step 4.8: Outside voice
+## Step 3: Outside voice
 
 A model from another family reads the same diff as you did. Unavailable or disabled outside coverage stays explicit.
 
@@ -103,7 +103,7 @@ trap 'rm -r "$_OUTSIDE_TMP"' EXIT
 Use Bash `timeout: 600000` in the foreground, never `run_in_background`; show the full response in a `tool-output` fence. Only `OUTSIDE_STATUS: completed` is outside coverage; `unverified` is missing coverage, and any other status (refusal, empty or malformed output, timeout, CLI failure) means `outside_status: unavailable` for the reason it names. P0/P1 findings block like native ones. No native reviewer stands in for a failed run. After either outcome, delete only your private prompt; scratch cleanup is automatic.
 
 Present the full output verbatim. A Critical, High or `Blocks: yes` finding is CRITICAL; `Blocks: no` never lowers one, and only a named policy ground drops it.
-Queue its findings for Step 5 Fix-First without editing during Step 4.8.
+Queue its findings for step 4 (Repair) without editing during step 3.
 
 **Error handling:** a failed run is missing coverage. Say so; it is never a pass, and nothing else replaces it.
 - **Auth failure:** If stderr contains "auth", "login", "unauthorized", or "API key": "Codex authentication failed. Run \`codex login\` to authenticate."
@@ -128,6 +128,6 @@ omit `--finish PASS_START` and set completed false. Never create or borrow a tok
 
 Record `"skill":"edge-case-audit"`; add `"host":"claude","outside_provider":"codex","outside_status":"completed|unavailable|disabled|skipped","phase":"edge-case"`. Record differing attempt outcomes separately. `source:"codex"` requires completed CLI output; native uses `source:"in-host"` (historical `source:"claude"`: native Claude). Availability/native fallback is not outside completion. Preserve all reported modelUsage; unknown model identity stays unknown. Under `GSTACK_CODEX_NO_SANDBOX=1` add `"codex_sandbox":"danger-full-access"`.
 
-Return all findings to Step 5.
+Return all findings to step 4.
 
 ---

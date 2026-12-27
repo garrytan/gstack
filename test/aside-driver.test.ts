@@ -37,10 +37,10 @@ const setupProbe = setup.match(/```bash\n([\s\S]*?)```/)![1];
 const BARE_ASIDE_EXEC = /^\s*aside exec "/m;
 
 /** Skills whose generated docs must drive the browser through Aside, with the `$B` fallback. */
-const BROWSING_SKILLS = ['browse', 'scrape', 'benchmark', 'canary', 'land-and-deploy', 'design-consultation'];
+const BROWSING_SKILLS = ['browse', 'scrape', 'benchmark', 'canary', 'land-and-deploy', 'devex-review', 'design-consultation'];
 
 /** Skills that inline no scripts of their own and therefore carry the cookbook too. */
-const COOKBOOK_SKILLS = ['browse'];
+const COOKBOOK_SKILLS = ['browse', 'devex-review'];
 
 describe('Aside driver contract ({{ASIDE_SETUP}})', () => {
   test('is registered as a resolver', () => {
@@ -159,10 +159,10 @@ describe('Aside driver contract ({{ASIDE_SETUP}})', () => {
   });
 
   test('probe honors the GSTACK_SKIP_ASIDE=1 opt-out and bounds the readiness call even on stock macOS', () => {
-    // Opt-out short-circuits to NEEDS_ASIDE before `command -v aside` is even consulted.
+    // Opt-out short-circuits to ASIDE_SKIPPED, which carries no download pitch, before the absent-CLI answer.
     // E7 (#2902): the installer's ~/.local/bin is not on the default macOS PATH, so the probe falls back to it.
     expect(setupProbe).toContain('_A=aside; command -v aside >/dev/null || _A=$(command -v ~/.local/bin/aside)');
-    expect(setupProbe).toMatch(/if \[ "\$\{GSTACK_SKIP_ASIDE:-\}" = "1" \] \|\| \[ -z "\$_A" \]; then\n\s*echo "NEEDS_ASIDE: \$\{GSTACK_PLATFORM:-\$\(uname\)\}"/);
+    expect(setupProbe).toMatch(/if \[ "\$\{GSTACK_SKIP_ASIDE:-\}" = "1" \]; then echo "ASIDE_SKIPPED: [^\n]+\nelif \[ -z "\$_A" \]; then\n\s*echo "NEEDS_ASIDE: \$\{GSTACK_PLATFORM:-\$\(uname\)\}"/);
     // Deadline chain: gtimeout (coreutils on macOS) → timeout (Linux) → perl alarm (stock macOS ships neither).
     expect(setupProbe).toContain('gtimeout 30 "$@"');
     expect(setupProbe).toContain('timeout 30 "$@"');
@@ -254,7 +254,7 @@ describe('Aside driver contract ({{ASIDE_SETUP}})', () => {
       // Both ways out stay reachable: opted out, and Aside not installed (empty PATH dir).
       const sh = shells[0];
       const optOut = spawnSync(sh, ['-c', setupProbe], { env: { PATH: base, GSTACK_SKIP_ASIDE: '1', GSTACK_PLATFORM: 'Darwin' }, encoding: 'utf8', timeout: 30_000 });
-      expect(optOut.stdout.trim()).toBe('NEEDS_ASIDE: Darwin');
+      expect(optOut.stdout.trim()).toBe("ASIDE_SKIPPED: GSTACK_SKIP_ASIDE=1 (don't offer Aside)");
       const noAside = spawnSync(sh, ['-c', setupProbe], { env: { HOME: path.join(dir, 'no-home'), PATH: shellPath(path.join(dir, 'gt')), GSTACK_PLATFORM: 'Linux' }, encoding: 'utf8', timeout: 30_000 });
       expect(noAside.stdout.trim()).toBe('NEEDS_ASIDE: Linux');
       // E7 (#2902): installed only at ~/.local/bin (not on the macOS login PATH) is still found, and named.
@@ -481,7 +481,7 @@ describe('web research ({{ASIDE_RESEARCH}})', () => {
   });
 
   test('every template carrying {{ASIDE_RESEARCH}} renders the section exactly once', () => {
-    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-eng-review']));
+    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-devex-review', 'plan-eng-review']));
     for (const { skill, renderedRel } of carrierEntries) {
       const md = fs.readFileSync(path.join(ROOT, renderedRel), 'utf-8');
       expect({ skill, count: md.split('## Web research runs in Aside').length - 1 }).toEqual({ skill, count: 1 });
@@ -525,6 +525,7 @@ describe('browser consolidation tripwires', () => {
     const generated = [
       'browse/SKILL.md',
       'canary/SKILL.md',
+      'devex-review/SKILL.md',
       'land-and-deploy/sections/canary.md',
       'scrape/SKILL.md',
     ];

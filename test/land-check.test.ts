@@ -230,6 +230,19 @@ describe('a change that can\'t be undone got its second look', () => {
     expect(fx.check(next).yes).toBe(true);
   });
 
+  test('ten rounds with two readers are answered like one, and a round nobody finished before them still is a no', () => {
+    const fx = setup({ body: HARM, files: { 'src/purge.ts': DELETE } });
+    let at = fx.head;
+    for (let round = 1; round <= 10; round++) {
+      const next = fx.push({ 'src/purge.ts': DELETE.replace('old = 1', `old = ${round + 1}`) });
+      for (const by of ['openai/gpt-6.3-astra', 'google/gemini-4-neon']) fx.reply(next, CLEAN, by, ['--since', at]);
+      at = next;
+    }
+    expect(fx.check(at).yes).toBe(false);
+    fx.reply(fx.head, CLEAN);
+    expect(fx.check(at).yes).toBe(true);
+  }, 240_000);
+
   test('merging the base over a line this change wrote needs a new look', () => {
     const line = (s: string) => `one\ntwo\nthree\nexport const may = ${s};\nfive\nsix\nseven\n`;
     const fx = setup({ body: HARM, base: { 'src/may.ts': line('subscribed') }, files: { 'src/may.ts': line('subscribed || trial') } });

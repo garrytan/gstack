@@ -1,6 +1,6 @@
 /**
  * ship-release — the two steps of /gstack-ship a program does better than prose: picking the version (`version`) and
- * pushing exactly the commit the tests passed on, after a key scan of every commit origin doesn't have (`push`).
+ * pushing exactly the commit the tests passed on, after a key scan of every commit the remote it goes to doesn't have (`push`).
  * Each prints result lines, and `STOP:` where the agent has to repair or decide something.
  */
 import * as fs from 'node:fs';
@@ -13,6 +13,7 @@ import { bumpVersion, cmpVersion, fmtVersion, parseVersion, versionWidth, type B
 import { PREPUSH_CHECK_IDS } from './pregate/index';
 import { checkBranch, loadPlainTitlePolicy, type PlainFinding } from './plain-title';
 import { gitPath } from './git-path';
+import { pushDestination } from './push-destination';
 import { firstPushSecrets, pushSecrets } from './ship-push-secrets';
 import { bin, binAsync, firstLine, flagReader, fragmentPath, git, pregateStepTimeoutArgs, pregateTimeLimit, Report, shipPolicy, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
 
@@ -23,7 +24,8 @@ export const RELEASE_HELP = `gstack-ship-release — the version and the push of
       --keep-current (or --version <current>) keeps VERSION; under bump ask a session no person answers needs --answer before a bump is written
   push --branch <branch> --sha <commit you tested> [--base <base>] [--step-timeout <s>]
       refuses when HEAD isn't that commit or the tree isn't clean, runs the project's pregate guards, scans every commit
-      origin doesn't have for keys, then pushes that commit (never by force)
+      the remote doesn't have for keys, then pushes that commit (never by force) to branch.<branch>.pushRemote, else
+      remote.pushDefault, else origin
 
 --step-timeout <s>: the whole gstack-pregate run's budget, 1 to 86400; unset, the base .gstack/pregate.json step_timeout_s
   applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out
@@ -215,8 +217,11 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (process.env.GSTACK_SESSION_KIND === 'unattended') return refuse('UNATTENDED_SHIP: no push and no pull request from a run nobody can answer; hand the branch, the commit and the test results to the session that started this one');
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   if (!branch) return refuse('detached HEAD: push needs the feature branch');
+  const to = pushDestination(branch, args => git(cwd, args));
+  if ('error' in to) return refuse(`${to.error}, then rerun push`);
+  const dest = to.remote;
   const secrets = branchSecrets(branch);
-  if (secrets.credentials.length) return refuse(`the branch name holds a secret (${secrets.credentials.join(', ')}), and a pushed name is public: rename it with git branch -m <new name>, then rerun push --branch <new name>; if this name is already on origin, delete it there and replace the credential`);
+  if (secrets.credentials.length) return refuse(`the branch name holds a secret (${secrets.credentials.join(', ')}), and a pushed name is public: rename it with git branch -m <new name>, then rerun push --branch <new name>; if this name is already on ${dest}, delete it there and replace the credential`);
   if (secrets.other.length) r.add(`BRANCH: warning the name may hold private data (${secrets.other.join(', ')}), and a pushed name is public`);
   if (branch !== flag('--branch')) return refuse(`HEAD is on ${branch}, not ${flag('--branch')}: check out the branch you are shipping, then rerun push`);
   const local = git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim();
@@ -230,23 +235,24 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const guards = await prepushGuards(cwd, branch, flag('--base'), flag('--step-timeout'));
   r.add(guards.line);
   if (guards.stop) return refuse(guards.stop, guards.code);
-  const keys = guards.noBase ? firstPushSecrets(cwd, local, branch) : pushSecrets(cwd, local, flag('--base'));
+  const keys = guards.noBase ? firstPushSecrets(cwd, local, branch, dest) : pushSecrets(cwd, local, flag('--base'), dest);
   r.add(keys.line);
   if (keys.stop) return refuse(keys.stop);
   const hook = prepushHook(cwd);
   if (hook) r.add(hook);
-  const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
-  if (remote.status !== 0) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
-  if (remote.stdout.split(/\s/)[0] === local) { r.next('open or update the pull request'); return `PUSH: already_pushed remote=origin ref=${branch} head=${local}`; }
+  const remotes = (dest === 'origin' ? ['origin'] : pushUrls(cwd, dest)).map(at => git(cwd, ['ls-remote', '--heads', '--', at, `refs/heads/${branch}`], 120_000));
+  const unread = remotes.find(remote => remote.status !== 0);
+  if (unread) return refuse(`cannot verify the remote branch (${firstLine(unread.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
+  if (remotes.length && remotes.every(remote => remote.stdout.split(/\s/)[0] === local)) { r.next('open or update the pull request'); return `PUSH: already_pushed remote=${dest} ref=${branch} head=${local}`; }
   let plain: PlainFinding[] = [];
-  try { if (!remote.stdout.trim()) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
+  try { if (remotes.some(remote => !remote.stdout.trim())) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
   if (plain.length) r.add(`BRANCH: warning ${plain.map(f => `"${f.match}"`).join(', ')} not plain words (docs/ship-policy.md#plain-titles); pushing it as named`);
-  const messages = scanPushedMessages(cwd, { localSha: local, urls: pushUrls(cwd, 'origin') });
+  const messages = scanPushedMessages(cwd, { localSha: local, urls: pushUrls(cwd, dest) });
   if ('error' in messages) return refuse(`the commit messages could not be scanned for secrets (${messages.error}): repair it, then rerun push`);
   if (messages.secrets.length) return refuse(`a commit message holds a secret, and a pushed message is public: ${describeMessages(messages.secrets)}; ${messages.fix}, then rerun push`);
   if (messages.other.length) r.add(`COMMITS: warning a message may hold private data, and a pushed message is public: ${describeMessages(messages.other)}`);
-  const p = git(cwd, ['push', 'origin', `${local}:refs/heads/${branch}`], 600_000);
+  const p = git(cwd, ['push', dest, `${local}:refs/heads/${branch}`], 600_000);
   if (p.status !== 0) {
     if (/^remote: error: GH007:|\[remote rejected\][^\n]*\(push declined due to email privacy restrictions\)/m.test(p.stderr)) return refuse(`GitHub refused the push (GH007): a commit carries the private email address your account blocks from command-line pushes. Set git config user.email to your GitHub noreply address (github.com/settings/emails), rewrite every commit that carries the private one (git rebase origin/${flag('--base') ?? '<base>'} --exec 'git commit --amend --reset-author --no-edit'), run the tests again, then push; a fetch and merge will not fix it`, 'PUSH_REJECTED');
     if (/^ ! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)$/m.test(p.stderr)) return refuse('non-fast-forward: fetch and merge the remote branch, run the tests again, then push; never force-push', 'PUSH_REJECTED');
@@ -255,10 +261,12 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
     if (declined) return refuse(`the remote refused the push (${quoted ? quoted.slice(0, 240) : 'its reason is withheld: the secret scanner could not redact it'}): change what it names, run the tests again, then push; a fetch and merge will not fix it; never force-push or bypass a guard`, 'PUSH_REJECTED');
     return refuse(`push failed (${firstLine(p.stderr)}): repair the auth, hook or network cause, run the tests again, then push; never bypass a guard`, 'PUSH_GIT_FAILED');
   }
-  git(cwd, ['config', `branch.${branch}.remote`, 'origin']);
-  git(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
+  if (dest === 'origin') {
+    git(cwd, ['config', `branch.${branch}.remote`, 'origin']);
+    git(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
+  }
   r.next('open or update the pull request');
-  return `PUSH: pushed remote=origin ref=${branch} head=${local}`;
+  return `PUSH: pushed remote=${dest} ref=${branch} head=${local}`;
 }
 
 export async function release(argv: readonly string[], cwd: string): Promise<{ text: string; exit: number }> {
