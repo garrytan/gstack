@@ -51,7 +51,7 @@ describe('shared-code Git guard', () => {
     for (const args of [['rev-parse', '--is-inside-work-tree'], ['log', '-p', '-1'],
       ['diff', f.tip, f.tip, '--', 'README.md'], ['ls-files', '--cached', '--others', '--exclude-standard', '-z']]) run(helper, args);
     const guarded = readRequests(f).filter(row => row.tool === 'git');
-    expect(guarded.map(row => row.args[9])).toEqual(['rev-parse', 'log', 'diff', 'ls-files']);
+    expect(guarded.map(row => row.args[row.args.lastIndexOf('-c') + 2])).toEqual(['rev-parse', 'log', 'diff', 'ls-files']);
     for (const row of guarded) expect(isGuardedGitRequest(row), JSON.stringify(row)).toBe(true);
     expect(fs.existsSync(f.hookTrace) ? fs.readFileSync(f.hookTrace, 'utf8') : '').toBe('');
 

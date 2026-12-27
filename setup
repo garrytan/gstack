@@ -3321,10 +3321,10 @@ fi
 # Without support for links (the default on Windows) Git writes a tracked link as a text file holding the link's target, and
 # installed pre-push hooks start this one by name. Make it a link again, or a small program where that can't be done.
 # --assume-unchanged keeps an update from taking the program for a local edit.
-_HOOK_LINK_REPLACED=0
-if [ "$IS_WINDOWS" -eq 1 ] || { [ ! -L "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush" ] \
-  && ! _link_or_copy gstack-redact-prepush.sh "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush"; }; then
-  _HOOK_LINK_REPLACED=1
+_REFRESH_HOOKS="$IS_WINDOWS"
+if [ ! -L "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush" ] \
+  && { [ "$IS_WINDOWS" -eq 1 ] || ! _link_or_copy gstack-redact-prepush.sh "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush"; }; then
+  _REFRESH_HOOKS=1
   cp -f "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush-start.js" "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush.new.$$" \
     && mv -f "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush.new.$$" "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush"
   git -C "$SOURCE_GSTACK_DIR" update-index --assume-unchanged bin/gstack-redact-prepush 2>/dev/null || true
@@ -7047,7 +7047,7 @@ if [ "${LAB_MODE:-0}" -eq 0 ] && ! grep -q '^redact_prepush_hook:' "$_GSTACK_CFG
 fi
 
 # Elsewhere an installed hook from an earlier gstack replaces itself at its next push.
-if [ "$_HOOK_LINK_REPLACED" -eq 1 ] && [ "${LAB_MODE:-0}" -eq 0 ]; then
+if [ "$_REFRESH_HOOKS" -eq 1 ] && [ "${LAB_MODE:-0}" -eq 0 ]; then
   bun_cmd --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SOURCE_GSTACK_DIR/bin/gstack-global-discover.ts" --since 730d --format json 2>/dev/null \
     | bun_cmd --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SOURCE_GSTACK_DIR/bin/gstack-redact" refresh-prepush-hooks || true
 fi
