@@ -208,6 +208,7 @@ macOS (which ships neither):
 |---|---|---|
 | `READY` | Aside CLI on PATH and the app answered | Drive Aside for the whole run. |
 | `NEEDS_ASIDE` | No `aside` CLI (Linux, Windows, or a Mac without Aside) | On macOS, one line pointing at aside.com (macOS 15+; gstack never installs it); off macOS, no pitch. Then resolve `$B` per `{{BROWSE_FALLBACK}}` and run the `$B` equivalent of each cookbook step. |
+| `ASIDE_SKIPPED` | `GSTACK_SKIP_ASIDE=1` or `BROWSE_PUBLIC_ONLY` is set | Report the status, never point at Aside, and fall back as above. |
 | `ASIDE_NOT_RUNNING` | CLI present, app closed or not signed in | Ask the user once to open Aside (and sign in), then re-run the probe. If it still fails, quote the probe output and fall back as above for this run. |
 
 The decision is made once per skill run, never per step, so a run never
@@ -216,8 +217,8 @@ straddles two browsers. `lib/aside-render.ts` makes the same decision with
 present but failing is `ASIDE_NOT_RUNNING`, never "install it") for
 `/make-pdf`, `/diagram`, and design previews, and
 `{{ASIDE_RESEARCH}}` makes it for research (Aside → WebSearch → say so).
-`GSTACK_SKIP_ASIDE=1` makes all three treat Aside as absent (the probe prints
-`NEEDS_ASIDE`; the renderer and `./setup`'s browser summary follow), which is
+`GSTACK_SKIP_ASIDE=1` makes all three treat Aside as absent without asking anyone to install it (the probe prints
+`ASIDE_SKIPPED`; the renderer and `./setup`'s browser summary follow), which is
 how the fallback path is exercised on a Mac with Aside open.
 
 What changes when the fallback is active:
