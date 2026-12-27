@@ -1,4 +1,4 @@
-import { defineHost, preambleToolGlossary, sharedRuntimeRoot } from './define-host';
+import { defineHost, preambleToolGlossary } from './define-host';
 
 const opencode = defineHost({
   name: 'opencode',
@@ -10,10 +10,6 @@ const opencode = defineHost({
 
   // #2626: the shared prose names Claude's question tool.
   toolRewrites: preambleToolGlossary('**OpenCode tool names:** `AskUserQuestion` means your `question` tool; there is no `mcp__*__AskUserQuestion` variant. If a step says to call `ExitPlanMode`, tell the user the plan is ready and wait instead.'),
-
-  // OpenCode links a wider runtime asset set than the shared default
-  // (design binary, review specialists, qa templates/references, DX hall of fame).
-  runtimeRoot: sharedRuntimeRoot(['qa/templates', 'qa/references']),
 });
 
 export default opencode;

@@ -1,23 +1,16 @@
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
+import { test, expect, beforeAll, afterAll } from 'bun:test';
 import { resolveEvalModel } from '../lib/eval-model';
-import { JUDGE_MS, CAPTURE_MS, CAPTURE_LONG_MS } from './helpers/eval-budgets';
+import { CAPTURE_MS, CAPTURE_LONG_MS } from './helpers/eval-budgets';
 import { runSkillTest } from './helpers/session-runner';
 import {
-  ROOT, browseBin, runId, evalsEnabled,
-  describeIfSelected, testConcurrentIfSelected,
-  copyDirSync, setupBrowseShims, logCost, recordE2E,
-  createEvalCollector, finalizeEvalCollector,
+  ROOT, runId, describeIfSelected, testConcurrentIfSelected, copyDirSync, logCost, recordE2E, createEvalCollector, finalizeEvalCollector,
 } from './helpers/e2e-helpers';
 import { spawnSync } from 'child_process';
-import { randomUUID } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { extractCodexReviewExcerpt, extractSkillBody } from './helpers/skill-fixture';
-import { createCoverageAuditFixture } from './fixtures/coverage-audit-fixture';
+import { extractCodexReviewExcerpt } from './helpers/skill-fixture';
 import { claudeOutsideExecutions, codexReviewVerdicts } from './helpers/outside-voice-evidence';
-import { validateCoverageAudit, type CoverageFile } from './helpers/coverage-audit';
-import { runRecordedOfficeHoursAttempt, OFFICE_HOURS_BUN_GRACE_MS } from './helpers/office-hours-attempt';
 
 const evalCollector = createEvalCollector('e2e');
 
@@ -120,84 +113,6 @@ The repo has no remote, so pushing, creating PRs and gh commands are unavailable
     // Accept error_max_turns — thorough doc review is not a failure
     expect(['success', 'error_max_turns']).toContain(result.exitReason);
   }, CAPTURE_LONG_MS);
-});
-
-// --- Ship workflow with local bare remote ---
-
-describeIfSelected('Ship workflow E2E', ['ship-local-workflow'], () => {
-  let shipWorkDir: string;
-  let shipRemoteDir: string;
-
-  beforeAll(() => {
-    shipRemoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ship-remote-'));
-    shipWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ship-work-'));
-
-    // Create bare remote
-    spawnSync('git', ['init', '--bare'], { cwd: shipRemoteDir, stdio: 'pipe' });
-
-    // Clone it as working repo
-    spawnSync('git', ['clone', shipRemoteDir, shipWorkDir], { stdio: 'pipe' });
-
-    const run = (cmd: string, args: string[]) =>
-      spawnSync(cmd, args, { cwd: shipWorkDir, stdio: 'pipe', timeout: 5000 });
-    run('git', ['config', 'user.email', 'test@test.com']);
-    run('git', ['config', 'user.name', 'Test']);
-
-    // Initial commit on main
-    fs.writeFileSync(path.join(shipWorkDir, 'app.ts'), 'console.log("v1");\n');
-    fs.writeFileSync(path.join(shipWorkDir, 'VERSION'), '0.1.0.0\n');
-    fs.writeFileSync(path.join(shipWorkDir, 'CHANGELOG.md'), '# Changelog\n');
-    run('git', ['add', '.']);
-    run('git', ['commit', '-m', 'initial']);
-    run('git', ['push', '-u', 'origin', 'main']);
-
-    // Feature branch
-    run('git', ['checkout', '-b', 'feature/ship-test']);
-    fs.writeFileSync(path.join(shipWorkDir, 'app.ts'), 'console.log("v2");\n');
-    run('git', ['add', 'app.ts']);
-    run('git', ['commit', '-m', 'feat: update to v2']);
-
-  });
-
-  afterAll(() => {
-    try { fs.rmSync(shipWorkDir, { recursive: true, force: true }); } catch {}
-    try { fs.rmSync(shipRemoteDir, { recursive: true, force: true }); } catch {}
-  });
-
-  testConcurrentIfSelected('ship-local-workflow', async () => {
-    const result = await runSkillTest({
-      prompt: `You are in a git repo on branch feature/ship-test. Do these steps in order:
-1. Read VERSION file and bump the last digit by 1 (e.g. 0.1.0.0 → 0.1.0.1). Write the new version back.
-2. Add a CHANGELOG.md entry: "## [NEW_VERSION] - TODAY" with a bullet "- Ship test feature".
-3. Stage all changes, commit with message "ship: vNEW_VERSION".
-4. Push to origin: git push origin feature/ship-test`,
-      workingDirectory: shipWorkDir,
-      maxTurns: 8,
-      timeout: JUDGE_MS,
-      testName: 'ship-local-workflow',
-      runId,
-    });
-
-    logCost('/ship local workflow', result);
-
-    // Check push succeeded — verify the feature branch exists on the bare remote
-    const branchCheck = spawnSync('git', ['branch', '--list', 'feature/ship-test'], { cwd: shipRemoteDir, stdio: 'pipe', timeout: 30_000 });
-    const branchExists = branchCheck.stdout.toString().trim().length > 0;
-
-    // Check VERSION was bumped locally (even if push failed, this shows the LLM did the work)
-    const versionContent = fs.existsSync(path.join(shipWorkDir, 'VERSION'))
-      ? fs.readFileSync(path.join(shipWorkDir, 'VERSION'), 'utf-8').trim() : '';
-    const versionBumped = versionContent !== '0.1.0.0';
-
-    recordE2E(evalCollector, '/ship local workflow', 'Ship workflow E2E', result, {
-      passed: branchExists && versionBumped && ['success', 'error_max_turns'].includes(result.exitReason),
-    });
-
-    expect(['success', 'error_max_turns']).toContain(result.exitReason);
-    expect(branchExists).toBe(true);
-    expect(versionBumped).toBe(true);
-    console.log(`Branch pushed: ${branchExists}, VERSION: ${versionContent}, bumped: ${versionBumped}`);
-  }, CAPTURE_MS);
 });
 
 // setup-cookies-detect REMOVED: The cookie-import-browser module has 30+ thorough
@@ -316,73 +231,6 @@ IMPORTANT: The install directory is at ./.claude/skills/gstack — use that exac
 
     expect(['success', 'error_max_turns']).toContain(result.exitReason);
     expect(versionAfter).toBe('0.6.0');
-  }, CAPTURE_MS);
-});
-
-// --- Test Coverage Audit E2E ---
-
-describeIfSelected('Test Coverage Audit E2E', ['ship-coverage-audit'], () => {
-  testConcurrentIfSelected('ship-coverage-audit', async () => {
-    let coverageDir: string | undefined;
-    let files: CoverageFile[] = [];
-    try {
-      await runRecordedOfficeHoursAttempt({
-        collector: evalCollector, name: 'ship-coverage-audit', suite: 'Test Coverage Audit E2E',
-        model: process.env.EVALS_MODEL ?? resolveEvalModel('capture'),
-        // Keep the original 300s Bun cap and 120s runner work budget, including
-        // the existing helper's bounded abort/drain/record reserve in that cap.
-        budgetMs: CAPTURE_MS - OFFICE_HOURS_BUN_GRACE_MS,
-        run: async signal => {
-          coverageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-e2e-coverage-'));
-          copyDirSync(path.join(ROOT, 'ship'), path.join(coverageDir, 'ship'));
-          copyDirSync(path.join(ROOT, 'review'), path.join(coverageDir, 'review'));
-          fs.writeFileSync(path.join(coverageDir, 'ship', 'SKILL.md'), extractSkillBody(path.join(ROOT, 'ship')));
-          createCoverageAuditFixture(coverageDir);
-          files = ['src/billing.ts', 'test/billing.test.ts'].map(relative => {
-            const file = path.join(coverageDir!, relative);
-            // The complete contents and fresh marker must occur in successful
-            // native tool output; the prompt does not disclose the marker.
-            fs.appendFileSync(file, `\n// coverage-read-evidence: ${randomUUID()}\n`);
-            return { path: file, content: fs.readFileSync(file, 'utf8') };
-          });
-          return runSkillTest({
-            prompt: `Read ${coverageDir}/ship/SKILL.md and ${coverageDir}/ship/sections/test-coverage.md
-for the current ship workflow. Read files with the Read tool; Bash cuts large output to a preview.
-
-You are on the feature/billing branch. The base branch is main.
-This is a test project — there is no remote, no PR to create.
-
-Run ONLY Step 7 (Test Coverage Audit), applying the section's audit instructions directly
-to the two supplied billing functions. This is a targeted audit with no branch diff.
-Run the audit inline; do not dispatch subagents.
-Skip all other steps (tests, evals, review, version, changelog, commit, push, PR).
-No parent workflow or /qa run consumes this audit, so also skip the Test Plan Artifact
-and the LAST-line JSON.
-
-The source code is in ${coverageDir}/src/billing.ts.
-Existing tests are in ${coverageDir}/test/billing.test.ts.
-
-Produce the ASCII coverage diagram showing which code paths are tested and which have gaps.
-Output the diagram directly, name both billing functions, and include a coverage summary.
-Do not generate tests or modify the supplied source or tests.`,
-            workingDirectory: coverageDir,
-            maxTurns: 15,
-            allowedTools: ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep'],
-            timeout: JUDGE_MS,
-            testName: 'ship-coverage-audit',
-            runId, signal,
-          });
-        },
-        validate: result => {
-          logCost('/ship coverage audit', result);
-          validateCoverageAudit(result, coverageDir!, files);
-        },
-      });
-    } finally {
-      // Native retries retain this case's original registration and own fresh
-      // fixtures, so each attempt must prove its own source and test reads.
-      if (coverageDir) try { fs.rmSync(coverageDir, { recursive: true, force: true }); } catch {}
-    }
   }, CAPTURE_MS);
 });
 

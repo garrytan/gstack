@@ -961,8 +961,20 @@ const CALL_SHAPED_VALUE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\(/;
  * A random key is mixed-case or one unbroken run, so it never takes this shape.
  */
 const SCHEMA_FIELD_NAME =
-  /^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?[ \t]*["']?(?:input|output|field|column|lookup|cache|sort|partition|range|index|row|group|join|property|metric|catalog|schema|translation|idempotency|dedup)[_.-]key["']?[ \t]*[:=]/;
+  /^(?:[ +-]?\+|[ +-]?-(?! [^ \t]))?[ \t]*["']?(?:input|output|field|column|lookup|cache|sort|partition|range|index|row|group|join|property|metric|catalog|schema|translation|idempotency|dedup|result|limit)[_.-]key["']?[ \t]*[:=]/;
 const SCHEMA_FIELD_VALUE = /^[a-z][a-z0-9]*(?:[_.-][a-z][a-z0-9]*)+$/;
+/**
+ * A field in the middle of a line of JSON. In a JSON file it is judged like
+ * the same field on a line of its own; a bare `key` there names a setting or a
+ * header as often as a credential, so it, and any field in other text (code,
+ * a shell command, a page), needs a value that looks random.
+ */
+function isInlineJsonSecret(value: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
+  const name = /"([\w.-]+)/.exec(match[0])![1]!;
+  if (!isCredentialShapedEnvName(`${name}:`) || SCHEMA_FIELD_NAME.test(`${name}:`)) return false;
+  if (isSecretShapedValue(value)) return true;
+  return !!sourcePath && JSON_SOURCE.test(sourcePath) && !/^key$/i.test(name) && !isPlaceholderSpan(value) && !/^\$\{?[A-Za-z_]/.test(value) && shannonEntropy(value) >= 3.0;
+}
 function isSchemaFieldIdentifier(span: string, match: RegExpExecArray): boolean {
   return SCHEMA_FIELD_NAME.test(match[0]) && SCHEMA_FIELD_VALUE.test(span);
 }
@@ -1509,6 +1521,46 @@ function isJsonKeyPath(span: string, match: RegExpExecArray, sourcePath: string 
   return JSON_KEY_FIELD.test(match.input.slice(match.index, start)) && match.input[end] === '"' && !isSecretShapedValue(span);
 }
 
+/**
+ * An unquoted value that is ordinary code and is finished on its line: the
+ * line must match one of these shapes whole, so a literal, a comment, a
+ * number, a second value, a fallback other than `null` or an expression that
+ * goes on to the next line keeps the finding.
+ * - a field that reads the same-named field of another object, in JS, TS,
+ *   Rust or Go (`owner_key: record.owner_key,`, `API_KEY: !!process.env.API_KEY,`,
+ *   `lock_token: (row.lock_token as string) || null,`). Case and `_` are
+ *   ignored. No secret ends in its own field's name, so the line is safe even
+ *   inside a string the scan cannot see the start of.
+ * - a Rust call on names alone (`String::from_utf8_lossy(&k[prefix.len()..]),`,
+ *   `(*item).into(),`), its parentheses closed, or `format!` with a namespace
+ *   shorter than any value env.kv reads before one slot
+ *   (`format!("walk/{owner}"),`).
+ * - a typed SQL placeholder in JS, TS or SQL, alone or beside `now()` times
+ *   (`token=$2::uuid,expires_at=now(),`).
+ * A scan without a path and every config file are unchanged.
+ */
+const FIELD_READ_SOURCE = /\.(?:[cm]?[jt]sx?|rs|go)$/i;
+const FIELD_READ = /^(?:!{0,2}(?:[A-Za-z_$]+[?!]?\.)+([A-Za-z_]+)|\((?:[A-Za-z_$]+[?!]?\.)+([A-Za-z_]+) as string\))(?: (?:\|\||\?\?) null)?[,;]$/;
+const RUST_CALL = /^(?:(?:(?:[A-Za-z_]|utf8)+(?:::|\.))*(?:[A-Za-z_]|utf8)+|\(\*[a-z_]+\)\.[a-z_]+)\((?:[A-Za-z_ &*.,:[\]]|\([A-Za-z_ &*.,:[\]]*\))*\)\??,$/;
+const RUST_FORMAT = /^format!\("[a-z]{1,7}[:/]\{[a-z_]*\}"\),$/;
+const SQL_PLACEHOLDER_SOURCE = /\.(?:[cm]?[jt]sx?|sql)$/i;
+const SQL_PLACEHOLDER = /^\$\d{1,3}::[a-z]{3,11}(?:,[a-z_]+=now\(\)(?:\+\(\$\d{1,3}::double precision\*interval '\d{1,3} [a-z]{3,11}'\))?)*,$/;
+function isCodeRead(match: RegExpExecArray, sourcePath: string | undefined): boolean {
+  if (!sourcePath || (match.index > 0 && match.input[match.index - 1] !== "\n")) return false;
+  const { start } = spanBounds(match);
+  if (/["'`]/.test(match.input[start - 1]!)) return false;
+  const code = match.input.slice(start).split("\n", 1)[0]!.trimEnd();
+  if (SQL_PLACEHOLDER_SOURCE.test(sourcePath) && SQL_PLACEHOLDER.test(code)) return true;
+  const head = match.input.slice(match.index, start).trimEnd();
+  if (!head.endsWith(":")) return false;
+  const name = /([\w.-]+)["']?[ \t]*:$/.exec(head)?.[1];
+  if (!name) return false;
+  if (RUST_SOURCE.test(sourcePath) && (RUST_FORMAT.test(code) || RUST_CALL.test(code))) return true;
+  const read = FIELD_READ_SOURCE.test(sourcePath) ? FIELD_READ.exec(code) : null;
+  const plain = (text: string) => text.replaceAll("_", "").toLowerCase();
+  return !!read && plain(read[1] ?? read[2]!) === plain(name);
+}
+
 /** The text of the `"…"` or `'…'` literal whose quote is at `i` and the index after it, or null when it does not close on the line. */
 function quotedAt(line: string, i: number): { text: string; end: number } | null {
   for (let j = i + 1; j < line.length; j += line[j] === "\\" ? 2 : 1) if (line[j] === line[i]) return { text: line.slice(i + 1, j), end: j + 1 };
@@ -1753,7 +1805,8 @@ export const PATTERNS: RedactPattern[] = [
     tier: "HIGH",
     category: "secret",
     description: "AWS secret access key (with aws_secret_access_key nearby)",
-    regex: /\b([A-Za-z0-9/+=]{40})\b/,
+    // One in sixteen of these secrets starts or ends with `/` or `+`, where `\b` sees no edge, so a run of exactly 40 counts too.
+    regex: /(?:(?=\b[A-Za-z0-9/+=]{40}\b)|(?<![A-Za-z0-9/+])(?=[/+]*[A-Za-z0-9])(?=[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])))([A-Za-z0-9/+=]{40})/,
     nearRegex: /aws.{0,3}secret.{0,3}access.{0,3}key/i,
     nearWindow: 100,
   },
@@ -2091,6 +2144,7 @@ export const PATTERNS: RedactPattern[] = [
     // isCallExpression). #3048, #3630: so is a TS/JSX/Dart/Python type or expression (isSourceExpression).
     // #4209: so is a dotted attribute read assigned with = in Python or Dart (isAttributeReference).
     // GST-3474: so is a Rust type annotation or match-arm path (isRustTypeAnnotation).
+    // So is a same-named field read, a Rust call on names or a SQL placeholder (isCodeRead).
     // #3208: so is a schema field identifier (isSchemaFieldIdentifier).
     // GST-1894: so is a self-named fixture label in a test file (isTestFixtureLabel).
     // GBRA-108: so is a JSON "key" field's lowercase path (isJsonKeyPath).
@@ -2109,6 +2163,7 @@ export const PATTERNS: RedactPattern[] = [
           !isCallExpression(span, match) &&
           !isSourceExpression(span, match, opts?.sourcePath) &&
           !isRustTypeAnnotation(span, match, opts?.sourcePath) &&
+          !isCodeRead(match, opts?.sourcePath) &&
           !isAttributeReference(span, match, opts?.sourcePath) &&
           !isDottedFieldPath(span, match, opts?.sourcePath) &&
           !isCommentText(span, match) &&
@@ -2117,6 +2172,18 @@ export const PATTERNS: RedactPattern[] = [
           !isTestFixtureLabel(span, opts?.sourcePath) &&
           !isJsonKeyPath(span, match, opts?.sourcePath) &&
           shannonEntropy(span) >= 3.0)),
+  },
+  {
+    id: "env.kv.json",
+    tier: "MEDIUM",
+    category: "secret",
+    description: "Secret-named JSON field in the middle of a line, with a high-entropy value",
+    // env.kv needs the name to start its line, so `{"db": {"password": "…"}}`
+    // gave no finding. This rule reads a quoted name after `{` or `,`, with a
+    // quoted value, also where the quotes are escaped (JSON inside a string).
+    // `session` is left out: in one-line records it names an id.
+    regex: /(?<=[{,])[ \t]*\\{0,3}"[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|DSN|AUTH|COOKIE|PRIVATE)\\{0,3}"[ \t]*:[ \t]*\\{0,3}"([^\s"\\]{8,})/i,
+    validate: (span, match, opts) => isInlineJsonSecret(span, match, opts?.sourcePath),
   },
   {
     id: "env.kv.rust",

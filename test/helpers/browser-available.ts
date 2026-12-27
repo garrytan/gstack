@@ -1,6 +1,6 @@
 /**
  * Gate prerequisite shared by the make-pdf e2e gates and browser-driven
- * skill E2Es (design-review risk stop): SOME browser the
+ * skill E2Es (design-html, canary): SOME browser the
  * compiled binary can print through — the Aside app (macOS dev machines) or
  * gstack's own browse binary (what the Linux free-tests lane builds via
  * build:gates). Mirrors lib/aside-render's pickEngine() order.

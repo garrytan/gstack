@@ -40,6 +40,13 @@ const SAMPLE_AUDIO = Buffer.from('OggS-synthetic-ogg-opus-voice-note-payload-v1'
 const SAMPLE_SHA256 = computeAudioSha256(SAMPLE_AUDIO);
 const FFMPEG_AVAILABLE = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8', timeout: 5_000 }).status === 0;
 
+function fakeTransformers(runtimeDir: string): void {
+  const dir = path.join(runtimeDir, 'node_modules', '@huggingface', 'transformers');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@huggingface/transformers', type: 'module', exports: './index.js' }));
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export function pipeline() {}\n');
+}
+
 function makeUnsignedVoice(overrides: Partial<UnsignedVoiceEnvelope> = {}): UnsignedVoiceEnvelope {
   nextUpdateId += 1;
   nextMessageId += 1;
@@ -631,9 +638,15 @@ describe('offline-first STT adapter: recorded fixtures, ffmpeg 16kHz PCM transco
     const workerFile = path.join(tmpDir, 'onnx-worker.mjs');
     fs.writeFileSync(workerFile, script);
     expect(spawnSync('node', ['--check', workerFile], { encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
+  });
 
-    const modUrl = resolveTransformersModuleUrl();
-    expect(modUrl.startsWith('file://')).toBe(true);
+  test('the speech package is found where the printed command installs it, and its absence prints that command', () => {
+    const runtimeDir = path.join(tmpDir, 'runtime');
+    const empty = path.join(tmpDir, 'none');
+    expect(() => resolveTransformersModuleUrl(empty, empty)).toThrow(`npm install --prefix "${empty}" @huggingface/transformers@`);
+    fakeTransformers(runtimeDir);
+    const modUrl = resolveTransformersModuleUrl(runtimeDir);
+    expect(modUrl).toContain('/runtime/node_modules/@huggingface/transformers/');
     const importFromTmp = spawnSync('node', ['--input-type=module', '-e', `const m = await import(${JSON.stringify(modUrl)}); if (typeof m.pipeline !== 'function') process.exit(2);`], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 15_000 });
     expect(importFromTmp.status).toBe(0);
   });
@@ -654,7 +667,10 @@ describe('offline-first STT adapter: recorded fixtures, ffmpeg 16kHz PCM transco
 
     const seedVar = 'TEST_SEEDED_VOICE_SECRET';
     const prevSeed = process.env[seedVar];
+    const prevRoot = process.env.GSTACK_STATE_ROOT;
     process.env[seedVar] = 'placeholder';
+    process.env.GSTACK_STATE_ROOT = path.join(tmpDir, 'state');
+    fakeTransformers(path.join(tmpDir, 'state', 'voice-preview', 'runtime'));
     try {
       const res = transcribeVoiceAudio({
         mode: 'local_onnx', allowLocalOnnx: true, audioPath: wavFile,
@@ -666,19 +682,21 @@ describe('offline-first STT adapter: recorded fixtures, ffmpeg 16kHz PCM transco
       const sent = JSON.parse(fs.readFileSync(path.join(tmpDir, 'stdin.json'), 'utf8')) as { localFilesOnly: boolean; transformersModuleUrl: string };
       expect(sent.localFilesOnly).toBe(true);
       expect(sent.transformersModuleUrl.startsWith('file://')).toBe(true);
+
+      const missingNode = transcribeVoiceAudio({ mode: 'local_onnx', allowLocalOnnx: true, audioPath: wavFile, nodeBin: path.join(tmpDir, 'no-such-node') });
+      expect(missingNode.ok).toBe(false);
+      if (!missingNode.ok) expect(missingNode.code).toBe('STT_LOCAL_NODE_MISSING');
+
+      const badJsonNode = path.join(tmpDir, 'bad-json-node.sh');
+      fs.writeFileSync(badJsonNode, '#!/usr/bin/env bash\necho not-json\n', { mode: 0o700 });
+      const badJson = transcribeVoiceAudio({ mode: 'local_onnx', allowLocalOnnx: true, audioPath: wavFile, nodeBin: badJsonNode });
+      expect(!badJson.ok && badJson.code === 'STT_LOCAL_ONNX_FAILED').toBe(true);
     } finally {
       if (prevSeed === undefined) delete process.env[seedVar];
       else process.env[seedVar] = prevSeed;
+      if (prevRoot === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevRoot;
     }
-
-    const missingNode = transcribeVoiceAudio({ mode: 'local_onnx', allowLocalOnnx: true, audioPath: wavFile, nodeBin: path.join(tmpDir, 'no-such-node') });
-    expect(missingNode.ok).toBe(false);
-    if (!missingNode.ok) expect(missingNode.code).toBe('STT_LOCAL_NODE_MISSING');
-
-    const badJsonNode = path.join(tmpDir, 'bad-json-node.sh');
-    fs.writeFileSync(badJsonNode, '#!/usr/bin/env bash\necho not-json\n', { mode: 0o700 });
-    const badJson = transcribeVoiceAudio({ mode: 'local_onnx', allowLocalOnnx: true, audioPath: wavFile, nodeBin: badJsonNode });
-    expect(!badJson.ok && badJson.code === 'STT_LOCAL_ONNX_FAILED').toBe(true);
 
     const failNode = path.join(tmpDir, 'fail-node.sh');
     fs.writeFileSync(failNode, '#!/usr/bin/env bash\nexit 2\n', { mode: 0o700 });

@@ -20,9 +20,12 @@ function envFor(): NodeJS.ProcessEnv {
   return { ...rest, LC_ALL: "C" };
 }
 
+/** Git gave no answer: it ran out of time, was killed, or the machine could not start it just then, so asking again later can succeed. */
+export class GitNoAnswer extends Error {}
+
 /**
  * Git's output for `folder`; "" when the folder is gone, is in no repository, or has no such remote. Throws when Git
- * is missing, timed out, or could not read the repository, including a `.git` that is broken.
+ * is missing or could not read the repository, including a `.git` that is broken, and GitNoAnswer when it gave no answer.
  */
 export function gitAnswer(folder: string, args: string[], timeout = 5000): string {
   const cwd = resolve(folder);
@@ -32,5 +35,7 @@ export function gitAnswer(folder: string, args: string[], timeout = 5000): strin
   const said = r.stderr || "";
   if (/No such remote|must be run in a work tree/i.test(said)) return "";
   if (/not a git repository/i.test(said) && !insideGitFolder(cwd)) return "";
-  throw new Error(`Git could not read ${cwd}: ${(said || r.error?.message || "no answer").trim().split("\n")[0]}`);
+  const why = `Git could not read ${cwd}: ${(said || r.error?.message || "no answer").trim().split("\n")[0]}`;
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  throw r.signal || ["ETIMEDOUT", "EAGAIN", "ENOMEM", "EMFILE", "ENFILE"].includes(code ?? "") ? new GitNoAnswer(why) : new Error(why);
 }

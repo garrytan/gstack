@@ -8,28 +8,16 @@
       "what": "the browse welcome page"
     },
     {
-      "path": "extension/popup.html",
+      "path": "test/fixtures/ui-spacing/browser-popup.html",
       "within": "body",
       "waitFor": "body",
-      "what": "the extension popup"
+      "what": "a small browser popup"
     },
     {
       "path": "browse/test/fixtures/forms.html",
       "within": "body",
       "waitFor": "body",
       "what": "a login and profile form"
-    },
-    {
-      "path": "browse/test/fixtures/qa-eval-checkout.html",
-      "within": "body",
-      "waitFor": "body",
-      "what": "a checkout form"
-    },
-    {
-      "path": "browse/test/fixtures/qa-eval-spa.html",
-      "within": "body",
-      "waitFor": "body",
-      "what": "a single-page app shell"
     },
     {
       "path": "browse/test/fixtures/states.html",

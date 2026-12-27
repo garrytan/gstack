@@ -197,7 +197,7 @@ describe('gstack-gate-diff arguments and exit contract', () => {
     expect(unrelated.stderr).not.toContain('base is origin/main');
   });
 
-  // Value: protects=the gate scan reads the same base as gstack-review-plan's path list (origin/<base>), so commits a local
+  // Value: protects=the gate scan reads the same base as the ship checks (origin/<base>), so commits a local
   //   main carries but origin lacks are scanned when the branch includes them; fails_when=a related local main that is ahead
   //   of origin/main stays the base (fix-check, pass 2: an unpushed test.skip listed in paths, gate_tagged=0); seam=a local
   //   branch moved with update-ref; no_claim=a fork whose origin is not the PR's base repository (ship preflight's prSized)

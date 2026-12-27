@@ -367,6 +367,67 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
     expect(fs.existsSync(path.join(work, 'outside.txt')), afterUnfreeze.toolOutput + '\n' + afterUnfreeze.stderr).toBe(true);
   }, 180_000);
 
+  test('a /freeze set inside one real Codex session restricts that session and the ones it starts, never another (#5636)', async () => {
+    install();
+    const work = path.join(dir, 'session-work');
+    const allowed = path.join(work, 'allowed');
+    const state = path.join(dir, 'state');
+    fs.mkdirSync(allowed, { recursive: true });
+    fs.mkdirSync(state, { recursive: true });
+    const outside = path.join(work, 'outside.txt');
+    const patch = { type: 'custom_tool_call', id: 'ctc_patch', call_id: 'call_patch', name: 'apply_patch', input: '*** Begin Patch\n*** Add File: outside.txt\n+x\n*** End Patch' };
+    const freeze = {
+      type: 'function_call', id: 'fc_freeze', call_id: 'call_freeze', name: 'exec_command',
+      arguments: JSON.stringify({ cmd: `bash '${path.join(ROOT, 'freeze', 'bin', 'freeze-state.sh')}' set '${allowed}'` }),
+    };
+    const session = async (calls: Record<string, unknown>[], extra: Record<string, string> = {}) => {
+      const sse = (data: Record<string, unknown>) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
+      const usage = { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 };
+      const done = { type: 'message', id: 'msg_done', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'done', annotations: [] }] };
+      let turn = 0;
+      let last = '';
+      const server = Bun.serve({
+        port: 0, hostname: '127.0.0.1',
+        async fetch(req) {
+          last = await req.text();
+          const item = calls[turn++] ?? done;
+          return new Response(sse({ type: 'response.created', response: { id: `resp_${turn}` } })
+            + sse({ type: 'response.output_item.done', output_index: 0, item })
+            + sse({ type: 'response.completed', response: { id: `resp_${turn}`, usage } }), { headers: { 'content-type': 'text/event-stream' } });
+        },
+      });
+      try {
+        const child = spawn('codex', ['exec', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-m', 'gpt-6.2-sol', '-s', 'danger-full-access', '-c', 'model_provider=gstack_stub',
+          '-c', `model_providers.gstack_stub={name="stub",base_url="http://127.0.0.1:${server.port}/v1",wire_api="responses"}`, 'go'], {
+          cwd: work, stdio: ['ignore', 'ignore', 'ignore'],
+          env: { PATH: process.env.PATH ?? '', HOME: dir, CODEX_HOME: home(), OPENAI_API_KEY: 'sk-not-a-real-key', SHELL: '/bin/bash', GSTACK_STATE_ROOT: state, ...extra },
+        });
+        const killer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+        await new Promise(resolve => child.on('close', resolve));
+        clearTimeout(killer);
+      } finally {
+        server.stop(true);
+      }
+      const written = fs.existsSync(outside);
+      fs.rmSync(outside, { force: true });
+      return { written, last };
+    };
+
+    const frozen = await session([freeze, patch]);
+    expect(frozen.last).toContain('FREEZE_SCOPE=session');
+    expect(frozen.last).toContain('[freeze] Blocked');
+    expect(frozen.written).toBe(false);
+
+    const other = await session([patch]);
+    expect(other.last).not.toContain('[freeze] Blocked');
+    expect(other.written).toBe(true);
+
+    const id = fs.readdirSync(path.join(state, 'freeze-sessions'))[0].replace(/\.txt$/, '');
+    const started = await session([patch], { CODEX_SESSION_ID: id });
+    expect(started.last).toContain('The session that started this one set this boundary');
+    expect(started.written).toBe(false);
+  }, 200_000);
+
   test('negative controls: an unknown key makes Codex skip the whole file, and untrusted hooks never run', async () => {
     install();
     const file = path.join(home(), 'hooks.json');

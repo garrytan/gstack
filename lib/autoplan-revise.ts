@@ -27,9 +27,9 @@ import { exportRun } from './autoplan-export';
 import { applyRenames, approve, closeDraftDirections, finishGate, planReopen } from './autoplan-gate';
 import { carryLines, keepPlanFile, voidPendingCheck } from './autoplan-carry';
 import { atCap, OWNER_RECS_AT_CAP, ownerTookRecs, pendingDeltas, roundCap, roundOf, unreviewedLine, unreviewedRevisions } from './autoplan-budget';
-import { isGstackActor, OWNER_REF, OWNER_REF_SHAPE } from './ruled-notes';
+import { isGstackActor, OWNER_REF, OWNER_REF_SHAPE } from './actors';
 import { diffStat, earlierRows, lineDiff } from './autoplan-confirm';
-import { harmReader, readDisclosures } from './autoplan-direct';
+import { planPartSha, readDisclosures } from './autoplan-direct';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';
 import { sectionHeadings } from '../bin/gstack-autoplan-snapshot';
 import { normalizeRevision, reviewHash, scaffold } from './autoplan-plan-text';
@@ -179,12 +179,15 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   const { text, added: scaffoldedHeading } = revisionText(state, file);
   let newHash: string;
   try { newHash = reviewHash(text); } catch (e: any) { throw new RunError('PLAN_SECTIONS_INVALID', `${file}: ${e.message}`, 3); }
-  const oldHash = reviewHash(fs.readFileSync(state.active_plan, 'utf8'));
+  const active = fs.readFileSync(state.active_plan, 'utf8');
+  const oldHash = reviewHash(active);
   if (state.direct) readDisclosures(text, file);
-  // A direct run's plan can already hold the change: the author folded the reader's fix in before the owner answered.
-  const editedSinceRead = !!state.direct && !!state.phases.harm?.snapshot_plan_sha256 && state.phases.harm.snapshot_plan_sha256 !== oldHash;
-  if (incorporates.length && newHash === oldHash && !editedSinceRead) {
-    throw new RunError('PLAN_AMEND_PENDING', `the Implementation plan did not change (${oldHash.slice(0, 12)}); incorporating ${incorporates.join(', ')} needs the edit in ${file}`, 3);
+  // A direct run's change can sit in any section the reader saw, and the plan can already hold it: the author folded the fix in before the owner answered.
+  const read = state.phases.plan?.snapshot, harmRead = state.phases.harm?.snapshot_plan_sha256;
+  const edited = !state.direct ? newHash !== oldHash
+    : planPartSha(text) !== planPartSha(active) || (read ? read !== planPartSha(active) : !!harmRead && harmRead !== oldHash);
+  if (incorporates.length && !edited) {
+    throw new RunError('PLAN_AMEND_PENDING', `the ${state.direct ? 'plan' : 'Implementation plan'} did not change (${oldHash.slice(0, 12)}); incorporating ${incorporates.join(', ')} needs the edit in ${file}`, 3);
   }
   if (settle.length && newHash !== oldHash && !incorporates.length) throw new RunError('AMENDMENT_NOT_SETTLEABLE', `the revised plan changes the Implementation plan (${oldHash.slice(0, 12)} -> ${newHash.slice(0, 12)}) and incorporates nothing; incorporate ${settle.join(', ')} instead of settling`, 3);
   const evidence = settle.length ? settleEvidence(state, settle, newHash) : undefined;
@@ -197,13 +200,13 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
 
   const flags = (state.scope_flags ?? (state.scope.cli_flags ? parseScopeTokens(state.scope.cli_flags, 'run.json') : { ui: state.scope.source === 'flags' ? state.scope.ui : undefined, developerTool: state.scope.developer_tool, agentPrimary: state.scope.agent_primary })) as ScopeFlags;
   const detected = detectScope(path.join(staging, FILES.active), o.cwd, flags, file);
-  // A direct run opens its one reader only for a named harm nobody read yet; an older lean run keeps its one phase.
-  const reader = state.direct ? harmReader(state, text) : undefined;
-  const order: Phase[] = reader ? reader.order : state.lean ? state.phase_order : PHASES.filter(p => state.phase_order.includes(p) || phaseOrder(detected).includes(p));
+  // No edit starts a second read on a direct run; an older lean run keeps its one phase.
+  const direct = !!state.direct;
+  const order: Phase[] = direct || state.lean ? state.phase_order : PHASES.filter(p => state.phase_order.includes(p) || phaseOrder(detected).includes(p));
   const added = order.filter(p => !state.phase_order.includes(p));
   const opened = state.phase_order.filter(p => state.phases[p]?.snapshot);
   const changed = opened.filter(p => state.phases[p]!.snapshot !== newHash);
-  let touched = reader ? reader.reopen : state.phase_order.filter(p => changed.includes(p) || (p === 'eng' && opened.includes('eng') && changed.length > 0));
+  let touched = direct ? [] : state.phase_order.filter(p => changed.includes(p) || (p === 'eng' && opened.includes('eng') && changed.length > 0));
   let crossfireEscalated = false;
   if (state.crossfire) {
     const offline = isOffline(process.env);
@@ -237,7 +240,7 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   // Below-High decisions only, every touched phase closed, nothing newly in scope (no added phase, docs-only still holds): the edit is theirs, so no re-review.
   const severities = incorporates.map(id => [id, decisionSeverity(state, id)] as const);
   // An older lean run has one gate revision: the owner's accepted changes apply without re-review unless risk escalated to high_risk_irreversible.
-  const quiet = !reader && !highRiskNoQuiet && severities.length > 0 && (!!state.lean || severities.every(([, sev]) => BELOW_HIGH.includes(sev))) && touched.length > 0 && !added.length
+  const quiet = !direct && !highRiskNoQuiet && severities.length > 0 && (!!state.lean || severities.every(([, sev]) => BELOW_HIGH.includes(sev))) && touched.length > 0 && !added.length
     && touched.every(p => state.phases[p]?.closed_at) && (!!state.lean || !(state.scope.docs_only && !detected.docs_only));
   // A phase that used its last round is not reopened: the delta becomes an owner gate item, so the cap neither loops nor hides it.
   const capped = quiet ? [] : touched.filter(p => atCap(state, p));
@@ -247,10 +250,8 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   journal(out, { event: 'revise_intent', k, staging: path.relative(out, staging), plan: file, old_plan_sha256: oldHash, new_plan_sha256: newHash, at_gate_rev: atGate ?? null, incorporates, withdraw, settle });
   voidPendingCheck(state, 'the plan was revised');
 
-  const regateDirect = !!reader && atGate !== undefined && !reader.reads;
-  const dropReader = reader?.drop ? ['harm' as const] : [];
-  const renames = reopen.length || dropReader.length || regateDirect ? planReopen(state, [...reopen, ...dropReader], state.gate_rev ?? 0, `revise v${k}`) : [];
-  if (reader?.drop) delete state.phases.harm;
+  const regateDirect = direct && atGate !== undefined;
+  const renames = reopen.length || regateDirect ? planReopen(state, reopen, state.gate_rev ?? 0, `revise v${k}`) : [];
   const words = capped.length ? ownerTookRecs(state, [...incorporates, ...settle]) : undefined;
   const approved = words ? { decided_at: at, basis: OWNER_RECS_AT_CAP, decisions: [...incorporates, ...settle] } : {};
   for (const phase of capped) {
@@ -266,7 +267,7 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   for (const p of added) state.phases[p] = {};
   state.phase_order = order; state.required_phases = order;
   state.scope = { ...detected, ui: detected.ui || state.scope.ui, dx: detected.dx || state.scope.dx };
-  if (reopen.length || added.length || (reader?.drop && !amending)) state.status = 'running';
+  if (reopen.length || added.length) state.status = 'running';
   const inputFrom = state.plan_input !== file ? state.plan_input : undefined;
   state.plan_input = file; state.plan_source = path.join(out, `plan-source.v${k}.md`); state.plan_revision = k;
   delete state.plan_reality;
@@ -286,7 +287,7 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   const lines = [`REVISED: plan=${newHash.slice(0, 12)} reopened=${reopen.join(',') || 'none'}${added.length ? ` added=${added.join(',')}` : ''}${capped.length ? ` capped=${capped.join(',')}` : ''}`, ...(crossfireEscalated && state.crossfire ? [`CROSSFIRE_ESCALATED: size_risk=${state.crossfire.size_risk} seats=${state.crossfire.planned_seats} signals=${state.crossfire.risk_signals.slice(0, 3).join(',') || 'none'}`] : []),
     ...(scaffoldedHeading ? [`SCAFFOLDED: added "${scaffoldedHeading}" (${state.scaffolded ? 'the run was scaffolded' : "the run's first plan had no section headings"}; copy at ${state.plan_source}; ${file} unchanged)`] : []),
     ...(inputFrom ? [`PLAN_INPUT: ${inputFrom} -> ${file} (drift checks and later revises read ${file}; pass --plan ${inputFrom} to go back)`] : []),
-    ...(quiet ? [`APPLIED: ${incorporates.join(',')} without re-review (${state.lean ? 'one gate revision' : 'below High'}; plan +${delta.added} -${delta.removed} lines)`] : []), ...(reader ? [reader.line] : []), amendmentLine(state)];
+    ...(quiet ? [`APPLIED: ${incorporates.join(',')} without re-review (${state.lean ? 'one gate revision' : 'below High'}; plan +${delta.added} -${delta.removed} lines)`] : []), ...(direct ? ['REVIEW: no model reads this edit'] : []), amendmentLine(state)];
   for (const phase of capped) lines.push(`CAPPED: ${phase} used round ${roundOf(state, phase)} of ${roundCap(state, phase)}: not reopened; ${words ? 'the owner already approved this delta (UNREVIEWED below)' : 'the gate asks the owner about the unreviewed delta'} (+${delta.added} -${delta.removed} lines)`);
   if (words) lines.push(unreviewedLine(state, k));
   let approvedByRegate = false;

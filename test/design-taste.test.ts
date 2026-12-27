@@ -459,7 +459,7 @@ describe('zero-dependency --no-install isolation and module-size compliance', ()
         'lib/design-md-ops.ts',
         'lib/design-md-export.ts',
         'lib/design-md-diff.ts',
-        'lib/design-detect-contract.ts',
+        'lib/design-md-contract.ts',
         'lib/design-lint/color.ts',
         'lib/design-lint/css.ts',
       ];
@@ -512,7 +512,7 @@ describe('zero-dependency --no-install isolation and module-size compliance', ()
 });
 
 describe('/design-taste opt-in packaging and deterministic URL hooks', () => {
-  test('design-taste is opt-in in design pack (+0 B Core-10) and wired into /design-consultation and /design-shotgun', () => {
+  test('design-taste is opt-in in design pack (+0 B core) and wired into /design-consultation and /design-shotgun', () => {
     const packs = JSON.parse(fs.readFileSync(path.join(ROOT, 'packs', 'skill-packs.json'), 'utf8'));
     expect(packs.packs.core.skills).not.toContain('design-taste');
     expect(packs.packs.design.skills).toContain('design-taste');

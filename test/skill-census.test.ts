@@ -45,8 +45,8 @@ describe('skillCensus', () => {
   });
 
   it('frontmatterName mirrors setup: first ^name: line, whitespace stripped', () => {
-    const qa = frontmatterName(path.join(ROOT, 'qa', 'SKILL.md'));
-    expect(qa).toBe('qa');
+    const review = frontmatterName(path.join(ROOT, 'review', 'SKILL.md'));
+    expect(review).toBe('review');
     const alias = frontmatterName(path.join(ROOT, 'connect-chrome', 'SKILL.md'));
     expect(alias).toBe('open-gstack-browser');
     expect(frontmatterName(path.join(ROOT, 'no-such-dir', 'SKILL.md'))).toBe('');

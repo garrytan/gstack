@@ -2,7 +2,7 @@
  * Brain cache spec — single source of truth for the brain-aware planning skills
  * cache layer. Imported by:
  *   - scripts/resolvers/gbrain.ts (renders per-skill subset into SKILL.md.tmpl)
- *   - bin/gstack-brain-cache (drives TTL + write-back invalidation)
+ *   - bin/gstack-brain-cache (drives TTL)
  *   - test/brain-cache-spec.test.ts (asserts internal consistency)
  *   - test/skill-preflight-budget.test.ts (enforces per-skill token budget)
  *   - test/autoplan-preflight-budget.test.ts (enforces autoplan total budget)
@@ -18,14 +18,6 @@ export interface BrainCacheEntity {
   ttl_ms: number;
   /** Scope determines which dir holds the cache file. */
   scope: 'cross-project' | 'per-project';
-  /**
-   * Which write-paths invalidate this digest. When a writer runs, it consults
-   * this list to know which cache files to bust. Special values:
-   *   - 'calibration-write' — any Phase 2 takes_add call
-   *   - 'skill-run-write'   — any skill that writes a gstack/skill-run page
-   * Otherwise these are skill names like '/plan-ceo-review'.
-   */
-  invalidated_by: ReadonlyArray<string>;
   /** Hard byte budget for the digest. Compressor drops oldest items if exceeded. */
   budget_bytes: number;
 }
@@ -43,56 +35,48 @@ export const BRAIN_CACHE_ENTITIES: Record<string, BrainCacheEntity> = {
     file: 'user-profile.md',
     ttl_ms: 7 * 86_400_000, // 7 days
     scope: 'cross-project',
-    invalidated_by: ['/retro', '/plan-tune', 'calibration-write'],
     budget_bytes: 2048,
   },
   product: {
     file: 'product.md',
     ttl_ms: 1 * 86_400_000, // 1 day
     scope: 'per-project',
-    invalidated_by: ['/office-hours', '/plan-ceo-review'],
     budget_bytes: 1024,
   },
   goals: {
     file: 'goals.md',
     ttl_ms: 12 * 3_600_000, // 12 hours
     scope: 'per-project',
-    invalidated_by: ['/office-hours', '/plan-ceo-review'],
     budget_bytes: 512,
   },
   'developer-persona': {
     file: 'developer-persona.md',
     ttl_ms: 7 * 86_400_000,
     scope: 'per-project',
-    invalidated_by: ['/plan-devex-review', '/devex-review'],
     budget_bytes: 1024,
   },
   brand: {
     file: 'brand.md',
     ttl_ms: 7 * 86_400_000,
     scope: 'per-project',
-    invalidated_by: ['/design-consultation', '/plan-design-review'],
     budget_bytes: 1024,
   },
   'competitive-intel': {
     file: 'competitive-intel.md',
     ttl_ms: 1 * 86_400_000,
     scope: 'per-project',
-    invalidated_by: ['/plan-ceo-review', '/office-hours'],
     budget_bytes: 1024,
   },
   'recent-decisions': {
     file: 'recent-decisions.md',
     ttl_ms: 12 * 3_600_000,
     scope: 'per-project',
-    invalidated_by: ['skill-run-write'],
     budget_bytes: 2048,
   },
   salience: {
     file: 'salience.md',
     ttl_ms: 4 * 3_600_000, // 4 hours
     scope: 'per-project',
-    invalidated_by: [],
     budget_bytes: 512,
   },
 };
@@ -129,20 +113,6 @@ export const SKILL_PREFLIGHT_BUDGET_BYTES: Record<string, number> = {
  * this cap forces an explicit budget revisit.
  */
 export const AUTOPLAN_PREFLIGHT_BUDGET_BYTES = 25_600;
-
-/**
- * Per-skill calibration bet weights (Phase 2 / E5). When a planning skill writes
- * a kind=bet take, the weight determines how strongly it factors into the user's
- * calibration profile. Higher = more confident prediction worth more credit/blame
- * on resolution.
- */
-export const SKILL_CALIBRATION_WEIGHTS: Record<string, number> = {
-  'plan-ceo-review': 0.8,
-  'plan-eng-review': 0.7,
-  'plan-design-review': 0.5,
-  'plan-devex-review': 0.6,
-  'office-hours': 0.9,
-};
 
 /**
  * Lock-file path used by the cache refresh dedup (D3). Per-project to avoid
@@ -193,21 +163,6 @@ export function getSkillBudget(skillName: string): number {
   const budget = SKILL_PREFLIGHT_BUDGET_BYTES[skillName];
   if (budget == null) throw new Error(`Skill not registered for brain preflight: ${skillName}`);
   return budget;
-}
-
-/**
- * Given a write-path identifier (skill name or special token), returns the list
- * of cache files that should be invalidated. Drives the cache CLI's `invalidate`
- * subcommand and the resolver's BRAIN_WRITE_BACK block.
- */
-export function getInvalidationTargets(writePath: string): ReadonlyArray<string> {
-  const targets: string[] = [];
-  for (const [name, entity] of Object.entries(BRAIN_CACHE_ENTITIES)) {
-    if (entity.invalidated_by.includes(writePath)) {
-      targets.push(name);
-    }
-  }
-  return targets;
 }
 
 /**

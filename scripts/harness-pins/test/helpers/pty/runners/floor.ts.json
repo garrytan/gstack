@@ -1,1 +1,1 @@
-{"blob":"e673894dd9804448ea72bb8cd5c8362bf046ab22","since":11}
+{"blob":"10481e9ee45270d0745305ef78f1ac9148241d8a","since":11,"nonBehavioral":"Only plan-devex-finding-floor uses this path, and only where the driver used to stop typing on a damaged screen and time out after 600 s without a verdict; prompts, assessments and verdict rules are unchanged"}

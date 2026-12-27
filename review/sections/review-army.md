@@ -2,7 +2,7 @@
 <!-- Regenerate: bun run gen:skill-docs -->
 ## Step 4: Cross-cutting review
 
-One subagent reads the whole diff (from pass 2 on, the fix range) for harm the tests would miss.
+One subagent reads the whole diff for harm the tests would miss.
 Launch it through the Agent tool (`subagent_type: "general-purpose"`; pass `run_in_background: false` when available, since subagents run in the background by default from Claude Code v2.1.198; A launch receipt means it went background: await its completion notice.).
 Its prompt is the text below, with the checklist path `~/.claude/skills/gstack/review/specialists/cross-cutting.md`.
 With no earlier findings, write `none` for the findings summary.
@@ -20,7 +20,7 @@ don't cover."
 - A timeout does not prove the subagent stopped. Wait, or check its status; if you cannot confirm it stopped, stop without editing.
 - A failed, stopped or unusable reply leaves the review incomplete, never clean, and no other reviewer stands in for it. Run it again
   only once you have fixed what stopped it; otherwise stop and ask, naming the blocked reviewer and the repair it needs.
-- Edit nothing until both reviewers have returned.
+- Edit nothing until every reader you started has returned.
 
 ---
 

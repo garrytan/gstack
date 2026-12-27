@@ -29,7 +29,7 @@ describe('skill-bin-drift: repository ratchet', () => {
   const allowlist = loadAllowlist(path.join(ROOT, ALLOWLIST_FILE));
 
   test('reads templates, carved sections and Claude-host renders', () => {
-    expect(report.inputs).toEqual(expect.arrayContaining(['learn/SKILL.md.tmpl', 'learn/SKILL.md', 'ship/sections/pr-body.md.tmpl', 'ship/sections/pr-body.md']));
+    expect(report.inputs).toEqual(expect.arrayContaining(['learn/SKILL.md.tmpl', 'learn/SKILL.md', 'review/sections/edge-case-audit.md.tmpl', 'review/sections/edge-case-audit.md']));
     expect(report.calls.length).toBeGreaterThan(500);
     expect(report.binsInvoked.length).toBeGreaterThan(50);
   });

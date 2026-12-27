@@ -10,7 +10,6 @@ import * as os from 'os';
 import * as path from 'path';
 import { repoBranch, slugFromEnvironment } from '../lib/bin-context';
 import { gitCatFileBatch, readRefVersionObjects } from '../lib/git-cat-file-batch';
-import { reviewPaths } from '../lib/ship-budget';
 
 const BIN = path.join(path.resolve(import.meta.dir, '..'), 'bin', 'gstack-slug');
 
@@ -63,7 +62,7 @@ describe('gstack-slug --get', () => {
     }
   });
 
-  test('--repo matches --get REPO_SLUG and BRANCH while ignoring .gstack-project markers, and native reviewPaths agrees', () => {
+  test('--repo matches --get REPO_SLUG and BRANCH while ignoring .gstack-project markers', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gslug-repo-'));
     const home = path.join(tmp, 'home');
     const umbrella = path.join(home, 'umbrella');
@@ -81,9 +80,6 @@ describe('gstack-slug --get', () => {
       expect(evaluated.status, evaluated.stderr).toBe(0);
       expect(evaluated.stdout).toBe('acme-widgets\nfeat-repo-mode');
       expect(repoBranch(repo, { ...process.env, ...env })).toBe('feat-repo-mode');
-      const paths = reviewPaths(repo, { ...process.env, ...env });
-      expect(paths.marker).toBe(path.join(state, 'projects', 'acme-widgets', 'feat-repo-mode-ship-budget.json'));
-      expect(paths.reviewLog).toBe(path.join(state, 'projects', 'acme-widgets', 'feat-repo-mode-reviews.jsonl'));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }

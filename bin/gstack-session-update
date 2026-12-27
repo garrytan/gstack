@@ -30,6 +30,8 @@
 # every merge as before. Until the first release is cut, origin has no stable
 # and the updater follows main (CHANNEL_FALLBACK in the log). An install
 # already past the release waits for stable to catch up; nothing moves back.
+# A stable commit without a release tag on origin holds the update with reason
+# stable-not-released.
 #
 # Stages (B11): pull, setup and migrations are tracked separately. The
 # "just upgraded" marker is written only when every stage succeeded. A failed
@@ -256,6 +258,8 @@ if [ -n "$_UNM" ]; then
 fi
 case "$_P_PULL" in
   "") ;;
+  stable-not-released*)
+    echo "gstack auto-update: ${_P_PULL#stable-not-released: }" ;;
   bun-too-old*)
     echo "gstack auto-update: update held ($_P_PULL); nothing was installed or changed. Fix now ($_WHERE): bun upgrade && $_FF_FIX" ;;
   bun-version-unreadable*)
@@ -474,7 +478,7 @@ CALLER_PID=$(gstack_harness_pid "$PPID")
   # The fast-forward targets the exact revision whose requirement was read.
   # Setup runs `bun` from this PATH, so that is the binary checked; a
   # version it cannot read holds too (bun-version-unreadable, #3195).
-  INCOMING="" HELD=""
+  INCOMING="" HELD="" UNRELEASED=""
   if [ "$PULL_EXIT" -eq 0 ]; then
     if [ "$CHANNEL" = stable ]; then
       INCOMING=$(git -C "$GSTACK_DIR" rev-parse --verify 'refs/remotes/origin/stable^{commit}' 2>"${PULL_ERR_FILE:-/dev/null}") || PULL_EXIT=1
@@ -488,12 +492,23 @@ CALLER_PID=$(gstack_harness_pid "$PPID")
         INCOMING=$OLD_HEAD
       elif [ "$PULL_EXIT" -eq 0 ]; then
         log_entry "CHANNEL stable target=$INCOMING"
+        if [ "$INCOMING" != "$OLD_HEAD" ]; then
+          RELEASE_TAGS=$(GSTACK_HOME="$STATE_DIR" _receipted_git open session-update "${UPDATE_HOST:-unknown}" gstack-self-update-pull "auto_upgrade=true" \
+            bash -c 'git -C "$1" ls-remote --tags origin "$3" 2>"${2:-/dev/null}"' _ "$GSTACK_DIR" "$PULL_ERR_FILE" "$GSTACK_RELEASE_TAGS")
+          PULL_EXIT=$?
+          if [ "$PULL_EXIT" -eq 0 ] && ! gstack_release_tagged "$INCOMING" "$RELEASE_TAGS"; then
+            UNRELEASED="stable-not-released: $(gstack_unreleased_note "$(head -1 "$GSTACK_DIR/VERSION" 2>/dev/null)" "$INCOMING" "$(git -C "$GSTACK_DIR" config --get remote.origin.url 2>/dev/null)")"
+            UNRELEASED=$(ff_flatten "$UNRELEASED" 300)
+            # Nothing to move to, but a setup owed for this revision still runs.
+            INCOMING=$OLD_HEAD
+          fi
+        fi
       fi
     else
       INCOMING=$(git -C "$GSTACK_DIR" rev-parse --verify '@{upstream}^{commit}' 2>"${PULL_ERR_FILE:-/dev/null}") || PULL_EXIT=1
     fi
   fi
-  if [ "$PULL_EXIT" -eq 0 ] && [ "$INCOMING" != "$OLD_HEAD" ]; then
+  if [ "$PULL_EXIT" -eq 0 ] && [ -z "$HELD" ] && [ "$INCOMING" != "$OLD_HEAD" ]; then
     HELD=$(gstack_bun_incoming_hold "$GSTACK_DIR" "$INCOMING" 2>/dev/null) || HELD=""
   fi
   if [ "$PULL_EXIT" -eq 0 ] && [ -z "$HELD" ] && [ "$INCOMING" != "$OLD_HEAD" ]; then
@@ -540,7 +555,7 @@ CALLER_PID=$(gstack_harness_pid "$PPID")
   date +%s > "$THROTTLE_FILE" 2>/dev/null
 
   P_STAGES="$(pending_get stages)"; P_FROM="$(pending_get from)"; P_REASON="$(pending_get reason)"
-  P_FAILURES="$(pending_get failures)"; P_NEXT="$(pending_get next)"; P_PULL=""
+  P_FAILURES="$(pending_get failures)"; P_NEXT="$(pending_get next)"; P_PULL="$UNRELEASED"
   case "$P_FAILURES" in ''|*[!0-9]*) P_FAILURES=0 ;; esac
   case "$P_NEXT" in ''|*[!0-9]*) P_NEXT=0 ;; esac
 
@@ -635,8 +650,9 @@ CALLER_PID=$(gstack_harness_pid "$PPID")
     fi
   else
     pending_save
-    [ -n "$P_STAGES" ] || log_entry "UP_TO_DATE head=$OLD_HEAD"
+    [ -n "$P_STAGES$P_PULL" ] || log_entry "UP_TO_DATE head=$OLD_HEAD"
   fi
+  [ -z "$UNRELEASED" ] || log_entry "HELD $UNRELEASED"
 # The detached subshell must own its stdio: it inherits the session hook's
 # pipes, and once the hook exits and the caller closes them, any child that
 # writes (git pull's autostash notice, setup output) dies of SIGPIPE —

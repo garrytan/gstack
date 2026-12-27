@@ -1,20 +1,8 @@
 # QA deadlines
 
-Bounded exploratory QA uses `bin/gstack-qa-deadline` from the installed gstack
-runtime. Browser Quick keeps its 30-second limit; browser Full/Regression uses the
-15-minute maximum of its 5–15-minute exploration window. Review/ship smoke keeps its
-5-minute or 12-probe limit, whichever comes first. The workflow enforces the probe
-count; the helper enforces elapsed time. Required plan checks are outside the smoke
-guard: run them after smoke with the same checkpoint sequence and finite command
-timeouts capped by the caller's remaining deadline. An expired caller deadline
-leaves checks not-run; never restart the smoke clock to run them.
-Functional Full/Quick/Regression has no default total exploration deadline; Quick
-limits scope to success plus the highest-risk changed edge. A caller's stricter
-duration or absolute deadline still bounds the run. Standalone mixed runs use
-owned `REPORT_DIR/browser` and `REPORT_DIR/functional` directories for their clocks
-and checkpoints, with one final report at `REPORT_DIR`. Create those directories
-before starting their clocks. Single-surface runs and review/ship smoke keep their
-clock and checkpoints at `REPORT_DIR`; fixed caller paths take precedence.
+`bin/gstack-qa-deadline` runs commands under one clock and stops them when time is
+up. `/devex-review` uses it when it captures a tool's errors. A caller's duration or
+absolute deadline bounds the run.
 
 ## Command interface
 
@@ -55,13 +43,6 @@ The configured probe budget is not the total session duration. Child launch/fini
 receipts measure guarded command spans; gaps between calls do not measure individual
 tool costs or establish how many probes can fit in another run.
 
-`/qa-only` loads its reporting section after probing stops and checks every repeated
-finding against the retained evidence before writing. Its in-progress report marks
-total session elapsed as unmeasured: the final Write and cleanup have not finished.
-Initial charters and final findings use the caller's same report file. Learning notes
-and automatic memory obey the same caller-authorized write destinations.
-An optional measured interval names its actual start/end receipts and excluded work,
-including later report Writes and cleanup; it is not a completed-session measurement.
 
 ## Exit and cleanup behavior
 

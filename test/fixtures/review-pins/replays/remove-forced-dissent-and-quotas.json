@@ -1,4 +1,0 @@
-{
-  "replay": "remove-forced-dissent-and-quotas",
-  "justification": "Matched 3-arm fresh-decision no-loss replay (original vs pure deletion vs deletion plus minimal evidence prompts) across 6 scenarios (18 isolated runs): clean PR review, clean multi-section plan review, clean startup diagnostic with concrete demand proof, two real defect controls (IDOR plus unvalidated recursive file deletion diff; single-release column drop plus non-idempotent payment retry plan), and an explicit user-requested challenge control. Pure deletion alone tied on clean plan and explicit challenge; minimal evidence prompts were kept strictly where they empirically outperformed pure deletion (clean PR cosmetic findings 2 to 0 with 46% fewer output tokens; clean startup diagnostic forced premise rejection eliminated), with 0 missed real defects across both defect controls and review-depth and mandatory-review gates untouched."
-}

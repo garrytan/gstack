@@ -25,7 +25,7 @@ const USAGE = [
   '  --audio <file>           Audio file path (verified against envelope audio_sha256)',
   '  --hmac-key-file <file>   Path to HMAC key file (or set GSTACK_VOICE_HMAC_KEY env var)',
   '  --state-dir <dir>        Override state directory (default: <state-root>/voice-preview)',
-  '  --stt-adapter <kind>     recorded (default) | local_onnx',
+  '  --stt-adapter <kind>     recorded (default) | local_onnx (needs a one-time package install; it prints the command)',
   '  --access-mode <mode>     private_only | org | people (public is always rejected)',
   '  --filter <value>         Override active filter value for mobile verification',
   '  --ttl-ms <ms>            Revision TTL in milliseconds',

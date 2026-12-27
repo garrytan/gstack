@@ -51,6 +51,7 @@ function receiptLines(r: RegisterResult): string[] {
   return [
     'gstack-harness: ' + t.displayName + ': ' + r.skills + ' gstack skills ' + how + ' at ' + r.dest + ' (' + r.status + (r.written ? ', ' + r.written + ' files written' : '') + ')',
     ...(r.router ? ['  router: ' + r.router + ' (register with --skills all to list every skill natively)'] : []),
+    ...(r.removed.length ? ['  removed: ' + r.removed.map(n => '/' + n).join(', ') + ' (retired, turned off, or not in the skill packs you chose; for every skill: ./setup --refresh-registered --pack full)'] : []),
     ...r.kept.map(k => '  kept your edit: ' + k),
     ...(r.hook ? ['  start hook: ' + r.hook.state + (r.hook.state === 'active' ? ' (new sessions get the note; a running gateway picks it up when it reloads)' : '') + (r.hook.detail ? ' - ' + r.hook.detail : '') + (r.hook.fix ? '; ' + r.hook.fix : '')] : []),
     '  ledger: ' + r.ledger,

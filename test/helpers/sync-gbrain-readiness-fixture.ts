@@ -29,7 +29,8 @@ export function createReadinessFixture(kind: 'ready' | 'unknown') {
   const end = skill.indexOf('## Concurrency note', start);
   if (start < 0 || end < 0) throw new Error('sync-gbrain Step 4/5 fixture anchors missing');
   fs.writeFileSync(path.join(workDir, 'readiness.md'), skill.slice(start, end)
-    .replaceAll('~/.claude/skills/gstack/bin/gstack-gbrain-read-capability.ts', path.join(root, 'bin/gstack-gbrain-read-capability.ts')));
+    .replaceAll('~/.claude/skills/gstack/bin/gstack-gbrain-read-capability.ts', path.join(root, 'bin/gstack-gbrain-read-capability.ts'))
+    .replaceAll('~/.claude/skills/gstack/bin/gstack-instructions', path.join(root, 'bin/gstack-instructions')));
   const log = path.join(home, 'gbrain-calls');
   fs.writeFileSync(path.join(bin, 'gbrain'), `#!/usr/bin/env bun
 import { appendFileSync } from 'node:fs';

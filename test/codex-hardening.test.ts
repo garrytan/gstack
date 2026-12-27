@@ -634,46 +634,9 @@ describe('codex review-mode section Step 2A: PROMPT + --base mutual exclusion gu
 // pass was killed at 287s of a 300s budget mid-tool-call, and the same prompt
 // completed in 336s. An unwrapped stall returns no exit code and no output,
 // which downstream reads as "Codex reviewed and found nothing".
-describe('codex timeout wrapper: /review + /ship diff passes', () => {
-  const WRAPPED_SITES = [
-    'scripts/resolvers/outside-voice-steps.ts', // generator (source of truth), /ship render
-    'ship/sections/adversarial.md', // ship section source
-  ];
-
-  // Outer Bash gate for the wrapped passes. The wrapper must be strictly
-  // shorter so IT fires first and the failure is a diagnosable exit 124.
+describe('codex timeout wrapper: /review diff pass', () => {
+  // Outer Bash gate; the pass's own limit must be strictly shorter so it fires first.
   const BASH_GATE_MS = 600000;
-
-  for (const relPath of WRAPPED_SITES) {
-    const read = () => relPath === 'scripts/resolvers/outside-voice-steps.ts'
-      ? generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'ship', tmplPath: 'ship/SKILL.md.tmpl' })
-      : fs.readFileSync(path.join(ROOT, relPath), 'utf8');
-
-    test(`${relPath}: the diff-review Codex call runs under the wrapper`, () => {
-      const wrapped =
-        read().match(/run-with-timeout\s+(?:--user-invoked\s+)?(?:--effort\s+\w+\s+(?:--request-effort\s+'[^']*'\s+)?)?\d+\s+codex\s+(exec|review)\b/g) ?? [];
-      expect(wrapped).toHaveLength(1);
-    });
-
-    test(`${relPath}: does not claim \`timeout\` is unavailable on macOS`, () => {
-      // run-with-timeout resolves gtimeout -> timeout -> a bash watchdog,
-      // so the coreutils-less case is already handled. The old claim is what
-      // steered these call sites away from the wrapper in the first place.
-      expect(read()).not.toMatch(/doesn't exist on macOS/);
-    });
-
-    test(`${relPath}: wrapper budget stays under the outer Bash gate`, () => {
-      const budgets = [...read().matchAll(/run-with-timeout\s+(?:--user-invoked\s+)?(?:--effort\s+\w+\s+(?:--request-effort\s+'[^']*'\s+)?)?(\d+)\s+codex\b/g)].map(
-        (m) => Number(m[1]) * 1000,
-      );
-      expect(budgets.length).toBeGreaterThan(0);
-      for (const ms of budgets) {
-        // Inverting this makes the wrapper unreachable: the harness kills the
-        // call first and the exit-124 branch below it becomes dead code.
-        expect(ms).toBeLessThan(BASH_GATE_MS);
-      }
-    });
-  }
 
   // Standalone /review runs its outside voice through gstack-outside-voice, whose own --timeout-ms stops Codex first.
   for (const relPath of ['scripts/resolvers/outside-voice-steps.ts', 'review/sections/edge-case-audit.md']) {

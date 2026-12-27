@@ -6,8 +6,8 @@
  * working-tree-encoding conversion, is a regular file (never a symlink), and its bytes hash to the index blob. The
  * bytes are read once for both hashes. Anything else makes the pin inert, with the reason the report prints (fail
  * closed); CI's fresh checkout meets every condition. Pins never count from a branch's own unreviewed policy
- * (--policy-from head with no base copy). review_vendored (lib/review-vendored.ts) pins vendored source to an
- * upstream commit by blob id in the same spirit; a pin covers built files no upstream holds byte for byte.
+ * (--policy-from head with no base copy). A pin covers built files no upstream
+ * holds byte for byte.
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -17,7 +17,7 @@ import type { PinState } from './allowlist';
 import { isPinEntry, type AllowlistEntry } from './config';
 
 /** Secret ids a pin may name without --accept: generic shapes that vendored code and fixtures carry as placeholders. Every provider-format key (and a private key) needs --accept <id>. */
-export const GENERIC_PIN_IDS = ['env.kv', 'env.kv.go', 'env.kv.js', 'env.kv.rust', 'db.url_with_password', 'creds.basic_auth_url', 'creds.basic_auth_url_reserved_host'] as const;
+export const GENERIC_PIN_IDS = ['env.kv', 'env.kv.go', 'env.kv.js', 'env.kv.json', 'env.kv.rust', 'db.url_with_password', 'creds.basic_auth_url', 'creds.basic_auth_url_reserved_host'] as const;
 const CONVERSIONS = ['filter', 'ident', 'working-tree-encoding'] as const;
 export const UNREVIEWED_POLICY = 'the policy is the branch\'s own unreviewed copy (--policy-from head with no base policy), so its pins do not count; land the pin on the base branch';
 

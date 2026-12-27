@@ -1088,6 +1088,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
       const fx = makeStubbedCheckout(fs.readFileSync(CHECK, 'utf8'));
       fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'hook-extract.sh'), path.join(fx.tmp, 'careful', 'bin', 'hook-extract.sh'));
       fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'mask-commit-message.awk'), path.join(fx.tmp, 'careful', 'bin', 'mask-commit-message.awk'));
+      fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'mask-search-pattern.awk'), path.join(fx.tmp, 'careful', 'bin', 'mask-search-pattern.awk'));
       return fx;
     };
 

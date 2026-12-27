@@ -12,8 +12,7 @@
 // See setup-gbrain/SKILL.md.tmpl Step 4 (Path 4) for the contract under test.
 // The Step 4 body lives in setup-gbrain/sections/brain-init.md (carved), so
 // the fixture is built via buildSetupGbrainFixture: skeleton + the brain-init
-// and claude-md-persist sections inlined (Step 8 writes the Mode: remote-http
-// block this test asserts on).
+// section inlined.
 
 import { test, expect, afterAll } from 'bun:test';
 import { query, type Query } from '@anthropic-ai/claude-agent-sdk';
@@ -218,7 +217,7 @@ describeE2E('/setup-gbrain Path 4 (Remote MCP) — happy path', () => {
               process.env.PATH ?? ['/usr/bin', '/bin', '/opt/homebrew/bin'].join(path.delimiter)].join(path.delimiter),
           };
           const skillPath = path.join(gstackHome, 'setup-gbrain-SKILL.md');
-          fs.writeFileSync(skillPath, buildSetupGbrainFixture(['brain-init.md', 'claude-md-persist.md']));
+          fs.writeFileSync(skillPath, buildSetupGbrainFixture(['brain-init.md']));
           // Let the already-armed work deadline observe slow synchronous setup
           // before any SDK query is created. No extra model work is allowed.
           if (Date.now() - started >= CAPTURE_MS) await new Promise(resolve => setTimeout(resolve, 0));
@@ -347,9 +346,6 @@ describeE2E('/setup-gbrain Path 4 (Remote MCP) — happy path', () => {
             // Assertion 3: the secret token NEVER appears in the final CLAUDE.md.
             const claudeMd = fs.readFileSync(path.join(gstackHome!, 'CLAUDE.md'), 'utf-8');
             expect(claudeMd).not.toContain(SECRET_TOKEN);
-
-            // Assertion 4: CLAUDE.md got the remote-http block.
-            expect(claudeMd).toMatch(/Mode: remote-http/);
 
           } catch (error) { assertionFailed = true; assertionFailure = error; }
           await cleanup();

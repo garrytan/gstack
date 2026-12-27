@@ -522,18 +522,16 @@ Add to the standard template:
 
 ## Rules
 
-1. **NEVER produce an issue after the first message.** Always start with Phase 1.
-2. **Don't ask questions you can answer by reading code.** Read first, ask informed.
-3. **Don't include code unless it removes ambiguity.** Schemas and API shapes yes.
+1. **Don't ask questions you can answer by reading code.** Read first, ask informed.
+2. **Don't include code unless it removes ambiguity.** Schemas and API shapes yes.
    Random implementation snippets no.
-4. **Don't leave design decisions for the implementer.** Decide them in conversation.
-5. **Flag when something should be multiple issues.** Propose epic + children if scope
+3. **Don't leave design decisions for the implementer.** Decide them in conversation.
+4. **Flag when something should be multiple issues.** Propose epic + children if scope
    has natural seams. Individual issues should be completable in 1-3 days.
-6. **Match template to content.** Bug fixes don't need architecture diagrams. New
+5. **Match template to content.** Bug fixes don't need architecture diagrams. New
    subsystems don't need "Current vs Expected Behavior." Use what applies.
-7. **Verify before asserting.** Read the file first. Cite what you found.
-8. **Quantify or acknowledge you can't.** "Unknown — measure by [method]" beats vague.
-9. **Explain sequencing.** Don't just list priorities — explain what makes Critical
+6. **Quantify or acknowledge you can't.** "Unknown — measure by [method]" beats vague.
+7. **Explain sequencing.** Don't just list priorities — explain what makes Critical
    vs Medium, and why Phase 1 precedes Phase 2.
 
 ## Anti-Patterns
@@ -561,12 +559,10 @@ Add to the standard template:
 - **For implementation:** the issue itself is the handoff. The implementer can
   open it and execute without re-asking the user.
   **Implementation model:** relay model/source from `"$HOME/.claude/skills/gstack/bin/gstack-models" resolve --role implementation --provider anthropic`. gstack cannot change this session. Recommend only; no spawn or config edits unless asked. On error, relay its repair, not a model. [Policy setup](https://github.com/garrytan/gstack/blob/main/docs/model-policy.md).
-- **`/gstack-ship` integration:** when `/gstack-ship` opens a PR for a worktree that contains
-  a `/spec` archive (frontmatter `spec_issue_number: <N>`) AND the PR delivers
-  the full spec (acceptance criteria checked off per `/gstack-ship`'s existing
-  plan-completion gate), `/gstack-ship` adds `Closes #<N>` to the PR body so merging
-  auto-closes the source issue. Conditional — partial PRs do not auto-close, and
-  the source issue is never inferred from the branch name.
+- **Closing the issue:** `/gstack-ship` adds `Closes #<N>` to the pull request when
+  the change does all of the issue it was built from. Tell the person or agent who
+  implements it the issue number. A pull request that does only part of the spec
+  leaves the issue open.
 
 ---
 

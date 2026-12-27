@@ -29,7 +29,8 @@ import { runScriptSync } from './script-invocation';
 
 export { usageFromEvents };
 
-export type RunnerId = 'codex-cli' | 'api' | 'host-subagent';
+/** `claude-code` reads a default /autoplan run's plan (lib/autoplan-reader.ts); gstack-outside-voice offers only RUNNER_IDS. */
+export type RunnerId = 'codex-cli' | 'api' | 'host-subagent' | 'claude-code';
 export const RUNNER_IDS: readonly RunnerId[] = ['codex-cli', 'api', 'host-subagent'];
 export type ModelFamily = 'anthropic' | 'openai' | 'google' | 'xai' | 'deepseek' | 'qwen' | 'zai' | 'moonshot' | 'meta' | 'mistral' | 'minimax' | 'unknown';
 

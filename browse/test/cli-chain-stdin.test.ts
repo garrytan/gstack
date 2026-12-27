@@ -55,7 +55,7 @@ describe('#3039: chain reads its flow from piped stdin', () => {
     }
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined && !/^(BROWSE_|GSTACK_|PLAYWRIGHT_)/.test(key)) env[key] = value;
+      if (value !== undefined && !/^(BROWSE_|GSTACK_|PLAYWRIGHT_|CLAUDECODE$)/.test(key)) env[key] = value;
     }
     // Browser dependencies unavailable: a daemon boot attempt could not succeed.
     Object.assign(env, { HOME: scratch, GSTACK_HOME: path.join(scratch, '.gstack'), BROWSE_STATE_FILE: stateFile,

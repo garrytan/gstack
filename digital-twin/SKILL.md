@@ -117,4 +117,4 @@ RECEIPT_PATH=$(printf '%s\n' "$OUT" | sed -n 's/^RECEIPT_PATH: //p')
 ~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize "$RECEIPT_PATH" --head HEAD
 ```
 
-To opt into `/gstack-ship` verification, commit `.gstack/e2e.json`: `{"schema_version":1,"enforce":"advisory","suites":{"e2e-twins":{"argv":[...],"required_twins":[...]}}}` (or `enforce: "fail-closed"` with `.gstack/pregate.json` `ship_lanes_from`). Track `contract_parity` separately from `live_smoke`; `self-reported` imports never pass. Optional offline check: `~/.claude/skills/gstack/bin/gstack-e2e-receipt demo`.
+To have `/gstack-ship` run it, name the command among the tests in the project's instructions (`CLAUDE.md` or `AGENTS.md`). Track `contract_parity` separately from `live_smoke`; `self-reported` imports never pass. Optional offline check: `~/.claude/skills/gstack/bin/gstack-e2e-receipt demo`.

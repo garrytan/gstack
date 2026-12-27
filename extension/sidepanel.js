@@ -973,45 +973,29 @@ function updateSendButton() {
 inspectorSendBtn.addEventListener('click', async () => {
   if (!inspectorData) return;
 
-  let message;
+  let intro;
+  let pageText;
   if (inspectorModifications.length > 0) {
     // Format modification diff
     const diffs = inspectorModifications.map(m =>
       `  ${m.property}: ${m.value} (selector: ${m.selector})`
     ).join('\n');
-    message = `CSS Inspector modifications:\n\nSelector: ${inspectorData.selector}\n\nChanges:\n${diffs}`;
+    intro = 'I changed styles in the CSS Inspector. Make the listed changes in the source.';
+    pageText = `CSS Inspector modifications:\n\nSelector: ${inspectorData.selector}\n\nChanges:\n${diffs}`;
 
     // Include source file info if available
     const rules = inspectorData.matchedRules || inspectorData.basicData?.matchedRules || [];
     const sources = rules.filter(r => r.source && r.source !== 'inline').map(r => r.source);
     if (sources.length > 0) {
-      message += `\n\nSource files:\n${[...new Set(sources)].map(s => `  ${s}`).join('\n')}`;
+      pageText += `\n\nSource files:\n${[...new Set(sources)].map(s => `  ${s}`).join('\n')}`;
     }
   } else {
     // Send full inspector data
-    message = `CSS Inspector data for: ${inspectorData.selector}\n\n${JSON.stringify(inspectorData, null, 2)}`;
+    intro = 'I picked an element in the CSS Inspector.';
+    pageText = `CSS Inspector data for: ${inspectorData.selector}\n\n${JSON.stringify(inspectorData, null, 2)}`;
   }
 
-  // Inject into the running claude PTY so the user can ask claude to act
-  // on the inspector data.
-  //
-  // Pre-scan via /pty-inject-scan before injection (D6, closes #1370).
-  // gstackScanForPTYInject is async; gstackInjectToTerminal stays sync.
-  const verdict = await window.gstackScanForPTYInject?.(message + '\n', 'inspector-send');
-  if (verdict?.verdict === 'BLOCK') {
-    console.warn('[gstack sidebar] Inspector send BLOCKED by /pty-inject-scan:', verdict.reasons);
-    return;
-  }
-  if (verdict?.verdict === 'WARN') {
-    const confirmed = window.confirm(
-      `Inspector send flagged as suspicious (${(verdict.reasons || []).join(', ')}). Inject anyway?`,
-    );
-    if (!confirmed) return;
-  }
-  const ok = window.gstackInjectToTerminal?.(message + '\n');
-  if (!ok) {
-    console.warn('[gstack sidebar] Inspector send needs an active Terminal session.');
-  }
+  await window.gstackSendPageText(intro, pageText);
 });
 
 // ─── Quick Action Helpers (toolbar buttons) ──────────────────────
@@ -1032,26 +1016,6 @@ async function runCleanup(...buttons) {
     'header/masthead, headline, article body, images, byline, and date. Also',
     'unlock scrolling if the page is scroll-locked.',
   ].join('\n');
-  // Pre-scan via /pty-inject-scan before injection (D6, closes #1370).
-  // The cleanup prompt is a STATIC template (no page-derived content), so
-  // it will always PASS, but we still route it through the scan path so
-  // the invariant test in test/extension-pty-inject-invariant.test.ts
-  // confirms every call site goes through gstackScanForPTYInject first.
-  const verdict = await window.gstackScanForPTYInject?.(cleanupPrompt + '\n', 'cleanup-button');
-  if (verdict?.verdict === 'BLOCK') {
-    console.warn('[gstack sidebar] Cleanup BLOCKED by /pty-inject-scan:', verdict.reasons);
-    setTimeout(() => buttons.forEach(b => b?.classList.remove('loading')), 200);
-    return;
-  }
-  if (verdict?.verdict === 'WARN') {
-    const confirmed = window.confirm(
-      `Cleanup flagged as suspicious (${(verdict.reasons || []).join(', ')}). Inject anyway?`,
-    );
-    if (!confirmed) {
-      setTimeout(() => buttons.forEach(b => b?.classList.remove('loading')), 200);
-      return;
-    }
-  }
   const sent = window.gstackInjectToTerminal?.(cleanupPrompt + '\n');
   if (!sent) {
     console.warn('[gstack sidebar] Cleanup needs an active Terminal session.');

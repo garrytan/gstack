@@ -211,7 +211,7 @@ describe('gbrain detection override → gen-skill-docs', () => {
       // GBRAIN_SAVE_RESULTS suppressed → no rendered block, no gbrain put line.
       expect(content).not.toContain('gbrain put "office-hours/');
       // Section header from the resolver also absent (resolver returns "").
-      // BUT — the BRAIN_CACHE_REFRESH and BRAIN_WRITE_BACK resolvers are NOT
+      // BUT — the BRAIN_CACHE_REFRESH resolver is NOT
       // gated by detection (host-agnostic), so other "Brain ..." sections may
       // still appear. We only assert the SAVE_RESULTS-specific marker is gone.
     } finally {

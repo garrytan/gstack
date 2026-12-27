@@ -9,8 +9,8 @@
  *   fail open — nothing declared, exit 0. Absence never blocks.
  *
  * Plus the two safety branches: the Stop re-entry guard, and the static
- * opt-in contract (our adaptation): ./setup never registers the gate; the
- * settings-hook helper.
+ * contract that ./setup only hands the decision to the gate's own --connect
+ * (test/verify-gate-connect.test.ts runs it).
  */
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
@@ -63,7 +63,8 @@ interface RunOpts {
 }
 
 function gateEnv(projectDirEnv: boolean): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_HOME: gstackHome };
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: gstackHome, GSTACK_HOME: gstackHome };
+  for (const k of ['CLAUDE_CONFIG_DIR', 'GSTACK_SETTINGS_FILE', 'GSTACK_CLAUDE_INSTALL_ROOT']) delete env[k];
   if (projectDirEnv) env.CLAUDE_PROJECT_DIR = dir;
   else delete env.CLAUDE_PROJECT_DIR;
   return env;
@@ -344,24 +345,15 @@ describe('gstack-verify-gate trust-grant audit trail', () => {
   });
 });
 
-describe('opt-in contract (adapted from the fork: NOT registered by default)', () => {
+describe('opt-in contract: no trusted declaration, no hook', () => {
   const setup = fs.readFileSync(path.join(ROOT, 'setup'), 'utf-8');
   const gate = fs.readFileSync(GATE, 'utf-8');
 
-  test('./setup does NOT register the gate — a Stop hook running the verify command after every turn is opt-in', () => {
-    // The only permitted mentions are comments and the --no-team sweep
-    // EXCLUSION (protecting a user-registered gate from team-mode teardown).
-    // A registration (add-event) referencing the gate stays banned.
-    const mentions = setup.split('\n').filter((l) => l.includes('verify-gate'));
-    expect(mentions.length).toBeGreaterThan(0);   // the exclusion itself is pinned
-    for (const line of mentions) {
-      const t = line.trim();
-      // The exclusion list may name other user-registered opt-ins beside
-      // verify-gate (gstack-memorable); it must still start with verify-gate.
-      const allowed = t.startsWith('#') || /GSTACK_SWEEP_EXCLUDE_SOURCES="verify-gate(,[a-z-]+)*"/.test(t);
-      expect(allowed).toBe(true);
-      expect(t).not.toContain('add-event');
-    }
+  test('./setup never registers the gate itself: it only runs --connect, and the --no-team sweep leaves the gate alone', () => {
+    const mentions = setup.split('\n').map((l) => l.trim()).filter((l) => /verify-gate|VERIFY_GATE_HOOK/.test(l) && !l.startsWith('#'));
+    expect(mentions.filter((l) => l.includes('--connect'))).toHaveLength(1);
+    expect(mentions.filter((l) => /GSTACK_SWEEP_EXCLUDE_SOURCES="verify-gate(,[a-z-]+)*"/.test(l))).toHaveLength(1);
+    for (const line of mentions) expect(line).not.toMatch(/(add|ensure)-event/);
   });
 
   test('the bin documents its own registration and removal commands', () => {

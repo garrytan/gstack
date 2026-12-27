@@ -1,4 +1,0 @@
-{
-  "bytes": 270,
-  "why": "Clarify Step 14.5 broad-cap validation so stale, ownership-invalid, and missing-marker attempts repeat a fresh broad audit"
-}

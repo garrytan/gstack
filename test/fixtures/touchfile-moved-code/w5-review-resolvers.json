@@ -7,13 +7,11 @@
         "carve-section-loading-browse",
         "carve-section-loading-codex",
         "carve-section-loading-design-consultation",
-        "carve-section-loading-design-html",
         "carve-section-loading-design-shotgun",
         "carve-section-loading-document-release",
         "carve-section-loading-land-and-deploy",
         "carve-section-loading-plan-design-review",
         "carve-section-loading-plan-devex-review",
-        "carve-section-loading-qa",
         "carve-section-loading-retro",
         "carve-section-loading-review",
         "carve-section-loading-setup-gbrain",
@@ -39,19 +37,7 @@
         "plan-mode-no-op",
         "plan-review-prosons-format",
         "plan-review-report",
-        "review-army-delivery-audit",
-        "review-dashboard-via",
-        "review-exploratory-small-cli",
-        "shared-libs-review-index-flags",
-        "shared-libs-review-lifecycle",
-        "shared-libs-review-path-eligibility",
-        "shared-libs-review-prior-coverage",
-        "shared-libs-review-revalidation",
-        "ship-exploratory-late-input",
-        "ship-exploratory-plan-checks",
-        "ship-exploratory-small-cli",
-        "ship-exploratory-unavailable",
-        "ship-skipped-queued-finding"
+        "review-dashboard-via"
       ],
       "llmJudge": []
     },
@@ -59,11 +45,6 @@
       "e2e": [
         "design-consultation-core",
         "design-consultation-research",
-        "design-html-slop-gate",
-        "design-review-detector-shim",
-        "design-review-detector-shim-dom",
-        "design-review-fix",
-        "design-review-plugin-handoff",
         "plan-design-with-ui-scope"
       ],
       "llmJudge": []
@@ -80,9 +61,6 @@
       "scripts/resolvers/review.ts"
     ],
     "scripts/resolvers/outside-voice-steps.ts": [
-      "scripts/resolvers/review.ts"
-    ],
-    "scripts/resolvers/review-scope.ts": [
       "scripts/resolvers/review.ts"
     ],
     "scripts/resolvers/outside-voice.ts": [

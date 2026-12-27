@@ -273,7 +273,7 @@ describe('gstack-pregate --remote (C-c)', () => {
   });
 
   // Value: protects=clearing pregate.json/remote_gate with --receipt under a home directory never stores a raw home path
-  //   that trips publicReceiptLeaks in gstack-ship-receipt write; fails_when=clearDecision writes path.resolve(receiptPath)
+  //   in a record that can be published; fails_when=clearDecision writes path.resolve(receiptPath)
   //   containing /home/<user>/ into pregate.json; seam=lib/pregate/index.ts clearDecision
   test('clear --receipt stores a public-safe receipt name (basename outside repo, repo-relative inside) instead of a home path', async () => {
     const repo = gated();

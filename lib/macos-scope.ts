@@ -38,7 +38,7 @@ export const MACOS_ALWAYS_RUN: readonly string[] = [
   'package.json', 'bun.lock', 'tsconfig.json', 'bunfig.toml', 'test-setup.ts', 'setup', 'scripts/build*', 'scripts/ci-*',
   '**/SKILL.md', '**/*.md.tmpl', 'scripts/resolvers/**',
   'browse/**',
-  'bin/gstack-codex-probe*', 'bin/gstack-settings-hook*', 'bin/gstack-memory-ingest*', 'bin/gstack-design-detect*',
+  'bin/gstack-codex-probe*', 'bin/gstack-settings-hook*', 'bin/gstack-memory-ingest*',
   'bin/gstack-paths*', 'bin/gstack-state-root*', 'bin/gstack-bun-version*', 'ubicloud/**',
   '.gstack/pregate.json', '.gstack/always-run.json', '.gstack/generated.json',
   'bin/gstack-macos-scope', 'lib/macos-scope.ts', 'lib/pregate/import-graph.ts', 'lib/pregate/workflows.ts',

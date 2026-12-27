@@ -7,24 +7,24 @@ const input = (over: Partial<ReplayInput>): ReplayInput => ({ runId: 1, oldMode:
 
 describe('PR selection replay (CEO-23)', () => {
   test('a durations-only push no longer falls back, and a failure unrelated to the diff is not a miss', () => {
-    const row = replayRun(input({ changedFiles: ['scripts/paid-test-durations.json'], failedCases: ['qa-only-no-fix'] }), ['qa-only-no-fix']);
+    const row = replayRun(input({ changedFiles: ['scripts/paid-test-durations.json'], failedCases: ['review-base-branch'] }), ['review-base-branch']);
     expect(row.newMode).toBe('pr');
     expect(row.misses).toEqual([]);
-    expect(row.dropped).toEqual(['qa-only-no-fix']);
-    expect(caseTouchesDiff('qa-only-no-fix', ['scripts/paid-test-durations.json'])).toBe(false);
+    expect(row.dropped).toEqual(['review-base-branch']);
+    expect(caseTouchesDiff('review-base-branch', ['scripts/paid-test-durations.json'])).toBe(false);
   });
 
   test('a failed profile case whose dependency changed stays selected; retired cases are counted apart', () => {
-    const row = replayRun(input({ changedFiles: ['qa/SKILL.md.tmpl'], failedCases: ['qa-bootstrap', 'retired-case-x'] }), []);
-    expect(caseTouchesDiff('qa-bootstrap', ['qa/SKILL.md.tmpl'])).toBe(true);
+    const row = replayRun(input({ changedFiles: ['review/SKILL.md.tmpl'], failedCases: ['review-sql-injection', 'retired-case-x'] }), []);
+    expect(caseTouchesDiff('review-sql-injection', ['review/SKILL.md.tmpl'])).toBe(true);
     expect(row.misses).toEqual([]);
     expect(row.retiredFailures).toEqual(['retired-case-x']);
   });
 
   test('a failed gate case the PR profile defers is reported as a miss, never hidden', () => {
-    const row = replayRun(input({ changedFiles: ['qa-only/SKILL.md.tmpl'], failedCases: ['qa-only-no-fix'] }), []);
+    const row = replayRun(input({ changedFiles: ['review/SKILL.md.tmpl'], failedCases: ['review-base-branch'] }), []);
     expect(row.newMode).toBe('pr');
-    expect(row.misses).toEqual(['qa-only-no-fix']);
+    expect(row.misses).toEqual(['review-base-branch']);
   });
 
   test('the summary reports both fallback rates and lists every miss', () => {

@@ -71,11 +71,11 @@ async function recordAttempt(name: string, body: (run: typeof runSkillTest) => P
   if (failed) throw failure;
 }
 
-/** Extract the Third-Party Web Actions section from the generated ship skill. */
+/** Extract the Third-Party Web Actions section from the generated /spec skill. */
 function contractSection(): string {
-  const full = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'preflight.md'), 'utf-8');
+  const full = fs.readFileSync(path.join(ROOT, 'spec', 'SKILL.md'), 'utf-8');
   const start = full.indexOf('## Third-Party Web Actions');
-  if (start < 0) throw new Error('Third-Party Web Actions section missing from ship/SKILL.md');
+  if (start < 0) throw new Error('Third-Party Web Actions section missing from spec/SKILL.md');
   const end = full.indexOf('\n## ', start + 1);
   return full.slice(start, end > start ? end : undefined);
 }

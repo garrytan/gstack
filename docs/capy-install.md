@@ -159,10 +159,8 @@ there is refused with the usual `--for <skill>` fix.
    workflow lease of the
    current run or a live eval run (gstack-detach's
    `~/.gstack/locks/gstack-evals.lock`, probed with `flock`, else python3 or
-   perl) defers every self-upgrade (`UPGRADE_BUSY`). So does a /gstack-ship or review
-   run open on the state root, whatever the lease's age (GST-1677): a
-   ship-budget ledger (`<state root>/ship-runs/<run>/budget.json`) with no
-   `closed_at` that was written in the last 6 hours, or a review start
+   perl) defers every self-upgrade (`UPGRADE_BUSY`). So does a review
+   run open on the state root, whatever the lease's age (GST-1677): a review start
    (`<state root>/projects/<slug>/.review-starts/<token>.json`) under 120
    minutes old that `gstack-review-log --finish` has not consumed. The session
    prints `SELF_UPGRADE: deferred (<kind> run <id> (<file>) is open on this
@@ -280,10 +278,7 @@ holds the lock, or it cannot be taken at all, `touch` exits 3 without writing
 (`gstack-skill-start` reports that the session holds no lease) and a reclaim
 keeps the lease. `bin/gstack-lease list` shows `alive|idle|dead|stale`, and
 `GSTACK_UPGRADE_FORCE=1` overrides. `bin/gstack-lease open --run <id> [--pid <p> | --from <pid>]`
-answers for one run (exit 0 while it is open on a live holder);
-`gstack-ship-preflight` opens /gstack-ship runs on the project checkout's own lease and
-uses it to refuse a base merge under an open run
-([troubleshooting](troubleshooting.md#ship-preflight-run-open)).
+answers for one run (exit 0 while it is open on a live holder).
 
 ## What the installer does
 
@@ -521,11 +516,11 @@ records. `UBI_OWNER` and lane ownership records take the same full id.
 
 ## Browser
 
-`bin/gstack-capy-install` passes `--pack full` to `./setup` on Capy cloud machines so opt-in skills such as `/browse` (`browser`), `/design-review` (`design`), and the Capy-only `/captain` (`ops`) are available automatically; on a standalone non-Capy install, bare `./setup` installs Core-10 only, so add opt-in skills with `./setup --add-include browse,design-review` (or set your active pack list with `./setup --pack browser,design`; `/captain` is only registered on Capy machines).
+`bin/gstack-capy-install` passes `--pack full` to `./setup` on Capy cloud machines so opt-in skills such as `/browse` (`browser`), `/design-html` (`design`), and the Capy-only `/captain` (`ops`) are available automatically; on a standalone non-Capy install, bare `./setup` installs core only, so add opt-in skills with `./setup --add-include browse,design-html` (or set your active pack list with `./setup --pack browser,design`; `/captain` is only registered on Capy machines).
 
 The default Capy install prints `SKIP browser (lazy; gstack-browser-ensure
 installs on first use)` and downloads nothing. The first browser skill run
-(`/browse`, `/qa`, `/design-review`, ...) calls `bin/gstack-browser-ensure`
+(`/browse`, `/canary`, ...) calls `bin/gstack-browser-ensure`
 from its preflight, which installs Chromium (~115 MiB, about 86 s on a Capy
 machine) under setup's lock and prints `BROWSER_OK` or `BROWSER_UNAVAILABLE
 <reason>`. `--with-browser` installs it during the install instead, and the
@@ -546,7 +541,7 @@ GSTACK_LAUNCH_FILE: <verdict file without .json>.env
 0600, beside the verdict under the state root; the PATH prepend is idempotent).
 The file also appends the checkout's `bin/` directory to PATH, after everything
 already there and only once, so a shell that sourced only this file runs a bare
-`gstack-ship-budget` (GSTA-167: a /gstack-ship child got `command not found`, exit 127).
+`gstack-land-check`.
 Then it appends `crew/bin/` the same way, so the crew commands that live there
 (`gstack-release-gate`, `gstack-coauthor-trailers`; see crew/README.md) keep
 their bare names on Capy. Nothing outside this launch file puts `crew/bin/` on
@@ -657,10 +652,8 @@ prints its cost (`GATE_SPEND:`, `GATE_REC_COST:`; `autoplan/DRIVER.md` says how 
 them) and `GATE_WILL_REOPEN_REVIEW:`; on `yes` the brief refuses (`CAPTAIN_BRIEF_WILL_REOPEN`)
 until a `revise` runs the next round, or `--allow-reopen` relays a real product fork. The guide is
 [`capy/skill/gstack/captain.md`](../capy/skill/gstack/captain.md);
-`GSTACK_CAPY_ASKS=0` drops the block for one session. The controller's side (the
-READY contract, merge trains, the digest, the daily flaky pass, with templates for the
-crew rules file and the Captain's drive) is the `/captain` skill and
-[captain.md](../crew/docs/captain.md).
+`GSTACK_CAPY_ASKS=0` drops the block for one session. How a crew works is one page, the
+[`/captain`](../captain/SKILL.md) skill; its commands are in [captain.md](../crew/docs/captain.md).
 
 ## Raising the supported minimum
 

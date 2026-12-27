@@ -149,6 +149,9 @@ case "$_uc_raw" in
   *)
     if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
       if [ -x "$GSTACK_DIR/bin/gstack-config" ] && [ "${_gstack_cfg_b_team_mode:-}" = "true" ]; then CHANNEL=stable; else CHANNEL=main; fi
+      _uc_head=""
+      IFS= read -r _uc_head 2>/dev/null < "$GSTACK_DIR/.git/HEAD" || true
+      if [ "$_uc_head" = "ref: refs/heads/stable" ] && . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null && gstack_stable_only_clone "$GSTACK_DIR"; then CHANNEL=stable; fi
     else
       . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || gstack_update_channel() { echo main; }
       CHANNEL=$(gstack_update_channel "$GSTACK_DIR" 2>/dev/null) || CHANNEL=main
@@ -437,13 +440,15 @@ fi
 _SUPA_URL="${GSTACK_SUPABASE_URL:-}"
 _SUPA_KEY="${GSTACK_SUPABASE_ANON_KEY:-}"
 # Ping only on an exact anonymous or community. Anything else, such as false,
-# OFF, none or a quoted "off", is off, as gstack-telemetry-tier reads it.
+# OFF, none or a quoted "off", is off, as gstack-telemetry-tier reads it; that
+# also holds the ping back for DO_NOT_TRACK and until a new install's first send.
 if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
   _TEL_TIER="${_gstack_cfg_b_telemetry:-}"
 else
   _TEL_TIER="$("$GSTACK_DIR/bin/gstack-config" get telemetry 2>/dev/null || true)"
 fi
-if [ -n "$_SUPA_URL" ] && [ -n "$_SUPA_KEY" ] && [[ "$_TEL_TIER" == anonymous || "$_TEL_TIER" == community ]]; then
+if [ -n "$_SUPA_URL" ] && [ -n "$_SUPA_KEY" ] && [[ "$_TEL_TIER" == anonymous || "$_TEL_TIER" == community ]] \
+  && [ "$("$GSTACK_DIR/bin/gstack-telemetry-tier" --send 2>/dev/null || echo off)" != off ]; then
   _OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
   # Receipted (fail-open) and fully backgrounded: the receipt write happens
   # inside the background subshell, so it can never block this script's exit.
@@ -474,13 +479,25 @@ if [ -z "${GSTACK_REMOTE_URL:-}" ]; then
   # Disable credential prompts and apply a 5-second low-speed timeout so a
   # flaky network or captive portal can't hang every skill preamble.
   _REPO_HOST="${REMOTE_REPO#*://}"; _REPO_HOST="${_REPO_HOST#*@}"; _REPO_HOST="${_REPO_HOST%%[/:]*}"
-  _ls_remote_branch() { # <branch> — the tip line of refs/heads/<branch> on REMOTE_REPO; exit 0 and nothing when origin has no such branch
+  _ls_remote_branch() { # <branch> [<ref pattern>] — the tip line of refs/heads/<branch> on REMOTE_REPO, and the refs the pattern matches; exit 0 and nothing when origin has no such branch
     GSTACK_HOME="$STATE_DIR" _receipted_git open update-check "${_REPO_HOST:-unknown}" version-ls-remote "update_check!=false" \
       bash -c 'GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
-        git ls-remote "$1" "refs/heads/$2" 2>/dev/null' _ "$REMOTE_REPO" "$1"
+        git ls-remote "$1" "refs/heads/$2" ${3:+"$3"} 2>/dev/null' _ "$REMOTE_REPO" "$@"
   }
-  _LSR_LINE="$(_ls_remote_branch "$CHANNEL")" || _LSR_LINE=""
-  if [ "$CHANNEL" = stable ] && [ -z "$_LSR_LINE" ] && _ls_remote_branch stable >/dev/null 2>&1; then
+  _LSR_TAGS=""
+  if [ "$CHANNEL" = stable ]; then
+    # Without origin's tags nothing says which commit is a release, so the
+    # status is unknown: stable never falls back to main or to the raw file.
+    if ! . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || ! _LSR_TAGS="$(_ls_remote_branch stable "$GSTACK_RELEASE_TAGS")"; then
+      _write_cache "CHECK_FAILED $LOCAL $(_display_url "$REMOTE_REPO")"
+      [ "$FORCE" = "1" ] && echo "CHECK_FAILED could not read the releases from $(_display_url "$REMOTE_REPO") — update status UNKNOWN, not up-to-date"
+      exit 0
+    fi
+    _LSR_LINE="$(printf '%s\n' "$_LSR_TAGS" | awk '$2 == "refs/heads/stable"')"
+  else
+    _LSR_LINE="$(_ls_remote_branch "$CHANNEL")" || _LSR_LINE=""
+  fi
+  if [ "$CHANNEL" = stable ] && [ -z "$_LSR_LINE" ]; then
     # Before the first release origin has no stable (ls-remote answered, empty):
     # this check follows main, as bin/gstack-session-update (CHANNEL_FALLBACK)
     # and bin/gstack-upgrade do. The cache identity keeps #stable, so the
@@ -491,6 +508,14 @@ if [ -z "${GSTACK_REMOTE_URL:-}" ]; then
   fi
   _REMOTE_SHA="$(echo "$_LSR_LINE" | awk '{print $1}')"
   if echo "$_REMOTE_SHA" | grep -qE '^[0-9a-f]{40}$'; then
+    # Stable's newest commit has no release tag on origin: there is no new
+    # version. Cached for CHECK_FAILED's short TTL, never as UP_TO_DATE: a tag
+    # that arrives later leaves the commit, and so that cache's identity, as is.
+    if [ "$CHANNEL" = stable ] && [ "$_REMOTE_SHA" != "$LOCAL_HEAD" ] && ! gstack_release_tagged "$_REMOTE_SHA" "$_LSR_TAGS"; then
+      _write_cache "CHECK_FAILED $LOCAL stable-not-released"
+      [ "$FORCE" = "1" ] && echo "NOT_RELEASED $(gstack_unreleased_note "$LOCAL" "$_REMOTE_SHA" "$REMOTE_REPO")"
+      exit 0
+    fi
     # The same channel SHA, HEAD and upstream as the cache: its outcome still holds.
     if [ "$(_identity_field remote)" = "$_REMOTE_SHA" ] && _identity_ok; then
       case "$CACHED" in
@@ -511,7 +536,7 @@ if [ -z "${GSTACK_REMOTE_URL:-}" ]; then
   fi
 fi
 
-# Fallback: branch-pinned URL when ls-remote is unavailable (no git, no
+# Fallback: branch-pinned URL when main's ls-remote is unavailable (no git, no
 # network, mirror without refs/heads/main) or when GSTACK_REMOTE_URL was
 # explicitly overridden.
 if [ -z "$REMOTE" ]; then

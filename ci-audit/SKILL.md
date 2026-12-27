@@ -68,7 +68,7 @@ Audit GitHub Actions workflows, PR wall-clock critical paths, runner-minute tren
 
 ## 1. Pick the Right Mode
 
-- **Offline static audit** (0 credentials, 0 API calls; runs `CI-01..CI-12`, `CI-14`):
+- **Offline static audit** (0 credentials, 0 API calls; runs `CI-01`, `CI-03c`, `CI-04`, `CI-05` candidates, `CI-06`, `CI-08`, `CI-09a`, `CI-09c`, `CI-10`..`CI-12` and `CI-14`; not `CI-00`, `CI-02`, `CI-03a`, `CI-03b`, `CI-07`, `CI-09b` or `CI-13`, so don't report those as checked):
   ```
   ~/.claude/skills/gstack/bin/gstack-ci-audit static --root .
   ```

@@ -3,7 +3,7 @@
  * default every /ship step shares. Before this, those four calls stopped gstack-pregate after a fixed hour and printed
  * `PREGATE: unreadable (exit 143)` (Vorflux's Ember: gbrain's finish pregate ran past 60 minutes). Now `--step-timeout <s>`,
  * else `step_timeout_s` in the base branch's .gstack/pregate.json, else 3600 s sets the budget, and a stop at it prints
- * `PREGATE: time limit hit` with the way out, as gstack-ship-preflight has since #4429.
+ * `PREGATE: time limit hit` with the way out.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { validateConfig } from '../lib/pregate/config';
 import { stepBudget } from '../lib/ship-bin-common';
 import { fakeGhScript, type FakeWorld } from './helpers/fake-gh-runs';
-import { lineOf, PREFLIGHT, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(120_000);
 const fixtures: ShipFx[] = [];
@@ -23,7 +23,6 @@ const LANE = 'tests=printf " 3 pass\\n 0 fail\\nRan 3 tests across 1 file. [5.00
 const SLOW_GUARD = { id: 'slow', when: ['src/**'], command: 'if test -f ../slow; then sleep 6; fi', timeout_s: 600 };
 const policyText = (extra: Record<string, unknown> = {}) => JSON.stringify({ dependencies: { '**': [] }, guards: [SLOW_GUARD], ...extra }) + '\n';
 const slow = (f: ShipFx) => fs.writeFileSync(path.join(f.root, 'slow'), '');
-const ready = (f: ShipFx) => { fs.mkdirSync(f.state, { recursive: true }); fs.writeFileSync(path.join(f.state, '.redact-prepush-prompted'), ''); };
 const pushedHead = (f: ShipFx) => f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout.trim();
 const FROM_REPO = /step_timeout_s from origin\/main@[0-9a-f]{12}:\.gstack\/pregate\.json/;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -43,8 +42,7 @@ describe('step_timeout_s in .gstack/pregate.json (GST-4192)', () => {
   //   fails_when=the release bins read a bad value or pregate accepts it; why_new=GST-4192; seam=gstack-pregate config load
   test('an invalid step_timeout_s on the base refuses the pre-push guards and names the key', () => {
     const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 0 }) });
-    ready(f);
-    const r = f.run(RELEASE, ['push', '--branch', 'feat']);
+    const r = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat']);
     expect(r.status).toBe(3);
     expect(r.stdout).toContain('PREGATE_CONFIG_INVALID');
     expect(r.stdout).toContain('step_timeout_s');
@@ -53,30 +51,13 @@ describe('step_timeout_s in .gstack/pregate.json (GST-4192)', () => {
   });
 });
 
-describe('gstack-ship-preflight honors step_timeout_s (GST-4192)', () => {
-  // Value: protects=preflight and release read the same repo default, and --step-timeout still wins; fails_when=preflight ignores
-  //   step_timeout_s and keeps the fixed hour, or the repo value beats the flag; why_new=GST-4192; seam=gstack-pregate under preflight's spawn limit
-  test('the base step_timeout_s bounds Step 5 without the flag; --step-timeout overrides it', () => {
-    const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
-    slow(f);
-    const repo = f.run(PREFLIGHT, ['--tests-only', '--base', 'main', '--lane', LANE]);
-    expect(repo.status).toBe(3);
-    expect(lineOf(repo.stdout, 'PREGATE')).toMatch(hit("Step 5's whole pregate", 2, FROM_REPO));
-    expect(repo.stdout).not.toContain('unreadable');
-    const flag = f.run(PREFLIGHT, ['--tests-only', '--base', 'main', '--step-timeout', '120', '--lane', LANE]);
-    expect(lineOf(flag.stdout, 'PREGATE'), flag.stdout).toMatch(/^PREGATE: (pass|warn)/);
-  });
-});
-
 describe('gstack-ship-release --step-timeout (GST-4192)', () => {
-  // Value: protects=finish, accept and push take the same flag and refuse a bad value as usage before anything runs;
+  // Value: protects=push takes the flag and refuses a bad value as usage before anything runs;
   //   fails_when=the flag is unknown or a bad value runs under the default; why_new=GST-4192; seam=release() argument checks
-  test('finish, accept and push refuse a --step-timeout outside whole seconds 1 to 86400', () => {
+  test('push refuses a --step-timeout outside whole seconds 1 to 86400', () => {
     const f = fx();
     const args: Record<string, string[]> = {
-      finish: ['finish', '--base', 'main', '--reviewed-tree', 'x', '--docs-post', 'x', '--lane', LANE],
-      accept: ['accept', '--base', 'main', '--lane', LANE],
-      push: ['push', '--branch', 'feat'],
+      push: ['push', '--branch', 'feat', '--sha', f.sha()],
     };
     for (const cmd of Object.values(args)) for (const bad of ['0', '86401', '1.5', 'x']) {
       const r = f.run(RELEASE, [...cmd, '--step-timeout', bad]);
@@ -84,7 +65,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     }
     expect(f.run(RELEASE, ['--help']).stdout).toContain('--step-timeout <s>');
     const version = f.run(RELEASE, ['version', '--base', 'main', '--step-timeout', '60']);
-    expect([version.status, version.stderr]).toEqual([2, expect.stringContaining('--step-timeout applies to finish, accept and push')]);
+    expect([version.status, version.stderr]).toEqual([2, expect.stringContaining('--step-timeout applies to push')]);
   });
 
   // Value: protects=push's pre-push guards stop at the step budget with a clear line and the way out, and nothing is pushed;
@@ -92,102 +73,23 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
   //   or step_timeout_s beats --step-timeout; why_new=GST-4192; seam=gstack-pregate --stage guards under bin()'s spawn limit
   test('push: the guards stop at --step-timeout or step_timeout_s with PREGATE: time limit hit; the flag overrides the repo', () => {
     const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
-    ready(f);
     slow(f);
-    const viaFlag = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '1']);
+    const viaFlag = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat', '--step-timeout', '1']);
     expect(viaFlag.status).toBe(3);
     expect(lineOf(viaFlag.stdout, 'PREGATE')).toMatch(hit("the pre-push guards' pregate", 1, '--step-timeout'));
     expect(lineOf(viaFlag.stdout, 'STOP')).toContain('--step-timeout <s> above 1');
     expect(lineOf(viaFlag.stdout, 'STOP')).toContain('step_timeout_s');
     expect(viaFlag.stdout).not.toContain('unreadable');
-    const viaRepo = f.run(RELEASE, ['push', '--branch', 'feat']);
+    const viaRepo = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat']);
     expect(viaRepo.status).toBe(3);
     expect(lineOf(viaRepo.stdout, 'PREGATE')).toMatch(hit("the pre-push guards' pregate", 2, FROM_REPO));
     f.git('remote', 'set-head', 'origin', '-d');
-    const noHead = f.run(RELEASE, ['push', '--branch', 'feat']);
+    const noHead = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat']);
     expect(lineOf(noHead.stdout, 'PREGATE'), noHead.stdout).toMatch(hit("the pre-push guards' pregate", 2, FROM_REPO));
     expect(pushedHead(f)).toBe('');
-    const raised = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '120']);
+    const raised = f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat', '--step-timeout', '120']);
     expect(raised.status, raised.stdout).toBe(0);
     expect(lineOf(raised.stdout, 'GUARDS')).toMatch(/^GUARDS: pass/);
     expect(lineOf(raised.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
-  });
-
-  /** Steps 12-14.5 of a fixture ship: the reviewed tree, a micro bump and the docs snapshot finish reads. */
-  const finishArgs = (f: ShipFx, lane: string) => {
-    const reviewed = f.run(path.join(path.dirname(RELEASE), 'gstack-wtree'), []).stdout.trim();
-    expect(f.run(RELEASE, ['version', '--base', 'main', '--bump', 'micro']).status).toBe(0);
-    const post = path.join(f.root, 'post.json');
-    expect(f.run(path.join(path.dirname(RELEASE), 'gstack-docs-candidate'), ['snapshot', '--out', post, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']).status).toBe(0);
-    return ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', lane];
-  };
-
-  // Value: protects=finish's rerun on the stamped tree stops at the step budget with a clear line and the CI-carry way out;
-  //   fails_when=it prints PREGATE: unreadable (exit 143) or keeps the fixed hour; why_new=Ember's gbrain finish (GST-4192);
-  //   seam=gstack-pregate under bin()'s spawn limit
-  test('finish: the stamped-tree pregate stops at step_timeout_s with PREGATE: time limit hit and the way out', () => {
-    const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
-    const args = finishArgs(f, LANE);
-    slow(f);
-    const r = f.run(RELEASE, args);
-    expect(r.status, r.stdout).toBe(3);
-    expect(lineOf(r.stdout, 'PREGATE')).toMatch(hit("finish's pregate on the stamped tree", 2, FROM_REPO));
-    expect(lineOf(r.stdout, 'STOP')).toContain('ship_lanes_from');
-    expect(lineOf(r.stdout, 'STOP')).toContain('gstack-ci-carry wait --base main');
-    expect(lineOf(r.stdout, 'STOP')).toContain('rerun finish with --step-timeout <s> above 2');
-    expect(r.stdout).not.toContain('unreadable');
-  });
-
-  // Value: protects=finish's other pregate, the preflight stage it runs when a CI-mapped lane is deferred to accept, stops at the
-  //   step budget the same way; fails_when=that branch loses its time-limit check and prints PREGATE: preflight unreadable (exit 143);
-  //   why_new=/gstack-ship pass 1 testing finding on GST-4192; seam=gstack-evidence record-ci with no CI run, gstack-pregate --stage preflight
-  test('finish: the deferred-lane preflight stage stops at step_timeout_s with PREGATE: time limit hit', () => {
-    const FREE = "printf ' 3 pass\\n 0 fail\\nRan 3 tests across 1 file. [1.00ms]\\n' >&2";
-    const PROFILE = { workflow: 'free.yml', events: ['pull_request', 'workflow_dispatch'], jobs: ['suite'], artifact: 'tested-tree', os: 'Linux' };
-    const f = fx({
-      '.gstack/pregate.json': policyText({ step_timeout_s: 2, run_profiles: { 'ci/free': PROFILE }, ship_lanes_from: { [FREE]: { profiles: ['ci/free'], inventory: "printf 'test/a.test.ts\\n'" } } }),
-      '.github/workflows/free.yml': 'name: Free\non: [pull_request, workflow_dispatch]\njobs:\n  suite:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun test\n',
-    });
-    const world: FakeWorld = { runs: [], jobs: {}, trees: {} };
-    fs.writeFileSync(path.join(f.root, 'world.json'), JSON.stringify(world));
-    f.gh(fakeGhScript(path.join(f.root, 'world.json')));
-    const args = finishArgs(f, `free=${FREE}`);
-    slow(f);
-    const r = f.run(RELEASE, args);
-    expect(r.status, r.stdout).toBe(3);
-    expect(lineOf(r.stdout, 'EVIDENCE')).toMatch(/^EVIDENCE: DEFERRED label=free /);
-    expect(lineOf(r.stdout, 'PREGATE')).toMatch(hit("finish's pregate preflight on the stamped tree", 2, FROM_REPO));
-    expect(lineOf(r.stdout, 'STOP')).toContain('rerun finish with --step-timeout <s> above 2');
-    expect(lineOf(r.stdout, 'STOP')).not.toContain('ship_lanes_from');
-    expect(r.stdout).not.toContain('unreadable');
-  });
-
-  // Value: protects=accept's final-tree pregate stops at --step-timeout with a clear line; fails_when=it prints unreadable
-  //   (exit 143) or ignores the flag; why_new=GST-4192; seam=fake gh CI run, gstack-pregate under bin()'s spawn limit
-  test('accept: the final-tree pregate stops at --step-timeout with PREGATE: time limit hit', () => {
-    const FREE = "printf ' 3 pass\\n 0 fail\\nRan 3 tests across 1 file. [1.00ms]\\n' >&2";
-    const PROFILE = { workflow: 'free.yml', events: ['pull_request', 'workflow_dispatch'], jobs: ['suite'], artifact: 'tested-tree', os: 'Linux' };
-    const TESTS = ['test/a.test.ts'];
-    const passing = "import { expect, test } from 'bun:test';\ntest('ok', () => expect(1).toBe(1));\n";
-    const f = fx({
-      '.gstack/pregate.json': policyText({ dependencies: { 'src/**': ['test/a.test.ts'], 'test/**': [] }, run_profiles: { 'ci/free': PROFILE }, ship_lanes_from: { [FREE]: { profiles: ['ci/free'], inventory: `printf '${TESTS.join('\\n')}\\n'` } } }),
-      '.github/workflows/free.yml': 'name: Free\non: [pull_request, workflow_dispatch]\njobs:\n  suite:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun test\n',
-      'test/a.test.ts': passing,
-    });
-    const head = f.git('rev-parse', 'HEAD').stdout.trim();
-    const tree = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
-    const at = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
-    const run = { id: 7, run_attempt: 1, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', head_sha: head, path: '.github/workflows/free.yml', created_at: at(20), run_started_at: at(20), updated_at: at(5), repository: { full_name: 'fx/fx' }, head_repository: { full_name: 'fx/fx' } };
-    const w: FakeWorld = { runs: [run] as FakeWorld['runs'], jobs: { 7: [{ name: 'suite', conclusion: 'success', completed_at: at(5) }] }, trees: { 7: { run_id: 7, run_attempt: 1, event: 'workflow_dispatch', sha: head, tree, files: TESTS, tests: 1, os: 'Linux' } } };
-    fs.writeFileSync(path.join(f.root, 'world.json'), JSON.stringify(w));
-    f.gh(fakeGhScript(path.join(f.root, 'world.json')));
-    const early = (f.markPrompted(), f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main']));
-    expect(early.status, early.stdout).toBe(0);
-    slow(f);
-    const r = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `free=${FREE}`, '--wait', '0', '--step-timeout', '2']);
-    expect(r.status, r.stdout).toBe(3);
-    expect(lineOf(r.stdout, 'PREGATE')).toMatch(hit("accept's pregate on the final tree", 2, '--step-timeout'));
-    expect(lineOf(r.stdout, 'STOP')).toContain('rerun accept with --step-timeout <s> above 2');
-    expect(r.stdout).not.toContain('unreadable');
   });
 });

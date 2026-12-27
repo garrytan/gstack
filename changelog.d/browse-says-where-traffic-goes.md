@@ -1,0 +1,1 @@
+On macOS and Windows, `browse` now says that the system's proxy settings can still apply when it can't use your `HTTPS_PROXY`; before, it said it connects directly, so private traffic could go through a proxy you thought was off. For a direct connection, set `BROWSE_PROXY_URL=direct`. Thanks to @notsoravii for the fix (#5885, #3454).

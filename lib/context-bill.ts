@@ -1217,8 +1217,8 @@ export interface BudgetViolation {
 
 /**
  * Budget file: user-authored plain JSON, ceilings in ~tokens.
- *   { "alwaysOnTotal": 4000, "eagerPerInvocation": { "qa": 5000 },
- *     "perInvocation": { "qa": 9000 } }
+ *   { "alwaysOnTotal": 4000, "eagerPerInvocation": { "review": 5000 },
+ *     "perInvocation": { "review": 9000 } }
  * With the conditional/transitive tiers stripped, `perInvocation` and
  * `routeCeiling` gate the same figure as `eagerPerInvocation`; the keys stay
  * accepted so budgets survive the tiers returning.
@@ -2180,7 +2180,7 @@ const USAGE =
   "  --write <file.md>    write the deterministic Markdown table atomically to <file.md>\n" +
   "  --check <file.md>    verify <file.md> matches the generated Markdown table (exit 1 on drift)\n" +
   "  --measured <json>    counted public eval-delta ledger (default: <tree>/docs/context-bill-measured.json)\n" +
-  "  --packs <json>       skill-pack manifest (default: <tree>/packs/skill-packs.json, else Core-10 fallback)\n" +
+  "  --packs <json>       skill-pack manifest (default: <tree>/packs/skill-packs.json, else core fallback)\n" +
   "  --exact              measure tokens with Anthropic's count_tokens instead of\n" +
   "                       estimating. Off by default: it sends the content of every\n" +
   "                       .md file the bill prices inside the tree, inside\n" +

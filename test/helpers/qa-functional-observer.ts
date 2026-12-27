@@ -1,8 +1,22 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { ownedPath, type QAMode } from './qa-functional-fixture';
-import { qaEvidenceCommand } from './qa-evidence-producer';
+
+/** 'qa' may also change src/ and test/; 'qa-only' may write only its own state and reports. */
+export type QAMode = 'qa' | 'qa-only';
+
+export function ownedPath(root: string, relative: string): string {
+  const canonical = fs.realpathSync(root);
+  const target = path.resolve(root, relative);
+  if (canonical !== path.resolve(root) || !target.startsWith(canonical + path.sep)) throw new Error('Fixture path escapes its owned root');
+  let cursor = canonical;
+  for (const part of path.relative(canonical, target).split(path.sep)) {
+    cursor = path.join(cursor, part);
+    const entry = fs.lstatSync(cursor, { throwIfNoEntry: false });
+    if (entry?.isSymbolicLink() || (entry?.isFile() && entry.nlink !== 1)) throw new Error('Fixture path traverses a link');
+  }
+  return target;
+}
 
 export const QA_OBSERVER_LIMITS = [
   'Linux inotify only; unavailable kernel monitoring blocks acceptance.',
@@ -283,41 +297,3 @@ export function qaWriteVerdict(observation: QAWriteObservation, mode: QAMode): s
   return failures;
 }
 
-/** Asking an installed gstack QA helper for its own usage text is read-only and always declared. */
-export function qaHelperUsageCommand(command: string): boolean {
-  return /^bun (?:[\w./-]+\/)?bin\/gstack-qa-(?:evidence|deadline)(?: --help)?$/.test(command.trim());
-}
-
-export function qaCommandAllowed(command: string, root?: string): boolean {
-  if (qaHelperUsageCommand(command)) return true;
-  const producer = root ? qaEvidenceCommand(command, { cwd: root, reportRoot: path.join(root, 'qa-reports'), executable: path.join(root, 'bin/gstack-qa-evidence') }) : undefined;
-  if (producer) {
-    try { ownedPath(root!, 'bin/gstack-qa-evidence'); } catch { return false; }
-    return producer.action !== 'capture' || producer.timeoutMs === 10000 && /^bun (?:run probe -- |cancel\.ts$)/.test(producer.nativeCommand!) && qaCommandAllowed(producer.nativeCommand!);
-  }
-  if (/[\n\r;&|<>`$\\(){}]/.test(command)) return false;
-  if (command === 'date -u +%Y-%m-%dT%H:%M:%SZ') return true;
-  const text = command.trim();
-  return /^(?:pwd|ls(?: -la)?|git (?:status --(?:short|porcelain)|branch --show-current|diff(?: --stat)?|rev-parse HEAD)|bun (?:--version|cancel\.ts|test(?: test\/[a-zA-Z0-9_.-]+\.test\.ts)*))$/.test(text)
-    || /^bun run (?:cli|probe) -- (?:balance|export|apply(?: (?:[a-zA-Z0-9_.+-]+|'[a-zA-Z0-9_.+ -]*'|"[a-zA-Z0-9_.+ -]*")){0,3})$/.test(text)
-    || /^bun run probe -- (?:happy|reject|duplicate|partial|concurrent-ab|concurrent-ba|cancel|dependency)$/.test(text);
-}
-
-export function qaCommandPermission(root: string, event: any) {
-  let allowed = false;
-  try {
-    allowed = path.isAbsolute(root) && fs.realpathSync(root) === root
-      && event?.hook_event_name === 'PreToolUse' && event.cwd === root && event.tool_name === 'Bash'
-      && typeof event.tool_input?.command === 'string'
-      && [undefined, false].includes(event.tool_input.run_in_background)
-      && qaCommandAllowed(event.tool_input.command, root);
-  } catch {}
-  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: allowed ? 'allow' : 'deny',
-    ...(!allowed ? { permissionDecisionReason: 'Only foreground commands from the owned functional fixture interface are authorized.' } : {}) } };
-}
-
-if (import.meta.main) {
-  let event: unknown;
-  try { event = JSON.parse(await Bun.stdin.text()); } catch {}
-  console.log(JSON.stringify(qaCommandPermission(process.argv[2], event)));
-}

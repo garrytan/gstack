@@ -783,7 +783,7 @@ function bestWindowMatch(clauses: string[][], content: string[], span: number): 
 /** Read-only review/inspection skills win score ties over edit-making skills such as /build-check. */
 const READ_ONLY_SKILLS = new Set([
   'review', 'plan-ceo-review', 'plan-eng-review', 'plan-design-review',
-  'plan-devex-review', 'design-review', 'devex-review', 'qa-only',
+  'plan-devex-review', 'devex-review',
 ]);
 const isReadOnlySkill = (c: RouteCandidate) => c.gstack && READ_ONLY_SKILLS.has(baseName(c.skill));
 
@@ -836,7 +836,7 @@ export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCand
  * installed skill that lists triggers routes too (GST-3123): no host but gstack reads `triggers:`, so a skill
  * that writes them is asking gstack to route it.
  */
-export const ROUTED_SKILLS = ['review', 'qa', 'build-check', 'digital-twin'];
+export const ROUTED_SKILLS = ['review', 'build-check', 'digital-twin'];
 const isRouted = (s: InstalledSkill) => !isGstackSkill(s) || ROUTED_SKILLS.includes(baseName(s.name));
 
 /**
@@ -1269,9 +1269,9 @@ function asksForWork(window: string, trigger: string, threshold = ROUTE_THRESHOL
 /**
  * A prompt that already names a command is never routed: `/` on both hosts, and Codex's `$skill` mention there. Nor is a message
  * another agent or session sent (promptKind): it reports work, and asks the person's session for nothing. Another installed
- * skill's trigger that claims bug reports (claimsBugReports) routes nothing. A report of a defect is not a request to find bugs, so /review and /qa are not named for it unless it holds one of their triggers'
+ * skill's trigger that claims bug reports (claimsBugReports) routes nothing. A report of a defect is not a request to find bugs, so /review is not named for it unless it holds one of its triggers'
  * words in order and never asks for a fix (holdsWords: "review my PR, the login page is broken") (GSTA-759: three long reports
- * that said "test the site" or "find" and "broken" went to /qa); "test the site and fix what you find" reports no defect. Any
+ * went to a testing skill). Any
  * other prompt goes to the skills whose triggers reach the threshold. All of this reads the prompt's prose, never its Markdown
  * code (splitCode), except that an exception name in code reports a bug.
  */
@@ -1288,9 +1288,9 @@ export function routePrompt(prompt: string, skills: InstalledSkill[], threshold 
   const window = promptWindow(parts.prose);
   const userAsksFix = words(window.replace(DESCRIPTIVE_FIX, ' ')).some(w => FIX_WORD.test(w));
   const asks = () => !userAsksFix
-    && routed.some(s => isGstackSkill(s) && ['review', 'qa'].includes(baseName(s.name)) && s.triggers.some(t => holdsWords(window, t)));
+    && routed.some(s => isGstackSkill(s) && baseName(s.name) === 'review' && s.triggers.some(t => holdsWords(window, t)));
   const defect = reportSigns(parts.request, parts).defect || (userAsksFix && reportSigns(unwrapped).defect);
-  const findsOnly = (c: RouteCandidate) => !asks() && defect && c.gstack && ['review', 'qa'].includes(baseName(c.skill));
+  const findsOnly = (c: RouteCandidate) => !asks() && defect && c.gstack && baseName(c.skill) === 'review';
   const reported = bugReport(parts.request);
   const longPrompt = parts.prose.length > PROMPT_HEAD_CHARS;
   const rawClauses = window.split(CLAUSE_BREAK).map(raw => lowered(raw).trim()).filter(Boolean);

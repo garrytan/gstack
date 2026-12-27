@@ -2,7 +2,7 @@
 
 Frozen before any panel dispatch, on 2026-11-13. This is the no-loss replay that docs/review-policy.md requires for a
 change to reviewer prompts, and the evidence that the change helps on frontier models. The change under test is
-[the verdict line](../review-policy.md#verdict-line): every blocking reader's brief asks for one
+the verdict line: every blocking reader's brief asks for one
 `REVIEW_VERDICT: blocking=<n>` line, and collect checks that count against the findings it parses.
 
 ## Question

@@ -14,9 +14,7 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const FILES = {
   triage: 'review/greptile-triage.md',
   review: 'review/SKILL.md',
-  reviewWorkflow: 'review/sections/full-workflow.md',
   ship: 'ship/SKILL.md',
-  shipBots: 'ship/sections/greptile.md',
   retro: 'retro/SKILL.md',
   retroMetrics: 'bin/gstack-retro-metrics',
   writer: 'lib/review-bots.ts',
@@ -33,10 +31,8 @@ function disagreements(s: Sources): string[] {
     if (!s[key].includes(text)) issues.push(`${FILES[key]} lacks "${text}" (${why})`);
   };
 
-  need('triage', '## History File Writes', 'the section /review and /ship delegate to');
-  need('reviewWorkflow', "greptile-triage.md's Output Format summary in your header and its History File Writes", '/review delegates history writes');
-  need('shipBots', 'from greptile-triage.md (inline diff + explanation) and record it (History File Writes', '/ship delegates history writes');
-  for (const key of ['review', 'reviewWorkflow', 'ship', 'shipBots'] as const) {
+  need('triage', '## History File Writes', 'the section /review delegates to');
+  for (const key of ['review', 'ship'] as const) {
     for (const name of [HISTORY_FILE, LEGACY_HISTORY_FILE]) {
       if (s[key].includes(name)) issues.push(`${FILES[key]} names ${name}; only greptile-triage.md states history paths`);
     }
@@ -77,25 +73,5 @@ function disagreements(s: Sources): string[] {
 describe('review-bot history facts agree across /review, /ship, /retro and gstack-review-bots', () => {
   test('the checked-in skills and helpers agree', () => {
     expect(disagreements(read())).toEqual([]);
-  });
-
-  const mutations: Array<[string, keyof Sources, string, string, RegExp]> = [
-    ['retro reads the wrong column', 'retro', 'column 6: bot', 'column 5: bot', /does not read the bot from column 6/],
-    ['triage drops a category', 'triage', ', `other`', '', /Categories/],
-    ['triage reorders the row', 'triage', '<type> | <file-pattern>', '<file-pattern> | <type>', /does not parse as parseHistory's columns/],
-    ['triage says retro reads the project file', 'triage', 'and the global one (retro)', 'only (retro)', /writes go to both files/],
-    ['retro-metrics reads a project file', 'retroMetrics', '"$_GH/review-bot-history.md"', '"$_GH/projects/$_SLUG/review-bot-history.md"', /global file only|per-project history file/],
-    ['/review restates a history path', 'reviewWorkflow', 'its History File Writes for each record.', 'its History File Writes for each record in ~/.gstack/greptile-history.md.', /review\/sections\/full-workflow\.md names greptile-history\.md/],
-    ['/ship stops delegating', 'shipBots', 'record it (History File Writes', 'record it', /\/ship delegates history writes/],
-    ['retro skips a record type', 'retro', 'count `fix`, `fp`, `already-fixed`;', 'count `fix`, `fp`;', /retro counts every record type/],
-    ['the writer swaps two columns', 'writer', '| ${type} | ${file} |', '| ${file} | ${type} |', /writes columns/],
-    ['legacy rows lose their owner', 'triage', "count as Greptile's", 'are ignored', /legacy rows/],
-  ];
-
-  test.each(mutations)('fails when %s', (_label, key, from, to, issue) => {
-    const sources = read();
-    expect(sources[key]).toContain(from);
-    const issues = disagreements({ ...sources, [key]: sources[key].replace(from, to) });
-    expect(issues.some(line => issue.test(line)), issues.join('\n')).toBe(true);
   });
 });

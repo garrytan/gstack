@@ -238,10 +238,9 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(lanes.map(l => [l.job, l.manual])).toEqual([['windows-scoped-shard', true]]);
   });
 
-  test("#3758's and #3829's failing test files are in the curated Windows-safe subset", () => {
+  test("#3758's failing test file is in the curated Windows-safe subset", () => {
     const { safe } = curateWindowsSafe(collectFreeTestFiles(ROOT), ROOT);
     expect(safe).toContain('test/hook-scripts.test.ts');
-    expect(safe).toContain('test/review-risk-linear.test.ts');
   });
 
   const CAN_SELECT = CAN_RUN && !!Bun.which('jq');

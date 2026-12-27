@@ -253,9 +253,6 @@ If the user chooses A, copy the latest screenshots to the baselines directory an
 ## Important Rules
 
 - **Speed matters.** The first minutes after a deploy are the point: reach the first monitoring round as soon as the page list is settled.
-- **Alert on changes, not absolutes.** Compare against baseline, not industry standards.
-- **Screenshots are evidence.** Every alert includes a screenshot path. No exceptions.
-- **Transient tolerance.** Only alert on patterns that persist across 2+ consecutive checks.
 - **Baseline is king.** Without a baseline, canary is a health check. Encourage `--baseline` before deploying.
 - **Performance thresholds are relative.** 2x baseline is a regression. 1.5x might be normal variance.
 - **Read-only.** Observe and report. Don't modify code unless the user explicitly asks to investigate and fix.

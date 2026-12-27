@@ -10,8 +10,7 @@
  * tied to one of them (lib/docs-only.ts directory readers). Unknown keys are warnings to the
  * reader; the classifier then ignores the allow list, so a gstack that does not understand a key never widens on it.
  */
-import type { PolicyError } from './ship-policy';
-import { globError } from './ship-policy-bookkeeping';
+import { globError, type PolicyError } from './ship-policy';
 
 export interface DocsOnlyPolicy { allow: string[]; deny?: string[]; tests?: string[] }
 

@@ -5,8 +5,10 @@
 # Nth proposal to the right surface:
 #
 #   preference     → gstack-question-preference --write
-#   declared-nudge → atomic update to ~/.gstack/developer-profile.json declared
+#   declared-nudge → gstack-developer-profile --nudge-declared
 #   memory-nugget  → append to ~/.gstack/free-text-memory.json (local fallback)
+#
+# A file it can't read is left as it is: the proposal stays pending, exit 1.
 #
 # Always confirm before calling this from the skill — the bin assumes the user
 # already approved (Codex #15 trust boundary). The skill template (/plan-tune
@@ -48,7 +50,6 @@ SLUG="${SLUG:-unknown}"
 PROJECT_DIR="$GSTACK_HOME/projects/$SLUG"
 PROPOSAL_FILE="$PROJECT_DIR/distillation-proposals.json"
 MEMORY_FILE="$GSTACK_HOME/free-text-memory.json"
-PROFILE_FILE="$GSTACK_HOME/developer-profile.json"
 
 ACTION="apply"
 PROPOSAL_IDX=""
@@ -113,7 +114,7 @@ mkdir -p "$PROJECT_DIR"
 PROPOSAL_IDX="$PROPOSAL_IDX" \
 PROPOSAL_FILE_PATH="$PROPOSAL_FILE" \
 MEMORY_FILE_PATH="$MEMORY_FILE" \
-PROFILE_FILE_PATH="$PROFILE_FILE" \
+PROFILE_BIN="$SCRIPT_DIR/gstack-developer-profile" \
 PREF_BIN="$SCRIPT_DIR/gstack-question-preference" \
 GSTACK_STATE_ROOT="$GSTACK_HOME" \
 GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" \
@@ -137,8 +138,15 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override
   if (pr.kind === "memory-nugget") {
     const memPath = process.env.MEMORY_FILE_PATH;
     let mem = { nuggets: [] };
-    try { mem = JSON.parse(fs.readFileSync(memPath, "utf-8")); } catch {}
-    if (!Array.isArray(mem.nuggets)) mem.nuggets = [];
+    try {
+      mem = JSON.parse(fs.readFileSync(memPath, "utf-8"));
+      if (!Array.isArray(mem.nuggets)) throw new Error("it has no nuggets list");
+    } catch (e) {
+      if (e.code !== "ENOENT") {
+        process.stderr.write("memory-nugget apply failed: " + memPath + " cannot be read (" + e.message + "), so nothing was changed. Repair it and try again.\n");
+        process.exit(1);
+      }
+    }
     mem.nuggets.push({
       nugget: pr.nugget,
       applies_to_signal_keys: pr.applies_to_signal_keys || [],
@@ -152,12 +160,23 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override
     console.log("APPLIED: memory-nugget appended to " + memPath);
   }
 
+  // The other two kinds go through the bin that owns the file.
+  const runOwner = async (bin, args) => {
+    const { runScriptSync } = await import(process.env.GSTACK_LIB_DIR + "/script-invocation.ts");
+    const res = runScriptSync(bin, args, { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+    if (res.status !== 0) {
+      const detail = (res.stderr || "").trim() || res.error?.message || (res.stdout || "").trim() || ("exit " + res.status);
+      process.stderr.write(pr.kind + " apply failed: " + detail + "\n");
+      process.exit(1);
+    }
+    return (res.stdout || "").trim();
+  };
+
   // Preference: route through gstack-question-preference for the user-origin
   // gate + event audit trail. source=plan-tune is the allowed value since
   // the user opt-in came from inside /plan-tune.
   if (pr.kind === "preference") {
-    const { runScriptSync } = await import(process.env.GSTACK_LIB_DIR + "/script-invocation.ts");
-    const res = runScriptSync(process.env.PREF_BIN, [
+    await runOwner(process.env.PREF_BIN, [
       "--write",
       JSON.stringify({
         question_id: pr.question_id,
@@ -165,32 +184,17 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override
         source: "plan-tune",
         free_text: (pr.source_quotes || []).join(" | ").slice(0, 300),
       }),
-    ], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
-    if (res.status !== 0) {
-      const detail = (res.stderr || "").trim() || res.error?.message || (res.stdout || "").trim() || ("exit " + res.status);
-      process.stderr.write("preference apply failed: " + detail + "\n");
-      process.exit(1);
-    }
+    ]);
     console.log("APPLIED: preference " + pr.question_id + " → " + pr.preference);
   }
 
-  // Declared-nudge: atomic update to developer-profile.json declared. Magnitude
-  // tiers: small=0.05, medium=0.10, large=0.15. Clamp to [0, 1].
+  // Declared-nudge: gstack-developer-profile holds the profile lock and
+  // refuses a profile it cannot read. Magnitude tiers: small=0.05,
+  // medium=0.10, large=0.15.
   if (pr.kind === "declared-nudge") {
     const mag = { small: 0.05, medium: 0.10, large: 0.15 }[pr.magnitude || "small"] || 0.05;
     const delta = pr.direction === "down" ? -mag : mag;
-    const profilePath = process.env.PROFILE_FILE_PATH;
-    let profile = {};
-    try { profile = JSON.parse(fs.readFileSync(profilePath, "utf-8")); } catch {}
-    profile.declared = profile.declared || {};
-    const cur = typeof profile.declared[pr.dimension] === "number" ? profile.declared[pr.dimension] : 0.5;
-    const next = Math.max(0, Math.min(1, cur + delta));
-    profile.declared[pr.dimension] = +next.toFixed(3);
-    profile.declared_at = stamp;
-    const tmp = profilePath + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(profile, null, 2));
-    fs.renameSync(tmp, profilePath);
-    console.log("APPLIED: declared." + pr.dimension + " " + cur + " → " + profile.declared[pr.dimension]);
+    console.log("APPLIED: " + await runOwner(process.env.PROFILE_BIN, ["--nudge-declared", String(pr.dimension), String(delta)]));
   }
 
   // Mark the proposal as applied so /plan-tune list shows it consumed.

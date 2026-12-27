@@ -109,7 +109,7 @@ _FINALIZED=$(ls -t "$GSTACK_STATE_ROOT/projects/$SLUG/designs/"*/finalized.html 
 **Pick the source** (the user's explicit choice wins):
 
 1. **An approved /design-shotgun PNG.** Resolve it with `~/.claude/skills/gstack/bin/gstack-design-approved "<APPROVED path>"`; on "approved image ... is missing", say so and offer /design-shotgun. Never substitute another image.
-2. **A /design-html `finalized.html`.** The design already exists as live HTML.
+2. **A page from /design-html:** the one the user names, or `FINALIZED` from an older run. The design already exists as live HTML.
 3. **A URL** the user names. A page behind a login: ask for a screenshot and treat it as a PNG.
 4. **A Figma link**, only when `FIGMA_TOKEN: set`. Without the token, ask for an export PNG instead.
 

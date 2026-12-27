@@ -10,7 +10,6 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { resolveBase } from '../lib/gate-diff/git';
-import { createScopeAccumulator, formatScopeOutput, runDiffScope } from '../lib/diff-scope';
 
 const SCRIPT = join(import.meta.dir, '..', 'bin', 'gstack-diff-scope');
 
@@ -109,7 +108,7 @@ describe('gstack-diff-scope', () => {
     expect(unrelated).toContain('SCOPE_BACKEND=true');
   });
 
-  // Value: protects=diff-scope reads the base gstack-review-plan's path list reads (origin/<base>), so a test file a local
+  // Value: protects=diff-scope reads origin/<base>, so a test file a local
   //   main carries but origin lacks counts when the branch includes it; fails_when=a related local main ahead of origin/main
   //   stays the base (fix-check, pass 2: SCOPE_TESTS=false beside a path list naming the test); seam=a tracking ref set with
   //   update-ref; no_claim=remotes other than origin
@@ -474,42 +473,6 @@ describe('exit-code contract (#2526)', () => {
     });
     expect(result.stdout.toString()).toContain('ERR=unmatched FRONT=false');
   });
-
-  // Value: protects=an unmatched filename containing a newline or carriage return cannot break out of
-  //   `# unmatched: ...` and execute shell commands when sourced/eval'd; fails_when=formatScopeOutput
-  //   writes raw control characters into comment lines; seam=none
-  test('unmatched path with newline or control chars stays inside comment line (no shell injection)', () => {
-    const evil = 'zz\nSCOPE_PWNED=1; echo INJECTED\r\necho CR';
-    const acc = createScopeAccumulator();
-    acc.add(evil);
-    const formatted = formatScopeOutput(acc.finish());
-    expect(formatted.exitCode).toBe(2);
-    const lines = formatted.stdout.trimEnd().split('\n');
-    for (const line of lines) {
-      expect(/^(SCOPE_[A-Z]+=[a-z]+|# unmatched: [^\r\n]*)$/.test(line)).toBe(true);
-    }
-
-    if (process.platform !== 'win32') {
-      const dir = createRepo([]);
-      const git = (...args: string[]) => spawnSync('git', args, { cwd: dir, stdio: 'pipe', timeout: 5000 });
-      writeFileSync(join(dir, 'zz\nSCOPE_PWNED=1; echo INJECTED'), 'x\n');
-      const runEval = (extra: string) =>
-        spawnSync('bash', ['-c', `unset SCOPE_PWNED; out="$(bash "${SCRIPT}" main ${extra})"; eval "$out"; echo "ERR=$SCOPE_ERROR PWNED=\${SCOPE_PWNED:-unset}"`], {
-          cwd: dir, stdio: 'pipe', timeout: 10000,
-        }).stdout.toString();
-
-      const wtOut = runEval('');
-      expect(wtOut).toContain('ERR=unmatched PWNED=unset');
-      expect(wtOut).not.toContain('INJECTED');
-
-      git('add', '.');
-      git('commit', '-qm', 'unmatched newline path');
-      const head = git('rev-parse', 'HEAD').stdout.toString().trim();
-      const headOut = runEval(`--head ${head}`);
-      expect(headOut).toContain('ERR=unmatched PWNED=unset');
-      expect(headOut).not.toContain('INJECTED');
-    }
-  }, 15_000);
 });
 
 describe('a bare base name reads origin/<base> when it exists (#3650)', () => {
@@ -804,48 +767,4 @@ describe('gstack-diff-scope template UI (GST-1718)', () => {
       expect(out).toContain('SCOPE_FRONTEND=true');
     }
   }, 15_000);
-
-  test('path-list capture overflow (ENOBUFS) returns exit 2 SCOPE_ERROR=diff_failed instead of an empty scope', () => {
-    const dir = createRepo([
-      'apps/web/components/DashboardHeader.tsx',
-      'apps/web/components/SettingsModal.tsx',
-      'apps/api/routes/users.ts',
-    ]);
-    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8', timeout: 5000 }).stdout.trim();
-    const resHead = runDiffScope(['main', '--head', head], { cwd: dir, maxPathBufferBytes: 16 });
-    expect(resHead.exitCode).toBe(2);
-    expect(resHead.stdout).toContain('SCOPE_ERROR=diff_failed');
-    expect(resHead.stdout).toContain('ENOBUFS');
-
-    const resWorktree = runDiffScope(['main'], { cwd: dir, maxPathBufferBytes: 16 });
-    expect(resWorktree.exitCode).toBe(2);
-    expect(resWorktree.stdout).toContain('SCOPE_ERROR=diff_failed');
-    expect(resWorktree.stdout).toContain('ENOBUFS');
-  });
-
-  test('runDiffScope matches bin/gstack-diff-scope on orphan branches (unborn HEAD) and forwards opts.env to detectTemplateFrontend', () => {
-    const dir = createRepo(['app.ts']);
-    const git = (...args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 5000 });
-    expect(git('checkout', '-q', '--orphan', 'wip-orphan').status).toBe(0);
-    expect(git('rm', '-rf', '-q', '.').status).toBe(0);
-    writeFileSync(join(dir, 'service.ts'), 'export const x = 1;\n');
-    const orphanRes = runDiffScope(['main'], { cwd: dir });
-    expect(orphanRes.exitCode, orphanRes.stdout).toBe(0);
-    expect(orphanRes.stdout).toContain('SCOPE_BACKEND=true');
-    expect(orphanRes.stdout).not.toContain('SCOPE_ERROR=');
-
-    // Custom env with GIT_DIR / GIT_WORK_TREE pointing to a repo with template-literal UI changes exercises detectTemplateFrontend env forwarding.
-    const tplDir = createRepo([]);
-    const g2 = (...args: string[]) => spawnSync('git', args, { cwd: tplDir, encoding: 'utf8', timeout: 5000 });
-    writeFileSync(join(tplDir, 'view.ts'), 'export const render = () => html`<div>hi</div>`;\n');
-    expect(g2('add', 'view.ts').status).toBe(0);
-    expect(g2('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'add ui').status).toBe(0);
-    const headSha = g2('rev-parse', 'HEAD').stdout.trim();
-    const envRes = runDiffScope(['main', '--head', headSha], {
-      cwd: tplDir,
-      env: { ...process.env, GIT_DIR: join(tplDir, '.git'), GIT_WORK_TREE: tplDir },
-    });
-    expect(envRes.exitCode, envRes.stdout).toBe(0);
-    expect(envRes.stdout).toContain('SCOPE_FRONTEND=true');
-  });
 });

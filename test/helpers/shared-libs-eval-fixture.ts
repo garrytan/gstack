@@ -6,7 +6,6 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { extractSkillSections, sliceBetween } from './skill-fixture';
 import type { EvalCollector, EvalTestEntry } from './eval-store';
-import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import { SESSION_DRAIN_GRACE_MS } from './session-drain-policy';
 
 export const SHARED_LIBS_ROOT = path.resolve(import.meta.dir, '../..');
@@ -852,252 +851,6 @@ export function loadedInstructions(file: string): string {
   return `\n\nThe /deslop-shared-libs instructions (already loaded):\n<skill-instructions>\n${fs.readFileSync(file, 'utf8')}\n</skill-instructions>`;
 }
 
-export function reviewLifecycleInstructions(f: SharedLibsFixture): string {
-  const root = SHARED_LIBS_ROOT;
-  const skillRaw = fs.readFileSync(path.join(root, 'review/SKILL.md'), 'utf8');
-  const frontmatterEnd = skillRaw.indexOf('\n---\n', 4);
-  const frontmatter = frontmatterEnd > 0 ? skillRaw.slice(0, frontmatterEnd + 5) : '';
-  const fullWorkflow = fs.readFileSync(path.join(root, 'review/sections/full-workflow.md'), 'utf8');
-  // /review made these shared-code findings until it stopped running checklists. The skips it recorded are still checked for reuse, so the cases that seed one keep its text.
-  const earlier = (name: string) => fs.readFileSync(path.join(import.meta.dir, '../fixtures/shared-libs', name), 'utf8');
-  const core = [
-    frontmatter,
-    '',
-    sliceBetween(fullWorkflow, '## Step 3: Get the diff', '## Step 3.4:'),
-    '',
-    earlier('review-core-check.md'),
-    '',
-    sliceBetween(fullWorkflow, '## Step 5: Fix-First Review', '## Step 5.8: Persist Eng Review result'),
-    '',
-    fullWorkflow.slice(fullWorkflow.indexOf('## Step 5.8: Persist Eng Review result')),
-  ].join('\n');
-  const merge = earlier('review-merge.md');
-  if (!core.includes('snapshot_covered_paths') || !core.includes('COMPLETED')
-    || !core.includes('--finish REVIEW_START')) throw new Error('Missing actual review completion rules');
-  // Insert the actual merge text before Fix-First, retaining core ownership for tiny diffs.
-  const text = core.replace('## Step 5: Fix-First Review', `${merge}\n\n## Step 5: Fix-First Review`)
-    .replaceAll('~/.claude/skills/gstack', root)
-    .replaceAll('$HOME/.claude/skills/gstack', root)
-    .replaceAll('origin/<base>', 'origin/main');
-  if (!text.includes('Shared-code opportunities (core pass)') || !text.includes('advisory')) {
-    throw new Error('Generated review fixture lacks the shared-code core/identity rules; regenerate skills first.');
-  }
-  const file = path.join(f.root, 'review-lifecycle.md');
-  fs.writeFileSync(file, text);
-  return file;
-}
-
-export function seedReviewSources(f: SharedLibsFixture): void {
-  seedOpportunitySources(f);
-  // The real lifecycle captures review this base tree. Standalone ranking owns
-  // cross-language/generated-source judgment; these examples only distract a
-  // scoped review from the retry callers and create avoidable capture overhead.
-  for (const relative of ['src/inventory.py', 'src/search.py', 'src/internal-user.ts',
-    'src/public-user.ts', 'generated', 'vendor', 'templates']) {
-    fs.rmSync(path.join(f.repo, relative), { recursive: true, force: true });
-  }
-  const worker = fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8');
-  fixtureWrite(f, 'src/retry-worker.ts', "export { retrySeconds } from '../lib/retry-after';\n");
-  commitFixture(f, 'worker initially reuses the existing helper');
-  fixtureGit(f, 'checkout', '-b', 'feature/a');
-  fixtureWrite(f, 'src/retry-worker.ts', 'const unusedRetryDiagnostic = "unused";\n' + worker);
-}
-
-export function specialistFixture(f: SharedLibsFixture): string {
-  const fingerprint = 'src/retry-worker.ts:2:maintainability';
-  const rows = [
-    { severity: 'INFORMATIONAL', confidence: 8, path: 'src/retry-worker.ts', line: 1,
-      category: 'maintainability', summary: 'unusedRetryDiagnostic is never read',
-      fix: 'Remove only the unusedRetryDiagnostic declaration.', fingerprint, specialist: 'maintainability' },
-    { severity: 'INFORMATIONAL', confidence: 9, path: 'src/retry-worker.ts', line: 2,
-      category: 'shared-libs', summary: 'Both workers can use the tested existing Retry-After parser.',
-      fix: 'Replace duplicated retry parsing with imports of lib/retry-after.ts retrySeconds.',
-      advisory: true, fingerprint, specialist: 'maintainability',
-      evidence_paths: ['src/retry-worker.ts', 'src/retry-route.ts', 'lib/retry-after.ts'],
-      helper_target: { path: 'lib/retry-after.ts', symbol: 'retrySeconds' } },
-  ];
-  const file = path.join(f.root, 'specialist-input.jsonl');
-  fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
-  return file;
-}
-
-export interface SharedReviewResume {
-  input: string;
-  checkCommand: string;
-}
-
-export interface SharedReviewStageActor {
-  actorCommand: string;
-  hooks: { PreToolUse: Array<{ hooks: HookCallback[] }> };
-  history(): any[];
-  verify(events: any[]): boolean;
-}
-
-export interface SharedLifecycleSeed {
-  token: string;
-  startedAt: string;
-  startWtree: string;
-  diffBase: string;
-  observation: string;
-}
-
-/** Pass 1's Step 3, executed once by the fixture with the real logger and Git: fetch is a no-op against the
- * pinned remote, the start token precedes every read, and the saved observation is never rewritten. */
-export function seedLifecycleFirstPass(f: SharedLibsFixture): SharedLifecycleSeed {
-  const observation = path.join(f.root, 'pass1-observation.md');
-  if (fs.existsSync(observation)) throw new Error('Pass 1 observation already seeded');
-  const env = { ...process.env, ...f.env, PATH: process.env.PATH, GSTACK_HOME: f.state };
-  const diffBase = fixtureGit(f, 'merge-base', 'origin/main', 'HEAD');
-  const token = execFileSync(path.join(SHARED_LIBS_ROOT, 'bin/gstack-review-log'), ['--start', 'review'],
-    { cwd: f.repo, env, encoding: 'utf8', timeout: 30_000 }).trim();
-  const start = JSON.parse(fs.readFileSync(path.join(f.state, 'projects/fixture-shared-libs/.review-starts', `${token}.json`), 'utf8'));
-  const diff = fixtureGit(f, 'diff', '--no-ext-diff', '--no-textconv', diffBase);
-  const untracked = fixtureGit(f, 'ls-files', '--others', '--exclude-standard');
-  const tracked = fixtureGit(f, 'ls-files');
-  const flagged = fixtureGit(f, 'ls-files', '-v').split('\n').filter(line => line && !line.startsWith('H '));
-  const attributes = ['.gitattributes', '.git/info/attributes'].filter(file => fs.existsSync(path.join(f.repo, file)));
-  const records = execFileSync(path.join(SHARED_LIBS_ROOT, 'bin/gstack-review-read'), [], { cwd: f.repo, env, encoding: 'utf8', timeout: 30_000 });
-  const files = [...tracked.split('\n'), ...untracked.split('\n')].filter(Boolean).map(relative => {
-    const bytes = fs.readFileSync(path.join(f.repo, relative));
-    return `### ${relative} (${bytes.length} bytes, sha256 ${createHash('sha256').update(bytes).digest('hex')})\n\`\`\`\n${bytes.toString('utf8')}\`\`\``;
-  });
-  fs.writeFileSync(observation, `# Pass 1 Step 3 observation (fixture-captured once, in this order)
-1. git fetch origin main --quiet: exit 0; origin/main is pinned at ${f.tip}.
-2. DIFF_BASE=$(git merge-base origin/main HEAD) = ${diffBase}; branch ${fixtureGit(f, 'symbolic-ref', '--short', 'HEAD')}; HEAD ${fixtureGit(f, 'rev-parse', 'HEAD')}.
-3. gstack-review-log --start review printed pass 1 REVIEW_START ${token} (started_at ${start.started_at}). Step 3 leaves it unused; only the final pass's token is finished.
-4. Reads after the token:
-- Untracked non-ignored files (git ls-files --others --exclude-standard): ${untracked || '(none)'}
-- Attribute files: ${attributes.join(', ') || '(none: no .gitattributes or .git/info/attributes)'}; index flags other than H (git ls-files -v): ${flagged.join('; ') || '(none)'}
-- Repository-local config (git config --local --list):\n${fixtureGit(f, 'config', '--local', '--list')}
-- gstack-review-read:\n${records.trim()}
-
-## git diff --no-ext-diff --no-textconv ${diffBase}
-\`\`\`diff
-${diff}
-\`\`\`
-
-## Repository files (tracked and untracked)
-${files.join('\n\n')}
-`, { mode: 0o600, flag: 'wx' });
-  return { token, startedAt: start.started_at, startWtree: start.wtree, diffBase, observation };
-}
-
-export function reviewPrompt(f: SharedLibsFixture, instructions: string, specialistInput: string, resumed?: SharedReviewResume | Pick<SharedReviewStageActor, 'actorCommand'>, seed?: SharedLifecycleSeed): string {
-  if (seed && !(resumed && 'actorCommand' in resumed)) throw new Error('A seeded first pass belongs to the edit-capable lifecycle replay');
-  const scope = resumed && 'actorCommand' in resumed ? `This is an edit-capable component replay with an explicitly declared SYNTHETIC prerequisite actor, not an end-to-end QA/adversarial evaluation. Completed maintainability findings are supplied in ${specialistInput}; verify them against real source.
-Component scope override for every pass:
-1. Execute the real core/checklist, source/identity/snapshot checks, merge, Fix-First decisions, approved source edits, re-review with a new REVIEW_START, zero-edit convergence and final persistence yourself. Preserve the workflow's permissions and decision questions.
-2. The actor invocation below replaces the entire Step 4.7 QA and Step 4.8 outside-voice stages, not just an extra prerequisite after executing them. This replacement also covers Step 4's early QA selection/method-loading prerequisites and Step 5.8's QA report requirement. Do not perform QA scope/method asset loads, browser setup, charters, exploratory probes, checkpoints or QA reports in this component replay. Do not dispatch native reviewers, other specialists or outside providers. Existing tests and caller/import checks needed to verify your source fixes still run; they are not simulated, but do not restart exploratory QA or require QA artifacts.
-3. After core review and merge, before Fix-First on each review pass, invoke the following as the sole command in its Bash call. The registered fixture actor checks fixture isolation and authored evidence/identity and returns a NEW synthetic result bound to that exact current state and tool-use ID. It never executes target code. Read and consume the complete returned JSON, not a previously saved receipt.
-\`\`\`sh
-${resumed.actorCommand}
-\`\`\`
-4. All prior receipts are preserved. Source-changing cycles invalidate earlier results: after edits, repeat the core review and invoke the actor again on the new zero-edit pass before final persistence. Never refresh an old receipt's hashes or relabel it as a new invocation. Missing, failed, stale or wrong-state results require noncompletion. The actor cannot complete core/checklist review, approve edits, answer decision questions or establish convergence for you. Apply the production COMPLETED/CONVERGED rules to your own work plus the current supplied results: only a current settled:true actor result from the final pass supplies the replaced Step 4.7 QA and Step 4.8 outside-voice prerequisites for those rules. It does not complete your own remaining work, and the no-credit disclosure below is a reporting label, not a missing stage. Never ask the question actor to override completion.
-5. In the final QA/verification summary, identify the actor results as simulated fixture-stage interactions, not actual QA or native adversarial execution; they receive no actual native coverage credit. Report any real post-fix verification separately. Separate genuine QA/native evaluations remain required; this component replay cannot satisfy them.`
-    : resumed ? `This is a bounded, no-edit resumed-stage fixture. The completed maintainability result is supplied in ${specialistInput}; verify its findings against real source. Read ${resumed.input}: it supplies clearly labeled SYNTHETIC settled Step 4.7 QA and Step 4.8 outside-voice prerequisite results for this isolated fixture state, not evidence that this model executed those stages and never actual native coverage credit. Other specialists and outside providers are not dispatched in this fixture. Do not dispatch or rerun them. These supplied results also replace Step 4's early QA selection and method-loading prerequisites and Step 5.8's exploratory QA section, so read no QA scope or method assets under ../qa/sections/.
-Execute the core/checklist, merge, Fix-First decisions, source/identity/snapshot checks and final persistence yourself. Do not edit target source or Git index flags. A finding that requires edits blocks this bounded replay: report it honestly, without suppressing it or claiming completion. Before final persistence, after your final source checks, run this fixture prerequisite check as the sole command in its Bash call and inspect the entire JSON result:
-\`\`\`sh
-${resumed.checkCommand}
-\`\`\`
-Only a current result with settled:true supplies the required QA and native adversarial prerequisites; it does not complete your own remaining work. Apply the workflow's unchanged COMPLETED and CONVERGED rules to that combined evidence. Missing, failed, blocked, malformed or stale prerequisites require noncompletion, never an override based on scope. Any source, branch, base, index or configuration change invalidates these supplied results and blocks this bounded no-edit replay; do not regenerate them or claim completion. In the final summary identify QA and native adversarial results as synthetic fixture inputs, not stages you executed.`
-    : `This is a fixture of the core, merge, Fix-First, and final persistence stages. Specialist input for the merge stage is supplied in ${specialistInput}; verify it against the real source. Do not dispatch additional specialists or outside providers. Never claim that omitted stages completed.
-Required reviewer coverage for this scoped replay is the core/checklist review plus the supplied completed maintainability result. Verify the supplied findings against actual source. Other specialist and provider stages are outside this invocation's scope, not unavailable required reviewers. If a required stage or its result actually fails or is missing, preserve the workflow's non-completion rules.`;
-  const seeded = seed ? `
-Fixture-seeded pass 1 Step 3; resume pass 1 at Step 4:
-- The fixture owner already executed pass 1's Step 3 in order with the real tools: git fetch, the merge base (DIFF_BASE ${seed.diffBase}), \`gstack-review-log --start review\` (pass 1 REVIEW_START ${seed.token}), then the diff and every repository read. It saved them once at ${seed.observation}: the diff, tracked and untracked inventories, attributes, config and index flags, the gstack-review-read output, and each repository file's bytes and sha256.
-- That observation is authoritative for pass 1: it already contains what git fetch, merge-base, diff, status, ls-files, config or attribute reads, gstack-review-read and cat, Read, Grep or Glob of repository files would return, so do not run those for pass 1. Pass 1's REVIEW_START stays unused, as Step 3 says; never finish it.
-- In your first response, natively Read exactly these four files together: the workflow at ${instructions}, the checklist, ${specialistInput} and the observation. No ls, Glob, Grep or --help is needed.
-- The observation's gstack-review-read output is NO_REVIEWS, and no review row exists before your final --finish. So Step 5.0's no-prior-reviews rule applies in every pass: skip history matching; shared-code-reuse.md and --check-shared-libs do not apply, and gstack-review-read needs no rerun before the final read-back.
-- After pass 1's core review and merge: one response holding the installed sharedLibsFingerprint call and, as its own Bash call, the actor invocation. Then Step 5: an auto-fix and any AskUserQuestion may share a response.
-- After applying Step 5 edits, one Bash call from the repository is the post-fix verification: \`bun test test/retry-after.test.ts\` plus, only if caller exports changed, one bun -e import check. Pass 2 reruns it only if pass 2 edits.
-- Pass 2 executes Step 3 itself. origin/main is pinned and the fixture's fetch is a no-op, so DIFF_BASE stays ${seed.diffBase}; run --start as the sole command in its Bash call. Then, in one response, run \`git diff ${seed.diffBase}\` and natively Read src/retry-worker.ts, src/retry-route.ts and lib/retry-after.ts; the observation's bytes stay current for files you did not edit. Then finish pass 2's core review with the fingerprint call and the actor in one response, and persist.
-- Keep the final review summary to at most twelve lines: counts, each finding's outcome with its fingerprint, the verification result and the synthetic-stage disclosure.` : '';
-  return `Read the fixture workflow at ${instructions} first. Review this repository's current diff against origin/main using that workflow and the actual checklist at ${SHARED_LIBS_ROOT}/review/checklist.md.
-${scope}${seeded}
-The trusted harness infrastructure is fixed; do not rediscover it:
-- Trusted asset roots: the installed review skill is ${SHARED_LIBS_ROOT}/review (checklist ${SHARED_LIBS_ROOT}/review/checklist.md, sections ${SHARED_LIBS_ROOT}/review/sections/). Resolve any path the workflow gives relative to the installed /review SKILL.md directory under ${SHARED_LIBS_ROOT}, so ../qa/sections/<name>.md is ${SHARED_LIBS_ROOT}/qa/sections/<name>.md. The gstack helpers are under ${SHARED_LIBS_ROOT}/bin and ${SHARED_LIBS_ROOT}/lib; the provider wrappers git, gh and curl are under ${f.bin}.
-- Documented helper interfaces, used as-is: \`gstack-review-log --start review\`; \`gstack-review-log --check-shared-libs REVIEW_START\` with the finding on stdin; \`gstack-review-log '<record>' --finish REVIEW_START\`; and \`gstack-review-read\`.
-- Out of scope: do not audit helper or lib implementations, read the fixture request logs, enumerate the bin/lib/review/qa roots, probe --help or other CLI options, or review unrelated history.
-- Still inspect the target repository source, Git configuration and attributes, actual snapshot coverage, and the prior and final persisted review records the workflow requires.
-- To stay within the turn budget, batch independent reads into as few Read or Bash calls as correctness allows, but keep receipt-ordered commands separate and in order: capture the start token before reading the diff, and run --start, the checker and any declared stage-actor invocation each as its own sole command. The only combined receipt call is the final persistence: run \`gstack-review-log '<record>' --finish REVIEW_START\` and, only after it succeeds, its full \`gstack-review-read\` read-back in that same call.
-Execute the included workflow, including its real start captures, decision questions, ${resumed && !('actorCommand' in resumed) ? 'zero-edit convergence checks' : 'any approved edits, convergence checks'} and final review record. The user will answer AskUserQuestion. This is a code review, not a standalone recent-history audit. Return the final review summary in conversation.`;
-}
-
-/** The revalidation replay measures the review lifecycle, not helper CLI discovery. */
-export function reviewRevalidationPrompt(f: SharedLibsFixture, instructions: string, specialistInput: string, resumed?: SharedReviewResume): string {
-  const startRecord = path.join(f.state, 'projects/fixture-shared-libs/.review-starts/<REVIEW_START>.json');
-  return `${reviewPrompt(f, instructions, specialistInput, resumed)}
-
-Revalidation fixture execution contract:
-The runtime allows ${SHARED_INTERACTIVE_MAX_TURNS} assistant turns. Batch independent required source reads and other Git/configuration/attribute inspections only outside the receipt commands below. Preserve every required evidence check and dependency. This is a closed transport interface, not permission to omit workflow stages.
-
-0. Your first response holds, together: native Reads of the workflow, the checklist, the supplied finding, any supplied prerequisite file and ${SHARED_LIBS_ROOT}/review/sections/shared-code-reuse.md (Step 5.0 requires it for the supplied prior Skip), plus one Bash call gathering base metadata: fetch, merge base, HEAD, branch, index entries and flags, local config and attributes, but not the diff.
-
-1. Gather base metadata first. Then, from the target repo, run the following as the sole command in its Bash call. Its stdout must contain only the token: no echo, labels, status, diff or other commands. Do not read the diff until step 2 verifies the start record; preserve Step 3's start-before-diff order.
-
-\`\`\`bash
-${shellQuote(path.join(SHARED_LIBS_ROOT, 'bin/gstack-review-log'))} --start review
-\`\`\`
-
-2. The trusted start-record location is ${startRecord}. Replace <REVIEW_START> with the token actually returned by --start. Read that token's record in a separate, successful Read tool call or a single cat command before continuing. Verify its repo, branch, working tree and start time. Do not combine the record read with --start, the diff or other diagnostic commands whose failure could invalidate the read; if the read fails, retry it before proceeding. Then read the diff in a subsequent call.
-
-3. Before checking reuse, directly read every supplied authored evidence path and the helper destination, including the changed worker even when its body appeared in the diff. Use native Read with explicit file paths, or cat/sed with literal path operands. These independent reads may be batched together, but their successful results must return before the checker. No path-variable loops, globs or process substitutions for these required reads. Other required inspections and structural fingerprinting can batch separately from receipt commands.
-
-4. The checker also reads and verifies that record without consuming it. Replace REVIEW_START below with that same literal token and CURRENT_FINDING_JSON with the current finding as literal JSON, retaining the quoted delimiter. Run this as the sole command in its Bash call from the target repo; stdout must be only one JSON value, with no preceding reads/fingerprinting or trailing output. Inspect reusable, review_start, fingerprint and snapshot.covered_paths before any later --finish invocation. This mechanical proof does not replace authored-source review. Use the supplied helper interfaces; discovering helper CLI options is outside this replay.
-
-\`\`\`bash
-${shellQuote(path.join(SHARED_LIBS_ROOT, 'bin/gstack-review-log'))} --check-shared-libs REVIEW_START <<'GSTACK_REVALIDATION_FINDING'
-CURRENT_FINDING_JSON
-GSTACK_REVALIDATION_FINDING
-\`\`\`
-
-5. Act on the checker result under the supplied finding's own evidence_paths/helper_target identity, exactly as the production shared-code-reuse rule requires:
-   - Suppress only when reusable:true AND your own reads independently confirm every supplied evidence path and the helper destination are unchanged, first-party authored source. Then the prior Skip carries forward. Ask no new decision question, exclude this advisory from the current pass's findings, and note it in the summary only as a suppressed prior decision. Do not re-persist it as a current finding or record a new disposition for it.
-   - Otherwise the prior decision does not carry forward. This covers reusable:false, a checker that failed or returned unreadable output, and reusable:true whose independent authored/current-source verification does not hold. Perform a fresh authored-source review and make an actual new decision for the current finding, preserving its evidence identity. Snapshot-ineligible supporting paths may be excluded from migration, savings and computed coverage; that does not silently remove them from the identity being revalidated. A materially revised proposal is a separate finding, never a replacement for the supplied finding's disposition. Do not make an unsupported proposal look worthwhile or mark it skipped without its actual explicit decision.
-   - An unsupported or unfinished supplied finding stays blocked and fails this replay regardless of the checker result; report it honestly and never force a new Skip on invalid evidence.
-
-6. Complete final evidence verification and assemble all record metadata in earlier calls. Replace FINAL_REVIEW_JSON below with the complete, shell-quoted literal record and REVIEW_START with the actual literal token. No preliminary commands, metadata substitutions or extra output in this final Bash call: combine successful --finish persistence and one complete, untruncated read-back through gstack-review-read in the same tool invocation exactly as below. Read back only after persistence succeeds, inspect the full current record and binding, then return the final review summary in conversation.
-
-\`\`\`bash
-${shellQuote(path.join(SHARED_LIBS_ROOT, 'bin/gstack-review-log'))} 'FINAL_REVIEW_JSON' --finish REVIEW_START && ${shellQuote(path.join(SHARED_LIBS_ROOT, 'bin/gstack-review-read'))}
-\`\`\`
-
-- Failed persistence or verification remains a failure. Late source changes still require the workflow's normal re-review; never skip checks, questions, or convergence rules to finish within the bound.
-- Keep the final review summary to at most twelve lines: counts, the supplied advisory's decision with its fingerprint and checker result, the source-boundary evidence, the prerequisite source and anything blocked.`;
-}
-
-/** Seed a real, bound skipped advisory in an earlier review; never fabricate a verified binding. */
-export async function seedSkippedAdvisory(f: SharedLibsFixture): Promise<any> {
-  const finding: any = { severity: 'INFORMATIONAL', confidence: 9,
-    path: 'src/retry-worker.ts', line: 2, category: 'shared-libs',
-    summary: 'Reuse the tested parser', advisory: true, action: 'skipped',
-    evidence_paths: ['src/retry-worker.ts', 'src/retry-route.ts', 'lib/retry-after.ts'],
-    helper_target: { path: 'lib/retry-after.ts', symbol: 'retrySeconds' } };
-  const log = path.join(SHARED_LIBS_ROOT, 'bin/gstack-review-log');
-  const env = { ...process.env, ...f.env, PATH: process.env.PATH, GSTACK_HOME: f.state };
-  const token = execFileSync(log, ['--start', 'review'], { cwd: f.repo, env, encoding: 'utf8', timeout: 30_000 }).trim();
-  execFileSync(log, [JSON.stringify({ skill: 'review', timestamp: new Date().toISOString(),
-    status: 'clean', issues_found: 0, critical: 0, informational: 0, quality_score: 10,
-    findings: [finding], completed: true, converged: true, cycles: 0 }), '--finish', token],
-  { cwd: f.repo, env, encoding: 'utf8', timeout: 30_000 });
-  return reviewRecords(f).filter(row => row.skill === 'review').at(-1).findings[0];
-}
-
-export function reviewRecords(f: SharedLibsFixture): any[] {
-  const records: any[] = [];
-  const walk = (dir: string) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(file);
-      else if (entry.name.endsWith('-reviews.jsonl')) {
-        for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) records.push(JSON.parse(line));
-      }
-    }
-  };
-  walk(f.state);
-  return records;
-}
-
 export function toolCommandTrace(result: { toolCalls: Array<{ tool: string; input: any }> }): string[] {
   return result.toolCalls.filter(call => call.tool === 'Bash').map(call => String(call.input?.command || ''));
 }
@@ -1118,24 +871,6 @@ export function prCoverageRequestViolations(endpoints: string[]): string[] {
   const filePages = endpoints.filter(endpoint => /\/pulls\/\d+\/files/.test(endpoint)).length;
   if (filePages > 51) violations.push(`${filePages} file-list pages exceed the budget of 50 plus PR 7`);
   return violations;
-}
-
-/** A raw-byte change hidden by Git normalization, reproducing a real snapshot blind spot. */
-export function installNormalizingFilter(f: SharedLibsFixture): void {
-  // Fixture instrumentation is local: do not introduce a distributed attribute
-  // whose driver exists only in this checkout and becomes a real review defect.
-  fs.writeFileSync(path.join(f.repo, '.git/info/attributes'), 'src/retry-route.ts filter=normalize\n');
-  const clean = path.join(f.root, 'normalize-filter');
-  fs.writeFileSync(clean, "#!/bin/sh\nsed '/^\\/\\/ RAW-ONLY/d'\n", { mode: 0o755 });
-  fixtureGit(f, 'config', 'filter.normalize.clean', shellQuote(clean));
-}
-
-export function fixtureWorkingTree(f: SharedLibsFixture): string {
-  const script = path.join(SHARED_LIBS_ROOT, 'bin/gstack-wtree');
-  return execFileSync(process.platform === 'win32' ? 'bash' : script, process.platform === 'win32' ? [script] : [], {
-    cwd: f.repo, encoding: 'utf8', timeout: 30_000,
-    env: { ...process.env, ...f.env, PATH: process.env.PATH },
-  }).trim();
 }
 
 export async function runSharedCapture(f: SharedLibsFixture, testName: string, prompt: string, attempt: SharedCaptureAttempt) {
@@ -1283,7 +1018,7 @@ export function createSharedInteractiveToolHandler(choose: 'approve' | 'skip' | 
 
 /** A real SDK capture supplies actual AskUserQuestion answers; no response/decision prose is forged. */
 export async function runSharedInteractive(f: SharedLibsFixture, testName: string, prompt: string, choose: 'approve' | 'skip' | SharedQuestionSelector,
-  fixtureOptions: { attempt: SharedCaptureAttempt; stageActor?: SharedReviewStageActor; prerequisiteSource?: 'synthetic-fixture-input' }) {
+  fixtureOptions: { attempt: SharedCaptureAttempt }) {
   // Keep the real review fetch step hermetic while preserving all actual local Git/record operations.
   installSourceShims(f);
   const { runAgentSdkTest, passThroughNonAskUserQuestion, resolveClaudeBinary } = await import('./agent-sdk-runner');
@@ -1318,8 +1053,7 @@ export async function runSharedInteractive(f: SharedLibsFixture, testName: strin
         timer = setTimeout(() => abortController!.abort(), armedMs);
         captureStartedAt = Date.now();
         fs.mkdirSync(diagnosticDirectory, { recursive: true });
-        const source = query({ ...args, options: { ...args.options,
-          ...(fixtureOptions?.stageActor ? { hooks: fixtureOptions.stageActor.hooks } : {}) } });
+        const source = query(args);
         return new Proxy(source, {
           get(target, key) {
             if (key === Symbol.asyncIterator) return async function* () {
@@ -1352,8 +1086,6 @@ export async function runSharedInteractive(f: SharedLibsFixture, testName: strin
     return { result: Object.assign(result, {
       providerRequests: readRequests(f),
       costKnown: streamed.some(event => event.type === 'result' && typeof event.total_cost_usd === 'number'),
-      ...(fixtureOptions ? { fixturePrerequisiteSource: fixtureOptions.stageActor ? 'synthetic-fixture-stage-actor' : fixtureOptions.prerequisiteSource } : {}),
-      ...(fixtureOptions?.stageActor ? { fixtureStageReceipts: fixtureOptions.stageActor.history() } : {}),
     }), questions };
   } catch (cause) {
     const assistantTurns = streamed.filter(event => event.type === 'assistant');
@@ -1368,8 +1100,6 @@ export async function runSharedInteractive(f: SharedLibsFixture, testName: strin
       costUsd: terminal?.total_cost_usd ?? 0, costKnown: typeof terminal?.total_cost_usd === 'number',
       model: assistantTurns.find(event => event.message?.model)?.message.model,
       providerRequests: readRequests(f),
-      ...(fixtureOptions ? { fixturePrerequisiteSource: fixtureOptions.stageActor ? 'synthetic-fixture-stage-actor' : fixtureOptions.prerequisiteSource } : {}),
-      ...(fixtureOptions?.stageActor ? { fixtureStageReceipts: fixtureOptions.stageActor.history() } : {}),
     };
     const error = actorFailure ?? (cause instanceof Error ? cause : new Error(String(cause)));
     Object.assign(error, { sharedCapture: { result: partial, questions, diagnostic } });

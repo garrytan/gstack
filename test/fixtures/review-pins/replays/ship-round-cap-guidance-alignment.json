@@ -1,4 +1,0 @@
-{
-  "replay": "ship-round-cap-guidance-alignment",
-  "justification": "Deterministic no-loss replay for removing contradictory restart-/gstack-ship prose in two stop-reason strings of lib/review-depth.ts (prCapped blocker stop and CAPTAIN_DECIDES). Only two stop reason strings change; every History field, step transition, readOnly/keepReader flag, dispatch list, DEPTH_RULES hash, all 5,760 frozen history-grid cells (MAIN_PLANS 1,440, MAIN_972_PLANS 1,152, MAIN_1350_PLANS 3,168), all six brief-bodies/* cut from ship/sections/*, all specialist checklists, review/checklist.md, review/design-checklist.md, review/gate-integrity.md, and lib/review-risk.ts remain 100% unchanged. Verified with test/review-depth.test.ts, test/review-depth-lean.test.ts, test/review-risk-token-paths.test.ts, test/review-plan-pr-rounds.test.ts, test/review-packets-removed.test.ts, and test/ship-round-cap-guidance.test.ts."
-}

@@ -13,7 +13,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFile, spawnSync } from 'child_process';
 import { promisify } from 'util';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { createHash } from 'crypto';
@@ -269,4 +269,36 @@ describe.skipIf(IS_WINDOWS)('DX-7: Step 2 finds the registered source checkout f
     rmSync(join(state, 'installs.tsv'));
     expect(run().stdout).toContain('ERROR: gstack not found');
   });
+});
+
+describe.skipIf(IS_WINDOWS)("Step 2 upgrades the user's own install before a project's copy", () => {
+  function setup(host: string) {
+    const h = hostRenders.find(r => r.host === host)!;
+    const w = realpathSync(mkdtempSync(join(root, `own-${host}-`)));
+    const home = join(w, 'home');
+    const project = join(w, 'project');
+    const own = join(home, 'gstack-copy');
+    makeGstackLike(own, false);
+    makeGstackLike(join(project, h.localDir), true);
+    mustSh(project, 'git init -q -b main');
+    const runtime = join(home, host === 'claude' ? '.claude' : '.codex', 'skills', 'gstack');
+    mkdirSync(dirname(runtime), { recursive: true });
+    if (host === 'claude') symlinkSync(own, runtime);
+    else { makeGstackLike(runtime, false); writeFileSync(join(runtime, '.source-path'), `${own}\n`); }
+    const run = (marker: string, env: string[] = []) => spawnSync('env', ['-i', `HOME=${home}`, `PATH=${process.env.PATH}`, ...env, 'bash', '-c', fence(h.upgrade, marker)], { cwd: project, encoding: 'utf8', timeout: 20_000 });
+    return { h, own, project, runtime, run };
+  }
+
+  for (const host of ['claude', 'codex']) {
+    test(`${host}: the project's git clone is used only without an install of the user's own`, () => {
+      const { h, own, project, runtime, run } = setup(host);
+      const step2 = 'Install type: $INSTALL_TYPE at $INSTALL_DIR';
+      expect(run(step2).stdout.trim()).toBe(`Install type: vendored-global at ${own}`);
+      const found = run('_RESOLVED_PRIMARY=', [`INSTALL_DIR=${own}`]);
+      expect(found.stdout, found.stderr).toContain(`LOCAL_CLONE=${join(project, h.localDir)}`);
+      expect(found.stdout).toContain('LOCAL_GSTACK=\n');
+      rmSync(runtime, { recursive: true });
+      expect(run(step2).stdout.trim()).toBe(`Install type: local-git at ${join(project, h.localDir)}`);
+    });
+  }
 });

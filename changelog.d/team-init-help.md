@@ -1,0 +1,1 @@
+`gstack-team-init --help` prints how to use it and changes nothing. Before, `gstack-team-init required --help` set up the repository you were in (`CLAUDE.md`, a hook and `.claude/settings.json`), and `gstack-team-init --help` ended in an error.

@@ -10,6 +10,7 @@
 import { isTokenRule, pxOf, resolveVars, selectorIsInteractive, splitTop, stripComments } from '../css';
 import { mergedRules, type LintContext, type SharedStyles } from '../context';
 import { getAttr, hasAttr } from '../html';
+import { glOutranked, outrankedEvidence, outrankedFix } from '../outranked';
 import { trunc, type Reporter } from '../report';
 import { twGroup, twVariants, type TwItem } from '../tailwind';
 
@@ -433,7 +434,7 @@ function startingSelectors(css: string): Set<string> {
 // sloplint check62 (gate 62)
 function hiddenAtRest(ctx: LintContext, r: Reporter): void {
   const starting = startingSelectors(ctx.allCss);
-  const jsScoped = (sel: string) => /(^|[\s,])(html|body)?\.js\b|\[data-js|\.no-js|html\.has-js/i.test(sel);
+  const jsScoped = (sel: string) => /(^|[\s,]|:where\(|:is\()(html|body)?\.js\b|\[data-js|\.no-js|html\.has-js/i.test(sel);
   const animated = new Map<string, Array<{ selector: string; decls: Array<{ prop: string; value: string }> }>>();
   for (const rule of ctx.rules) if (rule.keyframes) {
     if (!animated.has(rule.keyframes)) animated.set(rule.keyframes, []);
@@ -589,6 +590,20 @@ function continuousBlurAnimation(ctx: LintContext, r: Reporter): void {
   }
 }
 
+// the reveal trap: hiddenAtRest trusts a .js scope, so this checks that the rule meant to undo it can win; @layer order is not modelled, so a layered sheet is left to the render tier
+function hiddenForGood(ctx: LintContext, r: Reporter): void {
+  if (/@layer[^;{]*\{/i.test(ctx.allCss)) return;
+  const sites = ctx.rules.filter((rule) => !rule.keyframes && !/\bprint\b|reduced-motion\s*:\s*reduce/i.test(rule.media || '')).flatMap((rule) => rule.decls
+    .filter((d) => d.prop === 'opacity' || d.prop === 'visibility' || /^animation(-name)?$/.test(d.prop))
+    .map((d) => ({ rule, d, value: resolveVars(d.value, ctx.tokens) })));
+  const visible = new Set(ctx.rules.filter((k) => k.keyframes && k.decls.some((d) => d.prop === 'opacity' && parseFloat(d.value) > 0)).map((k) => k.keyframes!));
+  const found = glOutranked(sites.map(({ rule, d, value }) => {
+    const animates = d.prop.startsWith('animation');
+    return { selector: animates && !value.split(/[\s,]+/).some((w) => visible.has(w)) ? '' : rule.selector, prop: animates ? 'opacity' : d.prop, shown: animates || (d.prop === 'opacity' ? parseFloat(value) !== 0 : !/hidden|collapse/.test(value)), important: d.important, animates, conditional: !!rule.media, sheet: rule.file };
+  }));
+  for (const t of found) r.report('content-hidden-at-rest', sites[t.hide].rule.file, sites[t.hide].d.line, outrankedEvidence(t, `${sites[t.hide].d.prop}: ${sites[t.hide].d.value}`), { fix: outrankedFix(t) });
+}
+
 export function run(ctx: LintContext, r: Reporter): void {
   layoutTransitions(ctx, r);
   const hoverTold = hoverTells(ctx, r);
@@ -608,4 +623,5 @@ export function run(ctx: LintContext, r: Reporter): void {
   inputStates(ctx, r);
   controlHeight(ctx, r);
   hiddenAtRest(ctx, r);
+  hiddenForGood(ctx, r);
 }

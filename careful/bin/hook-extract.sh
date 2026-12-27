@@ -143,6 +143,45 @@ sys.stdout.buffer.write(((t if isinstance(t, str) else "").replace("\n", " ") + 
   return 0
 }
 
+# gstack_hook_session_id_ok ID
+#   True for an id /freeze can keep a boundary under: 8 to 128 letters, digits,
+#   "-" or "_" (Claude Code and Codex both use UUIDs). It becomes a file name,
+#   so the writer (freeze-state.sh) and the readers all apply this one test.
+#   The letters are spelled out, not a range, so no locale can widen it.
+gstack_hook_session_id_ok() {
+  [ "${#1}" -ge 8 ] && [ "${#1}" -le 128 ] || return 1
+  case "$1" in *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-]*) return 1 ;; esac
+  return 0
+}
+
+# gstack_hook_extract_session PAYLOAD
+#   Sets GSTACK_HOOK_SESSION to the payload's top-level session_id. Returns 1
+#   when it cannot be read for sure: no parser, a payload that is not a JSON
+#   object, or an id that is missing or fails gstack_hook_session_id_ok. The
+#   parsers are tried in the same order as above, and an answer without its
+#   closing "." counts as a parser that failed.
+GSTACK_HOOK_SESSION=""
+gstack_hook_extract_session() {
+  GSTACK_HOOK_SESSION=""
+  _ghes_out=""
+  if command -v python3 >/dev/null 2>&1; then
+    _ghes_out=$(printf '%s' "$1" | python3 -I -c 'import sys,json
+d = json.loads(sys.stdin.buffer.read())
+s = d.get("session_id") if isinstance(d, dict) else None
+if not isinstance(s, str): sys.exit(3)
+sys.stdout.buffer.write((s + ".").encode("utf-8", "surrogatepass"))' 2>/dev/null) || _ghes_out=""
+  fi
+  if [ -z "$_ghes_out" ] && command -v node >/dev/null 2>&1; then
+    _ghes_out=$(printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let j;try{j=JSON.parse(s)}catch(e){process.exit(3)}if(!j||typeof j!=="object"||typeof j.session_id!=="string")process.exit(3);process.stdout.write(j.session_id+".")})' 2>/dev/null) || _ghes_out=""
+  fi
+  if [ -z "$_ghes_out" ] && command -v bun >/dev/null 2>&1; then
+    _ghes_out=$(printf '%s' "$1" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'let j;try{j=JSON.parse(await Bun.stdin.text())}catch{process.exit(3)}if(!j||typeof j!=="object"||typeof j.session_id!=="string")process.exit(3);await Bun.write(Bun.stdout,j.session_id+".")' 2>/dev/null) || _ghes_out=""
+  fi
+  case "$_ghes_out" in *.) ;; *) return 1 ;; esac
+  gstack_hook_session_id_ok "${_ghes_out%.}" || return 1
+  GSTACK_HOOK_SESSION="${_ghes_out%.}"
+}
+
 # Windows bash (Git Bash / MSYS / Cygwin), read from bash's own OSTYPE so the
 # check never costs a fork: careful sources this file on every Bash call.
 case "${OSTYPE:-}" in

@@ -3,28 +3,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveClaudeCommand } from '../lib/claude-bin';
 import { isOfflineEnv } from '../lib/default-base';
-import { classifyScopePaths } from '../lib/diff-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import {
-  appendDismissalRecord,
-  createDismissalRecord,
-  DEFAULT_DISMISSAL_TTL_DAYS,
-  defaultDismissalStorePath,
-  loadDismissalStore,
-  MAX_DISMISSAL_TTL_DAYS,
-} from '../lib/review-dismissal-memory';
-import {
-  detectStateMachineInDiff,
-  FOCUSED_SPECIALISTS,
-  formatActiveChecklistMarkers,
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_HINT,
-  isDocOnlyPath,
-  isPureDocsDiff,
   loadDiffHunksFromGit,
-  measureDiffLineSplit,
-  normalizeForcedSpecialist,
-  normalizeReviewPath,
   parsePreflightHost,
   refreshBaseBranch,
   resolveBaseBranchMergeBase,
@@ -32,7 +15,6 @@ import {
   type PreflightHost,
   REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
   REVIEW_SKILL_TOKEN_BUDGET,
-  selectDiffTriggeredSpecialists,
   verifyAndDeduplicateFindings,
   type CandidateFindingInput,
 } from '../lib/review-precision';
@@ -41,9 +23,7 @@ import { runScriptSync } from '../lib/script-invocation';
 function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
   stream.write(
     'Usage:\n' +
-      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev> | --base <branch>]\n' +
-      '  gstack-review-precision dismiss (--file <path> --line <n> [--reason <text>] [--expires-after-days <n>] | --list) [--repo <dir>] [--dismissals <path>]\n' +
-      '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --base <branch> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--army] [--deep] [--markers]\n' +
+      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--diff-base <rev> | --base <branch>]\n' +
       '  gstack-review-precision base-refresh <branch> [--repo <dir>]\n' +
       '  gstack-review-precision preflight [--host claude|codex|gemini]\n' +
       '  gstack-review-precision budget [--root <dir>]\n' +
@@ -65,27 +45,15 @@ function sanitizeTextField(raw: string): string {
 function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never {
   stream.write(
     'Usage:\n' +
-      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev> | --base <branch>]\n\n' +
+      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--diff-base <rev> | --base <branch>]\n\n' +
       'Pipe JSONL candidate findings (1 JSON object per line) or NO FINDINGS on stdin.\n' +
-      'Pass --diff-base <rev> to enforce diff-locus scoping (downgrading purely pre-existing out-of-diff findings), and pair with --dismissals <path> for post-LLM dismissal memory with caller-change invalidation.\n' +
+      'Pass --diff-base <rev> to enforce diff-locus scoping (downgrading purely pre-existing out-of-diff findings).\n' +
       GATE_JSONL_SCHEMA_HINT + '\n' +
       'Cross-file regressions: include "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}] when anchoring on an unchanged caller.\n' +
       'Aliases: path (file, file_path, filePath); summary (claim, title, description, issue, message); ' +
       'quote (verbatim_quote, verbatimQuote, snippet, excerpt, code); ' +
       'executionTrace (execution_trace, trace, evidence); ' +
       'caller_guard_checked (callerGuardChecked, callers_checked, callersChecked, checked_callers, verified_callers).\n',
-  );
-  process.exit(code);
-}
-
-function dismissHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never {
-  stream.write(
-    'Usage:\n' +
-      '  gstack-review-precision dismiss --file <path> --line <n> [--repo <dir>] [--reason <text>] [--expires-after-days <n>] [--dismissals <path>]\n' +
-      '  gstack-review-precision dismiss --list [--repo <dir>] [--dismissals <path>]\n\n' +
-      'Records or lists post-LLM dismissal entries keyed on (file_path, enclosing symbol AST body SHA-256, anchor line quote SHA-256).\n' +
-      'When --dismissals is omitted, stores entries under GSTACK_STATE_ROOT/review-dismissals/<repo>.jsonl (pass that path to gate --dismissals <path> --diff-base <rev>).\n' +
-      `TTL defaults to ${DEFAULT_DISMISSAL_TTL_DAYS} days (max ${MAX_DISMISSAL_TTL_DAYS} days).\n`,
   );
   process.exit(code);
 }
@@ -187,7 +155,6 @@ async function runGate(args: string[]): Promise<void> {
   let repoRoot = process.cwd();
   let sandboxReadOnly = false;
   let format: 'json' | 'text' = 'json';
-  let dismissalPath: string | undefined;
   let diffBase: string | undefined;
   let baseBranch: string | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -204,10 +171,6 @@ async function runGate(args: string[]): Promise<void> {
       format = args[++i] as 'json' | 'text';
     } else if (arg === '--format=json' || arg === '--format=text') {
       format = arg.slice('--format='.length) as 'json' | 'text';
-    } else if (arg === '--dismissals' && args[i + 1]?.trim()) {
-      dismissalPath = path.resolve(args[++i]!.trim());
-    } else if (arg.startsWith('--dismissals=') && arg.slice('--dismissals='.length).trim()) {
-      dismissalPath = path.resolve(arg.slice('--dismissals='.length).trim());
     } else if (arg === '--diff-base' && i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
       const val = args[++i]!.trim();
       if (val) {
@@ -262,11 +225,6 @@ async function runGate(args: string[]): Promise<void> {
     );
     process.exit(2);
   }
-  if (dismissalPath !== undefined && diffBase === undefined) {
-    process.stderr.write(
-      'gstack-review-precision: --dismissals used without --diff-base; cross-function caller-change invalidation is disabled (pass --diff-base <rev> to enable)\n',
-    );
-  }
   let diffHunks: ReturnType<typeof loadDiffHunksFromGit> | undefined;
   if (diffBase !== undefined) {
     diffHunks = loadDiffHunksFromGit(repoRoot, diffBase);
@@ -276,7 +234,7 @@ async function runGate(args: string[]): Promise<void> {
       );
     }
   }
-  const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly, dismissalPath, diffBase, diffHunks });
+  const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly, diffBase, diffHunks });
   const hasMalformedDrop = result.dropped.some((d) => d.reasons.includes('malformed_candidate'));
   const hasMissingCallerGuard = result.needsEvidence.some((f) =>
     f.downgradeReasons?.includes('missing_caller_guard_check'),
@@ -360,24 +318,6 @@ async function runGate(args: string[]): Promise<void> {
         }
       }
     }
-    if (result.suppressed && result.suppressed.length > 0) {
-      process.stdout.write(`Suppressed: ${result.suppressed.length}\n`);
-      for (const s of result.suppressed) {
-        const note = ` — ${sanitizeTextField(s.reason ?? s.finding.summary)}`;
-        process.stdout.write(
-          `  - [SUPPRESSED ${sanitizeTextField(s.dismissal_id)}] ${sanitizeTextField(s.finding.path)}:${s.finding.line} (${sanitizeTextField(s.matched_symbol)}, shift ${s.line_shift_delta >= 0 ? '+' : ''}${s.line_shift_delta})${note}\n`,
-        );
-      }
-    }
-    if (result.stale_invalidations && result.stale_invalidations.length > 0) {
-      process.stdout.write(`Stale invalidations: ${result.stale_invalidations.length}\n`);
-      for (const inv of result.stale_invalidations) {
-        const idTag = inv.dismissal_id ? ` ${sanitizeTextField(inv.dismissal_id)}` : '';
-        process.stdout.write(
-          `  - [KEPT ${inv.reason}${idTag}] ${sanitizeTextField(inv.finding_path)}:${inv.finding_line} — ${sanitizeTextField(inv.detail)}\n`,
-        );
-      }
-    }
     return;
   }
   process.stdout.write(JSON.stringify(result) + '\n');
@@ -388,191 +328,6 @@ async function runGate(args: string[]): Promise<void> {
   if (hintParts.length > 0) {
     process.stderr.write(`gstack-review-precision hint (${hintParts.join('; ')}): ${GATE_JSONL_SCHEMA_HINT}\n`);
   }
-}
-
-function parseNonNegIntArg(raw: string): number {
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) usage();
-  const val = Number(trimmed);
-  if (!Number.isSafeInteger(val) || val < 0) usage();
-  return val;
-}
-
-function runSelect(args: string[]): void {
-  let diffLines: number | null = null;
-  let prodDiffLines: number | undefined;
-  let testDiffLines: number | undefined;
-  let diffBase: string | null = null;
-  let baseBranch: string | null = null;
-  let repoRoot: string | null = null;
-  let hasPathsFlag = false;
-  let changedPaths: string[] = [];
-  const scope: Record<string, string> = {};
-  const forceSpecialists: string[] = [];
-  let allSpecialists = false;
-  let deep = false;
-  let army = false;
-  let hasVerifiedBlocker = false;
-  let emitMarkers = false;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === '--diff-lines' && args[i + 1] !== undefined) {
-      diffLines = parseNonNegIntArg(args[++i]!);
-    } else if (arg.startsWith('--diff-lines=')) {
-      diffLines = parseNonNegIntArg(arg.slice('--diff-lines='.length));
-    } else if (arg === '--prod-diff-lines' && args[i + 1] !== undefined) {
-      prodDiffLines = parseNonNegIntArg(args[++i]!);
-    } else if (arg.startsWith('--prod-diff-lines=')) {
-      prodDiffLines = parseNonNegIntArg(arg.slice('--prod-diff-lines='.length));
-    } else if (arg === '--test-diff-lines' && args[i + 1] !== undefined) {
-      testDiffLines = parseNonNegIntArg(args[++i]!);
-    } else if (arg.startsWith('--test-diff-lines=')) {
-      testDiffLines = parseNonNegIntArg(arg.slice('--test-diff-lines='.length));
-    } else if (arg === '--diff-base' && args[i + 1] !== undefined) {
-      diffBase = args[++i]!.trim();
-      if (!diffBase) usage();
-    } else if (arg.startsWith('--diff-base=')) {
-      diffBase = arg.slice('--diff-base='.length).trim();
-      if (!diffBase) usage();
-    } else if (arg === '--base' && args[i + 1] !== undefined) {
-      baseBranch = args[++i]!.trim();
-      if (!baseBranch) usage();
-    } else if (arg.startsWith('--base=')) {
-      baseBranch = arg.slice('--base='.length).trim();
-      if (!baseBranch) usage();
-    } else if (arg === '--repo' && args[i + 1] !== undefined) {
-      repoRoot = path.resolve(args[++i]!);
-    } else if (arg.startsWith('--repo=') && arg.length > '--repo='.length) {
-      repoRoot = path.resolve(arg.slice('--repo='.length));
-    } else if (arg === '--paths' && args[i + 1] !== undefined) {
-      hasPathsFlag = true;
-      changedPaths = args[++i]!.split(',').map((s) => s.trim()).filter(Boolean);
-    } else if (arg.startsWith('--paths=')) {
-      hasPathsFlag = true;
-      changedPaths = arg.slice('--paths='.length).split(',').map((s) => s.trim()).filter(Boolean);
-    } else if (arg === '--scope' && args[i + 1]?.includes('=')) {
-      const pair = args[++i]!;
-      const eq = pair.indexOf('=');
-      scope[pair.slice(0, eq)] = pair.slice(eq + 1);
-    } else if (arg.startsWith('--scope=') && arg.slice('--scope='.length).includes('=')) {
-      const pair = arg.slice('--scope='.length);
-      const eq = pair.indexOf('=');
-      scope[pair.slice(0, eq)] = pair.slice(eq + 1);
-    } else if (arg === '--force' && args[i + 1]) {
-      const raw = args[++i]!;
-      const valid = normalizeForcedSpecialist(raw);
-      if (!valid) {
-        process.stderr.write(
-          `gstack-review-precision select: unknown specialist "${raw}" for --force. Valid specialists: ${FOCUSED_SPECIALISTS.join(', ')} (alias: red-team)\n`,
-        );
-        process.exit(2);
-      }
-      forceSpecialists.push(valid);
-    } else if (arg.startsWith('--force=') && arg.length > '--force='.length) {
-      const raw = arg.slice('--force='.length);
-      const valid = normalizeForcedSpecialist(raw);
-      if (!valid) {
-        process.stderr.write(
-          `gstack-review-precision select: unknown specialist "${raw}" for --force. Valid specialists: ${FOCUSED_SPECIALISTS.join(', ')} (alias: red-team)\n`,
-        );
-        process.exit(2);
-      }
-      forceSpecialists.push(valid);
-    } else if (arg === '--all-specialists') {
-      allSpecialists = true;
-    } else if (arg === '--army') {
-      army = true;
-    } else if (arg === '--deep') {
-      deep = true;
-    } else if (arg === '--verified-blocker') {
-      hasVerifiedBlocker = true;
-    } else if (arg === '--markers') {
-      emitMarkers = true;
-    } else {
-      usage();
-    }
-  }
-  if (diffBase !== null && baseBranch !== null) usage();
-  if (baseBranch !== null) {
-    if (diffLines !== null || prodDiffLines !== undefined || testDiffLines !== undefined || hasPathsFlag) {
-      usage();
-    }
-    try {
-      diffBase = resolveBaseBranchMergeBase(repoRoot ?? process.cwd(), baseBranch).mergeBaseSha;
-    } catch (err) {
-      process.stderr.write(`gstack-review-precision select error: ${err instanceof Error ? err.message : String(err)}\n`);
-      process.exit(2);
-    }
-  }
-  if (diffBase !== null) {
-    if (diffLines !== null || prodDiffLines !== undefined || testDiffLines !== undefined || hasPathsFlag) {
-      usage();
-    }
-    let split;
-    try {
-      split = measureDiffLineSplit(repoRoot ?? process.cwd(), diffBase);
-    } catch (err) {
-      process.stderr.write(`gstack-review-precision select error: ${(err as Error).message}\n`);
-      process.exit(2);
-    }
-    diffLines = split.totalDiffLines;
-    prodDiffLines = split.prodDiffLines;
-    testDiffLines = split.testDiffLines;
-    changedPaths = split.changedPaths;
-  } else {
-    if (repoRoot !== null || diffLines === null) usage();
-  }
-  const normalizedPaths = changedPaths.map((p) => normalizeReviewPath(p)).filter(Boolean);
-  const pureDocs = isPureDocsDiff(normalizedPaths);
-  if (normalizedPaths.length > 0 && !pureDocs) {
-    const nonDocPaths = normalizedPaths.filter((p) => !isDocOnlyPath(p));
-    if (nonDocPaths.length > 0) {
-      const inferred = classifyScopePaths(nonDocPaths).flags;
-      if (scope.SCOPE_AUTH === undefined) scope.SCOPE_AUTH = String(inferred.auth);
-      if (scope.SCOPE_MIGRATIONS === undefined) scope.SCOPE_MIGRATIONS = String(inferred.migrations);
-      if (scope.SCOPE_API === undefined) scope.SCOPE_API = String(inferred.api);
-      if (scope.SCOPE_FRONTEND === undefined) scope.SCOPE_FRONTEND = String(inferred.frontend);
-      if (scope.SCOPE_BACKEND === undefined) scope.SCOPE_BACKEND = String(inferred.backend);
-      if (diffBase !== null && scope.SCOPE_STATE_MACHINE === undefined) {
-        try {
-          scope.SCOPE_STATE_MACHINE = detectStateMachineInDiff(repoRoot ?? process.cwd(), diffBase);
-        } catch (err) {
-          process.stderr.write(`gstack-review-precision select error: ${(err as Error).message}\n`);
-          process.exit(2);
-        }
-      }
-    }
-  }
-  const res = selectDiffTriggeredSpecialists({
-    changedPaths: normalizedPaths,
-    diffLines,
-    prodDiffLines,
-    testDiffLines,
-    scope,
-    forceSpecialists,
-    allSpecialists,
-    deep,
-    army,
-    hasVerifiedBlocker,
-  });
-  if (emitMarkers) {
-    const smVal =
-      scope.SCOPE_STATE_MACHINE ??
-      (normalizedPaths.length === 0 || pureDocs || diffBase !== null ? 'false' : 'unknown');
-    process.stdout.write(`DIFF_LINES: ${res.totalDiffLines}\n`);
-    process.stdout.write(`PROD_DIFF_LINES: ${res.prodDiffLines}\n`);
-    process.stdout.write(`TEST_DIFF_LINES: ${res.testDiffLines}\n`);
-    process.stdout.write(`CHANGED_PATHS: ${normalizedPaths.join(',')}\n`);
-    process.stdout.write(`SCOPE_STATE_MACHINE=${smVal}\n`);
-    process.stdout.write(
-      formatActiveChecklistMarkers({
-        prType: res.prType,
-        items: res.activeChecklist,
-        notApplicable: res.checklistNotApplicable,
-      }),
-    );
-  }
-  process.stdout.write(JSON.stringify(res) + '\n');
 }
 
 function isExecutableCommand(cmd: string): boolean {
@@ -699,80 +454,6 @@ function runBudget(args: string[]): void {
   if (!ok) process.exit(1);
 }
 
-function runDismiss(args: string[]): void {
-  let repoRoot = process.cwd();
-  let storePath: string | undefined;
-  let filePath: string | undefined;
-  let line: number | undefined;
-  let reason: string | undefined;
-  let expiresAfterDays: number | undefined;
-  let listMode = false;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === '--help' || arg === '-h') dismissHelp();
-    else if (arg === '--list') listMode = true;
-    else if (arg === '--repo' && args[i + 1]) repoRoot = path.resolve(args[++i]!);
-    else if (arg.startsWith('--repo=') && arg.length > '--repo='.length) repoRoot = path.resolve(arg.slice('--repo='.length));
-    else if (arg === '--dismissals' && args[i + 1]?.trim()) storePath = path.resolve(args[++i]!.trim());
-    else if (arg.startsWith('--dismissals=') && arg.slice('--dismissals='.length).trim()) storePath = path.resolve(arg.slice('--dismissals='.length).trim());
-    else if (arg === '--file' && args[i + 1]?.trim()) filePath = args[++i]!.trim();
-    else if (arg.startsWith('--file=') && arg.slice('--file='.length).trim()) filePath = arg.slice('--file='.length).trim();
-    else if (arg === '--line' && args[i + 1] !== undefined) {
-      const raw = args[++i]!.trim();
-      const parsed = Number(raw);
-      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < 1) dismissHelp(process.stderr, 2);
-      line = parsed;
-    } else if (arg.startsWith('--line=')) {
-      const raw = arg.slice('--line='.length).trim();
-      const parsed = Number(raw);
-      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < 1) dismissHelp(process.stderr, 2);
-      line = parsed;
-    } else if (arg === '--reason' && args[i + 1] !== undefined) {
-      reason = args[++i]!;
-    } else if (arg.startsWith('--reason=')) {
-      reason = arg.slice('--reason='.length);
-    } else if (arg === '--expires-after-days' && args[i + 1] !== undefined) {
-      const val = Number(args[++i]!.trim());
-      if (!Number.isFinite(val) || val <= 0 || val > MAX_DISMISSAL_TTL_DAYS) dismissHelp(process.stderr, 2);
-      expiresAfterDays = val;
-    } else if (arg.startsWith('--expires-after-days=')) {
-      const val = Number(arg.slice('--expires-after-days='.length).trim());
-      if (!Number.isFinite(val) || val <= 0 || val > MAX_DISMISSAL_TTL_DAYS) dismissHelp(process.stderr, 2);
-      expiresAfterDays = val;
-    } else {
-      dismissHelp(process.stderr, 2);
-    }
-  }
-  const targetStore = storePath ?? defaultDismissalStorePath(repoRoot);
-  if (listMode) {
-    if (filePath !== undefined || line !== undefined || reason !== undefined || expiresAfterDays !== undefined) {
-      dismissHelp(process.stderr, 2);
-    }
-    const loaded = loadDismissalStore(targetStore);
-    if (loaded.loadError) {
-      process.stderr.write(`gstack-review-precision dismiss: ${loaded.loadError}\n`);
-      process.exit(1);
-    }
-    process.stdout.write(JSON.stringify({ path: targetStore, records: loaded.records, invalid: loaded.invalid }) + '\n');
-    return;
-  }
-  if (!filePath || line === undefined) dismissHelp(process.stderr, 2);
-  try {
-    const record = createDismissalRecord({
-      repoRoot,
-      filePath,
-      line,
-      reason,
-      expiresAfterDays: expiresAfterDays ?? DEFAULT_DISMISSAL_TTL_DAYS,
-    });
-    appendDismissalRecord(targetStore, record);
-    process.stdout.write(JSON.stringify({ path: targetStore, record }) + '\n');
-  } catch (err) {
-    process.stderr.write(`gstack-review-precision dismiss: ${err instanceof Error ? err.message : String(err)}\n`);
-    process.exit(1);
-  }
-}
-
 function runBaseRefresh(args: string[]): void {
   let repoRoot = process.cwd();
   let baseBranch: string | null = null;
@@ -811,8 +492,6 @@ function runBaseRefresh(args: string[]): void {
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === 'gate') await runGate(rest);
-else if (cmd === 'dismiss') runDismiss(rest);
-else if (cmd === 'select') runSelect(rest);
 else if (cmd === 'base-refresh') runBaseRefresh(rest);
 else if (cmd === 'preflight') runPreflight(rest);
 else if (cmd === 'budget') runBudget(rest);

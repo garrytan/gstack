@@ -152,8 +152,8 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     expect(rowsAfterFirst[0][8]).not.toBe(rowsAfterFirst[1][8]);
     expect(readFileSync(join(codexA, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain(`"${join(codexA, 'skills/gstack/bin/gstack-skill-start')}" --skill "review" --model "gpt-5.6-sol"`);
     expect(readFileSync(join(codexB, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain(`"${join(codexB, 'skills/gstack/bin/gstack-skill-start')}" --skill "review" --model "gpt-6-astra"`);
-    expect(readFileSync(join(codexA, 'skills/gstack-review/sections/full-workflow.md'), 'utf8')).toContain(`GSTACK_ROOT="${join(codexA, 'skills/gstack')}"`);
-    expect(readFileSync(join(codexB, 'skills/gstack-review/sections/full-workflow.md'), 'utf8')).toContain(`GSTACK_ROOT="${join(codexB, 'skills/gstack')}"`);
+    expect(readFileSync(join(codexA, 'skills/gstack-review/sections/edge-case-audit.md'), 'utf8')).toContain(`GSTACK_ROOT="${join(codexA, 'skills/gstack')}"`);
+    expect(readFileSync(join(codexB, 'skills/gstack-review/sections/edge-case-audit.md'), 'utf8')).toContain(`GSTACK_ROOT="${join(codexB, 'skills/gstack')}"`);
     expect(readFileSync(join(codexA, 'skills/my-work-skill/SKILL.md'), 'utf8')).toContain('name: my-work-skill');
     expect(readFileSync(join(codexB, 'skills/my-personal-skill/SKILL.md'), 'utf8')).toContain('name: my-personal-skill');
     expect(readFileSync(join(codexA, 'config.toml'), 'utf8')).toBe('model = "gpt-5.6-sol"\n');

@@ -1,4 +1,3 @@
-test/ship-driver.test.ts
 test/skill-md-size-guard.test.ts
 test/skill-size-budget.test.ts
 test/module-size-ratchet.test.ts
@@ -11,6 +10,4 @@ test/strict-output.test.ts
 test/gen-skill-docs.test.ts
 test/skill-check-driver.test.ts
 test/skill-ceo-section-ordering.test.ts
-test/qa-functional-observer.test.ts
-test/qa-checkpoint-evidence.test.ts
 test/test-free-shards-capture.test.ts

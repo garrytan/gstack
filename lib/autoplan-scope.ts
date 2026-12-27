@@ -17,7 +17,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { TEMPLATE_TAG, isTemplateCandidate } from './frontend-scope';
-import { classifyPath } from './review-depth';
+import { classifyPath } from './path-class';
 
 export const UI_TERMS = ['component', 'screen', 'form', 'button', 'modal', 'layout', 'dashboard', 'sidebar', 'nav', 'dialog', 'row', 'list', 'picker', 'menu', 'section'] as const;
 export const VISUAL_NOUNS = ['page', 'layout', 'style', 'pixel', 'view', 'browser', 'css'] as const;
@@ -68,7 +68,7 @@ export function detectUiScope(implementationPlan: string, root?: string): UiScop
   return { uiRequired: files.length > 0 || visual.length > 0, uiMatches: terms.reduce((s, t) => s + t.count, 0), uiEvidence: { terms, visual: [...new Set(visual)], files } };
 }
 
-/** Docs-class: what /ship's review classifies as docs (lib/review-depth.ts classifyPath: README, CHANGELOG, TODOS and prose markdown outside agent-read and skill-directory paths), plus a docs directory named without a file. */
+/** Docs-class: what /ship's review classifies as docs (lib/path-class.ts classifyPath: README, CHANGELOG, TODOS and prose markdown outside agent-read and skill-directory paths), plus a docs directory named without a file. */
 export function docsClassPath(file: string, root: string): boolean {
   const p = file.replace(/^\.\//, '');
   if (p.startsWith('docs/') && !/\.mdx?$/i.test(p)) return true;

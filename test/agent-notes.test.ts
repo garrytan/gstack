@@ -6,8 +6,10 @@
 import { describe, expect, test } from 'bun:test';
 import { AGENT_NOTES_MARKER, agentNotesOrBody, renderAgentNotes, splitAgentNotes, withAgentNotes } from '../lib/agent-notes';
 import { parsePlanLine } from '../lib/plan-record';
-import { bindReceipt, computeCensus, extractReceipt, missingIssueLines, orderReceipt, placeReceipt, receiptRuns, renderReceiptBlock } from '../lib/ship-receipt';
+import { extractReceipt, placeReceipt, receiptRuns, renderReceiptBlock } from '../lib/ship-receipt';
 import type { ShipReceipt } from '../lib/headless-artifacts';
+
+const orderReceipt = <T,>(receipt: T): T => receipt;
 
 const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
@@ -93,52 +95,6 @@ describe('placeReceipt: the receipt lives in the Agent notes section', () => {
   });
 });
 
-describe('which receipt binds', () => {
-  test('a legacy receipt at the top still binds when the body gained an Agent notes section without one, and placing a new receipt moves it and its runs into the notes', () => {
-    const legacy = renderReceiptBlock(receipt(OTHER)) + '\n```gstack-receipt-runs\n' + JSON.stringify({ head: 'c'.repeat(40) }) + '\n```\n\nOpening.\n\n## Summary\n\nx\n\n' + notes('Fixes #14');
-    expect(bindReceipt(legacy, '7', [OTHER])).toMatchObject({ ok: true, head: OTHER });
-    expect(receiptRuns(legacy).map(r => r.head)).toEqual(['c'.repeat(40)]);
-    const placed = placeReceipt(legacy, receipt(HEAD));
-    expect(placed).toStartWith('Opening.');
-    expect(placed.match(/```gstack-ship-receipt/g)).toHaveLength(1);
-    expect(extractReceipt(placed).receipt!.head).toBe(HEAD);
-    expect(receiptRuns(placed).map(r => r.head)).toEqual(['c'.repeat(40), OTHER]);
-    expect(splitAgentNotes(placed).notes).toStartWith('Fixes #14\n\n```gstack-ship-receipt');
-  });
-
-  test('(a) a legacy receipt at the top of a body with no section binds', () => {
-    const body = renderReceiptBlock(receipt(HEAD)) + '\nOpening.\n\n## Summary\n\nx\n';
-    expect(bindReceipt(body, '7', [HEAD])).toMatchObject({ ok: true, head: HEAD });
-  });
-
-  test('(b) a receipt inside the Agent notes section binds', () => {
-    const body = 'Opening.\n\n## Summary\n\nx\n\n' + notes('Fixes #14\n\n' + renderReceiptBlock(receipt(HEAD)));
-    expect(bindReceipt(body, '7', [HEAD])).toMatchObject({ ok: true, head: HEAD });
-  });
-
-  test('(c) an example fence in the readable part never binds when the body has a section; the real one in the notes does', () => {
-    const body = 'Opening.\n\n' + renderReceiptBlock(receipt(OTHER)) + '\n## Summary\n\nx\n\n' + notes(renderReceiptBlock(receipt(HEAD)));
-    expect(extractReceipt(body).receipt!.head).toBe(HEAD);
-    expect(bindReceipt(body, '7', [HEAD])).toMatchObject({ ok: true, head: HEAD });
-    expect(bindReceipt(body, '7', [OTHER])).toMatchObject({ ok: false, code: 'QUEUE_RECEIPT_STALE' });
-    const quotedOnly = 'Opening.\n\n' + renderReceiptBlock(receipt(OTHER)) + '\n' + notes('Fixes #14');
-    expect(bindReceipt(quotedOnly, '7', [OTHER])).toMatchObject({ ok: false, code: 'QUEUE_RECEIPT_MISSING' });
-  });
-
-  test('(d) a body with no receipt binds nothing, with or without a section', () => {
-    expect(bindReceipt('Opening.\n', '7', [HEAD])).toMatchObject({ ok: false, code: 'QUEUE_RECEIPT_MISSING' });
-    expect(bindReceipt('Opening.\n\n' + notes('Fixes #14'), '7', [HEAD])).toMatchObject({ ok: false, code: 'QUEUE_RECEIPT_MISSING' });
-  });
-
-  test('the census counts the receipt in the notes and ignores a quoted one in the readable part', () => {
-    const body = 'Opening.\n\n' + renderReceiptBlock(orderReceipt({ schema_version: 1, head: OTHER, base: 'main', run: 'quoted' })) + '\n'
-      + notes(renderReceiptBlock(orderReceipt({ schema_version: 1, head: HEAD, base: 'main', run: 'real', session_kind: 'unattended' })));
-    const census = computeCensus('acme/widget', '2026-11-01', [{ number: 1, mergedAt: '2026-11-02T00:00:00Z', body }], null);
-    expect(census.runs).toEqual(['real']);
-    expect(census.unattended_prs).toBe(1);
-  });
-});
-
 describe('readers find their lines inside the Agent notes section', () => {
   test('the Plan line is read from the notes first; with none there, the readable part still counts', () => {
     const body = 'Opening.\n\n## Summary\n\nx\n\n' + notes('Plan: exempt: docs-only\n\n' + renderReceiptBlock(receipt(HEAD)));
@@ -149,12 +105,5 @@ describe('readers find their lines inside the Agent notes section', () => {
     const older = 'Opening.\n\n## Approvals\n\nPlan: exempt: docs-only\n';
     expect(parsePlanLine(placeReceipt(older, receipt(HEAD)))).toEqual(parsePlanLine(older));
     expect(parsePlanLine('## Approvals\n\nPlan: exempt: docs-only\n')?.kind).toBe('exempt');
-  });
-
-  test('issue lines count inside the notes, in the readable part, and in a legacy body', () => {
-    const issues = { fixes: [14], refs: [30], flakes: [] };
-    expect(missingIssueLines('Opening.\n\n' + notes('Fixes #14\nRefs #30'), issues)).toEqual([]);
-    expect(missingIssueLines('## Issues\nFixes #14\n\n' + notes('Refs #30'), issues)).toEqual([]);
-    expect(missingIssueLines('Opening.\n\n' + notes('Fixes #14'), issues)).toEqual(['Refs #30']);
   });
 });

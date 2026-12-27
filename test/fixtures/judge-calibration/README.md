@@ -98,7 +98,7 @@ The remaining callers of the default judge have no labelled outputs to replay, s
 they were not recalibrated: `safety-ship-stale-evidence` (gate tier),
 `outcomeJudge` (`qa-b6/b7/b8`), `judgePosture` (office-hours and plan-ceo energy
 cases), the DESIGN.md quality judge, `diagram-authoring-quality`,
-`safety-design-risk-stop`, the planning-wave judges, `office-hours-section-loading`
+the planning-wave judges, `office-hours-section-loading`
 and `plan-ceo-split-overflow` (periodic or marathon). Calibrating any of them means
 building a labelled corpus first. `test/helpers/benchmark-judge.ts` scores
 `gstack-model-benchmark --judge` output for people and gates no test.

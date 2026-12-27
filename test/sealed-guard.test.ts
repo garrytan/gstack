@@ -234,7 +234,7 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     sh(s.work, s.env, ['init', '-q', '--bare', fork]); sh(s.work, s.env, ['remote', 'add', 'fork', fork]);
     sh(s.work, s.env, ['config', 'branch.results.pushRemote', 'fork']);
     fs.writeFileSync(path.join(s.state, '.redact-prepush-prompted'), '');
-    const r = spawnSync(path.join(ROOT, 'bin', 'gstack-ship-release'), ['push', '--branch', 'results', '--base', 'main'], { cwd: s.work, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env } });
+    const r = spawnSync(path.join(ROOT, 'bin', 'gstack-ship-release'), ['push', '--branch', 'results', '--base', 'main', '--sha', sh(s.work, s.env, ['rev-parse', 'HEAD']).trim()], { cwd: s.work, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env } });
     expect(r.stdout, r.stderr).toContain('SEALED: refused');
     expect(sh(s.work, s.env, ['ls-remote', '--heads', 'fork'])).toBe('');
 

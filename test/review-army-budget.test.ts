@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { extractSkillSections, sliceBetween } from ${JSON.stringify(path.join(ROOT, 'test/helpers/skill-fixture.ts'))};
+import { extractSkillSections, REVIEW_E2E_SECTIONS, sliceBetween } from ${JSON.stringify(path.join(ROOT, 'test/helpers/skill-fixture.ts'))};
 const root = ${JSON.stringify(ROOT)};
 const source = new Bun.Transpiler({ loader: 'ts' }).transformSync(
   fs.readFileSync(path.join(root, 'test/skill-e2e-review-army.test.ts'), 'utf8'),
@@ -44,12 +44,12 @@ new Function('describe', 'test', 'expect', 'beforeAll', 'afterAll',
   'JUDGE_MS', 'CAPTURE_MS', 'SESSION_DRAIN_GRACE_MS', 'runSkillTest',
   'ROOT', 'runId', 'describeIfSelected', 'testConcurrentIfSelected',
   'logCost', 'recordE2E', 'createEvalCollector', 'finalizeEvalCollector',
-  'extractSkillSections', 'sliceBetween', 'spawnSync', 'fs', 'path', 'os', source)(
+  'extractSkillSections', 'REVIEW_E2E_SECTIONS', 'sliceBetween', 'spawnSync', 'fs', 'path', 'os', source)(
   describe, test, expect, beforeAll, afterAll, 120_000, captureMs, drainMs, run,
   root, 'free-consensus', (name, ids, body) => { if (ids.includes(${JSON.stringify(caseId)})) describe(name, body); },
   (id, body, outer) => { registrations.push({ id, outer }); test.concurrent(id, body, outer); },
   () => {}, (_collector, _name, _suite, result) => records.push(result.exitReason),
-  () => null, () => {}, extractSkillSections, sliceBetween, spawnSync, fs, path, os,
+  () => null, () => {}, extractSkillSections, REVIEW_E2E_SECTIONS, sliceBetween, spawnSync, fs, path, os,
 );
 afterAll(() => console.log('CONSENSUS_LIFECYCLE=' + JSON.stringify({ attempts, records, registrations, captureOptions, runIds })));
 `);
@@ -88,7 +88,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { extractSkillSections, sliceBetween } from ${JSON.stringify(path.join(ROOT, 'test/helpers/skill-fixture.ts'))};
+import { extractSkillSections, REVIEW_E2E_SECTIONS, sliceBetween } from ${JSON.stringify(path.join(ROOT, 'test/helpers/skill-fixture.ts'))};
 import { runRecordedOfficeHoursAttempt, OFFICE_HOURS_BUN_GRACE_MS } from ${JSON.stringify(path.join(ROOT, 'test/helpers/office-hours-attempt.ts'))};
 const root = ${JSON.stringify(ROOT)};
 const source = new Bun.Transpiler({ loader: 'ts' }).transformSync(
@@ -124,14 +124,14 @@ new Function('describe', 'test', 'expect', 'beforeAll', 'afterAll',
   'runRecordedOfficeHoursAttempt', 'OFFICE_HOURS_BUN_GRACE_MS', 'resolveEvalModel',
   'ROOT', 'runId', 'describeIfSelected', 'testConcurrentIfSelected',
   'logCost', 'recordE2E', 'createEvalCollector', 'finalizeEvalCollector',
-  'extractSkillSections', 'sliceBetween', 'spawnSync', 'fs', 'path', 'os', source)(
+  'extractSkillSections', 'REVIEW_E2E_SECTIONS', 'sliceBetween', 'spawnSync', 'fs', 'path', 'os', source)(
   describe, test, expect, beforeAll, afterAll, 120_000, captureMs, drainMs, run,
   runRecordedOfficeHoursAttempt, OFFICE_HOURS_BUN_GRACE_MS, () => { throw new Error('EVALS_MODEL override must be preserved'); },
   root, 'free-redteam', (name, ids, body) => { if (ids.includes('review-army-red-team')) describe(name, body); },
   (id, body, outer) => { registrations.push({ id, outer }); test.concurrent(id, body, outer); },
   (_name, result) => events.push('validate-' + result.fixtureAttempt),
   (_collector, _name, _suite, result) => collector.addTest({ passed: result.exitReason === 'success', exit_reason: result.exitReason, model: result.model }),
-  () => collector, () => {}, extractSkillSections, sliceBetween, spawnSync, fs, path, os,
+  () => collector, () => {}, extractSkillSections, REVIEW_E2E_SECTIONS, sliceBetween, spawnSync, fs, path, os,
 );
 // Observe late bodies after the real fixture hook; this does not extend a test's registration.
 afterAll(async () => {

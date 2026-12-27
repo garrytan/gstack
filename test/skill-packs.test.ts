@@ -33,13 +33,12 @@ import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
-const EXPECTED_CORE_10 = [
+const EXPECTED_CORE = [
   'office-hours',
   'autoplan',
   'plan-ceo-review',
   'plan-eng-review',
   'review',
-  'qa',
   'ship',
   'careful',
   'freeze',
@@ -51,12 +50,12 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(validateSkillPacksRegistry(ROOT)).toEqual([]);
   });
 
-  test('default core pack contains the exact Core-10 skills', () => {
+  test('default core pack contains the exact core skills', () => {
     const registry = loadSkillPacks(ROOT);
     expect(registry.schema_version).toBe(1);
     expect(registry.default_pack).toBe(DEFAULT_PACK);
     expect(registry.routing).toBe('explicit-opt-in');
-    expect(registry.packs.core?.skills).toEqual(EXPECTED_CORE_10);
+    expect(registry.packs.core?.skills).toEqual(EXPECTED_CORE);
   });
 
   test('all existing repo skill source directories remain intact and are covered by full', () => {
@@ -72,18 +71,18 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(full.enabledSkills.size).toBe(allSkills.size);
   });
 
-  test('resolveSkillPacks defaults to Core-10 and expands opt-in packs on top of core', () => {
+  test('resolveSkillPacks defaults to core and expands opt-in packs on top of core', () => {
     const registry = loadSkillPacks(ROOT);
     const def = resolveSkillPacks({ registry });
     expect(def.coreOnly).toBe(true);
     expect(def.isFull).toBe(false);
-    expect([...def.enabledSkills].sort()).toEqual([...EXPECTED_CORE_10].sort());
+    expect([...def.enabledSkills].sort()).toEqual([...EXPECTED_CORE].sort());
 
     const withDesign = resolveSkillPacks({ packs: 'design', registry });
     expect(withDesign.coreOnly).toBe(false);
     expect(withDesign.isFull).toBe(false);
     expect(withDesign.enabledSkills.has('review')).toBe(true);
-    expect(withDesign.enabledSkills.has('design-review')).toBe(true);
+    expect(withDesign.enabledSkills.has('plan-design-review')).toBe(true);
     expect(withDesign.enabledSkills.has('ios-qa')).toBe(false);
 
     const multi = resolveSkillPacks({ packs: 'design,ios', registry });
@@ -106,22 +105,22 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(withInclude.enabledSkills.has('codex')).toBe(true);
     expect(withInclude.enabledSkills.has('gstack-upgrade')).toBe(true);
     expect(withInclude.enabledSkills.has('retro')).toBe(true);
-    expect(withInclude.enabledSkills.size).toBe(13);
+    expect(withInclude.enabledSkills.size).toBe(12);
 
     const withDisabled = resolveSkillPacks({
       packs: 'core',
-      disabled: ['qa', 'gstack-ship'],
+      disabled: ['autoplan', 'gstack-ship'],
       registry,
     });
-    expect(withDisabled.enabledSkills.has('qa')).toBe(false);
+    expect(withDisabled.enabledSkills.has('autoplan')).toBe(false);
     expect(withDisabled.enabledSkills.has('ship')).toBe(false);
-    expect(withDisabled.enabledSkills.size).toBe(8);
+    expect(withDisabled.enabledSkills.size).toBe(7);
 
     expect(isSkillEnabled('gstack', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('_gstack-command', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('gstack-upgrade', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('review', withDisabled.enabledSkills)).toBe(true);
-    expect(isSkillEnabled('design-review', withDisabled.enabledSkills)).toBe(false);
+    expect(isSkillEnabled('design-html', withDisabled.enabledSkills)).toBe(false);
 
     expect(() => resolveSkillPacks({ packs: 'nonexistent-pack', registry })).toThrow(/Unknown skill pack/);
     expect(() => resolveSkillPacks({ includes: 'nonexistent-skill', registry })).toThrow(/Unknown skill/);
@@ -143,10 +142,10 @@ describe('opt-in manifest for gskills (packs/opt-in-manifest.json)', () => {
     expect(manifest.source).toBe('garrytan/gstack');
     expect(manifest.routing).toBe('explicit-opt-in');
     expect(manifest.default_pack).toBe('core');
-    expect(manifest.core_skills).toEqual(EXPECTED_CORE_10);
-    expect(manifest.skills.length).toBe(allSkills.size - EXPECTED_CORE_10.length);
+    expect(manifest.core_skills).toEqual(EXPECTED_CORE);
+    expect(manifest.skills.length).toBe(allSkills.size - EXPECTED_CORE.length);
 
-    const coreSet = new Set(EXPECTED_CORE_10);
+    const coreSet = new Set(EXPECTED_CORE);
     for (const entry of manifest.skills) {
       expect(coreSet.has(entry.dir)).toBe(false);
       expect(entry.name.length).toBeGreaterThan(0);

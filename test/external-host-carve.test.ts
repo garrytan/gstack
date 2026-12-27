@@ -1,5 +1,5 @@
 /**
- * C4 (#2777): ship, plan-ceo-review, office-hours and design-review are carved on every host, and no
+ * C4 (#2777): ship, plan-ceo-review, and office-hours are carved on every host, and no
  * generated SKILL.md exceeds 160,000 UTF-8 bytes on any host or model overlay
  * setup can select. Carved sections on external hosts are pointed at relative
  * to the installed skill directory: `$GSTACK_ROOT/<skill>/sections/...` does
@@ -52,23 +52,23 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 describe('C4: external section pointers', () => {
   for (const config of EXTERNAL) {
     test(`${config.name}: ship and plan-ceo-review point relative to the installed skill directory`, () => {
-      expect(sectionPath(context(config.name, 'ship'), 'ship', 'tests'))
-        .toBe('`sections/tests.md` relative to the installed `gstack-ship` SKILL.md directory');
+      expect(sectionPath(context(config.name, 'ship'), 'ship', 'apple-release'))
+        .toBe('`sections/apple-release.md` relative to the installed `gstack-ship` SKILL.md directory');
       expect(sectionPath(context(config.name, 'plan-ceo-review'), 'plan-ceo-review', 'review-sections'))
         .toBe('`sections/review-sections.md` relative to the installed `gstack-plan-ceo-review` SKILL.md directory');
-      expect(sectionPath(context(config.name, 'ship'), 'ship', 'tests')).not.toContain('$GSTACK_ROOT');
+      expect(sectionPath(context(config.name, 'ship'), 'ship', 'apple-release')).not.toContain('$GSTACK_ROOT');
     });
   }
 
   test('claude keeps its global-root pointer (bytes unchanged)', () => {
-    expect(sectionPath(context('claude', 'ship'), 'ship', 'tests')).toBe('`~/.claude/skills/gstack/ship/sections/tests.md`');
+    expect(sectionPath(context('claude', 'ship'), 'ship', 'apple-release')).toBe('`~/.claude/skills/gstack/ship/sections/apple-release.md`');
   });
 });
 
-describe('C4: ship, plan-ceo-review, office-hours, design-review and learn are carved on every external host', () => {
+describe('C4: plan-ceo-review, office-hours and learn are carved on every external host', () => {
   for (const config of EXTERNAL) {
     test(`${config.name}: every pointer in the carved skill resolves to a generated section file`, () => {
-      for (const skill of ['ship', 'plan-ceo-review', 'office-hours', 'design-review', 'learn']) {
+      for (const skill of ['plan-ceo-review', 'office-hours', 'learn']) {
         expect(usesLazySections(config.name, skill)).toBe(true);
         const dir = skillDir(config, renders.all, skill);
         const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, skill, 'sections', 'manifest.json'), 'utf8')) as { sections: Array<{ file: string }> };
@@ -94,9 +94,6 @@ describe('C4: ship, plan-ceo-review, office-hours, design-review and learn are c
     expect(offenders).toEqual([]);
     const codex = ALL_HOST_CONFIGS.find(c => c.name === 'codex')!;
     expect(fs.readdirSync(skillDir(codex, renders.all, 'autoplan')).filter(f => f.startsWith('plan-'))).toEqual([]);
-    const html = fs.readFileSync(path.join(skillDir(codex, renders.all, 'design-html'), 'SKILL.md'), 'utf8');
-    expect(html).not.toContain('detector-install-offer.md');
-    expect(html).toContain('the user has never answered this. Ask now');
   });
 
   test('learn stays lean across Gemini and every external host by carving sections/taste.md', () => {
@@ -129,11 +126,7 @@ describe('C4: ship, plan-ceo-review, office-hours, design-review and learn are c
         expect(tasteText).toContain('GSTACK_ROOT=');
       }
       const reviewText = fs.readFileSync(path.join(skillDir(config, renders.all, 'review'), 'SKILL.md'), 'utf8');
-      if (config.name === 'gemini') {
-        expect(reviewText, `${config.name}: missing substitution-free base-refresh helper`).toContain('gstack-review-precision base-refresh <base>');
-      } else {
-        expect(reviewText, `${config.name}: missing offline git fetch guard`).toContain('[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base>');
-      }
+      expect(reviewText, `${config.name}: missing base-refresh helper`).toContain('gstack-review-precision base-refresh <base>');
       expect(reviewText, `${config.name}: missing offline flag hint`).toContain('(offline: `GSTACK_OFFLINE=1`)');
     }
   });

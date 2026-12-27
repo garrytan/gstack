@@ -17,7 +17,7 @@
  */
 
 import { describe, test, expect } from 'bun:test';
-import { generateBrainPreflight, generateBrainCacheRefresh, generateBrainWriteBack } from '../scripts/resolvers/gbrain';
+import { generateBrainPreflight, generateBrainCacheRefresh } from '../scripts/resolvers/gbrain';
 import {
   SKILL_DIGEST_SUBSETS,
   SKILL_PREFLIGHT_BUDGET_BYTES,
@@ -38,8 +38,7 @@ function buildCtx(skillName: string): TemplateContext {
 function totalBrainBytes(skillName: string): number {
   const preflight = generateBrainPreflight(buildCtx(skillName));
   const refresh = generateBrainCacheRefresh(buildCtx(skillName));
-  const writeBack = generateBrainWriteBack(buildCtx(skillName));
-  return Buffer.byteLength(preflight + refresh + writeBack, 'utf-8');
+  return Buffer.byteLength(preflight + refresh, 'utf-8');
 }
 
 describe('per-skill preflight token budget', () => {

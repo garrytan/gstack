@@ -1,4 +1,0 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
-import { qaEvidenceMain } from '../lib/qa-evidence';
-
-process.exit(await qaEvidenceMain(process.argv.slice(2)));

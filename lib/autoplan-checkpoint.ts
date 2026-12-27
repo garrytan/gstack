@@ -1,6 +1,7 @@
 /**
- * autoplan-checkpoint — an opt-in durable copy of a run directory (next-wave
- * B12). With GSTACK_AUTOPLAN_CHECKPOINT_DIR set, every mutating command that
+ * autoplan-checkpoint — a durable copy of a run directory (next-wave B12). With
+ * GSTACK_AUTOPLAN_CHECKPOINT_DIR set, or on Capy with a private project-user
+ * Drive folder, every mutating command that
  * leaves the run at rest (gate_pending, amend_pending, complete, reviewed, incomplete)
  * publishes one immutable generation under `<dir>/<run>/generations/<name>/`:
  * `checkpoint.json` (every file's sha256), the run files under `run/`, the
@@ -11,10 +12,11 @@
  * newer one (higher run revision). Publication and restore hold the
  * collection's `.lock`; restore also holds `<out>.lock`. Field list 2, W7:
  * a generation is also published after each bound voice and each phase
- * transition (so a restored run never redispatches a bound voice); on Capy
- * with no directory set the runner prints the export line naming the private
- * project-user Drive folder, and uses that folder only after `gstack-config
- * set autoplan_checkpoint drive`.
+ * transition (so a restored run never redispatches a bound voice). On Capy with
+ * no directory set the runner uses the private project-user Drive folder by
+ * itself, unless `gstack-config set autoplan_checkpoint off` or a lab session;
+ * without exactly one such folder it writes nothing and prints the export line,
+ * because every other Drive folder may be read by other people.
  *
  * Restore picks the named generation, or the newest generation that verifies
  * when `--from` names the collection (or a root holding one run). It refuses
@@ -29,6 +31,7 @@ import * as path from 'node:path';
 import { sha256File, validateRun } from './headless-artifacts';
 import { FILES, RunError, journal, now, readState, type RunState } from './autoplan-state';
 import { repoRoot } from './autoplan-plan-text';
+import { isLabSession } from './lab-provenance';
 import { readConfigKey } from './state-root';
 
 const MANIFEST = 'checkpoint.json';
@@ -115,17 +118,18 @@ export function capyDriveFolder(env: NodeJS.ProcessEnv = process.env, repo?: str
   return folders.length === 1 ? path.join(drive, folders[0]!, 'autoplan-checkpoints') : undefined;
 }
 
-/** Where checkpoints go: GSTACK_AUTOPLAN_CHECKPOINT_DIR, else the Capy Drive folder when `gstack-config set autoplan_checkpoint drive` opted in. */
+const turnedOff = (env: NodeJS.ProcessEnv) => /^(off|no|false|0)$/i.test(readConfigKey('autoplan_checkpoint', env) ?? '');
+
+/** Where checkpoints go: GSTACK_AUTOPLAN_CHECKPOINT_DIR, else the private Capy Drive folder unless autoplan_checkpoint is off or this is a lab session. */
 export function checkpointRoot(env: NodeJS.ProcessEnv = process.env, repo?: string): string | undefined {
   if (env.GSTACK_AUTOPLAN_CHECKPOINT_DIR) return env.GSTACK_AUTOPLAN_CHECKPOINT_DIR;
-  return readConfigKey('autoplan_checkpoint', env) === 'drive' ? capyDriveFolder(env, repo) : undefined;
+  return turnedOff(env) || isLabSession(env) ? undefined : capyDriveFolder(env, repo);
 }
 
-/** On Capy with no checkpoint directory: the exact line that makes the run survive machine replacement. */
+/** On Capy with no private folder to use: the exact line that makes the run survive machine replacement. */
 export function checkpointNotice(env: NodeJS.ProcessEnv, repo?: string): string | undefined {
-  if (env.GSTACK_CAPY !== '1') return undefined;
-  const dir = capyDriveFolder(env, repo);
-  return `CHECKPOINT: unset; to survive machine replacement: export GSTACK_AUTOPLAN_CHECKPOINT_DIR=${dir ?? '<a private project-user Drive folder>'}${dir ? ' (or for every run: gstack-config set autoplan_checkpoint drive)' : ''}`;
+  if (env.GSTACK_CAPY !== '1' || turnedOff(env)) return undefined;
+  return `CHECKPOINT: unset; to survive machine replacement: export GSTACK_AUTOPLAN_CHECKPOINT_DIR=${capyDriveFolder(env, repo) ?? '<a private project-user Drive folder>'}`;
 }
 
 /** A checkpoint beyond the at-rest ones: after a bound voice, after a phase transition, and the notice at the first next. */
@@ -133,7 +137,7 @@ export type CheckpointMoment = 'bound' | 'transition' | 'init';
 export const repoOf = (state: Pick<RunState, 'plan_input' | 'plan_source'>) => { const input = state.plan_input ?? state.plan_source; const root = input ? repoRoot(path.dirname(input)) : undefined; return root ? path.basename(root) : undefined; };
 
 /**
- * Publish a generation when a checkpoint directory is set (or Drive opted in) and the run is at rest, or at a
+ * Publish a generation when there is a checkpoint directory (checkpointRoot) and the run is at rest, or at a
  * `moment` (a bound voice, a phase transition); returns the CHECKPOINT line, the unset notice on Capy, or nothing.
  */
 export function checkpointRun(out: string, env: NodeJS.ProcessEnv = process.env, moment?: CheckpointMoment): string | undefined {

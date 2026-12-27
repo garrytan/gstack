@@ -9,51 +9,32 @@
  *
  * We assert on the GENERATED section output: gated resolver content is present and
  * no placeholder is left unresolved. That can only be true if the parent ctx
- * (skillName=ship) drove the resolve.
+ * (skillName=plan-eng-review) drove the resolve.
  */
 
 import { describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { expectMentions } from './helpers/prompt-structure';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SHIP_SECTIONS = path.join(ROOT, 'ship', 'sections');
+const SECTIONS = path.join(ROOT, 'plan-eng-review', 'sections');
 
 function readSection(file: string): string {
-  return fs.readFileSync(path.join(SHIP_SECTIONS, file), 'utf-8');
+  return fs.readFileSync(path.join(SECTIONS, file), 'utf-8');
 }
 
 describe('section TemplateContext parity (skillName pinned to parent)', () => {
   test('no generated section has unresolved {{PLACEHOLDER}} tokens', () => {
-    for (const md of fs.readdirSync(SHIP_SECTIONS).filter(f => f.endsWith('.md') && !f.endsWith('.md.tmpl'))) {
+    for (const md of fs.readdirSync(SECTIONS).filter(f => f.endsWith('.md') && !f.endsWith('.md.tmpl'))) {
       const content = readSection(md);
       const unresolved = content.match(/\{\{[A-Z_]+(?::[^}]+)?\}\}/g);
       expect({ md, unresolved }).toEqual({ md, unresolved: null });
     }
   });
 
-  test('adversarial section rendered the ADVERSARIAL_STEP resolver (proves ship ctx)', () => {
-    const content = readSection('adversarial.md');
-    // The codex filesystem-boundary line only appears when ADVERSARIAL_STEP resolves.
-    expectMentions(content, [['do not', 'execute', 'files']], 'content');
-    expect(content.length).toBeGreaterThan(500);
-  });
-
-  test('review-army section rendered GATE_SCAN_BLOCK + REVIEW_ARMY (gated resolvers)', () => {
-    const content = readSection('review-army.md');
-    expect(content).toContain('GATE_SUMMARY:');
-    expect(content).toContain('## Step 9.1: Red Team');
-  });
-
-  test('tests section rendered TEST_BOOTSTRAP + TEST_FAILURE_TRIAGE', () => {
-    const content = readSection('tests.md');
-    expect(content).toContain('Test Failure Ownership Triage');
-  });
-
-  test('changelog section rendered CHANGELOG_WORKFLOW', () => {
-    const content = readSection('changelog.md');
-    expect(content).toContain('CHANGELOG');
-    expect(content.length).toBeGreaterThan(300);
+  test('the review section rendered the parts gated on its parent skill', () => {
+    const content = readSection('review-sections.md');
+    expect(content).toContain('#### Test Framework Detection');
+    expect(content).toContain('#### Test Plan Artifact');
   });
 });

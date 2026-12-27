@@ -5,7 +5,6 @@
 import { describe, expect, test } from 'bun:test';
 import { findCarry, shipLanesErrors, waitForRun } from '../lib/ci-carry';
 import { validateConfig } from '../lib/pregate/config';
-import { receiptSummaryLine, validateReceipt } from '../lib/ship-receipt';
 import type { ApiJob, ApiRun, RunDeps, RunProfile, RunSource, TreeRecord } from '../lib/run-evidence';
 
 const REPO = 'garrytan/gstack';
@@ -165,13 +164,5 @@ describe('ship_lanes_from config and the ci_carried receipt field', () => {
     expect(shipLanesErrors({ 'bun run test': { profiles: ['ci-reuse/free-tests'], inventory: 'a\nb' } }, ['ci-reuse/free-tests'])[0]!.path).toBe('ship_lanes_from["bun run test"].inventory');
     expect(shipLanesErrors({ 'bun run test': { profiles: ['ci-reuse/free-tests'] , inventory: 'x', label: 'free' } }, ['ci-reuse/free-tests'])[0]!.message).toContain('unknown key');
     expect(shipLanesErrors(['bun run test'], [])[0]!.path).toBe('ship_lanes_from');
-  });
-
-  // Value: protects=the receipt and its SHIP_RECEIPT line name the carried runs; fails_when=ci_carried is dropped or malformed entries validate
-  test('the receipt records ci_carried and its summary line names each run', () => {
-    const receipt = { schema_version: 1 as const, head: HEAD, base: 'main', ci_carried: [{ lane: 'free', run: 41, attempt: 2, tree: TREE }] };
-    expect(validateReceipt(receipt)).toEqual([]);
-    expect(receiptSummaryLine(receipt)).toContain('ci_carried=free:41/2');
-    expect(validateReceipt({ ...receipt, ci_carried: [{ lane: 'free', run: '41' }] }).length).toBeGreaterThan(0);
   });
 });
