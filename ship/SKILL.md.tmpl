@@ -89,7 +89,7 @@ A later commit repeats steps 2 and 4.
 
 Read the pull request back: its head must be the commit you tested. If the person didn't ask for more, end with the link, the commit, and what's missing.
 
-**Merge**, if they asked for it. Wait for the checks (`gh pr checks <n> --watch`). Other people keep working meanwhile, so look again right before you merge:
+**Merge only if the person asked for it.** Wait for the checks (`gh pr checks <n> --watch`). Other people keep working meanwhile, so look again right before you merge:
 
 - New comments on the pull request: if someone asks to wait, don't merge, and say who and why. If someone reports a problem that's real, fix it and go back to step 2.
 - `git fetch origin <base>`: if it has commits yours doesn't, try both together. `git checkout --detach`, `git merge origin/<base>`, run the tests, `git checkout -`. If they fail, merge the base into your branch, fix it there and go back to step 2.
