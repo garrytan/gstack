@@ -167,7 +167,7 @@ describe('the pull request of a branch pushed to a fork', () => {
 
   test("opens against origin's repository and names the fork's branch as the head", () => {
     const { f, git } = withFork();
-    f.git('config', '--unset-all', `url.${f.origin}.insteadOf`);
+    git('config', '--unset-all', `url.${f.origin.replaceAll('\\', '/')}.insteadOf`);
     git('remote', 'set-url', 'fork', 'https://github.com/contributor/fx.git');
     expect(create(f)).toContain(' repo=fx/fx base=main head=feat ');
     git('config', 'branch.feat.pushRemote', 'fork');
