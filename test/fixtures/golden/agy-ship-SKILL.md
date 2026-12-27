@@ -2,9 +2,10 @@
 name: gstack-ship
 description: |
   Ship it: merge the base, run the tests, write the VERSION and CHANGELOG entry if the
-  project keeps them, push and create or update the PR. Use when asked to "ship",
-  "ship it", "push to main", "create a PR" or "open a pull request". Deploying is
-  /land-and-deploy. Proactively invoke this skill (do NOT push/PR directly) when
+  project keeps them, push and create or update the PR. If you ask, it also merges,
+  releases and watches the live site. Use when asked to "ship",
+  "ship it", "push to main", "create a PR", "open a pull request" or "get it live".
+  Proactively invoke this skill (do NOT push/PR directly) when
   the user says code is ready, wants to push code up, or asks to create a PR. (gstack)
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
@@ -96,7 +97,7 @@ It scans every commit origin doesn't have, because a key that a later commit del
 
 Write the title and the body to files, then `gstack-post pr-create --base <base> --title-file <file> --body-file <file>` (`--draft` for a draft). For one that's open: `gstack-post pr-title <n> --title-file <file>` and `gstack-post pr-body <n> --body-file <file>`. If it prints `HOST_PUBLISH:`, publish the files it names with your host's own tool.
 
-Start with at most three plain lines: what changes for the person using it, and why. Then the line from step 3, how it was tested with the counts, and what the plan asked for that's missing. If step 1 wrote a version, the title starts with `v<version>`. Write `Closes #<n>` only when the whole issue is done.
+Start with at most three plain lines: what changes for the person using it, why, and the line from step 3. Under `## Testing` comes how it was tested, with the counts, and what the plan asked for that's missing. If step 1 wrote a version, the title starts with `v<version>`. Write `Closes #<n>` only when the whole issue is done.
 
 **Can't be undone:** open it as a draft and follow `~/.gemini/antigravity-cli/skills/gstack/review/second-look.md`. Once both readers finished and nothing serious is open, `gh pr ready <n>`. Without readers it stays a draft and says so.
 
@@ -104,10 +105,23 @@ A later commit repeats steps 2 and 4.
 
 ## 6. Finish
 
-Read the pull request back: its head must be the commit you tested.
+Read the pull request back: its head must be the commit you tested. If the person didn't ask for more, end with the link, the commit, and what's missing.
 
-Merge only if the person asked for it: `gstack-land-check --pr <n> --sha <sha>` must say yes, then `gh pr merge <n> --match-head-commit <sha>`, or the way the project's policy names.
+**Merge**, if they asked for it. Wait for the checks (`gh pr checks <n> --watch`). Other people keep working meanwhile, so look again right before you merge:
 
-**If that put something live,** walk the path a user takes to what changed on the live site. Tell the person you'll look again in ten minutes, wait with `sleep 590` as a background command of its own (if its end doesn't wake you: `sleep 295` twice, each with a timeout above five minutes), and walk it again, several times in a row. Only then say how it stands. If it fails, say that first and how to go back; go back yourself only where the person or the project allows it. If you can't check it there, say so, never "works". Don't wait if nothing went live, `/canary` watched this release or the person said not to.
+- New comments on the pull request: if someone asks to wait, don't merge, and say who and why. If someone reports a problem that's real, fix it and go back to step 2.
+- `git fetch origin <base>`: if it has commits yours doesn't, try both together. `git checkout --detach`, `git merge origin/<base>`, run the tests, `git checkout -`. If they fail, merge the base into your branch, fix it there and go back to step 2.
 
-End with the link, the commit, and what's missing.
+Then `gstack-land-check --pr <n> --sha <sha>` must say yes, and `gh pr merge <n> --match-head-commit <sha>` merges it, or the way the project's policy names.
+
+**Go live**, if they asked for it or if merging releases it by itself. Release the merge commit and check on the live site that the change works; if you can't check it there, say so, never "works". Much trouble starts minutes later, so then watch for 10 minutes: one command that looks every 15 seconds and ends at the first of these signs.
+
+- The page you changed fails, or takes three times as long as before the release.
+- The logs of any part, background jobs too, show an error they didn't have before, or a 4xx or 5xx for an address that used to work.
+- The checks on `<base>` turn red, or someone writes on the pull request.
+
+If there's trouble, go back at once and look for the cause afterwards. Check that the live site works again (that needs no second watch), then take the change out of `<base>` too with a second pull request, or the next release brings it back.
+
+A release without a live site or service has nothing to watch: install what people get and try it.
+
+End with the link, the commit, how long you watched it live, and what's missing.
