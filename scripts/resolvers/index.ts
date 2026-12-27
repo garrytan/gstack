@@ -32,7 +32,7 @@ import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generate
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
 import { generateConfidenceCalibration } from './confidence';
 import { generateInvokeSkill, generateCeoModeHandoffHook } from './composition';
-import { generateReviewReads } from './review-reads';
+import { generateRepairCheck, generateReviewReads } from './review-reads';
 import { generateDxFramework, generateDxErrorCompact, generateDxErrorItems } from './dx';
 import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPreflight, generateBrainCacheRefresh } from './gbrain';
 import { generateTasksSectionEmit } from './tasks-section';
@@ -141,6 +141,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   CONFIDENCE_CALIBRATION: generateConfidenceCalibration,
   INVOKE_SKILL: generateInvokeSkill,
   REVIEW_READS: generateReviewReads,
+  REPAIR_CHECK: generateRepairCheck,
   SHORT_REVIEW: generateShortReview,
   DX_FRAMEWORK: generateDxFramework,
   DX_ERROR_ITEMS: generateDxErrorItems,

@@ -7,10 +7,11 @@
         "## 2. Independent readers",
         "## 3. Can a revert undo it?",
         "## 4. Repair",
-        "## 5. Record and report"
+        "## 5. Check the repair",
+        "## 6. Record and report"
       ],
       "sections/edge-case-audit.md": [
-        "## Step 4.8: Outside voice"
+        "## Step 3: Outside voice"
       ]
     },
     "ship": {

@@ -5,6 +5,7 @@
  */
 import type { TemplateContext } from './types';
 import { CODEX_SUBAGENT_DISPATCH } from '../../hosts/codex';
+import { sectionPath } from './sections';
 
 const PROMPT = `> Review this change on your own and tell me every bug you find in it, the serious ones first. For each: file and line, what triggers it, what goes wrong. Read more code if you need it. Run and change nothing: every finding gets tested afterwards.`;
 
@@ -22,4 +23,18 @@ export function generateReviewReads(ctx: TemplateContext): string {
 ${PROMPT}
 
 Write nothing until all of them are back. One that fails or returns nothing is started once more; if it fails again, or this host has no subagents, the report says how many read the change.`;
+}
+
+/**
+ * How /review has its finished repair read. The prompt is sections/repair-check.md, which also works on its own, on code that somebody
+ * else repaired: put a commit in place of `<before>`. The reader comes from another company than the writer where one is installed; the
+ * runner says so itself when it can't, and never fails the review.
+ */
+export function generateRepairCheck(ctx: TemplateContext): string {
+  const codex = ctx.host === 'codex';
+  const run = codex
+    ? `{ cat <file>; git diff <before>; } | ${ctx.paths.binDir}/gstack-claude-code --cwd . --access read-only --timeout-ms 540000`
+    : `${ctx.paths.binDir}/gstack-outside-voice run --runner codex-cli --pass repair --effort high --timeout-ms 540000 --show --prompt <file>`;
+  const fresh = ctx.host === 'claude' ? '`subagent_type: "general-purpose"`, never `fork`' : codex ? CODEX_SUBAGENT_DISPATCH : "with your host's subagents";
+  return `If you changed code, another company's model reads the finished repair. Copy ${sectionPath(ctx, 'review', 'repair-check')} to a private file with the commit for \`<before>\` and run \`${run}\` (10-minute timeout). ${codex ? 'If that gives no answer' : "If its last line isn't `OUTSIDE_STATUS: completed`"}, a fresh reader follows that file instead (${fresh}) and the report says so in half a sentence; don't ask to install one.`;
 }
