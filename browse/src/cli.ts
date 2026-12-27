@@ -610,12 +610,13 @@ export function proxyMismatchLines(flags: GlobalFlags, state: ServerState, env: 
   const fromEnv = (source?: string | null) => !!source && source !== '--proxy';
   const optedOut = env.BROWSE_PROXY_URL === 'direct' && !flags.proxyUrl;
   if (!fromEnv(flags.proxySource) && !fromEnv(state.proxySource) && !flags.proxyWarning && !optedOut && !state.proxyDirect) return null;
-  const describe = (proxy: string | undefined, source: string | null | undefined, bypass: string | null | undefined) =>
-    proxy ? `proxy ${proxy} from ${source ?? 'an older browse'}${bypass ? `, bypassing ${bypass}` : ''}` : 'no proxy';
-  const daemon = describe(state.proxy, state.proxySource, state.proxyBypass) + (state.proxyDirect ? ' (BROWSE_PROXY_URL=direct)' : '');
-  const session = flags.proxyUrl
-    ? describe(flags.redactedProxyUrl, flags.proxySource, flags.proxyBypass)
-    : `no proxy${optedOut ? ' (BROWSE_PROXY_URL=direct)' : flags.proxyWarning ? ' (a proxy variable did not parse)' : ''}`;
+  const describe = (proxy: string | undefined, source: string | null | undefined, bypass: string | null | undefined, direct: boolean | undefined) =>
+    proxy ? `proxy ${proxy} from ${source ?? 'an older browse'}${bypass ? `, bypassing ${bypass}` : ''}`
+      : direct ? 'no proxy (BROWSE_PROXY_URL=direct)'
+      : platform === 'linux' || flags.publicOnly ? 'no proxy' : 'the system proxy settings';
+  const daemon = describe(state.proxy, state.proxySource, state.proxyBypass, state.proxyDirect);
+  const session = describe(flags.proxyUrl ? flags.redactedProxyUrl : undefined, flags.proxySource, flags.proxyBypass, optedOut)
+    + (!flags.proxyUrl && !optedOut && flags.proxyWarning ? ' (a proxy variable did not parse)' : '');
   const sameProxy = !!state.proxy && state.proxy === (flags.proxyUrl ? flags.redactedProxyUrl : undefined);
   const variable = sameProxy ? 'NO_PROXY' : fromEnv(flags.proxySource) ? flags.proxySource : state.proxySource ?? 'BROWSE_PROXY_URL';
   const remedies = [`run 'browse stop' to restart the daemon with this session's proxy settings`];
@@ -1648,7 +1649,7 @@ export function extractGlobalFlags(rawArgs: string[], env: NodeJS.ProcessEnv, pl
   // creds embedded (server reads BROWSE_PROXY_URL from env, which passes to
   // the child without ps-aux exposure).
   const publicOnly = publicOnlyFromEnv(env, publicOnlyFlag);
-  const proxy = resolveProxy(proxyUrl, env, publicOnly.on);
+  const proxy = resolveProxy(proxyUrl, env, publicOnly.on, platform);
   const direct = !proxy.url && explicitDirect(env, platform);
   if (publicOnly.on && headed) {
     throw new PublicOnlyConfigError('drop --headed, or run without --public-only and BROWSE_PUBLIC_ONLY', '--public-only cannot be combined with --headed yet');

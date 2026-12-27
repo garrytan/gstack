@@ -76,25 +76,10 @@ describe('core Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () =>
       name: 'ship',
       codexRelPath: '.agents/skills/gstack-ship/SKILL.md',
       mustContainSkeleton: [
-        '# Ship:',
-        'gstack-ship-budget start',
-        'sections/preflight.md',
-        'sections/release-prep.md',
-        'sections/verify-and-push.md',
-        '## Section self-check (before you finish)',
-        '## Important Rules',
+        '# Ship\n', '## 2. Test', '## 3. Can a revert undo it?', '## 4. Push', 'gstack-ship-release push',
+        'sections/apple-release.md',
       ],
-      mustContainSections: [
-        'sections/preflight.md',
-        'sections/tests.md',
-        'sections/change-check.md',
-        'sections/release-prep.md',
-        'sections/changelog.md',
-        'sections/documentation.md',
-        'sections/verify-and-push.md',
-        'sections/pr-body.md',
-        'sections/handoff.md',
-      ],
+      mustContainSections: ['sections/apple-release.md'],
     },
   ] as const;
 

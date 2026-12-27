@@ -84,7 +84,7 @@ describe('background-job notice (R115)', () => {
   });
 
   test('sync-gbrain tells the user about com.gbrain.autopilot before installing it', () => {
-    for (const rel of ['sync-gbrain/SKILL.md.tmpl', 'sync-gbrain/SKILL.md', 'CLAUDE.md']) {
+    for (const rel of ['sync-gbrain/SKILL.md.tmpl', 'sync-gbrain/SKILL.md']) {
       const text = read(rel).replace(/\s+/g, ' ');
       const notice = text.indexOf('Adding a background job called com.gbrain.autopilot');
       const install = text.indexOf('gbrain autopilot --install');

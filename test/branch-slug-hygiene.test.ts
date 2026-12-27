@@ -128,16 +128,6 @@ describe('branch slug hygiene (#2550, #1851)', () => {
     expect(out).toContain('"branch\\":\\"${_BRANCH}');
   });
 
-  test('plan content-search BRANCH uses the full gstack-slug canonical pipeline', () => {
-    const rendered = fs.readFileSync(
-      path.join(ROOT, 'ship', 'sections', 'plan-completion.md'),
-      'utf-8',
-    );
-    expect(rendered).toContain(
-      `BRANCH=$(git branch --show-current 2>/dev/null | tr '/' '-' | tr -cd 'a-zA-Z0-9._-')`,
-    );
-  });
-
   test('live round-trip: Context Recovery finds slugged reviews and raw timeline branches in a fresh shell', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-home-'));
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-repo-'));

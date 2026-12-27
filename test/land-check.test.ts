@@ -230,6 +230,19 @@ describe('a change that can\'t be undone got its second look', () => {
     expect(fx.check(next).yes).toBe(true);
   });
 
+  test('ten rounds with two readers are answered like one, and a round nobody finished before them still is a no', () => {
+    const fx = setup({ body: HARM, files: { 'src/purge.ts': DELETE } });
+    let at = fx.head;
+    for (let round = 1; round <= 10; round++) {
+      const next = fx.push({ 'src/purge.ts': DELETE.replace('old = 1', `old = ${round + 1}`) });
+      for (const by of ['openai/gpt-6.3-astra', 'google/gemini-4-neon']) fx.reply(next, CLEAN, by, ['--since', at]);
+      at = next;
+    }
+    expect(fx.check(at).yes).toBe(false);
+    fx.reply(fx.head, CLEAN);
+    expect(fx.check(at).yes).toBe(true);
+  }, 240_000);
+
   test('merging the base over a line this change wrote needs a new look', () => {
     const line = (s: string) => `one\ntwo\nthree\nexport const may = ${s};\nfive\nsix\nseven\n`;
     const fx = setup({ body: HARM, base: { 'src/may.ts': line('subscribed') }, files: { 'src/may.ts': line('subscribed || trial') } });
@@ -352,7 +365,7 @@ describe('a change that can\'t be undone got its second look', () => {
 
   test('the sentences gstack\'s own pages tell the author to write are read', () => {
     const root = path.join(import.meta.dir, '..');
-    for (const page of ['review/second-look.md', 'ship/sections/pr-body.md', 'docs/ship-policy.md']) {
+    for (const page of ['review/second-look.md', 'ship/SKILL.md', 'docs/ship-policy.md']) {
       const text = fs.readFileSync(path.join(root, page), 'utf8').replace(/\s+/g, ' ');
       const undo = /This can be undone by <how>\./.exec(text)?.[0], harm = /Can't be undone: <(?:the )?harm[^>]*>/.exec(text)?.[0];
       expect(undoStatement(undo!.replace('<how>', 'a revert')).undo, page).toBe('a revert.');

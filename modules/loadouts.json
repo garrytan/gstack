@@ -50,7 +50,7 @@
     "preamble:evidence",
     "preamble:ground-rules",
     "skill:autoplan",
-    "section:ship/change-check"
+    "skill:ship"
   ],
   "loadouts": {
     "lean": {

@@ -35,7 +35,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { SENTINEL } from '../lib/design-detect-contract';
+import { SENTINEL } from '../lib/design-md-contract';
 import { atomicWriteSync } from '../lib/fs-atomic';
 import {
   parseDesignMd, detectFormat, convertLegacy, renderDesignMd, tokensFlat, insertMarker,

@@ -195,10 +195,6 @@ Under crew rules that let you merge, you own the pull request until it's on the 
 yourself, fix what turns red (one rerun for a flake), and land that exact commit. A check never needs to wake your
 Captain. Run /gstack-ship in your own thread, never in a subagent.
 
-When /gstack-ship stops on a token cap that a person or your Captain set (`STOP: reason=budget_exhausted`), look at what the
-spend bought, then report the BUDGET and RECOVER lines. Resume only with the printed command
-(`gstack-ship-budget resume --record <record> --token-cap <n> --approved-by <who> --words "<their words>" --reading <n>`).
-
 ## 5. Asks to try a build
 
 An ask for the owner to try a first version or an app build, and any "v1 is ready" report, goes out only after the

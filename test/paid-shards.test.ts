@@ -236,7 +236,7 @@ describe('PR-lane shard wall (I5)', () => {
 
   test('no planned gate shard has a recorded wall over 600 s (committed seed and the last gate census)', () => {
     const keys = gateKeys();
-    expect(keys.length).toBeGreaterThan(50);
+    expect(keys.length).toBeGreaterThan(30);
     expect(shardDurationViolations(keys, loadPaidTestDurations(ROOT, 'gate'))).toEqual([]);
     expect(shardDurationViolations(keys, census)).toEqual([]);
   });
@@ -800,7 +800,6 @@ console.log("Ran 1 tests across 1 files. [1ms]"); process.exit(${fail ? 1 : 0});
     }
     expect(unresolved).toEqual([]);
     expect(caseSelection('plan-mode-no-op')).toEqual({ file: 'test/skill-e2e-plan-mode-no-op.test.ts', mode: 'file', reason: 'the whole file (it registers no other case)' });
-    expect(caseSelection('ship-coverage-value')).toMatchObject({ file: 'test/skill-e2e-test-value.test.ts', mode: 'name' });
     expect(caseSelection('plan-eng-multi-finding-batching').file).toBe('test/skill-e2e-plan-eng-multi-finding-batching.test.ts');
     expect(caseSelection('review-sql-injection')).toMatchObject({ file: 'test/skill-e2e-review.test.ts', mode: 'name' });
     // A single-case file runs whole even when a session option carries the case id (testName: 'office-hours-section-loading').

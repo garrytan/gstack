@@ -1,6 +1,6 @@
 # Slop-scan: what to fix, what to leave
 
-Moved verbatim from CLAUDE.md (token-load reduction). Read before acting
+Read before acting
 on any slop-scan finding.
 
 ### What to fix (genuine quality improvements)

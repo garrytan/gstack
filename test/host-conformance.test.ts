@@ -64,7 +64,7 @@ function symlinkedSkillMds(dir: string): string[] {
 }
 
 /** Codex's runtime-root links to skills it already lists (setup's _link_codex_skill_refs). */
-const CODEX_SKILL_REFS = ['gstack-upgrade', 'office-hours', 'plan-design-review', 'document-release', 'browse'];
+const CODEX_SKILL_REFS = ['gstack-upgrade', 'office-hours', 'plan-design-review', 'document-release', 'review', 'browse'];
 
 /**
  * The SKILL.md files Codex 0.170 lists from dir, by its scan rule: it enters

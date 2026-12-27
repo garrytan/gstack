@@ -109,7 +109,6 @@ describe("docs/context-bill.md content & determinism", () => {
     expect(shipRow.displayName).toBe("`/gstack-ship` (`ship`)");
     expect(shipRow.fullRunBytes).toBeGreaterThan(shipRow.invokedBytes);
     expect(shipRow.fullRunExtraSections).toBeGreaterThan(0);
-    expect(shipRow.fullRunExtraRefs).toBeGreaterThan(0);
     expect(tableData.topHeavyFullRun.length).toBeGreaterThan(0);
     const reviewRow = tableData.rows.find((r) => r.id === "review")!;
     expect(reviewRow.fullRunBytes).toBeGreaterThan(reviewRow.invokedBytes);
@@ -130,8 +129,8 @@ describe("docs/context-bill.md content & determinism", () => {
     expect(readme).toContain("(context-bill.md)");
   });
 
-  it("README.md core passive frontmatter token counts stay synced with docs/context-bill.md", () => {
-    const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  it("states the core session-start token counts, and the committed copy agrees with its own table", () => {
+    const committed = fs.readFileSync(path.join(ROOT, "docs", "context-bill.md"), "utf8");
     const upgradeRow = tableData.rows.find((r) => r.id === "gstack-upgrade" && r.pack === "opt-in");
     expect(upgradeRow).toBeDefined();
 
@@ -142,21 +141,27 @@ describe("docs/context-bill.md content & determinism", () => {
     );
     const totalSkills = tableData.totalSummary.count;
 
-    const match = readme.match(
-      /core currently loads ~([\d,]+) tokens of passive frontmatter at session start \(~([\d,]+) tokens including `\/gstack-upgrade`, cutting passive overhead by (\d+)% compared with all (\d+) shipped top-level skills/,
-    );
-    expect(
-      match,
-      "README.md is missing the Light footprint passive frontmatter summary line synced with docs/context-bill.md",
-    ).not.toBeNull();
-
     const parseIntComma = (s: string) => Number.parseInt(s.replaceAll(",", ""), 10);
-    const fixHint = `Update README.md Light footprint line to: ~${corePassiveTok.toLocaleString("en-US")} tokens (~${installedPassiveTok.toLocaleString("en-US")} tokens including \`/gstack-upgrade\`, ${savedInstallPct}% compared with all ${totalSkills} shipped top-level skills)`;
+    const statedCounts = (doc: string) => {
+      const match = doc.match(
+        /core currently loads ~([\d,]+) tokens of passive frontmatter at session start \(~([\d,]+) tokens including `\/gstack-upgrade`, cutting passive overhead by (\d+)% compared with all (\d+) shipped top-level skills/,
+      );
+      expect(match, "docs/context-bill.md is missing the sentence with the core session-start token counts").not.toBeNull();
+      return match!.slice(1, 5).map(parseIntComma);
+    };
 
-    expect(parseIntComma(match![1]), fixHint).toBe(corePassiveTok);
-    expect(parseIntComma(match![2]), fixHint).toBe(installedPassiveTok);
-    expect(Number.parseInt(match![3], 10), fixHint).toBe(savedInstallPct);
-    expect(Number.parseInt(match![4], 10), fixHint).toBe(totalSkills);
+    expect(statedCounts(expectedDoc)).toEqual([corePassiveTok, installedPassiveTok, savedInstallPct, totalSkills]);
+
+    const passiveTokIn = (row: RegExp) => {
+      const match = committed.match(row);
+      expect(match, `docs/context-bill.md has no row matching ${row}`).not.toBeNull();
+      return parseIntComma(match![1]);
+    };
+    const committedCore = passiveTokIn(/^\| \*\*Core \(`core`\)\*\* \| \d+ \| [^|]*\(~([\d,]+) tok\)/m);
+    const committedUpgrade = passiveTokIn(/^\| `\/gstack-upgrade`[^|]* \| opt-in \| [^|]*\(~([\d,]+) tok\)/m);
+    const [core, installed] = statedCounts(committed);
+    expect(core).toBe(committedCore);
+    expect(installed).toBe(committedCore + committedUpgrade);
   });
 });
 

@@ -18,9 +18,11 @@ wrote (round counts, stages, receipts), only a hold someone typed still stops a 
 
 **A change that a revert won't undo gets two more readers in `/review`:** the **Red Team** (`/review`
 calls it the cross-cutting review) and the **outside voice** (a model from another family). You can
-also ask `/review` for either or both on any change. After a fix that changes code, both read only the fix range, and the Red
-Team answers every open finding, whoever raised it. After any other fix the outside voice runs
-again only if it never ran or published numbers changed.
+also ask `/review` for either or both on any change. If the agent can't name what a revert wouldn't undo, neither starts.
+
+**A fix is checked by itself.** The agent proves it with a test or a run that failed before and passes now, and reads its
+own patch once. Only if the patch touches the part that can do the named harm does a fresh outside voice read the open
+findings and the patch. Nobody reads the whole diff again.
 
 An open serious finding on the pull request and a hold block a merge, whoever raised them.
 

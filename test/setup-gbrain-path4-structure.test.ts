@@ -9,8 +9,7 @@
 // MCP registration, verdict) and the branch-exclusive install bodies live in
 // setup-gbrain/sections/*.md.tmpl. Each pin below targets the file that OWNS
 // the content: dispatch/verdict pins hit the skeleton, per-path init pins hit
-// sections/brain-init.md.tmpl, the CLAUDE.md block pins hit
-// sections/claude-md-persist.md.tmpl, and the token-security regressions run
+// sections/brain-init.md.tmpl, and the token-security regressions run
 // over the union so a marker can't silently vanish during a re-carve.
 //
 // Why a structural test instead of a full Agent SDK E2E:
@@ -37,11 +36,6 @@ const SECTIONS_DIR = path.join(SKILL_DIR, 'sections');
 const skeleton = fs.readFileSync(path.join(SKILL_DIR, 'SKILL.md.tmpl'), 'utf-8');
 // Per-path init procedures (Paths 1/2a/2b/3/4 + Switch) — Step 4 body.
 const brainInit = fs.readFileSync(path.join(SECTIONS_DIR, 'brain-init.md.tmpl'), 'utf-8');
-// Step 8 CLAUDE.md persist body (both mode blocks + the gated guidance write).
-const claudeMdPersist = fs.readFileSync(
-  path.join(SECTIONS_DIR, 'claude-md-persist.md.tmpl'),
-  'utf-8',
-);
 // Skeleton + every section template — total behavior, order-stable.
 const union = [skeleton]
   .concat(
@@ -58,9 +52,9 @@ describe('setup-gbrain carve — dispatch stays in the skeleton', () => {
     expect(skeleton).toContain('## Step 2: Pick a path (AskUserQuestion)');
   });
 
-  test('the skeleton routes to all four sections and renders the index', () => {
+  test('the skeleton routes to every section and renders the index', () => {
     expect(skeleton).toContain('{{SECTION_INDEX:setup-gbrain}}');
-    for (const id of ['engine-remediation', 'brain-init', 'transcript-gate', 'claude-md-persist']) {
+    for (const id of ['engine-remediation', 'brain-init', 'transcript-gate']) {
       expect(skeleton).toContain(`{{SECTION:${id}}}`);
     }
   });
@@ -122,16 +116,9 @@ describe('setup-gbrain Path 4 (Remote MCP) — structural contract', () => {
     expect(skeleton).toMatch(/gstack-artifacts-init.*--url-form-supported/);
   });
 
-  test('Step 8 CLAUDE.md block branches on mode (claude-md-persist section)', () => {
-    // The remote-http block has Mode: remote-http; local-stdio block has Engine:.
-    expect(claudeMdPersist).toMatch(/### Path 4 \(Remote MCP\)/);
-    expect(claudeMdPersist).toMatch(/Mode: remote-http/);
-    expect(claudeMdPersist).toMatch(/Mode: local-stdio/);
-  });
-
-  test('Step 8 explicitly says the bearer is never written to CLAUDE.md', () => {
-    // Token-leak regression guard. CLAUDE.md is committed in many projects.
-    expect(claudeMdPersist).toMatch(/bearer token is \*\*never\*\* written to CLAUDE\.md/);
+  test('Step 8 says the bearer never goes into CLAUDE.md or AGENTS.md', () => {
+    const step8 = skeleton.slice(skeleton.indexOf('## Step 8:'), skeleton.indexOf('## Step 9:')).replace(/\s+/g, ' ');
+    expect(step8).toMatch(/bearer token must \*\*never\*\* land there/i);
   });
 
   test('Step 9 smoke test on Path 4 prints a placeholder, never the real token', () => {

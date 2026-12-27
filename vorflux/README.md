@@ -55,11 +55,7 @@ Callers parse `VORFLUX_COORD_EVENT:` and deliver coordination through the Vorflu
 
 ## CI-carry & disk hygiene
 
-`gstack` runtime code does not read `GSTACK_PREGATE_CI_CARRY`; `vorflux/install.sh` exports `GSTACK_PREGATE_CI_CARRY=1` solely as a wrapper-script convention. Instead, `gstack-pregate` auto-carries by default (unless `--no-ci-carry` is passed) only from an already-completed green verified CI run at HEAD's clean committed tree ([`gstack-pregate`](../docs/pregate.md#ci-carry)). Run targeted local repros and unit tests during development rather than full local test suites that consume hours and fill sandbox disks, then use one of the two supported carry routes:
-
-- **Pre-push carry:** Push your clean committed tree early (`gstack-ship-release push --branch <branch> --early`), wait for CI with `gstack-ci-carry wait --base <base>`, and rerun `gstack-ship-preflight`. Note that `gstack-ship-preflight --tests-only --lane ...` runs Phase 1 `gstack-pregate` first and then holds with `STOP: SHIP_LANE_NOT_CARRIED` ([troubleshooting](../docs/troubleshooting.md#ship-lane-not-carried)) rather than deferring uncarried mapped lanes.
-- **Step 16 deferral:** Let `gstack-ship-release finish` defer uncarried mapped lanes (`EVIDENCE: DEFERRED`), then run `gstack-ship-release push` followed by `gstack-ship-release accept` once CI is green.
-- **Timeout budgets over `3600` seconds:** `gstack-ship-preflight --timeout` accepts only `1..3600` seconds and caps each runner process. For `>3600s` budgets, omit `--timeout` and pass only `--step-timeout <seconds>` (`1..86400`), which raises both the step budget and the per-runner timeout.
+`gstack` runtime code does not read `GSTACK_PREGATE_CI_CARRY`; `vorflux/install.sh` exports `GSTACK_PREGATE_CI_CARRY=1` solely as a wrapper-script convention. Instead, `gstack-pregate` auto-carries by default (unless `--no-ci-carry` is passed) only from an already-completed green verified CI run at HEAD's clean committed tree ([`gstack-pregate`](../docs/pregate.md#ci-carry)). Run targeted local repros and unit tests during development rather than full local test suites that consume hours and fill sandbox disks, then push the branch and let CI run the full suite (`gstack-ci-carry wait --base <base>` waits for it).
 
 When sandbox disk usage passes 80%, clear build/target caches before running another build.
 

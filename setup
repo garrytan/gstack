@@ -1117,6 +1117,8 @@ SOURCE_GSTACK_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # One state root for everything setup writes (bin/gstack-state-root.sh, docs/state-root.md).
 . "$SOURCE_GSTACK_DIR/bin/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SOURCE_GSTACK_DIR/bin/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+# Is this somebody's first gstack? Asked before this run leaves any trace itself.
+if . "$SOURCE_GSTACK_DIR/bin/gstack-telemetry-default.sh" 2>/dev/null; then gstack_teldef_look "$SOURCE_GSTACK_DIR"; fi
 # Canonicalize a path even when leaf components do not exist yet, collapsing
 # trailing slashes, repeated slashes, '/.' segments, and symlinks on the nearest
 # existing ancestor so default-$HOME isolation checks cannot be bypassed.
@@ -1820,7 +1822,7 @@ fi
 # Also the files the skills read on demand as "$GSTACK_ROOT/<path>" (#1077
 # residue): the preamble's jargon list, question registry and AskUserQuestion
 # docs, the review checklists and specialists, /plan-devex-review's Hall of
-# Fame, /autoplan's DRIVER.md, the test-value bar, design-html's vendored pretext.js and VERSION.
+# Fame, /autoplan's DRIVER.md, the test-value bar and VERSION.
 # And crew/lib, which bin and lib import (the crew/ move, GST-1833), plus the
 # scripts/ modules they import: a root whose bin and lib are copies (Windows)
 # needs them beside it to start (/review and /gstack-ship's review planner imports
@@ -1840,7 +1842,7 @@ _link_runtime_dists() {
   else
     printf '%s\n' "$1" > "$2/.source-path"
   fi
-  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists design-html/vendor extension crew/lib digital-twin/references; do
+  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists extension crew/lib digital-twin/references; do
     [ -d "$1/$d" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$d" ] || [ ! -e "$2/$d" ]; then
       case "$d" in */*) mkdir -p "$2/${d%/*}" ;; esac
@@ -1859,7 +1861,7 @@ _link_runtime_dists() {
     done
   fi
   for f in VERSION BROWSER.md scripts/jargon-list.json scripts/question-registry.ts \
-    scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
+    scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
     packs/skill-packs.json packs/opt-in-manifest.json \
@@ -1871,11 +1873,19 @@ _link_runtime_dists() {
       _link_or_copy "$1/$f" "$2/$f"
     fi
   done
+  # A file an older release linked here and this one no longer has: the link is
+  # dead and points at its own place in the checkout, so setup made it.
+  for f in "$2"/* "$2"/*/*; do
+    if [ -L "$f" ] && [ ! -e "$f" ] && [ "$(readlink "$f")" = "$1/${f#"$2"/}" ]; then
+      rm -f "$f"
+      [ "${f%/*}" = "$2" ] || rmdir "${f%/*}" 2>/dev/null || true
+    fi
+  done
 }
 
 # _copy_runtime_skill_refs RENDER_SKILLS ROOT — skills that read another
 # skill's instructions as "$GSTACK_ROOT/<skill>/SKILL.md" get that host's
-# rendered copy there: plan-eng-review's inline office-hours step (#2449) and
+# rendered copy there: plan-eng-review's inline office-hours step (#2449), and
 # the plan-design-review sections. Real-file copies, like every SKILL.md in a
 # runtime root, and only the SKILL.md, never the skill's source directory.
 _copy_runtime_skill_refs() {
@@ -2483,8 +2493,12 @@ EOF
 # Reads _PW_FAIL_REASON (the best-effort Chromium bootstrap in # 2 records why
 # the bundled browser is unusable) so the line never promises a fallback
 # browser that cannot launch. GSTACK_SKIP_ASIDE=1 (the library's and the
-# skills' opt-out) counts as Aside absent. Pinned by test/setup-browser-hint.test.ts.
+# skills' opt-out) counts as Aside absent and is never asked to install it. Pinned by test/setup-browser-hint.test.ts.
 _browser_hint() {
+  local _install="install Aside (aside.com, macOS 15+) or " _primary=" (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
+  if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then
+    _install="Aside skipped by request (GSTACK_SKIP_ASIDE=1); " _primary="; Aside skipped by request (GSTACK_SKIP_ASIDE=1)"
+  fi
   if [ "${GSTACK_SKIP_ASIDE:-}" != "1" ] && command -v aside >/dev/null 2>&1; then
     if [ -n "${_PW_FAIL_REASON:-}" ]; then
       log "  browser: Aside (primary) — gstack browser fallback unavailable (Chromium bootstrap: ${_PW_FAIL_REASON})"
@@ -2493,11 +2507,11 @@ _browser_hint() {
     fi
   elif [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
     # An explicit opt-out (GSTACK_SKIP_PLAYWRIGHT=1) is a request, not a failure — same wording as the summary.
-    log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); install Aside (aside.com, macOS 15+) or re-run ./setup without the flag"
+    log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); ${_install}re-run ./setup without the flag"
   elif [ -n "${_PW_FAIL_REASON:-}" ]; then
-    log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; install Aside (aside.com, macOS 15+) or fix the bootstrap and re-run ./setup"
+    log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; ${_install}fix the bootstrap and re-run ./setup"
   else
-    log "  browser: gstack browser (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
+    log "  browser: gstack browser${_primary}"
   fi
 }
 
@@ -3374,6 +3388,10 @@ if [ "$NEEDS_BUILD" -eq 1 ]; then
     for _bin in browse/dist/browse browse/dist/find-browse design/dist/design make-pdf/dist/pdf bin/gstack-global-discover; do
       _bin_path="$SOURCE_GSTACK_DIR/$_bin"
       [ -f "$_bin_path" ] && [ -x "$_bin_path" ] || continue
+      # A setup that stopped in this loop left its backup (about 85 MB each).
+      for _bin_bak in "$_bin_path".gstack-presign.*; do
+        kill -0 "${_bin_bak##*.}" 2>/dev/null || rm -f "$_bin_bak"
+      done
       _bin_bak="$_bin_path.gstack-presign.$$"
       if ! cp -p "$_bin_path" "$_bin_bak" 2>/dev/null; then
         rm -f "$_bin_bak"
@@ -3384,7 +3402,8 @@ if [ "$NEEDS_BUILD" -eq 1 ]; then
       # otool prints the signature's dataoff+datasize; if the file is larger,
       # the extra bytes are Bun padding that breaks strict validation.
       _sig_end=$(otool -l "$_bin_path" 2>/dev/null | awk '/LC_CODE_SIGNATURE/{f=1} f&&/dataoff/{o=$2} f&&/datasize/{print o+$2; exit}')
-      _fsize=$(stat -f%z "$_bin_path" 2>/dev/null)
+      # wc, not stat: Apple's `stat -f%z` fails when GNU coreutils is first on PATH.
+      _fsize=$(wc -c < "$_bin_path" | tr -d ' ')
       if [ -n "$_sig_end" ] && [ -n "$_fsize" ] && [ "$_sig_end" -gt 0 ] 2>/dev/null && [ "$_sig_end" -lt "$_fsize" ] 2>/dev/null; then
         _trunc_tmp=$(mktemp 2>/dev/null) || _trunc_tmp=""
         if [ -n "$_trunc_tmp" ] && head -c "$_sig_end" "$_bin_path" > "$_trunc_tmp" 2>/dev/null; then
@@ -3982,6 +4001,8 @@ if [ "$LAB_MODE" -eq 1 ]; then
   mkdir -p "$GSTACK_STATE_ROOT/projects"
 else
   mkdir -p "$HOME/.gstack/projects"
+  # For gstack-uninstall, also when the state itself is somewhere else.
+  : 2>/dev/null > "$HOME/.gstack/.setup-ran" || true
 fi
 
 # OpenClaw and Hermes: gstack-harness copies this checkout's render for the
@@ -4008,6 +4029,7 @@ if [ -n "$INSTALL_HARNESS" ]; then
   _setup_print_summary
   [ "$_HARNESS_RC" -eq 4 ] && exit 4
   printf '%s' "$_SETUP_ROWS" | _setup_ready_line
+  if [ "${_GSTACK_TELDEF_NEW:-0}" = 1 ] && [ "$LAB_MODE" -eq 0 ] && [ "$QUIET" -eq 0 ]; then gstack_teldef_finish "$SOURCE_GSTACK_DIR"; fi
   exit 0
 fi
 
@@ -4083,6 +4105,18 @@ _link_skill_runtime_assets() {
     if [ "$IS_WINDOWS" -eq 1 ] && [ -d "$dst_dir/$asset_name" ] && [ ! -L "$dst_dir/$asset_name" ]; then
       find "$dst_dir/$asset_name" -type d \( -name node_modules -o -name .build -o -name dist \) -prune -exec rm -rf {} + 2>/dev/null || true
     fi
+  done
+  # Assets an older release linked here and this one no longer has: a dead link
+  # that points at its own place in the checkout or the render, so setup made it.
+  for asset in "$dst_dir"/* "$dst_dir"/*/*; do
+    [ -L "$asset" ] && [ ! -e "$asset" ] || continue
+    asset_name="${asset#"$dst_dir"/}"
+    case "$(readlink "$asset")" in
+      "$src_dir/$asset_name"|"${render_dir:-$src_dir}/$asset_name") ;;
+      *) continue ;;
+    esac
+    rm -f "$asset"
+    [ "${asset%/*}" = "$dst_dir" ] || rmdir "${asset%/*}" 2>/dev/null || true
   done
 }
 
@@ -6914,7 +6948,7 @@ if [ -n "$_HOOKS_DEFAULT_OFF_REMOVED" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_SKILL
   log ""
   log "Note: skill_contracts (Stop hook) is now off by default, and its previous default registration was removed."
   log "  Opt back in anytime: ./setup --skill-contracts (Claude Code) or ./setup --host codex --skill-contracts (Codex)."
-  log "  Offline check remains available: gstack-skill-contract check"
+  log "  Offline check remains available: gstack-skill-contract check --transcript <path> --skill <name>"
   log "  Docs: docs/skill-routing-and-contracts.md"
   mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null && : > "$_SKILL_CONTRACTS_OFF_MARKER" 2>/dev/null || true
 fi
@@ -7054,6 +7088,15 @@ EOF
 }
 if [ "$IS_WINDOWS" -eq 1 ]; then
   _windows_launch_summary
+fi
+if [ "$IS_WINDOWS" -eq 1 ]; then
+  # scripts/build.sh set these aside because they were open.
+  _STILL_OPEN="$(cd "$SOURCE_GSTACK_DIR/.gstack/old-programs" 2>/dev/null && ls ./*.exe 2>/dev/null | sed 's|^\./[0-9]*-||' | sort -u | tr '\n' ' ' || true)"
+  if [ -n "$_STILL_OPEN" ]; then
+    log ""
+    log "gstack is updated, but an old copy of ${_STILL_OPEN% } is still open and keeps running the old version."
+    log "  Close it when you're done with it (design.exe is an open design board): end it in Task Manager or restart Windows. A later update deletes its file."
+  fi
 fi
 
 # ─── Chromium bootstrap summary (best-effort browser, see # 2) ───────────────
@@ -7219,3 +7262,4 @@ _macos_spotlight_hint() {
 }
 _macos_spotlight_hint || true
 printf '%s' "$_SETUP_ROWS" | _setup_ready_line
+if [ "${_GSTACK_TELDEF_NEW:-0}" = 1 ] && [ "$LAB_MODE" -eq 0 ] && [ "$QUIET" -eq 0 ]; then gstack_teldef_finish "$SOURCE_GSTACK_DIR"; fi

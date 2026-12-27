@@ -131,6 +131,35 @@ export function planFloorDXReplyInput(visible: string, call: NativePlanQuestionC
     : { input: '\r', stage: 'done' };
 }
 
+/** Claude Code repaints only the cells it believes changed, so late output above an open
+ * question can leave stray characters in it until it closes (gate run 51798067033). The
+ * unanswered call and the clean pane saved in state already prove the question; the damaged
+ * screen has to show that it is still in front and what its custom field holds. */
+export function planFloorDXRedrawnReplyInput(visible: string, call: NativePlanQuestionCall,
+  state: PlanFloorDXReply): { input: string; stage: PlanFloorDXReply['stage'] } | null {
+  if (call.questions.length !== 1) return null;
+  const lines = stripPtyResidue(visible).replace(/\r+\n?/g, '\n').trimEnd().split('\n');
+  const pane = lines.slice(lines.findLastIndex(line => /^[ \t]*[☐□]/.test(line)));
+  if (!/^[ \t]*[☐□]/.test(pane[0]!) || !/^Enter to select · ↑\/↓ to navigate · .*Esc to cancel[ \t]*$/.test(pane.at(-1)!)) return null;
+  const shown = new Set(pane.join(' ').split(/\s+/));
+  const words = [...new Set(call.questions[0]!.question.slice(0, 2000).split(/\s+/).filter(Boolean))];
+  if (words.filter(word => shown.has(word)).length < words.length * 0.8) return null;
+  const index = call.questions[0]!.options.length + 1;
+  const cursors = pane.filter(line => /^❯ [1-9]\. /.test(line));
+  if (cursors.length !== 1) return null;
+  if (state.stage === 'focus') return cursors[0]!.startsWith('❯ 1. ') &&
+    pane.some(line => new RegExp(`^..${index}\\. Type something\\.[ \\t]*$`).test(line))
+    ? planFloorDXReplyInput(state.pane, call, state) : null;
+  const start = pane.findIndex(line => line.startsWith(`❯ ${index}. `));
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < pane.length && /^ {5,}\S/.test(pane[end]!)) end++;
+  const field = pane.slice(start, end).map(line => line.trim()).join('\n     ');
+  const clean = state.pane.replace(/^❯ 1\. /m, '  1. ')
+    .replace(new RegExp(`^  ${index}\\. Type something\\.[ \\t]*$`, 'm'), () => field);
+  return planFloorDXReplyInput(clean, call, state);
+}
+
 /** Options for runPlanSkillFloorCheck. */
 export interface PlanSkillFloorOptions {
   /** Skill name, e.g. 'plan-eng-review'. Used for diagnostic strings only. */
@@ -397,7 +426,8 @@ async function floorTick(run: FloorRun, session: ClaudePtySession): Promise<PtyS
   const activeReply = currentCalls.length === 1 && run.dxReplies.get(`${currentCalls[0]!.sessionId}:${currentCalls[0]!.toolUseId}`);
   if (activeReply) {
     run.pendingQuestion = undefined;
-    const next = planFloorDXReplyInput(run.viewport, currentCalls[0]!, activeReply);
+    const next = planFloorDXReplyInput(run.viewport, currentCalls[0]!, activeReply)
+      ?? planFloorDXRedrawnReplyInput(run.viewport, currentCalls[0]!, activeReply);
     if (next) { session.send(next.input); activeReply.stage = next.stage; }
     floorCheckpoint(run, session);
     return 'continue';

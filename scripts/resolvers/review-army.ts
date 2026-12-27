@@ -29,7 +29,7 @@ const dispatchNote = (ctx: TemplateContext) => ctx.host === 'codex' ? `via ${COD
 function generateRedTeam(ctx: TemplateContext): string {
   return `## Step 4: Cross-cutting review
 
-One subagent reads the whole diff (from pass 2 on, the fix range) for harm the tests would miss.
+One subagent reads the whole diff for harm the tests would miss.
 Launch it ${dispatchNote(ctx)}.
 Its prompt is the text below, with the checklist path \`${ctx.paths.skillRoot}/review/specialists/cross-cutting.md\`.
 With no earlier findings, write \`none\` for the findings summary.

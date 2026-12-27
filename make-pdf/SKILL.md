@@ -257,51 +257,9 @@ promoted page is vertically centered. When the heuristic guesses wrong,
                                  # instead of warn + placeholder
 ```
 
-## Common flags
+## Flags
 
-```
-Look:
-  --style swiss|plain        swiss (default): black heading bars, red accents,
-                             a left field for sub-headings. plain: the quiet look.
-
-Page layout:
-  --margins <dim>            swiss default 0.7in 0.75in 0.85in 0.75in; plain
-                             default 1in | 72pt | 2.54cm | 25mm (sets all four)
-  --page-size letter|a4|legal
-
-Structure:
-  --cover                    Cover page (title, author, date, hairline rule)
-  --toc                      Clickable TOC with page numbers
-  --no-chapter-breaks        Don't start a new page at every H1
-
-Branding:
-  --watermark <text>         Diagonal watermark ("DRAFT", "CONFIDENTIAL")
-  --header-template <html>   Custom running header
-  --footer-template <html>   Custom footer (mutex with --page-numbers)
-  --no-confidential          Suppress the CONFIDENTIAL right-footer
-
-Output:
-  --to pdf|html|docx         Output format (default: pdf). html = single
-                             self-contained file; docx = content fidelity.
-  --strict                   Missing, remote, out-of-tree, non-image,
-                             oversized, or non-regular-file images fail the
-                             run (CI mode).
-  --page-numbers             "N of M" footer (default on)
-  --tagged                   Accessible PDF (default on)
-  --outline                  PDF bookmarks from headings (default on)
-  --quiet                    Suppress progress on stderr
-  --verbose                  Per-stage timings
-
-Network:
-  --allow-network            Fetch external images. Off by default: remote
-                             images render as a visible blocked placeholder
-                             (no tracking pixels fetch at print time).
-
-Metadata:
-  --title "..."              Document title (defaults to first H1)
-  --author "..."             Author for cover + PDF metadata
-  --date "..."               Date for cover (defaults to today)
-```
+Run `"$P"` with no arguments for every flag and its default.
 
 ## When to run it
 

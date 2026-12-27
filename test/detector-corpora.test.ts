@@ -16,7 +16,7 @@ import { caseSeriesIdentitiesV2, treeEntries } from '../scripts/eval-trial-serie
 const ROOT = path.resolve(import.meta.dir, '..');
 const DIR = path.join(import.meta.dir, 'fixtures', 'detector-corpora');
 const REQUIRED = ['shared-libs-plan-callers', 'plan-ceo-section-loading', 'auto-decide-preserved',
-  'plan-design-review-plan-mode', 'ship-docsync-late-result'];
+  'plan-design-review-plan-mode'];
 const MAX_BYTES = 64 * 1024;
 const cases = fs.readdirSync(DIR).filter(name => fs.statSync(path.join(DIR, name)).isDirectory()).sort();
 const entries = (c: string) => fs.readdirSync(path.join(DIR, c)).filter(f => f.endsWith('.json') && f !== 'inventory.json').sort()

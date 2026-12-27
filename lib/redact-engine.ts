@@ -404,7 +404,7 @@ function scanInternal(input: string, opts: ScanOptions, spans?: Map<Finding, Ori
   // Dedup by (id, original-offset) so overlapping global matches don't double-count.
   const seen = new Set<string>();
   // GST-4104: the spans of secret findings from rules other than env.kv*, so a
-  // declaration rule (env.kv.js, env.kv.go) whose whole literal is exactly one
+  // declaration rule (env.kv.json, env.kv.js, env.kv.go) whose whole literal is exactly one
   // of them stays quiet: a provider key in `const apiKey = "<key>"` reports as
   // its provider rule alone, and allowlisting that rule clears it, while a
   // literal that holds more (`"<key>" + "<other>"`) keeps the declaration
@@ -563,7 +563,7 @@ const PUBLIC_ENV_NAME = /(^|_)PUBLIC(_|$)/i;
 /** gstack's own credential-named variables whose values are not secrets (bin/gstack-brain-lock.sh sets the lock token). */
 export const NON_SECRET_ENV_NAMES: ReadonlySet<string> = new Set(["GSTACK_BRAIN_LOCK_TOKEN"]);
 const MIN_ENV_VALUE_LENGTH = 8;
-const DECLARATION_RULES = new Set(["env.kv.js", "env.kv.go"]);
+const DECLARATION_RULES = new Set(["env.kv.json", "env.kv.js", "env.kv.go"]);
 
 /**
  * The (name, value) pairs of `env` worth scanning for by value: credential-named

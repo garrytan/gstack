@@ -108,7 +108,7 @@ export interface ShipReceipt {
   /** 1 says a review happened; 2 says none did, and carries `review: NOT_REVIEWED` and no review field (lib/not-reviewed.ts). */
   schema_version: 1 | 2; review?: string; /** How to undo the change, when its author said. */ undo?: string; head: string; base: string; pr?: number; version?: string; gated_tree?: string;
   gate?: Record<string, unknown>; ci?: Record<string, unknown>; spend_usd?: number | string; predecessor?: string;
-  /** The run's calls from the call log (lib/ship-clock.ts callsSince: gstack-command calls plus keep-alives), so a 200-call run shows at the receipt; absent on older receipts. */
+  /** The run's calls, on receipts older versions wrote. */
   calls?: number;
   /** GSTA-258: the lanes CI carried at this head's tree, one entry per run (gstack-evidence carried); `rerun` and `attempts` when files passed only on a re-run (GST-3054); `tree_source: job-log` when the run's tree.json came from its job log (HARN-118). */
   ci_carried?: Array<{ lane: string; run: number; attempt: number; tree: string; rerun?: number; attempts?: number[]; tree_source?: 'job-log'; exception?: BoundLaneException }>;

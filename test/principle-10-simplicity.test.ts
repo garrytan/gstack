@@ -211,7 +211,6 @@ describe('Principle 11: Move fast where you can recover', () => {
 
     const roleExpectations: Array<[string, string]> = [
       ['plan', '**In engineering review:** Weigh option risk, proof depth, and scope recommendations by user-harm reversibility'],
-      ['ship', '**In shipping:** Keep every required test, review, and approval gate intact'],
     ];
     for (const [role, expectedLine] of roleExpectations) {
       const rendered = generateRecoverableSpeed(RESOLVER_CTX, [role]);
@@ -279,12 +278,10 @@ describe('Principle 11: Move fast where you can recover', () => {
     }
   });
 
-  test('/plan-eng-review, /review, and /gstack-ship carry literal Principle 11 guidance on Claude and Codex without dropping review commands or syntax', () => {
+  test('/plan-eng-review and /review carry literal Principle 11 guidance on Claude and Codex without dropping review commands or syntax', () => {
     const skeletons = [
       { label: 'plan-eng-review (claude)', text: read('plan-eng-review/SKILL.md') },
       { label: 'plan-eng-review (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-      { label: 'ship (claude)', text: read('ship/SKILL.md') },
-      { label: 'ship (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-ship/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
     ];
     for (const { label, text } of skeletons) {
       expect(text, `${label}: missing compact Principle 11 cue`).toContain(
@@ -318,16 +315,6 @@ describe('Principle 11: Move fast where you can recover', () => {
         label: 'plan-eng-review/sections/review-sections.md (codex)',
         text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n'),
         role: '**In engineering review:**',
-      },
-      {
-        label: 'ship/sections/preflight.md (claude)',
-        text: read('ship/sections/preflight.md'),
-        role: '**In shipping:**',
-      },
-      {
-        label: 'ship/sections/preflight.md (codex)',
-        text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-ship/sections/preflight.md'), 'utf8').replace(/\r\n/g, '\n'),
-        role: '**In shipping:**',
       },
     ];
     for (const { label, text, role } of sections) {
@@ -445,8 +432,6 @@ describe('Principle 11: Move fast where you can recover', () => {
       'review/SKILL.md',
       'ship/SKILL.md.tmpl',
       'ship/SKILL.md',
-      'ship/sections/preflight.md.tmpl',
-      'ship/sections/preflight.md',
     ];
     for (const file of publicFiles) {
       expect(read(file), `${file} leaked internal identifier`).not.toMatch(FORBIDDEN_INTERNAL_ID);

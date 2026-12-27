@@ -15,12 +15,9 @@ without Capy ([docs/captain-without-capy.md](../docs/captain-without-capy.md)).
 - **A merge queue.** `gstack-ship-queue` lands verified pull requests alone or
   in trains, checks the exact head before it merges, and stamps the version
   only at release time.
-- **Receipts.** `/gstack-ship` leaves a receipt for the head it checked, so the
-  landing command can tell that a pull request was checked at the commit it
-  merges.
-- **Budgets.** `/gstack-ship` and `/autoplan` meter their own spend against the cap a
-  brief sets, and stop or hand off before they cross it
-  ([docs/ship-budget.md](../docs/ship-budget.md)).
+- **The land check.** `gstack-land-check` asks three questions before a merge: did
+  the tests pass on this commit, is a serious finding or a hold open, and did a
+  change that can't be undone get its second look.
 
 How the whole factory fits together: [capy/README.md](../capy/README.md).
 

@@ -1,5 +1,5 @@
 /**
- * Value: protects=the short review page: its five boundaries reach /review, /gstack-ship, QM and the scoped-read packet word for word, /review has one reader and starts another only for lasting harm or when the person asks, it reviews again after an edit, and no shipped file names a deleted checklist; fails_when=a surface drops or rewords a boundary, a render loses the fresh-start rule, or a skill points an agent at a review file that no longer exists; why_new=the text and its shared source are new; seam=none; no_claim=that the page finds bugs (GYM-292184 measured that on 14 bugs, once each)
+ * Value: protects=the short review page: its five boundaries reach /review, /gstack-ship, QM and the scoped-read packet word for word, /review has one reader and starts another only for lasting harm or when the person asks, it checks a fix by itself and never the whole diff again, and no shipped file names a deleted checklist; fails_when=a surface drops or rewords a boundary, a render brings the restart or readers without a named harm back, or a skill points an agent at a review file that no longer exists; why_new=the text and its shared source are new; seam=none; no_claim=that the page finds bugs (GYM-292184 measured that on 14 bugs, once each)
  */
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -52,17 +52,21 @@ describe('/review', () => {
   });
 
   test('a cross-cutting review and a second model start for harm a revert won\'t undo or when asked, and the Stop check waits for neither', () => {
-    at(`Write the worst harm a revert won't undo, in one line. ${LASTING_HARM}: start both a cross-cutting review and a second model (the outside voice).`);
-    at('The person can ask for either or both on any review, by these names or any other; a "full" or "deep" review isn\'t asking. Otherwise go to Step 5.');
-    at('`completed`: you read the whole diff, and every reader Step 4 started answered');
+    at(`Write in one line what a revert won't undo, and for whom. ${LASTING_HARM}: start both a cross-cutting review and a second model (the outside voice). None: start neither.`);
+    expect(LASTING_HARM).not.toContain('unsure');
+    at('The person can ask for either or both, by any name; a "full" or "deep" review isn\'t asking.');
+    at('`completed`: you read the whole diff, each fix is proven, and every reader answered');
     const contract = skill.slice(0, skill.indexOf('\n---\n', 4));
     expect(contract).toContain('id: review-report');
     expect(contract).not.toMatch(/agent_dispatch|outside_voice/);
   });
 
-  test('an edit is logged and reviewed again from the start, and only an unedited pass is clean', () => {
-    at('After any edit, log this pass (Step 5.8), then restart at Step 1 with a new token.');
-    at('Only a pass that changed nothing can be recorded clean.');
+  test('a fix is proven and checked by itself; nothing sends the agent back to the whole diff, and nothing counts rounds', () => {
+    at('Prove each fix with a test or run that failed before and passes now.');
+    at('Read your patch once.');
+    at('Only if your patch touches what can do Step 4\'s harm, a fresh outside voice (a subagent if it can\'t run) reads just the open findings and your patch.');
+    for (const rel of ['review/SKILL.md', 'review/sections/review-army.md', 'review/sections/edge-case-audit.md']) expect(read(rel), rel).not.toMatch(/restart at|converged|new token|from pass 2|the rerun/i);
+    expect(skill).not.toMatch(/\b(?:at most|no more than|max(?:imum)?)\b[^.\n]*\b(?:rounds?|passes|times)\b/i);
     at('never leave out or mark down an open one');
   });
 

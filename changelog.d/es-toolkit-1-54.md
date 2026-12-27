@@ -1,0 +1,1 @@
+**The offline diagram page is built with es-toolkit 1.54.0**, so people who scan gstack no longer see 1.52.0 flagged. This is housekeeping, not a security fix: mermaid's core uses only `clone`, `memoize` and `merge` from the package, not the function the advisory is about, and a flowchart rendered before and after gives the same SVG and PNG. Contributed by @sonukapoor (#5875).

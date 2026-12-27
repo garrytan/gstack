@@ -31,6 +31,8 @@ export const DEFAULT_CORE_SKILLS: readonly string[] = [
 export const RE_READ_TURNS = [10, 25] as const;
 
 export const PENDING_DELTA_TEXT = "pending counted run";
+const MEASURED_SESSION_START_TEXT =
+  "That counts each skill's whole header, so it is higher than what a session really gains: the default install of v1.115.0.0 added 710 tokens to a new Claude Code session, router included. We sent the same prompt with `claude -p` with and without gstack, twice, on Claude Code 2.1.358 and `claude-opus-5-6`: 18,433 against 17,723 input tokens, then 18,603 against 17,893.";
 export const DEFAULT_MEASURED_REL_PATH = "docs/context-bill-measured.json";
 export const DEFAULT_PACKS_REL_PATH = "packs/skill-packs.json";
 
@@ -774,6 +776,7 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
     const savedPackPct = Math.round((savedPackTok / data.totalSummary.passiveTokens) * 100);
     const upgradeRow = data.rows.find((r) => r.id === "gstack-upgrade" && r.pack === "opt-in");
     let phrasing: string;
+    let sessionStart: string | null = null;
     if (data.packSource === "built-in core fallback") {
       phrasing = `Using only the core subset (${data.coreSummary.count} skills) instead of all ${data.totalSummary.count} shipped top-level skills would cut passive session-start frontmatter by ${fmtTokExactness(savedPackTok, exact)} (${savedPackPct}%).`;
     } else if (upgradeRow) {
@@ -783,10 +786,13 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
       const savedInstallTok = data.totalSummary.passiveTokens - installedPassiveTok;
       const savedInstallPct = Math.round((savedInstallTok / data.totalSummary.passiveTokens) * 100);
       phrasing = `Default \`./setup\` installs the Core pack (${data.coreSummary.count} skills) plus always-enabled \`/gstack-upgrade\` (${installedCount} top-level skills; ${omittedCount} opt-in skills omitted), cutting passive session-start frontmatter by ${fmtTokExactness(savedInstallTok, exact)} (${savedInstallPct}%) vs all ${data.totalSummary.count} shipped top-level skills (pack membership alone: ${data.coreSummary.count} core vs ${data.totalSummary.count} total is ${fmtTokExactness(savedPackTok, exact)}, ${savedPackPct}%).`;
+      const approx = exact ? "" : "~";
+      sessionStart = `By file size, core currently loads ${approx}${fmtInt(data.coreSummary.passiveTokens)} tokens of passive frontmatter at session start (${approx}${fmtInt(installedPassiveTok)} tokens including \`/gstack-upgrade\`, cutting passive overhead by ${savedInstallPct}% compared with all ${data.totalSummary.count} shipped top-level skills). ${MEASURED_SESSION_START_TEXT}`;
     } else {
       phrasing = `Pack membership comparison: the Core pack (${data.coreSummary.count} skills) vs all ${data.totalSummary.count} shipped top-level skills differs by ${fmtTokExactness(savedPackTok, exact)} (${savedPackPct}%) of passive session-start frontmatter.`;
     }
     lines.push(phrasing, "");
+    if (sessionStart) lines.push(sessionStart, "");
   }
 
   if (data.rootRouter) {
@@ -935,7 +941,7 @@ function renderMethodologySection(data: ContextBillTableData): string[] {
     "",
     "- **Passive frontmatter:** exact UTF-8 byte length of each skill's YAML `--- ... ---` frontmatter block loaded into the host skill scanner at session start. Excludes each host's own per-skill XML/JSON wrapper, which varies by client.",
     "- **Invoked body:** exact UTF-8 bytes of `SKILL.md` plus any forced `sections/preamble.md` (when `SKILL.md` invokes `gstack-skill-load preamble` or instructs reading `sections/preamble.md`) plus any eager `references/*.md` marked `for every invocation`. Measures the entry-file payload only; deferred workflow files appear in the `Full run` column.",
-    "- **Full run:** deterministic in-skill ceiling computed as `unique(SKILL.md ∪ forced_preamble ∪ eager_refs ∪ sections/**/*.md ∪ transitive_in_skill_refs)`. Starts from the entry payload, adds every remaining `sections/**/*.md` file inside the skill directory, and then transitively includes every other in-skill `.md` file whose skill-relative path appears outside fenced code blocks in any already-included file (such as `review/specialists/cross-cutting.md`, `ship/DRIVER.md`, `qa/templates/*.md`, and `digital-twin/references/*.md`). Deduplicates by canonical real path so `sections/preamble.md` and eager references are never double-counted, and excludes `test/`/`tests/` fixture folders and root foreign-host files (`AGENTS.md`, etc.). Conditional branches may load a subset in a given session; cross-skill reads (for example `/gstack-ship` loading `review/specialists/cross-cutting.md`, or `/autoplan` invoking phase skills) and the opt-in shared `references/preamble-full.md` stay under their owning skill or shared doc rather than double-counting across rows.",
+    "- **Full run:** deterministic in-skill ceiling computed as `unique(SKILL.md ∪ forced_preamble ∪ eager_refs ∪ sections/**/*.md ∪ transitive_in_skill_refs)`. Starts from the entry payload, adds every remaining `sections/**/*.md` file inside the skill directory, and then transitively includes every other in-skill `.md` file whose skill-relative path appears outside fenced code blocks in any already-included file (such as `review/specialists/cross-cutting.md`, `autoplan/DRIVER.md`, `qa/templates/*.md`, and `digital-twin/references/*.md`). Deduplicates by canonical real path so `sections/preamble.md` and eager references are never double-counted, and excludes `test/`/`tests/` fixture folders and root foreign-host files (`AGENTS.md`, etc.). Conditional branches may load a subset in a given session; cross-skill reads (for example `/gstack-ship` loading `review/specialists/cross-cutting.md`, or `/autoplan` invoking phase skills) and the opt-in shared `references/preamble-full.md` stay under their owning skill or shared doc rather than double-counting across rows.",
     `- **Token estimation & error band:** offline estimates divide exact bytes by calibrated per-content-class divisors (${divisorList}, fallback /${TOKEN_DIVISOR}; binary units \`1 KB = 1,024 B\`). Across the 219-file calibration corpus, offline estimates have 7.4% mean per-file error, <0.5% systematic bias, and up to ±${data.tokenEstimateErrorPct || 40}% worst-case single-file error (dense path/table files). Token sub-components sum before rounding, so displayed sub-columns may differ from their total by ±1 tok under offline estimates. Passing \`--exact\` replaces estimates with live Anthropic \`count_tokens\` counts and drops the \`~\` prefix.`,
     `- **Cumulative multi-turn re-read cost:** \`10-turn re-read = invoked_tokens × ${RE_READ_TURNS[0]}\` and \`25-turn re-read = invoked_tokens × ${RE_READ_TURNS[1]}\` (computed from each row's rounded entry-file invoked token count). Once a skill loads into conversation context, every later turn re-sends that entry body as cached input tokens until compaction or session end — so a ~15,000-token invoked skill becomes ~150,000 cached input tokens across 10 follow-up turns and ~375,000 across 25 turns. These projections cover the entry-file invoked body only, not full-conversation cost after workflow sections load; real session spend also includes any \`sections/*.md\` and \`references/*.md\` read during execution (conditional or required once a workflow begins) and varies with cache hit rates and compaction timing.`,
     `- **Pack classification:** reads \`${DEFAULT_PACKS_REL_PATH}\` when present; otherwise falls back to the core list (${coreList}). All other shipped top-level skills are labeled \`opt-in\`. Directory symlink aliases pointing to another shipped skill are deduplicated to their canonical folder.`,

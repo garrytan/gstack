@@ -24,4 +24,4 @@ export const REVIEW_CRITERIA = `- **\`CRITICAL\` (blocking):** Verified concrete
 - **Worth a note, never blocking:** Only when the product relies on an LLM at runtime, which you decide by reading the project: hand-written rules that guess meaning, intent, relevance or tone, where that model could judge instead (\`delete\`). Code stays for what has one right answer, or is too fast or frequent for a model call. Otherwise, don't mention this.`;
 
 /** One list for /review and /gstack-ship, so the two never disagree on which changes get the second look. */
-export const LASTING_HARM = 'Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted, or unsure';
+export const LASTING_HARM = 'Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt or outside code trusted';

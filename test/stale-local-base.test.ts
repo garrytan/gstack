@@ -75,17 +75,6 @@ describe('a bare --base reads origin/<base> over a stale local branch (GST-1036)
     }
   }, 120_000);
 
-  // Value: protects=the docs-audit snapshot selects only the branch's files; fails_when=--base main resolves to the stale local main and selects upstream docs;
-  //   why_new=GST-1036 sibling bin; seam=bin/gstack-docs-candidate
-  test('gstack-docs-candidate snapshot --base main records origin/main and selects only the branch', () => {
-    const { root, run, origin } = fixture();
-    const r = run('gstack-docs-candidate', ['snapshot', '--out', path.join(root, 'c.json'), '--audit-id', 'a1', '--mode', 'read-only', '--base', 'main']);
-    expect(r.status, r.out + r.err).toBe(0);
-    expect(r.out).toContain(`base=${origin} `);
-    expect(r.out).toContain('committed: "src/v.ts"\n');
-    expect(r.err).toContain(`gstack-docs-candidate: ${NOTE}`);
-  }, 120_000);
-
   // Value: protects=the PR screenshot's before side is origin's base, not a stale local copy; fails_when=resolveCommit reads refs/heads/main first;
   //   why_new=GST-1036 sibling bin; seam=lib/pr-shots.ts resolveCommit
   test('gstack-pr-shots --base main reads origin/main; a sha resolves as given', () => {

@@ -1,0 +1,2 @@
+### Changed
+- **gstack takes about 450 MB less disk space.** Every install included speech recognition packages that only one optional setting of `gstack-voice-preview` uses. They are no longer installed, and `/gstack-upgrade` removes them from an existing install unless you downloaded a speech model. If you use `gstack-voice-preview --stt-adapter local_onnx`, it prints the one command that installs the package again, outside gstack's folder.

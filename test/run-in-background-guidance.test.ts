@@ -7,7 +7,7 @@ import { generateCodexPlanReview } from '../scripts/resolvers/outside-voice-step
 import { CODEX_MODEL_CONFIG_FLAG, CODEX_WEB_SEARCH_FLAG } from '../scripts/resolvers/constants';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { ALL_HOST_CONFIGS } from '../hosts';
-import { expectMentions, expectTokens } from './helpers/prompt-structure';
+import { expectMentions } from './helpers/prompt-structure';
 
 // Regression guard for #2440 (which itself regressed the #497 fix).
 //
@@ -312,18 +312,10 @@ describe('outside-voice dispatch contract', () => {
 
 // review's specialist-dispatch guidance lives in its carved Review Army section
 // (Step 4.5 moved out of the skeleton), so the pin follows it there.
-//
-// Third recurrence (#497 → #2440 → /ship Step 18): the four ship dispatch
-// sections (Steps 7/8/10/18) never carried the flag and were never pinned, so
-// a backgrounded doc-sync dispatch stranded the ship run waiting on LAST-line
-// JSON that never came. Every synchronous dispatch carrier is pinned here now;
-// add new dispatch sites to this list in the same commit that creates them.
+// Every synchronous dispatch carrier is pinned here; add new dispatch sites to
+// this list in the same commit that creates them.
 const GENERATED_WITH_GUIDANCE = [
   'review/sections/review-army.md',
-  'ship/sections/documentation.md',
-  'ship/sections/test-coverage.md',
-  'ship/sections/plan-completion.md',
-  'ship/sections/greptile.md',
   // Sweep carriers (v1.79): every remaining synchronous Agent-dispatch site.
   'design-consultation/sections/proposal-and-preview.md',
   'document-release/sections/release-body.md',
@@ -426,24 +418,6 @@ describe('run_in_background guidance (#2440)', () => {
     expect(proposal.slice(voices, q2)).toContain('await both before synthesis');
   });
 
-  // Third recurrence (#497 → #2440 → /ship Step 18): a backgrounded doc-sync
-  // dispatch stranded the ship run. Pin the deadline/recovery branch and the
-  // docs-sync scope guard in both the generated section and its template, so
-  // neither a template edit nor a stale regen can drop them silently.
-  const PR_BODY_SITES = ['ship/sections/documentation.md', 'ship/sections/documentation.md.tmpl'];
-  test('ship pr-body carries the doc-sync deadline recovery + scope guard', () => {
-    for (const rel of PR_BODY_SITES) {
-      const content = fs.readFileSync(path.join(ROOT, rel), 'utf-8').replace(/\s+/g, ' ');
-      expectMentions(content, [['before', 'failure/deadline', 'recovery']], 'content');
-      expectMentions(content, [['stop', 'insufficient', 'request']], 'content');
-      expect(content).toContain('Only audit/edit permitted docs');
-      expectTokens(content, ['`blocked`'], 'content');
-      expect(content).toContain('goes to recovery, even with valid JSON');
-      expectTokens(content, ['`Documentation: blocked`'], 'content');
-      expect(content).toContain('`Documentation: blocked`');
-    }
-  });
-
   // The spawned-dispatch contract is as regression-prone as the flag — this
   // class regressed twice via unpinned prose. Pin the document-release
   // contract, the Step 8.4d spawned note, and the resolver-side Codex
@@ -477,30 +451,21 @@ describe('run_in_background guidance (#2440)', () => {
   // (#497 → #2440 → /ship Step 18, each a NEW dispatch site outside the
   // pinned set). Any generated file that carries an Agent-dispatch imperative
   // (or the inert "(foreground)" prose shape that #2440 proved insufficient)
-  // must either state the flag or hold a reasoned exemption below. Same
+  // must state the flag. Same
   // pattern as the egress-receipt new-sink scanner.
   const DISPATCH_IMPERATIVE =
     /(?:via|using) the Agent tool|dispatch(?:es)? (?:a|an|the|one|each|it as a)[^.\n]{0,60}subagent|\(foreground[^)]*\)|foreground Agent tool/i;
-  // Reasoned exemptions: files where the match is a reference to a dispatch
-  // that lives (flag and all) in another file, not a dispatch spec itself.
-  const BACKGROUND_OK: Record<string, string> = {
-    'ship/SKILL.md':
-      'Step 14.5 skeleton pointer references the documentation audit dispatch by name; the dispatch spec and flag live in sections/documentation.md',
-    'ship/sections/release-prep.md':
-      'Step 14.5 intro references the documentation audit dispatch by name; the dispatch spec and flag live in sections/documentation.md',
-  };
   test('structural scanner: every generated dispatch imperative carries the flag', () => {
     for (const file of allGeneratedSkillFiles()) {
       const rel = path.relative(ROOT, file).split(path.sep).join('/');
-      if (BACKGROUND_OK[rel]) continue;
       const content = fs.readFileSync(file, 'utf-8');
       const boundedOutsideVoice = BOUNDED_OUTSIDE_VOICE_SITES.has(rel) && hasBoundedOutsideVoiceWait(content);
       const ceoForeground = rel === 'plan-ceo-review/sections/review-sections.md' && content.includes(CEO_FOREGROUND_BRANCH);
       if (DISPATCH_IMPERATIVE.test(content) && !hasForegroundGuidance(content) && !boundedOutsideVoice && !ceoForeground) {
         throw new Error(
           `${rel} contains an Agent-dispatch imperative (or bare "foreground" prose) but never states ` +
-          '`run_in_background: false` — pin the flag at the dispatch site or add a reasoned BACKGROUND_OK ' +
-          'exemption (see #497/#2440: prose without the explicit flag is inert since Claude Code v2.1.198).',
+          '`run_in_background: false` — pin the flag at the dispatch site ' +
+          '(see #497/#2440: prose without the explicit flag is inert since Claude Code v2.1.198).',
         );
       }
     }

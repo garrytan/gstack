@@ -89,8 +89,7 @@ export function onlyBaseMoved(root: string, o: { merge: string; head: string; ba
 
 /**
  * `profiled` says whether `lane` may have a run profile: an unreadable base counts as profiled, so a lane is
- * recorded unverified only once the base shows it has none. `policy: 'head'` reads the branch's profiles instead, only
- * for gstack-ship-preflight --simulate, a dry run that records and clears nothing.
+ * recorded unverified only once the base shows it has none. `policy: 'head'` reads the branch's profiles instead.
  */
 export function buildRunCheck(root: string, lane: string | null, allowRepoCommands: boolean, base = resolveBaseBranch(root), policy: 'base' | 'head' = 'base'): RunCheck | { error: string; profiled?: boolean } {
   const loaded = policy === 'head' ? loadConfigFromHead(root) : loadConfigFromBase(root, base);

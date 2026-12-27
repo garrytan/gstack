@@ -35,10 +35,7 @@ import { appendTelemetryRunManifest, buildTelemetryRunManifestRecord } from '../
 import { appendRows, buildRow, locate, readRecord } from '../lib/approval-record';
 import { approvalGrants } from '../lib/pregate/flaky-exception';
 import { landPlan, readyPlan } from '../lib/plan-record';
-import { mutateLedger,  } from '../lib/ship-budget';
-import { cmdStart } from '../lib/ship-budget-cli';
 import { verifyPregate, writePregateFile } from '../lib/pregate/index';
-import { changeRunRecord, runRecordPath } from '../lib/ship-run-record';
 import {
   cleanupFixtures,
   cleanupSeed,
@@ -735,7 +732,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(fs.existsSync(path.join(freshHome, '.claude', 'settings.json'))).toBe(false);
   }, 90_000);
 
-  test('Pass 8 regressions: TS/bash control-char & NBSP parity, cross-channel budget refusal, ephemeral read_also approvals, gstack-config gbrain-refresh guard, gstack-ship-run --channel lab, invalid session-update fail-closed', () => {
+  test('Pass 8 regressions: TS/bash control-char & NBSP parity, ephemeral read_also approvals, gstack-config gbrain-refresh guard, invalid session-update fail-closed', () => {
     // 1. Exact byte-for-byte parity between resolveToolProvenance and bin/gstack-lab-env.sh
     const labEnvSh = path.resolve(__dirname, '..', 'bin', 'gstack-lab-env.sh');
     const parityCases: Array<[string, 'lab' | 'stable']> = [
@@ -763,20 +760,8 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       expect(bashRes.stdout.trim()).toBe(expected);
     }
 
-    // 2. mutateLedger refuses cross-channel mutation fail-closed
     const sr = makeTmp('gstack-p8-sr-');
-    const stableLedgerPath = path.join(sr, 'stable-budget.json');
-    const stableLedgerObj = {
-      schema_version: 1, kind: 'gstack-ship-budget', run: 'r-stable-p8', dir: sr, file: stableLedgerPath,
-      created_at: new Date().toISOString(), cap: 100000, tail: 1000, stop_overhead: 1000,
-      delegate: 'auto', role: 'parent',
-      meter: { contract: { meter: 'estimate', unit: 'tokens' }, epoch: 1, baseline: 0, last: 0 },
-      epochs: [], carried_used: 0, estimate_used: 0, unknown: 0, next_id: 1, reservations: [], handoffs: [], cap_raises: [],
-    };
-    fs.writeFileSync(stableLedgerPath, JSON.stringify(stableLedgerObj), 'utf8');
     const labEnv = { ...process.env, GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: 'exp-p8', GSTACK_LAB_HEAD: LAB_SHA };
-    expect(() => mutateLedger(stableLedgerPath, labEnv, l => { l.cap = 1; })).toThrow(/refusing cross-channel budget ledger mutation/);
-    expect(JSON.parse(fs.readFileSync(stableLedgerPath, 'utf8')).cap).toBe(100000);
 
     // 3. Ephemeral Capy lab session with mounted Drive mirror demoted to read_also stays state='empty' (never 'unavailable')
     const repo = makeTmp('gstack-p8-repo-');
@@ -801,29 +786,6 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       expect(rd.state).toBe('empty');
     }
 
-    // 4. gstack-ship-run status surfaces opposite-channel lab run, and abandon --channel lab clears it without PR mutation
-    const openedLab = changeRunRecord(repo, 'preflight', 'lab-run-p8', { head, beat_at: '2020-01-01T00:00:00Z' }, { env: labEnv });
-    expect(openedLab.ok).toBe(true);
-    // Backdate beat_at > 60m so abandon is eligible
-    const labRecFile = runRecordPath(repo, labEnv);
-    const labRecData = JSON.parse(fs.readFileSync(labRecFile, 'utf8'));
-    labRecData.beat_at = '2020-01-01T00:00:00Z';
-    fs.writeFileSync(labRecFile, JSON.stringify(labRecData) + '\n', 'utf8');
-    const stableEnv = { ...process.env, GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: '' };
-    const statusOut = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'status'], {
-      cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 15_000,
-    });
-    expect(statusOut.status, statusOut.stderr).toBe(0);
-    expect(statusOut.stdout).toContain('OTHER_CHANNEL_RUN: channel=lab run=lab-run-p8');
-    expect(statusOut.stdout).toContain('--channel lab');
-    const abandonOut = spawnSync(
-      'bun',
-      ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'abandon', '--channel', 'lab', '--run', 'lab-run-p8', '--by', 'tester', '--reason', 'stale lab run'],
-      { cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 15_000 },
-    );
-    expect(abandonOut.status, abandonOut.stderr).toBe(0);
-    expect(abandonOut.stdout).toContain('RUN_ABANDONED: run=lab-run-p8');
-
     // 5. bin/gstack-config gbrain-refresh refuses in lab mode BEFORE mutating $HOME/.gstack/gbrain-detection.json or render/claude
     const cfgHome = makeTmp('gstack-p8-cfg-');
     fs.mkdirSync(path.join(cfgHome, '.gstack', 'render', 'claude'), { recursive: true });
@@ -844,7 +806,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     // 6. bin/gstack-session-update exits 0 silently on invalid GSTACK_CLAUDE_INSTALL_ROOT without touching $HOME
     const suBad = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-session-update')], {
       cwd: repo,
-      env: { ...stableEnv, GSTACK_DIR: '', GSTACK_CLAUDE_INSTALL_ROOT: 'relative/../bad' },
+      env: { ...process.env, GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: '', GSTACK_DIR: '', GSTACK_CLAUDE_INSTALL_ROOT: 'relative/../bad' },
       encoding: 'utf8',
       timeout: 15_000,
     });
@@ -929,21 +891,6 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     });
     expect(memRes.status).not.toBe(0);
     expect(fs.existsSync(path.join(stableHome, '.gstack', 'sub', 'locks'))).toBe(false);
-
-    // 4. cmdStart --ledger refuses outside-state-root and existing stable ledgers in lab mode
-    const existingStableLedgerDir = path.join(stableSr, 'ship-runs', 'r-existing-p10');
-    const existingStableLedger = path.join(existingStableLedgerDir, 'budget.json');
-    fs.mkdirSync(existingStableLedgerDir, { recursive: true });
-    const origLedgerJson = JSON.stringify({
-      schema_version: 1, kind: 'gstack-ship-budget', run: 'r-existing-p10', dir: existingStableLedgerDir, file: existingStableLedger,
-      created_at: '2026-01-01T00:00:00.000Z', cap: 50000, tail: 1000, stop_overhead: 1000, delegate: 'auto', role: 'parent',
-      meter: { contract: { meter: 'estimate', unit: 'tokens' }, epoch: 1, baseline: 0, last: 100 },
-      epochs: [], carried_used: 0, estimate_used: 0, unknown: 0, next_id: 1, reservations: [], handoffs: [], cap_raises: [], tool_channel: 'stable',
-    });
-    fs.writeFileSync(existingStableLedger, origLedgerJson, 'utf8');
-    const freshLabRec = path.join(labSr, 'fresh-lab-rec.md');
-    expect(() => cmdStart(['--record', freshLabRec, '--ledger', existingStableLedger, '--meter', 'estimate'], { cwd: repo, env: labEnv })).toThrow(/outside isolated GSTACK_STATE_ROOT|path already exists/);
-    expect(fs.readFileSync(existingStableLedger, 'utf8')).toBe(origLedgerJson);
 
     // 5. setup activates LAB_MODE on GSTACK_LAB_ACTIVE without --lab-mode, and bin/gstack-upgrade refuses in lab mode
     const setupLabEnvRes = spawnSync('bash', [path.resolve(__dirname, '..', 'setup'), '--refresh-registered', '--quiet'], {

@@ -12,8 +12,7 @@
  *   (Prior learning: sync-audit-log-io, 10/10 confidence.)
  * - Rate-capped at 60 writes/minute globally. Excess denials are counted in
  *   memory but not written to disk — prevents disk DoS.
- * - Writes to ~/.gstack/security/attempts.jsonl, shared with the prompt-injection
- *   attempt log. File rotation is handled by the existing security pipeline.
+ * - Writes to ~/.gstack/security/attempts.jsonl.
  */
 import { promises as fsp } from 'fs';
 import * as path from 'path';

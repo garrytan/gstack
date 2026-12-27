@@ -98,30 +98,30 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { runSkillTest } from ${JSON.stringify(path.join(ROOT, 'test/helpers/session-runner.ts'))};
-import { fixtureDocs, preserveDocsEvidence } from ${JSON.stringify(path.join(ROOT, 'test/helpers/docsync-fixture.ts'))};
 import { persistPlanCountSnapshot } from ${JSON.stringify(path.join(ROOT, 'test/helpers/plan-count-artifacts.ts'))};
 test('native launch plumbing without a model', async () => {
   expect(process.env.EVALS_RUN_ID).toBe(${JSON.stringify(runId)});
-  const fixture = fixtureDocs('risky');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-'));
+  const fixture = { home, repo: path.join(home, 'repo'), env: { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude') },
+    clean: () => fs.rmSync(home, { recursive: true, force: true }) };
+  fs.mkdirSync(fixture.repo);
   const result = await runSkillTest({prompt: 'fixture', workingDirectory: fixture.repo,
     model: 'fixture', timeout: 5000, startupGraceMs: 5000, allowedTools: [],
     testName: 'ci-native', runId: process.env.EVALS_RUN_ID, env: fixture.env});
   expect(result.exitReason).toBe('success');
   expect(JSON.parse(result.output)).toEqual({runId: process.env.EVALS_RUN_ID, leakedToken: false});
-  const docs = preserveDocsEvidence(fixture, result, process.env.EVALS_RUN_ID!, 'ci-native');
   const snapshots = [0, 1].map(attempt => persistPlanCountSnapshot({skillName: 'ci-native',
     observation: {attempt}, raw: 'native-raw-' + attempt, visible: 'native-visible',
     cwd: fixture.repo, claudeConfigDir: fixture.env.CLAUDE_CONFIG_DIR}));
   fixture.clean();
   expect(fs.existsSync(fixture.home)).toBe(false);
-  expect(fs.existsSync(docs)).toBe(true);
   expect(snapshots[0].artifactDir).not.toBe(snapshots[1].artifactDir);
   for (const snapshot of snapshots) {
     expect(snapshot.artifactError).toBeUndefined();
     expect(fs.existsSync(path.join(snapshot.artifactDir!, 'observation.json'))).toBe(true);
   }
   fs.writeFileSync(path.join(process.env.GSTACK_EVAL_DIR!, 'smoke.json'), JSON.stringify({
-    docs, snapshots, shardTmp: os.tmpdir(), fixtureRoot: fixture.home,
+    snapshots, shardTmp: os.tmpdir(), fixtureRoot: fixture.home,
     runId: process.env.EVALS_RUN_ID, evalDir: process.env.GSTACK_EVAL_DIR,
   }));
 });
@@ -139,7 +139,6 @@ test('native launch plumbing without a model', async () => {
       expect(result).toMatchObject({ runId, evalDir: shardDir });
       expect(fs.existsSync(result.shardTmp)).toBe(false);
       expect(fs.existsSync(result.fixtureRoot)).toBe(false);
-      expect(fs.existsSync(result.docs)).toBe(true);
       for (const snapshot of result.snapshots) {
         const record = JSON.parse(fs.readFileSync(path.join(snapshot.artifactDir, 'observation.json'), 'utf8'));
         expect(record.capture.runId).toBe(runId);
@@ -158,7 +157,6 @@ test('native launch plumbing without a model', async () => {
       expect(patterns).toEqual(['~/.gstack/projects/*/e2e-runs', '~/.gstack-dev/e2e-runs']);
       const uploaded = patterns.flatMap((pattern: string) => [...new Bun.Glob(`${pattern.replace(/^~\//, '')}/**/*`)
         .scanSync({ cwd: home, absolute: true, dot: true, onlyFiles: true })]);
-      expect(uploaded).toContain(result.docs);
       expect(uploaded.some((file: string) => file.endsWith('ci-native.ndjson'))).toBe(true);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   }, 60_000);

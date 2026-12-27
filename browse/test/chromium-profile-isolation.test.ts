@@ -82,7 +82,6 @@ describe.skipIf(process.platform === 'win32')('Chromium profile isolation (#2817
         'ms-playwright',
       ),
       GSTACK_HOME: path.join(scratch, '.gstack'),
-      GSTACK_SECURITY_OFF: '1',
       BROWSE_STATE_FILE: stateFile,
       BROWSE_PORT: '0',
       BROWSE_PARENT_PID: '0',

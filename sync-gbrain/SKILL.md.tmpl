@@ -428,7 +428,7 @@ only that a cycle has run, not that edges exist (a non-code-aware pack reports
 
 ---
 
-## Step 4: Refresh `## GBrain Search Guidance` block in CLAUDE.md and AGENTS.md
+## Step 4: Refresh the gbrain line in CLAUDE.md and AGENTS.md
 
 Capability check:
 
@@ -451,110 +451,34 @@ or an unverified response) is NOT evidence that the brain is unusable. A
 `--audit` means no code-read probe was attempted. Do not run a write probe,
 switch to another source, or claim a successful read.
 
-Then update the guidance files based on the helper's status. The targets are
-the repo root's CLAUDE.md, plus AGENTS.md (Codex reads AGENTS.md, not
-CLAUDE.md) when AGENTS.md exists or you are running in Codex. Resolve each with
-`realpath` first: AGENTS.md is often a symlink to CLAUDE.md or the reverse, so
-handle each resolved file once.
+**If `status=ready`**, run this, with `--agents` when you are running in Codex
+(Codex reads AGENTS.md, not CLAUDE.md):
 
-**If `status=ready`** — write or update the block in every target.
-Idempotent: find the HTML-comment-delimited block; replace its body if it
-exists; append at the end of the file if it doesn't. NEVER duplicate. Block is machine-AGNOSTIC
-(no engine, no page counts, no last-sync time — those are in the existing
-`## GBrain Configuration` block).
-
-Verbatim block content (copy exactly):
-
-```markdown
-## GBrain Search Guidance (configured by /sync-gbrain)
-<!-- gstack-gbrain-search-guidance:start -->
-
-This worktree's pinned code source answered a source-scoped page read. This
-does not verify semantic search or write availability. Prefer gbrain over Grep
-when the question is semantic or when you don't know the exact identifier yet;
-if a query fails, report that failure rather than assuming the index is healthy.
-
-**This worktree is pinned to a worktree-scoped code source** via the
-`.gbrain-source` file in the repo root (kubectl-style context).
-`gbrain code-def`, `code-refs`, `code-callers`, `code-callees`, `search`, and
-`query` from anywhere under this worktree route to that source by default —
-no `--source` flag needed (gbrain >= 0.41.38.0; on older gbrain the call-graph
-commands need `--source "$(cat .gbrain-source)"`). Conductor sibling worktrees
-of the same repo each have their own pin and their own indexed pages, so
-semantic results match the code on disk here.
-
-Call-graph queries (`code-callers`/`code-callees`) also need the graph to be
-built first. A `count: 0` has several causes, and only one is fixed by
-`/sync-gbrain --dream` (or `--full`): the graph was never built. Check the others
-first: the source may hold no code at all (`gbrain code-def <any-symbol>
---source <id>` answers `status: out_of_scope`), the symbol may be dotted (these
-verbs take a bare name), or `--all-sources` was used. `--dream` also needs a
-schema pack that extracts code symbols; on another pack it completes, the graph
-stays empty and it reports a WARN. `code-def`/`code-refs` need the same
-extraction.
-
-Two indexed corpora available via the `gbrain` CLI:
-- This worktree's code (auto-pinned via `.gbrain-source`).
-- `~/.gstack/` curated memory: the `gstack-artifacts-<user>` source, named after
-  the repo `gstack-artifacts-init` creates (lowercased and cut to 32 characters;
-  `gbrain sources list` shows the exact id).
-
-Prefer gbrain when:
-- "Where is X handled?" / semantic intent, no exact string yet:
-    `gbrain search "<terms>"` or `gbrain query "<question>"`
-- "Where is symbol Y defined?" / symbol-based code questions:
-    `gbrain code-def <symbol>` or `gbrain code-refs <symbol>`
-- "What calls Y?" / "What does Y depend on?":
-    `gbrain code-callers <symbol>` / `gbrain code-callees <symbol>`
-- "What did we decide last time?" / past plans, retros, learnings:
-    `gbrain search "<terms>" --source gstack-artifacts-<user>`
-
-Grep is still right for known exact strings, regex, multiline patterns, and
-file globs. Run `/sync-gbrain` after meaningful code changes. For ongoing
-auto-sync across all worktrees, gbrain can add a background job once per
-machine. Before you add it, tell the user this one line: "Adding a background
-job called com.gbrain.autopilot that keeps gbrain's index of your repos fresh
-on a schedule. You'll see it under System Settings → General → Login Items on
-a Mac, or as gbrain-autopilot.service in `systemctl --user` on Linux. Remove it
-with: gbrain autopilot --uninstall". Then run `gbrain autopilot --install`.
-
-Safety: don't run `/sync-gbrain` while `gbrain autopilot` is active — the
-orchestrator refuses destructive source ops when it detects a running autopilot
-to avoid racing it. Prefer registering user repos with `gbrain sources
-add --path <dir>` (no `--url`): URL-managed sources can auto-reclone, and the
-sync code walk for them requires an explicit `--allow-reclone` opt-in.
-
-<!-- gstack-gbrain-search-guidance:end -->
+```bash
+~/.claude/skills/gstack/bin/gstack-instructions gbrain
 ```
 
-For each resolved target, read it once and compute its new content. The replacement target is
-the entire region from `<!-- gstack-gbrain-search-guidance:start -->` through
-`<!-- gstack-gbrain-search-guidance:end -->`. If those markers are missing,
-search for `## GBrain Search Guidance (configured by /sync-gbrain)` heading
-and replace from there to the next `## ` or EOF. If no heading exists, append
-the entire block at the end of the file (an AGENTS.md created for Codex holds
-just the block).
+It adds one line about gbrain to the repo root's CLAUDE.md, and to AGENTS.md
+when that exists, and replaces the long sections older gstack versions wrote.
+Text a person changed stays: for a `KEPT:` line, tell the user which section
+gstack left alone. For `FAILED:` or `SKIPPED:`, warn and continue. Don't write
+about gbrain into either file yourself.
 
-**Atomic write (the only write path; do not Edit either file in place):**
-Write the complete new content to `<resolved>.sync-gbrain.tmp` beside the
-resolved file (start it with `cp -p <resolved> <tmp>` so it keeps the file's
-mode on macOS and Linux; a file that does not exist yet skips `realpath` and
-`cp -p` and is written fresh at the repo-root path), then `mv` it over that resolved path (never over a symlink, which would replace the link
-with a copy), so a crash mid-write never leaves the file half-modified. Skip,
-with a warning, a resolved file outside the repo (`git rev-parse --show-toplevel`). Verify each file's block count is 1 in the same Bash
-call as its `mv`, then go to Step 5.
+**If `status=unknown`**, change neither file. Report the helper's reason as WARN
+with advice to retry `/sync-gbrain` when the failure clears: one failed read
+doesn't show that the brain is unusable.
 
-**If `status=unknown`** — preserve the existing guidance block, if any, and
-report the helper's reason as WARN with advice to retry `/sync-gbrain` or the
-read check when the transient failure clears. Do not install new guidance on
-an unknown result or remove the existing guidance merely because this read
-could not verify it. The `## GBrain Configuration` block stays in place.
+**If `status=skipped`**, change neither file. Report that code readiness was not
+probed in this mode, not that it passed or failed.
 
-**If `status=skipped`** — leave guidance unchanged. Report that code readiness
-was not probed in this mode, not that it passed or failed.
-
-Do NOT crash if CLAUDE.md or AGENTS.md is missing or unwritable — log a
-warning and continue.
+**If the user wants the index kept fresh without `/sync-gbrain`,** gbrain can add
+a background job once per machine. First tell them this one line:
+"Adding a background job called com.gbrain.autopilot that keeps gbrain's index of
+your repos fresh on a schedule. You'll see it under System Settings → General →
+Login Items on a Mac, or as gbrain-autopilot.service in `systemctl --user` on
+Linux. Remove it with: gbrain autopilot --uninstall".
+Then run `gbrain autopilot --install`. While it runs, `/sync-gbrain` refuses to
+remove sources, so the two can't collide.
 
 ---
 
@@ -562,7 +486,7 @@ warning and continue.
 
 Print a status block matching `/setup-gbrain` Step 10 conventions. Each row
 is `[OK]/[FIX]/[WARN]/[ERR]`. Reuse `gbrain doctor --json --fast` for
-informational rows but DO NOT gate the guidance block on doctor (doctor
+informational rows but DO NOT gate the gbrain line on doctor (doctor
 fails for reasons unrelated to code search).
 
 ```
@@ -576,8 +500,8 @@ gbrain status: GREEN
   ~/.gstack source. OK   <gstack-brain-{user}> (page_count=<N>) — managed by /setup-gbrain
   Memory sync ..... OK   <artifacts_sync_mode>
   Transcripts ..... OK   <recent|all> | INFO <off|not set>: skipped
-  CLAUDE.md ....... OK   ## GBrain Search Guidance present
-  AGENTS.md ....... OK   ## GBrain Search Guidance present | N/A no AGENTS.md, not Codex
+  CLAUDE.md ....... OK   gbrain line present
+  AGENTS.md ....... OK   gbrain line present | N/A no AGENTS.md, not Codex
   Last sync ....... OK   <last_sync from state file>
 
 Run `/sync-gbrain` again any time gbrain feels off; safe and idempotent.
@@ -602,10 +526,10 @@ Any `WARN` Call graph row flips the verdict to YELLOW.
 
 If any row is YELLOW or RED, the verdict line says so and the failing rows
 surface a one-line next action. An unknown read gives `Capability ...... WARN
-source-scoped read unverified; guidance preserved — retry /sync-gbrain` and
+source-scoped read unverified; CLAUDE.md unchanged — retry /sync-gbrain` and
 flips the verdict to YELLOW, not RED.
 For a skipped probe, show `Capability ...... WARN  code read not probed in
-this mode; guidance unchanged` and do not print a GREEN capability verdict.
+this mode; CLAUDE.md unchanged` and do not print a GREEN capability verdict.
 A `never`/`unknown` Call graph row flips the verdict to YELLOW.
 
 ---
@@ -619,19 +543,17 @@ in flight. Stale locks (process died) auto-clear after 5 minutes.
 
 ## Cross-machine note
 
-The `## GBrain Search Guidance` block is committed to the repo's CLAUDE.md
-(and AGENTS.md) and travels with `git push`/`git pull` — NOT through `~/.gstack/.brain-allowlist`
-(which is for `~/.gstack/` brain-sync only). On a different machine with a synced
-CLAUDE.md but no local gbrain, /sync-gbrain reports an unknown read and
-preserves the block rather than deleting committed instructions based on a
-transient or machine-local failure. Agents must not treat unknown as ready.
+The gbrain line travels with the repo's CLAUDE.md and AGENTS.md, NOT through
+`~/.gstack/.brain-allowlist` (which is for `~/.gstack/` brain-sync only). On a
+machine without gbrain, /sync-gbrain reports an unknown read and leaves the line:
+it starts with "If `gbrain` is installed". Agents must not treat unknown as ready.
 
 ## Status reporting
 
 End with a Completion Status (per the preamble protocol):
-- **DONE** — all stages `OK`, CLAUDE.md guidance block present, verdict GREEN.
+- **DONE** — all stages `OK`, gbrain line in CLAUDE.md, verdict GREEN.
 - **DONE_WITH_CONCERNS** — sync ran but at least one stage is `WARN` or `ERR`, or
-  the capability read was unverified. List which and preserve retry guidance.
+  the capability read was unverified. List which, and how to retry.
 - **BLOCKED** — could not acquire lock, gbrain not on PATH, or per-repo policy
   is deny. State the blocker.
 - **NEEDS_CONTEXT** — /setup-gbrain has not been run, or `gbrain doctor` shows

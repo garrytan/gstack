@@ -86,8 +86,8 @@ describe('validatePolicy (schema + containment, pure)', () => {
     expect(at(['0.60.553'])).toEqual(['POLICY_INVALID:stamp_placeholders[0]']);
   });
 
-  // Value: protects=bump never is refused without its floor (an older gstack names the cause) and next to any policy that stamps a version at every merge, reports its reader floor, and prints its Step 12 consequence; fails_when=never validates bare, or beside stamp-at-merge, train or changelog_fragments;
-  //   why_new=GST-380 added the value to an older key, which the per-key floor check skips; seam=validatePolicy, minimumReader, shipConsequences; no_claim=Step 12's behavior (test/ship-release.test.ts)
+  // Value: protects=bump never is refused without its floor (an older gstack names the cause) and next to any policy that stamps a version at every merge, reports its reader floor, and prints its consequence; fails_when=never validates bare, or beside stamp-at-merge, train or changelog_fragments;
+  //   why_new=GST-380 added the value to an older key, which the per-key floor check skips; seam=validatePolicy, minimumReader, shipConsequences; no_claim=the version step's behavior (test/ship-release.test.ts)
   test('bump never needs its floor and rules out every policy that stamps at merge', () => {
     const codes = (p: unknown) => validatePolicy(p).map(e => `${e.code}:${e.path}`);
     const never = { bump: 'never', min_gstack_version: BUMP_NEVER_KEY_VERSION };
@@ -97,7 +97,7 @@ describe('validatePolicy (schema + containment, pure)', () => {
     const train = JSON.parse(fs.readFileSync(path.join(import.meta.dir, '..', '.gstack', 'ship-policy.json'), 'utf8')).train;
     for (const extra of [{ queue_mode: 'stamp-at-merge' }, { train }, { changelog_fragments: { dir: 'changelog.d' } }]) expect(codes({ ...never, ...extra })).toContain('POLICY_INVALID:bump');
     expect(minimumReader({ bump: 'never' })).toBe(BUMP_NEVER_KEY_VERSION);
-    expect(shipConsequences({ ...DEFAULT_POLICY, bump: 'never' }, 'main').some(l => l.startsWith('bump never: Step 12 keeps VERSION'))).toBe(true);
+    expect(shipConsequences({ ...DEFAULT_POLICY, bump: 'never' }, 'main').some(l => l.startsWith('bump never: keep the version'))).toBe(true);
   });
 
   test('globs: ** spans directories, * stays in a segment, regex caps hold, regex metacharacters are literal', () => {
@@ -185,17 +185,6 @@ describe("gstack's own .gstack/ship-policy.json", () => {
     expect(raw.changelog_fragments.required_checks.filter((n: string) => !jobs.has(n))).toEqual([]);
   });
 
-  // Value: protects=land.merged_checks on gstack itself (GST-1332): its tests run through the strict free runner on a committed list that keeps the ship/DRIVER.md cap guard (#3886), so an early exit or a missing file fails instead of passing; fails_when=a command goes back to raw bun test (which exits 0 when a test calls process.exit(0) and skips a missing file), test/ship-driver.test.ts leaves the list, or a listed file is gone; why_new=gstack's own policy gained the land key; seam=the policy file and test/land-merged-checks.txt; no_claim=that the commands pass on a merged tree (ship-queue-land-direct covers the engine)
-  test('land.merged_checks runs its tests through the strict runner on a list that exists and keeps the ship/DRIVER.md cap guard', () => {
-    const root = path.join(import.meta.dir, '..');
-    const checks: string[] = JSON.parse(fs.readFileSync(path.join(root, '.gstack', 'ship-policy.json'), 'utf8')).land.merged_checks;
-    expect(checks.filter(c => /\bbun test\b/.test(c))).toEqual([]);
-    expect(checks).toContain('bun run scripts/test-free-shards.ts --files-from test/land-merged-checks.txt --wall-timeout 600');
-    const files = fs.readFileSync(path.join(root, 'test', 'land-merged-checks.txt'), 'utf8').split('\n').filter(Boolean);
-    expect(files).toContain('test/ship-driver.test.ts');
-    expect(files.filter(f => !fs.existsSync(path.join(root, f)))).toEqual([]);
-  });
-
   // Value: protects=the fill rule the coordinator relies on: a train dispatches at 5 READY PRs or one hour after the first READY, whichever comes first
   // (2026-10-26: 5 PRs / 3 hours left READY PRs waiting most of a day, so the fill went to 3 PRs / 1 hour; 2026-10-31: Garry's B1 raised the size back to 5, keeping the 1-hour fill); fails_when=the live block drifts back to a larger or slower fill; why_new=the values were unpinned; seam=the policy file; no_claim=fillDue's arithmetic (ship-queue-train-logic)
   test('fills a train at 5 READY PRs or one hour after the first READY, whichever comes first', () => {
@@ -226,17 +215,16 @@ describe('gstack-ship-policy (bin)', () => {
     expect(r.out).toContain('queue_mode="stamp-at-merge"  (origin/main@');
     expect(r.out).toContain('bump="patch"  (origin/main@');
     expect(r.out).toContain('mirror=null  (default)');
-    expect(r.out).toMatch(/^ship: queue_mode stamp-at-merge: Step 12 items 1-4 are replaced by `gstack-restamp --next --base main --pr <pr-number> --expect-base <base-sha>`/m);
-    expect(r.out).toMatch(/^ship: gate-ahead: .*gstack-tree-receipt --from \.gstack\/tmp\/gate-ahead\.json/m);
-    expect(r.out).toMatch(/^ship: bump patch: Step 12 never asks/m);
+    expect(r.out).toMatch(/^ship: queue_mode stamp-at-merge: write no version; the merge stamps it/m);
+    expect(r.out).toMatch(/^ship: bump patch: never ask for a minor or major version/m);
     expect(r.out).toMatch(/^ship: release_tool: `node gen\.js` runs only inside gstack-restamp/m);
     expect(r.out).not.toMatch(/^ship: history/m);
     expect(r.out).not.toMatch(/^ship: changelog_fragments/m);
     const frag = fixture({ policy: { ...BASE_POLICY, changelog_fragments: { dir: 'changelog.d/' }, min_gstack_version: '1.91.336.0' } });
-    expect(runBin(frag, 'gstack-ship-policy', ['show-effective', '--base', 'main']).out).toMatch(/^ship: changelog_fragments changelog\.d: Step 12 writes no version and Step 13 writes the entry as changelog\.d\/<branch-slug>\.md .*never an \[Unreleased\] section; lint it with `gstack-prose-lint changelog\.d\/<branch-slug>\.md` \(warnings only\)/m);
+    expect(runBin(frag, 'gstack-ship-policy', ['show-effective', '--base', 'main']).out).toMatch(/^ship: changelog_fragments changelog\.d: write no version, and the changelog entry goes in changelog\.d\/<branch-slug>\.md /m);
     const strict = fixture({ policy: { ...BASE_POLICY, history: 'merge-only', queue_mode: 'claim-at-open', bump: 'ask', release_tool: null, preregistration_shas: ['0123456789abcdef0123456789abcdef01234567'] } });
     const lines = runBin(strict, 'gstack-ship-policy', ['show-effective', '--base', 'main']).out.split('\n').filter(l => l.startsWith('ship: '));
-    expect(lines.map(l => l.split(':')[1]!.trim())).toEqual(['history merge-only', 'queue_mode claim-at-open', 'bump ask', 'preregistration']);
+    expect(lines.map(l => l.split(':')[1]!.trim())).toEqual(['history merge-only', 'bump ask', 'preregistration']);
     const j = JSON.parse(runBin(repo, 'gstack-ship-policy', ['show-effective', '--base', 'main', '--json']).out);
     expect(j.valid).toBe(true);
     expect(j.source.kind).toBe('base');

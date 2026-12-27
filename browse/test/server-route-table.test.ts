@@ -10,7 +10,7 @@
  * Real-handler coverage for the same routes lives in
  * server-route-auth-blackbox.test.ts (every route, both surfaces, through
  * buildFetchHandler), plus the route-specific suites (extension-token,
- * pair-agent-e2e, server-pty-lease-routes, pty-inject-scan, dual-listener).
+ * pair-agent-e2e, server-pty-lease-routes, dual-listener).
  */
 
 import { describe, test, expect } from 'bun:test';
@@ -113,7 +113,6 @@ const EXPECTED_ROUTES: Array<[method: string, path: string, auth: AuthKind, surf
   ['POST', '/pty-restart', 'root-bearer', ['local']],
   ['POST', '/pty-dispose', 'handler', ['local']],
   ['POST', '/internal/lease-refresh', 'root-bearer', ['local']],
-  ['POST', '/pty-inject-scan', 'root-bearer', ['local']],
   ['POST', '/token', 'handler', ['local']],
   ['DELETE', '/token/*', 'root-token', ['local']],
   ['GET', '/agents', 'root-token', ['local']],

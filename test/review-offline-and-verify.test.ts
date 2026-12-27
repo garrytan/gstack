@@ -332,9 +332,9 @@ describe('generated /review docs and Gemini overlay carry pre-clean 4-class veri
     for (const [label, doc] of [['claude', claudeSkill], ['codex', codexSkill]] as const) {
       expect(doc, label).toContain('In the same shell call, before reading the diff: `gstack-review-log --start review`');
       expect(doc, label).toContain('gstack-review-precision gate --repo . [--read-only] --format text');
-      expect(doc, label).toMatch(/gstack-review-log '\{"skill":"review","status":"<clean\|issues_found>",[^`]*"completed":<B>,"converged":<B>\}' --finish <token>/);
+      expect(doc, label).toMatch(/gstack-review-log '\{"skill":"review","status":"<clean\|issues_found>",[^`]*"completed":<B>\}' --finish <token>/);
       expect(doc, label).toContain('`clean`: completed, and nothing is open.');
-      expect(doc, label).toContain('`completed`: you read the whole diff, and every reader Step 4 started answered');
+      expect(doc, label).toContain('`completed`: you read the whole diff, each fix is proven, and every reader answered');
       expect(doc, label).not.toContain('"status":"clean","critical":0,"completed":true,"converged":true');
       expect(doc, label).toContain('A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing.');
       expect(doc, label).toContain('path:line - bug');

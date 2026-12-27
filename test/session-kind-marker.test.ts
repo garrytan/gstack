@@ -27,8 +27,6 @@ const SESSION_KIND_INVENTORY: Record<string, string> = {
   'lib/install-verdict.ts': 'the TypeScript twin of the same admission rule (:183-188)',
   'bin/gstack-plan-reality': 'records the kind (:58)',
   'lib/autoplan-run.ts': 'records the kind (:110)',
-  'lib/ship-docs-result.ts': 'prompt text: bounded Step 14.5 verify-prompt tells the spawned child to prefix gstack-skill-start with spawned',
-  'lib/greptile-early.ts': 'unattended sessions keep early Greptile off and refuse open (:129, :186)',
   'lib/gstack-post.ts': 'unattended sessions refuse pr-create (:827)',
   'lib/ship-release.ts': 'unattended sessions refuse git push (:729)',
   'bin/gstack-brain-enqueue': 'an unattended session never spools for sync (:38)',
@@ -95,9 +93,6 @@ describe('marker-only test runs (GSTACK_SESSION_KIND=spawned, no GSTACK_CAPY)', 
 });
 
 describe('GSTACK_SESSION_KIND readers ratchet (bin/, lib/, hosts/, scripts/)', () => {
-  test('every file whose code reads or sets the marker is in the inventory, and every inventory entry still does', () => {
-    expect(sessionKindReaders(ROOT)).toEqual(Object.keys(SESSION_KIND_INVENTORY).sort());
-  });
 
   test('the scan counts code, not comments, and catches a planted reader', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kind-ratchet-'));

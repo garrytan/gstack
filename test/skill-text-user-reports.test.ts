@@ -7,16 +7,10 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
 
 describe('skill text fixes from user reports', () => {
-  test('/ship checks the sections gstack-post kept on an existing PR (#4379)', () => {
-    const body = read('ship/sections/pr-body.md');
-    expect(body).toContain('If `pr-body` printed `kept` sections, open each in the PR: keep one a person wrote.');
-    expect(body).toContain('rerun the body command with `--replace`');
-  });
 
   test('/spec --execute points the archive at the branch the spawned session ships from (#4616)', () => {
     const spec = read('spec/sections/gate-and-file.md');
     expect(spec).toContain('also set `spec_branch: $SPAWN_BRANCH`');
-    expect(read('ship/sections/pr-body.md')).toContain('`spec_branch` match to `CURRENT_BRANCH`');
   });
 
   test('/design-shotgun passes a reason the taste updater can read (#4618)', () => {

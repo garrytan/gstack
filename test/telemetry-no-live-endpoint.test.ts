@@ -18,7 +18,7 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
 const CONFIG = path.join(ROOT, 'supabase', 'config.sh');
 const LIVE_HOST = (fs.readFileSync(CONFIG, 'utf-8').match(/GSTACK_SUPABASE_URL="https:\/\/([^"/]+)"/) ?? [])[1];
-const CONFIG_CLIENTS = ['gstack-community-dashboard', 'gstack-security-dashboard', 'gstack-telemetry-sync', 'gstack-update-check'];
+const CONFIG_CLIENTS = ['gstack-community-dashboard', 'gstack-telemetry-sync', 'gstack-update-check'];
 
 let tmp: string;
 let curlLog: string;

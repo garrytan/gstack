@@ -18,7 +18,6 @@ const newBudgets = FILE_RETRY_BUDGETS.filter(row => !FINDING_RETRY_BUDGETS.some(
 // Paid evals never retry (approved 2026-09-29): each wall covers one run of
 // every case plus the supervision reserve.
 const expectedWalls = {
-  'test/skill-e2e-ship-docsync.test.ts': 4_920_000,
   'test/skill-e2e-auq-consistency.test.ts': 1_080_000,
   'test/skill-e2e-auq-matrix.test.ts': 1_620_000,
   'test/skill-e2e-plan-format.test.ts': 740_000,
@@ -46,9 +45,9 @@ test('paid evals never retry: every paid file and registered row runs once', () 
   }
 });
 
-test('registration covers exactly the twelve demonstrated full-file retry gaps', () => {
+test('registration covers exactly the eleven demonstrated full-file retry gaps', () => {
   expect(Object.fromEntries(newBudgets.map(row => [row.file, row.shardMs]))).toEqual(expectedWalls);
-  expect(new Set(FILE_RETRY_BUDGETS.map(row => row.file)).size).toBe(14);
+  expect(new Set(FILE_RETRY_BUDGETS.map(row => row.file)).size).toBe(13);
   expect(STRICT_RETRY_CASE_BUDGETS.map(row => row.file)).toEqual([
     ...FINDING_RETRY_BUDGETS.map(row => row.file), AUQ_CONSISTENCY_RETRY_BUDGET.file,
   ]);

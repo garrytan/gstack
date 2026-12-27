@@ -455,7 +455,7 @@ describe('gstack-skill-start behavior', () => {
     expect(evalPlan).not.toContain('gate list');
     const ship = blocks.ship;
     expect(ship).toContain('`GSTACK_RESULT: skill=ship status=complete head=<sha> run=-`');
-    expect(ship).toContain('`GSTACK_RESULT: skill=ship status=refused run=-`');
+    expect(ship).toContain('`status=incomplete` or `status=refused`');
     expect(ship).not.toContain('writes no run directory');
     const records: Record<string, string> = {
       review: 'gstack-review-read',
@@ -472,14 +472,14 @@ describe('gstack-skill-start behavior', () => {
     }
   }, 60_000);
 
-  test('unattended /ship alone prints the UNATTENDED_SHIP status line naming the handoff, the existing-PR body update and the result line (GSTA-88, rule 22)', () => {
-    const line = /^UNATTENDED_SHIP: no push, no new PR; an open PR at HEAD gets its body updated \(pr-body section\), else Step 18 takes the handoff section; end with Step 22's result line$/gm;
+  test('unattended /ship alone prints the UNATTENDED_SHIP status line naming the handoff and the result line (GSTA-88, rule 22)', () => {
+    const line = /^UNATTENDED_SHIP: push nothing and open no pull request; .* end with GSTACK_RESULT: skill=ship status=complete head=<sha> run=-$/gm;
     const ship = runStart(['--skill', 'ship'], { GSTACK_SESSION_KIND: 'unattended' });
     expect(ship.match(line)).toHaveLength(1);
     expect((ship.match(/^GSTACK_INSTRUCTION_BEGIN: (\S+)/gm) ?? []).map((h) => h.replace(/^GSTACK_INSTRUCTION_BEGIN: /, ''))).toEqual(['unattended-session']);
     expect(ship).toContain('`GSTACK_RESULT: skill=ship status=complete head=<sha> run=-`');
-    expect(ship).toContain("update that PR's body and title through the pr-body section's existing-PR path (never pr-create, never a push, and never `gh pr ready`");
-    expect(ship).toContain("otherwise the handoff section's message tells the parent what it needs");
+    expect(ship).toContain('Push nothing and open or change no pull request.');
+    expect(ship).toContain('The parent pushes that commit and opens the pull request.');
     for (const skill of ['review', 'browse', 'autoplan']) {
       expect(runStart(['--skill', skill], { GSTACK_SESSION_KIND: 'unattended' })).not.toContain('UNATTENDED_SHIP');
     }
@@ -807,11 +807,12 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
     status: code, held_count: 0, drainable: 0, last_drain_at: NOW(), last_push_at: NOW(), ts: NOW(), held: [], message: 'm', ...extra,
   });
 
-  const FIXTURES: Record<string, { status: () => Record<string, unknown>; queued?: number; n?: number; names?: string; pullStatus?: () => Record<string, unknown> }> = {
+  const FIXTURES: Record<string, { status: () => Record<string, unknown>; queued?: number; n?: number; names?: string; conflict?: string; pullStatus?: () => Record<string, unknown> }> = {
     held: { status: () => status('held', { held_count: 2 }), n: 2 },
     'case-collision': { status: () => status('collision', { case_held: 2, case_names: 'MyApp,myapp' }), n: 2, names: 'MyApp,myapp' },
     blocked: { status: () => status('blocked') },
     push_failed: { status: () => status('push_failed') },
+    conflict: { status: () => status('push_failed'), conflict: 'developer-profile.json\n' },
     error: { status: () => status('error') },
     unknown: { status: () => status('rebooting') },
     'stale-push': { status: () => status('idle', { drainable: 3, last_push_at: OLD() }), queued: 3 },
@@ -840,6 +841,7 @@ describe('ARTIFACTS_SYNC attention lines (sync status table)', () => {
       const fx = FIXTURES[row.state];
       expect(fx).toBeDefined();
       const gh = syncHome(fx.status(), fx.queued ?? 0, fx.pullStatus?.() ?? null);
+      if (fx.conflict) fs.writeFileSync(path.join(gh, '.brain-conflict'), fx.conflict);
       try {
         const expected = row.line.replaceAll('<bin>', SYNC).replaceAll('<N>', String(fx.n ?? 0)).replaceAll('<names>', fx.names ?? '');
         expect(attention(runStart([], { GSTACK_HOME: gh }))).toEqual([expected]);

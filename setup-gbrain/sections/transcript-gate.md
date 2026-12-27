@@ -1,7 +1,6 @@
 <!-- AUTO-GENERATED from transcript-gate.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
-After memory sync is wired (Step 7) but before persisting the CLAUDE.md
-config (Step 8), ask whether this machine's coding-agent session
+After memory sync is wired (Step 7) and before Step 8, ask whether this machine's coding-agent session
 transcripts may go into gbrain. Curated `~/.gstack/` artifacts (learnings,
 timeline, plans, designs, retros) sync whatever the answer; this question
 covers transcripts only. Transcripts are ingested only after the user picks

@@ -66,9 +66,8 @@ describe('#5260: Codex and external host $HOME/${HOME} path rewrites', () => {
     expect(deadAgentsRefs).toEqual([]);
     expect(leftoverClaudeRefs).toEqual([]);
 
-    const shipDoc = fs.readFileSync(path.join(codexBase, 'gstack-ship', 'sections', 'documentation.md'), 'utf8');
-    expect(shipDoc).toContain('Read `$GSTACK_ROOT/document-release/SKILL.md` and its sections.');
-    expect(shipDoc).not.toContain('.agents/skills/gstack/document-release');
+    const ship = fs.readFileSync(path.join(codexBase, 'gstack-ship', 'SKILL.md'), 'utf8');
+    expect(ship).toContain('`$GSTACK_ROOT/review/second-look.md`');
   });
 
   test('hosts whose localSkillRoot differs from globalRoot never emit $HOME/${HOME}/~/<localSkillRoot>', () => {
@@ -90,28 +89,15 @@ describe('#5260: Codex and external host $HOME/${HOME} path rewrites', () => {
     }
     expect(bad).toEqual([]);
 
-    expect(fs.readFileSync(path.join(allRenderDir, '.factory', 'skills', 'gstack-ship', 'sections', 'documentation.md'), 'utf8'))
-      .toContain('Read `$GSTACK_ROOT/document-release/SKILL.md` and its sections.');
-    expect(fs.readFileSync(path.join(allRenderDir, '.opencode', 'skills', 'gstack-ship', 'sections', 'documentation.md'), 'utf8'))
-      .toContain('Read `${HOME}/.config/opencode/skills/gstack/document-release/SKILL.md` and its sections.');
-    expect(fs.readFileSync(path.join(allRenderDir, '.copilot', 'skills', 'gstack-ship', 'sections', 'documentation.md'), 'utf8'))
-      .toContain('Read `${HOME}/.copilot/skills/gstack/document-release/SKILL.md` and its sections.');
-    expect(fs.readFileSync(path.join(allRenderDir, '.agy', 'skills', 'gstack-ship', 'sections', 'documentation.md'), 'utf8'))
-      .toContain('Read `${HOME}/.gemini/antigravity-cli/skills/gstack/document-release/SKILL.md` and its sections.');
   });
 
-  test('rewriteInstallRoot rewrites ${HOME} and $HOME forms under --install-root', () => {
-    const claudeDoc = fs.readFileSync(path.join(installRootClaudeDir, 'ship', 'sections', 'documentation.md'), 'utf8');
-    expect(claudeDoc).toContain(`Read \`${CUSTOM_ROOT}/document-release/SKILL.md\` and its sections.`);
-    expect(claudeDoc).not.toContain('${HOME}/.claude/skills/gstack');
-
-    const opencodeDoc = fs.readFileSync(path.join(installRootOpencodeDir, '.opencode', 'skills', 'gstack-ship', 'sections', 'documentation.md'), 'utf8');
-    expect(opencodeDoc).toContain(`Read \`${CUSTOM_ROOT}/document-release/SKILL.md\` and its sections.`);
-    expect(opencodeDoc).not.toContain('${HOME}/.config/opencode/skills/gstack');
-
-    const codexDoc = fs.readFileSync(path.join(installRootCodexDir, '.agents', 'skills', 'gstack-ship', 'sections', 'documentation.md'), 'utf8');
-    expect(codexDoc).toContain('Read `$GSTACK_ROOT/document-release/SKILL.md` and its sections.');
-    expect(codexDoc).not.toContain('.agents/skills/gstack/document-release');
+  test('rewriteInstallRoot rewrites the review path under --install-root', () => {
+    const claude = fs.readFileSync(path.join(installRootClaudeDir, 'ship', 'SKILL.md'), 'utf8');
+    expect(claude).toContain(`\`${CUSTOM_ROOT}/review/second-look.md\``);
+    const opencode = fs.readFileSync(path.join(installRootOpencodeDir, '.opencode', 'skills', 'gstack-ship', 'SKILL.md'), 'utf8');
+    expect(opencode).toContain(`\`${CUSTOM_ROOT}/review/second-look.md\``);
+    const codex = fs.readFileSync(path.join(installRootCodexDir, '.agents', 'skills', 'gstack-ship', 'SKILL.md'), 'utf8');
+    expect(codex).toContain('`$GSTACK_ROOT/review/second-look.md`');
   });
 
   test('external host gstack-upgrade resolves source checkouts via .source-path, including linked git worktrees', () => {
@@ -184,13 +170,12 @@ describe.skipIf(process.platform === 'win32')('#5260: ./setup --status verifies 
     expect(fs.readFileSync(sidecarDoc, 'utf8')).toContain('document-release');
     expect(fs.existsSync(path.join(src, '.agents', 'skills', 'gstack', 'extension'))).toBe(true);
 
-    const docSection = path.join(f.home, '.codex', 'skills', 'gstack-ship', 'sections', 'documentation.md');
+    const docSection = path.join(f.home, '.codex', 'skills', 'gstack-review', 'sections', 'review-army.md');
     const orig = fs.readFileSync(docSection, 'utf8');
-    expect(orig).toContain('Read `$GSTACK_ROOT/document-release/SKILL.md`');
-    fixtureWriteFileSync(docSection, orig.replace('$GSTACK_ROOT/document-release/SKILL.md', '${HOME}/.agents/skills/gstack/document-release/SKILL.md'));
+    fixtureWriteFileSync(docSection, orig + '\nRead `${HOME}/.agents/skills/gstack/document-release/SKILL.md`\n');
 
     const badStatus = runSetup(f, path.join(src, 'setup'), ['--status']);
     expect(badStatus.status).toBe(1);
-    expect(badStatus.stdout).toContain('gstack-ship/sections/documentation.md names ${HOME}/.agents/skills/gstack/document-release/SKILL.md');
+    expect(badStatus.stdout).toContain('gstack-review/sections/review-army.md names ${HOME}/.agents/skills/gstack/document-release/SKILL.md');
   }, 60_000);
 });

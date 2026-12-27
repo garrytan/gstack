@@ -1,7 +1,7 @@
 /**
  * pregate check `secrets` (tier 1, preflight, never downgradable): the
  * branch's added lines (merge-base → working tree, untracked files included)
- * go through bin/gstack-redact, and so do the lines each commit origin doesn't
+ * go through bin/gstack-redact, and so do the lines each commit the push destination doesn't
  * have yet adds (scanCommits), so a key a later commit deleted fails too. Exit 0 is clean; 2 (MEDIUM) and 3 (HIGH)
  * fail unless the policy's `allowlist` names each finding (lib/pregate/allowlist.ts;
  * never env.value); a scanner that does not finish or exits outside its
@@ -14,9 +14,11 @@
 import { createHash } from 'node:crypto';
 import { blobBytes, commitAdditions, commitsBeyond, takeOutOfCommits, treeAdditions, type CommitAddition } from '../../commit-additions';
 import { diffHeaderPath } from '../../diff-header';
-import { destinationRefsUnprompted, heldCommits, pushUrls, type DestinationRefs } from '../../commit-message-scan';
+import { destinationRefsUnprompted, heldCommits, type DestinationRefs } from '../../commit-message-scan';
 import { gitDiffInParts, mergeParts } from '../../diff-parts';
-import { unpublishedCommits } from '../../published-commits';
+import { unpublishedOnPush } from '../../published-commits';
+import { pushDestination } from '../../push-destination';
+import { splitKeys } from '../../split-keys';
 import { spawnSync } from '../../spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -313,14 +315,17 @@ const sameLine = (f: Scanned) => JSON.stringify([f.file, f.id, f.lineText]);
 type Scope = Pick<PregateContext, 'repoRoot' | 'timeoutMs' | 'env' | 'headBootstrap'> & { config: Pick<PregateContext['config'], 'allowlist'> };
 const gitRun = (ctx: Scope) => ({ cwd: ctx.repoRoot, timeout: Math.max(60_000, Math.min(ctx.timeoutMs, 300_000)), env: ctx.env });
 
-/** The commits of `head` that a push to origin would publish, newest first; null when one of the repositories it pushes to can't be asked, or there is none. */
-function unpublished(ctx: Scope, head: string, ask: DestinationRefs = destinationRefsUnprompted): string[] | null {
-  const urls = pushUrls(ctx.repoRoot, 'origin');
-  const added = urls.map(url => unpublishedCommits(head, { url, remote: 'origin' }, gitRun(ctx), ask)?.commits);
-  if (!added.length || added.includes(undefined)) return null;
-  if (added.length === 1) return added[0]!;
-  const any = new Set(added.flat());
-  return commitsBeyond(head, [], gitRun(ctx)).filter(c => any.has(c));
+/** The remote a push of the checked-out branch goes to; null when its setting names none. */
+function pushRemote(ctx: Scope): string | null {
+  const git = (args: string[]) => spawnSync('git', args, { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 15_000, env: ctx.env });
+  const to = pushDestination(git(['branch', '--show-current']).stdout.trim(), git);
+  return 'error' in to ? null : to.remote;
+}
+
+/** What each commit adds, and the keys that only the whole file at a commit shows. */
+function pushedAdditions(commits: readonly string[], ctx: Scope): CommitAddition[] {
+  const added = commitAdditions(commits, gitRun(ctx));
+  return [...added, ...splitKeys(commits, commits, added, scannableReadings, gitRun(ctx))];
 }
 
 function headCommit(ctx: Scope): string {
@@ -329,7 +334,7 @@ function headCommit(ctx: Scope): string {
   return r.stdout.trim();
 }
 
-/** The input that marks a run where origin couldn't be asked, so its tracking refs were believed; `gstack-ship-release push` refuses it. */
+/** The input that marks a run where the push destination couldn't be asked, so origin's tracking refs were believed; `gstack-ship-release push` refuses it. */
 export const ORIGIN_NOT_ASKED = { origin: 'not asked' };
 
 /**
@@ -342,17 +347,18 @@ export const ORIGIN_NOT_ASKED = { origin: 'not asked' };
 function scanCommits(ctx: Scope, additions: readonly CommitAddition[], tmp: string, listed: ReadonlySet<string>, net: { parts: ReturnType<typeof addedLines>; findings: Scanned[] }): CommitScan | null {
   const out: CommitScan = { found: [], allowed: [], unsplit: [] };
   const opts = { repoRoot: ctx.repoRoot, timeoutMs: ctx.timeoutMs, env: ctx.env, inProcess: true };
-  for (const { commit, file, text, lines, blob } of additions) {
+  for (const { commit, file, text, lines, blob, only } of additions) {
     const binary = text.includes('\0');
     const texts = scannableReadings(text);
-    const same = net.parts.some(p => p.file === file && !p.keep && p.texts.length === texts.length && p.texts.every((t, i) => t === texts[i]));
+    const same = !only && net.parts.some(p => p.file === file && !p.keep && p.texts.length === texts.length && p.texts.every((t, i) => t === texts[i]));
     let scan = same ? { findings: net.findings.filter(f => f.file === file), unsplit: new Set<string>() } : scanReadings([{ file, texts, ...(binary ? { binary } : {}) }], tmp, opts);
     if ('failed' in scan) return null;
     const where = `commit ${commit.slice(0, 12)}`;
     for (const line of scan.unsplit) out.unsplit.push(`${where}, ${line}`);
+    if (only) scan = { ...scan, findings: scan.findings.filter(f => f.id === only || f.id.startsWith('engine.')) };
     if (!scan.findings.some(isCredential)) continue;
     const bytes = blobBytes(blob, gitRun(ctx));
-    if (LEXICAL_CONTEXT_SOURCE.test(file) && !binary && bytes.length <= WHOLE_FILE_MAX_BYTES) scan = scanReadings([{ file, texts: [bytes.toString('utf8')], keep: lines }], tmp, opts);
+    if (!only && LEXICAL_CONTEXT_SOURCE.test(file) && !binary && bytes.length <= WHOLE_FILE_MAX_BYTES) scan = scanReadings([{ file, texts: [bytes.toString('utf8')], keep: lines }], tmp, opts);
     if ('failed' in scan) return null;
     const found = uniqueFindings(scan.findings).filter(isCredential)
       .map(f => ({ ...f, commit, fileLine: true, ...(f.line && !f.fileLine ? { line: lines[f.line - 1] } : {}) }));
@@ -368,19 +374,19 @@ function scanCommits(ctx: Scope, additions: readonly CommitAddition[], tmp: stri
 const place = (f: CommitFinding) => `${f.severity} ${f.id} (commit ${f.commit.slice(0, 12)}, ${displayPath(f.file)}, line ${f.line ?? '?'})`;
 
 /**
- * The credentials a push of `head` would publish to an origin with no base branch, and how to take them out. No reviewed policy
+ * The credentials a push of `head` to `remote` would publish when origin has no base branch, and how to take them out. No reviewed policy
  * exists there, so nothing the branch says allows one. Each commit is read, and the files as a whole, because a rule can need two
  * lines that two commits added.
  */
-export function firstPushFindings(repoRoot: string, head: string, branch: string, timeoutMs: number): { found: string[]; fix: string } | { error: string } {
+export function firstPushFindings(repoRoot: string, head: string, branch: string, timeoutMs: number, remote = 'origin'): { found: string[]; fix: string } | { error: string } {
   const scope: Scope = { repoRoot, timeoutMs, env: process.env, headBootstrap: true, config: { allowlist: [] } };
   const answers = new Map<string, ReturnType<DestinationRefs>>();
-  const commits = unpublished(scope, head, (cwd, url) => { if (!answers.has(url)) answers.set(url, destinationRefsUnprompted(cwd, url)); return answers.get(url)!; });
-  if (!commits) return { error: "origin couldn't be asked which commits it has" };
+  const commits = unpublishedOnPush(head, remote, gitRun(scope), (cwd, url) => { if (!answers.has(url)) answers.set(url, destinationRefsUnprompted(cwd, url)); return answers.get(url)!; });
+  if (!commits) return { error: `${remote} couldn't be asked which commits it has` };
   const had = new Set([...answers.values()].map(refs => refs?.find(r => r.ref === `refs/heads/${branch}`)?.sha));
   const since = had.size === 1 ? heldCommits(repoRoot, [...had].filter(sha => sha !== undefined))[0] : undefined;
   const none = { parts: [], findings: [] };
-  const each = scanCommits(scope, commitAdditions(commits, gitRun(scope)), '', new Set(), none);
+  const each = scanCommits(scope, pushedAdditions(commits, scope), '', new Set(), none);
   const whole = scanCommits(scope, treeAdditions(head, since, gitRun(scope)), '', new Set(), none);
   if (!each || !whole) return { error: 'the scan of the commits being pushed did not finish' };
   const long = [...each.unsplit, ...whole.unsplit];
@@ -388,7 +394,7 @@ export function firstPushFindings(repoRoot: string, head: string, branch: string
   const seen = new Set(each.found.map(sameLine));
   const found = [...each.found, ...whole.found.filter(f => !seen.has(sameLine(f)))];
   const holding = commitsBeyond(head, [], gitRun(scope)).filter(c => found.some(f => f.commit === c));
-  return { found: found.map(place), fix: holding.length ? takeOutOfCommits(head, holding, gitRun(scope), 'origin') : '' };
+  return { found: found.map(place), fix: holding.length ? takeOutOfCommits(head, holding, gitRun(scope), remote) : '' };
 }
 
 function run(ctx: PregateContext): CheckResult {
@@ -397,17 +403,18 @@ function run(ctx: PregateContext): CheckResult {
   let asked = true;
   let additions: CommitAddition[];
   let tip: string;
+  const remote = pushRemote(ctx);
   try {
     tip = headCommit(ctx);
     parts = addedLines(ctx);
-    const fromOrigin = unpublished(ctx, tip);
-    asked = !!fromOrigin;
-    commits = fromOrigin ?? commitsBeyond(tip, [ctx.baseSha, '--remotes=origin/*'], gitRun(ctx));
-    additions = commitAdditions(commits, gitRun(ctx));
+    const added = remote === null ? null : unpublishedOnPush(tip, remote, gitRun(ctx), destinationRefsUnprompted);
+    asked = !!added;
+    commits = added ?? commitsBeyond(tip, [ctx.baseSha, '--remotes=origin/*'], gitRun(ctx));
+    additions = pushedAdditions(commits, ctx);
   } catch (err) {
     return environmentResult({ id: 'secrets', stage: 'preflight', status: 'incomplete', inputs: baseInputs(ctx) }, launchCause('tool', (err as Error).message), 'git diff of the added lines did not finish; an incomplete scan never passes');
   }
-  const inputs = baseInputs(ctx, { added_lines: sha256(JSON.stringify(parts)), commits_to: tip, ...(commits.length ? { commits: sha256(commits.join('\n')) } : {}), ...(asked ? {} : ORIGIN_NOT_ASKED), ...(ctx.config.allowlist.length ? { allowlist: allowlistDigest(ctx.config.allowlist) } : {}) });
+  const inputs = baseInputs(ctx, { added_lines: sha256(JSON.stringify(parts)), commits_to: tip, ...(remote === null || remote === 'origin' ? {} : { push_remote: remote }), ...(commits.length ? { commits: sha256(commits.join('\n')) } : {}), ...(asked ? {} : ORIGIN_NOT_ASKED), ...(ctx.config.allowlist.length ? { allowlist: allowlistDigest(ctx.config.allowlist) } : {}) });
   if (!parts.length && !additions.length) return { id: 'secrets', stage: 'preflight', status: 'pass', detail: 'no added lines', inputs };
   // A run killed mid-scan under the same --run id must not keep its added-line copies: clear them before writing new ones.
   fs.rmSync(path.join(ctx.scratch, 'secrets'), { recursive: true, force: true });
@@ -446,12 +453,12 @@ function run(ctx: PregateContext): CheckResult {
     const scanned = `${parts.length} file${parts.length === 1 ? '' : 's'}${binary ? ` (${binary} binary)` : ''}`;
     const lineCount = parts.reduce((n, p) => n + (p.keep?.length ?? (p.texts[0] ?? '').split('\n').length), 0);
     const repin = applied.stale.length ? `a pinned file's pin did not apply (the allowlist[…] pin lines): if its new bytes are intended, run gstack-pregate pin ${displayPath(applied.stale[0]!.finding.file)} --source "<upstream repository@commit and the command that built it>" --reason "<why its findings are benign>", land that entry on ${ctx.base} in its own PR first (it reads its policy from ${ctx.base}), then rerun; for an inert pin, fix the reason its line names first (docs/pregate.md#allowlist-pins). Otherwise ` : '';
-    const fail = (lines: string[], detail: string): CheckResult => ({ ...base, status: 'fail', cause: 'diff', lines: [...lines, ...allowLines], code: 'PREGATE_SECRETS', detail: `${detail}${allowNote}`, fix: `${repin}${holding.length ? takeOutOfCommits(tip, holding, gitRun(ctx), 'origin') : `${repin ? 'r' : 'R'}otate and remove the credential from the added lines (history included).`} Secrets cannot be downgraded (a benign finding is allowlisted by id, path and pattern in the policy, never env.value)` });
+    const fail = (lines: string[], detail: string): CheckResult => ({ ...base, status: 'fail', cause: 'diff', lines: [...lines, ...allowLines], code: 'PREGATE_SECRETS', detail: `${detail}${allowNote}`, fix: `${repin}${holding.length ? takeOutOfCommits(tip, holding, gitRun(ctx), remote ?? 'origin') : `${repin ? 'r' : 'R'}otate and remove the credential from the added lines (history included).`} Secrets cannot be downgraded (a benign finding is allowlisted by id, path and pattern in the policy, never env.value)` });
     const notScanned = parts.filter(p => p.unscanned).map(p => `file not scanned: ${displayPath(p.file)} (${p.unscanned})`);
     for (const line of history.unsplit) unsplit.add(line);
     if (unsplit.size) return { ...base, status: 'fail', cause: 'diff', lines: [...[...unsplit].map(l => `line not scanned within 16 MiB: ${l}`), ...[...blocking, ...removed, ...advisory].map(render), ...allowLines], code: 'PREGATE_SECRETS', detail: `${unsplit.size} added line(s) cannot be scanned within gstack-redact's 16 MiB limit; a line is never cut for scanning, so it never passes${allowNote}`, fix: 'break the long lines into shorter ones (one record per line) or keep the file out of the branch; the secrets scan reads each line whole, beside 64K characters of the text before it, in parts of at most 16 MiB' };
     if (notScanned.length) return { ...base, status: 'fail', cause: 'diff', lines: [...notScanned, ...[...blocking, ...removed, ...advisory].map(render), ...allowLines], code: 'PREGATE_SECRETS', detail: `${notScanned.length} untracked file(s) too large to read; a file the check did not scan never passes${allowNote}`, fix: 'commit the file so the diff scan reads it in parts, or move it out of the working tree' };
-    if (removed.length) return fail([...blocking, ...removed, ...advisory].map(render), `${blocking.length ? `${blocking.length} credential finding(s) in added lines and ` : ''}${removed.length} in the commits being pushed that the final files no longer show (${[...new Set([...blocking, ...removed].map(f => f.id))].join(', ')})`);
+    if (removed.length) return fail([...blocking, ...removed, ...advisory].map(render), `${blocking.length ? `${blocking.length} credential finding(s) in added lines and ` : ''}${removed.length} in single commits being pushed (${[...new Set([...blocking, ...removed].map(f => f.id))].join(', ')})`);
     if (!high && !medium) return { ...base, status: 'pass', ...(allowLines.length ? { lines: allowLines } : {}), detail: `${lineCount} added lines clean in ${scanned}${kept.length ? ` (${kept.length} WARN)` : ''}${allowNote}` };
     if (blocking.length) return fail([...blocking, ...advisory].map(render), `${blocking.length} credential finding(s) in added lines (${blocking.map(f => f.id).join(', ')})`);
     if (high) return fail(kept.map(render), 'HIGH finding(s) in added lines');

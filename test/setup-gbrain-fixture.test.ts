@@ -72,7 +72,7 @@ describe('setup-gbrain owned Path 4 fixture', () => {
       const ambient = { HOME: process.env.HOME, PATH: process.env.PATH, GSTACK_HOME: process.env.GSTACK_HOME, GBRAIN_MCP_TOKEN: process.env.GBRAIN_MCP_TOKEN };
       const fixture = await createSetupGbrainSandbox({
         name: `http-${status}`, status, originalClaudeMd,
-        sections: ['brain-init.md', 'claude-md-persist.md'], evidenceRoot,
+        sections: ['brain-init.md'], evidenceRoot,
       });
       try {
         // Deliberately contaminated parent: only explicit overrides should survive.

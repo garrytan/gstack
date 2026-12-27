@@ -1,0 +1,1 @@
+When a change touches more than 300 test files, `/build-check` now tells the agent to run the jobs your CI runs on a pull request, instead of leaving every test to `/gstack-ship`. Before, it ran only the typecheck and the build on such a change, so a test that checks the whole repository, such as a list or a count, could still fail in CI.

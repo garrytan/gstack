@@ -38,39 +38,16 @@ export function generateSlugSetup(ctx: TemplateContext): string {
 SLUG=$(${ctx.paths.binDir}/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"`;
 }
 
-export function generateBaseBranchDetect(_ctx: TemplateContext): string {
+export function generateBaseBranchDetect(ctx: TemplateContext): string {
   return `## Step 0: Detect platform and base branch
 
-First, detect the git hosting platform from the remote URL:
-
 \`\`\`bash
-git remote get-url origin 2>/dev/null
+${ctx.paths.binDir}/gstack-base-branch
 \`\`\`
 
-- If the URL contains "github.com" → platform is **GitHub**
-- If the URL contains "gitlab" → platform is **GitLab**
-- Otherwise, check CLI availability:
-  - \`gh auth status 2>/dev/null\` succeeds → platform is **GitHub** (covers GitHub Enterprise)
-  - \`glab auth status 2>/dev/null\` succeeds → platform is **GitLab** (covers self-hosted)
-  - Neither → **unknown** (use git-native commands only)
-
-Determine which branch this PR/MR targets, or the repo's default branch if no
-PR/MR exists. Use the result as "the base branch" in all subsequent steps.
-
-**If GitHub:**
-1. \`gh pr view --json baseRefName -q .baseRefName\` — if succeeds, use it
-2. \`gh repo view --json defaultBranchRef -q .defaultBranchRef.name\` — if succeeds, use it
-
-**If GitLab:**
-1. \`glab mr view -F json 2>/dev/null\` and extract the \`target_branch\` field — if succeeds, use it
-2. \`glab repo view -F json 2>/dev/null\` and extract the \`default_branch\` field — if succeeds, use it
-
-**Git-native fallback (if unknown platform, or CLI commands fail):**
-1. \`git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|refs/remotes/origin/||'\`
-2. If that fails: \`git rev-parse --verify origin/main 2>/dev/null\` → use \`main\`
-3. If that fails: \`git rev-parse --verify origin/master 2>/dev/null\` → use \`master\`
-
-If all fail, fall back to \`main\`.
+It prints \`PLATFORM:\` (GitHub, GitLab or unknown; with unknown use git commands only) and
+\`BASE_BRANCH:\`, the branch this PR/MR targets or the repo's default branch. If it can't run,
+use the branch \`origin/HEAD\` names, else \`main\`.
 
 Print the detected base branch name. In every subsequent \`git diff\`, \`git log\`,
 \`git fetch\`, \`git merge\`, and PR/MR creation command, substitute the detected
@@ -134,48 +111,4 @@ export function generateSetupCommand(ctx: TemplateContext): string {
   // Every non-claude host must reinstall ITSELF on upgrade — bare `./setup`
   // defaults to the claude host and would leave the invoking host stale.
   return ctx.host === 'claude' ? './setup' : `./setup --host ${ctx.host}`;
-}
-
-export function generateChangelogWorkflow(ctx: TemplateContext): string {
-  return `## Step 13: CHANGELOG (auto-generate)
-
-1. Read \`CHANGELOG.md\` header to know the format.
-
-2. **First, enumerate every commit on the branch:**
-   \`\`\`bash
-   git log ${ctx.skillName === 'ship' ? 'origin/<base>' : '<base>'}..HEAD --oneline
-   \`\`\`
-   Copy the full list. Count the commits. You will use this as a checklist.
-
-3. **Read the full diff** to understand what each commit actually changed:
-   \`\`\`bash
-   git diff ${ctx.skillName === 'ship' ? 'origin/<base>' : '<base>...HEAD'}
-   \`\`\`
-
-4. **Group commits by theme** before writing anything. Common themes:
-   - New features / capabilities
-   - Performance improvements
-   - Bug fixes
-   - Dead code removal / cleanup
-   - Infrastructure / tooling / tests
-   - Refactoring
-
-5. **Write the CHANGELOG entry** covering ALL groups:
-   - If existing CHANGELOG entries on the branch already cover some commits, replace them with one unified entry for the new version
-   - Categorize changes into applicable sections:
-     - \`### Added\` — new features
-     - \`### Changed\` — changes to existing functionality
-     - \`### Fixed\` — bug fixes
-     - \`### Removed\` — removed features
-   - Write concise, descriptive bullet points
-   - ${ctx.skillName === 'ship' ? 'Insert after the observed file header, before the first release entry, dated today' : 'Insert after the file header (line 5), dated today'}
-   - Format: \`## [X.Y.Z.W] - YYYY-MM-DD\`
-   - **Voice:** Lead with what the user can now **do** that they couldn't before. Use plain language, not implementation details. Never mention TODOS.md, internal tracking, or contributor-facing details: no tracker codes (GST-123, R-numbers) anywhere in the entry, and a bold lead a user of the project understands without the repository's coined terms (docs/ship-policy.md#plain-titles).
-
-6. **Cross-check:** Compare your CHANGELOG entry against the commit list from step 2.
-   Every user-facing change in that list must be represented; add any that is missing.
-   Commits with no user-facing effect (merges, version bumps, fixes to work introduced
-   earlier on this branch) need no bullet. The entry must reflect every user-facing theme.
-
-**Do NOT ask the user to describe changes.** Infer from the diff and commit history.`;
 }

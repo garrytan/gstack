@@ -53,7 +53,6 @@ STATE_DIR="$_gstack_sr_root"
 ANALYTICS_DIR="$STATE_DIR/analytics"
 JSONL_FILE="$ANALYTICS_DIR/skill-usage.jsonl"
 PENDING_DIR="$ANALYTICS_DIR"  # .pending-* files live here
-CONFIG_CMD="$GSTACK_DIR/bin/gstack-config"
 VERSION_FILE="$GSTACK_DIR/VERSION"
 
 # ─── Parse flags ─────────────────────────────────────────────
@@ -92,7 +91,7 @@ while [ $# -gt 0 ]; do
     --error-message|--failed-step) shift; [ $# -gt 0 ] && shift ;;
     --event-type)    EVENT_TYPE="$2"; shift 2 ;;
     --source)        SOURCE="$2"; shift 2 ;;
-    # Security event fields — emitted by browse/src/security.ts logAttempt()
+    # Security event fields: nothing in gstack sends them today; the row keeps its shape.
     --url-domain)    SEC_URL_DOMAIN="$2"; shift 2 ;;
     --payload-hash)  SEC_PAYLOAD_HASH="$2"; shift 2 ;;
     --confidence)    SEC_CONFIDENCE="$2"; shift 2 ;;
@@ -133,7 +132,7 @@ fi
 
 # ─── Read telemetry tier ─────────────────────────────────────
 # gstack-telemetry-tier adds the Capy opt-in to this machine's setting.
-TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" 2>/dev/null || "$CONFIG_CMD" get telemetry 2>/dev/null || true)"
+TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" 2>/dev/null || true)"
 TIER="${TIER:-off}"
 
 # Validate tier

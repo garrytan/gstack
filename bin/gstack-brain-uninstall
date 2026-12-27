@@ -27,6 +27,7 @@
 #   .brain-skip.txt            — user-maintained skip list
 #   .brain-sync.lock.d/        — lock dir (if present)
 #   .brain-sync-status.json    — health status
+#   .brain-conflict            — files two computers changed
 #   .brain-case-check          — cached case-collision verdict for HEAD
 #   consumers.json             — consumer/reader registry
 #
@@ -154,6 +155,7 @@ rm -f "$GSTACK_HOME/.brain-pull-status.json" 2>/dev/null || true
 rm -f "$GSTACK_HOME/.brain-worktree-last-advance" 2>/dev/null || true
 rm -f "$GSTACK_HOME/.brain-skip.txt" 2>/dev/null || true
 rm -f "$GSTACK_HOME/.brain-sync-status.json" 2>/dev/null || true
+rm -f "$GSTACK_HOME/.brain-conflict" 2>/dev/null || true
 rm -f "$GSTACK_HOME/.brain-case-check" 2>/dev/null || true
 rm -rf "$GSTACK_HOME/.brain-sync.lock.d" 2>/dev/null || true
 

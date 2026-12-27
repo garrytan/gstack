@@ -21,7 +21,7 @@ allowed-tools:
 
 # /captain: run a crew of agents
 
-One agent, the Captain, starts workers and answers to one person, the owner. Each worker has its own thread and branch. `/crew` is the same skill. This page is all you need to read. The most important rule comes first; when two rules pull apart, the earlier one wins.
+One agent, the Captain, starts workers and answers to one person, the owner. Each worker has its own thread and branch. `/crew` is the same skill. Read only this page. When two rules pull apart, the earlier one wins.
 
 **Before the first worker,** ask the owner two things and write the answers, with the date and their words, in `CREW.md`:
 
@@ -32,15 +32,15 @@ Then copy rules 1, 4, 5 and 6 into `CREW.md` with the repository, the base branc
 
 ## The rules
 
-1. **Whoever writes a change lands it.** The worker tests it, opens the pull request finished, fixes what CI finds, merges that exact commit once its required checks are green, and runs the changed thing once on the base branch: `gh pr merge <n> --squash --match-head-commit <sha>`, or the repository's own landing command. No ready form, and no go from the Captain. Hand over only for a second look at harm that can't be undone (rule 5), for something only one thread may touch, like a release, or for the owner. Never merge past a red required check or an owner's hold. Where changes often break each other, a merge train that tests several together is an option (`crew/docs/captain.md` in the gstack checkout).
+1. **Whoever writes a change lands it.** The worker tests it, opens the pull request finished, fixes what CI finds, merges that exact commit once its required checks are green, and uses the changed thing once on the base branch, by the repository's `verify` page. If there is none, work out once how to run the real thing and save it as `docs/VERIFY.md`. Merge with `gh pr merge <n> --squash --match-head-commit <sha>`, or the repository's own landing command, with no go from the Captain. Hand over only for a second look at harm that can't be undone (rule 5), for something only one thread may touch, like a release, or for the owner. Never merge past a red required check or an owner's hold. Where changes often break each other, a merge train can test several together (`crew/docs/captain.md` in the gstack checkout).
 
-2. **Finish before you start.** With more than 10 finished changes waiting to land, start nothing new. The exceptions are the owner's own systems, a stuck release and data at risk: add `exception: "<why it can't wait>"` after `worker` in the last line of the program.
+2. **Finish before you start.** With more than 10 finished changes waiting to land, start nothing new. Exceptions: the owner's own systems, a stuck release and data at risk: add `exception: "<why it can't wait>"` after `worker` in the last line of the program.
 
-3. **The daily limit comes first, and the number of workers follows from it.** What's left of today's money, divided by what a worker usually costs, is how many can run. Start every worker with the program below, never any other way. Past a certain number, more workers mostly retest each other's changes; then landing what waits helps more than another worker.
+3. **The daily limit comes first, and the number of workers follows from it.** What's left of today's money, divided by what a worker usually costs, is how many can run. Start every worker with the program below, never any other way. Past some number, workers mostly retest each other's changes; then land what waits instead.
 
-4. **Fix what hits a real user.** Before you open a bug, write down who hit it and what it cost them. If nobody did, note it in one line and move on.
+4. **Fix what hits a real user.** Before you open a bug, write down who hit it and what it cost them. If nobody did, note it in one line and move on. Upkeep work gets a number to reach and an end, or it isn't started.
 
-5. **Review only what can't be undone:** data lost for good, private data or access given away, money spent, something sent or published, someone hurt. Name the harm in one line, and have a model from another company read the change before it lands. Everything else gets tests and CI, and the pull request says how to undo it.
+5. **Review only what can't be undone:** data lost for good, private data or access given away, money spent, something sent or published, someone hurt. Name the harm, and have a model from another company read the change before it lands. Everything else gets tests and CI, and the pull request says how to undo it.
 
 6. **Long conversations don't wait.** Each time a thread wakes, it pays for its whole conversation again. So end the turn and let the result wake you; a timer is only the alarm for a message that never comes. New work starts in a fresh thread with a short brief: the goal, the files it owns, and what done means. Two changes to the same file go to one worker, or one after the other.
 
@@ -64,4 +64,4 @@ return await new (async () => {}).constructor("tools", "now", "args", output)(to
 
 **What it stops:** a new worker, when there's no limit, when today's spending can't be read, when what's left doesn't cover the unfinished workers plus this one, or when money still goes to waste an hour after it told you; the owner hears of that too. It counts the Captain, its crew, their helpers and their machines at list price. Capy's "charged" amount leaves out what runs on your own API keys, so don't use that one. The day is UTC. The first start also starts "Hourly money check", a small thread that runs the same check without you (`/runaway-stopper`).
 
-**What it doesn't stop:** workers already running, which may finish and can take the day over the limit, and any thread started without this program, by you or by a worker. For a wall nobody can go around, the owner sets a **Budget** (the Captain's New tab → Limits). Once it's used up, Capy refuses every new thread, but it also cuts off running work in the middle, the Captain included, until the owner raises it. It can't start afresh each day, so set it well above the daily limit.
+**What it doesn't stop:** workers already running, which can take the day over the limit, and any thread started without this program. For a wall nobody can go around, the owner sets a **Budget** (the Captain's New tab → Limits), well above the daily limit: it doesn't start afresh each day, and once it's used up Capy refuses new threads and cuts off running work, the Captain included, until the owner raises it.

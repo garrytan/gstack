@@ -1,0 +1,1 @@
+- **The README now starts with what gstack does and how to install it.** It is less than half as long. It shows one real `/review` run, with [the change and the full answer](docs/example-review.md), and says what we know about the current version. Results for older versions moved out; the README links to them in gstack-evals.

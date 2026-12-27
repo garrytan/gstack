@@ -58,13 +58,3 @@ describe('gstack-config gbrain-refresh: machine-wide render guards', () => {
     expect(branch).not.toContain('reset --hard');
   });
 });
-
-describe('CLAUDE.md: deploy section documents the re-run', () => {
-  test('notes re-running gbrain-refresh after reset --hard', () => {
-    const claudeMd = fs.readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf-8');
-    const idx = claudeMd.indexOf('## Deploying to the active skill');
-    expect(idx).toBeGreaterThan(-1);
-    const section = claudeMd.slice(idx, idx + 1200);
-    expect(section).toContain('gbrain-refresh');
-  });
-});

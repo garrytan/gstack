@@ -113,7 +113,7 @@ process.env.GSTACK_STABLE_REPO ??= path.join(os.tmpdir(), `gstack-test-no-stable
 //
 // Deliberately narrow: snapshotting + restoring all of process.env breaks
 // tests that legitimately set per-file env at module top-level (e.g.,
-// domain-skills-storage.test.ts assigns `process.env.GSTACK_HOME` at
+// telemetry-optout.test.ts assigns `process.env.GSTACK_HOME` at
 // import time so the loaded module reads the test sandbox path on first
 // invocation — wiping that on afterEach would route reads at the user's
 // real ~/.gstack and the test would assert on the wrong filesystem).

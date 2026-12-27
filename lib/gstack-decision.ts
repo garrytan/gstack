@@ -357,6 +357,8 @@ export interface CompactResult {
  *  - superseded decisions → appended to `decisions.archive.jsonl` (history),
  *  - REDACTED decisions → expunged (dropped, NOT archived) — that's redact's job:
  *    a `redact` is how an accidentally-captured secret leaves the store for good.
+ *    The `redact` event stays as a marker: it holds the id and no text, so another
+ *    computer that still has the decision removes it when it syncs (gstack-brain-sync).
  *
  * Concurrency: appends are lock-free (O_APPEND), but compact is a read-modify-rewrite
  * that would clobber an append landing in its window. Two guards: (1) an O_EXCL lock
@@ -388,7 +390,7 @@ export function compact(
     const redactedIds = new Set(
       events.filter((e) => e.kind === "redact" && e.supersedes).map((e) => e.supersedes as string),
     );
-    // Preserve minimal ID-only local redact/supersede tombstones targeting decisions outside
+    // Preserve every redact marker, and minimal ID-only supersede tombstones targeting decisions outside
     // the local log OR also present in the repo log so compact() never resurrects a locally
     // redacted or superseded repo copy (even when the same id existed in both stores).
     const externalRefs: DecisionEvent[] = [];
@@ -398,7 +400,7 @@ export function compact(
         (e.kind === "redact" || e.kind === "supersede") &&
         typeof e.supersedes === "string" &&
         e.supersedes.length > 0 &&
-        (opts.preserveAllTombstones || !localDecideIds.has(e.supersedes) || Boolean(opts.repoIds?.has(e.supersedes)))
+        (e.kind === "redact" || opts.preserveAllTombstones || !localDecideIds.has(e.supersedes) || Boolean(opts.repoIds?.has(e.supersedes)))
       ) {
         const key = `${e.kind}:${e.supersedes}`;
         if (seenExternalRefs.has(key)) continue;

@@ -52,9 +52,6 @@ const POLARITY: Record<string, 'fail-closed' | 'fail-open'> = {
   'browse-tunnel (ngrok)': 'fail-closed',
   'gbrain-mcp-verify': 'fail-closed',
   'supabase-provision': 'fail-closed',
-  // the engine binary the user consented to download: an executable arriving
-  // on the machine unrecorded is worse than the install failing
-  'design-detect-engine-download': 'fail-closed',
   // memorable-recall: a Claude Code hook hands the user's prompt JSON to a
   // third-party binary on every prompt. Skipping one recall costs nothing;
   // an unrecorded hand-off of user content is the thing the ledger exists to
@@ -70,7 +67,6 @@ const POLARITY: Record<string, 'fail-closed' | 'fail-open'> = {
   // #990: the same design commands on Gemini when no OpenAI key is set.
   'design-gemini': 'fail-open',
   'update-check': 'fail-open',
-  'security-dashboard': 'fail-open',
   'community-dashboard': 'fail-open',
   'git-class user ops (artifacts-init, brain-restore, session-update)': 'fail-open',
   'context-bill --exact': 'fail-open',
@@ -98,8 +94,6 @@ const MODULE_SINKS = [
   // supabase-provision engine (bin/gstack-gbrain-supabase-provision is a thin
   // bun-shebang entry over this module; the receipt lives at the api-call layer).
   'lib/gbrain-supabase-provision.ts',
-  // consent-gated engine download (install verb): receipt before the fetch, fail-closed
-  'bin/gstack-design-detect.ts',
   // Multi-agent wave E3: contributor-mode asks GitHub for the PR author's
   // repository permission (`gh api .../collaborators/<user>/permission`); the
   // author login and repo slug leave the machine, sink 'contributor-mode'.
@@ -128,7 +122,6 @@ const SHELL_SINKS = [
   'bin/gstack-update-check',
   'bin/gstack-brain-sync',
   'bin/gstack-gbrain-mcp-verify',
-  'bin/gstack-security-dashboard',
   'bin/gstack-community-dashboard',
   'bin/gstack-artifacts-init',
   'bin/gstack-brain-restore',
@@ -174,8 +167,6 @@ const SCANNER_EXEMPT: Record<string, string> = {
     'read-only `git ls-remote -- https://github.com/<owner>/<repo>.git HEAD` fallback (15 s timeout, prompts off) when `gstack-first-use links` checks a user-specified login_gated private GitHub repository URL and `gh` is unavailable or unauthenticated — reachability probe only, no gstack state leaves the machine',
   'bin/gstack-redact-prepush':
     'git push mentions are hook documentation strings (bypass instructions)',
-  'browse/src/security-classifier.ts':
-    'HF model download: bodyless GET of a public classifier model (variable URL)',
   'browse/src/write-commands.ts':
     'user-directed page fetch — the browser command surface fetches what the user asked for',
   'browse/src/cli.ts':
@@ -203,16 +194,6 @@ const SCANNER_EXEMPT: Record<string, string> = {
   'scripts/resolvers':
     'skill prose templates — agent-executed instructions rendered into SKILL.md, not gstack binaries',
 };
-
-// Documented non-sink (not an exemption; nothing here matches the scanner):
-// bin/gstack-design-detect.ts `scan` spawns a third-party engine binary
-// (impeccable) over local file paths under the repo root or the design-report
-// allow-list. URL targets are refused, so gstack never asks the engine to touch
-// the network; the engine's own network behavior is not audited by gstack
-// (NOTICE.md says so). This is a class the tripwire cannot see — a spawned
-// binary, not curl/fetch/git — recorded here so the posture is explicit. The
-// same file's `install` verb IS a sink (the consented engine download) and is
-// registered in MODULE_SINKS above with fail-closed polarity.
 
 function isExempt(rel: string): string | undefined {
   for (const [key, reason] of Object.entries(SCANNER_EXEMPT)) {
@@ -421,7 +402,6 @@ describe('egress receipt wiring tripwire', () => {
     expect(closed.sort()).toEqual([
       'brain-sync',
       'browse-tunnel (ngrok)',
-      'design-detect-engine-download',
       'distill-free-text',
       'gbrain-mcp-verify',
       'gbrain-sync',
@@ -436,7 +416,6 @@ describe('egress receipt wiring tripwire', () => {
       'design-gemini',
       'design-openai',
       'git-class user ops (artifacts-init, brain-restore, session-update)',
-      'security-dashboard',
       'update-check',
     ]);
   });
@@ -448,8 +427,7 @@ describe('egress receipt wiring tripwire', () => {
     expect(read('bin/gstack-brain-sync')).toMatch(/gstack-egress-receipt["']? write/);
     // update-check (open).
     expect(read('bin/gstack-update-check')).toMatch(/_receipted_curl open update-check/);
-    // dashboards (open).
-    expect(read('bin/gstack-security-dashboard')).toMatch(/_receipted_curl open security-dashboard/);
+    // dashboard (open).
     expect(read('bin/gstack-community-dashboard')).toMatch(/_receipted_curl open community-dashboard/);
     // mcp-verify (closed).
     expect(read('bin/gstack-gbrain-mcp-verify')).toMatch(/_receipted_curl closed gbrain-mcp-verify/);

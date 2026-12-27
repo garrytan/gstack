@@ -18,13 +18,13 @@
  *                                                                does the gated head's evidence still cover HEAD (lib/pregate/regate.ts)
  *                                                                the sealed-output guard (lib/sealed-guard.ts) before any push or PR creation
  *
- * Runs at the entry of /ship Step 5 (before Step 6's paid evals and any
+ * Runs before a push (and before paid evals and any
  * remote gate) under `set -o pipefail`, aggregates exit codes itself, prints
  * a table plus pregate.json (schema: gstack-artifact schema pregate). Two
  * stages with separate clocks: mechanical preflight, then test execution.
  * Pin files (.gstack/pregate.json, .gstack/generated.json) are read from
  * origin/<base>; their commands and the test runner run only with
- * --allow-repo-commands (what /ship passes). Logic: lib/pregate/*.
+ * --allow-repo-commands. Logic: lib/pregate/*.
  */
 import { spawnSync } from '../lib/spawn-sync';
 import * as fs from 'node:fs';
@@ -51,6 +51,9 @@ import { defaultGh, evaluateRegate, renderRegate } from '../lib/pregate/regate';
 import { GATE_AHEAD_REL } from '../lib/restamp';
 import { evaluateSealed, publishedCommits, rangeCommits, renderSealed, sealedErrorReport } from '../lib/sealed-guard';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
+import { destinationRefsUnprompted, pushUrls } from '../lib/commit-message-scan';
+import { unpublishedOnPush } from '../lib/published-commits';
+import { pushDestination } from '../lib/push-destination';
 import { fromGateAhead } from '../lib/tree-receipt';
 import { DEFAULT_EDIT_BUDGET_S, EDIT_VERDICT_OUT_REL, formatEditVerdictLine, isForbiddenOutPath, makeEditVerdict, runEditCheck, verifyEditVerdict, withEditCancelGuard } from '../lib/pregate/edit-verdict';
 
@@ -83,7 +86,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
                   merges into an existing pin entry; read-only, and the entry counts only once it lands on the base branch
                   (docs/pregate.md#allowlist-pins)
   sealed [--range <a..b>] [--remote <name>] [--base <branch>] [--no-skip]
-                  the sealed-output guard (docs/pregate.md#sealed) over the commits <remote> lacks, or the range,
+                  the sealed-output guard (docs/pregate.md#sealed) over the commits <remote> (default: where the branch pushes) lacks, or the range,
                   minus commits <remote> already holds as a squashed PR's refs/pull/<n>/head or whose patch landed (--no-skip scans all):
                   run it before any push or PR creation in a repo with a \`sealed\` config; exit 1 refuses (SEALED_OUTPUT_REFUSED);
                   it never pushes: policy=<base> + commit <sha> names where the policy was read
@@ -99,7 +102,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
                                 the same head, tree, base and policy (PREGATE_MERGED: kept …); otherwise verify refuses it
   --base <branch>               a branch on origin, not a commit (default: origin/HEAD's branch unless it is the
                                 checked-out one, else the PR's base, origin/main, origin/master; lib/default-base.ts)
-  --allow-repo-commands         run pin-file commands and the test runner (what /ship passes); without it those checks are incomplete
+  --allow-repo-commands         run pin-file commands and the test runner; without it those checks are incomplete
   --policy-from base|head       base (default, reviewed) or head (unreviewed; needs --allow-repo-commands; the head file may
                                 only add test lanes over the base copy, else PREGATE_HEAD_POLICY_LOOSENS)
   --out <file>                  pregate.json path (default ${PREGATE_OUT_REL})
@@ -477,22 +480,31 @@ function gitOut(root: string, args: string[]): string | null {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-/** The sealed-output guard before any push or PR creation: the commits `--remote` lacks (or `--range a..b`), under base ∪ pushed policy. */
+/** The sealed-output guard before any push or PR creation: the commits `--remote`, else the branch's push destination, lacks (or `--range a..b`), under base ∪ pushed policy. */
 function cmdSealed(root: string, rest: string[], json: boolean): number {
   const base = resolveBaseBranch(root, flag(rest, '--base'));
-  const remote = flag(rest, '--remote') ?? 'origin';
+  const named = flag(rest, '--remote');
+  const run = (args: string[]) => { const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000 }); return { status: r.status, stdout: r.stdout ?? '' }; };
+  const to = named ? { remote: named } : pushDestination(gitOut(root, ['branch', '--show-current']) ?? '', run);
+  if ('error' in to) { process.stderr.write(`gstack-pregate sealed: ${to.error}\n`); return EXIT.usage; }
+  /** The remote the base policy is read from; `dest` is set when the push goes to another one. */
+  const remote = named ?? 'origin';
+  const dest = to.remote === remote ? null : to.remote;
   const range = flag(rest, '--range');
   const end = range ? (range.split(/\.\.\.?/)[1] || 'HEAD') : 'HEAD';
   const pushedSha = gitOut(root, ['rev-parse', '--verify', '--quiet', `${end}^{commit}`]);
   if (!pushedSha) { process.stderr.write(`gstack-pregate sealed: ${end} is not a commit\n`); return EXIT.usage; }
-  const listed = range ? rangeCommits(root, range) : publishedCommits(root, { localSha: pushedSha, remoteName: remote });
+  const urls = dest ? pushUrls(root, dest) : [];
+  const added = dest && !range ? unpublishedOnPush(pushedSha, dest, { cwd: root, timeout: 60_000 }, destinationRefsUnprompted) : null;
+  if (dest && !range && !added) { process.stderr.write(`gstack-pregate sealed: ${dest} couldn't be asked which commits it already has: check its addresses with git remote -v, and that git can read them without a question\n`); return EXIT.refused; }
+  const listed = range ? rangeCommits(root, range) : added ? { commits: added } : publishedCommits(root, { localSha: pushedSha, remoteName: remote });
   const baseRef = gitOut(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${base}^{commit}`]) ? `refs/remotes/${remote}/${base}` : null;
   const self = baseRef && baseContainsHead(root, baseRef);
   if (self) { process.stderr.write(`${resultLine('gstack-pregate sealed', 'BASE_CONTAINS_HEAD', self)}; the policy would be the branch's own\n`); return EXIT.refused; }
   const remoteUrl = gitOut(root, ['remote', 'get-url', remote]);
   const report = 'error' in listed
-    ? sealedErrorReport(listed.error, remoteUrl ?? remote)
-    : evaluateSealed({ repoRoot: root, targets: [{ commits: listed.commits, pushedSha }], baseRef, baseLabel: `${remote}/${base}`, remoteUrl, target: remoteUrl ?? remote, remoteName: remoteUrl ? remote : null, skip: !rest.includes('--no-skip') });
+    ? sealedErrorReport(listed.error, dest ?? remoteUrl ?? remote)
+    : evaluateSealed({ repoRoot: root, targets: [{ commits: listed.commits, pushedSha }], baseRef, baseLabel: `${remote}/${base}`, remoteUrl, target: dest ?? remoteUrl ?? remote, remoteName: remoteUrl ? remote : null, skip: !dest && !rest.includes('--no-skip'), ...(dest ? { destinations: { urls, originUrl: remoteUrl } } : {}) });
   const blocks = report.status === 'refused' || report.status === 'error';
   if (json) { process.stdout.write(JSON.stringify({ ...report, ok: !blocks }) + '\n'); return blocks ? EXIT.fail : EXIT.ok; }
   process.stderr.write(renderSealed(report, 'gstack-pregate sealed'));

@@ -209,26 +209,11 @@ describe('gstack-review-log CLI usage rejections and binding safety', () => {
 
 describe('gstack-review-log subcommands backwards compatibility', () => {
 
-  test('--start requires SKILL first, accepts --reservation after it, and rejects bad usage with exit 2', () => {
-    for (const ok of [['--start', 'review', '--reservation', 'res-1'], ['--start', 'review', '--reservation=res-2']]) expect(runLog(ok).code, JSON.stringify(ok)).toBe(0);
-    for (const bad of [
-      ['--start'],
-      ['--start', ''],
-      ['--start', '--reservation', 'res-1', 'review'],
-      ['--start', 'review', '--bogus'],
-      ['--start', 'review', '--reservation'],
-      ['--start', 'review', '--reservation', 'a', '--reservation', 'b'],
-      ['--start', 'review', 'extra-skill'],
-    ]) {
+  test('--start takes one SKILL and rejects bad usage with exit 2', () => {
+    expect(runLog(['--start', 'review']).code).toBe(0);
+    for (const bad of [['--start'], ['--start', ''], ['--start', '--bogus', 'review'], ['--start', 'review', '--bogus'], ['--start', 'review', 'extra-skill']]) {
       expect(runLog(bad).code, JSON.stringify(bad)).toBe(2);
     }
-  }, 15_000);
-
-  test('--start lets an empty --reservation fall through instead of exiting 2', () => {
-    const s1 = runLog(['--start', 'review', '--reservation', '']);
-    expect(s1.code, s1.err).toBe(0);
-    const s2 = runLog(['--start', 'review', '--reservation=']);
-    expect(s2.code, s2.err).toBe(0);
   }, 15_000);
 });
 

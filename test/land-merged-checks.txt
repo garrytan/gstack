@@ -1,4 +1,3 @@
-test/ship-driver.test.ts
 test/skill-md-size-guard.test.ts
 test/skill-size-budget.test.ts
 test/module-size-ratchet.test.ts

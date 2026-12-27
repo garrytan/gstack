@@ -1,1 +1,1 @@
-{"blob":"54f2f6df6f9ef178a6068a0cfe910fd20b874ef5","since":11,"nonBehavioral":"The /qa and /qa-only cases left the registry with the skills; the remaining cases, prompts, runners and verdict rules are unchanged, so no remaining verdict can change"}
+{"blob":"0d4cf157bbffdf9eb1c362902a5e521ca686149c","since":11,"nonBehavioral":"Removes the paid cases, budgets and selection rows of the old /ship page's sections; no remaining case's prompt, grader, budget or threshold changes"}

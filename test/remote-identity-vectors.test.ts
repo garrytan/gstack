@@ -121,27 +121,4 @@ describe('every resolver files a nested-group repo under the same slug', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
-
-  test.skipIf(process.platform === 'win32')('generated plan-file discovery (_PLAN_SLUG) searches the gstack-slug bucket', () => {
-    const repo = nestedRepo();
-    try {
-      const md = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'plan-completion.md'), 'utf-8');
-      const block = md.slice(md.indexOf('### Plan File Discovery')).match(/```bash\n([\s\S]*?)```/)![1];
-      const state = path.join(tmp, '.gstack');
-      const planDir = path.join(state, 'projects', WANT);
-      fs.mkdirSync(planDir, { recursive: true });
-      fs.writeFileSync(path.join(planDir, 'plan.md'), '# plan for feat-x\n');
-      const { GSTACK_PROJECT_SLUG: _drop, GSTACK_STATE_ROOT: _drop2, ...ambient } = process.env;
-      const r = spawnSync('bash', ['-c', block.replaceAll('~/.claude/skills/gstack', ROOT)], {
-        cwd: repo,
-        env: { ...ambient, HOME: tmp, GSTACK_HOME: state },
-        encoding: 'utf-8',
-        timeout: 30_000,
-      });
-      // F1 (#2768): search results are offered as candidates, never auto-bound.
-      expect(r.stdout).toContain(`PLAN_CANDIDATE: ${path.join(planDir, 'plan.md')}`);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
 });

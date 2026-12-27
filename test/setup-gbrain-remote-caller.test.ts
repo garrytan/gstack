@@ -12,7 +12,7 @@ import { buildSetupGbrainFixture } from './helpers/setup-gbrain-fixture';
 import { resolveEvalModel } from '../lib/eval-model';
 
 const source = fs.readFileSync(path.join(import.meta.dir, 'skill-e2e-setup-gbrain-remote.test.ts'), 'utf8');
-type Mode = 'success' | 'max-turns' | 'missing-registration' | 'missing-mode' | 'leaked-token' | 'public-auth-error'
+type Mode = 'success' | 'max-turns' | 'missing-registration' | 'leaked-token' | 'public-auth-error'
   | 'returned-api-error' | 'returned-execution-error' | 'returned-budget-error'
   | 'final-retain-error' | 'failed-retain-error' | 'cleanup-error' | 'close-error'
   | 'sdk-error' | 'deadline' | 'slow-setup' | 'rate-limit' | 'late' | 'owned-http';
@@ -81,7 +81,7 @@ async function fixture(modes: Mode[], budget = 300_000, pathApi = path) {
       }
       const bin = input.options.env.PATH.split(pathApi.delimiter)[0];
       if (mode !== 'missing-registration') fs.writeFileSync(path.join(bin, 'claude-calls.log'), 'claude mcp add --transport http gbrain\n');
-      fs.writeFileSync(path.join(input.options.cwd, 'CLAUDE.md'), mode === 'leaked-token' ? input.options.env.GBRAIN_MCP_TOKEN : mode === 'missing-mode' ? '# Test project\n' : '# Test project\nMode: remote-http\n');
+      fs.writeFileSync(path.join(input.options.cwd, 'CLAUDE.md'), mode === 'leaked-token' ? input.options.env.GBRAIN_MCP_TOKEN : '# Test project\n');
       yield { type: 'assistant', session_id: 'synthetic', message: { id: 'final', role: 'assistant', content: [privateBlock,
         ...(mode === 'public-auth-error' ? [{ type: 'tool_use', id: 'public-error', name: 'Read', input: { error_class: 'AUTH' } }] : [{ type: 'text', text: 'Remote setup complete.' }])] } };
       const subtype = mode === 'max-turns' ? 'error_max_turns' : mode === 'returned-api-error' ? 'error_api'
@@ -197,7 +197,7 @@ test('remote caller builds a Windows-delimited PATH that reaches its owned regis
 });
 
 test('all original remote registration, token, persistence and public error assertions remain required', async () => {
-  const result = await fixture(['missing-registration', 'missing-mode', 'leaked-token', 'public-auth-error']);
+  const result = await fixture(['missing-registration', 'leaked-token', 'public-auth-error']);
   expect(result.errors.every(Boolean)).toBe(true);
   expect(result.rows.every(r => !r.passed)).toBe(true);
 });
@@ -221,7 +221,7 @@ test('returned SDK failures cannot pass from completed artifacts and keep their 
     expect(result.rows[index].cost_usd).toBe(0.12);
     expect(result.evidence[index].result.exitReason).toBe(reason);
     expect(result.evidence[index].fixture.claudeCalls).toContain('mcp add --transport http');
-    expect(result.evidence[index].fixture.claudeMd).toContain('Mode: remote-http');
+    expect(result.evidence[index].fixture.claudeMd).toContain('# Test project');
   }
   expect(result.rows[1].error).toContain('Claude Code process exited with code 143');
   expect(result.evidence[1].failure).toContain('Claude Code process exited with code 143');

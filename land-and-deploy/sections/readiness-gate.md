@@ -28,7 +28,7 @@ question.
   `~/.claude/skills/gstack/review/second-look.md`. No answer (`couldn't check`) is a no.
 
 If the description doesn't say whether the change can be undone, read the diff and say so in the report. Harm a revert
-won't undo (Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt, outside code trusted, or unsure) needs the second look: **STOP** and offer it.
+won't undo (Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt or outside code trusted) needs the second look: **STOP** and offer it.
 
 ### 3.5b: Test results
 

@@ -1,16 +1,15 @@
 /**
- * gstack-base-red — /ship Step 5's proof that a failure belongs to the base
+ * gstack-base-red — proof that a test failure belongs to the base
  * branch, not to the PR (docs/ship-policy.md#base-red). A failure is base-red
  * only when the base branch's own ship policy declares how to reproduce one
- * (`base_red: { setup, select, timeout_sec }`), every failure Step 5 counted is
+ * (`base_red: { setup, select, timeout_sec }`), every counted failure is
  * named, no failing test file or path its signature names is in the PR's diff,
  * and the restricted command fails with the same test id and signature both at
  * the base head and at the PR head, each in a scratch worktree under the state
- * root. Any other outcome is in-branch, so /ship stops exactly as before.
+ * root. Any other outcome is in-branch, so the branch has to fix it.
  *
- * A base-red /ship finishes its other steps, writes a pause record here and
- * stops; `wait` re-runs the cases on each new base
- * head and returns once they pass there, and `/gstack-ship --resume` re-runs Step 5.
+ * With --pause a base-red verdict also writes a pause record here; `wait` re-runs the cases on each new base
+ * head and returns once they pass there.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -40,11 +39,11 @@ export const shellRunner: Runner = (cwd, command, timeoutSec) => {
   return { status: r.status, out: `${r.stdout ?? ''}\n${r.stderr ?? ''}`, error: r.error ? r.error.message : r.signal ? `killed by ${r.signal}` : undefined };
 };
 
-/** Step 5's failure evidence file: `{ lane, total, failures: [{ id, file, signature }] }`. */
+/** The failure evidence file: `{ lane, total, failures: [{ id, file, signature }] }`. */
 export function parseEvidence(raw: unknown): FailureEvidence | string {
   const e = raw as Record<string, unknown> | null;
   if (!e || typeof e !== 'object' || Array.isArray(e)) return 'must be { lane, total, failures: [{ id, file, signature }] }';
-  if (typeof e.lane !== 'string' || !e.lane) return 'lane must be the Step 5 lane label';
+  if (typeof e.lane !== 'string' || !e.lane) return 'lane must be the name of the test run';
   if (!Number.isInteger(e.total) || (e.total as number) < 1) return 'total must be the failure count the lane reported (an integer >= 1)';
   if (!Array.isArray(e.failures)) return 'failures must be an array';
   for (const [i, f] of e.failures.entries()) {

@@ -312,7 +312,7 @@ export function entrySkill(md: string, fullPath: string, target: Target): string
 
 /** The marked context block for the registration's mode: router (a router path), hybrid (a router path and direct skills) or all (no router). */
 export function contextBlock(routerPath: string | null, direct: string[] = []): string {
-  const lead = "gstack's engineering workflows (code review, QA, debugging, security audit, plan review, shipping) are installed here. ";
+  const lead = "gstack's skills (plan review, code review, shipping) are installed here. ";
   const pick = ', pick the one skill whose line matches, then read and follow that skill. Load nothing else up front.';
   const body = !routerPath
     ? 'For a coding, review, test, plan or release task, load the matching gstack skill from your skills list and follow it. Load nothing else up front.'

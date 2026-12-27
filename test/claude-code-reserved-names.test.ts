@@ -50,12 +50,6 @@ test('/ship installs as /gstack-ship: template, generated skill and the always-p
   expect(r.stdout.split(/\s+/).filter(Boolean)).toEqual(PREFIXED_SKILLS);
 });
 
-test('the /ship budget child is started with /gstack-ship, never the reserved /ship', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'lib', 'ship-handoff.ts'), 'utf8');
-  expect(src).toContain('`/gstack-ship --continue ');
-  expect(src).not.toMatch(/['"`]\/ship['"` ]/);
-});
-
 // Value: protects=an upgrade replaces gstack's hidden /ship with /gstack-ship in both prefix modes and keeps ship opt-outs working;
 //   fails_when=relink leaves the old ship entry, links ship under its old name, strips gstack- from its name, serves a render older than the checkout, or deletes a user's own ship skill;
 //   why_new=#4775; seam=the real gstack-relink and gstack-patch-names on a fixture install; no_claim=Claude Code's own lookup

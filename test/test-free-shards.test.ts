@@ -140,7 +140,7 @@ describe('test-free-shards: isolated CI and explicit quick feedback', () => {
     expect(selectQuickFreeFiles(candidates, measured)).toEqual([...QUICK_CORE, ...files.slice(0, 2)]);
     expect(QUICK_CORE.every(file => collectFreeTestFiles(ROOT).includes(file))).toBe(true);
     expect(selectQuickFreeFiles([
-      'test/test-free-shards-capture.test.ts', 'test/docsync-authority.test.ts',
+      'test/test-free-shards-capture.test.ts', 'test/review-enum-lifecycle.test.ts',
     ], {})).toEqual([
       'test/test-free-shards-capture.test.ts',
     ]);
@@ -401,11 +401,8 @@ describe('test-free-shards: Windows curation', () => {
   test('retains native POSIX coverage in the full suite without admitting it to the Windows profile', () => {
     const posixOnly = [
       'test/qa-functional-observer-atomic.test.ts',
-      'test/docsync-report-interface.test.ts',
     ];
     const portable = [
-      'test/docsync-lifecycle-interface.test.ts',
-      'test/docsync-authority.test.ts',
       'test/review-enum-lifecycle.test.ts',
     ];
     const fullSuite = collectFreeTestFiles(ROOT);

@@ -145,11 +145,11 @@ function outsidePersistResult(ctx: TemplateContext): string {
 
 Wait until the outside voice has finished or is confirmed stopped, then save one record per attempt, before the parent applies queued fixes.
 \`--finish PASS_START\` consumes that attempt's own token. If it never started because it was unavailable or disabled,
-omit \`--finish PASS_START\` and set completed/converged false. Never create or borrow a token just to save a result.
+omit \`--finish PASS_START\` and set completed false. Never create or borrow a token just to save a result.
 \`\`\`bash
-${ctx.host === 'gemini' ? `${runtimeRootPrelude(ctx)}\n"${toShellPath(ctx.paths.binDir)}/gstack-review-log" '{"skill":"edge-case-audit","status":"STATUS","source":"SOURCE","host":"gemini","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START` : `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"${ctx.host}","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START`}
+${ctx.host === 'gemini' ? `${runtimeRootPrelude(ctx)}\n"${toShellPath(ctx.paths.binDir)}/gstack-review-log" '{"skill":"edge-case-audit","status":"STATUS","source":"SOURCE","host":"gemini","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","completed":COMPLETED}' --finish PASS_START` : `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"${ctx.host}","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED}' --finish PASS_START`}
 \`\`\`
-- COMPLETED is true only with a completed response. CONVERGED also requires that the attempt made no edits.
+- COMPLETED is true only with a completed response.
 - SOURCE is the outside provider. OUTSIDE_STATUS is its actual status.
 - STATUS is "clean" for a completed pass without findings, "issues_found" for a completed pass with findings, or "unavailable" for an incomplete one.
 
@@ -176,7 +176,7 @@ ${outsidePersistResult(ctx)}
 
 ${outsideVoiceProvenance(ctx, 'edge-case', { skillIdNote: 'Record `"skill":"edge-case-audit"`' })}
 
-Return all findings to Step 5; the parent owns fixes and the rerun.
+Return all findings to Step 5.
 
 ---`;
 }

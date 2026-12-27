@@ -235,12 +235,12 @@ export const RELEASE_RESULT_CODES = {
   // gstack-base-red: proof that a failing test is the base branch's own.
   BASE_RED_UNCONFIGURED: {
     anchor: 'base-red-unconfigured', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the base branch’s ship policy declares no base_red block, so gstack-base-red cannot reproduce a Step 5 failure there and every failure stays in-branch',
-    fix: 'handle the failure with /gstack-ship’s usual triage; to let /ship pause on a red base, add base_red { setup, select, timeout_sec } to .gstack/ship-policy.json on the base branch',
+    summary: 'the base branch’s ship policy declares no base_red block, so gstack-base-red cannot reproduce a failure there and every failure stays in-branch',
+    fix: 'treat the failure as the branch’s own; to let gstack-base-red check it, add base_red { setup, select, timeout_sec } to .gstack/ship-policy.json on the base branch',
   },
   BASE_RED_UNNAMED: {
     anchor: 'base-red-unnamed', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the failure evidence names fewer failures than the Step 5 lane reported, so an unnamed failure could be in-branch',
+    summary: 'the failure evidence names fewer failures than the test run reported, so an unnamed failure could be in-branch',
     fix: 'list every failing test in the evidence file (id, file, first error line), with total equal to the lane’s failure count, and classify again',
   },
   BASE_RED_REPRO_ERROR: {
@@ -368,30 +368,10 @@ export const RELEASE_RESULT_CODES = {
     summary: 'a CI run\'s tree.json carries rerun_files or attempts in a shape gstack cannot read (rerun_files not a list of paths, attempts not a list of attempt numbers), so the run is not evidence and no lane carries from it',
     fix: 'fix the workflow step that writes tree.json (rerun_files: ["test/a.test.ts", …], attempts: [1, 2]), dispatch a fresh run at the same head, then rerun gstack-ci-carry wait',
   },
-  SHIP_RUN_ABANDON_REFUSED: {
-    anchor: 'ship-run-abandon-refused', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-ship-run abandon left the /ship run record as it was: the run beat in the last 60 minutes, the record names another run or already ended, or an unreadable record\'s digest did not match',
-    fix: 'read gstack-ship-run status: wait until the earliest abandon time it prints if the run may still be working, pass the run it names (an unreadable record: --run unknown --sha256 <its digest>), and leave an ended run alone',
-  },
-  SHIP_RUN_RECORD_UNREADABLE: {
-    anchor: 'ship-run-record-unreadable', doc: 'crew/docs/troubleshooting.md',
-    summary: 'this checkout\'s /ship run record (git dir gstack-ship-run) is neither a run record nor a run id, so every guard reads it as an open run',
-    fix: 'if no /gstack-ship run is working on this checkout, end it with the gstack-ship-run abandon --run unknown --sha256 <digest> command status prints, once',
-  },
   DOCS_AUDIT_BLOCKED: {
     anchor: 'docs-audit-blocked', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the documentation audit (/ship Step 14.5) is blocked: gstack-ship-receipt docs-caps found a declared doc cap over, or the audit’s result file says blocked and names no owner exception',
-    fix: 'repair the audit (or trim the doc named by the DOCS_CAP: over line) and rerun Step 14.5; when the owner accepts the named risk, record it as exception { accepted_by, date, via, reason } in that result file',
-  },
-  DOCS_RESULT_INVALID: {
-    anchor: 'docs-result-invalid', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the documentation audit child\'s last line (/ship Step 14.5) does not meet the result contract: a key is missing, unknown or repeated once whitespace around keys is trimmed, a field has the wrong type or value, or documentation_section is empty or a placeholder; the audit result cannot be used, and this is a malformed reply, not a blocked audit',
-    fix: 'on FORMAT_REPAIR:, re-ask once for the last line with gstack-docs-candidate repair-prompt and check the reply with result --repair-of, otherwise audit again with the RETRY_NOTE: line appended to its prompt verbatim',
-  },
-  DOCS_RUN_FOLDER_MISSING: {
-    anchor: 'docs-run-folder-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the documentation audit\'s Prepare snapshot (/ship Step 14.5) writes its --out record into a folder (the /ship run folder) that does not exist yet, so it refused before reading anything; no audit was launched',
-    fix: 'create the /ship run folder (the invocation record\'s directory) or correct the path, then rerun the same snapshot',
+    summary: 'gstack-ship-receipt docs-caps found a documentation file over its declared cap, or absent',
+    fix: 'trim the file the DOCS_CAP: over line names, or raise its cap in a separate pull request to the base branch',
   },
   // Changelog fragments and the per-PR merge step (lib/changelog-fragments.ts, lib/ship-queue-land.ts).
   CHANGELOG_FRAGMENT_INVALID: {
@@ -502,12 +482,12 @@ export const RELEASE_RESULT_CODES = {
   PUSH_REJECTED: {
     anchor: 'push-rejected', doc: 'crew/docs/troubleshooting.md',
     summary: 'git push was rejected: the remote branch has commits this branch lacks (non-fast-forward) or the remote refused the update, so nothing was pushed',
-    fix: 'for a non-fast-forward, fetch and merge the remote under Step 3\'s conflict rules, run Steps 5-16 again, then rerun push; when the remote refused the update (GH007 email privacy, a protected branch), change what the STOP: line names instead (for GH007, the noreply email on every commit); never force-push',
+    fix: 'for a non-fast-forward, fetch and merge the remote branch, run the tests again, then rerun push; when the remote refused the update (GH007 email privacy, a protected branch), change what the STOP: line names instead (for GH007, the noreply email on every commit); never force-push',
   },
   PUSH_GIT_FAILED: {
     anchor: 'push-git-failed', doc: 'crew/docs/troubleshooting.md',
     summary: 'git could not read the remote branch or git push failed for another reason (authentication, a pre-push hook or the network), so nothing was pushed',
-    fix: 'repair the cause git printed in the STOP: line, repeat Step 16, then rerun push; never bypass a guard',
+    fix: 'repair the cause git printed in the STOP: line, then rerun push; never bypass a guard',
   },
   SPAWN_OUTPUT_INCOMPLETE: {
     anchor: 'spawn-output-incomplete',

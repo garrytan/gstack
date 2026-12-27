@@ -96,8 +96,7 @@ test('cumulative shared, native and prompt edits retain every gate case and judg
 // 42103721891) fell back to all gate cases on setup alone. GST-1615: setup now runs bin/gstack-skill-gates, so
 // that file derives setup's consumers and the screen runs in dependents mode, which also keeps the gate case
 // whose touchfiles name bin/gstack-config instead of intersecting with the profile.
-const setupHookCases = ['gstack-upgrade-happy-path', 'ship-local-hook-preservation', 'ship-managed-hook-refresh',
-  'ship-unmanaged-hook-consent', 'skillmd-setup-discovery'];
+const setupHookCases = ['gstack-upgrade-happy-path', 'skillmd-setup-discovery'];
 const setupScreens: Record<string, string[]> = {
   '#4045': ['bin/gstack-config', 'bin/gstack-settings-hook', 'bin/gstack-skill-gates', 'bin/gstack-skill-route',
     'changelog.d/capy-gst-1461-investigate-gate.md', 'docs/skill-gates.md', 'docs/skill-routing-and-contracts.md',
@@ -122,7 +121,7 @@ const screen = (policy: 'narrow' | 'broad', changedFiles: string[]) => computePa
 
 // GST-1717 deleted the /investigate gate files: a deleted hook under hosts/claude/hooks/ is still "referenced" by setup's
 // hook paths and restores the full gate, so the replay screens only the files that still exist.
-test.each(Object.entries(setupScreens))('a narrow screen of %s derives setup and selects its six cases', (_pr, files) => {
+test.each(Object.entries(setupScreens))('a narrow screen of %s derives setup and selects its gate cases', (_pr, files) => {
   const result = screen('narrow', files.filter(file => fs.existsSync(path.join(ROOT, file))));
   expect(result.coverage?.mode).not.toBe('full-fallback');
   expect(result.selection.e2e).toEqual(setupHookCases);

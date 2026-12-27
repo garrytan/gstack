@@ -2,7 +2,7 @@
  * Craft resolvers shared by the design skills.
  *
  * {{DESIGN_MOTION_TABLE}} is gstack's one motion table, rendered into
- * /design-motion and /design-html; {{DESIGN_MOTION_TABLE:tokens}}
+ * /design-motion; {{DESIGN_MOTION_TABLE:tokens}}
  * is its easing and duration rows for DESIGN.md's Motion section
  * (/design-consultation). Both share MOTION_CURVE and MOTION_DURATION, so every
  * consumer carries the same numbers (test/design-motion-table.test.ts).

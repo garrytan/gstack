@@ -14,12 +14,14 @@ import { spawnSync } from 'child_process';
 import {
   DESIGN_SLOP_CATALOG, HANDOFF_COMMANDS, OVERUSED_FONTS_DISPLAY, BANNED_FONTS, MOCKUP_NEVER_NAMES,
   FONTS_BODY_UI_OK, FONTS_MONO_OK, FONTS_VERIFIED_FREE,
-  catalogEntry, catalogEntries, entryForImpeccableId, renderCatalog, selectCatalog, detectorSlopEntries, judgmentTellEntries,
+  catalogEntry, catalogEntries, renderCatalog, selectCatalog, detectorSlopEntries, judgmentTellEntries,
 } from '../lib/design-catalog';
 import { AI_SLOP_BLACKLIST } from '../scripts/resolvers/constants';
 
 const ROOT = path.join(import.meta.dir, '..');
 const registry = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'impeccable-antipatterns.json'), 'utf-8'));
+
+interface RegistryEntry { id: string; name: string; category: string; description: string }
 const registryById = new Map<string, { id: string; category: string }>(registry.rules.map((r: any) => [r.id, r]));
 
 const CATEGORIES = ['scaffold', 'surface', 'type', 'color', 'layout', 'motion', 'copy', 'states', 'imagery', 'browser-surface'];
@@ -57,10 +59,9 @@ describe('catalog shape', () => {
     }
   });
 
-  test('every registry rule is mapped: zero unmapped ids from a current engine', () => {
-    for (const id of registryById.keys()) {
-      expect(entryForImpeccableId(id)?.impeccableId).toBe(id);
-    }
+  test('every registry rule is mapped', () => {
+    const mapped = new Set(DESIGN_SLOP_CATALOG.map(e => e.impeccableId));
+    for (const id of registryById.keys()) expect(mapped.has(id), id).toBe(true);
     expect(DESIGN_SLOP_CATALOG.filter(e => e.impeccableId).length).toBe(registry.rules.length);
   });
 
@@ -174,33 +175,6 @@ describe('renderCatalog + partitions', () => {
 
 const MOCKUP_NEVER_IDS = ['kicker-above-heading', 'icon-tile-stack', 'gradient-text', 'ai-color-palette', 'cream-palette', 'nested-cards', 'dark-glow', 'pulsing-dot', 'identical-cards', 'hero-metrics'];
 
-function designHtmlNeverIds(): string[] {
-  const tmpl = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md.tmpl'), 'utf-8');
-  const start = tmpl.indexOf('**Never include by default (AI slop blacklist):**');
-  expect(start).toBeGreaterThan(0);
-  const block = tmpl.slice(start, tmpl.indexOf('\n\n', start + 10));
-  const lines = block.split('\n').filter(l => l.startsWith('- '));
-  expect(lines.length).toBeGreaterThanOrEqual(10);
-  const ids: string[] = [];
-  for (const line of lines) {
-    const found = [...line.matchAll(/<!-- ([a-z0-9-]+) -->/g)].map(m => m[1]);
-    expect(found.length, line).toBeGreaterThan(0);
-    ids.push(...found);
-  }
-  return ids;
-}
-
-describe('design-html blacklist is derived-by-test (decision 31)', () => {
-  test('every <!-- id --> on the Never-include list names a catalog entry', () => {
-    for (const id of designHtmlNeverIds()) expect(catalogEntry(id), id).toBeDefined();
-  });
-
-  test('every mockupNever entry appears on the Never-include list', () => {
-    const ids = new Set(designHtmlNeverIds());
-    for (const id of MOCKUP_NEVER_IDS) expect(ids.has(id), id).toBe(true);
-  });
-});
-
 describe('mockupNever → MOCKUP_NEVER_NAMES (generation-time slop guard)', () => {
   test('exactly the ten agreed ids carry the flag', () => {
     const flagged = DESIGN_SLOP_CATALOG.filter(e => e.mockupNever).map(e => e.id).sort();
@@ -235,5 +209,39 @@ describe('module purity', () => {
   test('carries the Apache-2.0 derivation notice', () => {
     const src = fs.readFileSync(path.join(ROOT, 'lib', 'design-catalog.ts'), 'utf-8');
     expect(src).toContain('pbakaus/impeccable (Apache-2.0), modified. See NOTICE.md.');
+  });
+});
+
+describe('impeccable rule registry fixture', () => {
+  test('is the upstream file at a pinned commit', () => {
+    expect(registry._source.path).toBe('crates/live/assets/antipatterns.json');
+    expect(registry._source.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(registry._source.engineRelease).toBe('engine-v0.1.3');
+  });
+
+  test('has 61 well-formed entries with unique kebab-case ids', () => {
+    expect(registry.rules.length).toBe(61);
+    for (const r of registry.rules as RegistryEntry[]) {
+      expect(r.id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+      expect(r.name.length).toBeGreaterThan(0);
+      expect(r.description.length).toBeGreaterThan(0);
+      expect(['slop', 'quality']).toContain(r.category);
+    }
+    expect(new Set(registry.rules.map((r: RegistryEntry) => r.id)).size).toBe(61);
+  });
+
+  test('splits 32 slop / 29 quality', () => {
+    const slop = registry.rules.filter((r: RegistryEntry) => r.category === 'slop').length;
+    expect(slop).toBe(32);
+    expect(registry.rules.length - slop).toBe(29);
+  });
+
+  test('carries the ids the doctrine names', () => {
+    for (const id of ['side-tab', 'overused-font', 'nested-cards', 'kicker-above-heading', 'icon-tile-stack',
+      'gradient-text', 'ai-color-palette', 'cream-palette', 'dark-glow', 'pulsing-dot', 'em-dash-overuse',
+      'low-contrast', 'broken-image', 'design-system-font', 'design-system-color', 'design-system-radius',
+      'design-system-font-size']) {
+      expect(registry.rules.some((r: RegistryEntry) => r.id === id)).toBe(true);
+    }
   });
 });

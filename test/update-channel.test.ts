@@ -97,8 +97,8 @@ describe('gstack-config update_channel', () => {
   });
 });
 
-/** Origin with main A < B < C, stable at B with its release tag (tag: another name, or null for none), a single-branch depth-1 install at A (as README's clone command makes). */
-function world(opts: { installAt?: 'A' | 'C'; stable?: boolean; tag?: string | null } = {}) {
+/** Origin with main A < B < C, stable at B with its release tag (tag: another name, or null for none), a single-branch depth-1 install at A (as README's clone command makes). clone: the arguments of an install cloned from stable while its release was still A. */
+function world(opts: { installAt?: 'A' | 'C'; stable?: boolean; tag?: string | null; clone?: string[] } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-channel-world-'));
   bases.push(base);
   const origin = path.join(base, 'origin.git');
@@ -129,7 +129,11 @@ function world(opts: { installAt?: 'A' | 'C'; stable?: boolean; tag?: string | n
     shas[name] = git(seed, 'rev-parse', 'HEAD');
   };
   release('A', '1.0.0');
-  if (opts.installAt !== 'C') execFileSync('git', ['clone', '-q', '--single-branch', '--depth', '1', 'file://' + origin, install], { timeout: 30_000, env: ENV });
+  if (opts.clone) {
+    git(seed, 'tag', '-a', '-m', 'release', 'v1.0.0', shas.A!);
+    git(seed, 'push', '-q', 'origin', shas.A + ':refs/heads/stable', 'refs/tags/v1.0.0');
+    execFileSync('git', ['clone', '-q', ...opts.clone, 'file://' + origin, install], { timeout: 30_000, env: ENV });
+  } else if (opts.installAt !== 'C') execFileSync('git', ['clone', '-q', '--single-branch', '--depth', '1', 'file://' + origin, install], { timeout: 30_000, env: ENV });
   release('B', '1.0.1');
   release('C', '1.0.2');
   if (opts.installAt === 'C') execFileSync('git', ['clone', '-q', '--single-branch', '--depth', '1', 'file://' + origin, install], { timeout: 30_000, env: ENV });
@@ -319,6 +323,67 @@ describe.skipIf(process.platform === 'win32')('gstack-upgrade on the stable chan
     expect(check.status).toBe(1);
     expect(check.stdout).toContain('gstack-upgrade: behind 1.0.0 -> 1.0.2 (2 commits)');
     expect(check.stderr).toContain('channel stable has no release on origin yet; following main');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('an install cloned from the stable branch', () => {
+  const spawn = (w: World, ...args: string[]) => spawnSync('bash', args, { cwd: w.base, encoding: 'utf8', env: w.env, timeout: 60_000 });
+  const upgrade = (w: World, ...args: string[]) => spawn(w, path.join(w.install, 'bin', 'gstack-upgrade'), ...args);
+  const helper = (w: World, ...args: string[]) => spawn(w, path.join(w.install, 'bin', 'gstack-update-channel.sh'), ...args).stdout.trim();
+  const solo = (opts: Parameters<typeof world>[0]) => { const w = world(opts); fs.writeFileSync(w.team, 'false'); return w; };
+
+  // Value: protects=a clone that has only the stable branch follows it with nothing configured, in the helper /gstack-upgrade uses and in gstack-upgrade, and ends
+  // on the release, never on main; fails_when=auto means main there (the upgrade stops: such a clone has no main) or the stable branch is refused as a pin;
+  // why_new=the release checks of v1.115.0.0 found this install unable to upgrade; seam=real clones of a file:// origin; no_claim=GitHub's origin
+  test.each([[['--branch', 'stable', '--single-branch']], [['--branch', 'stable', '--depth', '1']]])('git clone %j upgrades to the release and stays off main', clone => {
+    const w = solo({ clone });
+    expect(helper(w)).toBe('stable');
+    expect(helper(w, '--fetch-ref')).toBe('origin/stable');
+    const up = upgrade(w);
+    expect(up.status, up.stdout + up.stderr).toBe(0);
+    expect(up.stdout).toContain('gstack-upgrade: upgraded 1.0.0 -> 1.0.1');
+    expect(w.head()).toBe(w.shas.B);
+    expect(git(w.install, 'symbolic-ref', '--short', 'HEAD')).toBe('stable');
+    expect(upgrade(w, '--check').stdout).toContain('gstack-upgrade: current 1.0.1');
+  });
+
+  // Value: protects=the "update available" line compares a stable-only clone with stable; fails_when=it keeps announcing every merge to main, which that install cannot
+  // reach; why_new=gstack-update-check resolves the channel in its own copy of the rule; seam=origin and VERSION files over file://; no_claim=GitHub's raw host
+  test('the update check compares it with stable, not main', () => {
+    const w = solo({ clone: ['--branch', 'stable', '--single-branch'] });
+    const raw = path.join(w.base, 'raw');
+    for (const [name, version] of [['B', '1.0.1'], ['C', '1.0.2']] as const) write(path.join(raw, w.shas[name]!, 'VERSION'), version + '\n');
+    const env: Record<string, string | undefined> = { ...w.env, GSTACK_REMOTE_REPO: w.origin, GSTACK_REMOTE_RAW_BASE: 'file://' + raw, GSTACK_COMPARE_API: 'file://' + path.join(w.base, 'compare') };
+    delete env.GSTACK_REMOTE_URL;
+    const r = spawnSync('bash', [path.join(ROOT, 'bin', 'gstack-update-check'), '--force'], { encoding: 'utf8', timeout: 30_000, env: env as NodeJS.ProcessEnv });
+    expect(r.stdout.trim()).toBe('UPGRADE_AVAILABLE 1.0.0 1.0.1');
+  });
+
+  // Value: protects=an explicit update_channel=main still wins in a stable-only clone and its printed fix works there; fails_when=the clone's shape overrides what the
+  // person set, or the fix names a branch the clone cannot check out; why_new=same install; seam=real clones; no_claim=none beyond protects
+  test('update_channel=main is obeyed: the helper brings main, and gstack-upgrade moves nothing but prints a fix that works', () => {
+    const w = solo({ clone: ['--branch', 'stable', '--single-branch'] });
+    fs.writeFileSync(w.channel, 'main');
+    expect(helper(w, '--fetch-ref')).toBe('origin/main');
+    expect(git(w.install, 'rev-parse', 'origin/main')).toBe(w.shas.C);
+    git(w.install, 'update-ref', '-d', 'refs/remotes/origin/main');
+    const refused = upgrade(w);
+    expect(refused.status).toBe(3);
+    expect(w.head()).toBe(w.shas.A);
+    const fix = /fix: (.*), then re-run/.exec(refused.stderr)![1]!;
+    expect(spawn(w, '-c', fix).status, fix).toBe(0);
+    expect(upgrade(w).status).toBe(0);
+    expect(w.head()).toBe(w.shas.C);
+  });
+
+  // Value: protects=installs that are not a clone of stable alone keep the channel they had: a full clone on stable, one that added main, and a main clone;
+  // fails_when=the new rule moves an existing install from main to stable; why_new=same change; seam=real clones; no_claim=what a first setup records
+  test('nobody else is switched: a full clone, a clone that added main, and a main clone still mean main', () => {
+    expect(helper(solo({ clone: ['--branch', 'stable'] }))).toBe('main');
+    expect(helper(solo({}))).toBe('main');
+    const added = solo({ clone: ['--branch', 'stable', '--single-branch'] });
+    git(added.install, 'remote', 'set-branches', '--add', 'origin', 'main');
+    expect(helper(added)).toBe('main');
   });
 });
 

@@ -1,6 +1,6 @@
 /**
  * Fixture repo for the C-pregate tests (gstack-regen, gstack-pregate,
- * gstack-issue-links): a bare origin plus a working clone with a generator
+ * gstack-ship-receipt): a bare origin plus a working clone with a generator
  * (`gen.js` → `generated/digest.md` from `src/version.js`), a `lib/` module
  * tree, a `test/` tree whose files reach `lib/` through imports, repo-path
  * literals and the `bin/<name>` convention, two GitHub workflows (a Linux
@@ -217,7 +217,7 @@ export function ghShim(repo: FixtureRepo, data: { issues?: Record<string, unknow
     '  node -e "const d=require(process.argv[1]);const p=d.issues[process.argv[2]];if(!p){console.error(\'GraphQL: Could not resolve to an Issue\');process.exit(1)}console.log(JSON.stringify(p))" "$DATA" "$3"',
     '  exit $?',
     'fi',
-    '# issue list: entries whose body contains the quoted --search token (number, title, body, author: what gstack-issue-links asks for)',
+    '# issue list: entries whose body contains the quoted --search token (number, title, body, author)',
     'if [ "$1" = "issue" ] && [ "$2" = "list" ]; then node -e "const a=process.argv.slice(2);const q=(a[a.indexOf(\'--search\')+1]||\'\').replace(/^\\"|\\" in:body$/g,\'\');console.log(JSON.stringify(require(process.argv[1]).issueList.filter(i=>!q||String(i.body||\'\').includes(q))))" "$DATA" "$@"; exit $?; fi',
     `if [ "$1" = "repo" ] && [ "$2" = "view" ]; then exec node "${path.join(dir, 'api.js')}" "$DATA" repo; fi`,
     `if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then shift 2; exec node "${path.join(dir, 'api.js')}" "$DATA" "$@"; fi`,

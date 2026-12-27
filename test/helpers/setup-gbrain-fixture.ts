@@ -39,7 +39,6 @@ const STOP_POINTER =
 /** Distinctive per-section anchors — the non-empty guard for inlined content. */
 export const SECTION_ANCHORS: Record<string, string> = {
   'brain-init.md': '### Path 4 (Remote gbrain MCP',
-  'claude-md-persist.md': 'Mode: remote-http',
   'engine-remediation.md': "Your local gbrain engine isn't responding",
   'transcript-gate.md': 'gstack-memory-ingest.ts --probe',
 };

@@ -190,6 +190,30 @@ describe('review start/end binding (#2803)', () => {
     expect(log(rerun, { cycles: 3 }).review_freshness.status).toBe('CURRENT');
   });
 
+  // Value: protects=/review's one pass stands for the files it fixed, so the dashboard never asks for the whole review again; fails_when=its own fix or restored check reads as somebody else's edit, an open finding clears, or an unlogged edit does; why_new=/review no longer restarts after a fix; seam=none; no_claim=that the fix is right
+  for (const action of ['fixed', 'restored']) {
+    test(`a review that ${action} what it found is current for the files it left, without a second pass`, () => {
+      const token = cli('gstack-review-log', ['--start', 'review']);
+      writeFileSync(join(repo, 'source.ts'), 'export const fixed = true;\n');
+      const row = log(token, { converged: undefined, issues_found: 0, critical: 0, findings: [{ severity: 'CRITICAL', action }] });
+      expect(row.wtree).toBe(row.review_binding.end_wtree);
+      expect(row.review_freshness.status).toBe('CURRENT');
+      writeFileSync(join(repo, 'source.ts'), 'export const later = true;\n');
+      expect(rows().at(-1)!.review_freshness.status).toBe('STALE');
+    });
+  }
+
+  test('an edit no finding accounts for, an open finding, and another reader\'s row still don\'t clear', () => {
+    const during = (overrides: Record<string, any>) => {
+      const token = cli('gstack-review-log', ['--start', overrides.skill ?? 'review']);
+      writeFileSync(join(repo, 'source.ts'), `export const n = ${Math.random()};\n`);
+      return log(token, { converged: undefined, ...overrides }).review_freshness.status;
+    };
+    expect(during({ findings: [{ severity: 'CRITICAL', action: 'open' }] })).toBe('STALE');
+    expect(during({ status: 'issues_found', issues_found: 1, critical: 1, findings: [{ action: 'fixed' }, { severity: 'CRITICAL', action: 'open' }] })).toBe('UNVERIFIED');
+    expect(during({ skill: 'edge-case-audit', findings: [{ action: 'fixed' }] })).toBe('STALE');
+  });
+
   test('log-only forged binding cannot certify current content', () => {
     const wtree = cli('gstack-wtree');
     const row = log(undefined, {
@@ -223,7 +247,7 @@ describe('review start/end binding (#2803)', () => {
   });
 
   for (const flags of [
-    { completed: false }, { completed: undefined }, { converged: false }, { converged: undefined },
+    { completed: false }, { completed: undefined }, { converged: false },
     { status: 'unavailable' }, { status: 'issues_found', critical: 7, issues_found: 51 },
     { critical: 7, issues_found: 51 },
   ]) {

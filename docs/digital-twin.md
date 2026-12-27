@@ -155,9 +155,9 @@ srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.R
 defer srv.Close()
 ```
 
-## Opt-in `/gstack-ship` integration (`.gstack/e2e.json`)
+## Named suites (`.gstack/e2e.json`)
 
-Repos without `.gstack/e2e.json` incur zero overhead. Commit `.gstack/e2e.json` to opt in:
+`.gstack/e2e.json` names the suites `gstack-e2e-receipt run --suite <name>` can run:
 
 ```json
 {
@@ -177,11 +177,9 @@ Repos without `.gstack/e2e.json` incur zero overhead. Commit `.gstack/e2e.json` 
 }
 ```
 
-- `enforce: "advisory"` (default): `/gstack-ship` Step 5 runs `gstack-e2e-receipt run --suite e2e-twins --advisory` and attaches the verified `summarize` block under `## Test Coverage` in Step 19 without blocking ship.
-- `enforce: "fail-closed"`: `/gstack-ship` runs the suite as a blocking test check via `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins`. To carry CI runs across clean workers, map that exact command in `origin/<base>` `.gstack/pregate.json` under `ship_lanes_from`.
-- `enforce: "off"`: disables the integration.
+To have `/gstack-ship` run a suite, name its command among the tests in the project's instructions (`CLAUDE.md` or `AGENTS.md`), for example `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite e2e-twins`. A failure then stops the ship like any other test. Add `--advisory` for a run that only reports.
 
-**Trust boundary & consistency digest:** `artifact_sha256` is an unkeyed deterministic consistency digest over the receipt's non-volatile fields (including `command.argv`, `command.cwd`, and loopback-validity state, while excluding ephemeral ports, timestamps, `run_id`, and durations) so repeated clean runs produce identical `sha=` values and accidental edits or corruption fail `verify`. Execution authenticity comes from running `bin/gstack-e2e-receipt run` inside CI or a trusted blocking `/gstack-ship` check. The CLI strips common live provider API keys from the child environment by default and verifies that reported twin URLs stay on `http://` loopback, while runner-scoped network controls enforce outbound egress isolation.
+**Trust boundary & consistency digest:** `artifact_sha256` is an unkeyed deterministic consistency digest over the receipt's non-volatile fields (including `command.argv`, `command.cwd`, and loopback-validity state, while excluding ephemeral ports, timestamps, `run_id`, and durations) so repeated clean runs produce identical `sha=` values and accidental edits or corruption fail `verify`. Execution authenticity comes from running `bin/gstack-e2e-receipt run` inside CI or the project's own tests. The CLI strips common live provider API keys from the child environment by default and verifies that reported twin URLs stay on `http://` loopback, while runner-scoped network controls enforce outbound egress isolation.
 
 ## Exit codes & troubleshooting
 

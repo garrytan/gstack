@@ -333,26 +333,28 @@ fi
 # 2. Build the starter AGENTS.md block and idempotently update <drive>/AGENTS.md
 #    from a single snapshot while preserving any existing file mode.
 tmp_block="$(mktemp "${TMPDIR:-/tmp}/gstack-bootstrap-block.XXXXXX")"
-if [ "$merge_on_green" -eq 1 ]; then
-  merge_policy_line='- **Merge policy (merge-on-green opted in):** Once `/gstack-ship` produces a verified receipt at the final head and every required check passes at that exact head, the Captain or designated merge owner may merge on green without re-asking. Individual worker lanes still stop at `READY` and hand off to the merge owner.'
-else
-  merge_policy_line='- **Merge policy (safe default):** Never merge a pull request without the user'\''s explicit approval in the conversation. Stop at a verified `READY` PR and wait for the user'\''s word.'
-fi
+merge_ask='- **Merge policy (safe default):** Never merge a pull request without the user'\''s explicit approval in the conversation.'
+merge_green='- **Merge policy (merge-on-green opted in):** Whoever wrote a change merges it once every required check is green on that exact commit, without asking again.'
+if [ "$merge_on_green" -eq 1 ]; then merge_policy_line="$merge_green"; else merge_policy_line="$merge_ask"; fi
 
-cat <<BLOCK > "$tmp_block"
-$MARKER_START
-## gstack (Software Factory)
-
-At the start of each session on a Capy cloud machine, load the \`gstack\` skill and run its installation check (\`bash scripts/install.sh --check\`, resolved relative to the \`gstack\` skill's \`SKILL.md\`) before starting work. If the check fails, follow the skill's session-start steps; treat a session with no \`gstack: ok\` line from this machine as having no gstack and run no gstack workflow. Repeat this check on each separate task machine.
-
-Read \`factory.md\` once per session for the Software Factory workflow rules (plan new functionality with \`/autoplan\` including a zero-LLM baseline check, run \`/gstack-ship\` to a verified receipt before calling a PR ready, use a different provider family for outside-voice reviews and keep all three frontier judge families on plan/spec/design/writing evals, and keep plain Markdown \`notes/\` + your 10-line Owner Card up to date).
-
-$merge_policy_line
-- **Work autonomously, ask plainly:** Keep working on scoped tasks without asking whether to continue; stop only for a product decision, spend over your stated cap (or before starting paid cloud resources or paid evals when no cap is set), access, or credentials. Never rotate keys automatically or expose secrets.
-$MARKER_END
+bootstrap_body() {
+  cat <<BLOCK
+## gstack
+At the start of a session on a Capy cloud machine, load the \`gstack\` skill and run its \`scripts/install.sh --check\`. Without a \`gstack: ok\` line from this machine, run no gstack skill. How a crew works: the skill's \`factory.md\`.
+$1
+- Ask before spending money nobody approved. Never rotate keys or expose secrets.
 BLOCK
+}
+
+# A block is gstack's own when its text is what one of the versions wrote.
+# These four are the ones that went out before December 25, 2026.
+written_blocks="7505c2562c3d3db51e4e9c6e4b69d2b8ea12300a 676ea5e3fd11daa1eeb7b5f80a288e4807f49434 cad675fb147e00fa097c1bf88aedbb3bce7140d8 cc4dcf8fb864d88403d303278664cf0ee1ac7197
+$(bootstrap_body "$merge_ask" | git -C "$repo_root" hash-object --stdin) $(bootstrap_body "$merge_green" | git -C "$repo_root" hash-object --stdin)"
+
+{ printf '%s\n' "$MARKER_START"; bootstrap_body "$merge_policy_line"; printf '%s\n' "$MARKER_END"; } > "$tmp_block"
 
 agents_file="$drive/AGENTS.md"
+kept_block=0
 if [ -L "$agents_file" ]; then
   die "refusing symlink AGENTS.md inside Drive: $agents_file"
 fi
@@ -396,15 +398,25 @@ else
       cp "$tmp_block" "$tmp_rendered"
     fi
   elif [ "$start_count" -eq 1 ] && [ "$end_count" -eq 1 ] && [ "$start_line" -lt "$end_line" ]; then
-    BOOTSTRAP_BLOCK_FILE="$tmp_block" awk -v s="$start_line" -v e="$end_line" '
-      NR < s { print }
-      NR == s {
-        bf = ENVIRON["BOOTSTRAP_BLOCK_FILE"]
-        while ((getline line < bf) > 0) print line
-        close(bf)
-      }
-      NR > e { print }
-    ' "$tmp_snap" > "$tmp_rendered"
+    current_block="$(awk -v s="$start_line" -v e="$end_line" 'NR > s && NR < e { sub(/\r$/, ""); print }' "$tmp_snap" | git -C "$repo_root" hash-object --stdin)"
+    case " $(printf '%s' "$written_blocks" | tr '\n' ' ') " in
+      *" $current_block "*)
+        BOOTSTRAP_BLOCK_FILE="$tmp_block" awk -v s="$start_line" -v e="$end_line" '
+          NR < s { print }
+          NR == s {
+            bf = ENVIRON["BOOTSTRAP_BLOCK_FILE"]
+            while ((getline line < bf) > 0) print line
+            close(bf)
+          }
+          NR > e { print }
+        ' "$tmp_snap" > "$tmp_rendered"
+        ;;
+      *)
+        cp "$tmp_snap" "$tmp_rendered"
+        kept_block=1
+        printf 'NOTE: the gstack section in %s was changed by someone, so it stays as it is. Today it would say:\n%s\n' "$agents_file" "$(bootstrap_body "$merge_policy_line")"
+        ;;
+    esac
   else
     die "malformed bootstrap markers in $agents_file (found $start_count start and $end_count end markers; fix or remove them and re-run)"
   fi
@@ -476,6 +488,9 @@ merge_label="no"
 if [ "$merge_on_green" -eq 1 ]; then
   merge_label="yes"
 fi
+if [ "$kept_block" -eq 1 ]; then
+  merge_label="unchanged"
+fi
 
 rerun_cmd="bash $(printf '%q' "$script_dir/bootstrap.sh") --scope $(printf '%q' "$scope") --drive $(printf '%q' "$drive")"
 if [ -n "$for_skill" ]; then
@@ -490,9 +505,11 @@ fi
 
 printf 'CAPY_BOOTSTRAP: ok drive=%s scope=%s merge_on_green=%s\n' "$drive" "$scope" "$merge_label"
 printf 'Installed skill: %s\n' "$skill_dest"
-printf 'Updated AGENTS.md: %s\n' "$agents_file"
+[ "$kept_block" -eq 1 ] || printf 'Updated AGENTS.md: %s\n' "$agents_file"
 printf 'Next steps for your Capy agent:\n'
-if [ "$merge_on_green" -eq 1 ]; then
+if [ "$kept_block" -eq 1 ]; then
+  printf '1. The merge policy in the edited gstack section of AGENTS.md still applies. Change that line there if the user wants another one.\n'
+elif [ "$merge_on_green" -eq 1 ]; then
   printf '1. Confirm autonomous merge-on-green is active (opted in via --merge-on-green; re-run: %s anytime to restore safe ask-before-merge).\n' "$rerun_cmd"
 else
   printf '1. Ask the user ONE short question: do they want to opt into autonomous merge-on-green once required checks pass? (Default is safe ask-before-merge; if yes, re-run: %s --merge-on-green)\n' "$rerun_cmd"

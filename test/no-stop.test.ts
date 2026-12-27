@@ -9,9 +9,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { validateReceipt } from '../lib/ship-receipt';
 import { lineDiff } from '../lib/autoplan-confirm';
-import { checkNoStop, notEli5Only, parseDiff, type NoStopRecord } from '../lib/no-stop';
+import { checkNoStop, notEli5Only, type NoStopRecord } from '../lib/no-stop';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-no-stop');
@@ -169,9 +168,8 @@ describe('gstack-no-stop record after a base merge and a restamp, and import', (
   });
 });
 
-describe('the no-stop defaults in the /ship and /autoplan sources', () => {
+describe('the no-stop defaults in the bin help and the /autoplan source', () => {
   const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
-  const ship = read('ship/sections/tests.md.tmpl');
   const help = spawnSync('bun', [...bunIsolationArgs(), BIN, '--help'], { encoding: 'utf8', timeout: 60_000 }).stdout;
   test.each(['scoped-fix-check', 'test-timeout-fix', 'pregate-flake-rerun', 'autoplan-regate'])('the bin help and the policy say what to do on %s', cls => {
     expect(help).toMatch(new RegExp('^      ' + cls + ' +\\S', 'm'));
@@ -189,9 +187,7 @@ describe('the no-stop defaults in the /ship and /autoplan sources', () => {
     expect(read('docs/review-policy.md')).not.toContain('| `stamp-only-carry` |');
   });
   test('a refused case and any other stop still stop', () => {
-    expect(ship).toContain('two other routine stops go through `gstack-no-stop record` (`--help`); `recorded` goes on,\n`refused` stops.');
     expect(help).toContain('NO_STOP: refused (exit 3): the stop stands. Anything else still stops.');
-    expect(read('ship/DRIVER.md.tmpl')).toContain('end the run, except `gstack-no-stop`');
     expect(read('autoplan/DRIVER.md.tmpl')).toContain("K1's `autoplan-regate` no-stop");
   });
 });

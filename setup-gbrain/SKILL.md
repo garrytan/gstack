@@ -98,7 +98,6 @@ sections. Read a section in full before doing its step; do not work from memory.
 | initializing the brain in Step 4 — run ONLY the procedure for the path picked in Step 2 (Paths 1/2a/2b/3/4 or Switch; also holds the PAT scope disclosure that `--cleanup-orphans` re-uses) | `sections/brain-init.md` |
 | registering the local-stdio MCP server in Step 5a on Paths 1, 2a, 2b, or 3 (Path 4 registers remote HTTP in the skeleton and skips this section) | `sections/local-mcp.md` |
 | running the Step 7.5 transcript & memory ingest gate on Paths 1, 2a, 2b, or 3 (Path 4 skips this section entirely — see the skeleton's skip note) | `sections/transcript-gate.md` |
-| persisting the Step 8 `## GBrain Configuration` block to CLAUDE.md and AGENTS.md | `sections/claude-md-persist.md` |
 
 ---
 
@@ -466,15 +465,16 @@ For Paths 1, 2a, 2b, 3, run the ingest gate:
 
 ---
 
-## Step 8: Persist `## GBrain Configuration` in CLAUDE.md and AGENTS.md
+## Step 8: Leave CLAUDE.md and AGENTS.md alone
 
-CLAUDE.md is the audit trail, and AGENTS.md is the one Codex reads: after a
-successful setup, persist the configuration block. The exact block formats (remote-http vs local-stdio) live
-in the claude-md-persist section. The search-guidance block is written only by
-`/sync-gbrain` (Step 10 offers it).
+Write nothing about this setup into either file: `gstack-gbrain-detect` reads the
+live configuration, and both are often committed, so the bearer token must
+**never** land there. Older versions did write a section; shorten what is left of
+it and tell the user what changed:
 
-> **STOP.** Before persisting the Step 8 `## GBrain Configuration` block to CLAUDE.md and AGENTS.md, Read `~/.claude/skills/gstack/setup-gbrain/sections/claude-md-persist.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
+```bash
+~/.claude/skills/gstack/bin/gstack-instructions refresh
+```
 
 ---
 
@@ -626,8 +626,6 @@ gbrain status: GREEN  (mode: remote-http)
   Artifacts sync .. OK   {artifacts_sync_mode}
   Transcripts ..... OK   {recent|all}: route to artifacts repo → remote brain | INFO {off|not set}: skipped
   Code search ..... {OK local-pglite (~/.gbrain/pglite) | N/A declined at Step 4d}
-  CLAUDE.md ....... OK
-  AGENTS.md ....... OK | N/A
   Smoke test ...... INFO printed for post-restart manual verification
 
 Restart Claude Code and Codex to pick up the gbrain tools.
@@ -657,8 +655,6 @@ gbrain status: GREEN  (mode: local-stdio)
   Code import ..... OK   <last_imported_head>
   Artifacts sync .. OK   <artifacts_sync_mode> to <remote>
   Transcripts ..... OK   <recent|all>: <N> sessions, last ingest <when> | INFO <off|not set>: skipped
-  CLAUDE.md ....... OK
-  AGENTS.md ....... OK | N/A
   Smoke test ...... OK   put → search round-trip
 
 Run `/setup-gbrain` again any time gbrain feels off; it's safe and idempotent.
@@ -676,10 +672,9 @@ clone.
 
 ### Next: `/sync-gbrain`
 
-This skill does not write the `## GBrain Search Guidance` block in CLAUDE.md or AGENTS.md;
-`/sync-gbrain` writes it once this repo's code index answers a read. Unless
-the verdict is RED, AskUserQuestion: "Run `/sync-gbrain` now to index this
-repo and add the search guidance to CLAUDE.md?" A) Run it now (read and
+`/sync-gbrain` indexes this repo and, once the index answers a read, adds one
+line to CLAUDE.md that tells agents to use it. Unless the verdict is RED,
+AskUserQuestion: "Run `/sync-gbrain` now to index this repo?" A) Run it now (read and
 follow the sync-gbrain skill) B) Later. If B, or with `SESSION_KIND: spawned`
 or `headless`, end by naming `/sync-gbrain` as the next step. On PGLite, while
 `pgrep -f 'gbrain embed'` finds the backfill, recommend B, or wait for it to end.
@@ -773,5 +768,3 @@ invocation.
   ```
 
   Release it (`rm -r`, not rmdir) on normal exit AND in the SIGINT trap.
-- **CLAUDE.md is the audit trail** (and AGENTS.md for Codex). Always update
-  them in Step 8 after a successful setup.

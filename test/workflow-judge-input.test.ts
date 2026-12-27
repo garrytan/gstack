@@ -197,39 +197,6 @@ describe('skill file bundle', () => {
     expect(() => readWorkflowJudgeInput({ root, skillPath: 'example/SKILL.md', startMarker: '## Begin', endMarker: '## Earlier' })).toThrow(/End marker not found/);
   });
 
-  test('generated ship includes base-branch initialization and every lazy section once', () => {
-    const skillPath = 'ship/SKILL.md';
-    const source = readFileSync(join(ROOT, skillPath), 'utf8');
-    // Retain both the opening contract and initialization, regardless of their
-    // ordering in the authored workflow.
-    const startMarker = '# Ship:';
-    const endMarker = '## Important Rules';
-    const input = readWorkflowJudgeInput({ root: ROOT, skillPath, startMarker, endMarker });
-    const entrypoint = input.files.find(file => file.kind === 'entrypoint');
-    expect(entrypoint?.content).toBe(source.slice(source.indexOf(startMarker), source.indexOf(endMarker, source.indexOf(startMarker))));
-    expect(entrypoint?.content).toContain('Routine authorization never waives those gates or their required user decisions');
-    expect(input.text).toContain('git remote get-url origin');
-    expect(entrypoint?.content).toContain('STOP blocks advancement until the stated repair/resume route clears');
-    const flow = input.text.replace(/\s+/g, ' ');
-    expect(flow).toContain('Every invocation repeats Steps 1–16');
-    expect(flow).toContain('children return evidence, not permission to proceed');
-    expect(flow).toContain('Follow the saved work list');
-    expect(flow).not.toContain('| At step | Outcome |');
-    expect(flow).toContain('Offline output without that fallback, failure, malformed output or an empty version is unusable');
-    expect(input.text).toContain('## Step 0: Detect platform and base branch');
-    expect(input.text).toContain('gh pr view --json baseRefName');
-    expect(input.text).toContain('Print the detected base branch name.');
-    expect(occurrences(input.text, startMarker)).toBe(1);
-    const sections = input.files.filter(file => file.kind === 'section');
-    expect(sections.map(file => file.path)).toEqual(sectionPaths('ship'));
-    for (const file of sections) {
-      const source = readFileSync(join(ROOT, file.path), 'utf8');
-      expect(file.content).toBe(source);
-      expect(occurrences(input.text, source)).toBe(1);
-      expect(file.startLine).toBe(1);
-    }
-  });
-
   test('generated engineering review includes the scope choices and readiness probe its steps reference', () => {
     const skillPath = 'plan-eng-review/SKILL.md';
     expect(ENG_REVIEW_EXCERPT.skillPath).toBe(skillPath);

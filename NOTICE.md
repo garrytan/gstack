@@ -20,15 +20,6 @@ Unmodified copy:
 
 - `test/fixtures/impeccable-antipatterns.json`: `crates/live/assets/antipatterns.json` at commit 87d8f6d6 (engine-v0.1.3), wrapped in a `_source` provenance object.
 
-Not distributed: `bin/gstack-design-detect.ts` invokes an impeccable engine the
-user installed. gstack does not ship or mirror that engine and never runs impeccable's
-installer or launcher. The one download gstack can make is the engine binary
-itself, only after the user accepts a design skill's one-time offer: fetched from
-impeccable's own GitHub release into `~/.impeccable/bin/<version>/`, verified
-against the checksum pinned in `lib/design-detect-contract.ts`, and recorded in
-the egress ledger first. gstack does not audit the engine's network behavior; the
-wrapper refuses URL targets so gstack never asks it to touch the network.
-
 ## ai-design-skills and redesign-skill — Copyright (c) 2026 Elaya — MIT License
 
 https://github.com/elayadesign/ai-design-skills (`skills/landing-page-design`,
@@ -40,12 +31,6 @@ Derived, modified (rules rewritten in gstack's voice and reconciled with its
 design rules; Elaya's fixed fonts, colors, spacing values, icon sets and
 signature components are not carried over):
 
-- `design-html/sections/craft.md.tmpl`: the Persuade intake, page archetypes,
-  page structure, conversion and copy rules, indexing and build order from
-  landing-page-design Part A; the content-realism, ship-floor, scale-snapping,
-  line-break and motion rules from landing-page-design Part B, the website
-  context of design-to-motion and the redesign-skill audit; and the generated
-  `design-html/SKILL.md` / `sections/craft.md`.
 - `lib/design-lint/rules/copy.ts`: the content-realism and ship-floor tells,
   the design lint's copy tier.
 - `design-shotgun/SKILL.md.tmpl`: page archetypes as a variant axis.
@@ -142,8 +127,7 @@ design is not a defect, missing context; independent agreement as the strongest 
 text is carried; this entry is a courtesy.
 Also ideas, not text, from `pstack/skills/blast-radius`, `recall`, `benchmark-checklist`,
 `architect` (`references/design-red-flags.md`) and `principle-attack-the-premise`
-(Garry, 2026-10-26: "Do it, send"): the one safety fact and the five-rung evidence ladder in
-/ship's Blast radius PR section (`ship/sections/pr-body.md.tmpl`); the transcript-mining fallback and its status-tagged brief in
+(Garry, 2026-10-26: "Do it, send"): the transcript-mining fallback and its status-tagged brief in
 `context-restore/sections/transcripts.md.tmpl`; the seven questions in
 `benchmark/sections/vet-the-number.md.tmpl`; the second-shape comparison and the eight
 design red flags in Section 1 of `plan-eng-review/sections/review-sections.md.tmpl`; and the generated

@@ -32,15 +32,12 @@
     },
     "hosts/claude/hooks/question-preference-hook.ts": {
       "e2e": [
-        "auto-decide-preserved",
-        "docsync-spawned"
+        "auto-decide-preserved"
       ],
       "llmJudge": []
     },
     "hosts/claude/hooks/auq-error-fallback-hook.ts": {
-      "e2e": [
-        "docsync-spawned"
-      ],
+      "e2e": [],
       "llmJudge": []
     },
     "hosts/claude/hooks/timeline-stop-hook.ts": {
