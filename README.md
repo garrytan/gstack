@@ -48,17 +48,17 @@ Your call
 
 ## What we know about this version
 
-Checked on v1.115.0.0, December 25, 2026:
+Checked on v1.116.0.0, December 27, 2026:
 
-- **It's small until you use it.** The default install adds nine skills and an updater. Together they add 710 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
-- **The command guard catches most destructive commands, if you're there to answer.** In [a replay of 254,322 agent commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) it caught 931 of 948 destructive ones and wrongly questioned or blocked 0.39% of the harmless ones. With nobody there to answer (`claude -p`, the Agent SDK), it mostly just warns: it blocked 5 of the 948. The guard was improved on this same set, so that's no forecast for new commands.
-- **The skills did what their instructions say** in all 79 release checks on Claude Opus 5.6, one of them on its second try ([test run](https://github.com/garrytan/gstack/actions/runs/51798067033)). That doesn't tell you whether they make your agent's work better.
+- **It's small until you use it.** The default install adds nine skills and an updater. Together they add 701 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
+- **The command guard catches most destructive commands, if you're there to answer.** It hasn't changed since v1.115.0.0. There, in [a replay of 254,322 agent commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) it caught 931 of 948 destructive ones and wrongly questioned or blocked 0.39% of the harmless ones. With nobody there to answer (`claude -p`, the Agent SDK), it mostly just warns: it blocked 5 of the 948. The guard was improved on this same set, so that's no forecast for new commands.
+- **The skills did what their instructions say** in all 58 release checks on Claude Opus 5.6 ([test run](https://github.com/garrytan/gstack/actions/runs/52186667989)). That doesn't tell you whether they make your agent's work better.
 
 To find out, we compare gstack with the same model working without it, publish the losses too, and delete what loses. No skill has shown a clear benefit on Opus 5.6 yet, and no new test is running right now.
 
 | On Claude Opus 5.6 | Compared with no gstack |
 |---|---|
-| `/review` | Unclear, for this version and for the cheaper one in the next release. Numbers below. |
+| `/review` | Unclear, for this version and for v1.115.0.0. Numbers below. |
 | `/gstack-ship` | [No benefit shown](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-994-plain-opus-shipping-result.md). Plain Opus 5.6 got 9 of 11 tricky branches right in all three tries. That left too little room to improve, so we didn't run the skill. |
 | `/plan-eng-review`, `/autoplan` | Not compared on this version. In November, on Opus 5.5, an older version [made no clear difference](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-11-23-geva-543-eng-review-planted-results/README.md) on 64 real bugs, against a plain review of the plan. |
 | `/plan-ceo-review`, `/office-hours` | Not compared on this version |
@@ -67,8 +67,8 @@ To find out, we compare gstack with the same model working without it, publish t
 
 **The `/review` numbers,** against the same model simply asked for a review:
 
-- **v1.115.0.0:** on 11 pull requests with a proven serious bug, [both caught the same 7](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md). `/review` averaged $9.36, the plain review $0.58. That's too few cases to rule out a difference.
-- **Next release** (tested at `712b5085`): on 19 other pull requests, `/review` [found 35 serious problems](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-995-repaired-review-against-plain-opus/README.md) that running code could prove, for $1.33 each time. One plain review found 25 for $0.46, four together 44 for $1.84. Against those four, the result is unclear. `/review` said it repaired 29 of its 35, and none of those showed up again.
+- **This version** (tested at `712b5085`, with small fixes since): on 19 pull requests, `/review` [found 35 serious problems](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-995-repaired-review-against-plain-opus/README.md) that running code could prove, for $1.33 each time. One plain review found 25 for $0.46, four together 44 for $1.84. Against those four, the result is unclear. `/review` said it repaired 29 of its 35, and none of those showed up again.
+- **v1.115.0.0:** on 11 other pull requests with a proven serious bug, [both caught the same 7](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md). That `/review` averaged $9.36, the plain review $0.58. That's too few cases to rule out a difference.
 
 [What we removed, the numbers, and what to ask instead](docs/cut-skills.md) · [Results for older versions, wins and losses](https://github.com/garrytan/gstack-evals#results-at-a-glance)
 
