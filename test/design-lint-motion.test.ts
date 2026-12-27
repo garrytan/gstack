@@ -230,6 +230,58 @@ describe('design-lint motion: content-hidden-at-rest (gate 62)', () => {
   });
 });
 
+describe('design-lint motion: the reveal trap (content-hidden-at-rest under a .js scope)', () => {
+  const body = '<section class="reveal"><h2>Morning</h2><p>High water at 06:12.</p></section>';
+  const trap = async (css: string, scope?: 'page' | 'component') => only(await lintPage(page(css, body, { reduce: true }), { scope }), 'content-hidden-at-rest').map((f) => f.evidence);
+  const HIDE = 'html.js .reveal { opacity: 0; }';
+
+  test('a revealing rule the .js scope outranks blocks at the hiding declaration, with the selector that would win', async () => {
+    const html = page(HIDE + '\n.reveal.in { opacity: 1; }', body, { reduce: true });
+    expect(only(await lintPage(html), 'content-hidden-at-rest').map((f) => [f.grade, f.line, f.evidence, f.fix])).toEqual([[
+      'blocks', lineOf(html, HIDE), 'html.js .reveal (opacity: 0) outranks .reveal.in, so the content never appears',
+      'give the revealing rule more weight than html.js .reveal, for example html.js .reveal.in',
+    ]]);
+  });
+  test.each([
+    ['a tie the hiding rule wins by coming last', '.reveal.in { opacity: 1; } .js .reveal { opacity: 0; }'],
+    ['!important on the hiding rule', '.js .reveal { opacity: 0 !important; } .js .reveal.in { opacity: 1; }'],
+    ['visibility', 'html.js .reveal { visibility: hidden; } .reveal.in { visibility: visible; }'],
+    ['a state class on the parent', 'html.js main .reveal { opacity: 0; } .in-view .reveal { opacity: 1; }'],
+    ['a section class between the scope and the content', 'html.js .tides .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
+    [':where() carries no weight', 'html.js .reveal { opacity: 0; } :where(html.js) .reveal.in { opacity: 1; }'],
+    ['a hiding rule in a selector list', 'html.js .rise, html.js .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
+    ['a scope wrapped in :is()', ':is(html.js) .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
+    ['an override that only phones get', HIDE + ' .reveal.in { opacity: 1; } @media (max-width: 600px) { html.js .reveal { opacity: 1; } }'],
+    ['an html:not(.no-js) scope', 'html:not(.no-js) .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
+  ])('flags %s', async (_name, css) => { expect((await trap(css)).length).toBe(1); });
+  test.each([
+    ['the revealing rule repeats the scope', HIDE + ' html.js .reveal.in { opacity: 1; }'],
+    ['the revealing rule comes last at equal weight', '.js .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
+    ['the revealing rule is !important', HIDE + ' .reveal.in { opacity: 1 !important; }'],
+    ['one of two revealing rules wins', HIDE + ' .reveal.in { opacity: 1; } html.js .reveal[data-seen] { opacity: 1; }'],
+    ['the scope carries no weight', ':where(html.js) .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
+    ['the hiding rule excludes the revealed state', 'html.js .reveal:not(.in) { opacity: 0; } .reveal.in { opacity: 1; }'],
+    ['a later rule cancels the hiding rule', HIDE + ' .reveal.in { opacity: 1; } html.js .reveal { opacity: 1; }'],
+    ['an !important rule shows it in every state', HIDE + ' .reveal.in { opacity: 1; } .reveal { opacity: 1 !important; }'],
+    ['the revealing rule repeats a scope wrapped in :is()', ':is(html.js) .reveal { opacity: 0; } :is(html.js) .reveal.in { opacity: 1; }'],
+    ['an animation reveals it', HIDE + ' .reveal.in { opacity: 1; animation: show 400ms both; } @keyframes show { to { opacity: 1; } }'],
+    ['the scope is dropped once the page has loaded', 'html.js-loading .reveal { opacity: 0; } .reveal.in { opacity: 1; }'],
+    ['a collapsed panel hides its labels on purpose', 'html.js .rail.collapsed .label { opacity: 0; } .label.active { opacity: 1; }'],
+    ['only print shows it', HIDE + ' html.js .reveal.in { opacity: 1; } @media print { .reveal.all { opacity: 1; } }'],
+    ['a menu opens', 'html.js .menu { opacity: 0; visibility: hidden; } html.js .menu.open { opacity: 1; visibility: visible; }'],
+    ['a menu opens from its button', '.js .menu { opacity: 0; } .js [aria-expanded="true"] + .menu { opacity: 1; }'],
+    ['a tab panel is selected', '.js .tab-panel { visibility: hidden; } .tab-panel.active { visibility: visible; }'],
+    ['a tab panel is selected by attribute', 'html.js [role="tabpanel"] { opacity: 0; } html.js [role="tabpanel"][data-active] { opacity: 1; }'],
+    ['a dialog opens', '.js dialog { opacity: 0; } dialog[open] { opacity: 1; }'],
+    ['a modal opens from a class on the body', '.js .modal { opacity: 0; } body.modal-open .modal { opacity: 1; }'],
+    ['a disclosure uses :target', '.js .drawer { visibility: hidden; } .drawer:target { visibility: visible; }'],
+    ['the text is for screen readers only', 'html.js .sr-only { opacity: 0; } .sr-only.live { opacity: 1; } html.js .visually-hidden { opacity: 0; } .visually-hidden.live { opacity: 1; }'],
+    ['a skip link waits for focus', 'html.js .skip-link { opacity: 0; } .skip-link:focus { opacity: 1; }'],
+    ['nothing in the sheet claims to reveal it', HIDE + ' .reveal { opacity: 1; }'],
+    ['cascade layers decide the winner', '@layer base { ' + HIDE + ' } .reveal.in { opacity: 1; }'],
+  ])('stays quiet when %s', async (_name, css) => { expect(await trap(css)).toEqual([]); });
+});
+
 describe('design-lint motion: the shared fixtures', () => {
   test('slopped.html trips the planted motion tells at their lines', async () => {
     const f = (await lint([path.join(FIXTURES, 'slopped.html')], { cwd: ROOT, warn: (l: string) => { throw new Error(l); } })).findings;

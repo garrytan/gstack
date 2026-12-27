@@ -50,19 +50,19 @@ describe('gstack-ship-queue count', () => {
     ]);
   });
 
-  test('more than 6 finished PRs prints DRAIN; exactly 6, none a day old, does not', () => {
-    const six = [1, 2, 3, 4, 5, 6].map(n => pr(n, n));
-    expect(run(six).out.lines.some(l => l.startsWith('DRAIN:'))).toBe(false);
-    const seven = run([...six, pr(7, 7)]).out.lines;
-    expect(seven[0]).toBe('QUEUE_COUNT: finished=7 waited_24h=0 oldest=7h #7 open=7 base=main authors=garrytan,capy-ai,garrytan-agents');
-    expect(seven.at(-1)).toBe('DRAIN: 7 finished PRs are waiting (more than 6); start a drain this turn: land them, bundle them, or send each idle owner its next step (docs/captain.md#drain-the-queue)');
+  test('more than 10 finished PRs prints DRAIN; exactly 10, none a day old, does not', () => {
+    const ten = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => pr(n, n));
+    expect(run(ten).out.lines.some(l => l.startsWith('DRAIN:'))).toBe(false);
+    const eleven = run([...ten, pr(11, 11)]).out.lines;
+    expect(eleven[0]).toBe('QUEUE_COUNT: finished=11 waited_24h=0 oldest=11h #11 open=11 base=main authors=garrytan,capy-ai,garrytan-agents');
+    expect(eleven.at(-1)).toBe('DRAIN: 11 finished PRs are waiting (more than 10); start nothing new until they land (crew/docs/captain.md#drain-the-queue)');
   });
 
   test('one PR waiting 24 hours since its last commit prints DRAIN on its own; 23 hours does not', () => {
     expect(run([pr(1, 23.9)]).out.lines.some(l => l.startsWith('DRAIN:'))).toBe(false);
     const lines = run([pr(1, 2), pr(4670, 31)]).out.lines;
     expect(lines[0]).toBe('QUEUE_COUNT: finished=2 waited_24h=1 oldest=31h #4670 open=2 base=main authors=garrytan,capy-ai,garrytan-agents');
-    expect(lines.at(-1)).toMatch(/^DRAIN: 1 has waited 24h or more \(oldest #4670, 31h\); start a drain this turn/);
+    expect(lines.at(-1)).toMatch(/^DRAIN: 1 has waited 24h or more \(oldest #4670, 31h\); whoever wrote it lands it now /);
   });
 
   test('both bounds name both reasons; past 10 finished the list folds; over 100 open PRs says the count is partial', () => {
@@ -71,7 +71,7 @@ describe('gstack-ship-queue count', () => {
     expect(lines[1]).toBe('QUEUE_COUNT_PARTIAL: counted the oldest 12 of 140 open PRs');
     expect(lines.filter(l => l.startsWith('FINISHED: #'))).toHaveLength(10);
     expect(lines).toContain('FINISHED: and 2 more');
-    expect(lines.at(-1)).toMatch(/^DRAIN: 12 finished PRs are waiting \(more than 6\) and 12 have waited 24h or more \(oldest #12, 41h\); /);
+    expect(lines.at(-1)).toMatch(/^DRAIN: 12 finished PRs are waiting \(more than 10\) and 12 have waited 24h or more \(oldest #12, 41h\); /);
   });
 
   test('--authors replaces the default list, and a failed gh call refuses with the fix instead of printing a zero count', () => {

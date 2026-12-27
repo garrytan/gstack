@@ -15,8 +15,8 @@ export const PREGATE_POLICY_RESULT_CODES = {
   },
   PREGATE_SECRETS: {
     anchor: 'pregate-secrets', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-redact found a HIGH or MEDIUM finding in the branch’s added lines',
-    fix: 'rotate the credential, remove it from the added lines (git history included), then rerun; `secrets` cannot be downgraded',
+    summary: 'gstack-redact found a HIGH or MEDIUM finding in the branch’s added lines, or in a commit it would publish',
+    fix: 'take the credential out of every commit that holds it (a new commit that deletes it is not enough), rotate it if one of them was ever pushed, then rerun; `secrets` cannot be downgraded',
   },
   PREGATE_PIN_REFUSED: {
     anchor: 'pregate-pin-refused', doc: 'crew/docs/troubleshooting.md',

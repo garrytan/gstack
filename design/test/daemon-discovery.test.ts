@@ -78,6 +78,12 @@ describe("daemon-state helpers", () => {
     expect(readStateFile(stateFile)).toBeNull();
   });
 
+  test("a port that isn't a whole number counts as no daemon", () => {
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    fs.writeFileSync(stateFile, JSON.stringify({ pid: 999_999_999, port: "9", token: "t" }));
+    expect(readStateFile(stateFile)).toBeNull();
+  });
+
   test("spawned daemon writes a usable state file", async () => {
     const d = await spawn1();
     const state = readStateFile(stateFile);

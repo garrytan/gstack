@@ -101,7 +101,7 @@ describe('sidepanel.js: chat helpers ripped, terminal-injection helper survives'
 
   test('Inspector "Send to Code" routes through the live PTY', () => {
     const sendBtn = JS.slice(JS.indexOf('inspectorSendBtn.addEventListener'));
-    expect(sendBtn).toContain('window.gstackInjectToTerminal');
+    expect(sendBtn).toContain('window.gstackSendPageText');
     expect(sendBtn).not.toContain("type: 'sidebar-command'");
   });
 

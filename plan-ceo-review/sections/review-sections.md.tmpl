@@ -764,7 +764,7 @@ Evaluate:
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ### Section 11: Design & UX Review (skip if no UI scope detected)
-The CEO calling in the designer. Not a pixel-level audit — that's /plan-design-review and /design-review. This is ensuring the plan has design intentionality.
+The CEO calling in the designer. Not a pixel-level audit — that's /plan-design-review. This is ensuring the plan has design intentionality.
 
 Evaluate:
 * Information architecture — what does the user see first, second, third?
@@ -784,7 +784,7 @@ Required ASCII diagram: user flow showing screens/states and transitions.
 
 If this plan has significant UI scope and `/plan-design-review` is installed, recommend: "Consider running /plan-design-review for a deep design review of this plan before implementation." If `/plan-design-review` is not installed, do not offer to run it; note how to add it without replacing saved packs: `{{SETUP_COMMAND}} --add-include plan-design-review`.
 
-**Post-Implementation Design Audit (if UI scope detected):** After implementation, run `/design-review` on the live site to catch visual issues that can only be evaluated with rendered output.
+**Post-Implementation Design Audit (if UI scope detected):** After implementation, open the live pages at desktop and phone width to catch visual issues that only show in rendered output.
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ## Closing sequence
@@ -796,7 +796,7 @@ Continue through the blocks below in file order:
 4. **Required Outputs:** follow the three stages below: prepare the plan body and summary, save and verify the terminal report, then publish the summary in chat.
 5. **Cleanup and history:** archive old CEO plans only if the user approved it (otherwise skip cleanup), attempt Review Log under the Artifact outcomes policy, then display the dashboard with the actual logging outcome.
 6. **Navigation:** choose Next Steps and any docs/designs promotion; queue the next skill. For a substantive answer, call 0D for only that change, repeat Approval readiness and Required Outputs, then repeat step 5. Resume navigation without asking settled choices again. Navigation alone does not reopen decisions.
-7. **Learnings:** finish learning and brain write-back, then run the EXIT PLAN MODE GATE below (verifying completed work and saved readiness without asking again) and confirm **Section self-check**. After a passing gate, refresh the cache, run telemetry last, then exit or return to the caller.
+7. **Learnings:** finish learning, then run the EXIT PLAN MODE GATE below (verifying completed work and saved readiness without asking again) and confirm **Section self-check**. After a passing gate, refresh the cache, run telemetry last, then exit or return to the caller.
 
 ### Outside Voice Integration Rule
 
@@ -1003,8 +1003,8 @@ policy. If one fails, retain its diagnostic, show its actual unsaved fields and
 continue; do not claim that entry was recorded. Display the dashboard from saved
 history, clearly identifying this run as unlogged when its review-log write failed
 or was forbidden. This differs from 0H's required spec-metrics write.
-This payload omits the dashboard's optional `plan_sha256`: use age for freshness
-without claiming a content match when no hash was recorded.
+This payload omits the dashboard's optional `plan_sha256`: use the commit
+comparison for freshness without claiming a content match when no hash was recorded.
 
 Substitute these values from the Completion Summary before running the commands:
 - **TIMESTAMP**: current UTC ISO 8601 datetime
@@ -1032,7 +1032,7 @@ Substitute `SCOPE_SUMMARY` (e.g. "accepted 4 of 6 proposals", "held scope" or
 
 After displaying the Review Readiness Dashboard, recommend the next review(s) based on what this CEO review discovered. Read the dashboard output to see which reviews have already been run and whether they are stale.
 
-**Filter by installed availability first.** Check your available-skills list before recommending or offering to run any next skill — never offer to run a skill that is not installed (for example, `/plan-design-review` is in the opt-in `design` pack and is absent on a default Core-10 install). When a relevant optional skill is not installed, omit it from the options and note how to add it without replacing saved packs: `{{SETUP_COMMAND}} --add-include plan-design-review`.
+**Filter by installed availability first.** Check your available-skills list before recommending or offering to run any next skill — never offer to run a skill that is not installed (for example, `/plan-design-review` is in the opt-in `design` pack and is absent on a default core install). When a relevant optional skill is not installed, omit it from the options and note how to add it without replacing saved packs: `{{SETUP_COMMAND}} --add-include plan-design-review`.
 
 **Recommend /plan-eng-review if eng review is not skipped globally** — check the dashboard output for `skip_eng_review`. If it is `true`, eng review is opted out — do not recommend it. Otherwise, eng review is the required shipping gate. If this CEO review expanded scope, changed architectural direction, or accepted scope expansions, emphasize that a fresh eng review is needed. If an eng review already exists in the dashboard but the commit hash shows it predates this CEO review, note that it may be stale and should be re-run.
 
@@ -1056,7 +1056,7 @@ At the end of the review, if the vision produced a compelling feature direction,
 
 If promoted and those writes are permitted, copy the CEO plan content to `docs/designs/{FEATURE}.md` (create the directory if needed) and update the original CEO plan's `status` from `ACTIVE` to `PROMOTED`. Otherwise present the proposed design document in chat, marked not persisted; do not claim promotion occurred.
 
-## Learnings and brain write-back
+## Learnings
 
 Finish these review tasks without changing the plan, then continue to
 the EXIT PLAN MODE GATE below.
@@ -1064,8 +1064,6 @@ the EXIT PLAN MODE GATE below.
 {{LEARNINGS_LOG}}
 
 {{GBRAIN_SAVE_RESULTS}}
-
-{{BRAIN_WRITE_BACK}}
 
 ---
 

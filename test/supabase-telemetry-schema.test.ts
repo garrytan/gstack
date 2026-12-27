@@ -1,16 +1,18 @@
 /**
  * The telemetry backend in supabase/ matches what the client sends and keeps
- * the public key and signed-in users out. These are source checks: the edge
+ * the public key and signed-in users out. Most are source checks: the edge
  * functions run on Deno in Supabase and the migrations on the live project,
- * neither of which the free suite can reach.
+ * neither of which the free suite can reach. The free-text cases run the real
+ * telemetry-ingest handler with a stand-in database client.
  */
-import { describe, test, expect } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, test, expect, mock } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations');
-const INGEST = fs.readFileSync(path.join(ROOT, 'supabase', 'functions', 'telemetry-ingest', 'index.ts'), 'utf-8');
+const INGEST_FILE = path.join(ROOT, 'supabase', 'functions', 'telemetry-ingest', 'index.ts');
+const INGEST = fs.readFileSync(INGEST_FILE, 'utf-8');
 
 function emittedEventTypes(): Set<string> {
   const types = new Set<string>();
@@ -47,6 +49,66 @@ describe('telemetry-ingest accepts what the client sends', () => {
   test('ingest writes with the service role key, the only write path once 008 drops the anon policies', () => {
     expect(INGEST).toContain('Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")');
     expect(INGEST).not.toContain('SUPABASE_ANON_KEY');
+  });
+});
+
+describe('telemetry-ingest never stores the free text older installs send', () => {
+  let handler: (req: Request) => Promise<Response>;
+  let inserted: Array<Record<string, unknown>[]>;
+  let installs: Record<string, unknown>[];
+  const g = globalThis as Record<string, any>;
+  const deno = g.Deno;
+
+  beforeAll(async () => {
+    mock.module('https://esm.sh/@supabase/supabase-js@2', () => ({ createClient: () => ({ from: (table: string) => ({
+      insert: async (rows: Record<string, unknown>[]) => { expect(table).toBe('telemetry_events'); inserted.push(rows); return { error: null }; },
+      upsert: async (row: Record<string, unknown>) => { expect(table).toBe('installations'); installs.push(row); return { error: null }; },
+    }) }) }));
+    g.Deno = { env: { get: () => 'fixture' }, serve: (h: typeof handler) => { handler = h; } };
+    await import(INGEST_FILE);
+  });
+  afterAll(() => { if (deno === undefined) delete g.Deno; else g.Deno = deno; });
+  beforeEach(() => { inserted = []; installs = []; });
+
+  const MESSAGE = 'Dana Reyes could not open "Project Falcon" on build.falcon.example';
+  const STEP = 'deploy falcon-api for Dana';
+  const report = (id: string, extra: Record<string, unknown> = {}) => ({
+    v: 1, ts: '2026-12-01T00:00:00Z', event_type: 'skill_run', skill: 'qa', session_id: id, gstack_version: '1.113.3.0',
+    os: 'linux', arch: 'x86_64', duration_s: 9, outcome: 'error', error_class: 'test_failed', used_browse: true, sessions: 2,
+    installation_id: 'install-1', source: 'live', security_url_domain: null, security_payload_hash: null, security_confidence: null,
+    security_layer: null, security_verdict: null, host: 'claude_code', model_family: 'claude_opus', invoked: 'user',
+    exit_reason: 'test_failed', checks: 'failed', routing: 'both', harness_session_id: '0123456789abcdef', from_version: null,
+    upgrade_error: null, ...extra,
+  });
+  const stored = (id: string) => ({
+    schema_version: 1, event_type: 'skill_run', gstack_version: '1.113.3.0', os: 'linux', arch: 'x86_64',
+    event_timestamp: '2026-12-01T00:00:00Z', skill: 'qa', session_id: id, duration_s: 9, outcome: 'error', outcome_raw: null,
+    error_class: 'test_failed', used_browse: true, concurrent_sessions: 2, installation_id: 'install-1', source: 'live',
+    host: 'claude_code', model_family: 'claude_opus', invoked: 'user', exit_reason: 'test_failed', checks: 'failed', routing: 'both',
+    harness_session_id: '0123456789abcdef', from_version: null, upgrade_error: null,
+  });
+  async function send(body: unknown) {
+    const res = await handler(new Request('https://ingest.fixture.invalid', { method: 'POST', body: JSON.stringify(body) }));
+    return { status: res.status, body: await res.json() };
+  }
+
+  test('a report from an older install is stored without its error message and failed step, and otherwise whole', async () => {
+    expect(await send([report('old', { error_message: MESSAGE, failed_step: STEP })])).toEqual({ status: 200, body: { inserted: 1 } });
+    expect(inserted).toEqual([[stored('old')]]);
+    expect(installs).toMatchObject([{ installation_id: 'install-1', gstack_version: '1.113.3.0', os: 'linux' }]);
+  });
+
+  test('a report without the two fields is stored the same way', async () => {
+    expect(await send([report('new')])).toEqual({ status: 200, body: { inserted: 1 } });
+    expect(inserted).toEqual([[stored('new')]]);
+  });
+
+  test('a batch that mixes both kinds stores every report and none of the text', async () => {
+    const batch = [report('old-1', { error_message: MESSAGE, failed_step: STEP }), report('new-1'),
+      report('old-null', { error_message: null, failed_step: null }), report('old-2', { error_message: MESSAGE }), report('new-2')];
+    expect(await send(batch)).toEqual({ status: 200, body: { inserted: 5 } });
+    expect(inserted).toEqual([['old-1', 'new-1', 'old-null', 'old-2', 'new-2'].map(stored)]);
+    expect(JSON.stringify([inserted, installs])).not.toMatch(/Dana|alcon|error_message|failed_step/);
   });
 });
 

@@ -119,7 +119,7 @@ export function resolveSkillPacks(input: {
     for (const sub of def.includes_packs ?? []) expandPack(sub, stack);
   };
 
-  // Core pack is always included so `--pack design` adds design on top of Core-10.
+  // Core pack is always included so `--pack design` adds design on top of core.
   expandPack(registry.default_pack);
   for (const name of resolvedPacks) expandPack(name);
 
@@ -179,8 +179,8 @@ export function validateSkillPacksRegistry(root = ROOT): string[] {
   }
 
   const core = registry.packs[DEFAULT_PACK];
-  if (!core || !Array.isArray(core.skills) || core.skills.length !== 10) {
-    problems.push(`pack "core" must contain exactly 10 skills (got ${core?.skills?.length ?? 0})`);
+  if (!core || !Array.isArray(core.skills) || core.skills.length !== 9) {
+    problems.push(`pack "core" must contain exactly 9 skills (got ${core?.skills?.length ?? 0})`);
   }
 
   const seen = new Map<string, string>();

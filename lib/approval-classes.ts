@@ -14,7 +14,7 @@
  * given before an effect was added, does not cover the change
  * (lib/approval-citations.ts). Built-in detectors (the ship policy's
  * migration files when no declared class claims them) only report.
- * Callers: bin/gstack-approval-classes, bin/gstack-ship-receipt.
+ * Callers: bin/gstack-approval-classes, lib/approval-citations.ts.
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';

@@ -61,7 +61,7 @@ const tsScanner = new Bun.Transpiler({ loader: 'ts' });
 // A relative literal (`'../ship/sections/pr-body.md.tmpl'` read through
 // `new URL(…, import.meta.url)` or `readFileSync`) resolves from the file that
 // names it, like a relative import; without it a test reading a template by
-// relative path had no edge to the template (GSTA-121's test/ship-publication-gates.test.ts).
+// relative path had no edge to the template.
 const QUOTED = /['"`]((?:\.\.?\/)*[A-Za-z0-9_@][A-Za-z0-9_./@()[\]+-]*)['"`]/g;
 // A dot-led literal (`'.gitleaks.toml'`, `'../.github/x.yml'`) runs as its own pass and leaves its
 // closing quote unconsumed, so a closing quote followed by `.method(` never eats the next literal's quote.

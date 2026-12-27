@@ -404,7 +404,7 @@ function scanInternal(input: string, opts: ScanOptions, spans?: Map<Finding, Ori
   // Dedup by (id, original-offset) so overlapping global matches don't double-count.
   const seen = new Set<string>();
   // GST-4104: the spans of secret findings from rules other than env.kv*, so a
-  // declaration rule (env.kv.js, env.kv.go) whose whole literal is exactly one
+  // declaration rule (env.kv.json, env.kv.js, env.kv.go) whose whole literal is exactly one
   // of them stays quiet: a provider key in `const apiKey = "<key>"` reports as
   // its provider rule alone, and allowlisting that rule clears it, while a
   // literal that holds more (`"<key>" + "<other>"`) keeps the declaration
@@ -563,7 +563,7 @@ const PUBLIC_ENV_NAME = /(^|_)PUBLIC(_|$)/i;
 /** gstack's own credential-named variables whose values are not secrets (bin/gstack-brain-lock.sh sets the lock token). */
 export const NON_SECRET_ENV_NAMES: ReadonlySet<string> = new Set(["GSTACK_BRAIN_LOCK_TOKEN"]);
 const MIN_ENV_VALUE_LENGTH = 8;
-const DECLARATION_RULES = new Set(["env.kv.js", "env.kv.go"]);
+const DECLARATION_RULES = new Set(["env.kv.json", "env.kv.js", "env.kv.go"]);
 
 /**
  * The (name, value) pairs of `env` worth scanning for by value: credential-named
@@ -702,9 +702,8 @@ const MARKER_ONLY_PATTERN_IDS = new Set(["pem.private_key", "gcp.service_account
 
 /**
  * Replace EVERY finding's span with `<REDACTED-{id}>`, regardless of tier or
- * autoRedactable. For machine egress surfaces (telemetry error_message,
- * #1947) where structure preservation doesn't matter and fail-closed beats
- * fidelity. Returns null — caller must drop the whole payload — when:
+ * autoRedactable. For machine egress surfaces where structure preservation
+ * doesn't matter and fail-closed beats fidelity. Returns null — caller must drop the whole payload — when:
  *   - any finding's span cannot be located, or
  *   - any finding matched a marker-only pattern (PEM / GCP service-account
  *     JSON): their regexes capture the header, not the key material, so a

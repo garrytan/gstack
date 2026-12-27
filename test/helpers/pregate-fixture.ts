@@ -1,6 +1,6 @@
 /**
  * Fixture repo for the C-pregate tests (gstack-regen, gstack-pregate,
- * gstack-issue-links): a bare origin plus a working clone with a generator
+ * gstack-ship-receipt): a bare origin plus a working clone with a generator
  * (`gen.js` → `generated/digest.md` from `src/version.js`), a `lib/` module
  * tree, a `test/` tree whose files reach `lib/` through imports, repo-path
  * literals and the `bin/<name>` convention, two GitHub workflows (a Linux
@@ -14,14 +14,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { runScriptSync } from '../../lib/script-invocation';
-import { withRecordedReview } from './recorded-review-fixture';
 import { gitFixtureTemplate, rebindGitDir, type GitFixtureTemplate } from './git-fixture-template';
 import { gitArgvIn } from './scratch-repo';
 
 export const ROOT = path.resolve(import.meta.dir, '..', '..');
 export const BIN = (name: string) => path.join(ROOT, 'bin', name);
 
-export interface FixtureRepo { root: string; work: string; origin: string; home: string; git: (...args: string[]) => string; env: Record<string, string>; /** See withRecordedReview. */ reviewed?: boolean }
+export interface FixtureRepo { root: string; work: string; origin: string; home: string; git: (...args: string[]) => string; env: Record<string, string>; }
 
 export const BASE_REGISTRY = {
   $schema: 'https://github.com/garrytan/gstack/docs/pregate.md#generated-v1',
@@ -183,7 +182,7 @@ export function commit(repo: FixtureRepo, files: Record<string, string | null>, 
 }
 
 export function runBin(repo: FixtureRepo, name: string, args: string[], extraEnv: Record<string, string> = {}, cwd = repo.work) {
-  const r = withRecordedReview(repo, name, args, extraEnv, cwd, () => runScriptSync(BIN(name), args, { cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...repo.env, ...extraEnv } }));
+  const r = runScriptSync(BIN(name), args, { cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...repo.env, ...extraEnv } });
   return { status: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
 }
 
@@ -218,7 +217,7 @@ export function ghShim(repo: FixtureRepo, data: { issues?: Record<string, unknow
     '  node -e "const d=require(process.argv[1]);const p=d.issues[process.argv[2]];if(!p){console.error(\'GraphQL: Could not resolve to an Issue\');process.exit(1)}console.log(JSON.stringify(p))" "$DATA" "$3"',
     '  exit $?',
     'fi',
-    '# issue list: entries whose body contains the quoted --search token (number, title, body, author: what gstack-issue-links asks for)',
+    '# issue list: entries whose body contains the quoted --search token (number, title, body, author)',
     'if [ "$1" = "issue" ] && [ "$2" = "list" ]; then node -e "const a=process.argv.slice(2);const q=(a[a.indexOf(\'--search\')+1]||\'\').replace(/^\\"|\\" in:body$/g,\'\');console.log(JSON.stringify(require(process.argv[1]).issueList.filter(i=>!q||String(i.body||\'\').includes(q))))" "$DATA" "$@"; exit $?; fi',
     `if [ "$1" = "repo" ] && [ "$2" = "view" ]; then exec node "${path.join(dir, 'api.js')}" "$DATA" repo; fi`,
     `if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then shift 2; exec node "${path.join(dir, 'api.js')}" "$DATA" "$@"; fi`,

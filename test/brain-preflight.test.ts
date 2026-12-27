@@ -1,10 +1,9 @@
 /**
  * Brain-aware planning resolver tests (T4 / T19).
  *
- * Verifies the three resolvers in scripts/resolvers/gbrain.ts:
+ * Verifies the two resolvers in scripts/resolvers/gbrain.ts:
  *   - generateBrainPreflight — fires for preflight skills, empty for others
  *   - generateBrainCacheRefresh — same gating
- *   - generateBrainWriteBack — same gating; only weighted skills emit
  *
  * Gate-tier, free, pure import + render.
  */
@@ -13,7 +12,6 @@ import { describe, test, expect } from 'bun:test';
 import {
   generateBrainPreflight,
   generateBrainCacheRefresh,
-  generateBrainWriteBack,
 } from '../scripts/resolvers/gbrain';
 import { SKILL_DIGEST_SUBSETS } from '../scripts/brain-cache-spec';
 import { HOST_PATHS } from '../scripts/resolvers/types';
@@ -105,50 +103,6 @@ describe('generateBrainCacheRefresh', () => {
   });
 });
 
-describe('generateBrainWriteBack', () => {
-  test('emits write-back block for all 5 weighted preflight skills', () => {
-    for (const skill of Object.keys(SKILL_DIGEST_SUBSETS)) {
-      const out = generateBrainWriteBack(buildCtx(skill));
-      expect(out.length).toBeGreaterThan(0);
-      expect(out).toContain('Calibration Write-Back');
-      expect(out).toContain('BRAIN_CALIBRATION_WRITEBACK');
-    }
-  });
-
-  test('empty for non-preflight skills', () => {
-    expect(generateBrainWriteBack(buildCtx('ship'))).toBe('');
-  });
-
-  test('includes per-skill calibration weight (E5)', () => {
-    const ceo = generateBrainWriteBack(buildCtx('plan-ceo-review'));
-    expect(ceo).toContain('weight: 0.8'); // SKILL_CALIBRATION_WEIGHTS['plan-ceo-review'] = 0.8
-
-    const office = generateBrainWriteBack(buildCtx('office-hours'));
-    expect(office).toContain('weight: 0.9'); // strongest calibration weight
-
-    const design = generateBrainWriteBack(buildCtx('plan-design-review'));
-    expect(design).toContain('weight: 0.5'); // weakest (design predictions are noisy)
-  });
-
-  test('mentions personal trust policy gate (D11 codex tension)', () => {
-    const out = generateBrainWriteBack(buildCtx('plan-ceo-review'));
-    expect(out.toLowerCase()).toContain('personal');
-    expect(out).toContain('brain_trust_policy');
-  });
-
-  test('mentions fallback path when takes_add MCP op unavailable (upstream T8)', () => {
-    const out = generateBrainWriteBack(buildCtx('plan-ceo-review'));
-    expect(out).toContain('put_page');
-    expect(out).toContain('takes');
-  });
-
-  test('emits invalidation bash for affected cache digests', () => {
-    const out = generateBrainWriteBack(buildCtx('plan-ceo-review'));
-    // plan-ceo-review invalidates: product, goals, competitive-intel
-    expect(out).toContain('gstack-brain-cache invalidate');
-  });
-});
-
 describe('resolver registration in index.ts', () => {
   test('BRAIN_PREFLIGHT placeholder is registered', async () => {
     const { RESOLVERS } = await import('../scripts/resolvers/index');
@@ -159,10 +113,5 @@ describe('resolver registration in index.ts', () => {
   test('BRAIN_CACHE_REFRESH placeholder is registered', async () => {
     const { RESOLVERS } = await import('../scripts/resolvers/index');
     expect(RESOLVERS.BRAIN_CACHE_REFRESH).toBeDefined();
-  });
-
-  test('BRAIN_WRITE_BACK placeholder is registered', async () => {
-    const { RESOLVERS } = await import('../scripts/resolvers/index');
-    expect(RESOLVERS.BRAIN_WRITE_BACK).toBeDefined();
   });
 });

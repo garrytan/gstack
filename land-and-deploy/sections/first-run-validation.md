@@ -138,18 +138,13 @@ deployment facts on every run, and handles any true staging-first request before
 
 ### 1.5d: Readiness preview
 
-Tell the user: "Before I merge any PR, I run a series of readiness checks — code reviews, tests, documentation, PR accuracy. Let me show you what that looks like for this project."
-
-Preview the readiness checks that will run at Step 3.5 (without re-running tests):
+Tell the user: "Before I merge a PR I ask three things: did the tests pass on exactly this commit, is anything serious still open, and did a change that can't be undone get a second look? I also check the changelog, the docs and the PR description. Here's what that looks like for this PR."
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-review-read 2>/dev/null
+GH_REPO="$REPO" ~/.claude/skills/gstack/bin/gstack-land-check --pr "$PR_NUMBER" --sha "$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid -q .headRefOid)"
 ```
 
-Show a summary of review status: which reviews have been run, how stale they are.
-Also check if CHANGELOG.md and VERSION have been updated.
-
-Explain in plain English: "When I merge, I'll check: has the code been reviewed recently? Do the tests pass? Is the CHANGELOG updated? Is the PR description accurate? If anything looks off, I'll flag it before merging."
+Show its lines in plain English; nothing stops here. Also check if CHANGELOG.md and VERSION have been updated.
 
 ### 1.5e: Dry-run confirmation
 
@@ -172,12 +167,7 @@ and still refresh deployment facts before each merge approval."
 
 Save the deploy config fingerprint so we can detect future changes:
 ```bash
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
-mkdir -p "$GSTACK_STATE_ROOT"/projects/$SLUG
-CURRENT_HASH=$(sed -n '/## Deploy Configuration/,/^## /p' CLAUDE.md 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
-WORKFLOW_HASH=$(find .github/workflows -maxdepth 1 \( -name '*deploy*' -o -name '*cd*' \) 2>/dev/null | xargs cat 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
-echo "${CURRENT_HASH}-${WORKFLOW_HASH}" > "$GSTACK_STATE_ROOT"/projects/$SLUG/land-deploy-confirmed
+~/.claude/skills/gstack/bin/gstack-deploy-fingerprint save
 ```
 Continue to Step 2.
 

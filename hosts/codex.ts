@@ -33,7 +33,7 @@ const codex = defineHost({
   // sets its default_prompt, else "Use <name> for this task."). Codex also
   // gets a repo-local sidecar at
   // .agents/skills/gstack (symlinked runtime assets: bin, lib, browse, review,
-  // qa, design/dist, make-pdf/dist, ETHOS.md) — that behavior lives in setup's
+  // design/dist, make-pdf/dist, ETHOS.md) — that behavior lives in setup's
   // create_agents_sidecar, not here.
   generation: {
     generateMetadata: true,

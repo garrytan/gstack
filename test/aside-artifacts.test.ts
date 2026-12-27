@@ -53,7 +53,7 @@ describe('#4784: generated skill docs never copy artifacts out of the Aside sess
 
 describe('#4784: the $B fallback is unchanged by the Aside artifact fix', () => {
   const ctx = { skillName: 'browse', tmplPath: '', host: 'claude' as const, paths: HOST_PATHS['claude'] };
-  for (const skillName of ['browse', 'qa', 'design-review', 'canary']) {
+  for (const skillName of ['browse', 'canary']) {
     test(`${skillName}: only the Aside column of the translation table names the wrapper; $B commands stay as they were`, () => {
       const fallback = generateBrowseFallback({ ...ctx, skillName });
       expect(fallback).not.toContain('ASIDE_DIR');

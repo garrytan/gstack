@@ -1005,7 +1005,7 @@ Evaluate:
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ### Section 11: Design & UX Review (skip if no UI scope detected)
-The CEO calling in the designer. Not a pixel-level audit — that's /plan-design-review and /design-review. This is ensuring the plan has design intentionality.
+The CEO calling in the designer. Not a pixel-level audit — that's /plan-design-review. This is ensuring the plan has design intentionality.
 
 Evaluate:
 * Information architecture — what does the user see first, second, third?
@@ -1025,7 +1025,7 @@ Required ASCII diagram: user flow showing screens/states and transitions.
 
 If this plan has significant UI scope and `/plan-design-review` is installed, recommend: "Consider running /plan-design-review for a deep design review of this plan before implementation." If `/plan-design-review` is not installed, do not offer to run it; note how to add it without replacing saved packs: `./setup --add-include plan-design-review`.
 
-**Post-Implementation Design Audit (if UI scope detected):** After implementation, run `/design-review` on the live site to catch visual issues that can only be evaluated with rendered output.
+**Post-Implementation Design Audit (if UI scope detected):** After implementation, open the live pages at desktop and phone width to catch visual issues that only show in rendered output.
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ## Closing sequence
@@ -1037,7 +1037,7 @@ Continue through the blocks below in file order:
 4. **Required Outputs:** follow the three stages below: prepare the plan body and summary, save and verify the terminal report, then publish the summary in chat.
 5. **Cleanup and history:** archive old CEO plans only if the user approved it (otherwise skip cleanup), attempt Review Log under the Artifact outcomes policy, then display the dashboard with the actual logging outcome.
 6. **Navigation:** choose Next Steps and any docs/designs promotion; queue the next skill. For a substantive answer, call 0D for only that change, repeat Approval readiness and Required Outputs, then repeat step 5. Resume navigation without asking settled choices again. Navigation alone does not reopen decisions.
-7. **Learnings:** finish learning and brain write-back, then run the EXIT PLAN MODE GATE below (verifying completed work and saved readiness without asking again) and confirm **Section self-check**. After a passing gate, refresh the cache, run telemetry last, then exit or return to the caller.
+7. **Learnings:** finish learning, then run the EXIT PLAN MODE GATE below (verifying completed work and saved readiness without asking again) and confirm **Section self-check**. After a passing gate, refresh the cache, run telemetry last, then exit or return to the caller.
 
 ### Outside Voice Integration Rule
 
@@ -1615,8 +1615,8 @@ omit them only when no such phase applies. **VERDICT** is always present:
 
 **Unresolved-decisions status (MANDATORY):** This is the report's final content,
 after VERDICT. Count this review's open items from its ledger. For prior reviews,
-sum `unresolved` over the latest fresh row per skill (the dashboard's seven-day
-window), excluding the current skill so it is not counted twice.
+sum `unresolved` over the latest row per skill, excluding the current skill so it
+is not counted twice.
 
 - If both counts are zero, end with the exact unbolded line `NO UNRESOLVED DECISIONS`.
 - Otherwise use the bold label `**UNRESOLVED DECISIONS:**` (not a new heading),
@@ -1675,8 +1675,8 @@ policy. If one fails, retain its diagnostic, show its actual unsaved fields and
 continue; do not claim that entry was recorded. Display the dashboard from saved
 history, clearly identifying this run as unlogged when its review-log write failed
 or was forbidden. This differs from 0H's required spec-metrics write.
-This payload omits the dashboard's optional `plan_sha256`: use age for freshness
-without claiming a content match when no hash was recorded.
+This payload omits the dashboard's optional `plan_sha256`: use the commit
+comparison for freshness without claiming a content match when no hash was recorded.
 
 Substitute these values from the Completion Summary before running the commands:
 - **TIMESTAMP**: current UTC ISO 8601 datetime
@@ -1707,8 +1707,8 @@ After completing the review, read the review log and config to display the dashb
 ```
 
 **1. Choose the records to display.** Use the latest record for each row below.
-Do not use a record older than 7 days to clear a row, and never substitute an older
-success for a newer failure. Ship metrics are not review records.
+A record never expires because of its age. Never substitute an older success for a
+newer failure. Ship metrics are not review records.
 
 | Row | Choose the latest of | Status suffix |
 |---|---|---|
@@ -1740,8 +1740,8 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   Show recorded cycles, completed/converged fields and missing source/phase
   coverage. Unknown coverage is not a pass.
 - **Plan records** (plan-ceo-review, plan-eng-review, plan-design-review and
-  codex-plan-review) use the 7-day window, not the working-tree fingerprint.
-  If `plan_sha256` is set, compare the plan file and report a mismatch.
+  codex-plan-review) use the plan and commit checks below, not the working-tree fingerprint.
+  If `plan_sha256` is set, compare the plan file; a mismatch makes the record stale.
   Compare the recorded commit with `---HEAD---`; if different, run
   `git rev-list --count STORED_COMMIT..HEAD` and report
   "Note: {skill} review from {date} may be stale — {N} commits since review".
@@ -1749,7 +1749,7 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   suggest a re-run. Omit notes when all reviews are current.
 
 **3. Choose the historical verdict.** CLEARED requires the selected Eng Review
-to be `clean`, within 7 days and fresh under step 2. Otherwise report NOT CLEARED
+to be `clean` and fresh under step 2. Otherwise report NOT CLEARED
 and its missing, stale or open-issue reason. If `skip_eng_review` is true, show
 "SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
 Eng Review is required by default; `gstack-config set skip_eng_review true` disables that requirement.
@@ -1786,7 +1786,7 @@ explicitly, never as CLEAR. Display a fresh `clean` result as CLEAR and
 
 After displaying the Review Readiness Dashboard, recommend the next review(s) based on what this CEO review discovered. Read the dashboard output to see which reviews have already been run and whether they are stale.
 
-**Filter by installed availability first.** Check your available-skills list before recommending or offering to run any next skill — never offer to run a skill that is not installed (for example, `/plan-design-review` is in the opt-in `design` pack and is absent on a default Core-10 install). When a relevant optional skill is not installed, omit it from the options and note how to add it without replacing saved packs: `./setup --add-include plan-design-review`.
+**Filter by installed availability first.** Check your available-skills list before recommending or offering to run any next skill — never offer to run a skill that is not installed (for example, `/plan-design-review` is in the opt-in `design` pack and is absent on a default core install). When a relevant optional skill is not installed, omit it from the options and note how to add it without replacing saved packs: `./setup --add-include plan-design-review`.
 
 **Recommend /plan-eng-review if eng review is not skipped globally** — check the dashboard output for `skip_eng_review`. If it is `true`, eng review is opted out — do not recommend it. Otherwise, eng review is the required shipping gate. If this CEO review expanded scope, changed architectural direction, or accepted scope expansions, emphasize that a fresh eng review is needed. If an eng review already exists in the dashboard but the commit hash shows it predates this CEO review, note that it may be stale and should be re-run.
 
@@ -1810,7 +1810,7 @@ At the end of the review, if the vision produced a compelling feature direction,
 
 If promoted and those writes are permitted, copy the CEO plan content to `docs/designs/{FEATURE}.md` (create the directory if needed) and update the original CEO plan's `status` from `ACTIVE` to `PROMOTED`. Otherwise present the proposed design document in chat, marked not persisted; do not claim promotion occurred.
 
-## Learnings and brain write-back
+## Learnings
 
 Finish these review tasks without changing the plan, then continue to
 the EXIT PLAN MODE GATE below.
@@ -1841,34 +1841,6 @@ staleness detection: if those files are later deleted, the learning can be flagg
 already knows. A good test: would this insight save time in a future session? If yes, log it.
 
 
-
-## Brain Calibration Write-Back (gated)
-
-Skip unless `BRAIN_CALIBRATION_WRITEBACK` is set and the preamble/brain-health
-output or gstack config shows `brain_trust_policy@<endpoint-hash>=personal`.
-If unknown, skip. If both gates pass, record one durable
-typed prediction with `mcp__gbrain__takes_add`; if unavailable, use
-`mcp__gbrain__put_page` with a gstack:takes fence block.
-
-Take frontmatter:
-```yaml
-kind: bet
-holder: <user identity from whoami>
-claim: <one-line prediction the skill is making>
-weight: 0.8
-since_date: <today's date>
-expected_resolution: <date in 1-3 months depending on skill>
-source_skill: plan-ceo-review
-```
-
-After write, invalidate affected digests:
-
-```bash
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
-  ~/.claude/skills/gstack/bin/gstack-brain-cache invalidate product --project "$SLUG" 2>/dev/null || true
-  ~/.claude/skills/gstack/bin/gstack-brain-cache invalidate goals --project "$SLUG" 2>/dev/null || true
-  ~/.claude/skills/gstack/bin/gstack-brain-cache invalidate competitive-intel --project "$SLUG" 2>/dev/null || true
-```
 
 ---
 

@@ -150,7 +150,7 @@ describe('troubleshooting anchors (docs/troubleshooting.md and crew/docs/trouble
   test('result lines end with the code in parentheses and carry a fix clause', () => {
     expect(resultLine('gstack-artifact validate', 'ARTIFACT_STALE', 'findings.jsonl'))
       .toMatch(/^gstack-artifact validate: .+ \(findings\.jsonl\); fix: .+ \(ARTIFACT_STALE\)$/);
-    expect(resultLine('review-log', 'REVIEW_STATUS_MISMATCH')).toMatch(/; fix: .+ \(REVIEW_STATUS_MISMATCH\)$/);
+    expect(resultLine('ship', 'SHIP_BASE_RED_FIXER')).toMatch(/; fix: .+ \(SHIP_BASE_RED_FIXER\)$/);
   });
 
   test('every emitted troubleshooting anchor across the entire codebase resolves to a real anchor in its target file', () => {

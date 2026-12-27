@@ -403,25 +403,11 @@ Until gbrain ships:
 we always print the command rather than pretending we know who has
 permission to run it.
 
-### CLAUDE.md block in Path 4
+### CLAUDE.md
 
-Distinct from local-stdio mode. Token is **never** written to CLAUDE.md
-(many projects check CLAUDE.md into git). The block records the URL,
-the verified server version, the artifacts repo URL (if provisioned),
-and the per-repo trust policy.
-
-```markdown
-## GBrain Configuration (configured by /setup-gbrain)
-- Mode: remote-http
-- MCP URL: https://wintermute.tail554574.ts.net:3131/mcp
-- Server version: gbrain v0.27.1
-- Setup date: 2026-05-06
-- MCP registered: yes (user scope)
-- Token: stored in ~/.claude.json (do not commit; never written to CLAUDE.md)
-- Artifacts repo: github.com/garrytan/gstack-artifacts-garrytan (private)
-- Artifacts sync: artifacts-only
-- Current repo policy: read-write
-```
+`/setup-gbrain` writes nothing into CLAUDE.md or AGENTS.md (many projects check
+them into git). The token lives only in `~/.claude.json`, and
+`gstack-gbrain-detect` reads the rest live.
 
 ### Token rotation
 

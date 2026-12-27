@@ -23,7 +23,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/eval-plan/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/eval-plan/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/eval-plan/sections/preamble.md`
 
@@ -400,14 +400,3 @@ file with 2–3 plain takeaways ("We learned X. You should do X."), leading with
 then what didn't (ETHOS.md, Explain the Number). A null, cut-candidate, stopped, or
 `budget_exhausted` run is shelved work: note why, what reopens it, and where data lives
 (`docs/shelved-attempt.md`), and link it from the verdict.
-
-## Tier 3, after P7 (not in this skill yet)
-
-Deferred until P7 adoption:
-- Generated-world audit: check duplicate IDs, word-like codes, generic phrases; bidirectional mutation tests.
-- Steady state: background queues empty at snapshot time, queue depth gated.
-- Sealed paths: declared in plan; refuse quotes, self-check n-grams, emit provenance line.
-- Off-machine sync: `gstack-detach --sync-cmd <cmd> --sync-every <min>`.
-- Memory preflight: concurrency x per-process RAM, refuse >70% RAM.
-- Power tables: cite committed power output + rule-alternative sensitivity table.
-- QA soak: multi-hour mixed ingest with `CPU pinned, no progress` watchdog.

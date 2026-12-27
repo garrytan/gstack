@@ -90,12 +90,7 @@ describe('task-class model routing defaults — 5 control cases', () => {
     expect(esc.escalate).toBe(false);
     expect(esc.reason).toBe('no_escalation_trigger');
 
-    for (const rel of [
-      'docs/model-policy.md',
-      'capy/skill/gstack/captain.md',
-      'capy/skill/gstack/lane-card.md',
-      'crew/docs/captain.md',
-    ]) {
+    for (const rel of ['docs/model-policy.md']) {
       const text = readDoc(rel);
       expect(text, rel).toContain('google/gemini-4-neon');
       expect(text, rel).toContain('xhigh');
@@ -109,12 +104,7 @@ describe('task-class model routing defaults — 5 control cases', () => {
       expect(flat, rel).not.toMatch(/bounded bugs? with a clear(?: reproducing)? test (?:use|route to) `?openai\/gpt-6\.3-astra/i);
       expect(flat, rel).not.toMatch(/pairing Astra\+Neon|pair Astra and Neon|running Astra and Neon in parallel|split Astra\+Neon/i);
     }
-    for (const rel of [
-      'docs/model-policy.md',
-      'capy/skill/gstack/captain.md',
-      'capy/skill/gstack/lane-card.md',
-      'crew/docs/captain.md',
-    ]) {
+    for (const rel of ['docs/model-policy.md']) {
       expect(readDoc(rel), rel).toMatch(/routine Capy/i);
     }
     // factory.md and SKILL.md delegate model routing to docs/model-policy.md via gstack-models resolve
@@ -157,11 +147,7 @@ describe('task-class model routing defaults — 5 control cases', () => {
     expect(spec.args).toContain('--model=gpt-6.3-astra');
     expect(spec.args).toContain('model_reasoning_effort="high"');
 
-    for (const rel of [
-      'docs/model-policy.md',
-      'capy/skill/gstack/SKILL.md',
-      'crew/docs/captain.md',
-    ]) {
+    for (const rel of ['docs/model-policy.md', 'capy/skill/gstack/SKILL.md']) {
       const text = readDoc(rel);
       expect(text, rel).toMatch(/execution host|host, not just a model label/i);
     }
@@ -215,10 +201,7 @@ describe('task-class model routing defaults — 5 control cases', () => {
     const fallbackAgent = resolveAgentModel({ env: envFor(base, { GSTACK_PREFERENCES_FILE: prefs }) });
     expect(fallbackAgent.id).toBe('google/gemini-4-neon');
 
-    for (const rel of [
-      'docs/model-policy.md',
-      'crew/docs/captain.md',
-    ]) {
+    for (const rel of ['docs/model-policy.md']) {
       const text = readFlat(rel);
       expect(text, rel).toMatch(/keep the (?:applicable )?existing route/i);
       expect(text, rel).toMatch(/note the host gap/i);
@@ -261,12 +244,7 @@ describe('task-class model routing defaults — 5 control cases', () => {
     );
     expect(escCapped.cap_usd).toBe(75);
 
-    for (const rel of [
-      'docs/model-policy.md',
-      'capy/skill/gstack/captain.md',
-      'capy/skill/gstack/lane-card.md',
-      'crew/docs/captain.md',
-    ]) {
+    for (const rel of ['docs/model-policy.md']) {
       const text = readDoc(rel);
       expect(text, rel).toMatch(/duplicate implementations/i);
       expect(text, rel).toMatch(/break it|independent breaker/i);
@@ -335,12 +313,5 @@ describe('task-class model routing defaults — 5 control cases', () => {
     expect(skillCodexLine).toBeDefined();
     expect(skillCodexLine!).not.toMatch(/\bR\d{1,3}\b/);
     expect(skillCodexLine!).not.toMatch(/\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH)-\d+\b/);
-
-    const crewCaptainDoc = readDoc('crew/docs/captain.md');
-    const routingStart = crewCaptainDoc.indexOf('- **Task-class routing and complementary parallel work.**');
-    expect(routingStart).toBeGreaterThan(-1);
-    const routingBullet = crewCaptainDoc.slice(routingStart, crewCaptainDoc.indexOf('\n## ', routingStart));
-    expect(routingBullet).not.toMatch(/\bR\d{1,3}\b/);
-    expect(routingBullet).not.toMatch(/\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH)-\d+\b/);
   });
 });

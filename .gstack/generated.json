@@ -9,9 +9,7 @@
         "*/SKILL.md",
         "*/sections/*.md",
         "review/design-checklist.md",
-        "qa/templates/functional-report-template.md",
         "openclaw/gstack-*-CLAUDE.md",
-        "lib/dom-dump.js",
         "gstack/llms.txt",
         "agents-digest/gstack-AGENTS.md",
         "bin/gstack-doctor-components.sh"
@@ -34,7 +32,6 @@
         "scripts/models.ts",
         "scripts/resolvers/**",
         "lib/doctor-components.ts",
-        "lib/dom-dump-script.ts",
         "packs/skill-packs.json",
         "VERSION"
       ],

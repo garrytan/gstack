@@ -33,7 +33,8 @@ in your gstack checkout prints the doctor's absolute path). It prints one row
 each for the install, state root, Bun, hooks, Codex, the cached Codex model
 check, artifacts sync, the browse bundle, the other compiled binaries,
 Claude Code, the largest session journal and recent
-/autoplan guard codes. Each row is `ok`, `warn`,
+/autoplan guard codes. On a Mac it also says when the screen is locked or
+asleep, because an agent can't click there then. Each row is `ok`, `warn`,
 `not configured` or `fail` with its fix; only `fail` exits non-zero. It makes
 no paid call: the Codex rows report the cached model check and its age, and
 `--live` runs that check once. Paste its output into bug reports.
@@ -98,7 +99,7 @@ A project install lives in the project's `.claude/skills/gstack` or
 
 **Cursor freezes on load, or an agent's gstack skills went missing after an upgrade?** Each checkout now renders skills only for the agents installed from it (#1694). `./setup --status` lists them; `./setup --host <name>` adds one back. Pruned copies are in `~/.gstack/backups/host-renders/<time>-<id>/`, with every path in its `prune.log` ([host renders pruned](#host-renders-pruned)).
 
-**`/browse` (or `/qa`, `/design-review`) says `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`?** That's the probe telling you it's about to use the fallback browser. Want Aside? Open the app and sign in — `aside --version` should print a version and `aside repl 'console.log("ok")'` should print `ok` — then re-run. gstack never installs it for you. Want the fallback on purpose while Aside is open? `GSTACK_SKIP_ASIDE=1` makes every skill, the renderer, and `./setup` treat Aside as absent. When Aside is absent the probe prints `NEEDS_ASIDE: <OS>` and skills trust that line for the macOS-only download pitch; `GSTACK_PLATFORM` overrides the OS it names, for tests and unusual hosts (set it in your shell — gstack never reads it from a project `.env`).
+**`/browse` (or `/canary`) says `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`?** That's the probe telling you it's about to use the fallback browser. Want Aside? Open the app and sign in — `aside --version` should print a version and `aside repl 'console.log("ok")'` should print `ok` — then re-run. gstack never installs it for you. Want the fallback on purpose while Aside is open? `GSTACK_SKIP_ASIDE=1` makes every skill, the renderer, and `./setup` treat Aside as absent. When Aside is absent the probe prints `NEEDS_ASIDE: <OS>` and skills trust that line for the macOS-only download pitch; `GSTACK_PLATFORM` overrides the OS it names, for tests and unusual hosts (set it in your shell — gstack never reads it from a project `.env`).
 
 **`/browse` missing or fails on the fallback browser?** `/browse` lives in the opt-in `browser` pack — install it with `cd ~/.claude/skills/gstack && ./setup --pack browser` (or `./setup --add-include browse`). If it is already installed and the fallback browser fails, rebuild it with `cd ~/.claude/skills/gstack && bun install --production --frozen-lockfile && bun run build`.
 
@@ -114,7 +115,7 @@ types into that element; bare `browse type <text>` types into whatever has focus
 
 **State in the wrong place, or a setting that won't stick?** `~/.claude/skills/gstack/bin/gstack-paths --explain` shows which directory gstack uses for its state and why. See [docs/state-root.md](state-root.md).
 
-**Want shorter commands?** `cd ~/.claude/skills/gstack && ./setup --no-prefix` — switches from `/gstack-qa` to `/qa`. Your choice is remembered for future upgrades.
+**Want shorter commands?** `cd ~/.claude/skills/gstack && ./setup --no-prefix` — switches from `/gstack-review` to `/review`. Your choice is remembered for future upgrades.
 
 **Don't use some skills?** `gstack-config set disabled_skills make-pdf,pair-agent` stops registering them on every host, so their descriptions stop loading into each session. Claude Code updates right away; other hosts on their next `./setup --host <name>` or `/gstack-upgrade`. Their files stay installed, so a skill that calls a disabled one still works (you get a warning). Typos are rejected with the closest skill name, `gstack-upgrade` can't be disabled, and `gstack-config set disabled_skills ""` re-enables everything.
 
@@ -124,14 +125,13 @@ types into that element; bare `browse type <text>` types into whatever has focus
 
 **Don't want gstack writing learnings to `~/.gstack`?** `gstack-config set operational_learnings off` stops operational and automatic learning writes right away (explicit user-stated non-operational `/learn` entries still work) and leaves the "Operational Self-Improvement" and "Capture Learnings" sections out of rendered skills on the next `./setup` run (persisting across `/gstack-upgrade`). `gstack-config set operational_learnings on` (the default) and another `./setup` turn them back on.
 
-**Want namespaced commands?** `cd ~/.claude/skills/gstack && ./setup --prefix` — switches from `/qa` to `/gstack-qa`. Useful if you run other skill packs alongside gstack.
+**Want namespaced commands?** `cd ~/.claude/skills/gstack && ./setup --prefix` — switches from `/review` to `/gstack-review`. Useful if you run other skill packs alongside gstack.
 
 **Codex says "Skipped loading skill(s) due to invalid SKILL.md"?** Your Codex skill descriptions are stale. `${CODEX_HOME:-~/.codex}/skills/gstack` is a runtime directory, not the checkout: `./setup --status` shows the Codex row's source checkout. Fix: `cd <that source> && git pull && ./setup --host codex` — for a repo-local install, run it from inside the project.
 
 **Chromium install failed or hung during `./setup`?** The bundled browser is
 best-effort: setup records the reason, finishes registering every skill, and
-prints which skills are affected (`/qa`, `/qa-only`, `/design-review`,
-`/browse`, make-pdf, `/diagram`, `/pair-agent`). With Aside open, the browser
+prints which skills are affected (`/browse`, make-pdf, `/diagram`, `/pair-agent`). With Aside open, the browser
 skills keep running in Aside and only the fallback engine is missing;
 `/pair-agent` always needs the bundled browser. Fix the cause and re-run
 `./setup` (which preserves your saved packs and includes; add `--pack browser` if you also want `/browse`). Knobs:
@@ -146,7 +146,7 @@ gstack only deletes or links over a skill entry it can prove it created: a
 symlink into gstack, a directory carrying the `.gstack-owned` marker `./setup`
 writes into every directory it creates, or a SKILL.md that is byte-identical to
 gstack's or carries the generated `<!-- AUTO-GENERATED from ... -->` banner. A
-`qa/` or `ship/` you wrote yourself is left untouched by `./setup`,
+`review/` or `ship/` you wrote yourself is left untouched by `./setup`,
 `gstack-relink`, and both prefix-mode flips, and the linker names it in the
 final summary. Rename or move yours, or switch modes (`./setup --prefix` /
 `--no-prefix`) so the names stop colliding. If you started your own skill from
@@ -264,7 +264,10 @@ system Chromium on Alpine/musl); offline or proxied machines need network access
 to the Playwright CDN; on Linux hosts that block unprivileged user namespaces
 (AppArmor / seccomp), prefer a Chromium-specific AppArmor profile or allow user
 namespaces, or export `GSTACK_CHROMIUM_NO_SANDBOX=1` for trusted pages only so
-it applies to both the readiness check and browser skill runs; then re-run
+it applies to both the readiness check and browser skill runs; in Codex,
+Chromium crashes at launch while the `workspace-write` sandbox has no network
+access, so set `network_access = true` under `[sandbox_workspace_write]` in
+`~/.codex/config.toml` and start a new session; then re-run
 `<checkout>/bin/gstack-browser-ensure`. `--with-browser` on the installer
 front-loads the install on machines that want it now.
 
@@ -275,8 +278,7 @@ front-loads the install on machines that want it now.
 printed below gstack's). The host denies unprivileged user namespaces: stock
 Ubuntu 23.10+ under AppArmor, a container's seccomp profile, or
 `user.max_user_namespaces=0`. browse prints it after `Server failed to
-start:`, and `gstack-design-build preflight` prints it as
-`DESIGN_BUILD: unrendered code=BROWSER_SANDBOX`. gstack never turns the
+start:`. gstack never turns the
 sandbox off on its own: it already does so for root, CI, `CONTAINER` and
 Docker's `/.dockerenv`, and everywhere else that is your call.
 
@@ -486,19 +488,12 @@ checkout where the run started. Each `gstack-skill-start` renews the lease
 and opens a run that its `gstack-skill-end` closes; a lease whose runs are all
 closed is idle and never counts (GST-1205).
 A run open on the state root defers the Capy install-mode upgrade whatever
-its lease's age (GST-1677): `SELF_UPGRADE: deferred (/gstack-ship run <id>
-(<ledger>) is open on this machine, so gstack stays at <version> until it
+its lease's age (GST-1677): `SELF_UPGRADE: deferred (review run <token>
+(<file>) is open on this machine, so gstack stays at <version> until it
 ends (R75: upgrades wait for the workflow boundary); fix: <install> once the
-run ends (UPGRADE_BUSY))`, for a ship-budget ledger with no `closed_at`
-written in the last 6 hours, or `review run <token> (<file>)` for a review
+run ends (UPGRADE_BUSY))`, for a review
 start under 120 minutes old that `gstack-review-log --finish` has not
-consumed. A run that provably ended stops deferring at once
-(`gstack-ship-run live` prints `RUN_HOLD_RELEASED:` for each, GST-3546): the
-harness it ran under has exited or the machine restarted, or its own run
-record in its checkout finished or was abandoned (the record belongs to the
-newest ledger on that checkout created before it opened). A
-stopped run keeps deferring, since it may still resume, and so does an open run on Capy's shared harness; end a run that
-stopped working with `gstack-ship-run abandon`.
+consumed.
 
 **Fix.** Wait for those sessions to finish (`bin/gstack-lease list` shows
 every lease with its age and `alive|idle|dead|stale`; a holder is named as
@@ -645,7 +640,7 @@ names it as skipped in the `ok` line (#4324).
 **Fix.** Remove the pasted skill list from that section (keep any other gstack
 rules you wrote yourself). If you have the opt-in `browser` pack installed
 (`./setup --pack browser` or `./setup --add-include browse`), keep only the
-short browsing rule the doctor prints; on a default Core-10 install without
+short browsing rule the doctor prints; on a default core install without
 `/browse`, you can remove the `## gstack` section altogether:
 
 ```
@@ -1367,6 +1362,20 @@ sure nothing uses it.
 when no browser is using it; otherwise it starts fresh and prints how to import.
 `browse profiles` lists them, `browse profiles prune --days 30` removes idle ones.
 
+<a id="browse-profile-not-used"></a>
+### `[browse] This folder already had a browser profile that isn't on gstack's list ...`
+
+**Meaning.** Browse opens only profiles it made here (listed in
+`~/.gstack/browse-profiles.json`). This one isn't listed, so browse renamed it
+and started a new one. Nothing was deleted. You see this when the profile came
+with the folder, after you move or rename a project, and once per project after
+an update if you use `BROWSE_EXTENSIONS_DIR`, whose profiles weren't listed
+before.
+
+**Fix.** If the profile is yours, close the browser, delete the new
+`chromium-profile` and rename the old one back, as the message says. Otherwise
+delete the renamed folder.
+
 <a id="browse-blocked-address"></a>
 ### `Blocked: <host> is a cloud metadata or link-local address` / `... resolves to a cloud metadata or link-local address`
 
@@ -1669,8 +1678,8 @@ Windows 11 with Smart App Control on refuses to start them. Git Bash reports
 that as `Permission denied`, which looks like a file-permission problem but is
 code integrity (PowerShell says `An Application Control policy has blocked this
 file`). setup now runs each binary's `--version` and names the blocked ones and
-the skills that need them: the gstack browser fallback (`/browse`, `/qa`,
-`/qa-only`, `/design-review`, `/canary`, `/benchmark`, `/pair-agent`,
+the skills that need them: the gstack browser fallback (`/browse`,
+`/canary`, `/benchmark`, `/pair-agent`,
 `/scrape`, `/make-pdf`), the design binary (`/design-consultation`,
 `/design-shotgun`, `/design-html`, `/plan-design-review`) and `/retro global`.
 Every other skill works. `gstack-doctor` shows the same state in its
@@ -1853,8 +1862,8 @@ runs `gstack-gate-diff` or `gstack-diff-scope`.
 
 **Meaning.** On Codex, Factory, OpenCode, Cursor, Copilot and Kiro every bash
 block finds gstack on its own: an exported `GSTACK_ROOT` (with `bin/` and
-`lib/`), then a repo-local install, then the host's global install
-(`$CODEX_HOME/skills/gstack` on Codex). None existed. A skill installed for one
+`lib/`), then the host's global install (`$CODEX_HOME/skills/gstack` on Codex),
+then, only without one, a repo-local install. None existed. A skill installed for one
 folder (Hermes, or the Codex install `./setup` writes) is the exception for its
 first block: that block runs the folder's own `bin/gstack-skill-start` and
 ignores an exported `GSTACK_ROOT`. When the folder is missing, the block prints
@@ -2263,37 +2272,14 @@ does both by itself: the pass prints
 `RETRY: reader=outside-voice/opus-read-only ...`, then
 `RETRY: reader=outside-voice/gemini-4-carbon ...` if Opus refuses too. A
 retry whose model family is already the lane's or the native reviewer's (an
-Anthropic or Google lane, say) is skipped, because Step 11 refuses an outside
-voice of either family. Other
+Anthropic or Google lane, say) is skipped, because an outside voice of either family isn't a second one. Other
 hosts' outside voices (the Codex CLI, the api runner) only report this reason;
 rerun them by hand. When every attempt is refused, `RETRY: exhausted` and the
-Step 11 record's `outside_note` say the second-family read is missing: the
+record's `outside_note` say the second-family read is missing: the
 native review still runs and the PR body lists the gap as missing coverage,
 never as a pass.
 
 **Expected result.** `OUTSIDE_RECORD: ... "outside_status":"completed","outside_note":"second-family read by ..."`.
-
-<a id="outside-review-pre-dispatch-incompatible"></a>
-### `... blocked: the rendered review brief was blocked before dispatch as incompatible with host or policy requirements (...)`
-
-**Meaning.** A rendered review brief was determined before dispatch (`sent` was
-never recorded) to be incompatible with host or policy requirements
-(`kind=pre_dispatch_incompatible`). This is distinct from a post-dispatch
-provider refusal returned after `sent` (`kind=returned_refusal`, such as
-`cyber_policy_refused` or `review_refused`). In both cases mandatory review
-stays incomplete (`review_complete=false`), `gstack-review-dispatch verify`
-fails closed (`VERIFY: dirty`), and `gstack-ship-receipt write` refuses to
-stamp a receipt whenever the checkout run record or `--ledger` carries an
-unresolved blocked review.
-
-**Fix.** Do not edit the rendered brief, retry the refused operation, reroute
-to another model, or stamp a substitute receipt. Record the failure cleanly
-with `gstack-review-dispatch incompatible --ledger <ledger> --role <role> --pass <p> --reason "<detail>"`,
-then record the local blocked stop with `gstack-ship-receipt stop --run <run> --ledger <ledger>`
-and `gstack-ship-receipt result`, and escalate to the lane owner to update the
-prompt template or diff scope before starting a fresh review pass.
-
-**Expected result.** `REVIEW_BLOCKED: kind=pre_dispatch_incompatible ... review_complete=false next_action=escalate_to_owner_for_brief_or_scope_repair` and `GSTACK_RESULT: skill=ship status=blocked ...`, with no ship receipt written while the blocked run record or ledger remains unresolved.
 
 <a id="outside-review-truncated"></a>
 ### `... outside review unavailable: the reviewer hit its output token limit and the response is cut off (...)`
@@ -2677,120 +2663,16 @@ reviewers may not have seen that change, so the row's `review_binding.state` is 
 Review records fingerprint with `gstack-wtree --review`, which skips untracked root dot-folders
 that hold no tracked file (never `.github/` or `.gstack/`), so a test lane's scratch folder alone
 does not move the tree.
-Step 11.5 cannot bind it and inserts `9 → 10 → 11 → 11.5`. Logging the same results again
+Logging the same results again
 cannot repair it.
 
 **Fix.** Keep the checkout frozen (no edits, commits, merges or pushes) from a pass's start
 until every reviewer in it has returned and its row is logged. If the mid-pass change was
-your own fix to that pass's findings, log the pass with `"converged":false` and the fix
-as `"action":"fixed"`. `gstack-review-plan` then picks the repeat, never a fix-check since GST-3562: a fix
-gets a full pass on the range. Step 11.5 binds that pass's record. Rerun Step 11's native pass on the same frozen tree.
+your own fix in `/review`, log that finding as `"action":"fixed"`; the review then stands for
+the fixed files, and the whole diff isn't read again.
 
-**Expected result.** `gstack-review-read` shows both records at one tree with
-`review_freshness` `CURRENT`, and Step 11.5 continues to Step 12.
-
-<a id="ship-preflight-run-open"></a>
-### `STOP: /gstack-ship run <id> is open on this checkout and past its preflight (<record>; state …, beat_age …; …) ...`
-
-**Meaning.** A full `gstack-ship-preflight` (Steps 1-3) ran on a checkout where a
-/gstack-ship run already passed them and has not finished. A full preflight merges the
-base into the working tree, and that run's review readers diff this tree, so the
-merge would void their pass (gbrain-evals#317). /gstack-ship passes `--run <id>` (Step 1:
-the preamble's `SESSION_ID`; `ship/DRIVER.md` Phase 2: the run dir's name). Once
-Steps 1-3 succeed, preflight opens the run in the checkout's run record (the
-git dir's `gstack-ship-run`, [ship-policy.md](ship-policy.md#what-ends-a-run)).
-The run stays open until a gstack command ends it: `gstack-ship-release finish`
-removes the record, `gstack-ship-receipt stop` marks it stopped,
-`gstack-skill-end` marks it finished, and `gstack-ship-run abandon` ends a run
-that stopped working. No timer ends it, so a run that has waited two hours on CI
-still blocks (GST-3260). A stopped, finished or abandoned record of another run
-never blocks: the new run replaces it. A bare marker an older gstack wrote
-(state `legacy`) and a record gstack can't read (state `unreadable`) block as
-open. /gstack-ship's own first preflight, or a rerun after a Step 3 STOP, is never
-refused. A `--run` the record already names stops with `/gstack-ship run <id> already
-ended on this checkout` (or `already stopped`): a run id names one /gstack-ship run.
-
-**What is kept.** Nothing ran: no fetch, no merge, the tree is untouched.
-
-**Fix.** Rerun Step 5 with `gstack-ship-preflight --tests-only`, which never
-merges, or let that /gstack-ship finish. If that run is no longer working, end it with
-the `gstack-ship-run abandon` command the STOP prints, from the earliest time it
-prints ([ship-run-abandon-refused](../crew/docs/troubleshooting.md#ship-run-abandon-refused)), then rerun. A
-reused `--run` id needs a new id.
-
-**Expected result.** The preflight continues to `STATUS:` and `MERGE:`.
-
-<a id="ship-preflight-run-unrecorded"></a>
-### `STOP: cannot record /gstack-ship run <id> on this checkout's lease (...)`
-
-**Meaning.** `--run` was given, but `gstack-lease touch` could not open the run
-on the checkout's lease, for example while a live process holds its lock.
-Unrecorded, a later full preflight could not be refused, so preflight stops
-before the fetch instead of going on unprotected.
-
-**What is kept.** Nothing ran: no fetch, no merge.
-
-**Fix.** Do what the parenthesized `gstack-lease` line names (wait for the
-process holding `<git dir>/gstack-leases/.lock`), then rerun.
-
-<a id="ship-lane-not-carried"></a>
-### `STOP: SHIP_LANE_NOT_CARRIED: lane <label> did not carry from a verified CI run at this tree, and preflight never starts a mapped lane on its own ...`
-
-**Meaning.** `gstack-ship-preflight`, full or `--tests-only`, was given a lane whose exact
-command `origin/<base>`'s `.gstack/pregate.json` maps in `ship_lanes_from`,
-and no verified CI run carries it at this tree: the `CI_CARRY: none
-label=<label> (<reason>)` line above the STOP says why (`no_run`: CI has not
-run this tree yet; `dirty_tree`: uncommitted work; `tree_mismatch`: the run
-tested a merge of the branch with main that counts for no commit here). A
-`pull_request` run that tested the branch merged onto a newer main still
-carries when only the base moved: the merge is of this pushed head, and the
-branch's own added and removed lines in it are byte-identical to the head's at
-the same places, so main changed no line the branch changes and none next to
-one. That is safe because the run tested
-exactly the branch's changes on a newer main, and land checks the tree that
-lands with `land.merged_ci` ([ship-policy.md](ship-policy.md#ci-carry-base-moved)).
-When that rule refuses, a `CARRY_DIAGNOSIS:` line says why: main also changed
-a line the branch changes or one next to it, or the merge is of another commit. A mapped lane is the full suite, which can
-take most of an hour on a small machine (gbrain #9662: a 50-minute unit lane on
-4 CPUs), so preflight never starts it on its own, whatever the reason (GST-3019;
-a full preflight did until GST-3277).
-
-**What is kept.** Nothing ran: no lane, mapped or not, started. The pregate
-line above it is the pregate's own verdict.
-
-**Fix.** Follow the `NEXT:` lines. Commit and push the tree, dispatch the
-workflow they name (`gh workflow run <workflow> --ref <branch>`), wait with
-`gstack-ci-carry wait --base <base>`, and once it prints `CI_WAIT: green`
-rerun with `--tests-only` and the same `--lane` flags, which then carries the
-lane (a full preflight rerun with the same `--run` would stop on its open run). A workflow with no
-`workflow_dispatch` trigger, or a run profile that accepts no dispatched run,
-cannot be dispatched, so the `NEXT:` line says so: merge `origin/<base>` into
-the branch and push it, or, on a pull request you cannot push to, ask its
-author to. To run the lane on this machine instead, rerun with `--tests-only`
-and `--run-uncarried-here`.
-
-**Expected result.** `LANE: <label> carried run=<id>/<attempt> …`, or with
-`--run-uncarried-here`, `LANE: <label> pass …` from the run here.
-
-<a id="ship-base-unknown"></a>
-### `STOP: SHIP_BASE_UNKNOWN: --base <base> names no commit here ...`
-
-**Meaning.** `gstack-ship-preflight --audit --base <base>` could not resolve
-the base to a commit. A value that looks like a commit sha (7 to 64 hex
-characters) is tried as a commit this checkout holds first, then
-`origin/<base>`. Before GST-3019 a sha was read as `origin/<sha>`, which
-resolved to nothing and printed `CONTEXT: … files=0`, an empty diff that
-looked like a branch with no changes.
-
-**What is kept.** Nothing ran: no diff, commit list, coverage map or plan
-lookup was written.
-
-**Fix.** Pass the base branch name after `git fetch origin
-+refs/heads/<name>:refs/remotes/origin/<name>`, or a commit sha this checkout
-holds (`git fetch origin <sha>` first when it does not), then rerun.
-
-**Expected result.** `CONTEXT: diff=… files=<n> commits=<n>` for the diff
-against that base.
+**Expected result.** `gstack-review-read` shows the record with
+`review_freshness` `CURRENT`.
 
 <a id="review-fingerprint-tmpdir"></a>
 ### `gstack-wtree: cannot create a temp index under <dir>; set TMPDIR to a writable directory` / `gstack-review-log: cannot create a private object directory under <dir>; no working-tree fingerprint. Set TMPDIR to a writable directory.`
@@ -2830,8 +2712,7 @@ plan; the audit is `not run`.
 a delegating agent keeps the reviewer read-only, so it cannot edit the plan it
 judges). The review completed: it ends `DONE` with `PERSISTED: no`, records
 telemetry `success`, and returns the full report and decision ledger in its
-reply. Nothing was saved, so /gstack-ship's readiness dashboard has no Eng Review
-record and reports NOT CLEARED with "no saved Eng Review". A real failure (a
+reply. Nothing was saved, so gstack's review records hold no Eng Review. A real failure (a
 permitted save that failed, stale evidence) still ends `BLOCKED`.
 
 **What is kept.** The reply holds the complete report; its last line is the
@@ -2984,25 +2865,6 @@ gstack-slug --adopt-legacy --from <slug>
 Or stop the reminder: `gstack-slug --adopt-legacy --dismiss <slug>`.
 
 ---
-
-<a id="review-required-no-readers"></a>
-### `gstack-review-plan: not run (commits after the reviewed head would ship with no reviewer ...) (review_required_no_readers)`
-
-**Meaning.** After a full review pass (`--last full`), the plan was told the
-step fixed nothing: no `--fixed-blocking`, `--fixed-below`,
-`--touched-gate` or `--blocking-open`. But `--range-base` shows the PR has its
-own new commits since the reviewed head. Planning `done` there would ship those
-commits with no reviewer, so the plan refuses (exit 3) and prints no plan;
-`gstack-review-dispatch pass` stops on it before it creates any reader. Before
-this refusal, a round-2 /gstack-ship could report the review done with nothing read
-(GST-3187).
-
-**Fix.** Pass the flags that hold for what the step changed and plan again:
-`--fixed-blocking` for a fixed blocker, `--fixed-below` for fixes below the
-floor, `--touched-gate` when a fix edited a gate-class path. A gate-class edit
-on its own now plans a full pass on the range. If the commits since
-`--range-base` are not review fixes, pass the head the review actually read as
-`--range-base`.
 
 <a id="spawn-output-incomplete"></a>
 ### `SPAWN_OUTPUT_INCOMPLETE`
@@ -3170,6 +3032,18 @@ and re-imports the ones missing from your brain. That check needs a local gbrain
 
 **Fix.** Fix permissions or free disk space under your gstack state root, then `/sync-gbrain`.
 
+<a id="memory-ingest-git-no-answer"></a>
+### `[memory-ingest] left N transcript(s) for the next run: Git did not answer for <folder>`
+
+**Meaning.** gstack asks Git which repository a session belongs to. Git took too
+long (30 seconds for the first such folder in a run, 5 for each one after it) or was
+killed, so gstack can't tell which source the session goes to, or whether you set
+its repository to `deny`. Nothing about those sessions was sent or recorded.
+
+**Fix.** Nothing to do if it happens once: the next `/sync-gbrain` asks again. If it
+names the same folder every time, run `git -C <folder> remote -v` there to see what
+Git waits for (a network drive that is offline, for example).
+
 <a id="memory-ingest-transcript-checkout"></a>
 ### `[memory-ingest] kept N transcript page(s) for <repo> on this machine: gbrain source <id> ...`
 
@@ -3282,7 +3156,7 @@ line comment or the end of the line; anything else (`+`, `.replace(...)`, a
 second literal, a block comment) may join it to more text, so it blocks
 (#4909). A bare URL in a `.env` or YAML file ends at the line break. An exempt URL is still reported, as the LOW finding
 `creds.basic_auth_url_reserved_host`, so output that gstack masks finding by
-finding (telemetry error text, published PR text) keeps masking it; LOW
+finding (published PR text) keeps masking it; LOW
 findings never block a push or pregate.
 
 **Fix.** Put fake credentials in fixtures on a reserved host, for example
@@ -3380,8 +3254,7 @@ exact tokens it finds in these positions:
   `/pull/<n>#pullrequestreview-<id>`, `/commit/<sha>#commitcomment-<id>`,
   `/discussions/<n>#discussioncomment-<id>`, `#event-<id>`, `#issue-<id>`,
   `#ref-issue-<id>`, `#ref-pullrequest-<id>`), or wherever a GitHub comment
-  anchor in `OWNER_REF` shape appears (such as `gstack-approvals rule
-  --owner-ref`: `<CODE>:issuecomment-<id>`, `<CODE>:pullrequestreview-<id>`,
+  anchor in `OWNER_REF` shape appears (`<CODE>:issuecomment-<id>`, `<CODE>:pullrequestreview-<id>`,
   `<CODE>:commitcomment-<id>`, `<CODE>:discussioncomment-<id>`). The scanner
   itself exempts both
   (`isGithubCommentIdentifier` in `lib/redact-patterns.ts`). Any `+`,
@@ -3455,10 +3328,10 @@ pushes.
 
 **Meaning.** A `HOST_PUBLISH:` line means nothing was sent through gh. On Capy (`GSTACK_CAPY=1`) the machine's `gh` is signed in as the owner's own GitHub
 account, so gstack never writes to GitHub through it there (GST-3183). `gstack-post` (every write
-op) and `gstack-ship-receipt stub`, `stop`, `claim` and `carry` with `--pr` run all their checks as
-before, then write the exact title and body they would have sent to
+op) runs all its checks as
+before, then writes the exact title and body it would have sent to
 a new private directory `<state root>/publish/<op>-<target>-<random>/<part>.md` (mode 0600, so one
-hand-off never overwrites another still waiting to be published) and print one line:
+hand-off never overwrites another still waiting to be published) and prints one line:
 `HOST_PUBLISH: <op> <target> repo=<owner/name> [host=<host>] [to=<comment id>] [base=<branch>] [head=<branch>] [draft] body-file=<path> [title-file=<path>] (...)`,
 which names everything gh would have worked out from the checkout: `repo=` always (read with `gh repo view
 --json nameWithOwner,url`, so a fork checkout's `gh repo set-default` or `GH_REPO` is honoured as gh's write
@@ -3727,16 +3600,6 @@ These codes come from `bin/gstack-clean`, which reclaims old codex scratch in `<
 
 **Meaning.** gstack-clean hit an error it does not expect; the line names it. Exit 1. Changes made before the error stay made, and each was checked right before it was made. **Fix.** Rerun once; if it repeats, report the printed error to the gstack maintainers.
 
-<a id="runaway-usage"></a>
-### `RUNAWAY_USAGE: …` (gstack-runaway)
-
-**Meaning.** `gstack-runaway` got no command, an unknown one, both or neither of `--thread` and `--dir`, a flag with no value, an unparseable `--now`, or a path that does not exist. Exit 2; nothing was read. **Fix.** Run `gstack-runaway --help` and pass the files the /runaway-stopper fetch program wrote.
-
-<a id="runaway-input"></a>
-### `RUNAWAY_INPUT: file=<path> …` (gstack-runaway)
-
-**Meaning.** That thread's file is not valid JSON, or lacks `cost.tokens`, a parseable `created_at` or numeric `tasks[].cost.tokens`. The thread is skipped (never counted as OK), the rest of the sweep still runs, `SWEEP:` counts it as `unreadable`, and the exit is 1. **Fix.** Fetch that thread again with `tools.thread.get` (the whole object, not a summary) and rerun the scan.
-
 <a id="gstack-pr-wait"></a>
 ## gstack-pr-wait
 
@@ -3922,9 +3785,9 @@ every flag and code.
 
 ## Prose lint (gstack-prose-lint)
 
-`bin/gstack-prose-lint` reads the prose /gstack-ship is about to publish, a CHANGELOG
-entry (Step 13) and the sections the author writes in the PR body (Step 19:
-`## Why`, `## What changed` and `## Blast radius`, through `--sections`), and the quality-gate
+`bin/gstack-prose-lint` reads the prose you are about to publish, a CHANGELOG
+entry and the sections the author writes in the PR body
+(`## Why`, `## What changed` and `## Blast radius`, through `--sections`), and the quality-gate
 workflow runs it over `CHANGELOG.md`'s `[Unreleased]` block. It decides only
 what a regular expression can: autopilot vocabulary, "not just X, but Y",
 metaphor nouns, a colon used as a conjunction, a bold label that restates its
@@ -3938,8 +3801,8 @@ template, a doc, this file) it is a report: run it, read it, keep your em dashes
 ### `PROSE_LINT_FOUND`
 
 **Meaning.** A run with `--gate` found at least one tell in the text it was
-given. gstack itself never passes `--gate`: /gstack-ship and the quality-gate
-workflow print the same `PROSE:` lines as warnings and carry on. Each `PROSE: <file>:<line> <rule> "<match>" (<hint>)` line above the
+given. gstack itself never passes `--gate`: the quality-gate
+workflow prints the same `PROSE:` lines as warnings and carries on. Each `PROSE: <file>:<line> <rule> "<match>" (<hint>)` line above the
 trailer names the rule and what to write instead; `PROSE_LINT: found=<n>` counts
 them. With `--unreleased` only the `## [Unreleased]` block was read; with
 `--base <ref>` only the lines the working tree added since the merge base; with
@@ -3949,7 +3812,7 @@ file with none of them is exit 2, not a pass: the draft lost a heading).
 **Fix.** Rewrite each named line in the draft the way its hint says (a measurement
 such as `1.6740 → 1.7010` and the `before → after` heading are not findings), then
 rerun the same command. The PR body's verbatim tool sections (the approvals
-table, issue links, review findings, the coverage diagram) are outside
+table, review findings) are outside
 `--sections` and are never read, so a finding there means the compose block was
 edited: restore its `--sections` list. A rule that keeps flagging correct prose
 is a bug in `lib/prose-lint.ts`: file it with the sentence.
@@ -4620,11 +4483,11 @@ compatibility anchors redirect older gstack installs and saved logs to the
 matching section in the crew guide.
 
 <!-- gstack:moved-crew-anchors:start -->
-<a id="amendment-not-settleable"></a>[`amendment-not-settleable`](../crew/docs/troubleshooting.md#amendment-not-settleable) · <a id="amendment-unknown"></a>[`amendment-unknown`](../crew/docs/troubleshooting.md#amendment-unknown) · <a id="answer-by-required"></a>[`answer-by-required`](../crew/docs/troubleshooting.md#answer-by-required) · <a id="approval-citation-missing"></a>[`approval-citation-missing`](../crew/docs/troubleshooting.md#approval-citation-missing) · <a id="approval-class-found"></a>[`approval-class-found`](../crew/docs/troubleshooting.md#approval-class-found) · <a id="approval-classes-invalid"></a>[`approval-classes-invalid`](../crew/docs/troubleshooting.md#approval-classes-invalid)
+<a id="amendment-not-settleable"></a>[`amendment-not-settleable`](../crew/docs/troubleshooting.md#amendment-not-settleable) · <a id="amendment-unknown"></a>[`amendment-unknown`](../crew/docs/troubleshooting.md#amendment-unknown) · <a id="answer-by-required"></a>[`answer-by-required`](../crew/docs/troubleshooting.md#answer-by-required) · <a id="approval-class-found"></a>[`approval-class-found`](../crew/docs/troubleshooting.md#approval-class-found) · <a id="approval-classes-invalid"></a>[`approval-classes-invalid`](../crew/docs/troubleshooting.md#approval-classes-invalid)
 
 <a id="approval-diff-unreadable"></a>[`approval-diff-unreadable`](../crew/docs/troubleshooting.md#approval-diff-unreadable) · <a id="approval-import-unanswered"></a>[`approval-import-unanswered`](../crew/docs/troubleshooting.md#approval-import-unanswered) · <a id="approval-record-invalid"></a>[`approval-record-invalid`](../crew/docs/troubleshooting.md#approval-record-invalid) · <a id="approval-record-no-branch"></a>[`approval-record-no-branch`](../crew/docs/troubleshooting.md#approval-record-no-branch) · <a id="approval-record-secret"></a>[`approval-record-secret`](../crew/docs/troubleshooting.md#approval-record-secret) · <a id="approval-record-unavailable"></a>[`approval-record-unavailable`](../crew/docs/troubleshooting.md#approval-record-unavailable)
 
-<a id="approval-record-write-failed"></a>[`approval-record-write-failed`](../crew/docs/troubleshooting.md#approval-record-write-failed) · <a id="approval-ruling-run-open"></a>[`approval-ruling-run-open`](../crew/docs/troubleshooting.md#approval-ruling-run-open) · <a id="approval-source-unavailable"></a>[`approval-source-unavailable`](../crew/docs/troubleshooting.md#approval-source-unavailable) · <a id="archive-gh-read-failed"></a>[`archive-gh-read-failed`](../crew/docs/troubleshooting.md#archive-gh-read-failed) · <a id="archive-policy-unreadable"></a>[`archive-policy-unreadable`](../crew/docs/troubleshooting.md#archive-policy-unreadable) · <a id="archive-pr-not-merged"></a>[`archive-pr-not-merged`](../crew/docs/troubleshooting.md#archive-pr-not-merged)
+<a id="approval-record-write-failed"></a>[`approval-record-write-failed`](../crew/docs/troubleshooting.md#approval-record-write-failed) · <a id="approval-source-unavailable"></a>[`approval-source-unavailable`](../crew/docs/troubleshooting.md#approval-source-unavailable) · <a id="archive-gh-read-failed"></a>[`archive-gh-read-failed`](../crew/docs/troubleshooting.md#archive-gh-read-failed) · <a id="archive-policy-unreadable"></a>[`archive-policy-unreadable`](../crew/docs/troubleshooting.md#archive-policy-unreadable) · <a id="archive-pr-not-merged"></a>[`archive-pr-not-merged`](../crew/docs/troubleshooting.md#archive-pr-not-merged)
 
 <a id="archive-pr-state-unknown"></a>[`archive-pr-state-unknown`](../crew/docs/troubleshooting.md#archive-pr-state-unknown) · <a id="archive-reads-stale"></a>[`archive-reads-stale`](../crew/docs/troubleshooting.md#archive-reads-stale) · <a id="archive-reads-unparsed"></a>[`archive-reads-unparsed`](../crew/docs/troubleshooting.md#archive-reads-unparsed) · <a id="archive-thread-mismatch"></a>[`archive-thread-mismatch`](../crew/docs/troubleshooting.md#archive-thread-mismatch) · <a id="arg-limit"></a>[`arg-limit`](../crew/docs/troubleshooting.md#arg-limit) · <a id="artifact-count-mismatch"></a>[`artifact-count-mismatch`](../crew/docs/troubleshooting.md#artifact-count-mismatch)
 
@@ -4638,17 +4501,17 @@ matching section in the crew guide.
 
 <a id="banned-term-found"></a>[`banned-term-found`](../crew/docs/troubleshooting.md#banned-term-found) · <a id="banned-terms-invalid"></a>[`banned-terms-invalid`](../crew/docs/troubleshooting.md#banned-terms-invalid) · <a id="base-contains-head"></a>[`base-contains-head`](../crew/docs/troubleshooting.md#base-contains-head) · <a id="base-red-pause-expired"></a>[`base-red-pause-expired`](../crew/docs/troubleshooting.md#base-red-pause-expired) · <a id="base-red-repro-error"></a>[`base-red-repro-error`](../crew/docs/troubleshooting.md#base-red-repro-error) · <a id="base-red-unconfigured"></a>[`base-red-unconfigured`](../crew/docs/troubleshooting.md#base-red-unconfigured)
 
-<a id="base-red-unnamed"></a>[`base-red-unnamed`](../crew/docs/troubleshooting.md#base-red-unnamed) · <a id="base-red-wait-timeout"></a>[`base-red-wait-timeout`](../crew/docs/troubleshooting.md#base-red-wait-timeout) · <a id="brief-input-missing"></a>[`brief-input-missing`](../crew/docs/troubleshooting.md#brief-input-missing) · <a id="budget-cap-reached"></a>[`budget-cap-reached`](../crew/docs/troubleshooting.md#budget-cap-reached) · <a id="budget-check-skipped"></a>[`budget-check-skipped`](../crew/docs/troubleshooting.md#budget-check-skipped) · <a id="budget-ledger-invalid"></a>[`budget-ledger-invalid`](../crew/docs/troubleshooting.md#budget-ledger-invalid)
+<a id="base-red-unnamed"></a>[`base-red-unnamed`](../crew/docs/troubleshooting.md#base-red-unnamed) · <a id="base-red-wait-timeout"></a>[`base-red-wait-timeout`](../crew/docs/troubleshooting.md#base-red-wait-timeout) · <a id="brief-input-missing"></a>[`brief-input-missing`](../crew/docs/troubleshooting.md#brief-input-missing)
 
-<a id="budget-meter-unavailable"></a>[`budget-meter-unavailable`](../crew/docs/troubleshooting.md#budget-meter-unavailable) · <a id="budget-reading-missing"></a>[`budget-reading-missing`](../crew/docs/troubleshooting.md#budget-reading-missing) · <a id="budget-reading-rejected"></a>[`budget-reading-rejected`](../crew/docs/troubleshooting.md#budget-reading-rejected) · <a id="captain-brief-incomplete"></a>[`captain-brief-incomplete`](../crew/docs/troubleshooting.md#captain-brief-incomplete) · <a id="captain-brief-will-reopen"></a>[`captain-brief-will-reopen`](../crew/docs/troubleshooting.md#captain-brief-will-reopen) · <a id="cause-provider-stall"></a>[`cause-provider-stall`](../crew/docs/troubleshooting.md#cause-provider-stall)
+<a id="captain-brief-incomplete"></a>[`captain-brief-incomplete`](../crew/docs/troubleshooting.md#captain-brief-incomplete) · <a id="captain-brief-will-reopen"></a>[`captain-brief-will-reopen`](../crew/docs/troubleshooting.md#captain-brief-will-reopen) · <a id="cause-provider-stall"></a>[`cause-provider-stall`](../crew/docs/troubleshooting.md#cause-provider-stall)
 
 <a id="ceo-only-after-init"></a>[`ceo-only-after-init`](../crew/docs/troubleshooting.md#ceo-only-after-init) · <a id="ceo-only-conflict"></a>[`ceo-only-conflict`](../crew/docs/troubleshooting.md#ceo-only-conflict) · <a id="ceo-only-no-gate"></a>[`ceo-only-no-gate`](../crew/docs/troubleshooting.md#ceo-only-no-gate) · <a id="changelog-duplicate-heading"></a>[`changelog-duplicate-heading`](../crew/docs/troubleshooting.md#changelog-duplicate-heading) · <a id="changelog-fragment-invalid"></a>[`changelog-fragment-invalid`](../crew/docs/troubleshooting.md#changelog-fragment-invalid) · <a id="changelog-section-missing"></a>[`changelog-section-missing`](../crew/docs/troubleshooting.md#changelog-section-missing)
 
 <a id="changelog-top-mismatch"></a>[`changelog-top-mismatch`](../crew/docs/troubleshooting.md#changelog-top-mismatch) · <a id="checkpoint-invalid"></a>[`checkpoint-invalid`](../crew/docs/troubleshooting.md#checkpoint-invalid) · <a id="checkpoint-overlap"></a>[`checkpoint-overlap`](../crew/docs/troubleshooting.md#checkpoint-overlap) · <a id="checkpoint-target-exists"></a>[`checkpoint-target-exists`](../crew/docs/troubleshooting.md#checkpoint-target-exists) · <a id="choice-id-mismatch"></a>[`choice-id-mismatch`](../crew/docs/troubleshooting.md#choice-id-mismatch) · <a id="choice-page-leak"></a>[`choice-page-leak`](../crew/docs/troubleshooting.md#choice-page-leak)
 
-<a id="ci-carry-rerun-malformed"></a>[`ci-carry-rerun-malformed`](../crew/docs/troubleshooting.md#ci-carry-rerun-malformed) · <a id="ci-carry-tree-log-unbound"></a>[`ci-carry-tree-log-unbound`](../crew/docs/troubleshooting.md#ci-carry-tree-log-unbound) · <a id="ci-superseded"></a>[`ci-superseded`](../crew/docs/troubleshooting.md#ci-superseded) · <a id="collect-same-family"></a>[`collect-same-family`](../crew/docs/troubleshooting.md#collect-same-family) · <a id="consensus-missing"></a>[`consensus-missing`](../crew/docs/troubleshooting.md#consensus-missing) · <a id="contributor-source-unavailable"></a>[`contributor-source-unavailable`](../crew/docs/troubleshooting.md#contributor-source-unavailable)
+<a id="ci-carry-rerun-malformed"></a>[`ci-carry-rerun-malformed`](../crew/docs/troubleshooting.md#ci-carry-rerun-malformed) · <a id="ci-carry-tree-log-unbound"></a>[`ci-carry-tree-log-unbound`](../crew/docs/troubleshooting.md#ci-carry-tree-log-unbound) · <a id="ci-superseded"></a>[`ci-superseded`](../crew/docs/troubleshooting.md#ci-superseded) · <a id="consensus-missing"></a>[`consensus-missing`](../crew/docs/troubleshooting.md#consensus-missing) · <a id="contributor-source-unavailable"></a>[`contributor-source-unavailable`](../crew/docs/troubleshooting.md#contributor-source-unavailable)
 
-<a id="cost-unknown"></a>[`cost-unknown`](../crew/docs/troubleshooting.md#cost-unknown) · <a id="decision-trail-start-required"></a>[`decision-trail-start-required`](../crew/docs/troubleshooting.md#decision-trail-start-required) · <a id="detector-corpora-stale"></a>[`detector-corpora-stale`](../crew/docs/troubleshooting.md#detector-corpora-stale) · <a id="docs-audit-blocked"></a>[`docs-audit-blocked`](../crew/docs/troubleshooting.md#docs-audit-blocked) · <a id="docs-result-invalid"></a>[`docs-result-invalid`](../crew/docs/troubleshooting.md#docs-result-invalid) · <a id="docs-run-folder-missing"></a>[`docs-run-folder-missing`](../crew/docs/troubleshooting.md#docs-run-folder-missing)
+<a id="cost-unknown"></a>[`cost-unknown`](../crew/docs/troubleshooting.md#cost-unknown) · <a id="decision-trail-start-required"></a>[`decision-trail-start-required`](../crew/docs/troubleshooting.md#decision-trail-start-required) · <a id="detector-corpora-stale"></a>[`detector-corpora-stale`](../crew/docs/troubleshooting.md#detector-corpora-stale) · <a id="docs-audit-blocked"></a>[`docs-audit-blocked`](../crew/docs/troubleshooting.md#docs-audit-blocked)
 
 <a id="draft-direction-unresolved"></a>[`draft-direction-unresolved`](../crew/docs/troubleshooting.md#draft-direction-unresolved) · <a id="eval-arm-duplicate"></a>[`eval-arm-duplicate`](../crew/docs/troubleshooting.md#eval-arm-duplicate) · <a id="eval-arms-unresolved"></a>[`eval-arms-unresolved`](../crew/docs/troubleshooting.md#eval-arms-unresolved) · <a id="eval-budget-exhausted"></a>[`eval-budget-exhausted`](../crew/docs/troubleshooting.md#eval-budget-exhausted) · <a id="eval-dry-run-failed"></a>[`eval-dry-run-failed`](../crew/docs/troubleshooting.md#eval-dry-run-failed) · <a id="eval-gate-over-cap"></a>[`eval-gate-over-cap`](../crew/docs/troubleshooting.md#eval-gate-over-cap)
 
@@ -4658,25 +4521,25 @@ matching section in the crew guide.
 
 <a id="eval-aa-failed"></a>[`eval-aa-failed`](../crew/docs/troubleshooting.md#eval-aa-failed) · <a id="eval-aa-inconclusive"></a>[`eval-aa-inconclusive`](../crew/docs/troubleshooting.md#eval-aa-inconclusive) · <a id="eval-grader-lock-invalid"></a>[`eval-grader-lock-invalid`](../crew/docs/troubleshooting.md#eval-grader-lock-invalid) · <a id="eval-grader-tampered"></a>[`eval-grader-tampered`](../crew/docs/troubleshooting.md#eval-grader-tampered) · <a id="eval-report-unplanted-zero"></a>[`eval-report-unplanted-zero`](../crew/docs/troubleshooting.md#eval-report-unplanted-zero) · <a id="eval-selftest-failed"></a>[`eval-selftest-failed`](../crew/docs/troubleshooting.md#eval-selftest-failed) · <a id="eval-selftest-inconclusive"></a>[`eval-selftest-inconclusive`](../crew/docs/troubleshooting.md#eval-selftest-inconclusive) · <a id="eval-stage0-unproven"></a>[`eval-stage0-unproven`](../crew/docs/troubleshooting.md#eval-stage0-unproven) · <a id="evidence-bundle-invalid"></a>[`evidence-bundle-invalid`](../crew/docs/troubleshooting.md#evidence-bundle-invalid) · <a id="evidence-identity-unknown"></a>[`evidence-identity-unknown`](../crew/docs/troubleshooting.md#evidence-identity-unknown) · <a id="evidence-too-large"></a>[`evidence-too-large`](../crew/docs/troubleshooting.md#evidence-too-large) · <a id="evidence-unverified"></a>[`evidence-unverified`](../crew/docs/troubleshooting.md#evidence-unverified)
 
-<a id="execution-unknown"></a>[`execution-unknown`](../crew/docs/troubleshooting.md#execution-unknown) · <a id="failure-cause-newer"></a>[`failure-cause-newer`](../crew/docs/troubleshooting.md#failure-cause-newer) · <a id="fetch-rerun-blocked"></a>[`fetch-rerun-blocked`](../crew/docs/troubleshooting.md#fetch-rerun-blocked) · <a id="fetch-rerun-spent"></a>[`fetch-rerun-spent`](../crew/docs/troubleshooting.md#fetch-rerun-spent) · <a id="fetch-violation"></a>[`fetch-violation`](../crew/docs/troubleshooting.md#fetch-violation) · <a id="first-use-no-private-drive"></a>[`first-use-no-private-drive`](../crew/docs/troubleshooting.md#first-use-no-private-drive)
+<a id="execution-unknown"></a>[`execution-unknown`](../crew/docs/troubleshooting.md#execution-unknown) · <a id="failure-cause-newer"></a>[`failure-cause-newer`](../crew/docs/troubleshooting.md#failure-cause-newer) · <a id="first-use-no-private-drive"></a>[`first-use-no-private-drive`](../crew/docs/troubleshooting.md#first-use-no-private-drive)
 
-<a id="first-use-plan-unready"></a>[`first-use-plan-unready`](../crew/docs/troubleshooting.md#first-use-plan-unready) · <a id="first-use-play-spec-incomplete"></a>[`first-use-play-spec-incomplete`](../crew/docs/troubleshooting.md#first-use-play-spec-incomplete) · <a id="first-use-record-invalid"></a>[`first-use-record-invalid`](../crew/docs/troubleshooting.md#first-use-record-invalid) · <a id="first-use-refused"></a>[`first-use-refused`](../crew/docs/troubleshooting.md#first-use-refused) · <a id="first-use-same-family"></a>[`first-use-same-family`](../crew/docs/troubleshooting.md#first-use-same-family) · <a id="fix-check-open"></a>[`fix-check-open`](../crew/docs/troubleshooting.md#fix-check-open)
+<a id="first-use-plan-unready"></a>[`first-use-plan-unready`](../crew/docs/troubleshooting.md#first-use-plan-unready) · <a id="first-use-play-spec-incomplete"></a>[`first-use-play-spec-incomplete`](../crew/docs/troubleshooting.md#first-use-play-spec-incomplete) · <a id="first-use-record-invalid"></a>[`first-use-record-invalid`](../crew/docs/troubleshooting.md#first-use-record-invalid) · <a id="first-use-refused"></a>[`first-use-refused`](../crew/docs/troubleshooting.md#first-use-refused) · <a id="first-use-same-family"></a>[`first-use-same-family`](../crew/docs/troubleshooting.md#first-use-same-family)
 
-<a id="gate-ahead-attempt-invalid"></a>[`gate-ahead-attempt-invalid`](../crew/docs/troubleshooting.md#gate-ahead-attempt-invalid) · <a id="gate-finding-open-unattended"></a>[`gate-finding-open-unattended`](../crew/docs/troubleshooting.md#gate-finding-open-unattended) · <a id="gate-owner-reply-mismatch"></a>[`gate-owner-reply-mismatch`](../crew/docs/troubleshooting.md#gate-owner-reply-mismatch) · <a id="gate-rec-stale"></a>[`gate-rec-stale`](../crew/docs/troubleshooting.md#gate-rec-stale) · <a id="gate-reply-unparsed"></a>[`gate-reply-unparsed`](../crew/docs/troubleshooting.md#gate-reply-unparsed) · <a id="gate-reuse-not-eligible"></a>[`gate-reuse-not-eligible`](../crew/docs/troubleshooting.md#gate-reuse-not-eligible)
+<a id="gate-ahead-attempt-invalid"></a>[`gate-ahead-attempt-invalid`](../crew/docs/troubleshooting.md#gate-ahead-attempt-invalid) · <a id="gate-owner-reply-mismatch"></a>[`gate-owner-reply-mismatch`](../crew/docs/troubleshooting.md#gate-owner-reply-mismatch) · <a id="gate-rec-stale"></a>[`gate-rec-stale`](../crew/docs/troubleshooting.md#gate-rec-stale) · <a id="gate-reply-unparsed"></a>[`gate-reply-unparsed`](../crew/docs/troubleshooting.md#gate-reply-unparsed) · <a id="gate-reuse-not-eligible"></a>[`gate-reuse-not-eligible`](../crew/docs/troubleshooting.md#gate-reuse-not-eligible)
 
-<a id="gate-rev-stale"></a>[`gate-rev-stale`](../crew/docs/troubleshooting.md#gate-rev-stale) · <a id="grant-spent"></a>[`grant-spent`](../crew/docs/troubleshooting.md#grant-spent) · <a id="grant-unknown"></a>[`grant-unknown`](../crew/docs/troubleshooting.md#grant-unknown) · <a id="gstack-version-changed"></a>[`gstack-version-changed`](../crew/docs/troubleshooting.md#gstack-version-changed)
+<a id="gate-rev-stale"></a>[`gate-rev-stale`](../crew/docs/troubleshooting.md#gate-rev-stale) · <a id="gstack-version-changed"></a>[`gstack-version-changed`](../crew/docs/troubleshooting.md#gstack-version-changed)
 
-<a id="handoff-pin-moved"></a>[`handoff-pin-moved`](../crew/docs/troubleshooting.md#handoff-pin-moved) · <a id="headroom-alarm"></a>[`headroom-alarm`](../crew/docs/troubleshooting.md#headroom-alarm) · <a id="history-policy-violation"></a>[`history-policy-violation`](../crew/docs/troubleshooting.md#history-policy-violation) · <a id="history-read-failed"></a>[`history-read-failed`](../crew/docs/troubleshooting.md#history-read-failed) · <a id="issue-links-missing"></a>[`issue-links-missing`](../crew/docs/troubleshooting.md#issue-links-missing) · <a id="issue-lookup-failed"></a>[`issue-lookup-failed`](../crew/docs/troubleshooting.md#issue-lookup-failed)
+<a id="headroom-alarm"></a>[`headroom-alarm`](../crew/docs/troubleshooting.md#headroom-alarm) · <a id="history-policy-violation"></a>[`history-policy-violation`](../crew/docs/troubleshooting.md#history-policy-violation) · <a id="history-read-failed"></a>[`history-read-failed`](../crew/docs/troubleshooting.md#history-read-failed)
 
-<a id="issue-unreadable"></a>[`issue-unreadable`](../crew/docs/troubleshooting.md#issue-unreadable) · <a id="lane-conflict"></a>[`lane-conflict`](../crew/docs/troubleshooting.md#lane-conflict) · <a id="lane-ref-unavailable"></a>[`lane-ref-unavailable`](../crew/docs/troubleshooting.md#lane-ref-unavailable) · <a id="meter-scope-parent"></a>[`meter-scope-parent`](../crew/docs/troubleshooting.md#meter-scope-parent) · <a id="migration-collision"></a>[`migration-collision`](../crew/docs/troubleshooting.md#migration-collision) · <a id="model-family-conflict"></a>[`model-family-conflict`](../crew/docs/troubleshooting.md#model-family-conflict)
+<a id="lane-conflict"></a>[`lane-conflict`](../crew/docs/troubleshooting.md#lane-conflict) · <a id="lane-ref-unavailable"></a>[`lane-ref-unavailable`](../crew/docs/troubleshooting.md#lane-ref-unavailable) · <a id="migration-collision"></a>[`migration-collision`](../crew/docs/troubleshooting.md#migration-collision) · <a id="model-family-conflict"></a>[`model-family-conflict`](../crew/docs/troubleshooting.md#model-family-conflict)
 
-<a id="office-hours-probe-refused"></a>[`office-hours-probe-refused`](../crew/docs/troubleshooting.md#office-hours-probe-refused) · <a id="outside-runner-unavailable"></a>[`outside-runner-unavailable`](../crew/docs/troubleshooting.md#outside-runner-unavailable) · <a id="outside-voice-record-withheld"></a>[`outside-voice-record-withheld`](../crew/docs/troubleshooting.md#outside-voice-record-withheld) · <a id="overlay-wrong-answer"></a>[`overlay-wrong-answer`](../crew/docs/troubleshooting.md#overlay-wrong-answer) · <a id="owner-reply-required"></a>[`owner-reply-required`](../crew/docs/troubleshooting.md#owner-reply-required) · <a id="paid-case-several-owners"></a>[`paid-case-several-owners`](../crew/docs/troubleshooting.md#paid-case-several-owners) · <a id="pass-rates-unknown-flag"></a>[`pass-rates-unknown-flag`](../crew/docs/troubleshooting.md#pass-rates-unknown-flag) · <a id="phase-not-awaiting"></a>[`phase-not-awaiting`](../crew/docs/troubleshooting.md#phase-not-awaiting) · <a id="plan-amend-pending"></a>[`plan-amend-pending`](../crew/docs/troubleshooting.md#plan-amend-pending)
+<a id="office-hours-probe-refused"></a>[`office-hours-probe-refused`](../crew/docs/troubleshooting.md#office-hours-probe-refused) · <a id="outside-runner-unavailable"></a>[`outside-runner-unavailable`](../crew/docs/troubleshooting.md#outside-runner-unavailable) · <a id="overlay-wrong-answer"></a>[`overlay-wrong-answer`](../crew/docs/troubleshooting.md#overlay-wrong-answer) · <a id="owner-reply-required"></a>[`owner-reply-required`](../crew/docs/troubleshooting.md#owner-reply-required) · <a id="paid-case-several-owners"></a>[`paid-case-several-owners`](../crew/docs/troubleshooting.md#paid-case-several-owners) · <a id="pass-rates-unknown-flag"></a>[`pass-rates-unknown-flag`](../crew/docs/troubleshooting.md#pass-rates-unknown-flag) · <a id="phase-not-awaiting"></a>[`phase-not-awaiting`](../crew/docs/troubleshooting.md#phase-not-awaiting) · <a id="plan-amend-pending"></a>[`plan-amend-pending`](../crew/docs/troubleshooting.md#plan-amend-pending)
 
 <a id="plan-disclosures-missing"></a>[`plan-disclosures-missing`](../crew/docs/troubleshooting.md#plan-disclosures-missing) · <a id="plan-exempt-unknown"></a>[`plan-exempt-unknown`](../crew/docs/troubleshooting.md#plan-exempt-unknown) · <a id="plan-not-approved"></a>[`plan-not-approved`](../crew/docs/troubleshooting.md#plan-not-approved) · <a id="plan-record-missing"></a>[`plan-record-missing`](../crew/docs/troubleshooting.md#plan-record-missing) · <a id="plan-sections-invalid"></a>[`plan-sections-invalid`](../crew/docs/troubleshooting.md#plan-sections-invalid) · <a id="plan-store-unavailable"></a>[`plan-store-unavailable`](../crew/docs/troubleshooting.md#plan-store-unavailable) · <a id="plan-unresolved"></a>[`plan-unresolved`](../crew/docs/troubleshooting.md#plan-unresolved)
 
 <a id="policy-containment"></a>[`policy-containment`](../crew/docs/troubleshooting.md#policy-containment) · <a id="policy-exists"></a>[`policy-exists`](../crew/docs/troubleshooting.md#policy-exists) · <a id="policy-floor-above-stable"></a>[`policy-floor-above-stable`](../crew/docs/troubleshooting.md#policy-floor-above-stable) · <a id="policy-gstack-too-old"></a>[`policy-gstack-too-old`](../crew/docs/troubleshooting.md#policy-gstack-too-old) · <a id="policy-invalid"></a>[`policy-invalid`](../crew/docs/troubleshooting.md#policy-invalid) · <a id="policy-source-unavailable"></a>[`policy-source-unavailable`](../crew/docs/troubleshooting.md#policy-source-unavailable)
 
-<a id="review-stopped"></a>[`review-stopped`](../crew/docs/troubleshooting.md#review-stopped) · <a id="pr-shots-identical"></a>[`pr-shots-identical`](../crew/docs/troubleshooting.md#pr-shots-identical) · <a id="pr-shots-input-not-found"></a>[`pr-shots-input-not-found`](../crew/docs/troubleshooting.md#pr-shots-input-not-found) · <a id="pr-shots-input-refused"></a>[`pr-shots-input-refused`](../crew/docs/troubleshooting.md#pr-shots-input-refused) · <a id="pr-shots-render-failed"></a>[`pr-shots-render-failed`](../crew/docs/troubleshooting.md#pr-shots-render-failed) · <a id="pregate-config-invalid"></a>[`pregate-config-invalid`](../crew/docs/troubleshooting.md#pregate-config-invalid)
+<a id="pr-shots-identical"></a>[`pr-shots-identical`](../crew/docs/troubleshooting.md#pr-shots-identical) · <a id="pr-shots-input-not-found"></a>[`pr-shots-input-not-found`](../crew/docs/troubleshooting.md#pr-shots-input-not-found) · <a id="pr-shots-input-refused"></a>[`pr-shots-input-refused`](../crew/docs/troubleshooting.md#pr-shots-input-refused) · <a id="pr-shots-render-failed"></a>[`pr-shots-render-failed`](../crew/docs/troubleshooting.md#pr-shots-render-failed) · <a id="pregate-config-invalid"></a>[`pregate-config-invalid`](../crew/docs/troubleshooting.md#pregate-config-invalid)
 
 <a id="pregate-environment"></a>[`pregate-environment`](../crew/docs/troubleshooting.md#pregate-environment) · <a id="pregate-gstack-too-old"></a>[`pregate-gstack-too-old`](../crew/docs/troubleshooting.md#pregate-gstack-too-old) · <a id="pregate-guard-failed"></a>[`pregate-guard-failed`](../crew/docs/troubleshooting.md#pregate-guard-failed) · <a id="pregate-head-policy-loosens"></a>[`pregate-head-policy-loosens`](../crew/docs/troubleshooting.md#pregate-head-policy-loosens) · <a id="pregate-incomplete"></a>[`pregate-incomplete`](../crew/docs/troubleshooting.md#pregate-incomplete) · <a id="pregate-lane-failed"></a>[`pregate-lane-failed`](../crew/docs/troubleshooting.md#pregate-lane-failed)
 
@@ -4686,15 +4549,15 @@ matching section in the crew guide.
 
 <a id="pregate-diff-guard"></a>[`pregate-diff-guard`](../crew/docs/troubleshooting.md#pregate-diff-guard) · <a id="pregate-timing-assertion"></a>[`pregate-timing-assertion`](../crew/docs/troubleshooting.md#pregate-timing-assertion) · <a id="prereg-diagnostic-untested"></a>[`prereg-diagnostic-untested`](../crew/docs/troubleshooting.md#prereg-diagnostic-untested) · <a id="prereg-incomplete"></a>[`prereg-incomplete`](../crew/docs/troubleshooting.md#prereg-incomplete) · <a id="prereg-no-gstack-arm"></a>[`prereg-no-gstack-arm`](../crew/docs/troubleshooting.md#prereg-no-gstack-arm) · <a id="preregistration-not-ancestor"></a>[`preregistration-not-ancestor`](../crew/docs/troubleshooting.md#preregistration-not-ancestor) · <a id="push-git-failed"></a>[`push-git-failed`](../crew/docs/troubleshooting.md#push-git-failed)
 
-<a id="push-refused"></a>[`push-refused`](../crew/docs/troubleshooting.md#push-refused) · <a id="push-rejected"></a>[`push-rejected`](../crew/docs/troubleshooting.md#push-rejected) · <a id="queue-base-red-no-train"></a>[`queue-base-red-no-train`](../crew/docs/troubleshooting.md#queue-base-red-no-train) · <a id="queue-base-unfetched"></a>[`queue-base-unfetched`](../crew/docs/troubleshooting.md#queue-base-unfetched) · <a id="queue-gate-disposition"></a>[`queue-gate-disposition`](../crew/docs/troubleshooting.md#queue-gate-disposition) · <a id="queue-gate-missing"></a>[`queue-gate-missing`](../crew/docs/troubleshooting.md#queue-gate-missing)
+<a id="push-refused"></a>[`push-refused`](../crew/docs/troubleshooting.md#push-refused) · <a id="push-rejected"></a>[`push-rejected`](../crew/docs/troubleshooting.md#push-rejected) · <a id="queue-base-red-no-train"></a>[`queue-base-red-no-train`](../crew/docs/troubleshooting.md#queue-base-red-no-train) · <a id="queue-base-unfetched"></a>[`queue-base-unfetched`](../crew/docs/troubleshooting.md#queue-base-unfetched) · <a id="queue-gate-missing"></a>[`queue-gate-missing`](../crew/docs/troubleshooting.md#queue-gate-missing)
 
 <a id="queue-land-base-busy"></a>[`queue-land-base-busy`](../crew/docs/troubleshooting.md#queue-land-base-busy) · <a id="queue-land-checks"></a>[`queue-land-checks`](../crew/docs/troubleshooting.md#queue-land-checks) · <a id="queue-land-conflict"></a>[`queue-land-conflict`](../crew/docs/troubleshooting.md#queue-land-conflict) · <a id="queue-land-drift"></a>[`queue-land-drift`](../crew/docs/troubleshooting.md#queue-land-drift) · <a id="queue-land-locked"></a>[`queue-land-locked`](../crew/docs/troubleshooting.md#queue-land-locked) · <a id="queue-land-merged-checks"></a>[`queue-land-merged-checks`](../crew/docs/troubleshooting.md#queue-land-merged-checks)
 
 <a id="queue-land-not-clean"></a>[`queue-land-not-clean`](../crew/docs/troubleshooting.md#queue-land-not-clean) · <a id="queue-land-pin-moved"></a>[`queue-land-pin-moved`](../crew/docs/troubleshooting.md#queue-land-pin-moved) · <a id="queue-land-stamped"></a>[`queue-land-stamped`](../crew/docs/troubleshooting.md#queue-land-stamped) · <a id="queue-land-unverified"></a>[`queue-land-unverified`](../crew/docs/troubleshooting.md#queue-land-unverified) · <a id="queue-not-ready"></a>[`queue-not-ready`](../crew/docs/troubleshooting.md#queue-not-ready) · <a id="queue-plan-mismatch"></a>[`queue-plan-mismatch`](../crew/docs/troubleshooting.md#queue-plan-mismatch)
 
-<a id="queue-post-merge-red"></a>[`queue-post-merge-red`](../crew/docs/troubleshooting.md#queue-post-merge-red) · <a id="queue-proof-missing"></a>[`queue-proof-missing`](../crew/docs/troubleshooting.md#queue-proof-missing) · <a id="queue-ready-note-unpushed"></a>[`queue-ready-note-unpushed`](../crew/docs/troubleshooting.md#queue-ready-note-unpushed) · <a id="queue-receipt-base-mismatch"></a>[`queue-receipt-base-mismatch`](../crew/docs/troubleshooting.md#queue-receipt-base-mismatch) · <a id="queue-receipt-conditional"></a>[`queue-receipt-conditional`](../crew/docs/troubleshooting.md#queue-receipt-conditional) · <a id="queue-receipt-depth-raised"></a>[`queue-receipt-depth-raised`](../crew/docs/troubleshooting.md#queue-receipt-depth-raised)
+<a id="queue-post-merge-red"></a>[`queue-post-merge-red`](../crew/docs/troubleshooting.md#queue-post-merge-red) · <a id="queue-proof-missing"></a>[`queue-proof-missing`](../crew/docs/troubleshooting.md#queue-proof-missing) · <a id="queue-ready-note-unpushed"></a>[`queue-ready-note-unpushed`](../crew/docs/troubleshooting.md#queue-ready-note-unpushed)
 
-<a id="queue-receipt-exception-invalid"></a>[`queue-receipt-exception-invalid`](../crew/docs/troubleshooting.md#queue-receipt-exception-invalid) · <a id="queue-receipt-missing"></a>[`queue-receipt-missing`](../crew/docs/troubleshooting.md#queue-receipt-missing) · <a id="queue-receipt-stale"></a>[`queue-receipt-stale`](../crew/docs/troubleshooting.md#queue-receipt-stale) · <a id="queue-receipt-targeted-missing"></a>[`queue-receipt-targeted-missing`](../crew/docs/troubleshooting.md#queue-receipt-targeted-missing) · <a id="queue-screen-not-run"></a>[`queue-screen-not-run`](../crew/docs/troubleshooting.md#queue-screen-not-run) · <a id="queue-screen-red"></a>[`queue-screen-red`](../crew/docs/troubleshooting.md#queue-screen-red)
+<a id="queue-screen-not-run"></a>[`queue-screen-not-run`](../crew/docs/troubleshooting.md#queue-screen-not-run) · <a id="queue-screen-red"></a>[`queue-screen-red`](../crew/docs/troubleshooting.md#queue-screen-red)
 
 <a id="queue-screen-stale-ref"></a>[`queue-screen-stale-ref`](../crew/docs/troubleshooting.md#queue-screen-stale-ref) · <a id="queue-stale"></a>[`queue-stale`](../crew/docs/troubleshooting.md#queue-stale) · <a id="queue-stamp-not-stamp-only"></a>[`queue-stamp-not-stamp-only`](../crew/docs/troubleshooting.md#queue-stamp-not-stamp-only) · <a id="queue-train-base-red"></a>[`queue-train-base-red`](../crew/docs/troubleshooting.md#queue-train-base-red) · <a id="queue-train-bisect-capped"></a>[`queue-train-bisect-capped`](../crew/docs/troubleshooting.md#queue-train-bisect-capped) · <a id="queue-train-conflict"></a>[`queue-train-conflict`](../crew/docs/troubleshooting.md#queue-train-conflict)
 
@@ -4708,35 +4571,30 @@ matching section in the crew guide.
 
 <a id="queue-wave-conflict"></a>[`queue-wave-conflict`](../crew/docs/troubleshooting.md#queue-wave-conflict) · <a id="queue-wave-dependent"></a>[`queue-wave-dependent`](../crew/docs/troubleshooting.md#queue-wave-dependent) · <a id="queue-wave-duplicate"></a>[`queue-wave-duplicate`](../crew/docs/troubleshooting.md#queue-wave-duplicate) · <a id="queue-wave-moved"></a>[`queue-wave-moved`](../crew/docs/troubleshooting.md#queue-wave-moved) · <a id="queue-wave-not-merged"></a>[`queue-wave-not-merged`](../crew/docs/troubleshooting.md#queue-wave-not-merged) · <a id="queue-wave-size"></a>[`queue-wave-size`](../crew/docs/troubleshooting.md#queue-wave-size)
 
-<a id="queue-wave-unknown"></a>[`queue-wave-unknown`](../crew/docs/troubleshooting.md#queue-wave-unknown) · <a id="ready-screen-choice-required"></a>[`ready-screen-choice-required`](../crew/docs/troubleshooting.md#ready-screen-choice-required) · <a id="reality-receipt-missing"></a>[`reality-receipt-missing`](../crew/docs/troubleshooting.md#reality-receipt-missing) · <a id="reality-receipt-unresolved"></a>[`reality-receipt-unresolved`](../crew/docs/troubleshooting.md#reality-receipt-unresolved) · <a id="reality-row-missing"></a>[`reality-row-missing`](../crew/docs/troubleshooting.md#reality-row-missing) · <a id="receipt-abandoned-refused"></a>[`receipt-abandoned-refused`](../crew/docs/troubleshooting.md#receipt-abandoned-refused)
+<a id="queue-wave-unknown"></a>[`queue-wave-unknown`](../crew/docs/troubleshooting.md#queue-wave-unknown) · <a id="ready-screen-choice-required"></a>[`ready-screen-choice-required`](../crew/docs/troubleshooting.md#ready-screen-choice-required) · <a id="reality-receipt-missing"></a>[`reality-receipt-missing`](../crew/docs/troubleshooting.md#reality-receipt-missing) · <a id="reality-receipt-unresolved"></a>[`reality-receipt-unresolved`](../crew/docs/troubleshooting.md#reality-receipt-unresolved) · <a id="reality-row-missing"></a>[`reality-row-missing`](../crew/docs/troubleshooting.md#reality-row-missing)
 
-<a id="receipt-blocker-open"></a>[`receipt-blocker-open`](../crew/docs/troubleshooting.md#receipt-blocker-open) · <a id="receipt-carry-pregate-stale"></a>[`receipt-carry-pregate-stale`](../crew/docs/troubleshooting.md#receipt-carry-pregate-stale) · <a id="receipt-carry-product-changed"></a>[`receipt-carry-product-changed`](../crew/docs/troubleshooting.md#receipt-carry-product-changed) · <a id="receipt-carry-recheck"></a>[`receipt-carry-recheck`](../crew/docs/troubleshooting.md#receipt-carry-recheck) · <a id="receipt-carry-refused"></a>[`receipt-carry-refused`](../crew/docs/troubleshooting.md#receipt-carry-refused) · <a id="receipt-carry-scoped-review"></a>[`receipt-carry-scoped-review`](../crew/docs/troubleshooting.md#receipt-carry-scoped-review)
 
-<a id="receipt-carry-tree-mismatch"></a>[`receipt-carry-tree-mismatch`](../crew/docs/troubleshooting.md#receipt-carry-tree-mismatch) · <a id="receipt-docs-audit-read"></a>[`receipt-docs-audit-read`](../crew/docs/troubleshooting.md#receipt-docs-audit-read) · <a id="receipt-git-too-old"></a>[`receipt-git-too-old`](../crew/docs/troubleshooting.md#receipt-git-too-old) · <a id="receipt-invalid"></a>[`receipt-invalid`](../crew/docs/troubleshooting.md#receipt-invalid) · <a id="receipt-missing"></a>[`receipt-missing`](../crew/docs/troubleshooting.md#receipt-missing) · <a id="receipt-prose-mismatch"></a>[`receipt-prose-mismatch`](../crew/docs/troubleshooting.md#receipt-prose-mismatch)
 
-<a id="receipt-public-repo"></a>[`receipt-public-repo`](../crew/docs/troubleshooting.md#receipt-public-repo) · <a id="recover-api-unavailable"></a>[`recover-api-unavailable`](../crew/docs/troubleshooting.md#recover-api-unavailable) · <a id="recover-decrypt-failed"></a>[`recover-decrypt-failed`](../crew/docs/troubleshooting.md#recover-decrypt-failed) · <a id="recover-exists"></a>[`recover-exists`](../crew/docs/troubleshooting.md#recover-exists) · <a id="recover-gone"></a>[`recover-gone`](../crew/docs/troubleshooting.md#recover-gone) · <a id="regen-command-failed"></a>[`regen-command-failed`](../crew/docs/troubleshooting.md#regen-command-failed)
+<a id="recover-api-unavailable"></a>[`recover-api-unavailable`](../crew/docs/troubleshooting.md#recover-api-unavailable) · <a id="recover-decrypt-failed"></a>[`recover-decrypt-failed`](../crew/docs/troubleshooting.md#recover-decrypt-failed) · <a id="recover-exists"></a>[`recover-exists`](../crew/docs/troubleshooting.md#recover-exists) · <a id="recover-gone"></a>[`recover-gone`](../crew/docs/troubleshooting.md#recover-gone) · <a id="regen-command-failed"></a>[`regen-command-failed`](../crew/docs/troubleshooting.md#regen-command-failed)
 
 <a id="regen-containment"></a>[`regen-containment`](../crew/docs/troubleshooting.md#regen-containment) · <a id="regen-deps-missing"></a>[`regen-deps-missing`](../crew/docs/troubleshooting.md#regen-deps-missing) · <a id="regen-registry-invalid"></a>[`regen-registry-invalid`](../crew/docs/troubleshooting.md#regen-registry-invalid) · <a id="regen-stale"></a>[`regen-stale`](../crew/docs/troubleshooting.md#regen-stale) · <a id="release-stamp-empty"></a>[`release-stamp-empty`](../crew/docs/troubleshooting.md#release-stamp-empty) · <a id="release-stamp-invalid"></a>[`release-stamp-invalid`](../crew/docs/troubleshooting.md#release-stamp-invalid)
 
 <a id="repo-commands-not-allowed"></a>[`repo-commands-not-allowed`](../crew/docs/troubleshooting.md#repo-commands-not-allowed) · <a id="restamp-conflict"></a>[`restamp-conflict`](../crew/docs/troubleshooting.md#restamp-conflict) · <a id="restamp-merge-conflict"></a>[`restamp-merge-conflict`](../crew/docs/troubleshooting.md#restamp-merge-conflict) · <a id="restamp-not-staged"></a>[`restamp-not-staged`](../crew/docs/troubleshooting.md#restamp-not-staged) · <a id="restamp-output-outside-allowed"></a>[`restamp-output-outside-allowed`](../crew/docs/troubleshooting.md#restamp-output-outside-allowed) · <a id="restamp-predecessor-moved"></a>[`restamp-predecessor-moved`](../crew/docs/troubleshooting.md#restamp-predecessor-moved)
 
-<a id="restamp-release-tool-failed"></a>[`restamp-release-tool-failed`](../crew/docs/troubleshooting.md#restamp-release-tool-failed) · <a id="restamp-unstaged-edits"></a>[`restamp-unstaged-edits`](../crew/docs/troubleshooting.md#restamp-unstaged-edits) · <a id="restamp-version-source"></a>[`restamp-version-source`](../crew/docs/troubleshooting.md#restamp-version-source) · <a id="result-findings-missing"></a>[`result-findings-missing`](../crew/docs/troubleshooting.md#result-findings-missing) · <a id="result-receipt-missing"></a>[`result-receipt-missing`](../crew/docs/troubleshooting.md#result-receipt-missing) · <a id="review-diff-too-large"></a>[`review-diff-too-large`](../crew/docs/troubleshooting.md#review-diff-too-large)
+<a id="restamp-release-tool-failed"></a>[`restamp-release-tool-failed`](../crew/docs/troubleshooting.md#restamp-release-tool-failed) · <a id="restamp-unstaged-edits"></a>[`restamp-unstaged-edits`](../crew/docs/troubleshooting.md#restamp-unstaged-edits) · <a id="restamp-version-source"></a>[`restamp-version-source`](../crew/docs/troubleshooting.md#restamp-version-source) · <a id="result-findings-missing"></a>[`result-findings-missing`](../crew/docs/troubleshooting.md#result-findings-missing) · <a id="result-receipt-missing"></a>[`result-receipt-missing`](../crew/docs/troubleshooting.md#result-receipt-missing)
 
-<a id="review-diff-unreadable"></a>[`review-diff-unreadable`](../crew/docs/troubleshooting.md#review-diff-unreadable) · <a id="review-exclude-keep-too-large"></a>[`review-exclude-keep-too-large`](../crew/docs/troubleshooting.md#review-exclude-keep-too-large) · <a id="review-exclude-reference"></a>[`review-exclude-reference`](../crew/docs/troubleshooting.md#review-exclude-reference) · <a id="review-finish-token-missing"></a>[`review-finish-token-missing`](../crew/docs/troubleshooting.md#review-finish-token-missing) · <a id="review-hybrid-findings-refused"></a>[`review-hybrid-findings-refused`](../crew/docs/troubleshooting.md#review-hybrid-findings-refused) · <a id="review-loop-exception-invalid"></a>[`review-loop-exception-invalid`](../crew/docs/troubleshooting.md#review-loop-exception-invalid) · <a id="review-plan-stopped"></a>[`review-plan-stopped`](../crew/docs/troubleshooting.md#review-plan-stopped) · <a id="review-scope-input"></a>[`review-scope-input`](../crew/docs/troubleshooting.md#review-scope-input)
 
-<a id="review-scope-ledger"></a>[`review-scope-ledger`](../crew/docs/troubleshooting.md#review-scope-ledger) · <a id="review-scope-range"></a>[`review-scope-range`](../crew/docs/troubleshooting.md#review-scope-range) · <a id="review-status-mismatch"></a>[`review-status-mismatch`](../crew/docs/troubleshooting.md#review-status-mismatch) · <a id="route-bounded-refused"></a>[`route-bounded-refused`](../crew/docs/troubleshooting.md#route-bounded-refused) · <a id="route-mechanical-refused"></a>[`route-mechanical-refused`](../crew/docs/troubleshooting.md#route-mechanical-refused) · <a id="route-sidecar-refused"></a>[`route-sidecar-refused`](../crew/docs/troubleshooting.md#route-sidecar-refused)
 
-<a id="run-locked"></a>[`run-locked`](../crew/docs/troubleshooting.md#run-locked) · <a id="run-not-initialized"></a>[`run-not-initialized`](../crew/docs/troubleshooting.md#run-not-initialized) · <a id="sealed-output-refused"></a>[`sealed-output-refused`](../crew/docs/troubleshooting.md#sealed-output-refused) · <a id="security-finding-in-body"></a>[`security-finding-in-body`](../crew/docs/troubleshooting.md#security-finding-in-body) · <a id="shadow-before-answer"></a>[`shadow-before-answer`](../crew/docs/troubleshooting.md#shadow-before-answer) · <a id="ship-base-red-fixer"></a>[`ship-base-red-fixer`](../crew/docs/troubleshooting.md#ship-base-red-fixer)
+<a id="run-locked"></a>[`run-locked`](../crew/docs/troubleshooting.md#run-locked) · <a id="run-not-initialized"></a>[`run-not-initialized`](../crew/docs/troubleshooting.md#run-not-initialized) · <a id="sealed-output-refused"></a>[`sealed-output-refused`](../crew/docs/troubleshooting.md#sealed-output-refused) · <a id="shadow-before-answer"></a>[`shadow-before-answer`](../crew/docs/troubleshooting.md#shadow-before-answer) · <a id="ship-base-red-fixer"></a>[`ship-base-red-fixer`](../crew/docs/troubleshooting.md#ship-base-red-fixer)
 
-<a id="ship-run-abandon-refused"></a>[`ship-run-abandon-refused`](../crew/docs/troubleshooting.md#ship-run-abandon-refused) · <a id="ship-run-record-unreadable"></a>[`ship-run-record-unreadable`](../crew/docs/troubleshooting.md#ship-run-record-unreadable) · <a id="sink-flush-failed"></a>[`sink-flush-failed`](../crew/docs/troubleshooting.md#sink-flush-failed) · <a id="spend-cap-exceeded"></a>[`spend-cap-exceeded`](../crew/docs/troubleshooting.md#spend-cap-exceeded) · <a id="stable-release-unknown"></a>[`stable-release-unknown`](../crew/docs/troubleshooting.md#stable-release-unknown) · <a id="state-matrix-incomplete"></a>[`state-matrix-incomplete`](../crew/docs/troubleshooting.md#state-matrix-incomplete)
+<a id="sink-flush-failed"></a>[`sink-flush-failed`](../crew/docs/troubleshooting.md#sink-flush-failed) · <a id="spend-cap-exceeded"></a>[`spend-cap-exceeded`](../crew/docs/troubleshooting.md#spend-cap-exceeded) · <a id="stable-release-unknown"></a>[`stable-release-unknown`](../crew/docs/troubleshooting.md#stable-release-unknown)
 
-<a id="stop-unbound"></a>[`stop-unbound`](../crew/docs/troubleshooting.md#stop-unbound) · <a id="tasks-supersede-refused"></a>[`tasks-supersede-refused`](../crew/docs/troubleshooting.md#tasks-supersede-refused) · <a id="ubi-attach-unknown"></a>[`ubi-attach-unknown`](../crew/docs/troubleshooting.md#ubi-attach-unknown) · <a id="ubi-create-unknown"></a>[`ubi-create-unknown`](../crew/docs/troubleshooting.md#ubi-create-unknown) · <a id="ubi-recovery-required"></a>[`ubi-recovery-required`](../crew/docs/troubleshooting.md#ubi-recovery-required) · <a id="ubi-recovery-unavailable"></a>[`ubi-recovery-unavailable`](../crew/docs/troubleshooting.md#ubi-recovery-unavailable)
+<a id="security-finding-in-body"></a>[`security-finding-in-body`](../crew/docs/troubleshooting.md#security-finding-in-body) · <a id="tasks-supersede-refused"></a>[`tasks-supersede-refused`](../crew/docs/troubleshooting.md#tasks-supersede-refused) · <a id="ubi-attach-unknown"></a>[`ubi-attach-unknown`](../crew/docs/troubleshooting.md#ubi-attach-unknown) · <a id="ubi-create-unknown"></a>[`ubi-create-unknown`](../crew/docs/troubleshooting.md#ubi-create-unknown) · <a id="ubi-recovery-required"></a>[`ubi-recovery-required`](../crew/docs/troubleshooting.md#ubi-recovery-required) · <a id="ubi-recovery-unavailable"></a>[`ubi-recovery-unavailable`](../crew/docs/troubleshooting.md#ubi-recovery-unavailable)
 
-<a id="ubi-sink-invalid"></a>[`ubi-sink-invalid`](../crew/docs/troubleshooting.md#ubi-sink-invalid) · <a id="vendored-absent-local"></a>[`vendored-absent-local`](../crew/docs/troubleshooting.md#vendored-absent-local) · <a id="vendored-absent-upstream"></a>[`vendored-absent-upstream`](../crew/docs/troubleshooting.md#vendored-absent-upstream) · <a id="vendored-fetch-failed"></a>[`vendored-fetch-failed`](../crew/docs/troubleshooting.md#vendored-fetch-failed) · <a id="vendored-manifest-invalid"></a>[`vendored-manifest-invalid`](../crew/docs/troubleshooting.md#vendored-manifest-invalid) · <a id="vendored-mismatch"></a>[`vendored-mismatch`](../crew/docs/troubleshooting.md#vendored-mismatch)
+<a id="ubi-sink-invalid"></a>[`ubi-sink-invalid`](../crew/docs/troubleshooting.md#ubi-sink-invalid)
 
-<a id="built-absent-inputs"></a>[`built-absent-inputs`](../crew/docs/troubleshooting.md#built-absent-inputs) · <a id="built-absent-local"></a>[`built-absent-local`](../crew/docs/troubleshooting.md#built-absent-local) · <a id="built-absent-rebuilt"></a>[`built-absent-rebuilt`](../crew/docs/troubleshooting.md#built-absent-rebuilt) · <a id="built-failed"></a>[`built-failed`](../crew/docs/troubleshooting.md#built-failed) · <a id="built-mismatch"></a>[`built-mismatch`](../crew/docs/troubleshooting.md#built-mismatch) · <a id="built-mode"></a>[`built-mode`](../crew/docs/troubleshooting.md#built-mode) · <a id="built-not-cached"></a>[`built-not-cached`](../crew/docs/troubleshooting.md#built-not-cached)
 
-<a id="vendored-mode"></a>[`vendored-mode`](../crew/docs/troubleshooting.md#vendored-mode) · <a id="vendored-not-allowlisted"></a>[`vendored-not-allowlisted`](../crew/docs/troubleshooting.md#vendored-not-allowlisted) · <a id="vendored-unreachable"></a>[`vendored-unreachable`](../crew/docs/troubleshooting.md#vendored-unreachable) · <a id="wtree-unavailable"></a>[`wtree-unavailable`](../crew/docs/troubleshooting.md#wtree-unavailable)
+<a id="wtree-unavailable"></a>[`wtree-unavailable`](../crew/docs/troubleshooting.md#wtree-unavailable)
 
-<a id="review-records-missing"></a>[`review-records-missing`](../crew/docs/troubleshooting.md#review-records-missing) · <a id="receipt-review-incomplete"></a>[`receipt-review-incomplete`](../crew/docs/troubleshooting.md#receipt-review-incomplete) · <a id="stage-resume-stale-tree"></a>[`stage-resume-stale-tree`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) · <a id="autoplan-internal"></a>[`autoplan-internal`](../crew/docs/troubleshooting.md#autoplan-internal) · <a id="crossfire-coverage-degraded"></a>[`crossfire-coverage-degraded`](../crew/docs/troubleshooting.md#crossfire-coverage-degraded) · <a id="crossfire-flag-invalid"></a>[`crossfire-flag-invalid`](../crew/docs/troubleshooting.md#crossfire-flag-invalid) · <a id="prior-art-check-failed"></a>[`prior-art-check-failed`](../crew/docs/troubleshooting.md#prior-art-check-failed)
+<a id="autoplan-internal"></a>[`autoplan-internal`](../crew/docs/troubleshooting.md#autoplan-internal) · <a id="crossfire-coverage-degraded"></a>[`crossfire-coverage-degraded`](../crew/docs/troubleshooting.md#crossfire-coverage-degraded) · <a id="crossfire-flag-invalid"></a>[`crossfire-flag-invalid`](../crew/docs/troubleshooting.md#crossfire-flag-invalid) · <a id="prior-art-check-failed"></a>[`prior-art-check-failed`](../crew/docs/troubleshooting.md#prior-art-check-failed)
 <!-- gstack:moved-crew-anchors:end -->

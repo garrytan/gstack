@@ -155,10 +155,22 @@ export function buildLocalOnnxWorkerEnv(
   return env;
 }
 
-export function resolveTransformersModuleUrl(): string {
-  const req = createRequire(import.meta.url);
-  const resolved = req.resolve('@huggingface/transformers');
-  return pathToFileURL(resolved).href;
+export const TRANSFORMERS_VERSION = '4.3.2';
+
+/** Speech recognition takes hundreds of MB, so gstack leaves it out: people who want it install it here, outside the checkout. */
+export function defaultLocalRuntimeDir(env: StateRootEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  return path.join(resolveStateRoot(env, platform), 'voice-preview', 'runtime');
+}
+
+const GSTACK_ROOT = path.resolve(import.meta.dir, '..', '..');
+
+/** An install from before the package was left out still has it in gstack's own node_modules. Checked on disk first: Bun answers a miss from its download cache. */
+export function resolveTransformersModuleUrl(runtimeDir = defaultLocalRuntimeDir(), gstackRoot = GSTACK_ROOT): string {
+  for (const dir of [runtimeDir, gstackRoot]) {
+    const pkg = path.join(dir, 'node_modules', '@huggingface', 'transformers', 'package.json');
+    if (fs.existsSync(pkg)) return pathToFileURL(createRequire(path.join(dir, 'package.json')).resolve('@huggingface/transformers')).href;
+  }
+  throw new Error(`Local speech recognition needs a package gstack does not install (about 700 MB). Install it once with: npm install --prefix "${runtimeDir}" @huggingface/transformers@${TRANSFORMERS_VERSION}`);
 }
 
 export function detectAudioContainerFormat(bytes: Uint8Array | Buffer): string | null {
@@ -490,7 +502,7 @@ export function transcribeLocalOnnx(req: LocalOnnxSttRequest): SttResult {
     try {
       transformersModuleUrl = resolveTransformersModuleUrl();
     } catch (err) {
-      return { ok: false, adapter: 'local_onnx', code: 'STT_LOCAL_ONNX_FAILED', reason: `Failed to resolve @huggingface/transformers: ${(err as Error).message}`, externalApiSpendUsd: 0 };
+      return { ok: false, adapter: 'local_onnx', code: 'STT_LOCAL_ONNX_FAILED', reason: (err as Error).message, externalApiSpendUsd: 0 };
     }
 
     const localFilesOnly = req.localFilesOnly !== false;

@@ -359,6 +359,7 @@ describe("gstack's own pre-push guards (GST-1138)", () => {
     expect(selected('lib/pregate/index.ts')).toEqual(['conflict-markers', 'module-size', 'typecheck']);
     expect(selected('test/fixtures/golden/claude-ship-SKILL.md')).toEqual(['goldens']);
     expect(selected('CLAUDE.md')).toEqual(['doc-caps']);
+    expect(selected('AGENTS.md')).toEqual(['doc-caps']);
     expect(selected('docs/pregate.md')).toEqual([]);
     expect(selected('changelog.d/x.md')).toEqual([]);
   });

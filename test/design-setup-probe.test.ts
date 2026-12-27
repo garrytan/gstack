@@ -51,7 +51,7 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 describe('B4: DESIGN_READY requires a binary that starts', () => {
   for (const host of HOSTS) {
-    const setup = () => fenceAfter(path.join(host.dir('design-review'), 'SKILL.md'), '## DESIGN SETUP');
+    const setup = () => fenceAfter(path.join(host.dir('design-shotgun'), 'SKILL.md'), '## DESIGN SETUP');
 
     test(`${host.name}: a binary that launches is ready, and the success is cached by inode and mtime`, () => {
       const w = world(host.root, 'exit 0');
@@ -85,14 +85,14 @@ describe('B4: DESIGN_READY requires a binary that starts', () => {
       const found = spawnSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8', timeout: 5_000 }).stdout.trim();
       if (found) fs.symlinkSync(found, path.join(bin, tool));
     }
-    const r = run(fenceAfter(path.join(HOSTS[0].dir('design-review'), 'SKILL.md'), '## DESIGN SETUP'), w, bin);
+    const r = run(fenceAfter(path.join(HOSTS[0].dir('design-shotgun'), 'SKILL.md'), '## DESIGN SETUP'), w, bin);
     expect(r.stdout.trim()).toBe(`DESIGN_NOT_AVAILABLE: no timeout/gtimeout/perl to bound ${w.install}/design/dist/design`);
     expect(w.launches()).toBe(0);
   });
 
   test('claude: a binary that hangs times out after 10 seconds', async () => {
     const w = world(HOSTS[0].root, 'sleep 60');
-    const script = fenceAfter(path.join(HOSTS[0].dir('design-review'), 'SKILL.md'), '## DESIGN SETUP');
+    const script = fenceAfter(path.join(HOSTS[0].dir('design-shotgun'), 'SKILL.md'), '## DESIGN SETUP');
     const stdout = await new Promise<string>((resolve, reject) => {
       const child = spawn('env', ['-i', `HOME=${w.home}`, 'PATH=/usr/bin:/bin', 'bash', '-c', script], { cwd: w.cwd, timeout: 30_000 });
       let text = '';

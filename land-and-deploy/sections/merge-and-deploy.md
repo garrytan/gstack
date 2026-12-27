@@ -94,13 +94,14 @@ if [ -n "$HEAD_BRANCH" ] && [ -n "$DEFAULT_BRANCH" ] && [ "$HEAD_REPO" = "$REPO"
 fi
 echo "DELETE_FLAG=${DELETE_FLAG:-none} $HEAD_REPO $HEAD_BRANCH"
 ```
-The merge block re-runs the CI gate with Step 3.5's approvals; a gate exit means no
-merge ran: **STOP** with its output. Only branch protection or a merge queue makes
+The merge block re-runs the CI gate with Step 3.5's approvals and asks again for holds,
+serious findings and the second look; an exit from either means no merge ran: **STOP** with its output. Only branch protection or a merge queue makes
 check-to-merge atomic.
 ```bash
 CI_GATE=$(~/.claude/skills/gstack/bin/gstack-ci-gate --repo "$REPO" --pr "$PR_NUMBER" --expect-head "$PR_HEAD" "${CI_OVERRIDE[@]}")
 echo "$CI_GATE"
 case "${CI_GATE%%$'\n'*}" in "VERDICT PASS $PR_HEAD"|"VERDICT NO_CHECKS $NO_CI_APPROVED_HEAD") ;; *) exit 1 ;; esac
+GH_REPO="$REPO" ~/.claude/skills/gstack/bin/gstack-land-check --pr "$PR_NUMBER" --sha "$PR_HEAD" --tests-checked || exit 1
 MERGE_ATTEMPT=direct
 MERGE_EXIT=0
 MERGE_ERROR=$(gh pr merge "$MERGE_FLAG" ${DELETE_FLAG:+"$DELETE_FLAG"} "$PR_NUMBER" --repo "$REPO" --match-head-commit "$PR_HEAD" 2>&1) || MERGE_EXIT=$?

@@ -166,21 +166,21 @@ describe.skipIf(!POSIX)('hook JSON string encoder', () => {
     expect(fs.existsSync(path.join(dir, 'started'))).toBe(false);
   });
 
-  test('any other character goes to the parser as before', () => {
+  test('any other character is escaped without starting a parser', () => {
     const others = ['say "hi"', 'back\\slash', 'two\nlines', 'tab\there', 'caf\u00e9', 'bell\u0007', 'del\u007f', 'dollar $x', 'tick `x`', 'star *', 'amp &', 'lt <', 'gt >', 'pipe |', 'semi; ok', 'hash #', 'bang !', 'brace {', 'tilde ~', 'caret ^', 'question?'];
     for (const text of others) expect({ text, parsed: JSON.parse(encode(text, process.env.PATH ?? '')) }).toEqual({ text, parsed: text });
     for (const text of ['say "hi"', 'two\nlines', 'caf\u00e9', 'question?', 'star *']) {
       const dir = stubs();
-      encode(text, `${dir}:/usr/bin:/bin`);
-      expect({ text, started: fs.existsSync(path.join(dir, 'started')) }).toEqual({ text, started: true });
+      expect({ text, parsed: JSON.parse(encode(text, `${dir}:/usr/bin:/bin`)) }).toEqual({ text, parsed: text });
+      expect({ text, started: fs.existsSync(path.join(dir, 'started')) }).toEqual({ text, started: false });
     }
   });
 
-  test('with no parser on PATH the old stripped fallback still answers', () => {
+  test('with no parser on PATH the whole text is still there', () => {
     const dir = fs.mkdtempSync(path.join(base, 'noparser-'));
     for (const tool of ['tr', 'cat']) fs.symlinkSync(Bun.which(tool)!, path.join(dir, tool));
-    const out = runSync([Bun.which('bash')!, '-c', ENCODE_DRIVER, 'driver', EXTRACT, '[careful] plain (text)'], '', repo, env(state, { PATH: dir })).out;
-    expect(out).toBe('"careful plain text"');
+    const out = runSync([Bun.which('bash')!, '-c', ENCODE_DRIVER, 'driver', EXTRACT, '[careful] plain (text), "caf\u00e9"'], '', repo, env(state, { PATH: dir })).out;
+    expect(JSON.parse(out)).toBe('[careful] plain (text), "caf\u00e9"');
   });
 });
 

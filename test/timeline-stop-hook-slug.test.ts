@@ -33,7 +33,6 @@ const HOOK_FILES = [
   'lib/result-codes.ts',
   'lib/result-codes-release.ts',
   'lib/result-codes-capy.ts',
-  'lib/result-codes-budget.ts',
   'lib/result-codes-eval.ts',
   'lib/result-codes-plan.ts',
   'lib/result-codes-autoplan.ts',

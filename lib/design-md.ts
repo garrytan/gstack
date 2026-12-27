@@ -25,7 +25,7 @@
 //                 parsers that require `---` on line 1 keep working)
 //   legacy files: line 1 `<!-- gstack: design-md-format=legacy-keep -->`
 
-import { SENTINEL } from './design-detect-contract';
+import { SENTINEL } from './design-md-contract';
 
 export const CANONICAL_SECTIONS = [
   'Overview', 'Colors', 'Typography', 'Layout', 'Elevation & Depth', 'Shapes', 'Components', "Do's and Don'ts",

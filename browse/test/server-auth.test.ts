@@ -71,7 +71,7 @@ describe('Server auth security', () => {
       { Origin: pinned },
       { Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', Host: '127.0.0.1:34567' },
       { Host: '127.0.0.1:34567', ...bearer(server.rootToken) },
-    ]) {
+    ] as Array<Record<string, string>>) {
       const denied = await statusAndJson(await post(headers));
       expect(denied).toEqual({ status: 403, body: { error: 'Forbidden' } });
     }

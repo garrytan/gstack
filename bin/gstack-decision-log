@@ -34,6 +34,7 @@ import {
   validateDecide,
   makeRefEvent,
   appendEvent,
+  readEvents,
   rebuildSnapshot,
   compact,
   type DecisionEvent,
@@ -92,6 +93,8 @@ JSON
 Successful writes print the decision id. Invalid payloads exit 1 without a record.
 Supersede retires the old decision and optionally records a validated replacement.
 Redact accepts no replacement; compact removes redacted history and archives superseded records.
+A redacted decision's id stays behind without its text, so synced computers remove their copy too;
+a new decision can't reuse that id.
 Rebuild-snapshot rewrites one project's decisions.active.json from its decisions.jsonl
 (gstack-brain-sync runs it when a merge of two machines' snapshots conflicts).
 Repo mode (--init-repo, --repo) stores append-only decisions in <repo-root>/.gstack/decisions.jsonl
@@ -424,13 +427,20 @@ if (args.includes("--compact")) {
   process.exit(0);
 }
 
+/** A decision under a redacted id would never show, and the next sync would remove it. */
+function refuseRedactedId(event: DecisionEvent): DecisionEvent {
+  if (!readEvents(paths).some((e) => e.kind === "redact" && e.supersedes === event.id)) return event;
+  process.stderr.write(`gstack-decision-log: the decision with id ${event.id} was redacted; log this one under another id, or leave id out\n`);
+  process.exit(1);
+}
+
 const ref = parseRefTarget();
 if (ref) {
   // Validate the replacement BEFORE anything is written, then append it FIRST and
   // retire the old one SECOND. Appends are individually atomic, so the only visible
   // interleaving is "both active" (recoverable); the reverse order could retire the
   // old decision and lose the replacement the user was recording.
-  const replacement = jsonArg ? { ...validPayload(jsonArg).event, supersedes: ref.targetId } : undefined;
+  const replacement = jsonArg ? { ...refuseRedactedId(validPayload(jsonArg).event), supersedes: ref.targetId } : undefined;
   if (replacement) appendEvent(paths, replacement);
   appendEvent(paths, makeRefEvent(ref.kind, ref.targetId, { source: "agent" }));
   rebuildSnapshot(paths);
@@ -445,7 +455,7 @@ if (!jsonArg) {
   );
   process.exit(1);
 }
-const event = validPayload(jsonArg).event;
+const event = refuseRedactedId(validPayload(jsonArg).event);
 appendEvent(paths, event);
 rebuildSnapshot(paths);
 enqueue();

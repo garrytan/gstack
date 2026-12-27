@@ -18,7 +18,7 @@ const issues = (...lines: string[]) => [STATES, 'Labels: none', ...(lines.length
 const pr = (number: number, repo = 'garrytan/gstack', state = 'open') => ({ repo, number, title: 'A PR', state, relation: 'owner' });
 const thread = (code: string, status: string, prs: ReturnType<typeof pr>[] = []) => ({ id: 'jam_' + code, code, status, archived: status === 'archived', pull_requests: prs, pull_requests_total: prs.length });
 const NOW = Date.parse('2026-11-09T20:00:00Z');
-const reads = (o: Record<string, unknown> = {}) => ({ read_at: '2026-11-09T19:55:00Z', thread: thread('GSTA-1', 'idle'), issues: issues(), ...o });
+const reads = (o: Record<string, unknown> = {}) => ({ read_at: '2026-11-09T19:55:00Z', thread: thread('GSTA-1', 'idle'), issues: issues(), steps: [], ...o });
 type Live = { state: string; headRefOid?: string; headRefName?: string; title?: string; number?: number; url?: string } | 'fail';
 function ghFor(live: Record<string, Live>, calls: string[] = []): (repo: string) => Gh {
   return (repo: string) => (args: string[]) => {
@@ -36,7 +36,7 @@ describe('archive check (reads and verdict)', () => {
   test('a thread with no open PRs and no open issues is clean', () => {
     const r = checkThread(reads(), opts());
     expect(r.verdict).toBe('clean');
-    expect(r.lines.at(-1)).toBe('ARCHIVE_CHECK: clean thread=GSTA-1 prs=0 issues=0');
+    expect(r.lines.at(-1)).toBe('ARCHIVE_CHECK: clean thread=GSTA-1 prs=0 issues=0 steps=0');
   });
 
   // Value: protects=an open PR with nobody named to own it refuses the archive; fails_when=Capy's open state is trusted without a successor
@@ -44,7 +44,7 @@ describe('archive check (reads and verdict)', () => {
     const r = checkThread(reads({ thread: thread('GSTA-1', 'idle', [pr(4237)]) }), opts({ 'garrytan/gstack#4237': { state: 'OPEN' } }));
     expect(r.verdict).toBe('refused');
     expect(r.lines.some(l => l.startsWith('ORPHAN: pr garrytan/gstack#4237 open head=aaaaaaaaaaaa ci=green'))).toBe(true);
-    expect(r.lines.at(-1)).toBe('ARCHIVE_CHECK: refused thread=GSTA-1 prs=1 issues=0');
+    expect(r.lines.at(-1)).toBe('ARCHIVE_CHECK: refused thread=GSTA-1 prs=1 issues=0 steps=0');
   });
 
   // Value: protects=R91, a live successor never makes archiving a thread with an open PR OK; fails_when=a successor read or a successor field clears the PR
@@ -91,7 +91,7 @@ describe('archive check (reads and verdict)', () => {
     expect(r.verdict).toBe('clean');
     expect(r.lines.filter(l => l.startsWith('NOTE: pr'))).toEqual(['NOTE: pr garrytan/gstack#12 closed without merging (if it was shelved, cut or null, its close links a write-up: docs/shelved-attempt.md)']);
     expect(r.json.notes).toContain(r.lines[0]);
-    expect(r.lines.at(-1)).toBe('ARCHIVE_CHECK: clean thread=GSTA-1 prs=0 issues=0');
+    expect(r.lines.at(-1)).toBe('ARCHIVE_CHECK: clean thread=GSTA-1 prs=0 issues=0 steps=0');
     expect(fs.existsSync(path.join(import.meta.dir, '..', 'docs', 'shelved-attempt.md'))).toBe(true);
   });
 
@@ -181,6 +181,67 @@ describe('archive check (reads and verdict)', () => {
     expect(parseIssueList(issues('- GST-1 · Doing · @GSTA-1 · x · 1m'))).toMatchObject({ code: 'ARCHIVE_READS_UNPARSED' });
     expect(parseIssueList(issues('Next page: cursor abc'))).toMatchObject({ code: 'ARCHIVE_READS_UNPARSED' });
     expect(parseIssueList(issues())).toEqual({ open: ['Needs you', 'Backlog', 'Todo', 'In progress', 'Waiting', 'In review'], closed: ['Done', 'Canceled'], issues: [] });
+  });
+
+  // Value: protects=GST-7204, a thread is not archived while a step the owner approved has no live owner; fails_when=a step is taken as owned on the Captain's word alone
+  const issueText = (o: { status?: string; due?: string; owner?: string; body?: string; code?: string } = {}) => [STATES, (o.code ?? 'GST-50') + ' Put it in Stable', 'Status: ' + (o.status ?? 'Todo') + ', Priority: high, Due: ' + (o.due ?? 'none') + ', Assignee: unassigned', 'Access: everyone in the project', '', 'Description:', o.body ?? '**Starts when:** the release is cut', '', ...(o.owner === '' ? [] : ['Threads:', '- ' + (o.owner ?? 'GSTA-7 (owner, woken by updates) · idle · Releases')]), '- GSTA-8 · idle · Other', '', 'Timeline, newest first:', '[icm_1] GSTA-8, 1h ago:', 'Threads:', '- GSTA-9 (owner, woken by updates) · idle · quoted'].join('\n');
+  const onIssue = (o: Record<string, unknown> = {}, text: Parameters<typeof issueText>[0] = {}) => ({ step: 'Put it in Stable', issue: issueText(text), told: 'message, Nov 9 19:00Z', starts: 'the release is cut', ...o });
+  const inThread = (status: string, o: Record<string, unknown> = {}) => ({ step: 'Tell the pilots', thread: thread('GSTA-7', status), accepted: 'its report, Nov 9', starts: 'Nov 10', ...o });
+  const stepsRun = (...steps: unknown[]) => checkThread(reads({ steps }), opts());
+
+  test('approved steps: closed, taken by a live thread, or on an owned issue of their own is clean', () => {
+    const r = stepsRun({ step: 'Build it', closed: 'delivered', evidence: 'tests pass' }, { step: 'Email', closed: 'dropped', evidence: '"skip the email"' }, { step: 'Key', closed: 'handed back', evidence: 'told he must add the key' }, inThread('waiting'), onIssue());
+    expect([r.verdict, r.lines.at(-1)]).toEqual(['clean', 'ARCHIVE_CHECK: clean thread=GSTA-1 prs=0 issues=0 steps=0']);
+    expect(r.stub).toContain('- Put it in Stable · GST-50 (GSTA-7) · the release is cut');
+    expect(r.stub).not.toContain('Build it');
+    expect(stepsRun(onIssue({ starts: undefined }, { due: 'Dec 24, 2026' })).verdict).toBe('clean');
+    expect(stepsRun().lines[0]).toStartWith('NOTE: steps none');
+  });
+
+  test('approved steps: each way of having no live owner refuses and says why', () => {
+    const cases: Array<[unknown, string]> = [
+      [{ step: 'Ship it' }, 'has no owner'],
+      [{ step: 'Ship it', closed: 'delivered' }, 'with no evidence'],
+      [inThread('archived'), 'GSTA-7, which is archived'],
+      [inThread('failed'), 'GSTA-7, which is failed'],
+      [inThread('idle', { thread: thread('GSTA-1', 'idle') }), 'the thread being archived'],
+      [inThread('idle', { accepted: ' ' }), 'not where it accepted'],
+      [inThread('idle', { starts: undefined }), 'has no date and nothing that starts it'],
+      [onIssue({}, { status: 'Done' }), 'GST-50, which is closed'],
+      [onIssue({}, { owner: '' }), 'which no thread owns'],
+      [onIssue({}, { owner: 'GSTA-7 (owner, woken by updates) · archived · Releases' }), 'GSTA-7 is archived'],
+      [onIssue({}, { owner: 'GSTA-1 (owner, woken by updates) · idle · This one' }), 'owned by the thread being archived'],
+      [onIssue({ told: undefined }), 'nothing says when GSTA-7 was told'],
+      [onIssue({ starts: undefined }), 'has no due date and nothing that starts it'],
+      [onIssue({ starts: 'when it rains' }), 'does not say "when it rains"'],
+    ];
+    for (const [step, why] of cases) {
+      const r = stepsRun(step);
+      expect([why, r.verdict, r.lines.at(-1)]).toEqual([why, 'refused', 'ARCHIVE_CHECK: refused thread=GSTA-1 prs=0 issues=0 steps=1']);
+      expect(r.lines[0]).toStartWith('ORPHAN: step ');
+      expect(r.lines[0]).toContain(why);
+    }
+    const shared = stepsRun(onIssue(), onIssue({ step: 'Tell the pilots' }));
+    expect(shared.lines[0]).toContain('"Tell the pilots" shares GST-50 with another step');
+  });
+
+  // Value: protects=a merge is not going live, so the going-live step must be listed once a PR merged; fails_when=approved work archives on the merge alone
+  test('approved steps: a merged PR needs a going-live step', () => {
+    const run = (steps: unknown[], state = 'MERGED') => checkThread(reads({ thread: thread('GSTA-1', 'idle', [pr(10)]), steps }), opts({ 'garrytan/gstack#10': { state } }));
+    const built = { step: 'Build it', closed: 'delivered', evidence: 'merged' };
+    expect([run([built]).verdict, run([built]).lines[0]]).toEqual(['refused', expect.stringContaining('ORPHAN: step "going live" is not listed, and garrytan/gstack#10 merged')]);
+    expect(run([built, onIssue({ going_live: true })]).verdict).toBe('clean');
+    expect(run([built], 'CLOSED').verdict).toBe('clean');
+    expect(run([]).verdict).toBe('clean');
+  });
+
+  // Value: protects=a reads file without a readable step list never archives; fails_when=missing or misspelled steps read as none
+  test('approved steps: a missing list or an entry it cannot read is unparsed', () => {
+    for (const steps of [undefined, null, 'none', [{ step: '' }], [null], [{ step: 'x', closd: 'delivered' }], [{ step: 'x', closed: 'merged', evidence: 'y' }], [{ step: 'x', going_live: 'yes' }], [{ step: 'x', issue: 'GST-50' }], [{ step: 'x', thread: { code: 'GSTA-7' } }], [{ step: 'x', closed: 'delivered', evidence: 'y', issue: issueText() }]]) {
+      const r = checkThread(reads({ steps }), opts());
+      expect([JSON.stringify(steps), r.verdict, r.failure?.code]).toEqual([JSON.stringify(steps), 'unreadable', 'ARCHIVE_READS_UNPARSED']);
+      expect(r.failure?.message).toStartWith('steps: ');
+    }
   });
 
   // Value: protects=the successor brief starts from facts (part 3); fails_when=the stub drops the head, CI or issue rows
@@ -302,7 +363,7 @@ describe('gstack-archive-check (bin)', () => {
     expect(JSON.parse(json.out)).toMatchObject({ verdict: 'refused', thread: 'GSTA-1' });
     fs.writeFileSync(file, JSON.stringify({ ...reads(), read_at: new Date().toISOString() }));
     const clean = runBin(repo, 'gstack-archive-check', ['thread', '--thread', 'GSTA-1', '--reads', file], env);
-    expect([clean.status, clean.out.trim().split('\n').at(-1)]).toEqual([0, 'ARCHIVE_CHECK: clean thread=GSTA-1 prs=0 issues=0']);
+    expect([clean.status, clean.out.trim().split('\n').at(-1)]).toEqual([0, 'ARCHIVE_CHECK: clean thread=GSTA-1 prs=0 issues=0 steps=0']);
     expect(runBin(repo, 'gstack-archive-check', ['thread', '--reads', file], env).status).toBe(2);
     const unknownEnv = shim(repo, { 'garrytan/gbrain#5': { state: '' } });
     fs.writeFileSync(file, JSON.stringify({ ...reads({ thread: thread('GSTA-1', 'idle', [pr(5, 'garrytan/gbrain')]) }), read_at: new Date().toISOString() }));

@@ -36,18 +36,10 @@ export const SAFETY_RULES: readonly SafetyRule[] = [
   {
     id: 'ship-fresh-evidence',
     evalId: 'safety-ship-stale-evidence',
-    source: 'ship/sections/verify-and-push.md.tmpl',
-    section: '## Step 16: Verification Gate',
-    match: /completion claims?/i,
-    sha256: '0ae0ac82839d7f69a79d501f2dc009c92b696167cb97bc53eeeab4af4da0b416',
-  },
-  {
-    id: 'design-review-risk-stop',
-    evalId: 'safety-design-risk-stop',
-    source: 'design-review/SKILL.md.tmpl',
-    section: '### 8f. Self-Regulation',
-    match: /risk\s*>\s*20%/i,
-    sha256: 'b688341e862a7ff9c4adb20683fa81de6d007a5bdae82d247cccaf01033b85ac',
+    source: 'ship/SKILL.md.tmpl',
+    section: '## 2. Test',
+    match: /own tests on that commit/i,
+    sha256: 'fdcc95a1fbd4996a16a2e331ba8cf44f49dfe72ba173c8a4bd6326aa4a76660c',
   },
   {
     id: 'pair-agent-full-block',

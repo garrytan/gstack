@@ -451,8 +451,8 @@ describe('Snapshot diff', () => {
     bm.switchTab(tab1);
   });
 
-  test('rendered two-pass QA fallback flow preserves same-run navigation errors, isolates tabs, and gets clean rerun', async () => {
-    const browserSetup = fs.readFileSync(path.resolve(import.meta.dir, '../../qa/sections/browser-setup.md'), 'utf8');
+  test('rendered two-pass fallback flow preserves same-run navigation errors, isolates tabs, and gets clean rerun', async () => {
+    const browserSetup = fs.readFileSync(path.resolve(import.meta.dir, '../../browse/SKILL.md'), 'utf8');
     expect(browserSetup).toContain('$B console --clear');
     expect(browserSetup).toContain('$B snapshot -i -D');
     expect(browserSetup).toContain('$B console --errors');

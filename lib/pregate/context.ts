@@ -42,6 +42,7 @@ export interface BuildContextOptions {
 
 export const DEFAULT_STALL_TIMEOUT_S = 300;
 const GSTACK_CONFIG = path.resolve(import.meta.dir, '..', '..', 'bin', 'gstack-config');
+const GSTACK_SLUG = path.resolve(import.meta.dir, '..', '..', 'bin', 'gstack-slug');
 
 /** `gstack-config get test_backend` (local | ubicloud); `local` when unreadable. */
 export function readTestBackend(env: NodeJS.ProcessEnv, invocation?: InvocationOptions): string {
@@ -181,6 +182,21 @@ export function defaultUserConfigPath(root: string): string {
   return path.join(resolveStateRoot(), 'projects', slugFromEnvironment(undefined, root, { scope: 'repository' }), 'pregate.json');
 }
 
+/**
+ * The policy left behind when a project moved to another bucket: the first former bucket of the one `userConfigPath` sits in that holds a
+ * pregate.json. gstack-slug decides which buckets are this project's, so another project's, an adopted or a dismissed one is never named.
+ */
+function formerUserPolicy(o: BuildContextOptions, userConfigPath: string): { slug: string; path: string } | undefined {
+  const bucket = path.dirname(userConfigPath);
+  const policyIn = (slug: string) => path.join(path.dirname(bucket), slug, path.basename(userConfigPath));
+  let noted: string[];
+  try { noted = fs.readFileSync(path.join(bucket, '.former-slugs'), 'utf8').split('\n').filter(slug => /^[A-Za-z0-9._-]+$/.test(slug) && fs.existsSync(policyIn(slug))); } catch { return undefined; }
+  if (!noted.length) return undefined;
+  const own = runScriptSync(GSTACK_SLUG, ['--get', 'FORMER_SLUGS'], { cwd: o.repoRoot, env: o.env ?? process.env, encoding: 'utf8', timeout: 15_000 }, o.invocation).stdout?.split('\n') ?? [];
+  const slug = own.find(s => noted.includes(s));
+  return slug ? { slug, path: policyIn(slug) } : undefined;
+}
+
 /** `<state root>/projects/<slug>/pregate/runs`: where every run's scratch directory lives (lib/pregate/run-scratch.ts), from the caller's environment. */
 export function defaultScratchRoot(root: string, env: NodeJS.ProcessEnv = process.env): string {
   const stateRoot = resolveStateRoot(env);
@@ -238,6 +254,7 @@ export function buildContext(o: BuildContextOptions): ContextLoad {
     configLoad = head.load;
     explain.push(...head.explain);
   }
+  const formerPolicy = absentUserPolicy ? formerUserPolicy(o, absentUserPolicy) : undefined;
   if (configLoad.errors.length) return { refused: { code: 'PREGATE_CONFIG_INVALID', message: `${configLoad.label}: ${configLoad.errors.map(e => `${e.message} at ${e.path}`).join('; ')}`, errors: configLoad.errors, ...(configLoad.kind === 'user' ? { fix: `edit ${o.userConfigPath} directly at each path the message names, then rerun gstack-pregate; it lives outside the repository, so a base-branch change does not reach it` } : {}) } };
   const registryLoad = o.policyFrom === 'head' ? loadRegistryFromHead(o.repoRoot) : loadRegistryFromBase(o.repoRoot, base);
   if (isRegistryUnavailable(registryLoad)) return { refused: { code: 'POLICY_SOURCE_UNAVAILABLE', message: registryLoad.detail } };
@@ -259,7 +276,7 @@ export function buildContext(o: BuildContextOptions): ContextLoad {
   return {
     ctx: {
       repoRoot: o.repoRoot, base, baseRef, baseSha: baseSha.out, mergeBase, head, wtree, touched: touchedFiles(o.repoRoot, mergeBase),
-      config, configLabel: configLoad.label, configKind: configLoad.kind, policyDeclaresLanes: configLoad.declaresLanes !== false, scratch, configFile: configLoad.kind === 'user' && o.userConfigPath ? o.userConfigPath : PREGATE_CONFIG_PATH, ...(configLoad.digest ? { configDigest: configLoad.digest } : {}), ...(absentUserPolicy ? { absentUserPolicy } : {}), ...(headBootstrap ? { headBootstrap } : {}), registry: registryLoad.registry as Registry, registryLabel: registryLoad.source.label,
+      config, configLabel: configLoad.label, configKind: configLoad.kind, policyDeclaresLanes: configLoad.declaresLanes !== false, scratch, configFile: configLoad.kind === 'user' && o.userConfigPath ? o.userConfigPath : PREGATE_CONFIG_PATH, ...(configLoad.digest ? { configDigest: configLoad.digest } : {}), ...(absentUserPolicy ? { absentUserPolicy } : {}), ...(formerPolicy ? { formerUserPolicy: formerPolicy } : {}), ...(headBootstrap ? { headBootstrap } : {}), registry: registryLoad.registry as Registry, registryLabel: registryLoad.source.label,
       lanes, platform, allowRepoCommands: o.allowRepoCommands, timeoutMs, timeoutSource,
       stallTimeoutMs: o.stallTimeoutMs ?? (config.stall_timeout_s ?? DEFAULT_STALL_TIMEOUT_S) * 1000,
       progress: o.progress ?? (line => process.stderr.write(`${line}\n`)),

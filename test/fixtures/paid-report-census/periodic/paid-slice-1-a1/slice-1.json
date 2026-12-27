@@ -12,7 +12,7 @@
   "outcomes": [
     {
       "files": [
-        "test/skill-e2e-qa-workflow.test.ts#qa-fix-loop"
+        "test/skill-e2e-design.test.ts#design-consultation-existing"
       ],
       "status": "passed",
       "exitCode": 0,

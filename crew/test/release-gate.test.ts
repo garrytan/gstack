@@ -1163,8 +1163,8 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
 });
 
 describe('release gate: what a red case blocks, and what is rerun after a fix', () => {
-  const DOM = 'design-review-detector-shim-dom';
-  const SHIM = 'design-review-detector-shim';
+  const FAILING = 'review-sql-injection';
+  const OTHER = 'plan-mode-no-op';
   /** A repository whose planner can rerun chosen cases, on Stable too. */
   function rerunFixture() {
     const f = fixture();
@@ -1190,22 +1190,22 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   // no_claim=evals.yml's selection (test/paid-pr-profile.test.ts)
   test('a new failure blocks, and its fix reruns that case only while the record names where every other pass came from', () => {
     const f = rerunFixture();
-    const fake = fakeGh((inputs) => (inputs.evals_all === 'true' ? full(inputs, [DOM]) : rerun(inputs, inputs.cases!.split(','))));
+    const fake = fakeGh((inputs) => (inputs.evals_all === 'true' ? full(inputs, [FAILING]) : rerun(inputs, inputs.cases!.split(','))));
     const red = run(f, fake.gh);
     expect(red.action, red.lines.join('\n')).toBe('held');
     expect(fake.dispatches.map(d => [d.inputs.expected_sha, d.inputs.evals_all, d.inputs.rerun_from ?? '', d.inputs.cases ?? ''])).toEqual([
-      [f.candidate, 'true', '', ''], [f.stable, 'false', f.stable, DOM]]);
-    expect(records(f)[0]).toMatchObject({ sha: f.candidate, verdict: 'RED', red_cases: [DOM], existing_red: [] });
+      [f.candidate, 'true', '', ''], [f.stable, 'false', f.stable, FAILING]]);
+    expect(records(f)[0]).toMatchObject({ sha: f.candidate, verdict: 'RED', red_cases: [FAILING], existing_red: [] });
     expect(run(f, fake.gh).action).toBe('skipped');
 
     const fix = f.commit('fix the test');
     const fixed = run(f, fake.gh);
     expect(fixed.action, fixed.lines.join('\n')).toBe('gated');
     expect(fake.dispatches).toHaveLength(3);
-    expect(fake.dispatches[2]!.inputs).toMatchObject({ evals_all: 'false', expected_sha: fix, rerun_from: f.candidate, cases: DOM });
+    expect(fake.dispatches[2]!.inputs).toMatchObject({ evals_all: 'false', expected_sha: fix, rerun_from: f.candidate, cases: FAILING });
     const why = 'no file they use changed in ' + f.candidate.slice(0, 12) + '..' + fix.slice(0, 12);
     expect(records(f).find(r => r.sha === fix)).toMatchObject({ verdict: 'GREEN', cost_usd: 0.4, passes: [
-      { sha: fix, run: 1002, cases: [DOM] }, { sha: f.candidate, run: 1000, cases: null, why }] });
+      { sha: fix, run: 1002, cases: [FAILING] }, { sha: f.candidate, run: 1000, cases: null, why }] });
     expect(fixed.lines).toContain('RELEASE: reused passes from ' + f.candidate.slice(0, 12) + ' (run 1000): every other case; ' + why);
     expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(f.stable);
   });
@@ -1214,26 +1214,26 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   // it still blocks; fails_when=an existing problem holds a release, or an existing one hides a new one; why_new=existing failures used to block; seam=fake gh
   test('a case that also fails on Stable is named but does not block; a new failure beside it does', () => {
     const f = rerunFixture();
-    const fake = fakeGh((inputs) => (inputs.expected_sha === f.stable ? rerun(inputs, inputs.cases!.split(','), [DOM])
-      : inputs.evals_all === 'true' ? full(inputs, [DOM]) : rerun(inputs, [DOM, SHIM], [DOM, SHIM])));
+    const fake = fakeGh((inputs) => (inputs.expected_sha === f.stable ? rerun(inputs, inputs.cases!.split(','), [FAILING])
+      : inputs.evals_all === 'true' ? full(inputs, [FAILING]) : rerun(inputs, [FAILING, OTHER], [FAILING, OTHER])));
     const out = run(f, fake.gh);
     expect(out.action, out.lines.join('\n')).toBe('gated');
-    expect(out.lines).toContain('RELEASE: also failing on stable, so not new: ' + DOM + '; name each in the release notes with an owner and a date');
-    expect(records(f)[0]).toMatchObject({ verdict: 'GREEN', red_cases: [], existing_red: [DOM], cost_usd: 37.8 });
+    expect(out.lines).toContain('RELEASE: also failing on stable, so not new: ' + FAILING + '; name each in the release notes with an owner and a date');
+    expect(records(f)[0]).toMatchObject({ verdict: 'GREEN', red_cases: [], existing_red: [FAILING], cost_usd: 37.8 });
 
     const next = f.commit('breaks another');
     const mixed = run(f, fake.gh);
     expect(mixed.action, mixed.lines.join('\n')).toBe('held');
-    expect(fake.dispatches[2]!.inputs).toMatchObject({ expected_sha: next, rerun_from: f.candidate, cases: DOM });
-    expect(records(f).find(r => r.sha === next)).toMatchObject({ verdict: 'RED', red_cases: [SHIM], existing_red: [DOM] });
+    expect(fake.dispatches[2]!.inputs).toMatchObject({ expected_sha: next, rerun_from: f.candidate, cases: FAILING });
+    expect(records(f).find(r => r.sha === next)).toMatchObject({ verdict: 'RED', red_cases: [OTHER], existing_red: [FAILING] });
   });
 
   // Value: protects=a rerun is green only when every case it owed has a pass, and a red that cannot be compared with Stable counts as new;
   // fails_when=a planner that dropped the failing case, or an unreadable artifact, turns a red into a release; why_new=reuse must fail closed; seam=fake gh
   test('a rerun that misses the failing case, or publishes no plan, is never green; a failure that cannot be compared is new', () => {
-    for (const bad of [(i: Record<string, string>) => rerun(i, [SHIM]), (i: Record<string, string>) => rerun(i, [DOM], [], []), (i: Record<string, string>) => full(i, [])]) {
+    for (const bad of [(i: Record<string, string>) => rerun(i, [OTHER]), (i: Record<string, string>) => rerun(i, [FAILING], [], []), (i: Record<string, string>) => full(i, [])]) {
       const f = rerunFixture();
-      const fake = fakeGh((inputs) => (inputs.evals_all === 'true' ? full(inputs, [DOM]) : inputs.expected_sha === f.stable ? { conclusion: 'failure', artifacts: {} } : bad(inputs)));
+      const fake = fakeGh((inputs) => (inputs.evals_all === 'true' ? full(inputs, [FAILING]) : inputs.expected_sha === f.stable ? { conclusion: 'failure', artifacts: {} } : bad(inputs)));
       const red = run(f, fake.gh);
       expect(red.action).toBe('held');
       expect(red.lines.join('\n')).toContain('so its failing cases count as new');
@@ -1247,7 +1247,7 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   // next run dispatches again, or the commit is recorded red or green before the answer; why_new=second paid run inside one gate; seam=fake gh
   test('a comparison with Stable that outlives the budget is resumed, not repeated', () => {
     const f = rerunFixture();
-    const fake = fakeGh((inputs) => (inputs.evals_all === 'true' ? full(inputs, [DOM]) : { ...rerun(inputs, [DOM]), status: 'in_progress' }));
+    const fake = fakeGh((inputs) => (inputs.evals_all === 'true' ? full(inputs, [FAILING]) : { ...rerun(inputs, [FAILING]), status: 'in_progress' }));
     expect(run(f, fake.gh, { deadline: 0 }).action).toBe('failed');
     expect(records(f)[0]).toMatchObject({ verdict: 'PENDING', stable_check: { sha: f.stable } });
     fake.runs[1]!.status = 'completed';
@@ -1259,7 +1259,7 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   // commit is asked to; fails_when=the first release after this change pays for a second full gate; why_new=mixed versions; seam=fake gh
   test('a commit whose planner cannot rerun chosen cases gets the full gate', () => {
     const f = fixture();
-    const fake = fakeGh((inputs) => full(inputs, [DOM]));
+    const fake = fakeGh((inputs) => full(inputs, [FAILING]));
     expect(run(f, fake.gh).action).toBe('held');
     const next = f.commit('fix');
     expect(run(f, fake.gh).action).toBe('held');
@@ -1353,11 +1353,11 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   // Value: protects=a gate is complete by the tested commit's own list of cases; fails_when=main adds a case and an older commit's full pass is called
   // incomplete, or main removes one and the older commit's lost result goes unnoticed; why_new=the list came from main's registry; seam=fake gh
   test('the tested commit says which cases it planned, not the checkout that reads the result', () => {
-    for (const [planned, verdict, missing] of [[[DOM], 'GREEN', []], [[DOM, 'removed-on-main'], 'INCOMPLETE', ['removed-on-main']]] as const) {
+    for (const [planned, verdict, missing] of [[[FAILING], 'GREEN', []], [[FAILING, 'removed-on-main'], 'INCOMPLETE', ['removed-on-main']]] as const) {
       const f = rerunFixture();
       const fake = fakeGh((inputs) => { const o = full(inputs, []); const files = o.artifacts!['report-verdict-a1']!;
         files['manifest.json'] = JSON.stringify({ tier: 'gate', selection: { e2e: null, judges: null }, entries: [{ file: 'test/skill-e2e-design.test.ts', slice: 1, status: 'planned' }] });
-        files['collector-outcomes.json'] = cases([...planned], { [DOM]: 'passed' })['collector-outcomes.json'];
+        files['collector-outcomes.json'] = cases([...planned], { [FAILING]: 'passed' })['collector-outcomes.json'];
         return o; });
       run(f, fake.gh);
       expect(records(f)[0]).toMatchObject({ verdict, no_result: [...missing] });
@@ -1367,8 +1367,8 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   // Value: protects=a behavior case passes only when its whole panel does; fails_when=one passing trial beside a contract violation and a missing trial
   // counts as a pass once another case fails on Stable too; why_new=passes were read per trial; seam=fake gh, with the paid report's own output
   test('one passing trial of an incomplete panel is not a pass', () => {
-    const PANEL = 'ship-frozen-scope-convergence';
-    const key = (t: number) => 'test/skill-e2e-ship-frozen-scope.test.ts#' + PANEL + '~t' + t;
+    const PANEL = 'review-army-red-team';
+    const key = (t: number) => 'test/skill-e2e-review-army.test.ts#' + PANEL + '~t' + t;
     const f = rerunFixture();
     const fake = fakeGh((inputs) => inputs.evals_all === 'true' ? full(inputs, []) : reported(inputs, (dir, slice, manifest) => {
       fails(dir, slice, RETRO, BUG);
@@ -1393,7 +1393,7 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   test('a failing case removed from the gate gets a full gate and stays named, on later commits too', () => {
     const f = rerunFixture();
     const fake = fakeGh((inputs) => (inputs.expected_sha === f.candidate ? full(inputs, ['retired-case']) : inputs.expected_sha === f.stable ? { conclusion: 'failure', artifacts: {} }
-      : inputs.evals_all === 'true' ? full(inputs, []) : rerun(inputs, [DOM])));
+      : inputs.evals_all === 'true' ? full(inputs, []) : rerun(inputs, [FAILING])));
     expect(run(f, fake.gh).action).toBe('held');
     const gone = f.commit('remove the test');
     const out = run(f, fake.gh);
@@ -1410,13 +1410,13 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   test('gating an older commit later does not hide a failure on the newer one', () => {
     const f = rerunFixture();
     const red = f.commit('breaks it');
-    const fake = fakeGh((inputs) => (inputs.expected_sha === red && inputs.evals_all === 'true' ? full(inputs, [DOM]) : inputs.evals_all === 'true' ? full(inputs, []) : rerun(inputs, inputs.cases ? inputs.cases.split(',') : [SHIM])));
+    const fake = fakeGh((inputs) => (inputs.expected_sha === red && inputs.evals_all === 'true' ? full(inputs, [FAILING]) : inputs.evals_all === 'true' ? full(inputs, []) : rerun(inputs, inputs.cases ? inputs.cases.split(',') : [OTHER])));
     expect(run(f, fake.gh).action).toBe('held');
     const older = runGate({ ...envFor(f, fake.gh), now: () => Date.now() + 60_000 }, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true, sha: f.candidate });
     expect(older.action, older.lines.join('\n')).toBe('gated');
     f.commit('unrelated');
     run(f, fake.gh);
-    expect(fake.dispatches.at(-1)!.inputs).toMatchObject({ rerun_from: red, cases: DOM });
+    expect(fake.dispatches.at(-1)!.inputs).toMatchObject({ rerun_from: red, cases: FAILING });
   });
 });
 

@@ -25,7 +25,6 @@ const FLOW_AUDIT_MODES = [
   'plan-quality',
   'plan',
   'plan-checklist',
-  'review-full',
   'test-audit',
 ] as const;
 
@@ -46,9 +45,6 @@ const FLOW_AUDIT_BLOCKS: Record<FlowAuditMode, string> = {
 
   'plan-checklist':
     `**Selective handoff trace (advisory — no new stage, no mandatory report):** Alongside normal local inspection, ${FLOW_AUDIT_TRIGGER_CLAUSE} When all three hold, trace one object from source (\`file:line\`), interrupt at each handoff, check what survives and what resumes, and reuse that trace across Architecture, Simplification, Failure Modes, and Test Review; require executable evidence before deleting safeguards or recovery paths.`,
-
-  'review-full':
-    `**Stateful changes (advisory — no new gate):** Alongside normal local inspection, ${FLOW_AUDIT_TRIGGER_CLAUSE} When all three hold, trace one object from source (\`file:line\`), interrupt at each handoff, and check what survives and what resumes; require executable evidence (before/after handoff trace, full-repo writer check, disappearing failure path, safeguard-preserving trace, and executable check) before recommending deletion of safeguards or recovery paths. When handoff interleavings compose, flag missing externally observable invariants, a small independent code-level reference model (defined before patching), or deterministic virtual-time interleavings covering (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable. Wait for Step 5d approval before writing tests: minimize failing traces into permanent regression tests proven red on broken behavior and green on the fix, and on the first repeat failure class (the same invariant failing again after a fix), stop spot fixes and switch to comparing against the reference model.`,
 
   'test-audit':
     `## Stateful test guidance (advisory — no new gate)\n\nAlongside normal local test-value inspection, ${FLOW_AUDIT_TRIGGER_CLAUSE} When all three hold, trace one object from source (\`file:line\`), interrupt at each handoff to check what survives and what resumes, and require executable evidence before deleting safeguards, recovery paths, or their tests. When handoff interleavings compose, define externally observable invariants and a small independent code-level reference model before patching or rewriting tests. Run deterministic virtual-time interleavings for (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable. Minimize failing traces into permanent regression tests (red on broken, green on fix). On the first repeat failure class (same invariant failing after a fix), stop spot fixes and switch to reference-model comparison.`,

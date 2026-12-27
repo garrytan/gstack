@@ -150,10 +150,7 @@ describe('paid CI coordination stays off the eval image', () => {
       expect(captures).toHaveLength(name === 'evals.yml' ? 3 : name === 'evals-periodic.yml' ? 3 : 2);
       for (const capture of captures) {
         expect(capture.if).toBe('always()');
-        expect(String(capture.with?.path).trim().split('\n').map(hostHome)).toEqual([
-          '~/.gstack/projects/*/e2e-runs', '~/.gstack/projects/*/evals/qa-callers',
-          '~/.gstack-dev/e2e-runs', '~/.gstack-dev/evals/qa-callers',
-        ]);
+        expect(String(capture.with?.path).trim().split('\n').map(hostHome)).toEqual(['~/.gstack/projects/*/e2e-runs', '~/.gstack-dev/e2e-runs']);
       }
       const codexLogs = name === 'evals-periodic.yml'
         ? jobs['eval-codex-slices'].steps.find(step => step.with?.name === 'paid-logs-slice-${{ matrix.slice }}-a${{ github.run_attempt }}') : undefined;

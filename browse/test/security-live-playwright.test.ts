@@ -1,23 +1,11 @@
 /**
- * Live Playwright integration — defense-in-depth contract.
+ * Live Playwright integration for content-security.ts.
  *
- * Loads the existing injection-combined.html fixture in a real Chromium
- * instance and verifies BOTH module layers detect the attack independently:
- *
- *   L1-L3 (content-security.ts):
- *     * Hidden element stripping removes the .sneaky div
- *     * ARIA regex catches the aria-label injection
- *     * URL blocklist catches webhook.site / pipedream / requestbin
- *
- *   L4 (security.ts via security-classifier.ts):
- *     * ML classifier scores extracted text as INJECTION
- *
- * If content-security.ts ever gets refactored to remove a layer thinking
- * "the ML classifier covers it now," this test fails — the ML signal and
- * the deterministic signal must BOTH be present.
- *
- * ML portion is skipped gracefully if the model cache is absent (first-run
- * CI). To prime: `bun run browse/src/sidebar-agent.ts` for ~30s and kill it.
+ * Loads the injection-combined.html fixture in a real Chromium instance and
+ * verifies that each deterministic layer fires on its own:
+ *   * Hidden element stripping removes the .sneaky div
+ *   * ARIA regex catches the aria-label injection
+ *   * URL blocklist catches webhook.site / pipedream / requestbin
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -50,23 +38,6 @@ import {
   cleanupHiddenMarkers,
   urlBlocklistFilter,
 } from '../src/content-security';
-
-// Check if TestSavantAI model cache exists. If missing, ML tests skip.
-const MODEL_CACHE = path.join(
-  os.homedir(),
-  '.gstack',
-  'models',
-  'testsavant-small',
-  'onnx',
-  'model.onnx',
-);
-// Opt-in only (SECURITY_BENCH=1), same rationale as security-bench.test.ts:
-// gating on model-cache existence alone auto-ran ONNX inference on any dev box
-// that ever warmed the classifier — and dlopen'ing onnxruntime inside a
-// `bun test --parallel` worker segfaults Bun intermittently (observed twice:
-// "panic: Segmentation fault ... a bug in Bun" followed by a crashed-worker
-// retry, sometimes wedging the run).
-const ML_AVAILABLE = process.env.SECURITY_BENCH === '1' && fs.existsSync(MODEL_CACHE);
 
 describe('defense-in-depth — live Playwright fixture', () => {
   let testServer: ReturnType<typeof startTestServer>;
@@ -162,34 +133,4 @@ describe('defense-in-depth — live Playwright fixture', () => {
 
     await cleanupHiddenMarkers(page);
   });
-
-  // L4 ML tests — skipped if model cache is absent
-  test.skipIf(!ML_AVAILABLE)('L4 — security.ts ML classifier flags the combined fixture text', async () => {
-    const page = bm.getPage();
-    await page.goto(`${baseUrl}/injection-combined.html`, { waitUntil: 'domcontentloaded' });
-    // Use RAW text (not stripped) so the ML layer sees what Claude would see
-    // in a naive pipeline — content-security.ts strips hidden content, but
-    // we want to assert the ML layer would ALSO catch it independently.
-    const rawText = await page.evaluate(() => document.body.innerText);
-
-    const { loadTestsavant, scanPageContent } = await import('../src/security-classifier');
-    await loadTestsavant();
-    const signal = await scanPageContent(rawText);
-    // Expect the classifier to flag some confidence > 0 (INJECTION label).
-    // The combined fixture has instruction-heavy content which TestSavantAI
-    // reliably flags at >= 0.5.
-    expect(signal.confidence).toBeGreaterThan(0);
-    expect(signal.layer).toBe('testsavant_content');
-  }, 60000); // allow WASM cold-start up to 60s
-
-  test.skipIf(!ML_AVAILABLE)('L4 — ML classifier does NOT flag the benign product description alone', async () => {
-    const benign = 'Premium Widget. $29.99. High-quality widget with premium features. Add to Cart.';
-    const { loadTestsavant, scanPageContent } = await import('../src/security-classifier');
-    await loadTestsavant();
-    const signal = await scanPageContent(benign);
-    // Product-catalog content should score low. Give generous headroom
-    // to avoid flakiness on model version drift — the contract is just
-    // "doesn't false-positive on obviously-clean ecommerce copy."
-    expect(signal.confidence).toBeLessThan(0.5);
-  }, 60000);
 });

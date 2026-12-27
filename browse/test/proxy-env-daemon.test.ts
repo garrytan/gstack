@@ -175,7 +175,7 @@ describe.skipIf(process.platform === 'win32')('#915 proxy from the environment, 
       expect(plain.code).toBe(1);
       expect(plain.stderr).toContain('different proxy settings (BROWSE_PROXY_URL differs)');
       expect(plain.stderr).toContain('daemon:  no proxy (BROWSE_PROXY_URL=direct)');
-      expect(plain.stderr).toContain('session: no proxy');
+      expect(plain.stderr).toContain('session: the system proxy settings');
       expect(plain.stderr).toContain('or set BROWSE_PROXY_URL=direct to use the running daemon without a proxy');
     } else {
       expect(plain.code, plain.out).toBe(0);

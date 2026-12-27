@@ -40,21 +40,6 @@ function fixture() {
 const NOTE = 'local main is behind origin/main; base is origin/main';
 
 describe('a bare --base reads origin/<base> over a stale local branch (GST-1036)', () => {
-  // Value: protects=review-plan names the base ref its plan was computed against, so a stale-base plan shows in its output;
-  //   fails_when=review-plan prints no REVIEW_BASE line, or names the local main while origin/main is ahead, or re-qualifies origin/main;
-  //   why_new=GST-1036 (#3882 planned a docs diff at full depth against local main 319ef500); seam=bin/gstack-review-plan, lib/review-collect.ts collectLive
-  test('gstack-review-plan prints the ref it used and why', () => {
-    const { run, origin } = fixture();
-    const bare = run('gstack-review-plan', ['--base', 'main']);
-    expect(bare.status, bare.out + bare.err).toBe(0);
-    expect(bare.out).toContain(`REVIEW_BASE: origin/main ${origin.slice(0, 12)}\n`);
-    expect(bare.err).toContain(`gstack-review-plan: ${NOTE}`);
-    const json = run('gstack-review-plan', ['--base', 'main', '--json']);
-    expect(JSON.parse(json.out)).toMatchObject({ paths: ['src/v.ts'], base: { ref: 'origin/main', sha: origin, local: 'behind' } });
-    const qualified = run('gstack-review-plan', ['--base', 'origin/main']);
-    expect(qualified.out).toContain(`REVIEW_BASE: origin/main ${origin.slice(0, 12)}\n`);
-    expect(qualified.err).not.toContain('base is');
-  }, 240_000);
 
   // Value: protects=banned-terms scans only the lines the branch adds; fails_when=it merges against the stale local main and reports a term an upstream commit added;
   //   why_new=GST-1036 sibling bin (/review passes a bare <base>); seam=bin/gstack-banned-terms
@@ -88,17 +73,6 @@ describe('a bare --base reads origin/<base> over a stale local branch (GST-1036)
       expect(r.status, r.out + r.err).toBe(0);
       expect(r.out).not.toContain('PROSE:');
     }
-  }, 120_000);
-
-  // Value: protects=the docs-audit snapshot selects only the branch's files; fails_when=--base main resolves to the stale local main and selects upstream docs;
-  //   why_new=GST-1036 sibling bin; seam=bin/gstack-docs-candidate
-  test('gstack-docs-candidate snapshot --base main records origin/main and selects only the branch', () => {
-    const { root, run, origin } = fixture();
-    const r = run('gstack-docs-candidate', ['snapshot', '--out', path.join(root, 'c.json'), '--audit-id', 'a1', '--mode', 'read-only', '--base', 'main']);
-    expect(r.status, r.out + r.err).toBe(0);
-    expect(r.out).toContain(`base=${origin} `);
-    expect(r.out).toContain('committed: "src/v.ts"\n');
-    expect(r.err).toContain(`gstack-docs-candidate: ${NOTE}`);
   }, 120_000);
 
   // Value: protects=the PR screenshot's before side is origin's base, not a stale local copy; fails_when=resolveCommit reads refs/heads/main first;

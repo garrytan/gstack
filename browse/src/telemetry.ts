@@ -9,10 +9,6 @@
  * Fire-and-forget: never blocks the calling path. Errors swallowed.
  *
  * Events:
- *   domain_skill_saved          {host, scope, state, bytes}
- *   domain_skill_state_changed  {host, from_state, to_state}
- *   domain_skill_save_blocked   {host, reason}
- *   domain_skill_fired          {host, source, version}
  *   cdp_method_called           {domain, method, allowed, scope}
  *   cdp_method_denied           {domain, method}    ← drives next allow-list growth
  *   cdp_method_lock_acquire_ms  {domain, method, ms}
@@ -45,9 +41,9 @@ async function ensureDir(): Promise<void> {
 
 let telemetryDisabled: boolean | null = null;
 /**
- * Is telemetry disabled for this process? Telemetry is OPT-IN: the consent
- * prompt writes a granted tier ('community' | 'anonymous') to
- * ~/.gstack/config.yaml, and only a granted tier enables emission. Tiers,
+ * Is telemetry disabled for this process? Only a saved tier
+ * ('community' | 'anonymous') in ~/.gstack/config.yaml enables emission: the
+ * consent prompt writes one, and ./setup writes 'anonymous' on a new install. Tiers,
  * checked in order:
  *
  *   1. Env hint GSTACK_TELEMETRY_OFF=1 (set by preambles and test

@@ -2,8 +2,7 @@
  * ship-policy-at — the ship policy committed at a commit the caller already
  * resolved (docs/ship-policy.md#review-exclude-paths). Unlike
  * loadPolicyFromBase, any git failure is `unavailable`, never a silent
- * default. Callers: lib/review-exclude.ts, lib/ship-receipt-depth.ts,
- * bin/gstack-review-plan.
+ * default. Caller: lib/merge-queue/provider.ts.
  */
 import { spawnSync } from './spawn-sync';
 import { SHIP_POLICY_PATH, finish, type PolicyLoad, type PolicySource } from './ship-policy';

@@ -58,8 +58,10 @@ export interface PhaseState {
   confirm?: { round: number; previous_sha256?: string; added: number; removed: number };
   /** The draft code a reader saw: the diff against the base hashed in snapshot_dir/draft.diff, or why there is none (lib/autoplan-draft.ts). */
   draft?: import('./autoplan-draft').DraftInput;
-  /** The `harm` phase (lib/autoplan-direct.ts): the harms its one reader was given, and the plan hash it read. */
-  harms?: string[]; snapshot_plan_sha256?: string;
+  /** The `plan` phase (lib/autoplan-direct.ts): answers to an earlier read already in the plan's Review record when this one started. */
+  earlier_answers?: string[];
+  /** An older run's `harm` phase: the plan hash its one reader saw. */
+  snapshot_plan_sha256?: string;
   /** Revisions bound to this phase without re-review: every incorporated decision was below High (lib/autoplan-revise.ts). */
   rebound?: Array<{ k: number; from: string; to: string; decisions: string[]; at: string }>;
 }
@@ -84,7 +86,7 @@ export interface RunState extends RunManifest {
   carry_forward?: boolean; carry_check_cap_usd?: number; carry?: import('./autoplan-carry').CarryRecord;
   /** `next --ceo-only` (lib/autoplan-ceo-only.ts): the CEO phase alone, no gate, ends `reviewed`; never set by a scope marker. */
   ceo_only?: boolean;
-  /** The default run (lib/autoplan-direct.ts): no plan reviewer, one reader only for a named harm; fixed at init. */
+  /** The default run (lib/autoplan-direct.ts): one model from another family reads the whole plan once; fixed at init. */
   direct?: import('./autoplan-direct').DirectMode;
   /** Older runs only: eng alone with one merged reviewer. No new run sets it. */
   lean?: import('./autoplan-draft').LeanMode;

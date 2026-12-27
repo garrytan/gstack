@@ -34,7 +34,7 @@
       "estimatedMs": 1000
     },
     {
-      "file": "test/skill-e2e-qa-bugs.test.ts",
+      "file": "test/skill-e2e-aside.test.ts",
       "slice": 1,
       "status": "planned",
       "estimatedMs": 1000

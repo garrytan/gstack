@@ -23,7 +23,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/design-motion/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/design-motion/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/design-motion/sections/preamble.md`
 
@@ -109,7 +109,7 @@ _FINALIZED=$(ls -t "$GSTACK_STATE_ROOT/projects/$SLUG/designs/"*/finalized.html 
 **Pick the source** (the user's explicit choice wins):
 
 1. **An approved /design-shotgun PNG.** Resolve it with `~/.claude/skills/gstack/bin/gstack-design-approved "<APPROVED path>"`; on "approved image ... is missing", say so and offer /design-shotgun. Never substitute another image.
-2. **A /design-html `finalized.html`.** The design already exists as live HTML.
+2. **A page from /design-html:** the one the user names, or `FINALIZED` from an older run. The design already exists as live HTML.
 3. **A URL** the user names. A page behind a login: ask for a screenshot and treat it as a PNG.
 4. **A Figma link**, only when `FIGMA_TOKEN: set`. Without the token, ask for an export PNG instead.
 

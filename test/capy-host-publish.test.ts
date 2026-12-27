@@ -9,10 +9,8 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { placeReceipt } from '../lib/ship-receipt';
-import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { cleanup, type FixtureRepo } from './helpers/restamp-fixture';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
-import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 setDefaultTimeout(90_000);
 const BIN = path.dirname(RELEASE);
@@ -98,66 +96,6 @@ describe('on Capy, /ship calls no gh write (GST-3183)', () => {
     const out = r.run('gstack-post', ['pr-comment', '7', '--body-file', path.join(r.f.root, 'c.md')], { GSTACK_CAPY: '' });
     expect(out.status, out.stderr).toBe(0);
     expect(r.gh.writes().map(c => c.split('\t').slice(0, 2).join(' '))).toEqual(['pr comment']);
-  });
-
-  test('gstack-ship-receipt stub writes the body with its run entry to a file and prints HOST_PUBLISH', () => {
-    const r = capyRepo();
-    const out = r.run('gstack-ship-receipt', ['stub', '--pr', '7', '--run', 'r1']);
-    expect(out.status, out.stderr).toBe(0);
-    expect(out.stdout).toContain('RUN_STUB: run=r1 status=started');
-    expect(r.gh.writes()).toEqual([]);
-    const [h] = handedOff(out.stdout);
-    expect(h!.body).toStartWith('Fixes a thing.');
-    expect(h!.body).toContain('"run":"r1"');
-    expect(destinations(out.stdout)).toEqual([{ op: 'pr-body', target: '7', repo: 'fx/fx' }]);
-    const again = r.run('gstack-ship-receipt', ['stub', '--pr', '7', '--repo', 'other/repo', '--run', 'r2']);
-    expect(again.status, again.stderr).toBe(0);
-    expect(destinations(again.stdout)).toEqual([{ op: 'pr-body', target: '7', repo: 'other/repo' }]);
-    const file = (o: string) => /body-file=(\S+)/.exec(o)![1]!;
-    expect(file(again.stdout)).not.toBe(file(out.stdout));
-    expect(fs.readFileSync(file(out.stdout), 'utf8')).toContain('"run":"r1"');
-    expect(fs.readFileSync(file(out.stdout), 'utf8')).not.toContain('"run":"r2"');
-  });
-
-  test('gstack-ship-receipt stop hands its body edit off too', () => {
-    const r = capyRepo();
-    const start = r.run('gstack-review-log', ['--start', 'review']);
-    expect(start.status, start.stderr).toBe(0);
-    const logged = r.run('gstack-review-log', [JSON.stringify({ skill: 'review', timestamp: new Date().toISOString(), via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, findings: [{ fingerprint: 'src/x.ts:1:outside-voice', severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: 'p1/outside-voice#1', raised_by: 'outside-voice' }] }), '--finish', start.stdout.trim()]);
-    expect(logged.status, logged.stderr).toBe(0);
-    const stop = r.run('gstack-ship-receipt', ['stop', '--pr', '7', '--run', 'ro', '--since', '2000-01-01T00:00:00Z']);
-    expect(stop.status, stop.stderr).toBe(0);
-    expect(stop.stdout).toContain('STOP_RECORD: run=ro head=' + r.head());
-    expect(handedOff(stop.stdout)[0]!.body).toContain('"mark":"stop"');
-    expect(destinations(stop.stdout)).toEqual([{ op: 'pr-body', target: '7', repo: 'fx/fx' }]);
-    expect(r.gh.writes()).toEqual([]);
-  });
-
-  test('in a two-repo thread, stub without --repo names the checkout\'s repository, not the primary one', () => {
-    const primary = capyRepo({ nameWithOwner: 'acme/primary', url: 'https://github.com/acme/primary' });
-    const second = capyRepo({ nameWithOwner: 'acme/widgets', url: 'https://github.com/acme/widgets' });
-    const a = primary.run('gstack-ship-receipt', ['stub', '--pr', '7', '--run', 'r1']);
-    const b = second.run('gstack-ship-receipt', ['stub', '--pr', '7', '--run', 'r1']);
-    expect([a.status, b.status], a.stderr + b.stderr).toEqual([0, 0]);
-    expect(destinations(a.stdout)).toEqual([{ op: 'pr-body', target: '7', repo: 'acme/primary' }]);
-    expect(destinations(b.stdout)).toEqual([{ op: 'pr-body', target: '7', repo: 'acme/widgets' }]);
-    expect([...primary.gh.writes(), ...second.gh.writes()]).toEqual([]);
-  });
-
-  test('stub names a GitHub Enterprise host beside the repo', () => {
-    const r = capyRepo({ nameWithOwner: 'acme/tools', url: 'https://ghe.acme.test/acme/tools' });
-    const out = r.run('gstack-ship-receipt', ['stub', '--pr', '7', '--run', 'r1']);
-    expect(out.status, out.stderr).toBe(0);
-    expect(destinations(out.stdout)).toEqual([{ op: 'pr-body', target: '7', repo: 'acme/tools', host: 'ghe.acme.test' }]);
-  });
-
-  test('stub refuses, with no hand-off and no write, when the repository cannot be resolved', () => {
-    const r = capyRepo(null);
-    const out = r.run('gstack-ship-receipt', ['stub', '--pr', '7', '--run', 'r1']);
-    expect(out.status).not.toBe(0);
-    expect(out.stdout).not.toContain('HOST_PUBLISH:');
-    expect(out.stderr).toContain('repo');
-    expect(r.gh.writes()).toEqual([]);
   });
 
   test('gstack-post hands every write op to the host PR tool after its checks, with the bytes it would have sent', () => {
@@ -278,43 +216,7 @@ describe('on Capy, /ship calls no gh write (GST-3183)', () => {
     expect(post.status).toBe(3);
     expect(post.stderr).toContain('could not write the hand-off');
     expect(post.stdout).not.toContain('HOST_PUBLISH:');
-    const stub = r.run('gstack-ship-receipt', ['stub', '--pr', '7', '--run', 'r1'], { GSTACK_STATE_ROOT: blocked });
-    expect(stub.status).not.toBe(0);
-    expect(stub.stderr).toContain('cannot write the hand-off');
-    expect(stub.stdout).not.toContain('HOST_PUBLISH:');
     expect(r.gh.writes()).toEqual([]);
-  });
-});
-
-describe('on Capy, gstack-ship-receipt carry calls no gh write (GST-3183)', () => {
-  test('carry across a conflict-only base merge hands the carried body off instead of gh pr edit', () => {
-    const repo = makeFixtureRepo({ prefix: 'capy-carry-' });
-    repos.push(repo);
-    fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(repo.work, 'src', 'app.ts'), 'export const a = 1;\n');
-    fs.writeFileSync(path.join(repo.work, 'src', 'other.ts'), 'export const o = 1;\n');
-    repo.git('add', '.'); repo.git('commit', '-qm', 'seed app'); repo.git('push', '-q', 'origin', 'main');
-    repo.git('checkout', '-qb', 'feat');
-    fs.writeFileSync(path.join(repo.work, 'src', 'app.ts'), 'export const a = 2;\n');
-    repo.git('commit', '-qam', 'feat: a=2');
-    const reviewed = repo.git('rev-parse', 'HEAD');
-    repo.git('checkout', '-q', 'main');
-    fs.writeFileSync(path.join(repo.work, 'src', 'other.ts'), 'export const o = 2;\n');
-    repo.git('commit', '-qam', 'main: o=2'); repo.git('push', '-q', 'origin', 'main');
-    repo.git('checkout', '-q', 'feat');
-    repo.git('merge', '-q', '--no-edit', 'origin/main');
-    const head = repo.git('rev-parse', 'HEAD');
-    const shim = path.join(repo.root, 'gh');
-    const gh = recordingGh(shim, { body: placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 8, head: reviewed, base: 'main', reviews: [LISTED_REVIEW] } as any), head }, { nameWithOwner: 'acme/tools', url: 'https://ghe.acme.test/acme/tools' });
-    const out = runBin(repo, 'gstack-ship-receipt', ['carry', '--pr', '8', '--out', path.join(repo.root, 'run')],
-      { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended', GSTACK_CAPY: '1', PATH: `${shim}:${process.env.PATH}` });
-    expect(out.status, out.err).toBe(0);
-    expect(out.out).toContain(`CARRY: carried from ${reviewed.slice(0, 12)} to ${head.slice(0, 12)}`);
-    expect(gh.writes()).toEqual([]);
-    expect(destinations(out.out)).toEqual([{ op: 'pr-body', target: '8', repo: 'acme/tools', host: 'ghe.acme.test' }]);
-    const [h] = handedOff(out.out);
-    expect(h!.body).toContain('## Summary\n\nProse.\n');
-    expect(h!.body).toContain(head);
   });
 });
 
@@ -346,7 +248,7 @@ describe('GH_REPO and fork heads on the HOST_PUBLISH hand-off (#4518 follow-up)'
   // Value: protects=with GH_REPO set, both hand-off paths name the repository gh's own write would have used, as real gh
   //   resolves it (gh repo view ignores GH_REPO; gh pr view and edit honour it); fails_when=the destination read drops GH_REPO
   //   and names origin's repository; seam=bin/gstack-post and bin/gstack-ship-receipt with real gh over a fake API socket
-  test.skipIf(!REAL_GH || process.platform === 'win32')('real gh: gstack-post and stub name GH_REPO, not origin', async () => {
+  test.skipIf(!REAL_GH || process.platform === 'win32')('real gh: gstack-post names GH_REPO, not origin', async () => {
     const r = capyRepo();
     r.githubOrigin();
     r.f.git('remote', 'set-url', 'origin', 'https://github.com/forker/fx.git');
@@ -357,9 +259,6 @@ describe('GH_REPO and fork heads on the HOST_PUBLISH hand-off (#4518 follow-up)'
       const post = r.run('gstack-post', ['pr-comment', '7', '--body-file', comment], { ...gh.env, GH_REPO: 'upstream/fx' });
       expect(post.status, post.stderr).toBe(0);
       expect(destinations(post.stdout)).toEqual([{ op: 'pr-comment', target: '7', repo: 'upstream/fx' }]);
-      const stub = r.run('gstack-ship-receipt', ['stub', '--pr', '7', '--run', 'r1'], { ...gh.env, GH_REPO: 'upstream/fx' });
-      expect(stub.status, stub.stderr).toBe(0);
-      expect(destinations(stub.stdout)).toEqual([{ op: 'pr-body', target: '7', repo: 'upstream/fx' }]);
     } finally { gh.stop(); }
   });
 

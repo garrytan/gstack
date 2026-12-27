@@ -8,7 +8,7 @@ description: |
   HTTP fakes ("digital twins") for third-party services (Stripe, Slack, GitHub,
   Linear, auth, email, queues) with loopback-only guards and verified
   gstack-e2e-receipt proof. Skip for pure unit/algorithm tests, browser UI checks,
-  or testing live staging apps/workers (use /qa). (gstack)
+  or testing live staging apps/workers. (gstack)
 codex_default_prompt: "Use $digital-twin to build contract-backed local service fakes with loopback-only BASE_URL guards and verify the E2E suite with gstack-e2e-receipt."
 allowed-tools:
   - Bash
@@ -83,4 +83,4 @@ RECEIPT_PATH=$(printf '%s\n' "$OUT" | sed -n 's/^RECEIPT_PATH: //p')
 ~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize "$RECEIPT_PATH" --head HEAD
 ```
 
-To opt into `/gstack-ship` verification, commit `.gstack/e2e.json`: `{"schema_version":1,"enforce":"advisory","suites":{"e2e-twins":{"argv":[...],"required_twins":[...]}}}` (or `enforce: "fail-closed"` with `.gstack/pregate.json` `ship_lanes_from`). Track `contract_parity` separately from `live_smoke`; `self-reported` imports never pass. Optional offline check: `~/.claude/skills/gstack/bin/gstack-e2e-receipt demo`.
+To have `/gstack-ship` run it, name the command among the tests in the project's instructions (`CLAUDE.md` or `AGENTS.md`). Track `contract_parity` separately from `live_smoke`; `self-reported` imports never pass. Optional offline check: `~/.claude/skills/gstack/bin/gstack-e2e-receipt demo`.

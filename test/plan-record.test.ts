@@ -9,9 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { buildRow, locate, type ApprovalRow } from '../lib/approval-record';
-import { exemptReason, finishPlan, finishPlanLine, landPlan, parsePlanLine, planMode, planRecordId, publicPlanLine, readyPlan, recordFinishPlan, resolvePlan } from '../lib/plan-record';
-import { planBinding } from '../lib/ship-audit';
-import { loadReady, persist, repoIdentity } from '../crew/lib/ship-queue-train-record';
+import { exemptReason, landPlan, parsePlanLine, planMode, planRecordId, publicPlanLine, readyPlan, resolvePlan } from '../lib/plan-record';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const dirs: string[] = [];
@@ -210,62 +208,6 @@ describe('gstack-approvals plan-check and render --plan', () => {
     expect(body).toContain('Plan check: approved ap-1 row=');
     expect(body).not.toContain('Approve the plan A');
   });
-
-  test('the Plan record line is never Step 8\'s plan-file binding, and render --plan refuses a line it cannot parse', () => {
-    const f = fixture({ main: [{ ask: 'Approve the plan A', source: 'autoplan:ap-1@gate_rev=1' }] });
-    const run = (args: string[]) => spawnSync('bun', [path.join(ROOT, 'bin', 'gstack-approvals'), ...args], { cwd: f.cwd, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...f.env } });
-    const body = `${run(['render', '--plan', 'Plan: approved: ap-1']).stdout}\nPlan: docs/designs/X.md\n`;
-    expect(planBinding(body)).toBe('docs/designs/X.md');
-    const sed = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'plan-completion.md'), 'utf8').split('\n').find(l => l.startsWith('_BOUND=$(gh pr view'))!;
-    const pipeline = sed.replace(/^_BOUND=\$\(gh pr view --json body -q \.body 2>\/dev\/null/, 'cat').replace(/\)$/, '');
-    expect(spawnSync('bash', ['-c', pipeline], { input: body, encoding: 'utf8', timeout: 30_000 }).stdout.trim()).toBe('docs/designs/X.md');
-    const typo = run(['render', '--plan', 'aproved: ap-1']);
-    expect(typo.status).not.toBe(0);
-    expect(typo.stdout).toBe('');
-    expect(typo.stderr).toContain('render --plan needs');
-  });
-
-  const bound = (body: string) => {
-    const sed = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'plan-completion.md'), 'utf8').split('\n').find(l => l.startsWith('_BOUND=$(gh pr view'))!;
-    const pipeline = sed.replace(/^_BOUND=\$\(gh pr view --json body -q \.body 2>\/dev\/null/, 'cat').replace(/\)$/, '');
-    return { ts: planBinding(body), sh: spawnSync('bash', ['-c', pipeline], { input: body, encoding: 'utf8', timeout: 30_000 }).stdout.trim() };
-  };
-
-  test('a plan file named like a record kind is a binding, not a record line', () => {
-    for (const file of ['approved-plan.md', 'required.md', 'docs/designs/exempt.md']) {
-      expect(parsePlanLine(`Plan: ${file}`)).toBeNull();
-      expect(bound(`Plan: approved: ap-1\nPlan: ${file}\n`)).toEqual({ ts: file, sh: file });
-    }
-  });
-
-  test('a tab-separated binding resolves without the tab, and record kinds are skipped in any case', () => {
-    expect(bound('Plan:\tdocs/designs/X.md\n')).toEqual({ ts: 'docs/designs/X.md', sh: 'docs/designs/X.md' });
-    expect(bound('Plan:\tAPPROVED:\tap-1\nPlan: Required\nPlan:\n\tdocs/designs/Y.md\nPlan:\tdocs/designs/X.md\n')).toEqual({ ts: 'docs/designs/X.md', sh: 'docs/designs/X.md' });
-  });
-});
-
-describe('/ship finish and the READY note', () => {
-  test('finish --plan refuses before any stage under require, and a READY note round-trips the record land reads', () => {
-    const f = fixture({ main: [{ ask: 'Approve the plan A', source: 'autoplan:ap-1@gate_rev=1' }] });
-    expect(finishPlan(f.cwd, 'main', undefined, f.env)).toEqual({});
-    expect(finishPlan(f.cwd, 'main', undefined, { ...f.env, GSTACK_PLAN_RECORD: 'require' }).failure?.code).toBe('PLAN_RECORD_MISSING');
-    const ok = finishPlan(f.cwd, 'main', 'approved: ap-1', { ...f.env, GSTACK_PLAN_RECORD: 'require' });
-    expect(ok.failure).toBeUndefined();
-    expect(ok.line).toContain('PLAN: approved ap-1');
-    const state = tmp('plan-notes-');
-    const prev = process.env.GSTACK_STATE_ROOT;
-    process.env.GSTACK_STATE_ROOT = state;
-    try {
-      const keys = repoIdentity(f.cwd);
-      const record = readyPlan({ cwd: f.cwd, env: f.env, body: 'Plan: approved: ap-1', policyValue: 'require', changed: ['lib/x.ts'] }).record!;
-      persist(f.cwd, [{ schema: 1, kind: 'ready', repo_key: keys.key, pr: '7', head: 'a'.repeat(40), base_sha: 'b'.repeat(40), ready_at: 'now', screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: 'now', plan: record }], { push: false });
-      const note = loadReady(keys.keys, '7', 'a'.repeat(40));
-      expect(note?.plan).toEqual(record);
-      expect(landPlan({ env: {}, policyValue: 'require', record: note?.plan, body: 'Plan: approved: ap-1' }).failure).toBeUndefined();
-    } finally {
-      if (prev === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prev;
-    }
-  });
 });
 
 describe('the gate state a Plan line stands for (review blockers, GST-1751)', () => {
@@ -301,16 +243,13 @@ describe('a broken approval store never throws, and changes nothing with the key
     return f;
   }
 
-  test('key off: ready and finish give the same output as with no line at all, and nothing throws', () => {
+  test('key off: ready gives the same output as with no line at all, and nothing throws', () => {
     const f = broken();
     const body = 'Plan: approved: ap-1';
     expect(readyPlan({ cwd: f.cwd, env: f.env, body: '', changed: ['lib/x.ts'] })).toEqual({});
     const off = readyPlan({ cwd: f.cwd, env: f.env, body, changed: ['lib/x.ts'] });
     expect(off.line).toBeUndefined();
     expect(off.failure).toBeUndefined();
-    const fin = finishPlan(f.cwd, 'main', body, f.env);
-    expect(fin.line).toBeUndefined();
-    expect(fin.failure).toBeUndefined();
     expect(landPlan({ env: f.env, body, record: undefined })).toEqual({});
   });
 
@@ -407,24 +346,22 @@ describe('public repos: the record-keyed Plan line and the machine-local key (GS
     expect(approvals(f, 'PRIVATE')(['render', '--plan', 'Plan: approved: ap-1']).out).toContain('Plan: approved: ap-1\nPlan check: approved ap-1 row=');
   });
 
-  test('ready, finish and land carry a record-form line with no run id, row id or ask', () => {
+  test('ready and land carry a record-form line with no run id, row id or ask', () => {
     const f = fixture({ main: [{ ask: 'Approve the plan A (autoplan run ap-1)', source: 'autoplan:ap-1@gate_rev=1' }] });
     const rowId = f.ids['Approve the plan A (autoplan run ap-1)']!;
     const line = `Plan: approved (record ${planRecordId(rowId)})`;
     const ready = readyPlan({ cwd: f.cwd, env: f.env, body: line, policyValue: 'require', changed: ['lib/x.ts'] });
-    const finish = finishPlan(f.cwd, 'main', line, { ...f.env, GSTACK_PLAN_RECORD: 'require' });
-    for (const out of [ready.line!, finish.line!, JSON.stringify(ready.record)]) for (const secret of ['ap-1', rowId, 'Approve the plan']) expect(out).not.toContain(secret);
+    for (const out of [ready.line!, JSON.stringify(ready.record)]) for (const secret of ['ap-1', rowId, 'Approve the plan']) expect(out).not.toContain(secret);
     expect(ready.record?.row_id).toBeUndefined();
     expect(landPlan({ env: {}, policyValue: 'require', record: ready.record, body: line })).toEqual({ line: `PLAN: approved ${planRecordId(rowId)} (from the READY note)` });
   });
 
-  test('with no tracked policy the machine key drives ready and finish, and a deciding off still prints a line', () => {
+  test('with no tracked policy the machine key drives ready, and a deciding off still prints a line', () => {
     const f = fixture({ main: [{ ask: 'Approve the plan A', source: 'autoplan:ap-1@gate_rev=1' }] });
     setLocal(f.env, 'require');
     const ready = readyPlan({ cwd: f.cwd, env: f.env, body: '', changed: ['lib/x.ts'] });
     expect(ready.failure?.code).toBe('PLAN_RECORD_MISSING');
     expect(ready.line).toContain(`[mode require from state-root config ${f.env.GSTACK_STATE_ROOT}/config.yaml]`);
-    expect(finishPlan(f.cwd, 'main', undefined, f.env).failure?.code).toBe('PLAN_RECORD_MISSING');
     setLocal(f.env, 'off');
     const off = readyPlan({ cwd: f.cwd, env: { ...f.env, GSTACK_CAPY: '1' }, body: '', changed: ['lib/x.ts'] });
     expect(off).toEqual({ line: `PLAN: off [mode off from state-root config ${f.env.GSTACK_STATE_ROOT}/config.yaml]` });
@@ -443,49 +380,11 @@ describe('public repos: the record-keyed Plan line and the machine-local key (GS
   });
 });
 
-describe('bug-fix exemption wording and the plan finish recorded (GSTA-649, GSTA-617)', () => {
-  // Value: protects=a stated bug-fix exemption resolves whatever its wording, and a PR whose body has no Plan line takes the line
-  //   /ship finish resolved on this checkout, which land then accepts; fails_when=ready warns PLAN_EXEMPT_UNKNOWN or
-  //   PLAN_RECORD_MISSING after finish recorded Plan: exempt: bug fix; seam=exemptReason, finishPlan, readyPlan, landPlan
+describe('bug-fix exemption wording (GSTA-649)', () => {
+  // Value: protects=a stated bug-fix exemption resolves whatever its wording; fails_when=ready warns PLAN_EXEMPT_UNKNOWN; seam=exemptReason
   test('bug fix variants are the bug fix exemption', () => {
     for (const r of ['bug fix with failing-first tests', 'Bugfix', 'bug-fix: retry backoff', 'bug fixes (R65)']) expect(exemptReason(r)).toBe('bug fix');
     expect(exemptReason('bugfixing everything')).toBeNull();
-  });
-  // Value: protects=the READY note, which rides a public notes ref, never carries finish's raw --plan text: an approved line keeps only
-  //   the opaque record id, an exempt line only its listed reason; fails_when=a local run path, a row id or a note in parentheses
-  //   reaches the note's plan record; why_new=#4529 final review (GST-1955 family); seam=readyPlan's finish fallback, landPlan
-  test('the plan record finish supplies is redacted before it reaches the READY note (#4529)', () => {
-    const f = fixture({ y: [{ ask: 'R41 A1: cut a skill' }] });
-    const env = { ...f.env, GSTACK_PLAN_RECORD: 'require' };
-    const rowId = f.ids['R41 A1: cut a skill']!;
-    const approved = readyPlan({ cwd: f.cwd, env, body: 'Fixes a thing.', changed: ['lib/x.ts'], finishLine: `Plan: approved: ${rowId}` });
-    expect(approved.record).toMatchObject({ line: `Plan: approved (record ${planRecordId(rowId)})`, ref: planRecordId(rowId), state: 'approved', from: 'finish' });
-    expect(JSON.stringify(approved.record)).not.toContain(rowId);
-    expect(landPlan({ env, record: approved.record, body: 'Fixes a thing.' }).failure).toBeUndefined();
-    const exempt = readyPlan({ cwd: f.cwd, env, body: 'Fixes a thing.', changed: ['lib/x.ts'], finishLine: 'Plan: exempt: bug fix (see /home/user/.capy/work/ship-4529/run)' });
-    expect(exempt.record).toMatchObject({ line: 'Plan: exempt: bug fix', reason: 'bug fix', from: 'finish' });
-    expect(JSON.stringify(exempt.record)).not.toContain('/home/user');
-    const own = readyPlan({ cwd: f.cwd, env, body: `Plan: approved: ${rowId}`, changed: ['lib/x.ts'] });
-    expect(own.record).toMatchObject({ line: `Plan: approved: ${rowId}`, row_id: rowId });
-  });
-  test('ready reads the Plan line finish resolved when the body has none, and land accepts it', () => {
-    const f = fixture();
-    const env = { ...f.env, GSTACK_PLAN_RECORD: 'require' };
-    spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-q', '--allow-empty', '-m', 'seed'], { cwd: f.cwd, timeout: 30_000 });
-    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: f.cwd, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
-    const fin = finishPlan(f.cwd, 'main', 'Plan: exempt: bug fix', env);
-    expect(fin.line).toBe('PLAN: exempt bug fix');
-    recordFinishPlan(f.cwd, fin.record);
-    const ready = readyPlan({ cwd: f.cwd, env, body: 'Fixes a thing.', changed: ['lib/x.ts'], finishLine: finishPlanLine(f.cwd, 'capy/feature', head) });
-    expect(ready.failure).toBeUndefined();
-    expect(ready.record).toMatchObject({ line: 'Plan: exempt: bug fix', state: 'exempt', reason: 'bug fix', from: 'finish' });
-    expect(ready.line).toContain("from /ship finish's plan record");
-    expect(landPlan({ env, record: ready.record, body: 'Fixes a thing.' }).failure).toBeUndefined();
-    expect(finishPlanLine(f.cwd, 'other-branch', head)).toBeUndefined();
-    expect(finishPlanLine(f.cwd, 'capy/feature', '0'.repeat(40))).toBeUndefined();
-    expect(readyPlan({ cwd: f.cwd, env, body: 'Plan: exempt: flaky', changed: ['lib/x.ts'], finishLine: finishPlanLine(f.cwd, 'capy/feature', head) }).record).toMatchObject({ reason: 'flaky' });
-    recordFinishPlan(f.cwd, undefined);
-    expect(finishPlanLine(f.cwd, 'capy/feature', head)).toBeUndefined();
   });
 });
 
@@ -572,8 +471,6 @@ describe('spaced and quoted plan directory paths', () => {
       expect(cli.err, planLine).toContain(expectedMsg);
       expect(cli.err, planLine).not.toContain('autoplan run Work');
     }
-    // A malformed Plan: approved line is still recognized as a Plan record line, not a plan-file binding.
-    expect(planBinding('Plan: approved: "~/Work Files/autoplan\nPlan: docs/designs/X.md\n')).toBe('docs/designs/X.md');
   });
 
   test('render --plan on a redacted repo resolves a quoted spaced path without leaking the path', () => {

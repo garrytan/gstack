@@ -69,7 +69,7 @@ import {
 
 describe('paid test enumeration', () => {
   test('matches PAID_TEST_GLOBS', () => {
-    expect(isPaidTestFile('test/skill-e2e-qa-workflow.test.ts')).toBe(true);
+    expect(isPaidTestFile('test/skill-e2e-workflow.test.ts')).toBe(true);
     expect(isPaidTestFile('test/skill-llm-eval.test.ts')).toBe(true);
     expect(isPaidTestFile('test/codex-e2e.test.ts')).toBe(true);
     expect(isPaidTestFile('test/codex-e2e-sol-scope.test.ts')).toBe(true);
@@ -153,7 +153,7 @@ describe('tier lane skip (B5)', () => {
 
   test('census files whose computed names hold only other-tier cases never take a runner (2026-10-03 census)', () => {
     const lanes = { gate: ['test/skill-e2e-plan-decision-classification.test.ts', 'test/skill-e2e-plan-devex-peer-comparison-classification.test.ts',
-      'test/skill-e2e-qa-bugs.test.ts', 'test/skill-routing-e2e.test.ts'], periodic: ['test/skill-e2e-coverage-audit.test.ts', 'test/skill-e2e-test-value.test.ts'] };
+      'test/skill-routing-e2e.test.ts'], periodic: ['test/skill-e2e-coverage-audit.test.ts', 'test/skill-e2e-test-value.test.ts'] };
     for (const [tier, files] of Object.entries(lanes) as Array<['gate' | 'periodic', string[]]>) {
       const { selected, excluded } = selectPaidTestFiles(collectPaidTestFiles(), tier, ROOT);
       for (const hollow of files) {
@@ -236,7 +236,7 @@ describe('PR-lane shard wall (I5)', () => {
 
   test('no planned gate shard has a recorded wall over 600 s (committed seed and the last gate census)', () => {
     const keys = gateKeys();
-    expect(keys.length).toBeGreaterThan(50);
+    expect(keys.length).toBeGreaterThan(30);
     expect(shardDurationViolations(keys, loadPaidTestDurations(ROOT, 'gate'))).toEqual([]);
     expect(shardDurationViolations(keys, census)).toEqual([]);
   });
@@ -282,9 +282,9 @@ describe('case-sharded files', () => {
   });
 
   test('a case key runs exactly its case: exact name pattern, own eval slug, per-case supervision', () => {
-    const pattern = new RegExp(caseTestNamePattern(['design-review-detector-shim']));
-    expect(pattern.test('Design review detector shim E2E design-review-detector-shim')).toBe(true);
-    expect(pattern.test('Design review detector shim E2E design-review-detector-shim-dom')).toBe(false);
+    const pattern = new RegExp(caseTestNamePattern(['plan-design-review-plan-mode']));
+    expect(pattern.test('Plan Design Review E2E plan-design-review-plan-mode')).toBe(true);
+    expect(pattern.test('Plan Design Review E2E plan-design-review-plan-mode-smoke')).toBe(false);
     expect(new RegExp(caseTestNamePattern(['plan-review-report'])).test('Plan Review Report E2E /plan-eng-review writes GSTACK REVIEW REPORT to plan file')).toBe(true);
     const key = 'test/skill-e2e-plan.test.ts#plan-ceo-review';
     expect(shardSlug([key])).toBe('skill-e2e-plan--plan-ceo-review');
@@ -800,7 +800,6 @@ console.log("Ran 1 tests across 1 files. [1ms]"); process.exit(${fail ? 1 : 0});
     }
     expect(unresolved).toEqual([]);
     expect(caseSelection('plan-mode-no-op')).toEqual({ file: 'test/skill-e2e-plan-mode-no-op.test.ts', mode: 'file', reason: 'the whole file (it registers no other case)' });
-    expect(caseSelection('ship-coverage-value')).toMatchObject({ file: 'test/skill-e2e-test-value.test.ts', mode: 'name' });
     expect(caseSelection('plan-eng-multi-finding-batching').file).toBe('test/skill-e2e-plan-eng-multi-finding-batching.test.ts');
     expect(caseSelection('review-sql-injection')).toMatchObject({ file: 'test/skill-e2e-review.test.ts', mode: 'name' });
     // A single-case file runs whole even when a session option carries the case id (testName: 'office-hours-section-loading').

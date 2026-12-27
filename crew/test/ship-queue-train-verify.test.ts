@@ -4,12 +4,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { mergeChangelogs, parseChangelog } from '../../lib/changelog-check';
 import { EXIT } from '../../lib/headless-artifacts';
-import { LISTED_REVIEW } from '../../test/helpers/recorded-review-fixture';
 import { cleanup } from '../../test/helpers/restamp-fixture';
 import { coordinatorClone } from '../../test/helpers/ship-queue-fixture';
 import { laneStamp, markMerged, publishMain, twoPrTrain } from '../../test/helpers/ship-queue-train-cases';
 import {
-  GREEN_GATE, TRAIN_POLICY, dispatches, line, nonceOf, openPr, queue, readyReceipt, repoKey, setPrBody, shippedBody, trainFixture, trainJson,
+  GREEN_GATE, TRAIN_POLICY, dispatches, line, nonceOf, openPr, queue, readyReceipt, repoKey, setPrBody, trainFixture, trainJson,
   type TrainFixture,
 } from '../../test/helpers/ship-queue-train-fixture';
 
@@ -90,39 +89,26 @@ describe('verify, freeze, repair and clear', () => {
     expect(JSON.parse(fs.readFileSync(freezeFile, 'utf8')).cleared_at).toBe('2026-10-18T12:00:00.000Z');
     expect(queue(fx, ['train', 'status']).out).not.toContain('QUEUE_TRAIN_FROZEN');
   }, 300_000);
-  test("rule 22: verify --train binds the receipt to the pinned head when the current head is its stamp commit; a receipt for another head refuses the slot and merges nothing", () => {
+  test("verify --train passes a head that is the pin plus its stamp commit, asks for no receipt, and refuses a change with no second look", () => {
     const fx = make();
     const { h1, nonce } = twoPrTrain(fx);
     expect(queue(fx, ['train', 'verdict', '--train', nonce]).status).toBe(EXIT.ok);
     const coord = coordinatorClone(fx.repo);
     const v = () => queue(fx, ['verify', '--pr', '1', '--train', nonce], {}, coord);
-    const { repo } = fx;
     const stamped = laneStamp(fx, '1', h1);
     const ok = v();
     expect(ok.status).toBe(EXIT.ok);
     expect(ok.out).toContain(`head: ${stamped} (same modulo stamps (5 stamp file(s)))`);
-    expect(ok.out).toContain(`SHIP_RECEIPT: pr=1 head=${h1.slice(0, 12)} version=- base=main (binds the pinned head)`);
     expect(line(ok.out, 'MERGE_CONDITION:')).toBe(`MERGE_CONDITION: sha=${stamped}`);
-    setPrBody(fx, '1', shippedBody('1', 'b'.repeat(40)));
-    const stale = v();
-    expect(stale.status).toBe(EXIT.refused);
-    expect(stale.err).toMatch(new RegExp(`PR #1's ship receipt is for bbbbbbbbbbbb, not the head ${h1.slice(0, 12)} or ${stamped.slice(0, 12)} being merged.*\\(QUEUE_RECEIPT_STALE\\)`));
-    expect(stale.out).not.toContain('MERGE_CONDITION:');
-    expect(next(stale.out)).toBe("NEXT: #1's lane runs /gstack-ship and READYs again; then gstack-ship-queue train build --prs <pins>");
+    setPrBody(fx, '1', "Can't be undone: it deletes stored rows\n");
+    const refused = v();
+    expect(refused.status).toBe(EXIT.refused);
+    expect(refused.err).toContain('second look');
+    expect(refused.err).toContain('(QUEUE_NOT_READY)');
+    expect(refused.out).not.toContain('MERGE_CONDITION:');
     expect(trainJson(fx, nonce).merged).toEqual([]);
     setPrBody(fx, '1', '');
-    expect(v().err).toContain('(QUEUE_RECEIPT_MISSING)');
-    setPrBody(fx, '1', `\`\`\`gstack-ship-receipt\n{"schema_version":1,"reviews":["${LISTED_REVIEW}"]}\n\`\`\`\n`);
-    const invalid = v();
-    expect(invalid.err).toMatch(/PR #1's ship receipt is invalid \(.*\).*\(QUEUE_RECEIPT_MISSING\)/);
-    expect(invalid.out).not.toContain('MERGE_CONDITION:');
-    setPrBody(fx, '1', shippedBody('2', h1));
-    const otherPr = v();
-    expect(otherPr.err).toMatch(/PR #1's ship receipt names pr=2, not this PR.*\(QUEUE_RECEIPT_STALE\)/);
-    expect(otherPr.out).not.toContain('MERGE_CONDITION:');
-    expect(trainJson(fx, nonce).merged).toEqual([]);
-    setPrBody(fx, '1', shippedBody('1', stamped));
-    expect(v().out).toContain(`SHIP_RECEIPT: pr=1 head=${stamped.slice(0, 12)} version=- base=main (binds the current head)`);
+    expect(v().out).toContain(`MERGE_CONDITION: sha=${stamped}`);
     const saved = fx.read().prs['1'];
     fx.write(d => { delete d.prs['1']; });
     const unreadable = v();

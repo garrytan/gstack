@@ -198,7 +198,6 @@ describe('registry breadth', () => {
       'plan-eng-review',
       'plan-design-review',
       'plan-devex-review',
-      'qa',
       'land-and-deploy',
     ];
     for (const skill of highVolume) {

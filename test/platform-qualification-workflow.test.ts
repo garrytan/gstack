@@ -1,7 +1,7 @@
 /**
  * Opt-in tests that self-skip in the free suite must have a lane that opts
- * in. .github/workflows/platform-qualification.yml is that lane for the ML
- * classifier, real-gitleaks and Swift build checks; this pins that each gate
+ * in. .github/workflows/platform-qualification.yml is that lane for the
+ * real-gitleaks and Swift build checks; this pins that each gate
  * variable the files read is set by a job that runs exactly those files.
  */
 import { expect, test } from 'bun:test';
@@ -13,7 +13,6 @@ const WORKFLOW = '.github/workflows/platform-qualification.yml';
 const workflow = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, WORKFLOW), 'utf8')) as any;
 
 const GATES: Array<{ job: string; variable: string; files: string[] }> = [
-  { job: 'security-ml', variable: 'SECURITY_BENCH', files: ['browse/test/security-bench.test.ts', 'browse/test/security-live-playwright.test.ts'] },
   { job: 'gitleaks', variable: 'GSTACK_TEST_GITLEAKS', files: ['test/gstack-memory-ingest.test.ts', 'test/gstack-memory-helpers.test.ts'] },
   { job: 'ios-swift-build', variable: 'GSTACK_TEST_SWIFT', files: ['test/ios-qa-swift-build.test.ts'] },
 ];

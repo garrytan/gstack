@@ -1,14 +1,15 @@
 /**
- * CI-carried lanes end to end (GSTA-258 pieces 1, 2 and 4; design fixes A1-A4): gstack-ship-preflight, gstack-ship-release
- * finish, push --early and accept, gstack-pregate's automatic --from-run and gstack-ci-carry, against a fixture repository
+ * CI-carried lanes end to end (GSTA-258 pieces 1, 2 and 4; design fixes A1-A4): gstack-evidence record-ci,
+ * gstack-pregate's automatic --from-run and gstack-ci-carry, against a fixture repository
  * whose gh is a fake serving one Actions world, so nothing reaches GitHub.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { recordCiResult } from '../lib/ci-carry';
 import { fakeGhScript, type FakeWorld } from './helpers/fake-gh-runs';
 import { findFilesBySuffix } from './helpers/scratch-repo';
-import { lineOf, PREFLIGHT, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(120_000);
 const BIN = path.dirname(RELEASE);
@@ -41,155 +42,8 @@ function world(f: ShipFx, over: { run?: Record<string, unknown>; tree?: Record<s
   fs.writeFileSync(file, JSON.stringify(w));
   f.gh(fakeGhScript(file));
 }
-const preflight = (f: ShipFx, lanes = [`free=${FREE}`, `unit=${UNIT}`], extra: string[] = []) => f.run(PREFLIGHT, ['--tests-only', '--base', 'main', ...extra, ...lanes.flatMap(l => ['--lane', l])]);
-/** --tests-only with --run-uncarried-here: a mapped lane whose carry refuses runs here (GST-3019; without the flag it stops). */
-const UNCARRIED_HERE = ['--run-uncarried-here'];
-const lane = (out: string, label: string) => out.split('\n').find(l => l.startsWith(`LANE: ${label} `)) ?? '';
-
-describe('Step 5 lanes: CI carry and the tree cache', () => {
-  // Value: protects=a lane the base maps is carried from CI at this exact tree and never runs; any other lane runs once and is reused at the same tree;
-  //   fails_when=the free suite reruns locally beside a green CI run, or a passed lane reruns at an unchanged tree; why_new=GSTA-258 pieces 1-2; seam=fake gh, gstack-evidence ledger
-  test('the mapped lane is carried from the green run; the other lane runs once, then is reused', () => {
-    const f = fx();
-    world(f);
-    const first = preflight(f);
-    expect(first.status).toBe(0);
-    expect(lane(first.stdout, 'free')).toBe('LANE: free carried run=7/1 tests_ran=2 (files)');
-    expect(lane(first.stdout, 'unit')).toMatch(/^LANE: unit pass exit=0 tests_ran=2 log=\S+$/);
-    expect([runs(f, 'free-runs'), runs(f, 'unit-runs')]).toEqual([0, 1]);
-    const again = preflight(f);
-    expect(lane(again.stdout, 'unit')).toMatch(/^LANE: unit pass exit=0 tests_ran=2 log=\S+ reused=\S+$/);
-    expect([runs(f, 'free-runs'), runs(f, 'unit-runs')]).toEqual([0, 1]);
-    const chk = f.run(path.join(BIN, 'gstack-evidence'), ['check', '--label', 'free', '--expect-cmd', FREE]);
-    expect(chk.stdout).toContain('source=ci runs=7/1');
-  });
-
-  // Value: protects=A2/A3 and verifyRun's refusals: a dirty tree, an uncovered inventory, a fork run and a newer red run never carry, and a label alone never maps;
-  //   fails_when=any of them carries; seam=lib/ci-carry.ts findCarry through runLanes
-  test('a dirty tree, an uncovered inventory, a fork run, a newer red run or a changed command runs the lane here', () => {
-    const f = fx();
-    const cases: Array<[string, () => void, string[]?]> = [
-      ['dirty_tree', () => { world(f); f.write({ 'src/b.ts': 'export const b = 3;\n' }); }],
-      ['inventory_uncovered', () => { f.git('checkout', '--', 'src/b.ts'); world(f, { tree: { files: ['test/a.test.ts'] } }); }],
-      ['fork_run', () => world(f, { run: { head_repository: { full_name: 'evil/fx' } } })],
-      ['newer_run_vetoes', () => world(f, { others: [{ id: 9, conclusion: 'failure', created_at: at(2), run_started_at: at(2) }] })],
-    ];
-    let expected = 0;
-    for (const [reason, setup] of cases) {
-      setup();
-      const out = preflight(f, [`free=${FREE}`], UNCARRIED_HERE).stdout;
-      expect([reason, out]).toEqual([reason, expect.stringContaining('CI_CARRY: none label=free (')]);
-      expect(out).toContain(reason);
-      expect(lane(out, 'free')).toMatch(/^LANE: free pass exit=0 tests_ran=3 /);
-      expected += lane(out, 'free').includes('reused=') ? 0 : 1;
-      expect(runs(f, 'free-runs')).toBe(expected);
-    }
-    world(f);
-    const other = preflight(f, [`free=${FREE} `]).stdout;
-    expect(other).not.toContain('CI_CARRY');
-    expect(lane(other, 'free')).not.toContain('carried');
-  });
-
-  // Value: protects=a CI-sourced ledger row exists only for a run gstack-evidence record-ci found and verified itself (/ship pass 1 red-team#1);
-  //   fails_when=caller-supplied run ids, test counts or a tree make a FRESH carried row, or an unmapped command or a missing run records one; seam=fake gh
-  test('record-ci verifies the run itself: forged facts, an unmapped command or no run at HEAD record nothing', () => {
-    const f = fx();
-    const ev = (args: string[]) => f.run(path.join(BIN, 'gstack-evidence'), args);
-    const forged = ev(['record-ci', '--label', 'free', '--runs', '1/1', '--profiles', 'anything', '--tree', f.git('rev-parse', 'HEAD^{tree}').stdout.trim(), '--tests', '999', '--finished', at(1), '--', FREE]);
-    expect(forged.status).toBe(2);
-    world(f, { run: { head_sha: '0'.repeat(40) } });
-    const noRun = ev(['record-ci', '--label', 'free', '--base', 'main', '--', FREE]);
-    expect([noRun.status, noRun.stderr]).toEqual([1, expect.stringMatching(/^CARRY_NONE: no_run: /m)]);
-    world(f);
-    const unmapped = ev(['record-ci', '--label', 'free', '--base', 'main', '--', 'bun run test']);
-    expect([unmapped.status, unmapped.stderr]).toEqual([1, expect.stringMatching(/^CARRY_NONE: not_mapped: /m)]);
-    expect(ev(['check', '--label', 'free', '--expect-cmd', FREE]).stdout).not.toContain('EVIDENCE: FRESH');
-    expect(JSON.parse(ev(['carried', '--json']).stdout)).toEqual([]);
-    const ok = ev(['record-ci', '--label', 'free', '--base', 'main', '--', FREE]);
-    expect([ok.status, ok.stderr]).toEqual([0, expect.stringContaining('tests_ran=2 unit=files log=- source=ci runs=7/1 policy=origin/main@')]);
-    const row = JSON.parse(fs.readFileSync(findFilesBySuffix(path.join(f.state, 'projects'), '-evidence.jsonl')[0]!, 'utf8').trim().split('\n').at(-1)!);
-    expect(row.policy).toMatch(/^origin\/main@[0-9a-f]{12}:\.gstack\/pregate\.json$/);
-  });
-});
-
-describe('finish, push --early and accept (A1)', () => {
-  const finishArgs = (f: ShipFx, reviewed: string, post: string) => ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', `free=${FREE}`];
-  const snapshot = (f: ShipFx) => {
-    const out = path.join(f.root, 'post.json');
-    expect(f.run(path.join(BIN, 'gstack-docs-candidate'), ['snapshot', '--out', out, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']).status).toBe(0);
-    return out;
-  };
-  const pushEarly = (f: ShipFx) => { f.markPrompted(); return f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main']); };
-
-  // Value: protects=finish never runs a mapped lane locally on the stamped tree: it defers it to accept and runs only pregate's preflight stage; accept carries
-  //   it from the green run at the pushed head and reruns the pregate there; fails_when=the stamped tree reruns the suite, or accept trusts a run at another tree;
-  //   why_new=design fix A1; seam=fake gh, gstack-evidence, gstack-pregate
-  test('accept checks a carried lane under the label it was recorded with: spaces and colons (TRUT-7)', () => {
-    const f = fx();
-    world(f);
-    expect(pushEarly(f).status).toBe(0);
-    for (const label of ['pnpm lint', 'db:test']) {
-      const ok = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `${label}=${FREE}`, '--wait', '0']);
-      expect([ok.status, ok.stdout], label).toEqual([0, expect.not.stringContaining('not FRESH')]);
-      expect(ok.stdout).toMatch(/^EVIDENCE: FRESH /m);
-    }
-    for (const label of ['pnpm lint', 'db:test']) expect(f.run(path.join(BIN, 'gstack-evidence'), ['check', '--label', label]).stdout).toMatch(/^EVIDENCE: FRESH /m);
-  });
-
-  test('a carried row that no longer grades FRESH leaves no ci_carried entry (TRUT-7: pnpm lint)', () => {
-    const f = fx();
-    world(f);
-    expect(pushEarly(f).status).toBe(0);
-    expect(f.run(RELEASE, ['accept', '--base', 'main', '--lane', `pnpm lint=${FREE}`, '--wait', '0']).status).toBe(0);
-    const carried = () => JSON.parse(f.run(path.join(BIN, 'gstack-evidence'), ['carried', '--base', 'main', '--json']).stdout);
-    expect(carried()).toEqual([expect.objectContaining({ lane: 'pnpm_lint', run: 7, attempt: 1 })]);
-    const [ledger] = findFilesBySuffix(path.join(f.state, 'projects'), '-evidence.jsonl');
-    const rows = fs.readFileSync(ledger!, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    fs.writeFileSync(ledger!, rows.map(r => JSON.stringify(r.source === 'ci' ? { ...r, ts: at(30 * 60) } : r)).join('\n') + '\n');
-    expect(f.run(path.join(BIN, 'gstack-evidence'), ['check', '--label', 'pnpm lint', '--max-age', '24']).stdout).toMatch(/^EVIDENCE: STALE .* reason=older than 24h/m);
-    expect(carried()).toEqual([]);
-  });
-
-  test('finish defers the mapped lane; accept carries it from the green run at the pushed head', () => {
-    const f = fx();
-    world(f);
-    const reviewed = f.run(path.join(BIN, 'gstack-wtree'), []).stdout.trim();
-    expect(f.run(RELEASE, ['version', '--base', 'main', '--bump', 'micro']).status).toBe(0);
-    const post = snapshot(f);
-    const pregateFile = path.join(f.work, '.gstack/tmp/pregate.json');
-    const before = fs.existsSync(pregateFile) ? fs.readFileSync(pregateFile, 'utf8') : null;
-    const fin = f.run(RELEASE, finishArgs(f, reviewed, post));
-    expect(fin.stdout).toMatch(/^EVIDENCE: DEFERRED label=free \(/m);
-    expect(lineOf(fin.stdout, 'PREGATE')).toMatch(/^PREGATE: preflight (pass|warn) on the stamped tree/);
-    expect(fs.existsSync(pregateFile) ? fs.readFileSync(pregateFile, 'utf8') : null).toBe(before);
-    expect(fin.stdout).toContain('gstack-ship-release accept --base main --lane');
-    expect(fin.status).toBe(0);
-    expect(runs(f, 'free-runs')).toBe(0);
-    const notPushed = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `free=${FREE}`, '--wait', '0']);
-    expect(notPushed.stdout).toContain('is not origin/feat: run gstack-ship-release push first');
-    const push = pushEarly(f);
-    expect(lineOf(push.stdout, 'SECRETS')).toMatch(/^SECRETS: (pass|warn) \(early push\)$/);
-    expect(lineOf(push.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
-    world(f, { run: { status: 'in_progress', conclusion: null } });
-    const running = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `free=${FREE}`, '--wait', '0']);
-    expect(running.status).toBe(3);
-    expect(running.stdout).toContain('CI_WAIT: running ci/free run=7/1');
-    world(f, { run: { conclusion: 'failure' }, jobs: [{ name: 'suite', conclusion: 'failure' }] });
-    const red = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `free=${FREE}`, '--wait', '0']);
-    expect(red.stdout).toContain('STOP: free.yml run 7 failed (suite)');
-    world(f);
-    const ok = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `free=${FREE}`, '--wait', '0']);
-    expect(ok.stdout).toContain('CI_WAIT: green ci/free run=7/1');
-    expect(lane(ok.stdout, 'free')).toBe('LANE: free carried run=7/1 tests_ran=2 (files)');
-    expect(lineOf(ok.stdout, 'EVIDENCE')).toMatch(/^EVIDENCE: FRESH label=free exit=0 tests_ran=2 unit=files .* source=ci runs=7\/1$/);
-    expect(ok.stdout).toContain('CI_CARRY: accepted ci-carry tree=');
-    expect(ok.stdout).toContain('NEXT: Step 18');
-    expect(ok.status).toBe(0);
-    expect(runs(f, 'free-runs')).toBe(0);
-    const carried = JSON.parse(f.run(path.join(BIN, 'gstack-evidence'), ['carried', '--json']).stdout);
-    expect(carried).toEqual([{ lane: 'free', run: 7, attempt: 1, tree: f.git('rev-parse', 'HEAD^{tree}').stdout.trim() }]);
-  });
-});
+/** What a lane or guard gets from CI: `gstack-evidence record-ci`, whose stderr says what it recorded or why nothing carried. */
+const recordCi = (f: ShipFx, command = FREE, label = 'free') => f.run(path.join(BIN, 'gstack-evidence'), ['record-ci', '--label', label, '--base', 'main', '--', command]);
 
 describe('gstack-pregate tests stage and gstack-ci-carry', () => {
   // Value: protects=the tests stage carries CI at HEAD's clean tree on its own, and --no-ci-carry or a dirty tree turns it off; fails_when=pregate reruns what CI ran, or carries a dirty tree;
@@ -389,23 +243,6 @@ describe('GST-1190: aliases, newer-gstack keys, narrow counts, and proving a map
     expect([typo.stderr.includes('(PREGATE_CONFIG_INVALID)'), typo.stderr.includes('needs gstack')]).toEqual([true, false]);
   });
 
-  test('--simulate proves the branch map: every line says SIMULATION, nothing is written, nothing clears, and head policy never carries', () => {
-    const VERIFY = 'bun run verify';
-    const head = JSON.stringify({ run_profiles: { 'ci/free': PROFILE }, ship_lanes_from: { [VERIFY]: { profiles: ['ci/free'], jobs: ['typecheck'] } } }) + '\n';
-    const f = shipFixture({ '.github/workflows/free.yml': BASE['.github/workflows/free.yml'] }, { '.gstack/pregate.json': head }); fixtures.push(f);
-    world(f, { jobs: ALL, tree: { files: [], tests: 0 } });
-    const sim = f.run(PREFLIGHT, ['--tests-only', '--base', 'main', '--policy-from', 'head', '--simulate', '--lane', `verify=${VERIFY}`, '--lane', `unit=${UNIT}`]);
-    const lines = sim.stdout.trim().split('\n');
-    expect(lines.every(l => l.startsWith('SIMULATION: ')), sim.stdout + sim.stderr).toBe(true);
-    expect(sim.stdout).toContain('SIMULATION: LANE: verify would carry run=7/1 tests_ran=n/a');
-    expect(sim.stdout).toContain('SIMULATION: LANE: unit not mapped');
-    expect([ledger(f), runs(f, 'unit-runs'), fs.existsSync(path.join(f.work, '.gstack', 'tmp', 'pregate.json'))]).toEqual([[], 0, false]);
-    expect(JSON.parse(ev(f, ['carried', '--json']).stdout)).toEqual([]);
-    const real = ev(f, ['record-ci', '--label', 'verify', '--base', 'main', '--', VERIFY]);
-    expect([real.status, real.stderr]).toEqual([1, expect.stringMatching(/^CARRY_NONE: not_mapped: /m)]);
-    expect(f.run(PREFLIGHT, ['--tests-only', '--base', 'main', '--simulate', '--lane', `verify=${VERIFY}`]).status).toBe(2);
-  });
-
   test('carried lists only rows the receipt base mapped: a proof run against the PR branch never reaches its receipt', () => {
     const f = fx();
     expect(f.git('push', '-q', 'origin', 'feat').status).toBe(0);
@@ -426,9 +263,6 @@ describe('GST-1190: a file whose every test skipped on CI is not carried', () =>
     world(f, { tree: { skipped_files: ['test/b.test.ts'] } });
     const rec = f.run(path.join(BIN, 'gstack-evidence'), ['record-ci', '--label', 'free', '--base', 'main', '--', FREE]);
     expect([rec.status, rec.stderr]).toEqual([1, expect.stringMatching(/^CARRY_NONE: inventory_skipped: 1 of 2 inventory file\(s\) skipped every test in CI and the lane declares no per_file runner: test\/b\.test\.ts$/m)]);
-    const out = preflight(f, [`free=${FREE}`], UNCARRIED_HERE);
-    expect(out.stdout).toContain('CI_CARRY: none label=free (inventory_skipped');
-    expect(runs(f, 'free-runs')).toBe(1);
     world(f, { tree: { skipped_files: [] } });
     expect(f.run(path.join(BIN, 'gstack-evidence'), ['record-ci', '--label', 'free', '--base', 'main', '--', FREE]).status).toBe(0);
     world(f, { tree: { skipped_files: 'test/b.test.ts' } });
@@ -466,34 +300,34 @@ describe('GST-1190: a path-skipped CI job counts only under an unchanged gate', 
     world(f, { jobs: JOBS(gate), run: { event }, tree: { files: [], tests: 0, event } });
     return f;
   };
-  const lane = (f: ShipFx) => preflight(f, [`tsc=${TSC}`]);
+  const lane = (f: ShipFx) => recordCi(f, TSC, 'tsc');
 
   test('a skip the unchanged gate decided is not owed', () => {
     const f = setup();
     const out = lane(f);
-    expect(out.stdout).toContain('LANE: tsc not owed: CI skipped at this tree (gate job changes, workflow unchanged) run=7/1');
+    expect(out.stderr).toContain('not owed: CI skipped at this tree (gate job changes, workflow unchanged)');
     const row = JSON.parse(fs.readFileSync(findFilesBySuffix(path.join(f.state, 'projects'), '-evidence.jsonl')[0]!, 'utf8').trim().split('\n').at(-1)!);
     expect([row.tests_ran, row.not_owed]).toEqual(['n/a', 'CI skipped at this tree (gate job changes, workflow unchanged)']);
   });
 
   test('a branch that changed the workflow decided its own skip: the lane runs here', () => {
     const f = setup({ '.github/workflows/free.yml': WORKFLOW + '# skip more\n' });
-    expect(lane(f).stdout).toContain('CI_CARRY: none label=tsc (no_verified_run: ci/free: run 7: job_skipped)');
+    expect(lane(f).stderr).toContain('CARRY_NONE: no_verified_run: ci/free: run 7: job_skipped');
   });
 
   test('a branch that changed the gate script decided its own skip: the lane runs here', () => {
     const f = setup({ 'scripts/changes.sh': 'echo "typecheck=false" >> "$GITHUB_OUTPUT" # always\n' });
-    expect(lane(f).stdout).toContain('CI_CARRY: none label=tsc (no_verified_run: ci/free: run 7: job_skipped)');
+    expect(lane(f).stderr).toContain('CARRY_NONE: no_verified_run: ci/free: run 7: job_skipped');
   });
 
   test('a gate job that failed decided nothing: the lane runs here', () => {
     const f = setup(undefined, 'failure');
-    expect(lane(f).stdout).toContain('CI_CARRY: none label=tsc (no_verified_run: ci/free: run 7: job_skipped)');
+    expect(lane(f).stderr).toContain('CARRY_NONE: no_verified_run: ci/free: run 7: job_skipped');
   });
 
   test('only a pull_request run\'s skip counts: a push or dispatch gate diffs against the last push, not the PR base', () => {
     const f = setup(undefined, 'success', 'workflow_dispatch');
-    expect(lane(f).stdout).toContain('CI_CARRY: none label=tsc (no_verified_run: ci/free: run 7: job_skipped)');
+    expect(lane(f).stderr).toContain('CARRY_NONE: no_verified_run: ci/free: run 7: job_skipped');
   });
 
   test('gstack-ci-carry find --policy-from head --simulate checks the branch map, says SIMULATION on every line and writes nothing', () => {
@@ -525,9 +359,8 @@ describe('GST-1190: a lane carries the covered files and runs only the skipped r
   test('the covered file carries; only the skipped file runs here, and both rows are recorded', () => {
     const f = shipFixture(withRunner(0)); fixtures.push(f);
     world(f, { tree: { skipped_files: ['test/b.test.ts'] } });
-    const out = preflight(f, [`free=${FREE}`]);
+    const out = recordCi(f);
     expect(out.status, out.stdout + out.stderr).toBe(0);
-    expect(lane(out.stdout, 'free')).toBe('LANE: free carried run=7/1 tests_ran=1 (files) skipped_here=1 file(s) tests_ran_here=1');
     expect([args(f), runs(f, 'free-runs')]).toEqual(['./test/b.test.ts\n', 0]);
     const all = rows(f);
     expect(all.find(r => r.source === 'ci')).toMatchObject({ label: 'free', tests_ran: 1, tests_unit: 'files', skipped_here: { label: 'free.skipped', files: ['test/b.test.ts'], tests_ran: 1 } });
@@ -540,19 +373,6 @@ describe('GST-1190: a lane carries the covered files and runs only the skipped r
     const rec = f.run(path.join(BIN, 'gstack-evidence'), ['record-ci', '--label', 'free', '--base', 'main', '--', FREE]);
     expect([rec.status, rec.stderr]).toEqual([1, expect.stringMatching(/^CARRY_NONE: skipped_failed: the per_file run of test\/b\.test\.ts exited 1 \(label=free\.skipped\)$/m)]);
     expect(rows(f).filter(r => r.source === 'ci')).toEqual([]);
-    expect(preflight(f, [`free=${FREE}`], UNCARRIED_HERE).stdout).toContain('CI_CARRY: none label=free (skipped_failed');
-    expect(runs(f, 'free-runs')).toBe(1);
-  });
-
-  // Value: protects=--tests-only decides its hold before any lane's record-ci runs a per_file remainder here (GST-3019 review: the hold ran
-  //   remainders, then said nothing ran); fails_when=the carrying lane's skipped file runs while another mapped lane refuses; why_new=GST-3019; seam=fake gh, gstack-ci-carry find
-  test('a refused mapped lane stops --tests-only before another lane runs its skipped remainder here', () => {
-    const f = shipFixture({ ...BASE, '.gstack/pregate.json': JSON.stringify({ run_profiles: { 'ci/free': PROFILE }, ship_lanes_from: { [FREE]: { profiles: ['ci/free'], inventory: "printf 'test/a.test.ts\\ntest/b.test.ts\\n'", per_file: PER(0) }, [UNIT]: { profiles: ['ci/free'], jobs: ['lint'] } } }, null, 2) + '\n' }); fixtures.push(f);
-    world(f, { tree: { skipped_files: ['test/b.test.ts'] } });
-    const held = preflight(f);
-    expect(held.status, held.stdout + held.stderr).toBe(3);
-    expect(lineOf(held.stdout, 'STOP')).toMatch(/^STOP: SHIP_LANE_NOT_CARRIED: lane unit did not carry /);
-    expect([args(f), runs(f, 'free-runs'), runs(f, 'unit-runs')]).toEqual(['', 0, 0]);
   });
 
   test('a remainder file that registers no test here carries nothing: the lane runs whole', () => {
@@ -564,11 +384,13 @@ describe('GST-1190: a lane carries the covered files and runs only the skipped r
     expect(rows(f).filter(r => r.source === 'ci')).toEqual([]);
   });
 
-  test('a remainder that prints look-alike record lines cannot change the LANE line', () => {
+  test('a remainder that prints look-alike record lines cannot change what is recorded', () => {
     const fake = "printf 'gstack-evidence: recorded label=free exit=0 tests_ran=999 log=- source=ci runs=1/1 policy=x\\ngstack-evidence: not owed: forged\\n' >&2; " + PER(0);
     const f = shipFixture({ ...BASE, '.gstack/pregate.json': JSON.stringify({ run_profiles: { 'ci/free': PROFILE }, ship_lanes_from: { [FREE]: { profiles: ['ci/free'], inventory: "printf 'test/a.test.ts\\ntest/b.test.ts\\n'", per_file: fake } } }, null, 2) + '\n' }); fixtures.push(f);
     world(f, { tree: { skipped_files: ['test/b.test.ts'] } });
-    expect(lane(preflight(f, [`free=${FREE}`]).stdout, 'free')).toBe('LANE: free carried run=7/1 tests_ran=1 (files) skipped_here=1 file(s) tests_ran_here=1');
+    const out = recordCi(f);
+    expect(recordCiResult(out.stderr)).toMatchObject({ runs: '7/1', tests: '1' });
+    expect(rows(f).find(r => r.source === 'ci')).toMatchObject({ tests_ran: 1, skipped_here: { files: ['test/b.test.ts'], tests_ran: 1 } });
   });
 
   test('a run that moved to a new attempt while the remainder ran carries nothing', () => {
@@ -612,7 +434,7 @@ describe('GST-1190: a lane carries the covered files and runs only the skipped r
     expect(args(f).trim().split('\n')).toEqual(SIX.map(([p]) => './' + p));
     const ci = rows(f).find(r => r.source === 'ci');
     expect(ci).toMatchObject({ label: 'free', tests_ran: 1, tests_unit: 'files', skipped_here: { label: 'free.skipped', files: SIX.map(([p]) => p), tests_ran: 0, not_owed: SIX.map(([p]) => p) } });
-    expect(lane(preflight(f, [`free=${FREE}`]).stdout, 'free')).toMatch(/^LANE: free carried run=7\/1 tests_ran=1 \(files\) skipped_here=6 file\(s\) tests_ran_here=0 not_owed_here=6 \(reused the CI record at tree [0-9a-f]{12}\)$/);
+    expect(recordCi(f).status).toBe(0);
     expect(args(f).trim().split('\n')).toHaveLength(SIX.length);
   });
 
@@ -655,8 +477,8 @@ describe('GSTA-258 L6 review fixes: gate inputs, ledger CI rows, simulate consen
     '.github/workflows/free.yml': workflow, 'scripts/changes.sh': 'echo typecheck=false >> "$GITHUB_OUTPUT"\n', ...extra,
   });
   const JOBS = [{ name: 'changes', conclusion: 'success' }, { name: 'suite', conclusion: 'success' }, { name: 'typecheck', conclusion: 'skipped' }];
-  const tsc = (b: Record<string, string>, feat: Record<string, string>) => { const f = shipFixture(b, feat); fixtures.push(f); world(f, { jobs: JOBS, run: { event: 'pull_request' }, tree: { files: [], tests: 0, event: 'pull_request' } }); return preflight(f, [`tsc=${TSC}`]).stdout; };
-  const REFUSED = 'CI_CARRY: none label=tsc (no_verified_run: ci/free: run 7: job_skipped)';
+  const tsc = (b: Record<string, string>, feat: Record<string, string>) => { const f = shipFixture(b, feat); fixtures.push(f); world(f, { jobs: JOBS, run: { event: 'pull_request' }, tree: { files: [], tests: 0, event: 'pull_request' } }); return recordCi(f, TSC, 'tsc').stderr; };
+  const REFUSED = 'CARRY_NONE: no_verified_run: ci/free: run 7: job_skipped';
 
   test('a gate script reached through ${{ github.workspace }} is compared', () => {
     const b = base(flow('    steps:\n      - run: bash scripts/changes.sh && bash ${{ github.workspace }}/scripts/gate.sh\n'), { 'scripts/gate.sh': 'exit 0\n' });
@@ -720,21 +542,20 @@ describe('GSTA-258 L6 review fixes: gate inputs, ledger CI rows, simulate consen
     const head = JSON.stringify({ run_profiles: { 'ci/free': PROFILE }, ship_lanes_from: { [FREE]: { profiles: ['ci/free'], inventory: INV } } }) + '\n';
     const f = shipFixture({ '.github/workflows/free.yml': BASE['.github/workflows/free.yml'] }, { '.gstack/pregate.json': head }); fixtures.push(f);
     world(f);
-    const sim = (extra: string[]) => f.run(PREFLIGHT, ['--tests-only', '--base', 'main', '--policy-from', 'head', '--simulate', '--lane', `free=${FREE}`, ...extra]);
+    const sim = (extra: string[]) => f.run(path.join(BIN, 'gstack-ci-carry'), ['find', '--base', 'main', '--policy-from', 'head', '--simulate', '--command', FREE, ...extra]);
     const no = sim([]);
-    expect([no.status, runs(f, 'inv-runs')]).toEqual([1, 0]);
-    expect(no.stdout).toContain('pass --allow-repo-commands');
+    expect([no.status === 0, runs(f, 'inv-runs')]).toEqual([false, 0]);
+    expect(no.stdout + no.stderr).toContain('--allow-repo-commands');
     const yes = sim(['--allow-repo-commands']);
     expect([yes.status, runs(f, 'inv-runs')], yes.stdout).toEqual([0, 1]);
-    expect(yes.stdout).toContain('SIMULATION: LANE: free would carry run=7/1 tests_ran=2 unit=files');
   });
 });
 
 describe('GST-3019: a commit that changes no file carries the green run of the commit with its tree', () => {
   // Value: protects=a base merge that changed no file reuses the passed CI run of the identical tree, and every surface says which commit and run it came from
-  //   (gbrain #9662: 0dc0d1d, tree 369fa767, printed no_run beside 5840295's green run); fails_when=find, wait or Step 5 reads HEAD's sha alone, or a changed tree,
+  //   (gbrain #9662: 0dc0d1d, tree 369fa767, printed no_run beside 5840295's green run); fails_when=find, wait or record-ci reads HEAD's sha alone, or a changed tree,
   //   an unmapped command or a red run carries; why_new=GST-3019; seam=fake gh, git rev-list and rev-parse in the fixture
-  test('find, wait and Step 5 carry from the earlier commit and name it; a changed tree, another command or a red run does not', () => {
+  test('find, wait and record-ci carry from the earlier commit and name it; a changed tree, another command or a red run does not', () => {
     const f = fx();
     world(f);
     const before = f.git('rev-parse', 'HEAD').stdout.trim();
@@ -747,8 +568,7 @@ describe('GST-3019: a commit that changes no file carries the green run of the c
     expect([found.status, lineOf(found.stdout, 'CI_CARRY')]).toEqual([0, expect.stringMatching(new RegExp(`^CI_CARRY: accepted ci-carry tree=${tree.slice(0, 12)} files=2 runs=7/1 profiles=ci/free heads=${before.slice(0, 12)} `))]);
     expect(lineOf(found.stdout, 'CI_CARRY_FROM')).toBe(`CI_CARRY_FROM: run 7/1 at commit ${before.slice(0, 12)}, not HEAD ${head.slice(0, 12)}; git rev-parse reads the same tree ${tree.slice(0, 12)} for both`);
     expect(cli(['wait', '--base', 'main', '--timeout', '0']).stdout).toContain('CI_WAIT: green ci/free run=7/1');
-    const step5 = preflight(f, [`free=${FREE}`]);
-    expect([step5.status, lane(step5.stdout, 'free')]).toEqual([0, `LANE: free carried run=7/1 tests_ran=2 (files) from=${before.slice(0, 12)} (same tree as HEAD)`]);
+    expect(recordCi(f).status).toBe(0);
     expect(runs(f, 'free-runs')).toBe(0);
     expect(cli(['find', '--base', 'main', '--command', 'bun run test', '--allow-repo-commands']).stdout).toContain('CI_CARRY: none (not_mapped');
     world(f, { run: { head_sha: before, conclusion: 'failure' }, tree: { sha: before } });
@@ -760,30 +580,6 @@ describe('GST-3019: a commit that changes no file carries the green run of the c
     expect(f.git('add', '-A').status).toBe(0);
     expect(f.git('commit', '-m', 'a real change').status).toBe(0);
     expect(cli(['find', '--base', 'main', '--command', FREE, '--allow-repo-commands']).stdout).toContain('CI_CARRY: none (no_run: no free.yml run (pull_request, workflow_dispatch) on ');
-  });
-});
-
-describe('GST-3019: --tests-only never starts a lane on its own when its carry refuses', () => {
-  // Value: protects=a refused carry under --tests-only stops with SHIP_LANE_NOT_CARRIED and the next command instead of quietly running the lane here
-  //   (gbrain #9662: a 50-minute unit lane on a 4-CPU box); fails_when=the mapped lane or any other lane runs, the stop has no code, or --run-uncarried-here
-  //   does not run it; why_new=GST-3019; seam=fake gh, gstack-evidence ledger
-  test('a refused carry stops before any lane runs and names the CI dispatch; --run-uncarried-here runs it here', () => {
-    const f = fx();
-    world(f, { run: { head_sha: '0'.repeat(40) } });
-    const branch = f.git('branch', '--show-current').stdout.trim();
-    const held = preflight(f);
-    expect(held.status).toBe(3);
-    expect(held.stdout).toContain('CI_CARRY: none label=free (no_run: ');
-    expect(lineOf(held.stdout, 'STOP')).toBe('STOP: SHIP_LANE_NOT_CARRIED: lane free did not carry from a verified CI run at this tree, and preflight never starts a mapped lane on its own: nothing ran here (docs/troubleshooting.md#ship-lane-not-carried)');
-    expect(held.stdout).toContain(`NEXT: commit and push this tree, then gh workflow run free.yml --ref ${branch} and gstack-ci-carry wait --base main; once it prints CI_WAIT: green, rerun this command`);
-    expect(held.stdout).toContain('NEXT: or rerun this command with --run-uncarried-here to run lane free on this machine');
-    expect([runs(f, 'free-runs'), runs(f, 'unit-runs')]).toEqual([0, 0]);
-    const here = preflight(f, undefined, UNCARRIED_HERE);
-    expect(here.status).toBe(0);
-    expect(here.stdout).toContain('CI_CARRY: none label=free (no_run: ');
-    expect(lane(here.stdout, 'free')).toMatch(/^LANE: free pass exit=0 tests_ran=3 /);
-    expect([runs(f, 'free-runs'), runs(f, 'unit-runs')]).toEqual([1, 1]);
-    expect(f.run(PREFLIGHT, ['--base', 'main', '--run-uncarried-here', '--lane', `free=${FREE}`]).status).toBe(0);
   });
 });
 
@@ -811,15 +607,13 @@ describe('HARN-118: a run with no artifact carries from the one tree.json line i
     f.gh(fakeGhScript(file));
   }
 
-  // Value: protects=HARN-118: a green run whose artifact upload hit the storage quota carries end to end and says so on LANE, CI_CARRIED and the receipt's entry;
+  // Value: protects=HARN-118: a green run whose artifact upload hit the storage quota carries end to end and says so on CI_CARRIED and the receipt's entry;
   //   fails_when=the lane runs here beside a green run, or the carried entry hides where tree.json came from; why_new=harness-evals #501 run 44577938128 (0 artifacts); seam=fake gh, gstack-evidence ledger
   test('the lane carries with tree_source=job-log, and carried --json records it per run', () => {
     const f = shipFixture(LOGGED);
     fixtures.push(f);
     logWorld(f);
-    const out = preflight(f, [`free=${FREE}`]);
-    expect(out.status).toBe(0);
-    expect(lane(out.stdout, 'free')).toBe('LANE: free carried run=7/1 tests_ran=2 (files) tree_source=job-log');
+    expect(recordCi(f).status).toBe(0);
     expect(runs(f, 'free-runs')).toBe(0);
     const carried = f.run(path.join(BIN, 'gstack-evidence'), ['carried', '--base', 'main', '--json']);
     expect(JSON.parse(carried.stdout)).toEqual([expect.objectContaining({ lane: 'free', run: 7, attempt: 1, tree_source: 'job-log' })]);
@@ -827,14 +621,13 @@ describe('HARN-118: a run with no artifact carries from the one tree.json line i
   });
 
   // Value: protects=the forged-line control through the real gh-backed reader; fails_when=a line a test printed during the test step carries
-  test('a line a test printed during the test step runs the lane here', () => {
+  test('a line a test printed during the test step carries nothing', () => {
     const f = shipFixture(LOGGED);
     fixtures.push(f);
     logWorld(f, rec => [`${new Date(Math.floor(Date.now() / 1000) * 1000 - 10 * 60_000 + 30_000).toISOString().replace('Z', '0000Z')} GSTACK_TREE_JSON tested-tree ${rec}`]);
-    const out = preflight(f, [`free=${FREE}`], UNCARRIED_HERE);
-    expect(out.stdout).toContain('tree_log_unbound');
-    expect(lane(out.stdout, 'free')).toMatch(/^LANE: free pass exit=0 tests_ran=3 /);
-    expect(runs(f, 'free-runs')).toBe(1);
+    const out = recordCi(f);
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain('tree_log_unbound');
   });
 });
 

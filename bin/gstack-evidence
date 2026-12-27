@@ -56,7 +56,7 @@
  * normalization — the same convention as bin/gstack-verify-gate (which hashes
  * for TRUST; this ledger hashes for FRESHNESS).
  *
- * `run --reuse` (GSTA-258, what gstack-ship-preflight and finish pass): before
+ * `run --reuse` (GSTA-258): before
  * running, the newest row for this label, command hash and working-tree
  * fingerprint decides. It is reused only when it passed with a counted run
  * (tests_ran > 0) under the same execution identity (bun and node versions,
@@ -72,14 +72,14 @@
  * mapped it (`origin/<base>@<sha>:…`); `carried` lists those rows at the
  * current tree for the ship receipt, only when that policy is origin/<the
  * receipt's base> (GST-1190: a row a run against another base wrote never
- * counts). With --remote-gate-stands-in (gstack-ship-release's lanes), a lane
+ * counts). With --remote-gate-stands-in, a lane
  * whose inventory command refuses HEAD's tree (inventory_failed) is recorded
  * as source "remote_gate" when the cleared pregate.json/remote_gate verifies
  * for that exact tree (lib/remote-gate-stand-in.ts, GST-1688); `carried`
  * never lists it, since no CI run carried it. Before it runs any file here (a
  * per_file remainder of CI-skipped files, or a test-lane exception's preflight),
- * it prints CI_RECORD_PHASE: local, which ends the ci_record_timeout_s bound
- * gstack-ship-release and gstack-ship-preflight hold it to (GST-3560).
+ * it prints CI_RECORD_PHASE: local, so a caller can bound
+ * the CI part only (GST-3560).
  *
  * MACHINE-LOCAL by design: neither the ledger nor the logs are brain-synced.
  * A synced record citing an unsynced log would grade FRESH on a machine where

@@ -82,6 +82,27 @@ describe('gstack-browser-ensure in a runtime root without package.json', () => {
     .flatMap(e => e.isDirectory() ? walkFiles(path.join(dir, e.name)) : [path.join(dir, e.name)]);
   const unavailable = (root: string) => `BROWSER_UNAVAILABLE playwright is not installed under ${root}/node_modules`;
 
+  for (const engine of ['node', 'bun'] as const) {
+    test(`--run-with prints a ${engine} command that runs a Playwright script from outside the checkout`, () => {
+      const f = runtime("Garry's gstack");
+      f.point(`${f.checkout}\n`);
+      write(path.join(f.checkout, 'node_modules/playwright/package.json'), '{"name":"playwright","main":"index.js"}');
+      const script = path.join(f.base, 'my flows/flow.cjs');
+      write(script, 'require("playwright").chromium.launch().then(b => console.log("ran on " + b.version()));');
+      const tools = path.join(f.base, 'tools');
+      fs.mkdirSync(tools);
+      for (const name of ['bash', 'dirname', 'head', 'tail', 'tr', 'grep', 'sed', 'cut', 'uname']) fs.symlinkSync(Bun.which(name)!, path.join(tools, name));
+      fs.symlinkSync(engine === 'bun' ? process.execPath : Bun.which('node')!, path.join(tools, engine));
+      const r = f.run(['--run-with'], { PATH: tools });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(lastLine(r.stdout)).toBe(`BROWSER_OK ${engine} 141.1.0`);
+      const command = /^RUN_WITH (.+)$/m.exec(r.stdout)![1];
+      const ran = spawnSync('bash', ['-c', `${command} "$1"`, 'bash', script], { encoding: 'utf8', cwd: f.base, env: { PATH: tools, HOME: f.base }, timeout: 60_000 });
+      expect(ran.stdout, ran.stderr).toBe('ran on 141.1.0\n');
+      expect(f.run([], { PATH: tools }).stdout).not.toContain('RUN_WITH');
+    });
+  }
+
   for (const [label, name, eol] of [
     ['the recorded checkout', 'checkout', '\n'],
     ['a checkout path with spaces', 'gstack checkout', '\n'],

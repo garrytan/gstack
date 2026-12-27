@@ -19,7 +19,7 @@ const STUB_MTIME = new Date('2040-01-01');
 const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x', GIT_CONFIG_NOSYSTEM: '1' };
 
 /** A fixture whose gstack install is a git clone of a file:// origin; fresh drops the fixture's preset config.yaml (a first install). */
-function cloned(opts: { fresh: boolean; branch?: string }) {
+function cloned(opts: { fresh: boolean; branch?: string; from?: string }) {
   const f = makeFixture();
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000, env: { ...f.env, ...GIT_ENV } }).trim();
   const staging = makeSource(f, join(f.dir, 'staging'));
@@ -28,8 +28,9 @@ function cloned(opts: { fresh: boolean; branch?: string }) {
   git(staging, 'commit', '-q', '-m', 'seed');
   const origin = join(f.dir, 'origin.git');
   git(f.dir, 'clone', '-q', '--bare', staging, origin);
+  if (opts.from) git(origin, 'branch', opts.from);
   const src = join(f.home, '.claude/skills/gstack');
-  git(f.dir, 'clone', '-q', '--single-branch', '--depth', '1', `file://${origin}`, src);
+  git(f.dir, 'clone', '-q', ...(opts.from ? ['--branch', opts.from] : []), '--single-branch', '--depth', '1', `file://${origin}`, src);
   // A clone stamps every file with the clone time; the fixture's stub binaries must stay newer than their sources, or setup rebuilds them.
   for (const rel of ['browse/dist/browse', 'design/dist/design', 'make-pdf/dist/pdf', 'browse/dist/.build-complete']) utimesSync(join(src, rel), STUB_MTIME, STUB_MTIME);
   if (opts.branch) git(src, 'checkout', '-q', '-b', opts.branch);
@@ -59,6 +60,16 @@ describe.skipIf(process.platform === 'win32')('./setup: the update channel a fir
     expect(again.status, again.out).toBe(0);
     expect(onlyLine(again.out)).toEqual([]);
     expect(c.channel()).toBe('stable');
+  }, 180_000);
+
+  // Value: protects=a first install cloned from stable records stable; fails_when=setup calls it a contributor's checkout on another branch and says it follows main;
+  // why_new=release checks of v1.115.0.0; seam=install fixture, file:// origin; no_claim=GitHub's origin
+  test('a fresh clone of the stable branch records stable', () => {
+    const c = cloned({ fresh: true, from: 'stable' });
+    const r = c.setup();
+    expect(r.status, r.out).toBe(0);
+    expect(c.key()).toBe('stable');
+    expect(onlyLine(r.out)).toEqual([`Update channel: stable (new install). Switch: ${c.src}/bin/gstack-config set update_channel main (docs/releases.md#channels)`]);
   }, 180_000);
 
   // Value: protects=a contributor checkout (here: on a branch other than origin's default) keeps auto, so it follows main, and setup says why;

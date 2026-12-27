@@ -1,6 +1,8 @@
 // gstack telemetry-ingest edge function
 // Validates and inserts a batch of telemetry events.
 // Called by bin/gstack-telemetry-sync.
+// Older clients also send error_message and failed_step. Both are free text, so
+// they are ignored here and never stored.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -16,8 +18,6 @@ interface TelemetryEvent {
   duration_s?: number;
   outcome: string;
   error_class?: string;
-  error_message?: string;
-  failed_step?: string;
   used_browse?: boolean;
   sessions?: number;
   installation_id?: string;
@@ -188,8 +188,6 @@ Deno.serve(async (req) => {
         duration_s: typeof event.duration_s === "number" ? event.duration_s : null,
         ...normalizeOutcome(event.outcome),
         error_class: event.error_class ? String(event.error_class).slice(0, 100) : null,
-        error_message: event.error_message ? String(event.error_message).slice(0, 500) : null,
-        failed_step: event.failed_step ? String(event.failed_step).slice(0, 100) : null,
         used_browse: event.used_browse === true,
         concurrent_sessions: typeof event.sessions === "number" ? event.sessions : 1,
         installation_id: event.installation_id ? String(event.installation_id).slice(0, 64) : null,

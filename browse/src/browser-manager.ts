@@ -24,7 +24,7 @@ import { emitActivity } from './activity';
 import { validateNavigationUrl, blockedNavigationReason } from './url-validation';
 import { TabSession, type DeviceProfile, type RefEntry, type SnapshotBaseline } from './tab-session';
 import { resolveChromiumProfile, cleanSingletonLocks, resolveConfig } from './config';
-import { ensureProjectProfile } from './chromium-profiles';
+import { claimProfile, ensureProjectProfile } from './chromium-profiles';
 import { launchWithXProtectHeal } from './xprotect-heal';
 import { explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbox } from './chromium-sandbox';
 import { DIRECT_PROXY_ARG, forcesDirect } from './proxy-config';
@@ -517,7 +517,7 @@ export class BrowserManager {
   private tabGuardrailHardHit = false;
 
   /**
-   * Called from context.on('page') after a new tab is tracked. Emits at
+   * Called after a tab that a page or the user opened is tracked. Emits at
    * most one activity entry per upward crossing of each threshold.
    */
   private checkTabGuardrails(): void {
@@ -732,6 +732,7 @@ export class BrowserManager {
 
     if (extensionsDir) {
       const profileDir = require('path').join(resolveConfig().stateDir, 'extensions', 'chromium-profile');
+      claimProfile(profileDir);
       require('fs').mkdirSync(profileDir, { recursive: true, mode: 0o700 });
       cleanSingletonLocks(profileDir);
       this.context = await launchWithXProtectHeal(() => chromium.launchPersistentContext(profileDir, {
@@ -752,6 +753,7 @@ export class BrowserManager {
         void handleChromiumDisconnect(this.browser);
       });
       for (const page of this.context.pages()) await page.close().catch(() => {});
+      this.trackOpenedPages(this.context);
       if (Object.keys(this.extraHeaders).length > 0) {
         await this.context.setExtraHTTPHeaders(this.extraHeaders);
       }
@@ -813,6 +815,7 @@ export class BrowserManager {
     }
 
     this.context = await this.browser.newContext(contextOptions);
+    this.trackOpenedPages(this.context);
 
     if (Object.keys(this.extraHeaders).length > 0) {
       await this.context.setExtraHTTPHeaders(this.extraHeaders);
@@ -2176,6 +2179,7 @@ export class BrowserManager {
         contextOptions.userAgent = this.customUserAgent;
       }
       this.context = await this.browser.newContext(contextOptions);
+      this.trackOpenedPages(this.context);
 
       // Re-apply stealth: newContext() is a fresh context with no init scripts,
       // so a useragent / viewport --scale rebuild would otherwise drop the
@@ -2208,6 +2212,7 @@ export class BrowserManager {
           contextOptions.userAgent = this.customUserAgent;
         }
         this.context = await this.browser!.newContext(contextOptions);
+        this.trackOpenedPages(this.context);
         // Stealth applies to the fallback blank context too.
         const { applyStealth } = await import('./stealth');
         await applyStealth(this.context);
@@ -2314,6 +2319,7 @@ export class BrowserManager {
     // 2. Launch new headed browser with extension (same as launchHeaded)
     //    Uses launchPersistentContext so the extension auto-loads.
     let newContext: BrowserContext;
+    const profileNotes: string[] = [];
     try {
       await this.ensureHeadedDisplay();
       const fs = require('fs');
@@ -2343,7 +2349,7 @@ export class BrowserManager {
       // ignoring $CHROMIUM_PROFILE / $GSTACK_HOME and skipping the lock
       // cleanup — the third shipped drift between the three launch paths.
       const userDataDir = resolveChromiumProfile();
-      ensureProjectProfile(userDataDir);
+      ensureProjectProfile(userDataDir, note => profileNotes.push(note));
       fs.mkdirSync(userDataDir, { recursive: true });
       cleanSingletonLocks(userDataDir);
 
@@ -2398,7 +2404,7 @@ export class BrowserManager {
       if (!previousDisplay) this.closeOwnedDisplay();
       if (this.closing) return 'ERROR: Browser is shutting down';
       const msg = err instanceof Error ? err.message : String(err);
-      return `ERROR: Cannot open headed browser — ${msg}. Headless browser still running.`;
+      return [`ERROR: Cannot open headed browser — ${msg}. Headless browser still running.`, ...profileNotes].join('\n');
     }
 
     const previous = {
@@ -2417,6 +2423,7 @@ export class BrowserManager {
       this.pages = new Map();
       this.tabSessions = new Map();
       this.tabOwnership = new Map();
+      this.trackOpenedPages(newContext);
 
       // Same Layer C stealth as launch()/launchHeaded(). Must run BEFORE
       // restoreState() navigates so the init scripts apply to the restored
@@ -2453,6 +2460,7 @@ export class BrowserManager {
 
       return [
         `HANDOFF: Browser opened at ${currentUrl}`,
+        ...profileNotes,
         ...(this.xvfb ? ['DISPLAY: Off-screen Xvfb; a separate remote desktop is required for human interaction.'] : []),
         `MESSAGE: ${message}`,
         `STATUS: Waiting for user. Run 'resume' when done.`,
@@ -2466,7 +2474,7 @@ export class BrowserManager {
       if (!previousDisplay) this.closeOwnedDisplay();
       if (this.closing) return 'ERROR: Browser is shutting down';
       const msg = err instanceof Error ? err.message : String(err);
-      return `ERROR: Handoff failed during state restore — ${msg}. Headless browser still running.`;
+      return [`ERROR: Handoff failed during state restore — ${msg}. Headless browser still running.`, ...profileNotes].join('\n');
     } finally {
       this.handoffPrevious = null;
     }
@@ -2555,6 +2563,43 @@ export class BrowserManager {
         }
       }).finally(() => { guard.pending.delete(check); });
       guard.pending.add(check);
+    });
+  }
+
+  /**
+   * Track every window a page opens (target=_blank, window.open) as a tab of its
+   * opener's owner, without moving the active tab (#5848). A page with no opener
+   * that is still blank is one gstack made with newPage() and registers itself.
+   * launchHeaded() has its own listener.
+   */
+  private trackOpenedPages(context: BrowserContext): void {
+    context.on('page', async (page) => {
+      const blank = page.url() === 'about:blank';
+      const opener = await page.opener();
+      if ((!opener && blank) || this.context !== context) return;
+      const id = this.nextTabId++;
+      this.pendingPageTabIds.set(page, id);
+      const openerId = opener ? this.getTabIdForPage(opener) : undefined;
+      const owner = openerId === undefined ? undefined : this.tabOwnership.get(openerId);
+      // Set before the check below, so revoking the owner during it releases this tab too.
+      if (owner) this.tabOwnership.set(id, owner);
+      this.wirePageEvents(page);
+      // Playwright reports the page after its first response, too late for
+      // guardNavigations to see that request, so check where it landed before listing it.
+      const reason = await blockedNavigationReason(page.url());
+      if (reason) {
+        console.warn(`[browse] ${reason} (pop-up closed)`);
+        await page.close().catch(() => {});
+      }
+      if (reason || page.isClosed() || this.context !== context) {
+        this.tabOwnership.delete(id);
+        return;
+      }
+      this.pages.set(id, page);
+      this.tabSessions.set(id, new TabSession(page));
+      this.pendingPageTabIds.delete(page);
+      console.log(`[browse] New tab detected (id=${id}, total=${this.pages.size})`);
+      this.checkTabGuardrails();
     });
   }
 

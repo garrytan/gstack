@@ -27,8 +27,9 @@
 import { describe, test } from 'bun:test';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import {
-  getProjectEvalDir,
   findPreviousRun,
   findLatestFinalizedRun,
   compareEvalResults,
@@ -36,6 +37,31 @@ import {
   type EvalResult,
 } from './helpers/eval-store';
 import { logBudgetOverride } from './helpers/budget-override';
+import { resolveStateRoot } from '../lib/state-root';
+
+/**
+ * Where getProjectEvalDir() saves results: found the same way, with the same
+ * fallback. That function also creates the folder and caches the slug in
+ * ~/.gstack; this test only reads, so gstack-slug gets a temporary copy of that
+ * cache, and a missing history stays missing.
+ */
+function evalHistoryDir(): string {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-budget-slug-'));
+  try {
+    try {
+      fs.cpSync(path.join(resolveStateRoot(), 'slug-cache'), path.join(stateRoot, 'slug-cache'), { recursive: true });
+    } catch { /* no cache yet, or another process is writing to it: gstack-slug works out what is missing */ }
+    const found = spawnSync('bash', ['-c', '.claude/skills/gstack/bin/gstack-slug 2>/dev/null || ~/.claude/skills/gstack/bin/gstack-slug 2>/dev/null'], {
+      encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: stateRoot },
+    });
+    const slug = found.stdout?.match(/^SLUG=(.+)$/m)?.[1];
+    return slug ? path.join(os.homedir(), '.gstack', 'projects', slug, 'evals') : path.join(os.homedir(), '.gstack-dev', 'evals');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+}
+
+const EVAL_DIR = evalHistoryDir();
 
 /**
  * v1.45.0.0 T5 — hard eval cost cap.
@@ -73,7 +99,7 @@ function currentGitBranch(): string {
 }
 
 function checkTier(tier: 'e2e' | 'llm-judge'): void {
-  const evalDir = getProjectEvalDir();
+  const evalDir = EVAL_DIR;
   const latest = findLatestFinalizedRun(evalDir, tier);
   if (!latest) {
     // eslint-disable-next-line no-console
@@ -131,7 +157,7 @@ function checkTier(tier: 'e2e' | 'llm-judge'): void {
 
 /** Enforce a hard dollar cap on per-run eval cost. */
 function checkHardCap(tier: 'e2e' | 'llm-judge'): void {
-  const evalDir = getProjectEvalDir();
+  const evalDir = EVAL_DIR;
   const latest = findLatestFinalizedRun(evalDir, tier);
   if (!latest) return;
   const cap = TIER_CAPS[tier];

@@ -1,6 +1,6 @@
 /**
  * safe-report-root — shared root, symlink, ownership and git-exclude guards for
- * report and receipt tools (lib/qa-evidence.ts, lib/e2e-receipt.ts).
+ * report and receipt tools (lib/e2e-receipt.ts).
  *
  * Every path written or read beneath a report root must live on a real
  * directory owned by the current user with zero symlinks along its ancestor

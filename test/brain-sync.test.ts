@@ -2285,6 +2285,21 @@ describe('gstack-brain-sync per-file hold', () => {
         expect(git(['push', '-q', 'origin', 'HEAD'], machineA).status).toBe(0);
         return id;
       }
+      /** An older gstack's --compact also dropped the redaction's marker. */
+      function redactAndCompactOnA(id: string, gstack: 'older gstack' | 'this gstack') {
+        for (const args of [['--redact', id], ['--compact']]) {
+          const r = spawnSync(path.join(BIN, 'gstack-decision-log'), args, {
+            cwd: proj,
+            env: { ...process.env, HOME: tmpHome, GSTACK_HOME: machineA },
+            encoding: 'utf-8',
+            timeout: 30_000,
+          });
+          expect(r.status).toBe(0);
+        }
+        if (gstack === 'this gstack') return;
+        const log = path.join(machineA, ALOG);
+        fs.writeFileSync(log, fs.readFileSync(log, 'utf-8').split('\n').filter((l) => !l.includes('"redact"')).join('\n'));
+      }
       async function expectPublishedSnapshotRebuiltFromMergedLog(ids: string[]) {
         const { computeActive } = await import('../lib/gstack-decision');
         const log = remoteShow(ALOG).stdout;
@@ -2327,22 +2342,14 @@ describe('gstack-brain-sync per-file hold', () => {
         await expectPublishedSnapshotRebuiltFromMergedLog([seed, a, b, c]);
       });
 
-      test('a merge that would bring back a decision the other machine redacted and compacted away still aborts', () => {
+      test('a merge that would bring back a decision an older gstack redacted and compacted away still aborts', () => {
         const seed = setupMachineB('current');
         const x = machineAPushesADecision();
         const b = logDecision(tmpHome, 'decision on machine B');
         expect(drain().status).toBe(0);
         expect(statusJson().status).toBe('ok');
         expect(git(['pull', '-q', '--ff-only'], machineA).status).toBe(0);
-        for (const args of [['--redact', x], ['--compact']]) {
-          const r = spawnSync(path.join(BIN, 'gstack-decision-log'), args, {
-            cwd: proj,
-            env: { ...process.env, HOME: tmpHome, GSTACK_HOME: machineA },
-            encoding: 'utf-8',
-            timeout: 30_000,
-          });
-          expect(r.status).toBe(0);
-        }
+        redactAndCompactOnA(x, 'older gstack');
         expect(fs.readFileSync(path.join(machineA, ALOG), 'utf-8')).not.toContain(x);
         expect(git(['add', '-f', '--', ALOG, ASNAP], machineA).status).toBe(0);
         expect(git(['-c', 'user.name=peer', '-c', 'user.email=peer@example.com', 'commit', '-qm', 'redact and compact on A'], machineA).status).toBe(0);
@@ -2360,22 +2367,14 @@ describe('gstack-brain-sync per-file hold', () => {
         expect([seed, b].every((id) => remoteShow(ALOG).stdout.includes(id))).toBe(true);
       });
 
-      test('a decision log that stash pop brings back with an expunged decision stays held and never reaches the remote', () => {
+      for (const gstack of ['older gstack', 'this gstack'] as const) test(`a decision log that stash pop brings back with an expunged decision never reaches the remote (${gstack} on the other machine)`, () => {
         setupMachineB('current');
         const x = machineAPushesADecision();
         logDecision(tmpHome, 'decision on machine B');
         expect(drain().status).toBe(0);
         expect(statusJson().status).toBe('ok');
         expect(git(['pull', '-q', '--ff-only'], machineA).status).toBe(0);
-        for (const args of [['--redact', x], ['--compact']]) {
-          const r = spawnSync(path.join(BIN, 'gstack-decision-log'), args, {
-            cwd: proj,
-            env: { ...process.env, HOME: tmpHome, GSTACK_HOME: machineA },
-            encoding: 'utf-8',
-            timeout: 30_000,
-          });
-          expect(r.status).toBe(0);
-        }
+        redactAndCompactOnA(x, gstack);
         expect(git(['add', '-f', '--', ALOG, ASNAP], machineA).status).toBe(0);
         expect(git(['-c', 'user.name=peer', '-c', 'user.email=peer@example.com', 'commit', '-qm', 'redact and compact on A'], machineA).status).toBe(0);
         expect(git(['push', '-q', 'origin', 'HEAD'], machineA).status).toBe(0);
@@ -2391,6 +2390,13 @@ describe('gstack-brain-sync per-file hold', () => {
         expect(fs.readFileSync(path.join(tmpHome, ALOG), 'utf-8')).toContain(x);
         expect(drain().status).toBe(0);
         const s = statusJson();
+        if (gstack === 'this gstack') {
+          expect(s.status).toBe('ok');
+          expect(remoteShow(ALOG).stdout).not.toContain('decision on machine A');
+          expect(fs.readFileSync(path.join(tmpHome, ALOG), 'utf-8')).not.toContain('decision on machine A');
+          expect(remoteShow(ASNAP).stdout).toContain('decision logged during the merge');
+          return;
+        }
         expect(s.status).not.toBe('ok');
         expect(`${s.status} ${s.message ?? ''}`).toMatch(/held|consistent generation/);
         expect(remoteShow(ALOG).stdout).not.toContain(x);

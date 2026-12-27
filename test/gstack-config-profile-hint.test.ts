@@ -175,7 +175,7 @@ describe.skipIf(process.platform === 'win32')('gstack-config Codex profile apply
       join(state, 'installs.tsv'),
       `codex\tproject\t${agentsProj}\t${join(agentsProj, '.agents/skills')}\t${agentsCheckout}\t${agentsCheckout}\t1.0.0\t-\tcommitted\t2026-01-01T00:00:00Z\n`,
     );
-    const cfgAgents = spawnSync('bash', [join(vendoredSrc, 'bin/gstack-config'), 'set', 'skill_includes', 'qa-only'], {
+    const cfgAgents = spawnSync('bash', [join(vendoredSrc, 'bin/gstack-config'), 'set', 'skill_includes', 'skillify'], {
       cwd: f.home,
       env: cfgEnv,
       encoding: 'utf8',
@@ -322,11 +322,11 @@ describe.skipIf(process.platform === 'win32')('gstack-config Codex profile apply
 
     // Directory instead of regular file
     mkdirSync(reg);
-    const asDir = runCfg('qa-only');
+    const asDir = runCfg('skillify');
     expect(asDir.status, asDir.stderr).toBe(0);
     expect(asDir.stderr).toContain('install registry');
     expect(asDir.stdout).not.toContain('apply to ');
-    expect(readFileSync(join(state, 'config.yaml'), 'utf8')).toContain('skill_includes: qa-only');
+    expect(readFileSync(join(state, 'config.yaml'), 'utf8')).toContain('skill_includes: skillify');
     rmSync(reg, { recursive: true });
 
     // Unreadable file (when filesystem enforces chmod 0000)

@@ -18,11 +18,11 @@ describe.skipIf(process.platform === 'win32')('setup prunes unrecorded host rend
     const src = makeSource(f, path.join(f.home, '.claude/skills/gstack'));
     await legacyRender(src);
     fs.mkdirSync(path.join(f.home, '.factory/skills'), { recursive: true });
-    fs.symlinkSync(path.join(src, '.factory/skills/gstack-qa'), path.join(f.home, '.factory/skills/gstack-qa'));
+    fs.symlinkSync(path.join(src, '.factory/skills/gstack-review'), path.join(f.home, '.factory/skills/gstack-review'));
     setupOk(f, src);
     expect(fs.readFileSync(path.join(src, '.gstack-installed-hosts'), 'utf8')).toEndWith('\nclaude\nfactory\n');
     expect(skillFiles(path.join(src, '.factory')).length).toBeGreaterThan(40);
-    expect(fs.existsSync(path.join(f.home, '.factory/skills/gstack-qa/SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(f.home, '.factory/skills/gstack-review/SKILL.md'))).toBe(true);
   }, 240_000);
 });
 

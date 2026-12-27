@@ -475,10 +475,11 @@ describe('trial planner (behavior and quarantined panels)', () => {
   });
 
   test('a file whose only tier case is isolated drops its file shard', () => {
-    const manifest = budgetPlan('periodic', { 'review-design-lite': 'behavior' });
-    expect(manifest.entries.some(entry => entry.file === REVIEW)).toBe(false);
-    expect(manifest.entries.filter(entry => entry.file.startsWith(`${REVIEW}#`)).map(entry => entry.file))
-      .toEqual([1, 2, 3].map(n => `${REVIEW}#review-design-lite~t${n}`));
+    const file = 'test/skill-e2e-office-hours-phase4.test.ts';
+    const manifest = budgetPlan('periodic', { 'office-hours-phase4-fork': 'behavior' });
+    expect(manifest.entries.some(entry => entry.file === file)).toBe(false);
+    expect(manifest.entries.filter(entry => entry.file.startsWith(`${file}#`)).map(entry => entry.file))
+      .toEqual([1, 2, 3].map(n => `${file}#office-hours-phase4-fork~t${n}`));
   });
 
   test('a quarantined rule case runs a full panel with k = n', () => {
@@ -522,7 +523,7 @@ describe('trial planner (behavior and quarantined panels)', () => {
       .toThrow(/fixed policy panel/);
     expect(() => parseRunManifest(mutate(m => { m.entries.find(e => e.file === trialFiles[0])!.trial = undefined; })))
       .toThrow(/fixed policy panel/);
-    expect(() => parseRunManifest(mutate(m => { m.entries.find(e => e.file === REVIEW)!.excludeCases = ['review-design-lite']; })))
+    expect(() => parseRunManifest(mutate(m => { m.entries.find(e => e.file === REVIEW)!.excludeCases = ['office-hours-phase4-fork']; })))
       .toThrow(/exclude only cases/);
     expect(() => parseRunManifest(mutate(m => { m.entries.find(e => e.file === REVIEW)!.trial = m.entries.find(e => e.file === trialFiles[0])!.trial; })))
       .toThrow(/Only trial shards/);

@@ -9,7 +9,6 @@
  * policy, a heading whose first line below is KEEP_UNFOLDED_MARKER.
  */
 import { AGENT_NOTES_MARKER } from './agent-notes';
-import { isValidBodyFooterLine } from './pr-receipt-footer';
 import { maskProse } from './prose-lint';
 
 export const VISIBLE_LINES = 3;
@@ -21,6 +20,9 @@ export const KEEP_UNFOLDED_END = '<!-- gstack-post: end-unfolded -->';
 export interface KeepUnfolded { headings?: readonly string[]; markers?: boolean }
 /** A policy's listed headings alone; without a policy, the marker too, so it never gets a section past a policy's check. */
 export const keepFor = (policy: { unfolded_headings?: readonly string[] } | null): KeepUnfolded => policy ? { headings: policy.unfolded_headings ?? [] } : { markers: true };
+/** The opt-in line an older gstack put under the Agent notes; gstack writes none now, and a repost drops it. */
+export const OLD_FOOTER = /^\[Shipped with gstack\]\(https:\/\/[^\s)]+\).*<!-- gstack:pr-receipt-footer -->\s*$/;
+
 export interface BodyFinding { code: 'PLAIN_BODY_REFUSED'; kind: 'visible-lines' | 'unfolded' | 'term' | 'receipt-placement'; match: string; hint: string }
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
@@ -136,9 +138,6 @@ function endedSections(lines: Line[], raw: Line[]): Set<number> {
 /** A body's lines twice, index for index: as written, and with HTML comments blanked, so a heading or fold inside a comment is never a section boundary. */
 const views = (body: string) => { const text = body.replace(/\r\n?/g, '\n'); return { raw: classify(text), bare: classify(stripComments(text)) }; };
 
-/** The index of the body's first line that starts a section (a top-level fold or `## ` heading) outside HTML comments; -1 when it has none. */
-export const sectionStart = (body: string): number => views(body).bare.findIndex(l => topHeading(l) !== null || (!l.fenced && l.depth === 0 && /^<details\b/i.test(l.text.trim())));
-
 /** For each line of the body split at newlines, whether it is a section heading foldSections would fold: top level, outside code fences, folds, HTML comments and Agent notes. */
 export const headingLines = (body: string): boolean[] => views(body.replace(/\r(?!\n)/g, ' ')).bare.map(l => topHeading(l) !== null);
 
@@ -230,14 +229,7 @@ export function checkBodyShape(body: string, terms: readonly string[] = [], keep
   if (lines.some((l, i) => (notesAt < 0 || i < notesAt) && l.opensFence && /^ {0,3}`{3,}gstack-ship-receipt\s*$/.test(l.text))) add('receipt-placement', 'gstack-ship-receipt', 'the /ship receipt belongs in the closing Agent notes section; let gstack-ship-receipt write place it');
   if (notesAt >= 0) {
     const close = lines.findIndex((l, i) => i > notesAt && !l.fenced && l.text.trim() === '</details>' && l.depth === 1);
-    const notesHasReceipt = close > notesAt && lines.slice(notesAt, close).some(l => l.opensFence && /^ {0,3}`{3,}gstack-ship-receipt\s*$/.test(l.text));
-    let footerExempted = false;
-    const after = close < 0 ? '' : lines.slice(close + 1)
-      .filter((_, idx) => {
-        if (!notesHasReceipt || footerExempted) return true;
-        if (isValidBodyFooterLine(raw[close + 1 + idx]?.text ?? '')) { footerExempted = true; return false; }
-        return true;
-      })
+    const after = close < 0 ? '' : lines.slice(close + 1).filter(l => !OLD_FOOTER.test(l.text))
       .map(l => l.text).join('\n')
       .replace(/<a href="https:\/\/capy\.ai\/[\s\S]*?<\/a>/g, '').trim();
     if (after) add('receipt-placement', after.split('\n')[0]!.slice(0, 80), 'the Agent notes section ends the body; move this text above it');

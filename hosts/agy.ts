@@ -58,7 +58,7 @@ const agy = defineHost({
   runtimeRoot: {
     globalSymlinks: ['bin', 'lib', 'browse/dist', 'browse/bin', 'design/dist', 'design/assets', 'make-pdf/dist', 'freeze/bin', 'careful/bin', 'extension', 'gstack-upgrade', 'ETHOS.md', 'BROWSER.md', '.source-path'],
     globalFiles: {
-      'review': ['checklist.md', 'design-checklist.md', 'greptile-triage.md', 'TODOS-format.md'],
+      'review': ['greptile-triage.md', 'TODOS-format.md', 'second-look.md'],
       'document-release': ['SKILL.md'],
       'browse': ['SKILL.md'],
     },

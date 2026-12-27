@@ -421,27 +421,6 @@ export const QUESTIONS = {
   },
 
   // -----------------------------------------------------------------------
-  // /qa — QA testing
-  // -----------------------------------------------------------------------
-  'qa-bug-fix-scope': {
-    id: 'qa-bug-fix-scope',
-    skill: 'qa',
-    category: 'approval',
-    door_type: 'two-way',
-    options: ['fix-now', 'defer', 'skip'],
-    signal_key: 'code-quality-care',
-    description: "Bug found during QA — fix now, defer, or skip?",
-  },
-  'qa-tier': {
-    id: 'qa-tier',
-    skill: 'qa',
-    category: 'routing',
-    door_type: 'two-way',
-    options: ['quick', 'standard', 'deep'],
-    description: "QA tier: quick (critical/high only), standard (+medium), or deep (+low)?",
-  },
-
-  // -----------------------------------------------------------------------
   // /land-and-deploy — merge + deploy + verify
   // -----------------------------------------------------------------------
   'land-and-deploy-merge-confirm': {
@@ -508,7 +487,7 @@ export const QUESTIONS = {
     category: 'approval',
     door_type: 'two-way',
     options: ['core', 'all', 'off'],
-    description: "Let gstack proactively suggest skills based on conversation context? core (the four core skills, default) / all / off",
+    description: "Let gstack proactively suggest skills based on conversation context? core (the three core skills, default) / all / off",
   },
   'preamble-vendored-migration': {
     id: 'preamble-vendored-migration',

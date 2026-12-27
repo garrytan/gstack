@@ -57,7 +57,7 @@
     },
     {
       "files": [
-        "test/skill-e2e-qa-bugs.test.ts"
+        "test/skill-e2e-aside.test.ts"
       ],
       "status": "passed",
       "exitCode": 0,

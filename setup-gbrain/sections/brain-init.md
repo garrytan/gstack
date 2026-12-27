@@ -182,7 +182,7 @@ on a failed verify — partial registration would leave the user with a
 half-broken state.
 
 Capture two values from the verify output for downstream steps:
-- `SERVER_VERSION` (e.g., `0.27.1`) — written to the CLAUDE.md block in Step 8.
+- `SERVER_VERSION` (e.g., `0.27.1`) — shown in the Step 10 verdict.
 - `URL_FORM_SUPPORTED` (`true|false`) — passed to `gstack-artifacts-init` in
   Step 7 to control which form of the brain-admin hookup command is printed.
 

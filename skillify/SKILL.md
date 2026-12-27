@@ -20,7 +20,7 @@ triggers:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/skillify/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/skillify/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/skillify/sections/preamble.md`
 
@@ -119,7 +119,7 @@ A "yes" lets you continue. Anything else: refuse with the message above.
 
 From the prototype intent, extract:
 
-- A short skill name: lowercase letters/digits/dashes, ≤32 chars,
+- A short skill name: lowercase letters/digits/dashes, ≤64 chars,
   starts with a letter, no consecutive dashes. E.g.,
   `lobsters-frontpage`, `gh-issue-list`, `pypi-package-stats`.
 - 3–5 trigger phrases the agent should match against in future `/scrape`
@@ -463,7 +463,7 @@ End the skill with one line: "Skill '<name>' committed at <tier>. Future
 ## What this skill does NOT do
 
 - Codify match-path /scrape results (matched skills are already codified)
-- Codify mutating flows (drive those with /qa)
+- Codify mutating flows (drive those with /browse)
 - Run skills (that's `$B skill run` — codified skills are run via /scrape's
   match path or directly)
 - Edit existing skills ($EDITOR + the skill dir is the surface — `$B skill

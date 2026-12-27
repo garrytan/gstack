@@ -193,6 +193,15 @@ describe('pregate secrets: source context and diff integrity', () => {
     expect({ status: r.status, rows: r.lines.filter((l) => l.includes('env.kv')).sort() }).toEqual({ status: 'fail', rows: [expect.stringContaining('(src/index.rs, added line 7)'), expect.stringContaining('(src/index.rs, added line 9)')] });
   });
 
+  // Value: protects=a branch that copies a same-named field or calls Rust without text passes the secrets check, and a key on those lines fails it; fails_when=ordinary code blocks a push again, or the exemption hides a key beside it; why_new=no end-to-end case held `owner_key: record.owner_key,`; seam=fixture repo; no_claim=other shapes, covered in redact-env-kv-code-reads.test.ts
+  test('a same-named field read and a Rust call pass; a key on the same line fails', () => {
+    const secret = ['Qx9vL2mZ', 'p8Rt4Kw7', 'Yn3Bh2Jd'].join('');
+    const rs = 'fn row(record: Record, item: &Item) -> Row {\n    Row {\n        owner_key: record.owner_key,\n        item_key: (*item).into(),\n    }\n}\n';
+    expect(repo({ 'src/row.rs': rs }).secrets()).toMatchObject({ status: 'pass', lines: [] });
+    const r = repo({ 'src/row.rs': rs.replace('record.owner_key,', 'record.owner_key, token: "' + secret + '",') }).secrets();
+    expect({ status: r.status, rows: r.lines.filter((l) => l.includes('env.kv')).sort() }).toEqual({ status: 'fail', rows: [expect.stringContaining('(src/row.rs, added line 3)')] });
+  });
+
   test('parseAddedLineNumbers numbers each added line from its hunk header', () => {
     const diff = ['diff --git a/a.py b/a.py', '--- a/a.py', '+++ b/a.py', '@@ -3,0 +4,2 @@', '+one', '+two', '@@ -9 +11 @@', '-old', '+new'].join('\n');
     expect([...parseAddedLineNumbers(diff)]).toEqual([['a.py', [4, 5, 11]]]);

@@ -4,8 +4,7 @@ preamble-tier: 3
 interactive: true
 version: 2.0.0
 description: |
-  Designer's eye plan review (interactive; for live-UI visual fixes, use
-  /design-review). Rates each design dimension 0-10, explains what would make it
+  Designer's eye plan review (interactive). Rates each design dimension 0-10, explains what would make it
   a 10, then fixes the plan to get there. Works in plan mode. Use when asked to
   "review the design plan" or "design critique". (gstack)
 allowed-tools:
@@ -275,8 +274,8 @@ GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_
 _DESIGN_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/designs/ideal-$(date +%Y%m%d)"
 mkdir -p "$_DESIGN_DIR"
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-D="$_ROOT/.claude/skills/gstack/design/dist/design"
-[ -x "$D" ] || D=~/.claude/skills/gstack/design/dist/design
+D=~/.claude/skills/gstack/design/dist/design
+[ -x "$D" ] || D="$_ROOT/.claude/skills/gstack/design/dist/design"
 _OUT=$("$D" generate --brief "$(cat "$BRIEF_FILE")" --output "$_DESIGN_DIR/ideal-<dimension>.png"); _RC=$?
 printf '%s\n' "$_OUT"; echo "EXIT: $_RC"; [ "$_RC" != 0 ] || rm "$BRIEF_FILE"
 ```

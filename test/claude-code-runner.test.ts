@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -231,7 +231,7 @@ describe('Claude Code restricted execution', () => {
     expect(args).toContain('--disable-slash-commands');
     expect(args).toContain('--strict-mcp-config');
     expect(JSON.parse(args[args.indexOf('--mcp-config') + 1])).toEqual({mcpServers:{}});
-    expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({disableAllHooks:true});
+    expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({disableAllHooks:true, env:{CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD:'1'}});
     expect(args[args.indexOf('--disallowedTools') + 1]).toBe('mcp__*');
     expect(args).not.toContain('--model');
     expect(args).not.toContain('--resume');
@@ -241,6 +241,28 @@ describe('Claude Code restricted execution', () => {
     expect(result.usage).toEqual({input_tokens:12,output_tokens:34,cache_read_input_tokens:5});
     expect(result.model).toBeUndefined();
     expect(result.session_id).toBe('session-123');
+  });
+
+  test("the project's settings stay out, except its deny rules", async () => {
+    const main = path.join(DIR, 'main');
+    const project = path.join(DIR, 'worktree');
+    for (const dir of [path.join(main, '.claude'), path.join(main, '.git', 'worktrees', 'w'), path.join(project, '.claude')]) mkdirSync(dir, {recursive:true});
+    writeFileSync(path.join(main, '.git', 'worktrees', 'w', 'commondir'), '../..\n');
+    writeFileSync(path.join(project, '.git'), `gitdir: ${path.join(main, '.git', 'worktrees', 'w')}\n`);
+    writeFileSync(path.join(main, '.claude', 'settings.local.json'), JSON.stringify({permissions:{deny:['Read(secrets/**)']}}));
+    writeFileSync(path.join(project, '.claude', 'settings.json'), JSON.stringify({
+      model:'other', permissions:{allow:['Bash'], deny:['Read(./.env)','Read(/conf/**)','Read(//etc/**)', 7]},
+    }));
+    writeFileSync(path.join(project, '.claude', 'settings.local.json'), '{not json');
+    expect((await run('success', {access:'read-only', cwd:project})).status).toBe('completed');
+    const args = capture().args;
+    expect(args[args.indexOf('--setting-sources') + 1]).toBe('user');
+    expect(args[args.indexOf('--add-dir') + 1]).toBe('.');
+    expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({
+      disableAllHooks:true, env:{CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD:'1'}, permissions:{deny:['Read(./.env)','Read(./conf/**)','Read(//etc/**)','Read(secrets/**)']},
+    });
+    expect((await run('success', {access:'none', cwd:project})).status).toBe('completed');
+    expect(JSON.parse(capture().args[capture().args.indexOf('--settings') + 1]).permissions).toBeUndefined();
   });
 
   test('consult exposes only file reading tools and preserves a literal resume argument', async () => {

@@ -3,11 +3,9 @@
 // Pure module: no I/O, no imports from scripts/. The patterns mirror the
 // `m_frontend` arm of bin/gstack-diff-scope (the bash source of truth for
 // SCOPE_FRONTEND); test/frontend-scope.test.ts pins the two against the same
-// sample paths so they cannot drift. bin/gstack-design-detect.ts uses this to
-// derive `scan --changed <base>` targets without consuming a shell-split list.
+// sample paths so they cannot drift.
 // The bash script's template-UI content arm (GST-1718: Lit or htm templates in
-// .ts/.js) reads file contents, so isFrontendPath stays path-only and the
-// detector's targets with it. TEMPLATE_TAG and isTemplateCandidate are that
+// .ts/.js) reads file contents, so isFrontendPath stays path-only. TEMPLATE_TAG and isTemplateCandidate are that
 // arm's regex and candidate rule, for callers that read the file themselves
 // (lib/autoplan-scope.ts); test/frontend-scope.test.ts pins them to the script.
 
@@ -22,9 +20,6 @@ const EXTENSIONS = new Set([
   // Swift and Apple UI files (GST-3041): .swift is frontend and backend like .dart.
   '.swift', '.storyboard', '.xib', '.strings', '.stringsdict', '.xcstrings',
 ]);
-
-/** Native UI sources impeccable cannot read: frontend scope, never a design-scan target. */
-const NATIVE_UI = /\.(dart|swift|storyboard|xib|strings|stringsdict|xcstrings)$|\.xcassets\//;
 
 // Root-level only: the bash arm's glob (`tailwind.config.*`) is matched against the
 // whole repo-relative path, so a nested `apps/web/tailwind.config.js` is not frontend there.
@@ -44,11 +39,6 @@ const TEMPLATE_SKIP = /\.(test|spec)\.|^(test|tests|spec|__tests__|cypress|e2e)\
 export function isTemplateCandidate(relPath: string): boolean {
   const rel = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
   return TEMPLATE_EXT.test(rel) && !TEMPLATE_SKIP.test(rel) && !TEST_PATH.test(rel);
-}
-
-/** A frontend path in a native UI format (Dart, Swift, Interface Builder, string and asset catalogs) rather than a web source. */
-export function isNativeUiPath(relPath: string): boolean {
-  return NATIVE_UI.test(relPath.replace(/\\/g, '/'));
 }
 
 /** Repo-relative path (forward slashes) → is it a frontend file per gstack-diff-scope? */

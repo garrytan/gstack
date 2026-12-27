@@ -629,7 +629,7 @@ test('CEO closing route checks approvals before outputs and verifies artifacts b
   ordered(section, ['## Closing sequence', '{{CODEX_PLAN_REVIEW}}', '## Resolve remaining TODO choices',
     '### TODOS.md updates', '{{PLAN_REVIEW_APPROVAL_CHECK}}', '## Required Outputs',
     '{{PLAN_FILE_REVIEW_REPORT}}', '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining',
-    '## docs/designs Promotion', '{{LEARNINGS_LOG}}', '{{GBRAIN_SAVE_RESULTS}}', '{{BRAIN_WRITE_BACK}}',
+    '## docs/designs Promotion', '{{LEARNINGS_LOG}}', '{{GBRAIN_SAVE_RESULTS}}',
     '{{EXIT_PLAN_MODE_GATE}}']);
   expect(section).not.toContain("Return to this skill's main");
   expect(skeleton).not.toContain('{{EXIT_PLAN_MODE_GATE}}');
@@ -637,7 +637,7 @@ test('CEO closing route checks approvals before outputs and verifies artifacts b
   expect(skeleton).toContain('## Section self-check');
 
   const actualGate = section.indexOf('{{EXIT_PLAN_MODE_GATE}}');
-  expect(actualGate).toBeGreaterThan(section.indexOf('## Learnings and brain write-back'));
+  expect(actualGate).toBeGreaterThan(section.indexOf('## Learnings\n'));
   const terminal = section.slice(actualGate);
   const success = compactProse(terminal.split('**Passed with a verified persisted report:**')[1]!);
   ordered(success, [/finish the cache refresh below/i, '{{BRAIN_CACHE_REFRESH}}',

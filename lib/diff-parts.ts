@@ -22,7 +22,7 @@ const HEADER = Buffer.from('\ndiff --');
 const STALE_MS = 60 * 60 * 1000;
 const sweptFallbacks = new Set<string>();
 
-export interface DiffRun { cwd: string; timeout: number; env?: NodeJS.ProcessEnv }
+export interface DiffRun { cwd: string; timeout: number; env?: NodeJS.ProcessEnv; /** Text for git's stdin; without it git gets none. */ input?: string }
 export type DiffRead = { ok: true } | { ok: false; why: string };
 export type DiffPatchId = { ok: true; patchId: string } | { ok: false; why: string };
 
@@ -86,7 +86,7 @@ function withDiffFile<T>(args: readonly string[], run: DiffRun, read: (file: str
     const file = path.join(dir, 'out.diff');
     const fd = fs.openSync(file, 'w', 0o600);
     let r: ReturnType<typeof spawnSync>;
-    try { r = spawnSync('git', [...args], { cwd: run.cwd, env: run.env, stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', timeout: run.timeout }); } finally { fs.closeSync(fd); }
+    try { r = spawnSync('git', [...args], { cwd: run.cwd, env: run.env, input: run.input, stdio: [run.input === undefined ? 'ignore' : 'pipe', fd, 'pipe'], encoding: 'utf8', timeout: run.timeout }); } finally { fs.closeSync(fd); }
     if (r.error || r.status !== 0) return { ok: false, why: spawnWhy(r) };
     return read(file);
   } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
@@ -149,21 +149,6 @@ export function gitDiffLines(args: readonly string[], run: DiffRun, onLine: (lin
     return { ok: true, value: undefined };
   });
   return res.ok ? { ok: true } : res;
-}
-
-/** Run `git <args>` to a private file and pipe that file straight into `git patch-id --verbatim`, with zero stdout buffering in JS. */
-export function gitDiffPatchId(args: readonly string[], run: DiffRun): DiffPatchId {
-  const res = withDiffFile(args, run, file => {
-    if (fs.statSync(file).size === 0) return { ok: true, value: '' };
-    const input = fs.openSync(file, 'r');
-    let pid: ReturnType<typeof spawnSync>;
-    try {
-      pid = spawnSync('git', ['patch-id', '--verbatim'], { cwd: run.cwd, env: run.env, stdio: [input, 'pipe', 'pipe'], encoding: 'utf8', timeout: run.timeout });
-    } finally { fs.closeSync(input); }
-    if (pid.error || pid.status !== 0) return { ok: false, why: spawnWhy(pid) };
-    return { ok: true, value: String(pid.stdout ?? '').trim().split(/\s+/)[0] ?? '' };
-  });
-  return res.ok ? { ok: true, patchId: res.value } : res;
 }
 
 /** Fold per-part maps from a per-file parser into one, in the order the whole text would have built it. */

@@ -588,7 +588,7 @@ describe('Eng approved-work decision gate', () => {
       /failures use the write policy's recovery/i]);
     ordered(template, ['### TODOS.md updates', '{{PLAN_REVIEW_APPROVAL_CHECK}}', '## Required outputs',
       '{{PLAN_FILE_REVIEW_REPORT}}', '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining',
-      '## Learning hooks', '{{BRAIN_WRITE_BACK}}']);
+      '## Learning hooks']);
     expect(template.split('{{PLAN_REVIEW_APPROVAL_CHECK}}')).toHaveLength(2);
     expect(template.split('{{BRAIN_CACHE_REFRESH}}')).toHaveLength(2);
     expect(closing).not.toMatch(/return to the entrypoint/i);
@@ -606,7 +606,7 @@ describe('Eng approved-work decision gate', () => {
     const pause = compactProse(template.split('**Paused question:**')[1]!.split('**Blocked outcome:**')[0]!);
     expectMentions(pause, [['without', 'exitplanmode', 'completion']], 'pause');
     const blocked = compactProse(template.split('**Blocked outcome:**')[1]!.split('{{EXIT_PLAN_MODE_GATE}}')[0]!);
-    expect(blocked).toContain('`OUTCOME=error` and the actual `ERROR_MESSAGE`/`FAILED_STEP`');
+    expect(blocked).toContain('`OUTCOME=error`');
     expectAll(blocked, [/report `BLOCKED`, the missing path\/work/i, /supplies no saved-review or completion credit/i,
       /stop the review/i, /do not call ExitPlanMode/i, /resume at the failed step using Recovery routing/i]);
     const lateChange = compactProse(template.split('**Late change or missing work:**')[1]!.split('**Blocked outcome:**')[0]!);

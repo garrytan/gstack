@@ -110,7 +110,7 @@ EOF
 #   GSTACK_ENABLED_SKILLS    space-padded canonical dirs (" office-hours ... ")
 #   GSTACK_ALL_PACK_SKILLS   space-padded canonical dirs of all 62 skills
 #   GSTACK_ENABLED_COUNT     integer count of enabled skills
-#   GSTACK_PACKS_IS_CORE_ONLY 1 if default Core-10 only, else 0
+#   GSTACK_PACKS_IS_CORE_ONLY 1 if default core only, else 0
 #   GSTACK_PACKS_IS_FULL     1 if full pack (all skills), else 0
 gstack_packs_resolve() {
   local file="$1" packs_csv="$2" includes_csv="$3"
@@ -193,6 +193,23 @@ EOF
     GSTACK_PACKS_IS_CORE_ONLY=1
   fi
   return 0
+}
+
+# gstack_packs_known_includes REGISTRY CSV — a saved skill_includes value with
+# each renamed skill under its new name and each retired one left out, so one
+# retired name never invalidates (and so removes) the others.
+gstack_packs_known_includes() {
+  local all tok norm r out=""
+  all=" $(gstack_packs_list_skills "$1") "
+  while IFS= read -r tok; do
+    [ -n "$tok" ] || continue
+    norm="$(gstack_packs_normalize_skill "$tok")"
+    for r in ${GSTACK_RENAMED_SKILLS:-}; do [ "$norm" = "${r%%:*}" ] && norm="${r#*:}"; done
+    case "$all" in *" $norm "*) out="${out:+$out,}$norm" ;; esac
+  done <<EOF
+$(printf '%s\n' "$2" | tr ', \t' '\n\n\n' | tr -d "\"'")
+EOF
+  printf '%s' "$out"
 }
 
 # gstack_packs_merge_includes REGISTRY BASE_CSV ADD_CSV — prints deduplicated normalized CSV.

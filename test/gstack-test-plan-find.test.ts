@@ -291,22 +291,14 @@ describe('gstack-test-plan-find', () => {
   });
 });
 
-describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
-  const qaRendered = fs.readFileSync(path.join(ROOT, 'qa/sections/fix-loop-and-report.md'), 'utf8');
-  const qaOnlyRendered = fs.readFileSync(path.join(ROOT, 'qa-only/SKILL.md'), 'utf8');
+describe('rendered /test-audit test-plan lookup', () => {
   const testAuditRendered = fs.readFileSync(path.join(ROOT, 'test-audit/SKILL.md'), 'utf8');
 
-  const qaBlockMatch = qaRendered.match(/### Test Plan Context[\s\S]*?```bash\n([\s\S]*?)\n\s*```/);
-  const qaBlock = qaBlockMatch![1]!.replace(/^   /gm, '');
-  const qaOnlyCmdMatch = qaOnlyRendered.match(/`(~\/\.claude\/skills\/gstack\/bin\/gstack-test-plan-find[^`]*)`/);
-  const qaOnlyCmd = qaOnlyCmdMatch![1]!;
   const testAuditLine = testAuditRendered
     .split('\n')
     .find(l => l.includes('gstack-test-plan-find --kind eng-review'))!;
 
-  test('all three rendered skill docs invoke bin/gstack-test-plan-find', () => {
-    expect(qaBlock).toContain('gstack-test-plan-find -- "$SLUG" "$BRANCH"');
-    expect(qaOnlyCmd).toContain('gstack-test-plan-find -- "$SLUG" "$BRANCH"');
+  test('the rendered skill doc invokes bin/gstack-test-plan-find', () => {
     expect(testAuditLine).toContain('gstack-test-plan-find --kind eng-review --branch-only -- "$SLUG" "$BRANCH"');
   });
 
@@ -341,36 +333,16 @@ describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
   ];
 
   for (const tc of cases) {
-    test(`rendered /qa, /qa-only, and /test-audit lookups resolve ${tc.name} accurately`, () => {
+    test(`the rendered lookup and the finder resolve ${tc.name} accurately`, () => {
       const f = fixture({ branch: tc.checkedOut, slug: 'repo' });
       f.installBins();
       const mine = f.writePlan(tc.mineFile, tc.mineBranch, 500);
       const other = f.writePlan(tc.otherFile, tc.otherBranch, 10);
       const sanitizedBranch = tc.checkedOut.replace(/\//g, '-');
 
-      // 1. /qa rendered bash block (resolves SLUG + BRANCH via gstack-slug)
-      const qaHit = spawnSync('bash', ['-c', qaBlock], {
-        cwd: f.repo,
-        env: f.env,
-        encoding: 'utf8',
-        timeout: 10_000,
-      });
-      expect(qaHit.status).toBe(0);
-      expect(qaHit.stdout.trim()).toBe(`TEST_PLAN: ${mine}`);
-      expect(qaHit.stderr.trim()).toBe('');
+      expect(f.find(['--', 'repo', tc.checkedOut])).toEqual({ status: 0, stdout: `${mine}\n`, stderr: '' });
 
-      // 2. /qa-only rendered read-only lookup command
-      const qaOnlyHit = spawnSync('bash', ['-c', `SLUG=repo; BRANCH=${sanitizedBranch}; ${qaOnlyCmd}`], {
-        cwd: f.repo,
-        env: f.env,
-        encoding: 'utf8',
-        timeout: 10_000,
-      });
-      expect(qaOnlyHit.status).toBe(0);
-      expect(qaOnlyHit.stdout.trim()).toBe(mine);
-      expect(qaOnlyHit.stderr.trim()).toBe('');
-
-      // 3. /test-audit rendered seed-plan lookup (must also ignore a newer ship-test-plan)
+      // /test-audit rendered seed-plan lookup (must also ignore a newer ship-test-plan)
       const shipPlan = f.writePlan(`alice-${sanitizedBranch}-ship-test-plan-20261212-235959.md`, tc.mineBranch, 1);
       const auditHit = spawnSync('bash', ['-c', `SLUG=repo; BRANCH=${sanitizedBranch}; ${testAuditLine}`], {
         cwd: f.repo,
@@ -383,7 +355,7 @@ describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
       expect(auditHit.stderr.trim()).toBe('');
 
       // Remove exact-branch plan -> /test-audit (--branch-only) emits no off-branch seed plan;
-      // /qa and /qa-only surface the labelled fallback disclosure on stderr.
+      // the finder without --branch-only labels the fallback on stderr.
       fs.rmSync(mine);
       const auditFallback = spawnSync('bash', ['-c', `SLUG=repo; BRANCH=${sanitizedBranch}; ${testAuditLine}`], {
         cwd: f.repo,
@@ -395,27 +367,12 @@ describe('rendered /qa, /qa-only, and /test-audit test-plan lookups', () => {
       expect(auditFallback.stdout.trim()).toBe('');
       expect(auditFallback.stderr.trim()).toBe('');
 
-      // Remove ship plan so /qa and /qa-only also exercise fallback to `other`.
+      // Remove ship plan so the finder falls back to `other`.
       fs.rmSync(shipPlan);
-      const qaFallback = spawnSync('bash', ['-c', qaBlock], {
-        cwd: f.repo,
-        env: f.env,
-        encoding: 'utf8',
-        timeout: 10_000,
-      });
-      expect(qaFallback.status).toBe(0);
-      expect(qaFallback.stdout.trim()).toBe(`TEST_PLAN: ${other}`);
-      expect(qaFallback.stderr).toContain(tc.expectedOtherLabel);
-
-      const qaOnlyFallback = spawnSync('bash', ['-c', `SLUG=repo; BRANCH=${sanitizedBranch}; ${qaOnlyCmd}`], {
-        cwd: f.repo,
-        env: f.env,
-        encoding: 'utf8',
-        timeout: 10_000,
-      });
-      expect(qaOnlyFallback.status).toBe(0);
-      expect(qaOnlyFallback.stdout.trim()).toBe(other);
-      expect(qaOnlyFallback.stderr).toContain(tc.expectedOtherLabel);
+      const fallback = f.find(['--', 'repo', tc.checkedOut]);
+      expect(fallback.status).toBe(0);
+      expect(fallback.stdout.trim()).toBe(other);
+      expect(fallback.stderr).toContain(tc.expectedOtherLabel);
     });
   }
 });

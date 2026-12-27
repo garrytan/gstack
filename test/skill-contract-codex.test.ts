@@ -280,12 +280,12 @@ describe('turns: Codex harness messages are meta', () => {
 });
 
 describe('checkContract on Codex with the real /review contract', () => {
-  test('the contract comes from gstack\'s own review/SKILL.md, all three items', () => {
+  test('the contract comes from gstack\'s own review/SKILL.md, and asks for the report alone', () => {
     const t = rollout('exec-read-met.jsonl');
     expect(transcriptContract(t, 'gstack-review', {})).toMatchObject({ file: path.join(ROOT, 'review', 'SKILL.md') });
     const now = transcriptContract(t, 'gstack-review', {});
     if (!('contract' in now)) throw new Error(now.error);
-    expect(now.contract.items.map(i => i.kind)).toEqual(['agent_dispatch', 'outside_voice', 'report_labels']);
+    expect(now.contract.items.map(i => i.kind)).toEqual(['report_labels']);
   });
 
   test('specialists-dispatched is skipped on Codex and only there', () => {

@@ -1,0 +1,4 @@
+{
+  "replay": "short-review-by-default",
+  "justification": "No no-loss replay was run for this repin. The repository owner ordered the review cut to the short version (one reader in /review for a change that can be undone, both extra readers for one that can't), so dropping the checklists, the specialist briefs, the second reader and the exploratory QA pass is the intended loss. The red team's, the outside voice's, the framing and the fixture bodies stay byte-identical, and both still read a change that a revert won't undo. test/short-review.test.ts pins the five boundaries the tested prompt had, and test/code-review-readers.test.ts still checks which readers are dispatched and that an open finding, a hold or a missing kept review blocks."
+}

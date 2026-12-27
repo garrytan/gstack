@@ -87,9 +87,11 @@ export function readVersionString(): string {
   return "unknown";
 }
 
+/** A port that isn't a whole number means no daemon. */
 export function readStateFile(stateFile: string = resolveStateFilePath()): DaemonState | null {
   try {
-    return JSON.parse(fs.readFileSync(stateFile, "utf-8")) as DaemonState;
+    const state = JSON.parse(fs.readFileSync(stateFile, "utf-8"));
+    return Number.isInteger(state?.port) && state.port >= 0 && state.port <= 65535 ? (state as DaemonState) : null;
   } catch {
     return null;
   }

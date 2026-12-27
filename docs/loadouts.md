@@ -74,7 +74,7 @@ A lite tree chosen for a model bakes that model and the full root into each skil
 
 ```
 LOADOUT: lite model=claude-opus-5-6 full_root=/home/user/.claude/skills
-LOADOUT_RULE: this file was rendered for claude-opus-5-6. If you are not running claude-opus-5-6, read /home/user/.claude/skills/qa/SKILL.md now and follow it instead of this file.
+LOADOUT_RULE: this file was rendered for claude-opus-5-6. If you are not running claude-opus-5-6, read /home/user/.claude/skills/review/SKILL.md now and follow it instead of this file.
 ```
 
 When `GSTACK_MODEL` is set to a different model, it adds `LOADOUT_MISMATCH`. A preamble already read cannot be unread, so the remedy is always to read the full file. An explicit loadout (`./setup --loadout lite`) carries no model and prints neither line.

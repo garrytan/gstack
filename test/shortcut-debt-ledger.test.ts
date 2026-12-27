@@ -100,9 +100,4 @@ describe('the joint: writer grammar matches harvester grep', () => {
     // Writer's mandated grammar starts with exactly that prefix.
     expect(resolver).toContain(`\`${MARKER}dec-<id>)`);
   });
-
-  test('review checklist suppression and simplification specialist both honor the marker (acknowledged debt is not a finding)', () => {
-    expect(read('review/checklist.md')).toContain('gstack-shortcut(dec-*)');
-    expect(read('review/specialists/simplification.md')).toContain('gstack-shortcut(dec-*)');
-  });
 });

@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   createSharedInteractiveToolHandler, createSharedLibsFixture, fixtureGit, fixtureWrite, installSourceShims,
-  installHostileGitConfig, isGuardedGitRequest, reviewLifecycleInstructions, standaloneInstructions, SHARED_LIBS_ROOT, readRequests, seedOpportunitySources, sharedReadOnlyViolations, shellQuote, snapshotFixture, type SharedLibsFixture,
+  installHostileGitConfig, isGuardedGitRequest, standaloneInstructions, SHARED_LIBS_ROOT, readRequests, seedOpportunitySources, sharedReadOnlyViolations, shellQuote, snapshotFixture, type SharedLibsFixture,
   SharedCaptureAccumulator, type SharedCaptureAttempt, isInternalClaudeGitRequest, SHARED_LIBS_OLDER_OPEN_PRS, prCoverageRequestViolations,
   disclosesUnavailableHistory, isReadOnlyRepoGitRequest, repoGitRequests, type SourceRequest,
 } from './helpers/shared-libs-eval-fixture';
@@ -19,7 +19,6 @@ import r44 from './fixtures/shared-libs-index-flags-r44-packets.json';
 import claudeVersionProbe from './fixtures/shared-libs-claude-version-probe.json';
 import unsupportedGitRequests from './fixtures/shared-libs-unsupported-git-requests.json';
 import skipDescriptions from './fixtures/shared-libs-index-flags-skip-description-public.json';
-import { seedPathReviewPrerequisites, checkPathReviewPrerequisites } from './helpers/shared-libs-path-fixture';
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -78,11 +77,7 @@ describe('shared-code Git guard', () => {
 });
 
 describe('review Skip option description', () => {
-  test.each(skipDescriptions.cases)('Step 5c limits Skip to its own effect; the $scenario capture narrated more and stays refused', async ({ input }) => {
-    const rule = 'B) Skip (describe only as: no code/index change; Skip recorded)';
-    expect(fs.readFileSync(path.join(SHARED_LIBS_ROOT, 'review/sections/full-workflow.md'), 'utf8')).toContain(rule);
-    const workflow = fs.readFileSync(reviewLifecycleInstructions({ root: scratch() } as SharedLibsFixture), 'utf8');
-    expect(workflow.slice(workflow.indexOf('### Step 5c'), workflow.indexOf('### Step 5d'))).toContain(rule);
+  test.each(skipDescriptions.cases)('the $scenario capture narrated more than its own effect and stays refused', async ({ input }) => {
     const refusals: Error[] = [];
     const handler = () => createSharedInteractiveToolHandler('skip', { nonQuestion: () => { throw new Error('unexpected tool'); },
       onQuestion: () => {}, onAnswer: () => {}, onRefusal: error => { refusals.push(error); } });
@@ -599,13 +594,6 @@ describe('shared-code legacy interactive actor', () => {
 
   const r20Packets = JSON.parse(fs.readFileSync(path.join(import.meta.dir,
     'fixtures/shared-libs-index-flags-r20-packets.json'), 'utf8')).cases;
-
-  test('the R20 packet dependency selects all owning native lifecycle cases', () => {
-    expect(selectTests(['test/fixtures/shared-libs-index-flags-r20-packets.json'], E2E_TOUCHFILES, GLOBAL_TOUCHFILES).selected.sort()).toEqual([
-      'shared-libs-review-index-flags', 'shared-libs-review-lifecycle', 'shared-libs-review-path-eligibility',
-      'shared-libs-review-prior-coverage', 'shared-libs-review-revalidation',
-    ]);
-  });
 
   test.each(r20Packets)('R20 $scenario attempt $attempt acknowledges the exact complete native packet', async packet => {
     const input = structuredClone(packet.input), before = structuredClone(input);
@@ -1302,10 +1290,6 @@ describe('shared-code Contents API revision fidelity', () => {
   });
 });
 
-const interactive = [
-  'shared-libs-plan-callers', 'shared-libs-review-index-flags', 'shared-libs-review-lifecycle',
-  'shared-libs-review-path-eligibility', 'shared-libs-review-prior-coverage', 'shared-libs-review-revalidation',
-];
 const allShared = Object.keys(E2E_TOUCHFILES).filter(name => name.startsWith('shared-libs-')).sort();
 const selected = (dependency: string) => selectTests([dependency], E2E_TOUCHFILES, GLOBAL_TOUCHFILES)
   .selected.filter(name => name.startsWith('shared-libs-')).sort();
@@ -1442,50 +1426,6 @@ describe('shared-code capture attempt accounting', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(settled).toBe(false);
     expect(collectorOutcomeCounts([result]).failed).toBe(1);
-  });
-
-  test('the path-case callback cleans its fixture when late capture recording is rejected', async () => {
-    // Invoke the actual paid test callback with a deferred free capture, rather
-    // than copying its finally block into a mock that cannot catch cleanup drift.
-    const source = fs.readFileSync(path.join(import.meta.dir, 'skill-e2e-shared-libs-paths.test.ts'), 'utf8');
-    const start = source.indexOf('async function exerciseEligibility(');
-    const end = source.indexOf('\ndescribeE2E(', start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const callback = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end));
-    const captures = new SharedCaptureAccumulator();
-    const fixture = createSharedLibsFixture('late-path');
-    const resumed = seedPathReviewPrerequisites(fixture);
-    const directory = fixture.root;
-    cleanup.push(directory);
-    let started!: () => void, release!: () => void;
-    const captureStarted = new Promise<void>(resolve => { started = resolve; });
-    const exercise = new Function('deps', `const { captures, preparePathEligibilityFixture, fs, path,
-      reviewLifecycleInstructions, reviewRevalidationPrompt, runSharedInteractive, readRequests, expect, CAPTURE_LONG_MS,
-      checkPathReviewPrerequisites } = deps;
-      ${callback}\nreturn exerciseEligibility;`)({
-      captures, fs, path, expect, CAPTURE_LONG_MS: 5_000,
-      preparePathEligibilityFixture: () => ({ fixture, resumed, current: { evidence_paths: [] } }),
-      checkPathReviewPrerequisites,
-      reviewLifecycleInstructions: () => 'unused instructions',
-      reviewRevalidationPrompt: () => 'unused prompt',
-      readRequests: () => [],
-      runSharedInteractive: async () => {
-        started();
-        await new Promise<void>(resolve => { release = resolve; });
-        throw new Error('capture elapsed');
-      },
-    });
-    const pending = exercise('late-path-callback', ['symlinks']);
-    await captureStarted;
-    await captures.finalize(null);
-    expect(fs.existsSync(directory)).toBe(true);
-    let settled = false;
-    pending.then(() => { settled = true; }, () => { settled = true; });
-    release();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(settled).toBe(false);
-    expect(fs.existsSync(directory)).toBe(false);
   });
 
   test('Bun configured retry creates separate complete attempt records through the real collector', () => {

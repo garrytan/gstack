@@ -78,7 +78,7 @@ if [ "$_MARKER" != "ok" ]; then
   echo "  (unverified — legacy backend response; deploy the latest community-pulse for verified figures)"
 elif [ "$_STALE" = "true" ]; then
   # Backend serves its last good snapshot when recompute fails — real but
-  # frozen figures must not read as current (matches security-dashboard).
+  # frozen figures must not read as current.
   echo "  (stale snapshot — backend recompute failing; figures may be out of date)"
 fi
 if [ "$CHANGE" -gt 0 ] 2>/dev/null; then

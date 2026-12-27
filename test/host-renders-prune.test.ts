@@ -28,8 +28,8 @@ describe.skipIf(process.platform === 'win32')('setup prunes unrecorded host rend
     await legacyRender(src);
     const before = skillFiles(src).length;
     expect(before).toBeGreaterThan(600);
-    const customized = path.join(src, '.factory/skills/gstack-qa/SKILL.md');
-    fs.appendFileSync(customized, '\nMy own QA note.\n');
+    const customized = path.join(src, '.factory/skills/gstack-review/SKILL.md');
+    fs.appendFileSync(customized, '\nMy own review note.\n');
     put(path.join(src, '.factory/notes.md'), 'my notes, no banner\n');
     put(path.join(src, '.kiro/skills/my-skill/SKILL.md'), '---\nname: my-skill\n---\nHand-written.\n');
     fs.mkdirSync(path.join(src, '.cursor/skills/gstack'), { recursive: true });
@@ -57,10 +57,10 @@ describe.skipIf(process.platform === 'win32')('setup prunes unrecorded host rend
     const [backup] = backups(f);
     expect(backups(f)).toHaveLength(1);
     expect(r.stdout).toContain(`host-render backup: ${backup} (every path: ${backup}/prune.log; restore a file with mv)`);
-    expect(fs.readFileSync(path.join(backup!, '.factory/skills/gstack-qa/SKILL.md'), 'utf8')).toEndWith('\nMy own QA note.\n');
+    expect(fs.readFileSync(path.join(backup!, '.factory/skills/gstack-review/SKILL.md'), 'utf8')).toEndWith('\nMy own review note.\n');
     const log = fs.readFileSync(path.join(backup!, 'prune.log'), 'utf8');
-    expect(log).toContain('backed up\t.agents/skills/gstack-qa/agents/openai.yaml\tgenerated');
-    expect(log).toContain('backed up\t.hermes/skills/gstack-qa/SKILL.md\tgenerated');
+    expect(log).toContain('backed up\t.agents/skills/gstack-review/agents/openai.yaml\tgenerated');
+    expect(log).toContain('backed up\t.hermes/skills/gstack-review/SKILL.md\tgenerated');
     expect(log).toContain(`removed link\t.cursor/skills/gstack/bin\t-> ${src}/bin`);
     expect(log).toContain('kept\t.factory/notes.md\tnot proven generated');
     expect(log).toContain('removed dir\t.agents\tempty');

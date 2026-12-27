@@ -193,7 +193,7 @@ describe('bin/gstack-choice-page', () => {
     expect(fs.existsSync(path.join(ROOT, 'lib/owner-answers.ts'))).toBe(false);
     const doc = fs.readFileSync(path.join(ROOT, 'docs/choice-pages.md'), 'utf8');
     expect(doc).toContain('<a id="choice-pages"></a>');
-    for (const caller of ['bin/gstack-choice-page', 'bin/gstack-owner-brief', 'crew/docs/captain.md']) {
+    for (const caller of ['bin/gstack-choice-page', 'bin/gstack-owner-brief']) {
       expect(fs.readFileSync(path.join(ROOT, caller), 'utf8')).toContain('docs/choice-pages.md#choice-pages');
     }
   });

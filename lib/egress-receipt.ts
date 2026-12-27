@@ -20,8 +20,7 @@
  *     line ("" for line 1). `verifyLedger` recomputes the chain.
  *
  * Node builtins only, so bun TS binaries and the compiled browse binary can
- * both import it (same constraint as browse/src/security.ts: no native
- * modules).
+ * both import it (no native modules).
  */
 
 import { createHash } from 'node:crypto';

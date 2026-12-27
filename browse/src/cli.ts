@@ -20,7 +20,7 @@ import { resolveProxy, computeConfigHash, explicitDirect, ProxyConfigError, PROX
 import { publicOnlyFromEnv, PublicOnlyConfigError } from './public-only';
 import { redactProxyUrl } from './proxy-redact';
 import { spawnTerminalAgent, bunChildFlags } from './terminal-agent-control';
-import { profileOwner, ensureProjectProfile, runProfilesCommand } from './chromium-profiles';
+import { claimProfile, profileOwner, ensureProjectProfile, runProfilesCommand } from './chromium-profiles';
 // Zero side effects on import (documented invariant in token-registry.ts) —
 // safe to pull the shared pairing default into the CLI.
 import { DEFAULT_PAIR_SCOPES } from './token-registry';
@@ -213,11 +213,14 @@ interface ServerState {
 }
 
 // ─── State File ────────────────────────────────────────────────
+/** A port that isn't a whole number means no daemon; a pid that isn't a positive whole number means it isn't running. */
 function readState(): ServerState | null {
   assertTrustedRelocatedStateFile(config);
   try {
-    const data = fs.readFileSync(config.stateFile, 'utf-8');
-    return JSON.parse(data);
+    const state = JSON.parse(fs.readFileSync(config.stateFile, 'utf-8'));
+    if (!Number.isInteger(state?.port) || state.port < 0 || state.port > 65535) return null;
+    if (!Number.isSafeInteger(state.pid) || state.pid <= 0) delete state.pid;
+    return state;
   } catch {
     return null;
   }
@@ -607,12 +610,13 @@ export function proxyMismatchLines(flags: GlobalFlags, state: ServerState, env: 
   const fromEnv = (source?: string | null) => !!source && source !== '--proxy';
   const optedOut = env.BROWSE_PROXY_URL === 'direct' && !flags.proxyUrl;
   if (!fromEnv(flags.proxySource) && !fromEnv(state.proxySource) && !flags.proxyWarning && !optedOut && !state.proxyDirect) return null;
-  const describe = (proxy: string | undefined, source: string | null | undefined, bypass: string | null | undefined) =>
-    proxy ? `proxy ${proxy} from ${source ?? 'an older browse'}${bypass ? `, bypassing ${bypass}` : ''}` : 'no proxy';
-  const daemon = describe(state.proxy, state.proxySource, state.proxyBypass) + (state.proxyDirect ? ' (BROWSE_PROXY_URL=direct)' : '');
-  const session = flags.proxyUrl
-    ? describe(flags.redactedProxyUrl, flags.proxySource, flags.proxyBypass)
-    : `no proxy${optedOut ? ' (BROWSE_PROXY_URL=direct)' : flags.proxyWarning ? ' (a proxy variable did not parse)' : ''}`;
+  const describe = (proxy: string | undefined, source: string | null | undefined, bypass: string | null | undefined, direct: boolean | undefined) =>
+    proxy ? `proxy ${proxy} from ${source ?? 'an older browse'}${bypass ? `, bypassing ${bypass}` : ''}`
+      : direct ? 'no proxy (BROWSE_PROXY_URL=direct)'
+      : platform === 'linux' || flags.publicOnly ? 'no proxy' : 'the system proxy settings';
+  const daemon = describe(state.proxy, state.proxySource, state.proxyBypass, state.proxyDirect);
+  const session = describe(flags.proxyUrl ? flags.redactedProxyUrl : undefined, flags.proxySource, flags.proxyBypass, optedOut)
+    + (!flags.proxyUrl && !optedOut && flags.proxyWarning ? ' (a proxy variable did not parse)' : '');
   const sameProxy = !!state.proxy && state.proxy === (flags.proxyUrl ? flags.redactedProxyUrl : undefined);
   const variable = sameProxy ? 'NO_PROXY' : fromEnv(flags.proxySource) ? flags.proxySource : state.proxySource ?? 'BROWSE_PROXY_URL';
   const remedies = [`run 'browse stop' to restart the daemon with this session's proxy settings`];
@@ -863,6 +867,9 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
     ensureProjectProfile(chromiumProfileDir());
     await killOrphanChromium();
     cleanChromiumProfileLocks();
+  } else if (process.env.BROWSE_EXTENSIONS_DIR) {
+    // The daemon only writes to its log, so claim here, where the user sees it.
+    claimProfile(path.join(config.stateDir, 'extensions', 'chromium-profile'), console.error);
   }
 
   // Allow the caller to opt out of the parent-process watchdog by setting
@@ -1642,7 +1649,7 @@ export function extractGlobalFlags(rawArgs: string[], env: NodeJS.ProcessEnv, pl
   // creds embedded (server reads BROWSE_PROXY_URL from env, which passes to
   // the child without ps-aux exposure).
   const publicOnly = publicOnlyFromEnv(env, publicOnlyFlag);
-  const proxy = resolveProxy(proxyUrl, env, publicOnly.on);
+  const proxy = resolveProxy(proxyUrl, env, publicOnly.on, platform);
   const direct = !proxy.url && explicitDirect(env, platform);
   if (publicOnly.on && headed) {
     throw new PublicOnlyConfigError('drop --headed, or run without --public-only and BROWSE_PUBLIC_ONLY', '--public-only cannot be combined with --headed yet');
@@ -2190,6 +2197,7 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
     // lock files so the launch is clean. Shared with the auto-restart path (#1781).
     // Also reap the lock-less headless child recorded in the state file before
     // deleting it — killOrphanChromium can't see it (#2709).
+    ensureProjectProfile(chromiumProfileDir());
     await killOrphanChromium();
     {
       const staleState = readState();

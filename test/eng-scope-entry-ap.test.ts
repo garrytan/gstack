@@ -146,22 +146,13 @@ test('both complexity paths join findings at the same thresholds', () => {
   expect(section.replace(/\s+/g, ' ')).toMatch(/unreadable or unverifiable records use \*\*Recovery routing\*\*/i);
 });
 
-test('calibration keeps its future hook but no shipped source enables the absent gate', () => {
+test('the removed calibration write-back is only named by its one notice', () => {
+  // Value: protects=no skill tells the agent to write predictions to gbrain behind a switch nothing sets;
+  //   fails_when=a template or script outside the notice names the switch again; seam=none
   const root = path.join(import.meta.dir, '..');
-  const section = fs.readFileSync(path.join(root, 'plan-eng-review/sections/review-sections.md.tmpl'),'utf8');
-  expect(section.split('{{BRAIN_WRITE_BACK}}')).toHaveLength(2);
-  expect(section.indexOf('{{LEARNINGS_LOG}}')).toBeLessThan(section.indexOf('**Calibration gate status:**'));
-  const note = section.slice(section.indexOf('**Calibration gate status:**'),section.indexOf('{{BRAIN_WRITE_BACK}}'));
-  expect(note).toMatch(/never set it yourself/i);
-  const mentions: string[] = [];
-  const tracked = execFileSync('git', ['ls-files', '-z', '--', 'bin', 'lib', 'scripts', 'crew/bin', 'crew/lib', 'crew/scripts'], {cwd: root, encoding: 'utf8', timeout: 30_000})
-    .split('\0').filter(Boolean);
-  for (const rel of tracked) {
-    const text = fs.readFileSync(path.join(root, rel), 'utf8');
-    if (text.includes('BRAIN_CALIBRATION_WRITEBACK')) mentions.push(rel);
-    expect(text, `${rel} must not set BRAIN_CALIBRATION_WRITEBACK`).not.toMatch(/BRAIN_CALIBRATION_WRITEBACK[=:]\s*\S|export BRAIN_CALIBRATION_WRITEBACK/);
-  }
-  expect(mentions).toEqual(['scripts/resolvers/gbrain.ts']);
+  const hits = execFileSync('git', ['grep', '-l', '-E', 'BRAIN_CALIBRATION_WRITEBACK|BRAIN_WRITE_BACK|takes_add', '--', '*.tmpl', 'SKILL.md', '*/SKILL.md', '*/sections/*.md', 'bin', 'lib', 'scripts', 'crew'],
+    {cwd: root, encoding: 'utf8', timeout: 30_000}).split('\n').filter(Boolean);
+  expect(hits).toEqual(['bin/gstack-skill-start']);
 });
 
 test('the judged Eng bundle carries the shared Voice once and states its em-dash precedence in the Scope gate (paid screen 40634787316)', () => {

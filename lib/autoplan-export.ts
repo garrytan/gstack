@@ -12,8 +12,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { reviewStatement } from './autoplan-direct';
-import { PHASES } from './autoplan-prompts';
+import { readerPoints, reviewStatement } from './autoplan-direct';
+import { PHASES, READER_PHASES } from './autoplan-prompts';
 import type { ConsensusRecord } from './autoplan-reconcile';
 import { RULING_ORIGIN, carriedFindings } from './autoplan-confirm';
 import { decisionId } from './gate-list';
@@ -31,7 +31,8 @@ export function buildTasks(state: RunState, findings: FindingRow[]): TaskRow[] {
   let n = 0;
   const ruled = new Set(readDecisions(state.out).filter(d => d.chosen === 'a' && d.origin?.endsWith(`|${RULING_ORIGIN}`)).flatMap(d => (d.origin!.split('|')[1] ?? '').split('+')));
   for (const f of findings as Array<FindingRow & { settled_by?: string }>) {
-    if (f.settled_by || ruled.has(f.id) || covered.has(f.id)) continue;
+    // The plan itself holds what became of the one reader's points: fixed there, or decided by the owner.
+    if (f.phase === 'plan' || f.settled_by || ruled.has(f.id) || covered.has(f.id)) continue;
     if (f.disposition === 'deferred') {
       covered.add(f.id);
       tasks.push({ schema_version: 2, run: state.run, id: `${state.run}-T${++n}`, title: `deferred from ${f.phase}: ${f.title}`, status: 'pending', depends_on: [], findings: [f.id],
@@ -55,6 +56,7 @@ export function aggregateFindings(state: RunState): FindingRow[] {
     const ps = state.phases[phase];
     if (!ps?.closed_at) continue;
     const consensus = JSON.parse(fs.readFileSync(path.join(state.out, `${phase}-consensus.json`), 'utf8')) as ConsensusRecord;
+    if (phase === 'plan') { out.push(...readerPoints(state).map(p => ({ ...p.row, disposition: p.answer === 'fixed' ? 'fixed' as const : p.answer ? 'rejected' as const : 'open' as const }))); continue; }
     const byOutside = new Map(consensus.rows.map(r => [r.outside_id, r]));
     // A phase closed accepted-with-findings: its open rows (and the rows it carried from the round last reviewed) are deferred to the build.
     const deferred = (row: FindingRow) => (ps.deferred && !(row as { settled_by?: string }).settled_by ? { disposition: 'deferred' as const } : {});
@@ -109,7 +111,7 @@ function runLog(state: RunState, findings: number, tasks: number, decisions: { t
     ...(state.deviations ?? []).map(d => `Deviation: ${d}`),
     '',
   ];
-  for (const phase of state.phases.harm ? [...PHASES, 'harm' as const] : PHASES) {
+  for (const phase of [...PHASES, ...READER_PHASES.filter(p => state.phases[p])]) {
     const ps = state.phases[phase];
     if (!ps) { lines.push(`#### ${phase}: not reached`, ''); continue; }
     if (ps.skipped) { lines.push(`#### ${phase}: skipped (${ps.skipped})`, ''); continue; }

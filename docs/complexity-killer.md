@@ -7,7 +7,7 @@
 3. **What can be removed safely** *(Chesterton's Fence — all four dispositions first-class)* — **`KEEP`** (unique safety/security, severe privacy, irreversible loss, or mandatory controls even if rare), **`NARROW`** (meaningful risks narrowed to relevant contexts when coverage is preserved), **`REMOVE`** (read-only recommendation for positively established rare, minor, reversible checks caught later when prevention costs more), and **`UNKNOWN`** (hold in place whenever evidence is insufficient — `unknown != harmless`; slow unknown-harm test suites delegate to `/test-audit` to measure per-test value before pruning).
 4. **How to reverse the change** *(reversibility)* — focused regression check, pre-commit `git restore --source=<audited-sha> -- <paths>`, post-commit `git revert COMMIT_SHA`, and a branch-protection reminder for workflow status checks.
 
-Install on demand without changing the default Core-10 install:
+Install on demand without changing the default core install:
 
 ```bash
 ./setup --add-include complexity-killer

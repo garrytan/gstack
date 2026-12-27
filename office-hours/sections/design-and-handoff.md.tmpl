@@ -307,8 +307,6 @@ Present the reviewed design doc to the user via AskUserQuestion:
 
 {{GBRAIN_SAVE_RESULTS}}
 
-{{BRAIN_WRITE_BACK}}
-
 {{BRAIN_CACHE_REFRESH}}
 
 ---
@@ -576,7 +574,7 @@ strongest retention).
 **Filter by installed availability first.** Check your available-skills list before
 recommending or offering to launch a skill — never offer to launch or invoke a skill
 that is not installed (for example, `/plan-design-review` is in the opt-in `design`
-pack and is absent on a default Core-10 install). When a mode-mapped skill is not
+pack and is absent on a default core install). When a mode-mapped skill is not
 installed, omit it from the launch options, recommend an installed alternative
 (`/plan-eng-review` or `/plan-ceo-review`), and note how to add it without replacing
 saved packs: `./setup --add-include plan-design-review`.
@@ -647,8 +645,7 @@ fi
 ```
 
 Replace DESIGN_DOC_PATH with that path, or with nothing if no doc was written. In host plan mode, set HOST_PLAN_PATH to the absolute path of the plan file holding this doc, else nothing; its edits are written through to the doc, the source of truth. After `PLAN_COPY: written through`, rewrite any repo copy from the doc (Phase 5 scan rule). OUTCOME is `success`
-only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`
-with FAILED_STEP `design_doc`.
+only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`.
 
 ---
 

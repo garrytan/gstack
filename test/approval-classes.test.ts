@@ -1,22 +1,20 @@
 /**
  * W2 (field list 2): approval classes. `gstack-approval-classes check` reads
  * the classes only from the committed origin/<base> copy and the migration
- * rule from the base's ship policy; `gstack-ship-receipt write` refuses
- * APPROVAL_CITATION_MISSING unless every declared class with hits has a
- * citation that resolves (an APPROVED autoplan plan, a ship-policy
- * maintainer's comment) and binds to the class's current effects, or an
- * explicit `for <class>@<digest>` attestation recorded as unverified.
- * Real fixture repositories, real autoplan runs and a `gh` shim on PATH.
+ * rule from the base's ship policy; the land check (missingApprovals) keeps
+ * the change open unless every declared class with hits has a citation in the
+ * description that resolves (a ship-policy maintainer's comment) and binds to
+ * the class's current effects, or an explicit `for <class>@<digest>`
+ * attestation. Real fixture repositories and a `gh` shim on PATH.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
-import { extractReceipt } from '../lib/ship-receipt';
+import { bunIsolationArgs } from '../lib/bun-isolation';
 import { evaluateApprovals, parseCitations } from '../lib/approval-citations';
 import { scopeOf, type ApprovalHit } from '../lib/approval-classes';
-import { autoplan, recCarrying, runPhase } from './helpers/autoplan-run-fixture';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -68,11 +66,19 @@ function ghApi(repo: FixtureRepo, responses: Record<string, unknown>): { PATH: s
   return { PATH: `${dir}:${process.env.PATH ?? ''}` };
 }
 
-function write(repo: FixtureRepo, body: string, args: string[] = [], env: Record<string, string> = {}) {
-  const bodyFile = path.join(repo.root, 'body.md');
-  fs.writeFileSync(bodyFile, body);
-  const r = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'interactive', '--body', bodyFile, '--json', ...args], env);
-  return { ...r, body: fs.readFileSync(bodyFile, 'utf8') };
+const LAND = `import { spawnSync } from 'node:child_process';
+import { missingApprovals } from ${JSON.stringify(path.join(import.meta.dir, '..', 'lib', 'approval-citations.ts'))};
+const git = (...a) => spawnSync('git', a, { encoding: 'utf8' }).stdout.trim();
+const gh = a => { const r = spawnSync('gh', a, { encoding: 'utf8' }); return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? '' }; };
+const head = git('rev-parse', 'HEAD');
+process.stdout.write(JSON.stringify(missingApprovals({ repoRoot: process.cwd(), base: 'main', head, diffBase: () => git('merge-base', 'origin/main', head), text: process.env.PR_BODY ?? '', gh })));`;
+
+/** What the land check still misses for HEAD with this description: a line per class, or why it can't tell. */
+function land(repo: FixtureRepo, body: string, env: Record<string, string> = {}): { missing: string[]; unreadable?: string } {
+  const r = spawnSync(process.execPath, [...bunIsolationArgs(), '-e', LAND], { cwd: repo.work, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...repo.env, PR_BODY: body, ...env } });
+  if (r.status !== 0) throw new Error(r.stderr);
+  const got = JSON.parse(r.stdout) as string[] | string;
+  return typeof got === 'string' ? { missing: [], unreadable: got } : { missing: got };
 }
 
 const REPAIR = { 'src/commands/repair/accepted-takes.ts': 'export function repairAcceptedTakes(preview = true) { return preview; }\n' };
@@ -171,38 +177,28 @@ describe('citation grammar', () => {
   }, 30_000);
 });
 
-describe('gstack-ship-receipt write enforces declared classes (APPROVAL_CITATION_MISSING)', () => {
-  test('no citation: refused, nothing written, the body untouched', () => {
+describe('the land check asks for the approval of every declared class', () => {
+  test('no citation: the class is missing', () => {
     const repo = classRepo();
     commit(repo, REPAIR);
-    const w = write(repo, '## Summary\n');
-    expect(w.status).toBe(EXIT.fail);
-    expect(w.err).toMatch(/data-repair \(data-repair@[0-9a-f]{12}; effects in src\/commands\/repair\/accepted-takes\.ts\): no "Approved by" line.*\(APPROVAL_CITATION_MISSING\)$/m);
-    expect(w.out).toBe('');
-    expect(w.body).toBe('## Summary\n');
+    expect(land(repo, '## Summary\n').missing).toEqual([expect.stringMatching(/^data-repair \(data-repair@[0-9a-f]{12}; src\/commands\/repair\/accepted-takes\.ts\): no "Approved by" line/)]);
   }, 30_000);
 
   test('a maintainer comment naming the scope token verifies; an authentic but unrelated approval, a non-maintainer, an owner mismatch and a changes-requested review do not', () => {
     const repo = classRepo();
     commit(repo, REPAIR);
     const token = scopeToken(check(repo).out, 'data-repair')!;
-    const unrelated = write(repo, `Approved by garrytan 2026-10-16 via ${COMMENT}\n`, [], ghApi(repo, { [COMMENT_API]: { user: { login: 'garrytan' }, body: 'LGTM on the docs change' } }));
-    expect(unrelated.status).toBe(EXIT.fail);
-    expect(unrelated.err).toMatch(/comment by garrytan names neither data-repair@[0-9a-f]{12} nor data-repair with every effect path.*\(APPROVAL_CITATION_MISSING\)$/m);
-    const stranger = write(repo, `Approved by mallory 2026-10-16 via ${COMMENT}\n`, [], ghApi(repo, { [COMMENT_API]: { user: { login: 'mallory' }, body: `approved ${token}` } }));
-    expect(stranger.err).toMatch(/is by mallory, not a ship-policy maintainer.*\(APPROVAL_CITATION_MISSING\)$/m);
-    const mismatch = write(repo, `Approved by alice 2026-10-16 via ${COMMENT}\n`, [], ghApi(repo, { [COMMENT_API]: { user: { login: 'garrytan' }, body: `approved ${token}` } }));
-    expect(mismatch.err).toMatch(/the citation names alice but .* is by garrytan/);
+    const unrelated = land(repo, `Approved by garrytan 2026-10-16 via ${COMMENT}\n`, ghApi(repo, { [COMMENT_API]: { user: { login: 'garrytan' }, body: 'LGTM on the docs change' } }));
+    expect(unrelated.missing.join('\n')).toMatch(/comment by garrytan names neither data-repair@[0-9a-f]{12} nor data-repair with every effect path/);
+    const stranger = land(repo, `Approved by mallory 2026-10-16 via ${COMMENT}\n`, ghApi(repo, { [COMMENT_API]: { user: { login: 'mallory' }, body: `approved ${token}` } }));
+    expect(stranger.missing.join('\n')).toMatch(/is by mallory, not a ship-policy maintainer/);
+    const mismatch = land(repo, `Approved by alice 2026-10-16 via ${COMMENT}\n`, ghApi(repo, { [COMMENT_API]: { user: { login: 'garrytan' }, body: `approved ${token}` } }));
+    expect(mismatch.missing.join('\n')).toMatch(/the citation names alice but .* is by garrytan/);
     const review = 'https://github.com/acme/brain/pull/7#pullrequestreview-55';
-    const changes = write(repo, `Approved by garrytan 2026-10-16 via ${review}\n`, [], ghApi(repo, { 'repos/acme/brain/pulls/7/reviews/55': { user: { login: 'garrytan' }, state: 'CHANGES_REQUESTED', body: token } }));
-    expect(changes.err).toMatch(/requests changes; it is not an approval/);
-    const ok = write(repo, `## Summary\n\nApproved by garrytan 2026-10-16 via ${COMMENT}\n`, [], ghApi(repo, { [COMMENT_API]: { user: { login: 'garrytan' }, body: `Approved: ${token}. Preview first, never at upgrade.` } }));
-    expect(ok.status, ok.err).toBe(EXIT.ok);
-    expect(ok.err).toMatch(/^SHIP_RECEIPT: .* approval=verified$/m);
-    const receipt = JSON.parse(ok.out);
-    expect(receipt.approval).toMatchObject({ status: 'checked', source: expect.stringMatching(/^origin\/main@[0-9a-f]{12}:\.gstack\/approval-classes\.json$/) });
-    expect(receipt.approval.classes).toEqual([{ class: 'data-repair', scope: token, effects: ['src/commands/repair/accepted-takes.ts:1'], citation: 'verified', approved_by: 'garrytan', date: '2026-10-16', via: COMMENT, binding: 'token', evidence: 'comment by garrytan' }]);
-    expect(extractReceipt(ok.body).receipt!.approval).toEqual(receipt.approval);
+    const changes = land(repo, `Approved by garrytan 2026-10-16 via ${review}\n`, ghApi(repo, { 'repos/acme/brain/pulls/7/reviews/55': { user: { login: 'garrytan' }, state: 'CHANGES_REQUESTED', body: token } }));
+    expect(changes.missing.join('\n')).toMatch(/requests changes; it is not an approval/);
+    const ok = land(repo, `## Summary\n\nApproved by garrytan 2026-10-16 via ${COMMENT}\n`, ghApi(repo, { [COMMENT_API]: { user: { login: 'garrytan' }, body: `Approved: ${token}. Preview first, never at upgrade.` } }));
+    expect(ok).toEqual({ missing: [] });
   }, 30_000);
 
   test('an effect added after the approval invalidates it: the old token no longer binds', () => {
@@ -210,104 +206,40 @@ describe('gstack-ship-receipt write enforces declared classes (APPROVAL_CITATION
     commit(repo, REPAIR);
     const token = scopeToken(check(repo).out, 'data-repair')!;
     const gh = ghApi(repo, { [COMMENT_API]: { user: { login: 'garrytan' }, body: `approved ${token} (src/commands/repair/accepted-takes.ts)` } });
-    expect(write(repo, `Approved by garrytan 2026-10-16 via ${COMMENT}\n`, [], gh).status).toBe(EXIT.ok);
+    expect(land(repo, `Approved by garrytan 2026-10-16 via ${COMMENT}\n`, gh)).toEqual({ missing: [] });
     commit(repo, { 'src/commands/repair/clear-never-installed.ts': 'export const wipe = true;\n' }, 'post-approval addition');
-    const after = write(repo, `Approved by garrytan 2026-10-16 via ${COMMENT}\n`, [], gh);
-    expect(after.status).toBe(EXIT.fail);
-    expect(after.err).toMatch(/effects in src\/commands\/repair\/accepted-takes\.ts, src\/commands\/repair\/clear-never-installed\.ts\).*names data-repair@[0-9a-f]{12}, not the current data-repair@[0-9a-f]{12}; a token is authoritative.*\(APPROVAL_CITATION_MISSING\)$/m);
+    const after = land(repo, `Approved by garrytan 2026-10-16 via ${COMMENT}\n`, gh);
+    expect(after.missing.join('\n')).toMatch(/src\/commands\/repair\/accepted-takes\.ts, src\/commands\/repair\/clear-never-installed\.ts\).*names data-repair@[0-9a-f]{12}, not the current data-repair@[0-9a-f]{12}; a token is authoritative/);
   }, 30_000);
 
-  test('a plan sha resolves through an APPROVED autoplan run whose plan names the class and every effect path; a pending gate, an unrelated plan and a later file do not', () => {
-    const repo = classRepo();
-    commit(repo, REPAIR);
-    const run = (name: string, text: string, approve: boolean) => {
-      const dir = path.join(repo.root, name);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'plan.md'), `# ${name}\n\n## Implementation plan\n\n${text}\n\n## Review record\n`);
-      const out = path.join(dir, 'run');
-      expect(autoplan(['next', '--out', out, '--plan', path.join(dir, 'plan.md'), '--full', '--no-ui']).status).toBe(0);
-      runPhase(out, 'ceo');
-      runPhase(out, 'eng');
-      if (approve) expect(autoplan(['answer', '--by', 'human', '--out', out, '--gate-rev', '1', '--reply', recCarrying(out)]).stdout).toMatch(/^APPROVED: gate_rev=1/m);
-      const sha = JSON.parse(fs.readFileSync(path.join(out, 'run.json'), 'utf8')).artifacts['plan.md'].sha256 as string;
-      return { out, sha: sha.slice(0, 8) };
-    };
-    const good = run('repair-plan', 'Add a data-repair command in src/commands/repair/accepted-takes.ts: explicit, preview-first, never at upgrade. Tests cover preview and apply.', true);
-    const pending = run('pending-plan', 'Add a data-repair command in src/commands/repair/accepted-takes.ts: explicit and preview-first. Tests cover it.', false);
-    const other = run('docs-plan', 'Rewrite the quickstart in docs/quickstart.md with a shorter first step. Tests cover the links.', true);
-    const ok = write(repo, `Approved by Garry 2026-10-16 via ${good.sha}\n`, ['--approval-run', other.out, '--approval-run', good.out]);
-    expect(ok.status, ok.err).toBe(EXIT.ok);
-    expect(JSON.parse(ok.out).approval.classes[0]).toMatchObject({ class: 'data-repair', citation: 'verified', binding: 'paths', via: good.sha, evidence: expect.stringMatching(/^plan run-[a-z]{6}-\d{14} gate_rev=1 p1=b answered_by=human$/) });
-    const notApproved = write(repo, `Approved by Garry 2026-10-16 via ${pending.sha}\n`, ['--approval-run', pending.out]);
-    expect(notApproved.err).toMatch(/holds this plan but its gate is not APPROVED \(status gate_pending, p1 unanswered\).*\(APPROVAL_CITATION_MISSING\)$/m);
-    const unrelated = write(repo, `Approved by Garry 2026-10-16 via ${other.sha}\n`, ['--approval-run', other.out]);
-    expect(unrelated.err).toMatch(/plan run-[a-z]{6}-\d{14} gate_rev=1 p1=b answered_by=human names neither/);
-    const noRun = write(repo, `Approved by Garry 2026-10-16 via ${good.sha}\n`);
-    expect(noRun.err).toMatch(/plan sha [0-9a-f]{8}: pass the autoplan run with --approval-run <dir>.*must attest "for data-repair@[0-9a-f]{12}"/);
-    fs.appendFileSync(path.join(good.out, 'plan.md'), '\nsrc/commands/repair/later.ts\n');
-    expect(write(repo, `Approved by Garry 2026-10-16 via ${good.sha}\n`, ['--approval-run', good.out]).err).toMatch(/plan\.md does not match its manifest hash/);
-  }, 120_000);
-
-  test('a plan gate an agent answered in its own words is not the owner\'s approval: a plan-sha citation of it is rejected', () => {
-    const repo = classRepo();
-    commit(repo, REPAIR);
-    const dir = path.join(repo.root, 'self-approved');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'plan.md'), '# self-approved\n\n## Implementation plan\n\nAdd a data-repair command in src/commands/repair/accepted-takes.ts: explicit, preview-first, never at upgrade. Tests cover preview and apply.\n\n## Review record\n');
-    const out = path.join(dir, 'run');
-    expect(autoplan(['next', '--out', out, '--plan', path.join(dir, 'plan.md'), '--full', '--no-ui']).status).toBe(0);
-    runPhase(out, 'ceo');
-    runPhase(out, 'eng');
-    const owners = (JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8')).items as Array<{ id: string; recommended: string }>).filter(i => i.id.startsWith('uc')).map(i => `${i.id}${i.recommended}`);
-    expect(owners.length).toBeGreaterThan(0);
-    expect(autoplan(['answer', '--by', 'human', '--out', out, '--gate-rev', '1', '--reply', owners.join(' ')]).stdout).toMatch(/^GATE_PENDING: p1 unanswered/m);
-    const reply = recCarrying(out);
-    expect(autoplan(['answer', '--by', 'agent:test', '--words-by', 'agent:test', '--owner-reply', reply, '--out', out, '--gate-rev', '1', '--reply', reply]).stdout).toMatch(/^APPROVED: gate_rev=1/m);
-    const sha = (JSON.parse(fs.readFileSync(path.join(out, 'run.json'), 'utf8')).artifacts['plan.md'].sha256 as string).slice(0, 8);
-    const cited = write(repo, `Approved by Garry 2026-10-16 via ${sha}\n`, ['--approval-run', out]);
-    expect(cited.status).toBe(EXIT.fail);
-    expect(cited.err).toMatch(/gate was answered in agent:test's own words, not the owner's.*\(APPROVAL_CITATION_MISSING\)$/m);
-  }, 120_000);
-
-  test('an unresolvable reference counts only as an explicit for <class>@<digest> attestation, recorded unverified, and goes stale when the effects change', () => {
+  test('an unresolvable reference counts only as an explicit for <class>@<digest> attestation, and goes stale when the effects change', () => {
     const repo = classRepo();
     commit(repo, REPAIR);
     const token = scopeToken(check(repo).out, 'data-repair')!;
-    const bare = write(repo, 'Approved by Garry 2026-10-16 via GBRA-60\n');
-    expect(bare.err).toMatch(/GBRA-60: unresolved \(GBRA-60 is neither a plan sha nor a GitHub comment or review URL\); an unverified citation must attest "for data-repair@[0-9a-f]{12}".*\(APPROVAL_CITATION_MISSING\)$/m);
-    const attested = write(repo, '', ['--approval', `Approved by Garry 2026-10-16 via GBRA-60 for ${token}`]);
-    expect(attested.status, attested.err).toBe(EXIT.ok);
-    expect(attested.err).toMatch(/^SHIP_RECEIPT: .* approval=unverified:data-repair$/m);
-    expect(JSON.parse(attested.out).approval.classes[0]).toMatchObject({ citation: 'unverified', binding: 'attested', via: 'GBRA-60', evidence: expect.stringMatching(/^unresolved: /) });
+    const bare = land(repo, 'Approved by Garry 2026-10-16 via GBRA-60\n');
+    expect(bare.missing.join('\n')).toMatch(/GBRA-60: unresolved \(GBRA-60 is not a GitHub comment or review URL\); an unverified citation must attest "for data-repair@[0-9a-f]{12}"/);
+    const attested = land(repo, `Approved by Garry 2026-10-16 via GBRA-60 for ${token}`);
+    expect(attested).toEqual({ missing: [] });
     commit(repo, { 'src/commands/repair/orphans.ts': 'export const y = 2;\n' }, 'more repair');
-    const stale = write(repo, '', ['--approval', `Approved by Garry 2026-10-16 via GBRA-60 for ${token}`]);
-    expect(stale.status).toBe(EXIT.fail);
-    expect(stale.err).toMatch(/attested for data-repair@[0-9a-f]{12} but the effects are now data-repair@[0-9a-f]{12} \(changed since the attestation\)/);
+    const stale = land(repo, `Approved by Garry 2026-10-16 via GBRA-60 for ${token}`);
+    expect(stale.missing.join('\n')).toMatch(/attested for data-repair@[0-9a-f]{12} but the effects are now data-repair@[0-9a-f]{12} \(changed since the attestation\)/);
   }, 30_000);
 
   test('every class needs its own citation: an approval for one class does not cover another', () => {
     const repo = classRepo();
     commit(repo, { ...REPAIR, 'src/config.ts': 'export const DEFAULT_TOKENMAX = false;\n' });
     const repair = scopeToken(check(repo).out, 'data-repair')!;
-    const w = write(repo, '', ['--approval', `Approved by Garry 2026-10-16 via GBRA-60 for ${repair}`]);
-    expect(w.status).toBe(EXIT.fail);
-    expect(w.err).toMatch(/default-change \(default-change@[0-9a-f]{12}; effects in src\/config\.ts\).*\(APPROVAL_CITATION_MISSING\)$/m);
-    expect(w.err).not.toMatch(/data-repair \(data-repair@/);
+    const w = land(repo, `Approved by Garry 2026-10-16 via GBRA-60 for ${repair}`);
+    expect(w.missing.join('\n')).toMatch(/default-change \(default-change@[0-9a-f]{12}; src\/config\.ts\)/);
+    expect(w.missing.join('\n')).not.toMatch(/data-repair \(data-repair@/);
   }, 30_000);
 
-  test('no origin: the receipt records approval status unavailable and the summary says approval=unchecked; report-only migrations are recorded without a citation', () => {
+  test('without a declared class nothing is asked, report-only migrations included; without an origin the check says it can\'t tell', () => {
     const repo = classRepo(null);
     commit(repo, { 'db/migrate/0250_x.sql': 'CREATE TABLE y (id int);\n' });
-    const w = write(repo, '');
-    expect(w.status, w.err).toBe(EXIT.ok);
-    expect(JSON.parse(w.out).approval).toEqual({ source: expect.stringMatching(/^origin\/main@[0-9a-f]{12}:/), status: 'checked', classes: [], report_only: ['migrations db/migrate/0250_x.sql:1 (added)'] });
-    expect(w.err).toMatch(/approval=none$/m);
+    expect(land(repo, '')).toEqual({ missing: [] });
     repo.git('remote', 'remove', 'origin');
-    const gone = write(repo, '');
-    expect(gone.status, gone.err).toBe(EXIT.ok);
-    expect(gone.err).toMatch(/^APPROVAL_CLASSES: unavailable \(origin\/main is not a resolvable commit\); approval classes were not checked$/m);
-    expect(gone.err).toMatch(/approval=unchecked$/m);
-    expect(JSON.parse(gone.out).approval).toMatchObject({ status: 'unavailable', classes: [] });
+    expect(land(repo, '')).toEqual({ missing: [], unreadable: expect.stringContaining('origin/main is not a resolvable commit') });
   }, 30_000);
 });
 
@@ -315,7 +247,7 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
   const hit = (blob: string): ApprovalHit => ({ class: 'data-repair', file: 'src/repair.ts', line: 1, via: 'path', text: 'modified', declared: true, effect: `path\0src/repair.ts\0${blob}` });
   const before = scopeOf('data-repair', [hit('preview-true')]);
   const after = scopeOf('data-repair', [hit('preview-false-wipe-all')]);
-  const judge = (scope: typeof before, ref: string, response: Record<string, unknown>) => evaluateApprovals([scope], parseCitations(`Approved by garrytan 2026-10-16 via ${ref}`), { runDirs: [], maintainers: ['garrytan'], gh: () => ({ ok: true, out: JSON.stringify({ user: { login: 'garrytan' }, ...response }), err: '' }) });
+  const judge = (scope: typeof before, ref: string, response: Record<string, unknown>) => evaluateApprovals([scope], parseCitations(`Approved by garrytan 2026-10-16 via ${ref}`), { maintainers: ['garrytan'], gh: () => ({ ok: true, out: JSON.stringify({ user: { login: 'garrytan' }, ...response }), err: '' }) });
   const REVIEW = 'https://github.com/acme/brain/pull/7#pullrequestreview-55';
 
   test('P1-2: a maintainer comment naming the token without an approval line approves nothing; an approval line does', () => {
@@ -381,12 +313,11 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
     const c = runBin(repo, 'gstack-approval-classes', ['check', '--base', 'main'], env);
     expect(c.status, c.err).toBe(EXIT.fail);
     expect(c.out).toMatch(/^APPROVAL_CLASS: default-change src\/config\.ts:1 \(pattern\)/m);
-    const w = write(repo, '', [], env);
-    expect(w.status).toBe(EXIT.fail);
-    expect(w.err).toMatch(/default-change \(default-change@[0-9a-f]{12}; effects in src\/config\.ts\).*\(APPROVAL_CITATION_MISSING\)$/m);
+    const w = land(repo, '', env);
+    expect(w.missing.join('\n')).toMatch(/default-change \(default-change@[0-9a-f]{12}; src\/config\.ts\)/);
   };
 
-  test('P1-4: diff.external and a textconv driver cannot hide a declared pattern from check or the receipt', () => {
+  test('P1-4: diff.external and a textconv driver cannot hide a declared pattern from check or the land check', () => {
     const repo = defaultRepo();
     repo.git('config', 'diff.external', '/bin/true');
     refusedWithoutCitation(repo);
@@ -412,11 +343,8 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
       expect(c.status, shim.name).toBe(EXIT.refused);
       expect(c.err).toMatch(new RegExp(`the content diff for src/config\\.ts shows ${shim.shows} added line\\(s\\) but git counts ${shim.counts}; the content diff could not be read, so nothing was checked.*\\(APPROVAL_DIFF_UNREADABLE\\)$`, 'm'));
       expect(c.err).not.toMatch(/is not a resolvable commit/);
-      const w = write(repo, '', [], env);
-      expect(w.status, shim.name).toBe(EXIT.fail);
-      expect(w.err).toMatch(/\(APPROVAL_DIFF_UNREADABLE\)$/m);
-      expect(w.err).not.toMatch(/is not a resolvable commit/);
-      expect(w.out).toBe('');
+      const w = land(repo, '', env);
+      expect(w.unreadable, shim.name).toContain('the content diff could not be read');
     }
   }, 60_000);
 
@@ -437,9 +365,8 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
     expect(c.err).not.toMatch(/APPROVAL_(SOURCE_UNAVAILABLE|DIFF_UNREADABLE)/);
     expect(c.status, c.err).toBe(EXIT.fail);
     expect(c.out).toMatch(/^APPROVAL_CLASS: default-change src\/cache\.ts:2 \(pattern\)/m);
-    const w = write(repo, '');
-    expect(w.status).toBe(EXIT.fail);
-    expect(w.err).toMatch(/default-change \(default-change@[0-9a-f]{12}; effects in src\/cache\.ts\).*\(APPROVAL_CITATION_MISSING\)$/m);
+    const w = land(repo, '');
+    expect(w.missing.join('\n')).toMatch(/default-change \(default-change@[0-9a-f]{12}; src\/cache\.ts\)/);
   }, 30_000);
 
   test('GST-4365: tabbed, binary, deleted and realigned files in one diff are scanned, not refused, and no patch text reaches the line counts', () => {
@@ -470,9 +397,8 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
     expect(c.err).not.toMatch(/APPROVAL_(SOURCE_UNAVAILABLE|DIFF_UNREADABLE)|catch_empty|diff --git/);
     expect(c.status, c.err).toBe(EXIT.fail);
     expect(c.out).toMatch(/^APPROVAL_CLASS: default-change src\/config\.ts:1 \(pattern\)/m);
-    const w = write(repo, '');
-    expect(w.status).toBe(EXIT.fail);
-    expect(w.err).toMatch(/default-change \(default-change@[0-9a-f]{12}; effects in src\/config\.ts\).*\(APPROVAL_CITATION_MISSING\)$/m);
+    const w = land(repo, '');
+    expect(w.missing.join('\n')).toMatch(/default-change \(default-change@[0-9a-f]{12}; src\/config\.ts\)/);
   }, 30_000);
 
   test('GST-4365: a git that prints no numstat beside --unified or --no-patch, as before 2.42, still gets the counts', () => {
@@ -506,9 +432,8 @@ describe('review #3235 regressions: what counts as approval, stale tokens, and n
       expect(c.err, shim.name).toMatch(shim.reason);
       expect(c.err, shim.name).toMatch(/\(APPROVAL_DIFF_UNREADABLE\)$/m);
       expect(c.err, shim.name).not.toMatch(/diff --git/);
-      const w = write(repo, '', [], env);
-      expect(w.status, shim.name).toBe(EXIT.fail);
-      expect(w.err, shim.name).toMatch(/\(APPROVAL_DIFF_UNREADABLE\)$/m);
+      const w = land(repo, '', env);
+      expect(w.unreadable, shim.name).toMatch(shim.reason);
     }
   }, 60_000);
 });

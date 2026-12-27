@@ -101,13 +101,12 @@ describe('bin writers under a path containing an apostrophe', () => {
     expect(r.stdout).toContain('DERIVE: ok');
   });
 
-  test('gstack-telemetry-log appends a row with the error message REDACTED (not just exit 0)', () => {
+  test('gstack-telemetry-log appends a row (not just exit 0) and never records the error message', () => {
     // The bin's tier gate (`gstack-config get telemetry`, default off) exits 0
     // WITHOUT writing — enable the anonymous tier via the config file that
     // gstack-config resolves from GSTACK_HOME (already set by runBin).
     fs.writeFileSync(path.join(STATE, 'config.yaml'), 'telemetry: anonymous\n');
 
-    // 36 alnum chars after ghp_ — matches the github.pat redaction pattern.
     // Built by concatenation so a token-shaped literal never sits in this file.
     const FAKE_PAT = 'ghp_' + 'a1B2'.repeat(9);
     const r = runBin(
@@ -139,13 +138,9 @@ describe('bin writers under a path containing an apostrophe', () => {
     expect(row).toBeDefined();
     expect(row.outcome).toBe('failure');
     expect(row.session_id).toBe('hostile-telemetry-session');
-    // #1947: error_message flows through redactFindingSpans before it touches
-    // disk — the credential span becomes <REDACTED-{pattern.id}> while the
-    // rest of the message survives for crash triage. Asserting the marker
-    // (not merely null) proves the bun -e engine call actually ran under the
-    // apostrophe path instead of fail-closing the whole message away.
-    expect(row.error_message).toContain('<REDACTED-github.pat>');
-    expect(row.error_message).toContain('auth failed for token');
-    expect(row.error_message).not.toContain(FAKE_PAT);
+    expect(row.error_class).toBe('probe');
+    expect(row).not.toHaveProperty('error_message');
+    expect(JSON.stringify(rows)).not.toContain('auth failed for token');
+    expect(JSON.stringify(rows)).not.toContain(FAKE_PAT);
   });
 });

@@ -11,7 +11,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { FLOOR_HOURS, SCHEDULED_GRACE_HOURS } from '../crew/scripts/release-cut';
+import { FLOOR_HOURS, SCHEDULED_GRACE_HOURS, STABLE_CHECK } from '../crew/scripts/release-cut';
 import { FORCED_AFTER_HOURS, IMPORTANT_FLOOR_HOURS, REGULAR_DAYS } from '../crew/scripts/release-cadence';
 
 type Step = { name?: string; uses?: string; if?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
@@ -47,10 +47,10 @@ describe('weekly-release.yml', () => {
     expect(Object.keys(wf.jobs)).toEqual(['cut', 'dry-run']);
   });
 
-  test('the cut job runs only off main for a schedule or dispatch, writes contents, reads checks, and rejects a ref that is not a 40-hex SHA', () => {
+  test('the cut job runs only off main for a schedule or dispatch, writes contents and checks, and rejects a ref that is not a 40-hex SHA', () => {
     const cut = wf.jobs.cut!;
     expect(cut.if).toBe("github.event_name != 'pull_request' && github.ref == 'refs/heads/main'");
-    expect(cut.permissions).toEqual({ contents: 'write', checks: 'read', actions: 'read', issues: 'read', 'pull-requests': 'read' });
+    expect(cut.permissions).toEqual({ contents: 'write', checks: 'write', actions: 'read', issues: 'read', 'pull-requests': 'read' });
     expect(cut.steps.find(s => s.uses?.startsWith('actions/checkout@'))!.with).toEqual({ 'fetch-depth': 0 });
     const plan = cut.steps.find(s => s.name === 'Plan and cut')!;
     expect(plan.env!.GH_TOKEN).toBe('${{ github.token }}');
@@ -120,5 +120,16 @@ describe('a job that can publish or move stable', () => {
     expect(setups.map(s => s.id)).toEqual(expect.arrayContaining(['release-gate.yml release-gate', 'weekly-release.yml cut', 'weekly-release.yml dry-run']));
     expect(setups.filter(s => !s.fresh)).toEqual([]);
     expect(jobs.filter(job => job.steps.some(s => s.uses?.includes('cache') || s.with?.cache !== undefined)).map(job => job.id)).toEqual([]);
+  });
+
+  // Value: protects=the check run a branch rule on stable asks for coming from the release alone; fails_when=a workflow job is named stable-release, so GitHub files a passing check run with that
+  // name on every commit it runs on; why_new=the check run is new; seam=none; no_claim=a workflow that publishes the name through the API
+  test('no workflow job is named like the check run a cut publishes', () => {
+    const named = fs.readdirSync(dir).filter(f => /\.ya?ml$/.test(f)).flatMap(file => {
+      const parsed = Bun.YAML.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as { jobs: Record<string, { name?: string }> };
+      return Object.entries(parsed.jobs).map(([id, job]) => ({ file, name: job.name ?? id }));
+    });
+    expect(named.length).toBeGreaterThan(20);
+    expect(named.filter(job => job.name === STABLE_CHECK)).toEqual([]);
   });
 });

@@ -7,9 +7,8 @@
  *   gstack-no-stop list [--json]
  *
  * `record` checks the stop against its class (lib/no-stop.ts) and, when it qualifies, appends
- * {class, reason, evidence} to the branch's ledger (NO_STOP_FILE:, which /ship passes to
- * `gstack-ship-receipt write --no-stop @<file>`). scoped-fix-check was removed with fix-check grants
- * (GST-3562 part 4) and is refused. Anything that does not qualify prints `NO_STOP: refused` and exits 3: that stop still goes to the owner.
+ * {class, reason, evidence} to the branch's ledger (NO_STOP_FILE:). scoped-fix-check was removed
+ * and is refused. Anything that does not qualify prints `NO_STOP: refused` and exits 3: that stop still goes to the owner.
  */
 import { spawnSync } from '../lib/spawn-sync';
 import * as path from 'node:path';
@@ -21,12 +20,11 @@ const HELP = `gstack-no-stop — record one of the no-stop defaults (docs/review
   record --class <class> --reason <text> --evidence <run id, commit or file> [--range-base <sha>] [--json]
       NO_STOP: <class> recorded: go on. NO_STOP: refused (exit 3): the stop stands. Anything else still stops.
       test-timeout-fix     a fix that only raises a test's timeout (--range-base the commit before it): interactive
-                           sessions honor its string gate finding with the printed GATE_DISPOSITION: kept reason
-                           (unattended/derived sessions log open and require verified gstack-approvals gate)
+                           sessions log its gate finding as kept with the printed GATE_DISPOSITION: reason;
+                           elsewhere it stays open until gstack-land-check close names that reason
       pregate-flake-rerun  one rerun of a failed pregate case at the same tree (rule 16): green is flaky, red is real
       autoplan-regate      gstack-autoplan records it; import --from <run>/no-stop.json adds it here
-      Step 19's receipt write adds --no-stop @<NO_STOP_FILE> when list shows records.
-      scoped-fix-check     removed with fix-check grants (GST-3562 part 4): refused; a review stop goes to the lane's Captain
+      scoped-fix-check     removed: refused
       --range-base: the commit before the fix, required for test-timeout-fix
   import --from <file> [--json]   add an autoplan run's no-stop.json records to the branch's ledger
   list [--json]   the branch's ledger and its path
@@ -63,7 +61,6 @@ function record(args: string[], json: boolean): number {
   const lines = [`NO_STOP: ${cls} recorded (${v.detail})`, `NO_STOP_FILE: ${file}`];
   if (cls === 'test-timeout-fix') {
     lines.push(`GATE_DISPOSITION: kept reason="no-stop test-timeout-fix: ${v.record.reason}"`);
-    lines.push('GATE_DISPOSITION_SCOPE: interactive sessions with logger-stamped actor=interactive and non-empty reason; unattended/derived sessions log open and require verified gstack-approvals gate');
   }
   appendLedger(file, v.record);
   process.stdout.write(json ? JSON.stringify({ ok: true, record: v.record, detail: v.detail, file }) + '\n' : lines.join('\n') + '\n');

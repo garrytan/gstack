@@ -13,7 +13,7 @@ import { BrowserManager } from '../src/browser-manager';
 import { readPidCmdline } from '../src/xvfb';
 import { handleWriteCommand } from '../src/write-commands';
 
-const ENV_KEYS = ['GSTACK_CHROMIUM_PATH', 'BROWSE_EXTENSIONS_DIR', 'BROWSE_STATE_FILE'] as const;
+const ENV_KEYS = ['GSTACK_CHROMIUM_PATH', 'BROWSE_EXTENSIONS_DIR', 'BROWSE_STATE_FILE', 'GSTACK_HOME'] as const;
 let saved: Record<string, string | undefined>;
 let scratch: string;
 let bm: BrowserManager | null;
@@ -22,6 +22,7 @@ beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map(k => [k, process.env[k]]));
   scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-launch-opts-'));
   process.env.BROWSE_STATE_FILE = path.join(scratch, 'state', 'browse.json');
+  process.env.GSTACK_HOME = path.join(scratch, 'gstack-home');
   bm = null;
 });
 
