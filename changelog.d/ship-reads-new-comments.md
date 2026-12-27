@@ -1,0 +1,1 @@
+Right before `/gstack-ship` merges, it reads the new comments on the pull request. If someone asks to wait, it doesn't merge and tells you who and why; if someone reports a real problem, it fixes it and tests again.

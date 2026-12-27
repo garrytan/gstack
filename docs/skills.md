@@ -665,7 +665,7 @@ One short page does it, in six steps:
 3. **Can a revert undo it?** For most changes it can, and no reviewer starts. Data lost, private data or access exposed, money or messages sent, a permanent release, people hurt or outside code trusted gets [a second look](../review/second-look.md) by two readers. A serious problem that can't be fixed makes the pull request a draft, with that problem in its first line.
 4. **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
 5. **Pull request.** At most three plain lines on what changes for the person using it, then how to undo it and how it was tested. [writing-prs.md](writing-prs.md) has the full shape.
-6. **Finish.** It merges only if you asked, and only the exact commit it tested.
+6. **Finish.** It merges only if you asked, and only the exact commit it tested. Right before that it reads the new comments on the pull request; if someone asks to wait, it doesn't merge.
 
 It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework: if the project has no tests, the pull request says so.
 
