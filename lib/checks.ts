@@ -653,7 +653,7 @@ function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): 
 async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
   const started = Date.now();
   const sel = selectLanes(ctx);
-  if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: Date.now() - started, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
+  if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: Date.now() - started, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}) and ran none of them; run the jobs CI runs on a pull request that can run here`, lines: [] };
   const r = await withFingerprint(ctx, 'lanes', 'tests', () => lanesCheck.run(ctx));
   const v = testVerdict(r);
   const hasRawLog = v.verdict !== 'PASS' && Boolean(r.log && r.logRange);
@@ -679,7 +679,7 @@ async function runTestsForLoaded(l: Loaded, dir: string, timeoutMs: number, maxF
     };
   }
   if (plan.mode === 'too-broad') {
-    return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${plan.count} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
+    return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${plan.count} test files (over ${MAX_LOCAL_TESTS}) and ran none of them; run the jobs CI runs on a pull request that can run here`, lines: [] };
   }
   if (plan.mode === 'pregate-only') {
     const pregateCtx = plan.otherTouched ? { ...scopedCtx, touched: plan.otherTouched } : scopedCtx;
