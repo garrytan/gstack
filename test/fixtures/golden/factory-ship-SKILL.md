@@ -88,7 +88,7 @@ Name the worst harm that's still there after a revert. Only these count: Data lo
 $GSTACK_ROOT/bin/gstack-ship-release push --branch "$(git branch --show-current)" --base <base> --sha <tested-sha>
 ```
 
-It scans every commit origin doesn't have, because a key that a later commit deleted is still in the history. On `STOP:`, repair what it names and go back to step 2.
+It pushes where the branch is set to push, a fork included (else to origin), and scans every commit that remote doesn't have, because a key that a later commit deleted is still in the history. On `STOP:`, repair what it names and go back to step 2.
 
 - **A key:** take it out of every commit that holds it. If it was pushed before, tell the owner to replace it.
 - Never go around it with a plain `git push`, `--no-verify` or a force-push.

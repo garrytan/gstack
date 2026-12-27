@@ -1,0 +1,2 @@
+### Fixed
+- **`/gstack-ship` pushes to your fork when you told git to push there.** If `branch.<name>.pushRemote` or `remote.pushDefault` names a remote, the branch goes to that remote. Before, gstack always pushed to `origin`, which failed when you may not write there. The check for keys before the push now covers exactly the commits your fork doesn't have yet, and the pull request still opens against the original repository. Without such a setting nothing changes. Found and first fixed by @woodsonl (#5817).
