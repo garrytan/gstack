@@ -486,5 +486,5 @@ Recheck read-only evidence; never redo a merge/deploy because a section was miss
 - Auto-detect facts; ask when unknown or an explicit approval gate applies.
 - Step 3 is one `gstack-pr-wait` call; elsewhere poll at the stated interval (60 s for merge readback and deploy) with progress lines.
 - After merge failures, offer approved rollback when appropriate; never revert a rollback automatically.
-- Verify once; `/canary` does extended monitoring; rechecks need the user's choice.
+- When the merge put something live, look twice, ten minutes apart, and report only after the second look (Step 7). `/canary` does extended monitoring; further rechecks need the user's choice.
 - Merge directly; delete branches only via Step 4's guard; confirm any cleanup.

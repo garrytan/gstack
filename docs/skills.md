@@ -703,6 +703,8 @@ This is my **deploy pipeline mode**.
 
 It confirms PR readiness and your merge approval, merges, then monitors CI and deployment before checking production. If deployment breaks, it reports what failed and whether rollback is available. If the new revision's deployment cannot be confirmed, it reports that uncertainty rather than treating a healthy old page as proof.
 
+Some releases break only after a few minutes. So when the merge put something live, it looks at the live site again ten minutes after the first check and reports only then. If the merge deployed nothing, it doesn't wait. If you don't want the wait, say so.
+
 The first run, or a changed deployment configuration, triggers a dry-run walk-through so you can verify the pipeline before anything irreversible happens. An unchanged, previously confirmed configuration skips that walkthrough, not readiness checks or merge approval. Approval is bound to the exact PR head and destination branch; changing either requires fresh readiness and approval.
 
 ### Setup
