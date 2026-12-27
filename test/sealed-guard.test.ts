@@ -75,9 +75,9 @@ function commit(s: Scratch, files: Record<string, string | Buffer | null>, msg =
 const policy = (sealed: unknown) => JSON.stringify({ sealed }, null, 2) + '\n';
 
 /** Drive the hook exactly as git does for `git push origin results` (a new remote branch). */
-function hook(s: Scratch, extraEnv: Record<string, string> = {}) {
+function hook(s: Scratch, extraEnv: Record<string, string> = {}, to = ['origin', s.origin]) {
   const head = sh(s.work, s.env, ['rev-parse', 'HEAD']);
-  const r = spawnSync('bun', [PREPUSH, 'origin', s.origin], { cwd: s.work, input: `refs/heads/results ${head} refs/heads/results ${ZERO}\n`, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env, ...extraEnv } });
+  const r = spawnSync('bun', [PREPUSH, ...to], { cwd: s.work, input: `refs/heads/results ${head} refs/heads/results ${ZERO}\n`, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env, ...extraEnv } });
   return { code: r.status, err: r.stderr ?? '' };
 }
 
@@ -566,4 +566,53 @@ describe('off unless configured (GST-620 item 13)', () => {
     if (process.env.SEALED_GUARD_GOLDEN_CAPTURE) { fs.writeFileSync(process.env.SEALED_GUARD_GOLDEN_CAPTURE, JSON.stringify(runs, null, 2) + '\n'); return; }
     expect(runs).toEqual(JSON.parse(fs.readFileSync(OFF_GOLDEN, 'utf8')));
   }, 120_000);
+});
+
+describe('pre-push hook: a push to a fork is judged by the fork', () => {
+  const addFork = (s: Scratch) => {
+    const fork = path.join(s.root, 'fork.git');
+    sh(s.work, s.env, ['init', '-q', '--bare', fork]); sh(s.work, s.env, ['remote', 'add', 'fork', fork]);
+    sh(s.work, s.env, ['push', '-q', 'fork', 'main']);
+    return fork;
+  };
+  const LEAK = { 'runs/c1/transcript.jsonl': '{}\n' };
+
+  test('a tracking ref of a branch deleted there hides nothing; a branch still there does', () => {
+    const s = scratch({ '.gstack/pregate.json': policy(SEALED) });
+    const fork = addFork(s);
+    commit(s, LEAK);
+    sh(s.work, s.env, ['push', '-q', 'fork', 'results']);
+    expect(hook(s, {}, ['fork', fork]).code).toBe(0);
+    sh(fork, s.env, ['update-ref', '-d', 'refs/heads/results']);
+    const r = hook(s, {}, ['fork', fork]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('sealed.transcript  runs/c1/transcript.jsonl');
+  });
+
+  test('a stale copy of its main does not count as landed', () => {
+    const s = scratch({ '.gstack/pregate.json': policy(SEALED) });
+    const fork = addFork(s);
+    const leak = commit(s, LEAK);
+    sh(s.work, s.env, ['checkout', '-q', '-b', 'landed', 'main']);
+    commit(s, { 'notes.md': 'x\n' }); sh(s.work, s.env, ['cherry-pick', leak]);
+    const before = sh(s.work, s.env, ['rev-parse', 'main']);
+    sh(s.work, s.env, ['push', '-q', 'fork', 'landed:main']);
+    sh(fork, s.env, ['update-ref', 'refs/heads/main', before]);
+    sh(s.work, s.env, ['checkout', '-q', 'results']);
+    expect(hook(s, {}, ['fork', fork]).code).toBe(1);
+  });
+
+  test("origin's private setting covers origin's repository only, and the only remote's when there is no origin", () => {
+    const s = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
+    const fork = addFork(s);
+    commit(s, LEAK);
+    const r = hook(s, {}, ['fork', fork]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('describes origin, not the repository you push to');
+    expect(hook(s).code).toBe(0);
+    sh(s.work, s.env, ['remote', 'add', 'same', s.origin]); sh(s.work, s.env, ['fetch', '-q', 'same']);
+    expect(hook(s, {}, ['same', s.origin]).code).toBe(0);
+    sh(s.work, s.env, ['remote', 'remove', 'origin']);
+    expect(hook(s, {}, ['fork', fork]).code).toBe(0);
+  });
 });
