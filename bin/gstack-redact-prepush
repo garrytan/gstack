@@ -748,7 +748,8 @@ function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): Se
   }
   // Read origin's own copy where it is fetched; its base proves nothing about what another repository already holds.
   const originBase = otherRepo || target.kind === "url" ? defaultRemoteBranch({ kind: "remote", name: "origin" }) : null;
-  return evaluateSealed({ repoRoot: ".", targets, baseRef: originBase ?? defaultRemoteBranch(), skip: !(otherRepo && originBase), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName, otherRepo });
+  const ownBase = defaultRemoteBranch();
+  return evaluateSealed({ repoRoot: ".", targets, baseRef: originBase ?? ownBase, denyRef: originBase && ownBase, skip: !(otherRepo && originBase), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName, otherRepo });
 }
 
 function main() {

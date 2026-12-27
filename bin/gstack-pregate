@@ -488,6 +488,8 @@ function cmdSealed(root: string, rest: string[], json: boolean): number {
   // Origin's base holds the policy: a fork's copy can be old, or carry exceptions its owner added.
   const baseRemote = ['origin', remote].find(r => gitOut(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/${r}/${base}^{commit}`]));
   const baseRef = baseRemote ? `refs/remotes/${baseRemote}/${base}` : null;
+  // What the destination's own base forbids still counts there.
+  const ownBase = baseRemote !== remote && gitOut(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${base}^{commit}`]) ? `refs/remotes/${remote}/${base}` : null;
   const self = baseRef && baseContainsHead(root, baseRef);
   if (self) { process.stderr.write(`${resultLine('gstack-pregate sealed', 'BASE_CONTAINS_HEAD', self)}; the policy would be the branch's own\n`); return EXIT.refused; }
   const remoteUrl = gitOut(root, ['remote', 'get-url', '--', remote]);
@@ -497,11 +499,12 @@ function cmdSealed(root: string, rest: string[], json: boolean): number {
   // The address the policy speaks for. Origin's refs can outlive its address: then no push address is known to be the same repository.
   const policyUrl = gitOut(root, ['remote', 'get-url', 'origin']) ?? (baseRemote && baseRemote !== remote ? null : remoteUrl);
   const sameRepo = fetched && baseRemote === remote;
-  const tracked = fetched && gitOut(root, ['for-each-ref', '--count=1', `refs/remotes/${remote}/`]);
+  // Only origin's tracking refs are trusted: a fork's can outlive a branch that was deleted or rewritten there.
+  const tracked = remote === 'origin' && fetched && gitOut(root, ['for-each-ref', '--count=1', `refs/remotes/${remote}/`]);
   const listed = range ? rangeCommits(root, range) : tracked || !pushUrls.length ? publishedCommits(root, { localSha: pushedSha, remoteName: remote }) : commitsMissingAt(root, pushedSha, pushUrls);
   const report = 'error' in listed
     ? sealedErrorReport(listed.error, remoteUrl ?? remote)
-    : evaluateSealed({ repoRoot: root, targets: [{ commits: listed.commits, pushedSha }], baseRef, baseLabel: `${baseRemote ?? remote}/${base}`, remoteUrl, pushUrls, otherRepo: !pushUrls.length || !pushUrls.every(u => sameRepository(u, policyUrl ?? '')), target: pushUrls.join(', ') || remote, remoteName: remoteUrl ? remote : null, skip: sameRepo && !rest.includes('--no-skip') });
+    : evaluateSealed({ repoRoot: root, targets: [{ commits: listed.commits, pushedSha }], baseRef, baseLabel: `${baseRemote ?? remote}/${base}`, remoteUrl, pushUrls, otherRepo: !pushUrls.length || !pushUrls.every(u => sameRepository(u, policyUrl ?? '')), target: pushUrls.join(', ') || remote, remoteName: remoteUrl ? remote : null, skip: sameRepo && !rest.includes('--no-skip'), denyRef: ownBase });
   const blocks = report.status === 'refused' || report.status === 'error';
   if (json) { process.stdout.write(JSON.stringify({ ...report, ok: !blocks }) + '\n'); return blocks ? EXIT.fail : EXIT.ok; }
   process.stderr.write(renderSealed(report, 'gstack-pregate sealed'));

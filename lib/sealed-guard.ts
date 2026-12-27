@@ -292,6 +292,7 @@ export function githubSlug(url: string | null | undefined): string | null {
 /** An address whose user, port and path say nothing beyond host and repository. */
 const PLAIN_ADDRESS = /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@)[^@/:]+\/(?!\/)|^git@[^/:]+:(?!\/)/i;
 
+const SSH_ROOT = /^ssh:/i, SSH_HOME = /^git@/i;
 const SCM_PATH = /^(?:(?:https|ssh):\/\/[^/]+\/|git@[^/:]+:)scm\//i;
 
 /** Two addresses of one repository: equal, one GitHub repository, or its plain HTTPS and SSH forms (canonicalRemote drops a leading scm/, so both must have it). Anything less certain is another repository. */
@@ -299,6 +300,8 @@ export function sameRepository(a: string, b: string): boolean {
   if (a === b) return true;
   const [x, y] = [githubSlug(a), githubSlug(b)];
   if (x || y) return x?.toLowerCase() === y?.toLowerCase();
+  // ssh://git@h/a/e starts at the server's root, git@h:a/e at the user's home directory.
+  if (SSH_ROOT.test(a) && SSH_HOME.test(b) || SSH_HOME.test(a) && SSH_ROOT.test(b)) return false;
   return PLAIN_ADDRESS.test(a) && PLAIN_ADDRESS.test(b) && SCM_PATH.test(a) === SCM_PATH.test(b) && canonicalRemote(a).canonical === canonicalRemote(b).canonical;
 }
 
@@ -341,6 +344,8 @@ export interface EvaluateOptions {
   pushUrls?: string[];
   /** The push writes to another repository than the policy's: its `visibility: private` describes its own repository only. */
   otherRepo?: boolean;
+  /** The destination's own base, when the policy comes from another remote's: only what it forbids counts. */
+  denyRef?: string | null;
   /** The destination remote whose refs/pull/<n>/head prove a commit is already published; null skips that lookup. */
   remoteName?: string | null; skip?: boolean;
   env?: NodeJS.ProcessEnv; gh?: VisibilityOptions['gh'];
@@ -348,8 +353,11 @@ export interface EvaluateOptions {
 
 /** A report for a failure before any policy is read (an unlisted range, an unreadable push); renders as a fail-closed refusal. */
 export function sealedErrorReport(error: string, target: string): SealedReport {
-  return { status: 'error', error, policyLabels: [], commits: 0, skipped: [], notes: [], findings: [], exempt: [], waived: [], ignoredWaivers: [], visibility: 'unknown', visibilitySource: '', target };
+  return { status: 'error', error, policyLabels: [], commits: 0, skipped: [], notes: [], findings: [], exempt: [], waived: [], ignoredWaivers: [], visibility: 'unknown', visibilitySource: '', target: withoutUserinfo(target) };
 }
+
+/** An address as it may be printed: a push URL can hold a password or a token. */
+const withoutUserinfo = (target: string) => target.replace(/:\/\/[^/\s]*@/g, '://');
 
 const MAX_PULL_REFS = 50;
 const PULL_BUDGET_MS = 20_000;
@@ -469,7 +477,8 @@ function destinationVisibility(o: EvaluateOptions): { visibility: Visibility; so
 
 /** The whole guard for one push (or range): policies, commits, findings, waivers, visibility, verdict. */
 export function evaluateSealed(o: EvaluateOptions): SealedReport {
-  const blank = { ...sealedErrorReport('', o.target), error: undefined };
+  const target = withoutUserinfo(o.target);
+  const blank = { ...sealedErrorReport('', target), error: undefined };
   const base = o.baseRef ? sealedPolicyAt(o.repoRoot, o.baseRef, o.baseLabel ?? o.baseRef) : { policy: null, label: '(no destination base branch)' };
   if ('error' in base) return { ...blank, status: 'error', error: `the sealed policy on ${base.label} is unreadable: ${base.error}` };
   let policy: SealedPolicy | null = base.policy;
@@ -479,6 +488,12 @@ export function evaluateSealed(o: EvaluateOptions): SealedReport {
     if ('error' in pushed) return { ...blank, status: 'error', error: `the sealed policy in ${pushed.label} is unreadable: ${pushed.error}` };
     if (pushed.policy) labels.push(pushed.label);
     policy = unionPolicies(policy, pushed.policy);
+  }
+  if (o.denyRef) {
+    const own = sealedPolicyAt(o.repoRoot, o.denyRef, o.denyRef.replace('refs/remotes/', ''));
+    if ('error' in own) return { ...blank, status: 'error', error: `the sealed policy on ${own.label} is unreadable: ${own.error}` };
+    if (own.policy) labels.push(own.label);
+    policy = unionPolicies(policy, own.policy);
   }
   if (!policy) return { ...blank, status: 'no-policy' };
   const listed = [...new Set(o.targets.flatMap(t => t.commits))];
@@ -512,7 +527,7 @@ export function evaluateSealed(o: EvaluateOptions): SealedReport {
   const ignoredWaivers = [...ignored.values()];
   const vis = policy.visibility && !(o.otherRepo && policy.visibility === 'private') ? { visibility: policy.visibility as Visibility, source: `${VISIBILITY_OVERRIDE_KEY} override` } : destinationVisibility(o);
   const status = findings.length === 0 ? 'clear' : vis.visibility === 'private' ? 'warned' : 'refused';
-  return { status, policyLabels: labels, commits: commits.length, skipped, notes, findings, exempt, waived, ignoredWaivers, visibility: vis.visibility, visibilitySource: vis.source, target: o.target, ...(o.otherRepo ? { otherRepo: true } : {}) };
+  return { status, policyLabels: labels, commits: commits.length, skipped, notes, findings, exempt, waived, ignoredWaivers, visibility: vis.visibility, visibilitySource: vis.source, target, ...(o.otherRepo ? { otherRepo: true } : {}) };
 }
 
 const where = (f: SealedFinding) => `${f.file || '(unknown file)'}${f.line ? `:${f.line}` : ''}`;

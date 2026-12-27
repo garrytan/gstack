@@ -259,6 +259,31 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     expect(preflight(old, ['--remote', 'fork']).out).toMatch(/^SEALED: clear findings=0 commits=1 /m);
   }, 60_000);
 
+  test('a fork is judged by the branches it has now, by what its own base forbids too, and its address is printed without the password', () => {
+    const s = scratch({ '.gstack/pregate.json': policy(SEALED) });
+    commit(s, { 'runs/c1/transcript.jsonl': '{}\n' });
+    const fork = path.join(s.root, 'fork.git');
+    sh(s.work, s.env, ['init', '-q', '--bare', fork]); sh(s.work, s.env, ['remote', 'add', 'fork', fork]);
+    sh(s.work, s.env, ['push', '-q', 'fork', 'results']); sh(s.work, s.env, ['fetch', '-q', 'fork']);
+    expect(preflight(s, ['--remote', 'fork']).out).toMatch(/^SEALED: clear /m);
+    sh(fork, s.env, ['update-ref', '-d', 'refs/heads/results']); // refs/remotes/fork/results still names it
+    expect(preflight(s, ['--remote', 'fork']).err).toMatch(/sealed\.transcript\s+runs\/c1\/transcript\.jsonl/);
+    s.env.GIT_ALLOW_PROTOCOL = 'file';
+    sh(s.work, s.env, ['remote', 'set-url', '--push', 'fork', 'https://me:hunter2@git.example.invalid/a/e.git']);
+    const shown = preflight(s, ['--remote', 'fork']), json = preflight(s, ['--remote', 'fork', '--json']);
+    expect(shown.err).toContain('https://git.example.invalid/a/e.git');
+    expect(shown.out + shown.err + json.out + json.err).not.toContain('hunter2');
+
+    const o = scratch({ 'a.md': 'a\n' });
+    const strict = path.join(o.root, 'fork.git');
+    sh(o.work, o.env, ['init', '-q', '--bare', strict]); sh(o.work, o.env, ['remote', 'add', 'fork', strict]);
+    commit(o, { '.gstack/pregate.json': policy(SEALED) });
+    sh(o.work, o.env, ['push', '-q', 'fork', 'HEAD:main']); sh(o.work, o.env, ['fetch', '-q', 'fork']); sh(o.work, o.env, ['reset', '-q', '--hard', 'HEAD~1']);
+    commit(o, { 'runs/c1/transcript.jsonl': '{}\n' });
+    expect(preflight(o, ['--remote', 'fork']).out).toMatch(/^SEALED: refused findings=1 /m);
+    expect(hook(o, {}, ['fork', strict]).err).toContain('sealed.transcript');
+  }, 60_000);
+
   test('an origin that pushes to another repository: neither its refs nor its private policy count there', () => {
     const split = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
     commit(split, { 'runs/c1/transcript.jsonl': '{}\n' });
@@ -360,6 +385,7 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
       ['alice@h:evals.git', 'bob@h:evals.git', false],
       ['https://h:8443/a/e.git', 'https://h/a/e.git', false],
       ['git@h:/srv/e.git', 'git@h:srv/e.git', false],
+      ['ssh://git@h/srv/e.git', 'git@h:srv/e.git', false],
       ['https://github.com/acme/evals', 'git@github-work:acme/evals.git', false],
       ['https://git.example/scm/team/evals', 'https://git.example/team/evals', false],
       ['git@git.example:scm/team/evals.git', 'git@git.example:team/evals.git', false],

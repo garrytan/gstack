@@ -387,10 +387,9 @@ const place = (f: CommitFinding) => `${f.severity} ${f.id} (commit ${f.commit.sl
  * exists there, so nothing the branch says allows one. Each commit is read, and the files as a whole, because a rule can need two
  * lines that two commits added.
  */
-export function firstPushFindings(repoRoot: string, head: string, branch: string, timeoutMs: number): { found: string[]; fix: string } | { error: string } {
+export function firstPushFindings(repoRoot: string, head: string, branch: string, timeoutMs: number, remote: string): { found: string[]; fix: string } | { error: string } {
   const scope: Scope = { repoRoot, timeoutMs, env: process.env, headBootstrap: true, config: { allowlist: [] } };
   const answers = new Map<string, ReturnType<DestinationRefs>>();
-  const remote = destination(scope);
   const commits = unpublished(scope, head, remote, (cwd, url) => { if (!answers.has(url)) answers.set(url, destinationRefsUnprompted(cwd, url)); return answers.get(url)!; });
   if (!commits) return { error: `${remote} couldn't be asked which commits it has` };
   const had = new Set([...answers.values()].map(refs => refs?.find(r => r.ref === `refs/heads/${branch}`)?.sha));
@@ -424,7 +423,7 @@ function run(ctx: PregateContext): CheckResult {
   } catch (err) {
     return environmentResult({ id: 'secrets', stage: 'preflight', status: 'incomplete', inputs: baseInputs(ctx) }, launchCause('tool', (err as Error).message), 'git diff of the added lines did not finish; an incomplete scan never passes');
   }
-  const inputs = baseInputs(ctx, { added_lines: sha256(JSON.stringify(parts)), commits_to: tip, ...(commits.length ? { commits: sha256(commits.join('\n')) } : {}), ...(asked ? {} : ORIGIN_NOT_ASKED), ...(ctx.config.allowlist.length ? { allowlist: allowlistDigest(ctx.config.allowlist) } : {}) });
+  const inputs = baseInputs(ctx, { added_lines: sha256(JSON.stringify(parts)), commits_to: tip, push_remote: remote, ...(commits.length ? { commits: sha256(commits.join('\n')) } : {}), ...(asked ? {} : ORIGIN_NOT_ASKED), ...(ctx.config.allowlist.length ? { allowlist: allowlistDigest(ctx.config.allowlist) } : {}) });
   if (!parts.length && !additions.length) return { id: 'secrets', stage: 'preflight', status: 'pass', detail: 'no added lines', inputs };
   // A run killed mid-scan under the same --run id must not keep its added-line copies: clear them before writing new ones.
   fs.rmSync(path.join(ctx.scratch, 'secrets'), { recursive: true, force: true });

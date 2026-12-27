@@ -427,12 +427,12 @@ describe('gstack-ship-release push', () => {
   test('refuses when origin can\'t say which commits it has, on a first push and on a later one', () => {
     const r = repo();
     const head = r.commit({ 'a.ts': 'a\n' });
-    expect(pushSecrets(r.dir, head, 'main')).toEqual({ line: expect.stringContaining('SECRETS: pass') });
-    expect(pushSecrets(r.dir, r.git('rev-parse', 'main'), 'main').stop).toContain('HEAD changed');
+    expect(pushSecrets(r.dir, head, 'main', 'origin')).toEqual({ line: expect.stringContaining('SECRETS: pass') });
+    expect(pushSecrets(r.dir, r.git('rev-parse', 'main'), 'main', 'origin').stop).toContain('HEAD changed');
     r.git('remote', 'set-url', '--push', 'origin', path.join(r.root, 'gone.git'));
-    for (const found of [pushSecrets(r.dir, head, 'main'), firstPushSecrets(r.dir, head, 'feat')]) expect(found.stop).toContain("origin couldn't be asked");
+    for (const found of [pushSecrets(r.dir, head, 'main', 'origin'), firstPushSecrets(r.dir, head, 'feat', 'origin')]) expect(found.stop).toContain("origin couldn't be asked");
     r.git('remote', 'remove', 'origin');
-    expect(firstPushSecrets(r.dir, head, 'feat').stop).toContain("origin couldn't be asked");
+    expect(firstPushSecrets(r.dir, head, 'feat', 'origin').stop).toContain("origin couldn't be asked");
   });
 
   test('a first push refuses every credential: a lesser one, one the branch allows itself, and one that two commits put together', () => {
@@ -447,12 +447,12 @@ describe('gstack-ship-release push', () => {
       const r = repo();
       r.git('--git-dir', r.origin, 'update-ref', '-d', 'refs/heads/main');
       const shas = commits.map(files => r.commit(files));
-      const found = firstPushSecrets(r.dir, shas.at(-1)!, 'feat');
+      const found = firstPushSecrets(r.dir, shas.at(-1)!, 'feat', 'origin');
       expect(found.stop).toContain(file);
       expect(found.stop).toContain(shas[file === 'aws.ini' ? 1 : 0]!.slice(0, 12));
       for (const secret of [google, value, KEY]) expect(found.stop).not.toContain(secret);
       r.git('reset', '-q', '--hard', `${shas[0]}^`);
-      expect(firstPushSecrets(r.dir, r.commit({ 'clean.ts': 'x\n' }), 'feat')).toEqual({ line: 'SECRETS: pass (every commit)' });
+      expect(firstPushSecrets(r.dir, r.commit({ 'clean.ts': 'x\n' }), 'feat', 'origin')).toEqual({ line: 'SECRETS: pass (every commit)' });
     }
   });
 });

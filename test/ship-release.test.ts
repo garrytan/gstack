@@ -533,6 +533,12 @@ test('push publishes to branch.<name>.pushRemote and leaves origin alone', () =>
     expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
     expect(git('ls-remote', '--heads', 'third', 'refs/heads/main')).toBe(main);
     expect(git('ls-remote', '--heads', 'third', 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
+    // A branch that pulls from another remote keeps doing so.
+    expect(git('config', 'branch.feature.remote')).toBe('third');
+    git('config', 'branch.feature.remote', 'origin'); git('config', 'branch.feature.merge', 'refs/heads/main');
+    git('commit', '--allow-empty', '-m', 'triangle');
+    expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
+    expect([git('config', 'branch.feature.remote'), git('config', 'branch.feature.merge')]).toEqual(['origin', 'refs/heads/main']);
     // A name git would read as an option, `.`, or a bare URL never reaches git as a remote.
     git('remote', 'add', '--', '-x', fork);
     for (const name of ['.', '--upload-pack=touch pwned', '-x', fork]) {

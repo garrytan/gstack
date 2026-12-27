@@ -2591,10 +2591,11 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   --not --remotes=<remote>` (and the remote tip when the ref exists); a
   destination with no refs means everything reachable. `--range` names the
   commits explicitly. `gstack-ship-release push` checks the remote it pushes to.
-  When a push URL is another repository than the fetch URL, or the remote was
-  never fetched, `sealed` reads the branch heads at each push URL (receipted,
-  sink `sealed-guard`) and checks every commit one of them lacks; a URL it
-  cannot read counts as holding nothing.
+  When the push goes to a remote other than origin, or to another repository
+  than the one origin fetches from, `sealed` reads the branch heads at each push
+  URL (receipted, sink `sealed-guard`) and checks every commit one of them
+  lacks; a URL it cannot read counts as holding nothing. A fork's tracking refs
+  can outlive a branch that was deleted there, so they are not used.
 - <a id="sealed-skip"></a>**Skipped commits.** When the base branch resolves, a
   listed commit is not rescanned when the destination already holds it or its
   patch already landed. Held: an ancestor of the destination's own
@@ -2706,9 +2707,10 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   pushed commit's: a push can tighten it, never relax it (`allow_paths` come
   from the base branch alone, and a pushed deny glob cannot override one). For a
   push to a fork the base branch is origin's, or the fork's own when origin's is
-  not fetched. The `SEALED:` line names both as
-  `policy=<remote>/<base> + commit <sha12>`, where `<remote>` is the one the
-  base branch was read from.
+  not fetched. When both are fetched, what the fork's own base branch forbids is
+  added too, but not its `allow_paths` or waivers. The `SEALED:` line names each
+  policy it read, as `policy=<remote>/<base> + commit <sha12>`, and prints
+  addresses without a user name or password.
   `gstack-pregate sealed` only checks and never pushes, so confirm a push with
   `git ls-remote <remote> <ref>`. A malformed or
   unreadable policy refuses. Waivers come only from the base branch's
@@ -2726,9 +2728,10 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   counts as public. Public refuses (`SEALED_OUTPUT_REFUSED`, exit 1); private
   warns. A `private` setting covers origin's repository only: a push to any
   other repository looks up that repository's own visibility. Plain
-  HTTPS and SSH addresses of one repository match; an SSH host alias matches
-  neither, so an origin that fetches by one and pushes by the other counts as
-  another repository. With no remote
+  HTTPS and SSH addresses of one repository match, but an SSH host alias matches
+  neither. Outside GitHub, `ssh://git@host/a/b` and `git@host:a/b` don't match
+  each other, because they can name different directories. An origin that fetches
+  by one form and pushes by the other counts as another repository. With no remote
   named `origin`, the policy of the remote you push to applies.
 
 Capy's pull-request tool may not run local git hooks, so an agent runs

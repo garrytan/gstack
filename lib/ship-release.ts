@@ -233,7 +233,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const guards = await prepushGuards(cwd, branch, flag('--base'), flag('--step-timeout'));
   r.add(guards.line);
   if (guards.stop) return refuse(guards.stop, guards.code);
-  const keys = guards.noBase ? firstPushSecrets(cwd, local, branch) : pushSecrets(cwd, local, flag('--base'), to.name);
+  const keys = guards.noBase ? firstPushSecrets(cwd, local, branch, to.name) : pushSecrets(cwd, local, flag('--base'), to.name);
   r.add(keys.line);
   if (keys.stop) return refuse(keys.stop);
   const hook = prepushHook(cwd);
@@ -260,8 +260,12 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
     if (declined) return refuse(`the remote refused the push (${quoted ? quoted.slice(0, 240) : 'its reason is withheld: the secret scanner could not redact it'}): change what it names, run the tests again, then push; a fetch and merge will not fix it; never force-push or bypass a guard`, 'PUSH_REJECTED');
     return refuse(`push failed (${firstLine(p.stderr)}): repair the auth, hook or network cause, run the tests again, then push; never bypass a guard`, 'PUSH_GIT_FAILED');
   }
-  git(cwd, ['config', `branch.${branch}.remote`, to.name]);
-  git(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
+  // A branch that pulls from one remote and pushes to another keeps the one it pulls from.
+  const pulls = git(cwd, ['config', '--get', `branch.${branch}.remote`]).stdout.trim();
+  if (to.name === 'origin' || !pulls || pulls === to.name) {
+    git(cwd, ['config', `branch.${branch}.remote`, to.name]);
+    git(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
+  }
   r.next('open or update the pull request');
   return `PUSH: pushed remote=${to.name} ref=${branch} head=${local}`;
 }
