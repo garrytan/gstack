@@ -52,6 +52,7 @@ _BIN="$_SCRIPT_DIR"
 gstack_state_root_select
 _GH="$_gstack_sr_root"
 _TEL=$("$_BIN/gstack-config" get telemetry 2>/dev/null || echo off)
+gstack_telemetry_muted && _TEL=off
 # Plan B1: an unattended session writes no usage, sends no telemetry and never
 # drains or pushes the artifacts queue, whatever the inherited settings say. The
 # one exception is gstack's own use on Capy: the owner's preferences file can
@@ -113,7 +114,7 @@ if [ "$_TEL" != "off" ] && [ "$_SESSION_KIND" != "unattended" ] && [ "$_SE_LAB_A
   echo '{"skill":"'"$SKILL_NAME"'","duration_s":"'"$_TEL_DUR"'","outcome":"'"$OUTCOME"'","browse":"'"$USED_BROWSE"'","session":"'"$SESSION_ID"'","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"}' >> "$_GH/analytics/skill-usage.jsonl" 2>/dev/null || true
 fi
 
-# Remote telemetry (opt-in, requires binary).
+# Remote telemetry (only when usage counts are on, requires binary).
 if [ "$_TEL" != "off" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
   # Which agent ran this: GSTACK_ACTIVE_HOST names an env-var host; otherwise
   # Claude Code sets CLAUDECODE and Codex sets CODEX_THREAD_ID.

@@ -90,4 +90,6 @@ Read the pull request back: its head must be the commit you tested.
 
 Merge only if the person asked for it: `gstack-land-check --pr <n> --sha <sha>` must say yes, then `gh pr merge <n> --match-head-commit <sha>`, or the way the project's policy names.
 
+**If that put something live,** walk the path a user takes to what changed on the live site. Tell the person you'll look again in ten minutes, wait with `sleep 590` as a background command of its own (if its end doesn't wake you: `sleep 295` twice, each with a timeout above five minutes), and walk it again, several times in a row. Only then say how it stands. If it fails, say that first and how to go back; go back yourself only where the person or the project allows it. If you can't check it there, say so, never "works". Don't wait if nothing went live, `/canary` watched this release or the person said not to.
+
 End with the link, the commit, and what's missing.

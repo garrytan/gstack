@@ -1,0 +1,19 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+/**
+ * gstack-base-branch — print where the repository is hosted and which branch this work targets.
+ *   PLATFORM: GitHub | GitLab | unknown
+ *   BASE_BRANCH: <branch>
+ * Order: the open PR/MR's target, the repository's default branch, origin/HEAD, origin/main,
+ * origin/master, then main. GSTACK_OFFLINE=1 skips gh and glab. Reads only.
+ * Exit: 0 printed · 2 usage.
+ */
+import { detectBaseBranch } from '../lib/default-base';
+
+const args = process.argv.slice(2);
+if (args.length > 0) {
+  const help = args.length === 1 && (args[0] === '--help' || args[0] === '-h');
+  (help ? process.stdout : process.stderr).write('Usage: gstack-base-branch\n  prints PLATFORM: GitHub|GitLab|unknown and BASE_BRANCH: <branch>\n');
+  process.exit(help ? 0 : 2);
+}
+const { platform, branch } = detectBaseBranch(process.cwd());
+process.stdout.write(`PLATFORM: ${platform}\nBASE_BRANCH: ${branch}\n`);

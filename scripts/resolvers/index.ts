@@ -32,7 +32,8 @@ import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generate
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
 import { generateConfidenceCalibration } from './confidence';
 import { generateInvokeSkill, generateCeoModeHandoffHook } from './composition';
-import { generateReviewReads } from './review-reads';
+import { generateRepairCheck, generateReviewReads } from './review-reads';
+import { generateDxFramework, generateDxErrorCompact, generateDxErrorItems } from './dx';
 import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPreflight, generateBrainCacheRefresh } from './gbrain';
 import { generateTasksSectionEmit } from './tasks-section';
 import { SECTION, SECTION_INDEX } from './sections';
@@ -140,7 +141,11 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   CONFIDENCE_CALIBRATION: generateConfidenceCalibration,
   INVOKE_SKILL: generateInvokeSkill,
   REVIEW_READS: generateReviewReads,
+  REPAIR_CHECK: generateRepairCheck,
   SHORT_REVIEW: generateShortReview,
+  DX_FRAMEWORK: generateDxFramework,
+  DX_ERROR_ITEMS: generateDxErrorItems,
+  DX_ERROR_COMPACT: generateDxErrorCompact,
   TASTE_PROFILE: generateTasteProfile,
   BIN_DIR: (ctx) => ctx.paths.binDir,
   // Quotable runtime root for paths under gstack's install (freeze/bin, bin, lib):

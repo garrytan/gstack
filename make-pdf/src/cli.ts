@@ -102,7 +102,7 @@ function printUsage(): void {
   lines.push("  --no-chapter-breaks       Don't start a new page at every H1.");
   lines.push("");
   lines.push("Branding:");
-  lines.push("  --watermark <text>        Diagonal watermark on every page.");
+  lines.push("  --watermark <text>        Diagonal watermark on every page (DRAFT, CONFIDENTIAL).");
   lines.push("  --header-template <html>");
   lines.push("  --footer-template <html>  Mutex with --page-numbers.");
   lines.push("  --no-confidential         Suppress the CONFIDENTIAL footer.");
@@ -118,10 +118,17 @@ function printUsage(): void {
   lines.push("  ```mermaid / ```excalidraw fences render as vector diagrams.");
   lines.push("  Add render=false to a fence info string to keep it as a code block.");
   lines.push("  Local images are inlined; oversized rasters downscale to print resolution.");
-  lines.push("  --strict                  Missing/remote images fail the run (CI mode).");
+  lines.push("  --strict                  Missing, remote, out-of-tree, non-image, oversized or");
+  lines.push("                            non-regular-file images fail the run (CI mode).");
   lines.push("");
   lines.push("Network:");
-  lines.push("  --allow-network           Load external images (off by default).");
+  lines.push("  --allow-network           Load external images (off by default: a remote image");
+  lines.push("                            shows as a visible blocked placeholder).");
+  lines.push("");
+  lines.push("Metadata:");
+  lines.push("  --title <text>            Document title (default: the first H1).");
+  lines.push("  --author <text>           Author for the cover and PDF metadata.");
+  lines.push("  --date <text>             Date for the cover (default: today).");
   lines.push("");
   lines.push("Examples:");
   lines.push("  $P generate letter.md");

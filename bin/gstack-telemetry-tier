@@ -3,6 +3,9 @@
 # the label a Capy session's rows carry.
 #
 #   gstack-telemetry-tier           → off | anonymous | community
+#   gstack-telemetry-tier --send    → the same, and off while an install that
+#                                     switched counts on itself still waits
+#                                     (.telemetry-first-send in the state root)
 #   gstack-telemetry-tier --capy    → the Capy opt-in alone: anonymous | off
 #   gstack-telemetry-tier --source  → the Capy label: capy | gt
 #
@@ -14,6 +17,8 @@
 # one out (docs/privacy.md). No file, no line, two lines, another value or a
 # file over 4 KB is off. Without the opt-in this prints the machine's setting.
 # Unattended sessions stay silent unless opted in: gstack-skill-end asks --capy.
+#
+# DO_NOT_TRACK is off everywhere, whatever the setting or the opt-in says.
 #
 # gstack-telemetry-log labels a Capy session's rows from a fixed list:
 # `telemetry_capy_source: gt` (gstack's maintainer's own machines) gives gt,
@@ -33,6 +38,12 @@ pref() {
 if [ "${1:-}" = "--source" ]; then
   case "$(pref telemetry_capy_source)" in gt) echo gt ;; *) echo capy ;; esac
   exit 0
+fi
+. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo off; exit 0; }
+if gstack_telemetry_muted; then echo off; exit 0; fi
+if [ "${1:-}" = "--send" ]; then
+  gstack_telemetry_wait_select
+  if [ -n "$_gstack_tel_wait" ] && [ "$(date +%s)" -lt "$_gstack_tel_wait" ]; then echo off; exit 0; fi
 fi
 capy=off
 [ "$(pref telemetry_capy)" = anonymous ] && capy=anonymous

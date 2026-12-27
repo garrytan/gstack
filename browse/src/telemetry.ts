@@ -1,5 +1,5 @@
 /**
- * Lightweight telemetry.
+ * Lightweight telemetry — DX D9 from /plan-devex-review.
  *
  * Piggybacks on ~/.gstack/analytics/skill-usage.jsonl pattern (existing
  * gstack telemetry). Hostname + aggregate counters only; no body content,
@@ -41,9 +41,9 @@ async function ensureDir(): Promise<void> {
 
 let telemetryDisabled: boolean | null = null;
 /**
- * Is telemetry disabled for this process? Telemetry is OPT-IN: the consent
- * prompt writes a granted tier ('community' | 'anonymous') to
- * ~/.gstack/config.yaml, and only a granted tier enables emission. Tiers,
+ * Is telemetry disabled for this process? Only a saved tier
+ * ('community' | 'anonymous') in ~/.gstack/config.yaml enables emission: the
+ * consent prompt writes one, and ./setup writes 'anonymous' on a new install. Tiers,
  * checked in order:
  *
  *   1. Env hint GSTACK_TELEMETRY_OFF=1 (set by preambles and test

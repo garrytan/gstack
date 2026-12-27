@@ -263,6 +263,8 @@ echo "LAKE_INTRO: $_LAKE_SEEN"
 if [ "$_CFG_LOADED" = "1" ]; then _TEL="${_gstack_cfg_b_telemetry:-off}"
 else _TEL=$("$_BIN/gstack-config" get telemetry 2>/dev/null || true); fi
 _TEL_PROMPTED="no"; [ -f "$_GH/.telemetry-prompted" ] && _TEL_PROMPTED="yes"
+# DO_NOT_TRACK already answered the question below.
+if gstack_telemetry_muted; then _TEL=off; _TEL_PROMPTED="yes"; fi
 _LEASE_RC=0
 if [ -n "$_LEASE_PID" ]; then
   wait "$_LEASE_PID" 2>/dev/null || _LEASE_RC=$?
@@ -378,12 +380,12 @@ for _RF in CLAUDE.md AGENTS.md; do
   fi
 done
 echo "HAS_ROUTING: $_HAS_ROUTING"
-# /qa, /qa-only, /design-review, /plan-devex-review and /devex-review are gone: a project whose instructions still name one
+# /qa, /qa-only and /design-review are gone: a project whose instructions still name one
 # gets the answer here, unless the user or the project has its own skill or command of that name.
 _RSAID=" "
 for _RF in CLAUDE.md AGENTS.md; do
   [ -f "$_RF" ] || continue
-  _RT="$(grep -oE '((^|[^[:alnum:]_./-])/(gstack-)?(qa|qa-only|design-review|plan-devex-review|devex-review))+([^[:alnum:]_/-]|$)' "$_RF" 2>/dev/null)"
+  _RT="$(grep -oE '((^|[^[:alnum:]_./-])/(gstack-)?(qa|qa-only|design-review))+([^[:alnum:]_/-]|$)' "$_RF" 2>/dev/null)"
   for _RN in ${_RT//[^a-z-]/ }; do
     case "$_RSAID" in *" $_RN "*) continue ;; esac
     for _RM in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${CODEX_HOME:-$HOME/.codex}" "$HOME/.config/opencode" "$HOME/.gemini/antigravity-cli" .github {"$HOME/",}.{claude,agents,codex,gemini,kiro,opencode,cursor,factory,copilot}; do
@@ -391,8 +393,6 @@ for _RF in CLAUDE.md AGENTS.md; do
     done
     case "$_RN" in
       *design-review) _RM="open the page yourself at desktop and phone width and fix what looks wrong" ;;
-      *plan-devex-review) _RM="read the plan as the developer who will use it: how many steps until it first works, and what each error tells them to do" ;;
-      *devex-review) _RM="follow the getting-started docs yourself as a new developer, time it, and report where you got stuck" ;;
       *) _RM="test the app yourself (run it, use it, report what you saw)" ;;
     esac
     echo "REMOVED_SKILL: $_RF names /$_RN, which gstack removed. Where it asks for that, $_RM, and tell the user once to change that line."
@@ -717,6 +717,17 @@ If A: run \`$_BIN/gstack-config set telemetry community\`. If B, ask the follow-
 Options: A) Sure, anonymous is fine  B) No thanks, fully off
 If B→A: \`$_BIN/gstack-config set telemetry anonymous\`. If B→B: \`$_BIN/gstack-config set telemetry off\`.
 Always run: \`touch "$_GH/.telemetry-prompted"\`.
+EOI
+fi
+
+# Setup's notice that usage counts are on, until the agent says it was shown (bin/gstack-telemetry-default.sh).
+if [ "$_SESSION_KIND" = "interactive" ] && [ "${_TEL:-off}" != "off" ] && [ -f "$_GH/.telemetry-notice" ]; then
+  _emit_block telemetry-notice <<EOI
+Show the user this notice, word for word, then continue with their task:
+
+$(cat "$_GH/.telemetry-notice")
+
+Then run: \`$_BIN/gstack-telemetry-sync --seen\`.
 EOI
 fi
 

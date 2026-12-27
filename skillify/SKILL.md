@@ -119,7 +119,7 @@ A "yes" lets you continue. Anything else: refuse with the message above.
 
 From the prototype intent, extract:
 
-- A short skill name: lowercase letters/digits/dashes, ≤32 chars,
+- A short skill name: lowercase letters/digits/dashes, ≤64 chars,
   starts with a letter, no consecutive dashes. E.g.,
   `lobsters-frontpage`, `gh-issue-list`, `pypi-package-stats`.
 - 3–5 trigger phrases the agent should match against in future `/scrape`

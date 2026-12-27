@@ -61,8 +61,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<page-name>': { grammar: ID, what: 'page name slug' },
   '<name>': { grammar: ID, what: 'slug' },
   '<slug>': { grammar: ID, what: 'slug' },
-  '<dimension>': { grammar: ID, what: 'design dimension slug' },
-  '<dim>': { grammar: ID, what: 'profile dimension name' },
+  '<dimension>': { grammar: ID, what: 'design or profile dimension slug' },
   // /design-motion (GSTA-92 plan item 15): capture and export arguments the skill's plan fixes.
   '<frame-size>': { grammar: /^[0-9]+x[0-9]+$/, what: 'design frame size in CSS pixels, WxH' },
   '<cycle-seconds>': { grammar: NUMBER, what: 'loop cycle length in seconds' },
@@ -91,6 +90,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<default>': { grammar: REF, what: 'default branch detected by the skill' },
   '<diff-base>': { grammar: REF, what: 'diff base ref detected by the skill' },
   '<tested-sha>': { grammar: /^[0-9a-f]{40}$/, what: 'the full commit the tests ran on' },
+  '<detected-base-branch>': { grammar: REF, what: 'base branch detected by the skill' },
 
   // Paths printed by earlier gstack blocks or chosen by the skill.
   '<title-file-name>': { grammar: ID, what: 'basename of the mktemp title file printed by the previous block' },

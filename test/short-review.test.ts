@@ -51,6 +51,19 @@ describe('/review', () => {
     at('Skip this without one installed');
   });
 
+  test('a fresh reader who never saw the reasons checks the finished repair, and again after a later one', () => {
+    const order = ['git stash create', '## 5. Check the repair', '--finish <token>'].map(at);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    const check = skill.slice(skill.indexOf('## 5. Check the repair'), skill.indexOf('## 6. '));
+    expect(check).toContain('`subagent_type: "general-purpose"` and never `fork`');
+    expect(check).toContain('git diff <before>');
+    expect(check).toMatch(/If the person asks for more repairs afterwards, a new reader checks the whole repair again/);
+  });
+
+  test("a fix that couldn't be run is shown as unproven", () => {
+    at("A fix that you couldn't build or run is `unproven`, never fixed.");
+  });
+
   test('each fix has a test that failed first, and nothing counts rounds or findings', () => {
     at('see each one fail; then fix, and see them pass');
     expect(skill).not.toMatch(/\b(?:at most|up to|max(?:imum)?) \d+ (?:rounds?|findings?|bugs?)/i);

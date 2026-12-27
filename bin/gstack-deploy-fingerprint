@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# gstack-deploy-fingerprint — remember the deploy setup the user confirmed in /land-and-deploy.
+# Usage: gstack-deploy-fingerprint check   prints FIRST_RUN, CONFIG_CHANGED or CONFIRMED
+#        gstack-deploy-fingerprint save    records the current setup as confirmed
+# Run it from the repository root. The fingerprint covers CLAUDE.md's "## Deploy Configuration"
+# section and the deploy workflow files; it lives in projects/<slug>/land-deploy-confirmed under
+# the state root. CONFIRMED means the user approved this setup, not that a deploy worked.
+# Exit: 0 done · 2 usage · any other: could not read or save it.
+set -uo pipefail
+
+usage() { echo 'Usage: gstack-deploy-fingerprint check | save'; }
+case "${1:-}" in
+  --help|-h) usage; exit 0 ;;
+  check|save) [ "$#" -eq 1 ] || { usage >&2; exit 2; } ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+GSTACK_STATE_ROOT=$("$SCRIPT_DIR/gstack-paths" --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+SLUG=$("$SCRIPT_DIR/gstack-slug" --get SLUG 2>/dev/null); : "${SLUG:?gstack-slug failed; reinstall with ./setup or /gstack-upgrade}"
+FILE="$GSTACK_STATE_ROOT/projects/$SLUG/land-deploy-confirmed"
+
+# Keep these pipelines byte for byte: a different hash asks every user to confirm again.
+fingerprint() {
+  local config workflows
+  config=$(sed -n '/## Deploy Configuration/,/^## /p' CLAUDE.md 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
+  workflows=$(find .github/workflows -maxdepth 1 \( -name '*deploy*' -o -name '*cd*' \) 2>/dev/null | xargs cat 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
+  printf '%s-%s\n' "$config" "$workflows"
+}
+
+if [ "$1" = save ]; then
+  mkdir -p "$(dirname "$FILE")" && fingerprint > "$FILE" || { echo "gstack-deploy-fingerprint: could not save $FILE" >&2; exit 1; }
+  echo "SAVED: $FILE"
+elif [ ! -f "$FILE" ]; then
+  echo FIRST_RUN
+else
+  SAVED=$(cat "$FILE") || exit 1
+  if [ -n "$SAVED" ] && [ "$SAVED" != "$(fingerprint)" ]; then echo CONFIG_CHANGED; else echo CONFIRMED; fi
+fi
