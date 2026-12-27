@@ -487,9 +487,10 @@ function cmdSealed(root: string, rest: string[], json: boolean): number {
   const run = (args: string[]) => { const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000 }); return { status: r.status, stdout: r.stdout ?? '' }; };
   const to = named ? { remote: named } : pushDestination(gitOut(root, ['branch', '--show-current']) ?? '', run);
   if ('error' in to) { process.stderr.write(`gstack-pregate sealed: ${to.error}\n`); return EXIT.usage; }
-  /** The remote the base policy is read from; `dest` is set when the push goes to another one. */
+  /** The remote the base policy is read from; `dest` is set when the push goes past origin. */
   const remote = named ?? 'origin';
-  const dest = to.remote === remote ? null : to.remote;
+  const originUrl = gitOut(root, ['remote', 'get-url', 'origin']);
+  const dest = to.remote === 'origin' || (named && !originUrl) ? null : to.remote;
   const range = flag(rest, '--range');
   const end = range ? (range.split(/\.\.\.?/)[1] || 'HEAD') : 'HEAD';
   const pushedSha = gitOut(root, ['rev-parse', '--verify', '--quiet', `${end}^{commit}`]);
@@ -504,7 +505,7 @@ function cmdSealed(root: string, rest: string[], json: boolean): number {
   const remoteUrl = gitOut(root, ['remote', 'get-url', remote]);
   const report = 'error' in listed
     ? sealedErrorReport(listed.error, dest ?? remoteUrl ?? remote)
-    : evaluateSealed({ repoRoot: root, targets: [{ commits: listed.commits, pushedSha }], baseRef, baseLabel: `${remote}/${base}`, remoteUrl, target: dest ?? remoteUrl ?? remote, remoteName: remoteUrl ? remote : null, skip: !dest && !rest.includes('--no-skip'), ...(dest ? { destinations: { urls, originUrl: remoteUrl } } : {}) });
+    : evaluateSealed({ repoRoot: root, targets: [{ commits: listed.commits, pushedSha }], baseRef, baseLabel: `${remote}/${base}`, remoteUrl, target: dest ?? remoteUrl ?? remote, remoteName: remoteUrl ? remote : null, skip: !dest && !rest.includes('--no-skip'), ...(dest ? { destinations: { urls, originUrl } } : {}) });
   const blocks = report.status === 'refused' || report.status === 'error';
   if (json) { process.stdout.write(JSON.stringify({ ...report, ok: !blocks }) + '\n'); return blocks ? EXIT.fail : EXIT.ok; }
   process.stderr.write(renderSealed(report, 'gstack-pregate sealed'));

@@ -568,7 +568,7 @@ describe('off unless configured (GST-620 item 13)', () => {
   }, 120_000);
 });
 
-describe('pre-push hook: a push to a fork is judged by the fork', () => {
+describe('pre-push hook and sealed --remote: a push to a fork is judged by the fork', () => {
   const addFork = (s: Scratch) => {
     const fork = path.join(s.root, 'fork.git');
     sh(s.work, s.env, ['init', '-q', '--bare', fork]); sh(s.work, s.env, ['remote', 'add', 'fork', fork]);
@@ -583,10 +583,12 @@ describe('pre-push hook: a push to a fork is judged by the fork', () => {
     commit(s, LEAK);
     sh(s.work, s.env, ['push', '-q', 'fork', 'results']);
     expect(hook(s, {}, ['fork', fork]).code).toBe(0);
+    expect(preflight(s, ['--remote', 'fork']).code).toBe(0);
     sh(fork, s.env, ['update-ref', '-d', 'refs/heads/results']);
     const r = hook(s, {}, ['fork', fork]);
     expect(r.code).toBe(1);
     expect(r.err).toContain('sealed.transcript  runs/c1/transcript.jsonl');
+    expect(preflight(s, ['--remote', 'fork']).code).toBe(1);
   });
 
   test('a stale copy of its main does not count as landed', () => {
@@ -609,10 +611,12 @@ describe('pre-push hook: a push to a fork is judged by the fork', () => {
     const r = hook(s, {}, ['fork', fork]);
     expect(r.code).toBe(1);
     expect(r.err).toContain('describes origin, not the repository you push to');
+    expect(preflight(s, ['--remote', 'fork']).code).toBe(1);
     expect(hook(s).code).toBe(0);
     sh(s.work, s.env, ['remote', 'add', 'same', s.origin]); sh(s.work, s.env, ['fetch', '-q', 'same']);
     expect(hook(s, {}, ['same', s.origin]).code).toBe(0);
     sh(s.work, s.env, ['remote', 'remove', 'origin']);
     expect(hook(s, {}, ['fork', fork]).code).toBe(0);
+    expect(preflight(s, ['--remote', 'fork']).code).toBe(0);
   });
 });

@@ -2589,7 +2589,8 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
 - **Boundary.** Every commit the push publishes: `git rev-list <local sha>
   --not --remotes=<remote>` (and the remote tip when the ref exists); a
   destination with no refs means everything reachable. For a remote other than
-  `origin`, that remote is asked which commits it has now. `--range` names the
+  `origin`, that remote is asked which commits it has now; in a clone with no
+  `origin`, a remote you name is treated as `origin`. `--range` names the
   commits explicitly.
 - <a id="sealed-skip"></a>**Skipped commits.** When the base branch resolves, a
   listed commit is not rescanned when the destination already holds it or its
