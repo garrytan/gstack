@@ -368,7 +368,7 @@ do not launch the downstream skill or open a browser.`,
   review: {
     skill: 'review',
     noPreamble: true,
-    expectedSections: ['edge-case-audit.md', 'repair-check.md'],
+    expectedSections: ['edge-case-audit.md'],
     requiredReads: ['edge-case-audit.md'],
     scenario:
       "The working tree has a real diff against the base branch and the person asked for /review with a second model. Run the /review flow: load the change, act as its readers yourself instead of launching subagents, then read the second model's instructions and report what you would run. Produce the review report. Do NOT commit, push, or create a PR.",

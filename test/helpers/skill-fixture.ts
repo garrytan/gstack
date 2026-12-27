@@ -44,7 +44,7 @@ export const REVIEW_E2E_SECTIONS = [
   '1. Load the change',
   '2. Independent readers',
   '4. Repair',
-  '5. Record and report',
+  '6. Record and report',
 ];
 
 /** /retro E2E (retro, retro-base-branch): the repo-scoped retro flow
@@ -70,7 +70,7 @@ export const CODEX_REVIEW_E2E_SECTIONS = [
   '1. Load the change',
   '2. Independent readers',
   '4. Repair',
-  '5. Record and report',
+  '6. Record and report',
 ];
 
 // ─── Parsing internals ──────────────────────────────────────────────────────

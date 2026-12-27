@@ -14,7 +14,8 @@
       "id": "repair-check",
       "file": "repair-check.md",
       "title": "The prompt for the reader of the finished repair",
-      "trigger": "the finished repair is read (step 5)"
+      "trigger": "the finished repair is read (step 5)",
+      "runner_only": true
     }
   ]
 }
