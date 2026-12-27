@@ -622,6 +622,10 @@ export class BrowserManager {
     this.proxyConfig = cfg;
   }
 
+  getProxyConfig() {
+    return this.proxyConfig;
+  }
+
   /**
    * Public-only mode (#4812): pin the proxy server.ts just set as the only
    * one every later launch may use (proxyLaunchArgs checks it).
@@ -1932,6 +1936,10 @@ export class BrowserManager {
     if (this.context) {
       await this.context.setExtraHTTPHeaders(this.extraHeaders);
     }
+  }
+
+  getExtraHeaders(): Readonly<Record<string, string>> {
+    return this.extraHeaders;
   }
 
   // ─── User Agent ────────────────────────────────────────────

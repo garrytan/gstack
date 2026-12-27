@@ -12,6 +12,7 @@ import { generatePickerCode } from './cookie-picker-routes';
 import { formatCookieImportResult, parseCookieImportArgs, runCookieImport, validateCookieTarget } from './cookie-import-operation';
 import { validateCookieAuthOptions, validateCookieStorageSupport } from './cookie-auth-verification';
 import { validateNavigationUrl } from './url-validation';
+import { downloadChecked, followRedirects } from './checked-redirects';
 import { validateOutputPath, validateReadPath } from './path-security';
 import { guardScreenshotPath } from './screenshot-size-guard';
 import * as fs from 'fs';
@@ -1223,14 +1224,16 @@ export async function handleWriteCommand(
         // Content-Disposition headers, or anti-bot CDN chains where
         // page.request.fetch() can't follow the auth/redirect chain.
         await validateNavigationUrl(url);
-        const downloadPromise = page.waitForEvent('download', { timeout: 60000 });
-        // Use goto with 'commit' wait — the page may redirect to trigger
-        // the download, so 'domcontentloaded' may never fire.
-        page.goto(url, { waitUntil: 'commit', timeout: 30000 }).catch(() => {
-          // Navigation may "fail" because the response is a download,
-          // not a page. The download event handles it.
+        const download = await downloadChecked(bm, page, () => {
+          const downloadPromise = page.waitForEvent('download', { timeout: 60000 });
+          // Use goto with 'commit' wait — the page may redirect to trigger
+          // the download, so 'domcontentloaded' may never fire.
+          page.goto(url, { waitUntil: 'commit', timeout: 30000 }).catch(() => {
+            // Navigation may "fail" because the response is a download,
+            // not a page. The download event handles it.
+          });
+          return downloadPromise;
         });
-        const download = await downloadPromise;
         const failure = await download.failure();
         if (failure) {
           throw new Error(`Download failed: ${failure}`);
@@ -1282,13 +1285,14 @@ export async function handleWriteCommand(
         // returned to the caller (base64) or written to disk where
         // GET /file serves it back.
         await validateNavigationUrl(url);
-        const response = await page.request.fetch(url, { timeout: 30000 });
-        const status = response.status();
-        if (status >= 400) {
-          throw new Error(`Download failed: HTTP ${status} ${response.statusText()}`);
+        const startedAt = Date.now();
+        const response = await page.request.fetch(url, { timeout: 30000, maxRedirects: 0 });
+        const file = await followRedirects(bm, page, response, startedAt);
+        if (file.status >= 400) {
+          throw new Error(`Download failed: HTTP ${file.status} ${file.statusText}`);
         }
-        contentType = response.headers()['content-type'] || 'application/octet-stream';
-        buffer = Buffer.from(await response.body());
+        contentType = file.contentType;
+        buffer = file.body;
         if (buffer.length > 200 * 1024 * 1024) {
           throw new Error('File too large (>200MB).');
         }
@@ -1388,14 +1392,16 @@ export async function handleWriteCommand(
           // must not reach cloud metadata, ULA ranges, or the rest of
           // the blocklist. See url-validation.ts for the full list.
           await validateNavigationUrl(url);
-          const response = await page.request.fetch(url, { timeout: 30000 });
-          if (response.status() >= 400) throw new Error(`HTTP ${response.status()}`);
-          const ct = response.headers()['content-type'] || 'application/octet-stream';
+          const startedAt = Date.now();
+          const response = await page.request.fetch(url, { timeout: 30000, maxRedirects: 0 });
+          const file = await followRedirects(bm, page, response, startedAt);
+          if (file.status >= 400) throw new Error(`HTTP ${file.status}`);
+          const ct = file.contentType;
           const ext = mimeToExt(ct.split(';')[0].trim());
           const filename = `${type}-${String(i + 1).padStart(3, '0')}${ext}`;
           const filePath = path.join(dir, filename);
           validateOutputPath(filePath);
-          const body = Buffer.from(await response.body());
+          const body = file.body;
           try {
             fs.writeFileSync(filePath, body);
           } catch (writeErr: any) {
