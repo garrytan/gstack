@@ -1079,6 +1079,26 @@ describe('review regression suite (pricing, diff parity, fail-closed parsing, re
       const symRes = runCli(['static', '--json', '--root', symDir]);
       expect(symRes.status).toBe(4);
       expect((JSON.parse(symRes.stdout) as AuditReport).status).toBe('incomplete');
+
+      // Only a link to a scanned script beside it hides nothing: without git, in the working tree and at a ref
+      writeFiles(symDir, { 'bin/payload': 'sleep 1\n', 'scripts/tmp/ok.sh': '#!/usr/bin/env bash\necho ok\n', 'other/sub/keep': '', 'other/ok.sh': 'sleep 1\n' });
+      const relink = (target: string, link = 'scripts/linked.sh') => {
+        for (const name of ['scripts/linked.sh', 'bin/linked']) fs.rmSync(path.join(symDir, name), { force: true });
+        fs.symlinkSync(target, path.join(symDir, link));
+      };
+      relink('ok.sh');
+      expect(runCli(['static', '--json', '--root', symDir]).status).toBe(0);
+      fs.symlinkSync('../other/sub', path.join(symDir, 'scripts', 'd'));
+      const symGit = initGitRepo(symDir);
+      for (const [target, link, status] of [
+        ['ok.sh', undefined, 0], ['/tmp/ok.sh', undefined, 4], ['d/../ok.sh', undefined, 4], ['../bin/payload', undefined, 4], ['payload', 'bin/linked', 4], ['gone.sh', undefined, 4],
+      ] as const) {
+        relink(target, link);
+        symGit(['add', '-A']);
+        symGit(['commit', '-m', 'linked']);
+        expect(runCli(['static', '--json', '--root', symDir]).status, `static ${target}`).toBe(status);
+        expect(runCli(['diff', '--base', 'HEAD', '--json', '--root', symDir]).status, `diff ${target}`).toBe(status);
+      }
     }
 
     // 4. CI-06 event-matched cancellation, matrix.exclude, shell comment sleep, and reusable YAML anchors

@@ -388,7 +388,7 @@ When invoked directly as `/gstack-upgrade` (not from a preamble):
 1. Force a fresh update check (bypass cache):
 ```bash
 _C=~/.claude/skills/gstack/bin/gstack-update-check
-[ -x "$_C" ] || _C=.claude/skills/gstack/bin/gstack-update-check
+[ -d ~/.claude/skills/gstack ] || _C=.claude/skills/gstack/bin/gstack-update-check
 "$_C" --force 2>/dev/null || true
 ```
 

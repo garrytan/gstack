@@ -26,7 +26,7 @@ import {
   discardStaged,
   validateSkillName,
 } from '../src/browser-skill-write';
-import type { TierPaths } from '../src/browser-skills';
+import { readBrowserSkill, type TierPaths } from '../src/browser-skills';
 
 let tmpRoot: string;
 let tiers: TierPaths;
@@ -189,6 +189,16 @@ describe('commitSkill', () => {
     expect(fs.existsSync(path.join(dest, 'SKILL.md'))).toBe(true);
     // The staged dir is gone (rename moved it).
     expect(fs.existsSync(stagedDir)).toBe(false);
+  });
+
+  it('a skill the user approved for the project may run there, and an edit needs a new yes', () => {
+    fs.mkdirSync(tiers.project!, { recursive: true });
+    const stagedDir = stageSkill({ name: 'test-skill', files: sampleFiles(), spawnId: 'commit-p', tmpRoot: stagingTmpRoot });
+    const dest = commitSkill({ name: 'test-skill', tier: 'project', stagedDir, tiers });
+    expect(readBrowserSkill('test-skill', tiers)).toMatchObject({ tier: 'project', frontmatter: { trusted: false } });
+    expect(readBrowserSkill('test-skill', tiers)!.notAllowed).toBeUndefined();
+    fs.appendFileSync(path.join(dest, 'script.ts'), '\n');
+    expect(readBrowserSkill('test-skill', tiers)!.notAllowed).toBe(true);
   });
 
   it('refuses to clobber an existing skill at the same path', () => {

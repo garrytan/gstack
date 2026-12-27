@@ -14,7 +14,9 @@ const SCRIPT = path.join(import.meta.dir, '..', 'bin', 'gstack-safe-git');
 const REAL_GIT = Bun.which('git') || 'git';
 const NODE = Bun.which('node') || process.execPath;
 const PREFIX = ['--no-pager', '--no-lazy-fetch', '--no-replace-objects',
-  '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'diff.submodule=short'];
+  '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'diff.submodule=short',
+  '-c', 'log.diffMerges=separate', '-c', 'format.pretty=medium', '-c', 'submodule.recurse=false', '-c', 'gpg.program=false', '-c', 'gpg.openpgp.program=false',
+  '-c', 'gpg.x509.program=false', '-c', 'gpg.ssh.program=false'];
 const RECORDED_ENV = ['GIT_OPTIONAL_LOCKS', 'GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT',
   'GIT_EXTERNAL_DIFF', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'];
 
@@ -192,6 +194,8 @@ describe('gstack-safe-git', () => {
     [['cat-file', '--filters', 'HEAD:tracked.txt'], /diff drivers or filters/],
     [['cat-file', '--textconv', 'HEAD:tracked.txt'], /diff drivers or filters/],
     [['grep', '-Ocat', 'hello'], /launches a pager program/],
+    [['grep', '-nO', 'hello'], /launches a pager program/],
+    [['log', '-p', '--submodule=diff'], /submodule/],
     [['grep', '--open-files-in-pager=cat', 'hello'], /launches a pager program/],
     [['grep', '--recurse-submodules', 'hello'], /reads outside/],
     [['ls-files', '--cached', '--others', '--exclude-standard'], /NUL-delimited with -z/],

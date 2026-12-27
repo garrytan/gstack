@@ -299,6 +299,7 @@ export function probeGbrainBin(env?: NodeJS.ProcessEnv): GbrainBinProbe {
       timeout: versionProbeTimeoutMs(e),
       stdio: ["ignore", "ignore", "ignore"],
       env: e,
+      cwd: gbrainChildCwd(undefined, e),
       shell: NEEDS_SHELL_ON_WINDOWS, // #1731: gbrain is a .cmd shim on Windows
     });
     result = { bin: "gbrain", timedOut: false };
@@ -328,6 +329,7 @@ export function readGbrainVersion(env?: NodeJS.ProcessEnv): string {
       timeout: versionProbeTimeoutMs(e),
       stdio: ["ignore", "pipe", "ignore"],
       env: e,
+      cwd: gbrainChildCwd(undefined, e),
       shell: NEEDS_SHELL_ON_WINDOWS, // #1731: gbrain is a .cmd shim on Windows
     });
     result = out.trim().split("\n")[0] || "";

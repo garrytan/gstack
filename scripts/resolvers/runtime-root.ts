@@ -96,7 +96,8 @@ export function runtimeRootPrelude(ctx: TemplateContext): string {
  * DESIGN SETUP, MAKE-PDF SETUP and the prelude all use this, so a later fence
  * runs the binary setup checked. Env-var hosts derive from `GSTACK_ROOT`, which
  * the prelude already resolved; other hosts probe the same way, the user's own
- * install first and the repo-local one only without it. make-pdf's binary is
+ * install first and the repo-local one only when the user has no install at all
+ * (an install that lacks this one binary needs a rebuild instead). make-pdf's binary is
  * `make-pdf/dist/pdf`, and `MAKE_PDF_BIN` (a contributor dev build) wins on
  * every host.
  */
@@ -107,14 +108,14 @@ export function binaryAssignment(ctx: TemplateContext, tool: 'browse' | 'design'
 P=""
 [ -n "$MAKE_PDF_BIN" ] && [ -x "$MAKE_PDF_BIN" ] && P="$MAKE_PDF_BIN"
 [ -z "$P" ] && P="${toShellPath(ctx.paths.skillRoot)}/make-pdf/dist/pdf"
-[ ! -x "$P" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/${ctx.paths.localSkillRoot}/make-pdf/dist/pdf" ] && P="$_ROOT/${ctx.paths.localSkillRoot}/make-pdf/dist/pdf"`;
+[ ! -x "$P" ] && [ ! -d "${toShellPath(ctx.paths.skillRoot)}" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/${ctx.paths.localSkillRoot}/make-pdf/dist/pdf" ] && P="$_ROOT/${ctx.paths.localSkillRoot}/make-pdf/dist/pdf"`;
   }
   const v = tool === 'browse' ? 'B' : 'D';
   const dir = tool === 'browse' ? ctx.paths.browseDir : ctx.paths.designDir;
   if (getHostConfig(ctx.host).usesEnvVars) return `${v}=$GSTACK_ROOT/${tool}/dist/${tool}`;
   return `_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
 ${v}="${toShellPath(dir)}/${tool}"
-[ ! -x "$${v}" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/${ctx.paths.localSkillRoot}/${tool}/dist/${tool}" ] && ${v}="$_ROOT/${ctx.paths.localSkillRoot}/${tool}/dist/${tool}"`;
+[ ! -d "${toShellPath(ctx.paths.skillRoot)}" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/${ctx.paths.localSkillRoot}/${tool}/dist/${tool}" ] && ${v}="$_ROOT/${ctx.paths.localSkillRoot}/${tool}/dist/${tool}"`;
 }
 
 /** The prelude one fence needs, or '' when it needs none. */

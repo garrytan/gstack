@@ -13,7 +13,7 @@
 
 import { spawnSync } from "child_process";
 import { sha256Hex, writeReceipt } from "../egress-receipt.js";
-import { spawnGbrain, buildGbrainEnv, NEEDS_SHELL_ON_WINDOWS } from "../gbrain-exec";
+import { spawnGbrain, buildGbrainEnv, gbrainChildCwd, NEEDS_SHELL_ON_WINDOWS } from "../gbrain-exec";
 import { ensureSourceRegistered, probeSource, sourcePageCount } from "../gbrain-sources";
 import {
   assertCapability,
@@ -244,6 +244,7 @@ export class GbrainProvider implements CodeProvider {
       encoding: "utf-8",
       timeout: opts.timeout ?? DEFAULT_TIMEOUT_MS,
       env: buildGbrainEnv({ baseEnv: opts.env }),
+      cwd: gbrainChildCwd(undefined, opts.env),
       shell: NEEDS_SHELL_ON_WINDOWS,
     });
   }
