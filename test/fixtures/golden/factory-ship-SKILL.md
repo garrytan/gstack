@@ -115,13 +115,18 @@ Read the pull request back: its head must be the commit you tested. If the perso
 
 Then `gstack-land-check --pr <n> --sha <sha>` must say yes, and `gh pr merge <n> --match-head-commit <sha>` merges it, or the way the project's policy names.
 
-**Go live**, if they asked for it or if merging releases it by itself. Release the merge commit and check on the live site that the change works; if you can't check it there, say so, never "works". Much trouble starts minutes later, so then watch for 10 minutes: one command that looks every 15 seconds and ends at the first of these signs.
+**Go live**, if they asked for it or if merging releases it by itself. Release the merge commit and check on the live site that the change works; if you can't check it there, say so, never "works". Much trouble starts minutes later, so tell the person that you'll now watch for 10 minutes, and do it: one command that looks every 15 seconds and ends at the first of these signs.
 
 - The page you changed fails, or takes three times as long as before the release.
 - The logs of any part, background jobs too, show an error they didn't have before, or a 4xx or 5xx for an address that used to work.
-- The checks on `<base>` turn red, or someone writes on the pull request.
+- The checks on `<base>` turn red, or someone writes on the pull request. Deal with that, then watch the rest of the time. It's no reason to go back unless the live site is broken too.
 
-If there's trouble, go back at once and look for the cause afterwards. Check that the live site works again (that needs no second watch), then take the change out of `<base>` too with a second pull request, or the next release brings it back.
+Don't watch if the person said not to wait or `/canary` watches this release. Then say in your report that you looked only once, and why.
+
+**If the live site is broken:**
+
+- The project's own notes say how to go back, and no data is lost by it: go back at once without asking, and look for the cause afterwards. Check that the live site works again (that needs no second watch), then take the change out of `<base>` too with a second pull request, or the next release brings it back.
+- Otherwise, also when you worked out a way back yourself, such as releasing the older commit again: say first that the site is broken, name the way back and ask. If nobody is there to answer, leave the release alone and put that at the top of your report.
 
 A release without a live site or service has nothing to watch: install what people get and try it.
 
