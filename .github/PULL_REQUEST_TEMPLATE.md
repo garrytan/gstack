@@ -1,3 +1,5 @@
+> **Submitting from a fork?** You can ignore the automatic Trunk merge instructions. You don't need queue access. We review your PR as a reference. If we adopt the fix, we rebuild it on our branch, credit you and link the result here.
+>
 > **How external PRs work here:** Responsiveness is open; the code supply chain is closed.
 >
 > - **Issues, minimal repros, and production bug reports are the highest-leverage contributions** — we triage and fix real bugs quickly.
