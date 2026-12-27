@@ -171,12 +171,13 @@ with `PUSH_REFUSED`, exit 3, as `gstack-post pr-create` does) always ends with
 exactly one line saying whether the branch reached the remote:
 
 ```
-PUSH: pushed remote=origin ref=<branch> head=<full sha>
-PUSH: already_pushed remote=origin ref=<branch> head=<full sha>
+PUSH: pushed remote=<remote> ref=<branch> head=<full sha>
+PUSH: already_pushed remote=<remote> ref=<branch> head=<full sha>
 PUSH: failed reason=<code>
 ```
 
-`pushed` means this run's `git push` updated the branch; `already_pushed`
+`<remote>` is where git pushes that branch: `branch.<branch>.pushRemote`, else
+`remote.pushDefault`, else `origin`. `pushed` means this run's `git push` updated the branch; `already_pushed`
 means the remote branch already pointed at HEAD, so nothing was sent. `failed`
 means nothing was pushed, with one of three codes:
 [`PUSH_REFUSED`](../crew/docs/troubleshooting.md#push-refused) (a check stopped it before

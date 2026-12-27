@@ -230,7 +230,8 @@ Two stages with separate clocks, both printed:
   pointer files scan as text. A merge-base diff git does not finish
   (an error, a kill or a full buffer) is `PREGATE_ENVIRONMENT`, never a pass.
   The pass line names the files read: `12 added lines clean in 3 files (1 binary)`.
-  The check then reads every commit on HEAD that origin doesn't have, because
+  The check then reads every commit on HEAD that origin doesn't have (or the remote the branch
+  pushes to, when `branch.<name>.pushRemote` or `remote.pushDefault` names another one), because
   a push publishes those too: a key that one commit adds and a later commit
   deletes still fails. It asks every repository a push to origin goes to which
   commits it has (never stopping for a passphrase or a host key), and doesn't
