@@ -17,8 +17,8 @@
  *
  * The publication boundary is every commit the push publishes: the local sha
  * minus everything the destination remote already has (`git rev-list <local>
- * --not --remotes=<remote> ^<remote sha>`); a destination with no refs means
- * everything reachable. Path rules see every path a commit adds, renames or
+ * --not --remotes=<remote> ^<remote sha>` for origin; another remote is asked
+ * what it has); a destination with no refs means everything reachable. Path rules see every path a commit adds, renames or
  * copies, independent of content (binary, empty, add-then-delete); text rules
  * see each commit's added lines. The effective policy is the union of the
  * destination base branch's `sealed` and the pushed one (a push can tighten,

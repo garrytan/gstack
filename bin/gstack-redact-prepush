@@ -729,19 +729,24 @@ function messagesBlock(refs: Array<{ localSha: string; remoteSha: string }>): bo
   return blocked;
 }
 
-/** The sealed-output guard over every commit this push publishes (lib/sealed-guard.ts); null when nothing is pushed. */
+/**
+ * The sealed-output guard over every commit this push publishes (lib/sealed-guard.ts); null when nothing is pushed. A push to a
+ * remote other than origin is judged as `gstack-pregate sealed` judges it: by the commits that remote itself reports, and by its own visibility.
+ */
 function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): SealedReport | null {
   if (!refs.length) return null;
   const target = pushTarget();
   const remoteName = target.kind === "remote" ? target.name : target.kind === "unknown" && git(["remote"]).split("\n").includes("origin") ? "origin" : null;
   const remoteUrl = process.argv[3] || (remoteName ? git(["remote", "get-url", remoteName]).trim() : "") || null;
+  const originUrl = git(["remote", "get-url", "origin"]).trim();
+  const elsewhere = target.kind === "remote" && target.name !== "origin" && !!originUrl;
   const targets: Array<{ commits: string[]; pushedSha: string }> = [];
   for (const ref of refs) {
-    const published = publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });
+    const published = elsewhere ? { commits: commitsToPublish(ref.localSha, ref.remoteSha) } : publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });
     if ("error" in published) return sealedErrorReport(published.error, remoteUrl ?? "the push target");
     targets.push({ commits: published.commits, pushedSha: ref.localSha });
   }
-  return evaluateSealed({ repoRoot: ".", targets, baseRef: defaultRemoteBranch(), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName });
+  return evaluateSealed({ repoRoot: ".", targets, baseRef: defaultRemoteBranch(), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName, ...(elsewhere ? { skip: false, destinations: { urls: [remoteUrl!], originUrl } } : {}) });
 }
 
 function main() {
