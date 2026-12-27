@@ -51,6 +51,8 @@ esac
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
+const SKIPPED = "ASIDE_SKIPPED: GSTACK_SKIP_ASIDE=1 (don't offer Aside)\n";
+
 describe('emitted Aside readiness probe', () => {
   test('research shares the complete setup probe', () => {
     expect(generateAsideResearch(ctx)).toContain(probe);
@@ -63,9 +65,14 @@ describe('emitted Aside readiness probe', () => {
         expect(result.output).toBe('ASIDE_UNAVAILABLE: bounded probe unavailable\n');
         expect(result.calls).toBe('');
       }
-      for (const result of [run(shell, 'none', 'absent'), run(shell, 'none', 'ready', true)]) {
-        expect(result.output).toBe('NEEDS_ASIDE: Darwin\n');
-        expect(result.calls).toBe('');
+      const absent = run(shell, 'none', 'absent');
+      expect([absent.output, absent.calls]).toEqual(['NEEDS_ASIDE: Darwin\n', '']);
+    });
+    // The skills ask a Mac user to download Aside on NEEDS_ASIDE: Darwin, so an opted-out one must never see that line (#5928).
+    shellTest(`${shell}: GSTACK_SKIP_ASIDE=1 on a Mac says skipped, with Aside absent or installed, and never runs it`, () => {
+      for (const mode of ['absent', 'ready']) {
+        const result = run(shell, 'none', mode, true);
+        expect([result.output, result.calls]).toEqual([SKIPPED, '']);
       }
     });
     shellTest(`${shell}: NEEDS_ASIDE names GSTACK_PLATFORM, else the kernel uname reports`, () => {
@@ -87,8 +94,8 @@ describe('emitted Aside readiness probe', () => {
         expect(result.calls).not.toContain('--version');
       });
       armTest(`${shell}/${arm}: absent and skipped never invoke Aside`, () => {
-        for (const result of [run(shell, arm, 'absent'), run(shell, arm, 'ready', true)]) {
-          expect(result.output).toBe('NEEDS_ASIDE: Darwin\n');
+        for (const [result, output] of [[run(shell, arm, 'absent'), 'NEEDS_ASIDE: Darwin\n'], [run(shell, arm, 'ready', true), SKIPPED]] as const) {
+          expect(result.output).toBe(output);
           expect(result.calls).toBe('');
         }
       });
