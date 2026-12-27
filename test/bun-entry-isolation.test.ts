@@ -23,6 +23,7 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs, bunProjectArgs, emptyBunConfig } from '../lib/bun-isolation';
 import { scriptInvocation } from '../lib/script-invocation';
@@ -210,6 +211,19 @@ describe('GSTA-56: gstack never takes configuration from the audited repository'
       if (flags === SHELL_FLAGS) for (const gap of configDefinitionGaps(text)) offenders.push(`${f}:${gap}`);
     }
     expect(offenders).toEqual([]);
+  });
+
+  test('the Git hook gstack writes into a repository starts a shipped shell file, which the test above covers', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-text-'));
+    try {
+      const { installPrepushHookAt } = await import(path.join(ROOT, 'bin', 'gstack-redact'));
+      expect(installPrepushHookAt(dir, '/opt/gstack/bin/gstack-redact-prepush', { writeStdout: () => {} }).exitCode).toBe(0);
+      const hook = fs.readFileSync(path.join(dir, 'pre-push'), 'utf8');
+      expect(hook.split('\n').flatMap(line => unisolatedBunCalls(line, SHELL_FLAGS))).toEqual([]);
+      const started = [...hook.matchAll(/"\/opt\/gstack\/([^"]+)"/g)].map(m => m[1]!);
+      expect(started).toHaveLength(1);
+      expect(TRACKED.filter(isShell)).toContain(started[0]!);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('TypeScript spawns of a Bun carry bunIsolationArgs()', () => {

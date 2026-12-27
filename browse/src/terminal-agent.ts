@@ -379,7 +379,7 @@ function buildTabAwarenessHint(stateDir: string): string {
     `In both files, ${PAGE_WRITTEN_NOTE}`,
     '',
     'Tab manipulation commands (via $B):',
-    '  ($B is the gstack browse CLI. This shell does not set it, so resolve it the way the /browse skill does: ~/.claude/skills/gstack/browse/dist/browse if present, else the project\'s .claude/skills/gstack/browse/dist/browse.)',
+    '  ($B is the gstack browse CLI. This shell does not set it, so resolve it the way the /browse skill does: ~/.claude/skills/gstack/browse/dist/browse, or the project\'s .claude/skills/gstack/browse/dist/browse only if ~/.claude/skills/gstack doesn\'t exist.)',
     '  $B tab <id>                 — switch to a tab',
     '  $B newtab [url]             — open a new tab',
     '  $B closetab [id]            — close a tab (current if no id)',

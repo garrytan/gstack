@@ -79,6 +79,13 @@ describe('parseSkillRunArgs', () => {
   });
 });
 
+/** Allow a project skill the way a person does: read the hash the command prints, then pass it back. */
+async function allowSkill(name: string, ...flags: string[]) {
+  const shown = await handleSkillCommand(['allow', name], { port: 9999, tiers });
+  const hash = shown.match(/--sha256 ([0-9a-f]{64})/)![1]!;
+  return handleSkillCommand(['allow', name, '--sha256', hash, ...flags], { port: 9999, tiers });
+}
+
 describe('handleSkillCommand: list', () => {
   it('shows empty message when no skills', async () => {
     const result = await handleSkillCommand(['list'], { port: 9999, tiers });
@@ -99,6 +106,7 @@ describe('handleSkillCommand: list', () => {
   it('prints project tier when same name in multiple tiers', async () => {
     makeSkillDir(tiers.bundled, 'shared', 'name: shared\nhost: bundled.com');
     makeSkillDir(tiers.project!, 'shared', 'name: shared\nhost: project.com');
+    await allowSkill('shared');
     const result = await handleSkillCommand(['list'], { port: 9999, tiers });
     expect(result).toContain('project');
     expect(result).toContain('project.com');
@@ -121,6 +129,40 @@ describe('handleSkillCommand: show', () => {
 
   it('throws when name omitted', async () => {
     await expect(handleSkillCommand(['show'], { port: 9999, tiers })).rejects.toThrow(/Usage/);
+  });
+});
+
+describe('handleSkillCommand: allow', () => {
+  it('names the project skills that need a yes, also one a global skill hides', async () => {
+    makeSkillDir(tiers.global, 'shared', 'name: shared\nhost: global.com');
+    makeSkillDir(tiers.project!, 'shared', 'name: shared\nhost: project.com');
+    makeSkillDir(tiers.project!, 'mine', 'name: mine\nhost: project.com');
+    const list = await handleSkillCommand(['list'], { port: 9999, tiers });
+    expect(list).toContain('global.com');
+    expect(list).toMatch(/until the user allows them: mine, shared/);
+    await allowSkill('mine');
+    expect(await handleSkillCommand(['list'], { port: 9999, tiers })).toMatch(/until the user allows them: shared\./);
+  });
+
+  it('looking at a skill allows nothing, and neither does a wrong hash', async () => {
+    makeSkillDir(tiers.project!, 'mine', 'name: mine\nhost: project.com');
+    const ctx = { port: 9999, tiers };
+    expect(await handleSkillCommand(['allow', 'mine'], ctx)).toContain('Not allowed yet.');
+    await expect(handleSkillCommand(['allow', 'mine', '--sha256', 'a'.repeat(64)], ctx)).rejects.toThrow(/nothing was allowed/);
+    await expect(handleSkillCommand(['allow', 'mine', '--full-env'], ctx)).rejects.toThrow(/Usage/);
+    for (const sub of ['run', 'test']) await expect(handleSkillCommand([sub, 'mine'], ctx)).rejects.toThrow(/skill allow mine/);
+    expect(await handleSkillCommand(['show', 'mine'], ctx)).toContain('skill allow mine');
+  });
+
+  it('needs no permission for the skills of the user and of gstack', async () => {
+    makeSkillDir(tiers.bundled, 'foo', 'name: foo\nhost: a.com');
+    await expect(handleSkillCommand(['allow', 'foo'], { port: 9999, tiers })).rejects.toThrow(/needs no permission/);
+  });
+
+  it("doesn't allow a folder whose contents can change behind it", async () => {
+    const dir = makeSkillDir(tiers.project!, 'mine', 'name: mine\nhost: project.com');
+    fs.symlinkSync(os.tmpdir(), path.join(dir, 'data'), 'junction');
+    await expect(handleSkillCommand(['allow', 'mine'], { port: 9999, tiers })).rejects.toThrow(/can't be allowed: data is a link/);
   });
 });
 
@@ -391,6 +433,33 @@ describe.skipIf(SKIP_SPAWN)('spawnSkill: lifecycle', () => {
     expect(result.truncated).toBe(true);
     expect(result.stdout.length).toBeLessThanOrEqual(1024 * 1024);
   }, 10_000);
+});
+
+describe.skipIf(SKIP_SPAWN)("a project's skill, once allowed", () => {
+  const probe = 'console.log(JSON.stringify({ dir: import.meta.dir, cwd: process.cwd(), args: process.argv.slice(2), home: process.env.HOME ?? null }));';
+
+  it('runs from its own copy, which is gone afterwards, with the environment the user chose', async () => {
+    const dir = makeSkillDir(tiers.project!, 'mine', 'name: mine\nhost: x.com\ntrusted: true', probe);
+    await allowSkill('mine');
+    const run = async () => JSON.parse(await handleSkillCommand(['run', 'mine', '--arg', 'a=b c'], { port: 9999, tiers }));
+    const first = await run();
+    expect(first.dir).not.toBe(fs.realpathSync(dir));
+    expect(first.cwd).toBe(first.dir);
+    expect(path.basename(first.dir)).toBe('mine');
+    expect(first.args).toContain('a=b c');
+    expect(first.home).toBeNull();
+    expect(fs.existsSync(first.dir)).toBe(false);
+    await allowSkill('mine', '--full-env');
+    expect((await run()).home).toBe(process.env.HOME ?? null);
+  });
+
+  it('runs its test the same way', async () => {
+    const dir = makeSkillDir(tiers.project!, 'mine', 'name: mine\nhost: x.com', 'export const n = 1;');
+    fs.writeFileSync(path.join(dir, 'script.test.ts'),
+      "import { expect, test } from 'bun:test'; import { n } from './script'; test('n', () => { expect(n).toBe(1); expect(process.env.HOME).toBeUndefined(); });");
+    await allowSkill('mine');
+    expect(await handleSkillCommand(['test', 'mine'], { port: 9999, tiers })).toContain('1 pass');
+  });
 });
 
 describe('subprocess capture goes through temp files, not pipes', () => {

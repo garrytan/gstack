@@ -35,7 +35,7 @@ import { spawnSync } from "child_process";
 import { existsSync, realpathSync, readFileSync } from "fs";
 import { homedir } from "os";
 import { join, resolve, sep } from "path";
-import { execGbrainJson, execGbrainText, NEEDS_SHELL_ON_WINDOWS } from "./gbrain-exec";
+import { execGbrainJson, execGbrainText, gbrainChildCwd, NEEDS_SHELL_ON_WINDOWS } from "./gbrain-exec";
 import { parseSourcesList, type GbrainSourceRow } from "./gbrain-sources";
 
 export function gbrainHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -191,6 +191,7 @@ function gbrainIdentity(env: NodeJS.ProcessEnv): string {
     encoding: "utf-8",
     timeout: 3_000,
     shell: NEEDS_SHELL_ON_WINDOWS,
+    cwd: gbrainChildCwd(undefined, env),
     env,
   });
   return (r.stdout || "").trim() || "unknown";
