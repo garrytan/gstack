@@ -68,7 +68,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/benchmark`](#benchmark) | untested | **Performance Engineer** | Baseline page load times, Core Web Vitals, and resource sizes. Compare before/after on every PR. Track trends over time. |
 | [`/ubicloud`](#ubicloud) | untested | **Remote Runner** | Run a suite, build or eval on an ephemeral 4-vCPU Ubicloud VM (default `standard-4`): TTL-named VMs with reaper, owner-age sweep, quota preflight, hang watchdog and committed verify. |
 | [`/runaway-stopper`](#runaway-stopper) | untested | **Spend Warden** | Notice when a crew spends money without landing work, tell its Captain the dollars and the fix, and start no new workers until it's better. On by default with `/captain`. |
-| [`/document-release`](#document-release) | untested | **Technical Writer** | Audit and update the docs a change touches, before or after its PR exists. Catches stale READMEs and reports unresolved gaps. |
+| [`/document-release`](#document-release) | untested | **Technical Writer** | Goes through a branch or a whole release commit by commit and corrects every doc sentence the code made false. |
 | [`/document-generate`](../document-generate/SKILL.md) | untested | **Technical Writer** | Generate Diataxis docs (tutorial / how-to / reference / explanation) for a feature from code. |
 | [`/retro`](#retro) | untested | **Eng Manager** | Team-aware weekly retro. Per-person breakdowns, shipping streaks, test health trends, growth opportunities. |
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
@@ -1012,22 +1012,19 @@ Claude: UBICLOUD_API_KEY: set; UBI_OWNER=lane7
 
 This is my **technical writer mode**.
 
-`/gstack-ship` corrects the docs your change makes wrong as part of the same commit. Run `/document-release` when you want the full pass over every project doc; it keeps its own approval, commit and PR-body steps.
+`/gstack-ship` corrects the docs your change makes wrong as part of the same commit. Run `/document-release` for a long branch or a whole release: that's where an agent working on its own reads the commit titles, updates the big features and leaves pages wrong for the smaller commits. This skill writes down what was true before and what is true now for each commit, then finds and corrects the sentences that still say the old thing.
 
 ```
 You:   /document-release
 
-Claude: Analyzing 21 files changed across 3 commits. Found 8 documentation files.
+Claude: I went through all 40 commits and fixed the docs they had left out of date.
 
-        README.md: updated skill count from 9 to 10, added new skill to table
-        CLAUDE.md: added new directory to project structure
-        CONTRIBUTING.md: current — no changes needed
-        TODOS.md: marked 2 items complete, added 1 new item
-
-        All docs updated and committed. PR body updated with doc diff.
+        retries.md: 'unavailable_tool' now also covers an output refused while work is pending
+        AGENTS.md: the plugin guide moved to docs/writing-plugins.md
+        background-tools.md: Hatchet runs them in the foreground too, not only DBOS
 ```
 
-It also polishes CHANGELOG voice (without ever overwriting entries), cleans up completed TODOS, checks cross-doc consistency, and asks about VERSION bumps only when appropriate.
+It leaves your version, released changelog entries and dated posts alone, and it tells you what it couldn't confirm. For pages that don't exist yet, use `/document-generate`.
 
 ---
 

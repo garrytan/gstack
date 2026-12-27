@@ -1,0 +1,3 @@
+`/document-release` now finds the pages a long branch or a release left wrong that an agent on its own walks past. It goes commit by commit, writes down what was true before and what is true now, and corrects each sentence that still says the old thing. On 185 commits of goose, Claude Opus 5.6 with a plain request left the Auto Visualiser page describing the old technology in two out of two tries; the new skill corrected it. It's one page instead of 101 KB. On an 11-commit branch of Playwright it fixed the same stale command as the old skill, for $0.75 instead of $1.36.
+
+It no longer edits your changelog, version, TODOS or pull request description, makes a coverage map, or asks a second model to review. For pages that don't exist yet, use `/document-generate`.

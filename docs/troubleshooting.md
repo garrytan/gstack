@@ -2609,7 +2609,7 @@ unset, not in bare mode). Then re-run the review.
 **Expected result.** An `OUTSIDE VOICE (...)` report, or `CODEX SAYS (plan
 review — outside voice)` when the provider runs.
 
-## /gstack-ship, /review and /document-release
+## /gstack-ship and /review
 
 <a id="ship-no-version-source"></a>
 ### `Shipped without a version change: no version source is configured (no VERSION file, no .gstack/version-path). ...`

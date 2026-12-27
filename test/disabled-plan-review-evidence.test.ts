@@ -188,7 +188,7 @@ describe('disabled outside-plan live oracle', () => {
     expect(forbidden.status).toBe(73);
     expect(readFileSync(fixture.cliDispatchLog, 'utf8')).toBe('codex invoked\n');
   }, 150_000);
-  test('generated Codex plan and documentation log fences resolve runtime in fresh shells', () => {
+  test('generated Codex plan log fences resolve runtime in fresh shells', () => {
     const rendered = join(TEMP, 'codex-render');
     const generated = spawnSync(process.execPath, ['run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', rendered], {
       cwd: ROOT, encoding: 'utf8', timeout: 120_000,
@@ -220,7 +220,6 @@ describe('disabled outside-plan live oracle', () => {
     writeFileSync(join(brokenRuntime, 'bin/gstack-review-log'), '#!/bin/sh\nprintf invoked > "$UNEXPECTED_REVIEW_WRITE"\n', { mode: 0o755 });
     for (const [skill, id, phase] of [
       ['gstack-plan-eng-review/sections/review-sections.md', 'codex-plan-review', 'plan-review'],
-      ['gstack-document-release/SKILL.md', 'codex-doc-review', 'documentation'],
     ]) {
       const instructions = readFileSync(join(rendered, '.agents', 'skills', skill), 'utf8');
       const fence = [...instructions.matchAll(/```bash\n([\s\S]*?)\n```/g)]
