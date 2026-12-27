@@ -57,6 +57,10 @@ export interface StateEntry {
   ingested_at?: string;
   verified_at?: string;
   reason?: string;
+  /** KEY_CHECK_VERSION the stored page passed; absent on pages written before the check existed. */
+  key_check?: number;
+  /** When a check of the stored page last ended without a result, so it isn't tried again on every run. */
+  key_check_tried?: string;
 }
 
 export interface IngestState {
@@ -71,6 +75,8 @@ export interface IngestState {
   batch_refusals?: Record<string, number>;
   /** Transcript sources registered by gstack (A4), cached so registration runs once. */
   sources?: Record<string, { repo: string; registered_at: string }>;
+  /** How far the key check of the page copies earlier runs left in transcripts/ has come. */
+  staged_copies?: { key_check: number; after: string; done?: boolean };
   sessions: Record<string, StateEntry>;
 }
 
