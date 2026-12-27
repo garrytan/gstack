@@ -546,7 +546,7 @@ describe.skipIf(process.platform === 'win32')('setup: cycle-3 hardening — asse
   });
 });
 
-// Value: protects=an upgrade leaves no link to a file the new release no longer ships (gstack-ship/DRIVER.md, design-html/vendor, the DX hall of fame) and touches nothing a person put beside it;
+// Value: protects=an upgrade leaves no link to a file the new release no longer ships (gstack-ship/DRIVER.md, design-html/vendor) and touches nothing a person put beside it;
 //   fails_when=a dead gstack link stays in a skill folder or a host runtime root, or a person's file, dead link or folder is removed;
 //   why_new=the other cases remove whole retired skills, not one file of a skill that stays; seam=none; no_claim=real copies on Windows
 describe.skipIf(process.platform === 'win32')('setup: links to files this release no longer has are removed', () => {
@@ -580,21 +580,21 @@ describe.skipIf(process.platform === 'win32')('setup: links to files this releas
     }
   });
 
-  test('in a host runtime root: design-html/vendor and the DX hall of fame go, a folder with a person\'s file stays', () => {
+  test('in a host runtime root: design-html/vendor and a removed skill\'s file go, a folder with a person\'s file stays', () => {
     const t = mkTree();
     try {
       const root = path.join(t.tmp, 'host', 'gstack');
-      for (const d of ['design-html', 'plan-devex-review']) fs.mkdirSync(path.join(root, d), { recursive: true });
+      for (const d of ['design-html', 'old-skill']) fs.mkdirSync(path.join(root, d), { recursive: true });
       fs.writeFileSync(path.join(t.payload, 'VERSION'), '9.9.9.9\n');
       fs.symlinkSync(path.join(t.payload, 'design-html', 'vendor'), path.join(root, 'design-html', 'vendor'));
-      fs.symlinkSync(path.join(t.payload, 'plan-devex-review', 'dx-hall-of-fame.md'), path.join(root, 'plan-devex-review', 'dx-hall-of-fame.md'));
-      fs.writeFileSync(path.join(root, 'plan-devex-review', 'notes.md'), 'mine\n');
+      fs.symlinkSync(path.join(t.payload, 'old-skill', 'list.md'), path.join(root, 'old-skill', 'list.md'));
+      fs.writeFileSync(path.join(root, 'old-skill', 'notes.md'), 'mine\n');
       fs.symlinkSync(path.join(t.tmp, 'unmounted'), path.join(root, 'elsewhere'));
       const r = bash(['set -e', 'IS_WINDOWS=0', extractFn('_link_or_copy'), extractFn('_link_runtime_dists'),
         `_link_runtime_dists "${t.payload}" "${root}"`], t.tmp);
       expect(r.status, r.stderr).toBe(0);
       expect(gone(path.join(root, 'design-html'))).toBe(true);
-      expect(fs.readdirSync(path.join(root, 'plan-devex-review'))).toEqual(['notes.md']);
+      expect(fs.readdirSync(path.join(root, 'old-skill'))).toEqual(['notes.md']);
       expect(gone(path.join(root, 'elsewhere'))).toBe(false);
       expect(fs.readFileSync(path.join(root, 'VERSION'), 'utf8')).toBe('9.9.9.9\n');
     } finally {
