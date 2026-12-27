@@ -49,6 +49,7 @@
     "lib/pregate/checks/lanes.ts",
     "lib/pregate/runtime.ts",
     "lib/pregate/supervise.ts",
+    "lib/qa-deadline.ts",
     "lib/repo-state-clean.ts",
     "lib/stamp-only.ts",
     "make-pdf/src/pdftotext.ts",
