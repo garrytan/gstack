@@ -2590,8 +2590,9 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   --not --remotes=<remote>` (and the remote tip when the ref exists); a
   destination with no refs means everything reachable. For a remote other than
   `origin`, that remote is asked which commits it has now; in a clone with no
-  `origin`, a remote you name is treated as `origin`. `--range` names the
-  commits explicitly.
+  `origin`, a remote you name is treated as `origin`. If it can't be asked,
+  `gstack-pregate sealed` refuses and the hook checks every commit it can't
+  rule out. `--range` names the commits explicitly.
 - <a id="sealed-skip"></a>**Skipped commits.** When the base branch resolves, a
   listed commit is not rescanned when the destination already holds it or its
   patch already landed. Held: an ancestor of the destination's own

@@ -591,6 +591,18 @@ describe('pre-push hook and sealed --remote: a push to a fork is judged by the f
     expect(preflight(s, ['--remote', 'fork']).code).toBe(1);
   });
 
+  test('a fork that cannot be asked is never judged by what the clone remembers', () => {
+    const s = scratch({ '.gstack/pregate.json': policy(SEALED) });
+    const fork = addFork(s);
+    commit(s, LEAK);
+    sh(s.work, s.env, ['push', '-q', 'fork', 'results']);
+    fs.rmSync(fork, { recursive: true });
+    expect(hook(s, {}, ['fork', fork]).code).toBe(1);
+    const r = preflight(s, ['--remote', 'fork']);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toContain("couldn't be asked which commits it already has");
+  });
+
   test('a stale copy of its main does not count as landed', () => {
     const s = scratch({ '.gstack/pregate.json': policy(SEALED) });
     const fork = addFork(s);
@@ -602,6 +614,7 @@ describe('pre-push hook and sealed --remote: a push to a fork is judged by the f
     sh(fork, s.env, ['update-ref', 'refs/heads/main', before]);
     sh(s.work, s.env, ['checkout', '-q', 'results']);
     expect(hook(s, {}, ['fork', fork]).code).toBe(1);
+    expect(preflight(s, ['--remote', 'fork']).code).toBe(1);
   });
 
   test("origin's private setting covers origin's repository only, and the only remote's when there is no origin", () => {

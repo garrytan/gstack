@@ -1721,7 +1721,8 @@ one line in the base branch's
 `.gstack/sealed-allow.tsv`: `rule<TAB>path<TAB>sha<TAB>reason`, where `sha` is
 the full commit sha (a shortened one is ignored and named on stderr). A private
 destination sets `"visibility": "private"` under `sealed` in the base branch's
-`.gstack/pregate.json`. Capy's pull-request tool may not run local hooks, so
+`.gstack/pregate.json`; that covers `origin`'s repository only, and a fork counts
+as private only when `gh` can read that it is. Capy's pull-request tool may not run local hooks, so
 run `gstack-pregate sealed` yourself before any push or PR creation.
 
 **`could not read the published commits: git diff-tree -p failed (<why>)`.**

@@ -87,7 +87,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
                   (docs/pregate.md#allowlist-pins)
   sealed [--range <a..b>] [--remote <name>] [--base <branch>] [--no-skip]
                   the sealed-output guard (docs/pregate.md#sealed) over the commits <remote> (default: where the branch pushes) lacks, or the range,
-                  minus commits <remote> already holds as a squashed PR's refs/pull/<n>/head or whose patch landed (--no-skip scans all):
+                  for origin minus commits it already holds as a squashed PR's refs/pull/<n>/head or whose patch landed (--no-skip scans all):
                   run it before any push or PR creation in a repo with a \`sealed\` config; exit 1 refuses (SEALED_OUTPUT_REFUSED);
                   it never pushes: policy=<base> + commit <sha> names where the policy was read
   edit-check      opt-in local pre-push check (--allow-repo-commands, --budget-s 120, --verify) writing .gstack/tmp/edit-verdict.json (ship_gate=no)
