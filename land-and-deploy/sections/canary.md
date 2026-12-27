@@ -172,10 +172,26 @@ Read the output line by line:
 - `post-deploy.jpg` and `post-deploy-annotated.png` are the evidence; Read the screenshot so the user sees it.
 
 Assess only checks required by the selected depth; mark unperformed checks N/A.
-All required checks pass: record HEALTHY for this target. Staging returns through
-Step 5a's chosen A/C route; production goes to Step 9. Preserve deployment uncertainty.
+All required checks pass: staging records HEALTHY and returns through Step 5a's chosen
+A/C route; production gets the second look first. Preserve deployment uncertainty.
 
-If any fail: show the evidence (screenshot path, console errors, perf numbers). Use AskUserQuestion:
+### The second look, ten minutes later
+
+Some releases break only after a few minutes. If this merge put something live (its
+deployment finished, or the first look shows the change), don't say yet how it stands:
+
+1. Walk the path a user takes to what changed on the live site, with the project's test account if it has one.
+2. Tell the user you'll look again in ten minutes. Then wait with `sleep 590` as a
+   background command of its own; its end wakes you. If your host doesn't wake you: `sleep 295` twice, each with a timeout above five minutes.
+3. Walk the path again, several times in a row, and repeat the checks above. All fine: record HEALTHY, go to Step 9. Anything
+   wrong, a site that's down included, is a failed check. If you can't check from here, record SKIPPED with the reason, never HEALTHY.
+
+Don't wait if nothing went live, `ROLLBACK=true`, the user said not to, or `/canary` watched this release (its result is the
+second look). The first look then decides; say in the report that there was only one, and why.
+
+### A failed check
+
+Show the evidence (screenshot path, console errors, perf numbers). Use AskUserQuestion:
 - **Re-ground:** "I found issues on the live site after the deploy: {specific issues}. They may be temporary (caches, CDN) or real."
 - **RECOMMENDATION:** Choose based on severity — B for critical (site down), A for minor (console errors).
 - A) Accept these observed issues for now — report DEGRADED, not healthy
