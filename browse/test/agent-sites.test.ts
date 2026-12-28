@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { hasSite, isLimited, mayUse, sitesOn } from '../src/agent-sites';
+import { TEMP_DIR } from '../src/platform';
 import type { TokenInfo } from '../src/token-registry';
 
 const client = (domains?: string[]) => ({ clientId: 'helper', domains, tabPolicy: 'own-only' }) as TokenInfo;
@@ -84,9 +85,12 @@ describe('working on allowed sites', () => {
     daemon.kill('SIGINT');
     await Promise.race([daemon.exited, Bun.sleep(8_000)]);
     daemon.kill('SIGKILL');
+    await daemon.exited;
     site.stop(true);
-    fs.rmSync(dir, { recursive: true, force: true });
-  }, 15_000);
+    for (let tries = 0; ; tries++) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); break; } catch (error) { if (tries === 40) throw error; await Bun.sleep(250); }
+    }
+  }, 30_000);
 
   test('redirects, subdomains, links and history', async () => {
     const tab = await openTab();
@@ -114,7 +118,7 @@ describe('working on allowed sites', () => {
 
   test('the client can fetch the files it made', async () => {
     const tab = await openTab();
-    const file = path.join(fs.realpathSync('/tmp'), `agent-sites-${process.pid}.png`);
+    const file = path.join(fs.realpathSync(TEMP_DIR), `agent-sites-${process.pid}.png`);
     try {
       expect((await run(token, 'screenshot', [file], tab)).status).toBe(200);
       const res = await fetch(`${base}/file?path=${encodeURIComponent(file)}`, { headers: { authorization: `Bearer ${token}` } });
