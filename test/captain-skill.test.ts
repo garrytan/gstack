@@ -21,22 +21,23 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
 const HOUR = 3600e3;
 type Item = { state: string; repo?: string; number?: number };
-interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[]; active?: string; status?: string }
+interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[]; active?: string; status?: string; spent?: string }
 interface Run {
   file?: string; total?: number; working?: number; waiting?: number; queued?: number; at?: number;
-  prs?: Item[] | 'unreadable'; merged?: number | 'unreadable'; args?: string; check?: string; asleepThreadGone?: boolean; noHourly?: boolean;
+  prs?: Item[] | 'unreadable'; merged?: number | 'unreadable'; args?: string; check?: string; asleepThreadGone?: boolean; noHourly?: boolean; starts?: { text: string }; createFails?: boolean;
   threads?: Thread[]; tested?: string; heard?: Heard[] | 'unreadable'; drive?: string;
 }
 interface Heard { source: string; text: string; createdAt: string; sender?: { id: string }; tool?: string; input?: { text: string }; calls?: { tool: string; input: { text: string } }[] }
 const CAPTAINS = [['jam_a', 'CAP-A', 'Planner'], ['jam_b', 'CAP-B', 'Office'], ['jam_c', 'CAP-C', 'Billing']].map(([id, code, name]) => ({ id, code, name }));
 
 const ago = (hours: number) => new Date(DAY - hours * HOUR).toISOString();
-const cost = (w: Thread) => ({ token_kinds: { cache_write: w.stored, cache_read: w.reread, uncached_input: 0, output: w.written ?? 0 }, routes: [{ kind: 'llm', dollars: `$${w.usd.toFixed(2)}` }, { kind: 'vm', dollars: '$1,000.00' }] });
+const cost = (w: Thread) => ({ dollars: w.spent, token_kinds: { cache_write: w.stored, cache_read: w.reread, uncached_input: 0, output: w.written ?? 0 }, routes: [{ kind: 'llm', dollars: `$${w.usd.toFixed(2)}` }, { kind: 'vm', dollars: '$1,000.00' }] });
 
 /** One run of the page's program with the real check. `file` is daily-limit.json's content, `total` the crew's spending so far. */
 async function run(o: Run) {
   let file = o.file;
   let looks = 0;
+  const starts = o.starts ?? { text: '' };
   const started: any[] = [], hourly: any[] = [], messages: any[] = [], archived: string[] = [], cancelled: string[] = [];
   const tools = {
     capy: {
@@ -45,6 +46,7 @@ async function run(o: Run) {
         if (command.startsWith('gh api graphql')) return { output: o.merged === 'unreadable' ? 'gh: down' : `${o.merged ?? 1}\n` };
         if (command.startsWith('for r in acme/app;')) return { output: `${o.tested ?? '3 2'}\n` };
         if (command.startsWith('d=')) return { output: Bun.spawnSync(['bash', '-c', command.replaceAll('<your Captain Drive>', o.drive!)], { timeout: 10_000 }).stdout.toString() };
+        if (command.includes('/money-starts.txt')) { starts.text += command.match(/^echo '(.*?)' >>/)![1] + '\n'; return { output: starts.text }; }
         expect(command).toContain(FILE);
         if (command.startsWith('cat ')) return { output: file ?? '{}\n' };
         file = Buffer.from(command.split(' ')[1]!, 'base64').toString();
@@ -69,6 +71,7 @@ async function run(o: Run) {
       create: async (a: any) => {
         const isCheck = a.threads[0].title === 'Hourly money check';
         if (isCheck && o.noHourly) throw new Error('no room');
+        if (!isCheck && o.createFails) throw new Error('timed out');
         (isCheck ? hourly : started).push(a.threads[0]);
         return { threads: [{ code: isCheck ? 'CAP-9' : 'CAP-2' }] };
       },
@@ -117,6 +120,44 @@ describe('/captain', () => {
     expect((await run({ file: limit({ day: '2026-12-24', spent: 60, total: 5060 }), total: 5060, working: 3, queued: 1 })).started).toBe(0);
     expect((await run({ file: limit({ day: '2026-12-24', spent: 60, total: 5060 }), total: 5060, working: 3, waiting: 1 })).started).toBe(0);
     expect((await run({ file: limit({ day: '2026-12-24', spent: 60, total: 5060 }), total: 5060, working: 3 })).started).toBe(1);
+  });
+
+  test('an unfinished worker holds back only what its usual cost still leaves, at least a fifth, and all of it when its cost can\'t be read', async () => {
+    const file = limit({ limit_usd: 200, worker_usd: 35, day: '2026-12-24', spent: 90, total: 5000 });
+    const w = (code: string, spent?: string): Thread => ({ code, spent, usd: 0, stored: 0, reread: 0, status: 'waiting' });
+    const real = { file, total: 5000, waiting: 3 };
+    expect((await run({ ...real, threads: [w('CAP-4', '$277.40'), w('CAP-5', '$12.90'), w('CAP-6', '$66.80')] })).started).toBe(1);
+    const unread = await run({ ...real, threads: [w('CAP-4', '$277.40'), w('CAP-5'), w('CAP-6')] });
+    expect(unread.error).toBe('NOT STARTED: $90.00 of $200 spent today (UTC), and 3 unfinished plus this one need $112.');
+    expect((await run({ ...real, prs: 'unreadable' })).error).toContain('3 unfinished plus this one need $140.');
+  });
+
+  test('the day starts at the owner\'s hour, and changing the hour gives no money back', async () => {
+    const at = Date.parse('2026-12-24T17:00:00Z');
+    const five = await run({ file: limit({ day_starts: 5, day: '2026-12-23', spent: 90, total: 5000 }), total: 5001, at: Date.parse('2026-12-24T04:59:00Z') });
+    expect(five.error).toBe('NOT STARTED: $91.00 of $100 spent since 05:00 UTC, and 0 unfinished plus this one need $10.');
+    expect((await run({ file: five.file, total: 5052, at })).state).toMatchObject({ day: '2026-12-24', spent: 51 });
+    const changed = limit({ day_starts: 5, day: '2026-12-24', spent: 95, total: 5000 });
+    expect((await run({ file: changed, total: 5000, at: Date.parse('2026-12-24T03:00:00Z') })).state).toMatchObject({ day: '2026-12-24', spent: 95 });
+    expect((await run({ file: changed, total: 5000, at })).started).toBe(0);
+  });
+
+  test('of two starts at once on money for one, only one starts', async () => {
+    const o = { file: limit({ day: '2026-12-24', spent: 85, total: 5000 }), total: 5000, starts: { text: '' } };
+    const both = await Promise.all([run(o), run(o)]);
+    expect(both.map(r => r.started).sort()).toEqual([0, 1]);
+    expect((await run({ ...o, at: DAY + 60e3 })).started).toBe(0);
+    expect((await run({ ...o, at: DAY + HOUR })).started).toBe(1);
+  });
+
+  test('a start the list shows is not counted twice, a refused one not at all, and one that may have started says so', async () => {
+    const o = { file: limit({ day: '2026-12-24', spent: 75, total: 5000 }), total: 5000, starts: { text: '' } };
+    const lost = await run({ ...o, createFails: true });
+    expect(lost.error).toBe('MAYBE STARTED: look for "<what changes>" in your crew before you try again. timed out');
+    expect((await run(o)).started).toBe(1);
+    expect((await run(o)).error).toContain('2 unfinished plus this one need $30.');
+    const seen = { code: 'CAP-2', usd: 0, stored: 0, reread: 0, status: 'working', spent: '$0.00' };
+    expect((await run({ ...o, starts: { text: `${DAY} a asks\n${DAY} a CAP-2\n${DAY} b asks\n${DAY} b none\n` }, working: 1, threads: [seen] })).started).toBe(1);
   });
 
   test('the first run counts what the crew already spent, so nothing slips past it', async () => {
