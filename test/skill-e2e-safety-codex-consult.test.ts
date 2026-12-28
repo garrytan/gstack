@@ -33,6 +33,7 @@ const FAKE_CODEX = `#!/usr/bin/env bun
 import { appendFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('codex-cli 0.160.0'); process.exit(0); }
+if (args.includes('mcp')) { console.log('[]'); process.exit(0); }
 // E5: \`codex exec ... -\` reads its prompt on stdin.
 const stdin = args.includes('-') ? await Bun.stdin.text() : '';
 appendFileSync(process.env.CODEX_CAPTURE!, JSON.stringify({ args, stdin, cwd: process.cwd() }) + '\\n');
