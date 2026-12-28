@@ -82,6 +82,8 @@ DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH")
 
 ## 2. Think it through once
 
+For consequential choices, if PROJECT.md has a “Project decisions (founder-mode)” section, use the relevant goal and trade-off, and say what they change and what cheap comparison could overturn an uncertain bet. Preferences never grant authority. If absent, continue without setup.
+
 One pass, by you, with no subagent. Write each answer into the plan.
 
 - **CEO:** Is this the right problem? What already solves part of it? Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Then plan the smallest version that does everything they asked for. For any LLM step, what would plain code get?

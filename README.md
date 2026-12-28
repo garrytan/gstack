@@ -75,7 +75,7 @@ To find out, we compare gstack with the same model working without it, publish t
 ## What else you get
 
 - **A check on shell commands.** In Claude Code, gstack asks before commands such as `rm -rf src` or `DROP TABLE` and refuses a force-push to `main`. It can miss some, so keep your backups. `/freeze` also keeps edits inside one folder.
-- **Planning.** `/autoplan` turns a request into one plan for you to approve. `/plan-ceo-review` questions the product, `/plan-eng-review` the architecture and tests.
+- **Planning.** `/autoplan` turns a request into one plan for you to approve. `/plan-ceo-review` questions the product, `/plan-eng-review` the architecture and tests. `/founder-mode` keeps your project's goals and decisions in `PROJECT.md` for the first two to use.
 - **Optional skills** for design, browsers, iOS, deploys and more. See [all skills](docs/skills.md) and [how to add them](docs/install.md#skill-packs-core-default-and-opt-in-packs).
 - **Several agents at once,** with `/captain` on [Capy](capy/README.md) or [local worktrees](docs/captain-without-capy.md). Our own numbers, from older versions, are in the [four-week audit](docs/research/2026-12-four-week-factory-audit.md).
 
@@ -100,7 +100,7 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/
 **You need** [Git](https://git-scm.com/) and [Bun](https://bun.sh/) v1.4.2+, plus [Node.js](https://nodejs.org/) on Windows. Setup refuses Bun older than 1.3.3, and `--yes` lets it install Bun for you. macOS and Linux are fully supported, Windows [only the basics](docs/support-tiers.md).
 
 **In Claude Code, setup:**
-- links the nine core skills and `/gstack-upgrade` into `~/.claude/skills/`. Updates come from [tested releases](docs/install.md#which-updates-you-get);
+- links the ten core skills and `/gstack-upgrade` into `~/.claude/skills/`. Updates come from [tested releases](docs/install.md#which-updates-you-get);
 - adds two hooks to `~/.claude/settings.json`: the command check, and one that closes gstack's session log when you stop. `--no-destructive-guard` and `--no-timeline-stop-hook` turn them off ([all hooks](docs/install.md#hooks-that-setup-registers)).
 
 **If you add the browser skills** (`~/.claude/skills/gstack/setup --add-include browse`), put this in your project's `CLAUDE.md`:

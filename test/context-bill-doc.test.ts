@@ -295,7 +295,7 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       const fallback = loadSkillPackCatalog(tmp);
       expect(fallback.source).toBe("built-in core fallback");
       expect(fallback.coreSkills.has("ship")).toBe(true);
-      expect(fallback.coreSkills.size).toBe(9);
+      expect(fallback.coreSkills.size).toBe(10);
 
       const packsDir = path.join(tmp, "packs");
       fs.mkdirSync(packsDir, { recursive: true });

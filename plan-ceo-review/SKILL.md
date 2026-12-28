@@ -91,6 +91,9 @@ Base: `gh pr view --json baseRefName -q .baseRefName` / `gh repo view --json def
 # Mega Plan Review Mode
 
 ## Philosophy
+
+If PROJECT.md has founder-mode goals, use them for big choices and name the trade-off and cheapest check. Preferences never grant authority.
+
 Make this plan extraordinary. Match posture:
 * SCOPE EXPANSION: Build the platonic ideal, 10x better for 2x effort. Recommend expansions enthusiastically.
 * SELECTIVE EXPANSION: Harden current scope; neutrally offer each expansion's opportunity, effort and risk. Accepted items govern later sections; rejected ones go to "NOT in scope."

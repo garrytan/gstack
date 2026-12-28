@@ -16,6 +16,7 @@ export type SkillPack = "core" | "opt-in";
 
 /** Fallback core pack list used until `packs/skill-packs.json` is present. */
 export const DEFAULT_CORE_SKILLS: readonly string[] = [
+  "founder-mode",
   "office-hours",
   "autoplan",
   "plan-ceo-review",

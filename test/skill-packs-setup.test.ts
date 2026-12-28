@@ -189,6 +189,8 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     const r1 = f.runSetup();
     expect(r1.status, r1.stdout + r1.stderr).toBe(0);
     expect(f.linkedSkills()).toEqual(core10);
+    const brief = path.join(f.skillsDir, 'founder-mode', 'SKILL.md');
+    expect(fs.readFileSync(brief, 'utf8')).toEqual(fs.readFileSync(path.join(ROOT, 'founder-mode', 'SKILL.md'), 'utf8'));
     expect(fs.existsSync(path.join(f.skillsDir, '_gstack-command'))).toBe(true);
     expect(fs.existsSync(path.join(f.skillsDir, 'design-html'))).toBe(false);
     expect(fs.existsSync(path.join(f.foreignDir, 'SKILL.md'))).toBe(true);
