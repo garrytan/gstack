@@ -1075,6 +1075,64 @@ function makeElfWithInterp(filePath: string, interp: string) {
     expect(customArch.stderr).not.toContain('unsupported-platform');
   });
 
+  // Value: protects=setup's real Chromium launch probe exits 0 when launch and navigation succeed but browser.close() hangs
+  //   (Windows undeletable Playwright profile files, #5629); fails_when=the probe awaits close forever and the 90s deadline
+  //   reports the browser unavailable; why_new=existing tests only stub _PW_PROBE_STAGE and never run the probe's close wait;
+  //   seam=real probe_js against a fake playwright module; no_claim=real Windows Chromium
+  test('a hung browser.close() after a successful launch still passes the launch probe', () => {
+    const probeJs = /probe_js='([^']*)'/.exec(SETUP_SRC)?.[1] ?? '';
+    expect(probeJs).toContain('b.close()');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-pw-close-hang-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'node_modules', 'playwright'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'node_modules', 'playwright', 'index.js'), [
+        'module.exports = { chromium: { launch: async () => ({',
+        '  newPage: async () => ({ setContent: async () => {}, textContent: async () => "ok" }),',
+        '  close: () => new Promise(() => { setInterval(() => {}, 1000); }),',
+        '  process: () => ({ kill: () => {} }),',
+        '}) } };',
+      ].join('\n'));
+      const stage = path.join(dir, 'stage');
+      const r = spawnSync(process.execPath, ['-e', probeJs], {
+        cwd: dir,
+        encoding: 'utf-8',
+        timeout: 3000,
+        env: { ...process.env, _GSTACK_PW_STAGE_FILE: stage, GSTACK_PW_CLOSE_TIMEOUT_MS: '200' },
+      });
+      expect(r.error).toBeUndefined();
+      expect(r.status).toBe(0);
+      expect(fs.readFileSync(stage, 'utf-8')).toBe('ok');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a browser.close() rejection after a successful launch still fails the launch probe', () => {
+    const probeJs = /probe_js='([^']*)'/.exec(SETUP_SRC)?.[1] ?? '';
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-pw-close-err-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'node_modules', 'playwright'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'node_modules', 'playwright', 'index.js'), [
+        'module.exports = { chromium: { launch: async () => ({',
+        '  newPage: async () => ({ setContent: async () => {}, textContent: async () => "ok" }),',
+        '  close: async () => { throw new Error("Target closed unexpectedly"); },',
+        '}) } };',
+      ].join('\n'));
+      const stage = path.join(dir, 'stage');
+      const r = spawnSync(process.execPath, ['-e', probeJs], {
+        cwd: dir,
+        encoding: 'utf-8',
+        timeout: 3000,
+        env: { ...process.env, _GSTACK_PW_STAGE_FILE: stage },
+      });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('Target closed unexpectedly');
+      expect(fs.readFileSync(stage, 'utf-8')).toBe('close');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('HOME="/" does not corrupt slashes, boxed Playwright errors keep diagnostic text, and Windows navigate/close timeouts classify cleanly', () => {
     const rootHome = runClassified({
       firstProbeErr: "browserType.launch: Executable doesn't exist",
