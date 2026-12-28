@@ -31,7 +31,7 @@ function clone(base: Record<string, string>, gh: Record<string, 'PUBLIC' | 'PRIV
   for (const d of [work, tools, servers, at('state')]) fs.mkdirSync(d);
   for (const f of [asked, ghAsked]) fs.writeFileSync(f, '');
   const script = (file: string, body: string) => fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  script(path.join(tools, 'ssh'), `if [ "$1" = -G ]; then case "$2" in *github-work) echo hostname github.com ;; *) echo "hostname \${2#*@}" ;; esac; exit; fi\nwhile case "$1" in -o|-p) true ;; *) false ;; esac; do shift 2; done\nhost=\${1#*@}; shift\necho "$host $*" >> '${asked}'\ncd '${servers}'/"$host" 2>/dev/null || exit 255\neval "$(echo "$*" | sed "s#'/#'#")"`);
+  script(path.join(tools, 'ssh'), `if [ "$1" = -G ]; then case "$2" in *github-work) echo hostname ssh.github.com ;; *) echo "hostname \${2#*@}" ;; esac; exit; fi\nwhile case "$1" in -o|-p) true ;; *) false ;; esac; do shift 2; done\nhost=\${1#*@}; shift\necho "$host $*" >> '${asked}'\ncd '${servers}'/"$host" 2>/dev/null || exit 255\neval "$(echo "$*" | sed "s#'/#'#")"`);
   script(path.join(tools, 'gh'), `echo "$*" >> '${ghAsked}'\ncase "$3" in\n${Object.entries(gh).map(([slug, v]) => `${slug}) echo '{"visibility":"${v}"}' ;;`).join('\n')}\n*) exit 1 ;;\nesac`);
   fs.writeFileSync(at('gitconfig'), '[user]\n\tname = t\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n');
   const env = { ...process.env, HOME: root, GSTACK_HOME: at('state'), GSTACK_STATE_ROOT: at('state'), GIT_CONFIG_GLOBAL: at('gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_SSH_COMMAND: `'${path.join(tools, 'ssh')}'`, GIT_SSH_VARIANT: 'ssh', https_proxy: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', no_proxy: '127.0.0.1', NO_PROXY: '127.0.0.1', PATH: `${tools}${path.delimiter}${process.env.PATH}` };
@@ -186,10 +186,10 @@ describe('the destination says which commits it has', () => {
     refused(c, 'fork', FORK);
   });
 
-  test("a policy on origin's main branch counts whatever that branch is called", () => {
-    const c = clone({}, { 'contributor/evals': 'PUBLIC' });
+  test("a policy on origin's main branch counts whatever that branch is called, and no other branch loosens it", () => {
+    const c = clone({}, { 'contributor/evals': 'PUBLIC', 'acme/evals': 'PUBLIC' });
     c.addRemote('fork', FORK, 'main');
-    c.commit(SECRET);
+    const sealed = c.commit(SECRET);
     c.git('checkout', '-q', '-b', 'trunk', 'main');
     c.commit(policy());
     c.git('push', '-q', '--no-verify', 'origin', 'trunk');
@@ -201,7 +201,13 @@ describe('the destination says which commits it has', () => {
     c.commit({ '.gstack/pregate.json': '{"sealed": oops' });
     c.git('push', '-q', '--no-verify', 'origin', 'try');
     c.git('checkout', '-q', 'results');
+    c.git('merge', '-q', 'trunk', '-m', 'merge');
+    c.git('checkout', '-q', '-b', 'a-waiver', 'trunk');
+    c.commit({ '.gstack/sealed-allow.tsv': `sealed.path\theldout/answers.json\t${sealed}\treviewed\n` });
+    c.git('push', '-q', '--no-verify', 'origin', 'a-waiver');
+    c.git('checkout', '-q', 'results');
     refused(c, 'fork', FORK);
+    refused(c, 'origin', ORIGIN);
   });
 
   test("an exemption counts only while the fork's main and the project's both have it", () => {
@@ -269,6 +275,16 @@ describe('a clone whose origin is the fork', () => {
     c.commit(SECRET);
     refused(c, 'origin', GITLAB);
     passes(c, 'upstream', 'warned');
+  });
+
+  test("a private setting that the project has dropped since doesn't live on in the fork's older main", () => {
+    const c = clone(PRIVATE, {}, GITLAB);
+    c.git('checkout', '-q', 'main');
+    c.commit(policy({ visibility: 'public' }));
+    c.addRemote('upstream', ORIGIN, 'main');
+    c.git('checkout', '-q', 'results');
+    c.commit(SECRET);
+    refused(c, 'origin', GITLAB);
   });
 
   test('a private setting that origin added itself still counts', () => {
@@ -396,25 +412,31 @@ describe("the policy's private setting is no proof about another repository", ()
   });
 
   test('a repository that answers without a sign-in is public, whatever the setting says, when gh cannot tell', async () => {
-    let open = true;
+    let answer: 'files' | 'empty' | 'page' | 'sign-in' = 'files';
+    const pkt = (line: string) => (line.length + 4).toString(16).padStart(4, '0') + line;
     const c = clone(PRIVATE, {}, GITLAB);
     c.run('git', ['update-server-info'], c.serverPath(GITLAB));
     const web = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: req => {
       const file = path.join(c.serverPath(GITLAB), new URL(req.url).pathname.replace('/evals.git', ''));
-      if (!open) return new Response('', { status: 401, headers: { 'WWW-Authenticate': 'Basic' } });
+      if (answer === 'empty') return new Response(`${pkt('# service=git-upload-pack\n')}0000${pkt(`${'0'.repeat(40)} capabilities^{}\0agent=x\n`)}0000`, { headers: { 'Content-Type': 'application/x-git-upload-pack-advertisement' } });
+      if (answer === 'page') return new Response('<p>Sign in to continue</p>', { headers: { 'Content-Type': 'text/html' } });
+      if (answer === 'sign-in') return new Response('', { status: 401, headers: { 'WWW-Authenticate': 'Basic' } });
       return fs.existsSync(file) ? new Response(Bun.file(file)) : new Response('', { status: 404 });
     } });
     try {
       const url = `http://127.0.0.1:${web.port}/evals.git`;
       c.git('remote', 'set-url', 'origin', url);
       c.commit(SECRET);
-      const strangers = await c.checkLater();
-      expect(strangers.code, strangers.err).toBe(1);
-      expect(strangers.err).toContain(`visibility: public; ${url} answers without a sign-in`);
-      open = false;
-      const own = await c.checkLater();
-      expect(own.code, own.err).toBe(0);
-      expect(own.out).toStartWith('SEALED: warned ');
+      for (answer of ['files', 'empty'] as const) {
+        const strangers = await c.checkLater();
+        expect(strangers.code, strangers.err).toBe(1);
+        expect(strangers.err).toContain(`visibility: public; ${url} answers without a sign-in`);
+      }
+      for (answer of ['page', 'sign-in'] as const) {
+        const own = await c.checkLater();
+        expect(own.code, `${answer}: ${own.err}`).toBe(0);
+        expect(own.out).toStartWith('SEALED: warned ');
+      }
     } finally { web.stop(true); }
   });
 
@@ -468,6 +490,19 @@ describe('what stays as it was', () => {
       c.commit(SECRET);
       expect(passes(c, 'origin', 'warned')).toContain('warning');
     }
+  });
+
+  test('a private origin fetched one way and pushed to another is still one repository, offline too', () => {
+    const c = clone(PRIVATE);
+    c.aka('github-work', 'github.com');
+    c.git('remote', 'set-url', 'origin', 'https://github.com/acme/evals.git');
+    c.git('remote', 'set-url', '--push', 'origin', 'git@github-work:acme/evals.git');
+    c.commit(SECRET);
+    passes(c, 'origin', 'warned');
+    fs.rmSync(c.serverPath(ORIGIN), { recursive: true });
+    const offline = c.check();
+    expect(offline.code, offline.err).toBe(0);
+    expect(offline.out).toStartWith('SEALED: warned ');
   });
 
   test('a push with nothing sealed in it to a private origin asks gh nothing', () => {

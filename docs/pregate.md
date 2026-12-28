@@ -2708,7 +2708,10 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   branch and in the pushed commit: a push can tighten it, never relax it. `allow_paths` and waivers count only while every one of
   those main branches with a `sealed` key has them, so an exemption that was
   taken back doesn't live on in a fork's older main; a pushed commit adds none,
-  and a pushed deny glob cannot override one. The
+  and a pushed deny glob cannot override one. If the clone doesn't know which
+  branch of a remote is its main one (no `<remote>/HEAD`, `main` or `master`),
+  the rules of all its branches count and their exemptions don't:
+  `git remote set-head <remote> --auto` settles it. The
   `SEALED:` line names them as `policy=<remote>/<base> + commit <sha12>`.
   `gstack-pregate sealed` only checks and never pushes, so confirm a push with
   `git ls-remote <remote> <ref>`. A malformed or
