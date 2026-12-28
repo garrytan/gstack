@@ -100,7 +100,7 @@ code = sys.stdin.read()
 current = json.loads(os.environ['CURRENT'])
 def run(mode):
     calls = []
-    here = mode in ('upstream', 'stale', 'family', 'badfamily')
+    here = mode in ('upstream', 'stale', 'family', 'badfamily', 'second', 'named')
     gbrain = mode in ('master', 'nondefault', 'queued', 'diverged')
     default = 'master' if gbrain else 'main'
     repo = 'garrytan/gbrain' if gbrain else 'garrytan/gstack' if here else 'garrytan/gbrain-evals'
@@ -110,14 +110,14 @@ def run(mode):
     os.environ['ROSTER_PATH'] = 'src/core/eval/frontier-models.json' if gbrain else 'lib/eval-frontier.json' if here else 'eval/runner/frontier-models.json'
     if here:
         proposal = json.loads(json.dumps(current))
-        if 'family' in mode: proposal['unplaced'] = ['claude-saga-6' if mode == 'family' else 'claude-saga-6 [x](y)']
+        if 'family' in mode or mode in ('second', 'named'): proposal['unplaced'] = ['claude-saga-6 [x](y)' if mode == 'badfamily' else 'claude-saga-6']
         else: proposal['models']['anthropic/opus'] = 'claude-opus-6'
         os.environ['PROPOSAL'] = json.dumps(proposal)
     def request(args, input=None):
         route = args[2]
         if args[1] == 'pr':
             assert args[args.index('--base')+1] == default
-            return b'[{"isCrossRepository":false,"headRefName":"bot/eval-frontier-older"}]' if mode == 'open' else b'[]'
+            return b'[{"number":7,"isCrossRepository":false,"headRefName":"bot/eval-frontier-older"}]' if mode in ('open', 'second', 'named') else b'[]'
         if route == 'repos/' + repo: return json.dumps(dict(default_branch=default))
         assert mode != 'nondefault', route
         if route == 'repos/' + repo + '/compare/trigger...base?per_page=1':
@@ -126,6 +126,11 @@ def run(mode):
         if input:
             data = json.loads(input)
             calls.append((route,data))
+        if route.endswith('?ref=bot/eval-frontier-older'):
+            older = json.loads(json.dumps(current))
+            if mode == 'open': older['models']['anthropic/opus'] = 'claude-opus-6'
+            if mode == 'named': older['unplaced'] = older.get('unplaced', []) + ['claude-saga-6']
+            return json.dumps(dict(type='file', size=500, content=base64.b64encode(json.dumps(older).encode()).decode()))
         if '/contents/' in route:
             assert mode not in ('diverged', 'stale')
             item = json.loads(json.dumps(current))
@@ -164,6 +169,10 @@ def run(mode):
         proposed = json.loads(calls[0][1]['tree'][0]['content'])
         assert proposed['unplaced'] == ['claude-saga-6'] and proposed['models'] == current['models']
         assert 'new family without a seat' in calls[3][1]['body'] and 'claude-saga-6' in calls[3][1]['body']
+    elif mode == 'second':
+        assert [r.split('/')[-1] for r,_ in calls] == ['trees','commits','refs','pulls']
+        assert calls[1][1]['parents'] == ['base'] and '#7' in calls[3][1]['body']
+        assert json.loads(calls[0][1]['tree'][0]['content'])['unplaced'] == ['claude-saga-6']
     elif mode == 'taken': assert len(calls) == 1 and calls[0][0].endswith('/trees')
     else: assert not calls, mode
 for mode in sys.argv[1:]: run(mode)
@@ -193,4 +202,9 @@ test.skipIf(process.platform === 'win32')('gstack never publishes a precomputed 
 test.skipIf(process.platform === 'win32')('the publication script opens a pull request for a new family and refuses a malformed name', () => {
   expect(checkPublication('family')).toContain('created');
   expect(checkPublication('badfamily')).not.toContain('created');
+});
+
+test.skipIf(process.platform === 'win32')('an open proposal does not hide a newer model, and a model it already names opens nothing', () => {
+  expect(checkPublication('second')).toContain('created');
+  expect(checkPublication('named')).not.toContain('created');
 });
