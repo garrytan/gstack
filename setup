@@ -3318,6 +3318,21 @@ if [ "$LAB_MODE" -eq 0 ]; then
   fi
 fi
 
+# Without support for links (the default on Windows) Git writes a tracked link as a text file holding the link's target, and
+# installed pre-push hooks start this one by name. Make it a link again, or a small program where that can't be done.
+# Git Bash gets the program in any case: its cp stops at a link or copies what it leads to, so the copies made below need a file.
+# --assume-unchanged keeps an update from taking the program for a local edit.
+_REFRESH_HOOKS="$IS_WINDOWS"
+_HOOK_LINK="$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush"
+case "${OSTYPE:-}" in msys*|cygwin*) _HOOK_LINK="" ;; esac
+if [ -z "$_HOOK_LINK" ] || { [ ! -L "$_HOOK_LINK" ] \
+  && { [ "$IS_WINDOWS" -eq 1 ] || ! _link_or_copy gstack-redact-prepush.sh "$_HOOK_LINK"; }; }; then
+  _REFRESH_HOOKS=1
+  cp -f "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush-start.js" "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush.new.$$" \
+    && mv -f "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush.new.$$" "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush"
+  git -C "$SOURCE_GSTACK_DIR" update-index --assume-unchanged bin/gstack-redact-prepush 2>/dev/null || true
+fi
+
 # 1. Build browse binary if needed (smart rebuild: stale sources, package.json, lock).
 _EXE=""
 if [ "$IS_WINDOWS" -eq 1 ]; then _EXE=".exe"; fi
@@ -7032,6 +7047,12 @@ if [ "${LAB_MODE:-0}" -eq 0 ] && ! grep -q '^redact_prepush_hook:' "$_GSTACK_CFG
     log "     Enable once: gstack-config set redact_prepush_hook true — /gstack-ship"
     log "     installs the hook automatically in every repo you ship from."
   fi
+fi
+
+# Elsewhere an installed hook from an earlier gstack replaces itself at its next push.
+if [ "$_REFRESH_HOOKS" -eq 1 ] && [ "${LAB_MODE:-0}" -eq 0 ]; then
+  bun_cmd --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SOURCE_GSTACK_DIR/bin/gstack-global-discover.ts" --since 730d --format json 2>/dev/null \
+    | bun_cmd --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SOURCE_GSTACK_DIR/bin/gstack-redact" refresh-prepush-hooks || true
 fi
 
 if [ -n "$_UC_INITIAL" ]; then

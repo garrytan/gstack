@@ -41,6 +41,15 @@ function toPosix(rel: string): string {
   return rel.split(path.sep).join('/');
 }
 
+/** A link to a file beside it that was scanned itself hides nothing. Any other link stays listed as skipped. */
+function withoutScannedLinks(skipped: string[], scanned: Array<{ relPath: string }>, targetOf: (relPosix: string) => string | null): string[] {
+  const read = new Set(scanned.map((s) => s.relPath));
+  return skipped.filter((relPosix) => {
+    const target = targetOf(relPosix);
+    return target === null || /[/\\]/.test(target) || !read.has(path.posix.join(path.posix.dirname(relPosix), target));
+  });
+}
+
 function isExcludedScriptPath(relPosix: string): boolean {
   const parts = relPosix.split('/');
   if (parts.some((p) => p === 'test' || p === 'tests' || p === '__tests__' || p === 'node_modules' || p === 'dist' || p === 'fixtures' || p === '.git')) {
@@ -340,7 +349,10 @@ export function discoverWorktreeSources(repoRoot: string): DiscoveredSources {
     }
   }
 
-  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles, skippedScripts };
+  const targetOf = (relPosix: string) => {
+    try { return fs.readlinkSync(path.join(safeRoot, ...relPosix.split('/'))); } catch { return null; }
+  };
+  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles, skippedScripts: withoutScannedLinks(skippedScripts, scriptFiles, targetOf) };
 }
 
 function readGitBlobsBatch(absRoot: string, blobs: GitTreeBlob[]): Map<string, string> {
@@ -409,6 +421,7 @@ export function discoverGitRefSources(repoRoot: string, ref: string): Discovered
 
   const workflowBlobs: GitTreeBlob[] = [];
   const scriptCandidates: GitTreeBlob[] = [];
+  const linkBlobs: GitTreeBlob[] = [];
   const oversizedExtlessBins: string[] = [];
   const workflowsFailed: WorkflowParseFailure[] = [];
   const skippedScripts: string[] = [];
@@ -447,7 +460,10 @@ export function discoverGitRefSources(repoRoot: string, ref: string): Discovered
 
     if (!isEligibleScriptPath(relPosix)) continue;
     if (objType !== 'blob' || mode === '120000') {
-      if (mode === '120000') skippedScripts.push(relPosix);
+      if (mode === '120000') {
+        skippedScripts.push(relPosix);
+        if (size <= 255) linkBlobs.push({ relPosix, oid, size });
+      }
       continue;
     }
     if (!Number.isFinite(size)) {
@@ -486,7 +502,7 @@ export function discoverGitRefSources(repoRoot: string, ref: string): Discovered
     boundedScripts.push(sc);
   }
 
-  const contents = readGitBlobsBatch(absRoot, [...workflowBlobs, ...boundedScripts]);
+  const contents = readGitBlobsBatch(absRoot, [...workflowBlobs, ...boundedScripts, ...linkBlobs]);
   const workflows: ParsedWorkflow[] = [];
   for (const wf of workflowBlobs) {
     const raw = contents.get(wf.relPosix);
@@ -514,5 +530,6 @@ export function discoverGitRefSources(repoRoot: string, ref: string): Discovered
     scriptFiles.push({ relPath: sc.relPosix, content: raw });
   }
 
-  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles, skippedScripts };
+  const targetOf = (relPosix: string) => (linkBlobs.some((l) => l.relPosix === relPosix) ? contents.get(relPosix) ?? null : null);
+  return { workflows, workflowsDiscovered, workflowsFailed, scriptFiles, skippedScripts: withoutScannedLinks(skippedScripts, scriptFiles, targetOf) };
 }

@@ -3,7 +3,7 @@
 ## Snapshot Flags
 
 The snapshot is your primary tool for understanding and interacting with pages.
-`$B` is the browse binary (resolved from `~/.claude/skills/gstack/browse/dist/browse` or `$_ROOT/.claude/skills/gstack/browse/dist/browse`).
+`$B` is the browse binary (resolved from `~/.claude/skills/gstack/browse/dist/browse`, or `$_ROOT/.claude/skills/gstack/browse/dist/browse` when `~/.claude/skills/gstack` doesn't exist).
 
 **Syntax:** `$B snapshot [flags]`
 
@@ -154,7 +154,7 @@ Refs are invalidated on navigation — run `snapshot` again after `goto`.
 | `frame <sel|@ref|--name n|--url pattern|main>` | Switch command context to an iframe, or `main` to return to the top page. <sel> is CSS, @ref comes from snapshot, --name matches frame name exactly, and --url pattern is a substring match against frame URL. |
 | `inbox [--clear]` | List sidebar inbox messages from the visible browser extension as JSON/text; --clear removes them after reading. |
 | `run-code [--timeout <ms>] [--out <dir>] [--json] [--file <path> | - | <js>]` | Run a short Playwright script (`async (page, { saveArtifact, snapshot, sleep, settle }) => { ... }` or top-level body) in an isolated local worker against the authorized headless tab over single-tab scoped CDP. Local root headless sessions only (denied over tunnel, paired/skill tokens, headed profiles, and Windows). Use `-` for stdin or `--file <path>`; persist screenshots/downloads with `--out <dir>` and `saveArtifact`; structured output with `--json`. |
-| `skill list|show|run|test|rm <name?> [--arg k=v]... [--timeout=Ns]` | Run a browser-skill: deterministic Playwright script that drives the daemon over loopback HTTP. 3-tier lookup (project > global > bundled). Spawned scripts get a per-spawn scoped token (read+write only) — never the daemon root token. |
+| `skill list|show|run|test|allow|rm <name?> [--arg k=v]... [--timeout=Ns]` | Run a browser-skill: deterministic Playwright script that drives the daemon over loopback HTTP. 3-tier lookup (project > global > bundled). A skill that came with the project runs only after the user allowed its exact files (`skill allow <name>` shows them and the command). Spawned scripts get a per-spawn scoped token (read+write only) — never the daemon root token. |
 | `watch [stop]` | Start passive observation mode: records periodic snapshots while the user browses and blocks mutation commands. Use watch stop to end observation and return the collected snapshot summary. |
 
 ### Tabs

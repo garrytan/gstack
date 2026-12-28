@@ -35,6 +35,7 @@ export interface ParsedGeminiSession {
   message_count: number;
   tool_calls: number;
   body: string;
+  cut: boolean;
   partial: boolean;
 }
 
@@ -435,6 +436,7 @@ function renderGeminiMessages(
   // inline directories (which may reflect /dir add workspace additions).
   const cwd = resolveGeminiProjectCwd(filePath) || extractInlineGeminiCwd(meta);
 
+  const body = bodyParts.join("\n\n");
   return {
     agent: "gemini-cli",
     session_id: sanitizeSessionId(meta.sessionId, filePath),
@@ -443,7 +445,8 @@ function renderGeminiMessages(
     end_time: endTime,
     message_count: messageCount,
     tool_calls: toolCalls,
-    body: bodyParts.join("\n\n").slice(0, MAX_BODY_CHARS),
+    body: body.slice(0, MAX_BODY_CHARS),
+    cut: body.length > MAX_BODY_CHARS,
     partial,
   };
 }

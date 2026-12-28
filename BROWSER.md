@@ -371,7 +371,8 @@ One entry point for pulling page data. Three paths under the hood:
 
 1. **Match path (~200ms)** — agent runs `$B skill list`, semantically matches
    the intent against each skill's `triggers:` array + `description` + `host`,
-   and runs `$B skill run <name>` if a confident match exists.
+   and runs `$B skill run <name>` if a confident match exists. For a skill that
+   came with the project and isn't allowed yet, it asks you first.
 2. **Prototype path (~30s)** — no match, agent drives the page with `$B goto`,
    `$B text`, `$B html`, `$B links`, etc., returns the JSON, and appends a
    one-line "say `/skillify`" suggestion.
@@ -726,6 +727,7 @@ pass `--force-restart` to replace it explicitly (see "Daemon lifecycle" above).
 | `skill show <name>` | Print SKILL.md |
 | `skill run <name> [--arg k=v...] [--timeout=Ns]` | Spawn the skill script with a per-spawn scoped token |
 | `skill test <name>` | Run the skill's `script.test.ts` against bundled fixtures |
+| `skill allow <name> [--sha256 <hash> [--full-env]]` | Show what a project's skill holds and the command that lets it run; with the hash, record the user's yes |
 | `skill rm <name> [--global]` | Tombstone a user-tier skill |
 
 Aliases: `setcontent`, `set-content`, `setContent` → `load-html` (canonicalized
@@ -809,6 +811,18 @@ tier is printed inline next to each skill name:
 | **Global** | `~/.gstack/browser-skills/<name>/` | Per-user skills, all projects |
 | **Bundled** | `<gstack-install>/browser-skills/<name>/` | Ships with gstack, read-only |
 
+A project's skill arrives with the project, so it runs only after you allowed it
+on this machine. Until then `skill list` marks it `[not allowed yet]`, `run` and
+`test` refuse it, and a global or bundled skill of the same name is used instead.
+`$B skill allow <name>` shows its files and prints the command that allows
+exactly those files; a changed file needs a new yes. Your yes is kept in
+`~/.gstack/security/browser-skill-grants.jsonl`, never in the project. A skill you
+approve in `/skillify` is allowed for you right away.
+
+An allowed project skill runs from a private copy of its own folder, which is
+deleted afterwards. It can import only what is in that folder, and files it
+writes next to itself are gone after the run.
+
 ### Trust model
 
 Two orthogonal axes — daemon-side capability and process-side env — independently
@@ -817,7 +831,7 @@ configured.
 | Axis | Mechanism | Default |
 |------|-----------|---------|
 | **Daemon-side capability** | Per-spawn scoped token bound to read+write scope (browser-driving commands minus admin: `eval`, `js`, `cookies`, `storage`). Single-use clientId encodes skill name + spawn id. Revoked when spawn exits. | Always scoped — never the daemon root token |
-| **Process-side env** | `trusted: true` frontmatter passes `process.env` minus `GSTACK_TOKEN`. `trusted: false` (default) drops everything except a minimal allowlist (LANG, LC_ALL, TERM, TZ) and pattern-strips secrets (TOKEN/KEY/SECRET/PASSWORD, AWS_*, ANTHROPIC_*, OPENAI_*, GITHUB_*, etc.) | Untrusted (must opt in) |
+| **Process-side env** | `trusted: true` frontmatter passes `process.env` minus `GSTACK_TOKEN`. `trusted: false` (default) drops everything except a minimal allowlist (LANG, LC_ALL, TERM, TZ) and pattern-strips secrets (TOKEN/KEY/SECRET/PASSWORD, AWS_*, ANTHROPIC_*, OPENAI_*, GITHUB_*, etc.) | Untrusted (must opt in). In a project's skill the frontmatter doesn't count: it gets the minimal environment, for `test` too, unless you allowed it with `--full-env` |
 
 `GSTACK_PORT` and `GSTACK_SKILL_TOKEN` are injected last, so a parent process
 can't override them.
@@ -1779,7 +1793,8 @@ for the cleanup boundary.
 
 Browser-skills three-tier lookup walks project → global → bundled, so a
 project-tier skill at `/code/project-a/.gstack/browser-skills/foo/` shadows
-the global `~/.gstack/browser-skills/foo/` only inside project-a.
+the global `~/.gstack/browser-skills/foo/` only inside project-a, and only once
+you allowed it.
 
 ---
 

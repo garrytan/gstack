@@ -6,6 +6,7 @@
  *   show <name>                                — print skill SKILL.md
  *   run <name> [--arg ...] [--timeout=Ns]      — spawn the skill script, return JSON
  *   test <name>                                — run script.test.ts via bun test
+ *   allow <name> [--sha256 <hash>] [--full-env] — let a project's skill run, once the user said yes
  *   rm <name> [--global]                       — tombstone a user-tier skill
  *
  * Load-bearing: spawnSkill mints a per-spawn scoped token (read+write scope)
@@ -13,6 +14,10 @@
  * token. Untrusted skills get a scrubbed env (no $HOME, $PATH minimal, no
  * secrets like $GITHUB_TOKEN/$OPENAI_API_KEY/etc.) and a locked cwd. Trusted
  * skills (frontmatter `trusted: true`) inherit the full process env.
+ *
+ * A project's skill runs only after `allow`, from a private copy of the allowed
+ * files, and gets the full env only if the user allowed that too
+ * (browser-skill-grants.ts).
  *
  * Output protocol: stdout = JSON, stderr = streaming logs, exit code 0/non-0.
  * stdout cap = 1MB (truncate + nonzero exit if exceeded). Default timeout 60s.
@@ -23,12 +28,16 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   listBrowserSkills,
+  listNotAllowedSkills,
   readBrowserSkill,
+  readProjectSkill,
+  tierStateRoot,
   tombstoneBrowserSkill,
   defaultTierPaths,
   type BrowserSkill,
   type TierPaths,
 } from './browser-skills';
+import { readSkillFolder, recordSkillGrant, withSkillCopy } from './browser-skill-grants';
 import { mintSkillToken, revokeSkillToken, generateSpawnId } from './skill-token';
 
 const DEFAULT_TIMEOUT_SECONDS = 60;
@@ -64,10 +73,12 @@ export async function handleSkillCommand(args: string[], ctx: SkillCommandContex
       return handleRun(rest, ctx);
     case 'test':
       return handleTest(rest, ctx);
+    case 'allow':
+      return handleAllow(rest, ctx);
     case 'rm':
       return handleRm(rest, ctx);
     default:
-      throw new Error(`Unknown skill subcommand: "${sub}". Try: list, show, run, test, rm.`);
+      throw new Error(`Unknown skill subcommand: "${sub}". Try: list, show, run, test, allow, rm.`);
   }
 }
 
@@ -79,6 +90,7 @@ function formatUsage(): string {
     '  show <name>                           Print SKILL.md',
     '  run <name> [--arg k=v]... [--timeout=Ns]   Run the skill script',
     '  test <name>                           Run script.test.ts',
+    "  allow <name>                          Show what a project's skill holds and how to let it run",
     '  rm <name> [--global]                  Tombstone a user-tier skill',
   ].join('\n');
 }
@@ -88,12 +100,13 @@ function formatUsage(): string {
 function handleList(ctx: SkillCommandContext): string {
   const tiers = ctx.tiers ?? defaultTierPaths();
   const skills = listBrowserSkills(tiers);
+  const notAllowed = listNotAllowedSkills(tiers).map(s => s.name);
   if (skills.length === 0) {
     return 'No browser-skills found.\n\nTry: $B skill show <name>  (none right now)\n';
   }
   const lines: string[] = ['NAME                          TIER     HOST                        DESC'];
   for (const s of skills) {
-    const desc = (s.frontmatter.description ?? '').slice(0, 40);
+    const desc = (s.notAllowed ? '[not allowed yet] ' : '') + (s.frontmatter.description ?? '').slice(0, 40);
     lines.push(
       [
         s.name.padEnd(30),
@@ -102,6 +115,10 @@ function handleList(ctx: SkillCommandContext): string {
         desc,
       ].join(' '),
     );
+  }
+  if (notAllowed.length > 0) {
+    lines.push('', `Came with this project and won't run until the user allows them: ${notAllowed.join(', ')}. ` +
+      '`$B skill allow <name>` shows what one holds.');
   }
   return lines.join('\n') + '\n';
 }
@@ -114,11 +131,73 @@ function handleShow(args: string[], ctx: SkillCommandContext): string {
   const tiers = ctx.tiers ?? defaultTierPaths();
   const skill = readBrowserSkill(name, tiers);
   if (!skill) throw new Error(`Skill "${name}" not found in any tier.`);
-  return readFile(path.join(skill.dir, 'SKILL.md'));
+  const note = skill.notAllowed ? `[gstack: ${notAllowedMessage(name)}]\n\n` : '';
+  return note + readFile(path.join(skill.dir, 'SKILL.md'));
 }
 
 function readFile(p: string): string {
   return fs.readFileSync(p, 'utf-8');
+}
+
+// ─── allow ──────────────────────────────────────────────────────
+
+function notAllowedMessage(name: string): string {
+  return `browser-skill "${name}" came with this project and the user hasn't allowed it on this machine (or its files changed since). ` +
+    `Next: $B skill allow ${name}`;
+}
+
+function handleAllow(args: string[], ctx: SkillCommandContext): string {
+  const usage = 'Usage: $B skill allow <name> [--sha256 <hash> [--full-env]]';
+  const [name, ...flags] = args;
+  if (!name || name.startsWith('-')) throw new Error(usage);
+  let hash: string | undefined;
+  let fullEnv = false;
+  for (let i = 0; i < flags.length; i++) {
+    if (flags[i] === '--sha256' && flags[i + 1]) hash = flags[++i];
+    else if (flags[i] === '--full-env') fullEnv = true;
+    else throw new Error(usage);
+  }
+  if (fullEnv && !hash) throw new Error(usage);
+
+  const tiers = ctx.tiers ?? defaultTierPaths();
+  const skill = readProjectSkill(name, tiers);
+  if (!skill) {
+    throw new Error(readBrowserSkill(name, tiers)
+      ? `Skill "${name}" isn't one of this project's own, so it needs no permission.`
+      : `Skill "${name}" not found in this project.`);
+  }
+  let folder;
+  try {
+    folder = readSkillFolder(name, skill.dir);
+  } catch (err: any) {
+    throw new Error(`Skill "${name}" can't be allowed: ${err.message}.`);
+  }
+
+  if (hash === undefined) {
+    const command = `$B skill allow ${name} --sha256 ${folder.sha256}`;
+    return [
+      `${skill.dir} came with this project. If allowed, its script.ts runs as a program on this computer, with this user's files in reach.`,
+      '',
+      ...folder.files.map(f => `  ${String(f.bytes.length).padStart(9)}  ${JSON.stringify(f.path)}`),
+      '',
+      skill.notAllowed ? 'Not allowed yet.' : `Allowed already, with ${skill.frontmatter.trusted ? 'the full' : 'the minimal'} environment.`,
+      'Read the files, tell the user what they do, and run this only after the user said yes:',
+      `  ${command}`,
+      `Add --full-env only if the user also wants it to see every environment variable, keys included.`,
+    ].join('\n') + '\n';
+  }
+  if (hash !== folder.sha256) {
+    throw new Error(`Skill "${name}" doesn't match that hash, so nothing was allowed. Next: $B skill allow ${name}`);
+  }
+  recordSkillGrant(tierStateRoot(tiers), { name, sha256: hash, fullEnv, from: skill.dir });
+  return `Allowed "${name}" on this machine, with ${fullEnv ? 'the full' : 'the minimal'} environment. A change to its files needs a new yes.\n`;
+}
+
+/** Run `use` on the skill as it may be started: refused, a private copy, or the skill itself. */
+async function withRunnableSkill<T>(skill: BrowserSkill, tiers: TierPaths, use: (skill: BrowserSkill) => Promise<T>): Promise<T> {
+  if (skill.tier !== 'project') return use(skill);
+  if (skill.notAllowed || !skill.files) throw new Error(`Not run: ${notAllowedMessage(skill.name)}`);
+  return withSkillCopy(tierStateRoot(tiers), skill.name, skill.files, dir => use({ ...skill, dir }));
 }
 
 // ─── run ────────────────────────────────────────────────────────
@@ -151,13 +230,13 @@ async function handleRun(args: string[], ctx: SkillCommandContext): Promise<stri
   if (!skill) throw new Error(`Skill "${name}" not found.`);
 
   const { passthrough, timeoutSeconds } = parseSkillRunArgs(args.slice(1));
-  const result = await spawnSkill({
-    skill,
+  const result = await withRunnableSkill(skill, tiers, runnable => spawnSkill({
+    skill: runnable,
     skillArgs: passthrough,
-    trusted: skill.frontmatter.trusted,
+    trusted: runnable.frontmatter.trusted,
     timeoutSeconds,
     port: ctx.port,
-  });
+  }));
 
   if (result.exitCode !== 0 || result.timedOut || result.truncated) {
     const summary = result.truncated
@@ -181,14 +260,15 @@ async function handleTest(args: string[], ctx: SkillCommandContext): Promise<str
   const skill = readBrowserSkill(name, tiers);
   if (!skill) throw new Error(`Skill "${name}" not found.`);
 
-  const testFile = path.join(skill.dir, 'script.test.ts');
-  if (!fs.existsSync(testFile)) {
-    throw new Error(`Skill "${name}" has no script.test.ts at ${testFile}`);
-  }
-
-  const { stdout, stderr, exitCode } = await runToFiles(['bun', 'test', testFile], {
-    cwd: skill.dir,
-    env: process.env,
+  const { stdout, stderr, exitCode } = await withRunnableSkill(skill, tiers, async ({ dir, tier, frontmatter }) => {
+    const testFile = path.join(dir, 'script.test.ts');
+    if (!fs.existsSync(testFile)) {
+      throw new Error(`Skill "${name}" has no script.test.ts at ${path.join(skill.dir, 'script.test.ts')}`);
+    }
+    return await runToFiles(['bun', 'test', testFile], {
+      cwd: dir,
+      env: tier === 'project' && !frontmatter.trusted ? minimalEnv() : process.env,
+    });
   });
 
   if (exitCode !== 0) {
@@ -427,30 +507,29 @@ export function buildSpawnEnv(opts: BuildEnvOptions): Record<string, string> {
     // Set a minimal PATH if missing.
     if (!out.PATH) out.PATH = '/usr/local/bin:/usr/bin:/bin';
   } else {
-    // Untrusted: minimal allowlist.
-    for (const k of UNTRUSTED_ALLOWLIST) {
-      const v = process.env[k];
-      if (v !== undefined) out[k] = v;
-    }
-    // Provide a minimal PATH so `bun` is findable. Prefer the resolved bun dir
-    // so scripts using a custom Bun install still work, but otherwise fall back
-    // to /usr/local/bin:/usr/bin:/bin.
-    out.PATH = resolveMinimalPath();
-  }
-
-  // Drop anything that pattern-matches a secret. (Trusted path can have secrets
-  // intentionally — e.g. an internal-tool skill — but we still strip GSTACK_TOKEN
-  // above.)
-  if (!opts.trusted) {
-    for (const k of Object.keys(out)) {
-      if (SECRET_KEY_PATTERNS.some(p => p.test(k))) delete out[k];
-    }
+    // Trusted skills may get secrets on purpose (e.g. an internal-tool skill);
+    // the minimal environment never holds one.
+    Object.assign(out, minimalEnv());
   }
 
   // Inject the daemon connection (always last so callers can't override).
   out.GSTACK_PORT = String(opts.port);
   out.GSTACK_SKILL_TOKEN = opts.skillToken;
 
+  return out;
+}
+
+/** The environment of a skill that isn't trusted: a short allowlist, nothing that looks like a secret. */
+function minimalEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of UNTRUSTED_ALLOWLIST) {
+    const v = process.env[k];
+    if (v !== undefined && !SECRET_KEY_PATTERNS.some(p => p.test(k))) out[k] = v;
+  }
+  // Provide a minimal PATH so `bun` is findable. Prefer the resolved bun dir
+  // so scripts using a custom Bun install still work, but otherwise fall back
+  // to /usr/local/bin:/usr/bin:/bin.
+  out.PATH = resolveMinimalPath();
   return out;
 }
 

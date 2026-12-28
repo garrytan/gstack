@@ -508,7 +508,7 @@ resolve_user_slug() {
 
   # Layer 1: gbrain whoami
   if command -v gbrain >/dev/null 2>&1; then
-    _whoami=$(gbrain whoami --json 2>/dev/null || true)
+    _whoami=$(cd "$HOME" && gbrain whoami --json 2>/dev/null || true)
     if [ -n "$_whoami" ] && command -v jq >/dev/null 2>&1; then
       _client_name=$(printf '%s' "$_whoami" | jq -r '.client_name // .token_name // empty' 2>/dev/null || true)
       if [ -n "$_client_name" ] && [ "$_client_name" != "null" ]; then

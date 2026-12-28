@@ -494,19 +494,22 @@ export function memoryStageVerdict(
   const summary = (errLine || memLines.slice(-1)[0] || "ingest pass complete")
     .replace(/^.*\[memory-ingest\]\s*/, "")
     .replace(/^ERR:\s*/, "");
+  const leftOut = memLines.filter((l) => /password or key|passwords and keys/.test(l)).map((l) => l.replace(/^.*\[memory-ingest\]\s*/, "")).filter((l) => l !== summary);
+  const held = leftOut.length > 0 ? `; ${leftOut.join("; ")}` : "";
   if (status !== 0) {
-    return { ok: false, summary: `${summary}${status === null ? " (killed by signal / timeout)" : ` (exit ${status})`}` };
+    return { ok: false, summary: `${summary}${status === null ? " (killed by signal / timeout)" : ` (exit ${status})`}${held}` };
   }
   const parseFailed = typeof counts?.parse_failed === "number" ? counts.parse_failed : 0;
   const failed = Math.max(0, (typeof counts?.failed === "number" ? counts.failed : 0) - parseFailed);
   const unparsed = parseFailed > 0 ? `; ${parseFailed} source file(s) could not be parsed and were skipped` : "";
   const waiting = memLines.find((l) => l.includes("transcript(s) for the next run: Git did not answer"))?.replace(/^.*\[memory-ingest\]\s*/, "");
   const waits = waiting ? `; ${waiting}` : "";
-  if (failed === 0) return { ok: true, ...(waiting ? { warn: true } : {}), summary: summary + (waiting === summary ? "" : waits) + unparsed };
+  const changeKeys = memLines.some((l) => l.includes("were in the brain before") || l.includes("is still in the brain"));
+  if (failed === 0) return { ok: true, ...(waiting || changeKeys ? { warn: true } : {}), summary: summary + (waiting === summary ? "" : waits) + held + unparsed };
   const written = typeof counts?.written === "number" ? counts.written : 0;
   const first = memLines.find((l) => l.includes("[memory-ingest] FAILED "));
   const cause = first ? `; first: ${first.replace(/^.*\[memory-ingest\] FAILED\s*/, "").slice(0, 240)}` : "";
-  const line = `${written} imported, ${failed} failed (retried next run; each failure: gstack-memory-ingest --incremental)${cause}${waits}${unparsed}`;
+  const line = `${written} imported, ${failed} failed (retried next run; each failure: gstack-memory-ingest --incremental)${cause}${waits}${held}${unparsed}`;
   return written === 0 ? { ok: false, summary: line } : { ok: true, warn: true, summary: line };
 }
 

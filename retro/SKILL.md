@@ -191,7 +191,7 @@ Run `gstack-retro-metrics` with the detected base branch and computed start (whe
 
 ```bash
 _RM="$HOME/.claude/skills/gstack/bin/gstack-retro-metrics"
-[ -x "$_RM" ] || _RM=".claude/skills/gstack/bin/gstack-retro-metrics"
+[ -d "$HOME/.claude/skills/gstack" ] || _RM=".claude/skills/gstack/bin/gstack-retro-metrics"
 "$_RM" --base "<default>" --since "<since>" --today "<today>" \
   || echo "RETRO_METRICS: unavailable — stale install (read the helper source for manual computation)"
 ```
@@ -446,7 +446,7 @@ Load history, shared across worktrees (`<today>`: session-reminder date):
 
 ```bash
 _RM="$HOME/.claude/skills/gstack/bin/gstack-retro-metrics"
-[ -x "$_RM" ] || _RM=".claude/skills/gstack/bin/gstack-retro-metrics"
+[ -d "$HOME/.claude/skills/gstack" ] || _RM=".claude/skills/gstack/bin/gstack-retro-metrics"
 today="<today>"
 "$_RM" --history --next "$today"
 ```
@@ -580,11 +580,12 @@ Same midnight-aligned logic as the regular retro. Default 7d. The second argumen
 Locate and run the discovery script using this fallback chain:
 
 ```bash
+_G="$HOME/.claude/skills/gstack"
+[ -d "$_G" ] || _G=.claude/skills/gstack
 DISCOVER_BIN=""
-[ -x ~/.claude/skills/gstack/bin/gstack-global-discover ] && DISCOVER_BIN=~/.claude/skills/gstack/bin/gstack-global-discover
-[ -z "$DISCOVER_BIN" ] && [ -x .claude/skills/gstack/bin/gstack-global-discover ] && DISCOVER_BIN=.claude/skills/gstack/bin/gstack-global-discover
+[ -x "$_G/bin/gstack-global-discover" ] && DISCOVER_BIN=$_G/bin/gstack-global-discover
 [ -z "$DISCOVER_BIN" ] && which gstack-global-discover >/dev/null 2>&1 && DISCOVER_BIN=$(which gstack-global-discover)
-[ -z "$DISCOVER_BIN" ] && [ -f bin/gstack-global-discover.ts ] && DISCOVER_BIN="bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run bin/gstack-global-discover.ts"
+[ -z "$DISCOVER_BIN" ] && [ -f "$_G/bin/gstack-global-discover.ts" ] && DISCOVER_BIN="bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run $_G/bin/gstack-global-discover.ts"
 echo "DISCOVER_BIN: $DISCOVER_BIN"
 ```
 

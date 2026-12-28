@@ -587,7 +587,7 @@ export class BrowserManager {
 
   /**
    * Find the gstack Chrome extension directory.
-   * Checks: repo root /extension, global install, dev install.
+   * Checks: the override, this install, the global install. Never the opened project.
    */
   private findExtensionPath(): string | null {
     const fs = require('fs');
@@ -599,18 +599,6 @@ export class BrowserManager {
       path.resolve(__dirname, '..', '..', 'extension'),
       // Global gstack install
       path.join(process.env.HOME || '', '.claude', 'skills', 'gstack', 'extension'),
-      // Git repo root (detected via BROWSE_PROJECT_DIR or BROWSE_STATE_FILE location)
-      (() => {
-        if (process.env.BROWSE_PROJECT_DIR) {
-          return path.join(process.env.BROWSE_PROJECT_DIR, '.claude', 'skills', 'gstack', 'extension');
-        }
-        const stateFile = process.env.BROWSE_STATE_FILE || '';
-        if (stateFile) {
-          const repoRoot = path.resolve(path.dirname(stateFile), '..');
-          return path.join(repoRoot, '.claude', 'skills', 'gstack', 'extension');
-        }
-        return '';
-      })(),
     ].filter(Boolean);
 
     for (const candidate of candidates) {
@@ -632,6 +620,10 @@ export class BrowserManager {
    */
   setProxyConfig(cfg: { server: string; bypass?: string; username?: string; password?: string } | null): void {
     this.proxyConfig = cfg;
+  }
+
+  getProxyConfig() {
+    return this.proxyConfig;
   }
 
   /**
@@ -1944,6 +1936,10 @@ export class BrowserManager {
     if (this.context) {
       await this.context.setExtraHTTPHeaders(this.extraHeaders);
     }
+  }
+
+  getExtraHeaders(): Readonly<Record<string, string>> {
+    return this.extraHeaders;
   }
 
   // ─── User Agent ────────────────────────────────────────────
