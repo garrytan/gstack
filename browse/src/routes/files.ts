@@ -31,7 +31,7 @@ export const fileRoutes: RouteEntry[] = [
         return jsonError(403, err.message);
       }
       if (!fs.existsSync(filePath)) return jsonError(404, 'File not found');
-      if (!mayFetchFile(tokenInfo, filePath)) return jsonError(403, 'Your token is limited to certain sites, so it can fetch only files its own commands wrote.');
+      if (!mayFetchFile(tokenInfo, filePath)) return jsonError(403, 'Your token cannot fetch this file: it belongs to browse, or your token is limited to certain sites and gets only files its own commands wrote.');
       const stat = fs.statSync(filePath);
       if (stat.size > 200 * 1024 * 1024) return jsonError(413, 'File too large (max 200MB)');
       const contentType = MIME_MAP[path.extname(filePath).toLowerCase()] || 'application/octet-stream';

@@ -20,7 +20,7 @@
 import type { Page, Frame, Locator } from 'playwright';
 import type { TabSession, RefEntry } from './tab-session';
 import * as Diff from 'diff';
-import { noteOutput } from './agent-sites';
+import { validateOutputPath } from './path-security';
 import { TEMP_DIR, isPathWithin } from './platform';
 import { escapeEnvelopeSentinels, wrapUntrustedPageContent } from './content-security';
 import { stripLoneSurrogates } from './sanitize';
@@ -606,7 +606,7 @@ export async function handleSnapshot(
       if (!safeDirs.some((dir: string) => isPathWithin(realPath, dir))) {
         throw new Error(`Path must be within: ${safeDirs.join(', ')}`);
       }
-      noteOutput(realPath);
+      validateOutputPath(screenshotPath);
     }
     try {
       // Inject overlay divs at each ref's bounding box
@@ -738,7 +738,7 @@ export async function handleSnapshot(
       if (!safeDirs.some((dir: string) => isPathWithin(realPath, dir))) {
         throw new Error(`Path must be within: ${safeDirs.join(', ')}`);
       }
-      noteOutput(realPath);
+      validateOutputPath(heatmapPath);
     }
 
     // Parse and validate color map

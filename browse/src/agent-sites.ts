@@ -175,20 +175,66 @@ export function keepStateDirPrivate(dir: string): void {
   stateDirs.add(realFile(path.resolve(dir)));
 }
 
-/** May the running agent read this (resolved) file? Not the daemon's own files, nor what browse wrote for somebody else. */
-export function assertReadableOutput(file: string): void {
-  const info = limitedClient();
-  if (!info) return;
-  const real = realFile(file);
-  if (writers.get(real) === info.clientId) return;
-  if (writers.has(real) || [...stateDirs].some((dir) => isPathWithin(real, dir))) {
-    throw new Error('That file belongs to browse or to another of its clients.');
+/** Subfolders of a state directory that only the daemon uses: saved sessions, a browser profile, state kept outside a synced project. */
+const DAEMON_FOLDERS = new Set(['browse-states', 'browse-state', 'extensions', 'chromium-profile']);
+
+/** Every .gstack folder above `real`: another project's daemon keeps its state there. */
+function gstackFoldersAbove(real: string): string[] {
+  const found: string[] = [];
+  for (let dir = path.dirname(real); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    if (path.basename(dir).toLowerCase() === '.gstack') found.push(dir);
   }
+  return found;
 }
 
-/** GET /file: an agent limited to certain sites gets only what its own commands wrote. */
+/** A daemon's own file: directly in a state directory, or in one of the folders it keeps there. A Mac takes these names in any case. */
+export function isDaemonFile(file: string): boolean {
+  const real = realFile(file);
+  return ownFiles.has(real) || [...stateDirs, ...gstackFoldersAbove(real)].some((dir) => {
+    if (!isPathWithin(real, dir)) return false;
+    const [first, ...rest] = path.relative(dir, real).split(path.sep);
+    return rest.length === 0 || DAEMON_FOLDERS.has(first.toLowerCase());
+  });
+}
+
+const ownFiles = new Set<string>();
+
+/** Files with a key of the daemon in them: nobody else's, whoever wrote there last. */
+export function keepFilePrivate(file: string): void {
+  ownFiles.add(realFile(path.resolve(file)));
+}
+
+const isPaired = (info: Client): info is TokenInfo => Boolean(info && info.clientId !== 'root');
+
+const NOT_YOURS = 'That file belongs to browse or to another of its clients.';
+
+/** The running agent may not write over the daemon's own files, nor put one there. */
+export function assertWritableOutput(file: string): void {
+  if (isPaired(commands.getStore()?.info ?? null) && isDaemonFile(file)) throw new Error(NOT_YOURS);
+}
+
+/**
+ * May the running agent read this (resolved) file? The daemon's own files are
+ * the owner's alone. An agent limited to certain sites gets nothing else from
+ * the state directories either, nor what browse wrote for somebody else.
+ */
+export function assertReadableOutput(file: string): void {
+  const info = commands.getStore()?.info;
+  if (!isPaired(info)) return;
+  const real = realFile(file);
+  if (!ownFiles.has(real)) {
+    if (writers.get(real) === info.clientId) return;
+    if (!isDaemonFile(real) && (!isLimited(info) || (!writers.has(real) && ![...stateDirs].some((dir) => isPathWithin(real, dir))))) return;
+  }
+  throw new Error(NOT_YOURS);
+}
+
+/** GET /file: not the daemon's own files, and an agent limited to certain sites gets only what its own commands wrote. */
 export function mayFetchFile(info: Client, file: string): boolean {
-  return !isLimited(info) || writers.get(realFile(file)) === info.clientId;
+  if (!isPaired(info)) return true;
+  const real = realFile(file);
+  if (ownFiles.has(real)) return false;
+  return writers.get(real) === info.clientId || (!isLimited(info) && !isDaemonFile(real));
 }
 
 /** Run one command as `info`; afterwards the files it really changed are its own, or nobody's when it failed. */

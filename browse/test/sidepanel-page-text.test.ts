@@ -34,7 +34,6 @@ const server: Server<undefined> = Bun.serve({
       return srv.upgrade(req, { headers: { 'Sec-WebSocket-Protocol': protocol } }) ? undefined : new Response(null, { status: 400 });
     }
     if (pathname === '/health') return Response.json({ status: 'healthy' });
-    if (pathname === '/extension-token') return Response.json({ token: 'test-token' });
     if (pathname === '/claude-available') return Response.json({ available: true });
     if (pathname === '/pty-session') {
       return Response.json({ terminalPort: server.port, sessionId: 's', attachToken: 'a', leaseExpiresAt: Date.now() + 1e6 });
@@ -71,7 +70,7 @@ beforeEach(async () => {
       runtime: {
         onMessage: { addListener: (fn: (msg: unknown) => void) => listeners.push(fn) },
         sendMessage: (msg: { type: string }, reply?: (r: unknown) => void) => {
-          const answer = msg.type === 'getPort' ? { port } : undefined;
+          const answer = msg.type === 'getPort' ? { port, token: 'test-token' } : undefined;
           if (reply) setTimeout(() => reply(answer), 0);
           return Promise.resolve(answer);
         },

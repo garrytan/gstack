@@ -18,7 +18,7 @@ import * as crypto from 'crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { buildFetchHandler, GSTACK_EXTENSION_ID, type ServerConfig, type ServerHandle } from '../src/server';
+import { buildFetchHandler, type ServerConfig, type ServerHandle } from '../src/server';
 import { __resetRegistry, __resetConnectRateLimit, createToken } from '../src/token-registry';
 import { mintSseSessionToken, SSE_COOKIE_NAME } from '../src/sse-session-cookie';
 import { BrowserManager } from '../src/browser-manager';
@@ -39,7 +39,6 @@ const json = (status: number, body: unknown): Denial => ({ status, body: JSON.st
 
 const UNAUTHORIZED = json(401, { error: 'Unauthorized' });
 const ROOT_REQUIRED = json(403, { error: 'Root token required' });
-const FORBIDDEN = json(403, { error: 'Forbidden' });
 const MINT_ROOT_ONLY = json(403, { error: 'Only the root token can mint sub-tokens' });
 const TUNNEL_NOT_FOUND = json(404, { error: 'Not found' });
 const TUNNEL_ROOT_REJECTED = json(403, {
@@ -51,7 +50,7 @@ const LOCAL_NOT_FOUND: Denial = { status: 404, body: 'Not found', contentType: '
 const PICKER_ACCESS_DENIED: Denial = {
   status: 403, body: 'Access denied. Open the cookie picker from gstack.', contentType: 'text/plain',
 };
-const GATE_DENIALS = [UNAUTHORIZED, ROOT_REQUIRED, FORBIDDEN, MINT_ROOT_ONLY, TUNNEL_NOT_FOUND, TUNNEL_ROOT_REJECTED];
+const GATE_DENIALS = [UNAUTHORIZED, ROOT_REQUIRED, MINT_ROOT_ONLY, TUNNEL_NOT_FOUND, TUNNEL_ROOT_REJECTED];
 
 /**
  * How a route authenticates today, as observed from outside. `open` routes
@@ -87,7 +86,6 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/cookie-picker/imported', local: ROOT_BEARER },
   { method: 'OPTIONS', path: '/cookie-picker/imported', local: OPEN },
   { method: 'GET', path: '/welcome', local: OPEN },
-  { method: 'POST', path: '/extension-token', local: { kind: 'deny', allow: [], denial: FORBIDDEN } },
   { method: 'GET', path: '/health', local: OPEN },
   { method: 'POST', path: '/pty-session', local: ROOT_BEARER },
   { method: 'POST', path: '/pty-session/reattach', body: '{}', local: ROOT_BEARER },
@@ -238,16 +236,6 @@ describe('browse route auth matrix (black-box)', () => {
     expect(JSON.parse(got.body)).toEqual({ ok: true });
     const wrong = await call('local', 'POST', '/pty-dispose', {}, JSON.stringify({ authToken: 'w'.repeat(rootToken.length) }));
     expectDenial(wrong, UNAUTHORIZED);
-  });
-
-  test('POST /extension-token releases the token only to the pinned Origin on a loopback Host', async () => {
-    const origin = `chrome-extension://${GSTACK_EXTENSION_ID}`;
-    const ok = await call('local', 'POST', '/extension-token', { Origin: origin, Host: '127.0.0.1:34567' });
-    expect(ok.status).toBe(200);
-    expect(JSON.parse(ok.body)).toEqual({ token: rootToken });
-    expectDenial(await call('local', 'POST', '/extension-token', { Origin: 'chrome-extension://someone-else', Host: '127.0.0.1:34567' }), FORBIDDEN);
-    expectDenial(await call('local', 'POST', '/extension-token', { Origin: origin, Host: 'evil.example:34567' }), FORBIDDEN);
-    expectDenial(await call('tunnel', 'POST', '/extension-token', { Origin: origin, Host: '127.0.0.1:34567' }), TUNNEL_NOT_FOUND);
   });
 
   for (const row of UNMATCHED) {

@@ -17,13 +17,13 @@
 
 import type { ChildProcess } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page, type Request, type Locator, type Cookie } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page, type Request, type Locator, type Cookie, type Worker } from 'playwright';
 import { writeSecureFile, mkdirSecure } from './file-permissions';
 import { addConsoleEntry, addNetworkEntry, addDialogEntry, type DialogEntry, type NetworkEntry } from './buffers';
 import { emitActivity } from './activity';
 import { validateNavigationUrl, blockedNavigationReason } from './url-validation';
 import { isLimited, limitedClient, mayUse, openedFrom, pageSites, refuseSite, sitesOn, withoutSiteLimit } from './agent-sites';
-import { guardTab, isTakenOver, lastUsersOf, openedByLimited, sameUsers, setLastUsers, stopsIn, untilStopped } from './site-guard';
+import { guardFiles, guardTab, isTakenOver, lastUsersOf, openedByLimited, sameUsers, setLastUsers, stopsIn, untilStopped } from './site-guard';
 import { getClientSession } from './token-registry';
 import { TabSession, type DeviceProfile, type RefEntry, type SnapshotBaseline } from './tab-session';
 import { resolveChromiumProfile, cleanSingletonLocks, resolveConfig } from './config';
@@ -34,10 +34,30 @@ import { DIRECT_PROXY_ARG, forcesDirect } from './proxy-config';
 import { assertPublicOnlyLaunch, WEBRTC_PROXIED_ONLY_ARG } from './public-only';
 import { readPidStartTime, shouldSpawnXvfb, spawnFreeXvfb, xvfbInstallHint, type XvfbHandle } from './xvfb';
 import { withCdpSession } from './cdp-bridge';
+import { allowedExtensionOrigin } from './extension-id';
 import { applyDevice } from './device-emulation';
 import { resultLine } from '../../lib/result-codes';
 import { sanitizeEcho } from '../../lib/sanitize-echo';
 import type { MemorySnapshot, MemoryStructureStats, MemoryTabSnapshot, MemoryProcess } from './memory-snapshot';
+
+declare const chrome: any;
+declare let serverPort: number;
+declare let authToken: string;
+
+/**
+ * Runs inside the extension's service worker. extension/background.js picks the
+ * connection up from session storage, which web pages and content scripts can't
+ * read; the variables are for a copy that is older than this daemon.
+ */
+const TELL_EXTENSION = async (connection: { port: number; token: string } | null): Promise<void> => {
+  if (!connection) return;
+  await chrome.storage.session.set({ connection });
+  // A worker that is just starting may not have run its script yet.
+  for (let i = 0; i < 20 && typeof authToken === 'undefined'; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  if (typeof serverPort === 'undefined' || typeof authToken === 'undefined') return;
+  serverPort = connection.port;
+  authToken = connection.token;
+};
 
 /**
  * Headless GPU flags (#2709): on macOS 26 / Apple Silicon the headless-shell
@@ -673,6 +693,41 @@ export class BrowserManager {
     }
   }
 
+  private extensionConnection: { port: number; token: string } | null = null;
+  private readonly connectedContexts = new WeakSet<BrowserContext>();
+
+  /**
+   * Tell the side panel's extension where this daemon listens and give it the
+   * key, through the browser we started ourselves. No HTTP route hands the key
+   * out. The extension's service worker comes and goes, so each new one is told
+   * again; an extension with another id is never told.
+   */
+  connectExtension(connection = this.extensionConnection): void {
+    this.extensionConnection = connection;
+    const context = this.context;
+    if (!connection || !context || this.connectedContexts.has(context)) return;
+    this.connectedContexts.add(context);
+    const tell = (worker: Worker) => {
+      if (!worker.url().startsWith(`${allowedExtensionOrigin()}/`)) return;
+      worker.evaluate(TELL_EXTENSION, this.extensionConnection).catch((err: any) => {
+        console.warn(`[browse] Could not connect the side panel: ${err.message}`);
+      });
+    };
+    context.on('serviceworker', tell);
+    context.serviceWorkers().forEach(tell);
+  }
+
+  /** The handle is on the `browser` field when launched, and on the context with a persistent profile. */
+  getBrowser(): Browser | null {
+    return this.browser ?? this.context?.browser() ?? null;
+  }
+
+  /** Ask before this browser opens a file:// address (site-guard.ts). A paired agent's command asks for it again. */
+  private async guardFileLoads(browser: Browser | null): Promise<void> {
+    if (!browser) return;
+    await guardFiles(browser).catch((err: any) => console.warn(`[browse] Could not watch file loads: ${err.message}`));
+  }
+
   async launch() {
     this.closing = false;
     // ─── Extension Support ────────────────────────────────────
@@ -751,6 +806,8 @@ export class BrowserManager {
       this.onBrowserDisconnected(this.browser, () => {
         void handleChromiumDisconnect(this.browser);
       });
+      await this.guardFileLoads(this.browser);
+      this.connectExtension();
       for (const page of this.context.pages()) await page.close().catch(() => {});
       this.trackOpenedPages(this.context);
       if (Object.keys(this.extraHeaders).length > 0) {
@@ -813,6 +870,7 @@ export class BrowserManager {
       this.chromiumProcInfo = pid ? { pid, startTime: readPidStartTime(pid) } : null;
     }
 
+    await this.guardFileLoads(this.browser);
     this.context = await this.browser.newContext(contextOptions);
     this.trackOpenedPages(this.context);
 
@@ -1004,6 +1062,8 @@ export class BrowserManager {
     this.browser = this.context.browser();
     this.connectionMode = 'headed';
     this.intentionalDisconnect = false;
+    await this.guardFileLoads(this.browser);
+    this.connectExtension();
 
     // ─── Anti-bot-detection patches ───────────────────────────────
     // Apply Layer C stealth (applyStealth): masks navigator.webdriver,
@@ -1786,11 +1846,9 @@ export class BrowserManager {
       }
     }
 
-    // Chromium process tree. Browser handle may be on the `browser` field
-    // (launched mode) or accessible via `context.browser()` (persistent
-    // context / headed mode); try both.
+    // Chromium process tree.
     let processes: MemoryProcess[] | null = null;
-    const browser: Browser | null = this.browser ?? (this.context ? this.context.browser() : null);
+    const browser = this.getBrowser();
     if (browser) {
       try {
         // `newBrowserCDPSession` is browser-wide. Not exposed on every
@@ -2373,8 +2431,6 @@ export class BrowserManager {
       } else if (extensionPath) {
         launchArgs.push(`--disable-extensions-except=${extensionPath}`);
         launchArgs.push(`--load-extension=${extensionPath}`);
-        // Auth token is served via POST /extension-token (pinned-origin
-        // bootstrap, no file write needed). /health is liveness-only.
         console.log(`[browse] Handoff: loading extension from ${extensionPath}`);
       } else {
         console.log('[browse] Handoff: extension not found — headed mode without side panel');
@@ -2459,6 +2515,8 @@ export class BrowserManager {
       this.pages = new Map();
       this.tabSessions = new Map();
       this.tabOwnership = new Map();
+      await this.guardFileLoads(this.browser);
+      this.connectExtension();
       this.trackOpenedPages(newContext);
 
       // Same Layer C stealth as launch()/launchHeaded(). Must run BEFORE

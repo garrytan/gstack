@@ -10,13 +10,14 @@
  * State:
  *   State file: <project-root>/.gstack/browse.json (set via BROWSE_STATE_FILE env)
  *   Log files:  <project-root>/.gstack/browse-{console,network,dialog}.log
- *   Port:       random 10000-60000 (or BROWSE_PORT env for debug override)
+ *   Port:       random 10000-60000, or the one the side panel knows (or BROWSE_PORT env for debug override)
  */
 
 import { BrowserManager, markDaemonProcess } from './browser-manager';
 import { runInRequestTab } from './session-tabs';
 import { runOnSites } from './site-guard';
-import { keepStateDirPrivate } from './agent-sites';
+import { keepFilePrivate, keepStateDirPrivate } from './agent-sites';
+import { panelKeyFile, panelPort, rememberPanelPort } from './panel-key';
 import { handleReadCommand, hasOutArg } from './read-commands';
 import { handleWriteCommand } from './write-commands';
 import { handleMetaCommand } from './meta-commands';
@@ -47,11 +48,10 @@ import { runCodeServerAdapter, buildTabBusyWithRunCodeResult, isBlockedByRunCode
 import { safeUnlink, safeUnlinkQuiet, safeKill } from './error-handling';
 import { didErrorNotReachPage, formatErrorWithDiagnostics, wrapError } from './error-diagnostics';
 import {
-  findAvailablePort, formatExplicitPortUnavailableError, formatRandomPortUnavailableError,
+  findAvailablePort, isPortAvailable, formatExplicitPortUnavailableError, formatRandomPortUnavailableError,
 } from './port-allocator';
 import { acquireAgentStateLock, readAgentRecord, clearAgentRecord, isOurAgent, isAgentRecordLive, isAgentRecordGone, stopAgentByRecord, spawnTerminalAgent } from './terminal-agent-control';
 import { isProcessAlive } from './error-handling';
-import { allowedExtensionOrigin } from './extension-id';
 import { sanitizeBody, stripLoneSurrogates } from './sanitize';
 import { startSocksBridge, testUpstream, type BridgeHandle } from './socks-bridge';
 import { withRefusal } from './public-only';
@@ -304,31 +304,7 @@ const TUNNEL_PATHS = new Set<string>([
   '/command',
 ]);
 
-/**
- * POST /extension-token releases AUTH_TOKEN only to an Origin of exactly the
- * pinned extension, or the one set with `gstack-config set browse_extension_id`
- * (browse/src/extension-id.ts, shared with the terminal agent's /ws gate).
- */
 export { GSTACK_EXTENSION_ID } from './extension-id';
-
-/**
- * The extension-origin auth check (POST /extension-token): Origin is exactly
- * the pinned extension and Host is loopback. Defense-in-depth alongside the
- * 127.0.0.1 bind: a DNS-rebinding page can't present a localhost Host header.
- * Host arrives as '127.0.0.1:34567', so parse out the hostname — never compare
- * the raw header (which carries the port) against a literal.
- */
-function isPinnedExtensionRequest(req: Request): boolean {
-  let hostname: string | null = null;
-  try {
-    hostname = new URL(`http://${req.headers.get('host') ?? ''}`).hostname;
-  } catch (err) {
-    if (!(err instanceof TypeError)) throw err;  // TypeError = malformed Host
-  }
-  const originOk = req.headers.get('origin') === allowedExtensionOrigin();
-  const hostOk = hostname === '127.0.0.1' || hostname === 'localhost';
-  return originOk && hostOk;
-}
 
 export { TUNNEL_COMMANDS, canDispatchOverTunnel };
 
@@ -395,7 +371,7 @@ type StartTunnelResult =
  * Start the ngrok tunnel using the dual-listener pattern: bind a dedicated
  * tunnel-surface listener on an ephemeral 127.0.0.1 port and point
  * ngrok.forward() at THAT port — the local listener (which serves
- * /extension-token, /cookie-picker, /inspector/*, welcome, etc.) is never
+ * /cookie-picker, /inspector/*, welcome, etc.) is never
  * exposed to ngrok. Shared by the /tunnel/start route handler (which passes
  * its in-closure makeFetchHandler('tunnel')) and the BROWSE_TUNNEL=1
  * auto-start flow in start() (which passes handle.fetchTunnel from the
@@ -928,8 +904,14 @@ let sessionPersistInterval: ReturnType<typeof setInterval> | null = null;
 // binding port:0 into the OS ephemeral range. The imports at the top of
 // this file re-expose the pieces __testInternals__ pins.
 
-// Find port: explicit BROWSE_PORT, or random in 10000-60000
-function findPort(): Promise<number> {
+// Find port: explicit BROWSE_PORT, else the one the side panel knows, or random in 10000-60000
+async function findPort(): Promise<number> {
+  const known = BROWSE_PORT ? null : panelPort(config.stateDir);
+  // The daemon before this one may still be closing.
+  for (let attempt = 0; known && attempt < 5; attempt++) {
+    if (await isPortAvailable(known)) return known;
+    await Bun.sleep(200);
+  }
   return findAvailablePort(BROWSE_PORT);
 }
 
@@ -1515,6 +1497,8 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
   // single source of truth for the registry root token.
   ensureStateDir(cfg.config);
   [config.stateDir, cfg.config.stateDir, resolveGstackHome()].forEach(keepStateDirPrivate);
+  [config.stateFile, cfg.config.stateFile, path.join(resolveGstackHome(), '.auth.json'), panelKeyFile(),
+    ...[config.stateDir, cfg.config.stateDir].map((dir) => path.join(dir, 'terminal-internal-token'))].forEach(keepFilePrivate);
   initAuditLog(cfg.config.auditLog);
   initRegistry(cfg.authToken);
 
@@ -1786,9 +1770,12 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
     await activeShutdown?.(code ?? 2);
   };
 
+  // The side panel in the browser we started learns the port and the key from us.
+  if (browsePort > 0) cfgBrowserManager.connectExtension?.({ port: browsePort, token: authToken });
+
   // Everything a route handler may use. Handlers get the cfg-provided
   // BrowserManager and auth checks as functions; the raw token reaches only
-  // the two bootstrap routes that hand it on (see RouteContext).
+  // the cookie picker, which passes it to its sub-router, and /panel-connect (see RouteContext).
   const routeCtx: RouteContext = {
     browserManager: cfgBrowserManager,
     startTime,
@@ -1797,10 +1784,10 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
     isRootRequest,
     getTokenInfo,
     hasSseCookie: (req) => validateSseSessionToken(extractSseCookie(req)),
-    isPinnedExtensionRequest,
     isRootTokenValue: (token) => token !== null && token === authToken,
     bootstrapRootToken: authToken,
     resetIdleTimer,
+    rememberPanelPort: () => rememberPanelPort(cfg.config.stateDir, browsePort),
     terminal: { readPort: readTerminalPort, grantToken: grantPtyToken, restartSession: restartPtySession },
     tunnel: {
       state: () => ({ active: tunnelActive, url: tunnelUrl, hasListener: tunnelServer !== null }),

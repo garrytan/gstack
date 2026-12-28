@@ -26,7 +26,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { TEMP_DIR, TEMP_DIRS, isPathWithin } from './platform';
-import { assertReadableOutput, noteOutput } from './agent-sites';
+import { fileURLToPath } from 'url';
+import { assertReadableOutput, assertWritableOutput, isDaemonFile, noteOutput } from './agent-sites';
+import { listTokens } from './token-registry';
 
 const realpath = fs.realpathSync.native;
 const foldMissing = (component: string) => process.platform === 'win32' ? component.toLowerCase() : component;
@@ -93,6 +95,7 @@ export function validateOutputPath(filePath: string): void {
       }
     }
     if (!SAFE_DIRECTORIES.some(dir => isPathWithin(resolved, dir))) reject();
+    assertWritableOutput(resolved);
     noteOutput(resolved);
   }
 }
@@ -110,6 +113,21 @@ export function validateReadPath(filePath: string): void {
     throw new Error(`Path must be within: ${SAFE_DIRECTORIES.join(', ')}`);
   }
   assertReadableOutput(realPath);
+}
+
+/**
+ * May the browser load this file:// address? Asked for every load, so also for
+ * those a page starts itself. While an agent is paired, the browser opens only
+ * what `goto` would open for it.
+ */
+export function mayLoadFile(url: string): boolean {
+  if (listTokens({ includeSetup: true }).length === 0) return true;
+  try {
+    const file = resolveRealPath(fileURLToPath(new URL(url)));
+    return SAFE_DIRECTORIES.some(dir => isPathWithin(file, dir)) && !isDaemonFile(file);
+  } catch {
+    return false;
+  }
 }
 
 /** Validate a file path for remote serving (GET /file). TEMP_DIR only, not cwd. */

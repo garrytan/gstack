@@ -3,8 +3,8 @@
  *
  * Dual-listener model: binds a SECOND Bun.serve listener on an ephemeral
  * 127.0.0.1 port dedicated to tunnel traffic, then points ngrok.forward() at
- * THAT port. The local listener (which serves /extension-token,
- * /cookie-picker, /inspector/*, welcome, etc.) is never exposed to ngrok.
+ * THAT port. The local listener (which serves /cookie-picker,
+ * /inspector/*, welcome, etc.) is never exposed to ngrok.
  * Hard fail if the tunnel listener bind fails — NEVER fall back to the local
  * port, which would silently defeat the whole security property.
  */

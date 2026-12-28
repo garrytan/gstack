@@ -273,8 +273,8 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # skip_eng_review: false    # true = skip eng review gate in /gstack-ship (not recommended)
 #
 # ─── Browser extension ───────────────────────────────────────────────
-# browse_extension_id:      # Chrome extension ID the browse daemon trusts for
-#                           #   /extension-token and the terminal-agent /ws
+# browse_extension_id:      # Chrome extension ID the browse daemon connects to
+#                           #   and the terminal-agent /ws accepts
 #                           #   (32 letters a-p). Empty = the published gstack
 #                           #   extension. Set it only for a fork or a
 #                           #   self-built extension; no environment variable
@@ -1401,8 +1401,8 @@ $_gstack_legacy_root"
       echo "Error: autoplan_shadow '$VALUE' not recognized. Valid values: on, off. Existing value left unchanged." >&2
       exit 1
     fi
-    # browse_extension_id (D1) decides which Chrome extension may reach the
-    # browse daemon's token route and terminal socket. Reject anything that is
+    # browse_extension_id (D1) decides which Chrome extension the browse daemon
+    # connects to and its terminal socket accepts. Reject anything that is
     # not a Chrome extension ID; "" clears the override.
     if [ "$KEY" = "browse_extension_id" ] && [ -n "$VALUE" ] && ! printf '%s' "$VALUE" | LC_ALL=C grep -qE '^[a-p]{32}$'; then
       echo "Error: browse_extension_id '$VALUE' is not a Chrome extension ID (32 letters a-p, shown on chrome://extensions). Existing value left unchanged." >&2

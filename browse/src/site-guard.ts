@@ -11,12 +11,16 @@
  *      gets a refusal instead of the result.
  *
  * Without a limited agent neither does anything.
+ *
+ * guardFiles holds for every paired agent: a page can send the browser to a
+ * file on this machine, and that goes by the same rule as `goto`.
  */
 import type { Browser, BrowserContext, Frame, Page } from 'playwright';
 import type { BrowserManager } from './browser-manager';
 import { hasSite, isInline, isLimited, mayUse, pageSites, runAsClient, sitesOn } from './agent-sites';
 import { getOrCreateCdpSession, openBrowserCdpSession } from './cdp-bridge';
 import { canonicalizeCommand } from './commands';
+import { mayLoadFile } from './path-security';
 import { checkScope, getClientSession, listTokens, type TokenInfo } from './token-registry';
 
 type Client = TokenInfo | null | undefined;
@@ -620,6 +624,25 @@ export async function untilStopped<T>(page: Page, load: Promise<T>): Promise<T> 
 /** How many loads were stopped in this tab. */
 export const stopsIn = (page: Page): number => guards.get(page)?.stops ?? 0;
 
+// ─── Files on this machine ──────────────────────────────────
+
+const fileWatch = new WeakMap<Browser, Promise<void>>();
+
+/** Chromium asks before it loads a file:// address, in any tab, frame or new window; web pages aren't asked about here. */
+export function guardFiles(browser: Browser): Promise<void> {
+  const known = fileWatch.get(browser);
+  if (known) return known;
+  const starting = (async () => {
+    const session = await openBrowserCdpSession(browser);
+    session.on('close', () => fileWatch.delete(browser));
+    session.on('Fetch.requestPaused', (event: any) => answer(session, event.requestId, !mayLoadFile(event.request.url)));
+    await session.send('Fetch.enable', { patterns: [{ urlPattern: 'file:*' }] });
+  })();
+  fileWatch.set(browser, starting);
+  starting.catch(() => fileWatch.delete(browser));
+  return starting;
+}
+
 // ─── Around a command ───────────────────────────────────────
 
 const currentPage = (bm: BrowserManager): Page | null => {
@@ -662,6 +685,10 @@ export function runOnSites<R extends Result>(
 ): Promise<R | Result> {
   return runAsClient<R | Result>(info, async (scope) => {
     const command = canonicalizeCommand(body.command ?? '');
+    if (info && info.clientId !== 'root') {
+      const browser = bm.getBrowser?.();
+      if (browser) await guardFiles(browser);
+    }
     if (!isLimited(info)) return guards.size > 0 && !PICKS_TAB.has(command) && !ABOUT_BROWSER.has(command) ? whileRunning(bm, currentPage(bm), null, run) : run();
     const args = body.args ?? [];
     // The checks that need no page give their own answer.
