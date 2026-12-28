@@ -89,6 +89,12 @@ jobs:
                   raise SystemExit('Refusing a downgrade for ' + key)
           changes = [f"- {key}: `{local['models'].get(key, 'unset')}` → `{model}`"
                      for key, model in models.items() if local['models'].get(key) != model]
+          unplaced = upstream.get('unplaced', []) if repo == 'garrytan/gstack' else []
+          for model in unplaced:
+              if not re.fullmatch(r'(?:claude|gpt|gemini)-[a-z0-9.-]{1,70}', model):
+                  raise SystemExit('Unexpected model name in the new families')
+              if model not in local.get('unplaced', []):
+                  changes.append(f"- new family without a seat: `{model}`")
           if not changes:
               print('Eval models already match.')
               exit(0)
@@ -96,6 +102,8 @@ jobs:
               raise SystemExit('Refusing older upstream roster')
           local['models'].update(models)
           local['checked'] = upstream['checked']
+          if repo == 'garrytan/gstack':
+              local['unplaced'] = unplaced
           content = json.dumps(local, indent=2) + '\n'
           branch = 'bot/eval-frontier-' + hashlib.sha256(content.encode()).hexdigest()[:16]
           owner = repo.split('/')[0]

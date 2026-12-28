@@ -25,6 +25,30 @@ describe('provider model list check', () => {
     expect(result.changed).toBe(true);
   });
 
+  test('a new family name from any provider becomes a proposal, once', () => {
+    const lists = [
+      { provider: 'anthropic' as const, ids: ['claude-opus-5-6', 'claude-saga-6', 'claude-3-5-haiku-20241022', 'claude-haiku-4-5-20251001'] },
+      { provider: 'openai' as const, ids: ['gpt-6.3-astra', 'gpt-6.3-nova', 'gpt-6.3-astra-healthcare', 'gpt-5.4-mini', 'gpt-image-2.6-flare'] },
+      { provider: 'google' as const, ids: ['gemini-4-neon', 'gemini-4-xenon', 'gemini-4-argon', 'gemini-3.1-flash-lite', 'gemini-embedding-001'] },
+    ];
+    const result = propose(lists);
+    expect(result.changed).toBe(true);
+    expect(result.models).toEqual(roster.models);
+    expect(result.unplaced).toEqual([...roster.unplaced, 'claude-saga-6', 'gemini-4-xenon', 'gpt-6.3-nova']);
+    expect(result.warnings).toContain('New model family without an eval seat: claude-saga-6');
+    expect(propose(lists.map(l => ({ ...l, ids: l.ids.filter(id => !/saga|nova|xenon/.test(id)) }))).changed).toBe(false);
+  });
+
+  test('a bare OpenAI name is new only above the current Astra, and is reported once', () => {
+    const lists = [{ provider: 'openai' as const,
+      ids: ['gpt-7', 'gpt-6.4', 'gpt-6.3', 'gpt-6', 'gpt-5', 'gpt-5.4', 'gpt-4', 'gpt-7-2027-01-01', roster.models['openai/frontier']] }];
+    const result = propose(lists);
+    expect(result.changed).toBe(true);
+    expect(result.models).toEqual(roster.models);
+    expect(result.unplaced).toEqual([...roster.unplaced, 'gpt-6.4', 'gpt-7']);
+    expect(propose([{ ...lists[0]!, ids: lists[0]!.ids.filter(id => !['gpt-7', 'gpt-6.4'].includes(id)) }]).changed).toBe(false);
+  });
+
   test('no proposal for equal, older, malformed or unavailable lists; no provider secrets in the report', async () => {
     const result = await checkFrontier({ OPENAI_API_KEY: 'stub', ANTHROPIC_API_KEY: 'stub', GEMINI_API_KEY: 'stub' }, async (url, init) => {
       expect(init.redirect).toBe('error');
@@ -72,7 +96,7 @@ code = sys.stdin.read()
 current = json.loads(os.environ['CURRENT'])
 def run(mode):
     calls = []
-    here = mode in ('upstream', 'stale')
+    here = mode in ('upstream', 'stale', 'family', 'badfamily')
     gbrain = mode in ('master', 'nondefault', 'queued', 'diverged')
     default = 'master' if gbrain else 'main'
     repo = 'garrytan/gbrain' if gbrain else 'garrytan/gstack' if here else 'garrytan/gbrain-evals'
@@ -82,7 +106,8 @@ def run(mode):
     os.environ['ROSTER_PATH'] = 'src/core/eval/frontier-models.json' if gbrain else 'lib/eval-frontier.json' if here else 'eval/runner/frontier-models.json'
     if here:
         proposal = json.loads(json.dumps(current))
-        proposal['models']['anthropic/opus'] = 'claude-opus-6'
+        if 'family' in mode: proposal['unplaced'] = ['claude-saga-6' if mode == 'family' else 'claude-saga-6 [x](y)']
+        else: proposal['models']['anthropic/opus'] = 'claude-opus-6'
         os.environ['PROPOSAL'] = json.dumps(proposal)
     def request(args, input=None):
         route = args[2]
@@ -117,7 +142,7 @@ def run(mode):
     try:
         exec(code, {})
     except SystemExit as stopped:
-        assert bool(stopped.code) == (mode in ('invalid', 'wrong', 'downgrade', 'taken', 'nondefault', 'diverged', 'stale')), mode
+        assert bool(stopped.code) == (mode in ('badfamily', 'invalid', 'wrong', 'downgrade', 'taken', 'nondefault', 'diverged', 'stale')), mode
     else:
         assert mode not in ('diverged', 'stale')
     if mode in ('update', 'master', 'queued', 'upstream'):
@@ -130,6 +155,11 @@ def run(mode):
         assert models['anthropic/opus'] == 'claude-opus-6'
         if not here: assert models['particle/low-cost'] == 'particle-1'
         assert calls[3][1]['base'] == default
+    elif mode == 'family':
+        assert [r.split('/')[-1] for r,_ in calls] == ['trees','commits','refs','pulls']
+        proposed = json.loads(calls[0][1]['tree'][0]['content'])
+        assert proposed['unplaced'] == ['claude-saga-6'] and proposed['models'] == current['models']
+        assert 'new family without a seat' in calls[3][1]['body'] and 'claude-saga-6' in calls[3][1]['body']
     elif mode == 'taken': assert len(calls) == 1 and calls[0][0].endswith('/trees')
     else: assert not calls, mode
 for mode in sys.argv[1:]: run(mode)
@@ -154,4 +184,9 @@ test.skipIf(process.platform === 'win32')('a downstream trigger outside the defa
 
 test.skipIf(process.platform === 'win32')('gstack never publishes a precomputed proposal after main moves', () => {
   expect(checkPublication('stale')).not.toContain('created');
+});
+
+test.skipIf(process.platform === 'win32')('the publication script opens a pull request for a new family and refuses a malformed name', () => {
+  expect(checkPublication('family')).toContain('created');
+  expect(checkPublication('badfamily')).not.toContain('created');
 });

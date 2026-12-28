@@ -1,0 +1,1 @@
+The daily model check now opens a pull request when Anthropic, OpenAI or Google lists a model family with a new name, or OpenAI lists a bare name such as `gpt-7` above the current Astra pin. Before, a new family went unnoticed.
