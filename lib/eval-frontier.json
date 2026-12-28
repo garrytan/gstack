@@ -1,5 +1,5 @@
 {
-  "checked": "2026-12-23",
+  "checked": "2026-12-28",
   "models": {
     "anthropic/opus": "claude-opus-5-6",
     "anthropic/sonnet": "claude-sonnet-5-6",
@@ -9,5 +9,9 @@
     "google/frontier": "gemini-4-neon",
     "google/judge": "gemini-4-carbon"
   },
-  "unplaced": []
+  "unplaced": [
+    "gemini-3.5-transcribe",
+    "gemini-3.8-live",
+    "gemini-4-live"
+  ]
 }
