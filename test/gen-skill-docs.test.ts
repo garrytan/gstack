@@ -2014,6 +2014,14 @@ describe('Codex generation (--host codex)', () => {
     }
   });
 
+  test('on Codex, naming /review and nothing else asks for the fixes; the Claude page is as it was', () => {
+    const [from, to] = Object.entries(__getHostConfig('codex').toolRewrites!).find(([line]) => line.startsWith('A review-only request'))!;
+    const claudePage = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
+    expect(claudePage).toContain(from);
+    expect(claudePage).not.toContain(to);
+    expect(fs.readFileSync(path.join(AGENTS_DIR, 'gstack-review', 'SKILL.md'), 'utf-8')).toContain(to);
+  });
+
   // Codex 0.170 lists and mentions a skill by its SKILL.md name: (`review`), not
   // its gstack-review folder, so `$gstack-review` loads nothing (GST-3196).
   // Value: protects=every $-mention a Codex user is shown loads a listed skill; fails_when=a template, the Codex render or a doc says $gstack-<skill> where Codex lists <skill>; why_new=the prompt test above checks only seven templates and no docs; seam=none; no_claim=Codex's own mention parser
