@@ -31,13 +31,14 @@ function clone(base: Record<string, string>, gh: Record<string, 'PUBLIC' | 'PRIV
   for (const d of [work, tools, servers, at('state')]) fs.mkdirSync(d);
   for (const f of [asked, ghAsked]) fs.writeFileSync(f, '');
   const script = (file: string, body: string) => fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  script(path.join(tools, 'ssh'), `host=\${1#*@}; shift\necho "$host $*" >> '${asked}'\ncd '${servers}'/"$host" 2>/dev/null || exit 255\neval "$*"`);
+  script(path.join(tools, 'ssh'), `if [ "$1" = -G ]; then case "$2" in *github-work) echo hostname github.com ;; *) echo "hostname \${2#*@}" ;; esac; exit; fi\nwhile case "$1" in -o|-p) true ;; *) false ;; esac; do shift 2; done\nhost=\${1#*@}; shift\necho "$host $*" >> '${asked}'\ncd '${servers}'/"$host" 2>/dev/null || exit 255\neval "$(echo "$*" | sed "s#'/#'#")"`);
   script(path.join(tools, 'gh'), `echo "$*" >> '${ghAsked}'\ncase "$3" in\n${Object.entries(gh).map(([slug, v]) => `${slug}) echo '{"visibility":"${v}"}' ;;`).join('\n')}\n*) exit 1 ;;\nesac`);
   fs.writeFileSync(at('gitconfig'), '[user]\n\tname = t\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n');
-  const env = { ...process.env, HOME: root, GSTACK_HOME: at('state'), GSTACK_STATE_ROOT: at('state'), GIT_CONFIG_GLOBAL: at('gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_SSH_COMMAND: `'${path.join(tools, 'ssh')}'`, GIT_SSH_VARIANT: 'simple', PATH: `${tools}${path.delimiter}${process.env.PATH}` };
+  const env = { ...process.env, HOME: root, GSTACK_HOME: at('state'), GSTACK_STATE_ROOT: at('state'), GIT_CONFIG_GLOBAL: at('gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_SSH_COMMAND: `'${path.join(tools, 'ssh')}'`, GIT_SSH_VARIANT: 'ssh', PATH: `${tools}${path.delimiter}${process.env.PATH}` };
   const run = (cmd: string, args: string[], cwd = work) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 60_000, env }); return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' }; };
   const git = (...args: string[]) => { const r = run('git', args); expect(r.code, `git ${args.join(' ')}: ${r.err}`).toBe(0); return r.out.trim(); };
   const serverPath = (url: string) => { const [host, repo] = url.replace(/^git@/, '').split(':'); return path.join(servers, host!, repo!); };
+  const aka = (alias: string, host: string) => fs.symlinkSync(path.join(servers, host), path.join(servers, alias));
   const serve = (url: string) => { run('git', ['init', '-q', '--bare', serverPath(url)], root); return url; };
   const commit = (files: Record<string, string | null>, message = 'change') => {
     for (const [rel, body] of Object.entries(files)) {
@@ -57,7 +58,7 @@ function clone(base: Record<string, string>, gh: Record<string, 'PUBLIC' | 'PRIV
   git('checkout', '-q', '-b', 'results');
   const reset = () => { for (const f of [asked, ghAsked]) fs.writeFileSync(f, ''); };
   return {
-    git, run, commit, addRemote, serverPath, reset,
+    git, run, commit, addRemote, aka, serverPath, reset,
     push: (...args: string[]) => run('git', ['push', ...args]),
     check: (...args: string[]) => run('bun', [path.join(BIN, 'gstack-pregate'), 'sealed', '--base', 'main', ...args]),
     /** Whether the server holds the sealed file on any branch. */
@@ -102,6 +103,16 @@ describe('the destination says which commits it has', () => {
     c.run('git', ['reflog', 'expire', '--expire=now', '--all'], c.serverPath(url));
     expect(c.git('rev-parse', `${remote}/results`)).toBe(head);
     refused(c, remote, url);
+  });
+
+  test("a branch the clone remembers on a public origin that can't be asked is checked, not trusted", () => {
+    const c = clone(policy(), { 'acme/evals': 'PUBLIC' });
+    c.commit(SECRET);
+    c.git('push', '-q', '--no-verify', 'origin', 'results');
+    fs.rmSync(c.serverPath(ORIGIN), { recursive: true });
+    const r = c.check();
+    expect(r.code, r.err).toBe(1);
+    expect(r.out).toStartWith('SEALED: refused ');
   });
 
   test('a commit the fork still has on another branch is not refused again', () => {
@@ -172,6 +183,120 @@ describe('the destination says which commits it has', () => {
     c.commit(SECRET);
     refused(c, 'fork', FORK);
   });
+
+  test("a policy on origin's main branch counts whatever that branch is called", () => {
+    const c = clone({}, { 'contributor/evals': 'PUBLIC' });
+    c.addRemote('fork', FORK, 'main');
+    c.commit(SECRET);
+    c.git('checkout', '-q', '-b', 'trunk', 'main');
+    c.commit(policy());
+    c.git('push', '-q', '--no-verify', 'origin', 'trunk');
+    c.set(ORIGIN, 'main', null);
+    c.git('remote', 'set-head', 'origin', '--delete');
+    c.git('update-ref', '-d', 'refs/remotes/origin/main');
+    c.git('checkout', '-q', 'results');
+    refused(c, 'fork', FORK);
+  });
+
+  test("an exemption that origin's main took back doesn't live on in the fork's older main", () => {
+    const c = clone(policy({ allow_paths: ['heldout/answers.json'] }), { 'contributor/evals': 'PUBLIC' });
+    c.addRemote('fork', FORK, 'main');
+    c.git('checkout', '-q', 'main');
+    c.commit(policy());
+    c.git('push', '-q', '--no-verify', 'origin', 'main');
+    c.git('checkout', '-q', 'results');
+    c.commit(SECRET);
+    refused(c, 'fork', FORK);
+  });
+
+  test("a waiver counts on a push to a fork only while origin's main has it", () => {
+    const c = clone(policy(), { 'contributor/evals': 'PUBLIC' });
+    const sealed = c.commit(SECRET);
+    c.git('checkout', '-q', 'main');
+    const waived = c.commit({ '.gstack/sealed-allow.tsv': `sealed.path\theldout/answers.json\t${sealed}\treviewed\n` });
+    c.git('push', '-q', '--no-verify', 'origin', 'main');
+    c.addRemote('fork', FORK, 'main');
+    c.git('checkout', '-q', 'results');
+    expect(c.check('--remote', 'fork').out).toStartWith('SEALED: clear findings=0 commits=1 skipped=0 visibility=public waived=1');
+    c.git('checkout', '-q', 'main');
+    c.git('reset', '-q', '--hard', `${waived}^`);
+    c.git('push', '-q', '--no-verify', '--force', 'origin', 'main');
+    c.git('checkout', '-q', 'results');
+    refused(c, 'fork', FORK);
+  });
+});
+
+/** The other common layout: `origin` is the contributor's own copy, `upstream` the project it was made from. */
+describe('a clone whose origin is the fork', () => {
+  const contributor = (gh: Record<string, 'PUBLIC' | 'PRIVATE'>, origin = GITLAB) => {
+    const c = clone(PRIVATE, gh, origin);
+    c.addRemote('upstream', ORIGIN, 'main');
+    return c;
+  };
+
+  test("the project's private setting doesn't speak for it", () => {
+    const c = contributor({});
+    c.commit(SECRET);
+    refused(c, 'origin', GITLAB);
+    passes(c, 'upstream', 'warned');
+  });
+
+  test('a private setting that origin added itself still counts', () => {
+    const c = clone(PRIVATE, {}, GITLAB);
+    c.git('checkout', '-q', '--orphan', 'project');
+    c.commit(policy());
+    c.addRemote('upstream', ORIGIN, 'project:main');
+    c.git('checkout', '-q', 'results');
+    c.commit(SECRET);
+    passes(c, 'origin', 'warned');
+  });
+
+  test("the project's policy counts while the fork's main is older", () => {
+    const c = clone({}, { 'contributor/evals': 'PUBLIC' }, FORK);
+    c.commit(SECRET);
+    c.git('checkout', '-q', 'main');
+    c.commit(policy());
+    c.addRemote('upstream', ORIGIN, 'main');
+    c.git('checkout', '-q', 'results');
+    refused(c, 'origin', FORK);
+  });
+
+  test('without a remote called origin, upstream is the one the setting speaks for', () => {
+    const c = contributor({});
+    c.git('remote', 'rename', 'origin', 'mine');
+    c.commit(SECRET);
+    refused(c, 'mine', GITLAB);
+    passes(c, 'upstream', 'warned');
+  });
+});
+
+describe('gstack-pregate sealed without a remote', () => {
+  test('checks where a plain git push takes the branch too, unless origin is named', () => {
+    const c = clone(PRIVATE, { 'acme/evals': 'PRIVATE', 'contributor/evals': 'PUBLIC' });
+    c.addRemote('fork', FORK, 'main');
+    c.commit({ 'notes.md': 'n\n' });
+    c.git('push', '-q', '--no-verify', '-u', 'fork', 'results');
+    expect(c.check().err).toContain('git takes results to fork unless you name another remote: clear there');
+    c.commit(SECRET);
+    const both = c.check();
+    expect(both.code, both.out).toBe(1);
+    expect(both.err).toContain('git takes results to fork unless you name another remote: refused there');
+    const one = c.check('--remote', 'origin');
+    expect(one.code, one.err).toBe(0);
+    expect(one.out).toStartWith('SEALED: warned ');
+  });
+
+  test('checks the only remote, whatever it is called, and says when a name is none', () => {
+    const c = clone(PRIVATE, {});
+    c.git('remote', 'rename', 'origin', 'work');
+    c.commit(SECRET);
+    const r = c.check();
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toStartWith('SEALED: warned ');
+    const none = c.check('--remote', 'origin');
+    expect(none.code).toBe(2);
+    expect(none.err).toContain("origin isn't one of this repository's remotes");
+  });
 });
 
 describe("the policy's private setting is no proof about another repository", () => {
@@ -190,6 +315,18 @@ describe("the policy's private setting is no proof about another repository", ()
     const c = clone(PRIVATE, { 'acme/evals': 'PUBLIC' });
     c.commit(SECRET);
     refused(c, 'origin', ORIGIN);
+  });
+
+  test.each(['ssh://git@github.com:22/acme/evals.git', 'git@GitHub.com:acme/evals.git', 'git@github-work:acme/evals.git'])('GitHub is asked about %s as well', address => {
+    const c = clone(PRIVATE, { 'acme/evals': 'PUBLIC' });
+    c.git('remote', 'set-url', 'origin', address);
+    for (const host of ['GitHub.com', 'github-work']) c.aka(host, 'github.com');
+    c.commit(SECRET);
+    const pushed = c.push('origin', 'results');
+    expect(pushed.code, pushed.err).toBe(1);
+    expect(pushed.err).toContain('visibility: public');
+    expect(c.check().code).toBe(1);
+    expect(c.leaked(ORIGIN)).toBe(false);
   });
 
   test("origin with a push address of its own is judged by where it pushes", () => {
@@ -249,14 +386,14 @@ describe('what stays as it was', () => {
     expect([c.network(), c.ghCalls()]).toEqual([0, 0]);
   });
 
-  test("offline, the check judges origin by the clone's last fetch and says so; a fork stops it", () => {
-    const c = clone(policy(), {});
+  test("offline, the check judges origin by the clone's last fetch of main and says so; a fork stops it", () => {
+    const c = clone(PRIVATE);
     c.addRemote('fork', FORK, 'main');
-    c.commit(SECRET);
-    c.git('push', '-q', '--no-verify', 'origin', 'results');
+    c.commit({ 'notes.md': 'n\n' });
     fs.rmSync(path.dirname(path.dirname(c.serverPath(ORIGIN))), { recursive: true });
     const own = c.check();
     expect(own.code, own.err).toBe(0);
+    expect(own.out).toStartWith('SEALED: clear findings=0 commits=1 ');
     expect(own.err).toContain("origin couldn't be asked");
     const fork = c.check('--remote', 'fork');
     expect(fork.code).not.toBe(0);

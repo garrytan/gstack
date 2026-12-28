@@ -1721,7 +1721,8 @@ one line in the base branch's
 `.gstack/sealed-allow.tsv`: `rule<TAB>path<TAB>sha<TAB>reason`, where `sha` is
 the full commit sha (a shortened one is ignored and named on stderr). A private
 destination sets `"visibility": "private"` under `sealed` in the base branch's
-`.gstack/pregate.json`. That speaks only for `origin` (or the only remote), and
+`.gstack/pregate.json`. That speaks only for the project's own repository
+(`upstream` if its main branch says it, else `origin` or the only remote), and
 only while GitHub doesn't call it public. For a private fork that `gh` can't
 read, run the `git config --add gstack.sealed.privateRemote ...` command the
 message gives ([visibility](../../docs/pregate.md#sealed-visibility)). Capy's pull-request tool may not run local hooks, so

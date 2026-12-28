@@ -49,7 +49,7 @@ import { DEFAULT_STALL_TIMEOUT_S } from '../lib/pregate/context';
 import { cancelActive, cancelActiveGraceful } from '../lib/pregate/supervise';
 import { defaultGh, evaluateRegate, renderRegate } from '../lib/pregate/regate';
 import { GATE_AHEAD_REL } from '../lib/restamp';
-import { effectivePolicy, evaluateSealed, homeRemote, publishedCommits, rangeCommits, renderSealed, sameRepository, sealedErrorReport } from '../lib/sealed-guard';
+import { effectivePolicy, evaluateSealed, homeRemotes, rangeCommits, renderSealed, sameRepository, sealedErrorReport, type SealedReport } from '../lib/sealed-guard';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import { destinationRefsUnprompted, pushUrls } from '../lib/commit-message-scan';
 import { unpublishedOnPush } from '../lib/published-commits';
@@ -480,47 +480,66 @@ function gitOut(root: string, args: string[]): string | null {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-/** The sealed-output guard before any push or PR creation: the commits `--remote`, else the branch's push destination, lacks (or `--range a..b`), under base ∪ pushed policy. */
-function cmdSealed(root: string, rest: string[], json: boolean): number {
+/** What the sealed guard says about a push to one remote, or the exit code when it can't say. `remote` is where the base policy is read. */
+function sealedFor(root: string, rest: string[], to: string, remote: string): { report: SealedReport; policy: string } | number {
+  const refuse = (why: string, code: number = EXIT.refused) => { process.stderr.write(`gstack-pregate sealed: ${why}\n`); return code; };
   const base = resolveBaseBranch(root, flag(rest, '--base'));
-  const named = flag(rest, '--remote');
-  const run = (args: string[]) => { const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000 }); return { status: r.status, stdout: r.stdout ?? '' }; };
-  const to = named ? { remote: named } : pushDestination(gitOut(root, ['branch', '--show-current']) ?? '', run);
-  if ('error' in to) { process.stderr.write(`gstack-pregate sealed: ${to.error}\n`); return EXIT.usage; }
-  /** The remote the base policy is read from; `to.remote` is where the push goes. */
-  const remote = named ?? 'origin';
   const range = flag(rest, '--range');
   const end = range ? (range.split(/\.\.\.?/)[1] || 'HEAD') : 'HEAD';
   const pushedSha = gitOut(root, ['rev-parse', '--verify', '--quiet', `${end}^{commit}`]);
-  if (!pushedSha) { process.stderr.write(`gstack-pregate sealed: ${end} is not a commit\n`); return EXIT.usage; }
+  if (!pushedSha) return refuse(`${end} is not a commit`, EXIT.usage);
   const baseRef = gitOut(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${base}^{commit}`]) ? `refs/remotes/${remote}/${base}` : null;
   const self = baseRef && baseContainsHead(root, baseRef);
   if (self) { process.stderr.write(`${resultLine('gstack-pregate sealed', 'BASE_CONTAINS_HEAD', self)}; the policy would be the branch's own\n`); return EXIT.refused; }
-  const urls = pushUrls(root, to.remote);
-  const fetchUrl = gitOut(root, ['remote', 'get-url', to.remote]);
-  const target = to.remote === remote ? fetchUrl ?? remote : to.remote;
+  const urls = pushUrls(root, to);
+  const fetchUrl = gitOut(root, ['remote', 'get-url', to]);
+  const target = to === remote ? fetchUrl ?? remote : to;
   const governing = effectivePolicy({ repoRoot: root, targets: [{ pushedSha }], baseRef, baseLabel: `${remote}/${base}`, baseBranch: base });
-  const evaluate = (commits: string[], lacks?: (tip: string) => string[] | null) => evaluateSealed({ repoRoot: root, targets: [{ commits, pushedSha }], baseRef, governing, urls, target, remoteName: urls.length === 1 && urls[0] === fetchUrl ? remote : null, skip: to.remote === remote && !rest.includes('--no-skip'), lacks });
+  const evaluate = (commits: string[], lacks?: (tip: string) => string[] | null) => evaluateSealed({ repoRoot: root, targets: [{ commits, pushedSha }], baseRef, governing, urls, target, remoteName: urls.length === 1 && urls[0] === fetchUrl ? remote : null, skip: to === remote && !rest.includes('--no-skip'), lacks });
   const answers = new Map<string, ReturnType<typeof destinationRefsUnprompted>>();
   const ask = (cwd: string, url: string) => { if (!answers.has(url)) answers.set(url, destinationRefsUnprompted(cwd, url)); return answers.get(url)!; };
-  const lacks = (tip: string) => unpublishedOnPush(tip, to.remote, { cwd: root, timeout: 60_000 }, ask);
-  const report = (() => {
-    if (range) { const listed = rangeCommits(root, range); return 'error' in listed ? sealedErrorReport(listed.error, target) : evaluate(listed.commits, lacks); }
-    if ('error' in governing || !governing.policy) return evaluate([]);
-    const added = lacks(pushedSha);
-    if (added) return evaluate(added, lacks);
-    const home = homeRemote(root);
-    if (urls.some(url => !home || !sameRepository(url, home.url))) return null;
-    process.stderr.write(`gstack-pregate sealed: ${to.remote} couldn't be asked which commits it already has, so this goes by your last fetch; run it again once it can be reached\n`);
-    const listed = publishedCommits(root, { localSha: pushedSha, remoteName: to.remote });
-    return 'error' in listed ? sealedErrorReport(listed.error, target) : evaluate(listed.commits);
-  })();
-  if (!report) { process.stderr.write(`gstack-pregate sealed: ${to.remote} couldn't be asked which commits it already has: check its addresses with git remote -v, and that git can read them without a question\n`); return EXIT.refused; }
+  const lacks = (tip: string) => unpublishedOnPush(tip, to, { cwd: root, timeout: 60_000 }, ask);
+  const judged = (listed: ReturnType<typeof rangeCommits>, ...asked: [typeof lacks?]) => 'error' in listed ? sealedErrorReport(listed.error, target) : evaluate(listed.commits, ...asked);
+  const done = (report: SealedReport) => ({ report, policy: report.policyLabels.length ? report.policyLabels.join(' + ') : `no sealed key on ${baseRef ?? `${remote}/${base}`} or ${end}` });
+  if (range) return done(judged(rangeCommits(root, range), lacks));
+  if ('error' in governing || !governing.policy) return done(evaluate([]));
+  const added = lacks(pushedSha);
+  if (added) return done(evaluate(added, lacks));
+  const homes = homeRemotes(root);
+  if (urls.some(url => !homes.some(home => sameRepository(url, home.url)))) return refuse(`${to} couldn't be asked which commits it already has: check its addresses with git remote -v, and that git can read them without a question. To check a push to another remote, name it: --remote <name>`);
+  process.stderr.write(`gstack-pregate sealed: ${to} couldn't be asked which commits it already has, so this checks every commit that ${baseRef ? `${remote}/${base}` : 'its base branch'} didn't have when you last fetched; run it again once it can be reached\n`);
+  return done(judged(rangeCommits(root, baseRef ? `${baseRef}..${pushedSha}` : pushedSha)));
+}
+
+/** The sealed-output guard before any push or PR creation: the commits `--remote`, else the branch's push destination, lacks (or `--range a..b`), under base ∪ pushed policy. */
+function cmdSealed(root: string, rest: string[], json: boolean): number {
+  const usage = (why: string) => { process.stderr.write(`gstack-pregate sealed: ${why}\n`); return EXIT.usage; };
+  const named = flag(rest, '--remote');
+  const remotes = (gitOut(root, ['remote']) ?? '').split('\n').filter(Boolean);
+  if (named && !remotes.includes(named)) return usage(`${named} isn't one of this repository's remotes (git remote -v lists them)`);
+  const run = (args: string[]) => { const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000 }); return { status: r.status, stdout: r.stdout ?? '' }; };
+  const branch = gitOut(root, ['branch', '--show-current']) ?? '';
+  const chosen = named ? { remote: named } : pushDestination(branch, run);
+  if ('error' in chosen) return usage(chosen.error);
+  const only = remotes.length === 1 && !named ? remotes[0]! : null;
+  const to = only ?? chosen.remote;
+  /** Where a plain `git push` takes this branch, when git knows: gstack pushes to `to`, and a person may type that. */
+  const [ref, plain] = named || !branch ? [] : run(['for-each-ref', '--format=%(push) %(push:remotename)', `refs/heads/${branch}`]).stdout.trim().split(' ');
+  const also = ref && plain && plain !== to && remotes.includes(plain) ? plain : null;
+  let shown: Exclude<ReturnType<typeof sealedFor>, number> | null = null;
+  for (const [dest, remote] of [...(also ? [[also, also]] : []), [to, named ?? only ?? 'origin']] as Array<[string, string]>) {
+    const said = sealedFor(root, rest, dest, remote);
+    if (typeof said === 'number') return said;
+    shown = said;
+    const stop = said.report.status === 'refused' || said.report.status === 'error';
+    if (dest === also && said.report.status !== 'no-policy') process.stderr.write(`gstack-pregate sealed: git takes ${branch} to ${also} unless you name another remote: ${said.report.status} there${stop ? ` (to check ${to} alone: --remote ${to})` : ''}\n`);
+    if (stop) break;
+  }
+  const { report, policy } = shown!;
   const blocks = report.status === 'refused' || report.status === 'error';
   if (json) { process.stdout.write(JSON.stringify({ ...report, ok: !blocks }) + '\n'); return blocks ? EXIT.fail : EXIT.ok; }
   process.stderr.write(renderSealed(report, 'gstack-pregate sealed'));
   const unchecked = report.findings.filter(f => f.rule === 'sealed.label_join_unchecked').length;
-  const policy = report.policyLabels.length ? report.policyLabels.join(' + ') : `no sealed key on ${baseRef ?? `${remote}/${base}`} or ${end}`;
   process.stdout.write(`SEALED: ${report.status} findings=${report.findings.length} commits=${report.commits} skipped=${report.skipped.length} visibility=${report.visibility}${report.visibility === 'unknown' ? ' (counted public)' : ''} waived=${report.waived.length} exempt=${report.exempt.length}${unchecked ? ` unchecked=${unchecked}` : ''} policy=${policy}\n`);
   return blocks ? EXIT.fail : EXIT.ok;
 }
