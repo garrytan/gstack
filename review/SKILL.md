@@ -66,7 +66,7 @@ Name the worst harm a bug here could do that's still there after a revert. Only 
 ## 4. Repair
 
 1. Put the findings together, then look yourself for what no reader saw, in the parts they didn't mention.
-2. A bug is **serious** when it can lose or expose data, let someone in, crash, give a wrong result or break what the change promises, even if its trigger is rare or its fix is hard. Settle whatever a reader calls serious by running it: only a test, a small script or the repository's own page may drop it or make it minor. What you can't run is `unproven`. Check the rest against the code.
+2. A bug is **serious** when it can lose or expose data, let someone in, crash, give a wrong result or break what the change promises, even if its trigger is rare. Never mark one down because it's hard to fix. Settle whatever a reader calls serious by running it: only a test, a small script or the repository's own page may drop it or make it minor. What you can't run is `unproven`. Check the rest against the code.
 3. A test or check that this change loosens without a good reason is a serious finding. Name it. Only the person decides whether it's put back or stays (`<gstack-qid:review-gate-disposition>`); with nobody to ask it stays `open`.
 4. Fix every other serious bug with the smallest change. Before the first edit, run `git stash create`: the commit it prints, or else `HEAD`, is `<before>`. Write the tests first, all in one go, and see each one fail; then fix, and see them pass. Run only the test files that cover this change, never the whole suite. If a fix breaks a test that passed, take it back. Keep helper files in a new `mktemp -d` folder.
 5. Leave a bug `open` and ask when its fix is a design choice or changes what the person asked for.
@@ -78,8 +78,8 @@ If you changed code or step 3 sends you here, another company's model reads the 
 `git stash create` now gives `<repaired>`. Then:
 
 1. Ask yourself who can now see, use or change something they couldn't before, or keeps access that was taken away. That joins the findings.
-2. Write a test for every finding, all in one go. The repair caused it if that passes at `<before>` and fails now. Drop only what its test disproves.
-3. Narrow what the repair broke, or take that part back. A serious bug that the change already had stays `open`, with what its test printed: nobody reads your edits after this, only tests protect them.
+2. Write a test for every finding in one go. The repair caused it if that passes at `<before>` and fails now. Drop only what its test disproves.
+3. Narrow what the repair broke, or take that part back. A serious bug that the change already had stays `open`, with what its test printed: only tests protect what you edit now.
 4. `git diff <repaired>` shows which earlier repairs you touched. Try what triggered each of those bugs again, then run the tests of all repairs once more. Leave no failing test in the code.
 
 If the person then wants open bugs fixed, take one at a time: its failing test, its fix, every earlier test. What you can't prove goes back as a question. Then do this step again, with the code before these fixes as `<before>`.
