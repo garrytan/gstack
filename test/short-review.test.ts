@@ -51,7 +51,7 @@ describe('/review', () => {
     at('Skip this without one installed');
   });
 
-  test('another company reads the finished repair, a fresh reader stands in without one, and a later repair is read again', () => {
+  test('another company reads the finished repair, a fresh reader stands in without one, and later fixes are read again', () => {
     const order = ['git stash create', '## 5. Check the repair', '--finish <token>'].map(at);
     expect(order).toEqual([...order].sort((a, b) => a - b));
     const check = skill.slice(skill.indexOf('## 5. Check the repair'), skill.indexOf('## 6. '));
@@ -59,8 +59,9 @@ describe('/review', () => {
     expect(check).toContain('gstack-outside-voice run --runner codex-cli --pass repair');
     const prompt = read('review/sections/repair-check.md');
     expect(prompt).toContain('git diff <before>');
-    expect(prompt).toContain('Change nothing.');
-    expect(check).toMatch(/A later repair means reading the whole again/);
+    expect(prompt).toContain('Run and change nothing');
+    expect(check).toContain('run the tests of all repairs once more');
+    expect(check).toContain('Then do this step again');
   });
 
   test("a fix that couldn't be run is shown as unproven", () => {

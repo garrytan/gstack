@@ -59,23 +59,30 @@ Write nothing until all of them are back. One that fails or returns nothing is s
 
 ## 3. Can a revert undo it?
 
-Name the worst harm a bug here could do that's still there after a revert. Only these count: Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt or outside code trusted. For one of these, or when the person asks for a second model, a model from another company reads the change too, and its findings join the others in step 4. Skip this without one installed (`codex`, or `claude` if you are Codex) and say so in the report.
-> **STOP.** Before a model from another company reads (step 3), Read `~/.claude/skills/gstack/review/sections/edge-case-audit.md` and execute it
+Name the worst harm a bug here could do that's still there after a revert. Only these count: Data lost, private data or access exposed, money or messages sent, a permanent release or number, people hurt or outside code trusted. For one of these, or when the person asks for a second model, a model from another company reads the change too: in step 5, even if nothing needed a repair, or now if you may change no file. Skip this without one installed (`codex`, or `claude` if you are Codex) and say so in the report.
+> **STOP.** Before a model from another company reads now (step 3), Read `~/.claude/skills/gstack/review/sections/edge-case-audit.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## 4. Repair
 
 1. Put the findings together, then look yourself for what no reader saw, in the parts they didn't mention.
-2. Check each finding against the code, and drop what isn't real or what the repository's own page says is meant to be so. A bug is **serious** when it can lose or expose data, let someone in, crash, give a wrong result or break what the change promises, even if its trigger is rare. Never mark one down because it's hard to fix.
+2. A bug is **serious** when it can lose or expose data, let someone in, crash, give a wrong result or break what the change promises, even if its trigger is rare or its fix is hard. Settle whatever a reader calls serious by running it: only a test, a small script or the repository's own page may drop it or make it minor. What you can't run is `unproven`. Check the rest against the code.
 3. A test or check that this change loosens without a good reason is a serious finding. Name it. Only the person decides whether it's put back or stays (`<gstack-qid:review-gate-disposition>`); with nobody to ask it stays `open`.
-4. Fix every other serious bug with the smallest change. Before the first edit, run `git stash create`: the commit it prints, or else `HEAD`, is `<before>` in step 5. Write the tests first, all in one go, and see each one fail; then fix, and see them pass. Run only the test files that cover this change, never the whole suite. If a fix breaks a test that passed, take it back.
+4. Fix every other serious bug with the smallest change. Before the first edit, run `git stash create`: the commit it prints, or else `HEAD`, is `<before>`. Write the tests first, all in one go, and see each one fail; then fix, and see them pass. Run only the test files that cover this change, never the whole suite. If a fix breaks a test that passed, take it back. Keep helper files in a new `mktemp -d` folder.
 5. Leave a bug `open` and ask when its fix is a design choice or changes what the person asked for.
 
 ## 5. Check the repair
 
-If you changed code, another company's model reads the finished repair. Copy `~/.claude/skills/gstack/review/sections/repair-check.md` to a private file with the commit for `<before>` and run `~/.claude/skills/gstack/bin/gstack-outside-voice run --runner codex-cli --pass repair --effort high --timeout-ms 540000 --show --prompt <file>` (10-minute timeout). If its last line isn't `OUTSIDE_STATUS: completed`, a fresh reader follows that file instead (`subagent_type: "general-purpose"`, never `fork`) and the report says so in half a sentence; don't ask to install one.
+If you changed code or step 3 sends you here, another company's model reads the change and its repair once. Copy `~/.claude/skills/gstack/review/sections/repair-check.md` to a private file with the commit for `<before>`, then append `git diff -U15 <DIFF_BASE>` and, if there is a repair, `git diff <before>`, with new files but without tests, lockfiles and generated files. Run `~/.claude/skills/gstack/bin/gstack-outside-voice run --runner codex-cli --pass repair --effort high --no-project-docs --timeout-ms 540000 --show --prompt <file>` (10-minute timeout). If its last line isn't `OUTSIDE_STATUS: completed`, a fresh reader follows that file instead (`subagent_type: "general-purpose"`, never `fork`) and the report says so in half a sentence; don't ask to install one.
 
-For each finding write a test that passes at `<before>` and fails now, then narrow the repair or take that part back until it and the repair's own tests pass. Drop what its test disproves; what you can't run is `unproven`. Nobody reads this last edit again: its tests protect it. A later repair means reading the whole again, from the same `<before>`.
+`git stash create` now gives `<repaired>`. Then:
+
+1. Ask yourself who can now see, use or change something they couldn't before, or keeps access that was taken away. That joins the findings.
+2. Write a test for every finding, all in one go. The repair caused it if that passes at `<before>` and fails now. Drop only what its test disproves.
+3. Narrow what the repair broke, or take that part back. A serious bug that the change already had stays `open`, with what its test printed: nobody reads your edits after this, only tests protect them.
+4. `git diff <repaired>` shows which earlier repairs you touched. Try what triggered each of those bugs again, then run the tests of all repairs once more. Leave no failing test in the code.
+
+If the person then wants open bugs fixed, take one at a time: its failing test, its fix, every earlier test. What you can't prove goes back as a question. Then do this step again, with the code before these fixes as `<before>`.
 
 ## 6. Record and report
 
@@ -83,4 +90,4 @@ For each finding write a test that passes at `<before>` and fails now, then narr
 
 `CRITICAL` is a serious bug. The numbers count what's still open; `findings` lists all. `clean` means that nothing is open. `completed` means that every reader answered, step 5's too, and every fix is proven. On a pull request, record each serious bug that's still open: `gstack-land-check add --pr <n> --sha <HEAD> --by <model> --at <path:line> --text '<what goes wrong>'`, with `--undoable` if a revert puts it right.
 
-Tell the person, one line each: every serious bug with `path:line`, what goes wrong, and the test that proves the fix, or `open` and why. A fix that you couldn't build or run is `unproven`, never fixed. Then what step 5 found and put right; the loosened tests and checks, or `none`; the minor findings; what you dropped.
+Tell the person, one line each: every serious bug with `path:line`, what goes wrong, and the test that proves the fix, or `open` and why. A fix that you couldn't build or run is `unproven`, never fixed. Then what step 5 found; each earlier repair that it changed or took back, and why; the loosened tests and checks, or `none`; the minor findings; what you dropped.

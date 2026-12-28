@@ -183,6 +183,16 @@ describe('gstack-outside-voice prints its own OUTSIDE_STATUS line on every outco
     expect(r.statusLines).toEqual([]);
   });
 
+  test('--no-project-docs keeps AGENTS.md out of the Codex prompt, and only when asked', () => {
+    const argsOf = (extra: string[]) => {
+      const sink = path.join(TMP, `args-${++counter}`);
+      expect(voice(fixture({ FAKE_MODE: 'clean', ARGS_SINK: sink }), extra).status).toBe(0);
+      return fs.readFileSync(sink, 'utf8').split('\n');
+    };
+    expect(argsOf(['--no-project-docs'])).toContain('project_doc_max_bytes=0');
+    expect(argsOf([])).not.toContain('project_doc_max_bytes=0');
+  });
+
   test('--effort is the default reasoning effort; GSTACK_CODEX_EFFORT outranks it and an invalid one stops before Codex', () => {
     const effortOf = (extra: Record<string, string>) => {
       const sink = path.join(TMP, `args-${++counter}`);

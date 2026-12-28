@@ -8,13 +8,13 @@
       "id": "edge-case-audit",
       "file": "edge-case-audit.md",
       "title": "A model from another company",
-      "trigger": "a model from another company reads (step 3)"
+      "trigger": "a model from another company reads now (step 3)"
     },
     {
       "id": "repair-check",
       "file": "repair-check.md",
-      "title": "The prompt for the reader of the finished repair",
-      "trigger": "the finished repair is read (step 5)",
+      "title": "The prompt for the one reading at the end",
+      "trigger": "the change and its repair are read (step 5)",
       "runner_only": true
     }
   ]

@@ -40,7 +40,8 @@ const HELP = `gstack-outside-voice — one outside voice, three runners (docs/un
 
   run --runner <r> --prompt <file> [--out <file>] [--model <id>] [--result <file>] [--native-model <id>]
       [--fallback <r>] [--gate review|structured|spec|proposal|autoplan] [--timeout-ms N] [--max-tokens N] [--cwd <dir>]
-      [--pass <name>] [--effort <level>] [--append-diff <base>] [--respect-deadline] [--show] [--json]
+      [--pass <name>] [--effort <level>] [--append-diff <base>] [--no-project-docs] [--respect-deadline]
+      [--show] [--json]
   runners [--model <id>] [--json]        the runner table: id, capabilities, available here
   family <model-id>                      print the model family (anthropic, openai, google, ...)
 
@@ -50,6 +51,7 @@ cross-family subagent the host ran; needs --model). --max-tokens caps the api ru
 (Anthropic default 16384; its default time limit grows with it); a response cut off at the limit
 is unavailable (truncated). --pass names the review pass on the status line (pass=<name>);
 --effort is codex-cli's default reasoning effort, overridden by GSTACK_CODEX_EFFORT or config codex_effort;
+--no-project-docs starts codex-cli without the project's AGENTS.md;
 --append-diff adds the diff from git merge-base <base> HEAD to a private copy of the prompt as
 repository context; for review and structured gates on codex-cli and api, the runner also appends
 an OUTPUT CONTRACT (severity labels, Recommendation, and final verdict token) to that private copy
@@ -293,7 +295,7 @@ async function main(argv: string[]): Promise<number> {
     process.on('SIGTERM', stop);
     process.on('SIGINT', stop);
     try {
-      result = await runner.run({ promptFile: prepared ? prepared.file : path.resolve(promptFile), outFile: path.resolve(outFile), model, timeoutMs: budgetMs, cwd, gate, maxTokens, effort, resultFile: resultFile ? path.resolve(resultFile) : undefined });
+      result = await runner.run({ promptFile: prepared ? prepared.file : path.resolve(promptFile), outFile: path.resolve(outFile), model, timeoutMs: budgetMs, cwd, gate, maxTokens, effort, noProjectDocs: rest.includes('--no-project-docs'), resultFile: resultFile ? path.resolve(resultFile) : undefined });
     } finally {
       process.off('SIGTERM', stop);
       process.off('SIGINT', stop);

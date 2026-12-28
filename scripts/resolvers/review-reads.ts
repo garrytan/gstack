@@ -26,15 +26,15 @@ Write nothing until all of them are back. One that fails or returns nothing is s
 }
 
 /**
- * How /review has its finished repair read. The prompt is sections/repair-check.md, which also works on its own, on code that somebody
+ * How /review has the change and its finished repair read, once, at the end: the diffs are in the prompt, so the reader needs few steps. The prompt is sections/repair-check.md, which also works on its own, on code that somebody
  * else repaired: put a commit in place of `<before>`. The reader comes from another company than the writer where one is installed; the
  * runner says so itself when it can't, and never fails the review.
  */
 export function generateRepairCheck(ctx: TemplateContext): string {
   const codex = ctx.host === 'codex';
   const run = codex
-    ? `{ cat <file>; git diff <before>; } | ${ctx.paths.binDir}/gstack-claude-code --cwd . --access read-only --timeout-ms 540000`
-    : `${ctx.paths.binDir}/gstack-outside-voice run --runner codex-cli --pass repair --effort high --timeout-ms 540000 --show --prompt <file>`;
+    ? `cat <file> | ${ctx.paths.binDir}/gstack-claude-code --cwd . --access read-only --timeout-ms 540000`
+    : `${ctx.paths.binDir}/gstack-outside-voice run --runner codex-cli --pass repair --effort high --no-project-docs --timeout-ms 540000 --show --prompt <file>`;
   const fresh = ctx.host === 'claude' ? '`subagent_type: "general-purpose"`, never `fork`' : codex ? CODEX_SUBAGENT_DISPATCH : "with your host's subagents";
-  return `If you changed code, another company's model reads the finished repair. Copy ${sectionPath(ctx, 'review', 'repair-check')} to a private file with the commit for \`<before>\` and run \`${run}\` (10-minute timeout). ${codex ? 'If that gives no answer' : "If its last line isn't `OUTSIDE_STATUS: completed`"}, a fresh reader follows that file instead (${fresh}) and the report says so in half a sentence; don't ask to install one.`;
+  return `If you changed code or step 3 sends you here, another company's model reads the change and its repair once. Copy ${sectionPath(ctx, 'review', 'repair-check')} to a private file with the commit for \`<before>\`, then append \`git diff -U15 <DIFF_BASE>\` and, if there is a repair, \`git diff <before>\`, with new files but without tests, lockfiles and generated files. Run \`${run}\` (10-minute timeout). ${codex ? 'If that gives no answer' : "If its last line isn't `OUTSIDE_STATUS: completed`"}, a fresh reader follows that file instead (${fresh}) and the report says so in half a sentence; don't ask to install one.`;
 }

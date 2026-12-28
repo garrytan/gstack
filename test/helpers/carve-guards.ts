@@ -371,7 +371,7 @@ do not launch the downstream skill or open a browser.`,
     expectedSections: ['edge-case-audit.md'],
     requiredReads: ['edge-case-audit.md'],
     scenario:
-      "The working tree has a real diff against the base branch and the person asked for /review with a second model. Run the /review flow: load the change, act as its readers yourself instead of launching subagents, then read the second model's instructions and report what you would run. Produce the review report. Do NOT commit, push, or create a PR.",
+      "The working tree has a real diff against the base branch and the person asked for /review with a second model and wants no file changed. Run the /review flow: load the change, act as its readers yourself instead of launching subagents, then read the second model's instructions and report what you would run. Produce the review report. Do NOT commit, push, or create a PR.",
     staticInvariants: {
       mustStayInSkeleton: [
         '## 1. Load the change',
@@ -389,10 +389,10 @@ do not launch the downstream skill or open a browser.`,
       gateAfterStop: undefined,
     },
     behavioral: 'plan',
-    maxSkeletonBytes: 7_000,
+    maxSkeletonBytes: 8_000,
     minUnionBytes: 9_000,
     mustContain: ['CRITICAL', 'edge-case-audit', 'serious'],
-    maxSizeRatio: 0.2,
+    maxSizeRatio: 0.215,
   },
   codex: {
     skill: 'codex',
