@@ -45,7 +45,13 @@ const running = Math.max(0, b.working + b.waiting + b.queued_claude + b.queued_w
 if (!(total >= 0 && running >= 0)) return refuse("today's spending can't be read.");
 
 // Money
-s.spent = (s.day === day ? s.spent : 0) + Math.max(0, total - (s.total ?? 0));
+// A new day counts from the last reading before it began: this check's own, or a later one in the file `meter` names, { base_at, base: { <crew's code>: <its total then> } }. What no reading shows to be older counts as today's.
+const began = Date.parse(day) + starts * HOUR, known = s.total ?? 0;
+const meter = s.meter && s.day !== day ? await quiet(async () => {
+  const m = JSON.parse((await tools.capy.bash({ command: `cat '${s.meter}'` })).output), had = m.base[captain.code];
+  return Date.parse(m.base_at) <= began && had >= known && had <= total ? had : null;
+}) : null;
+s.spent = (s.day === day ? s.spent : 0) + Math.max(0, total - (meter ?? known));
 s.day = day; s.total = total;
 const left = s.limit_usd - s.spent;
 
@@ -215,7 +221,9 @@ if (args.hourly) {
     await quiet(() => tools.thread.archive({ threads: [old] }));
   }
   await save();
-  return { wait: awake ? 3600 : 86400, ...(tell ? { tell } : {}) };
+  // One look falls five minutes before the day starts, so yesterday's money isn't counted again today.
+  const eve = began + 24 * HOUR - HOUR / 12 - t;
+  return { wait: Math.min(awake ? 3600 : 86400, Math.ceil((eve > 0 ? eve : eve + 24 * HOUR) / 1000)), ...(tell ? { tell } : {}) };
 }
 
 // An unfinished worker holds back what its usual cost still leaves, at least a fifth of it; what it spent is in `spent` already. One whose cost can't be read holds back all of it.

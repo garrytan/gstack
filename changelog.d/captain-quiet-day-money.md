@@ -1,0 +1,1 @@
+/captain no longer counts money spent before today as today's after a quiet day or two, so it stops refusing workers you can afford. The guide to running workers without Capy now says that workers get all your environment variables, keys included.
