@@ -104,7 +104,7 @@ An interactive session with no Bun anywhere asks about every command (on Codex, 
 
 In an Agent SDK program an ask with no permission callback is denied outright (checked with a real SDK run), which is why SDK sessions get the warning. An SDK host where a person does answer asks, through a permission callback, should set `GSTACK_SESSION_KIND=interactive` to keep them, which wins even when `CI=1` is set; Conductor is recognized on its own. A harness that drives Claude Code some other way with nobody to answer (a CI job, an eval runner) should set `GSTACK_SESSION_KIND=unattended`, so the hook turns its asks into warnings the same way.
 
-**What it does not see.** The matcher is `Bash|PowerShell` (`Bash` on Codex), so a delete sent through an MCP database tool never reaches this hook, and neither does SQL inside a file (`psql -f cleanup.sql`). /careful's instructions tell the agent to ask there too, but nothing enforces it.
+**What it does not see.** The matcher is `Bash|PowerShell` (`Bash` on Codex), so a delete sent through an MCP database tool never reaches this hook, and neither does SQL inside a file (`psql -f cleanup.sql`). It reads the command, not what a script file or a program does when it runs, and a plain `rm` inside the session folder passes; [the full list](skills.md#careful). /careful's instructions tell the agent to ask there too, but nothing enforces it.
 
 The hook reads `destructive_guard` every time it runs, so `gstack-config set destructive_guard off` takes effect on the next command. With it off, /careful and /guard still load their own session hooks.
 

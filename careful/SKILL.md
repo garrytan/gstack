@@ -55,14 +55,20 @@ Each command in a chain is checked on its own (`&&`, `sudo`, `xargs`,
 | Asks before | Example |
 |-------------|---------|
 | `rm -r` of anything but scratch (see below) | `rm -rf /var/data` |
-| Deleting outside the session folder: `rm`, find's delete actions, `rsync --delete`, `shred`, `unlink` | `rm -f ~/notes.txt` |
+| Deleting or emptying files outside the session folder: `rm`, find's delete actions, `rsync --delete`, `shred`, `unlink`, `truncate -s 0`, a delete call in `python -c`-style code that names the path | `rm -f ~/notes.txt` |
 | SQL `DELETE`, with or without `WHERE`; `TRUNCATE`; `DROP TABLE`/`DATABASE` through a SQL client | `psql -c "DELETE FROM users WHERE id = 7"` |
 | Force-push (`-f`, `+ref`, `--force-with-lease`); remote branch delete | `git push -f origin feature` |
-| `reset --hard`, `checkout -f`/`-- paths`, `restore`, `clean -f` when there is work to lose; `stash drop`, `worktree remove --force` | `git clean -fdx` |
+| `reset --hard`, `checkout -f`/`-- paths`, `restore`, `clean -f`/`-i` when there is work to lose; `stash drop`, `worktree remove --force` | `git clean -fdx` |
 | History rewrites (`filter-branch`, BFG, `reflog expire --expire=now`) | |
 | Database resets (`prisma migrate reset`, `dropdb`, `FLUSHALL`) | |
 | Cloud deletes (`terraform destroy`, `aws`/`gcloud`/`az` delete; not dry runs) | |
 | `kubectl delete`, `docker rm -f`, `docker system prune` | |
+
+**It can't see everything**, so ask yourself before: deletes inside a script
+file or a program's own code, a path another program works out, new content
+written over an old file, and moving branches in another repository without a
+push. A plain `rm` inside the session folder never asks, even for a file Git
+doesn't have.
 
 ## PowerShell and cmd (Windows)
 

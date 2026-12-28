@@ -1089,6 +1089,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
       fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'hook-extract.sh'), path.join(fx.tmp, 'careful', 'bin', 'hook-extract.sh'));
       fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'mask-commit-message.awk'), path.join(fx.tmp, 'careful', 'bin', 'mask-commit-message.awk'));
       fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'mask-search-pattern.awk'), path.join(fx.tmp, 'careful', 'bin', 'mask-search-pattern.awk'));
+      fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'shell-words.awk'), path.join(fx.tmp, 'careful', 'bin', 'shell-words.awk'));
       return fx;
     };
 
