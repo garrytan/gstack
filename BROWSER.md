@@ -1247,13 +1247,13 @@ unpacked → navigate to `~/.claude/skills/gstack/extension` → pin the
 extension. Then connect it:
 
 ```bash
-bin/gstack-extension key    # in your project's folder: copies PORT:KEY
+~/.claude/skills/gstack/bin/gstack-extension key    # in your project's folder: copies PORT:KEY
 ```
 
 Click "enter key" at the bottom right of the side panel and paste.
 You do this once: the panel finds the browse server again after a restart. For
 another project's browse server, type only its port there. If the key got into
-other hands, `bin/gstack-extension key --new` makes a new one and the old one
+other hands, the same command with `key --new` makes a new one and the old one
 stops working. The browser that gstack opens itself (`$B connect`) connects
 without this.
 
