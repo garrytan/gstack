@@ -1,0 +1,1 @@
+`gstack-spotlight-privacy` no longer hides all of `~/Library/Developer` from Spotlight, only `Xcode/DerivedData` and `CoreSimulator`, so lldb and symbolicatecrash can still find the dSYMs of archived builds. A Mac that applied the old list is not asked to run sudo again, and the command now says how to index `Xcode/Archives` again. Contributed by @nathanshox

@@ -26,7 +26,8 @@ export const CLI_BIN_PATH = path.resolve(import.meta.dir, '..', 'bin', 'gstack-s
 
 export const HOME_NOISE_DIRS = [
   '.capy', '.gstack', '.gskills', '.bun', '.cache', '.npm',
-  '.nvm', '.rustup', '.cargo', '.claude', '.codex', 'Library/Developer',
+  '.nvm', '.rustup', '.cargo', '.claude', '.codex',
+  'Library/Developer/Xcode/DerivedData', 'Library/Developer/CoreSimulator',
 ] as const;
 
 export const HOME_WORKTREE_DIRS = [
@@ -112,6 +113,7 @@ export interface SpotlightReport {
   skippedProtected: RejectedEntry[];
   rejectedExtras: RejectedEntry[];
   totalIndexedBefore: number;
+  archivesHiddenBy: string | null;
   backupPath: string | null;
   revertCommand: string | null;
   mdsRestart: MdsRestartResult | null;
@@ -154,7 +156,7 @@ function emptyReport(mode: RunMode, osName: string, supported: boolean, plistPat
   return {
     mode, os: osName, supported, plistPath, plistReadable: false,
     existingExclusions: [], candidates: [], alreadyExcluded: [], toAdd: [], added: [],
-    skippedProtected: [], rejectedExtras: [], totalIndexedBefore: 0,
+    skippedProtected: [], rejectedExtras: [], totalIndexedBefore: 0, archivesHiddenBy: null,
     backupPath: null, revertCommand: null, mdsRestart: null, verification: null, error: null,
   };
 }
@@ -429,6 +431,11 @@ function expandTilde(input: string, home: string): string {
   return input.startsWith('~/') ? path.join(home, input.slice(2)) : input;
 }
 
+export function isCoveredByExclusion(plistPath: string, normalizedExisting: readonly string[]): boolean {
+  const lower = plistPath.toLowerCase();
+  return normalizedExisting.some((e) => lower === e || (e !== '/' && lower.startsWith(`${e}/`)));
+}
+
 function collapseNestedCandidates(entries: CandidateEntry[]): CandidateEntry[] {
   const sorted = [...entries].sort((a, b) => a.plistPath.length - b.plistPath.length);
   const kept: CandidateEntry[] = [];
@@ -667,6 +674,12 @@ function addExclusionsWithPlistBuddy(
   return null;
 }
 
+function archivesHiddenNote(exclusion: string): string {
+  return `Note: ${exclusion} is excluded, which also hides Xcode/Archives, so lldb and symbolicatecrash cannot find the dSYMs of archived builds by UUID. `
+    + 'gstack now excludes only Xcode/DerivedData and CoreSimulator there. '
+    + 'To index your archives again, remove that entry in System Settings > Spotlight > Search Privacy, then re-run this command.';
+}
+
 function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv, targetHome = '', extras: readonly string[] = []): string {
   const lines: string[] = [];
   if (!report.supported) return `gstack-spotlight-privacy: macOS only (detected ${report.os}); no changes made.\n`;
@@ -702,6 +715,7 @@ function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv, targe
     lines.push(report.toAdd.length > 0
       ? `To apply ${report.toAdd.length} exclusion(s): sudo env ${homeArg}GSTACK_STATE_ROOT=${shellQuote(resolveStateRoot(stateEnv))} ${resolveBunInvocation()} --apply${extraFlags}`
       : 'All detected high-noise folders are already excluded.');
+    if (report.archivesHiddenBy) lines.push(archivesHiddenNote(report.archivesHiddenBy));
     return `${lines.join('\n')}\n`;
   }
   lines.push('gstack-spotlight-privacy --apply');
@@ -726,6 +740,7 @@ function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv, targe
   if (report.backupPath && report.revertCommand) {
     lines.push(`Backup (0600): ${report.backupPath}`, `Revert: ${report.revertCommand}`);
   }
+  if (report.archivesHiddenBy) lines.push(archivesHiddenNote(report.archivesHiddenBy));
   return `${lines.join('\n')}\n`;
 }
 
@@ -916,13 +931,16 @@ export function runSpotlightPrivacy(argv: readonly string[], options: RunOptions
     return finish(report, 1);
   }
 
-  const normalizedExisting = new Set(report.existingExclusions.map((e) => toVolumeRelativePath(e).toLowerCase()));
+  const normalizedExisting = report.existingExclusions.map((e) => toVolumeRelativePath(e).toLowerCase());
   for (const c of report.candidates) {
     c.indexedCount = countIndexedFiles(c.fsPath, env);
     if (c.indexedCount !== null) report.totalIndexedBefore += c.indexedCount;
-    if (normalizedExisting.has(c.plistPath.toLowerCase())) report.alreadyExcluded.push(c.plistPath);
+    if (isCoveredByExclusion(c.plistPath, normalizedExisting)) report.alreadyExcluded.push(c.plistPath);
     else report.toAdd.push(c.plistPath);
   }
+  const archives = toVolumeRelativePath(resolveDeepestRealpath(path.join(home, 'Library/Developer/Xcode/Archives'))).toLowerCase();
+  const archivesIndex = normalizedExisting.findIndex((e) => isCoveredByExclusion(archives, [e]));
+  if (archivesIndex !== -1) report.archivesHiddenBy = report.existingExclusions[archivesIndex];
 
   if (parsed.mode === 'dry-run') return finish(report, 0);
   const applyEnv = home && home !== env.HOME ? { ...env, HOME: home } : env;

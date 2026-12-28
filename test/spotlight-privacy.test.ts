@@ -16,11 +16,13 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   CLI_BIN_PATH,
   DEFAULT_SPOTLIGHT_PLIST,
+  HOME_NOISE_DIRS,
   MDFIND_COUNT_QUERY,
   buildRevertCommand,
   checkProtectedPath,
   resolveBunInvocation,
   formatPlistBuddyValue,
+  isCoveredByExclusion,
   parsePlistBuddyExclusions,
   toVolumeRelativePath,
 } from '../lib/spotlight-privacy';
@@ -292,6 +294,15 @@ describe('Spotlight hygiene static contracts', () => {
     expect(fs.readFileSync(SETUP_PATH, 'utf8')).toContain(MDFIND_COUNT_QUERY);
   });
 
+  test('doctor and setup scan the same home folders the CLI excludes', () => {
+    const expected = [...HOME_NOISE_DIRS, '__STATE_ROOT__'];
+    for (const [file, fn] of [[DOCTOR_PATH, 'check_spotlight'], [SETUP_PATH, '_macos_spotlight_hint']] as const) {
+      const body = extractSetupFn(fs.readFileSync(file, 'utf8'), fn);
+      const loops = [...body.matchAll(/for rel in ([^;]+);\s*do/g)].map((m) => m[1]!.trim().split(/\s+/));
+      expect(loops, `${file} ${fn}`).toEqual([expected]);
+    }
+  });
+
   test('setup spotlight hint never invokes sudo', () => {
     const setupSrc = fs.readFileSync(SETUP_PATH, 'utf8');
     const hintFn = extractSetupFn(setupSrc, '_macos_spotlight_hint');
@@ -329,6 +340,15 @@ describe('lib/spotlight-privacy helpers', () => {
         'Array {\n    /Users/alice/.bun\n    /Users/alice/Library/Application Support/Cursor/Cache\n}\n',
       ),
     ).toEqual(['/Users/alice/.bun', '/Users/alice/Library/Application Support/Cursor/Cache']);
+  });
+
+  test('a folder inside an excluded folder counts as excluded', () => {
+    const existing = ['/users/alice/library/developer', '/users/alice/.bun'];
+    expect(isCoveredByExclusion('/Users/alice/Library/Developer/Xcode/DerivedData', existing)).toBe(true);
+    expect(isCoveredByExclusion('/Users/alice/.bun', existing)).toBe(true);
+    expect(isCoveredByExclusion('/Users/alice/.bunx', existing)).toBe(false);
+    expect(isCoveredByExclusion('/Users/alice/Library', existing)).toBe(false);
+    expect(isCoveredByExclusion('/Users/alice/.cache', ['/'])).toBe(false);
   });
 
   test('protected-path guard blocks exact, ancestor, nested, case-variant, .app, and symlink paths', () => {
@@ -435,6 +455,49 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     const mdfindCalls = fs.readFileSync(mock.mdfindLog, 'utf8');
     expect(mdfindCalls).toContain(MDFIND_COUNT_QUERY);
     expect(mdfindCalls).not.toContain(FORBIDDEN_MDFIND_QUERY);
+  });
+
+  test('excludes Xcode build output and simulators, not all of ~/Library/Developer', () => {
+    const mock = makeMockEnv({ initialExclusions: [] });
+    const dev = path.join(mock.home, 'Library', 'Developer');
+    for (const rel of ['Xcode/DerivedData', 'Xcode/Archives', 'Xcode/iOS DeviceSupport', 'CoreSimulator']) {
+      fs.mkdirSync(path.join(dev, rel), { recursive: true });
+    }
+    const r = runCli(['--dry-run', '--json'], mock);
+    expect(r.status, r.stderr).toBe(0);
+    const toAdd: string[] = JSON.parse(r.stdout).toAdd;
+    const realDev = fs.realpathSync(dev);
+    expect(toAdd).toContain(path.join(realDev, 'Xcode', 'DerivedData'));
+    expect(toAdd).toContain(path.join(realDev, 'CoreSimulator'));
+    expect(toAdd).not.toContain(realDev);
+    expect(toAdd.filter((p) => p.startsWith(`${realDev}/`) && !/\/(DerivedData|CoreSimulator)$/.test(p))).toEqual([]);
+    expect(JSON.parse(r.stdout).archivesHiddenBy).toBeNull();
+  });
+
+  test('a Mac that already excludes all of ~/Library/Developer is not asked to add its subfolders', () => {
+    const mock = makeMockEnv({ initialExclusions: [] });
+    const dev = path.join(mock.home, 'Library', 'Developer');
+    fs.mkdirSync(path.join(dev, 'Xcode', 'DerivedData'), { recursive: true });
+    fs.mkdirSync(path.join(dev, 'CoreSimulator'), { recursive: true });
+    const realDev = fs.realpathSync(dev);
+    fs.writeFileSync(mock.plistPath, JSON.stringify({ ConfigurationVolumeUUID: 'TEST-UUID', Exclusions: [realDev] }));
+    const r = runCli(['--dry-run', '--json'], mock);
+    expect(r.status, r.stderr).toBe(0);
+    const json = JSON.parse(r.stdout);
+    expect(json.alreadyExcluded).toContain(path.join(realDev, 'Xcode', 'DerivedData'));
+    expect(json.alreadyExcluded).toContain(path.join(realDev, 'CoreSimulator'));
+    expect(json.toAdd.filter((p: string) => p.startsWith(realDev))).toEqual([]);
+    expect(json.archivesHiddenBy).toBe(realDev);
+
+    const preview = runCli(['--dry-run'], mock);
+    expect(preview.stdout).toContain(`Note: ${realDev} is excluded, which also hides Xcode/Archives`);
+
+    const apply = runCli(['--apply'], mock);
+    expect(apply.status, apply.stdout + apply.stderr).toBe(0);
+    expect(apply.stdout).toContain(`Note: ${realDev} is excluded, which also hides Xcode/Archives`);
+    const after = readMockPlist(mock.plistPath).Exclusions ?? [];
+    expect(after).toContain(realDev);
+    expect(after.filter((p) => p.startsWith(`${realDev}/`))).toEqual([]);
   });
 
   test('--dry-run still succeeds when plist is unreadable without sudo', () => {

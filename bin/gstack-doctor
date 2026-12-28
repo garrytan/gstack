@@ -709,7 +709,7 @@ check_spotlight() {
     row ok spotlight "mdfind not available (skipped)"
     return
   fi
-  for rel in .capy .gstack .gskills .bun .cache .npm .nvm .rustup .cargo .claude .codex Library/Developer __STATE_ROOT__; do
+  for rel in .capy .gstack .gskills .bun .cache .npm .nvm .rustup .cargo .claude .codex Library/Developer/Xcode/DerivedData Library/Developer/CoreSimulator __STATE_ROOT__; do
     if [ "$rel" = "__STATE_ROOT__" ]; then
       dir="$STATE_ROOT"
     else
