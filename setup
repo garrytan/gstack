@@ -2499,6 +2499,9 @@ _browser_hint() {
   if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then
     _install="Aside skipped by request (GSTACK_SKIP_ASIDE=1); " _primary="; Aside skipped by request (GSTACK_SKIP_ASIDE=1)"
   fi
+  if [ "$(uname -s 2>/dev/null || true)" != "Darwin" ]; then
+    _install="" _primary=""
+  fi
   if [ "${GSTACK_SKIP_ASIDE:-}" != "1" ] && command -v aside >/dev/null 2>&1; then
     if [ -n "${_PW_FAIL_REASON:-}" ]; then
       log "  browser: Aside (primary) — gstack browser fallback unavailable (Chromium bootstrap: ${_PW_FAIL_REASON})"
