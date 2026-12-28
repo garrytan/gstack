@@ -50,7 +50,8 @@
  *   - A repo with a `sealed` key in .gstack/pregate.json (base branch ∪ pushed
  *     commit): lib/sealed-guard.ts checks every commit the push publishes for
  *     sealed or eval output; a public (or unknown) destination refuses
- *     (SEALED_OUTPUT_REFUSED), a private one warns.
+ *     (SEALED_OUTPUT_REFUSED), a private one warns. The destination itself says
+ *     which commits it has, and GitHub whether it is private.
  *
  * Installed/uninstalled via `gstack-redact install-prepush-hook` (see the
  * gstack-redact CLI), which chains any pre-existing hook.
@@ -728,19 +729,21 @@ function messagesBlock(refs: Array<{ localSha: string; remoteSha: string }>): bo
   return blocked;
 }
 
-/** The sealed-output guard over every commit this push publishes (lib/sealed-guard.ts); null when nothing is pushed. */
-function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): SealedReport | null {
+/** The sealed-output guard over the commits each ref of this push publishes, as the credential scan listed them (lib/sealed-guard.ts); null when nothing is pushed. */
+function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>, pushed: Array<{ commits: string[] }>): SealedReport | null {
   if (!refs.length) return null;
   const target = pushTarget();
   const remoteName = target.kind === "remote" ? target.name : target.kind === "unknown" && git(["remote"]).split("\n").includes("origin") ? "origin" : null;
   const remoteUrl = process.argv[3] || (remoteName ? git(["remote", "get-url", remoteName]).trim() : "") || null;
+  const url = target.kind === "unknown" ? null : process.argv[3];
   const targets: Array<{ commits: string[]; pushedSha: string }> = [];
-  for (const ref of refs) {
-    const published = publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });
+  for (const [i, ref] of refs.entries()) {
+    const published = url ? { commits: pushed[i]!.commits } : publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });
     if ("error" in published) return sealedErrorReport(published.error, remoteUrl ?? "the push target");
     targets.push({ commits: published.commits, pushedSha: ref.localSha });
   }
-  return evaluateSealed({ repoRoot: ".", targets, baseRef: defaultRemoteBranch(), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName });
+  const lacks = url ? (tip: string) => unpublishedCommits(tip, { url, ...(remoteName ? { remote: remoteName } : {}) }, GIT_RUN, askDestination)?.commits ?? null : undefined;
+  return evaluateSealed({ repoRoot: ".", targets, baseRef: defaultRemoteBranch(), urls: remoteUrl ? [remoteUrl] : [], target: remoteUrl ?? remoteName ?? "the push target", remoteName, lacks });
 }
 
 function main() {
@@ -982,9 +985,11 @@ function main() {
   }
 
   const messageBlocks = messagesBlock(pushedRefs);
-  const sealed = sealedForPush(pushedRefs);
+  const sealed = sealedForPush(pushedRefs, pushedCommits);
   const sealedText = sealed ? renderSealed(sealed, "gstack sealed-output guard") : "";
   if (sealedText) process.stderr.write(sealedText);
+  if (sealed?.status === "refused" && targetNotAsked) process.stderr.write("The remote couldn't be asked which commits it already has, so files it has may be named here. Make `git ls-remote` read it without a question (save its password or token, or `ssh-add` the SSH key), then push again.\n");
+  else if (sealed?.status === "refused" && unfetchedBranches) process.stderr.write("The remote has a branch this repository has not fetched. If it already holds these commits, run `git fetch` and push again.\n");
   const sealedBlocks = !!sealed && (sealed.status === "refused" || sealed.status === "error");
 
   if (unfetchedBlocks) {

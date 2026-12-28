@@ -228,7 +228,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(local)) return refuse('git could not name the commit at HEAD: repair the repository, then rerun push');
   const tested = flag('--sha')!.toLowerCase();
   if (!/^[0-9a-f]{7,64}$/.test(tested) || !local.startsWith(tested)) return refuse(`HEAD is ${local.slice(0, 12)}, not the tested commit ${tested.slice(0, 12)}: run the tests on HEAD, then rerun push with that commit`);
-  const sealed = bin(cwd, 'gstack-pregate', ['sealed'], 120_000);
+  const sealed = bin(cwd, 'gstack-pregate', ['sealed', '--remote', dest], 120_000);
   r.add(`SEALED: ${sealed.status === 0 ? 'clear' : sealed.status === 1 ? 'refused' : `not checked (exit ${sealed.status})`}`);
   if (sealed.status === 1) return refuse(`sealed output would be published: ${firstLine(sealed.stderr)}; remove it from the commits, run the tests again, then push`);
   if (sealed.status !== 0) return refuse(`the sealed-output guard did not run (exit ${sealed.status}: ${firstLine(sealed.stderr || sealed.stdout)}); repair it, then rerun push`);
