@@ -1,0 +1,1 @@
+gstack now installs newer releases of two locked dependencies, domutils and hono, and its weekly maintenance jobs (test timings, test health and the Windows test run) can finish green on their own again.
