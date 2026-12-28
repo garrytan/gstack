@@ -1,0 +1,1 @@
+The `/captain` start program now counts a day's money once: the day can start at the owner's hour (`day_starts`), unfinished workers hold back only what they usually still cost, and two starts at the same moment can't both spend the same money.
