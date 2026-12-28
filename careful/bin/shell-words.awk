@@ -798,7 +798,7 @@ function git(f, k,    n, t, j, sub_, opts, v, name, force, al, pushes) {
   } else if (!has(" checkout switch restore stash worktree filter-branch filter-repo reflog gc ", sub_)) return
   emit("git", opts sub_ SEP v)
 }
-# script F K TOOL — python -c, node -e and the like: a delete call next to a
+# script F K TOOL — inline Python, Node and the like: a delete call next to a
 # path outside the folder, in the code or in its arguments.
 function script(f, k, b,    n, t, body, j, v, q, home) {
   n = NW[f]; body = ""; v = ""

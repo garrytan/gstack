@@ -23,7 +23,7 @@ import { addConsoleEntry, addNetworkEntry, addDialogEntry, type DialogEntry, typ
 import { emitActivity } from './activity';
 import { validateNavigationUrl, blockedNavigationReason } from './url-validation';
 import { isLimited, limitedClient, mayUse, openedFrom, pageSites, refuseSite, sitesOn, withoutSiteLimit } from './agent-sites';
-import { guardTab, lastUserOf, openedByLimited, sameUsers, setLastUser, stopsIn, untilStopped } from './site-guard';
+import { guardTab, isTakenOver, lastUsersOf, openedByLimited, sameUsers, setLastUsers, stopsIn, untilStopped } from './site-guard';
 import { getClientSession } from './token-registry';
 import { TabSession, type DeviceProfile, type RefEntry, type SnapshotBaseline } from './tab-session';
 import { resolveChromiumProfile, cleanSingletonLocks, resolveConfig } from './config';
@@ -349,8 +349,10 @@ export interface BrowserState {
      * In-memory only.
      */
     owner?: string;
-    /** The limited agent that last used the tab. In-memory only. */
-    usedBy?: string;
+    /** The limited agents that used the page. In-memory only. */
+    usedBy?: string[];
+    /** The owner ran a command in it since then. In-memory only. */
+    takenOver?: boolean;
     /** `$B device` profile, re-applied before the restored tab's first request. */
     device?: DeviceProfile;
     /** The tab's id before the save, so scopes on it follow it to its restored id. In-memory only. */
@@ -2036,7 +2038,8 @@ export class BrowserManager {
         loadedHtml: loaded?.html,
         loadedHtmlWaitUntil: loaded?.waitUntil,
         owner,
-        usedBy: lastUserOf(page),
+        usedBy: lastUsersOf(page),
+        takenOver: isTakenOver(page),
         device: session?.getDevice() ?? undefined,
         tabId: id,
       });
@@ -2103,7 +2106,7 @@ export class BrowserManager {
       if (saved.owner) {
         this.tabOwnership.set(id, saved.owner);
       }
-      setLastUser(page, saved.usedBy);
+      setLastUsers(page, saved.usedBy, saved.takenOver);
       try {
         await guardTab(this, page);
       } catch (err: any) {
@@ -2647,7 +2650,7 @@ export class BrowserManager {
     const openerId = opener ? this.getTabIdForPage(opener) : undefined;
     const owner = openerId === undefined ? undefined : this.tabOwnership.get(openerId);
     if (owner && isLimited(getClientSession(owner)) && this.pages.has(id)) this.tabOwnership.set(id, owner);
-    if (opener) sameUsers(opener, page, false);
+    if (opener) sameUsers(opener, page);
     await guardTab(this, page).catch(() => { if (opener) return page.close().catch(() => {}); });
   }
 

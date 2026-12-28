@@ -12,12 +12,12 @@
  *
  * Without a limited agent neither does anything.
  */
-import type { Browser, Frame, Page } from 'playwright';
+import type { Browser, BrowserContext, Frame, Page } from 'playwright';
 import type { BrowserManager } from './browser-manager';
 import { hasSite, isInline, isLimited, mayUse, pageSites, runAsClient, sitesOn } from './agent-sites';
 import { getOrCreateCdpSession, openBrowserCdpSession } from './cdp-bridge';
 import { canonicalizeCommand } from './commands';
-import { checkScope, getClientSession, type TokenInfo } from './token-registry';
+import { checkScope, getClientSession, listTokens, type TokenInfo } from './token-registry';
 
 type Client = TokenInfo | null | undefined;
 type Result = { status: number; result: string; json?: boolean; didNotReachPage?: boolean };
@@ -72,7 +72,7 @@ function coversOtherSites(command: string, args: string[]): boolean {
 
 // ─── What a tab shows ───────────────────────────────────────
 
-interface FrameInfo { url: string; securityOrigin?: string; unreachableUrl?: string }
+interface FrameInfo { url: string; parentId?: string; loaderId?: string; securityOrigin?: string; unreachableUrl?: string }
 interface FrameTree { frame: FrameInfo & { id: string }; childFrames?: FrameTree[] }
 
 /** Whose document this is. A blank or inline one belongs to whoever filled it. */
@@ -131,12 +131,18 @@ const running = new Map<Page, Client[]>();
 /** For a tab that a running command opened or rebuilt: whose commands those are. Empty once they are done. */
 const startedBy = new WeakMap<Page, Client[]>();
 const usersOf = (page: Page): Client[] => (running.get(page)?.length ? running.get(page) : startedBy.get(page)) ?? [];
-/** The limited agent that last ran a command in a tab: what it set off there may still be to come. */
-const lastUser = new WeakMap<Page, string>();
+/** The limited agents that ran a command on the page a tab shows: what they set off there may still be to come. */
+const lastUsers = new WeakMap<Page, string[]>();
+/** Tabs the owner ran a command in since then. The page can still be the agent's, with what it set off there. */
+const takenOver = new WeakSet<Page>();
+/** The page load a command started in a tab, with the limited agents among those at work there. */
+const loads = new WeakMap<Page, { loaderId: string; by: string[] }>();
 /** Guards of tabs that are gone: a window they opened may only now start to load. */
 const closedGuards = new Set<Guard>();
 /** Which window opened which, by target. Only where a guarded tab is behind it: any other window is the owner's. */
 const openerOf = new Map<string, string | undefined>();
+/** Shared and service workers, by target: they belong to a site, not to a tab. */
+const workers = new Map<string, string>();
 /** Windows that have no guard of their own yet, with that of the tab they came from. */
 const opening = new Map<string, Guard>();
 const windowWatch = new WeakMap<Browser, Promise<any>>();
@@ -149,27 +155,78 @@ async function tabSession(page: Page): Promise<any> {
   return session;
 }
 
-/** Who limits this tab: the agents using it now, else the one that used it last or owns it. The owner's own command has no limits. */
-function limitsOn(bm: BrowserManager, page: Page): TokenInfo[] {
+/**
+ * Who limits this tab: the agents using it now, together with those that used
+ * its page; else the one that owns it. Another page is for those at work to open.
+ */
+function limitsOn(bm: BrowserManager, page: Page, wholePage = false): TokenInfo[] {
   const now = usersOf(page);
-  return now.length === 0 ? standingOn(bm, page) : now.every(isLimited) ? [...now] as TokenInfo[] : [];
+  if (now.length === 0) return standingOn(bm, page);
+  const agents = now.filter(isLimited) as TokenInfo[];
+  if (wholePage) return agents.length === now.length ? agents : [];
+  return [...pageUsers(page), ...agents];
 }
+
+const limitedOnes = (ids: (string | null)[]) => ids.map((id) => id ? getClientSession(id) : null).filter(isLimited) as TokenInfo[];
+const pageUsers = (page: Page) => limitedOnes(lastUsers.get(page) ?? []);
 
 /** Who limits this tab once the commands running in it are done. */
 function standingOn(bm: BrowserManager, page: Page): TokenInfo[] {
   const tabId = bm.getTabIdForPage(page);
-  const owner = lastUser.get(page) ?? (tabId === undefined ? null : bm.getTabOwner(tabId));
-  const session = owner ? getClientSession(owner) : null;
-  return isLimited(session) ? [session] : [];
+  // A client that was removed since then says nothing any more; the tab's own one still does.
+  const used = pageUsers(page);
+  return used.length > 0 ? used : limitedOnes([tabId === undefined ? null : bm.getTabOwner(tabId)]);
+}
+
+/**
+ * The owner runs a command in this tab, or nobody does, no agent owns it and he
+ * can be using it: at the window, or since a command of his. It may go anywhere,
+ * but until a page of his is there, his sign-in only goes along to the site the
+ * tab shows, and never for a page an agent can read.
+ */
+function sharedWithOwner(bm: BrowserManager, page: Page): boolean {
+  const now = usersOf(page);
+  if (now.length > 0) return !now.every(isLimited);
+  if (bm.getConnectionMode() !== 'headed' && !takenOver.has(page)) return false;
+  const tabId = bm.getTabIdForPage(page);
+  if (tabId === undefined) return false;
+  const owner = bm.getTabOwner(tabId);
+  return !(owner && isLimited(getClientSession(owner)));
+}
+
+/** Whether a request in this tab is to be stopped. `asking` tells the page it shows and the frame that asks, and fails when it can't. */
+async function mustStop(bm: BrowserManager, page: Page, limits: TokenInfo[], event: any, wholePage: boolean, asking: () => Promise<string[]>): Promise<boolean> {
+  const { url } = event.request;
+  if (!outside(limits, url)) return false;
+  if (sharedWithOwner(bm, page)) {
+    if (wholePage) return false;
+    const [shown, ...frames] = await asking().catch(() => []);
+    if (shown && [shown, ...frames].every((from) => hasSite(from) && !limits.some((info) => mayUse(info, from))) && isSameSite(shown, url)) return false;
+  } else if (event.resourceType === 'Document') return true;
+  const places = [page.url(), ...page.frames().map((frame) => frame.url()), ...sitesOn(page)];
+  return carriesSignIn(limits, [page.context()], places, event.request).catch(() => true);
+}
+
+/**
+ * The same for a worker. It can answer any tab of its site, so it goes by every
+ * agent that may use the site, and by those whose tab shows it.
+ */
+async function mustStopWorker(bm: BrowserManager, browser: Browser, worker: string, { request }: any): Promise<boolean> {
+  const from = worker.replace(/^blob:/i, '');
+  const readers = (listTokens().filter(isLimited) as TokenInfo[]).filter((info) => (!hasSite(from) || mayUse(info, from)) && outside([info], request.url));
+  const shows = (page: Page) => page.frames().some((frame) => hasSite(frame.url()) && new URL(frame.url().replace(/^blob:/i, '')).host === new URL(from).host);
+  const visitors = !hasSite(from) || isSameSite(from, request.url) ? [] : [...guards.values()].filter((guard) => shows(guard.page)).flatMap((guard) => standingOn(bm, guard.page)).filter((info) => outside([info], request.url));
+  const limits = [...readers, ...visitors];
+  return limits.length > 0 && carriesSignIn(limits, browser.contexts(), [from], request);
 }
 
 const isGone = (bm: BrowserManager, guard: Guard) => guard.page.isClosed() || bm.getTabIdForPage(guard.page) === undefined;
 
 /** A tab that is gone has no owner any more, so its last limits count. */
-function limitsOf(bm: BrowserManager, guard: Guard): TokenInfo[] {
+function limitsOf(bm: BrowserManager, guard: Guard, wholePage = false): TokenInfo[] {
   if (isGone(bm, guard)) return guard.limits;
-  const limits = limitsOn(bm, guard.page);
-  // None while the owner's own command runs: that says nothing about later.
+  const limits = limitsOn(bm, guard.page, wholePage);
+  // None can be there while the owner's own command runs: that says nothing about later.
   if (limits.length > 0) guard.limits = limits;
   return limits;
 }
@@ -183,29 +240,56 @@ function limitsBehind(bm: BrowserManager, guard: Guard): TokenInfo[] {
 
 const outside = (limits: TokenInfo[], url: string) => hasSite(url) && !limits.every((info) => mayUse(info, url));
 
+/** Sure to be one site; of `a.co.uk` and `b.co.uk` it isn't. */
+function isSameSite(one: string, other: string): boolean {
+  const site = (url: string) => {
+    const { hostname } = new URL(url.replace(/^blob:/i, ''));
+    const parts = hostname.replace(/\.$/, '').split('.');
+    return /^[\d.]+$|:/.test(hostname) ? hostname : parts.slice(parts.length > 2 && parts.at(-2)!.length <= 3 ? -3 : -2).join('.');
+  };
+  return site(one) === site(other);
+}
+
 const hostTail = (url: string) => new URL(url).hostname.split('.').slice(-2).join('.');
 
 /**
  * A picture, video or answer from elsewhere is part of an allowed page, unless
  * the owner's sign-in there would go with the request: then it can be private.
  */
-async function carriesSignIn(limits: TokenInfo[], page: Page, { url, headers }: { url: string; headers: Record<string, string> }): Promise<boolean> {
+async function carriesSignIn(limits: TokenInfo[], contexts: BrowserContext[], places: string[], { url, headers }: { url: string; headers: Record<string, string> }): Promise<boolean> {
   // The page's address can lag behind what it loads, so the request itself says where it comes from.
   const from = headers.Referer ?? headers.referer;
-  const askers = [...(from ? [from] : []), page.url(), ...page.frames().map((frame) => frame.url()), ...sitesOn(page)]
+  const askers = [...(from ? [from] : []), ...places]
     .filter(hasSite).map((site) => site.replace(/^blob:/i, ''));
   const sameSite = askers.some((asker) => hostTail(asker) === hostTail(url))
     || (!from && limits.some((info) => info.domains!.some((domain) => domain === '*' || domain.split('.').slice(-2).join('.') === hostTail(url))));
   // A cookie that scripts of the page can read as well is no secret from it.
   const readable = (cookie: { domain: string; httpOnly: boolean }) => !cookie.httpOnly && cookie.domain.startsWith('.')
     && askers.some((asker) => `.${new URL(asker).hostname}`.endsWith(cookie.domain));
-  return (await page.context().cookies(url))
+  return (await Promise.all(contexts.map((context) => context.cookies(url)))).flat()
     .some((cookie) => cookie.sameSite === 'None' || (sameSite && !readable(cookie)));
 }
 
 const answer = (session: any, requestId: string, stop: boolean) => session
   .send(stop ? 'Fetch.failRequest' : 'Fetch.continueRequest', stop ? { requestId, errorReason: 'Aborted' } : { requestId })
   .catch(() => {});
+
+/** A command put another page into this tab: what earlier agents set off went with the old one. */
+function arrived(bm: BrowserManager, page: Page, { parentId, loaderId }: FrameInfo): void {
+  const load = loads.get(page);
+  if (parentId || !load || loaderId !== load.loaderId) return;
+  loads.delete(page);
+  lastUsers.delete(page);
+  takenOver.delete(page);
+  setLastUsers(page, load.by);
+  const guard = guards.get(page);
+  if (guard) guard.limits = standingOn(bm, page);
+}
+
+/** The new page can ask for something before Chromium says that it is there. */
+async function settle(bm: BrowserManager, page: Page): Promise<void> {
+  if (loads.has(page)) await frameTreeOf(page).then(({ frame }) => arrived(bm, page, frame)).catch(() => {});
+}
 
 /** Start (or keep) asking before this tab loads a page. Throws when that can't be set up. */
 export async function guardTab(bm: BrowserManager, page: Page): Promise<void> {
@@ -225,13 +309,16 @@ export async function guardTab(bm: BrowserManager, page: Page): Promise<void> {
     const { targetInfo } = await (await tabSession(page)).send('Target.getTargetInfo');
     if (guards.has(page)) return guardTab(bm, page);
     const opener = opening.get(targetInfo.targetId) ?? openingGuard(targetInfo.targetId);
-    setLastUser(page, opener && limitsBehind(bm, opener)[0]?.clientId);
+    if (opener) setLastUsers(page, limitsBehind(bm, opener).map((info) => info.clientId), takenOver.has(opener.page));
     limits = standingOn(bm, page);
     if (limits.length === 0) {
       openerOf.set(targetInfo.targetId, undefined);
-      return opened(targetInfo.targetId, browser);
+      opening.delete(targetInfo.targetId);
+      return;
     }
   }
+  // A tab opened for an agent shows its page from the start.
+  if (!lastUsers.has(page)) setLastUsers(page, limits.map((info) => info.clientId));
   const guard: Guard = { page, limits, targetId: '', listening: false, stops: 0, told: 0, dataStopped: new Set(), ready: Promise.resolve(), onStop: new Set() };
   guards.set(page, guard);
   page.once('close', () => retire(page));
@@ -241,25 +328,32 @@ export async function guardTab(bm: BrowserManager, page: Page): Promise<void> {
     if (!guardedSessions.has(session)) {
       guardedSessions.add(session);
       session.on('close', () => retire(page));
+      session.on('Page.frameNavigated', ({ frame }: any) => arrived(bm, page, frame));
       onRequests(session, async (event: any) => {
-        const { url } = event.request;
+        const wholePage = event.resourceType === 'Document' && event.frameId === guards.get(page)?.targetId;
+        if (!wholePage) await settle(bm, page);
         const now = guards.get(page);
-        const limits = now ? limitsOf(bm, now) : limitsOn(bm, page);
-        let stop = outside(limits, url);
-        if (stop && event.resourceType !== 'Document') stop = await carriesSignIn(limits, page, event.request).catch(() => true);
+        const limits = now ? limitsOf(bm, now, wholePage) : limitsOn(bm, page, wholePage);
+        const users = usersOf(page);
+        if (wholePage && users.length > 0) loads.set(page, { loaderId: event.networkId, by: (users.filter(isLimited) as TokenInfo[]).map((info) => info.clientId) });
+        const stop = await mustStop(bm, page, limits, event, wholePage, async () => {
+          const { frame: main, childFrames = [] } = await frameTreeOf(page);
+          const find = (trees: FrameTree[]): FrameTree | undefined => trees.map((tree) => tree.frame.id === event.frameId ? tree : find(tree.childFrames ?? [])).find(Boolean);
+          return [documentSite(main), ...(event.frameId === main.id ? [] : [documentSite(find(childFrames)!.frame)])];
+        });
         const current = guards.get(page);
         if (stop && current && event.resourceType !== 'Document') {
           // The page itself named this address; where a redirect leads is not the agent's to know.
-          if (!['Ping', 'Other'].includes(event.resourceType)) current.dataStopped.add(event.redirectedRequestId ? 'another address' : new URL(url).hostname);
+          if (!sharedWithOwner(bm, page) && !['Ping', 'Other'].includes(event.resourceType)) current.dataStopped.add(event.redirectedRequestId ? 'another address' : new URL(event.request.url).hostname);
         } else if (stop && current && event.frameId === current.targetId) markStopped(current);
         return stop;
       });
     }
-    await askFor(session);
+    await Promise.all([session.send('Page.enable'), askFor(session)]);
     guard.listening = true;
     await watchWindows(bm, browser);
     // A request may be on its way past this guard while it starts: the other one keeps asking a little longer.
-    setTimeout(() => void opened(guard.targetId, browser), HANDOVER_MS).unref();
+    setTimeout(() => opening.delete(guard.targetId), HANDOVER_MS).unref();
   })();
   try {
     await guard.ready;
@@ -345,19 +439,17 @@ function frameSession(outer: any, sessionId: string) {
 }
 
 /**
- * Stop asking once no limited agent has anything to do with the tab. In a
- * window somebody sits at, that is when its command ends: the next click may be theirs.
+ * Stop asking once no limited agent has anything to do with the tab.
  */
 async function releaseTab(bm: BrowserManager, page: Page): Promise<void> {
-  if (bm.getConnectionMode() === 'headed' && usersOf(page).length === 0) lastUser.delete(page);
   const guard = guards.get(page);
   await guard?.ready.catch(() => {});
   if (!guard || guards.get(page) !== guard || usersOf(page).length > 0 || limitsOf(bm, guard).length > 0) return;
   guards.delete(page);
   openerOf.set(guard.targetId, undefined);
+  opening.delete(guard.targetId);
   const session = sessions.get(page);
   await Promise.all([
-    opened(guard.targetId, page.context().browser()),
     session?.send('Fetch.disable').catch(() => {}),
     session?.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: false }).catch(() => {}),
   ]);
@@ -365,9 +457,11 @@ async function releaseTab(bm: BrowserManager, page: Page): Promise<void> {
 
 /**
  * A new window makes its first requests before Playwright reports it, so those
- * are asked about at the browser: one that a guarded tab opened, directly or
+ * are asked about at the browser too (with a service worker on the page, some
+ * of a tab's requests show up only there): one that a guarded tab opened, directly or
  * through another window, goes by that tab's sites. Until the window has its
- * own guard, so does what it loads. Everything else goes on.
+ * own guard, so does what it loads. The same for shared and service workers,
+ * which no tab's guard sees. Everything else goes on.
  */
 async function watchWindows(bm: BrowserManager, browser: Browser | null): Promise<void> {
   if (!browser) throw new Error('No browser connection');
@@ -379,70 +473,79 @@ async function watchWindows(bm: BrowserManager, browser: Browser | null): Promis
     session.on('close', () => windowWatch.delete(browser));
     session.on('Target.targetCreated', ({ targetInfo }: any) => {
       const { type, targetId, openerId } = targetInfo;
+      if (type.endsWith('_worker')) workers.set(targetId, targetInfo.url);
       if (type !== 'page' || openerOf.has(targetId)) return;
       const behind = watching ? guardOf(openerId) ?? opening.get(openerId) ?? openingGuard(openerId) : undefined;
-      openerOf.set(targetId, behind && limitsBehind(bm, behind).length > 0 ? openerId : undefined);
+      const limited = behind && limitsBehind(bm, behind).length > 0;
+      openerOf.set(targetId, limited ? openerId : undefined);
+      // A blank window loads no page of its own, but can ask for data at once.
+      if (limited && !guardOf(targetId)) opening.set(targetId, behind);
     });
     session.on('Target.targetDestroyed', ({ targetId }: any) => {
-      void opened(targetId, browser);
+      opening.delete(targetId);
+      workers.delete(targetId);
       setTimeout(() => forgetWindow(targetId), WINDOW_MS).unref();
     });
     session.on('Fetch.requestPaused', async (event: any) => {
-      const { url, headers } = event.request;
+      const { headers } = event.request;
       const isDocument = event.resourceType === 'Document';
       const isWindow = openerOf.has(event.frameId);
       const known = guardOf(event.frameId);
       const own = known?.listening ? known : undefined;
       const opener = isWindow ? own ?? opening.get(event.frameId) ?? openingGuard(event.frameId) : undefined;
+      const worker = workers.get(event.frameId);
       let stop = false;
       try {
+        if (worker !== undefined) return void await answer(session, event.requestId, await mustStopWorker(bm, browser, worker, event));
         const from = headers.Referer ?? headers.referer;
-        for (const [windowId, behind] of isWindow ? [[event.frameId, opener] as const] : [...opening]) {
+        let home: string | null | undefined;
+        const tabs = [...guards.values()].map((guard) => [guard.targetId, guard] as const);
+        for (const [windowId, behind] of isWindow ? [[event.frameId, opener] as const] : new Map([...opening, ...tabs])) {
           const itsOwn = guardOf(windowId);
           const guard = itsOwn?.listening ? itsOwn : behind;
           if (!guard) continue;
-          const limits = limitsOf(bm, guard);
+          if (guard === own && !isDocument) await settle(bm, guard.page);
+          const limits = limitsOf(bm, guard, isDocument && isWindow);
+          if (!outside(limits, event.request.url)) continue;
           // A frame doesn't say which window it is in; one that some other page opened goes on.
           if (!isWindow && from && outside(limits, from)) continue;
-          if (!isWindow && !await mayBeIn(browser, windowId, event.frameId)) continue;
-          stop ||= outside(limits, url) && (isDocument || await carriesSignIn(limits, guard.page, event.request));
+          if (!isWindow && home === undefined) home = await windowOf(browser, event.frameId);
+          if (!isWindow && home !== null && home !== windowId) continue;
+          const shown = async () => {
+            if (!isWindow) throw new Error('Which frame asks is not known yet');
+            return [(await session.send('Target.getTargetInfo', { targetId: windowId })).targetInfo.url];
+          };
+          stop ||= await mustStop(bm, guard.page, limits, event, isDocument && isWindow, shown);
         }
         if (stop && opener && isDocument) markStopped(opener);
-        else if (opener && !own && isDocument && !opening.has(event.frameId)) {
-          opening.set(event.frameId, opener);
-          await session.send('Fetch.enable', patterns(ASKED));
-        }
+        else if (opener && !own && isDocument && !opening.has(event.frameId)) opening.set(event.frameId, opener);
       } catch {
         stop = true;
       }
       await answer(session, event.requestId, stop);
-      if (stop && isWindow && isDocument && !own) await opened(event.frameId, browser);
-      if (stop && isWindow && isDocument && !own) await session.send('Target.closeTarget', { targetId: event.frameId }).catch(() => {});
+      if (!stop || !isWindow || !isDocument || own) return;
+      opening.delete(event.frameId);
+      await session.send('Target.closeTarget', { targetId: event.frameId }).catch(() => {});
     });
-    await session.send('Target.setDiscoverTargets', { discover: true, filter: [{ type: 'page', exclude: false }, { exclude: true }] });
+    await session.send('Target.setDiscoverTargets', { discover: true, filter: [...['page', 'shared_worker', 'service_worker'].map((type) => ({ type, exclude: false })), { exclude: true }] });
     watching = true;
-    await session.send('Fetch.enable', patterns(opening.size > 0 ? ASKED : ['Document']));
+    await session.send('Fetch.enable', patterns(ASKED));
     return session;
   })();
   windowWatch.set(browser, starting);
   await starting.catch((err) => { windowWatch.delete(browser); throw err; });
 }
 
-/** Whether this frame can be in that window, which Playwright may not have reported yet. */
-async function mayBeIn(browser: Browser, windowId: string, frameId: string): Promise<boolean> {
+/** The window this frame is in. Null when no page knows it: Playwright may not have reported it yet, and a frame of another site isn't in its page's tree. */
+async function windowOf(browser: Browser, frameId: string): Promise<string | null> {
   const has = (tree: FrameTree): boolean => tree.frame.id === frameId || (tree.childFrames ?? []).some(has);
   const pages = browser.contexts().flatMap((context) => context.pages());
-  const trees = await Promise.all(pages.map((page) => frameTreeOf(page).catch(() => null)));
-  const home = trees.find((tree) => tree && has(tree));
-  if (home) return home.frame.id === windowId;
-  return trees.includes(null) || ![...guards.values()].some((guard) => guard.targetId === windowId);
-}
-
-/** The window has its own guard, needs none, or is gone. */
-async function opened(targetId: string, browser: Browser | null): Promise<void> {
-  if (!opening.delete(targetId) || opening.size > 0 || !browser) return;
-  const session = await windowWatch.get(browser);
-  if (opening.size === 0) await session?.send('Fetch.enable', patterns(['Document'])).catch(() => {});
+  // The first page that has it answers, so a stuck tab holds nobody up.
+  return Promise.any(pages.map(async (page) => {
+    const tree = await frameTreeOf(page);
+    if (!has(tree)) throw new Error('Not here');
+    return tree.frame.id;
+  })).catch(() => null);
 }
 
 const guardOf = (targetId: string): Guard | undefined => [...guards.values(), ...closedGuards].find((guard) => guard.targetId === targetId);
@@ -471,16 +574,20 @@ export async function openedByLimited(page: Page): Promise<boolean> {
 }
 
 /** `to` takes the place of `from`, or was opened by it: who is limited in one is limited in the other. */
-export function sameUsers(from: Page, to: Page, afterwards = true): void {
+export function sameUsers(from: Page, to: Page): void {
   const now = usersOf(from);
   if (now.length > 0 && !running.has(to)) startedBy.set(to, now);
-  if (afterwards) setLastUser(to, lastUser.get(from));
+  setLastUsers(to, lastUsers.get(from), takenOver.has(from));
 }
 
-export const lastUserOf = (page: Page): string | undefined => lastUser.get(page);
+export const lastUsersOf = (page: Page): string[] | undefined => lastUsers.get(page);
+export const isTakenOver = (page: Page): boolean => takenOver.has(page);
 
-export function setLastUser(page: Page, clientId: string | undefined): void {
-  if (clientId) lastUser.set(page, clientId);
+export function setLastUsers(page: Page, clientIds: string[] = [], ownerSince = false): void {
+  if (clientIds.length === 0) return;
+  lastUsers.set(page, [...new Set(clientIds)]);
+  if (ownerSince) takenOver.add(page);
+  else takenOver.delete(page);
 }
 
 function markStopped(guard: Guard): void {
@@ -527,7 +634,7 @@ async function whileRunning<R>(bm: BrowserManager, page: Page | null, info: Clie
   // The owner's command makes the tab his, but not before an agent's command there is done.
   const takeOver = () => {
     startedBy.delete(page);
-    lastUser.delete(page);
+    if (lastUsers.has(page)) takenOver.add(page);
     const guard = guards.get(page);
     if (guard) guard.limits = standingOn(bm, page);
   };
@@ -598,13 +705,15 @@ async function runLimited<R extends Result>(
   };
   const before = currentPage(bm);
   let stops = 0;
-  const usedBefore = before ? lastUser.get(before) : undefined;
+  const usedBefore = before ? lastUsers.get(before) : undefined;
+  const ownerSince = before !== null && takenOver.has(before);
   const theirs = before && !pageSites(before).every((site) => mayUse(info, site)) ? before.url() : null;
   // Still somebody else's page: the command changed nothing there, so it leaves no limits either.
   const giveBack = () => {
     if (!before || theirs === null || before.url() !== theirs) return;
-    lastUser.delete(before);
-    setLastUser(before, usedBefore);
+    const others = (lastUsers.get(before) ?? []).filter((id) => id !== info.clientId || usedBefore?.includes(id));
+    lastUsers.delete(before);
+    setLastUsers(before, others, ownerSince && others.every((id) => usedBefore?.includes(id)));
   };
   let strayed: string | null = null;
   const onNavigated = (frame: Frame) => {
@@ -619,7 +728,7 @@ async function runLimited<R extends Result>(
       const problem = await problemOn(info, before, command === 'frame' ? null : chosenFrame(), !oneFrame);
       if (problem) return refusal(info, problem, true);
     }
-    if (!PICKS_TAB.has(command)) setLastUser(before, info.clientId);
+    if (!PICKS_TAB.has(command)) setLastUsers(before, [...lastUsers.get(before) ?? [], info.clientId]);
     try {
       await guardTab(bm, before);
     } catch {

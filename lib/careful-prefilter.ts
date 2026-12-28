@@ -68,7 +68,7 @@ export const HOOK_EXTRACT_SHA256 = 'e34b79be021489d48158f1080555ee826ac1b0dc6e74
  * command when it is missing, and a later version may find more, so any other content passes nothing here. After
  * changing shell-words.awk, re-check the rules above and update this value.
  */
-export const SHELL_WORDS_SHA256 = '75350af421e70899d7e1d7c44d9f76b2517edb171adf5d42f604703afc976a81';
+export const SHELL_WORDS_SHA256 = '47b7595d99243f1663cf58015dd83f6e832c7c3bd4f9644cc2f926f80f8ea4a6';
 
 const MAX_COMMAND_LENGTH = 1024;
 const MAX_SCRIPT_BYTES = 1048576;

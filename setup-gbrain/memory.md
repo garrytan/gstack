@@ -339,16 +339,66 @@ Common cases:
 
 If you find a page that contains a password or key, for example one the
 check missed:
-1. Change the password or key first: the brain keeps older versions of a page.
-2. `gbrain get <slug> --source default --json` shows the page's
-   `knowledge_revision`. `gbrain delete <slug> --source default
-   --expected-revision <id>` removes the page from search, and
-   `gbrain pages purge-deleted` removes it for good: after 72 hours, or at
-   once, together with every other deleted page, with `--older-than 0`.
-3. If brain-sync is on: `git filter-repo --invert-paths --path <relative-path>`
-   on the brain remote for hard-delete from history
-4. If the miss looks like a gitleaks rule gap, file a gitleaks issue
+
+1. Change the password or key at its service first. After that the old one is
+   useless, wherever a copy is left.
+2. Find every page that has it. Put the old password or key between the quotes.
+   The file names are the pages' names, without `.md`:
+
+   ```bash
+   TEXT='the old key'
+   gbrain export --dir brain-check
+   grep -rlF -- "$TEXT" brain-check
+   rm -r brain-check
+   ```
+
+   If your notes folder is a Git repository, also run
+   `git log --all --name-only --format= -S"$TEXT"` in it. That finds pages you
+   have edited since.
+3. Clean each page. You need gbrain 0.60.893.0 or newer and `jq`. First stop
+   `gbrain serve` and every agent that uses the brain: a running agent can write
+   the old text back. Set the page's name and its source (`gbrain sources list`
+   shows them) and save the page to a file:
+
+   ```bash
+   NOTE='ceo-plans/example' SOURCE='default'
+   umask 077
+   gbrain get "$NOTE" --source-id "$SOURCE" > /tmp/note.md
+   ```
+
+   Open `/tmp/note.md`, take the key out and save it. **If `gbrain get` failed
+   or the file is empty, stop here and don't run the next commands:** they delete
+   the page, and that file is your only copy. Otherwise, in the same window:
+
+   ```bash
+   bash -c "$(gbrain delete "$NOTE" --source-id "$SOURCE" --purge --dry-run | jq -r .command)"
+   gbrain pages unpurge "$NOTE" --source "$SOURCE"
+   gbrain put "$NOTE" --source-id "$SOURCE" < /tmp/note.md
+   ```
+
+   The first command ends with exit code 19. That's normal. **Never skip
+   `unpurge`:** without it, saving drops other facts from the page. The page
+   loses its old versions, its creation date and its attached files, so save
+   attached files somewhere else first. For mail or chats that gbrain imported,
+   run only the first of these three commands.
+4. If your notes folder is a Git repository, save the clean page there too:
+
+   ```bash
+   cd "$(gbrain sources list --json | jq -r --arg s "$SOURCE" '.sources[] | select(.id == $s).local_path')"
+   gbrain git commit-push -m "Clean note" -- "$NOTE.md"
+   gbrain git commit-push --push-only --keep-checkout
+   ```
+
+   Old Git commits, their remote copies, other clones and backups keep the old
+   text. If brain-sync is on, `git filter-repo --invert-paths --path <relative-path>`
+   on the brain remote takes the file out of its history.
+5. When `gbrain get "$NOTE" --source-id "$SOURCE"` shows the clean page, delete
+   the file: `rm /tmp/note.md`.
+6. If the miss looks like a gitleaks rule gap, file a gitleaks issue
    with the pattern (or extend the gitleaks config at `~/.gitleaks.toml`).
+
+On hosted gbrain.io you can't clean a page yourself. Change the key at its
+service.
 
 ## Path 4: Remote MCP setup (v1.27.0.0+)
 
