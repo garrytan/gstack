@@ -1,5 +1,46 @@
 # Changelog
 
+## [1.116.1.0] - 2026-12-28
+
+Includes a security fix. Please update.
+
+Includes a security fix. Please update.
+
+The `/captain` start program now counts a day's money once: the day can start at the owner's hour (`day_starts`), unfinished workers hold back only what they usually still cost, and two starts at the same moment can't both spend the same money.
+
+/captain no longer counts money spent before today as today's after a quiet day or two, so it stops refusing workers you can afford. The guide to running workers without Capy now says that workers get all your environment variables, keys included.
+
+- Includes a security fix. Please update.
+
+Includes a security fix. Please update.
+
+- When gstack starts Codex for its own work, such as a review, a second opinion or a crew worker, Codex runs there without your MCP servers, apps and plugins. Your model, sign-in and other settings stay, and so does everything in the Codex you start yourself.
+- If Codex can't leave them out one by one, for example because its settings file has an error, `codex review` started by gstack no longer stops: it runs without your Codex settings and says so in one line.
+
+`$gstack-review` in Codex now repairs the serious bugs it finds, as the page promises. Called without any further words, it often only reported them and left them open. For a report alone, add "change nothing".
+
+gstack now installs newer releases of four locked dependencies: @babel/parser, diff (now 10), image-size and marked.
+
+**Pushing to a fork checks sealed files against what the fork really has.** This matters only if your project has a `sealed` setting in `.gstack/pregate.json`. The pre-push hook and `gstack-pregate sealed` now ask the repository you push to which commits it has and whether strangers can read it, instead of relying on what your clone remembers or on a setting that every copy carries. They also hold every push to the policy on the main branch of `upstream` and `origin`, so a fork that lags behind doesn't loosen it. Pushes to your own private repository work as before. If your private fork isn't on GitHub, or `gh` can't read it, a push of sealed files there is now refused, and the message gives you the one command that allows it. Contributed by @woodsonl.
+
+- Includes a security fix. Please update.
+
+The daily model check no longer reports Google's live-audio and transcription models as new model families.
+
+The daily model check now opens a pull request when Anthropic, OpenAI or Google lists a model family with a new name, or OpenAI lists a bare name such as `gpt-7` above the current Astra pin. Before, a new family went unnoticed.
+
+The daily model check now opens another update when a new model appears while an earlier update is still waiting, instead of staying quiet until that one is merged or closed.
+
+- The README's "What we know about this version" now describes 1.116.0.0: what it adds to a session, its release checks, and the `/review` test of the version you install.
+
+Includes a security fix. Please update.
+
+- If you use gstack's side panel in your own Chrome, connect it with a key now, once: run `gstack-extension key` in your project's folder, click "enter key" at the bottom right of the side panel and paste. After that it finds the browse server again by itself, also after a restart. `gstack-extension key --new` replaces the key. The browser that gstack opens itself connects as before.
+- The side panel now also finds a browse server that isn't on port 34567.
+- While an agent is paired, your tabs in that browser open local files only from the project and the temp folder.
+
+gstack now installs newer releases of two locked dependencies, domutils and hono, and its weekly test-timing, test-health and Windows test jobs can finish green again.
+
 ## [1.116.0.0] - 2026-12-27
 
 On macOS and Windows, `browse` now says that the system's proxy settings can still apply when it can't use your `HTTPS_PROXY`; before, it said it connects directly, so private traffic could go through a proxy you thought was off. For a direct connection, set `BROWSE_PROXY_URL=direct`. Thanks to @notsoravii for the fix (#5885, #3454).
