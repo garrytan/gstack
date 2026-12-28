@@ -24,7 +24,7 @@ type Item = { state: string; repo?: string; number?: number };
 interface Thread { code: string; usd: number; stored: number; reread: number; written?: number; prs?: number[]; active?: string; status?: string; spent?: string }
 interface Run {
   file?: string; total?: number; working?: number; waiting?: number; queued?: number; at?: number;
-  prs?: Item[] | 'unreadable'; merged?: number | 'unreadable'; args?: string; check?: string; asleepThreadGone?: boolean; noHourly?: boolean; starts?: { text: string }; createFails?: boolean;
+  prs?: Item[] | 'unreadable'; merged?: number | 'unreadable'; args?: string; check?: string; asleepThreadGone?: boolean; noHourly?: boolean; starts?: { text: string }; meter?: string; createFails?: boolean;
   threads?: Thread[]; tested?: string; heard?: Heard[] | 'unreadable'; drive?: string;
 }
 interface Heard { source: string; text: string; createdAt: string; sender?: { id: string }; tool?: string; input?: { text: string }; calls?: { tool: string; input: { text: string } }[] }
@@ -47,6 +47,7 @@ async function run(o: Run) {
         if (command.startsWith('for r in acme/app;')) return { output: `${o.tested ?? '3 2'}\n` };
         if (command.startsWith('d=')) return { output: Bun.spawnSync(['bash', '-c', command.replaceAll('<your Captain Drive>', o.drive!)], { timeout: 10_000 }).stdout.toString() };
         if (command.includes('/money-starts.txt')) { starts.text += command.match(/^echo '(.*?)' >>/)![1] + '\n'; return { output: starts.text }; }
+        if (command === "cat '/org/meter.json'") { if (o.meter === undefined) throw new Error('no such file'); return { output: o.meter }; }
         expect(command).toContain(FILE);
         if (command.startsWith('cat ')) return { output: file ?? '{}\n' };
         file = Buffer.from(command.split(' ')[1]!, 'base64').toString();
@@ -169,6 +170,32 @@ describe('/captain', () => {
     const next = await run({ file: limit({ day: '2026-12-23', spent: 100, total: 5000 }), total: 5012 });
     expect(next.started).toBe(1);
     expect(JSON.parse(next.file!)).toMatchObject({ day: '2026-12-24', spent: 12 });
+  });
+
+  test('after days without a start, what a meter noted before the day began is not counted as today\'s, and anything unproven still is', async () => {
+    const at = Date.parse('2026-12-28T17:02:00Z'), total = 16336.07;
+    const old = { limit_usd: 200, worker_usd: 25, spent: 137.49, day: '2026-12-26', total: 16162.34, day_starts: 5, meter: '/org/meter.json' };
+    const noted = (base: number, base_at = '2026-12-28T04:53:38.229Z') => JSON.stringify({ base_at, base: { 'CAP-1': base, 'CAP-2': 1 } });
+    const start = (meter?: string, more: object = {}, now = total) => run({ file: JSON.stringify({ ...old, ...more }), total: now, waiting: 2, at, meter });
+    const real = await start(noted(16319.38));
+    expect(real).toMatchObject({ started: 1, state: { day: '2026-12-28', total } });
+    expect(real.state.spent).toBeCloseTo(16.69, 2);
+    expect((await run({ file: real.file, total: total + 5, at, meter: noted(total) })).state.spent).toBeCloseTo(21.69, 2);
+    const refused = '$173.73 of $200 spent since 05:00 UTC, and 2 unfinished plus this one need $75.';
+    for (const meter of [undefined, 'not json', '{}', noted(16319.38, '2026-12-28T05:00:01Z'), noted(16319.38, 'never'), noted(16162), noted(16400)]) {
+      expect((await start(meter)).error, meter).toBe('NOT STARTED: ' + refused);
+    }
+    expect((await start(noted(16319.38), {}, 16319.38 + 190)).error).toContain('$190.00 of $200 spent');
+    expect((await start(noted(16319.38), { day: '2026-12-28', spent: 150 }, 16162.34)).error).toContain('$150.00 of $200 spent');
+  });
+
+  test('the hourly check looks five minutes before the day starts, so a new day begins at zero', async () => {
+    const look = (time: string, more: object = {}) => run({ file: limit({ day_starts: 5, day: '2026-12-23', spent: 60, total: 5000, watch: 'CAP-9', beat: ago(30), born: ago(30), looked: time, ...more }), total: 5040, at: Date.parse(time), args: '{ dir: DIR, hourly: true }', noHourly: true });
+    expect((await look('2026-12-24T04:20:00Z')).result.wait).toBe(35 * 60);
+    expect((await look('2026-12-24T03:00:00Z')).result.wait).toBe(6900);
+    const eve = await look('2026-12-24T04:55:00Z');
+    expect(eve).toMatchObject({ result: { wait: 86400 }, state: { day: '2026-12-23', spent: 100 } });
+    expect((await run({ file: eve.file, total: 5041, at: Date.parse('2026-12-24T17:00:00Z') })).state).toMatchObject({ day: '2026-12-24', spent: 1 });
   });
 
   test('the program refuses without a limit, and leaves the file alone when spending can\'t be read', async () => {
@@ -336,7 +363,7 @@ describe('the money check notices waste', () => {
     const again = await run({ file: r.file, total: 5031, working: 1, waiting: 2, prs: ready(12), args: HOURLY, at: DAY + HOUR });
     expect(again.messages).toHaveLength(0);
     const idle = await run({ file: r.file, total: 5031, working: 1, args: HOURLY });
-    expect(idle.result.wait).toBe(86400);
+    expect(idle.result.wait).toBe(5 * 3600 + 55 * 60);
     expect(idle.state.asleep).toBe(true);
     expect((await run({ file: r.file, total: undefined, args: HOURLY })).result.wait).toBe(3600);
   });
@@ -353,7 +380,7 @@ describe('the money check notices waste', () => {
     const works = await at(1, { waiting: 1, working: 1, total: 5120 }, ago(-0.9), rests.file);
     expect(works.result).toMatchObject({ wait: 3600, tell: expect.stringContaining('used up today\'s limit') });
     const day = await at(26, {}, ago(-1.5), works.file);
-    expect(day).toMatchObject({ result: { wait: 86400 }, state: { asleep: true } });
+    expect(day).toMatchObject({ result: { wait: 3 * 3600 + 55 * 60 }, state: { asleep: true } });
     expect((await at(0, { prs: 'unreadable' }, ago(0.1))).result.wait).toBe(3600);
   });
 
