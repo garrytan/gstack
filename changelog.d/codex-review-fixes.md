@@ -1,1 +1,0 @@
-`$gstack-review` in Codex now repairs the serious bugs it finds, as the page promises. Called without any further words, it often only reported them and left them open. For a report alone, add "change nothing".
