@@ -15,6 +15,8 @@
 
 import { BrowserManager, markDaemonProcess } from './browser-manager';
 import { runInRequestTab } from './session-tabs';
+import { runOnSites } from './site-guard';
+import { keepStateDirPrivate } from './agent-sites';
 import { handleReadCommand, hasOutArg } from './read-commands';
 import { handleWriteCommand } from './write-commands';
 import { handleMetaCommand } from './meta-commands';
@@ -31,7 +33,7 @@ import {
   initRegistry, validateToken as validateScopedToken, checkScope, checkDomain,
   checkRate, recordCommand, isRootToken, type TokenInfo,
 } from './token-registry';
-import { resolveConfig, ensureStateDir, readVersionHash, resolveChromiumProfile, cleanSingletonLocks, isPairAgentEnabled } from './config';
+import { resolveConfig, resolveGstackHome, ensureStateDir, readVersionHash, resolveChromiumProfile, cleanSingletonLocks, isPairAgentEnabled } from './config';
 import {
   isSessionPersistEnabled, persistSessionState, restoreSessionState,
   sessionPersistIntervalMs, SESSION_STATE_FILE,
@@ -1331,7 +1333,7 @@ async function handleCommandInternal(
   tokenInfo?: TokenInfo | null,
   opts?: { skipRateCheck?: boolean; skipActivity?: boolean; chainDepth?: number },
 ): Promise<CommandResult> {
-  const cr = await runInRequestTab(browserManager, body, tokenInfo, () => handleCommandInternalImpl(body, tokenInfo, opts));
+  const cr = await runInRequestTab(browserManager, body, tokenInfo, () => runOnSites(browserManager, body, tokenInfo, () => handleCommandInternalImpl(body, tokenInfo, opts)));
   return { ...cr, result: stripLoneSurrogates(cr.result) };
 }
 
@@ -1512,6 +1514,7 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
   // Owning init here (instead of at module load) means cfg.authToken is the
   // single source of truth for the registry root token.
   ensureStateDir(cfg.config);
+  [config.stateDir, cfg.config.stateDir, resolveGstackHome()].forEach(keepStateDirPrivate);
   initAuditLog(cfg.config.auditLog);
   initRegistry(cfg.authToken);
 

@@ -22,6 +22,9 @@ import { writeSecureFile, mkdirSecure } from './file-permissions';
 import { addConsoleEntry, addNetworkEntry, addDialogEntry, type DialogEntry, type NetworkEntry } from './buffers';
 import { emitActivity } from './activity';
 import { validateNavigationUrl, blockedNavigationReason } from './url-validation';
+import { isLimited, limitedClient, mayUse, openedFrom, pageSites, refuseSite, sitesOn, withoutSiteLimit } from './agent-sites';
+import { guardTab, lastUserOf, openedByLimited, sameUsers, setLastUser, stopsIn, untilStopped } from './site-guard';
+import { getClientSession } from './token-registry';
 import { TabSession, type DeviceProfile, type RefEntry, type SnapshotBaseline } from './tab-session';
 import { resolveChromiumProfile, cleanSingletonLocks, resolveConfig } from './config';
 import { claimProfile, ensureProjectProfile } from './chromium-profiles';
@@ -346,6 +349,8 @@ export interface BrowserState {
      * In-memory only.
      */
     owner?: string;
+    /** The limited agent that last used the tab. In-memory only. */
+    usedBy?: string;
     /** `$B device` profile, re-applied before the restored tab's first request. */
     device?: DeviceProfile;
     /** The tab's id before the save, so scopes on it follow it to its restored id. In-memory only. */
@@ -1055,7 +1060,9 @@ export class BrowserManager {
       this.pages.set(id, page);
       this.tabSessions.set(id, new TabSession(page));
       this.activeTabId = id;
+      openedFrom(page, ['unknown:']);
       this.wirePageEvents(page);
+      void this.limitOpenedWindow(page, id);
       // Inject indicator on the new tab
       page.evaluate(indicatorScript).catch(() => {});
       console.log(`[browse] New tab detected (id=${id}, total=${this.pages.size})`);
@@ -1257,14 +1264,28 @@ export class BrowserManager {
       this.tabOwnership.set(id, owner);
     }
 
+    openedFrom(page, null);
     // Wire up console/network/dialog capture
     if (!adopted) this.wirePageEvents(page);
 
-    if (normalizedUrl) {
-      await page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    let refused = false;
+    try {
+      await guardTab(this, page);
+    } catch (err) {
+      await page.close().catch(() => {});
+      if (!scope && this.pages.has(activeBefore)) this.activeTabId = activeBefore;
+      throw err;
     }
-
-    return id;
+    try {
+      if (normalizedUrl) await untilStopped(page, page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }));
+    } catch (err) {
+      refused = limitedClient() !== null && stopsIn(page) > 0;
+      if (!refused && mayUse(limitedClient(), page.url())) throw err;
+    }
+    if (!refused && mayUse(limitedClient(), page.url())) return id;
+    await page.close().catch(() => {});
+    if (!scope && this.pages.has(activeBefore)) this.activeTabId = activeBefore;
+    return refuseSite();
   }
 
   async closeTab(id?: number): Promise<void> {
@@ -1483,17 +1504,21 @@ export class BrowserManager {
    * TAB_PROBE_TIMEOUT_MS: a tab whose renderer is stuck comes back with
    * `busy: true` and an empty title instead of hanging the list (#3247).
    */
-  async getTabListWithTitles(): Promise<Array<{ id: number; url: string; title: string; active: boolean; busy: boolean; owner: string | null }>> {
+  async getTabListWithTitles(): Promise<Array<{ id: number; url: string; title: string; active: boolean; busy: boolean; owner: string | null; sites?: string[] }>> {
     const activeId = this.getActiveTabId();
     return Promise.all([...this.pages].map(async ([id, page]) => {
-      const title = await withinTabBudget(
-        this.sharedTabRead(page, 'title', () => page.title().catch(() => '')), TAB_PROBE_TIMEOUT_MS);
+      const read = await withinTabBudget(this.sharedTabRead(page, 'title', async () => {
+        const before = pageSites(page);
+        const title = await page.title().catch(() => '');
+        return { title, sites: [...before, ...pageSites(page)] };
+      }), TAB_PROBE_TIMEOUT_MS);
       return {
         id,
         url: page.url(),
-        title: title ?? '',
+        title: read?.title ?? '',
+        sites: [...(read?.sites ?? []), ...pageSites(page)],
         active: id === activeId,
-        busy: title === undefined,
+        busy: read === undefined,
         owner: this.tabOwnership.get(id) ?? null,
       };
     }));
@@ -1914,9 +1939,12 @@ export class BrowserManager {
     const session = new TabSession(page);
     if (listenerId === undefined) this.wirePageEvents(page);
     this.pendingPageTabIds.set(page, tabId);
+    openedFrom(page, null);
+    sameUsers(pinned, page);
     try {
+      await guardTab(this, page);
       if (loaded) await session.setTabContent(loaded.html, { waitUntil: loaded.waitUntil });
-      else if (url !== 'about:blank') await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      else if (url !== 'about:blank') await untilStopped(page, page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 }));
     } catch (err) {
       this.pendingPageTabIds.delete(page);
       await page.close().catch(() => {});
@@ -2008,6 +2036,7 @@ export class BrowserManager {
         loadedHtml: loaded?.html,
         loadedHtmlWaitUntil: loaded?.waitUntil,
         owner,
+        usedBy: lastUserOf(page),
         device: session?.getDevice() ?? undefined,
         tabId: id,
       });
@@ -2074,6 +2103,13 @@ export class BrowserManager {
       if (saved.owner) {
         this.tabOwnership.set(id, saved.owner);
       }
+      setLastUser(page, saved.usedBy);
+      try {
+        await guardTab(this, page);
+      } catch (err: any) {
+        console.warn(`[browse] Left tab ${id} empty: could not watch where it goes (${err.message})`);
+        continue;
+      }
       if (saved.device) {
         await applyDevice(newSession, saved.device).catch((err: any) => console.warn(`[browse] Failed to re-apply device for tab ${id}: ${err.message}`));
       }
@@ -2093,12 +2129,13 @@ export class BrowserManager {
         // return value so file:// forms get consistent treatment with live goto.
         let normalizedUrl: string;
         try {
-          normalizedUrl = await validateNavigationUrl(saved.url);
+          // Everybody's tabs come back, whoever asked for the rebuild.
+          normalizedUrl = await withoutSiteLimit(() => validateNavigationUrl(saved.url));
         } catch (err: any) {
           console.warn(`[browse] Skipping invalid URL in state file: ${saved.url} — ${err.message}`);
           continue;
         }
-        await page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        await untilStopped(page, page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 })).catch(() => {});
       }
 
       if (saved.storage) {
@@ -2565,24 +2602,28 @@ export class BrowserManager {
   /**
    * Track every window a page opens (target=_blank, window.open) as a tab of its
    * opener's owner, without moving the active tab (#5848). A page with no opener
-   * that is still blank is one gstack made with newPage() and registers itself.
+   * that is still blank is one gstack made with newPage() and registers itself,
+   * unless a limited agent's tab opened it and is gone.
    * launchHeaded() has its own listener.
    */
   private trackOpenedPages(context: BrowserContext): void {
     context.on('page', async (page) => {
       const blank = page.url() === 'about:blank';
       const opener = await page.opener();
-      if ((!opener && blank) || this.context !== context) return;
+      if ((!opener && blank && !await openedByLimited(page)) || this.context !== context) return;
       const id = this.nextTabId++;
       this.pendingPageTabIds.set(page, id);
       const openerId = opener ? this.getTabIdForPage(opener) : undefined;
       const owner = openerId === undefined ? undefined : this.tabOwnership.get(openerId);
       // Set before the check below, so revoking the owner during it releases this tab too.
       if (owner) this.tabOwnership.set(id, owner);
+      openedFrom(page, opener ? sitesOn(opener) : ['unknown:']);
+      if (opener) sameUsers(opener, page);
       this.wirePageEvents(page);
       // Playwright reports the page after its first response, too late for
       // guardNavigations to see that request, so check where it landed before listing it.
-      const reason = await blockedNavigationReason(page.url());
+      const reason = await blockedNavigationReason(page.url())
+        ?? await guardTab(this, page).then(() => null, () => 'Blocked: could not watch where the pop-up goes');
       if (reason) {
         console.warn(`[browse] ${reason} (pop-up closed)`);
         await page.close().catch(() => {});
@@ -2597,6 +2638,17 @@ export class BrowserManager {
       console.log(`[browse] New tab detected (id=${id}, total=${this.pages.size})`);
       this.checkTabGuardrails();
     });
+  }
+
+  /** In a headed browser: a window that a tab of a limited agent opened keeps to the same sites. */
+  private async limitOpenedWindow(page: Page, id: number): Promise<void> {
+    const opener = await page.opener().catch(() => null);
+    if (opener) openedFrom(page, sitesOn(opener));
+    const openerId = opener ? this.getTabIdForPage(opener) : undefined;
+    const owner = openerId === undefined ? undefined : this.tabOwnership.get(openerId);
+    if (owner && isLimited(getClientSession(owner)) && this.pages.has(id)) this.tabOwnership.set(id, owner);
+    if (opener) sameUsers(opener, page, false);
+    await guardTab(this, page).catch(() => { if (opener) return page.close().catch(() => {}); });
   }
 
   // ─── Console/Network/Dialog/Ref Wiring ────────────────────
@@ -2686,6 +2738,7 @@ export class BrowserManager {
         type: dialog.type(),
         message: dialog.message(),
         defaultValue: dialog.defaultValue() || undefined,
+        sites: sitesOn(page),
         action: this.dialogAutoAccept ? 'accepted' : 'dismissed',
         response: this.dialogAutoAccept ? (this.dialogPromptText ?? undefined) : undefined,
         tabId: getPageTabId(),
@@ -2709,6 +2762,7 @@ export class BrowserManager {
         level: msg.type(),
         text: msg.text(),
         tabId: getPageTabId(),
+        sites: sitesOn(page),
       });
     });
 
@@ -2718,6 +2772,7 @@ export class BrowserManager {
         level: 'error',
         text: `[pageerror] ${formatPageError(err)}`,
         tabId: getPageTabId(),
+        sites: sitesOn(page),
       });
     });
 
@@ -2727,6 +2782,7 @@ export class BrowserManager {
         method: req.method(),
         url: req.url(),
         tabId: getPageTabId(),
+        sites: sitesOn(page),
       };
       pendingRequests.set(req, entry);
       if (pendingRequests.size > 50_000) {

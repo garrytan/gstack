@@ -26,6 +26,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { TEMP_DIR, TEMP_DIRS, isPathWithin } from './platform';
+import { assertReadableOutput, noteOutput } from './agent-sites';
 
 const realpath = fs.realpathSync.native;
 const foldMissing = (component: string) => process.platform === 'win32' ? component.toLowerCase() : component;
@@ -92,6 +93,7 @@ export function validateOutputPath(filePath: string): void {
       }
     }
     if (!SAFE_DIRECTORIES.some(dir => isPathWithin(resolved, dir))) reject();
+    noteOutput(resolved);
   }
 }
 
@@ -107,6 +109,7 @@ export function validateReadPath(filePath: string): void {
   if (!isSafe) {
     throw new Error(`Path must be within: ${SAFE_DIRECTORIES.join(', ')}`);
   }
+  assertReadableOutput(realPath);
 }
 
 /** Validate a file path for remote serving (GET /file). TEMP_DIR only, not cwd. */
