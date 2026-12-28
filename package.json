@@ -68,7 +68,7 @@
     "@anthropic-ai/sdk": "^0.78.0",
     "@babel/parser": "^8.1.9",
     "@ngrok/ngrok": "^1.8.1",
-    "cross-spawn": "7.1.2",
+    "cross-spawn": "8.0.0",
     "diff": "^10.0.1",
     "html-to-docx": "2.0.0",
     "html-to-vdom": "0.7.0",
