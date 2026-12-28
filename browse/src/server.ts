@@ -54,6 +54,7 @@ import { acquireAgentStateLock, readAgentRecord, clearAgentRecord, isOurAgent, i
 import { isProcessAlive } from './error-handling';
 import { sanitizeBody, stripLoneSurrogates } from './sanitize';
 import { startSocksBridge, testUpstream, type BridgeHandle } from './socks-bridge';
+import { windowsSandboxNotice } from './chromium-sandbox';
 import { withRefusal } from './public-only';
 import { readPublicOnlySetting, startPublicOnlyProxy } from './public-only-proxy';
 import { parseProxyConfig, toUpstreamConfig, ProxyConfigError, serverProxyEnv, directProxyLogLine } from './proxy-config';
@@ -2007,6 +2008,7 @@ export async function start() {
     ...(process.env.BROWSE_CONFIG_HASH ? { configHash: process.env.BROWSE_CONFIG_HASH } : {}),
     ...(proxyUrl ? { proxy: redactProxyUrl(proxyUrl), proxySource, ...(publicOnly.on ? {} : { proxyBypass }) } : proxyDirect ? { proxyDirect } : {}), // #915/#3440 refusal detail
     ...(publicOnly.on ? { publicOnly: true } : {}),
+    ...(windowsSandboxNotice() ? { sandboxNotice: windowsSandboxNotice() } : {}),
     // Xvfb child PID + start-time + display so disconnect (or a future
     // daemon launch on this state file) can validate-then-cleanup orphans
     // without clobbering a recycled PID.

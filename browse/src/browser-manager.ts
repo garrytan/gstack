@@ -29,7 +29,7 @@ import { TabSession, type DeviceProfile, type RefEntry, type SnapshotBaseline } 
 import { resolveChromiumProfile, cleanSingletonLocks, resolveConfig } from './config';
 import { claimProfile, ensureProjectProfile } from './chromium-profiles';
 import { launchWithXProtectHeal } from './xprotect-heal';
-import { explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbox } from './chromium-sandbox';
+import { checkWindowsSandbox, explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbox } from './chromium-sandbox';
 import { DIRECT_PROXY_ARG, forcesDirect } from './proxy-config';
 import { assertPublicOnlyLaunch, WEBRTC_PROXIED_ONLY_ARG } from './public-only';
 import { readPidStartTime, shouldSpawnXvfb, spawnFreeXvfb, xvfbInstallHint, type XvfbHandle } from './xvfb';
@@ -759,6 +759,8 @@ export class BrowserManager {
       throw new Error(`Chromium at GSTACK_CHROMIUM_PATH=${executablePath} failed to launch: ${message}\nFix: point GSTACK_CHROMIUM_PATH at a working Chromium or Chrome binary, or unset it to use Playwright's bundled Chromium.`, { cause: err });
     };
 
+    await checkWindowsSandbox(executablePath ?? (extensionsDir ? chromium.executablePath() : undefined));
+
     // Docker/CI/root: Chromium sandbox requires unprivileged user namespaces which
     // are typically disabled in containers and are never available for the root
     // user on Linux. Detect those cases and add --no-sandbox automatically.
@@ -846,11 +848,8 @@ export class BrowserManager {
       handleSIGINT: false,
       handleSIGTERM: false,
       handleSIGHUP: false,
-      // On Windows, Chromium's sandbox fails when the server is spawned through
-      // the Bun→Node process chain (GitHub #276). Disable it — local daemon
-      // browsing user-specified URLs has marginal sandbox benefit. Also disabled
-      // on Linux root/CI/container, where the sandbox requires unprivileged user
-      // namespaces that aren't available.
+      // Off on Linux root/CI/container, where the sandbox requires unprivileged
+      // user namespaces that aren't available.
       chromiumSandbox: shouldEnableChromiumSandbox(),
       ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
       // Playwright injects --mute-audio into its headless defaults, so opt-in
@@ -984,6 +983,8 @@ export class BrowserManager {
     // Support custom Chromium binary via GSTACK_CHROMIUM_PATH env var.
     // Used by GStack Browser.app to point at the bundled Chromium.
     const executablePath = process.env.GSTACK_CHROMIUM_PATH || undefined;
+
+    await checkWindowsSandbox(executablePath ?? chromium.executablePath());
 
     // NOTE (#2242): the in-place "rebrand" that patched the Chromium .app's
     // Info.plist (global "Google Chrome for Testing" → "GStack Browser"
@@ -2533,7 +2534,7 @@ export class BrowserManager {
         await newContext.setExtraHTTPHeaders(this.extraHeaders);
       }
 
-      await this.restoreState(state);
+      await this.restoreState(state).catch(explainSandboxFailure);
       if (this.closing) throw new Error('Browser is shutting down');
 
       if (this.browser) {
