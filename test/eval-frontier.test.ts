@@ -39,6 +39,10 @@ describe('provider model list check', () => {
     expect(propose(lists.map(l => ({ ...l, ids: l.ids.filter(id => !/saga|nova|xenon/.test(id)) }))).changed).toBe(false);
   });
 
+  test('Google live-audio and transcription models are not new families', () => {
+    expect(propose([{ provider: 'google', ids: ['gemini-3.5-transcribe', 'gemini-3.8-live', 'gemini-4-live', ...Object.values(roster.models)] }]).changed).toBe(false);
+  });
+
   test('a bare OpenAI name is new only above the current Astra, and is reported once', () => {
     const lists = [{ provider: 'openai' as const,
       ids: ['gpt-7', 'gpt-6.4', 'gpt-6.3', 'gpt-6', 'gpt-5', 'gpt-5.4', 'gpt-4', 'gpt-7-2027-01-01', roster.models['openai/frontier']] }];
