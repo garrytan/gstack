@@ -33,7 +33,7 @@ import { explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbo
 import { DIRECT_PROXY_ARG, forcesDirect } from './proxy-config';
 import { assertPublicOnlyLaunch, WEBRTC_PROXIED_ONLY_ARG } from './public-only';
 import { readPidStartTime, shouldSpawnXvfb, spawnFreeXvfb, xvfbInstallHint, type XvfbHandle } from './xvfb';
-import { withCdpSession } from './cdp-bridge';
+import { withBoundedCdpSession, withCdpSession } from './cdp-bridge';
 import { allowedExtensionOrigin } from './extension-id';
 import { applyDevice } from './device-emulation';
 import { resultLine } from '../../lib/result-codes';
@@ -326,10 +326,20 @@ export const TAB_PROBE_TIMEOUT_MS = 1_000;
 const TAB_STORAGE_READ_TIMEOUT_MS = 5_000;
 
 type TabStorage = { localStorage: Record<string, string>; sessionStorage: Record<string, string> };
-type TabReadKind = 'probe' | 'title' | 'storage';
+type TabReadKind = 'probe' | 'title' | `storage ${string}`;
 
 function urlOrigin(url: string): string {
   return URL.canParse(url) ? new URL(url).origin : '';
+}
+
+/**
+ * DevTools ids of the two storage areas of `url`'s site. Chromium refuses a read
+ * or write when the tab shows no document of that site at that moment, and the
+ * page's own scripts never see the call.
+ */
+function storageIds(url: string) {
+  const storageKey = url.startsWith('file:') ? 'file:///' : `${urlOrigin(url)}/`;
+  return { local: { storageKey, isLocalStorage: true }, session: { storageKey, isLocalStorage: false } };
 }
 
 /**
@@ -2108,17 +2118,18 @@ export class BrowserManager {
 
   /**
    * One tab's localStorage/sessionStorage for saveState(). A failed read
-   * (closed page, opaque origin) is null. A read that times out returns the
-   * last storage this page gave for the same origin: a periodic
-   * BROWSE_PERSIST_STATE snapshot must not replace good storage on disk with
-   * null just because the page is busy.
+   * (closed page, opaque origin, a tab that has left `url`'s site) is null. A
+   * read that times out returns the last storage this page gave for the same
+   * site: a periodic BROWSE_PERSIST_STATE snapshot must not replace good
+   * storage on disk with null just because the page is busy.
    */
   private async readTabStorage(page: Page, url: string): Promise<TabStorage | null> {
-    const origin = urlOrigin(url);
-    const read = await withinTabBudget(this.sharedTabRead(page, 'storage', () => page.evaluate(() => ({
-      localStorage: { ...localStorage },
-      sessionStorage: { ...sessionStorage },
-    })).catch(() => null)), TAB_STORAGE_READ_TIMEOUT_MS);
+    const ids = storageIds(url);
+    const origin = ids.local.storageKey;
+    const read = await withinTabBudget(this.sharedTabRead(page, `storage ${origin}`, () => withBoundedCdpSession(page, async (cdp): Promise<TabStorage> => {
+      const items = async (storageId: object) => Object.fromEntries((await cdp.send('DOMStorage.getDOMStorageItems', { storageId })).entries);
+      return { localStorage: await items(ids.local), sessionStorage: await items(ids.session) };
+    }).catch(() => null)), TAB_STORAGE_READ_TIMEOUT_MS);
     if (read === undefined) {
       const last = this.lastTabStorage.get(page);
       return last?.origin === origin ? last.storage : null;
@@ -2201,18 +2212,10 @@ export class BrowserManager {
 
       if (saved.storage) {
         try {
-          await page.evaluate((s: { localStorage: Record<string, string>; sessionStorage: Record<string, string> }) => {
-            if (s.localStorage) {
-              for (const [k, v] of Object.entries(s.localStorage)) {
-                localStorage.setItem(k, v);
-              }
-            }
-            if (s.sessionStorage) {
-              for (const [k, v] of Object.entries(s.sessionStorage)) {
-                sessionStorage.setItem(k, v);
-              }
-            }
-          }, saved.storage);
+          const ids = storageIds(saved.url);
+          await withBoundedCdpSession(page, (cdp) => Promise.allSettled(([[ids.local, saved.storage?.localStorage], [ids.session, saved.storage?.sessionStorage]] as const).flatMap(
+            ([storageId, items]) => Object.entries(items ?? {}).map(([key, value]) => cdp.send('DOMStorage.setDOMStorageItem', { storageId, key, value })),
+          )));
         } catch {}
       }
 
