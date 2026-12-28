@@ -14,6 +14,7 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const PROBE = path.join(ROOT, 'bin', 'gstack-codex-probe');
 const STUB = `#!/usr/bin/env bash
 [ "$1" = sandbox ] && exit 0
+case " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac
 printf '%s\\n' "$*" >> "$STUB_LOG"
 [ -n "\${STUB_SLEEP:-}" ] && sleep "$STUB_SLEEP"
 case "\${STUB_MODE:-ok}" in

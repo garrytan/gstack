@@ -112,7 +112,7 @@ function failureEventMessages(events: string): string[] {
 }
 
 function stderrHead(stderr: string): string | undefined {
-  return stderr.split(/\r?\n/).map(line => line.trim()).find(Boolean)?.slice(0, 240);
+  return stderr.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith('NOTICE: '))?.slice(0, 240);
 }
 
 function execution(input: OutsideReviewInput, token?: VerdictToken): OutsideReviewClassification['execution'] {

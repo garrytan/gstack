@@ -20,6 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseReceipt, RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { codexCatalogOverrideArgs } from './codex-model-catalog';
+import { codexServiceArgs } from './codex-services';
 import { isOfflineEnv } from './default-base';
 import { CODEX_EFFORT_LEVELS } from './model-catalog';
 import { MODEL_FAMILIES, PARTICLE_MODEL_RE } from './model-families';
@@ -273,8 +274,9 @@ class CodexCliRunner implements OutsideRunner {
     fs.rmSync(req.outFile, { force: true });
     fs.rmSync(lastMessageFile, { force: true });
     const modelArgs = isSafeUnquotedCodexModel(selected) ? ['-c', `model=${selected}`] : ['--model', selected];
-    const catalogArgs = codexCatalogOverrideArgs({ model: selected, env });
-    const argv = ['codex', 'exec', '-', '-C', req.cwd, '-s', sandbox, ...modelArgs, ...catalogArgs, '-c', 'skills.include_instructions=false',
+    const serviceArgs = codexServiceArgs({ cwd: req.cwd, env });
+    const catalogArgs = codexCatalogOverrideArgs({ model: selected, args: serviceArgs, env });
+    const argv = ['codex', 'exec', '-', '-C', req.cwd, '-s', sandbox, ...modelArgs, ...serviceArgs, ...catalogArgs, '-c', 'skills.include_instructions=false',
       '-c', `model_reasoning_effort=${effort}`, '-c', 'web_search=cached', '--json', '-o', lastMessageFile];
     this.child = Bun.spawn(argv, { cwd: req.cwd, env, stdin: new Blob([prompt]), stdout: Bun.file(eventsFile), stderr: Bun.file(stderrFile) });
     let timerFired = false;

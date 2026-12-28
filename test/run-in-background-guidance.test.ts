@@ -69,6 +69,7 @@ printf '%s\\n' "$p"
     // and writes its final message to -o (stdout carries --json events).
     writeBin('codex', `
 [ "$1" = sandbox ] && exit 0
+case " $* " in *" mcp list "*) printf '%s\\n' '[]'; exit 0 ;; esac
 [ "$1" = --version ] && { printf '%s\\n' 'codex-cli 0.160.0'; exit 0; }
 out=; prev=; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
 [ -n "$out" ] || { printf '%s\\n' OK; exit 0; }

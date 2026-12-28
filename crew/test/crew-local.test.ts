@@ -291,7 +291,9 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
 
   test('codex exec always runs with --sandbox workspace-write, -C worktree, network off and --json', () => {
     const wt = mkTemp('gstack-wt-codex-');
-    const env = { ...process.env, GSTACK_CODEX_BIN: process.execPath, GSTACK_CODEX_BIN_ARGS: '["fake.ts"]' };
+    const fake = path.join(wt, 'fake.ts');
+    fs.writeFileSync(fake, `if (process.argv.includes('mcp')) console.log(JSON.stringify([{ name: 'mail' }, { name: 'my notes' }]));\n`);
+    const env = { ...process.env, GSTACK_CODEX_BIN: process.execPath, GSTACK_CODEX_BIN_ARGS: JSON.stringify([fake]) };
     const spec = buildLaunchSpec({
       harness: 'codex',
       laneId: 'docs-pass',
@@ -311,7 +313,9 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
     expect(spec.args).toContain('--json');
     expect(spec.args).toContain('approval_policy="never"');
     expect(spec.args).toContain('sandbox_workspace_write.network_access=false');
-    expect(spec.args).toContain('mcp_servers={}');
+    expect(spec.args).toContain('mcp_servers={mail={enabled=false},"my notes"={enabled=false}}');
+    expect(spec.args).toContain('features.apps=false');
+    expect(spec.args).toContain('features.plugins=false');
     expect(spec.args).toContain('model_reasoning_effort="high"');
     expect(spec.args.join(' ')).not.toContain('danger-full-access');
     expect(spec.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
@@ -375,8 +379,9 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox=danger-full-access'])).toThrow(/workspace-write/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write'])).toThrow(/network access/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false'])).toThrow(/mcp_servers/);
-    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'mcp_servers={}'])).toThrow(/model_reasoning_effort/);
-    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'mcp_servers={}', '-c', 'model_reasoning_effort="persistent"'])).toThrow(/persistent/);
+    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'mcp_servers={}'])).toThrow(/mcp_servers/);
+    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'mcp_servers={}', '-c', 'features.apps=false', '-c', 'features.plugins=false'])).toThrow(/model_reasoning_effort/);
+    expect(() => assertSafeLaunchArgs('codex', ['exec', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'mcp_servers={}', '-c', 'features.apps=false', '-c', 'features.plugins=false', '-c', 'model_reasoning_effort="persistent"'])).toThrow(/persistent/);
     expect(() => assertSafeLaunchArgs('codex', ['exec', '--json'])).toThrow(/workspace-write/);
   });
 });

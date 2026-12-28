@@ -151,6 +151,7 @@ echo "CODEX_SANDBOX: read-only"
 `, { mode: 0o755 });
     fs.writeFileSync(path.join(fakeBin, 'codex'), `#!/usr/bin/env bash
 # fake codex exec: records argv, reads stdin, writes the -o file and emits events on stdout
+case " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac
 out=""; while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift;; esac; shift; done
 printf '%s\\n' "$FAKE_ARGV_SINK" >/dev/null
 cat >"$out.prompt"
