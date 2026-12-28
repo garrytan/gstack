@@ -61,6 +61,9 @@ describe('/review', () => {
     expect(prompt).toContain('git diff <before>');
     expect(prompt).toContain('Run and change nothing');
     expect(check).toContain('run the tests of all repairs once more');
+    expect(check).toContain('Write no new code now');
+    expect(check).toContain('If it declined a question, even in part, a fresh reader answers just that one');
+    expect(prompt).toContain('`Left out: none`');
     expect(skill.slice(skill.indexOf('Tell the person'))).toContain('Then do step 5 again');
   });
 
