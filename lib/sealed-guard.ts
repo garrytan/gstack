@@ -13,21 +13,24 @@
  *   case_insensitive true: `paths` and `transcripts` match regardless of case
  *   label_keys      field names whose records may not also carry an identifier (lib/sealed-join.ts; off when empty)
  *   identifier_keys field-name globs that count as identifiers (default DEFAULT_IDENTIFIER_KEYS)
- *   visibility      "public" | "private": the destination override (reviewed on the base branch)
+ *   visibility      "public" | "private": what the home repository (`origin`, or the only remote) is, reviewed on its base branch
  *
  * The publication boundary is every commit the push publishes: the local sha
- * minus everything the destination remote already has (`git rev-list <local>
- * --not --remotes=<remote> ^<remote sha>`); a destination with no refs means
- * everything reachable. Path rules see every path a commit adds, renames or
+ * minus everything the destination itself reports that it has
+ * (lib/published-commits.ts), never what this clone remembers of it; a
+ * destination with no refs means everything reachable. Path rules see every path a commit adds, renames or
  * copies, independent of content (binary, empty, add-then-delete); text rules
  * see each commit's added lines. The effective policy is the union of the
- * destination base branch's `sealed` and the pushed one (a push can tighten,
- * never relax); `allow_paths` exceptions come only from the base branch's
+ * destination base branch's `sealed`, the home repository's and the pushed one
+ * (a push can tighten, never relax); `allow_paths` exceptions come only from the base branch's
  * policy and remove path findings before waivers, which come only from the
  * base branch's `.gstack/sealed-allow.tsv` and must name the full commit sha. A malformed or unreadable policy refuses (fail
- * closed). Visibility: the base override, else a cache under the state root
+ * closed). Visibility: a "public" override, else a cache under the state root
  * (a `public` answer for 24 h, a `private` one for 1 h before it may
- * downgrade a refusal), else `gh repo view` (5 s); unknown counts as public.
+ * downgrade a refusal), else `gh repo view` (5 s). Only when that can't tell
+ * does "private" count, and only for the home repository, because every copy
+ * carries the policy file; `gstack.sealed.privateRemote` in git's config says
+ * the same about any other. Unknown counts as public.
  * Findings name file, line, rule and commit, never the matched text.
  *
  * Skipping (on when a base resolves; `--no-skip` turns it off): a listed
@@ -54,6 +57,7 @@ import { resolveStateRoot } from './state-root';
 export const SEALED_CONFIG_PATH = '.gstack/pregate.json';
 export const SEALED_ALLOW_PATH = '.gstack/sealed-allow.tsv';
 export const VISIBILITY_OVERRIDE_KEY = 'sealed.visibility';
+export const PRIVATE_REMOTE_KEY = 'gstack.sealed.privateRemote';
 export type SealedRule = 'sealed.path' | 'sealed.transcript' | 'sealed.answer' | 'sealed.seed' | 'sealed.local_path' | 'sealed.label_join' | 'sealed.label_join_unchecked';
 export interface SealedPolicy { paths: string[]; transcripts: string[]; answer_markers: string[]; seed_patterns: string[]; local_paths: boolean; allow_paths: string[]; case_insensitive: boolean; label_keys: string[]; identifier_keys: string[]; visibility?: 'public' | 'private' }
 export interface SealedFinding { rule: SealedRule; file: string; line?: number; commit: string; keys?: string[] }
@@ -183,7 +187,7 @@ export function allowEntriesAt(repoRoot: string, treeish: string | null): AllowE
     .map(f => ({ rule: f[0]!.trim(), path: f[1]!.trim(), sha: f[2]!.trim(), reason: f.slice(3).join('\t').trim() }));
 }
 
-/** Commits a push publishes: local minus the remote's refs (and its tip for this ref); null remote and no tip → everything reachable. */
+/** Commits a push publishes by what this clone last saw of the remote: local minus its tracking refs (and its tip for this ref); null remote and no tip → everything reachable. Only for a destination that can't be named or asked. */
 export function publishedCommits(repoRoot: string, o: { localSha: string; remoteSha?: string | null; remoteName?: string | null }): { commits: string[] } | { error: string } {
   const not: string[] = [];
   if (o.remoteName) not.push(`--remotes=${o.remoteName}/*`);
@@ -302,16 +306,22 @@ export interface SealedReport {
   status: 'no-policy' | 'clear' | 'refused' | 'warned' | 'error';
   policyLabels: string[]; commits: number; skipped: SkippedCommit[]; notes: string[]; findings: SealedFinding[]; exempt: ExemptFinding[]; waived: Array<SealedFinding & { reason: string }>; ignoredWaivers: Array<{ rule: string; path: string; sha: string; commit: string }>;
   visibility: Visibility; visibilitySource: string; target: string; error?: string;
-  /** The destination isn't the repository the base policy describes, so its `visibility: private` can't clear this. */
-  otherRepository?: boolean;
+  /** The destination, without credentials, when it isn't the home repository and nothing says whether it is private. */
+  unconfirmed?: string;
 }
 
 export interface EvaluateOptions {
-  repoRoot: string; targets: Array<{ commits: string[]; pushedSha: string }>; baseRef: string | null; baseLabel?: string; remoteUrl: string | null; target: string;
+  repoRoot: string; targets: Array<{ commits: string[]; pushedSha: string }>; baseRef: string | null; baseLabel?: string; target: string;
+  /** Every address the push goes to. */
+  urls: string[];
+  /** The base branch's name, when the caller knows it; else the home remote's default branch holds the home policy. */
+  baseBranch?: string;
   /** The destination remote whose refs/pull/<n>/head prove a commit is already published; null skips that lookup. */
   remoteName?: string | null; skip?: boolean;
-  /** Set when the push goes to a remote other than origin: every address it goes to, each judged by its own visibility. The base policy's `visibility: private` describes origin, so it covers only an address of the same repository. */
-  destinations?: { urls: string[]; originUrl: string | null };
+  /** effectivePolicy's answer, when the caller already read it. */
+  governing?: GoverningPolicy;
+  /** The commits of a tip that the destination itself says it lacks; null when it can't be asked. Without it, the base this clone last fetched is trusted. */
+  lacks?: (tip: string) => string[] | null;
   env?: NodeJS.ProcessEnv; gh?: VisibilityOptions['gh'];
 }
 
@@ -419,6 +429,12 @@ function alreadyPublished(o: EvaluateOptions, listed: string[]): { skipped: Skip
     }
     const pulls = publishedViaPulls(o, new Set(listed), mbs, notes);
     const landed = landedOnBase(o, listed.filter(c => !pulls.has(c)), mbs, notes);
+    if (landed.size && o.lacks) {
+      const lacked = o.lacks(o.baseRef);
+      const gone = [...landed].filter(([, b]) => !lacked || lacked.includes(b));
+      for (const [c] of gone) landed.delete(c);
+      if (gone.length) notes.push(`${lacked ? 'the destination no longer has' : "the destination couldn't be asked whether it still has"} the base commits that ${gone.length} pushed commit(s) match: those are scanned`);
+    }
     return { skipped: [...[...pulls].map(([commit, pr]) => ({ commit, pr })), ...[...landed].map(([commit, b]) => ({ commit, landed: b }))], notes };
   } catch (e: any) {
     notes.push(`skipping failed (${String(e?.message ?? e).slice(0, 160)}): every listed commit is scanned`);
@@ -426,30 +442,63 @@ function alreadyPublished(o: EvaluateOptions, listed: string[]): { skipped: Skip
   }
 }
 
-/** The least private of the addresses a push goes to. */
-function destinationsVisibility(o: EvaluateOptions, to: NonNullable<EvaluateOptions['destinations']>, override: SealedPolicy['visibility']): { visibility: Visibility; source: string; otherRepository?: boolean } {
-  if (override === 'public') return { visibility: 'public', source: `${VISIBILITY_OVERRIDE_KEY} override` };
-  const home = to.originUrl && canonicalRemote(to.originUrl).canonical;
-  const own = (url: string) => override === 'private' && !!home && canonicalRemote(url).canonical === home;
-  const other = to.urls.filter(url => !own(url));
-  if (to.urls.length && !other.length) return { visibility: 'private', source: `${VISIBILITY_OVERRIDE_KEY} override` };
-  const seen = other.map(url => resolveVisibility(url, { env: o.env, gh: o.gh }));
-  return { ...(seen.find(v => v.visibility !== 'private') ?? seen[0] ?? { visibility: 'unknown', source: 'no push address' }), otherRepository: true };
+/** The repository the policy's `visibility` describes: `origin`, or the only remote there is. */
+export function homeRemote(repoRoot: string): { name: string; url: string } | null {
+  const remotes = git(repoRoot, ['remote']).out.split('\n').filter(Boolean);
+  const name = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0]! : null;
+  const url = name ? git(repoRoot, ['remote', 'get-url', name]).out.trim() : '';
+  return name && url ? { name, url } : null;
+}
+
+const repository = (url: string) => canonicalRemote(url).canonical;
+export const sameRepository = (a: string, b: string): boolean => repository(a) === repository(b);
+
+/** The least private of the addresses a push goes to. What a person or the policy says counts only where GitHub gives no answer; `ask` false takes their word, for a push with nothing to refuse. */
+function destinationVisibility(o: EvaluateOptions, says: SealedPolicy['visibility'], homeUrl: string | null, ask: boolean): { visibility: Visibility; source: string; unconfirmed?: string } {
+  if (says === 'public') return { visibility: 'public', source: `${VISIBILITY_OVERRIDE_KEY} override` };
+  const home = homeUrl && repository(homeUrl);
+  const named = new Set(git(o.repoRoot, ['config', '--get-all', PRIVATE_REMOTE_KEY]).out.split('\n').filter(Boolean).map(repository));
+  const seen = o.urls.map(url => {
+    const id = repository(url);
+    const word = says === 'private' && id === home ? `${VISIBILITY_OVERRIDE_KEY} override` : named.has(id) ? PRIVATE_REMOTE_KEY : null;
+    if (word && !ask) return { visibility: 'private' as const, source: word };
+    const answer = resolveVisibility(url, { env: o.env, gh: o.gh });
+    if (answer.visibility !== 'unknown') return answer;
+    return word ? { visibility: 'private' as const, source: word } : { ...answer, ...(id === home ? {} : { unconfirmed: id }) };
+  });
+  return seen.find(v => v.visibility === 'public') ?? seen.find(v => v.visibility !== 'private') ?? seen[0] ?? { visibility: 'unknown', source: 'no push address' };
+}
+
+type GoverningPolicy = { policy: SealedPolicy | null; labels: string[]; says: SealedPolicy['visibility']; homeUrl: string | null } | { error: string };
+type PolicySource = Pick<EvaluateOptions, 'repoRoot' | 'baseRef' | 'baseLabel' | 'baseBranch'> & { targets: Array<{ pushedSha: string }> };
+/** The policy a push is held to: the destination's base branch, the home repository's and every pushed commit's. `says` is what the policy may say about the home repository's visibility. */
+export function effectivePolicy(o: PolicySource): GoverningPolicy {
+  const unreadable = (r: { label: string; error: string }, where: string) => ({ error: `the sealed policy ${where} ${r.label} is unreadable: ${r.error}` });
+  const base: PolicyRead = o.baseRef ? sealedPolicyAt(o.repoRoot, o.baseRef, o.baseLabel ?? o.baseRef) : { policy: null, label: '(no destination base branch)' };
+  if ('error' in base) return unreadable(base, 'on');
+  const home = homeRemote(o.repoRoot);
+  const commitAt = (ref: string) => git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).out.trim();
+  const tracked = home && `refs/remotes/${home.name}/`;
+  const homeRef = tracked && !o.baseRef?.startsWith(tracked) && [...(o.baseBranch ? [o.baseBranch] : []), 'HEAD', 'main', 'master'].map(b => tracked + b).find(commitAt);
+  const own = homeRef ? sealedPolicyAt(o.repoRoot, homeRef, homeRef.slice('refs/remotes/'.length)) : base;
+  if ('error' in own) return unreadable(own, 'on');
+  let policy = own === base ? base.policy : unionPolicies(base.policy, own.policy);
+  const labels = [...new Set([base, own])].filter(r => r.policy).map(r => r.label);
+  for (const t of o.targets) {
+    const pushed = sealedPolicyAt(o.repoRoot, t.pushedSha, `commit ${t.pushedSha.slice(0, 12)}`);
+    if ('error' in pushed) return unreadable(pushed, 'in');
+    if (pushed.policy) labels.push(pushed.label);
+    policy = unionPolicies(policy, pushed.policy);
+  }
+  return { policy, labels, says: policy?.visibility === 'public' ? 'public' : own.policy?.visibility, homeUrl: home?.url ?? null };
 }
 
 /** The whole guard for one push (or range): policies, commits, findings, waivers, visibility, verdict. */
 export function evaluateSealed(o: EvaluateOptions): SealedReport {
   const blank = { ...sealedErrorReport('', o.target), error: undefined };
-  const base = o.baseRef ? sealedPolicyAt(o.repoRoot, o.baseRef, o.baseLabel ?? o.baseRef) : { policy: null, label: '(no destination base branch)' };
-  if ('error' in base) return { ...blank, status: 'error', error: `the sealed policy on ${base.label} is unreadable: ${base.error}` };
-  let policy: SealedPolicy | null = base.policy;
-  const labels = base.policy ? [base.label] : [];
-  for (const t of o.targets) {
-    const pushed = sealedPolicyAt(o.repoRoot, t.pushedSha, `commit ${t.pushedSha.slice(0, 12)}`);
-    if ('error' in pushed) return { ...blank, status: 'error', error: `the sealed policy in ${pushed.label} is unreadable: ${pushed.error}` };
-    if (pushed.policy) labels.push(pushed.label);
-    policy = unionPolicies(policy, pushed.policy);
-  }
+  const governing = o.governing ?? effectivePolicy(o);
+  if ('error' in governing) return { ...blank, status: 'error', error: governing.error };
+  const { policy, labels } = governing;
   if (!policy) return { ...blank, status: 'no-policy' };
   const listed = [...new Set(o.targets.flatMap(t => t.commits))];
   const { skipped, notes } = alreadyPublished(o, listed);
@@ -480,12 +529,18 @@ export function evaluateSealed(o: EvaluateOptions): SealedReport {
     ignored.set(`${a.rule}\t${a.path}\t${a.sha}\t${f.commit}`, { rule: a.rule, path: a.path, sha: a.sha, commit: f.commit });
   }
   const ignoredWaivers = [...ignored.values()];
-  const vis: ReturnType<typeof destinationsVisibility> = o.destinations ? destinationsVisibility(o, o.destinations, policy.visibility) : policy.visibility ? { visibility: policy.visibility as Visibility, source: `${VISIBILITY_OVERRIDE_KEY} override` } : resolveVisibility(o.remoteUrl, { env: o.env, gh: o.gh });
+  const vis = destinationVisibility(o, governing.says, governing.homeUrl, findings.length > 0);
   const status = findings.length === 0 ? 'clear' : vis.visibility === 'private' ? 'warned' : 'refused';
-  return { status, policyLabels: labels, commits: commits.length, skipped, notes, findings, exempt, waived, ignoredWaivers, visibility: vis.visibility, visibilitySource: vis.source, target: o.target, ...(vis.otherRepository ? { otherRepository: true } : {}) };
+  return { status, policyLabels: labels, commits: commits.length, skipped, notes, findings, exempt, waived, ignoredWaivers, visibility: vis.visibility, visibilitySource: vis.source, target: o.target, ...(vis.unconfirmed ? { unconfirmed: vis.unconfirmed } : {}) };
 }
 
 const where = (f: SealedFinding) => `${f.file || '(unknown file)'}${f.line ? `:${f.line}` : ''}`;
+
+/** What to do when the refused destination is private after all. */
+function whatIsPrivate(r: SealedReport): string {
+  if (r.unconfirmed) return `Nothing here shows that ${r.unconfirmed} is private: gh answers only for GitHub repositories it can read, and the policy's ${VISIBILITY_OVERRIDE_KEY} speaks only for your own. If it is private, sign gh in (GitHub) or say so for this one repository, then try again: git config --add ${PRIVATE_REMOTE_KEY} ${/^[\w./:~-]+$/.test(r.unconfirmed) ? r.unconfirmed : `'${r.unconfirmed.replaceAll("'", "'\\''")}'`} `;
+  return r.visibility === 'public' && !r.visibilitySource.startsWith(VISIBILITY_OVERRIDE_KEY) ? '' : `A private destination: set ${VISIBILITY_OVERRIDE_KEY} "private" in the base branch's ${SEALED_CONFIG_PATH} `;
+}
 
 /** stderr text for a report: findings one per line (`<rule>  <file[:line]>  commit <sha12>`), never the matched text. */
 export function renderSealed(r: SealedReport, context: string): string {
@@ -510,7 +565,7 @@ export function renderSealed(r: SealedReport, context: string): string {
   } else if (r.status === 'refused') {
     lines.push(`\n⛔ ${context} BLOCKED the publication of ${r.target} (${vis}) — sealed or eval output in ${r.commits} published commit(s):`, ...body, ...join);
     const exemptable = r.findings.some(f => !f.rule.startsWith('sealed.label_join')) ? ` exempt a publishable path with a sealed.allow_paths glob in the base branch's ${SEALED_CONFIG_PATH},` : '';
-    lines.push(`Remove it from every published commit before this branch reaches a public repository,${exemptable} or waive one reviewed finding with a \`rule<TAB>path<TAB>full-commit-sha<TAB>reason\` line in the base branch's ${SEALED_ALLOW_PATH}. ${r.otherRepository ? `Only a private GitHub repository that gh can read counts as private here: ${VISIBILITY_OVERRIDE_KEY} describes origin, not the repository you push to` : `A private destination: set ${VISIBILITY_OVERRIDE_KEY} "private" in the base branch's ${SEALED_CONFIG_PATH}`} (SEALED_OUTPUT_REFUSED)`);
+    lines.push(`Remove it from every published commit before this branch reaches a public repository,${exemptable} or waive one reviewed finding with a \`rule<TAB>path<TAB>full-commit-sha<TAB>reason\` line in the base branch's ${SEALED_ALLOW_PATH}. ${whatIsPrivate(r)}(SEALED_OUTPUT_REFUSED)`);
   } else if (r.status === 'warned') {
     lines.push(`${context}: warning — sealed or eval output in a push to a private destination (${vis}); it would be refused for a public one:`, ...body, ...join);
   }

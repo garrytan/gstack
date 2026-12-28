@@ -2586,10 +2586,13 @@ install-prepush-hook`, no reinstall needed) or the standalone preflight runs:
 gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no-skip] [--json]
 ```
 
-- **Boundary.** Every commit the push publishes: `git rev-list <local sha>
-  --not --remotes=<remote>` (and the remote tip when the ref exists); a
-  destination with no refs means everything reachable. `--range` names the
-  commits explicitly.
+- **Boundary.** Every commit the push publishes: those the destination doesn't
+  have. The destination is asked, because a clone still lists a branch that was
+  deleted there. One with no refs means everything reachable. If it can't be
+  asked, the hook checks every commit; `gstack-pregate sealed` stops, or for
+  your own repository (see visibility) goes by your last fetch and says so.
+  `--range` names the commits explicitly. Without a `sealed` policy the
+  preflight asks nothing.
 - <a id="sealed-skip"></a>**Skipped commits.** When the base branch resolves, a
   listed commit is not rescanned when the destination already holds it or its
   patch already landed. Held: an ancestor of the destination's own
@@ -2598,7 +2601,8 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   lookup lists and fetches at most 50 refs within 20 seconds (receipted, sink
   `sealed-guard`) and deletes the fetched refs afterwards. Landed: the commit's
   own `git patch-id --verbatim` equals a base commit's since the merge-base and
-  so does its diff, apart from blob ids and line numbers; a merge never matches,
+  so does its diff, apart from blob ids and line numbers, and the destination
+  still has that base commit; a merge never matches,
   and above 2,000 base or 400 listed commits this check is off. A landed commit
   skips only the path and text rules: `sealed.label_join` judges the whole file
   at that commit, which the base may never have held, so it still runs. Nothing
@@ -2695,10 +2699,11 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   and `identifier_keys` came with the release whose CHANGELOG adds
   `sealed.label_join`. Raise `min_gstack_version` in
   `.gstack/ship-policy.json` to that release before landing the key.
-- **Policy.** The union of the destination base branch's `sealed` and the
-  pushed commit's: a push can tighten it, never relax it (`allow_paths` come
-  from the base branch alone, and a pushed deny glob cannot override one). The
-  `SEALED:` line names both as `policy=<remote>/<base> + commit <sha12>`.
+- **Policy.** The union of the destination base branch's `sealed`, your own
+  repository's (see visibility) and the pushed commit's: a push can tighten it,
+  never relax it (`allow_paths` come from the destination's base branch alone,
+  and a pushed deny glob cannot override one). The
+  `SEALED:` line names them as `policy=<remote>/<base> + commit <sha12>`.
   `gstack-pregate sealed` only checks and never pushes, so confirm a push with
   `git ls-remote <remote> <ref>`. A malformed or
   unreadable policy refuses. Waivers come only from the base branch's
@@ -2709,12 +2714,18 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   (`ignored waiver <rule>  <path>  sha <value> (...)`) with the finding's full
   commit, which needs a review before anyone waives it.
   `--json` lists them as `ignoredWaivers`.
-- **Visibility.** `sealed.visibility` from the base branch, else a cache under
+- <a id="sealed-visibility"></a>**Visibility.** GitHub decides: a cache under
   the state root (`sealed-visibility.json`: a `public` answer for 24 hours, a
   `private` one for 1 hour before it may turn a refusal into a warning), else
-  `gh repo view --json visibility` (5 s). Unknown, unreadable or newly created
-  counts as public. Public refuses (`SEALED_OUTPUT_REFUSED`, exit 1); private
-  warns.
+  `gh repo view --json visibility` (5 s). `sealed.visibility: "public"` always
+  counts. `"private"` counts only when GitHub gives no answer, and only for
+  your own repository, `origin` or the only remote: every copy of a repository
+  carries that line, a public fork too. For another repository that `gh` can't
+  read, such as a private fork on GitLab, say so in your clone:
+  `git config --add gstack.sealed.privateRemote gitlab.com/<you>/<repo>`.
+  Anything else counts as public. Public refuses (`SEALED_OUTPUT_REFUSED`,
+  exit 1); private warns. A push with nothing sealed in it to a repository
+  declared private asks `gh` nothing.
 
 Capy's pull-request tool may not run local git hooks, so an agent runs
 `gstack-pregate sealed` before any push or PR creation in a repo with a
