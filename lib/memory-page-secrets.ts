@@ -52,7 +52,11 @@ function namesCredential(line: string): boolean {
 
 const ESCAPES: Record<string, string> = { n: "\n", r: "\n", t: "\t", b: " ", f: " " };
 const unescape = (text: string) =>
-  text.replace(/\\(?:u([0-9a-f]{4})|([\s\S]))/gi, (_, hex, char) => (hex ? String.fromCharCode(parseInt(hex, 16)) : ESCAPES[char] ?? char)).replaceAll("\0", "");
+  text.replace(/\\(?:u([0-9a-f]{4})|([\s\S]))/gi, (_, hex, char) => (hex ? String.fromCharCode(parseInt(hex, 16)) : ESCAPES[char] ?? char));
+
+/** Characters nobody sees: one can stand inside a key, or between a word and a key. */
+const UNSEEN = /[\0\u200b-\u200d\u2060\ufeff]/g;
+const withoutUnseen = (text: string) => (text.search(UNSEEN) < 0 ? [text] : [text.replace(UNSEEN, ""), text.replace(UNSEEN, " ")]);
 
 /** The text inside each JSON string of a line, and inside JSON kept in such a string. */
 function jsonStrings(text: string, depth = 0): string[] {
@@ -108,7 +112,7 @@ function secretLines(lines: string[]): Set<number> | null {
       found.add(at);
       return;
     }
-    for (const variant of unquoted(line).flatMap((text) => text.split("\n"))) {
+    for (const variant of unquoted(line).flatMap((text) => text.split("\n")).flatMap(withoutUnseen)) {
       if (namesCredential(variant)) found.add(at);
       variants.push(variant);
       variantOf.push(at);
@@ -141,12 +145,17 @@ function secretLines(lines: string[]): Set<number> | null {
 export function leaveOutSecrets(text: string): { text: string; leftOut: number } | null {
   const lines = text.replaceAll("\0", "").split("\n");
   const frontmatterEnd = lines[0].trimEnd() === "---" ? lines.findIndex((line, at) => at > 0 && line.trimEnd() === "---") : -1;
+  const readings = text.search(UNSEEN) < 0 ? [lines] : [lines, text.replace(UNSEEN, " ").split("\n")];
   let leftOut = 0;
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    const found = secretLines(lines);
-    if (!found) return null;
+    const found = new Set<number>();
+    for (const reading of readings) {
+      const at = secretLines(reading);
+      if (!at) return null;
+      at.forEach((line) => found.add(line));
+    }
     if (found.size === 0) return { text: leftOut > 0 ? lines.join("\n") : text, leftOut };
-    for (const at of found) lines[at] = at < frontmatterEnd ? `# ${LEFT_OUT}` : LEFT_OUT;
+    for (const at of found) for (const reading of readings) reading[at] = at < frontmatterEnd ? `# ${LEFT_OUT}` : LEFT_OUT;
     leftOut += found.size;
   }
   return null;

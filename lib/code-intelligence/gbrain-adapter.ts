@@ -13,7 +13,8 @@
 
 import { spawnSync } from "child_process";
 import { sha256Hex, writeReceipt } from "../egress-receipt.js";
-import { spawnGbrain, buildGbrainEnv, gbrainChildCwd, NEEDS_SHELL_ON_WINDOWS } from "../gbrain-exec";
+import { spawnGbrain, buildGbrainEnv, gbrainChildCwd, gbrainInvocation, PAGE_SLUG } from "../gbrain-exec";
+import { leaveOutSecrets } from "../memory-page-secrets";
 import { ensureSourceRegistered, probeSource, sourcePageCount } from "../gbrain-sources";
 import {
   assertCapability,
@@ -208,9 +209,13 @@ export class GbrainProvider implements CodeProvider {
   async add(doc: { slug: string; body: string }, opts: OpOptions = {}): Promise<SourceStatus> {
     assertCapability(this, "add");
     assertEgressConsent(this, opts);
-    this.#receipt("document-body (sent by gbrain subprocess)", opts, doc.body);
+    const checked = leaveOutSecrets(doc.body);
+    if (!checked || leaveOutSecrets(doc.slug)?.leftOut !== 0 || !PAGE_SLUG.test(doc.slug)) {
+      throw new CodeProviderError("PROVIDER_ERROR", "the document could not be saved: it could not be checked, or its slug holds other characters than letters, digits and _ . / - or may hold a password or key", this.id);
+    }
+    this.#receipt("document-body (sent by gbrain subprocess)", opts, checked.text);
     // `gbrain put <slug>` reads the document body from stdin.
-    this.#assertOk(this.#runInput(["put", doc.slug], doc.body, opts));
+    this.#assertOk(this.#runInput(["put", doc.slug], checked.text, opts));
     return { id: doc.slug, state: "ready" };
   }
 
@@ -239,13 +244,14 @@ export class GbrainProvider implements CodeProvider {
 
   /** spawn gbrain with `input` on stdin, seeded env, Windows-shim aware. */
   #runInput(args: string[], input: string, opts: OpOptions) {
-    return spawnSync("gbrain", args, {
+    const inv = gbrainInvocation(args);
+    return spawnSync(inv.cmd, inv.argv, {
       input,
       encoding: "utf-8",
       timeout: opts.timeout ?? DEFAULT_TIMEOUT_MS,
       env: buildGbrainEnv({ baseEnv: opts.env }),
       cwd: gbrainChildCwd(undefined, opts.env),
-      shell: NEEDS_SHELL_ON_WINDOWS,
+      shell: inv.shell,
     });
   }
 

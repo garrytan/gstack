@@ -163,15 +163,22 @@ against the store before anything is written:
 Artifacts (learnings, plans, retros, etc.) are never policy-filtered — the
 policy is keyed by git remote, which artifacts don't have.
 
-## What gets scanned for secrets
+## What gets checked for passwords and keys
 
-The cross-machine secret boundary is `gstack-brain-sync` (the git push
-to your private artifacts repo), which runs its own scanner before any
-content leaves this Mac. Local PGLite ingest doesn't change the exposure
-surface for content that already lives on disk in plaintext.
+Every page gstack stores in the brain is checked first: the notes and sessions
+of a memory ingest, and the reviews, plans and other pages a skill saves
+(`gstack-gbrain put`). A line that may hold a password or key becomes
+`[left out by gstack: this line may hold a password or key]`. Your own file
+stays as it is. `gstack-brain-sync` makes the same check before it publishes a
+file to your artifacts repo, and keeps back the whole file.
 
-Per-file **gitleaks** scanning during memory ingest is **opt-in** as of
-v1.33.0.0 — off by default. To re-enable it (adds ~4-8 min to cold runs
+It looks for known shapes and for words such as "password", so a password with
+no hint next to it can still get through, and now and then a harmless line is
+left out. It does not cover a repository's code: `/sync-gbrain` lets gbrain
+read the files of a repository you chose to index, as they are.
+
+**gitleaks** can scan each page of a memory ingest as well. That second scan is
+off by default. To turn it on (adds ~4-8 min to cold runs
 on a large transcript corpus), use either:
 
 ```bash
@@ -330,10 +337,14 @@ Common cases:
 - Brain-sync git history shows every curated artifact push with the
   user's git identity.
 
-If you find a transcript page that contains a secret (either because
-per-file scanning was off, or gitleaks missed it), the recovery path is:
-1. `gbrain delete_page <slug>` — removes from index immediately
-2. Rotate the secret (rotate it anyway as a defensive measure)
+If you find a page that contains a password or key, for example one the
+check missed:
+1. Change the password or key first: the brain keeps older versions of a page.
+2. `gbrain get <slug> --source default --json` shows the page's
+   `knowledge_revision`. `gbrain delete <slug> --source default
+   --expected-revision <id>` removes the page from search, and
+   `gbrain pages purge-deleted` removes it for good: after 72 hours, or at
+   once, together with every other deleted page, with `--older-than 0`.
 3. If brain-sync is on: `git filter-repo --invert-paths --path <relative-path>`
    on the brain remote for hard-delete from history
 4. If the miss looks like a gitleaks rule gap, file a gitleaks issue
