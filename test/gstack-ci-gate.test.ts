@@ -112,11 +112,29 @@ describe('verdicts on synthetic gh output', () => {
 
   test('pass buckets are a whitelist; cancel and unknown buckets fail', async () => {
     for (const bucket of ['pass', 'skipping', 'neutral']) {
-      expect((await gate({ required: [NONE_REQUIRED], all: [ok([row('x', bucket)])] })).verdict).toBe('PASS');
+      expect((await gate({ required: [NONE_REQUIRED], all: [ok([row('build', 'pass'), row('x', bucket)])] })).verdict).toBe('PASS');
     }
     for (const bucket of ['cancel', 'fail', 'stale', 'action_required', '']) {
       expect((await gate({ required: [NONE_REQUIRED], all: [ok([row('x', bucket)])] })).verdict).toBe('FAIL');
     }
+  });
+
+  test('every check skipped → NO_CHECKS naming them, required or not, never a pass', async () => {
+    for (const bucket of ['skipping', 'neutral']) {
+      const rows = ok([row('test', bucket), row('build', bucket)]);
+      for (const required of [NONE_REQUIRED, rows, err('GraphQL: Resource not accessible by integration (HTTP 403)')]) {
+        const result = await gate({ required: [required], all: [rows], api: ok(2) });
+        expect(result.verdict).toBe('NO_CHECKS');
+        expect(result.lines).toContain('NOTE every check was skipped: build, test');
+        expect(result.lines.some(line => line.includes(`no CI ran on ${HEAD}`))).toBe(true);
+      }
+    }
+  });
+
+  test('every check skipped at first → re-polled within the registration wait', async () => {
+    const skipped = ok([row('build', 'skipping')]);
+    const result = await gate({ required: [NONE_REQUIRED], all: [skipped, ok([row('build', 'skipping'), row('test', 'pass')])] }, { registrationWaitSeconds: 60 });
+    expect(result.verdict).toBe('PASS');
   });
 
   test('fail outranks pending', async () => {

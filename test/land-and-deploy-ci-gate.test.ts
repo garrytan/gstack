@@ -105,6 +105,7 @@ describe('merge blocks never merge without a PASS for the pinned head', () => {
     ['cancelled check', { required: NONE_REQUIRED, all: checks(['build', 'cancel']) }],
     ['unknown bucket', { required: NONE_REQUIRED, all: checks(['build', 'stale']) }],
     ['no checks and no explicit no-CI approval', { required: NONE, all: NONE }],
+    ['every check skipped and no explicit no-CI approval', { required: checks(['ci', 'skipping']), all: checks(['ci', 'skipping'], ['docs', 'neutral']) }],
     ['no-CI approval recorded for another head', { required: NONE, all: NONE, noCiApprovedHead: OTHER }],
     ['malformed checks JSON', { required: NONE_REQUIRED, all: { out: '{"oops"', code: 0 } }],
     ['check without a bucket field (old gh)', { required: NONE_REQUIRED, all: { out: '[{"name":"build","state":"SUCCESS"}]', code: 0 } }],
