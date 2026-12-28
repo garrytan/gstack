@@ -37,7 +37,7 @@ test('Linux records on ubuntu-24.04 while free-suite defaults to ubicloud-standa
   const runs = linux.steps.map((step: any) => step.run).filter(Boolean).join('\n');
   expect(runs).toContain('bash scripts/ubicloud/setup-free-suite.sh');
   const record = linux.steps.find((step: any) => step.name === 'Time every free file alone');
-  expect(record.run).toBe('set -o pipefail\nxvfb-run -a bun run test:free --record-durations 2>&1 | tee "$RUNNER_TEMP/record.log"\n');
+  expect(record.run).toBe('set -o pipefail\nxvfb-run -a bun run test:free --record-durations --wall-timeout 1200 2>&1 | tee "$RUNNER_TEMP/record.log"\n');
   expect(record['continue-on-error']).toBeUndefined();
   const keep = linux.steps.find((step: any) => step.id === 'seed');
   expect(keep.if).toBe("always() && steps.record.outcome != 'skipped'");

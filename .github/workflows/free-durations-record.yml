@@ -55,7 +55,7 @@ jobs:
           GSTACK_EXPECT_BINARIES: '1'
         run: |
           set -o pipefail
-          xvfb-run -a bun run test:free --record-durations 2>&1 | tee "$RUNNER_TEMP/record.log"
+          xvfb-run -a bun run test:free --record-durations --wall-timeout 1200 2>&1 | tee "$RUNNER_TEMP/record.log"
       - name: Keep the recording only when every file was timed
         id: seed
         if: always() && steps.record.outcome != 'skipped'
