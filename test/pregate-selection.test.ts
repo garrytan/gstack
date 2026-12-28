@@ -1883,5 +1883,57 @@ describe('Ember-style -test files (#5377)', () => {
     expect(mochaRes.out).toContain('test/calc-test.js ← lib/calc.js (import)');
     expect(check(mochaRepo, 'lanes')).toMatchObject({ status: 'incomplete', code: 'PREGATE_INCOMPLETE' });
   }, 60_000);
+
+  // Value: protects=shell suites named *.test.sh are recognized as test files and selected through a dependencies mapping;
+  //   fails_when=TEST_FILE_RE omits .test.sh, so the mapping selects nothing and the touched tool fails PREGATE_NO_LANE;
+  //   why_new=#5377 follow-up: Ember naming landed but .test.sh suites had no test pattern; seam=fixture repo; no_claim=bash runner semantics beyond the fixture
+  test('a *.test.sh suite is a test file and runs through a declared runner', () => {
+    for (const f of ['tools/check-map.test.sh', 'test/check-map.test.sh', 'a/b.test.sh']) expect(isTestFile(f)).toBe(true);
+    for (const f of ['tools/check-map.sh', 'tools/test-map.sh', 'tools/check-map.test.sh.bak', 'tools/check-map.spec.sh']) expect(isTestFile(f)).toBe(false);
+
+    const repo = fixture({
+      pregate: {
+        ...BASE_PREGATE,
+        runner: 'bash scripts/run-tests.sh {files}',
+        dependencies: { 'tools/check-map.sh': ['tools/check-map.test.sh'], 'tools/check-map.test.sh': ['tools/check-map.test.sh'] },
+      },
+      baseFiles: {
+        'tools/check-map.sh': '#!/bin/sh\necho v1\n',
+        'tools/check-map.test.sh': '#!/bin/sh\n[ "$(sh tools/check-map.sh)" = v2 ]\n',
+        'scripts/run-tests.sh': '#!/bin/sh\nfor f in "$@"; do sh "$f" || exit 1; done\necho "ran $*"\n',
+      },
+    });
+    commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+    repo.git('push', '-q', 'origin', 'HEAD:main');
+    repo.git('fetch', '-q', 'origin');
+    commit(repo, { 'tools/check-map.sh': '#!/bin/sh\necho v2\n' });
+    const r = pregate(repo, ['--only', 'lanes', '--explain']);
+    expect(r.status).toBe(EXIT.ok);
+    expect(r.out).not.toContain('PREGATE_NO_LANE');
+    expect(r.out).toContain('tools/check-map.test.sh ← tools/check-map.sh (declared)');
+    expect(r.out).toContain('ran tools/check-map.test.sh');
+  }, 60_000);
+
+  // Value: protects=gstack-pregate validate and lanes provenance warn when a dependencies target is not a recognized test file;
+  //   fails_when=invalid targets are dropped silently and validate still prints only PREGATE_CONFIG_VALID; why_new=#5377
+  //   comment asked for validate/lanes warning on any unrunnable mapping; seam=fixture repo; no_claim=policy schema changes
+  test('validate and lanes provenance warn about a dependencies target that is not a test file', () => {
+    const repo = fixture({
+      pregate: {
+        ...BASE_PREGATE,
+        dependencies: { ...BASE_PREGATE.dependencies, 'tools/check-map.sh': ['tests/helper.js'], 'tools/check-map.test.sh': ['tools/check-map.test.sh'] },
+      },
+      baseFiles: { 'tests/helper.js': 'module.exports = {};\n', 'tools/check-map.test.sh': '#!/bin/sh\nexit 0\n' },
+    });
+    const warning = 'dependencies["tools/check-map.sh"]: tests/helper.js is not a test file pregate recognises; this entry selects nothing';
+    const v = runBin(repo, 'gstack-pregate', ['validate']);
+    expect(v.status).toBe(EXIT.ok);
+    expect(v.out).toContain('PREGATE_CONFIG_VALID: .gstack/pregate.json');
+    expect(v.err).toContain(warning);
+    expect(v.err).not.toContain('tools/check-map.test.sh is not a test file');
+
+    const lanes = pregate(repo, ['--only', 'lanes', '--explain']);
+    expect(lanes.out).toContain(warning);
+  });
 });
 

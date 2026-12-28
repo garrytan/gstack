@@ -88,6 +88,7 @@ import { runProfileErrors, type RemoteGateRuns, type RunProfile } from '../run-e
 import { sealedErrors } from '../sealed-guard';
 import { containedRelative, globToRegExp, runningGstackVersion, SHIP_POLICY_PATH } from '../ship-policy';
 import { cmpVersion, parseVersion } from '../version-source';
+import { isTestFile } from './import-graph';
 
 export const PREGATE_CONFIG_PATH = '.gstack/pregate.json';
 export const PREGATE_CONFIG_SCHEMA = 'https://github.com/garrytan/gstack/blob/main/docs/pregate.md#pregate-v1';
@@ -139,6 +140,23 @@ export const isPinEntry = (e: AllowlistEntry): e is PinEntry => 'files' in e;
 export const entryPatterns = (e: AllowlistEntry): string[] => isPinEntry(e) ? [] : e.patterns ?? (e.pattern !== undefined ? [e.pattern] : []);
 export const DEFAULT_CONFIG: PregateConfig = { runner: null, dependencies: {}, empty_lanes: [], selection: {}, warn: [], strays: { allow: [] }, diff_guard: DEFAULT_DIFF_GUARD, local: [], guards: [], serial_patterns: DEFAULT_SERIAL_PATTERNS, price_file: null, stall_timeout_s: null, timeout_s: null, step_timeout_s: null, remote_gate: null, allowlist: [], run_profiles: {}, remote_gate_runs: null, ship_lanes_from: {}, local_skip: [] };
 export interface ConfigError { code: ResultCodeName; path: string; message: string }
+
+/**
+ * #5377: a non-empty `dependencies` target `testsFor` can never select because it is not a test file
+ * (`*-test.js` now is; `*.emulator.js`, `*.test.sh`, `tests/test-helper.js` before its pattern, etc.).
+ * Reported by `gstack-pregate validate` and in `lanes` provenance so a dead mapping is visible before it runs.
+ */
+export function dependencyTargetWarnings(config: Pick<PregateConfig, 'dependencies'>): string[] {
+  const out: string[] = [];
+  for (const [glob, targets] of Object.entries(config.dependencies ?? {})) {
+    if (!Array.isArray(targets)) continue;
+    for (const target of targets) {
+      if (typeof target !== 'string' || !target || isTestFile(target)) continue;
+      out.push(`dependencies[${JSON.stringify(glob)}]: ${target} is not a test file pregate recognises; this entry selects nothing`);
+    }
+  }
+  return out;
+}
 
 export const MAX_LIST = 256;
 const MAX_COMMAND = 512;
