@@ -82,8 +82,6 @@ If you changed code or step 3 sends you here, another company's model reads the 
 3. Narrow what the repair broke, or take that part back. A serious bug that the change already had stays `open`, with what its test printed: only tests protect what you edit now.
 4. `git diff <repaired>` shows which earlier repairs you touched. Try what triggered each of those bugs again, then run the tests of all repairs once more. Leave no failing test in the code.
 
-If the person then wants open bugs fixed, take one at a time: its failing test, its fix, every earlier test. What you can't prove goes back as a question. Then do this step again, with the code before these fixes as `<before>`.
-
 ## 6. Record and report
 
 `gstack-review-log '{"skill":"review","status":"<clean|issues_found>","issues_found":<N>,"critical":<N>,"informational":<N>,"findings":[{"fingerprint":"path:line:category","severity":"<CRITICAL|INFORMATIONAL>","action":"<fixed|skipped|open>"}],"completed":<true|false>}' --finish <token>`
@@ -91,3 +89,5 @@ If the person then wants open bugs fixed, take one at a time: its failing test, 
 `CRITICAL` is a serious bug. The numbers count what's still open; `findings` lists all. `clean` means that nothing is open. `completed` means that every reader answered, step 5's too, and every fix is proven. On a pull request, record each serious bug that's still open: `gstack-land-check add --pr <n> --sha <HEAD> --by <model> --at <path:line> --text '<what goes wrong>'`, with `--undoable` if a revert puts it right.
 
 Tell the person, one line each: every serious bug with `path:line`, what goes wrong, and the test that proves the fix, or `open` and why. A fix that you couldn't build or run is `unproven`, never fixed. Then what step 5 found; each earlier repair that it changed or took back, and why; the loosened tests and checks, or `none`; the minor findings; what you dropped.
+
+If the person then says to fix the open bugs, don't do them in one go as in step 4. Take one bug: its failing test, its fix, every earlier test. Only when those pass, start the next. What you can't prove goes back as a question. Then do step 5 again, with the code before these fixes as `<before>`.

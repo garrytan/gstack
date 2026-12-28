@@ -61,7 +61,7 @@ describe('/review', () => {
     expect(prompt).toContain('git diff <before>');
     expect(prompt).toContain('Run and change nothing');
     expect(check).toContain('run the tests of all repairs once more');
-    expect(check).toContain('Then do this step again');
+    expect(skill.slice(skill.indexOf('Tell the person'))).toContain('Then do step 5 again');
   });
 
   test("a fix that couldn't be run is shown as unproven", () => {
