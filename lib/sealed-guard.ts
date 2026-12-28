@@ -23,14 +23,15 @@
  * see each commit's added lines. The effective policy is the union of the
  * destination base branch's `sealed`, that of the person's own remotes
  * (`upstream`, `origin` or the only one) and the pushed one (a push can
- * tighten, never relax); `allow_paths` exceptions come only from the first
- * reviewed policy of those and remove path findings before waivers, which come
- * only from `.gstack/sealed-allow.tsv` next to it and must name the full commit
- * sha. A malformed or unreadable policy refuses (fail
+ * tighten, never relax); `allow_paths` exceptions count only while every
+ * reviewed policy of those has them and remove path findings before waivers,
+ * which count only while `.gstack/sealed-allow.tsv` next to each has them and
+ * must name the full commit sha. A malformed or unreadable policy refuses (fail
  * closed). Visibility: a "public" override, else a cache under the state root
  * (a `public` answer for 24 h, a `private` one for 1 h before it may
  * downgrade a refusal), else `gh repo view` (5 s). Only when that can't tell
- * does "private" count, and only for the first remote that says it, because every copy
+ * does "private" count, and only for the first remote that says it and only
+ * while that one doesn't answer a stranger over HTTPS, because every copy
  * carries the policy file; `gstack.sealed.privateRemote` in git's config says
  * the same about any other. Unknown counts as public.
  * Findings name file, line, rule and commit, never the matched text.
@@ -313,6 +314,22 @@ export function resolveVisibility(url: string | null, o: VisibilityOptions = {})
   return { visibility, source: `gh repo view ${slug}` };
 }
 
+/** Whether a stranger can read the repository: asked over HTTPS as nobody, without the person's git settings, stored passwords or `.netrc`. False when nothing answers. */
+function anyoneCanRead(url: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const { hosted, canonical, segments } = canonicalRemote(url);
+  if (!hosted) return null;
+  const web = /^(https?:\/\/)(?:[^/]*@)?(.*)$/i.exec(url);
+  const at = web ? web[1]! + web[2]! : `https://${[sshHost(url, env) ?? canonical.split('/')[0], ...segments].join('/')}.git`;
+  const nobody = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-sealed-'));
+  try {
+    const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('GIT_')));
+    try { writeReceipt({ sink: 'sealed-guard', host: remoteHost(at), payloadClass: 'public-read-check', bytes: 0, sha256: sha256Hex(canonical), consent: 'the sealed guard asks the push destination whether it answers without a sign-in', env }); }
+    catch (err) { process.stderr.write(`[sealed-guard] egress receipt could not be written (${(err as Error).message}); proceeding (fail-open)\n`); }
+    const r = spawnSync('git', ['ls-remote', '--', at, 'HEAD'], { cwd: nobody, encoding: 'utf8', timeout: 5_000, env: { ...clean, HOME: nobody, USERPROFILE: nobody, XDG_CONFIG_HOME: nobody, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: path.dirname(nobody), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'false' } });
+    return r.status === 0 ? at : null;
+  } finally { fs.rmSync(nobody, { recursive: true, force: true }); }
+}
+
 export interface SkippedCommit { commit: string; pr?: number; landed?: string }
 
 export interface SealedReport {
@@ -462,47 +479,62 @@ export function homeRemotes(repoRoot: string): Array<{ name: string; url: string
   return names.map(name => ({ name, url: git(repoRoot, ['remote', 'get-url', name]).out.trim() })).filter(h => h.url);
 }
 
-const repository = (url: string) => canonicalRemote(url).canonical;
+export const repository = (url: string) => canonicalRemote(url).canonical;
 export const sameRepository = (a: string, b: string): boolean => repository(a) === repository(b);
+
+/** The repositories the person called private in this clone's git config. */
+export const declaredPrivate = (repoRoot: string): Set<string> => new Set(git(repoRoot, ['config', '--get-all', PRIVATE_REMOTE_KEY]).out.split('\n').filter(Boolean).map(repository));
 
 /** The least private of the addresses a push goes to. What a person or the policy says counts only where GitHub gives no answer; `ask` false takes their word, for a push with nothing to refuse. */
 function destinationVisibility(o: EvaluateOptions, says: SealedPolicy['visibility'], homeUrl: string | undefined, ask: boolean): { visibility: Visibility; source: string; unconfirmed?: string } {
   if (says === 'public') return { visibility: 'public', source: `${VISIBILITY_OVERRIDE_KEY} override` };
   const home = homeUrl && repository(homeUrl);
-  const named = new Set(git(o.repoRoot, ['config', '--get-all', PRIVATE_REMOTE_KEY]).out.split('\n').filter(Boolean).map(repository));
+  const named = declaredPrivate(o.repoRoot);
   const seen = o.urls.map(url => {
     const id = repository(url);
-    const word = says === 'private' && id === home ? `${VISIBILITY_OVERRIDE_KEY} override` : named.has(id) ? PRIVATE_REMOTE_KEY : null;
+    const word = named.has(id) ? PRIVATE_REMOTE_KEY : says === 'private' && id === home ? `${VISIBILITY_OVERRIDE_KEY} override` : null;
     if (word && !ask) return { visibility: 'private' as const, source: word };
     const answer = resolveVisibility(url, { env: o.env, gh: o.gh });
     if (answer.visibility !== 'unknown') return answer;
+    const open = word && word !== PRIVATE_REMOTE_KEY ? anyoneCanRead(url, o.env) : null;
+    if (open) return { visibility: 'public' as const, source: `${open} answers without a sign-in` };
     return word ? { visibility: 'private' as const, source: word } : { ...answer, ...(id === home ? {} : { unconfirmed: id }) };
   });
   return seen.find(v => v.visibility === 'public') ?? seen.find(v => v.visibility !== 'private') ?? seen[0] ?? { visibility: 'unknown', source: 'no push address' };
 }
 
-type GoverningPolicy = { policy: SealedPolicy | null; labels: string[]; says: SealedPolicy['visibility']; homeUrl?: string; waivers: string | null } | { error: string };
-type PolicySource = Pick<EvaluateOptions, 'repoRoot' | 'baseRef' | 'baseLabel' | 'baseBranch'> & { targets: Array<{ pushedSha: string }> };
+/** When a clone doesn't know which branch of a remote is its main one: a branch for each different readable policy that any of them has. */
+function anyBranchPolicies(repoRoot: string, tracked: string): string[] {
+  const refs = git(repoRoot, ['for-each-ref', '--format=%(refname)', tracked]).out.split('\n').filter(Boolean);
+  if (!refs.length) return [];
+  const blobs = git(repoRoot, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], refs.map(r => `${r}:${SEALED_CONFIG_PATH}\n`).join('')).out.split('\n');
+  const first = new Map<string, string>();
+  refs.forEach((r, i) => { if (blobs[i]?.endsWith(' blob') && !first.has(blobs[i]!)) first.set(blobs[i]!, r); });
+  return [...first.values()].filter(r => { const read = sealedPolicyAt(repoRoot, r, r); return !('error' in read) && read.policy; });
+}
+
+type GoverningPolicy = { policy: SealedPolicy | null; labels: string[]; says: SealedPolicy['visibility']; homeUrl?: string; waivers: string[] } | { error: string };
+type PolicySource = Pick<EvaluateOptions, 'repoRoot' | 'baseRef' | 'baseLabel' | 'baseBranch' | 'urls'> & { targets: Array<{ pushedSha: string }> };
 /**
- * The policy a push is held to: the person's own repositories', the destination's base branch's and every pushed commit's. The first
- * of them that has one says what is exempt or waived (never a pushed commit): a fork's main can lag behind. `homeUrl` is the one
+ * The policy a push is held to: the person's own repositories', the destination's base branch's and every pushed commit's. An
+ * exemption or a waiver counts only while every reviewed one of them has it, never from a pushed commit: any of these branches can lag
+ * behind. `homeUrl` is the one
  * repository a "private" speaks for, the first that says so: a copy carries the line along. A "public" counts
- * on the destination's own base branch or in a pushed commit.
+ * on the destination's own main branch or in a pushed commit.
  */
 export function effectivePolicy(o: PolicySource): GoverningPolicy {
   const unreadable = (r: { label: string; error: string }, where: string) => ({ error: `the sealed policy ${where} ${r.label} is unreadable: ${r.error}` });
   const commitAt = (ref: string) => git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).out.trim();
   const homes = homeRemotes(o.repoRoot);
-  const own = homes.map(({ name, url }) => {
+  const own = homes.flatMap(({ name, url }) => {
     const tracked = `refs/remotes/${name}/`;
-    const ref = o.baseRef?.startsWith(tracked) ? o.baseRef
-      : [...(o.baseBranch ? [o.baseBranch] : []), 'HEAD', 'main', 'master'].map(b => tracked + b).find(commitAt)
-        ?? (git(o.repoRoot, ['log', '-1', '--format=%H', `--remotes=${name}`, '--', SEALED_CONFIG_PATH]).out.trim() || null);
-    return { url, ref, label: ref === o.baseRef && o.baseLabel ? o.baseLabel : ref?.startsWith(tracked) ? ref.slice('refs/remotes/'.length) : `${name} ${ref?.slice(0, 12)}` };
+    const ref = o.baseRef?.startsWith(tracked) ? o.baseRef : [...(o.baseBranch ? [o.baseBranch] : []), 'HEAD', 'main', 'master'].map(b => tracked + b).find(commitAt);
+    if (ref) return [{ url, ref, label: ref === o.baseRef && o.baseLabel ? o.baseLabel : ref.slice('refs/remotes/'.length) }];
+    return anyBranchPolicies(o.repoRoot, tracked).map(r => ({ url, ref: r, label: r.slice('refs/remotes/'.length) }));
   });
   const base = own.some(h => h.ref === o.baseRef) ? [] : [{ url: undefined, ref: o.baseRef, label: o.baseLabel ?? o.baseRef ?? '' }];
   let policy: SealedPolicy | null = null;
-  let waivers: string | null = null;
+  const waivers: string[] = [];
   let vouched: string | undefined;
   let open = false;
   const labels: string[] = [];
@@ -512,10 +544,11 @@ export function effectivePolicy(o: PolicySource): GoverningPolicy {
     if ('error' in read) return unreadable(read, 'on');
     if (!read.policy) continue;
     labels.push(label);
-    waivers ??= ref;
+    waivers.push(ref);
     if (read.policy.visibility === 'private') vouched ??= url;
-    open ||= read.policy.visibility === 'public' && ref === o.baseRef;
-    policy = policy ? unionPolicies(policy, read.policy) : read.policy;
+    open ||= read.policy.visibility === 'public' && (ref === o.baseRef || !!url && o.urls.some(to => sameRepository(to, url)));
+    const kept: string[] = policy?.allow_paths.filter(g => read.policy!.allow_paths.includes(g)) ?? read.policy.allow_paths;
+    policy = { ...unionPolicies(policy, read.policy)!, allow_paths: kept };
   }
   for (const t of o.targets) {
     const pushed = sealedPolicyAt(o.repoRoot, t.pushedSha, `commit ${t.pushedSha.slice(0, 12)}`);
@@ -524,7 +557,7 @@ export function effectivePolicy(o: PolicySource): GoverningPolicy {
     open ||= pushed.policy?.visibility === 'public';
     policy = unionPolicies(policy, pushed.policy);
   }
-  return { policy, labels, says: open ? 'public' : vouched ? 'private' : undefined, homeUrl: vouched ?? homes.at(-1)?.url, waivers: waivers ?? o.baseRef };
+  return { policy, labels, says: open ? 'public' : vouched ? 'private' : undefined, homeUrl: vouched ?? homes.at(-1)?.url, waivers: waivers.length ? waivers : o.baseRef ? [o.baseRef] : [] };
 }
 
 /** The whole guard for one push (or range): policies, commits, findings, waivers, visibility, verdict. */
@@ -549,7 +582,8 @@ export function evaluateSealed(o: EvaluateOptions): SealedReport {
     if (glob) exempt.push({ ...f, glob });
     return !glob;
   });
-  const allow = allowEntriesAt(o.repoRoot, governing.waivers);
+  const [allow = [], ...others] = governing.waivers.map(ref => allowEntriesAt(o.repoRoot, ref));
+  for (const more of others) allow.splice(0, allow.length, ...allow.filter(a => more.some(b => b.rule === a.rule && b.path === a.path && b.sha === a.sha)));
   const waived: SealedReport['waived'] = [];
   const findings = found.filter(f => {
     const entry = allow.find(a => a.rule === f.rule && a.path === f.file && a.sha === f.commit);

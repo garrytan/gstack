@@ -2592,7 +2592,9 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   asked, the hook checks every commit; `gstack-pregate sealed` stops, or for
   your own remotes (`upstream`, `origin` or the only one) checks every commit
   that the base branch didn't have at your last fetch and says so. Without
-  `--remote` it also checks the remote a plain `git push` takes the branch to.
+  `--remote` it checks where gstack pushes (`origin`, unless git's `pushRemote`
+  or `pushDefault` names another), and also the remote a plain `git push` takes
+  the branch to.
   `--range` names the commits explicitly. Without a `sealed` policy the
   preflight asks nothing.
 - <a id="sealed-skip"></a>**Skipped commits.** When the base branch resolves, a
@@ -2703,14 +2705,14 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   `.gstack/ship-policy.json` to that release before landing the key.
 - **Policy.** The union of the `sealed` on the main branches of your own
   remotes (`upstream`, then `origin` or the only one), on the destination's base
-  branch and in the pushed commit: a push can tighten it, never relax it. The
-  first of those branches with a `sealed` key gives the `allow_paths` and the
-  waivers, so an exemption it took back doesn't live on in a fork's older main,
+  branch and in the pushed commit: a push can tighten it, never relax it. `allow_paths` and waivers count only while every one of
+  those main branches with a `sealed` key has them, so an exemption that was
+  taken back doesn't live on in a fork's older main; a pushed commit adds none,
   and a pushed deny glob cannot override one. The
   `SEALED:` line names them as `policy=<remote>/<base> + commit <sha12>`.
   `gstack-pregate sealed` only checks and never pushes, so confirm a push with
   `git ls-remote <remote> <ref>`. A malformed or
-  unreadable policy refuses. Waivers come only from that first branch's
+  unreadable policy refuses. Waivers come only from those branches'
   `.gstack/sealed-allow.tsv` (`rule<TAB>path<TAB>sha<TAB>reason`) and are
   listed on every push. A waiver counts only when `sha` is the finding's full
   commit sha (40 hex characters, 64 in a SHA-256 repository); a shortened or
@@ -2722,10 +2724,12 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   the state root (`sealed-visibility.json`: a `public` answer for 24 hours, a
   `private` one for 1 hour before it may turn a refusal into a warning), else
   `gh repo view --json visibility` (5 s). `sealed.visibility: "public"` always
-  counts on the destination's base branch or in a pushed commit. `"private"`
+  counts on the destination's own main branch or in a pushed commit. `"private"`
   counts only when GitHub gives no answer, and only for one repository, because
   every copy carries that line, a public fork too: `upstream` when its main
-  branch says it, else `origin` or the only remote. For another repository that
+  branch says it, else `origin` or the only remote. Even then the guard first
+  tries to read the repository over HTTPS without signing in, and one that
+  answers is public. For another repository that
   `gh` can't read, such as a private fork on GitLab, say so in your clone:
   `git config --add gstack.sealed.privateRemote gitlab.com/<you>/<repo>`.
   Anything else counts as public. Public refuses (`SEALED_OUTPUT_REFUSED`,
