@@ -1282,7 +1282,7 @@ async function tryConnect() {
         }
         setLoadingStatus(
           `Server healthy but no key yet (attempt ${connectAttempts})`,
-          `The browser that gstack opens connects by itself in a moment.\n\nIn your own Chrome: run gstack-extension key in your project's folder, click "enter key" below, paste.`
+          `The browser that gstack opens connects by itself in a moment.\n\nIn your own Chrome: run ~/.claude/skills/gstack/bin/gstack-extension key in your project's folder, click "enter key" below, paste.`
         );
       } else {
         setLoadingStatus(
