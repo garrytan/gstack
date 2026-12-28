@@ -22,7 +22,7 @@ const patterns: Record<EvalSeat, RegExp> = {
 const known: Record<Provider, { id: RegExp; names: string[] }> = {
   anthropic: { id: /^claude-([a-z]{1,24})-\d{1,2}(?:-\d{1,2})?(?:-20\d{6})?$/, names: ['opus', 'sonnet', 'haiku', 'fable'] },
   openai: { id: /^gpt-\d{1,2}(?:\.\d{1,2})?-([a-z]{1,24})$/, names: ['astra', 'sol', 'luna', 'terra', 'pro', 'mini', 'nano', 'codex'] },
-  google: { id: /^gemini-(?:\d{1,2}(?:\.\d{1,2})?-)?([a-z]{1,24})(?:-preview)?$/, names: ['neon', 'carbon', 'argon', 'hydrogen', 'helium', 'flash', 'pro'] },
+  google: { id: /^gemini-(?:\d{1,2}(?:\.\d{1,2})?-)?([a-z]{1,24})(?:-preview)?$/, names: ['neon', 'carbon', 'argon', 'hydrogen', 'helium', 'flash', 'pro', 'live', 'transcribe'] },
 };
 
 export function newFamilies(catalogs: Catalog[]): string[] {
