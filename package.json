@@ -95,8 +95,8 @@
   ],
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.2.141",
-    "@types/bun": "1.4.5",
-    "typescript": "7.0.2"
+    "@types/bun": "1.5.0",
+    "typescript": "7.1.2"
   },
   "overrides": {
     "@hono/node-server": "2.1.6",
