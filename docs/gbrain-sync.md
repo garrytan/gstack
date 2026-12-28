@@ -198,7 +198,9 @@ ARTIFACTS_SYNC: attention: status=held held=1. Sync is holding back 1 file(s) th
 To remediate:
 
 1. Run `gstack-brain-sync --status` (the line prints its absolute path). Each
-   entry under `held` names the file, the scanner rule and both fixes.
+   entry under `held` names the file, the scanner rule and both fixes. The
+   rule `password-or-key` is the check brain pages pass too: it looks at the
+   lines you added, for named passwords as well as known key shapes.
 2. If the match is a false positive on content you never want synced, run
    `gstack-brain-sync --skip-file <path>` to permanently exclude that path;
    `gstack-brain-sync --unskip-file <path>` undoes it.
@@ -208,7 +210,7 @@ To remediate:
    was pushed, treat the secret as exposed.
 
 There's a defense-in-depth hook at `~/.gstack/.git/hooks/pre-commit` that
-runs the same scanner (`bin/gstack-brain-secret-scan.py`) if you manually
+runs the key-shape scanner (`bin/gstack-brain-secret-scan.py`) if you manually
 `git commit` against the repo. `gstack-artifacts-init` and
 `gstack-brain-restore` install it and copy the scanner next to it, so the
 hook keeps working if gstack moves. A hook written by an older gstack checks

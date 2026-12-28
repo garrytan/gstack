@@ -50,6 +50,7 @@ if [ "$1" = sandbox ]; then
     unknown) echo "error: unrecognized subcommand 'sandbox'" >&2; exit 2 ;;
   esac
 fi
+case " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac
 echo "invoked" >> "$STUB_LOG"
 printf '%s\\n' "$*" >> "$STUB_ARGS_LOG"
 case "\${STUB_MODE:-ok}" in

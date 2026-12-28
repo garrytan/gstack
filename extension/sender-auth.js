@@ -13,10 +13,8 @@
  * the page URL) and can be influenced by page content; foreign extensions
  * have a different sender.id. Both are denied, and a denied sender gets
  * { error: 'unauthorized' } with no other fields — never the token, never
- * the port. This mirrors the server side of the v1.63 token model: the
- * browse server releases AUTH_TOKEN only to the pinned extension Origin via
- * POST /extension-token, so the extension must not re-leak it to contexts
- * the server would never have trusted.
+ * the port. The daemon hands its key only to the service worker of the
+ * extension it loaded itself, so the extension must not pass it on.
  */
 (function (root) {
   'use strict';

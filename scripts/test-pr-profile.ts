@@ -247,6 +247,7 @@ export const FREE_ONLY_PR_FILES = [
   'careful/bin/check-careful.sh', // /careful PreToolUse hook: covered by test/hook-scripts.test.ts; no paid fixture copies or runs it.
   'careful/bin/mask-commit-message.awk', // Loaded only by check-careful.sh (above): covered by test/hook-scripts.test.ts.
   'careful/bin/mask-search-pattern.awk', // Loaded only by check-careful.sh (above): covered by test/careful-search-pattern.test.ts.
+  'careful/bin/shell-words.awk', // Loaded only by check-careful.sh (above): covered by test/careful-shell-words.test.ts.
   // Reporting and launch tools: they read CI history or start a lane, never run inside a paid case.
   'scripts/test-health-report.ts',
   'scripts/bump-harness-version.ts',

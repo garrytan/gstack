@@ -54,7 +54,7 @@ export const PREFILTER_RULES: PrefilterRules = {
  * changing that script, re-check the rules above against it, extend test/helpers/hook-fuzz.ts with the new rule's
  * words, and update this value; test/hook-fast-paths.test.ts fails until they agree.
  */
-export const CHECK_CAREFUL_SHA256 = '023625e5af5bc8f919da2ef27a6089ca666939a7b1d87d3d09836d7083bb9a63';
+export const CHECK_CAREFUL_SHA256 = '3170df23655344a4d25065b068c538dd6fa4ca0a5985e06cf69be2c5a85b1723';
 
 /**
  * sha256 of the careful/bin/hook-extract.sh that check-careful.sh sources. The script asks about every command when it
@@ -62,6 +62,13 @@ export const CHECK_CAREFUL_SHA256 = '023625e5af5bc8f919da2ef27a6089ca666939a7b1d
  * After changing hook-extract.sh, update this value.
  */
 export const HOOK_EXTRACT_SHA256 = 'e34b79be021489d48158f1080555ee826ac1b0dc6e740d285313b3dfda47cc58';
+
+/**
+ * sha256 of the careful/bin/shell-words.awk that check-careful.sh reads every command with. The script asks about every
+ * command when it is missing, and a later version may find more, so any other content passes nothing here. After
+ * changing shell-words.awk, re-check the rules above and update this value.
+ */
+export const SHELL_WORDS_SHA256 = '47b7595d99243f1663cf58015dd83f6e832c7c3bd4f9644cc2f926f80f8ea4a6';
 
 const MAX_COMMAND_LENGTH = 1024;
 const MAX_SCRIPT_BYTES = 1048576;
@@ -138,7 +145,7 @@ export function shellCheckCanRun(gstackRoot: string, env: NodeJS.ProcessEnv = pr
       return false;
     }
   };
-  if (digestOf(gstackRoot, 'careful/bin/check-careful.sh') !== CHECK_CAREFUL_SHA256 || digestOf(gstackRoot, 'careful/bin/hook-extract.sh') !== HOOK_EXTRACT_SHA256 || !isFile('bin/gstack-state-root.sh')) return false;
+  if (digestOf(gstackRoot, 'careful/bin/check-careful.sh') !== CHECK_CAREFUL_SHA256 || digestOf(gstackRoot, 'careful/bin/hook-extract.sh') !== HOOK_EXTRACT_SHA256 || digestOf(gstackRoot, 'careful/bin/shell-words.awk') !== SHELL_WORDS_SHA256 || !isFile('bin/gstack-state-root.sh')) return false;
   const onPath = (tool: string) => Bun.which(tool, { PATH: env.PATH ?? '' }) !== null;
   return SHELL_TOOLS.every(onPath) && (onPath('python3') || onPath('node') || onPath('bun'));
 }

@@ -52,11 +52,12 @@ if (!/^https?:\/\//i.test(url)) {
 }
 
 const { chromium } = await import('playwright');
+const { CHROMIUM_SANDBOX_HELP, explainSandboxFailure, shouldEnableChromiumSandbox } = await import('../browse/src/chromium-sandbox');
 const executablePath = process.env.GSTACK_CHROMIUM_PATH || undefined;
 const browser = await chromium.launch({
   ...(executablePath ? { executablePath } : {}),
-  args: process.env.GSTACK_CHROMIUM_NO_SANDBOX === '1' ? ['--no-sandbox'] : [],
-}).catch((err: Error) => die(1, `BROWSER_UNAVAILABLE ${String(err.message).split('\n')[0]}\nfix: run ${path.join(import.meta.dir, 'gstack-browser-ensure')}, or point GSTACK_CHROMIUM_PATH at a working Chromium`));
+  chromiumSandbox: shouldEnableChromiumSandbox(),
+}).catch(explainSandboxFailure).catch((err: Error) => die(1, err.message.startsWith(CHROMIUM_SANDBOX_HELP) ? `BROWSER_UNAVAILABLE ${err.message}` : `BROWSER_UNAVAILABLE ${String(err.message).split('\n')[0]}\nfix: run ${path.join(import.meta.dir, 'gstack-browser-ensure')}, or point GSTACK_CHROMIUM_PATH at a working Chromium`));
 
 async function openPage(mode: 'capture' | 'still', scale: number) {
   const context = await browser.newContext({ viewport: { width: opts.width, height: opts.height }, deviceScaleFactor: scale, reducedMotion: 'no-preference' });

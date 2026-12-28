@@ -263,13 +263,16 @@ export function gbrainChildCwd(cwd?: string, env: NodeJS.ProcessEnv = process.en
   return dir && existsSync(dir) ? dir : tmpdir();
 }
 
+/** The page names gstack saves under: nothing a shell, cmd.exe or gbrain's own options would read as more than a name. */
+export const PAGE_SLUG = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_./-]{0,299}$/u;
+
 export interface SpawnGbrainOptions {
-  /** Timeout in milliseconds. Defaults to 30s. */
+  /** Timeout in milliseconds. Defaults to 30s; 0 means none. */
   timeout?: number;
   /** Working directory for the child process. */
   cwd?: string;
   /** Stdio configuration. Defaults to capturing both stdout and stderr. */
-  stdio?: "inherit" | "pipe" | "ignore" | Array<"inherit" | "pipe" | "ignore">;
+  stdio?: "inherit" | "pipe" | "ignore" | Array<"inherit" | "pipe" | "ignore" | number>;
   /**
    * Base env to extend before seeding DATABASE_URL. Defaults to
    * `process.env`. Tests inject a synthetic env so the spawn picks up a

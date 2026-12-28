@@ -4,6 +4,8 @@
  */
 import { request as playwrightRequest, type APIRequestContext, type APIResponse, type Download, type Page, type Request } from 'playwright';
 import { lookup } from 'node:dns/promises';
+import { assertSite } from './agent-sites';
+import { untilStopped } from './site-guard';
 import type { BrowserManager } from './browser-manager';
 import { blockedNavigationReason, classifyAddress, validateNavigationUrl } from './url-validation';
 
@@ -143,7 +145,8 @@ export async function downloadChecked(bm: BrowserManager, page: Page, work: () =
   let download: Download | undefined;
   try {
     const started = work().then((value) => (download = value));
-    await bm.failIfNavigationBlocked(page, started);
+    await bm.failIfNavigationBlocked(page, untilStopped(page, started));
+    for (const url of [...requests.filter((req) => req.isNavigationRequest()).map((req) => req.url()), download!.url()]) assertSite(url);
     const reason = await blockedNavigationReason(download!.url());
     if (reason) throw new Error(reason);
     const answered = (req: Request) => Promise.race([

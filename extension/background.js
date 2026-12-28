@@ -16,56 +16,66 @@ importScripts('sender-auth.js');
 const DEFAULT_PORT = 34567;  // Well-known port used by `$B connect`
 let serverPort = null;
 let authToken = null;
+let panelKey = null;
+let panelKeyRefused = false;
+let givenToken = null;  // authToken, when the daemon that started this browser gave it
+let loads = 0;          // a check that began before the last loadConnection changes nothing
+let checks = 0;         // of two checks at once, only the later one may say that nothing is connected
 let isConnected = false;
 let healthInterval = null;
 
-// ─── Port Discovery ────────────────────────────────────────────
+// ─── Connection ────────────────────────────────────────────────
 
-async function loadPort() {
-  const data = await chrome.storage.local.get('port');
-  serverPort = data.port || DEFAULT_PORT;
-  return serverPort;
+// A daemon's token comes with its port and only ever goes there. The daemon that
+// started this browser puts both into session storage, which is gone when the
+// browser closes; in the person's own Chrome we ask for the token with the panel
+// key (below). Content scripts can read neither storage.
+const storageClosed = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+
+async function loadConnection() {
+  const [{ connection }, saved] = await Promise.all([
+    chrome.storage.session.get('connection'),
+    chrome.storage.local.get(['port', 'panelKey']),
+  ]);
+  loads++;
+  serverPort = connection?.port || saved.port || DEFAULT_PORT;
+  givenToken = authToken = connection?.token || null;
+  panelKey = saved.panelKey || null;
 }
 
-async function savePort(port) {
-  serverPort = port;
-  await chrome.storage.local.set({ port });
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes.connection) loadConnection().then(checkHealth);
+});
+
+async function saveConnection(port, key) {
+  await storageClosed;
+  await chrome.storage.local.set(key ? { port, panelKey: key } : { port });
+  if (key || port !== serverPort) {
+    panelKeyRefused = false;
+    await chrome.storage.session.set({ connection: { port, token: null } });
+  }
+  await loadConnection();
+}
+
+// The panel key is typed once, as PORT:KEY. It stays here: the daemon shows that
+// it has the same one, then we do, and we get its token (browse/src/panel-key.ts).
+async function tokenForPanelKey(port) {
+  const ask = async (body) => {
+    const resp = await fetch(`http://127.0.0.1:${port}/panel-connect`, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(3000) });
+    return resp.ok ? resp.json() : {};
+  };
+  const bytes = (text) => new TextEncoder().encode(text);
+  const key = await crypto.subtle.importKey('raw', bytes(panelKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const proofOf = async (side, nonce, serverNonce) =>
+    Array.from(new Uint8Array(await crypto.subtle.sign('HMAC', key, bytes(`${side}|${port}|${nonce}|${serverNonce}`))), (b) => b.toString(16).padStart(2, '0')).join('');
+  const nonce = crypto.randomUUID();
+  const daemon = await ask({ nonce });
+  if (!daemon.proof || daemon.proof !== await proofOf('server', nonce, daemon.nonce)) return null;
+  return (await ask({ nonce, proof: await proofOf('panel', nonce, daemon.nonce) })).token || null;
 }
 
 function getBaseUrl() {
   return serverPort ? `http://127.0.0.1:${serverPort}` : null;
-}
-
-// ─── Auth Token Bootstrap ─────────────────────────────────────
-
-// Token bootstrap: POST /extension-token. The server validates our Origin
-// (chrome-extension://<pinned id> — the manifest "key" pins the ID) before
-// releasing the token. GET /health is liveness/status only and never
-// carries a token. Returns true on success, false on failure; a 403 means
-// the server doesn't trust this extension identity — treat as disconnected
-// rather than retrying forever with a stale token.
-async function loadAuthToken() {
-  const base = getBaseUrl();
-  if (!base) return false;
-  try {
-    const resp = await fetch(`${base}/extension-token`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(3000),
-    });
-    if (resp.status === 403) {
-      console.error('[gstack bg] /extension-token 403 — extension identity not trusted by server');
-      authToken = null;
-      setDisconnected();
-      return false;
-    }
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data.token) { authToken = data.token; return true; }
-    }
-  } catch (err) {
-    console.error('[gstack bg] Failed to load auth token:', err.message);
-  }
-  return false;
 }
 
 // ─── Health Polling ────────────────────────────────────────────
@@ -77,24 +87,44 @@ async function checkHealth() {
     return;
   }
 
+  const load = loads;
+  const check = ++checks;
+  let refused = false;
+  let data = null;
+  let token = null;
   try {
     const resp = await fetch(`${base}/health`, { signal: AbortSignal.timeout(3000) });
-    if (!resp.ok) { setDisconnected(); return; }
-    const data = await resp.json();
-    if (data.status === 'healthy') {
-      // Always refresh the auth token — the server generates a new token
-      // on each restart, so the old one becomes stale. loadAuthToken()
-      // already flips to disconnected on a 403.
-      const gotToken = await loadAuthToken();
-      if (!gotToken && !authToken) return;
-      setConnected(data);
-    } else {
-      setDisconnected();
+    if (resp.ok) data = await resp.json();
+    if (load !== loads) return;
+    if (data?.status === 'healthy') {
+      token = await currentToken(base, load);
+      refused = !token;
     }
   } catch (err) {
     console.error('[gstack bg] Health check failed:', err.message);
+  }
+  if (load !== loads) return;
+  if (token) {
+    authToken = token;
+    panelKeyRefused = false;
+    setConnected(data);
+  } else if (check === checks) {
+    if (refused) panelKeyRefused = true;
     setDisconnected();
   }
+}
+
+// A browse server that was started again has another token, so a given one it
+// refuses is dropped. With a panel key we ask each time, and so also notice when
+// something else answers on its port.
+async function currentToken(base, load) {
+  if (givenToken) {
+    const resp = await fetch(`${base}/refs`, { signal: AbortSignal.timeout(3000), headers: { Authorization: `Bearer ${givenToken}` } });
+    if (resp.ok) return givenToken;
+    if (resp.status === 401 && load === loads) await chrome.storage.session.set({ connection: { port: serverPort, token: null } });
+    return null;
+  }
+  return panelKey ? tokenForPanelKey(serverPort) : null;
 }
 
 function setConnected(healthData) {
@@ -103,7 +133,7 @@ function setConnected(healthData) {
   chrome.action.setBadgeBackgroundColor({ color: '#F59E0B' });
   chrome.action.setBadgeText({ text: ' ' });
 
-  // Broadcast health to popup and side panel (token excluded — use getToken message instead)
+  // Broadcast health to popup and side panel (token excluded — use getPort message instead)
   chrome.runtime.sendMessage({ type: 'health', data: healthData }).catch((err) => {
     console.debug('[gstack bg] No listener for health broadcast:', err.message);
   });
@@ -117,7 +147,8 @@ function setConnected(healthData) {
 function setDisconnected() {
   const wasConnected = isConnected;
   isConnected = false;
-  // Keep authToken — it persists across reconnections
+  // Keep a given token — it persists across reconnections. With a panel key we ask again.
+  authToken = givenToken;
   chrome.action.setBadgeText({ text: '' });
 
   chrome.runtime.sendMessage({ type: 'health', data: null }).catch((err) => {
@@ -328,7 +359,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'getPort') {
-    sendResponse({ port: serverPort, connected: isConnected, token: authToken });
+    sendResponse({ port: serverPort, connected: isConnected, token: authToken, hasKey: !!panelKey && !panelKeyRefused });
     return true;
   }
 
@@ -338,7 +369,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'setPort') {
-    savePort(msg.port).then(() => {
+    saveConnection(msg.port, msg.key).then(() => {
       checkHealth();
       sendResponse({ ok: true });
     });
@@ -597,7 +628,7 @@ async function announceIdentityPinOnce() {
 // (Chromium launches before Bun.serve starts). Retry every 1s for the
 // first 15 seconds, then switch to 10s polling.
 announceIdentityPinOnce();
-loadPort().then(() => {
+loadConnection().then(() => {
   let startupAttempts = 0;
   const startupCheck = setInterval(async () => {
     startupAttempts++;

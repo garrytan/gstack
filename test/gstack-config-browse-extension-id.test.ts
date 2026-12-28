@@ -1,6 +1,6 @@
 /**
  * browse_extension_id (D1): the one override for which Chrome extension the
- * browse daemon trusts on /extension-token and the terminal-agent /ws. It
+ * browse daemon connects to and the terminal-agent /ws accepts. It
  * lives only in gstack-config (never an env var a project .env could set),
  * defaults to empty (gstack's published extension), and rejects anything
  * that is not a Chrome extension ID.

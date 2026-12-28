@@ -1,6 +1,6 @@
 /**
  * Daemon routes outside the named areas: the cookie-picker sub-router, the
- * welcome page, the pinned-origin token bootstrap, liveness, refs and the
+ * welcome page, liveness, refs and the
  * memory diagnostic.
  */
 
@@ -62,22 +62,9 @@ export const coreRoutes: RouteEntry[] = [
     },
   },
 
-  // ─── POST /extension-token — pinned-origin token bootstrap ──────
-  //
-  // The ONLY endpoint that hands out AUTH_TOKEN. The token is released only
-  // to the one extension identity we ship: the Origin header must be exactly
-  // `chrome-extension://<GSTACK_EXTENSION_ID>` and the Host must be loopback
-  // (the extension-origin gate). Chrome sets Origin on cross-origin POSTs
-  // from extension contexts and web pages cannot forge a chrome-extension://
-  // Origin. Local listener only: NEVER added to TUNNEL_PATHS.
-  {
-    method: 'POST', path: '/extension-token', auth: 'extension-origin', surfaces: ['local'],
-    handler: (_req, _r, ctx) => json({ token: ctx.bootstrapRootToken }),
-  },
-
   // Health check — no auth required, does NOT reset idle timer. NEVER carries
-  // a token in any mode: token bootstrap is POST /extension-token and shell
-  // auth is POST /pty-session. Liveness/status only.
+  // a token in any mode: the side panel gets it from
+  // BrowserManager.connectExtension or POST /panel-connect, and shell auth is POST /pty-session. Liveness/status only.
   //
   // `status` is daemon liveness (Chromium connected); the CLI gates every
   // command on it. `activeTab.responsive` is the active tab's main thread,

@@ -13,7 +13,6 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { buildHeadedServerEnv } from '../src/cli';
-import { GSTACK_EXTENSION_ID } from '../src/server';
 import { DEFAULT_PAIR_SCOPES, createToken } from '../src/token-registry';
 import { getActivityHistory } from '../src/activity';
 import { makeServer, stubRouteContext, callRoute, fakeTunnel, type TestServer } from './route-test-harness';
@@ -56,27 +55,6 @@ afterAll(() => {
 });
 
 describe('Server auth security', () => {
-  // Test 1a: the pinned-origin bootstrap endpoint releases the token only to
-  // the exact extension Origin with a loopback Host (parsed from host:port,
-  // never compared literally against the raw header).
-  test('POST /extension-token gates on pinned Origin and loopback Host', async () => {
-    const pinned = `chrome-extension://${GSTACK_EXTENSION_ID}`;
-    const post = (headers: Record<string, string>) => server.local('/extension-token', { method: 'POST', headers });
-    for (const host of ['127.0.0.1:34567', 'localhost:34567']) {
-      const ok = await statusAndJson(await post({ Origin: pinned, Host: host }));
-      expect(ok).toEqual({ status: 200, body: { token: server.rootToken } });
-    }
-    for (const headers of [
-      { Origin: pinned, Host: 'evil.example:34567' },
-      { Origin: pinned },
-      { Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', Host: '127.0.0.1:34567' },
-      { Host: '127.0.0.1:34567', ...bearer(server.rootToken) },
-    ] as Array<Record<string, string>>) {
-      const denied = await statusAndJson(await post(headers));
-      expect(denied).toEqual({ status: 403, body: { error: 'Forbidden' } });
-    }
-  });
-
   // Test 1c: newtab must check domain restrictions (security audit finding #5)
   // Domain check for newtab is now unified with goto in the scope check section:
   // (command === 'goto' || command === 'newtab') && args[0] → checkDomain

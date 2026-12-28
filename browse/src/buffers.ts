@@ -139,6 +139,7 @@ export interface LogEntry {
   level: string;
   text: string;
   tabId?: number;
+  sites?: string[];    // sites on the page at that moment (agent-sites.ts)
 }
 
 export interface NetworkEntry {
@@ -150,6 +151,7 @@ export interface NetworkEntry {
   size?: number;
   failure?: string;
   tabId?: number;
+  sites?: string[];    // sites on the page at that moment (agent-sites.ts)
 }
 
 export interface DialogEntry {
@@ -160,6 +162,7 @@ export interface DialogEntry {
   action: string;      // 'accepted' | 'dismissed'
   response?: string;   // text provided for prompt
   tabId?: number;
+  sites?: string[];    // sites on the page at that moment (agent-sites.ts)
 }
 
 // ─── Buffer Instances ───────────────────────────────────────

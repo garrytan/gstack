@@ -14,14 +14,14 @@
 # already approved (Codex #15 trust boundary). The skill template (/plan-tune
 # distill review section) handles the confirm UX.
 #
-# gbrain integration: when gbrain is configured, the skill template ALSO
-# invokes mcp__gbrain__put_page / extract_facts / add_tag in the same turn
-# (those are MCP tools, not CLI-callable). Pass --gbrain-published true to
-# mark the proposal as mirrored to gbrain. The local file always gets the
-# write so it's the durable source-of-truth even on machines without gbrain.
+# gbrain integration: --to-brain also saves a memory-nugget as a brain page
+# through gstack-gbrain and records whether that worked. The local file always
+# gets the write so it's the durable source-of-truth even on machines without
+# gbrain. --gbrain-published true only records that the nugget is in gbrain.
 #
 # Usage:
 #   gstack-distill-apply --proposal <N>                # apply Nth proposal
+#   gstack-distill-apply --proposal <N> --to-brain
 #   gstack-distill-apply --proposal <N> --gbrain-published true
 #   gstack-distill-apply --list                        # show pending proposals
 set -euo pipefail
@@ -54,11 +54,13 @@ MEMORY_FILE="$GSTACK_HOME/free-text-memory.json"
 ACTION="apply"
 PROPOSAL_IDX=""
 GBRAIN_PUBLISHED="false"
+TO_BRAIN="false"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --proposal) PROPOSAL_IDX="$2"; shift 2 ;;
     --gbrain-published) GBRAIN_PUBLISHED="$2"; shift 2 ;;
+    --to-brain) TO_BRAIN="true"; shift ;;
     --list) ACTION="list"; shift ;;
     --help|-h)
       sed -n '1,/^set -euo/p' "$0" | sed 's|^# \?||'
@@ -119,6 +121,9 @@ PREF_BIN="$SCRIPT_DIR/gstack-question-preference" \
 GSTACK_STATE_ROOT="$GSTACK_HOME" \
 GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" \
 GBRAIN_PUBLISHED="$GBRAIN_PUBLISHED" \
+TO_BRAIN="$TO_BRAIN" \
+SAVE_BIN="$SCRIPT_DIR/gstack-gbrain" \
+PROJECT_SLUG="$SLUG" \
 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
   const fs = require("fs");
   const idx = parseInt(process.env.PROPOSAL_IDX, 10);
@@ -131,9 +136,10 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override
   const pr = proposals[idx];
 
   const stamp = new Date().toISOString();
+  let published = process.env.GBRAIN_PUBLISHED === "true";
 
   // Memory-nugget: always write to local file (durable source-of-truth even
-  // when gbrain is configured — gbrain is mirror, file is canon for the
+  // when gbrain has it too — gbrain is mirror, file is canon for the
   // PreToolUse hook injection path in Layer 8).
   if (pr.kind === "memory-nugget") {
     const memPath = process.env.MEMORY_FILE_PATH;
@@ -147,11 +153,21 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override
         process.exit(1);
       }
     }
+    if (process.env.TO_BRAIN === "true") {
+      const { runScriptSync } = await import(process.env.GSTACK_LIB_DIR + "/script-invocation.ts");
+      const slug = ["nuggets/" + process.env.PROJECT_SLUG, String(p.generated_at || stamp).replace(/\D/g, ""), idx].join("-");
+      const tags = ["nugget", ...(pr.applies_to_signal_keys || [])].map((tag) => JSON.stringify(String(tag))).join(", ");
+      const page = "---\ntitle: \"Nugget from " + process.env.PROJECT_SLUG + "\"\ntype: note\ntags: [" + tags + "]\n---\n" + pr.nugget + "\n";
+      const res = runScriptSync(process.env.SAVE_BIN, ["put", slug], { input: page, encoding: "utf-8" });
+      published = res.status === 0;
+      const said = (res.stderr || "").trim() || res.error?.message || "exit " + res.status;
+      console.log(published ? "BRAIN: saved " + slug + (res.stderr ? " (" + said + ")" : "") : "BRAIN: not saved (" + said + ")");
+    }
     mem.nuggets.push({
       nugget: pr.nugget,
       applies_to_signal_keys: pr.applies_to_signal_keys || [],
       applied_at: stamp,
-      gbrain_published: process.env.GBRAIN_PUBLISHED === "true",
+      gbrain_published: published,
       source_quotes: pr.source_quotes || [],
     });
     const tmp = memPath + ".tmp";
@@ -199,7 +215,7 @@ bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override
 
   // Mark the proposal as applied so /plan-tune list shows it consumed.
   pr.applied_at = stamp;
-  pr.gbrain_published = process.env.GBRAIN_PUBLISHED === "true";
+  pr.gbrain_published = published;
   const tmp = process.env.PROPOSAL_FILE_PATH + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(p, null, 2));
   fs.renameSync(tmp, process.env.PROPOSAL_FILE_PATH);

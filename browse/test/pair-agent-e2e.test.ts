@@ -201,36 +201,13 @@ describe('pair-agent flow end-to-end (HTTP only, no ngrok)', () => {
     expect(resp.status).toBe(200);
     const body = await resp.json() as any;
     expect(body.status).toBeDefined();
-    // v1.62: token bootstrap moved to POST /extension-token. /health is
-    // liveness-only in every mode.
+    // /health is liveness-only in every mode.
     expect(body.token).toBeUndefined();
   });
 
   test('GET /health without origin does NOT include token', async () => {
     const resp = await fetch(`${daemon.baseUrl}/health`);
     expect(resp.status).toBe(200);
-    const body = await resp.json() as any;
-    expect(body.token).toBeUndefined();
-  });
-
-  test('POST /extension-token with pinned Origin over real HTTP (Host carries port) returns the token', async () => {
-    // Real fetch → Host arrives as '127.0.0.1:<port>'; the server must parse
-    // the hostname out rather than compare the raw header (amendment C9).
-    const resp = await fetch(`${daemon.baseUrl}/extension-token`, {
-      method: 'POST',
-      headers: { Origin: `chrome-extension://${GSTACK_EXTENSION_ID}` },
-    });
-    expect(resp.status).toBe(200);
-    const body = await resp.json() as any;
-    expect(body.token).toBe(daemon.token);
-  });
-
-  test('POST /extension-token with a non-pinned extension Origin returns 403 without the token', async () => {
-    const resp = await fetch(`${daemon.baseUrl}/extension-token`, {
-      method: 'POST',
-      headers: { Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
-    });
-    expect(resp.status).toBe(403);
     const body = await resp.json() as any;
     expect(body.token).toBeUndefined();
   });

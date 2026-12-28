@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { validateReadPath } from './path-security';
+import { assertSite } from './agent-sites';
 
 /** Metadata services reached by name rather than address. */
 const BLOCKED_METADATA_HOSTNAMES = new Set([
@@ -329,6 +330,8 @@ export async function validateNavigationUrl(url: string): Promise<string> {
   } catch {
     throw new Error(`Invalid URL: ${url}`);
   }
+
+  assertSite(parsed.href);
 
   // file:// path: validate against safe-dirs and allow; otherwise defer to http(s) logic.
   if (parsed.protocol === 'file:') {

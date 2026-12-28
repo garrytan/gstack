@@ -31,7 +31,8 @@ type ChecksRead =
   | { kind: 'none-required' }
   | { kind: 'error'; cause: string; stderr: string };
 
-const PASS_BUCKETS = new Set(['pass', 'skipping', 'neutral']);
+const SKIPPED_BUCKETS = new Set(['skipping', 'neutral']);
+const PASS_BUCKETS = new Set(['pass', ...SKIPPED_BUCKETS]);
 const HEAD_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const RANK: Record<Klass, number> = { pass: 0, pending: 1, fail: 2 };
 
@@ -55,6 +56,7 @@ Exit codes: 0 PASS, 1 FAIL, 2 PENDING, 3 NO_CHECKS, 4 ERROR.
 
 Buckets: pass, skipping and neutral pass; pending waits; fail, cancel and any
 unknown bucket fail; a missing bucket field is ERROR (needs gh >= ${MIN_GH_VERSION}).
+When every check is skipping or neutral, no CI ran: NO_CHECKS.
 
 Options:
   --exclude NAME          drop one named non-required check from the verdict
@@ -65,7 +67,7 @@ Options:
   --wait SECONDS          keep polling while PENDING, up to SECONDS (default 0)
   --interval SECONDS      poll interval (default and minimum 60, plus jitter;
                           a smaller value is raised to 60)
-  --registration-wait S   when no check exists yet, re-poll up to S seconds
+  --registration-wait S   while the verdict is NO_CHECKS, re-poll up to S seconds
                           before reporting NO_CHECKS (default 0; use 60 right
                           after a push, when checks may not be registered yet)
   A GitHub rate limit waits for its reset, never retries at once (GST-1713).
@@ -137,6 +139,9 @@ export function evaluateChecks(required: GhResult, all: GhResult, excludes: stri
   for (const obs of requiredRows) observe(obs);
   for (const obs of head) observe({ ...obs, link: '' });
   if (rows.size === 0) return { verdict: 'NO_CHECKS', lines: notes.filter(n => !n.includes('no required checks')) };
+  if ([...rows.values()].every(row => SKIPPED_BUCKETS.has(row.bucket))) {
+    return { verdict: 'NO_CHECKS', lines: [`NOTE every check was skipped: ${[...rows.keys()].sort().join(', ')}`, ...notes] };
+  }
 
   const excluded = new Set<string>();
   const lines: string[] = [];

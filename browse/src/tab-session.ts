@@ -17,6 +17,7 @@
  */
 
 import type { Page, Locator, Frame } from 'playwright';
+import { sitesOn } from './agent-sites';
 
 export interface RefEntry {
   locator: Locator;
@@ -43,10 +44,12 @@ export class TabSession {
 
   // ─── Ref Map (snapshot → @e1, @e2, @c1, @c2, ...) ────────
   private refMap: Map<string, RefEntry> = new Map();
+  private refSites: string[] = [];
 
   // ─── Snapshot Diffing ─────────────────────────────────────
   // NOT cleared on navigation — it's a view-keyed text baseline for diffing
   private lastSnapshot: SnapshotBaseline | null = null;
+  private lastSnapshotSites: string[] = [];
 
   // ─── Frame context ─────────────────────────────────────────
   private activeFrame: Frame | null = null;
@@ -93,10 +96,12 @@ export class TabSession {
   // ─── Ref Map ──────────────────────────────────────────────
   setRefMap(refs: Map<string, RefEntry>) {
     this.refMap = refs;
+    this.refSites = sitesOn(this.page);
   }
 
   clearRefs() {
     this.refMap.clear();
+    this.refSites = [];
   }
 
   /**
@@ -147,6 +152,17 @@ export class TabSession {
   // ─── Snapshot Diffing ─────────────────────────────────────
   setLastSnapshot(snapshot: SnapshotBaseline | null) {
     this.lastSnapshot = snapshot;
+    this.lastSnapshotSites = snapshot ? sitesOn(this.page) : [];
+  }
+
+  /** The sites the page showed when the refs were taken. */
+  getRefSites(): string[] {
+    return this.refSites;
+  }
+
+  /** The sites the page showed when the baseline was taken. */
+  getLastSnapshotSites(): string[] {
+    return this.lastSnapshotSites;
   }
 
   getLastSnapshot(): SnapshotBaseline | null {

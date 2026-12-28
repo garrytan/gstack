@@ -64,10 +64,10 @@ export function stubRouteContext(overrides: Partial<RouteContext> = {}): RouteCo
     isRootRequest: () => true,
     getTokenInfo: () => null,
     hasSseCookie: () => false,
-    isPinnedExtensionRequest: () => false,
     isRootTokenValue: () => false,
     bootstrapRootToken: 'stub-root-token-0123456789',
     resetIdleTimer: unexpected('resetIdleTimer'),
+    rememberPanelPort: () => {},
     terminal: {
       readPort: unexpected('terminal.readPort'),
       grantToken: unexpected('terminal.grantToken'),

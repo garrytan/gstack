@@ -56,11 +56,10 @@ the only execution surface in the sidebar now.
 
 **`/health` MUST NOT surface any token — and it no longer does** (v1.63+).
 The historical headed-mode leak of `AUTH_TOKEN` is fixed: `GET /health` is
-liveness/status only in every mode. Token bootstrap is `POST /extension-token`,
-which validates the caller's Origin against the pinned extension identity
-(the `key` field in `extension/manifest.json` pins the extension ID —
-`GSTACK_EXTENSION_ID` in `browse/src/server.ts`, derivation reproducible via
-`bun browse/scripts/extension-id.ts`) plus a loopback Host. PTY auth still
+liveness/status only in every mode, and no other route hands a token out. The
+daemon gives port and token to the extension through the browser it started
+(`connectExtension` in `browse/src/browser-manager.ts`), and only to the
+extension with the pinned id (`browse/src/extension-id.ts`). PTY auth still
 flows through `POST /pty-session` only. Don't add any token to `/health`.
 
 **Transport-layer security** (v1.6.0.0+). When `pair-agent` starts an ngrok tunnel,

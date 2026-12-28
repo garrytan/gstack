@@ -36,7 +36,7 @@ attacks. A person who knows the code is as good as a model. Push first: they rea
 2. Give each reader its file as the whole prompt, and send the answer to a file. Any of these will do, with a time limit
    that fits the change:
    ```bash
-   codex exec - -s read-only -o .gstack/tmp/reply-1.md < .gstack/tmp/reader-1.md > .gstack/tmp/reader-1.log 2>&1
+   "$GS/gstack-codex-probe" run-with-timeout --user-invoked 1800 codex exec - -s read-only -c 'skills.include_instructions=false' -o .gstack/tmp/reply-1.md < .gstack/tmp/reader-1.md > .gstack/tmp/reader-1.log 2>&1
    claude -p --allowedTools Read,Grep,Glob < .gstack/tmp/reader-2.md > .gstack/tmp/reply-2.md 2> .gstack/tmp/reader-2.log
    ```
    A subagent on another company's model works too: tell it to read the file, answer in the form it asks for, and write

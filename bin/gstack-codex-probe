@@ -26,6 +26,8 @@
 #                                              3 when codex_reviews refuses the send;
 #                                              --effort appends the resolved
 #                                              model_reasoning_effort to a codex command;
+#                                              codex exec and review start without the
+#                                              user's MCP servers, apps and plugins;
 #                                              --request-effort is /codex --effort (empty: none)
 #   log-event <event> [detail]                 silent; exit 0
 #   log-hang <skill> <prompt-size>             silent; exit 0
@@ -488,6 +490,7 @@ _gstack_codex_extract_model_arg() {
   # config override; fall back to top-level model in config.toml unless
   # --ignore-user-config is passed. Prints the resolved model slug (or empty).
   local _arg _val _found="" _ignore_cfg=0 _sub="" _codex_home
+  [ "${1:-} ${2:-}" != "exec review" ] || shift
   while [ "$#" -gt 0 ]; do
     _arg="$1"; shift
     case "$_arg" in
@@ -556,16 +559,42 @@ _gstack_codex_catalog_override_path() {
   return 0
 }
 
+_gstack_codex_service_args() {
+  # Print, one per line, the arguments that keep the user's MCP servers, apps
+  # and plugins out of a run gstack starts itself (lib/codex-services.ts).
+  # <codex binary> <the run's arguments...>
+  local _bin="$1" _out
+  shift
+  local GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+  _out=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" run "$_GSTACK_CODEX_BIN/../lib/codex-services.ts" --codex-bin "$_bin" -- "$@" 2>/dev/null) || _out=""
+  [ -n "$_out" ] || _out=$(printf '%s\n' -c features.apps=false -c features.plugins=false --ignore-user-config)
+  printf '%s\n' "$_out"
+}
+
+_gstack_codex_without_config() {
+  # One line on stderr for a run that needs --ignore-user-config, or exit 1 and
+  # the reason when this Codex doesn't have it. <codex binary> <exec|review>
+  local _help
+  _help=$(_CODEX_DEADLINE='' _gstack_codex_timeout_wrapper 10 "$1" exec --help </dev/null 2>/dev/null)
+  case "$_help" in ''|*--ignore-user-config*)
+    echo "NOTICE: Codex can't switch off your MCP servers one by one here, so this $2 runs without your Codex settings (config.toml). Your sign-in stays. To see why: codex mcp list" >&2
+    return 0 ;;
+  esac
+  echo "Codex $2 unavailable: Codex can't switch off your MCP servers here, and this version is too old to run without your settings. No review ran; this is missing coverage, not a pass. Fix: update Codex, or repair what \`codex mcp list\` reports." >&2
+  return 1
+}
+
 _gstack_codex_probe_round_trip() {
   # The paid round trip and its classification. Called only by
   # _gstack_codex_model_probe; reads its locals (_model, _sig, _cache, ...).
-  local _out _code _cat_path
+  local _out _code _cat_path _svc
   _cat_path=$(_gstack_codex_catalog_override_path "$_model" codex) || _cat_path=""
-  if [ -n "$_cat_path" ]; then
-    _out=$(_gstack_codex_timeout_wrapper 30 codex exec --skip-git-repo-check -s read-only -c "model=\"$_model\"" -c "model_catalog_json=$_cat_path" -c 'skills.include_instructions=false' "reply OK" </dev/null 2>&1)
-  else
-    _out=$(_gstack_codex_timeout_wrapper 30 codex exec --skip-git-repo-check -s read-only -c "model=\"$_model\"" -c 'skills.include_instructions=false' "reply OK" </dev/null 2>&1)
-  fi
+  set -- --skip-git-repo-check -s read-only -c "model=\"$_model\""
+  [ -z "$_cat_path" ] || set -- "$@" -c "model_catalog_json=$_cat_path"
+  while IFS= read -r _svc; do set -- "$@" "$_svc"; done <<EOF
+$(_gstack_codex_service_args codex)
+EOF
+  _out=$(_gstack_codex_timeout_wrapper 30 codex exec "$@" -c 'skills.include_instructions=false' "reply OK" </dev/null 2>&1)
   _code=$?
   if [ "$_code" -eq 0 ]; then
     _gstack_codex_probe_cache_store MODEL_OK
@@ -1307,6 +1336,30 @@ _gstack_codex_main() {
         _GSTACK_CODEX_CAT_SECS="$1"
         _GSTACK_CODEX_CAT_BIN="$2"
         shift 2
+        if [ "${1:-}" = "exec" ] || [ "${1:-}" = "review" ]; then
+          _GSTACK_CODEX_SUB="$1"; shift
+          _GSTACK_CODEX_RUN_ARGS=$#
+          _GSTACK_CODEX_NO_CONFIG=0
+          while IFS= read -r _GSTACK_CODEX_SVC; do
+            set -- "$@" "$_GSTACK_CODEX_SVC"
+            [ "$_GSTACK_CODEX_SVC" != "--ignore-user-config" ] || _GSTACK_CODEX_NO_CONFIG=1
+          done <<EOF
+$(_gstack_codex_service_args "$_GSTACK_CODEX_CAT_BIN" "$@")
+EOF
+          # Behind a `--` they would be text, so there they go first.
+          case " $* " in *" -- "*)
+            while [ "$_GSTACK_CODEX_RUN_ARGS" -gt 0 ]; do
+              set -- "$@" "$1"; shift
+              _GSTACK_CODEX_RUN_ARGS=$((_GSTACK_CODEX_RUN_ARGS - 1))
+            done ;;
+          esac
+          if [ "$_GSTACK_CODEX_NO_CONFIG" = 1 ]; then
+            _gstack_codex_without_config "$_GSTACK_CODEX_CAT_BIN" "$_GSTACK_CODEX_SUB" || return 1
+            # `codex review` has no --ignore-user-config; `codex exec review` is the same review and has it.
+            if [ "$_GSTACK_CODEX_SUB" = "review" ]; then set -- review "$@"; _GSTACK_CODEX_SUB="exec"; fi
+          fi
+          set -- "$_GSTACK_CODEX_SUB" "$@"
+        fi
         _GSTACK_CODEX_CAT_MODEL=$(_gstack_codex_extract_model_arg "$@")
         _GSTACK_CODEX_CAT_PATH=$(_gstack_codex_catalog_override_path "$_GSTACK_CODEX_CAT_MODEL" "$_GSTACK_CODEX_CAT_BIN" "$@") || _GSTACK_CODEX_CAT_PATH=""
         if [ -n "$_GSTACK_CODEX_CAT_PATH" ]; then
