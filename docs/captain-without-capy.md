@@ -37,6 +37,8 @@ Unattended local workers operate on your own machine, so `gstack-crew` enforces 
 
 ## Quick start
 
+Every worker, however it starts (`start`, `run` or `resume`, with or without `--detach`), gets all of your environment variables, API keys and tokens included, so start workers from a shell that holds only what they may see.
+
 ### 1. Start one local worker in its own worktree
 
 ```bash

@@ -52,7 +52,7 @@ Then copy rules 1, 4, 5 and 6 into `CREW.md` with the repository, the base branc
 
 ## Start a worker
 
-Keep `daily-limit.json` in your Captain Drive: `{"limit_usd": <the owner's number>, "worker_usd": <what one worker usually costs>}`. Only the owner changes `limit_usd`; you keep `worker_usd` at what your last workers really cost. If the crew already spent money before today, add `"total": <that amount at list price>`, or all of it counts as today's. Fill in the first two lines and run this with `execute`:
+Keep `daily-limit.json` in your Captain Drive: `{"limit_usd": <the owner's number>, "worker_usd": <what one worker usually costs>}`. Only the owner changes `limit_usd`; you keep `worker_usd` at what your last workers really cost. If the crew already spent money before today, add `"total": <that amount at list price>`, or all of it counts as today's. If something of yours already notes each crew's total before the day starts, name that file in `"meter"`: `{"base_at": <time>, "base": {"<your code>": <total>}}`. Fill in the first two lines and run this with `execute`:
 
 ```js
 const DIR = "<your Captain Drive>", GSTACK = "<the gstack checkout this page is in>";
