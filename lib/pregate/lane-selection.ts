@@ -261,6 +261,53 @@ function isRunnerConfigNamer(ctx: PregateContext, namer: string, file: string): 
 }
 
 /**
+ * A runner config's commands as units: each `package.json` `scripts` string, each workflow list item together with the lines
+ * indented past its dash (a step and its `run:` block), or a Makefile's whole executable text, since its variables and
+ * prerequisites tie targets together. Null for a `package.json` that does not parse.
+ */
+function runnerUnits(rel: string, text: string): string[] | null {
+  if (isPackageJsonPath(rel)) {
+    try {
+      const scripts = JSON.parse(text.replace(/^﻿/, '')).scripts;
+      return scripts && typeof scripts === 'object' && !Array.isArray(scripts) ? Object.values(scripts).filter((v): v is string => typeof v === 'string') : [];
+    } catch { return null; }
+  }
+  if (isMakefilePath(rel)) return [makefileExecutableText(text)];
+  const units: string[] = [];
+  let dash = -1;
+  for (const line of workflowExecutableText(text).split('\n')) {
+    if (!line.trim()) continue;
+    const indent = line.length - line.trimStart().length;
+    if (dash >= 0 && indent > dash) { units[units.length - 1] += `\n${line}`; continue; }
+    dash = /^\s*-\s/.test(line) ? indent : -1;
+    units.push(line);
+  }
+  return units;
+}
+
+/**
+ * Each test among `candidates` that a touched runner config's new or changed units name, with that config (#3537): the config's
+ * own tests check its format, not the script, target or step that runs a test. A `package.json` that no longer parses counts as
+ * changed throughout; a renamed config is compared with its old name at the merge base.
+ */
+function editedRunnerTests(ctx: PregateContext, candidates: readonly string[]): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const t of ctx.touched) {
+    const rel = t.path;
+    if (t.status === 'D' || !(isPackageJsonPath(rel) || isMakefilePath(rel) || WORKFLOW_FILE.test(rel))) continue;
+    const head = readWorkingTree(ctx.repoRoot, rel).text;
+    if (head === null) continue;
+    const units = runnerUnits(rel, head);
+    const base = new Set(runnerUnits(rel, readAtMergeBase(ctx, t.renamedFrom ?? rel, ['100644', '100755']) ?? '') ?? []);
+    const changed = units === null ? head : units.filter(u => !base.has(u)).join('\n');
+    if (!changed) continue;
+    const pkgDir = isPackageJsonPath(rel) ? path.posix.dirname(rel) : '.';
+    for (const test of candidates) if (mentionsFile(changed, test, pkgDir === '.' ? undefined : pkgDir)) out.push([test, rel]);
+  }
+  return out;
+}
+
+/**
  * Tracked files outside Markdown that mention `file`'s name without its final extension anywhere, where the import graph cannot
  * see: a curation list, a durations manifest, a script, a workflow, an extensionless path (`node test/alpha.test`), a dotted
  * module (`tests.test_alpha`), or an escaped or encoded path (`\talpha.test.js`, `test%2Falpha.test.js`). A file whose every mention sits under
@@ -669,6 +716,9 @@ export function selectLanes(ctx: PregateContext): Selection {
       provenance.push(`${file}: ${r.refused}; no lane until declared`);
     }
     noLane.push(file);
+  }
+  for (const [test, config] of editedRunnerTests(ctx, [...graph.tests].filter(t => !goneSet.has(t)))) {
+    if (!tests.has(test)) { tests.add(test); provenance.push(`${test} (run by an edited script, target or step in ${config})`); }
   }
   const alwaysRun = new Set<string>();
   if (tests.size || noLane.length || seeds.has(ALWAYS_RUN_PATH)) {

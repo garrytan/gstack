@@ -600,6 +600,50 @@ describe('removed paths in lanes (#3529)', () => {
         expect(r.check.code).toBe('PREGATE_NO_LANE');
         expect(r.out).toContain(`${removed}: removed, but still named by ${configPath}`);
       });
+
+      // Value: protects=editing a package.json script, a Makefile, or a workflow step that runs a test also runs that test, so a
+      //   broken script is caught before merge; fails_when=an edited runner config selects only the tests that read the config file;
+      //   why_new=the edit half of #3537 (the removal half landed in #5228); seam=selectLanes + editedRunnerTests; no_claim=scripts
+      //   that reach a test through another script or a Make variable
+      test.each([
+        ['package.json script', 'package.json', '{ "name": "fixture", "scripts": { "smoke": "node --test test/util.test.js" } }\n'],
+        ['Makefile recipe', 'Makefile', 'smoke:\n\tnode --test test/util.test.js\n'],
+        ['.mk fragment', 'mk/smoke.mk', 'smoke:\n\tnode --test test/util.test.js\n'],
+        ['workflow step', '.github/workflows/smoke.yml', 'name: Smoke\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Smoke\n        run: |\n          echo start\n          node --test test/util.test.js\n'],
+      ] as [string, string, string][])('editing a %s that runs a test runs that test', (_how, configPath, configText) => {
+        const repo = fixture({ baseFiles: { [configPath]: configText, 'test/config-format.test.js': readerTestFor(configPath) } });
+        const edited = configPath.endsWith('.yml') ? configText.replace('echo start', 'echo begin') : configText.replace('node --test', 'node --test --test-reporter=spec');
+        commit(repo, { [configPath]: edited });
+        const r = lanes(repo, ['--explain']);
+        expect(r.check.status).toBe('pass');
+        expect(r.ran).toContain('test/config-format.test.js');
+        expect(r.ran).toContain('test/util.test.js');
+        expect(r.out).toContain(`test/util.test.js (run by an edited script, target or step in ${configPath})`);
+      });
+
+      // Value: protects=an edit to one script or step does not run the tests other, unchanged scripts or steps name, and a version
+      //   bump to package.json runs none; fails_when=any edit to a package.json or workflow runs every test it names;
+      //   why_new=negative control for the edit half of #3537; seam=editedRunnerTests; no_claim=Makefiles, whose whole text counts
+      test('an edit to another script or step leaves the tests the unchanged ones name alone', () => {
+        const pkg = fixture({
+          baseFiles: {
+            'package.json': '{\n  "name": "fixture",\n  "version": "1.0.0",\n  "scripts": {\n    "smoke": "node --test test/util.test.js",\n    "lint": "echo lint"\n  }\n}\n',
+            'test/config-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(pkg, { 'package.json': '{\n  "name": "fixture",\n  "version": "1.0.1",\n  "scripts": {\n    "smoke": "node --test test/util.test.js",\n    "lint": "echo lint all"\n  }\n}\n' });
+        const pr = lanes(pkg);
+        expect(pr.check.status).toBe('pass');
+        expect(pr.ran).toContain('test/config-format.test.js');
+        expect(pr.ran).not.toContain('test/util.test.js');
+
+        const wf = 'name: Smoke\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node --test test/util.test.js\n      - run: echo done\n';
+        const flow = fixture({ baseFiles: { '.github/workflows/smoke.yml': wf, 'test/config-format.test.js': readerTestFor('.github/workflows/smoke.yml') } });
+        commit(flow, { '.github/workflows/smoke.yml': wf.replace('echo done', 'echo finished') });
+        const fr = lanes(flow);
+        expect(fr.check.status).toBe('pass');
+        expect(fr.ran).not.toContain('test/util.test.js');
+      });
     });
 
     function linkOnMain(repo: FixtureRepo, links: Record<string, string>) {

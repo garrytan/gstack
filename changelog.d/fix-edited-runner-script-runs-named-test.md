@@ -1,0 +1,1 @@
+When you edit a `package.json` script, a Makefile or a GitHub Actions workflow step that runs a test, the pre-merge check now runs that test too. Before, it ran only the tests that check the config file itself, such as a version or format test, so a broken `smoke` script or workflow step passed locally and failed after merge. Thanks to @RagavRida (#3537).
