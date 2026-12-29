@@ -86,7 +86,7 @@ export function judgeOwner(lock: LandLock, now: number, marks: string): OwnerVer
   const mark = id ? readMark(marks, id) : null;
   const mine = mark?.machine === thisMachine() ? mark : null;
   const held: OwnerVerdict | null = mine?.hold ? { state: 'held', why: `its land left it held on purpose: ${mine.hold}` } : null;
-  if (mine?.ended) return held ?? { state: 'stopped', why: 'its land ended on this machine and could not release it' };
+  if (mine?.ended || (held && !lock.run)) return held ?? { state: 'stopped', why: 'its land ended on this machine and could not release it' };
   const until = new Date(lockExpiry(lock)).toISOString();
   if (now < lockExpiry(lock)) return { state: 'running', why: `its last sign of life was at ${lastSign(lock)}, and the lock is its until ${until}` };
   return held ?? { state: 'stopped', why: `its last sign of life was at ${lastSign(lock)}, and none came by ${until}` };
@@ -197,7 +197,7 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
   const lease = o.lease;
   const run = lease ? lease.run ?? crypto.randomUUID() : undefined;
   const marks = lease?.marks ?? lockMarkDir();
-  const previousRun = current?.run;
+  const previousRun = current?.run ?? current?.proc?.mark;
   let tookOver: LockTakeover | undefined;
   if (read.state === 'unreadable') {
     if (!o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `the land lock at ${read.sha.slice(0, 12)} cannot be read (${read.detail}); --break-lock replaces it` }, lines };
@@ -208,7 +208,7 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
     const tampered = verdict?.state === 'held' && /changed this checkout/.test(verdict.why);
     const fix = verdict ? { fix: leaseFix(current, verdict.state, at, tampered) } : {};
     if (verdict?.state === 'running' && (current.run || !o.breakLock)) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `${lockLabel(current)} holds the land lock (${current.holder}, phase ${current.phase}, since ${current.started_at}): ${verdict.why}${o.breakLock ? '; --break-lock never breaks a running land\'s lock' : ''}`, ...fix }, lines };
-    if (verdict?.state === 'held' && !(o.releasesHold && current.pr === o.owner.pr) && (tampered || !o.breakLock)) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `#${current.pr}'s earlier land left the lock held on purpose: ${verdict.why.replace(/^its land left it held on purpose: /, '')}`, ...fix }, lines };
+    if (verdict?.state === 'held' && !(o.releasesHold && current.pr === o.owner.pr) && !o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `#${current.pr}'s earlier land left the lock held on purpose: ${verdict.why.replace(/^its land left it held on purpose: /, '')}`, ...fix }, lines };
     const allowed = own ? null : o.takeover?.(current) ?? null;
     if (own) { /* this owner's own lock: resumed below */ } else if (allowed) lines.push(allowed);
     else if (verdict?.state === 'stopped') {
@@ -256,7 +256,7 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
   if (run) writeMark(marks, run, markOf(null));
   const failed = set(o.phase(own), tookOver ? { took_over: tookOver } : {});
   if (failed) {
-    if (run) unsure ? writeMark(marks, run, markOf(null, true)) : dropMark(marks, run);
+    if (run) unsure || sha !== read.sha ? writeMark(marks, run, markOf(null, true)) : dropMark(marks, run);
     return { failure: failed, lines };
   }
   if (previousRun) dropMark(marks, previousRun);

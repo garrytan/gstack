@@ -311,20 +311,20 @@ describe('a direct land\'s lock is a lease its land renews', () => {
     });
   }, 60_000);
 
-  test('--break-lock never breaks a hold after checks changed the git directory, a hold an older gstack left included; that PR\'s own land without repo commands releases it', () => {
+  test('a hold an older gstack left on this machine counts at once, and that PR\'s own land without repo commands or --break-lock frees it', () => {
     const repo = bareRepo();
     withRepoEnv(repo, () => {
       const marks = machine();
       const held = heldBy(takeDirect(repo.work, '4670', { marks }));
-      expect(held.hold("land.merged_checks changed this checkout's git directory while landing #4670", true)).toBe(true);
+      held.hold("land.merged_checks changed this checkout's git directory while landing #4670");
       const { run, ...old } = held.lock;
-      const mark = path.join(marks, `${run}.json`);
-      for (const lock of [held.lock, { ...old, proc: { mark: 'old' } }]) {
-        writeLock(repo.work, readLock(repo.work).sha, lock);
-        fs.copyFileSync(mark, path.join(marks, 'old.json'));
-        for (const pr of ['4670', '4671']) expect(failureOf(takeDirect(repo.work, pr, { marks, now: at(100), breakLock: true }))!.message).toContain('held on purpose');
+      for (const [pr, more] of [['4670', { releasesHold: true }], ['4671', { breakLock: true }]] as const) {
+        fs.copyFileSync(path.join(marks, `${run}.json`), path.join(marks, 'old.json'));
+        writeLock(repo.work, readLock(repo.work).sha, { ...old, proc: { mark: 'old' }, expires_at: at(90)().toISOString() });
+        for (const other of ['4670', '4671']) expect(failureOf(takeDirect(repo.work, other, { marks, now: at(20) }))!.message).toContain('held on purpose');
+        expect(failureOf(takeDirect(repo.work, pr, { marks, now: at(20), ...more }))).toBeNull();
+        expect(fs.existsSync(path.join(marks, 'old.json'))).toBe(false);
       }
-      expect(failureOf(takeDirect(repo.work, '4670', { marks, now: at(100), releasesHold: true }))).toBeNull();
     });
   }, 60_000);
 

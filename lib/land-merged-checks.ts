@@ -259,8 +259,7 @@ export function runMergedChecks(root: string, base: string, pin: string, checks:
     let failed = '', setup = false;
     let touched: string[] = [];
     try {
-      for (const [i, cmd] of checks.entries()) {
-        if (beforeEach && i && guarded.guard.changed().length) { failed = 'the checks changed git files'; break; }
+      for (const cmd of checks) {
         const stop = beforeEach?.();
         if (stop) { setup = true; failed = stop; break; }
         const group = process.platform !== 'win32';
@@ -271,6 +270,7 @@ export function runMergedChecks(root: string, base: string, pin: string, checks:
         fs.closeSync(fd);
         if (group && r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
         if (linux && !killStrays()) { failed = `\`${cmd}\` left processes running that land could not stop on the merged tree ${tree.slice(0, 12)}`; break; }
+        if (guarded.guard.changed().length) { failed = `\`${cmd}\` changed git files`; break; }
         if (r.status === 0 && !r.error) continue;
         const tail = fs.readFileSync(log, 'utf8').trim().split('\n').slice(-6).join('\n');
         failed = `\`${cmd}\` ${r.error ? `did not finish (${r.error.message})` : `exited ${r.status ?? r.signal}`} on the merged tree ${tree.slice(0, 12)}${tail ? `:\n${tail}` : ''}`;

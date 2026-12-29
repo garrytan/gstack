@@ -51,14 +51,14 @@ function earlierRun(deps: CiDeps, o: CiInput, branch: string): ApiRun | undefine
 function settle(deps: CiDeps, o: CiInput, branch: string, first: ApiRun | undefined, started: number): CiResult {
   let run = first;
   for (;;) {
+    const lost = o.alive?.();
+    if (lost) return { ok: false, red: false, detail: lost.message, lost };
     run = run ? deps.run(run.id) : deps.runsAt(o.ci.workflow, o.commit)[0];
     if (run?.status === 'completed') break;
     if (deps.now() - started >= (o.timeoutMs ?? CI_TIMEOUT_MS)) {
       if (!run) return { ok: false, red: false, detail: `no ${o.ci.workflow} run appeared on ${branch} at ${o.commit.slice(0, 12)}` };
       return { ok: false, red: false, run: run.id, detail: `${o.ci.workflow} run ${deps.url(run.id)} is still ${run.status} after ${Math.round((deps.now() - started) / 60_000)} minutes; it tests the merged tree ${o.tree.slice(0, 12)}, so the next land onto the same base waits on this run instead of dispatching another` };
     }
-    const lost = o.alive?.();
-    if (lost) return { ok: false, red: false, detail: lost.message, lost };
     deps.sleep(pollDelayMs(MIN_POLL_MS));
   }
   const at = `${o.ci.workflow} run ${deps.url(run.id)} on the merged tree ${o.tree.slice(0, 12)}`;
