@@ -1,6 +1,7 @@
 /**
  * hosts/claude/hooks/destructive-guard-hook (GST-3110): /careful's destructive-command check as an every-session
- * PreToolUse hook. Its decisions are check-careful.sh's own; an ask names the hook and its off switch, a deny does
+ * PreToolUse hook with destructive_guard on, which every test here saves in its config (the default, wipes, is in
+ * test/destructive-guard-wipes.test.ts). Its decisions are check-careful.sh's own; an ask names the hook and its off switch, a deny does
  * not; the destructive_guard switch (env, then config, then SWITCH_DEFAULT) turns it off.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -10,7 +11,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
-import { SWITCH_DEFAULT } from '../lib/skill-route';
 import {
   ASK_NOTE,
   MAX_STDIN_BYTES,
@@ -31,7 +31,10 @@ const SHIM = path.join(SHIMS, 'hosts', 'claude', 'hooks', 'destructive-guard-hoo
 const CHECK = path.join(ROOT, 'careful', 'bin', 'check-careful.sh');
 
 let state = '';
-beforeEach(() => { state = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-dguard-')); });
+beforeEach(() => {
+  state = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-dguard-'));
+  fs.writeFileSync(path.join(state, 'config.yaml'), 'destructive_guard: on\n');
+});
 afterEach(() => fs.rmSync(state, { recursive: true, force: true }));
 
 const payload = (command: string, tool = 'Bash') => JSON.stringify({ session_id: 's', hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command } });
@@ -42,8 +45,7 @@ const run = (file: string, input: string, env: Record<string, string> = {}) => {
 const decision = (stdout: string) => JSON.parse(stdout).hookSpecificOutput ?? {};
 
 describe('destructive-guard hook', () => {
-  test('on by default: an ask keeps check-careful.sh\'s reason and adds the hook and its off switch', () => {
-    expect(SWITCH_DEFAULT.destructive_guard).toBe('on');
+  test('on: an ask keeps check-careful.sh\'s reason and adds the hook and its off switch', () => {
     const hooked = run(SHIM, payload('rm -rf /var/data'));
     const direct = run(CHECK, payload('rm -rf /var/data'));
     expect(hooked.code).toBe(0);
@@ -1251,7 +1253,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
           'unattended',
           sc.detail,
         );
-        fs.rmSync(path.join(state, 'config.yaml'), { force: true });
+        fs.writeFileSync(path.join(state, 'config.yaml'), 'destructive_guard: on\n');
       } finally {
         sc.restore?.(fx.tmp);
         fx.cleanup();

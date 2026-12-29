@@ -50,7 +50,7 @@ Implement the change in your normal Claude Code session using the design summary
 
 If you want extra guardrails while editing — for example, when touching migrations, scripts, or a shared module — the core pack includes two optional safety toggles:
 
-- `/careful` warns before destructive commands like `rm -rf`, `git push --force`, or `DROP TABLE`.
+- `/careful` warns before destructive commands like `rm -rf`, `git push --force`, or `DROP TABLE`. Without it, gstack only refuses a wipe of a disk, the home folder, or a system or personal folder.
 - `/freeze src/invoices/` restricts edits to one directory until you run `/unfreeze`.
 
 Commit your working changes on the feature branch (or leave them staged/unstaged in the branch) when the implementation looks solid.

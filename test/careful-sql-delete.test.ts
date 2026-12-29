@@ -77,7 +77,7 @@ function hook(script: string, payload: Record<string, unknown>, env: Record<stri
   const r = spawnSync('bash', [script], {
     input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd: base, ...payload }),
     cwd: base,
-    env: { PATH: process.env.PATH ?? '', HOME: base, GSTACK_STATE_ROOT: state.dir, ...env },
+    env: { PATH: process.env.PATH ?? '', HOME: base, GSTACK_STATE_ROOT: state.dir, GSTACK_DESTRUCTIVE_GUARD: 'on', ...env },
     encoding: 'utf8',
     timeout: 25_000,
   });
@@ -289,7 +289,7 @@ describe('shell calls against calls made another way', () => {
     }
     expect([...new Set(registered)].sort()).toEqual(['Bash', 'Bash|PowerShell', 'PowerShell']);
     for (const matcher of registered) for (const tool of ['mcp__shop-db__query', 'mcp__postgres__execute_sql']) expect({ matcher, tool, hit: new RegExp(`^(?:${matcher})$`).test(tool) }).toEqual({ matcher, tool, hit: false });
-    expect(fs.readFileSync(path.join(ROOT, 'setup'), 'utf8')).toContain(`"destructive commands (rm -rf, DROP TABLE, force-push) ask before they run" 'Bash|PowerShell'`);
+    expect(fs.readFileSync(path.join(ROOT, 'setup'), 'utf8')).toContain(`"a wipe of a disk, the home folder, or a system or personal folder is refused" 'Bash|PowerShell'`);
   });
 
   test.each(['query', 'sql', 'statement'])('an MCP payload with a %s field is left to the skill text', (field) => {

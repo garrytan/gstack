@@ -160,6 +160,20 @@ describe('setup: skill hook gates', () => {
     expect(registered()).toEqual([]);
   });
 
+  test('destructive_guard: an on set earlier is kept, a flag saves wipes, on or off, and wipes is a value of this switch alone', () => {
+    const saved = () => config().match(/^destructive_guard: (.*)$/m)?.[1];
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'destructive_guard: on\n');
+    expect(gate('', {}, 0, ROOT, 'destructive_guard').out).toContain('(on via config destructive_guard;');
+    expect(saved()).toBe('on');
+    for (const value of ['wipes', 'off', 'on']) {
+      expect(gate(value, {}, 0, ROOT, 'destructive_guard').out).not.toContain('WARNING');
+      expect(saved()).toBe(value);
+      expect(settings().hooks?.PreToolUse ?? []).toHaveLength(value === 'off' ? 0 : 1);
+    }
+    expect(gate('wipes').out).toContain("WARNING: unrecognized skill_routing value 'wipes'");
+    expect(config()).not.toContain('skill_routing: wipes');
+  });
+
   test('destructive_guard registered command isolates hostile BASH_ENV before bash starts, and setup clears BASH_ENV for child bash invocations', () => {
     expect(gate('', {}, 0, ROOT, 'destructive_guard').code).toBe(0);
     const cmd: string = settings().hooks.PreToolUse[0].hooks[0].command;
@@ -357,7 +371,7 @@ describe('SWITCH_DEFAULT is the one default (a flip PR changes one line)', () =>
   afterAll(() => { for (const d of [copy, skills, work]) fs.rmSync(d, { recursive: true, force: true }); });
 
   /** Write the copy's table with only this switch's line flipped, prove the diff is that one line, and return the new default. */
-  function flip(key: keyof typeof GATES): 'on' | 'off' {
+  function flip(key: 'skill_routing' | 'skill_contracts'): 'on' | 'off' {
     const line = `  ${key}: '${SWITCH_DEFAULT[key]}',`;
     const next = other(SWITCH_DEFAULT[key]);
     expect(original.split('\n').filter(l => l === line)).toHaveLength(1);
@@ -383,7 +397,7 @@ describe('SWITCH_DEFAULT is the one default (a flip PR changes one line)', () =>
   const routes = (r: { stdout: string }) => r.stdout !== '' && JSON.parse(r.stdout).hookSpecificOutput.additionalContext.includes('/build-check');
   const blocks = (r: { stdout: string }) => r.stdout !== '' && JSON.parse(r.stdout).decision === 'block';
   /** Every reader at root agrees that the switches default to want. */
-  function expectReaders(root: string, want: Record<keyof typeof GATES, 'on' | 'off'>): void {
+  function expectReaders(root: string, want: Record<'skill_routing' | 'skill_contracts', 'on' | 'off'>): void {
     for (const key of ['skill_routing', 'skill_contracts'] as const) {
       const get = configAt(root, 'get', key);
       expect({ key, code: get.status, out: get.stdout }).toEqual({ key, code: 0, out: want[key] });
@@ -409,9 +423,9 @@ describe('SWITCH_DEFAULT is the one default (a flip PR changes one line)', () =>
     expect(SWITCH_DEFAULT.skill_contracts).toBe('off');
   });
 
-  test('pin: destructive_guard defaults to on today (a flip PR changes lib/skill-route.ts line 48 and this pin)', () => {
-    expect(original.split('\n')[47]).toBe("  destructive_guard: 'on',");
-    expect(SWITCH_DEFAULT.destructive_guard).toBe('on');
+  test('pin: destructive_guard defaults to wipes today (a flip PR changes lib/skill-route.ts line 48 and this pin)', () => {
+    expect(original.split('\n')[47]).toBe("  destructive_guard: 'wipes',");
+    expect(SWITCH_DEFAULT.destructive_guard).toBe('wipes');
   });
 
   test('every reader agrees with SWITCH_DEFAULT: gstack-config, setup, the routing hook and the Stop hook', () => {
