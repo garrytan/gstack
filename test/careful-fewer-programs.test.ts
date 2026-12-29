@@ -67,6 +67,22 @@ describe('the check before each Bash command', () => {
     expect(check(payload("echo hi >'/dev'/sdb"), { shims })).toBe('ask');
   }, 30_000);
 
+  test('a shell set to ignore capitals does not take /etc/DIST for build output', () => {
+    const rc = path.join(folder('rc-', { rc: 'shopt -s nocasematch\n' }), 'rc').replace(/\\/g, '/');
+    expect(check(payload('rm -rf /etc/DIST'), { env: { BASH_ENV: rc } })).toBe('ask');
+    expect(check(payload('rm -rf /srv/dist'), { env: { BASH_ENV: rc } })).toBe('pass');
+  }, 30_000);
+
+  test('a broken handover whose JSON cannot be read either never passes', () => {
+    const shims = folder('nocat-', { cat: '#!/bin/sh\nexit 1\n' });
+    const json = payload('rm -rf /');
+    const r = spawnSync(BASH, ['-c', 'PATH="$(cd "$1" && pwd):$PATH"; shift; exec "$BASH" "$@"', 'x', shims.replace(/\\/g, '/'), CHECK, HOOK_FIELDS_FLAG], {
+      input: json, cwd: base, encoding: 'utf8', timeout: 30_000, env: { PATH: process.env.PATH ?? '', HOME: base, GSTACK_STATE_ROOT: base, [HOOK_FIELDS_ENV]: 'no frame' },
+    });
+    expect(r.stdout.trim()).not.toBe('{}');
+    expect(r.status).not.toBe(0);
+  }, 30_000);
+
   test('project rules are found in every folder, whatever GLOBIGNORE says, but not through a link', () => {
     const rule = 'careful-patterns.txt';
     const slug = path.basename(base);

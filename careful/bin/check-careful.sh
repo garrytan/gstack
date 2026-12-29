@@ -11,6 +11,8 @@
 # The decision MUST be nested under hookSpecificOutput — Claude Code ignores a
 # top-level permissionDecision, which silently no-ops the warning.
 set -euo pipefail
+# A setting from outside (BASH_ENV) must not make capitals count as small letters.
+shopt -u nocasematch
 
 # Starting a program is what makes this hook slow, most of all on Windows
 # (#5930), so an ordinary command starts one: the awk that reads it.
@@ -78,14 +80,14 @@ if command -v gstack_hook_extract_tool >/dev/null 2>&1; then
     GSTACK_HOOK_FRAMED=0
   fi
   if [ "$EXTRACT_RC" -ne 0 ]; then
-    [ -z "$_HOOK_FIELDS" ] || INPUT=$(cat)
+    [ -z "$_HOOK_FIELDS" ] || INPUT=$(cat) || exit 1
     gstack_hook_extract_tool "$INPUT" command
     EXTRACT_RC=$?
   fi
   TOOL_NAME="$GSTACK_HOOK_TOOL"
   CMD="$GSTACK_HOOK_VALUE"
 else
-  [ -z "$_HOOK_FIELDS" ] || INPUT=$(cat)
+  [ -z "$_HOOK_FIELDS" ] || INPUT=$(cat) || exit 1
   CMD=$(gstack_hook_extract_field "$INPUT" command)
   EXTRACT_RC=$?
 fi
