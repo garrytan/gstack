@@ -30,7 +30,7 @@ import type { FindingRow } from './headless-artifacts';
 import { envOutsideVoiceDisabled, outsideConsent, readStoredCodexReviews } from './outside-consent';
 import { USER_TEXT_RULE } from './user-text-rule';
 
-export interface DirectMode { base?: string; /** Why no other model may read the plan on this run (noReader). */ no_reader?: string }
+export interface DirectMode { base?: string; /** Leave untracked files out of the draft (--tracked-only). */ tracked_only?: true; /** Why no other model may read the plan on this run (noReader). */ no_reader?: string }
 
 /** Other headings a plan may give the four sections the approval step shows (DISCLOSURE_FIELDS). */
 const ALIASES: Record<keyof GateDisclosures, string[]> = {
@@ -154,6 +154,11 @@ export function reviewStatement(state: RunState): string {
 /** True only for a named request for more reviewers; anything else is the default run. */
 export const asksForReviewers = (o: { full?: boolean; ceoOnly?: boolean; crossfire?: string }): boolean => Boolean(o.full || o.ceoOnly || ['1', '2', '3'].includes(o.crossfire ?? ''));
 
+/** The draft is captured on the first next, so --tracked-only later could not take back a file that is already named there. */
+export function checkTrackedOnly(asked: boolean, direct: DirectMode | undefined, out: string): void {
+  if (asked && direct && !direct.tracked_only) throw new RunError('ARTIFACT_SCHEMA', `--tracked-only goes on the first next, and ${out} holds a run whose draft may already name untracked files: start again with a new --out`, 1);
+}
+
 /** Whether the default run asks another model to read the plan, and why not. */
 export const readerLine = (none: string | undefined): string => none
   ? `REVIEW: none; no other model reads this plan: ${none}`
@@ -178,7 +183,7 @@ export function openRead(state: RunState, cwd: string): Pick<PhaseState, 'snapsh
   const dir = fs.mkdtempSync(path.join(state.out, 'plan-'));
   const copy = path.join(dir, 'plan.md');
   fs.writeFileSync(copy, plan, { mode: 0o444 });
-  const draft = captureDraft(cwd, dir, state.out, state.direct!.base);
+  const draft = captureDraft(cwd, dir, state.out, state.direct!.base, state.direct!.tracked_only);
   const outside = path.join(state.out, 'plan-outside-prompt.md');
   const outsideResult = path.join(state.out, 'plan-outside.md');
   fs.writeFileSync(outside, readPrompt({ plan, planPath: copy, sha, code: draftBlock(draft, dir), result: outsideResult }));
