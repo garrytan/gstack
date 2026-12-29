@@ -73,6 +73,8 @@ export interface LaneRecord {
   starting_owner_identity: ProcessIdentity | null;
   session_id: string | null;
   attempts: number;
+  /** The attempt whose early end `gstack-crew wait` has already reported. */
+  told_attempt?: number;
   attempt_prior_spent_usd: number;
   attempt_log_offset: number;
   log_file: string;
@@ -93,6 +95,8 @@ export interface CrewStateFile {
   created_at: string;
   updated_at: string;
   cancelled_batches?: string[];
+  captain?: { pid: number; identity: ProcessIdentity | null; harness?: LocalHarness; since: string; last_at: string };
+  captain_sessions?: Array<{ id: string; harness?: LocalHarness; since: string; last_at: string }>;
   lanes: Record<string, LaneRecord>;
 }
 
@@ -135,6 +139,7 @@ export interface LaneStartOptions {
   timeoutSeconds?: number;
   allowBash?: string[];
   detach?: boolean;
+  takeOver?: boolean;
   env?: NodeJS.ProcessEnv;
   graceMs?: number;
   crewBinPath?: string;
@@ -151,6 +156,7 @@ export interface LaneResumeOptions {
   timeoutSeconds?: number;
   freshSession?: boolean;
   detach?: boolean;
+  takeOver?: boolean;
   env?: NodeJS.ProcessEnv;
   graceMs?: number;
   crewBinPath?: string;
@@ -335,7 +341,7 @@ export interface ParsedCliArgs {
 
 const CLI_BOOL_FLAGS = new Set([
   '--detach', '--all', '--finished', '--delete-branch', '--force',
-  '--fresh-session', '--screen', '--no-screen', '--dry-run', '--json', '--help', '-h',
+  '--fresh-session', '--take-over', '--screen', '--no-screen', '--dry-run', '--json', '--help', '-h',
 ]);
 const CLI_MULTI_FLAGS = new Set(['--planned', '--allow-bash']);
 const CLI_COMMON_FLAGS = ['--repo', '--state-dir', '--json', '--help', '-h'] as const;
@@ -343,15 +349,18 @@ const CLI_ALLOWED_BY_CMD: Record<string, Set<string>> = {
   start: new Set([
     ...CLI_COMMON_FLAGS, '--lane', '--harness', '--prompt', '--prompt-file',
     '--planned', '--branch', '--base', '--model', '--spend-cap', '--timeout',
-    '--allow-bash', '--detach', '--grace-ms',
+    '--allow-bash', '--detach', '--take-over', '--grace-ms',
   ]),
-  run: new Set([...CLI_COMMON_FLAGS, '--manifest', '--concurrency', '--base', '--grace-ms']),
+  captain: new Set([...CLI_COMMON_FLAGS, '--take-over']),
+  limit: new Set([...CLI_COMMON_FLAGS, '--day', '--take-over']),
+  wait: new Set([...CLI_COMMON_FLAGS]),
+  run: new Set([...CLI_COMMON_FLAGS, '--manifest', '--concurrency', '--base', '--take-over', '--grace-ms']),
   status: new Set([...CLI_COMMON_FLAGS, '--lane']),
   resume: new Set([
     ...CLI_COMMON_FLAGS, '--lane', '--prompt', '--prompt-file',
-    '--spend-cap', '--timeout', '--fresh-session', '--detach', '--grace-ms',
+    '--spend-cap', '--timeout', '--fresh-session', '--detach', '--take-over', '--grace-ms',
   ]),
-  stop: new Set([...CLI_COMMON_FLAGS, '--lane', '--all', '--grace-ms']),
+  stop: new Set([...CLI_COMMON_FLAGS, '--lane', '--all', '--take-over', '--grace-ms']),
   ready: new Set([...CLI_COMMON_FLAGS, '--lane', '--pr', '--screen', '--no-screen']),
   land: new Set([...CLI_COMMON_FLAGS, '--lane', '--pr', '--pin', '--dry-run']),
   clean: new Set([...CLI_COMMON_FLAGS, '--lane', '--finished', '--delete-branch', '--force']),

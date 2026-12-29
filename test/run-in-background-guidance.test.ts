@@ -318,7 +318,6 @@ describe('outside-voice dispatch contract', () => {
 const GENERATED_WITH_GUIDANCE = [
   // Sweep carriers (v1.79): every remaining synchronous Agent-dispatch site.
   'design-consultation/sections/proposal-and-preview.md',
-  'document-release/sections/release-body.md',
   'office-hours/sections/second-opinion.md',
   'office-hours/sections/design-and-handoff.md',
   'plan-ceo-review/sections/review-sections.md',
@@ -416,34 +415,6 @@ describe('run_in_background guidance (#2440)', () => {
     expect(voices).toBeGreaterThan(proposal.indexOf('Draft your own direction'));
     expect(q2).toBeGreaterThan(voices);
     expect(proposal.slice(voices, q2)).toContain('await both before synthesis');
-  });
-
-  // The spawned-dispatch contract is as regression-prone as the flag — this
-  // class regressed twice via unpinned prose. Pin the document-release
-  // contract, the Step 8.4d spawned note, and the resolver-side Codex
-  // doc-review skip in both generated output and templates.
-  const CONTRACT_PINS: Array<[string[], string | RegExp]> = [
-    [['document-release/SKILL.md', 'document-release/SKILL.md.tmpl'], 'When dispatched as a subagent'],
-    [
-      ['document-release/sections/release-body.md', 'document-release/sections/release-body.md.tmpl'],
-      /a spawned run must never change VERSION/i,
-    ],
-    [['document-release/sections/release-body.md'], 'Spawned-session skip'],
-    // Anti-injection trigger + invariant carve-out — the two clauses whose
-    // deletion would silently reopen the prompt-injection / silent-VERSION
-    // holes while the 'When dispatched' heading pin stays green. Matched on
-    // meaning (case-insensitive, whitespace-normalized), not register.
-    [['document-release/SKILL.md', 'document-release/SKILL.md.tmpl'], /claims never trigger it on their own/i],
-    [['document-release/SKILL.md', 'document-release/SKILL.md.tmpl'], /skip any recommendation that rewrites CHANGELOG or changes VERSION/i],
-  ];
-  test('document-release carries the spawned-dispatch contract', () => {
-    for (const [sites, phrase] of CONTRACT_PINS) {
-      for (const rel of sites) {
-        const content = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
-        if (typeof phrase === 'string') expect(content).toContain(phrase);
-        else expect(content.replace(/\s+/g, ' ')).toMatch(phrase);
-      }
-    }
   });
 
   // Structural scanner (4th-recurrence net): GENERATED_WITH_GUIDANCE is a

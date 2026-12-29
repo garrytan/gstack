@@ -16,7 +16,7 @@ import { safeUnlink, safeUnlinkQuiet, safeKill, isProcessAlive } from './error-h
 import { readPidStartTime, readPidCmdline } from './xvfb';
 import { writeSecureFile, mkdirSecure } from './file-permissions';
 import { resolveConfig, ensureStateDir, assertTrustedRelocatedStateFile, readVersionHash, isPairAgentEnabled, resolveChromiumProfile } from './config';
-import { resolveProxy, computeConfigHash, explicitDirect, ProxyConfigError, PROXY_TROUBLESHOOTING } from './proxy-config';
+import { resolveProxy, computeConfigHash, explicitDirect, ProxyConfigError, PROXY_TROUBLESHOOTING, STANDARD_PROXY_VARS } from './proxy-config';
 import { publicOnlyFromEnv, PublicOnlyConfigError } from './public-only';
 import { redactProxyUrl } from './proxy-redact';
 import { spawnTerminalAgent, bunChildFlags } from './terminal-agent-control';
@@ -51,12 +51,14 @@ export function resolveStartTimeout(env: NodeJS.ProcessEnv = process.env): numbe
   // within 8s". 15s gives real headroom; the poll
   // loop returns the instant the daemon is healthy, so this only costs time in a
   // genuine-failure case.
-  // Windows gets 30s: checkWindowsSandbox() can use 10s of it on a slow computer.
-  const platformDefault = IS_WINDOWS || env.CI ? 30000 : 15000;
+  // Windows gets 60s: with every core busy the first command took up to 43s on Windows 11,
+  // and checkWindowsSandbox() can use 10s on a slow computer.
+  const platformDefault = IS_WINDOWS ? 60000 : env.CI ? 30000 : 15000;
   const override = parseInt(env.BROWSE_START_TIMEOUT || '', 10);
   return Number.isFinite(override) && override > 0 ? override : platformDefault;
 }
 const MAX_START_WAIT = resolveStartTimeout();
+const STILL_STARTING_AFTER = 10_000;
 
 export function resolveServerScript(
   env: Record<string, string | undefined> = process.env,
@@ -624,9 +626,12 @@ export function proxyMismatchLines(flags: GlobalFlags, state: ServerState, env: 
   const variable = sameProxy ? 'NO_PROXY' : fromEnv(flags.proxySource) ? flags.proxySource : state.proxySource ?? 'BROWSE_PROXY_URL';
   const remedies = [`run 'browse stop' to restart the daemon with this session's proxy settings`];
   if (state.proxy) remedies.push(`or run this session with the daemon's ${variable} so the settings match`);
-  else if (flags.explicitDirect && !state.proxyDirect) remedies.push(`or unset BROWSE_PROXY_URL to use the running daemon with the system proxy settings`);
-  else if (state.proxyDirect || platform === 'linux') remedies.push(`or set BROWSE_PROXY_URL=direct to use the running daemon without a proxy`);
-  else remedies.push(`or unset ${variable} to use the running daemon with the system proxy settings`);
+  else if (state.proxyDirect || (platform === 'linux' && !flags.explicitDirect)) remedies.push(`or set BROWSE_PROXY_URL=direct to use the running daemon without a proxy`);
+  else {
+    // Unsetting only the variable in force hands over to the next one that is set, which this daemon refuses too. Windows reads both spellings as one variable.
+    const set = ['BROWSE_PROXY_URL', ...STANDARD_PROXY_VARS].filter(name => env[name] && (platform !== 'win32' || name === name.toUpperCase()));
+    remedies.push(`or unset ${set.length ? new Intl.ListFormat('en').format(set) : variable} to use the running daemon with the system proxy settings`);
+  }
   return [
     `the running browse daemon was started with different proxy settings (${variable} differs), so it was not reused.`,
     `  daemon:  ${daemon}`,
@@ -931,8 +936,15 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
   // Wait for server to become healthy.
   // Use HTTP health check (not isProcessAlive) — it's fast (~instant ECONNREFUSED)
   // and works reliably on all platforms including Windows.
+  // The daemon writes the error log only as it gives up, so waiting on is pointless then.
   const start = Date.now();
-  while (Date.now() - start < MAX_START_WAIT) {
+  const errorLogPath = path.join(config.stateDir, 'browse-startup-error.log');
+  let toldStillStarting = false;
+  while (Date.now() - start < MAX_START_WAIT && !fs.statSync(errorLogPath, { throwIfNoEntry: false })?.size) {
+    if (!toldStillStarting && Date.now() - start > STILL_STARTING_AFTER) {
+      toldStillStarting = true;
+      console.error(`[browse] Still starting. A busy computer needs longer; browse waits up to ${MAX_START_WAIT / 1000}s.`);
+    }
     const state = readState();
     if (state && await isServerHealthy(state.port)) {
       if (state.sandboxNotice) console.error(`[browse] ${state.sandboxNotice}`);
@@ -967,7 +979,6 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
   // Server didn't start in time — check the on-disk startup error log.
   // Both platforms now spawn with stdio: 'ignore', so the server writes
   // errors to disk for the CLI to read (see server.ts start().catch).
-  const errorLogPath = path.join(config.stateDir, 'browse-startup-error.log');
   try {
     const errorLog = fs.readFileSync(errorLogPath, 'utf-8').trim();
     if (errorLog) {

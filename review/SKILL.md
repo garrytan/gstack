@@ -27,7 +27,7 @@ triggers:
 
 # Review
 
-Several readers read this change, then you repair every serious bug completely, without asking. `gstack-*` commands are in `~/.claude/skills/gstack/bin/`.
+Several readers read this change, then you repair every serious bug completely and without asking. `gstack-*` commands are in `~/.claude/skills/gstack/bin/`.
 
 A review-only request: edit nothing, skip steps 4 and 5. Someone who just types `/review` wants the repairs too.
 

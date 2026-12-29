@@ -39,7 +39,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [design-lint](design-lint.md) | reference | Free, deterministic static and rendered design lint (`gstack-design-lint`), CLI flags, tiers, rules, and waivers. |
 | [Build something new (UI loop)](howto-build-something-new.md) | how-to | Five-step UI workflow: explore live variants, add motion, stress-test worst-case data, check motion, and save taste rules. |
 | [Diagrams and document formats](howto-diagrams-and-formats.md) | how-to | Embed offline Mermaid and Excalidraw diagrams in `/make-pdf` and `/diagram`, and export to PDF, HTML, or DOCX. |
-| [Document a feature before it ships](howto-document-a-shipped-feature.md) | how-to | Audit doc coverage with `/document-release` and fill Diataxis gaps with `/document-generate` before merging. |
+| [Document a feature before it ships](howto-document-a-shipped-feature.md) | how-to | Correct the pages a branch made wrong with `/document-release` and write the missing ones with `/document-generate`. |
 | [Bring up your first production deploy](howto-bring-up-a-first-deploy.md) | how-to | Walk through a first production deployment when `/setup-deploy` finds nothing deployed yet. |
 | [Test iOS apps with GStack iOS](howto-ios-testing-with-gstack.md) | how-to | Install the Swift debug bridge, connect an iPhone over USB, and run `/ios-qa` and the iOS companion CLIs. |
 | [Land a fix in someone else's repository](howto-land-a-fix-in-someone-elses-repo.md) | how-to | Follow a maintainer's rules, run their CI checks locally, keep diffs small, and respond cleanly to review comments. |
@@ -70,7 +70,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | Page | Type | What it covers |
 |---|---|---|
 | [Running a Captain crew](captain.md) | reference | Pointer to the one-page [`/captain`](../captain/SKILL.md) skill and its tool lookup, [`crew/docs/captain.md`](../crew/docs/captain.md). |
-| [Running parallel agent workers locally without Capy](captain-without-capy.md) | how-to | Install and run `crew/bin/gstack-crew` locally with Claude Code or Codex CLI in git worktrees, with permission, spend, timeout, crash-recovery, and merge-queue bounds. |
+| [Running parallel agent workers locally without Capy](captain-without-capy.md) | how-to | `/captain` on your own machine, and the `crew/bin/gstack-crew` commands behind it: Claude Code or Codex CLI workers in git worktrees, with a daily limit, one Captain per project, and permission, spend, timeout and crash-recovery bounds. |
 | [The recommended harness](recommended-harness.md) | reference | Pointer to the zero-to-merge-train Capy harness guide in [`crew/docs/recommended-harness.md`](../crew/docs/recommended-harness.md). |
 | [Installing gstack on a Capy cloud machine](capy-install.md) | reference | Three-layer bootstrapper, wrapper, and installer architecture for cloud worker machines. |
 | [Repo ship policy (`.gstack/ship-policy.json`)](ship-policy.md) | reference | Schema and operations for merge queues, merge trains, changelog fragments, and release stamps. |
@@ -113,7 +113,7 @@ Contribute to gstack itself: repository layout, host configs, browser internals,
 | [Agent-ready error messages](agent-ready-errors.md) | reference | Error-message rubric (`agent-ready-v1`) scored by DX reviews so unattended agents can act on failures directly. |
 | [AskUserQuestion split rule](askuserquestion-split.md) | reference | Full specification and worked examples for splitting questions with more than four options cleanly. |
 | [AskUserQuestion non-ASCII / CJK characters](askuserquestion-cjk.md) | explanation | Why non-ASCII and CJK text in question JSON must stay literal UTF-8 instead of `\uXXXX` escapes. |
-| [Why gstack uses Diataxis (and docs site assessment)](explanation-diataxis-in-gstack.md) | explanation | Why `/document-release` and `/document-generate` use Diataxis, plus the assessment of a hosted docs site vs indexed GitHub docs. |
+| [Why gstack uses Diataxis (and docs site assessment)](explanation-diataxis-in-gstack.md) | explanation | Why `/document-generate` uses Diataxis, plus the assessment of a hosted docs site vs indexed GitHub docs. |
 
 Also at the repository root: [Architecture](../ARCHITECTURE.md) · [Contributing](../CONTRIBUTING.md).
 
@@ -219,4 +219,4 @@ Five subdirectories under `docs/` hold public AI research ([`docs/research/`](re
 
 ## gstack on Capy
 
-On a [Capy](https://capy.ai) machine, `./setup` also loads gstack's crew tools: `/captain` to run multiple agent threads from one controller, a merge queue that lands verified pull requests, receipts tied to the reviewed and tested head commit, and spend caps for `/gstack-ship` and `/autoplan`. They live in [crew/](../crew/README.md) and load only on Capy, leaving every other install unchanged.
+On a [Capy](https://capy.ai) machine, `./setup` also loads gstack's crew tools: `/captain` with cloud threads as its workers, a merge queue that lands verified pull requests, receipts tied to the reviewed and tested head commit, and spend caps for `/gstack-ship` and `/autoplan`. They live in [crew/](../crew/README.md) and load only on Capy, leaving every other install unchanged.

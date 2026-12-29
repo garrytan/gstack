@@ -35,6 +35,7 @@ import { PREGATE_CONFIG_PATH, explainConfig, loadConfigFromHead } from '../lib/p
 import { describeDraft, draftConfig } from '../lib/pregate/init-draft';
 import { cmdPin } from '../lib/pregate/pin-command';
 import { entryPatterns, patternRisk } from '../lib/pregate/config';
+import { deadDependenciesIn } from '../lib/pregate/import-graph';
 import { buildRunCheck } from '../lib/pregate/run-check';
 import { buildContext, defaultUserConfigPath, describeRefusal, loadedDotenvFiles } from '../lib/pregate/context';
 import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, pregateMirrorPath, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
@@ -633,6 +634,7 @@ async function main(argv: string[]): Promise<number> {
     if ('unavailable' in loaded) return EXIT.refused;
     for (const e of loaded.errors) process.stderr.write(resultLine('gstack-pregate validate', e.code, `${e.message} at ${e.path || PREGATE_CONFIG_PATH}`) + '\n');
     if (!loaded.errors.length) loaded.config.allowlist.forEach((entry, i) => entryPatterns(entry).forEach((p, j) => { const why = patternRisk(p); if (why) process.stderr.write(`PREGATE_PATTERN_WARN: allowlist[${i}].${'patterns' in entry ? `patterns[${j}]` : 'pattern'} ${why}; the check tests it on at most 4096 characters from the finding, but a pattern like this can still take seconds on a long line (a warning, not a failure)\n`); }));
+    if (!loaded.errors.length) for (const line of deadDependenciesIn(root, loaded.config.dependencies)) process.stderr.write(`PREGATE_DEPENDENCY_WARN: ${line} (a warning, not a failure)\n`);
     process.stdout.write(loaded.errors.length ? `PREGATE_CONFIG_INVALID: ${loaded.errors.length} error(s)\n` : `PREGATE_CONFIG_VALID: ${loaded.present ? PREGATE_CONFIG_PATH : `no ${PREGATE_CONFIG_PATH} (defaults apply)`}\n`);
     return loaded.errors.length ? EXIT.fail : EXIT.ok;
   }

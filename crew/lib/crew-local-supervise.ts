@@ -479,7 +479,7 @@ export async function executePreparedLane(opts: {
     } else {
       const child = spawn(spec.command, spec.args, {
         cwd: spec.cwd,
-        env: opts.env ?? process.env,
+        env: { ...(opts.env ?? process.env), GSTACK_CREW_WORKER: lane.id },
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
       });

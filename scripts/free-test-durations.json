@@ -559,7 +559,7 @@
     "test/coverage-audit.test.ts": 453,
     "test/credential-rejection.test.ts": 450,
     "test/crew-move-layout.test.ts": 26,
-    "test/crew-skills-on-capy.test.ts": 2220,
+    "test/captain-registered.test.ts": 2220,
     "test/csv-verify.test.ts": 34,
     "test/decision-trail.test.ts": 1392,
     "test/default-base.test.ts": 3020,

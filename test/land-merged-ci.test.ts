@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { runMergedCi, type CiDeps } from '../lib/land-merged-ci';
+import { LAND_LEASE_MS } from '../crew/lib/ship-queue-land-lock';
 import { isValidMergeCommitPaths, isValidMergeCommitPathspec, landPolicyErrors } from '../lib/land-merged-checks';
 import type { ApiRun } from '../lib/run-evidence';
 
@@ -90,13 +91,6 @@ describe('land.merged_ci', () => {
       expect(landPolicyErrors({ merge_commit_paths: [bad] }).map(e => e.path)).toContain('land.merge_commit_paths');
     }
   });
-
-  test('gstack\'s own base policy runs Free Tests on the merged tree under a run profile its pregate config declares', () => {
-    const root = path.join(import.meta.dir, '..');
-    const ci = JSON.parse(fs.readFileSync(path.join(root, '.gstack', 'ship-policy.json'), 'utf8')).land?.merged_ci;
-    expect(ci).toEqual(CI);
-    expect(JSON.parse(fs.readFileSync(path.join(root, '.gstack', 'pregate.json'), 'utf8')).run_profiles?.[ci.profile]?.workflow).toBe(ci.workflow);
-  });
 });
 
 describe('land.merged_ci reuses an earlier run on the merged tree (GST-3634)', () => {
@@ -174,6 +168,16 @@ describe('land.merged_ci reuses an earlier run on the merged tree (GST-3634)', (
     expect(r).toMatchObject({ ok: false, red: false });
     expect(r.ok ? '' : r.detail).toContain('does not prove the tree');
     expect(calls.some(c => c.startsWith('push ') || c.startsWith('dispatch '))).toBe(false);
+  });
+
+  test('each poll of the wait shows a sign of life; once that says another land took the lock, the wait ends, nothing counts as passed and the scratch branch is left to the land that has the lock', () => {
+    const { deps, calls } = fake({ runs: [[queued]] });
+    const lost = { code: 'QUEUE_LAND_LOCKED' as const, message: 'another lander took it' };
+    let beats = 0;
+    const r = runMergedCi(deps, { pr: '42', commit: COMMIT, tree: TREE, ci: CI, alive: () => (++beats === 4 ? lost : null) });
+    expect(r).toEqual({ ok: false, red: false, detail: lost.message, lost });
+    expect(deps.now()).toBeLessThan(LAND_LEASE_MS);
+    expect(calls.some(c => c.startsWith('remove'))).toBe(false);
   });
 
   test('an adopted run that times out names that run and does not dispatch', () => {

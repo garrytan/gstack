@@ -1055,7 +1055,7 @@ where it came from, with credentials redacted.
   silently reuse a daemon that routes differently. The refusal prints the
   daemon's settings and this session's. Fix: run `browse stop` to restart the
   daemon with this session's settings (stop works whatever the proxy settings
-  are), or match the daemon: unset the variable that differs, or on Linux set
+  are), or match the daemon: unset the variables the refusal names, or on Linux set
   `BROWSE_PROXY_URL=direct` when the running daemon has no proxy (on macOS and
   Windows that opt-out is itself part of the daemon settings, so it only
   matches a daemon started with it).
@@ -1673,7 +1673,8 @@ automatically, opt in with `BROWSE_PERSIST_STATE=1` in the daemon's
 environment: the headless daemon snapshots cookies + per-tab
 URL/localStorage/sessionStorage to `<stateDir>/session-state.json` (0600,
 atomic writes) every 30 seconds and at clean shutdown, then restores it off
-the boot path on the next launch. Default OFF — cookies on disk are a real
+the boot path on the next launch. Commands that arrive meanwhile wait for the
+saved tabs, for up to 20 seconds. Default OFF — cookies on disk are a real
 cost, so the user opts in. Headless only (headed mode's persistent Chromium
 profile already owns its state). Loaded HTML and tab ownership are never
 persisted, cookies for localhost, `.internal`, loopback IP literals

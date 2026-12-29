@@ -33,21 +33,21 @@ Your agent reads the setup recipe from `README.md` and runs the matching install
 
 ## Skill packs (core default and opt-in packs)
 
-Bare `./setup` installs the **core** pack plus the always-enabled `/gstack-upgrade` updater (10 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship` (`/gstack-ship`), `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
+Bare `./setup` installs the **core** pack plus the always-enabled `/gstack-upgrade` updater (11 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship` (`/gstack-ship`), `captain`, `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
 
 Every other skill stays in the repository, listed in [`packs/skill-packs.json`](../packs/skill-packs.json), and is installed only when you opt in:
 
 | Pack | Skills | What it adds |
 |------|--------|--------------|
-| `core` (default) | 9 (+ `gstack-upgrade`) | Core engineering loop: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship`, `careful`, `freeze`, `unfreeze` |
+| `core` (default) | 10 (+ `gstack-upgrade`) | Core engineering loop: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship`, `captain`, `careful`, `freeze`, `unfreeze` |
 | `design` | 6 | `design-consultation`, `design-html`, `design-motion`, `design-shotgun`, `design-taste`, `plan-design-review` |
 | `ios` | 5 | `ios-clean`, `ios-design-review`, `ios-fix`, `ios-qa`, `ios-sync` |
 | `browser` | 6 | `browse`, `open-gstack-browser`, `pair-agent`, `scrape`, `setup-browser-cookies`, `skillify` |
 | `release` | 9 | `build-check`, `canary`, `document-release`, `gstack-upgrade` (always enabled), `land-and-deploy`, `landing-report`, `merge-queue`, `modernize`, `setup-deploy` |
-| `ops` | 13 | `benchmark`, `benchmark-models`, `captain`, `ci-audit`, `complexity-killer`, `context-restore`, `context-save`, `eval-plan`, `health`, `learn`, `retro`, `runaway-stopper`, `ubicloud` |
+| `ops` | 12 | `benchmark`, `benchmark-models`, `ci-audit`, `complexity-killer`, `context-restore`, `context-save`, `eval-plan`, `health`, `learn`, `retro`, `runaway-stopper`, `ubicloud` |
 | `dev-tools` | 15 | `claude-code`, `codex`, `deslop-shared-libs`, `devex-review`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-devex-review`, `plan-tune`, `port`, `spec`, `test-audit`, `write-skill` |
 | `gbrain` | 2 | `setup-gbrain`, `sync-gbrain` |
-| `full` | all of them | `core` plus every opt-in pack above (host-restricted skills such as Capy-only `/captain` are skipped on standalone hosts) |
+| `full` | all of them | `core` plus every opt-in pack above |
 
 ```bash
 ~/.claude/skills/gstack/setup                            # default core + /gstack-upgrade
@@ -73,7 +73,7 @@ The core default is for new installs. An upgrade never takes skills away on its 
   cd ~/.claude/skills/gstack && ./setup --refresh-registered --pack full
   ```
 
-To go down to the ten, run `./setup --refresh-registered --pack core --include ""`. Skills of your own, including ones with the same name as a gstack skill, are never touched.
+To go down to the default set, run `./setup --refresh-registered --pack core --include ""`. Skills of your own, including ones with the same name as a gstack skill, are never touched.
 
 ## Which updates you get
 

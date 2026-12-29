@@ -403,7 +403,7 @@ export function landLaneViaShipQueue(opts: {
   if (!/^[0-9a-f]{40,64}$/.test(pin)) {
     throw new CrewValidationError(
       'INVALID_PIN',
-      `lane ${lane.id} needs a full 40-hex commit SHA for --pin, got ${JSON.stringify(pin)}`,
+      `lane ${lane.id} needs a full commit SHA (40 or 64 hex) for --pin, got ${JSON.stringify(pin)}`,
     );
   }
 

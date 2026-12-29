@@ -184,7 +184,8 @@ means nothing was pushed, with one of three codes:
 `git push` ran), [`PUSH_REJECTED`](../crew/docs/troubleshooting.md#push-rejected)
 (non-fast-forward, or the remote refused the update) and
 [`PUSH_GIT_FAILED`](../crew/docs/troubleshooting.md#push-git-failed) (git could not read
-the remote, or `git push` failed on authentication, a hook or the network).
+the remote, or `git push` failed on authentication, a hook, the network or its
+[time limit](pregate.md#step-timeout)).
 The line is the last one printed, after any `STOP:` or `NEXT:` line, on
 stdout (stderr for a usage error), and the exit status keeps its meaning: 0
 for `pushed` and `already_pushed`, 3 for a stop, 2 for a usage error. Match
@@ -427,7 +428,7 @@ agrees with, and the run stops at the owner's approval step.
 
 **What the reader sees.** It reads the draft code with the plan: `git diff` from the
 merge base with `--base <ref>` (default `origin/HEAD`), untracked files included and the
-run directory left out, written into the phase's snapshot directory as `draft.diff` and
+run directory left out (`--tracked-only` on the first `next` leaves every untracked file out), written into the phase's snapshot directory as `draft.diff` and
 hashed into `run.json` and the `phase_opened` journal row. With no code yet, the run says
 so: `DRAFT: none (<why>)`. A git command that fails is `DRAFT: none (draft capture failed: …)`,
 never a partial draft. The draft goes to a model provider, so a file whose name
@@ -440,7 +441,8 @@ without `git add`, copied unchanged, or renamed and heavily edited reaches
 the draft under its new name, guarded only by the content check. Every other file's patch goes
 through the redact engine (`lib/redact-engine.ts`), so a key in an ordinary
 file reaches the reader as `<REDACTED-…>`; a patch it can't redact safely
-is left out with a note. The `DRAFT:` line names the checkout it diffed (`root=`). The prompt
+is left out with a note. The `DRAFT:` line names the checkout it diffed (`root=`),
+and a `DRAFT_UNTRACKED:` line names each untracked file whose text the reader gets. The prompt
 inlines the diff cut at 100,000 bytes (`shown=` on the `DRAFT:` line) with a note asking the
 reader to name what it didn't see.
 

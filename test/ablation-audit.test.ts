@@ -557,6 +557,18 @@ describe('ablation-audit: blind-pack (stripping, deterministic seed, verbosity t
     });
     expect(afterHits).toEqual([]);
   });
+
+  test('SHA-256 commit and blob ids are flagged and stripped like SHA-1 ids', () => {
+    const cfg = { labels: [], branches: [], paths: [], terms: [], conditionFiles: [] };
+    const full = '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
+    const leakyText = [`commit ${full}`, 'index 6ef19b41225c..b53b14b4b9b9 100644', `see ${full} for the fix`].join('\n');
+    const kinds = new Set(scanBlindPacketLeaks('t-256', 'Arm X', leakyText, cfg).map((h) => h.kind));
+    expect(kinds.has('SHA_LEAK')).toBe(true);
+    expect(kinds.has('GIT_INDEX_SHA_LEAK')).toBe(true);
+    const stripped = stripBlindingIdentifiers(leakyText, cfg);
+    expect(stripped.text).not.toContain('6ef19b41');
+    expect(scanBlindPacketLeaks('t-256', 'Arm X', stripped.text, cfg)).toEqual([]);
+  });
 });
 
 describe('ablation-audit: check-bounds (ITT before PP, ceiling/floor/inconclusive refusal)', () => {
