@@ -1,0 +1,1 @@
+- gstack-crew Claude lanes on Windows can now edit and write files inside their worktree, because the permission allowlist writes drive-letter paths in the `//c/...` form Claude Code matches. First fixed by @naitik2608, checked on Windows by @Barack-zero-to-one (#5645).
