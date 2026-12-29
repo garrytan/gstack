@@ -9,7 +9,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { validateConfig } from '../lib/pregate/config';
-import { stepBudget } from '../lib/ship-bin-common';
+import { pushBudget, stepBudget } from '../lib/ship-bin-common';
 import { fakeGhScript, type FakeWorld } from './helpers/fake-gh-runs';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
@@ -91,5 +91,52 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(raised.status, raised.stdout).toBe(0);
     expect(lineOf(raised.stdout, 'GUARDS')).toMatch(/^GUARDS: pass/);
     expect(lineOf(raised.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+  });
+});
+
+/** A hook in the clone (pre-push) or in the bare origin (post-receive). */
+const hook = (dir: string, name: string, body: string) => fs.writeFileSync(path.join(dir, 'hooks', name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const push = (f: ShipFx, ...extra: string[]) => f.run(RELEASE, ['push', '--sha', f.sha(), '--branch', 'feat', ...extra]);
+
+// Reported by @woodsonl (gstack#5818): git push had a fixed 600 s, and a repository whose pre-push hook runs its tests could not get past it.
+describe('the time limit of git push itself', () => {
+  test('is the step budget, with at least 600 s unless --step-timeout says otherwise', () => {
+    const at = (extra: Record<string, unknown>, flag?: string) => { const f = fx({ '.gstack/pregate.json': policyText(extra) }); return pushBudget(f.work, 'main', flag); };
+    expect(at({}).seconds).toBe(3600);
+    expect(at({ step_timeout_s: 7200 })).toEqual({ seconds: 7200, source: expect.stringMatching(FROM_REPO) });
+    expect(at({ step_timeout_s: 60 }).seconds).toBe(600);
+    expect(at({ step_timeout_s: 7200 }, '90')).toEqual({ seconds: 90, source: '--step-timeout' });
+  });
+
+  test.skipIf(process.platform === 'win32')('a pre-push hook past the limit is stopped with what it started, and the way out is named', () => {
+    const f = fx();
+    const pids = path.join(f.root, 'pids');
+    hook(path.join(f.work, '.git'), 'pre-push', `sleep 60 &\necho "$$ $!" > '${pids}'\nwait`);
+    const r = push(f, '--step-timeout', '10');
+    expect([r.status, r.stdout.trimEnd().split('\n').at(-1)], r.stdout).toEqual([3, 'PUSH: failed reason=PUSH_GIT_FAILED']);
+    expect(lineOf(r.stdout, 'STOP')).toContain('ran past its 10 s budget (--step-timeout)');
+    expect(lineOf(r.stdout, 'STOP')).toContain('--step-timeout <s> above 10');
+    expect(pushedHead(f)).toBe('');
+    const started = fs.readFileSync(pids, 'utf8').trim().split(' ').map(Number);
+    expect(started).toHaveLength(2);
+    expect(started.filter(alive)).toEqual([]);
+  });
+
+  test.skipIf(process.platform === 'win32')('counts as done when the remote took the commit before the limit', () => {
+    const f = fx();
+    hook(f.origin, 'post-receive', 'exec sleep 60');
+    const r = push(f, '--step-timeout', '10');
+    expect([r.status, lineOf(r.stdout, 'PUSH')], r.stdout).toEqual([0, `PUSH: pushed remote=origin ref=feat head=${f.sha()}`]);
+    expect(pushedHead(f)).toContain(f.sha());
+  });
+
+  test.skipIf(process.platform === 'win32')('a hook that leaves something running in the background does not hold up a finished push', () => {
+    const f = fx();
+    hook(path.join(f.work, '.git'), 'pre-push', 'sleep 45 &\nexit 0');
+    const began = performance.now();
+    const r = push(f);
+    expect([r.status, lineOf(r.stdout, 'PUSH')], r.stdout).toEqual([0, `PUSH: pushed remote=origin ref=feat head=${f.sha()}`]);
+    expect(performance.now() - began).toBeLessThan(40_000);
   });
 });
