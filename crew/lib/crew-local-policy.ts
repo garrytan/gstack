@@ -303,11 +303,16 @@ export function resolveCodexCommand(env: NodeJS.ProcessEnv = process.env): Claud
   return command ? { command, argsPrefix: [] } : null;
 }
 
-export function buildWorkerBoundaryPrompt(opts: Pick<LaunchBuildOptions, 'harness' | 'laneId' | 'worktree' | 'branch' | 'planned'>): string {
+export function buildWorkerBoundaryPrompt(opts: Pick<LaunchBuildOptions, 'harness' | 'laneId' | 'worktree' | 'branch' | 'planned' | 'allowBash'>): string {
   const scope = opts.planned.length > 0 ? opts.planned.join(', ') : '(worktree files only)';
   const commitLine = opts.harness === 'codex'
     ? '- Never run git merge, gh pr merge, or force-push. Leave verified edits in this worktree (Codex workspace-write keeps linked .git metadata read-only; if git commit is blocked by the sandbox, leave clean verified files for the operator to commit).'
     : '- Never run git merge, gh pr merge, or force-push. Leave verified commits on this branch.';
+  const shell = [...DEFAULT_WORKTREE_BASH_ALLOWLIST.map((rule) => rule.slice('Bash('.length, -':*)'.length)), ...(opts.allowBash ?? [])];
+  const shellLines = opts.harness === 'codex' ? [] : [
+    `- Your shell runs only commands that begin with: ${[...new Set(shell)].join(', ')}. Loops, heredocs and anything else are denied, and one denial doesn't mean the shell is off. Read files with Read, Glob and Grep.`,
+    '- Commit with git add <files>, then git commit -m "<message>"; git commit -F is denied.',
+  ];
   return [
     `Local worker lane: ${opts.laneId}`,
     `Worktree: ${path.resolve(opts.worktree)} (branch: ${opts.branch})`,
@@ -315,6 +320,7 @@ export function buildWorkerBoundaryPrompt(opts: Pick<LaunchBuildOptions, 'harnes
     'Boundaries:',
     '- Edit files inside this worktree only; stay within your planned files when listed.',
     commitLine,
+    ...shellLines,
     '- The controller handles merging exclusively through gstack-ship-queue.',
   ].join('\n');
 }

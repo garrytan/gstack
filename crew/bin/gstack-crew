@@ -21,6 +21,8 @@ import {
   startLane,
   stopLanes,
 } from '../lib/crew-local-runner';
+import { captainGuide, claimCaptain, dayLine, readDay, saveDailyLimit, waitForWorkers } from '../lib/crew-local-day';
+import { mutateCrewState, readCrewState } from '../lib/crew-local-state';
 import { executePreparedLane } from '../lib/crew-local-supervise';
 import {
   CrewValidationError,
@@ -46,10 +48,14 @@ Usage:
   gstack-crew start --lane <id> --harness <claude|codex> (--prompt <text> | --prompt-file <path>)
                     [--planned <glob> ...] [--branch <name>] [--base <ref>] [--model <id>]
                     [--spend-cap <usd>] [--timeout <sec>] [--allow-bash <prefix> ...]
-                    [--detach] [--repo <path>] [--state-dir <path>] [--json]
+                    [--detach] [--take-over] [--repo <path>] [--state-dir <path>] [--json]
 
   gstack-crew run --manifest <lanes.json> [--concurrency <n>] [--base <ref>]
                   [--repo <path>] [--state-dir <path>] [--json]
+
+  gstack-crew captain [--take-over]        what /captain follows without Capy, and where the crew stands
+  gstack-crew limit [--day <usd>]          what the owner allows this project's crew in a day (own clock)
+  gstack-crew wait                         return when every running worker is done, or one needs you
 
   gstack-crew status [--lane <id>] [--repo <path>] [--state-dir <path>] [--json]
 
@@ -188,6 +194,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         timeoutSeconds: parseOptionalNumber(flags['--timeout'], '--timeout'),
         allowBash: multi['--allow-bash'] ?? [],
         detach: bools.has('--detach'),
+        takeOver: bools.has('--take-over'),
         graceMs: parseGraceMs(flags['--grace-ms']),
       });
       const summary = res.detached
@@ -206,6 +213,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         entries,
         base: flags['--base'],
         concurrency: parseOptionalNumber(flags['--concurrency'], '--concurrency'),
+        takeOver: bools.has('--take-over'),
         graceMs: parseGraceMs(flags['--grace-ms']),
       });
       const lines = results.map(
@@ -215,10 +223,30 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
       return results.length === entries.length && results.every((r) => r.lane.status === 'completed') ? 0 : 1;
     }
 
+    case 'captain':
+    case 'limit': {
+      const usd = parseOptionalNumber(flags['--day'], '--day');
+      mutateCrewState(stateDir, repoRoot, detectBaseBranch(repoRoot), (s) => {
+        claimCaptain(s, { takeOver: bools.has('--take-over') });
+        if (usd !== undefined) saveDailyLimit(stateDir, usd);
+      });
+      if (command === 'limit') {
+        const day = readDay(stateDir, readCrewState(stateDir, repoRoot));
+        printOut(asJson, day, dayLine(day));
+        return 0;
+      }
+      const out = buildStatusViews(stateDir, repoRoot, detectBaseBranch(repoRoot));
+      process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
+      return 0;
+    }
+
+    case 'wait':
+      await waitForWorkers({ repoRoot, stateDir, base: detectBaseBranch(repoRoot) });
     case 'status': {
       const base = detectBaseBranch(repoRoot);
       const out = buildStatusViews(stateDir, repoRoot, base, { laneId: flags['--lane'] });
-      printOut(asJson, { recovered: out.recovered, lanes: out.views, spend: out.spend }, formatStatusTable(out.views, out.recovered));
+      const day = readDay(stateDir, out.state);
+      printOut(asJson, { recovered: out.recovered, lanes: out.views, spend: out.spend, today: day }, `${formatStatusTable(out.views, out.recovered)}\n${dayLine(day)}`);
       return 0;
     }
 
@@ -233,6 +261,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         timeoutSeconds: parseOptionalNumber(flags['--timeout'], '--timeout'),
         freshSession: bools.has('--fresh-session'),
         detach: bools.has('--detach'),
+        takeOver: bools.has('--take-over'),
         graceMs: parseGraceMs(flags['--grace-ms']),
       });
       const summary = res.detached
@@ -243,7 +272,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
     }
 
     case 'stop': {
-      const res = await stopLanes({ repoRoot, stateDir, laneId: flags['--lane'], all: bools.has('--all'), graceMs: parseGraceMs(flags['--grace-ms']) });
+      const res = await stopLanes({ repoRoot, stateDir, laneId: flags['--lane'], all: bools.has('--all'), takeOver: bools.has('--take-over'), graceMs: parseGraceMs(flags['--grace-ms']) });
       const msg = res.stopped.length
         ? `STOPPED ${res.stopped.map((l) => l.id).join(', ')}`
         : 'No active lanes to stop.';

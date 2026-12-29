@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { scriptInvocation } from '../../lib/script-invocation';
 import { settle } from '../../lib/spend-ledger';
+import { assertDayCovers, claimCaptain, readDay } from './crew-local-day';
 import { buildLaunchSpec, validateBashAllowPattern } from './crew-local-policy';
 import { laneWorstCaseSpendUsd, scanLogFileFromOffset } from './crew-local-spend';
 import {
@@ -215,6 +216,7 @@ export async function startLane(opts: LaneStartOptions): Promise<LaneRunResult> 
     if (opts.batchId && Array.isArray(s.cancelled_batches) && s.cancelled_batches.includes(opts.batchId)) {
       throw new CrewValidationError('BATCH_CANCELLED', `batch ${opts.batchId} was cancelled`);
     }
+    claimCaptain(s, opts);
     if (hasLane(s.lanes, id)) {
       throw new CrewValidationError(
         'LANE_EXISTS',
@@ -229,6 +231,7 @@ export async function startLane(opts: LaneStartOptions): Promise<LaneRunResult> 
       );
     }
     assertNoPlannedConflicts(repoRoot, base, planned, s.lanes);
+    assertDayCovers(readDay(stateDir, s, { env: opts.env }), id, caps.spendCapUsd);
     s.lanes[id] = initialRecord;
   });
 
@@ -303,6 +306,7 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
 
   let prevSnapshot: LaneRecord | null = null;
   const prepared = mutateCrewState(stateDir, repoRoot, base, (s) => {
+    claimCaptain(s, opts);
     const rec = getLane(s.lanes, id);
     if (!rec) throw new CrewValidationError('LANE_NOT_FOUND', `unknown lane ${JSON.stringify(id)}`);
     if (isActiveStatus(rec.status)) {
@@ -322,6 +326,7 @@ export async function resumeLane(opts: LaneResumeOptions): Promise<LaneRunResult
         `lane ${id} has already spent $${worstCase.toFixed(4)} (including any unknown spend) against --spend-cap $${caps.spendCapUsd.toFixed(4)}; pass a higher --spend-cap to resume`,
       );
     }
+    assertDayCovers(readDay(stateDir, s, { env: opts.env, except: id }), id, caps.spendCapUsd - worstCase);
     prevSnapshot = { ...rec };
     rec.spend_cap_usd = caps.spendCapUsd;
     rec.timeout_seconds = caps.timeoutSeconds;
@@ -414,6 +419,8 @@ export async function stopLanes(opts: {
   stateDir: string;
   laneId?: string;
   all?: boolean;
+  takeOver?: boolean;
+  env?: NodeJS.ProcessEnv;
   graceMs?: number;
 }): Promise<{ stopped: LaneRecord[] }> {
   const repoRoot = path.resolve(opts.repoRoot);
@@ -424,6 +431,7 @@ export async function stopLanes(opts: {
   if (!opts.laneId && !opts.all) {
     throw new CrewValidationError('TARGET_REQUIRED', 'pass --lane <id> or --all to stop');
   }
+  mutateCrewState(stateDir, repoRoot, base, (s) => claimCaptain(s, opts));
   const activeLanes = Object.values(state.lanes).filter((l) => isActiveStatus(l.status));
   let targets: LaneRecord[];
   if (opts.laneId) {
@@ -696,6 +704,7 @@ export async function runParallelLanes(opts: {
   entries: LaneManifestEntry[];
   base?: string;
   concurrency?: number;
+  takeOver?: boolean;
   env?: NodeJS.ProcessEnv;
   graceMs?: number;
 }): Promise<LaneRunResult[]> {
@@ -740,6 +749,7 @@ export async function runParallelLanes(opts: {
           spendCapUsd: entry.spend_cap,
           timeoutSeconds: entry.timeout,
           allowBash: entry.allow_bash,
+          takeOver: opts.takeOver,
           env: opts.env,
           graceMs: opts.graceMs,
           signal: ac.signal,
@@ -784,7 +794,7 @@ export function formatStatusTable(views: readonly LaneStatusView[], recovered: r
   lines.push('LANE                 HARNESS STATUS     SPENT/CAP        BRANCH                     PR     STOP_REASON');
   for (const v of views) {
     const l = v.lane;
-    const spend = `$${l.spent_usd.toFixed(2)}${l.spend_unknown ? '?' : ''}/$${l.spend_cap_usd.toFixed(2)}`;
+    const spend = `${l.spent_usd > 0 && l.spent_usd < 0.01 ? '<$0.01' : `$${l.spent_usd.toFixed(2)}`}${l.spend_unknown ? '?' : ''}/$${l.spend_cap_usd.toFixed(2)}`;
     const pr = l.pr ? `#${l.pr}` : '-';
     const reason = l.stop_reason ?? '-';
     lines.push(
