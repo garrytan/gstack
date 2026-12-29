@@ -51,7 +51,7 @@ export function resolveStartTimeout(env: NodeJS.ProcessEnv = process.env): numbe
   // within 8s". 15s gives real headroom; the poll
   // loop returns the instant the daemon is healthy, so this only costs time in a
   // genuine-failure case.
-  // Windows gets 60s: with every core busy a start took up to 35s on Windows 11,
+  // Windows gets 60s: with every core busy the first command took up to 43s on Windows 11,
   // and checkWindowsSandbox() can use 10s on a slow computer.
   const platformDefault = IS_WINDOWS ? 60000 : env.CI ? 30000 : 15000;
   const override = parseInt(env.BROWSE_START_TIMEOUT || '', 10);
