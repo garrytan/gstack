@@ -107,12 +107,13 @@ export function splitKeys(commits: readonly string[], pushed: readonly string[],
 /** A line of a private key's body. Slashes in front may be a comment's. */
 const keyLine = (text: string) => { const { 0: value, index: at } = KEY_TEXT.exec(text)!; return { at, value, key: value.replace(/^\/+/, ''), near: true }; };
 
-/** Where a file holds a value beside its marking text, on the lines `wants` picks. Text around several marks is scanned once. */
+/** Where a file holds a value beside its marking text, on the lines `wants` picks. Text around several marks is scanned once, and only near those lines. */
 function* marked(text: string, rules: ReadonlySet<typeof PEM>, wants: (line: string) => boolean): Generator<Marked> {
   const lines = text.split('\n');
   const wanted = lines.map(wants);
   if (!wanted.includes(true)) return;
   const plain = matchable(text);
+  const lengths = plain.split('\n').map(line => line.length + 1);
   for (const rule of rules) {
     const window = ENTITY * (rule.nearWindow ?? 0);
     const spans: Array<{ mark: string; first: number; last: number }> = [];
@@ -138,15 +139,32 @@ function* marked(text: string, rules: ReadonlySet<typeof PEM>, wants: (line: str
     for (const { mark, first, last } of spans) {
       if (!wanted.slice(first, last + 1).includes(true)) continue;
       const hits = new Map<number, number[]>();
-      for (const f of scan(lines.slice(first, last + 1).join('\n'), { processEnv: {}, maxBytes: MAX_BLOB_BYTES }).findings) {
-        const line = first + f.line - 1;
-        if (f.id !== rule.id || !wanted[line]) continue;
-        if (!hits.has(line)) hits.set(line, []);
-        hits.get(line)!.push(f.col - 1);
+      for (const part of around(lengths, wanted, first, last, window)) {
+        for (const f of scan(lines.slice(part.first, part.last + 1).join('\n'), { processEnv: {}, maxBytes: MAX_BLOB_BYTES, only: rule.id }).findings) {
+          const line = part.first + f.line - 1;
+          if (f.id !== rule.id || !wanted[line]) continue;
+          if (!hits.has(line)) hits.set(line, []);
+          hits.get(line)!.push(f.col - 1);
+        }
       }
       yield { rule, mark, lines: [...hits].map(([line, columns]) => ({ line, ...matchesOf(rule, lines[line]!, columns) })) };
     }
   }
+}
+
+/** The wanted lines from `first` to `last`, each with at least `window` characters on both sides, counted as the scanner reads them; stretches that touch are one. */
+function around(lengths: readonly number[], wanted: readonly boolean[], first: number, last: number, window: number): Array<{ first: number; last: number }> {
+  const parts: Array<{ first: number; last: number }> = [];
+  for (let line = first; line <= last; line++) {
+    if (!wanted[line]) continue;
+    let [from, to] = [line, line];
+    const before = parts.at(-1);
+    for (let left = window; from > first && left > 0 && !(before && from <= before.last); ) left -= lengths[--from]!;
+    for (let left = window; to < last && left > 0; ) left -= lengths[++to]!;
+    if (before && from <= before.last + 1) before.last = Math.max(before.last, to);
+    else parts.push({ first: from, last: to });
+  }
+  return parts;
 }
 
 /** The line as the scanner reads it, and what the rule matches in it. `columns`, in order: where the scan found values beside a mark. */
