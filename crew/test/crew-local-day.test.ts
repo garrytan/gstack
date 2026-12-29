@@ -10,14 +10,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import { reserve, settle } from '../../lib/spend-ledger';
-import { runScriptSync } from '../../lib/script-invocation';
+import { runScriptSync, scriptInvocation } from '../../lib/script-invocation';
 
 const CREW_BIN = path.resolve(import.meta.dir, '../bin/gstack-crew');
 const top = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-crew-day-'));
 const holders: Array<ReturnType<typeof spawn>> = [];
 afterAll(() => {
   for (const p of holders) p.kill('SIGKILL');
-  fs.rmSync(top, { recursive: true, force: true });
+  fs.rmSync(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 let n = 0;
@@ -188,8 +188,10 @@ describe('one Captain per project', () => {
 test('wait ends when the last worker is done, or at once when one fails', async () => {
   start('one', 2, 'HOLD');
   let ended = false;
+  const cmd = scriptInvocation(CREW_BIN, ['wait', '--repo', repo, '--state-dir', state]);
+  if (!cmd.ok) throw new Error(cmd.error);
   const waiting = new Promise<string>((ok) => {
-    const p = spawn(CREW_BIN, ['wait', '--repo', repo, '--state-dir', state], { env, cwd: repo });
+    const p = spawn(cmd.cmd, cmd.argv, { env, cwd: repo });
     let out = '';
     p.stdout.on('data', (d) => { out += d; });
     p.on('close', () => { ended = true; ok(out); });
