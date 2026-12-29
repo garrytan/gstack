@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+# gstack-telemetry-sync — sync local JSONL events to Supabase
+#
+# Fire-and-forget, backgrounded, rate-limited to once per 5 minutes.
+# Strips local-only fields and free text before sending. Respects privacy tiers.
+# Posts to the telemetry-ingest edge function (not PostgREST directly).
+#
+# Usage:
+#   gstack-telemetry-sync          send what is waiting
+#   gstack-telemetry-sync --show   print the rows the next send would hold, as
+#                                  they would leave this machine, and send nothing
+#   gstack-telemetry-sync --seen   the person saw setup's notice about usage
+#                                  counts: the day before the first send starts
+#
+# Env overrides (for testing):
+#   GSTACK_HOME           — relocate the state root (chain: bin/gstack-state-root.sh)
+#   GSTACK_DIR                 — override auto-detected gstack root
+#   GSTACK_SUPABASE_URL        — override Supabase project URL
+set -uo pipefail
+
+SHOW=0; SEEN=0
+case "${1:-}" in
+  '') ;;
+  --show) SHOW=1 ;;
+  --seen) SEEN=1 ;;
+  *) echo "usage: gstack-telemetry-sync [--show|--seen]" >&2; exit 2 ;;
+esac
+GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+_lab_early_active=0
+if [ -r "$(dirname "$0")/gstack-lab-env.sh" ]; then
+  . "$(dirname "$0")/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _lab_early_active=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _lab_early_active=1 ;; esac
+  if [ "$_lab_early_active" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _lab_early_active=1
+    else
+      _le_t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_le_t# }" != "$_le_t" ]; do _le_t="${_le_t# }"; done
+      while [ "${_le_t% }" != "$_le_t" ]; do _le_t="${_le_t% }"; done
+      case "$(printf '%s' "$_le_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _lab_early_active=1 ;; esac
+    fi
+  fi
+fi
+if [ "$_lab_early_active" -eq 1 ]; then
+  [ "$SHOW" -eq 0 ] || echo "Usage counts are off in a lab session: nothing is sent."
+  exit 0
+fi
+. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+STATE_DIR="$_gstack_sr_root"
+if [ "$SEEN" -eq 1 ]; then
+  [ -e "$STATE_DIR/.telemetry-notice" ] || exit 0
+  printf '%s\n' "$(( $(date +%s) + 86400 ))" > "$STATE_DIR/.telemetry-first-send" && rm -f "$STATE_DIR/.telemetry-notice"
+  exit
+fi
+
+# Egress receipt helpers (_receipted_curl): receipt-before-send, fail-closed.
+. "$GSTACK_DIR/bin/gstack-egress-lib.sh"
+ANALYTICS_DIR="$STATE_DIR/analytics"
+JSONL_FILE="$ANALYTICS_DIR/skill-usage.jsonl"
+CURSOR_FILE="$ANALYTICS_DIR/.last-sync-line"
+RATE_FILE="$ANALYTICS_DIR/.last-sync-time"
+
+# Source Supabase config if not overridden by env
+if [ -z "${GSTACK_SUPABASE_URL:-}" ] && [ -f "$GSTACK_DIR/supabase/config.sh" ]; then
+  . "$GSTACK_DIR/supabase/config.sh"
+fi
+SUPABASE_URL="${GSTACK_SUPABASE_URL:-}"
+ANON_KEY="${GSTACK_SUPABASE_ANON_KEY:-}"
+
+# Universal GSTACK_DRY_RUN gate: fail closed before any remote sync upload.
+_gstack_dry_run="${GSTACK_DRY_RUN:-}"
+_gstack_dry_run="${_gstack_dry_run#"${_gstack_dry_run%%[![:space:]]*}"}"
+_gstack_dry_run="${_gstack_dry_run%"${_gstack_dry_run##*[![:space:]]}"}"
+[ "$SHOW" -eq 0 ] || _gstack_dry_run=""
+case "$_gstack_dry_run" in
+  1|[Tt][Rr][Uu][Ee])
+    if [ -n "$SUPABASE_URL" ]; then
+      _dry_scheme="${SUPABASE_URL%%://*}"
+      _dry_rest="${SUPABASE_URL#*://}"
+      _dry_rest="${_dry_rest%%\?*}"
+      _dry_rest="${_dry_rest%%#*}"
+      _dry_authority="${_dry_rest%%/*}"
+      _dry_host="${_dry_authority##*@}"
+      case "$_dry_scheme" in
+        http|https)
+          if [ -n "$_dry_host" ]; then
+            _dry_target="${_dry_scheme}://${_dry_host}/functions/v1/telemetry-ingest"
+          else
+            _dry_target="telemetry-ingest"
+          fi
+          ;;
+        *) _dry_target="telemetry-ingest" ;;
+      esac
+    else
+      _dry_target="telemetry-ingest"
+    fi
+    _dry_target="$(printf '%s' "$_dry_target" | tr -d '\000-\037\177' | tr ' \t' '__')"
+    if [ -x "$GSTACK_DIR/bin/gstack-breaker" ]; then
+      _dry_rc=0
+      GSTACK_STATE_ROOT="$STATE_DIR" "$GSTACK_DIR/bin/gstack-breaker" dry-run-guard --action telemetry-sync --target "$_dry_target" || _dry_rc=$?
+      [ "$_dry_rc" -eq 78 ] && exit 78
+    fi
+    printf 'DRY_RUN_BLOCKED: action=telemetry-sync target=%s\n' "$_dry_target"
+    exit 78
+    ;;
+esac
+
+# ─── Pre-checks ──────────────────────────────────────────────
+# gstack-telemetry-tier adds the Capy opt-in to this machine's setting, and
+# says off until a new install's first send is due. No answer from it is off.
+TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" --send 2>/dev/null || true)"
+TIER="${TIER:-off}"
+if [ "$SHOW" -eq 1 ]; then
+  if [ "$TIER" = "off" ]; then
+    TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" 2>/dev/null || true)"
+    [ "${TIER:-off}" != "off" ] || { echo "Usage counts are off: nothing is sent."; exit 0; }
+    gstack_telemetry_wait_select
+    if [ "$_gstack_tel_wait" = 99999999999 ]; then echo "Usage counts are on ($TIER). Nothing is sent until you have seen the notice about them."
+    else echo "Usage counts are on ($TIER). Nothing is sent before $(date -u -d "@$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || date -u -r "$_gstack_tel_wait" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || echo "$_gstack_tel_wait")."; fi
+  else
+    echo "Usage counts are on ($TIER)."
+  fi
+  if [ "$("$GSTACK_DIR/bin/gstack-config" get update_check 2>/dev/null || true)" != "false" ]; then
+    printf 'With a check for updates: {"version":"%s","os":"%s"}\n' "$(head -1 "$GSTACK_DIR/VERSION" 2>/dev/null | tr -d '[:space:]')" "$(uname -s | tr '[:upper:]' '[:lower:]')"
+  fi
+  [ -f "$JSONL_FILE" ] || { echo "Nothing else is waiting."; exit 0; }
+else
+  # No Supabase URL configured yet → exit silently
+  [ -z "$SUPABASE_URL" ] && exit 0
+
+  # No JSONL file → nothing to sync
+  [ -f "$JSONL_FILE" ] || exit 0
+
+  # Rate limit: once per 5 minutes
+  if [ -f "$RATE_FILE" ]; then
+    STALE=$(find "$RATE_FILE" -mmin +5 2>/dev/null || true)
+    [ -z "$STALE" ] && exit 0
+  fi
+
+  [ "$TIER" = "off" ] && exit 0
+fi
+
+# ─── Read cursor ─────────────────────────────────────────────
+CURSOR=0
+if [ -f "$CURSOR_FILE" ]; then
+  CURSOR="$(cat "$CURSOR_FILE" 2>/dev/null | tr -d ' \n\r\t')"
+  # Validate: must be a non-negative integer
+  case "$CURSOR" in ""|*[!0-9]*) CURSOR=0 ;; esac
+fi
+
+# Safety: if cursor exceeds file length, reset
+TOTAL_LINES="$(wc -l < "$JSONL_FILE" | tr -d ' \n\r\t')"
+if [ "$CURSOR" -gt "$TOTAL_LINES" ] 2>/dev/null; then
+  CURSOR=0
+fi
+
+# Nothing new to sync
+if [ "$CURSOR" -ge "$TOTAL_LINES" ] 2>/dev/null; then
+  [ "$SHOW" -eq 0 ] || echo "Nothing else is waiting."
+  exit 0
+fi
+
+# ─── Read unsent lines ───────────────────────────────────────
+SKIP=$(( CURSOR + 1 ))
+MAX_LINES=$(( TOTAL_LINES - CURSOR ))
+
+# ─── Strip local-only fields and build batch ─────────────────
+# Edge function expects raw JSONL field names (v, ts, sessions) —
+# no column renaming needed (the function maps them internally).
+BATCH="["
+FIRST=true
+COUNT=0
+READ=0
+
+while [ "$READ" -lt "$MAX_LINES" ] && IFS= read -r LINE; do
+  READ=$(( READ + 1 ))
+  # Only gstack-telemetry-log's own rows go out. The other rows in this file
+  # are for gstack-analytics on this machine, and ingest never stored them.
+  case "$LINE" in '{"v":1,'*) ;; *) continue ;; esac
+
+  # Strip local-only fields (keep v, ts, sessions as-is for edge function).
+  # jq del() is structural — a value containing an escaped quote (repo names,
+  # branch names) can't smuggle the field past a regex or corrupt the strip.
+  # The sed path stays only as a jq-less fallback.
+  # error_message and failed_step are free text that an older gstack may have
+  # left in rows not uploaded yet; nothing writes them now.
+  if command -v jq >/dev/null 2>&1; then
+    JQ_RC=0
+    if [ "$TIER" = "anonymous" ]; then
+      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo, .error_message, .failed_step, .installation_id)' 2>/dev/null)" || JQ_RC=$?
+    else
+      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo, .error_message, .failed_step)' 2>/dev/null)" || JQ_RC=$?
+    fi
+    # Exit 4 (jq <=1.6) or 5 (jq 1.7+) is a JSON parse error — drop the
+    # malformed line and advance past it. Any other failure (e.g. SIGKILL/OOM
+    # 137, SIGTERM 143, I/O error 2) or empty output is an operational failure:
+    # stop before counting this line so only the sanitized prefix is sent.
+    if [ "$JQ_RC" -ne 0 ]; then
+      case "$JQ_RC" in
+        4|5) continue ;;
+        *) READ=$(( READ - 1 )); break ;;
+      esac
+    fi
+    if [ -z "$CLEAN" ]; then
+      READ=$(( READ - 1 ))
+      break
+    fi
+  else
+    CLEAN="$(printf '%s\n' "$LINE" | LC_ALL=C sed \
+      -e 's/,"_repo_slug":"[^"]*"//g' \
+      -e 's/,"_branch":"[^"]*"//g' \
+      -e 's/,"repo":"[^"]*"//g' \
+      -e 's/,"error_message":"[^"\\]*\(\\.[^"\\]*\)*"//g' \
+      -e 's/,"error_message":null//g' \
+      -e 's/,"failed_step":"[^"\\]*\(\\.[^"\\]*\)*"//g' \
+      -e 's/,"failed_step":null//g')"
+    # Free text sed could not remove: drop the row and advance past it.
+    case "$CLEAN" in ''|*'"error_message"'*|*'"failed_step"'*) continue ;; esac
+    if [ "$TIER" = "anonymous" ]; then
+      CLEAN="$(echo "$CLEAN" | sed 's/,"installation_id":"[^"]*"//g; s/,"installation_id":null//g')"
+    fi
+  fi
+
+  # Labels are one short word each. One that isn't may be a sentence an agent
+  # wrote (a prompt, an error, a path): that row stays here.
+  if printf '%s' "$CLEAN" | LC_ALL=C grep -qE '"(event_type|skill|session_id|outcome|error_class|source)":"([^"]*[^"A-Za-z0-9._,:-]|[^"]{101})'; then continue; fi
+
+  # Ingest refuses a body over 50,000 bytes (413) and the cursor would never
+  # move, so each POST stays under 45,000 bytes (LC_ALL=C: ${#} counts bytes).
+  if [ "$COUNT" -gt 0 ] && [ "$(LC_ALL=C; echo $(( ${#BATCH} + ${#CLEAN} + 2 )))" -gt 45000 ]; then
+    READ=$(( READ - 1 ))
+    break
+  fi
+
+  if [ "$FIRST" = "true" ]; then
+    FIRST=false
+  else
+    BATCH="$BATCH,"
+  fi
+  BATCH="$BATCH$CLEAN"
+  [ "$SHOW" -eq 0 ] || printf '%s\n' "$CLEAN"
+  COUNT=$(( COUNT + 1 ))
+
+  # Batch size limit
+  [ "$COUNT" -ge 100 ] && break
+done < <(tail -n "+$SKIP" "$JSONL_FILE" 2>/dev/null || true)
+
+BATCH="$BATCH]"
+
+if [ "$SHOW" -eq 1 ]; then
+  [ "$COUNT" -gt 0 ] || echo "Nothing else is waiting."
+  exit 0
+fi
+
+# Nothing to send after filtering
+[ "$COUNT" -eq 0 ] && exit 0
+
+# ─── POST to edge function ───────────────────────────────────
+# Create response file atomically. If mktemp fails, refuse to continue rather
+# than fall back to a predictable $$-based path (race + overwrite footgun).
+RESP_FILE="$(mktemp "${TMPDIR:-/tmp}/gstack-sync-XXXXXX")" || {
+  echo "gstack-telemetry-sync: mktemp failed — skipping this run" >&2
+  exit 0
+}
+trap 'rm -f "$RESP_FILE"' EXIT
+
+# Egress receipt BEFORE the send (fail-closed): the batch is written to a
+# temp file, the receipt hashes those exact bytes, and curl sends the SAME
+# file. On refusal nothing is sent and the cursor does not advance, so the
+# batch stays buffered and the next run retries. The helper consumes the
+# payload file.
+PAYLOAD_FILE="$(mktemp "${TMPDIR:-/tmp}/gstack-sync-payload-XXXXXX")" || {
+  echo "gstack-telemetry-sync: mktemp failed — skipping this run" >&2
+  exit 0
+}
+printf '%s' "$BATCH" > "$PAYLOAD_FILE"
+DEST_HOST="${SUPABASE_URL#*://}"
+DEST_HOST="${DEST_HOST%%/*}"
+HTTP_CODE="$(GSTACK_HOME="$STATE_DIR" _receipted_curl closed telemetry-sync "$DEST_HOST" telemetry-events "telemetry=$TIER" "$PAYLOAD_FILE" \
+  curl -s -w '%{http_code}' --max-time 10 \
+  -X POST "${SUPABASE_URL}/functions/v1/telemetry-ingest" \
+  -H "Content-Type: application/json" \
+  -H "apikey: ${ANON_KEY}" \
+  -o "$RESP_FILE" || echo "000")"
+
+# Best-effort response-status record for the receipt above (overrides the
+# helper's generic exit-code outcome with the HTTP status).
+if [ -n "${_GSTACK_EGRESS_LAST_RECEIPT:-}" ]; then
+  GSTACK_HOME="$STATE_DIR" "$GSTACK_DIR/bin/gstack-egress-receipt" outcome "$_GSTACK_EGRESS_LAST_RECEIPT" "$HTTP_CODE" 2>/dev/null || true
+fi
+
+# ─── Update cursor on success (2xx) ─────────────────────────
+case "$HTTP_CODE" in
+  2*)
+    # Parse inserted count from response — only advance if events were actually inserted.
+    # Advance by lines consumed (READ), including skipped blank/malformed lines, because
+    # .last-sync-line indexes file lines rather than batch events. If inserted==0,
+    # something is systemically wrong — don't advance.
+    INSERTED="$(grep -o '"inserted":[0-9]*' "$RESP_FILE" 2>/dev/null | grep -o '[0-9]*' || echo "0")"
+    # Check for upsert errors (installation tracking failures) — log but don't block cursor advance
+    UPSERT_ERRORS="$(grep -o '"upsertErrors"' "$RESP_FILE" 2>/dev/null || true)"
+    if [ -n "$UPSERT_ERRORS" ]; then
+      echo "[gstack-telemetry-sync] Warning: installation upsert errors in response" >&2
+    fi
+    if [ "${INSERTED:-0}" -gt 0 ] 2>/dev/null; then
+      NEW_CURSOR=$(( CURSOR + READ ))
+      echo "$NEW_CURSOR" > "$CURSOR_FILE" 2>/dev/null || true
+    fi
+    ;;
+esac
+
+rm -f "$RESP_FILE" 2>/dev/null || true
+
+# Update rate limit marker
+touch "$RATE_FILE" 2>/dev/null || true
+
+exit 0

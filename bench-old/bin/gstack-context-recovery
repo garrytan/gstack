@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# gstack-context-recovery — recent project context for the skill preamble's
+# "Context Recovery" step: newest plans/checkpoints, review count, recent
+# timeline, last completed session, active decisions. Read-only; safe to run
+# again after compaction.
+#
+# Replaces the inline fence every generated SKILL.md carried (#2763):
+# worktree-isolated Claude Code sessions refuse its `eval "$(gstack-slug)"`
+# and git-in-a-pipe forms, but run this one literal command.
+#
+# Branch-form discipline (#2550/#1851): review filenames use the slugged
+# BRANCH that gstack-review-log writes; timeline filters use the raw branch
+# (_BRANCH), which is what timeline JSON values hold.
+#
+# Passthrough text (timeline lines, file paths) is sanitized like
+# gstack-skill-start's (OV4): it cannot mint instruction blocks.
+
+_BIN=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+. "$_BIN/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_BIN/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+_GH="$_gstack_sr_root"
+_sanitize() { sed -e 's/GSTACK_INSTRUCTION/GSTACK-INSTRUCTION-(stripped)/g' -e 's/^SESSION_ID:/SESSION-ID-(stripped):/'; }
+
+SLUG=""; BRANCH=""
+eval "$("$_BIN/gstack-slug" 2>/dev/null)" 2>/dev/null || true
+_BRANCH=$(git branch --show-current 2>/dev/null | tr -cd 'a-zA-Z0-9._/-')
+_BRANCH=${_BRANCH:-unknown}
+_PROJ="$_GH/projects/${SLUG:-unknown}"
+
+# Ignore ownership/migration metadata files when checking whether private
+# project state exists, so an empty project bucket with only .repo-identity
+# prints nothing.
+_HAS_PRIV=0
+if [ -d "$_PROJ" ]; then
+  for _pf in "$_PROJ"/* "$_PROJ"/.[!.]* "$_PROJ"/..?*; do
+    [ -e "$_pf" ] || [ -L "$_pf" ] || continue
+    _pb="${_pf##*/}"
+    case "$_pb" in .repo-identity|.repo-identity.*|.former-slugs|.former-slugs.*) continue ;; esac
+    _HAS_PRIV=1
+    break
+  done
+fi
+
+_HAS_PRIV_DEC=0
+if [ -f "$_PROJ/decisions.active.json" ] || [ -f "$_PROJ/decisions.jsonl" ]; then
+  _HAS_PRIV_DEC=1
+fi
+
+_HAS_REPO_DEC=0
+_REPO_TOP=$(git rev-parse --show-toplevel 2>/dev/null || true)
+if [ -n "$_REPO_TOP" ] && [ -d "$_REPO_TOP/.gstack" ] && [ ! -L "$_REPO_TOP/.gstack" ] && [ -f "$_REPO_TOP/.gstack/decisions.jsonl" ] && [ ! -L "$_REPO_TOP/.gstack/decisions.jsonl" ]; then
+  _HAS_REPO_DEC=1
+fi
+
+[ "$_HAS_PRIV" -eq 1 ] || [ "$_HAS_REPO_DEC" -eq 1 ] || exit 0
+
+_DEC_OUT=""
+if [ "$_HAS_PRIV_DEC" -eq 1 ] || [ "$_HAS_REPO_DEC" -eq 1 ]; then
+  _DEC_OUT=$("$_BIN/gstack-decision-search" --recent 5 2>/dev/null || true)
+fi
+
+if [ "$_HAS_PRIV" -eq 0 ] && [ -z "$_DEC_OUT" ]; then
+  exit 0
+fi
+
+{
+  echo "--- RECENT ARTIFACTS ---"
+  if [ "$_HAS_PRIV" -eq 1 ]; then
+    find "$_PROJ/ceo-plans" "$_PROJ/checkpoints" -type f -name "*.md" -print0 2>/dev/null | xargs -0 -r ls -t -- 2>/dev/null | head -3
+    [ -f "$_PROJ/${BRANCH:-unknown}-reviews.jsonl" ] && echo "REVIEWS: $(wc -l < "$_PROJ/${BRANCH:-unknown}-reviews.jsonl" | tr -d ' ') entries"
+    if [ -f "$_PROJ/timeline.jsonl" ]; then
+      tail -5 "$_PROJ/timeline.jsonl"
+      _LAST=$(grep "\"branch\":\"${_BRANCH}\"" "$_PROJ/timeline.jsonl" 2>/dev/null | grep '"event":"completed"' | tail -1)
+      [ -n "$_LAST" ] && echo "LAST_SESSION: $_LAST"
+      _RECENT_SKILLS=$(grep "\"branch\":\"${_BRANCH}\"" "$_PROJ/timeline.jsonl" 2>/dev/null | grep '"event":"completed"' | tail -3 | grep -o '"skill":"[^"]*"' | sed 's/"skill":"//;s/"//' | tr '\n' ',')
+      [ -n "$_RECENT_SKILLS" ] && echo "RECENT_PATTERN: $_RECENT_SKILLS"
+    fi
+    _LATEST_CP=$(find "$_PROJ/checkpoints" -name "*.md" -type f -print0 2>/dev/null | xargs -0 -r ls -t -- 2>/dev/null | head -1)
+    [ -n "$_LATEST_CP" ] && printf 'LATEST_CHECKPOINT: %s\n' "$_LATEST_CP"
+  fi
+  if [ "$_HAS_PRIV_DEC" -eq 1 ] || [ -n "$_DEC_OUT" ]; then
+    echo "--- ACTIVE DECISIONS (recent, scope-relevant) ---"
+    [ -n "$_DEC_OUT" ] && printf '%s\n' "$_DEC_OUT"
+    echo "--- END DECISIONS ---"
+  fi
+  echo "--- END ARTIFACTS ---"
+} | _sanitize

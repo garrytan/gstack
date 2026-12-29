@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# gstack-repo-mode — detect solo vs collaborative repo mode
+# Usage: source <(gstack-repo-mode)  → sets REPO_MODE variable
+# Or:    gstack-repo-mode           → prints REPO_MODE=... line
+#
+# Detection heuristic (90-day window):
+#   Solo:          top author >= 80% of commits
+#   Collaborative: top author < 80%
+#
+# Override: gstack-config set repo_mode solo|collaborative
+# Cache:    ~/.gstack/projects/$SLUG/repo-mode.json (7-day TTL)
+set -euo pipefail
+
+_rm_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _rm_self="${_rm_self//\\//}" ;; esac
+case "$_rm_self" in [A-Za-z]:\\*) _rm_self="${_rm_self//\\//}" ;; esac
+case "$_rm_self" in
+  */*) _RM_BIN_REL="${_rm_self%/*}"; [ -n "$_RM_BIN_REL" ] || _RM_BIN_REL="/" ;;
+  *)   _RM_BIN_REL="." ;;
+esac
+SCRIPT_DIR="$(cd "$_RM_BIN_REL" && pwd)"
+
+# Pure-Bash walk to nearest git toplevel + common dir + [remote "origin"] url
+# check; falls back to git if GIT_DIR/GIT_WORK_TREE is set or origin is not
+# directly in the repo config (e.g. include/includeIf).
+_rm_find_repo() {
+  local dir="" parent="" gd="" cd_dir="" gl="" line="" in_origin=0 depth=0
+  _RM_ROOT="" _RM_REMOTE="" _RM_COMMON_DIR=""
+  [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] && [ -z "${GIT_CEILING_DIRECTORIES:-}" ] && [ -z "${GIT_COMMON_DIR:-}" ] && [ -z "${GIT_CONFIG_PARAMETERS:-}" ] || return 1
+  dir=$(pwd -P 2>/dev/null) || dir="$PWD"
+  while [ -n "$dir" ] && [ "$depth" -lt 64 ]; do
+    if [ -d "$dir/.git" ] && [ -f "$dir/.git/HEAD" ]; then
+      _RM_ROOT="$dir"; gd="$dir/.git"; cd_dir="$gd"; break
+    elif [ -f "$dir/.git" ]; then
+      gl=""; IFS= read -r gl < "$dir/.git" 2>/dev/null || true
+      [ -n "$gl" ] || return 1
+      gl="${gl%$'\r'}"
+      case "$gl" in
+        "gitdir: "*) gd="${gl#gitdir: }"; gd="${gd#"${gd%%[! ]*}"}" ;;
+        *) return 1 ;;
+      esac
+      case "$gd" in /*|[A-Za-z]:*) ;; *) gd="$dir/$gd" ;; esac
+      [ -f "$gd/HEAD" ] || return 1
+      cd_dir="$gd"
+      if [ -f "$gd/commondir" ]; then
+        cd_dir=""; IFS= read -r cd_dir < "$gd/commondir" 2>/dev/null || true
+        cd_dir="${cd_dir%$'\r'}"; [ -n "$cd_dir" ] || cd_dir="$gd"
+        case "$cd_dir" in /*|[A-Za-z]:*) ;; *) cd_dir="$gd/$cd_dir" ;; esac
+      fi
+      _RM_ROOT="$dir"; break
+    fi
+    case "$dir" in
+      /|//|[A-Za-z]:/) break ;;
+      [A-Za-z]:/*) parent="${dir%/*}"; case "$parent" in [A-Za-z]:) parent="$parent/" ;; esac ;;
+      */*) parent="${dir%/*}"; [ -n "$parent" ] || parent="/" ;;
+      *) break ;;
+    esac
+    [ "$parent" = "$dir" ] && break
+    dir="$parent"; depth=$((depth + 1))
+  done
+  [ -n "$_RM_ROOT" ] && [ -f "$cd_dir/config" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in
+      '[remote "origin"]'*) in_origin=1 ;;
+      '['*) in_origin=0 ;;
+      *)
+        if [ "$in_origin" -eq 1 ]; then
+          local trimmed="${line#"${line%%[![:space:]]*}"}"
+          case "$trimmed" in
+            url=*|url\ =*|url\	=*)
+              local u="${trimmed#*=}"
+              u="${u#"${u%%[![:space:]]*}"}"
+              u="${u%"${u##*[![:space:]]}"}"
+              if [ -n "$u" ]; then _RM_REMOTE="$u"; _RM_COMMON_DIR="$cd_dir"; return 0; fi
+              ;;
+          esac
+        fi
+        ;;
+    esac
+  done < "$cd_dir/config"
+  return 1
+}
+
+REPO_ROOT=""
+REMOTE_URL=""
+if _rm_find_repo; then
+  REPO_ROOT="$_RM_ROOT"
+  REMOTE_URL="$_RM_REMOTE"
+else
+  # Keep the no-remote early exit before consulting gstack-slug. gstack-slug falls
+  # back to the directory basename when origin is missing, which would incorrectly
+  # make local-only repos eligible for classification.
+  REMOTE_URL=$(git remote get-url origin 2>/dev/null || true)
+  if [ -z "$REMOTE_URL" ]; then
+    echo "REPO_MODE=unknown"
+    exit 0
+  fi
+  REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
+fi
+[ -z "${REPO_ROOT:-}" ] && { echo "REPO_MODE=unknown"; exit 0; }
+
+# Validate: only allow known values (prevent shell injection via source <(...))
+validate_mode() {
+  case "$1" in solo|collaborative|unknown) echo "$1" ;; *) echo "unknown" ;; esac
+}
+
+. "$SCRIPT_DIR/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SCRIPT_DIR/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+
+# Config override takes precedence (read directly from config.yaml; zero forks)
+gstack_config_select repo_mode
+OVERRIDE="$_gstack_cfg_value"
+if [ -n "$OVERRIDE" ] && [ "$OVERRIDE" != "null" ]; then
+  echo "REPO_MODE=$(validate_mode "$OVERRIDE")"
+  exit 0
+fi
+
+# Reuse a caller-verified canonical repo slug (e.g. gstack-skill-start's fast
+# path after proving no .gstack-project marker or worktree override applies);
+# otherwise consume the canonical cached slug from gstack-slug.
+if [ -z "${GSTACK_PROJECT_SLUG:-}" ] && [ -n "${GSTACK_REPO_MODE_SLUG:-}" ] \
+  && [[ "$GSTACK_REPO_MODE_SLUG" =~ ^[a-zA-Z0-9._-]+$ ]] \
+  && [ "$GSTACK_REPO_MODE_SLUG" != "." ] && [ "$GSTACK_REPO_MODE_SLUG" != ".." ]; then
+  SLUG="$GSTACK_REPO_MODE_SLUG"
+else
+  # Consume the canonical cached slug from gstack-slug (no eval — branch names
+  # can contain shell metacharacters). Invoke from the git root so the PWD-keyed
+  # slug cache matches other gstack project-state writers.
+  SLUG=$(cd "$REPO_ROOT" && "$SCRIPT_DIR/gstack-slug" --get REPO_SLUG)
+  SLUG="${SLUG%%$'\n'*}"
+fi
+[ -z "${SLUG:-}" ] && { echo "REPO_MODE=unknown"; exit 0; }
+
+# Check cache (7-day TTL)
+CACHE_DIR="$GSTACK_STATE_ROOT/projects/$SLUG"
+CACHE_FILE="$CACHE_DIR/repo-mode.json"
+if [ -f "$CACHE_FILE" ]; then
+  # GNU first (#2195): on GNU coreutils `stat -f` SUCCEEDS with filesystem
+  # status (not a format string), so the BSD-first fallback chain never fell
+  # over — it fed multi-word filesystem output into the arithmetic below and
+  # crashed under set -u on Windows Git Bash. `stat -c` fails cleanly on
+  # BSD/macOS, making GNU-first the deterministic order. Numeric-validate
+  # before arithmetic as the last line of defense.
+  CACHE_MTIME=$(stat -c %Y "$CACHE_FILE" 2>/dev/null || stat -f %m "$CACHE_FILE" 2>/dev/null || echo 0)
+  case "$CACHE_MTIME" in ''|*[!0-9]*) CACHE_MTIME=0 ;; esac
+  _NOW="${EPOCHSECONDS:-$(date +%s)}"
+  CACHE_AGE=$(( _NOW - CACHE_MTIME ))
+  if [ "$CACHE_AGE" -lt 604800 ]; then  # 7 days in seconds
+    _CACHE_LINE=""
+    IFS= read -r _CACHE_LINE < "$CACHE_FILE" 2>/dev/null || true
+    MODE=""
+    case "$_CACHE_LINE" in
+      *'"mode":"'*)
+        MODE="${_CACHE_LINE#*\"mode\":\"}"
+        MODE="${MODE%%\"*}"
+        ;;
+    esac
+    [ -n "$MODE" ] && echo "REPO_MODE=$(validate_mode "$MODE")" && exit 0
+  fi
+fi
+
+_rm_has_ref() {
+  local _ref="$1" _val=""
+  if [ -L "$_RM_COMMON_DIR/$_ref" ]; then
+    git rev-parse --verify "$_ref" &>/dev/null
+    return
+  fi
+  if [ -f "$_RM_COMMON_DIR/$_ref" ]; then
+    IFS= read -r _val < "$_RM_COMMON_DIR/$_ref" 2>/dev/null || true
+    _val="${_val%$'\r'}"
+    case "$_val" in
+      "ref: "*) git rev-parse --verify "$_ref" &>/dev/null; return ;;
+    esac
+    [[ "$_val" =~ ^[0-9a-f]{40}$ || "$_val" =~ ^[0-9a-f]{64}$ ]]
+    return
+  fi
+  if [ -f "$_RM_COMMON_DIR/packed-refs" ]; then
+    git rev-parse --verify "$_ref" &>/dev/null
+    return
+  fi
+  return 1
+}
+
+# Compute from git history (90-day window)
+# Use default branch (not HEAD) to avoid feature-branch sampling bias
+DEFAULT_BRANCH=""
+if [ -n "${_RM_COMMON_DIR:-}" ] && [ ! -d "$_RM_COMMON_DIR/reftable" ]; then
+  if [ -L "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" ]; then
+    DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)
+    DEFAULT_BRANCH="${DEFAULT_BRANCH#refs/remotes/}"
+  elif [ -f "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" ]; then
+    _rm_oh=""
+    IFS= read -r _rm_oh < "$_RM_COMMON_DIR/refs/remotes/origin/HEAD" 2>/dev/null || true
+    _rm_oh="${_rm_oh%$'\r'}"
+    case "$_rm_oh" in
+      "ref: refs/remotes/"*) DEFAULT_BRANCH="${_rm_oh#ref: refs/remotes/}" ;;
+      "ref: "*) DEFAULT_BRANCH="${_rm_oh#ref: }" ;;
+    esac
+  fi
+  if [ -z "$DEFAULT_BRANCH" ]; then
+    if _rm_has_ref "refs/remotes/origin/main"; then
+      DEFAULT_BRANCH="origin/main"
+    elif _rm_has_ref "refs/remotes/origin/master"; then
+      DEFAULT_BRANCH="origin/master"
+    else
+      DEFAULT_BRANCH="HEAD"
+    fi
+  fi
+else
+  DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)
+  DEFAULT_BRANCH="${DEFAULT_BRANCH#refs/remotes/}"
+  # Fallback: try origin/main, then origin/master, then HEAD
+  if [ -z "$DEFAULT_BRANCH" ]; then
+    if git rev-parse --verify origin/main &>/dev/null; then
+      DEFAULT_BRANCH="origin/main"
+    elif git rev-parse --verify origin/master &>/dev/null; then
+      DEFAULT_BRANCH="origin/master"
+    else
+      DEFAULT_BRANCH="HEAD"
+    fi
+  fi
+fi
+
+# Compute TOTAL from ALL authors (not truncated) to avoid solo bias
+TOTAL=0
+TOP=0
+AUTHORS=0
+while IFS=$' \t' read -r _cnt _author_rest || [ -n "$_cnt" ]; do
+  case "$_cnt" in ''|*[!0-9]*) continue ;; esac
+  if [ "$AUTHORS" -eq 0 ]; then TOP=$(( 10#$_cnt )); fi
+  TOTAL=$(( TOTAL + 10#$_cnt ))
+  AUTHORS=$(( AUTHORS + 1 ))
+done < <(git shortlog -sn --since="90 days ago" --no-merges "$DEFAULT_BRANCH" 2>/dev/null || true)
+
+# Minimum sample: need at least 5 commits to classify
+if [ "$TOTAL" -lt 5 ]; then
+  echo "REPO_MODE=unknown"
+  exit 0
+fi
+
+TOP_PCT=$(( TOP * 100 / TOTAL ))
+
+# Solo: top author >= 80% of commits (occasional outside PRs don't change mode)
+if [ "$TOP_PCT" -ge 80 ]; then
+  MODE=solo
+else
+  MODE=collaborative
+fi
+
+# Cache result atomically (fail silently if ~/.gstack is unwritable)
+mkdir -p "$CACHE_DIR" 2>/dev/null || true
+CACHE_TMP=$(mktemp "$CACHE_DIR/.repo-mode-XXXXXX" 2>/dev/null || true)
+if [ -n "$CACHE_TMP" ]; then
+  echo "{\"mode\":\"$MODE\",\"top_pct\":$TOP_PCT,\"authors\":$AUTHORS,\"total\":$TOTAL,\"computed\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" > "$CACHE_TMP" 2>/dev/null && mv "$CACHE_TMP" "$CACHE_FILE" 2>/dev/null || rm -f "$CACHE_TMP" 2>/dev/null
+fi
+
+echo "REPO_MODE=$MODE"

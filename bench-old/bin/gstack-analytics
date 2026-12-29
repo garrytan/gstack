@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# gstack-analytics — personal usage dashboard from local JSONL
+#
+# Usage:
+#   gstack-analytics          # default: last 7 days
+#   gstack-analytics 7d       # last 7 days
+#   gstack-analytics 30d      # last 30 days
+#   gstack-analytics all      # all time
+#
+# Env overrides (for testing):
+#   GSTACK_HOME     — relocate the state root (chain: bin/gstack-state-root.sh)
+set -uo pipefail
+
+. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+STATE_DIR="$_gstack_sr_root"
+JSONL_FILE="$STATE_DIR/analytics/skill-usage.jsonl"
+
+# ─── Parse time window ───────────────────────────────────────
+WINDOW="${1:-7d}"
+case "$WINDOW" in
+  7d)  DAYS=7;  LABEL="last 7 days" ;;
+  30d) DAYS=30; LABEL="last 30 days" ;;
+  all) DAYS=0;  LABEL="all time" ;;
+  *)   DAYS=7;  LABEL="last 7 days" ;;
+esac
+
+# ─── Check for data ──────────────────────────────────────────
+if [ ! -f "$JSONL_FILE" ]; then
+  echo "gstack usage — no data yet"
+  echo ""
+  echo "Usage data will appear here after you use gstack skills"
+  echo "with telemetry enabled (gstack-config set telemetry anonymous)."
+  exit 0
+fi
+
+TOTAL_LINES="$(wc -l < "$JSONL_FILE" | tr -d ' ')"
+if [ "$TOTAL_LINES" = "0" ]; then
+  echo "gstack usage — no data yet"
+  exit 0
+fi
+
+# ─── Filter by time window & deduplicate multi-row runs ──────
+CUTOFF=""
+if [ "$DAYS" -gt 0 ] 2>/dev/null; then
+  # Calculate cutoff date
+  if date -v-1d +%Y-%m-%d >/dev/null 2>&1; then
+    # macOS date
+    CUTOFF="$(date -v-${DAYS}d -u +%Y-%m-%dT%H:%M:%SZ)"
+  else
+    # GNU date
+    CUTOFF="$(date -u -d "$DAYS days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "2000-01-01T00:00:00Z")"
+  fi
+fi
+
+# Keep one canonical row per skill run across start, skill-end, and telemetry rows:
+#   - Skip auxiliary "event" rows (hook_fire, codex_timeout, resources_shown, etc.)
+#   - Skip non-skill_run "event_type" rows (upgrade_*, onboarding, attack_attempt, etc.)
+#   - Skip rows with missing/empty/non-string skill or synthetic _pending_finalize
+#   - Deduplicate skill-end rows against telemetry skill_run rows sharing (skill, session_id)
+#   - Deduplicate skill-start rows against completed runs for the same skill while keeping
+#     unmatched legacy single-row or aborted start rows
+FILTERED="$(awk -F'"' -v cutoff="$CUTOFF" '
+  /"ts":"/ && /"skill":"/ {
+    if (/"event":"/) next
+    if (/"event_type":"/ && !/"event_type":"skill_run"/) next
+    ts = ""; skill = ""; sid_tel = ""; sid_end = ""
+    for (i = 1; i <= NF - 2; i++) {
+      if ($(i+1) ~ /^:[[:space:]]*$/) {
+        if (ts == "" && $i == "ts") ts = $(i+2)
+        else if (skill == "" && $i == "skill") skill = $(i+2)
+        else if (sid_tel == "" && $i == "session_id") sid_tel = $(i+2)
+        else if (sid_end == "" && $i == "session") sid_end = $(i+2)
+      }
+    }
+    if (ts == "" || skill == "" || skill == "_pending_finalize") next
+    if (cutoff != "" && ts < cutoff) next
+
+    if (/"event_type":"skill_run"/) {
+      if (sid_tel != "") {
+        key = skill SUBSEP sid_tel
+        if (key in has_a) next
+        has_a[key] = 1
+      } else {
+        has_a_ts[skill SUBSEP ts] = 1
+      }
+      a_n++
+      a_line[a_n] = $0
+      a_skill[a_n] = skill
+      a_ts[a_n] = ts
+    } else if (/"outcome":/ || /"duration_s":/ || /"session":/) {
+      if (sid_end != "") {
+        key = skill SUBSEP sid_end
+        if (key in has_b) next
+        has_b[key] = 1
+      }
+      b_n++
+      b_line[b_n] = $0
+      b_skill[b_n] = skill
+      b_sid[b_n] = sid_end
+      b_ts[b_n] = ts
+    } else {
+      c_n++
+      c_line[c_n] = $0
+      c_skill[c_n] = skill
+      c_ts[c_n] = ts
+    }
+  }
+  END {
+    m = 0
+    for (i = 1; i <= a_n; i++) {
+      print a_line[i]
+      m++
+      comp_skill[m] = a_skill[i]
+      comp_ts[m] = a_ts[i]
+    }
+    for (i = 1; i <= b_n; i++) {
+      if (b_sid[i] != "" && ((b_skill[i] SUBSEP b_sid[i]) in has_a)) continue
+      if (b_sid[i] == "" && ((b_skill[i] SUBSEP b_ts[i]) in has_a_ts)) continue
+      print b_line[i]
+      m++
+      comp_skill[m] = b_skill[i]
+      comp_ts[m] = b_ts[i]
+    }
+    for (i = 2; i <= m; i++) {
+      ks = comp_skill[i]; kt = comp_ts[i]; j = i - 1
+      while (j >= 1 && comp_ts[j] > kt) {
+        comp_skill[j + 1] = comp_skill[j]
+        comp_ts[j + 1] = comp_ts[j]
+        j--
+      }
+      comp_skill[j + 1] = ks
+      comp_ts[j + 1] = kt
+    }
+    for (i = 1; i <= m; i++) {
+      best = 0
+      for (k = 1; k <= c_n; k++) {
+        if (!c_used[k] && c_skill[k] == comp_skill[i] && c_ts[k] <= comp_ts[i]) {
+          if (best == 0 || c_ts[k] >= c_ts[best]) best = k
+        }
+      }
+      if (best > 0) c_used[best] = 1
+    }
+    for (k = 1; k <= c_n; k++) {
+      if (!c_used[k]) print c_line[k]
+    }
+  }
+' "$JSONL_FILE")"
+
+if [ -z "$FILTERED" ]; then
+  echo "gstack usage ($LABEL) — no skill runs found"
+  exit 0
+fi
+
+# ─── Aggregate by skill ──────────────────────────────────────
+# Extract skill names and count
+SKILL_COUNTS="$(echo "$FILTERED" | awk -F'"' '
+  /"skill":"/ {
+    for (i=1; i<=NF-2; i++) {
+      if ($i == "skill" && $(i+1) ~ /^:[[:space:]]*$/) {
+        skill = $(i+2)
+        if (skill != "") counts[skill]++
+        break
+      }
+    }
+  }
+  END {
+    for (s in counts) print counts[s], s
+  }
+' | sort -rn)"
+
+# Count outcomes
+TOTAL="$(echo "$FILTERED" | wc -l | tr -d ' ')"
+SUCCESS="$(echo "$FILTERED" | grep -c '"outcome":"success"' || true)"
+SUCCESS="${SUCCESS:-0}"; SUCCESS="$(echo "$SUCCESS" | tr -d ' \n\r\t')"
+ERRORS="$(echo "$FILTERED" | grep -c '"outcome":"error"' || true)"
+ERRORS="${ERRORS:-0}"; ERRORS="$(echo "$ERRORS" | tr -d ' \n\r\t')"
+# Old format events have no outcome field — count them as successful
+NO_OUTCOME="$(echo "$FILTERED" | grep -vc '"outcome":' || true)"
+NO_OUTCOME="${NO_OUTCOME:-0}"; NO_OUTCOME="$(echo "$NO_OUTCOME" | tr -d ' \n\r\t')"
+SUCCESS=$(( SUCCESS + NO_OUTCOME ))
+
+# Calculate success rate
+if [ "$TOTAL" -gt 0 ] 2>/dev/null; then
+  SUCCESS_RATE=$(( SUCCESS * 100 / TOTAL ))
+else
+  SUCCESS_RATE=100
+fi
+
+# ─── Calculate total duration ────────────────────────────────
+TOTAL_DURATION="$(echo "$FILTERED" | awk -F'[:,]' '
+  /"duration_s"/ {
+    for (i=1; i<=NF; i++) {
+      if ($i ~ /"duration_s"/) {
+        val = $(i+1)
+        gsub(/[^0-9.]/, "", val)
+        if (val+0 > 0) total += val
+      }
+    }
+  }
+  END { printf "%.0f", total }
+')"
+
+# Format duration
+TOTAL_DURATION="${TOTAL_DURATION:-0}"
+if [ "$TOTAL_DURATION" -ge 3600 ] 2>/dev/null; then
+  HOURS=$(( TOTAL_DURATION / 3600 ))
+  MINS=$(( (TOTAL_DURATION % 3600) / 60 ))
+  DUR_DISPLAY="${HOURS}h ${MINS}m"
+elif [ "$TOTAL_DURATION" -ge 60 ] 2>/dev/null; then
+  MINS=$(( TOTAL_DURATION / 60 ))
+  DUR_DISPLAY="${MINS}m"
+else
+  DUR_DISPLAY="${TOTAL_DURATION}s"
+fi
+
+# ─── Render output ───────────────────────────────────────────
+echo "gstack usage ($LABEL)"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+# Find max count for bar scaling
+MAX_COUNT="$(echo "$SKILL_COUNTS" | head -1 | awk '{print $1}')"
+BAR_WIDTH=20
+
+echo "$SKILL_COUNTS" | while read -r COUNT SKILL; do
+  # Scale bar
+  if [ "$MAX_COUNT" -gt 0 ] 2>/dev/null; then
+    BAR_LEN=$(( COUNT * BAR_WIDTH / MAX_COUNT ))
+  else
+    BAR_LEN=1
+  fi
+  [ "$BAR_LEN" -lt 1 ] && BAR_LEN=1
+
+  # Build bar
+  BAR=""
+  i=0
+  while [ "$i" -lt "$BAR_LEN" ]; do
+    BAR="${BAR}█"
+    i=$(( i + 1 ))
+  done
+
+  # Calculate avg duration for this skill
+  AVG_DUR="$(echo "$FILTERED" | awk -v skill="$SKILL" '
+    index($0, "\"skill\":\"" skill "\"") > 0 {
+      # Extract duration_s value using split on "duration_s":
+      n = split($0, parts, "\"duration_s\":")
+      if (n >= 2) {
+        # parts[2] starts with the value: unquoted (142,...) or quoted ("142",...),
+        # which gstack-skill-end writes. Strip a leading quote before the digits.
+        sub(/^"/, "", parts[2])
+        gsub(/[^0-9.].*/, "", parts[2])
+        if (parts[2]+0 > 0) { total += parts[2]; count++ }
+      }
+    }
+    END { if (count > 0) printf "%.0f", total/count; else print "0" }
+  ')"
+
+  # Format avg duration
+  if [ "$AVG_DUR" -ge 60 ] 2>/dev/null; then
+    AVG_DISPLAY="$(( AVG_DUR / 60 ))m"
+  else
+    AVG_DISPLAY="${AVG_DUR}s"
+  fi
+
+  printf "  /%-20s %s  %d runs  (avg %s)\n" "$SKILL" "$BAR" "$COUNT" "$AVG_DISPLAY"
+done
+
+echo ""
+echo "Success rate: ${SUCCESS_RATE}% | Errors: ${ERRORS} | Total time: ${DUR_DISPLAY}"
+echo "Events: ${TOTAL} skill runs"

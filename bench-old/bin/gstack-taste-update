@@ -1,0 +1,475 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+// gstack-taste-update — update the persistent taste profile at
+// ~/.gstack/projects/$SLUG/taste-profile.json
+//
+// Usage:
+//   gstack-taste-update approved <variant-path> [--reason "<why>"]
+//   gstack-taste-update rejected <variant-path> [--reason "<why>"]
+//   gstack-taste-update show                       — print current profile summary
+//   gstack-taste-update migrate                    — upgrade legacy approved.json to v1
+//
+// Schema v1 at ~/.gstack/projects/$SLUG/taste-profile.json:
+//
+//   {
+//     "version": 1,
+//     "updated_at": "<ISO 8601>",
+//     "dimensions": {
+//       "fonts":      { "approved": [...], "rejected": [...] },
+//       "colors":     { "approved": [...], "rejected": [...] },
+//       "layouts":    { "approved": [...], "rejected": [...] },
+//       "aesthetics": { "approved": [...], "rejected": [...] }
+//     },
+//     "sessions": [  // last 50 only — truncated via decay
+//       { "ts": "<ISO>", "action": "approved"|"rejected", "variant": "<path>", "reason": "<optional>" }
+//     ]
+//   }
+//
+// Each Preference entry:
+//   { value: string, confidence: number (0-1), approved_count, rejected_count, last_seen }
+//
+// Confidence is computed with Laplace smoothing + 5% weekly decay at read time.
+
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
+import { execSync } from 'child_process';
+import { atomicWriteSync } from '../lib/fs-atomic';
+import { resolveStateRoot } from '../lib/state-root';
+
+const STATE_DIR = resolveStateRoot();
+const SCHEMA_VERSION = 1;
+const SESSION_CAP = 50;
+const DECAY_PER_WEEK = 0.05;
+
+type Dimension = 'fonts' | 'colors' | 'layouts' | 'aesthetics';
+const DIMENSIONS: Dimension[] = ['fonts', 'colors', 'layouts', 'aesthetics'];
+
+interface Preference {
+  value: string;
+  confidence: number;
+  approved_count: number;
+  rejected_count: number;
+  last_seen: string;
+}
+
+interface SessionRecord {
+  ts: string;
+  action: 'approved' | 'rejected';
+  variant: string;
+  reason?: string;
+}
+
+interface TasteProfile {
+  version: number;
+  updated_at: string;
+  dimensions: Record<Dimension, { approved: Preference[]; rejected: Preference[] }>;
+  sessions: SessionRecord[];
+}
+
+function getSlug(): string {
+  try {
+    const output = execSync('git rev-parse --show-toplevel', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    return path.basename(output);
+  } catch {
+    return 'unknown';
+  }
+}
+
+function profilePath(slug: string): string {
+  return path.join(STATE_DIR, 'projects', slug, 'taste-profile.json');
+}
+
+function emptyProfile(): TasteProfile {
+  return {
+    version: SCHEMA_VERSION,
+    updated_at: new Date().toISOString(),
+    dimensions: {
+      fonts: { approved: [], rejected: [] },
+      colors: { approved: [], rejected: [] },
+      layouts: { approved: [], rejected: [] },
+      aesthetics: { approved: [], rejected: [] },
+    },
+    sessions: [],
+  };
+}
+
+interface LoadedProfile {
+  profile: TasteProfile;
+  target: string;
+  mode?: number;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function isValidPref(v: unknown): v is Preference {
+  return isPlainObject(v) && typeof v.value === 'string';
+}
+
+/**
+ * Validate a v1+ profile object, filling absent dimension buckets with empty
+ * arrays so a partially populated v1 file keeps its history, while rejecting
+ * wrong-typed fields or malformed preference entries as corrupt.
+ */
+function normalizeV1Profile(raw: Record<string, unknown>): TasteProfile | null {
+  if (!Array.isArray(raw.sessions)) return null;
+  if (!isPlainObject(raw.dimensions)) return null;
+  const dims = raw.dimensions as Record<string, unknown>;
+  const normalizedDims = { ...dims } as Record<Dimension, { approved: Preference[]; rejected: Preference[] }>;
+  for (const dim of DIMENSIONS) {
+    const d = dims[dim];
+    if (d === undefined) {
+      normalizedDims[dim] = { approved: [], rejected: [] };
+      continue;
+    }
+    if (!isPlainObject(d)) return null;
+    const approved = d.approved === undefined ? [] : d.approved;
+    const rejected = d.rejected === undefined ? [] : d.rejected;
+    if (!Array.isArray(approved) || !Array.isArray(rejected)) return null;
+    if (!approved.every(isValidPref) || !rejected.every(isValidPref)) return null;
+    normalizedDims[dim] = {
+      ...d,
+      approved: approved as Preference[],
+      rejected: rejected as Preference[],
+    };
+  }
+  return {
+    ...(raw as unknown as TasteProfile),
+    dimensions: normalizedDims,
+    sessions: raw.sessions as SessionRecord[],
+  };
+}
+
+function backupStamp(): string {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+function resolveProfileTarget(p: string, writable: boolean): { target: string; mode?: number; exists: boolean } {
+  let lst: fs.Stats;
+  try {
+    lst = fs.lstatSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { target: p, exists: false };
+    }
+    throw err;
+  }
+  if (lst.isSymbolicLink()) {
+    let real: string;
+    try {
+      real = fs.realpathSync(p);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (writable) {
+          throw new Error(`Refusing to overwrite dangling symlink at ${p}`);
+        }
+        return { target: p, exists: false };
+      }
+      throw err;
+    }
+    const st = fs.statSync(real);
+    return { target: real, mode: st.isFile() ? st.mode & 0o777 : undefined, exists: true };
+  }
+  return { target: p, mode: lst.isFile() ? lst.mode & 0o777 : undefined, exists: true };
+}
+
+function preserveCorrupt(target: string): string {
+  const stamp = backupStamp();
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const rand = crypto.randomBytes(8).toString('hex');
+    const backup = `${target}.corrupt-${stamp}-${rand}`;
+    try {
+      fs.lstatSync(backup);
+      continue;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    fs.renameSync(target, backup);
+    return backup;
+  }
+  throw new Error(`Could not allocate unique backup path for corrupt profile ${target}`);
+}
+
+function copyBackupExclusive(target: string, label: string): string {
+  const stamp = backupStamp();
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const rand = crypto.randomBytes(8).toString('hex');
+    const backup = `${target}.${label}-${stamp}-${rand}`;
+    try {
+      fs.copyFileSync(target, backup, fs.constants.COPYFILE_EXCL);
+      return backup;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw err;
+    }
+  }
+  throw new Error(`Could not allocate unique backup path for profile ${target}`);
+}
+
+function handleCorrupt(target: string, reason: string, preserveOnCorrupt: boolean): TasteProfile {
+  if (preserveOnCorrupt) {
+    const backup = preserveCorrupt(target);
+    console.error(`WARN: could not parse ${target} (${reason}); moved aside to ${backup}`);
+  } else {
+    console.error(`WARN: could not parse ${target} (${reason}); file left untouched`);
+  }
+  return emptyProfile();
+}
+
+function load(slug: string, opts: { preserveOnCorrupt: boolean }): LoadedProfile {
+  const p = profilePath(slug);
+  const { target, mode, exists } = resolveProfileTarget(p, opts.preserveOnCorrupt);
+  if (!exists) return { profile: emptyProfile(), target, mode };
+
+  let buf: Buffer;
+  try {
+    buf = fs.readFileSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { profile: emptyProfile(), target, mode };
+    }
+    throw err;
+  }
+
+  if (opts.preserveOnCorrupt) {
+    fs.accessSync(target, fs.constants.W_OK);
+  }
+
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch (err) {
+    return { profile: handleCorrupt(target, (err as Error).message, opts.preserveOnCorrupt), target, mode };
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    return { profile: handleCorrupt(target, (err as Error).message, opts.preserveOnCorrupt), target, mode };
+  }
+  if (!isPlainObject(raw)) {
+    return { profile: handleCorrupt(target, 'root JSON value must be an object', opts.preserveOnCorrupt), target, mode };
+  }
+  const ver = raw.version;
+  if (ver === undefined || ver === null || (typeof ver === 'number' && Number.isFinite(ver) && ver < SCHEMA_VERSION)) {
+    if (opts.preserveOnCorrupt) {
+      const backup = copyBackupExclusive(target, 'pre-migrate');
+      console.error(`NOTE: backed up pre-migration profile ${target} to ${backup}`);
+    }
+    return { profile: migrate(raw), target, mode };
+  }
+  if (typeof ver !== 'number' || !Number.isFinite(ver)) {
+    return { profile: handleCorrupt(target, 'invalid schema version', opts.preserveOnCorrupt), target, mode };
+  }
+  if (ver > SCHEMA_VERSION) {
+    if (!opts.preserveOnCorrupt) {
+      const parsed = normalizeV1Profile(raw);
+      if (parsed) return { profile: parsed, target, mode };
+      throw new Error(`Unsupported taste-profile schema v${ver} at ${target} (supported: v${SCHEMA_VERSION})`);
+    }
+    throw new Error(`Refusing to overwrite newer taste-profile schema v${ver} at ${target} (supported: v${SCHEMA_VERSION})`);
+  }
+  const normalized = normalizeV1Profile(raw);
+  if (!normalized) {
+    return { profile: handleCorrupt(target, 'invalid v1 profile structure', opts.preserveOnCorrupt), target, mode };
+  }
+  return { profile: normalized, target, mode };
+}
+
+function save(target: string, profile: TasteProfile, mode?: number): void {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  profile.updated_at = new Date().toISOString();
+  atomicWriteSync(target, JSON.stringify(profile, null, 2) + '\n', mode !== undefined ? { mode } : {});
+}
+
+/**
+ * Migrate a legacy profile (no version or version < SCHEMA_VERSION) into the
+ * current schema, preserving data where possible. Legacy approved.json aggregates
+ * get normalized into empty-but-valid v1 profiles so the next write populates them.
+ */
+function migrate(legacy: unknown): TasteProfile {
+  const fresh = emptyProfile();
+  if (legacy && typeof legacy === 'object') {
+    const anyLegacy = legacy as Record<string, unknown>;
+    // Preserve sessions if present
+    if (Array.isArray(anyLegacy.sessions)) {
+      fresh.sessions = anyLegacy.sessions.slice(-SESSION_CAP) as SessionRecord[];
+    }
+    // Preserve dimensions if present and well-formed
+    if (anyLegacy.dimensions && typeof anyLegacy.dimensions === 'object') {
+      for (const dim of DIMENSIONS) {
+        const src = (anyLegacy.dimensions as Record<string, unknown>)[dim];
+        if (src && typeof src === 'object') {
+          const ss = src as Record<string, unknown>;
+          if (Array.isArray(ss.approved)) fresh.dimensions[dim].approved = ss.approved as Preference[];
+          if (Array.isArray(ss.rejected)) fresh.dimensions[dim].rejected = ss.rejected as Preference[];
+        }
+      }
+    }
+  }
+  return fresh;
+}
+
+/**
+ * Apply 5% per-week decay to confidence values at read/show time.
+ * Returns a copy; does NOT mutate or persist the input.
+ */
+function applyDecay(profile: TasteProfile): TasteProfile {
+  const now = Date.now();
+  const decayed = JSON.parse(JSON.stringify(profile)) as TasteProfile;
+  for (const dim of DIMENSIONS) {
+    for (const bucket of ['approved', 'rejected'] as const) {
+      for (const pref of decayed.dimensions[dim][bucket]) {
+        const lastSeen = new Date(pref.last_seen).getTime();
+        const weeks = Math.max(0, (now - lastSeen) / (7 * 24 * 60 * 60 * 1000));
+        pref.confidence = Math.max(0, pref.confidence * Math.pow(1 - DECAY_PER_WEEK, weeks));
+      }
+    }
+  }
+  return decayed;
+}
+
+/**
+ * Extract dimension values from a variant description. V1 keeps this simple:
+ * the variant is a path/name like "variant-A" — we can't extract real design
+ * tokens without the mockup's metadata. Callers should pass a reason string
+ * that mentions fonts/colors/layouts/aesthetics. If the reason is missing,
+ * the session is recorded but dimensions don't get updated.
+ *
+ * Future v2: parse the variant PNG's EXIF, or read an accompanying manifest
+ * that design-shotgun writes next to each variant.
+ */
+function extractSignals(reason?: string): Partial<Record<Dimension, string[]>> {
+  if (!reason) return {};
+  const out: Partial<Record<Dimension, string[]>> = {};
+  // naive pattern: "fonts: X, Y; colors: Z" — split by dimension label
+  const labelRe = /(fonts|colors|layouts|aesthetics):\s*([^;]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = labelRe.exec(reason)) !== null) {
+    const dim = m[1].toLowerCase() as Dimension;
+    const values = m[2].split(',').map(s => s.trim()).filter(Boolean);
+    out[dim] = values;
+  }
+  return out;
+}
+
+function bumpPref(list: Preference[], value: string, opposite: Preference[], action: 'approved' | 'rejected'): Preference[] {
+  const now = new Date().toISOString();
+  let entry = list.find(p => p.value.toLowerCase() === value.toLowerCase());
+  if (!entry) {
+    entry = { value, confidence: 0, approved_count: 0, rejected_count: 0, last_seen: now };
+    list.push(entry);
+  }
+  if (action === 'approved') {
+    entry.approved_count += 1;
+  } else {
+    entry.rejected_count += 1;
+  }
+  entry.last_seen = now;
+  // Laplace-smoothed confidence in THIS bucket's signal: an approved entry's
+  // confidence reflects how strongly it's approved, a rejected entry's how
+  // strongly it's rejected. Using approved_count for both buckets pinned every
+  // rejected entry to 0 (rejected entries never gain approvals), which made the
+  // `show` ranking meaningless and the taste-drift warning unreachable.
+  const total = entry.approved_count + entry.rejected_count;
+  const ownCount = action === 'approved' ? entry.approved_count : entry.rejected_count;
+  entry.confidence = ownCount / (total + 1);
+  // Flag conflict if the opposite bucket has a strong entry for this value
+  const opp = opposite.find(p => p.value.toLowerCase() === value.toLowerCase());
+  if (opp && opp.approved_count + opp.rejected_count >= 3 && opp.confidence >= 0.6) {
+    console.error(`NOTE: taste drift — "${value}" previously ${action === 'approved' ? 'rejected' : 'approved'} with confidence ${opp.confidence.toFixed(2)}. Keep both signals; aggregate confidence will rebalance.`);
+  }
+  return list;
+}
+
+function cmdUpdate(action: 'approved' | 'rejected', variant: string, reason?: string): void {
+  const slug = getSlug();
+  const { profile, target, mode } = load(slug, { preserveOnCorrupt: true });
+  const signals = extractSignals(reason);
+
+  for (const dim of DIMENSIONS) {
+    const values = signals[dim];
+    if (!values) continue;
+    const bucket = profile.dimensions[dim][action];
+    const opposite = profile.dimensions[dim][action === 'approved' ? 'rejected' : 'approved'];
+    for (const v of values) bumpPref(bucket, v, opposite, action);
+  }
+
+  // Always record the session even if no dimensions were extracted
+  profile.sessions.push({ ts: new Date().toISOString(), action, variant, reason });
+  // Truncate sessions to last SESSION_CAP entries (FIFO)
+  if (profile.sessions.length > SESSION_CAP) {
+    profile.sessions = profile.sessions.slice(-SESSION_CAP);
+  }
+
+  save(target, profile, mode);
+  console.log(`${action}: ${variant} → ${profilePath(slug)}`);
+}
+
+function cmdShow(): void {
+  const slug = getSlug();
+  const profile = applyDecay(load(slug, { preserveOnCorrupt: false }).profile);
+  console.log(`taste-profile.json (slug: ${slug}, sessions: ${profile.sessions.length})`);
+  for (const dim of DIMENSIONS) {
+    const top = [...profile.dimensions[dim].approved]
+      .sort((a, b) => b.confidence * b.approved_count - a.confidence * a.approved_count)
+      .slice(0, 3);
+    const topRej = [...profile.dimensions[dim].rejected]
+      .sort((a, b) => b.confidence * b.rejected_count - a.confidence * a.rejected_count)
+      .slice(0, 3);
+    if (top.length || topRej.length) {
+      console.log(`\n[${dim}]`);
+      if (top.length) {
+        console.log('  approved (decayed):');
+        for (const p of top) console.log(`    ${p.value} — conf ${p.confidence.toFixed(2)} (+${p.approved_count}/-${p.rejected_count})`);
+      }
+      if (topRej.length) {
+        console.log('  rejected:');
+        for (const p of topRej) console.log(`    ${p.value} — conf ${p.confidence.toFixed(2)} (+${p.approved_count}/-${p.rejected_count})`);
+      }
+    }
+  }
+}
+
+function cmdMigrate(): void {
+  const slug = getSlug();
+  const { profile, target, mode } = load(slug, { preserveOnCorrupt: true });
+  save(target, profile, mode);
+  console.log(`migrated taste profile to v${SCHEMA_VERSION} at ${profilePath(slug)}`);
+}
+
+// ─── CLI entry ────────────────────────────────────────────────
+
+const args = process.argv.slice(2);
+const cmd = args[0];
+
+try {
+  switch (cmd) {
+    case 'approved':
+    case 'rejected': {
+      const variant = args[1];
+      if (!variant) {
+        console.error(`Usage: gstack-taste-update ${cmd} <variant-path> [--reason "<why>"]`);
+        process.exit(1);
+      }
+      const reasonIdx = args.indexOf('--reason');
+      const reason = reasonIdx >= 0 ? args[reasonIdx + 1] : undefined;
+      cmdUpdate(cmd as 'approved' | 'rejected', variant, reason);
+      break;
+    }
+    case 'show':
+      cmdShow();
+      break;
+    case 'migrate':
+      cmdMigrate();
+      break;
+    default:
+      console.error('Usage: gstack-taste-update {approved|rejected|show|migrate} [args]');
+      process.exit(1);
+  }
+} catch (err) {
+  console.error(`ERROR: ${(err as Error).message}`);
+  process.exit(1);
+}

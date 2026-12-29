@@ -1,0 +1,212 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+import {
+  REVOCATION_POLICY_NOTICE,
+  confirmCutover,
+  getGateStatus,
+  mintRedeemToken,
+  reconcileGate,
+  redactPreviewSecrets,
+  redactPreviewText,
+  resolvePreviewStateDir,
+  stageRevision,
+  teardownGate,
+} from '../lib/voice-preview/preview-gate';
+import { VoicePreviewError, voicePreviewResultLine } from '../lib/result-codes-voice-preview';
+
+const USAGE = [
+  'Usage: gstack-preview-gate <stage|confirm|reconcile|status|teardown> [options]',
+  '',
+  'Subcommands:',
+  '  stage      Stage a non-serving candidate revision (--upstream <http://127.0.0.1:PORT>)',
+  '  confirm    Atomic 4-step cutover: promote rev-N, tombstone rev-(N-1), publish private port, unpublish prior',
+  '  reconcile  Heal any interrupted mid-cutover state or expired revision (zero dual-live window)',
+  '  status     Inspect active revision, generation, pending cutover, and revocation policy',
+  '  teardown   Write-ahead atomic revocation of active and staged revisions + unpublish all ports',
+  '',
+  'Options:',
+  '  --state-dir <dir>            Override state directory (default: <state-root>/voice-preview)',
+  '  --upstream <url>             Loopback IPv4 upstream URL (stage)',
+  '  --port <n>                   Gateway port for publish record (stage/confirm)',
+  '  --rev <n>                    Target revision number (confirm)',
+  '  --access-mode <mode>         private_only | org | people (public is always rejected)',
+  '  --ttl-ms <ms>                Revision TTL in milliseconds (stage)',
+  '  --title <text>               Preview title (stage)',
+  '  --expected-generation <n>    Compare-and-swap manifest generation guard',
+  '  --mint-token                 Mint a 5-minute one-time redeem token after confirm',
+  '  --redeem-ttl-ms <ms>         Redeem token window in milliseconds (default: 300000)',
+  '  --local-only                 Use local-only publisher (required when no external publisher is wired)',
+  '  --json                       Emit structured JSON envelope on stdout',
+  '  -h, --help                   Show help',
+  '',
+  'Exit codes: 0 ok, 1 gate/state error, 2 usage, 3 refused/reconcile/unavailable',
+].join('\n');
+
+const BOOL_FLAGS = new Set(['--local-only', '--json', '--mint-token', '--help', '-h']);
+const VALUE_FLAGS = new Set([
+  '--state-dir', '--upstream', '--port', '--rev', '--access-mode', '--ttl-ms',
+  '--title', '--expected-generation', '--redeem-ttl-ms',
+]);
+
+interface ParsedArgs { subcommand: string; flags: Map<string, string>; bools: Set<string>; }
+
+function parseCliArgs(argv: string[]): ParsedArgs {
+  const flags = new Map<string, string>();
+  const bools = new Set<string>();
+  const positionals: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (BOOL_FLAGS.has(arg)) { bools.add(arg); continue; }
+    if (VALUE_FLAGS.has(arg)) {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('--')) throw new Error(`missing value for ${arg}`);
+      flags.set(arg, next);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('-')) throw new Error(`unknown option: ${arg}`);
+    positionals.push(arg);
+  }
+  if (positionals.length > 1) throw new Error(`unexpected argument: ${positionals[1]}`);
+  return { subcommand: positionals[0] ?? '', flags, bools };
+}
+
+function parseOptionalInt(raw: string | undefined, name: string): number | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) throw new Error(`${name} must be a non-negative integer`);
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n)) throw new Error(`${name} must be a non-negative integer`);
+  return n;
+}
+
+async function runSubcommand(
+  parsed: ParsedArgs,
+  stateDir: string,
+  localOnly: boolean,
+): Promise<{ result: unknown; summaryLine: string }> {
+  const expectedGeneration = parseOptionalInt(parsed.flags.get('--expected-generation'), '--expected-generation');
+  if (parsed.subcommand === 'stage') {
+    const upstreamUrl = parsed.flags.get('--upstream');
+    if (!upstreamUrl) throw new Error('--upstream is required for stage');
+    const res = stageRevision({
+      stateDir,
+      upstreamUrl,
+      gatePort: parseOptionalInt(parsed.flags.get('--port'), '--port'),
+      accessMode: parsed.flags.get('--access-mode') ?? 'private_only',
+      ttlMs: parseOptionalInt(parsed.flags.get('--ttl-ms'), '--ttl-ms'),
+      title: parsed.flags.get('--title'),
+      expectedGeneration,
+    });
+    return {
+      result: { rev: res.rev, generation: res.generation, status: 'staged' },
+      summaryLine: `GSTACK_PREVIEW_GATE: command=stage status=ok rev=${res.rev} generation=${res.generation}`,
+    };
+  }
+  if (parsed.subcommand === 'confirm') {
+    const res = await confirmCutover({
+      stateDir,
+      rev: parseOptionalInt(parsed.flags.get('--rev'), '--rev'),
+      gatePort: parseOptionalInt(parsed.flags.get('--port'), '--port'),
+      localOnly,
+      expectedGeneration,
+    });
+    const minted = parsed.bools.has('--mint-token')
+      ? mintRedeemToken({
+          stateDir,
+          rev: res.rev,
+          redeemTtlMs: parseOptionalInt(parsed.flags.get('--redeem-ttl-ms'), '--redeem-ttl-ms'),
+        })
+      : undefined;
+    const summaryBase = `GSTACK_PREVIEW_GATE: command=confirm status=ok rev=${res.rev} previous_rev=${res.previousRev ?? 'none'} generation=${res.generation}`;
+    return {
+      result: {
+        rev: res.rev, previous_rev: res.previousRev, generation: res.generation,
+        access_mode: res.accessMode, publish_handle: res.publishHandle, publish_url: res.publishUrl,
+        unpublished_previous: res.unpublishedPrevious,
+        ...(minted ? { redeem_path: minted.redeemPath, redeem_expires_at: minted.expiresAt } : {}),
+      },
+      summaryLine: minted ? `${summaryBase}\nREDEEM_PATH: ${minted.redeemPath}` : summaryBase,
+    };
+  }
+  if (parsed.subcommand === 'reconcile') {
+    const res = await reconcileGate({ stateDir, localOnly });
+    return {
+      result: {
+        reconciled: res.reconciled, actions: res.actions, active_rev: res.activeRev,
+        generation: res.generation, unpublished_handles: res.unpublishedHandles,
+      },
+      summaryLine: `GSTACK_PREVIEW_GATE: command=reconcile status=ok active_rev=${res.activeRev ?? 'none'} actions=${res.actions.length} generation=${res.generation}`,
+    };
+  }
+  if (parsed.subcommand === 'status') {
+    const status = getGateStatus({ stateDir });
+    return {
+      result: status,
+      summaryLine: `GSTACK_PREVIEW_GATE: command=status status=ok active_rev=${status.active_rev ?? 'none'} generation=${status.generation}`,
+    };
+  }
+  if (parsed.subcommand === 'teardown') {
+    const res = await teardownGate({ stateDir, localOnly });
+    return {
+      result: { revoked_revs: res.revokedRevs, unpublished_handles: res.unpublishedHandles, generation: res.generation },
+      summaryLine: `GSTACK_PREVIEW_GATE: command=teardown status=ok revoked=${res.revokedRevs.join(',') || 'none'} generation=${res.generation}`,
+    };
+  }
+  throw new Error(`unknown subcommand: ${parsed.subcommand}`);
+}
+
+async function main(argv: string[]): Promise<number> {
+  let parsed: ParsedArgs;
+  try {
+    parsed = parseCliArgs(argv);
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`gstack-preview-gate: ${redactPreviewText(raw)}\n${USAGE}\n`);
+    return 2;
+  }
+
+  const json = parsed.bools.has('--json');
+  const localOnly = parsed.bools.has('--local-only');
+  const wantsHelp = parsed.bools.has('--help') || parsed.bools.has('-h');
+  if (wantsHelp || !parsed.subcommand) {
+    process.stdout.write(`${USAGE}\n`);
+    return wantsHelp ? 0 : 2;
+  }
+
+  const stateDir = resolvePreviewStateDir(parsed.flags.get('--state-dir'));
+  try {
+    const { result, summaryLine } = await runSubcommand(parsed, stateDir, localOnly);
+    if (json) {
+      const envelope = {
+        schema_version: 1, ok: true, command: parsed.subcommand, local_only: localOnly,
+        state_dir: stateDir, result, revocation_notice: REVOCATION_POLICY_NOTICE,
+      };
+      process.stdout.write(`${JSON.stringify(envelope, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${summaryLine}\n`);
+    }
+    return 0;
+  } catch (err) {
+    if (err instanceof VoicePreviewError) {
+      const safeEnvelope = redactPreviewSecrets({
+        ...err.toEnvelope(), command: parsed.subcommand, local_only: localOnly, revocation_notice: REVOCATION_POLICY_NOTICE,
+      });
+      if (json) {
+        process.stdout.write(`${JSON.stringify(safeEnvelope, null, 2)}\n`);
+      } else {
+        process.stderr.write(`${redactPreviewText(voicePreviewResultLine('gstack-preview-gate', err.code, err.detail))}\n`);
+      }
+      return err.exitCode;
+    }
+    const raw = err instanceof Error ? err.message : String(err);
+    const safeMsg = redactPreviewText(raw);
+    if (json) {
+      process.stdout.write(`${JSON.stringify({ schema_version: 1, ok: false, command: parsed.subcommand, error: safeMsg }, null, 2)}\n`);
+    } else {
+      process.stderr.write(`gstack-preview-gate: ${safeMsg}\n`);
+    }
+    return 2;
+  }
+}
+
+process.exit(await main(process.argv.slice(2)));

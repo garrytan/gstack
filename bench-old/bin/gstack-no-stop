@@ -1,0 +1,98 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+/**
+ * gstack-no-stop — record one of the no-stop defaults and go on (GSTA-258 K1, docs/review-policy.md#no-stop).
+ *
+ *   gstack-no-stop record --class <class> --reason <text> --evidence <ref> [--range-base <sha>] [--json]
+ *   gstack-no-stop import --from <autoplan run>/no-stop.json [--json]
+ *   gstack-no-stop list [--json]
+ *
+ * `record` checks the stop against its class (lib/no-stop.ts) and, when it qualifies, appends
+ * {class, reason, evidence} to the branch's ledger (NO_STOP_FILE:). scoped-fix-check was removed
+ * and is refused. Anything that does not qualify prints `NO_STOP: refused` and exits 3: that stop still goes to the owner.
+ */
+import { spawnSync } from '../lib/spawn-sync';
+import * as path from 'node:path';
+import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
+import { appendLedger, checkNoStop, ledgerPath, readLedger } from '../lib/no-stop';
+
+const HELP = `gstack-no-stop — record one of the no-stop defaults (docs/review-policy.md#no-stop)
+
+  record --class <class> --reason <text> --evidence <run id, commit or file> [--range-base <sha>] [--json]
+      NO_STOP: <class> recorded: go on. NO_STOP: refused (exit 3): the stop stands. Anything else still stops.
+      test-timeout-fix     a fix that only raises a test's timeout (--range-base the commit before it): interactive
+                           sessions log its gate finding as kept with the printed GATE_DISPOSITION: reason;
+                           elsewhere it stays open until gstack-land-check close names that reason
+      pregate-flake-rerun  one rerun of a failed pregate case at the same tree (rule 16): green is flaky, red is real
+      autoplan-regate      gstack-autoplan records it; import --from <run>/no-stop.json adds it here
+      scoped-fix-check     removed: refused
+      --range-base: the commit before the fix, required for test-timeout-fix
+  import --from <file> [--json]   add an autoplan run's no-stop.json records to the branch's ledger
+  list [--json]   the branch's ledger and its path
+
+${exitTableHelp()}`;
+
+const flag = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+const git = (args: string[]) => spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+const NEEDS_RANGE = ['test-timeout-fix'];
+const AUTOPLAN_EVIDENCE = /^autoplan:\S+@gate_rev=\d+$/;
+
+function record(args: string[], json: boolean): number {
+  const cls = flag(args, '--class') ?? '';
+  const commit = (ref: string | undefined) => { if (!ref) return undefined; const r = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]); return r.status === 0 ? r.stdout.trim() : null; };
+  const rangeBase = commit(flag(args, '--range-base'));
+  if (rangeBase === null) { process.stderr.write(`gstack-no-stop record: --range-base must name a commit\n`); return EXIT.usage; }
+  if (!cls) { process.stderr.write(`gstack-no-stop record: --class is required\n${HELP}\n`); return EXIT.usage; }
+  if (NEEDS_RANGE.includes(cls) && !rangeBase) { process.stderr.write(`gstack-no-stop record: --class ${cls} needs --range-base <sha>\n`); return EXIT.usage; }
+  const file = ledgerPath(process.cwd());
+  if (!file) { process.stderr.write('gstack-no-stop record: not inside a git checkout\n'); return EXIT.fail; }
+  if (cls === 'scoped-fix-check') { process.stderr.write(`NO_STOP: refused ${cls} (removed with fix-check grants, GST-3562 part 4: a review stop goes to the lane's Captain, who ships it with notes or parks it); stop for the lane's Captain\n`); return EXIT.refused; }
+  let diff: string | undefined;
+  if (rangeBase) {
+    const d = git(['diff', '--no-color', '--no-ext-diff', '--no-renames', rangeBase, 'HEAD']);
+    if (d.status !== 0) { process.stderr.write(`gstack-no-stop record: git diff ${rangeBase} HEAD failed: ${d.stderr.trim()}\n`); return EXIT.fail; }
+    diff = d.stdout;
+  }
+  const v = checkNoStop({ cls, reason: flag(args, '--reason') ?? '', evidence: flag(args, '--evidence') ?? '', prior: readLedger(file), diff, root: process.cwd() });
+  if (!v.ok) {
+    process.stderr.write(`NO_STOP: refused ${cls} (${v.reason}); stop for the owner\n`);
+    if (json) process.stdout.write(JSON.stringify({ ok: false, class: cls, reason: v.reason }) + '\n');
+    return EXIT.refused;
+  }
+  const lines = [`NO_STOP: ${cls} recorded (${v.detail})`, `NO_STOP_FILE: ${file}`];
+  if (cls === 'test-timeout-fix') {
+    lines.push(`GATE_DISPOSITION: kept reason="no-stop test-timeout-fix: ${v.record.reason}"`);
+  }
+  appendLedger(file, v.record);
+  process.stdout.write(json ? JSON.stringify({ ok: true, record: v.record, detail: v.detail, file }) + '\n' : lines.join('\n') + '\n');
+  return EXIT.ok;
+}
+
+function main(argv: string[]): number {
+  const [cmd, ...args] = argv;
+  const json = args.includes('--json');
+  if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
+  if (cmd === 'record') return record(args, json);
+  if (cmd === 'import') {
+    const src = flag(args, '--from');
+    const file = ledgerPath(process.cwd());
+    if (!src || !file) { process.stderr.write(`gstack-no-stop import: ${src ? 'not inside a git checkout' : '--from <file> is required'}\n`); return EXIT.usage; }
+    const have = readLedger(file);
+    const rows = readLedger(src);
+    const eligible = rows.filter(r => r.class === 'autoplan-regate' && r.reason && AUTOPLAN_EVIDENCE.test(r.evidence ?? ''));
+    const fresh = eligible.filter(r => !have.some(h => JSON.stringify(h) === JSON.stringify(r)));
+    for (const r of fresh) appendLedger(file, r);
+    const skipped = rows.length - eligible.length;
+    process.stdout.write(json ? JSON.stringify({ file, imported: fresh.length, skipped }) + '\n' : [`NO_STOP: imported ${fresh.length} record(s) from ${src}`, ...(skipped ? [`NO_STOP: skipped ${skipped} record(s): import takes only autoplan-regate records with autoplan:<run>@gate_rev=N evidence; record the other classes with gstack-no-stop record`] : []), `NO_STOP_FILE: ${file}`].join('\n') + '\n');
+    return EXIT.ok;
+  }
+  if (cmd === 'list') {
+    const file = ledgerPath(process.cwd());
+    const rows = readLedger(file);
+    process.stdout.write(json ? JSON.stringify({ file, records: rows }) + '\n' : [...rows.map(r => `NO_STOP: ${r.class} ${r.reason} (${r.evidence})`), `NO_STOP_FILE: ${file ?? 'none (not a git checkout)'}`].join('\n') + '\n');
+    return EXIT.ok;
+  }
+  process.stderr.write(`gstack-no-stop: unknown command ${cmd}\n${HELP}\n`);
+  return EXIT.usage;
+}
+
+process.exit(main(process.argv.slice(2)));

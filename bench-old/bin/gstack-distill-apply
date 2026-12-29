@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# gstack-distill-apply — apply a single distillation proposal after user Y.
+#
+# Plan-tune cathedral T11. Reads distillation-proposals.json, applies the
+# Nth proposal to the right surface:
+#
+#   preference     → gstack-question-preference --write
+#   declared-nudge → gstack-developer-profile --nudge-declared
+#   memory-nugget  → append to ~/.gstack/free-text-memory.json (local fallback)
+#
+# A file it can't read is left as it is: the proposal stays pending, exit 1.
+#
+# Always confirm before calling this from the skill — the bin assumes the user
+# already approved (Codex #15 trust boundary). The skill template (/plan-tune
+# distill review section) handles the confirm UX.
+#
+# gbrain integration: --to-brain also saves a memory-nugget as a brain page
+# through gstack-gbrain and records whether that worked. The local file always
+# gets the write so it's the durable source-of-truth even on machines without
+# gbrain. --gbrain-published true only records that the nugget is in gbrain.
+#
+# Usage:
+#   gstack-distill-apply --proposal <N>                # apply Nth proposal
+#   gstack-distill-apply --proposal <N> --to-brain
+#   gstack-distill-apply --proposal <N> --gbrain-published true
+#   gstack-distill-apply --list                        # show pending proposals
+set -euo pipefail
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$BIN_DIR"
+. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+GSTACK_HOME="$_gstack_sr_root"
+# Anchor relative state roots before passing to gstack-question-preference,
+# which cd's to ROOT_DIR before opening PREF_FILE/EVENT_FILE.
+case "$GSTACK_HOME" in /*|[A-Za-z]:[\\/]*) ;; *) GSTACK_HOME="$PWD/$GSTACK_HOME" ;; esac
+# Windows git-bash (#1950): pwd and default HOME yield POSIX paths (/c/Users/...),
+# which Bun on Windows cannot resolve as ES module specifiers or fs paths.
+# cygpath -m converts to C:/Users/... which both Git Bash and Bun accept.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    if command -v cygpath >/dev/null 2>&1; then
+      SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")"
+      GSTACK_HOME="$(cygpath -m "$GSTACK_HOME")"
+    fi
+    ;;
+esac
+eval "$("$BIN_DIR/gstack-slug" 2>/dev/null || true)"
+SLUG="${SLUG:-unknown}"
+PROJECT_DIR="$GSTACK_HOME/projects/$SLUG"
+PROPOSAL_FILE="$PROJECT_DIR/distillation-proposals.json"
+MEMORY_FILE="$GSTACK_HOME/free-text-memory.json"
+
+ACTION="apply"
+PROPOSAL_IDX=""
+GBRAIN_PUBLISHED="false"
+TO_BRAIN="false"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --proposal) PROPOSAL_IDX="$2"; shift 2 ;;
+    --gbrain-published) GBRAIN_PUBLISHED="$2"; shift 2 ;;
+    --to-brain) TO_BRAIN="true"; shift ;;
+    --list) ACTION="list"; shift ;;
+    --help|-h)
+      sed -n '1,/^set -euo/p' "$0" | sed 's|^# \?||'
+      exit 0
+      ;;
+    *) echo "unknown arg: $1" >&2; exit 1 ;;
+  esac
+done
+
+if [ ! -f "$PROPOSAL_FILE" ]; then
+  echo "NO_PROPOSALS: $PROPOSAL_FILE missing — run gstack-distill-free-text first"
+  exit 0
+fi
+
+if [ "$ACTION" = "list" ]; then
+  PROPOSAL_FILE_PATH="$PROPOSAL_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const fs = require("fs");
+    const p = JSON.parse(fs.readFileSync(process.env.PROPOSAL_FILE_PATH, "utf-8"));
+    const proposals = p.proposals || [];
+    if (proposals.length === 0) { console.log("(no proposals)"); process.exit(0); }
+    console.log("GENERATED: " + p.generated_at);
+    console.log("SOURCE_EVENTS: " + (p.source_event_count || 0));
+    proposals.forEach((pr, i) => {
+      console.log("");
+      console.log("[" + i + "] " + (pr.kind || "?") + " (confidence: " + (pr.confidence || "?") + ")");
+      if (pr.rationale) console.log("    rationale: " + pr.rationale);
+      if (pr.kind === "preference") {
+        console.log("    question_id: " + pr.question_id);
+        console.log("    preference: " + pr.preference);
+      } else if (pr.kind === "declared-nudge") {
+        console.log("    dimension: " + pr.dimension);
+        console.log("    direction: " + pr.direction + " (" + (pr.magnitude || "?") + ")");
+      } else if (pr.kind === "memory-nugget") {
+        console.log("    nugget: " + pr.nugget);
+        console.log("    signal_keys: " + JSON.stringify(pr.applies_to_signal_keys || []));
+      }
+      if (pr.source_quotes && pr.source_quotes.length) {
+        console.log("    quotes:");
+        pr.source_quotes.forEach((q) => console.log("      - \"" + q + "\""));
+      }
+    });
+  '
+  exit 0
+fi
+
+if [ -z "$PROPOSAL_IDX" ]; then
+  echo "--proposal <N> required" >&2
+  exit 1
+fi
+
+# Apply via bun. Each kind has its own surface.
+mkdir -p "$PROJECT_DIR"
+PROPOSAL_IDX="$PROPOSAL_IDX" \
+PROPOSAL_FILE_PATH="$PROPOSAL_FILE" \
+MEMORY_FILE_PATH="$MEMORY_FILE" \
+PROFILE_BIN="$SCRIPT_DIR/gstack-developer-profile" \
+PREF_BIN="$SCRIPT_DIR/gstack-question-preference" \
+GSTACK_STATE_ROOT="$GSTACK_HOME" \
+GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" \
+GBRAIN_PUBLISHED="$GBRAIN_PUBLISHED" \
+TO_BRAIN="$TO_BRAIN" \
+SAVE_BIN="$SCRIPT_DIR/gstack-gbrain" \
+PROJECT_SLUG="$SLUG" \
+bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  const fs = require("fs");
+  const idx = parseInt(process.env.PROPOSAL_IDX, 10);
+  const p = JSON.parse(fs.readFileSync(process.env.PROPOSAL_FILE_PATH, "utf-8"));
+  const proposals = p.proposals || [];
+  if (!Number.isInteger(idx) || idx < 0 || idx >= proposals.length) {
+    process.stderr.write("invalid --proposal index " + idx + " (have " + proposals.length + ")\n");
+    process.exit(1);
+  }
+  const pr = proposals[idx];
+
+  const stamp = new Date().toISOString();
+  let published = process.env.GBRAIN_PUBLISHED === "true";
+
+  // Memory-nugget: always write to local file (durable source-of-truth even
+  // when gbrain has it too — gbrain is mirror, file is canon for the
+  // PreToolUse hook injection path in Layer 8).
+  if (pr.kind === "memory-nugget") {
+    const memPath = process.env.MEMORY_FILE_PATH;
+    let mem = { nuggets: [] };
+    try {
+      mem = JSON.parse(fs.readFileSync(memPath, "utf-8"));
+      if (!Array.isArray(mem.nuggets)) throw new Error("it has no nuggets list");
+    } catch (e) {
+      if (e.code !== "ENOENT") {
+        process.stderr.write("memory-nugget apply failed: " + memPath + " cannot be read (" + e.message + "), so nothing was changed. Repair it and try again.\n");
+        process.exit(1);
+      }
+    }
+    if (process.env.TO_BRAIN === "true") {
+      const { runScriptSync } = await import(process.env.GSTACK_LIB_DIR + "/script-invocation.ts");
+      const slug = ["nuggets/" + process.env.PROJECT_SLUG, String(p.generated_at || stamp).replace(/\D/g, ""), idx].join("-");
+      const tags = ["nugget", ...(pr.applies_to_signal_keys || [])].map((tag) => JSON.stringify(String(tag))).join(", ");
+      const page = "---\ntitle: \"Nugget from " + process.env.PROJECT_SLUG + "\"\ntype: note\ntags: [" + tags + "]\n---\n" + pr.nugget + "\n";
+      const res = runScriptSync(process.env.SAVE_BIN, ["put", slug], { input: page, encoding: "utf-8" });
+      published = res.status === 0;
+      const said = (res.stderr || "").trim() || res.error?.message || "exit " + res.status;
+      console.log(published ? "BRAIN: saved " + slug + (res.stderr ? " (" + said + ")" : "") : "BRAIN: not saved (" + said + ")");
+    }
+    mem.nuggets.push({
+      nugget: pr.nugget,
+      applies_to_signal_keys: pr.applies_to_signal_keys || [],
+      applied_at: stamp,
+      gbrain_published: published,
+      source_quotes: pr.source_quotes || [],
+    });
+    const tmp = memPath + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(mem, null, 2));
+    fs.renameSync(tmp, memPath);
+    console.log("APPLIED: memory-nugget appended to " + memPath);
+  }
+
+  // The other two kinds go through the bin that owns the file.
+  const runOwner = async (bin, args) => {
+    const { runScriptSync } = await import(process.env.GSTACK_LIB_DIR + "/script-invocation.ts");
+    const res = runScriptSync(bin, args, { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+    if (res.status !== 0) {
+      const detail = (res.stderr || "").trim() || res.error?.message || (res.stdout || "").trim() || ("exit " + res.status);
+      process.stderr.write(pr.kind + " apply failed: " + detail + "\n");
+      process.exit(1);
+    }
+    return (res.stdout || "").trim();
+  };
+
+  // Preference: route through gstack-question-preference for the user-origin
+  // gate + event audit trail. source=plan-tune is the allowed value since
+  // the user opt-in came from inside /plan-tune.
+  if (pr.kind === "preference") {
+    await runOwner(process.env.PREF_BIN, [
+      "--write",
+      JSON.stringify({
+        question_id: pr.question_id,
+        preference: pr.preference,
+        source: "plan-tune",
+        free_text: (pr.source_quotes || []).join(" | ").slice(0, 300),
+      }),
+    ]);
+    console.log("APPLIED: preference " + pr.question_id + " → " + pr.preference);
+  }
+
+  // Declared-nudge: gstack-developer-profile holds the profile lock and
+  // refuses a profile it cannot read. Magnitude tiers: small=0.05,
+  // medium=0.10, large=0.15.
+  if (pr.kind === "declared-nudge") {
+    const mag = { small: 0.05, medium: 0.10, large: 0.15 }[pr.magnitude || "small"] || 0.05;
+    const delta = pr.direction === "down" ? -mag : mag;
+    console.log("APPLIED: " + await runOwner(process.env.PROFILE_BIN, ["--nudge-declared", String(pr.dimension), String(delta)]));
+  }
+
+  // Mark the proposal as applied so /plan-tune list shows it consumed.
+  pr.applied_at = stamp;
+  pr.gbrain_published = published;
+  const tmp = process.env.PROPOSAL_FILE_PATH + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(p, null, 2));
+  fs.renameSync(tmp, process.env.PROPOSAL_FILE_PATH);
+'

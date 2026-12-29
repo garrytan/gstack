@@ -1,0 +1,800 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+/**
+ * gstack-autoplan — the unattended /autoplan runner as an explicit, durable state machine (plan B2).
+ *
+ *   gstack-autoplan next    --kind fix                 a bug fix: no plan, status=skipped, nothing written (run --kind fix too)
+ *   gstack-autoplan next    --out <dir> [--plan <file>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--docs-only] [--first-version] [--ceo-only]
+ *                           [--no-outside] [--light] [--spend-cap <usd>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
+ *   gstack-autoplan submit  --out <dir> --phase <p> --voice native|outside --result <file> | --record <file> [--attest <reason>]
+ *                           --model <id> [--attempt <id>] [--runner <r>] [--usage-usd <n>] [--reconcile <jsonl>] [--json]
+ *   gstack-autoplan submit  --out <dir> --phase <p> --voice outside --unavailable <reason> | --failed <reason> [--json]
+ *   gstack-autoplan revise  --out <dir> --plan <file> [--incorporates <id,...>] [--withdraw <id>] [--settle <id>] [--json]   review a revised plan in this run
+ *   gstack-autoplan run     --out <dir> --plan <file> --native-model <id> [--full --outside-model <id>] [--runner codex-cli|claude-code|api] [--native-runner api]
+ *                           [--deadline <min>] [--spend-cap <usd>] [--estimate-usd <n>] [--max-tokens <n>] [--json]      next, the read and submit in one command
+ *   gstack-autoplan answer  --out <dir> --gate-rev <rev> --reply "<grammar>" --by <human|agent:<id>> [--owner-reply <text>|-] [--words-by owner|agent:<id>] [--rec-hash <h>] [--json]
+ *   gstack-autoplan recommend --out <dir> --gate-rev <n> --item <id> --option <k> --basis "<why>" [--by <who>]
+ *   gstack-autoplan resume  --out <dir> [--from <checkpoint>] [--json]   take ownership; intent without a terminal record becomes EXECUTION_UNKNOWN
+ *   gstack-autoplan status  --out <dir> [--json]        query: the manifest, no GSTACK_RESULT line
+ *   gstack-autoplan export  --out <dir> [--json]        rewrite plan.md, review-record.md, findings/tasks.jsonl and run.json hashes
+ *   gstack-autoplan export  --out <dir> --public <pub>  a machine-path-free copy in <pub> without the owner's own words; the private run is only read
+ *   gstack-autoplan release --out <dir> --attempt <id>  drop a reservation for an attempt that never ran
+ *   gstack-autoplan close   --out <dir> --phase <p> --deferred "<reason>" --by <human|agent:<id>>   close a phase accepted-with-findings
+ *   gstack-autoplan budget  --out <dir> [--spend-cap <usd>] [--max-rounds <n>] --by <human|agent:<id>>   the owner's journaled cap change
+ *   gstack-autoplan rule    --out <dir> --revision <k> --by <ruler> --reason "<why>" [--owner-ref <ref>]   close an UNREVIEWED note
+ *   gstack-autoplan check   --out <dir> --attempt <id> --result <file> --model <id> | --unavailable <reason>   the delta check before a carry
+ *   gstack-autoplan checkpoints --from <dir>            list checkpoint generations, newest first, with hash ok|bad
+ *   gstack-autoplan shadow  --out <dir> | --runs <file> [--json]   export answered gates beside their shadow predictions (read-only)
+ *   gstack-autoplan contract                            print the coordinator contract every lane prompt inherits (plan E2)
+ *
+ * Logic: lib/autoplan-run.ts (next/submit/resume), lib/autoplan-gate.ts (close, gate, answer),
+ * lib/autoplan-export.ts, lib/autoplan-prompts.ts, lib/spend-ledger.ts. Codes: lib/result-codes.ts.
+ * Workflow commands end with GSTACK_RESULT: skill=autoplan status=<s> run=<dir>; the run is never approved here.
+ * Mutating verbs (next, submit, answer, recommend, revise, close, budget, rule, check, export, run) pass admission first (lib/autoplan-admission.ts)
+ * and bring an older run directory forward (lib/autoplan-migrate.ts) under the run lock.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { amendmentSteps, answerGate, closeDeferred, recommendGate } from '../lib/autoplan-gate';
+import { checkCeoOnlyFlags, finishRun, refuseCeoOnly } from '../lib/autoplan-ceo-only';
+import { gateCost, gateCostPayload, renderGateCost, willReopenLine, type GateCost } from '../lib/autoplan-gate-cost';
+import { attemptEstimate, changeBudget, escalateLine, liftStop } from '../lib/autoplan-budget';
+import { DEFAULT_CARRY_CHECK_CAP_USD, submitCarryCheck } from '../lib/autoplan-carry';
+import { ANSWERED_BY_RE } from '../lib/gate-list';
+import { checkpointLines, checkpointRun, restoreCheckpoint, type CheckpointMoment } from '../lib/autoplan-checkpoint';
+import { admit, touchInstallLease } from '../lib/autoplan-admission';
+import { dispatchLine, exportRun } from '../lib/autoplan-export';
+import { capyRelayLine } from '../lib/captain-brief';
+import { exportPublic } from '../lib/autoplan-public';
+import { migrateRun } from '../lib/autoplan-migrate';
+import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
+import { crossfireFamilyConflict, extractOriginalGoal, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
+import { formatClassifyPayload, formatPriorArtLine } from '../lib/autoplan-prior-art';
+import { preparePriorArtCommand, researchNeed, runPriorArtCommand } from '../lib/autoplan-prior-art-cli';
+import { readScopeMarker } from '../lib/autoplan-scope';
+import { outsideConsent } from '../lib/outside-consent';
+import { captureDraft, FIX_LINES, KINDS } from '../lib/autoplan-draft';
+import { asksForReviewers, noReader, pointLines, readerLine } from '../lib/autoplan-direct';
+import { READ_MAX_TOKENS, READ_TIMEOUT_MS, chooseReader, readerRunner } from '../lib/autoplan-reader';
+import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
+import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
+import { scaffold, wrapBare } from '../lib/autoplan-plan-text';
+import { detectScope, driverFile, extractHeading, type Phase } from '../lib/autoplan-prompts';
+import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
+import { expandModelAlias, familyConflict, type RunnerId } from '../lib/outside-voice-runner';
+import { DEFAULT_MAX_TOKENS, apiTimeoutMs } from '../lib/outside-voice-api';
+import { estimateCostUsd, pricingRow } from '../lib/pricing';
+import { resultLine } from '../lib/result-codes';
+import { readLedger, release, summarize } from '../lib/spend-ledger';
+import { COORDINATOR_CONTRACT, OWN_SETTINGS_WORKER_RULES } from '../lib/coordinator-contract';
+import { claimShadow, runShadow, shadowBeforeAnswer, shadowSwitch, type ShadowClaim, type ShadowOutcome } from '../lib/autoplan-shadow';
+import { exportShadow, renderShadowExport } from '../lib/autoplan-shadow-reader';
+
+const HELP = `gstack-autoplan — unattended /autoplan: next/submit loop, answer, resume (docs/unattended.md)
+DRIVER: ${driverFile()}
+
+  next    --kind fix   a bug fix needs no plan: prints AUTOPLAN: not needed and status=skipped, writes nothing (no --out or --plan);
+          the PR still needs the bug's proof (a repro on current main or a failing test written first)
+  next    --out <dir> [--plan <file>] [--native-model <id>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--scaffold] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--no-dx] [--docs-only] [--first-version] [--ceo-only]
+          [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--classify-only|--dry-run]
+          [--no-outside] [--light] [--spend-cap <usd>] [--max-rounds <n>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
+          the default (--kind feature is the same): one top model from another family than --native-model (the model that wrote the plan) reads the
+          whole plan and its draft code (git diff of --base, default origin/HEAD) once: one ATTEMPT line. You answer each POINT, then the owner approves.
+          --no-outside, --crossfire off, codex_reviews=disabled or GSTACK_OFFLINE=1 goes straight to approval, which says no other model read it. No edit
+          starts a second read. The plan needs Alternatives, Trade-offs, What can't be undone and What's still uncertain (PLAN_DISCLOSURES_MISSING)
+          --full (first next): a person asked for more reviewers: every phase and both voices. --crossfire 1|2|3 asks for that many
+          --max-rounds (first next): review rounds per phase of a --full run (no default: rounds have no limit); at the cap a phase closes accepted-with-findings
+          --docs-only (first next; also detected when every Implementation-plan path is docs-class): CEO (native voice only) + Eng
+          --first-version (first next, or the scope marker): the plan is a first version even without a ### Day one section, so the gate asks for the owner's quoted words, a line per quote and a letter per cut
+          --ceo-only (first next, command line only): the CEO phase alone, no gate; ends status=reviewed with <out>/ceo-review.md, never approved
+          --estimate-usd: reserved per new attempt, kept for the rest of the run; with --spend-cap any run (or an unattended run on Capy) reserves a default so the cap binds
+          --scaffold (first next): a plan missing one of its two sections is reviewed from <out>/plan-source.md with the heading added
+          --light puts each phase's checklist in its native prompt (the unattended default); other sections are only recorded, never sent; without it an interactive kind sends no checklist
+          --no-carry-forward (first next): every later gate revision goes to the owner, even one that asks nothing new
+          --carry-check-cap <usd> (first next): the most one delta check may reserve before a carry (default ${DEFAULT_CARRY_CHECK_CAP_USD.toFixed(2)})
+          the first next prints REVIEW_ESTIMATE: the most the review can reserve at this scope (per round, unless --max-rounds)
+          prepare the current phase; one ATTEMPT: line per voice; ends awaiting_result
+  submit  --out <dir> --phase <p> --voice native|outside | --seat seat-0|seat-1|seat-2 --result <file> | --record <file> [--attest <reason>]
+          --model <id> [--native-model <id>] [--attempt <id>] [--runner <r>] [--usage-usd <n>] [--reconcile <jsonl>] [--json]
+          bind one reviewer result (receipt, canonical findings, model family) exactly once; closes the phase when both voices are in.
+          --attempt may be omitted when exactly one attempt is open. --record takes a hand-run review: the gstack-findings fence,
+          one findings table (Severity and Title columns), one severity-tagged list (- [High] title) or a "No findings." line;
+          without its INPUT line it binds only with --attest <reason> and --attempt (receipt: attested)
+  submit  --out <dir> --phase <p> --voice outside --unavailable <reason> | --failed <reason>
+          the outside voice could not run: closes the phase native_only once native is bound
+  revise  --out <dir> --plan <file> [--incorporates <id,...>] [--withdraw <id>] | --settle <id,...>
+          review a revised plan in this run: every phase whose reviewed Implementation-plan hash differs reopens (Eng last);
+          --incorporates discharges the named accepted changes (the plan must change); when every one resolves below High and no phase
+          comes into scope, the edit applies without re-review (APPLIED:); --withdraw (alone or with --plan) drops one;
+          --settle records a packaging/ordering change that needs no plan edit and reopens nothing (ids: decision id or d4)
+  classify --plan <file> [--base <ref>] [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--json]
+          preview what a first next with the same flags would start, without creating a run directory: the one read or why there is none, or
+          with --full or --crossfire 1|2|3 the Adaptive Crossfire classification (size/risk, ambition, seats, signals)
+  run     --out <dir> --plan <file> --native-model <id> [--full --outside-model <id> [--seat2-model <id>]] [--runner codex-cli|claude-code|api] [--native-runner api] ...
+          the default run in one command: next, the read and submit, then the POINT lines and the gate. It picks the reader from your model settings and uses
+          its CLI, else its API key; with neither, or on a failed call, it goes on to approval. --full and --crossfire 1|2|3 also need --outside-model
+          --deadline cancels the children it started; --max-tokens caps each api call's output (default 16384, or 32768 for the one read; OpenAI counts reasoning tokens in it), and a
+          response cut off at that limit is reported truncated; submit's result checks judge every completed response
+  answer  --out <dir> --gate-rev <rev> --reply "<rec | rec except d3a | d3b uc1a | as-is>" --by <human|agent:<id>> [--json]
+          --by agent:<id> needs --owner-reply "<owner's words>" (- reads stdin; --owner-reply-file <path>), stored verbatim;
+          --words-by agent:<id> (the same agent) when those words are its own: recorded as its words, never the owner's, never carried;
+          --rec-hash <h> binds a rec to the render the owner saw (required once recommend ran); accepted changes leave amend_pending
+  recommend --out <dir> --gate-rev <n> --item <id> --option <k> --basis "<why>" [--by <who>]
+          set one item's recommendation before relay (provenance recorded, p1 follows); re-render and relay afterwards
+  resume  --out <dir> [--from <checkpoint>] [--json]   --from restores a hash-verified checkpoint into an empty --out first
+          (a collection or root restores its newest valid generation; GSTACK_AUTOPLAN_CHECKPOINT_DIR set: every command
+          leaving the run at rest publishes a generation under <dir>/<run>/ and prints CHECKPOINT: on stderr)
+  check   --out <dir> --attempt <id> --result <file> --model <id> [--same-family "<why>"] | --unavailable "<reason>"
+          bind the one-reviewer delta check a CARRY_CHECK: line asked for: nothing at High or above carries the owner's
+          last answer (CARRIED:); otherwise, or when unavailable, the gate goes to the owner as before
+  checkpoints --from <dir>          list checkpoint generations, newest first: run, gate_rev, time, hash ok|bad, current
+  shadow  --out <dir> | --runs <file> [--json]
+          read-only export for taste-replay R2: one row per item of each answered gate revision, its shadow prediction
+          (recorded before the answer; status recorded, malformed, failed, missing, retrospective or off) beside the
+          owner's answer and how he gave it; counts by status, item class, owner_mode and ceo_eligible. An unanswered or
+          interrogated revision refuses SHADOW_BEFORE_ANSWER, a CEO-only run CEO_ONLY_NO_GATE. --runs: one run dir per line.
+          Shadow mode itself is off by default: gstack-config set autoplan_shadow on (or GSTACK_AUTOPLAN_SHADOW=1) at the
+          first next; each gate then gets one hidden model call (autoplan_shadow_model, default claude-opus-5-6) counted
+          against --spend-cap, and every command that prints a gate prints SHADOW: first
+  close   --out <dir> --phase <p> --deferred "<reason>" --by <human|agent:<id>>
+          close the phase accepted-with-findings: open voices skipped (dispatched attempts settle unknown at their
+          reservation), open findings into tasks.jsonl; Critical, urgent and user-challenge findings become gate items
+  budget  --out <dir> [--spend-cap <usd>] [--max-rounds <n>] --by <human|agent:<id>>
+          the owner's cap change, journaled; a run stopped incomplete (budget_exhausted) resumes with resume afterwards
+  rule    --out <dir> --revision <k> --by <ruler> --reason "<why>" [--owner-ref <thread>:<message>]
+          close the open note an UNREVIEWED: line left (a revise at the round cap that only took the owner's approved
+          recommendations, accepted with no gate and read by no reviewer), as a ruled note closes a /ship finding after round two
+  export  --out <dir> --public <pub>
+          write a machine-path-free copy (recorded roots rewritten, plan.md code kept) with provenance digests; the private
+          run is not touched; refused (ARTIFACT_MACHINE_PATH) when a recorded root would remain. The owner's own words never
+          leave: owner_reply, carried words and a human's deferral reason are dropped, quotes and renderings of them
+          redacted (OWNER_WORDS: lines), refused (ARTIFACT_OWNER_WORDS) when one sits in plan.md code
+  status  --out <dir> [--json]      export  --out <dir>      release --out <dir> --attempt <id>
+  contract [--own-settings-worker]  print lib/coordinator-contract.ts (the block every lane and reviewer prompt inherits word for word); the flag adds the rules for a worker that loads only the user's own Claude Code settings
+
+The first next needs --plan. The native voice is dispatched by the parent from the printed prompt file (a subagent on the
+parent's model); the outside voice runs through gstack-outside-voice or a cross-family subagent. Spend by host subagents is unknown.
+The first next reads codex_reviews: disabled (or an unreadable config) records every phase's outside voice as a terminal
+not_run consent_missing outcome and dispatches none. Enable: gstack-config set codex_reviews enabled.
+${exitTableHelp()}`;
+
+const KNOWN_FLAGS: Record<string, ReadonlySet<string>> = {
+  next: new Set(['--out', '--plan', '--native-model', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--classify-only', '--dry-run', '--json']),
+  classify: new Set(['--plan', '--native-model', '--kind', '--full', '--ceo-only', '--base', '--plan-heading', '--ambition', '--crossfire', '--no-outside', '--docs-only', '--json']),
+  submit: new Set(['--out', '--phase', '--voice', '--seat', '--result', '--record', '--attest', '--model', '--native-model', '--attempt', '--runner', '--usage-usd', '--reconcile', '--unavailable', '--failed', '--json']),
+  revise: new Set(['--out', '--plan', '--incorporates', '--withdraw', '--settle', '--json']),
+  run: new Set(['--out', '--plan', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--native-model', '--outside-model', '--seat2-model', '--runner', '--native-runner', '--max-tokens', '--json']),
+  answer: new Set(['--out', '--gate-rev', '--reply', '--by', '--owner-reply', '--owner-reply-file', '--words-by', '--rec-hash', '--json']),
+  recommend: new Set(['--out', '--gate-rev', '--item', '--option', '--basis', '--by', '--json']),
+  resume: new Set(['--out', '--from', '--json']),
+  status: new Set(['--out', '--json']),
+  export: new Set(['--out', '--public', '--json']),
+  release: new Set(['--out', '--attempt', '--json']),
+  close: new Set(['--out', '--phase', '--deferred', '--by', '--json']),
+  budget: new Set(['--out', '--spend-cap', '--max-rounds', '--by', '--json']),
+  rule: new Set(['--out', '--revision', '--by', '--reason', '--owner-ref', '--json']),
+  check: new Set(['--out', '--attempt', '--result', '--model', '--unavailable', '--same-family', '--json']),
+  checkpoints: new Set(['--from', '--json']),
+  shadow: new Set(['--out', '--runs', '--json']),
+};
+const VALUE_FLAGS = new Set(['--out', '--plan', '--kind', '--base', '--plan-heading', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--carry-check-cap', '--ambition', '--crossfire', '--phase', '--voice', '--seat', '--result', '--record', '--attest', '--model', '--attempt', '--runner', '--usage-usd', '--reconcile', '--unavailable', '--failed', '--incorporates', '--withdraw', '--settle', '--native-model', '--outside-model', '--seat2-model', '--native-runner', '--max-tokens', '--gate-rev', '--reply', '--by', '--owner-reply', '--owner-reply-file', '--words-by', '--rec-hash', '--item', '--option', '--basis', '--from', '--public', '--deferred', '--revision', '--reason', '--owner-ref', '--same-family', '--runs']);
+
+function normalizeArgs(raw: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i]!;
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    if (eq > 0 && VALUE_FLAGS.has(a.slice(0, eq))) {
+      out.push(a.slice(0, eq), a.slice(eq + 1));
+    } else {
+      out.push(a);
+      if (VALUE_FLAGS.has(a) && i + 1 < raw.length) out.push(raw[++i]!);
+    }
+  }
+  return out;
+}
+
+function unknownFlag(cmd: string, args: string[]): string | undefined {
+  const known = KNOWN_FLAGS[cmd];
+  if (!known) return undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!a.startsWith('--')) continue;
+    if (!known.has(a)) return a;
+    if (VALUE_FLAGS.has(a)) i++;
+  }
+  return undefined;
+}
+
+const flag = (args: string[], name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+function usage(message: string): number {
+  process.stderr.write(`gstack-autoplan: ${message}\n${HELP}\n`);
+  return EXIT.usage;
+}
+function num(args: string[], name: string): number | undefined {
+  const v = flag(args, name);
+  if (v === undefined) return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new RunError('ARTIFACT_SCHEMA', `${name} needs a non-negative number`, 1);
+  return n;
+}
+const resultLineFor = (status: string, out: string) => `GSTACK_RESULT: skill=autoplan status=${status} run=${out}`;
+const listFlag = (args: string[], name: string) => args.flatMap((a, i) => (a === name && args[i + 1] ? args[i + 1]!.split(',').map(x => x.trim()).filter(Boolean) : []));
+/** The NEXT line after an answer or revise: per pending change, settle it or edit the plan and revise; else next. */
+function nextLine(state: RunState, out: string): string {
+  return pendingAmendments(state).length ? `NEXT: ${amendmentSteps(state, out)}` : `NEXT: gstack-autoplan next --out ${out}`;
+}
+
+/**
+ * Admission, then under the run lock: bring an existing run forward (GSTACK_VERSION_CHANGED, legacy decision ids)
+ * and record an admission override as a deviation. Notices go to stdout before the command's own lines (stderr with --json).
+ */
+function mutating(out: string, json: boolean, fn: () => number | Report, waitMs = 0): number | Report {
+  const admission = admit(process.env);
+  touchInstallLease(process.env);
+  return withRunLock(out, () => {
+    const notices = [...admission.lines];
+    const record = (state: RunState) => {
+      if (!admission.deviation || (state.deviations ?? []).includes(admission.deviation)) return false;
+      (state.deviations ??= []).push(admission.deviation);
+      return true;
+    };
+    if (fs.existsSync(path.join(out, FILES.run))) {
+      const state = readState(out);
+      const migrated = migrateRun(state);
+      if (record(state) || migrated.changed) writeState(state);
+      notices.push(...migrated.lines);
+    }
+    if (notices.length) (json ? process.stderr : process.stdout).write(notices.join('\n') + '\n');
+    const result = fn();
+    if (admission.deviation && fs.existsSync(path.join(out, FILES.run))) { const state = readState(out); if (record(state)) writeState(state); }
+    if (typeof result !== 'number') return claimed(out, result);
+    if (result === EXIT.ok) checkpointQuietly(out);
+    return result;
+  }, { waitMs });
+}
+
+/**
+ * What a command that can leave a gate reports: the lines before the gate, the lines after it, and its JSON payload.
+ * `publish` puts the SHADOW line and the gate lines between them once the shadow has run (lib/autoplan-shadow.ts).
+ */
+interface Report { head: string[]; tail: string[]; payload: Record<string, unknown>; gate: boolean; claim?: ShadowClaim; claimLine?: string }
+
+/** Still under the command's run lock: a report at a gate claims its shadow (the checkpoint waits for publish); any other checkpoints now. */
+function claimed(out: string, r: Report): Report {
+  if (!r.gate) { checkpointQuietly(out); return r; }
+  try { const c = claimShadow(out); return { ...r, claim: c.claim, claimLine: c.line }; }
+  catch (e: any) { return { ...r, claimLine: `SHADOW: failed internal (${e?.message ?? e}); the gate stands` }; }
+}
+
+const shadowField = (o: ShadowOutcome | undefined, line: string | undefined) => (o ? { shadow: { status: o.status, ...(o.code ? { code: o.code } : {}), ...(o.model ? { model: o.model } : {}), ...(o.usd !== undefined ? { usd: o.usd } : {}) } } : line ? { shadow: { line } } : {});
+
+/**
+ * The one gate-publication step every command that prints a gate shares (next, submit, close, resume, revise, run, check):
+ * after the locked step, run the claimed shadow with no lock held, then print SHADOW, the gate and its cost, then
+ * checkpoint, so a checkpoint taken at a gate holds its shadow record. A shadow failure never fails the command.
+ */
+async function publish(out: string, json: boolean, r: number | Report): Promise<number> {
+  if (typeof r === 'number') return r;
+  const outcome = r.claim ? await runShadow(out, r.claim) : undefined;
+  const line = outcome?.line ?? r.claimLine;
+  const state = r.gate ? readState(out) : undefined;
+  emit(json, [...r.head, ...(line ? [line] : []), ...(state ? gateLines(state, out) : []), ...r.tail], { ...r.payload, ...(state ? gateCostField(state, out) : {}), ...shadowField(outcome, line) });
+  if (r.gate) gateCheckpoint(out);
+  return EXIT.ok;
+}
+function gateCheckpoint(out: string): void {
+  try { withRunLock(out, () => checkpointQuietly(out), { waitMs: 30_000 }); }
+  catch (e: any) { process.stderr.write(`CHECKPOINT: skipped for ${out}: ${e instanceof RunError ? `${e.detail} (${e.code})` : e?.message ?? e}; the command's result stands\n`); }
+}
+
+/** Set by a command whose success is a checkpoint moment beyond rest: a bound voice, a phase transition, the first next. */
+let moment: CheckpointMoment | undefined;
+
+/** A checkpoint never changes a committed command's outcome: a failure is a stderr warning, the exit code stands. */
+function checkpointQuietly(out: string): void {
+  try {
+    const line = checkpointRun(out, process.env, moment);
+    if (line) process.stderr.write(line + '\n');
+  } catch (e: any) {
+    process.stderr.write(`CHECKPOINT: failed for ${out}: ${e instanceof RunError ? `${e.detail} (${e.code})` : e?.message ?? e}; the command's result stands, the previous checkpoint stays current\n`);
+  }
+}
+
+function emit(json: boolean, lines: string[], payload: Record<string, unknown>): void {
+  if (json) process.stdout.write(JSON.stringify(payload) + '\n');
+  else process.stdout.write(lines.join('\n') + '\n');
+}
+
+function parseCrossfireArgs(rest: string[]): { ambition?: ReturnType<typeof parseAmbitionLevel> & string; crossfire?: ReturnType<typeof parseCrossfireMode> & string; crossfireExplicit: boolean; error?: string } {
+  const hasAmb = rest.includes('--ambition');
+  const rawAmb = flag(rest, '--ambition');
+  if (hasAmb && (rawAmb === undefined || rawAmb.startsWith('--'))) return { crossfireExplicit: false, error: '--ambition needs narrow|standard|ambitious' };
+  const ambition = rawAmb !== undefined ? parseAmbitionLevel(rawAmb) : undefined;
+  if (rawAmb !== undefined && !ambition) return { crossfireExplicit: false, error: `--ambition must be narrow|standard|ambitious (got ${JSON.stringify(rawAmb)})` };
+  const hasCf = rest.includes('--crossfire');
+  const rawCf = flag(rest, '--crossfire');
+  if (hasCf && (rawCf === undefined || rawCf.startsWith('--'))) return { crossfireExplicit: false, error: '--crossfire needs auto|1|2|3|off' };
+  const crossfire = rawCf !== undefined ? parseCrossfireMode(rawCf) : undefined;
+  if (rawCf !== undefined && !crossfire) return { crossfireExplicit: false, error: `--crossfire must be auto|1|2|3|off (got ${JSON.stringify(rawCf)})` };
+  return { ...(ambition ? { ambition } : {}), ...(crossfire ? { crossfire } : {}), crossfireExplicit: rawCf !== undefined };
+}
+
+function doClassify(rest: string[], json: boolean): number {
+  const planFile = flag(rest, '--plan');
+  if (!planFile) return usage('classify needs --plan <file>');
+  const kind = KINDS.find(k => k === flag(rest, '--kind'));
+  if (rest.includes('--kind') && !kind) return usage(`classify: --kind takes fix or feature (got ${JSON.stringify(flag(rest, '--kind') ?? '')})`);
+  const cfArgs = parseCrossfireArgs(rest);
+  if (cfArgs.error) throw new RunError('CROSSFIRE_FLAG_INVALID', cfArgs.error, EXIT.usage);
+  const abs = path.resolve(planFile);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return usage(`plan not found: ${abs}`);
+  const rawText = fs.readFileSync(abs, 'utf8');
+  const heading = flag(rest, '--plan-heading');
+  let planText = rawText;
+  if (heading) {
+    const extracted = extractHeading(rawText, heading);
+    if (!extracted) return usage(`heading ${JSON.stringify(heading)} not found in ${abs}`);
+    planText = extracted;
+  }
+  const marker = readScopeMarker(rawText, abs)?.flags;
+  const outsideEnabled = !rest.includes('--no-outside');
+  const mode = !outsideEnabled ? 'off' : (cfArgs.crossfire ?? marker?.crossfire ?? 'auto');
+  const offline = isOffline(process.env);
+  const consent = outsideEnabled && mode !== 'off' && mode !== '1' ? outsideConsent({ userInvoked: false }) : undefined;
+  const consentDeniedReason = consent && !consent.allowed ? (offline ? 'offline' : 'consent_missing') : undefined;
+  const ceoOnly = rest.includes('--ceo-only');
+  const direct = !asksForReviewers({ full: rest.includes('--full'), ceoOnly, crossfire: cfArgs.crossfire ?? marker?.crossfire });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-classify-'));
+  let diffText: string | undefined, changedFiles: string[] | undefined, scopeDetected: ReturnType<typeof detectScope>;
+  try {
+    const base = flag(rest, '--base');
+    if (base) {
+      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
+      if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
+      else if (draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('AUTOPLAN_INTERNAL', draft.none, EXIT.fail);
+    }
+    const sc = scaffold(planText);
+    if (sc.problem && !sc.text) throw new RunError('PLAN_SECTIONS_INVALID', sc.problem, EXIT.refused);
+    const tmpPlan = path.join(tmpDir, 'plan.md');
+    fs.writeFileSync(tmpPlan, sc.text ?? wrapBare(planText));
+    try { scopeDetected = detectScope(tmpPlan, process.cwd(), { ...(rest.includes('--docs-only') ? { docsOnly: true } : {}) }, abs); }
+    catch (err: unknown) { throw new RunError('PLAN_SECTIONS_INVALID', err instanceof Error ? err.message : String(err), EXIT.refused); }
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+  const research = { planText, scope: scopeDetected, kind, diffText, changedFiles, ambition: cfArgs.ambition };
+  if (direct) { const line = readerLine(noReader({ outsideEnabled, crossfire: mode })), priorArt = researchNeed(research), priorArtLine = formatPriorArtLine(priorArt); emit(json, [line, priorArtLine], { direct: true, line, prior_art: priorArt, prior_art_line: priorArtLine }); return EXIT.ok; }
+  const cfExplicit = cfArgs.crossfireExplicit || marker?.crossfire !== undefined;
+  let plan = planCrossfire({ planText, goalText: extractOriginalGoal(planText), diffText, changedFiles, mode, ambitionFlag: cfArgs.ambition, ambitionMarker: marker?.ambition, outsideEnabled, offline, consentDeniedReason, docsOnly: Boolean(scopeDetected.docs_only && ceoOnly) });
+  if (!cfExplicit && plan.mode === 'auto' && !plan.disabled_reason && plan.planned_seats < 2 && outsideEnabled && !offline && !consentDeniedReason) {
+    plan = { ...plan, planned_seats: 2, seats: ['native', 'outside'] };
+    delete plan.disabled_reason;
+  }
+  const cls = formatClassifyPayload(plan, researchNeed({ ...research, crossfire: plan })); emit(json, cls.lines, cls.payload);
+  return EXIT.ok;
+}
+
+function doNext(out: string, rest: string[], price?: NextOptions['price']): Report {
+  const cwd = process.cwd();
+  const initLines: string[] = [];
+  const cfArgs = parseCrossfireArgs(rest);
+  if (cfArgs.error) throw new RunError('CROSSFIRE_FLAG_INVALID', cfArgs.error, EXIT.usage);
+  const fresh = !fs.existsSync(path.join(out, FILES.run));
+  if (!fresh) checkCeoOnlyFlags(rest, undefined, readState(out));
+  if (fresh) {
+    const plan = flag(rest, '--plan');
+    if (!plan) throw new RunError('RUN_NOT_INITIALIZED', `${out} has no run.json; pass --plan <file> on the first next`, 3);
+    const ceoOnly = checkCeoOnlyFlags(rest, path.resolve(plan), undefined, out);
+    const ui = rest.includes('--ui') ? true : rest.includes('--no-ui') ? false : undefined;
+    const maxRounds = num(rest, '--max-rounds');
+    if (maxRounds !== undefined && (!Number.isInteger(maxRounds) || maxRounds < 1)) throw new RunError('ARTIFACT_SCHEMA', '--max-rounds needs an integer >= 1', 1);
+    const carryCheckCapUsd = num(rest, '--carry-check-cap');
+    if (carryCheckCapUsd !== undefined && !(carryCheckCapUsd >= 0)) throw new RunError('ARTIFACT_SCHEMA', '--carry-check-cap needs a number >= 0', 1);
+    const shadow = shadowSwitch({ outsideEnabled: !rest.includes('--no-outside'), ceoOnly }, process.env);
+    if (shadow.line) initLines.push(shadow.line);
+    initRun({ plan, out, cwd, nativeModel: flag(rest, '--native-model'), full: rest.includes('--full'), base: flag(rest, '--base'), planHeading: flag(rest, '--plan-heading'), outsideEnabled: !rest.includes('--no-outside'), spendCap: num(rest, '--spend-cap') ?? null, maxRounds,
+      carryForward: !rest.includes('--no-carry-forward'), carryCheckCapUsd, ceoOnly, shadow: shadow.shadow,
+      ambition: cfArgs.ambition, crossfire: cfArgs.crossfire, crossfireExplicit: cfArgs.crossfireExplicit,
+      deadlineMin: num(rest, '--deadline'), light: rest.includes('--light'), scaffold: rest.includes('--scaffold'), scope: { ui, developerTool: rest.includes('--developer-tool'), agentPrimary: rest.includes('--agent-primary'), dx: rest.includes('--no-dx') ? false : undefined, ...(rest.includes('--docs-only') ? { docsOnly: true } : {}), ...(rest.includes('--first-version') ? { firstVersion: true } : {}), ...(cfArgs.ambition ? { ambition: cfArgs.ambition } : {}), ...(cfArgs.crossfire ? { crossfire: cfArgs.crossfire } : {}) } }, initLines);
+  }
+  const redispatch = rest.flatMap((a, i) => (a === '--redispatch' && rest[i + 1] ? [rest[i + 1]!] : []));
+  const r = nextStep({ out, cwd, nativeModel: flag(rest, '--native-model'), estimateUsd: num(rest, '--estimate-usd'), redispatch, price });
+  moment = fresh ? 'init' : r.attempts.some(a => a.new) || r.lines.some(l => l.startsWith('PHASE_DEFERRED: ')) ? 'transition' : undefined;
+  const status = r.state.status;
+  return { head: [...initLines, ...r.lines], tail: [...(status === 'running' ? [`NEXT: gstack-autoplan next --out ${out}`] : []), resultLineFor(status, out)], gate: status === 'gate_pending',
+    payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, ...(r.state.crossfire ? { crossfire: r.state.crossfire } : {}), ...(r.state.prior_art ? { prior_art: r.state.prior_art } : {}), out } };
+}
+
+/** The gate pointer, its cost so far and the price of `rec` (lib/autoplan-gate-cost.ts), plus the owner-facing render to relay under Capy (lib/captain-brief.ts) unless the gate would reopen review first. */
+function gateLines(state: RunState, out: string): string[] {
+  const relay = capyRelayLine(out);
+  const cost = gateCostOf(state, out);
+  const escalate = escalateLine(state), points = pointLines(state);
+  return [...points, `GATE: gate_rev=${state.gate_rev} render with: gstack-gate render ${path.join(out, 'gate.json')}`, ...(escalate ? [escalate] : []), ...(cost ? [...renderGateCost(cost), willReopenLine(cost, out)] : []), ...(relay && !points.length && !cost?.will_reopen.length ? [relay] : [])];
+}
+function gateCostOf(state: RunState, out: string): GateCost | undefined {
+  const gateFile = path.join(out, 'gate.json');
+  if (state.status !== 'gate_pending' || !fs.existsSync(gateFile)) return undefined;
+  return gateCost(out, JSON.parse(fs.readFileSync(gateFile, 'utf8')), state, { defaultPerVoiceUsd: attemptEstimate(state, undefined, process.env).usd });
+}
+/** `gate_cost` for a JSON payload when the run sits at a gate. */
+function gateCostField(state: RunState, out: string): Record<string, unknown> {
+  const cost = gateCostOf(state, out);
+  return cost ? { gate_cost: gateCostPayload(cost) } : {};
+}
+
+function doSubmit(out: string, rest: string[]): number | Report {
+  const phase = flag(rest, '--phase'); const rawSeat = flag(rest, '--seat') ?? flag(rest, '--voice'); const result = flag(rest, '--result'); const record = flag(rest, '--record');
+  const model = flag(rest, '--model'); const attempt = flag(rest, '--attempt'); const unavailable = flag(rest, '--unavailable'); const failed = flag(rest, '--failed');
+  if (!phase || !rawSeat) return usage('submit needs --phase and --voice (or --seat)');
+  const voice = normalizeSeatId(rawSeat);
+  if (!voice) return usage(`--voice/--seat must be native|outside|seat-0|seat-1|seat-2 (got ${JSON.stringify(rawSeat)})`);
+  const outcome = unavailable !== undefined || failed !== undefined;
+  if (outcome && (voice === 'native' || result || record || (unavailable !== undefined && failed !== undefined))) return usage('--unavailable|--failed "<reason>" records a non-native seat only, without --result or --record');
+  if (!outcome && (!!result === !!record || !model)) return usage('submit needs exactly one of --result <file> | --record <file>, and --model <id>');
+  moment = 'bound';
+  const r = submitResult({ out, phase, voice, nativeModel: flag(rest, '--native-model'), result: result ? path.resolve(result) : undefined, record: record ? path.resolve(record) : undefined, model, attempt, attest: flag(rest, '--attest'),
+    unavailable, failed, runner: flag(rest, '--runner'), usageUsd: num(rest, '--usage-usd'), reconcile: flag(rest, '--reconcile'), cwd: process.cwd() });
+  const status = r.state.status;
+  const boundAttempt = seatState(r.state.phases[phase], voice)?.attempt ?? attempt ?? null;
+  const cov = r.state.phases[phase]?.crossfire_coverage;
+  return { head: [...r.lines], tail: [...(status === 'running' ? [`NEXT: gstack-autoplan next --out ${out}`] : []), resultLineFor(status, out)], gate: status === 'gate_pending',
+    payload: { run: r.state.run, status, phase, voice, attempt: boundAttempt, closed: r.closed, findings: r.findings, gate_rev: r.state.gate_rev ?? null, ...(cov ? { crossfire_coverage: cov } : {}), out } };
+}
+
+function doRevise(out: string, rest: string[]): number | Report {
+  const plan = flag(rest, '--plan'); const incorporates = listFlag(rest, '--incorporates'); const withdraw = listFlag(rest, '--withdraw'); const settle = listFlag(rest, '--settle');
+  if (!plan && !withdraw.length && !settle.length) return usage('revise needs --plan <file> (and optionally --incorporates <id,...>), --withdraw <decision id> or --settle <id>');
+  if (!plan && incorporates.length) return usage('--incorporates binds accepted changes to a revised plan: pass --plan <file>');
+  refuseCeoOnly(readState(out), 'revise');
+  const r = reviseRun({ out, plan: plan ? path.resolve(plan) : undefined, incorporates, withdraw, settle, cwd: process.cwd() });
+  const tail = [...(r.state.status === 'running' || r.state.status === 'amend_pending' ? [nextLine(r.state, out)] : []), resultLineFor(r.state.status, out)];
+  return { head: [...r.lines], tail, gate: r.state.status === 'gate_pending',
+    payload: { run: r.state.run, status: r.state.status, reopened: r.reopened, amendments: pendingAmendments(r.state).map(a => a.decision), gate_rev: r.state.gate_rev ?? null, out } };
+}
+
+function doClose(out: string, rest: string[]): number | Report {
+  const phase = flag(rest, '--phase'); const reason = flag(rest, '--deferred'); const by = flag(rest, '--by');
+  if (!phase || !reason?.trim()) return usage('close needs --phase <p> --deferred "<reason>" --by <human|agent:<id>>');
+  if (by === undefined || !ANSWERED_BY_RE.test(by)) throw new RunError('ANSWER_BY_REQUIRED', `close records who deferred the phase: pass --by human or --by agent:<id> (got ${JSON.stringify(by ?? null)})`, 3);
+  const state = readState(out);
+  const ps = state.phases[phase];
+  if (!state.phase_order.includes(phase as Phase) || ps?.closed_at || ps?.skipped) throw new RunError('PHASE_NOT_AWAITING', `${phase} is ${ps?.skipped ? 'skipped' : ps?.closed_at ? 'already closed' : 'not a phase of this run'}`, 3);
+  const stopped = state.status === 'incomplete' && !!state.stop;
+  if (!stopped && !['running', 'awaiting_result', 'interrupted'].includes(state.status)) throw new RunError('PHASE_NOT_AWAITING', `run is ${state.status}; close works on a running or budget-stopped run`, 3);
+  const r = closeDeferred(state, phase as Phase, { reason: reason.trim(), by, cause: 'owner' });
+  moment = 'transition';
+  const lines = [...r.lines, ...(stopped ? liftStop(state, `${phase} closed deferred by ${by}`) : [])];
+  if (!currentPhase(state)) lines.push(...finishRun(state));
+  else { state.status = 'running'; lines.push(`NEXT: gstack-autoplan next --out ${out}`); }
+  writeState(state);
+  return { head: lines, tail: [resultLineFor(state.status, out)], gate: state.status === 'gate_pending', payload: { run: state.run, status: state.status, phase, blockers: r.blockers, gate_rev: state.gate_rev ?? null, out } };
+}
+
+/** `check`: the delta reviewer's verdict before a carry (lib/autoplan-carry.ts). */
+function doCheck(out: string, rest: string[]): number | Report {
+  const unavailable = flag(rest, '--unavailable');
+  const result = flag(rest, '--result');
+  if (unavailable === undefined && (!result || !flag(rest, '--model'))) return usage('check needs --attempt <id> and --result <file> --model <id>, or --unavailable "<reason>"');
+  const r = submitCarryCheck({ out, attempt: flag(rest, '--attempt'), result: result ? path.resolve(result) : undefined, model: flag(rest, '--model'), unavailable, sameFamily: flag(rest, '--same-family') });
+  moment = 'transition';
+  const status = r.state.status;
+  return { head: [...r.lines], tail: [...(status === 'amend_pending' || status === 'running' ? [nextLine(r.state, out)] : []), resultLineFor(status, out)], gate: status === 'gate_pending',
+    payload: { run: r.state.run, status, gate_rev: r.state.gate_rev ?? null, carry: r.state.carry ?? null, out } };
+}
+
+function doBudget(out: string, rest: string[], json: boolean): number {
+  const state = readState(out);
+  const lines = changeBudget(state, { spendCap: num(rest, '--spend-cap'), maxRounds: num(rest, '--max-rounds'), by: flag(rest, '--by') });
+  writeState(state);
+  emit(json, [...lines, resultLineFor(state.status, out)], { run: state.run, status: state.status, spend_cap_usd: state.spend_cap_usd, max_rounds: state.max_rounds ?? null, out });
+  return EXIT.ok;
+}
+
+function doRule(out: string, rest: string[], json: boolean): number {
+  const state = readState(out);
+  const lines = ruleUnreviewed(state, { revision: num(rest, '--revision'), by: flag(rest, '--by'), reason: flag(rest, '--reason'), ownerRef: flag(rest, '--owner-ref') });
+  exportRun(state);
+  writeState(state);
+  emit(json, [...lines, resultLineFor(state.status, out)], { run: state.run, status: state.status, capped_deltas: state.capped_deltas ?? [], out });
+  return EXIT.ok;
+}
+
+async function doRun(out: string, rest: string[], json: boolean): Promise<number> {
+  const planFile = flag(rest, '--plan'); const marker = planFile && fs.existsSync(planFile) ? readScopeMarker(fs.readFileSync(planFile, 'utf8'), path.resolve(planFile))?.flags : undefined;
+  const existing = fs.existsSync(path.join(out, FILES.run)) ? readState(out) : undefined;
+  const asked = existing ? !existing.direct : asksForReviewers({ full: rest.includes('--full'), ceoOnly: rest.includes('--ceo-only'), crossfire: parseCrossfireArgs(rest).crossfire ?? marker?.crossfire });
+  const nativeModel = flag(rest, '--native-model') ?? existing?.native_model ?? ''; const seat2Model = flag(rest, '--seat2-model');
+  const askedModel = flag(rest, '--outside-model'); const askedRunner = flag(rest, '--runner') as RunnerId | undefined; const nativeRunner = (flag(rest, '--native-runner') ?? 'api') as RunnerId;
+  if (!nativeModel || (asked && !askedModel)) return usage(asked ? 'run needs --native-model and --outside-model when reviewers are asked for (a runner must execute both voices)' : 'run needs --native-model <the model that wrote the plan>, so the one that reads it comes from another family');
+  if (nativeRunner !== 'api') return usage('--native-runner must be api: the only runner that can execute the native voice here');
+  if (askedRunner && !['codex-cli', 'api', ...(asked ? [] : ['claude-code'])].includes(askedRunner)) return usage('--runner must be codex-cli or api for run (host-subagent cannot execute here; use next/submit)');
+  const { model: outsideModel = '', runner: outsideRunner, none: noModel } = asked ? { model: askedModel, runner: askedRunner ?? 'codex-cli', none: undefined } : chooseReader(nativeModel, process.cwd(), { model: askedModel, runner: askedRunner });
+  const conflict = !asked ? undefined : familyConflict(outsideModel, nativeModel) ?? (seat2Model ? crossfireFamilyConflict([{ seat: 'native', model: nativeModel }, { seat: 'outside', model: outsideModel }], seat2Model, 'seat-2') : undefined);
+  if (conflict) throw new RunError('MODEL_FAMILY_CONFLICT', conflict, 3);
+  const maxTokens = num(rest, '--max-tokens') ?? (asked ? undefined : READ_MAX_TOKENS);
+  if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens <= 0)) return usage('--max-tokens needs a positive integer');
+  const deadline = num(rest, '--deadline');
+  const deadlineAt = deadline ? Date.now() + deadline * 60_000 : undefined;
+  const modelOf = (voice: Voice) => (voice === 'native' ? nativeModel : voice === 'outside' ? outsideModel : (seat2Model ?? ''));
+  const isApi = (voice: Voice) => (voice === 'native' ? nativeRunner : voice === 'seat-2' ? 'api' : outsideRunner) === 'api';
+  // An api call reserves its worst case (prompt bytes / 3 input tokens plus the output limit it is sent) and settles at its usage.
+  const price = (voice: Voice, promptFile: string) => {
+    if (voice === 'seat-2' && !seat2Model) return 0;
+    if (voice !== 'native' && (noModel || isOffline(process.env))) return 0;
+    const resolved = expandModelAlias(modelOf(voice));
+    const row = isApi(voice) ? pricingRow(resolved) : undefined;
+    return row ? +((fs.statSync(promptFile).size / 3 * row.input_per_mtok + (maxTokens ?? DEFAULT_MAX_TOKENS) * row.output_per_mtok) / 1e6).toFixed(6) : undefined;
+  };
+  const usdOf = (voice: Voice, used: { input_tokens?: number; output_tokens?: number } | undefined) => {
+    const resolved = expandModelAlias(modelOf(voice));
+    return isApi(voice) && pricingRow(resolved) && typeof used?.input_tokens === 'number' && typeof used?.output_tokens === 'number' ? estimateCostUsd({ input: used.input_tokens, output: used.output_tokens }, resolved) : undefined;
+  };
+  // Every exit after a paid call went out settles its attempt: a failure, a cancel, a refused result, or a process that died
+  // mid-call (sent_at, found on the next run) settles at its usage, or its reservation when the usage is unknown. Only a call
+  // refused before any request left this machine bills nothing, so its attempt stays open for the rerun.
+  const NOT_SENT = new Set(['runner_unavailable', 'cli_missing', 'model_unselected']);
+  for (let guard = 0; guard < 40; guard++) {
+    const step = withRunLock(out, () => { const r = doNext(out, rest, price); return r.gate ? claimed(out, r) : r; });
+    const state = readState(out);
+    if (state.status !== 'awaiting_result') {
+      const outcome = step.claim ? await runShadow(out, step.claim) : undefined;
+      const line = outcome?.line ?? step.claimLine;
+      const at = readState(out);
+      emit(true, [], { ...step.payload, ...gateCostField(at, out), ...shadowField(outcome, line) });
+      if (!json) process.stdout.write([...statusLines(at), ...(line ? [line] : []), ...(at.status === 'gate_pending' ? gateLines(at, out) : [])].join('\n') + '\n');
+      if (step.gate) gateCheckpoint(out);
+      process.stdout.write(resultLineFor(at.status, out) + '\n'); return EXIT.ok;
+    }
+    if (asked || json) emit(true, [], step.payload); else emit(false, step.head, {});
+    const phase = state.phase_order.find(p => state.phases[p]?.snapshot && !state.phases[p]?.closed_at)!;
+    const phaseSeats = seatsOf(state.phases[phase]);
+    const lost = phaseSeats.flatMap(voice => (seatState(state.phases[phase], voice)?.attempts ?? []).filter(a => a.state === 'dispatched' && a.sent_at).map(a => [voice, a.attempt] as const));
+    if (lost.length) { withRunLock(out, () => { for (const [voice, attempt] of lost) retireAttempt(out, phase as Phase, voice, attempt, 'unknown'); }); continue; }
+    const openSeats = phaseSeats.flatMap(voice => {
+      const open = seatState(state.phases[phase], voice)?.attempts?.find(a => a.state === 'dispatched');
+      return open ? [{ voice, open }] : [];
+    });
+    const offlineNow = isOffline(process.env);
+    const consentNow = offlineNow ? undefined : outsideConsent({ userInvoked: false });
+    const launchable: typeof openSeats = [];
+    const deferredUnavailable: Array<{ voice: Voice; detail: string; reason: string }> = [];
+    for (const s of openSeats) {
+      if (s.voice !== 'native' && offlineNow) {
+        deferredUnavailable.push({ voice: s.voice, detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats', reason: 'offline' });
+      } else if (s.voice !== 'native' && consentNow && !consentNow.allowed) {
+        deferredUnavailable.push({ voice: s.voice, detail: consentNow.lines[0] || 'outside review consent missing', reason: 'consent_missing' });
+      } else if (s.voice === 'outside' && noModel) deferredUnavailable.push({ voice: s.voice, detail: noModel, reason: 'runner_unavailable' });
+      else if (s.voice === 'seat-2' && !seat2Model) {
+        deferredUnavailable.push({ voice: 'seat-2', detail: 'roster_capped: no 3rd model family configured (--seat2-model unset)', reason: 'roster_capped' });
+      } else launchable.push(s);
+    }
+    const remaining = deadlineAt ? deadlineAt - Date.now() : apiTimeoutMs(maxTokens);
+    if (remaining <= 0) { withRunLock(out, () => { const s = readState(out); s.status = 'interrupted'; writeState(s); }); process.stdout.write(resultLineFor('interrupted', out) + '\n'); return EXIT.fail; }
+    // Preflight native runner before dispatching parallel seats or mutating seat state so a missing native key bills zero calls.
+    if (launchable.some(s => s.voice === 'native')) {
+      const natAvail = readerRunner(nativeRunner).available({ model: nativeModel });
+      if (!natAvail.ok) {
+        process.stderr.write(`gstack-autoplan run: native voice unavailable: runner_unavailable: ${natAvail.reason}\n`);
+        withRunLock(out, () => { const s = readState(out); s.status = 'interrupted'; writeState(s); });
+        process.stdout.write(resultLineFor('interrupted', out) + '\n');
+        return EXIT.fail;
+      }
+    }
+    // Atomically pre-check all reservation upgrades against spend_cap_usd before closing unavailable peers or raising any seat.
+    withRunLock(out, () => {
+      const live = readState(out), ledger = readLedger(path.join(out, FILES.spend), live.spend_cap_usd);
+      const rUsd = (att?: string) => (att ? ledger.reserved.find(r => r.attempt === att)?.estimate_usd ?? 0 : 0);
+      const ups = launchable.map(({ voice, open }) => { const cur = seatState(live.phases[phase], voice)?.attempts?.find(a => a.attempt === open.attempt), cost = price(voice, open.prompt) ?? attemptEstimate(live, undefined, process.env).usd, up = Boolean(cur && cost > cur.estimate_usd + 1e-9); return { voice, open: cur ?? open, cost, up, delta: up ? Math.round(cost * 1e6) / 1e6 - rUsd(cur!.attempt) : 0 }; });
+      const freed = deferredUnavailable.reduce((s, u) => s + rUsd(seatState(live.phases[phase], u.voice)?.attempts?.find(a => a.state === 'dispatched' && !a.sent_at)?.attempt), 0);
+      const over = ups.filter(u => u.up), projected = Math.round((summarize(ledger).worst_case_usd - freed + over.reduce((s, u) => s + u.delta, 0)) * 1e6) / 1e6;
+      if (live.spend_cap_usd !== null && over.length && projected > live.spend_cap_usd) throw new RunError('SPEND_CAP_EXCEEDED', `${over.map(u => `${u.open.attempt} (${phase} ${u.voice})`).join(', ')} can cost ${projected}, past the cap ${live.spend_cap_usd}`, 3);
+      for (const u of deferredUnavailable) markSeatOutcome(out, phase as Phase, u.voice, 'unavailable', u.detail, u.reason, process.cwd());
+      for (const { voice, open, cost, up } of ups) if (up) fitReservation(out, phase as Phase, voice, open.attempt, cost);
+    }, { waitMs: 2_000 });
+    const runOne = async ({ voice, open }: typeof launchable[number]) => {
+      const runnerId: RunnerId = voice === 'native' ? nativeRunner : voice === 'seat-2' ? 'api' : outsideRunner;
+      withRunLock(out, () => markSent(out, phase as Phase, voice, open.attempt, true), { waitMs: 2_000 });
+      const runner = readerRunner(runnerId);
+      const rem = deadlineAt ? Math.max(1, deadlineAt - Date.now()) : !asked ? READ_TIMEOUT_MS : runnerId === 'api' ? apiTimeoutMs(maxTokens) : 300_000;
+      const timer = deadlineAt ? setTimeout(() => runner.cancel(), rem) : undefined;
+      try {
+        const res = await runner.run({ promptFile: open.prompt, outFile: `${open.result}.raw`, model: modelOf(voice) || undefined, timeoutMs: Math.min(rem, !asked ? READ_TIMEOUT_MS : runnerId === 'api' ? apiTimeoutMs(maxTokens) : 600_000), cwd: process.cwd(), gate: 'execution', maxTokens: runnerId === 'api' ? maxTokens ?? DEFAULT_MAX_TOKENS : maxTokens });
+        return { voice, open, res };
+      } finally { if (timer) clearTimeout(timer); }
+    };
+    const parallelMode = launchable.length > 1 && (rest.includes('--crossfire') || (state.crossfire && state.crossfire.size_risk !== 'small_reversible'));
+    const outcomes: PromiseSettledResult<{ voice: Voice; open: any; res: any }>[] = parallelMode
+      ? await Promise.allSettled(launchable.map(runOne))
+      : await (async () => { const outArr: PromiseSettledResult<{ voice: Voice; open: any; res: any }>[] = []; for (const s of launchable) { try { const v = await runOne(s); outArr.push({ status: 'fulfilled', value: v }); if (s.voice === 'native' && v.res.status !== 'completed' && v.res.status !== 'unverified') break; } catch (reason) { outArr.push({ status: 'rejected', reason }); break; } } return outArr; })();
+    // Settle EVERY returned seat (including completed peers) before exiting on any native failure or cancellation.
+    let interrupted = false;
+    let fatalError: unknown;
+    for (let i = 0; i < outcomes.length; i++) {
+      const item = outcomes[i]!;
+      const { voice, open } = launchable[i]!;
+      if (item.status === 'rejected') {
+        if (voice === 'native') fatalError ??= item.reason;
+        else withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `runner threw: ${item.reason instanceof Error ? item.reason.message : String(item.reason)}`, undefined, process.cwd()));
+        continue;
+      }
+      const { res } = item.value;
+      if (!json) process.stdout.write(`VOICE: ${phase} ${voice} ${res.status} runner=${res.runner} model=${res.model ?? 'unknown'}\n`);
+      const retire = () => { if (NOT_SENT.has(res.reason ?? '')) markSent(out, phase as Phase, voice, open.attempt, false); else retireAttempt(out, phase as Phase, voice, open.attempt, usdOf(voice, res.usage) ?? 'unknown'); };
+      if (res.status === 'cancelled') { withRunLock(out, () => { retire(); }); interrupted = true; continue; }
+      if (res.status !== 'completed' && res.status !== 'unverified') {
+        if (voice !== 'native') { withRunLock(out, () => { if (NOT_SENT.has(res.reason ?? '')) markSent(out, phase as Phase, voice, open.attempt, false); markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} ${res.status}${res.detail ? `: ${res.detail}` : ''}`, res.reason, process.cwd()); }); continue; }
+        process.stderr.write(`gstack-autoplan run: native voice ${res.status}${res.reason ? `: ${res.reason}` : ''}${res.detail ? `: ${res.detail}` : ''}\n`);
+        withRunLock(out, () => { retire(); });
+        interrupted = true;
+        continue;
+      }
+      const usd = usdOf(voice, res.usage);
+      const usageArgs = usd === undefined ? [] : ['--usage-usd', String(usd)];
+      try {
+        const bound = withRunLock(out, () => doSubmit(out, ['--phase', phase, '--seat', voice, '--result', `${open.result}.raw`, '--model', res.model ?? modelOf(voice), '--attempt', open.attempt, '--runner', res.runner, ...usageArgs]), { waitMs: 2_000 });
+        if (typeof bound !== 'number') emit(true, [], bound.payload);
+      } catch (e) {
+        if (voice === 'native' || !(e instanceof RunError)) { withRunLock(out, () => { retire(); }); fatalError ??= e; continue; }
+        withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} result refused: ${e.code}`, undefined, process.cwd()));
+      }
+    }
+    if (fatalError !== undefined) { withRunLock(out, () => { const s = readState(out); s.status = 'interrupted'; writeState(s); }); throw fatalError; }
+    if (interrupted) { withRunLock(out, () => { const s = readState(out); s.status = 'interrupted'; writeState(s); }); process.stdout.write(resultLineFor('interrupted', out) + '\n'); return EXIT.fail; }
+  }
+  return EXIT.fail;
+}
+
+/** `shadow`: the read-only export for taste-replay R2 (lib/autoplan-shadow-reader.ts). */
+function doShadow(rest: string[], json: boolean): number {
+  const runs = flag(rest, '--runs'); const one = flag(rest, '--out');
+  if (!runs === !one) return usage('shadow needs --out <run dir> or --runs <file> (one run directory per line)');
+  const dirs = runs ? fs.readFileSync(runs, 'utf8').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(d => path.resolve(d)) : [path.resolve(one!)];
+  const r = exportShadow(dirs);
+  for (const x of r.refused) process.stderr.write(resultLine('gstack-autoplan shadow', x.code, x.detail) + '\n');
+  if (json) process.stdout.write(JSON.stringify(r) + '\n'); else process.stdout.write(renderShadowExport(r).join('\n') + '\n');
+  return r.rows.length === 0 && r.refused.length ? EXIT.refused : EXIT.ok;
+}
+
+async function main(argv: string[]): Promise<number> {
+  const [cmd, ...rawRest] = argv;
+  const rest = normalizeArgs(rawRest);
+  const json = rest.includes('--json');
+  if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
+  if (cmd === 'contract') { process.stdout.write([COORDINATOR_CONTRACT, ...(rest.includes('--own-settings-worker') ? [OWN_SETTINGS_WORKER_RULES] : [])].join('\n\n') + '\n'); return EXIT.ok; }
+  if (cmd === 'prior-art') try { const p = preparePriorArtCommand(rawRest); const pj = Boolean(p.json); return p.mutates && p.outDir ? await publish(p.outDir, pj, mutating(p.outDir, pj, () => runPriorArtCommand(rawRest, pj), 15_000)) : runPriorArtCommand(rawRest, pj); } catch (e: any) { if (e instanceof RunError) { process.stderr.write(resultLine('gstack-autoplan prior-art', e.code, e.detail) + '\n'); return e.exit; } throw e; }
+  const badFlag = unknownFlag(cmd, rest);
+  if (badFlag) {
+    if (/^--(crossfire|ambition)/.test(badFlag)) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', `unknown flag ${badFlag} for ${cmd}`) + '\n'); return EXIT.usage; }
+    return usage(`unknown flag ${badFlag} for ${cmd}`);
+  }
+  if (cmd === 'classify' || (cmd === 'next' && (rest.includes('--classify-only') || rest.includes('--dry-run')))) {
+    try { return doClassify(rest, json); }
+    catch (e: any) {
+      if (e instanceof RunError) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, e.code, e.detail) + '\n'); return e.exit; }
+      process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'AUTOPLAN_INTERNAL', e instanceof Error ? e.message : String(e)) + '\n'); return EXIT.fail;
+    }
+  }
+  if (cmd === 'checkpoints') {
+    const from = flag(rest, '--from');
+    if (!from) return usage('checkpoints needs --from <checkpoint dir>');
+    try { process.stdout.write(checkpointLines(from).join('\n') + '\n'); return EXIT.ok; }
+    catch (e: any) { if (!(e instanceof RunError)) throw e; process.stderr.write(resultLine('gstack-autoplan checkpoints', e.code, e.detail) + '\n'); return EXIT.refused; }
+  }
+  if (cmd === 'next' || cmd === 'run') {
+    const cfPre = parseCrossfireArgs(rest);
+    if (cfPre.error) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', cfPre.error) + '\n'); return EXIT.usage; }
+  }
+  if ((cmd === 'next' || cmd === 'run') && rest.includes('--kind')) {
+    const kind = flag(rest, '--kind');
+    if (!(KINDS as readonly string[]).includes(kind ?? '')) return usage(`--kind takes fix or feature (got ${JSON.stringify(kind ?? '')})`);
+    if (kind === 'fix') {
+      const live = flag(rest, '--out');
+      if (live && fs.existsSync(path.join(path.resolve(live), FILES.run))) return usage(`--kind fix starts no run, but ${live} already holds a run: continue it without --kind, or pass another --out`);
+      emit(json, FIX_LINES, { skill: 'autoplan', status: 'skipped', kind: 'fix', run: null, lines: FIX_LINES.slice(0, -1) });
+      return EXIT.ok;
+    }
+  }
+  const outFlag = flag(rest, '--out');
+  if (!outFlag && cmd !== 'shadow') return usage(`${cmd} needs --out <dir>`);
+  const out = path.resolve(outFlag ?? '.');
+  try {
+    if (cmd === 'shadow') return doShadow(rest, json);
+    if (cmd === 'next') return await publish(out, json, mutating(out, json, () => doNext(out, rest)));
+    if (cmd === 'submit') return await publish(out, json, mutating(out, json, () => doSubmit(out, rest), 15_000));
+    if (cmd === 'revise') return await publish(out, json, mutating(out, json, () => doRevise(out, rest)));
+    if (cmd === 'close') return await publish(out, json, mutating(out, json, () => doClose(out, rest)));
+    if (cmd === 'budget') return await publish(out, json, mutating(out, json, () => doBudget(out, rest, json)));
+    if (cmd === 'rule') return await publish(out, json, mutating(out, json, () => doRule(out, rest, json)));
+    if (cmd === 'check') return await publish(out, json, mutating(out, json, () => doCheck(out, rest)));
+    if (cmd === 'run') { const admission = admit(process.env); if (admission.lines.length) process.stdout.write(admission.lines.join('\n') + '\n'); return await doRun(out, rest, json); }
+    if (cmd === 'status') {
+      const state = readState(out);
+      if (json) process.stdout.write(JSON.stringify(state) + '\n'); else process.stdout.write(statusLines(state).join('\n') + '\n');
+      return EXIT.ok;
+    }
+    if (cmd === 'resume') {
+      const from = flag(rest, '--from');
+      const restored = from !== undefined ? restoreCheckpoint(from, out) : [];
+      return await publish(out, json, withRunLock(out, () => {
+        const r = resumeRun(out);
+        return claimed(out, { head: [...restored, ...r.lines], tail: [resultLineFor(r.state.status, out)], gate: r.state.status === 'gate_pending',
+          payload: { run: r.state.run, status: r.state.status, execution_unknown: r.unknown, rebound: r.rebound, out } });
+      }, { steal: true }));
+    }
+    if (cmd === 'answer') {
+      const rev = flag(rest, '--gate-rev'); const reply = flag(rest, '--reply'); const by = flag(rest, '--by');
+      if (reply === undefined) return usage('answer needs --reply "<text>"');
+      if (rev === undefined) { const s = readState(out); refuseCeoOnly(s, 'answer'); process.stderr.write(resultLine('gstack-autoplan answer', 'GATE_REV_STALE', `no --gate-rev given; current gate_rev=${s.gate_rev ?? 0}`) + '\n'); return EXIT.refused; }
+      const replyFile = flag(rest, '--owner-reply-file'); const ownerFlag = flag(rest, '--owner-reply');
+      if (replyFile !== undefined && ownerFlag !== undefined) return usage('--owner-reply and --owner-reply-file are exclusive');
+      const wordsBy = flag(rest, '--words-by') ?? 'owner';
+      if (wordsBy !== 'owner' && (wordsBy !== by || !by.startsWith('agent:'))) return usage(`--words-by must be owner or the answering agent (--by ${by ?? '<unset>'}), got ${wordsBy}`);
+      const ownerReply = replyFile !== undefined ? fs.readFileSync(replyFile, 'utf8') : ownerFlag === '-' ? fs.readFileSync(0, 'utf8') : ownerFlag;
+      const shadowLines = await shadowBeforeAnswer(out);
+      if (shadowLines.length) (json ? process.stderr : process.stdout).write(shadowLines.join('\n') + '\n');
+      return await publish(out, json, mutating(out, json, () => {
+        const state = readState(out);
+        refuseCeoOnly(state, 'answer');
+        const r = answerGate(state, Number(rev), reply, by, { recHash: flag(rest, '--rec-hash'), ownerReply, ...(wordsBy === 'owner' ? {} : { wordsBy }) });
+        writeState(state);
+        const lines = [...r.lines];
+        if (r.outcome === 'reopened' || r.outcome === 'amend_pending') lines.push(nextLine(state, out));
+        lines.push(resultLineFor(state.status, out));
+        emit(json, lines, { run: state.run, status: state.status, outcome: r.outcome, pending: r.pending, reopened: r.reopened, amendments: pendingAmendments(state).map(a => a.decision), gate_rev: state.gate_rev, out });
+        return EXIT.ok;
+      }));
+    }
+    if (cmd === 'recommend') {
+      const rev = flag(rest, '--gate-rev'); const item = flag(rest, '--item'); const option = flag(rest, '--option'); const basis = flag(rest, '--basis');
+      if (rev === undefined || !item || !option || !basis?.trim()) return usage('recommend needs --gate-rev <n> --item <id> --option <k> --basis "<why>"');
+      return await publish(out, json, mutating(out, json, () => {
+        const state = readState(out);
+        refuseCeoOnly(state, 'recommend');
+        const lines = recommendGate(state, Number(rev), item.toLowerCase(), option.toLowerCase(), basis.trim(), flag(rest, '--by') ?? 'parent');
+        const cost = gateCostOf(state, out);
+        writeState(state);
+        emit(json, [...(cost?.will_reopen.length ? [...lines.filter(l => !l.startsWith('RELAY: ')), willReopenLine(cost, out)] : lines), resultLineFor(state.status, out)], { run: state.run, status: state.status, gate_rev: state.gate_rev, out });
+        return EXIT.ok;
+      }));
+    }
+    if (cmd === 'export' && flag(rest, '--public') !== undefined) {
+      return withRunLock(out, () => {
+        const r = exportPublic(readState(out), path.resolve(flag(rest, '--public')!));
+        for (const w of r.warnings) process.stderr.write(w + '\n');
+        emit(json, [...r.files.map(f => `EXPORTED_PUBLIC: ${f}`), ...r.owner], { files: r.files, warnings: r.warnings, owner_words: r.owner });
+        return EXIT.ok;
+      });
+    }
+    if (cmd === 'export') {
+      return await publish(out, json, mutating(out, json, () => {
+        const state = readState(out);
+        const pending = pendingAmendments(state).map(a => a.decision);
+        if (state.status === 'complete' && pending.length) throw new RunError('PLAN_AMEND_PENDING', `run says complete with accepted changes not in the plan: ${pending.join(', ')}`, 3);
+        const r = exportRun(state);
+        writeState(state);
+        for (const w of r.warnings) process.stderr.write(`gstack-autoplan export: ${w}\n`);
+        emit(json, [...r.files.map(f => `EXPORTED: ${f}`), dispatchLine(state)], { run: state.run, files: r.files, warnings: r.warnings, dispatches: state.dispatches, est_input_tokens: state.est_input_tokens });
+        return EXIT.ok;
+      }));
+    }
+    if (cmd === 'release') {
+      const attempt = flag(rest, '--attempt');
+      if (!attempt) return usage('release needs --attempt <id>');
+      const ledger = release(path.join(out, FILES.spend), attempt);
+      process.stdout.write(`RELEASED: ${attempt} reserved=${ledger.reserved.length}\n`);
+      return EXIT.ok;
+    }
+    return usage(`unknown command ${cmd}`);
+  } catch (e: any) {
+    if (e instanceof RunError) {
+      process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, e.code, e.detail) + '\n');
+      if (e.after.lines?.length) process.stdout.write(e.after.lines.join('\n') + '\n');
+      if (['next', 'submit', 'answer', 'resume', 'run', 'revise', 'recommend', 'close', 'budget', 'check'].includes(cmd)) process.stdout.write(resultLineFor(e.after.status ?? 'refused', out) + '\n');
+      return e.exit === 3 ? EXIT.refused : EXIT.fail;
+    }
+    process.stderr.write(`gstack-autoplan ${cmd}: ${e?.message ?? e}\n`);
+    return EXIT.fail;
+  }
+}
+
+process.exitCode = await main(process.argv.slice(2));

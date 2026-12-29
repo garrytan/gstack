@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# gstack-timeline-log — append a timeline event to the project timeline
+# Usage: gstack-timeline-log '{"skill":"review","event":"started","branch":"main"}'
+#
+# Session timeline: local by default. If the user enables `artifacts_sync_mode`
+# with the `full` (not `artifacts-only`) privacy tier — via the first-run
+# stop-gate from `gstack-artifacts-init` or the preamble — timeline events are
+# published to the user's private GBrain sync repo. See docs/gbrain-sync.md.
+# Required fields: skill, event (started|completed).
+# Optional: branch, outcome, duration_s, session, ts.
+# Validation failure → skip silently (non-blocking).
+set -euo pipefail
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+_tl_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _tl_self="${_tl_self//\\//}" ;; esac
+case "$_tl_self" in [A-Za-z]:\\*) _tl_self="${_tl_self//\\//}" ;; esac
+case "$_tl_self" in
+  */*) _TL_BIN_REL="${_tl_self%/*}"; [ -n "$_TL_BIN_REL" ] || _TL_BIN_REL="/" ;;
+  *)   _TL_BIN_REL="." ;;
+esac
+SCRIPT_DIR="$(cd "$_TL_BIN_REL" && pwd)"
+_lab_early_active=0
+if [ -r "$_TL_BIN_REL/gstack-lab-env.sh" ]; then
+  . "$_TL_BIN_REL/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _lab_early_active=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _lab_early_active=1 ;; esac
+  if [ "$_lab_early_active" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _lab_early_active=1
+    else
+      _le_t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_le_t# }" != "$_le_t" ]; do _le_t="${_le_t# }"; done
+      while [ "${_le_t% }" != "$_le_t" ]; do _le_t="${_le_t% }"; done
+      case "$(printf '%s' "$_le_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _lab_early_active=1 ;; esac
+    fi
+  fi
+fi
+[ "$_lab_early_active" -eq 1 ] && exit 0
+# Windows git-bash (#1950): Bun cannot import a POSIX /c/... path; cygpath -m
+# gives C:/... for the redact-engine import below.
+case "${OSTYPE:-}" in
+  msys*|cygwin*|win32*) if command -v cygpath >/dev/null 2>&1; then SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")"; fi ;;
+esac
+SLUG=""
+if [ -n "${GSTACK_TIMELINE_SLUG:-}" ] && [[ "$GSTACK_TIMELINE_SLUG" =~ ^[a-zA-Z0-9._-]+$ ]] && [ "$GSTACK_TIMELINE_SLUG" != "." ] && [ "$GSTACK_TIMELINE_SLUG" != ".." ]; then
+  SLUG="$GSTACK_TIMELINE_SLUG"
+else
+  eval "$("$_TL_BIN_REL/gstack-slug" 2>/dev/null)"
+fi
+. "$_TL_BIN_REL/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_TL_BIN_REL/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+GSTACK_HOME="$_gstack_sr_root"
+[ -d "$GSTACK_HOME/projects/$SLUG" ] || mkdir -p "$GSTACK_HOME/projects/$SLUG"
+
+INPUT="$1"
+
+# Validate, scan for HIGH-tier secrets, and inject ts in one Bun invocation:
+# input must be parseable JSON with required fields and no redact-engine HIGH
+# secret in any key or string value (the gate gstack-decision-log applies).
+# Non-zero exit means Bun itself failed (#3415; exit code cannot carry verdict).
+VALIDATE_RC=0
+VALIDATE_OUT=$(printf '%s' "$INPUT" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+  const text = await Bun.stdin.text();
+  let j;
+  try { j = JSON.parse(text); } catch {}
+  if (!(j && j.skill && j.event)) { console.log('invalid'); process.exit(0); }
+  const { scan } = await import(process.env.GSTACK_LIB_DIR + '/redact-engine.ts');
+  const stored = [];
+  (function collect(v) {
+    if (typeof v === 'string') stored.push(v);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { stored.push(k); collect(x); }
+  })(j);
+  const ids = [...new Set(scan(stored.join('\\n')).findings.filter((f) => f.tier === 'HIGH').map((f) => f.id))];
+  if (ids.length) { console.log('secret ' + ids.join(', ')); process.exit(0); }
+  if (!j.ts) j.ts = new Date().toISOString();
+  console.log('valid ' + JSON.stringify(j));
+") || VALIDATE_RC=$?
+if [ "$VALIDATE_RC" -ne 0 ]; then
+  echo "gstack-timeline-log: bun exited $VALIDATE_RC before the event was validated; nothing was logged" >&2
+  exit "$VALIDATE_RC"
+fi
+case "$VALIDATE_OUT" in
+  valid\ *) INPUT="${VALIDATE_OUT#valid }" ;;
+  invalid) exit 0 ;;  # skip silently, non-blocking
+  secret\ *) echo "gstack-timeline-log: event contains a HIGH-tier secret (${VALIDATE_OUT#secret }); nothing was logged. Remove the value and log the event again; do not log secrets" >&2; exit 1 ;;
+  *) echo "gstack-timeline-log: bun printed no verdict while validating the event; nothing was logged" >&2; exit 1 ;;
+esac
+
+echo "$INPUT" >> "$GSTACK_HOME/projects/$SLUG/timeline.jsonl"
+
+# gbrain-sync: enqueue for cross-machine sync (no-op if sync is off). Finish
+# the enqueue before returning: gstack-skill-end drains right after this
+# logger, and a backgrounded enqueue can let that drain miss the new event.
+# The helper keeps its off/unattended gates and silent-failure behavior.
+if [ -d "$GSTACK_HOME/.git" ]; then
+  "$_TL_BIN_REL/gstack-brain-enqueue" "projects/$SLUG/timeline.jsonl" 2>/dev/null || true
+fi

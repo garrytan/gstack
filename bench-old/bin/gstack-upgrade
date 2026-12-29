@@ -1,0 +1,364 @@
+#!/usr/bin/env bash
+# gstack-upgrade — move this gstack checkout to the tip of its update channel
+# (the remote default branch, or refs/heads/stable, the weekly release, for a
+# team install: bin/gstack-update-channel.sh), unattended and fast-forward
+# only. The deterministic twin of the /gstack-upgrade skill's git fast path,
+# for parent agents and fix lines.
+#
+# Usage:
+#   gstack-upgrade --check   fetch (refs only) and print `gstack-upgrade: current <ver>`
+#                            (exit 0) or `gstack-upgrade: behind <installed> -> <remote>
+#                            (<n> commits)` (exit 1); changes nothing else
+#   gstack-upgrade           fast-forward, then reinstall: bin/gstack-capy-install on a
+#                            Capy install (the marker it writes in the git dir),
+#                            else ./setup --refresh-registered (setup runs migrations)
+#   gstack-upgrade --ff-only-no-reinstall
+#                            fast-forward with every refusal below, print the upgraded
+#                            line and exit 0 without reinstalling (for a caller about
+#                            to run the installer itself: bin/gstack-capy-session)
+#
+# Refuses with exit 3 and changes nothing (UPGRADE_REFUSED) when the directory
+# is not a gstack checkout, HEAD is detached or not on the remote default
+# branch (a pin; the stable branch is none when the channel is stable), any tracked byte is dirty (the root SKILL.md exactly as
+# gstack-relink renders it for this install is not, #4704), a local commit diverged, the
+# incoming release's Bun floor holds, or another updater holds the setup
+# lock, unless the caller holds it and names its pid in GSTACK_SETUP_LOCK_OWNER;
+# never stashes, never resets. Before any fetch it also refuses when
+# bin/gstack-ff-update --preflight does: an enclosing project tracks the
+# install's files, or VERSION was put back behind HEAD (#1022). An unreachable remote is
+# UPGRADE_FETCH_FAILED (exit 3). While another live session holds a workflow
+# lease on this installation (bin/gstack-lease live) it refuses with
+# UPGRADE_BUSY (exit 3); GSTACK_UPGRADE_FORCE=1 overrides. Prints
+# `gstack-upgrade: upgraded <old> -> <new>` before reinstalling; a failed
+# reinstall exits 1 and the next run completes it (a pending marker in the git
+# dir, kept only for setup or install failures).
+#
+# Every success path (already current, fast-forwarded, a completed pending
+# reinstall) then certifies the caller's project: the git toplevel of the
+# directory gstack-upgrade was started in, captured before any cd. On Capy
+# that is bin/gstack-capy-install --project <it> (it installs the project's
+# pinned Bun when that pin is a verified version); elsewhere gstack-doctor
+# --check --require runtime,pins. A failure prints the standard trailer
+# (`gstack: fail pins`) and exits 1; the checkout move is kept and no pending
+# marker is left. Outside a project, or with --check, nothing is certified.
+# Bash 3.2 plus git; the fetch is bounded by `timeout` when present.
+set -u
+BASH_COMPAT=50
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+CALLER=$(pwd -P)
+CALLER_PROJECT=$(git rev-parse --show-toplevel 2>/dev/null) && CALLER_PROJECT=$(cd "$CALLER_PROJECT" && pwd -P) || CALLER_PROJECT=""
+[ "$CALLER_PROJECT" = "$ROOT" ] && CALLER_PROJECT=""
+CHECK=0 REINSTALL=1
+case "${1:-}" in
+  --check) CHECK=1 ;;
+  --ff-only-no-reinstall) REINSTALL=0 ;;
+  '') ;;
+  -h|--help) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "gstack-upgrade: unknown argument '$1'" >&2; exit 2 ;;
+esac
+if [ "$CHECK" -eq 0 ] && [ -r "$ROOT/bin/gstack-lab-env.sh" ]; then
+  . "$ROOT/bin/gstack-lab-env.sh"
+  if gstack_lab_active; then
+    echo "UPGRADE_REFUSED: refusing to fast-forward or reinstall gstack while GSTACK_LAB_ACTIVE is set; roll back to stable (unset GSTACK_LAB_ACTIVE) first" >&2
+    exit 3
+  fi
+fi
+
+# upg_tel <upgrade_error> [from_version] — one upgrade_completed telemetry event
+# (docs/privacy.md), sent only when the user's telemetry setting allows it and
+# never from --check or an unattended session.
+upg_tel() {
+  [ "$CHECK" -eq 1 ] && return 0
+  [ "$("$ROOT/bin/gstack-session-kind" 2>/dev/null)" = unattended ] && return 0
+  [ -x "$ROOT/bin/gstack-telemetry-log" ] || return 0
+  "$ROOT/bin/gstack-telemetry-log" --no-sweep --event-type upgrade_completed --outcome "$([ "$1" = none ] && echo success || echo error)" \
+    --from-version "${2:-${INSTALLED:-}}" --upgrade-error "$1" >/dev/null 2>&1 || true
+}
+refuse() { case "$1" in "tracked files changed"*) upg_tel refused_dirty ;; *) upg_tel other ;; esac
+  echo "gstack-upgrade: $1; nothing was changed; fix: $2 (UPGRADE_REFUSED)" >&2; exit 3; }
+fetch_failed() { upg_tel fetch_failed; echo "gstack-upgrade: could not reach origin ($1); fix: check network access to $(git -C "$ROOT" remote get-url origin 2>/dev/null || echo origin), then re-run $ROOT/bin/gstack-upgrade (UPGRADE_FETCH_FAILED)" >&2; exit 3; }
+bounded() { if command -v timeout >/dev/null 2>&1; then timeout "${GSTACK_UPGRADE_FETCH_TIMEOUT:-60}" "$@"; else "$@"; fi; }
+# Egress receipts (_receipted_git), fail-open like the session-start updater:
+# a user-run upgrade must not die over an audit-log hiccup.
+# shellcheck source=bin/gstack-egress-lib.sh
+. "$ROOT/bin/gstack-egress-lib.sh" 2>/dev/null || _receipted_git() { shift 5; "$@"; }
+
+# Git for Windows answers --show-toplevel as C:/x while pwd -P in Git Bash is
+# /c/x; compare the paths, not their spellings.
+# shellcheck source=bin/gstack-harness-pid.sh
+. "$ROOT/bin/gstack-harness-pid.sh" 2>/dev/null || GSTACK_SHARED_HARNESSES="capy-server"
+# shellcheck source=bin/gstack-path-spelling.sh
+. "$ROOT/bin/gstack-path-spelling.sh" 2>/dev/null || gstack_path_same() { [ "$1" = "$2" ]; }
+TOPLEVEL=$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)
+[ -f "$ROOT/VERSION" ] && [ -f "$ROOT/setup" ] && [ -n "$TOPLEVEL" ] && gstack_path_same "$TOPLEVEL" "$ROOT" \
+  || refuse "$ROOT is not a gstack checkout" "run gstack-upgrade from a git checkout of https://github.com/garrytan/gstack"
+PF=$(bash "$ROOT/bin/gstack-ff-update" --preflight "$ROOT" 2>/dev/null)
+[ $? -eq 6 ] && { upg_tel other; echo "gstack-upgrade: $PF (UPGRADE_REFUSED)" >&2; exit 3; }
+export GIT_TERMINAL_PROMPT=0
+HOST=$(git -C "$ROOT" remote get-url origin 2>/dev/null); HOST="${HOST#*://}"; HOST="${HOST#*@}"; HOST="${HOST%%[/:]*}"
+R="user ran gstack-upgrade"
+INSTALLED=$(head -1 "$ROOT/VERSION")
+BRANCH=$(git -C "$ROOT" symbolic-ref -q --short HEAD) \
+  || refuse "HEAD is detached at $(git -C "$ROOT" rev-parse --short HEAD) (a pinned revision)" "git -C $ROOT checkout <default branch>, then re-run"
+# shellcheck source=bin/gstack-update-channel.sh
+. "$ROOT/bin/gstack-update-channel.sh" 2>/dev/null || { gstack_update_channel() { echo main; }; GSTACK_RELEASE_TAGS='refs/tags/v[0-9]*'; }
+LS_OUT=$(_receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" ls-remote --symref origin HEAD refs/heads/stable "$GSTACK_RELEASE_TAGS" 2>/dev/null) || LS_OUT=""
+DEFAULT=$(printf '%s\n' "$LS_OUT" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
+DEFAULT_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "HEAD" { print $1; exit }')
+STABLE_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "refs/heads/stable" { print $1; exit }')
+[ -n "$DEFAULT" ] || fetch_failed "git ls-remote origin HEAD failed"
+# Channel (bin/gstack-update-channel.sh, docs/releases.md): a team install
+# follows refs/heads/stable, the weekly release, which is always a commit on
+# the default branch's history, so the fast-forward rules below are unchanged.
+# Before the first release is cut origin has no stable, and main is followed.
+# A stable commit without a release tag on origin is not a release: the
+# install stays where it is, says so, and is current (exit 0).
+CHANNEL=$(gstack_update_channel "$ROOT" 2>/dev/null) || CHANNEL=main
+# A clone of the stable branch follows it there; every other branch is a pin.
+if [ "$BRANCH" != "$DEFAULT" ] && ! { [ "$BRANCH" = stable ] && [ "$CHANNEL" = stable ] && [ -n "$STABLE_SHA" ]; }; then
+  ADD=""
+  git -C "$ROOT" rev-parse -q --verify "refs/remotes/origin/$DEFAULT" >/dev/null || ADD="git -C $ROOT remote set-branches --add origin $DEFAULT && git -C $ROOT fetch origin && "
+  refuse "on branch $BRANCH, not the remote default branch $DEFAULT (a pin)" "${ADD}git -C $ROOT checkout $DEFAULT, then re-run"
+fi
+FOLLOW=$DEFAULT
+EXPECTED_SHA="$DEFAULT_SHA"
+if [ "$CHANNEL" = stable ]; then
+  if [ -n "$STABLE_SHA" ]; then
+    if _receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" fetch --quiet origin stable 2>/dev/null; then
+      FOLLOW=stable
+      EXPECTED_SHA="$STABLE_SHA"
+      echo "gstack-upgrade: channel stable (the weekly release; gstack-config set update_channel main follows every merge)" >&2
+    else
+      fetch_failed "git fetch origin stable failed"
+    fi
+  else
+    echo "gstack-upgrade: channel stable has no release on origin yet; following $DEFAULT until the first weekly release is cut" >&2
+  fi
+fi
+[ "$FOLLOW" = stable ] || _receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" fetch --quiet origin "$DEFAULT" 2>/dev/null || fetch_failed "git fetch origin $DEFAULT failed"
+if [ -n "$EXPECTED_SHA" ] && git -C "$ROOT" cat-file -e "$EXPECTED_SHA^{commit}" 2>/dev/null; then
+  INCOMING="$EXPECTED_SHA"
+else
+  INCOMING=$(git -C "$ROOT" rev-parse FETCH_HEAD)
+fi
+REMOTE_VER=$(git -C "$ROOT" show "$INCOMING:VERSION" 2>/dev/null | head -1)
+PENDING="$(git -C "$ROOT" rev-parse --absolute-git-dir)/gstack-upgrade.pending"
+CAPY=0
+[ -f "$(git -C "$ROOT" rev-parse --absolute-git-dir)/gstack-capy-install.state" ] && [ -x "$ROOT/bin/gstack-capy-install" ] && CAPY=1
+# Run outside a Capy session, the installer this script starts is the
+# checkout's own; say so, so the doctor's wrapper row judges that copy.
+if [ "$CAPY" -eq 1 ] && [ -z "${GSTACK_CAPY_WRAPPER_REV:-}" ] && [ -f "$ROOT/capy/skill/gstack/scripts/install.sh" ]; then
+  GSTACK_CAPY_WRAPPER_REV=$(sed -n 's/^GSTACK_CAPY_WRAPPER=\([0-9][0-9]*\).*/\1/p' "$ROOT/capy/skill/gstack/scripts/install.sh" | head -1)
+  [ -n "$GSTACK_CAPY_WRAPPER_REV" ] && export GSTACK_CAPY_WRAPPER_REV GSTACK_CAPY_WRAPPER_PATH="$ROOT/capy/skill/gstack/scripts/install.sh"
+fi
+# stop_trailer ERRFILE — an installer stop line (exit 3, before ./setup) as a
+# trailer: a RUNTIME_PIN_CONFLICT is `gstack: fail pins`, any other stop
+# `gstack: fail runtime`.
+stop_trailer() {
+  _stop=$(grep -E '^gstack-capy-install: .*\([A-Z][A-Z_]*;' "$1" | tail -1)
+  case "$_stop" in
+    '') ;;
+    *'(RUNTIME_PIN_CONFLICT;'*) echo "gstack: fail pins — ${_stop#gstack-capy-install: }" ;;
+    *) echo "gstack: fail runtime — ${_stop#gstack-capy-install: }" ;;
+  esac
+}
+# certify — the caller's project (see the header); exits with its outcome.
+certify() {
+  [ -n "$CALLER_PROJECT" ] && [ "$REINSTALL" -eq 1 ] || exit 0
+  if [ "$CAPY" -eq 1 ]; then
+    _err=$(mktemp "${TMPDIR:-/tmp}/gstack-upgrade.XXXXXX")
+    (cd "$CALLER" && "$ROOT/bin/gstack-capy-install" --project "$CALLER_PROJECT" </dev/null 2>"$_err")
+    _rc=$?
+    cat "$_err" >&2
+    [ "$_rc" -eq 0 ] && { rm -f "$_err"; exit 0; }
+    [ "$_rc" -eq 3 ] && stop_trailer "$_err"
+    rm -f "$_err"
+    exit 1
+  fi
+  (cd "$CALLER" && "$ROOT/bin/gstack-doctor" --check --require runtime,pins --project "$CALLER_PROJECT" </dev/null) && exit 0
+  exit 1
+}
+reinstall() { # FROM — run the install step; a pending marker survives a failure.
+  # With a project to certify next, the installer's own trailer is held back
+  # (printed only when the reinstall fails), so no ok precedes a pins failure.
+  printf '%s\n' "$1" > "$PENDING"
+  _held=$(mktemp "${TMPDIR:-/tmp}/gstack-upgrade.XXXXXX") _ierr=$(mktemp "${TMPDIR:-/tmp}/gstack-upgrade.XXXXXX")
+  if [ "$CAPY" -eq 1 ]; then
+    (cd "$ROOT" && GSTACK_CAPY_UPGRADED_FROM="$1" "$ROOT/bin/gstack-capy-install" </dev/null 2>"$_ierr") | while IFS= read -r _line; do
+      case "$_line" in "gstack: "*) printf '%s\n' "$_line" > "$_held"; continue ;; esac
+      printf '%s\n' "$_line"
+    done
+    _rc=${PIPESTATUS[0]}
+    cat "$_ierr" >&2
+  else
+    (cd "$ROOT" && ./setup --refresh-registered </dev/null)
+    _rc=$?
+  fi
+  # The wrapper row is an owner action on the Drive copy, never a reinstall
+  # failure: no pending marker for it.
+  if [ "$_rc" -ne 0 ] && [ "$(cat "$_held")" = "gstack: fail wrapper" ]; then
+    rm -f "$PENDING"
+    upg_tel none "$1"
+    echo "gstack-upgrade: reinstalled $(head -1 "$ROOT/VERSION"); only the wrapper row failed (an owner action on the Drive copy, CAPY_WRAPPER_STALE), so no reinstall is pending"
+  fi
+  if [ "$_rc" -eq 0 ]; then
+    [ -n "$CALLER_PROJECT" ] || cat "$_held"
+    rm -f "$PENDING" "$_held" "$_ierr"
+    ( certify ); _rc=$?
+    upg_tel "$([ "$_rc" -eq 0 ] && echo none || echo setup_failed)" "$1"
+    exit "$_rc"
+  fi
+  [ -f "$PENDING" ] && upg_tel setup_failed "$1"
+  [ -s "$_held" ] && cat "$_held"
+  [ "$_rc" -eq 3 ] && [ ! -s "$_held" ] && stop_trailer "$_ierr"
+  rm -f "$_held" "$_ierr"
+  [ -f "$PENDING" ] || exit 1
+  echo "gstack-upgrade: the checkout is at $(head -1 "$ROOT/VERSION") but its reinstall failed (exit $_rc); fix: re-run $ROOT/bin/gstack-upgrade (it completes the pending reinstall)" >&2
+  exit 1
+}
+# ver_le A B — version A is not higher than B (numeric, part by part). A
+# depth-1 clone cannot see that an older release is its ancestor; main stamps
+# a higher VERSION at every merge and stable is always a main commit, so a
+# release whose VERSION is not higher is at or behind this install.
+ver_le() {
+  _vl_i=1
+  while :; do
+    _vl_a=$(printf '%s' "$1" | cut -d. -f"$_vl_i"); _vl_b=$(printf '%s' "$2" | cut -d. -f"$_vl_i")
+    [ -z "$_vl_a" ] && [ -z "$_vl_b" ] && return 0
+    case "${_vl_a:-0}${_vl_b:-0}" in *[!0-9]*) return 1 ;; esac
+    [ "${_vl_a:-0}" -lt "${_vl_b:-0}" ] && return 0
+    [ "${_vl_a:-0}" -gt "${_vl_b:-0}" ] && return 1
+    _vl_i=$((_vl_i + 1))
+  done
+}
+# unreleased — stable's commit has no release tag on origin; says so.
+unreleased() {
+  [ "$FOLLOW" = stable ] && ! gstack_release_tagged "$INCOMING" "$LS_OUT" || return 1
+  gstack_unreleased_note "$INSTALLED" "$INCOMING" "$(git -C "$ROOT" config --get remote.origin.url 2>/dev/null)" >&2
+  return 0
+}
+if [ "$INCOMING" = "$(git -C "$ROOT" rev-parse HEAD)" ] || git -C "$ROOT" merge-base --is-ancestor "$INCOMING" HEAD 2>/dev/null \
+  || { [ "$FOLLOW" = stable ] && ! git -C "$ROOT" merge-base --is-ancestor HEAD "$INCOMING" 2>/dev/null && [ -n "$REMOTE_VER" ] && ver_le "$REMOTE_VER" "$INSTALLED"; } || unreleased; then
+  if [ -f "$PENDING" ]; then
+    echo "gstack-upgrade: current $INSTALLED; reinstall pending from $(head -1 "$PENDING")"
+    [ "$CHECK" -eq 1 ] && exit 1
+    reinstall "$(head -1 "$PENDING")"
+  fi
+  echo "gstack-upgrade: current $INSTALLED"
+  [ "$CHECK" -eq 1 ] && exit 0
+  certify
+fi
+if [ "$CHECK" -eq 1 ]; then
+  echo "gstack-upgrade: behind $INSTALLED -> ${REMOTE_VER:-unknown} ($(git -C "$ROOT" rev-list --count "HEAD..$INCOMING" 2>/dev/null || echo '?') commits)"
+  exit 1
+fi
+
+# The root SKILL.md gstack-relink renders in place for disabled_skills or
+# plan_mode_preamble=off (#3018, #3168) is gstack's own install state, not a
+# local edit (#4704). It is left out of the dirty check only when every other
+# tracked path is clean and its mode and bytes equal a fresh render of this
+# checkout's router for the current config, so a staged, edited or stale router
+# still refuses. The bytes are checked again under the setup lock, the
+# committed bytes go back just before the fast-forward, and the router is
+# rendered again right after it (a failed render leaves a pending reinstall,
+# whose setup renders it).
+# render_router DEST: gstack-relink's router render (same generator, flags and config).
+render_router() {
+  _rr_dir=$(mktemp -d "${TMPDIR:-/tmp}/gstack-upgrade-router.XXXXXX") || return 1
+  _rr_config="$ROOT/bin/gstack-config"
+  _rr_off=$(. "$ROOT/bin/gstack-install-registry.sh" 2>/dev/null && gstack_disabled_normalize "$("$_rr_config" get disabled_skills 2>/dev/null || true)" | xargs | tr ' ' ',')
+  _rr_pm=""
+  [ "$("$_rr_config" get plan_mode_preamble 2>/dev/null || true)" != off ] || _rr_pm="--plan-mode=off"
+  _rr_ol=""
+  [ "$("$_rr_config" get operational_learnings 2>/dev/null || true)" != off ] || _rr_ol="--operational-learnings=off"
+  (cd "$ROOT" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/gen-skill-docs.ts --host claude --out-dir "$_rr_dir" ${_rr_off:+"--disabled-skills=$_rr_off"} ${_rr_pm:+"$_rr_pm"} ${_rr_ol:+"$_rr_ol"} >/dev/null 2>&1) \
+    && [ -s "$_rr_dir/SKILL.md" ] && cp "$_rr_dir/SKILL.md" "$1.tmp.$$" && mv "$1.tmp.$$" "$1"
+  _rr_rc=$?
+  rm -rf "$_rr_dir" "$1.tmp.$$"
+  return "$_rr_rc"
+}
+# router_is_rendered: SKILL.md is modified only in the work tree, mode unchanged, with exactly the bytes render_router writes.
+router_is_rendered() {
+  [ "$(git -C "$ROOT" status --porcelain --untracked-files=no -- SKILL.md 2>/dev/null)" = " M SKILL.md" ] || return 1
+  [ -z "$(git -C "$ROOT" diff --summary -- SKILL.md 2>/dev/null)" ] || return 1
+  _rr_fresh=$(mktemp "${TMPDIR:-/tmp}/gstack-upgrade-router.XXXXXX") || return 1
+  render_router "$_rr_fresh" && cmp -s "$_rr_fresh" "$ROOT/SKILL.md"
+  _rr_rc=$?
+  rm -f "$_rr_fresh"
+  return "$_rr_rc"
+}
+DIRTY=$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null | cut -c4- | tr '\n' ' ' | sed 's/ $//')
+ROUTER_RENDERED=0
+[ "$DIRTY" = SKILL.md ] && router_is_rendered && ROUTER_RENDERED=1 DIRTY=""
+[ -z "$DIRTY" ] || refuse "tracked files changed: $DIRTY" "commit or move those changes (git -C $ROOT status --short), then re-run"
+if ! git -C "$ROOT" merge-base --is-ancestor HEAD "$INCOMING" 2>/dev/null; then
+  _receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" git -C "$ROOT" fetch --quiet --unshallow origin "$FOLLOW" 2>/dev/null || true
+  git -C "$ROOT" merge-base --is-ancestor HEAD "$INCOMING" 2>/dev/null \
+    || refuse "diverged: $(git -C "$ROOT" rev-list --count "$INCOMING..HEAD" 2>/dev/null || echo '?') local commits are not on origin/$FOLLOW" "git -C $ROOT log --oneline $INCOMING..HEAD shows them; move them to another branch, then re-run"
+fi
+# Workflow leases (bin/gstack-lease): sessions sharing this installation that
+# are alive and not this process's own chain. Moving the checkout under them
+# is what the lease exists to prevent; the caller's own session never counts,
+# except under a shared harness (capy-server), where every session on the
+# machine is in the caller's chain: its lease counts until it is 120 minutes
+# old (GST-396).
+if [ "${GSTACK_UPGRADE_FORCE:-}" != 1 ] && [ -x "$ROOT/bin/gstack-lease" ] \
+  && BUSY=$("$ROOT/bin/gstack-lease" live --root "$ROOT" --exclude-ancestry-of $$ --count-shared-harness 2>/dev/null); then
+  HOLDERS="" SHARED_HOLDER=""
+  while read -r _pid _age _comm; do
+    HOLDERS="$HOLDERS${HOLDERS:+, }pid $_pid ($_age${_comm:+ $_comm})"
+    case " $GSTACK_SHARED_HARNESSES " in *" ${_comm:-none} "*) SHARED_HOLDER="$_comm, pid $_pid) holds a lease $_age old" ;; esac
+  done <<EOF_BUSY
+$BUSY
+EOF_BUSY
+  if [ -n "$SHARED_HOLDER" ]; then
+    echo "gstack-upgrade: a shared harness ($SHARED_HOLDER; every session on this machine runs under it, so the upgrade waits until the lease is 120 minutes old (counted from the last renewal by any session); nothing was changed; fix: re-run then, or with GSTACK_UPGRADE_FORCE=1 when no other session uses this checkout (UPGRADE_BUSY)" >&2
+  else
+    echo "gstack-upgrade: live gstack sessions hold this installation: $HOLDERS; nothing was changed; fix: wait for those sessions to finish, or re-run with GSTACK_UPGRADE_FORCE=1 when you know they are idle (UPGRADE_BUSY)" >&2
+  fi
+  upg_tel busy
+  exit 3
+fi
+# shellcheck source=bin/gstack-bun-version.sh
+. "$ROOT/bin/gstack-bun-version.sh" 2>/dev/null && HOLD=$(gstack_bun_incoming_hold "$ROOT" "$INCOMING") \
+  && refuse "the incoming release holds: $HOLD" "install Bun $(git -C "$ROOT" show "$INCOMING:bin/gstack-bun-version.sh" 2>/dev/null | sed -n 's/^GSTACK_BUN_TESTED="\(.*\)"/\1/p') (bin/gstack-capy-install on Capy), then re-run"
+
+# The same lock directory the session-start auto-updater (bin/gstack-session-update)
+# holds while it pulls and runs setup; a live holder means refuse, never wait.
+# A caller that took it first (bin/gstack-capy-session, before it switches a
+# pin to the default branch) hands it over with GSTACK_SETUP_LOCK_OWNER=<the
+# pid in the lock>; the lock stays the caller's to release.
+GSTACK_STATE_ROOT=$("$ROOT/bin/gstack-paths" --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+LOCK_DIR="$GSTACK_STATE_ROOT/.setup-lock"
+LOCK_HANDED=0
+if [ -n "${GSTACK_SETUP_LOCK_OWNER:-}" ] && [ "$(cat "$LOCK_DIR/pid" 2>/dev/null)" = "$GSTACK_SETUP_LOCK_OWNER" ]; then
+  LOCK_HANDED=1
+else
+  mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null
+  . "$ROOT/bin/gstack-lock.sh" 2>/dev/null || refuse "$ROOT/bin/gstack-lock.sh is missing" "reinstall with cd $ROOT && ./setup"
+  # gstack_lock_take creates the pid file with O_EXCL: mkdir's exit status is
+  # not a lock on Ubuntu 26.04's uutils mkdir.
+  gstack_lock_take "$LOCK_DIR" pid "$$" || refuse "another gstack updater holds $LOCK_DIR (pid $(cat "$LOCK_DIR/pid" 2>/dev/null || echo unknown))" "wait for it to finish, then re-run"
+  trap '[ "$(cat "$LOCK_DIR/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK_DIR" 2>/dev/null' EXIT
+fi
+
+if [ "$ROUTER_RENDERED" -eq 1 ]; then
+  router_is_rendered || refuse "tracked files changed: SKILL.md" "commit or move those changes (git -C $ROOT status --short), then re-run"
+  git -C "$ROOT" checkout -q -- SKILL.md
+fi
+git -C "$ROOT" merge --ff-only -q "$INCOMING" 2>/dev/null || {
+  [ "$ROUTER_RENDERED" -eq 0 ] || ! git -C "$ROOT" diff --quiet -- SKILL.md || render_router "$ROOT/SKILL.md"
+  refuse "git merge --ff-only FETCH_HEAD failed" "git -C $ROOT status, then re-run"
+}
+if [ "$ROUTER_RENDERED" -eq 1 ] && ! render_router "$ROOT/SKILL.md"; then
+  printf '%s\n' "$INSTALLED" > "$PENDING"
+  echo "gstack-upgrade: could not render the router for disabled_skills again (bun missing or generation failed), so $ROOT/SKILL.md routes to every skill until it is; fix: $ROOT/bin/gstack-relink (the reinstall left pending renders it too)" >&2
+fi
+NEW=$(head -1 "$ROOT/VERSION")
+echo "gstack-upgrade: upgraded $INSTALLED -> $NEW"
+[ "$LOCK_HANDED" -eq 1 ] || { rm -rf "$LOCK_DIR"; trap - EXIT; }
+
+[ "$REINSTALL" -eq 1 ] || { upg_tel none; exit 0; }
+reinstall "$INSTALLED"

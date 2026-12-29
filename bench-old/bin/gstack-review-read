@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# gstack-review-read — read review log and config for dashboard
+# Usage: gstack-review-read
+#
+# Emits, in order: reviews JSONL with computed review_freshness, ---CONFIG--- (skip_eng_review),
+# ---HEAD--- (short sha), ---WTREE--- (current working-tree fingerprint from
+# bin/gstack-wtree --review, or "unknown"), ---TREE--- (HEAD tree, informational) and
+# ---DIRTY--- (tracked-file dirty flag). Consumers grade diff-scoped review
+# rows using review_freshness; legacy or uncaptured diff evidence cannot fall
+# back to HEAD equality. Plan rows carry none.
+set -euo pipefail
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+case "${OSTYPE:-$(uname -s)}" in
+  msys*|cygwin*|MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")" ;;
+esac
+_slug_out=$("$SCRIPT_DIR/gstack-slug" --repo 2>/dev/null) || {
+  echo "$0: failed to resolve repository slug via gstack-slug --repo" >&2
+  exit 1
+}
+SLUG=""; BRANCH=""
+eval "$_slug_out"
+if [ -z "$SLUG" ] || [ -z "$BRANCH" ]; then
+  echo "$0: gstack-slug --repo did not set SLUG and BRANCH" >&2
+  exit 1
+fi
+. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+GSTACK_HOME="$_gstack_sr_root"
+ALL_CHANNELS=0
+for arg in "$@"; do [ "$arg" = --all-channels ] && ALL_CHANNELS=1; done
+WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
+if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
+  GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_LAB_LIB="$SCRIPT_DIR/../lib/lab-provenance.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_ALL_CHANNELS="$ALL_CHANNELS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const { reviewFreshness } = await import(process.env.GSTACK_REVIEW_LIB);
+    const { isAuthoritativeForChannel } = await import(process.env.GSTACK_LAB_LIB);
+    let emitted = 0;
+    for (const line of (await Bun.stdin.text()).split("\n").filter(Boolean)) {
+      let rec;
+      try { rec = JSON.parse(line); } catch {}
+      if (!rec || typeof rec !== "object" || Array.isArray(rec)) { console.error("gstack-review-read: skipping malformed review row"); continue; }
+      if (process.env.GSTACK_REVIEW_ALL_CHANNELS !== "1" && !isAuthoritativeForChannel(rec, process.env)) continue;
+      delete rec.review_freshness;
+      const freshness = reviewFreshness(rec, process.env.GSTACK_REVIEW_WTREE);
+      console.log(JSON.stringify(freshness ? { ...rec, review_freshness: freshness } : rec));
+      emitted += 1;
+    }
+    if (emitted === 0) console.log("NO_REVIEWS");
+  ' < "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
+else
+  echo "NO_REVIEWS"
+fi
+echo "---CONFIG---"
+"$SCRIPT_DIR/gstack-config" get skip_eng_review 2>/dev/null || echo "false"
+echo "---HEAD---"
+git rev-parse --short HEAD 2>/dev/null || echo "unknown"
+echo "---WTREE---"
+echo "$WTREE"
+echo "---TREE---"
+git rev-parse 'HEAD^{tree}' 2>/dev/null || echo "unknown"
+echo "---DIRTY---"
+if [ -n "$(git status --porcelain -uno 2>/dev/null | head -1)" ]; then echo "true"; else echo "false"; fi

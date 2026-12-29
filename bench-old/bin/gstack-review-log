@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+# gstack-review-log — atomically log a review result
+# Usage: gstack-review-log [--finish TOKEN] [--payload JSON | [--] JSON]
+#        (flags may appear before, between, or after the JSON payload)
+#
+# Before reading a diff: gstack-review-log --start SKILL
+#   (e.g., review or edge-case-audit; legacy adversarial-review accepted)
+# After that review: gstack-review-log --finish TOKEN '{...,"completed":true}'
+#   (or gstack-review-log '{...}' --finish TOKEN)
+# Help: gstack-review-log --help | -h (prints usage to stdout, exits 0)
+# Exit: 0 written · 1 rejected (binding or validation failed; stderr says why) · 2 usage.
+# Diff reviews get wtree only from a consumed, matching start capture on an
+# unchanged tree, or one that /review itself changed (a finding it logs as fixed
+# or restored). Completion is reviewer-reported, not proof that a model read the code. Caller-supplied binding fields are always discarded.
+# A review finish that consumed its own start also records finish_wtree, a fingerprint
+# of the checkout as it stands, and saves it under review-finishes/ in the state
+# root so the Stop hook can tell whether anything changed after the review.
+# Plan-tier rows retain their legacy binding behavior.
+set -euo pipefail
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+
+print_usage() {
+  echo 'Usage: gstack-review-log [--finish TOKEN] (--payload JSON | [--] JSON)   (flags may appear before or after JSON)'
+  echo '       gstack-review-log --start SKILL'
+  echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
+  echo '       gstack-review-log --help | -h'
+  echo 'Exit codes: 0 written · 1 rejected · 2 usage'
+}
+usage() {
+  print_usage >&2
+  exit 2
+}
+start_usage() {
+  echo 'Usage: gstack-review-log --start SKILL' >&2
+  echo 'Exit codes: 0 written · 1 rejected · 2 usage' >&2
+  exit 2
+}
+if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
+  if [ "$#" -eq 1 ]; then
+    print_usage
+    exit 0
+  fi
+  usage
+fi
+[ "$#" -ge 1 ] || usage
+
+MODE=""
+INPUT=""
+HAS_INPUT=0
+TOKEN=""
+HAS_FINISH=0
+START_SKILL=""
+SKIP_SKILL=""
+SKIP_REASON=""
+
+case "$1" in
+  --skip-record)
+    MODE=skip-record
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --skill)  [ "$#" -ge 2 ] || { echo 'Usage: gstack-review-log --skip-record --skill <name> --reason <reason>' >&2; exit 2; }; SKIP_SKILL="$2"; shift 2 ;;
+        --reason) [ "$#" -ge 2 ] || { echo 'Usage: gstack-review-log --skip-record --skill <name> --reason <reason>' >&2; exit 2; }; SKIP_REASON="$2"; shift 2 ;;
+        *) echo 'Usage: gstack-review-log --skip-record --skill <name> --reason <reason>' >&2; exit 2 ;;
+      esac
+    done
+    if ! [[ "$SKIP_SKILL" =~ ^[a-z][a-z0-9-]{0,63}$ ]] || ! [[ "$SKIP_REASON" =~ ^[a-z0-9_.-]{1,64}$ ]]; then
+      echo 'Usage: gstack-review-log --skip-record --skill <name> --reason <reason>' >&2
+      exit 2
+    fi
+    ;;
+  --start)
+    MODE=start
+    [ "$#" -ge 2 ] || start_usage
+    case "$2" in ""|--*) start_usage ;; esac
+    START_SKILL="$2"
+    shift 2
+    [ "$#" -eq 0 ] || start_usage
+    ;;
+  *)
+    MODE=log
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --finish)
+          [ "$#" -ge 2 ] && [ "$HAS_FINISH" -eq 0 ] || usage
+          case "$2" in ""|--*) usage ;; esac
+          TOKEN="$2"
+          HAS_FINISH=1
+          shift 2
+          ;;
+        --finish=*)
+          [ "$HAS_FINISH" -eq 0 ] || usage
+          _val="${1#*=}"
+          case "$_val" in ""|--*) usage ;; esac
+          TOKEN="$_val"
+          HAS_FINISH=1
+          shift
+          ;;
+        --payload)
+          [ "$#" -ge 2 ] && [ "$HAS_INPUT" -eq 0 ] || usage
+          case "$2" in ""|--finish|--finish=*|--payload|--payload=*|--help|--start|--skip-record|--) usage ;; esac
+          INPUT="$2"
+          HAS_INPUT=1
+          shift 2
+          ;;
+        --payload=*)
+          [ "$HAS_INPUT" -eq 0 ] || usage
+          _val="${1#*=}"
+          [ -n "$_val" ] || usage
+          INPUT="$_val"
+          HAS_INPUT=1
+          shift
+          ;;
+        --)
+          shift
+          while [ "$#" -gt 0 ]; do
+            [ "$HAS_INPUT" -eq 0 ] || usage
+            INPUT="$1"
+            HAS_INPUT=1
+            shift
+          done
+          ;;
+        --*)
+          usage
+          ;;
+        *)
+          [ "$HAS_INPUT" -eq 0 ] || usage
+          INPUT="$1"
+          HAS_INPUT=1
+          shift
+          ;;
+      esac
+    done
+    [ "$HAS_INPUT" -eq 1 ] || usage
+    ;;
+esac
+
+export GIT_OPTIONAL_LOCKS=0
+export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.fsmonitor=false' 'core.untrackedCache=false'"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+_slug_out=$("$SCRIPT_DIR/gstack-slug" --repo 2>/dev/null) || {
+  echo "$0: failed to resolve repository slug via gstack-slug --repo" >&2
+  exit 1
+}
+SLUG=""; BRANCH=""
+eval "$_slug_out"
+if [ -z "$SLUG" ] || [ -z "$BRANCH" ]; then
+  echo "$0: gstack-slug --repo did not set SLUG and BRANCH" >&2
+  exit 1
+fi
+. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+GSTACK_HOME="$_gstack_sr_root"
+mkdir -p "$GSTACK_HOME/projects/$SLUG"
+
+export GSTACK_REVIEW_DIR="$GSTACK_HOME/projects/$SLUG"
+export GSTACK_REVIEW_STATE_ROOT="$GSTACK_HOME"
+export GSTACK_REVIEW_REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+export GSTACK_REVIEW_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse HEAD 2>/dev/null || true)"
+export GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts"
+case "${OSTYPE:-$(uname -s)}" in
+  msys*|cygwin*|MINGW*|MSYS*|CYGWIN*)
+    if command -v cygpath >/dev/null 2>&1; then
+      if { IFS= read -r _p1 && IFS= read -r _p2 && IFS= read -r _p3; } < <(cygpath -m "$GSTACK_REVIEW_LIB" "$GSTACK_REVIEW_DIR" "$GSTACK_REVIEW_STATE_ROOT"); then
+        GSTACK_REVIEW_LIB="$_p1"
+        GSTACK_REVIEW_DIR="$_p2"
+        GSTACK_REVIEW_STATE_ROOT="$_p3"
+      fi
+    fi
+    ;;
+esac
+export GSTACK_REVIEW_LOG="$GSTACK_REVIEW_DIR/$BRANCH-reviews.jsonl"
+if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
+  . "$SCRIPT_DIR/gstack-lab-env.sh"
+fi
+_LAB=0
+if command -v gstack_lab_active >/dev/null 2>&1; then
+  gstack_lab_active && _LAB=1 || _LAB=0
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _LAB=1 ;; esac
+  if [ "$_LAB" -eq 1 ] || printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    _LAB=1
+  else
+    _b_trim="${GSTACK_LAB_ACTIVE:-}"
+    while [ "${_b_trim# }" != "$_b_trim" ]; do _b_trim="${_b_trim# }"; done
+    while [ "${_b_trim% }" != "$_b_trim" ]; do _b_trim="${_b_trim% }"; done
+    case "$(printf '%s' "$_b_trim" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) _LAB=0 ;; *) _LAB=1 ;; esac
+  fi
+fi
+
+# Fast skip-record path (bypass gstack-wtree temp-index fingerprinting so
+# time-budgeted exits append an honest incomplete receipt in <20ms).
+if [ "$MODE" = skip-record ]; then
+  SKIP_COMMIT_SHORT=$(git rev-parse --short HEAD 2>/dev/null || echo "")
+  SKIP_COMMIT_FULL=$(git rev-parse HEAD 2>/dev/null || echo "")
+  SKIP_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # Trim leading/trailing whitespace and reject any CR/LF before matching so multi-line
+  # env vars can never bypass validation or inject extra JSONL lines, matching lib/lab-provenance.ts.
+  _skip_trim() {
+    local v="$1"
+    case "$v" in *$'\n'*|*$'\r'*) return 1 ;; esac
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    printf '%s' "$v"
+  }
+  _skip_valid_sha() {
+    local cand
+    for cand in "$@"; do
+      cand="$(_skip_trim "$cand" || true)"
+      if [ -n "$cand" ] && [ "${#cand}" -eq 40 ] && printf '%s\n' "$cand" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+        printf '%s' "$cand" | tr '[:upper:]' '[:lower:]'
+        return 0
+      fi
+    done
+    return 1
+  }
+  SKIP_PROV=""
+  if [ "$_LAB" -eq 1 ]; then
+    _SKIP_LAB_NAME="invalid"
+    if command -v gstack_lab_name >/dev/null 2>&1; then
+      _SKIP_LAB_NAME="$(gstack_lab_name)"
+    fi
+    SKIP_PROV=",\"tool_channel\":\"lab\",\"lab_name\":\"$_SKIP_LAB_NAME\""
+    _SKIP_SHA="$(_skip_valid_sha "${GSTACK_LAB_HEAD:-}" "${GSTACK_TOOL_SHA:-}" || true)"
+    [ -n "$_SKIP_SHA" ] && SKIP_PROV="$SKIP_PROV,\"tool_sha\":\"$_SKIP_SHA\""
+  else
+    _SKIP_SHA="$(_skip_valid_sha "${GSTACK_TOOL_SHA:-}" || true)"
+    if [ -n "$_SKIP_SHA" ]; then
+      SKIP_PROV=",\"tool_channel\":\"stable\",\"tool_sha\":\"$_SKIP_SHA\""
+    fi
+  fi
+  SKIP_ROW="{\"skill\":\"$SKIP_SKILL\",\"status\":\"skipped\",\"reason\":\"$SKIP_REASON\",\"completed\":false,\"converged\":false,\"timestamp\":\"$SKIP_TS\",\"commit\":\"$SKIP_COMMIT_SHORT\",\"commit_full\":\"$SKIP_COMMIT_FULL\"$SKIP_PROV}"
+  if ! printf '%s\n' "$SKIP_ROW" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"; then
+    echo "gstack-review-log: failed to append skip record to $GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" >&2
+    exit 1
+  fi
+  [ -s "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ] || { echo "gstack-review-log: skip record verification failed" >&2; exit 1; }
+  exit 0
+fi
+# Compute binding fields (best-effort; empty outside a git repo).
+COMMIT_FULL=$(git rev-parse HEAD 2>/dev/null || true)
+COMMIT_SHORT=$(git rev-parse --short HEAD 2>/dev/null || true)
+TREE=""
+WTREE=""
+DIRTY=""
+if [ -n "$COMMIT_FULL" ]; then
+  TREE=$(git rev-parse 'HEAD^{tree}' 2>/dev/null || true)
+  # E4: the fingerprint's new objects go to a private 0700 directory this
+  # operation owns (a read-only .git still fingerprints), and stay readable
+  # until the consumers below (bindReview reads the tree) finish; removed on EXIT/INT/TERM. gstack-wtree's one-line
+  # diagnostic reaches stderr; stdout stays the hash.
+  if WTREE_OBJECTS=$(mktemp -d "${TMPDIR:-/tmp}/gstack-wtree-objects-XXXXXX" 2>/dev/null); then
+    case "$(uname -s)" in
+      MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && WTREE_OBJECTS="$(cygpath -m "$WTREE_OBJECTS")" ;;
+    esac
+    trap 'rm -rf "$WTREE_OBJECTS"' EXIT
+    export GSTACK_REVIEW_WTREE_OBJECTS="$WTREE_OBJECTS"
+    trap 'exit 130' INT TERM
+    WTREE=$(GSTACK_WTREE_OBJECT_DIR="$WTREE_OBJECTS" "$SCRIPT_DIR/gstack-wtree" --review || true)
+    export GIT_ALTERNATE_OBJECT_DIRECTORIES="$WTREE_OBJECTS${GIT_ALTERNATE_OBJECT_DIRECTORIES:+:$GIT_ALTERNATE_OBJECT_DIRECTORIES}"
+  else
+    echo "gstack-review-log: cannot create a private object directory under ${TMPDIR:-/tmp}; no working-tree fingerprint. Set TMPDIR to a writable directory." >&2
+  fi
+  if [ -n "$(git status --porcelain -uno 2>/dev/null | head -1)" ]; then
+    DIRTY="true"
+  else
+    DIRTY="false"
+  fi
+fi
+
+export GSTACK_STAMP_COMMIT_FULL="$COMMIT_FULL" GSTACK_STAMP_COMMIT_SHORT="$COMMIT_SHORT" GSTACK_STAMP_TREE="$TREE" GSTACK_STAMP_WTREE="$WTREE" GSTACK_STAMP_DIRTY="$DIRTY"
+if [ "$MODE" = start ]; then
+  GSTACK_REVIEW_SKILL="$START_SKILL" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const { captureReviewStart } = await import(process.env.GSTACK_REVIEW_LIB);
+    try { console.log(captureReviewStart(process.env.GSTACK_REVIEW_SKILL, process.env)); }
+    catch (e) { console.error(e.message); process.exit(1); }
+  '
+  exit $?
+fi
+# Validate (reject malformed or injection attempts) AND stamp in one pass.
+# Caller values for the binding keys are dropped before stamping. A binding or
+# validation failure reaches stderr as its own line (never folded into
+# "invalid JSON"), and exits 1 with nothing written.
+STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+const { bindReview } = await import(process.env.GSTACK_REVIEW_LIB);
+let rec;
+try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
+if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gstack-review-log: invalid JSON, skipping (expected an object)'); process.exit(1); }
+let bound;
+try {
+  bound = bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env);
+  console.log(JSON.stringify(bound));
+} catch (e) { console.error(e.message); process.exit(1); }
+") || exit 1
+
+echo "$STAMPED" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
+
+# gbrain-sync: enqueue for cross-machine sync (no-op if sync is off). Plan B1:
+# an unattended or lab session never enqueues, whatever the inherited sync mode.
+if [ "$_LAB" -eq 1 ]; then
+  :
+elif [ "$("$SCRIPT_DIR/gstack-session-kind" 2>/dev/null || echo interactive)" = "unattended" ]; then
+  echo "review-log: sync skipped (unattended session)" >&2
+else
+  "$SCRIPT_DIR/gstack-brain-enqueue" "projects/$SLUG/$BRANCH-reviews.jsonl" 2>/dev/null &
+fi

@@ -1,0 +1,2320 @@
+#!/usr/bin/env bash
+# gstack-slug — output project slug and sanitized branch name
+# Usage: eval "$(gstack-slug)"  → sets SLUG and BRANCH variables
+# Or:    gstack-slug            → prints SLUG=... and BRANCH=... lines
+#        gstack-slug --get NAME → print one raw value (SLUG, BRANCH or an
+#                                  --identity field); skill bash blocks
+#                                  use this form (#2763: worktree-isolated Claude
+#                                  Code sessions refuse eval/source)
+# Modes (not on the hot path; see `gstack-slug --help`):
+#   --identity                 also print PROJECT_REMOTE, PROJECT_ROOT, LEGACY_SLUG
+#   --stamp-checkpoint <file>  write remote:/project_root:/head: into a checkpoint's frontmatter
+#   --classify-checkpoints     read checkpoint paths on stdin, print "<status>\t<path>"
+#   --checkpoints-below        list other buckets' checkpoints saved below the cwd, plus pointers
+#   --point-from <dir> <file>  leave a pointer to <file> in <dir>'s bucket (nested-repo saves)
+#   --newer-task <branch>      read restore candidates on stdin, name a newer same-task checkpoint
+#   --adopt-legacy [--copy <relpath>...]  review/copy files from the pre-#3003 bucket
+#   --adopt-legacy --from <slug>  merge a former bucket (e.g. a worktree's) into this one
+#   --adopt-legacy --dismiss <slug>  stop naming a former bucket at skill start
+#
+# Nested-group remotes (#3003): a hosted remote with 3+ path segments
+# (gitlab.com/a/product/repo) files under "<last-two>-<16 hex>" instead of the
+# last two segments alone, so projects in different groups stop sharing one
+# bucket. 2-segment remotes (all of GitHub) and local paths are unchanged. The
+# canonical-remote and slug rules live in bin/gstack-remote-identity.sh (twin of
+# lib/remote-identity.ts). Earlier data stays in the old bucket until the user
+# copies it with --adopt-legacy; nothing moves automatically. ssh host aliases
+# (git@work-gitlab:…) are a different canonical host than the https spelling;
+# pin those with GSTACK_PROJECT_SLUG.
+#
+# Cache key (#2767): inside a git repository the entry is keyed on the git
+# common dir, which the main checkout, its subdirectories and every linked
+# worktree share, so a worktree can no longer resolve a different slug than
+# the main checkout. It is read from .git files without spawning git. Entries
+# written before this keyed on pwd; on a miss the main checkout's old entry
+# wins over the current directory's own old entry (deterministic: the main
+# checkout holds the project's original, possibly pre-remote, identity). When
+# a worktree's own old entry named a different, non-empty bucket, that slug is
+# recorded in projects/<slug>/.former-slugs until --adopt-legacy --from merges
+# it or --dismiss drops it. Both keys are written, so pwd-keyed readers agree.
+#
+# Cache format: entries are versioned ("v2:<slug>"). An unversioned entry from
+# an older gstack is recomputed once (one git spawn) and rewritten as v2; it
+# keeps its value unless it is exactly the pre-#3003 last-two slug of a
+# 3+-segment remote, so #2212 sticky identity survives the upgrade and later
+# cache hits stay git-free.
+#
+# Resolution order (highest precedence first):
+#   0. $GSTACK_PROJECT_SLUG env override (documented escape hatch)
+#   0m. Project marker (#2649, #1923): the innermost counted .gstack-project on
+#      the cwd chain makes its folder the project root; nothing above it is
+#      consulted (see _find_project_marker for when a marker counts). Its
+#      result has its own cache entry, so removing the marker restores the
+#      folder's earlier slug untouched.
+#   1. Walk UP from $(pwd) to the OUTERMOST ancestor containing a canonical
+#      project-identity marker (.git, .project.yaml, package.json, pyproject.toml,
+#      Cargo.toml, Gemfile, go.mod). Use that ancestor as the "project root".
+#      Build/deploy artifacts (.vercel, .next, dist, node_modules, etc.) are
+#      DELIBERATELY NOT markers — they're tooling output, not project identity.
+#      Without this walk-up, running gstack-slug from a subdir whose only
+#      "marker" is a deploy artifact silently resolves to the subdir's basename,
+#      misfiling all session state under a phantom slug. (2026-05-25 bug fix.)
+#   2. Derive the slug from the canonical git remote: the OUTERMOST ancestor
+#      that is an actual git repo (`.git` directory, or `.git` FILE for
+#      worktrees/submodules) with an `origin` remote wins. The slug is
+#      `owner-repo`, parsed EXACTLY like browse/bin/remote-slug so the two
+#      bins can never disagree on a canonical-remote repo. Marker-only
+#      ancestors that are NOT remote-bearing repos (a stray empty ~/.git,
+#      a stray package.json in $HOME) still anchor the basename FALLBACK,
+#      but they can no longer shadow a real remote. (2026-08-17 bug fix:
+#      a stray empty ~/.git made the walk-up pick $HOME as project root;
+#      $HOME has no origin, so EVERY repo under it degraded to
+#      SLUG=<username> — one shared bucket for all projects.)
+#   3. Otherwise use the basename of the resolved project root.
+#   4. If no project root was found anywhere on the chain, fall back to the
+#      basename of $(pwd) (preserves prior behavior for plain folders).
+#
+# MIGRATION NOTE (2026-08-17): sessions run BEFORE the remote-first fix above,
+# in repos below a stray marker-bearing ancestor, filed their session state
+# (decisions / timeline / ceo-plans / learnings) under the DEGRADED slug —
+# ~/.gstack/projects/<ancestor-basename>/ (e.g. `garrytan`) instead of the
+# canonical ~/.gstack/projects/<owner-repo>/. The slug cache self-heals on the
+# next invocation (see 1b), but already-written store data does NOT move.
+# Whether/how to merge those stores is tracked in TODOS.md — do not add data
+# migration code here.
+#
+# Caching is self-healing: a cache entry for the literal pwd that differs from
+# the freshly-computed slug gets opportunistically rewritten (single-shot, key-
+# local — never sweeps other entries). This lets pre-existing poisoned caches
+# clean themselves up without a manual `rm -rf ~/.gstack/slug-cache/`.
+#
+# Security: output is sanitized to [a-zA-Z0-9._-] only, preventing shell
+# injection when consumed via source or eval.
+# Bash 5.2+ can feed a heredoc body >=512B through a pipe with no reader
+# yet, which hangs --help forever; compat level 50 restores the tempfile path
+# (same guard as bin/gstack-artifacts-init). Not exported.
+BASH_COMPAT=50
+
+set -euo pipefail
+
+_slug_dirname() {
+  local p="$1"
+  case "${OSTYPE:-}" in msys*|cygwin*) p="${p//\\//}" ;; esac
+  case "$p" in [A-Za-z]:\\*) p="${p//\\//}" ;; esac
+  while [[ "$p" == */ && "$p" != "/" && "$p" != "//" && ! "$p" =~ ^[A-Za-z]:/$ ]]; do p="${p%/}"; done
+  case "$p" in
+    /|//|[A-Za-z]:/) _sd_out="$p" ;;
+    [A-Za-z]:/*)
+      _sd_out="${p%/*}"
+      if [[ "$_sd_out" =~ ^[A-Za-z]:$ ]]; then _sd_out="${_sd_out}/"; fi
+      ;;
+    */*)
+      _sd_out="${p%/*}"
+      if [[ -z "$_sd_out" ]]; then _sd_out="/"; fi
+      ;;
+    *) _sd_out="." ;;
+  esac
+  return 0
+}
+_slug_basename() {
+  local p="$1"
+  case "${OSTYPE:-}" in msys*|cygwin*) p="${p//\\//}" ;; esac
+  case "$p" in [A-Za-z]:\\*) p="${p//\\//}" ;; esac
+  while [[ "$p" == */ && "$p" != "/" ]]; do p="${p%/}"; done
+  _sb_out="${p##*/}"
+  if [[ -z "$_sb_out" ]]; then _sb_out="/"; fi
+  return 0
+}
+_slug_clean() {
+  local LC_ALL=C
+  _sc_out="${1//[^a-zA-Z0-9._-]/}"
+}
+_slug_read1() {
+  _sr_out=""
+  [[ -f "$1" ]] || return 0
+  IFS= read -r _sr_out < "$1" 2>/dev/null || true
+}
+_slug_dirname "$0"; _SLUG_BIN="$_sd_out"
+
+# State-root aware (bin/gstack-state-root.sh), matching lib/bin-context.ts (#2561): the
+# bash writer and the TS reader must key the SAME cache, and a test running
+# with GSTACK_HOME=<temp> must write its cache junk there, not into the real
+# home (observed: 2,528 stale temp-cwd entries accumulated in ~/.gstack).
+. "$_SLUG_BIN/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_SLUG_BIN/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+. "$_SLUG_BIN/gstack-remote-identity.sh" 2>/dev/null || { echo "$0: $_SLUG_BIN/gstack-remote-identity.sh is missing. fix: reinstall with ./setup or /gstack-upgrade" >&2; exit 1; }
+
+MODE=default
+MODE_ARG=""
+MODE_ARG2=""
+COPY_PATHS=()
+case "${1:-}" in
+  "") ;;
+  --repo) MODE=repo ;;
+  --identity) MODE=identity ;;
+  --get) MODE=get; MODE_ARG="${2:-}"
+    case "$MODE_ARG" in SLUG|REPO_SLUG|BRANCH|PROJECT_REMOTE|PROJECT_ROOT|PROJECT_MARKER|LEGACY_SLUG|FORMER_SLUGS) ;;
+      *) echo "usage: gstack-slug --get SLUG|REPO_SLUG|BRANCH|PROJECT_REMOTE|PROJECT_ROOT|PROJECT_MARKER|LEGACY_SLUG|FORMER_SLUGS" >&2; exit 2 ;;
+    esac ;;
+  --stamp-checkpoint) MODE=stamp; MODE_ARG="${2:-}"
+    [[ -n "$MODE_ARG" ]] || { echo "usage: gstack-slug --stamp-checkpoint <file>" >&2; exit 2; } ;;
+  --classify-checkpoints) MODE=classify ;;
+  --checkpoints-below) MODE=below ;;
+  --newer-task) MODE=newer-task; MODE_ARG="${2:-}" ;;
+  --point-from) MODE=point; MODE_ARG="${2:-}"; MODE_ARG2="${3:-}"
+    [[ -n "$MODE_ARG" && -n "$MODE_ARG2" ]] || { echo "usage: gstack-slug --point-from <start dir> <checkpoint file>" >&2; exit 2; } ;;
+  --adopt-legacy) MODE=adopt; shift
+    if [[ "${1:-}" == "--copy" ]]; then
+      shift
+      [[ $# -gt 0 ]] || { echo "usage: gstack-slug --adopt-legacy --copy <relpath>..." >&2; exit 2; }
+      COPY_PATHS=("$@")
+    elif [[ "${1:-}" == "--from" || "${1:-}" == "--dismiss" ]]; then
+      MODE=$([[ "$1" == "--from" ]] && echo adopt-from || echo adopt-dismiss)
+      MODE_ARG=$(printf '%s' "${2:-}" | tr -cd 'a-zA-Z0-9._-')
+      case "$MODE_ARG" in ""|.|..) echo "usage: gstack-slug --adopt-legacy $1 <slug>" >&2; exit 2 ;; esac
+      ADOPT_APPLY=0
+      if [[ "$1" == "--from" && "${3:-}" == "--under-root" ]]; then
+        MODE=adopt-under
+        case "${4:-}" in "") ;; --apply) ADOPT_APPLY=1 ;; *) echo "usage: gstack-slug --adopt-legacy --from <slug> --under-root [--apply]" >&2; exit 2 ;; esac
+      fi
+    elif [[ -n "${1:-}" ]]; then
+      echo "usage: gstack-slug --adopt-legacy [--copy <relpath>... | --from <slug> | --dismiss <slug>]" >&2; exit 2
+    fi ;;
+  -h|--help)
+    cat <<'USAGE'
+gstack-slug — print SLUG=<project slug> and BRANCH=<branch> for the current directory.
+  eval "$(gstack-slug)"                 set SLUG and BRANCH
+  SLUG=$(gstack-slug --get SLUG)        print one raw value (SLUG, BRANCH, or an --identity
+                                        field); no eval needed
+  gstack-slug --get REPO_SLUG           the slug ignoring every .gstack-project marker, for records
+                                        that belong to one repository (policy, approvals, consent)
+  gstack-slug --identity                also print PROJECT_REMOTE (canonical, credential-free),
+                                        PROJECT_ROOT and LEGACY_SLUG (pre-#3003 bucket, if different)
+  gstack-slug --stamp-checkpoint FILE   write remote:/project_root:/head: into FILE's frontmatter
+  gstack-slug --classify-checkpoints    read checkpoint paths on stdin; print "<status><TAB><path>",
+                                        status = match | match-root | foreign | unstamped
+  gstack-slug --checkpoints-below       outside git: other buckets' checkpoints whose project_root
+                                        is below the cwd (newest 200 read); always: this bucket's
+                                        pointers. Prints "BELOW_CWD <path>" / "POINTER <path>"
+  gstack-slug --point-from DIR FILE     record FILE in DIR's bucket when DIR files elsewhere
+  gstack-slug --newer-task BRANCH       read restore candidates on stdin (BRANCH's first); print
+                                        "NEWER_TASK <path>" for a newer same-task other-branch save
+  gstack-slug --adopt-legacy            list the old bucket's files (checkpoints marked
+                                        matching/foreign/unknown); asks per file on a terminal
+  gstack-slug --adopt-legacy --copy P…  copy the named files (paths relative to the old bucket)
+  gstack-slug --adopt-legacy --from S   merge bucket S into this project's: JSONL logs merge with
+                                        de-duplication, missing files copy, differing files are
+                                        listed as conflicts and never overwritten; S is kept
+  gstack-slug --adopt-legacy --dismiss S  stop naming former bucket S at skill start
+  gstack-slug --adopt-legacy --from S --under-root [--apply]
+                                        preview (or copy and restamp) S's checkpoints saved inside
+                                        the folder a .gstack-project marks
+Marker: an empty .gstack-project file makes its folder a project of its own (nested repos,
+  umbrella folders over several repos); --identity shows which marker applied or why one
+  was ignored. Docs: docs/state-root.md#nested-repos-and-umbrella-folders
+Env: GSTACK_PROJECT_SLUG pins the slug (ssh host aliases, vendored sub-repos); never cached.
+USAGE
+    exit 0 ;;
+  *) echo "gstack-slug: unknown argument: $1 (try --help)" >&2; exit 2 ;;
+esac
+CACHE_DIR="$GSTACK_STATE_ROOT/slug-cache"
+PROJECT_DIR="$PWD"
+# Encode absolute path as cache key: /Users/j/foo → _Users_j_foo
+CACHE_KEY="${PROJECT_DIR//\//_}"
+CACHE_FILE="${CACHE_DIR}/${CACHE_KEY}"
+
+# Physical git common dir of the repository holding $1 (nearest .git entry),
+# or nothing outside git. A worktree's .git file names its gitdir, whose
+# `commondir` file points at the shared dir. No git spawn.
+# Sets _gcd_out (common dir) and _gcd_local (worktree/repo gitdir).
+_git_common_dir_into() {
+  local dir="$1" parent="" gitdir="" common="" gl="" depth=0
+  _gcd_out="" _gcd_local=""
+  while [[ -n "$dir" && $depth -lt 64 ]]; do
+    if [[ -d "$dir/.git" ]]; then
+      _gcd_out=$(cd "$dir/.git" 2>/dev/null && pwd -P) || _gcd_out=""
+      _gcd_local="$_gcd_out"
+      return 0
+    fi
+    if [[ -f "$dir/.git" ]]; then
+      _slug_read1 "$dir/.git"; gl="${_sr_out%$'\r'}"
+      case "$gl" in
+        "gitdir: "*)
+          gitdir="${gl#gitdir: }"
+          gitdir="${gitdir#"${gitdir%%[! ]*}"}"
+          ;;
+        *) return 0 ;;
+      esac
+      [[ -n "$gitdir" ]] || return 0
+      [[ "$gitdir" == /* || "$gitdir" =~ ^[A-Za-z]: ]] || gitdir="$dir/$gitdir"
+      _gcd_local=$(cd "$gitdir" 2>/dev/null && pwd -P) || _gcd_local="$gitdir"
+      common="$gitdir"
+      if [[ -f "$gitdir/commondir" ]]; then
+        _slug_read1 "$gitdir/commondir"; common="${_sr_out%$'\r'}"
+        [[ "$common" == /* || "$common" =~ ^[A-Za-z]: ]] || common="$gitdir/$common"
+      fi
+      _gcd_out=$(cd "$common" 2>/dev/null && pwd -P) || _gcd_out=""
+      return 0
+    fi
+    _slug_dirname "$dir"; parent="$_sd_out"
+    [[ "$parent" == "$dir" ]] && break
+    dir="$parent"
+    depth=$((depth + 1))
+  done
+  return 0
+}
+_git_common_dir() {
+  _git_common_dir_into "$1"
+  [[ -n "$_gcd_out" ]] && printf '%s\n' "$_gcd_out"
+  return 0
+}
+LEGACY_CACHE_FILE="$CACHE_FILE"
+MAIN_CACHE_FILE=""
+_git_common_dir_into "$PROJECT_DIR"
+GIT_COMMON_DIR="$_gcd_out"
+GIT_LOCAL_DIR="$_gcd_local"
+if [[ -n "$GIT_COMMON_DIR" ]]; then
+  CACHE_FILE="${CACHE_DIR}/${GIT_COMMON_DIR//\//_}"
+  _slug_basename "$GIT_COMMON_DIR"
+  if [[ "$_sb_out" == .git ]]; then
+    _slug_dirname "$GIT_COMMON_DIR"
+    MAIN_CACHE_FILE="${CACHE_DIR}/${_sd_out//\//_}"
+  fi
+fi
+
+# ── v3 cache & atomic .repo-identity ownership (twin of lib/bin-context.ts) ──
+V3_CACHE_DIR="$CACHE_DIR/v3"
+_REPO_ID_FILE=".repo-identity"
+
+_slug_msys_path() {
+  local p="$1" d cp=""
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      p="${p//\\//}"
+      case "$p" in
+        /[A-Za-z]|/[A-Za-z]/*|[A-Za-z]:*) ;;
+        /*)
+          if command -v cygpath >/dev/null 2>&1; then
+            cp=$(cygpath -m "$p" 2>/dev/null) && [[ -n "$cp" ]] && p="$cp"
+          fi ;;
+      esac ;;
+  esac
+  case "$p" in [A-Za-z]:\\*) p="${p//\\//}" ;; esac
+  case "$p" in
+    [A-Z]:/*|[A-Z]:)
+      _gri_lower_into "${p:0:1}"
+      _smp_out="/$_gri_lo${p:2}"
+      ;;
+    [a-z]:/*|[a-z]:)
+      _smp_out="/${p:0:1}${p:2}"
+      ;;
+    *) _smp_out="$p" ;;
+  esac
+}
+
+# Unambiguous v3 cache filename encoding (% -> %25, _ -> %5f, / -> _, hashed if >200 chars).
+_slug_v3_key() {
+  local norm esc
+  _slug_msys_path "$1"; norm="$_smp_out"
+  esc="${norm//%/%25}"
+  esc="${esc//_/%5f}"
+  esc="${esc//\//_}"
+  if [[ ${#esc} -gt 200 ]]; then
+    _sv3k_out="h-$(gstack_sha256_16 "$norm")"
+  else
+    _sv3k_out="$esc"
+  fi
+}
+
+_slug_msys_path "$PROJECT_DIR"; NORM_LEGACY_CACHE_FILE="${CACHE_DIR}/${_smp_out//\//_}"
+_slug_v3_key "$PROJECT_DIR"; V3_LEGACY_CACHE_FILE="$V3_CACHE_DIR/$_sv3k_out"
+V3_CACHE_FILE="$V3_LEGACY_CACHE_FILE"
+V3_MAIN_CACHE_FILE=""
+if [[ -n "$GIT_COMMON_DIR" ]]; then
+  _slug_msys_path "$GIT_COMMON_DIR"; NORM_CACHE_FILE="${CACHE_DIR}/${_smp_out//\//_}"
+  _slug_v3_key "$GIT_COMMON_DIR"; V3_CACHE_FILE="$V3_CACHE_DIR/$_sv3k_out"
+  _slug_basename "$GIT_COMMON_DIR"
+  if [[ "$_sb_out" == .git ]]; then
+    _slug_dirname "$GIT_COMMON_DIR"
+    _slug_v3_key "$_sd_out"; V3_MAIN_CACHE_FILE="$V3_CACHE_DIR/$_sv3k_out"
+  fi
+else
+  NORM_CACHE_FILE="$NORM_LEGACY_CACHE_FILE"
+fi
+
+_is_valid_identity() {
+  case "$1" in
+    remote:?*|git:?*|dir:?*)
+      case "$1" in *$'\n'*|*$'\r'*) return 1 ;; esac
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_git_raw_origin_url() { # $1 dir -> prints first non-empty configured remote.origin.url (skips url.*.insteadOf)
+  local line=""
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    if [[ -n "$line" ]]; then
+      printf '%s' "$line"
+      return 0
+    fi
+  done < <(git -C "$1" config --get-all remote.origin.url 2>/dev/null)
+  return 1
+}
+
+_identity_matches() { # $1 owner, $2 primary_id, $3 local_id, [$4 prev_dir_id]
+  [[ -n "$1" ]] || return 1
+  [[ "$1" == "$2" ]] && return 0
+  [[ -n "${3:-}" && "$1" == "$3" ]] && return 0
+  [[ -n "${4:-}" && "$1" == "$4" ]] && return 0
+  return 1
+}
+
+_read_repo_identity() { # $1 slug -> sets _rri_out
+  local b="$GSTACK_STATE_ROOT/projects/$1" f="$GSTACK_STATE_ROOT/projects/$1/$_REPO_ID_FILE" line=""
+  _rri_out=""
+  [[ -d "$b" && ! -L "$b" && -f "$f" && ! -L "$f" ]] || return 0
+  _slug_read1 "$f"; line="${_sr_out%$'\r'}"
+  if _is_valid_identity "$line"; then _rri_out="$line"; fi
+}
+
+_bucket_has_user_files() { # $1 bucket_path -> 0 if any user file/symlink exists (ignoring empty dirs and metadata)
+  [[ -d "$1" && ! -L "$1" ]] || return 1
+  local f base
+  for f in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [[ -e "$f" || -L "$f" ]] || continue
+    base="${f##*/}"
+    case "$base" in .repo-identity|.repo-identity.*|.former-slugs|.former-slugs.*) continue ;; esac
+    if [[ -L "$f" || ! -d "$f" ]]; then return 0; fi
+    if [[ -n "$(find "$f" \( -type f -o -type l \) -print 2>/dev/null | head -1)" ]]; then return 0; fi
+  done
+  return 1
+}
+
+_parse_v3_entry() { # $1 file -> sets _pv3_slug, _pv3_id, _pv3_cfg, _pv3_rem, _pv3_legacy, _pv3_prev, _pv3_adopt; 0 ok, 1 invalid
+  local line="" n=0 v=""
+  _pv3_slug="" _pv3_id="" _pv3_cfg="" _pv3_rem="" _pv3_legacy="" _pv3_prev="" _pv3_adopt=""
+  [[ -f "$1" && ! -L "$1" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1)); [[ $n -le 8 ]] || break
+    line="${line%$'\r'}"
+    [[ -n "$line" ]] || continue
+    case "$line" in
+      v3:*)
+        if [[ -z "$_pv3_slug" ]]; then
+          _slug_clean "${line#v3:}"; _pv3_slug="$_sc_out"
+        fi ;;
+      id:*)
+        if [[ -z "$_pv3_id" ]]; then
+          _pv3_id="${line#id:}"
+        fi ;;
+      cfg:*)
+        if [[ -z "$_pv3_cfg" ]]; then
+          v="${line#cfg:}"
+          if [[ "$v" == "none" || "$v" =~ ^[0-9a-f]{16}$ || "$v" =~ ^c[0-9a-f]{15}$ ]]; then _pv3_cfg="$v"; fi
+        fi ;;
+      rem:*)
+        if [[ -z "$_pv3_rem" ]]; then
+          v="${line#rem:}"
+          case "$v" in ""|*@*|*[[:space:]]*) ;; *) _pv3_rem="$v" ;; esac
+        fi ;;
+      legacy:*)
+        if [[ -z "$_pv3_legacy" ]]; then
+          _slug_clean "${line#legacy:}"; _pv3_legacy="$_sc_out"
+          case "$_pv3_legacy" in .|..) _pv3_legacy="" ;; esac
+        fi ;;
+      prev:*)
+        if [[ -z "$_pv3_prev" ]] && _is_valid_identity "${line#prev:}"; then _pv3_prev="${line#prev:}"; fi ;;
+      adopt:*)
+        if [[ -z "$_pv3_adopt" ]]; then
+          _slug_clean "${line#adopt:}"; _pv3_adopt="$_sc_out"
+          case "$_pv3_adopt" in .|..) _pv3_adopt="" ;; esac
+        fi ;;
+    esac
+  done < "$1" 2>/dev/null || return 1
+  case "$_pv3_slug" in ""|.|..) _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_rem=""; _pv3_legacy=""; _pv3_prev=""; _pv3_adopt=""; return 1 ;; esac
+  _is_valid_identity "$_pv3_id" || { _pv3_slug=""; _pv3_id=""; _pv3_cfg=""; _pv3_rem=""; _pv3_legacy=""; _pv3_prev=""; _pv3_adopt=""; return 1; }
+  return 0
+}
+
+_format_v3_entry() { # $1 slug, $2 id, $3 cfg, $4 legacy, $5 rem, $6 prev, $7 adopt -> sets _fv3_out
+  _fv3_out="v3:$1"$'\n'"id:$2"
+  if [[ -n "${3:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"cfg:$3"; fi
+  if [[ -n "${5:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"rem:$5"; fi
+  if [[ -n "${4:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"legacy:$4"; fi
+  if [[ -n "${6:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"prev:$6"; fi
+  if [[ -n "${7:-}" ]]; then _fv3_out="${_fv3_out}"$'\n'"adopt:$7"; fi
+  return 0
+}
+
+# Pure-bash zero-git-spawn outermost origin lookup for warm-hit validation & live v2 resolution.
+# Sets _foo_root, _foo_url, _foo_complex (0|1), _foo_fp. A complex ancestor that
+# wraps a different inner repository leaves _foo_fp empty (never warm-cached):
+# its digest cannot see the inner repository's origin change.
+_fast_outermost_origin() { # $1 dir, $2 marker_root
+  local dir="$1" mroot="${2:-}" depth=0 parent="" cdir="" inner_c=""
+  _foo_root="" _foo_url="" _foo_complex=0 _foo_fp="none"
+  if [[ -n "$mroot" ]]; then
+    if [[ -e "$mroot/.git" ]]; then
+      _git_common_dir_into "$mroot"; cdir="$_gcd_out"
+      if [[ -n "$cdir" ]]; then
+        gstack_git_config_origin "$cdir"
+        if [[ "$_gri_cfg_status" == "complex" ]]; then
+          _foo_root="$mroot"; _foo_complex=1; _foo_fp="$_gri_cfg_complex_fp"; return 0
+        elif [[ "$_gri_cfg_status" == "ok" ]]; then
+          _foo_root="$mroot"; _foo_url="$_gri_cfg_origin"; _foo_fp=$(gstack_sha256_16 "$_foo_url")
+        fi
+      fi
+    fi
+    return 0
+  fi
+  while [[ -n "$dir" && "$dir" != "/" && $depth -lt 64 ]]; do
+    if [[ -e "$dir/.git" ]]; then
+      _git_common_dir_into "$dir"; cdir="$_gcd_out"
+      if [[ -n "$cdir" ]]; then
+        gstack_git_config_origin "$cdir"
+        if [[ "$_gri_cfg_status" == "complex" ]]; then
+          _foo_root="$dir"; _foo_url=""; _foo_complex=1; _foo_fp="$_gri_cfg_complex_fp"
+          if [[ -n "$inner_c" && "$inner_c" != "$cdir" ]]; then _foo_fp=""; fi
+        elif [[ "$_gri_cfg_status" == "ok" ]]; then
+          _foo_root="$dir"; _foo_url="$_gri_cfg_origin"; _foo_complex=0; _foo_fp=$(gstack_sha256_16 "$_foo_url")
+        fi
+        [[ -n "$inner_c" ]] || inner_c="$cdir"
+      fi
+    fi
+    _slug_dirname "$dir"; parent="$_sd_out"
+    [[ "$parent" == "$dir" ]] && break
+    dir="$parent"; depth=$((depth + 1))
+  done
+  return 0
+}
+
+_effective_origin_cfg_fp() { # $1 dir, $2 marker_root -> sets _eocf_out
+  _fast_outermost_origin "$1" "${2:-}"
+  _eocf_out="$_foo_fp"
+  return 0
+}
+
+_v3_config_agrees() { # $1 v3_id, $2 v3_cfg, $3 dir, $4 marker_root -> 0 agrees, 1 disagrees
+  local v3_id="$1" v3_cfg="$2" dir="$3" mroot="${4:-}" phys_r="" anchor="" phys_anchor="" cdir="" cur_local=""
+  case "$v3_id" in
+    git:*|dir:*)
+      anchor="${mroot:-${PROJECT_ROOT:-$dir}}"
+      phys_anchor=$(cd "$anchor" 2>/dev/null && pwd -P) || phys_anchor="$anchor"
+      if [[ -e "$phys_anchor/.git" ]]; then
+        _git_common_dir_into "$phys_anchor"; cdir="$_gcd_out"
+      fi
+      if [[ -n "$cdir" ]]; then
+        _gri_norm_path "$cdir"; cur_local="git:$_gri_np"
+      else
+        _gri_norm_path "$phys_anchor"; cur_local="dir:$_gri_np"
+      fi
+      [[ "$cur_local" == "$v3_id" ]] || return 1
+      ;;
+  esac
+  _fast_outermost_origin "$dir" "$mroot"
+  if [[ -n "$v3_cfg" ]]; then
+    [[ -n "$_foo_fp" && "$_foo_fp" == "$v3_cfg" ]] && return 0
+    return 1
+  fi
+  [[ "$_foo_complex" -eq 1 ]] && return 1
+  case "$v3_id" in
+    remote:*)
+      [[ -n "$_foo_url" ]] || return 1
+      phys_r=$(cd "$_foo_root" 2>/dev/null && pwd -P) || phys_r="$_foo_root"
+      gstack_remote_identity "$_foo_url" "$phys_r"
+      [[ "$_gri_identity" == "$v3_id" ]] && return 0
+      return 1 ;;
+  esac
+  return 0
+}
+
+_v2_agrees_with_v3() { # $1 v2_file, $2 v3_slug, $3 v3_id -> 0 agrees, 1 disagrees
+  local raw="" other=""
+  [[ -f "$1" ]] || return 1
+  _slug_read1 "$1"; raw="${_sr_out%$'\r'}"
+  [[ "$raw" == "v2:$2" ]] && return 0
+  [[ "$raw" == v2:* ]] || return 1
+  _slug_clean "${raw#v2:}"; other="$_sc_out"
+  case "$other" in ""|.|..) return 1 ;; esac
+  _read_repo_identity "$other"
+  [[ -n "$_rri_out" && "$_rri_out" != "$3" ]]
+}
+
+_write_v2_safe() { # $1 v2_file, $2 slug, $3 own_id, $4 force_replace (0|1)
+  local cur="" other="" force="${4:-0}"
+  if [[ -f "$1" ]]; then
+    _slug_read1 "$1"; cur="${_sr_out%$'\r'}"
+    [[ "$cur" == "v2:$2" ]] && return 0
+    if [[ "$force" -eq 0 && "$cur" == v2:* ]]; then
+      _slug_clean "${cur#v2:}"; other="$_sc_out"
+      if [[ -n "$other" && "$other" != "$2" ]]; then
+        _read_repo_identity "$other"
+        [[ -n "$_rri_out" && "$_rri_out" != "$3" ]] && return 0
+      fi
+    fi
+  fi
+  _write_cache_entry "$1" "v2:$2"
+}
+
+_write_v3_if_changed() { # $1 v3_file, $2 slug, $3 id, $4 cfg, $5 legacy, $6 rem, $7 prev, $8 adopt
+  local want=""
+  _format_v3_entry "$2" "$3" "${4:-}" "${5:-}" "${6:-}" "${7:-}" "${8:-}"; want="$_fv3_out"
+  if [[ -f "$1" ]]; then
+    _parse_v3_entry "$1" && [[ "$_pv3_slug" == "$2" && "$_pv3_id" == "$3" && "$_pv3_cfg" == "${4:-}" && "$_pv3_legacy" == "${5:-}" && "$_pv3_rem" == "${6:-}" && "$_pv3_prev" == "${7:-}" && "$_pv3_adopt" == "${8:-}" ]] && return 0
+  fi
+  _write_cache_entry "$1" "${want}"$'\n'
+}
+
+_OWN_ID_COMPUTED=0
+OWN_PRIMARY_ID=""
+OWN_CFG_FP=""
+OWN_LOCAL_ID=""
+OWN_PREV_DIR_ID=""
+OWN_CANON_REMOTE=""
+OWN_HASHED_REMOTE_SLUG=""
+OWN_MAIN_ROOT=""
+OWN_ANCHOR_COMMON=""
+OWN_ROOTS_NL=$'\n'
+OWN_V2_EXACT_NL=$'\n'
+OWN_V2_ROOTS_NL=""
+
+_add_own_root() {
+  local p="$1" phys=""
+  [[ -n "$p" ]] || return 0
+  _gri_norm_path "$p"
+  [[ "$OWN_ROOTS_NL" == *$'\n'"$_gri_np"$'\n'* ]] || OWN_ROOTS_NL="${OWN_ROOTS_NL}${_gri_np}"$'\n'
+  phys=$(cd "$p" 2>/dev/null && pwd -P) || phys=""
+  if [[ -n "$phys" ]]; then
+    _gri_norm_path "$phys"
+    [[ "$OWN_ROOTS_NL" == *$'\n'"$_gri_np"$'\n'* ]] || OWN_ROOTS_NL="${OWN_ROOTS_NL}${_gri_np}"$'\n'
+  fi
+}
+
+_add_own_v2_key() {
+  local p="$1" k=""
+  [[ -n "$p" ]] || return 0
+  _slug_msys_path "$p"
+  k="${_smp_out//\//_}"
+  [[ "$OWN_V2_EXACT_NL" == *$'\n'"$k"$'\n'* ]] || OWN_V2_EXACT_NL="${OWN_V2_EXACT_NL}${k}"$'\n'
+}
+
+_add_own_v2_root() {
+  local p="$1"
+  [[ -n "$p" ]] || return 0
+  case $'\n'"$OWN_V2_ROOTS_NL" in
+    *$'\n'"$p"$'\n'*) return 0 ;;
+  esac
+  OWN_V2_ROOTS_NL="${OWN_V2_ROOTS_NL}${p}"$'\n'
+}
+
+_ensure_own_identity() {
+  [[ "$_OWN_ID_COMPUTED" -eq 1 ]] && return 0
+  _OWN_ID_COMPUTED=1
+  local anchor="" phys_anchor="" phys_cwd="" phys_remote="" common="" wt gd abs wt_root
+  anchor="${MARKER_ROOT:-${PROJECT_ROOT:-$PROJECT_DIR}}"
+  phys_anchor=$(cd "$anchor" 2>/dev/null && pwd -P) || phys_anchor="$anchor"
+  OWN_ANCHOR_COMMON=""
+  OWN_MAIN_ROOT=""
+  OWN_PREV_DIR_ID=""
+  if [[ -e "$phys_anchor/.git" ]]; then
+    _git_common_dir_into "$phys_anchor"; OWN_ANCHOR_COMMON="$_gcd_out"
+  fi
+  if [[ -n "$OWN_ANCHOR_COMMON" ]]; then
+    _gri_norm_path "$OWN_ANCHOR_COMMON"; OWN_LOCAL_ID="git:$_gri_np"
+    _slug_basename "$OWN_ANCHOR_COMMON"
+    if [[ "$_sb_out" == .git ]]; then
+      _slug_dirname "$OWN_ANCHOR_COMMON"; OWN_MAIN_ROOT="$_sd_out"
+      _gri_norm_path "$OWN_MAIN_ROOT"; OWN_PREV_DIR_ID="dir:$_gri_np"
+    fi
+  else
+    _gri_norm_path "$phys_anchor"; OWN_LOCAL_ID="dir:$_gri_np"
+  fi
+
+  _resolve_remote
+  OWN_PRIMARY_ID="$OWN_LOCAL_ID"
+  OWN_CANON_REMOTE=""
+  OWN_HASHED_REMOTE_SLUG=""
+  _effective_origin_cfg_fp "$PROJECT_DIR" "${MARKER_ROOT:-}"
+  OWN_CFG_FP="$_eocf_out"
+  if [[ -n "$REMOTE_URL" ]]; then
+    gstack_remote_slug "$REMOTE_URL"
+    case "$_gri_slug" in
+      ""|.|..|*/*) ;;
+      *)
+        if [[ -n "$_gri_legacy_slug" && "$_gri_slug" != "$_gri_legacy_slug" ]]; then
+          OWN_HASHED_REMOTE_SLUG="$_gri_slug"
+        fi
+        phys_remote=$(cd "$REMOTE_ROOT" 2>/dev/null && pwd -P) || phys_remote="$REMOTE_ROOT"
+        gstack_remote_identity "$REMOTE_URL" "$phys_remote"
+        [[ -n "$_gri_identity" ]] && OWN_PRIMARY_ID="$_gri_identity"
+        OWN_CANON_REMOTE="$_gri_canon"
+        ;;
+    esac
+  fi
+
+  OWN_ROOTS_NL=$'\n'
+  _add_own_root "${REMOTE_ROOT:-}"
+  _add_own_root "${MARKER_ROOT:-}"
+  _add_own_root "${PROJECT_ROOT:-}"
+  _add_own_root "$OWN_MAIN_ROOT"
+  _add_own_root "$PROJECT_DIR"
+
+  OWN_V2_EXACT_NL=$'\n'
+  OWN_V2_ROOTS_NL=""
+  common="${OWN_ANCHOR_COMMON:-$GIT_COMMON_DIR}"
+  phys_cwd=$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P) || phys_cwd="$PROJECT_DIR"
+  _add_own_v2_key "$PROJECT_DIR"
+  _add_own_v2_key "$phys_cwd"
+  _add_own_v2_key "$common"
+  _add_own_v2_key "$OWN_MAIN_ROOT"
+  _add_own_v2_key "${PROJECT_ROOT:-}"
+  if [[ -n "${PROJECT_ROOT:-}" ]]; then
+    _add_own_v2_key "$(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P || printf '%s' "$PROJECT_ROOT")"
+  fi
+  if [[ -n "$common" && -d "$common/worktrees" ]]; then
+    for wt in "$common/worktrees"/*; do
+      [[ -f "$wt/gitdir" ]] || continue
+      _slug_read1 "$wt/gitdir"; gd="${_sr_out%$'\r'}"
+      [[ -n "$gd" ]] || continue
+      case "$gd" in /*|[A-Za-z]:*) abs="$gd" ;; *) abs="$wt/$gd" ;; esac
+      _slug_dirname "$abs"
+      wt_root=$(cd "$_sd_out" 2>/dev/null && pwd -P) || wt_root="$_sd_out"
+      _add_own_v2_key "$wt_root"
+    done
+  fi
+  _add_own_v2_root "$OWN_MAIN_ROOT"
+  _add_own_v2_root "${PROJECT_ROOT:-}"
+  if [[ -n "${PROJECT_ROOT:-}" ]]; then
+    _add_own_v2_root "$(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P || true)"
+  fi
+}
+
+_is_subdir_v2_key() { # $1 root, $2 rest -> 0 if rest is a subdir under root
+  local root="$1" rest="$2" first entry base
+  [[ -n "$root" && -n "$rest" ]] || return 1
+  [[ "$rest" == ".git" ]] && return 0
+  first="${rest%%_*}"
+  [[ -n "$first" && -e "$root/$first" ]] && return 0
+  for entry in "$root"/* "$root"/.[!.]*; do
+    [[ -e "$entry" ]] || continue
+    base="${entry##*/}"
+    [[ "$rest" == "$base" || "$rest" == "${base}_"* ]] && return 0
+  done
+  return 1
+}
+
+# Bounded backtracking resolver from an underscore-encoded v2 key to live paths on disk.
+# Appends unique existing paths (newline-separated) into _v2lp_out.
+_v2lp_walk() { # $1 dir, $2 rem
+  local dir="$1" rem="$2" p0="" rest="" entry="" base="" full=""
+  [[ $_v2lp_vis -lt 64 && $_v2lp_cnt -lt 8 ]] || return 0
+  _v2lp_vis=$((_v2lp_vis + 1))
+  if [[ -z "$rem" ]]; then
+    if [[ -e "$dir" ]]; then
+      case $'\n'"$_v2lp_out" in *$'\n'"$dir"$'\n'*) ;; *) _v2lp_out="${_v2lp_out}${dir}"$'\n'; _v2lp_cnt=$((_v2lp_cnt + 1)) ;; esac
+    fi
+    return 0
+  fi
+  case "$rem" in
+    *_*)
+      p0="${rem%%_*}"
+      rest="${rem#*_}"
+      if [[ -n "$p0" ]]; then
+        full="${dir%/}/$p0"
+        if [[ -e "$full" ]]; then _v2lp_walk "$full" "$rest"; fi
+      fi
+      # Check only entries sharing prefix "${p0}_" (O(1) on normal directories).
+      for entry in "${dir%/}/${p0}"_*; do
+        [[ $_v2lp_vis -lt 64 && $_v2lp_cnt -lt 8 ]] || break
+        [[ -e "$entry" ]] || continue
+        base="${entry##*/}"
+        if [[ "$rem" == "$base" ]]; then
+          case $'\n'"$_v2lp_out" in *$'\n'"$entry"$'\n'*) ;; *) _v2lp_out="${_v2lp_out}${entry}"$'\n'; _v2lp_cnt=$((_v2lp_cnt + 1)) ;; esac
+        elif [[ "$rem" == "${base}_"* ]]; then
+          _v2lp_walk "$entry" "${rem#"${base}_"}"
+        fi
+      done
+      ;;
+    *)
+      full="${dir%/}/$rem"
+      if [[ -e "$full" ]]; then
+        case $'\n'"$_v2lp_out" in *$'\n'"$full"$'\n'*) ;; *) _v2lp_out="${_v2lp_out}${full}"$'\n'; _v2lp_cnt=$((_v2lp_cnt + 1)) ;; esac
+      fi
+      ;;
+  esac
+}
+
+_v2_key_live_paths() { # $1 encoded_key -> sets _v2lp_out (newline-separated)
+  local key="$1" rest0=""
+  _v2lp_out="" _v2lp_vis=0 _v2lp_cnt=0
+  [[ "$key" == _* ]] || return 0
+  rest0="${key#_}"
+  [[ -n "$rest0" ]] || return 0
+  _v2lp_walk "/" "$rest0"
+}
+
+# Check whether a live path decoded from a v2 key belongs to a DIFFERENT repository
+# than (OWN_PRIMARY_ID, OWN_LOCAL_ID). Returns 0 if different (competing), 1 if same/gone.
+_live_path_differs_from_own() { # $1 live_path
+  local lp="$1" phys="" probe="" known_common="" proj_root="" anchor="" anchor_common="" live_local="" live_fp="" rroot="" rurl="" phys_r=""
+  [[ -e "$lp" ]] || return 1
+  if [[ -d "$lp" ]]; then
+    phys=$(cd "$lp" 2>/dev/null && pwd -P) || phys="$lp"
+    probe="$phys"
+    if [[ -f "$phys/HEAD" && -f "$phys/config" ]]; then
+      known_common="$phys"
+      _slug_basename "$phys"
+      if [[ "$_sb_out" == .git ]]; then
+        _slug_dirname "$phys"; probe="$_sd_out"
+      fi
+    fi
+  else
+    _slug_dirname "$lp"
+    phys=$(cd "$_sd_out" 2>/dev/null && pwd -P) || phys="$_sd_out"
+    probe="$phys"
+  fi
+  _outermost_project_root "$probe"; proj_root="$_opr_out"
+  anchor="${proj_root:-$probe}"
+  anchor_common="$known_common"
+  if [[ -z "$anchor_common" && -e "$anchor/.git" ]]; then
+    _git_common_dir_into "$anchor"; anchor_common="$_gcd_out"
+  fi
+  if [[ -z "$anchor_common" ]]; then
+    _git_common_dir_into "$probe"; anchor_common="$_gcd_out"
+  fi
+  if [[ -n "$anchor_common" ]]; then
+    _gri_norm_path "$anchor_common"; live_local="git:$_gri_np"
+  else
+    phys_r=$(cd "$anchor" 2>/dev/null && pwd -P) || phys_r="$anchor"
+    _gri_norm_path "$phys_r"; live_local="dir:$_gri_np"
+  fi
+  _identity_matches "$live_local" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" && return 1
+
+  _fast_outermost_origin "$probe" ""
+  if [[ "$_foo_complex" -eq 0 && -n "$_foo_url" ]]; then
+    gstack_remote_slug "$_foo_url"
+    case "$_gri_slug" in
+      ""|.|..|*/*) ;;
+      *)
+        phys_r=$(cd "$_foo_root" 2>/dev/null && pwd -P) || phys_r="$_foo_root"
+        gstack_remote_identity "$_foo_url" "$phys_r"
+        _identity_matches "$_gri_identity" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" && return 1
+        ;;
+    esac
+  fi
+  if [[ "$_foo_complex" -eq 1 || -n "$_foo_url" || -n "$anchor_common" ]]; then
+    _outermost_remote_repo_into "$probe"
+    rroot="$_orr_root"
+    if [[ -n "$rroot" ]]; then
+      rurl="$_orr_url"
+      if [[ -n "$rurl" ]]; then
+        gstack_remote_slug "$rurl"
+        case "$_gri_slug" in
+          ""|.|..|*/*) ;;
+          *)
+            phys_r=$(cd "$rroot" 2>/dev/null && pwd -P) || phys_r="$rroot"
+            gstack_remote_identity "$rurl" "$phys_r"
+            _identity_matches "$_gri_identity" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" && return 1
+            ;;
+        esac
+      fi
+    fi
+  fi
+  return 0
+}
+
+_has_competing_cache_entry() { # $1 candidate -> 0 if another live repo has a cache entry for candidate; sets _hcce_same_id (0|1)
+  local cand="$1" dir f name raw val own_mk="" lp
+  _hcce_same_id=0
+  # 1. v3 entries (repo + marker) — exact recorded identity.
+  for dir in "$V3_CACHE_DIR" "$V3_CACHE_DIR/marker"; do
+    [[ -d "$dir" ]] || continue
+    for f in "$dir"/*; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      _parse_v3_entry "$f" || continue
+      [[ "$_pv3_slug" == "$cand" || "$_pv3_legacy" == "$cand" ]] || continue
+      _identity_matches "$_pv3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" && continue
+      return 0
+    done
+  done
+  # 2. v2 marker entries.
+  if [[ -n "${MARKER_ROOT:-}" ]]; then
+    _slug_msys_path "$MARKER_ROOT"
+    own_mk="${_smp_out//%/%25}"; own_mk="${own_mk//_/%5f}"; own_mk="${own_mk//\//_}"
+  fi
+  if [[ -d "$CACHE_DIR/marker" ]]; then
+    for f in "$CACHE_DIR/marker"/*; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      name="${f##*/}"
+      _slug_read1 "$f"; raw="${_sr_out%$'\r'}"
+      _slug_clean "${raw#v2:}"; val="$_sc_out"
+      [[ "$val" == "$cand" ]] || continue
+      [[ -n "$own_mk" && "$name" == "$own_mk" ]] && continue
+      return 0
+    done
+  fi
+  # 3. v2 top-level entries: resolve live paths on disk so stale worktrees and
+  #    sibling clones of the same remote never veto, while ambiguous underscore
+  #    collisions (/a_b/c vs /a/b_c) and distinct live repos DO compete.
+  if [[ -d "$CACHE_DIR" ]]; then
+    for f in "$CACHE_DIR"/*; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      name="${f##*/}"
+      _slug_read1 "$f"; raw="${_sr_out%$'\r'}"
+      _slug_clean "${raw#v2:}"; val="$_sc_out"
+      [[ "$val" == "$cand" ]] || continue
+      _v2_key_live_paths "$name"
+      [[ -n "$_v2lp_out" ]] || continue
+      while IFS= read -r lp; do
+        [[ -n "$lp" ]] || continue
+        if _live_path_differs_from_own "$lp"; then
+          _hcce_same_id=0
+          return 0
+        fi
+      done <<< "$_v2lp_out"
+      _hcce_same_id=1
+    done
+  fi
+  return 1
+}
+
+_inspect_legacy_checkpoints() { # $1 bucket_path -> sets _lcp_matches, _lcp_foreign
+  local cpdir="$1/checkpoints" f line r root norm_r phys_r
+  _lcp_matches=0 _lcp_foreign=0
+  [[ -d "$cpdir" && ! -L "$cpdir" ]] || return 0
+  for f in "$cpdir"/*.md; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    r="" root=""
+    {
+      IFS= read -r line || continue
+      [[ "${line%$'\r'}" == "---" ]] || continue
+      while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [[ "$line" == "---" ]] && break
+        case "$line" in
+          remote:*)
+            [[ -z "$r" ]] && r="${line#remote:}" && r="${r#"${r%%[! ]*}"}" && r="${r%"${r##*[! ]}"}" ;;
+          project_root:*)
+            [[ -z "$root" ]] && root="${line#project_root:}" && root="${root#"${root%%[! ]*}"}" && root="${root%"${root##*[! ]}"}" ;;
+        esac
+      done
+    } < "$f"
+    if [[ -n "$OWN_CANON_REMOTE" && -n "$r" ]]; then
+      if [[ "$r" == "$OWN_CANON_REMOTE" ]]; then _lcp_matches=$((_lcp_matches + 1))
+      else _lcp_foreign=$((_lcp_foreign + 1)); fi
+    elif [[ -n "$root" ]]; then
+      _gri_norm_path "$root"; norm_r="$_gri_np"
+      phys_r=$(cd "$root" 2>/dev/null && pwd -P) || phys_r=""
+      [[ -n "$phys_r" ]] && _gri_norm_path "$phys_r" && phys_r="$_gri_np"
+      if [[ "$OWN_ROOTS_NL" == *$'\n'"$norm_r"$'\n'* ]] || { [[ -n "$phys_r" ]] && [[ "$OWN_ROOTS_NL" == *$'\n'"$phys_r"$'\n'* ]]; }; then
+        _lcp_matches=$((_lcp_matches + 1))
+      else
+        _lcp_foreign=$((_lcp_foreign + 1))
+      fi
+    elif [[ -n "$r" ]]; then
+      _lcp_foreign=$((_lcp_foreign + 1))
+    fi
+  done
+}
+
+_upgrade_repo_identity() { # $1 slug, $2 new_id -> 0 if atomically upgraded, 1 otherwise
+  local bucket="$GSTACK_STATE_ROOT/projects/$1" id_file="$GSTACK_STATE_ROOT/projects/$1/$_REPO_ID_FILE" tmp=""
+  [[ -d "$bucket" && ! -L "$bucket" && -f "$id_file" && ! -L "$id_file" ]] || return 1
+  tmp=$(mktemp "$bucket/.repo-identity.tmp.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv -f "$tmp" "$id_file" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+
+_should_upgrade_identity() { # $1 allow_local, $2 current_owner -> 0 if should upgrade to OWN_PRIMARY_ID
+  [[ "$1" -eq 1 && "$OWN_PRIMARY_ID" != "$2" ]] || return 1
+  [[ "$OWN_PRIMARY_ID" == remote:* && "$2" == "$OWN_LOCAL_ID" ]] && return 0
+  [[ -n "$OWN_PREV_DIR_ID" && "$2" == "$OWN_PREV_DIR_ID" ]] && return 0
+  return 1
+}
+
+_SLUG_TMP_SEQ=0
+_slug_write_temp_into() { # $1 dir, $2 prefix, $3 content -> sets _swt_out; zero-fork noclobber, mktemp fallback
+  local dir="$1" prefix="$2" content="$3" cand="" _nc=0 _old_umask="" _existed=0
+  _swt_out=""
+  _SLUG_TMP_SEQ=$((_SLUG_TMP_SEQ + 1))
+  cand="$dir/.${prefix}.$$.${_SLUG_TMP_SEQ}"
+  [[ -e "$cand" || -L "$cand" ]] && _existed=1
+  _old_umask=$(umask)
+  umask 077
+  [[ -o noclobber ]] && _nc=1
+  set -C
+  if { printf '%s' "$content" > "$cand"; } 2>/dev/null; then
+    [[ $_nc -eq 0 ]] && set +C
+    umask "$_old_umask"
+    _swt_out="$cand"
+    return 0
+  fi
+  [[ $_nc -eq 0 ]] && set +C
+  umask "$_old_umask"
+  [[ $_existed -eq 0 ]] && rm -f "$cand" 2>/dev/null || true
+  cand=$(mktemp "$dir/.${prefix}.XXXXXX" 2>/dev/null) || return 1
+  if ! printf '%s' "$content" > "$cand" 2>/dev/null; then
+    rm -f "$cand" 2>/dev/null || true
+    return 1
+  fi
+  _swt_out="$cand"
+  return 0
+}
+
+_atomic_claim_repo_identity() { # $1 slug, [$2 allow_local (1|0)] -> sets _claim_status (owned|foreign|readonly), _claimed_id
+  local slug="$1" allow_local="${2:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file tmp _retry=0 _eff_local="" _eff_prev=""
+  id_file="$bucket/$_REPO_ID_FILE"
+  _claim_status="" _claimed_id=""
+  if [[ "$allow_local" -eq 1 ]]; then _eff_local="$OWN_LOCAL_ID"; _eff_prev="$OWN_PREV_DIR_ID"; fi
+  if [[ -L "$bucket" ]] || { [[ -e "$bucket" ]] && [[ ! -d "$bucket" ]]; }; then
+    _claim_status=foreign; return 0
+  fi
+  if [[ -L "$id_file" ]] || { [[ -e "$id_file" ]] && [[ ! -f "$id_file" ]]; }; then
+    _claim_status=foreign; return 0
+  fi
+  if [[ -f "$id_file" ]]; then
+    _read_repo_identity "$slug"
+    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local" "$_eff_prev"; then
+      _claim_status=owned; _claimed_id="$_rri_out"
+      if _should_upgrade_identity "$allow_local" "$_rri_out"; then
+        _upgrade_repo_identity "$slug" "$OWN_PRIMARY_ID" && _claimed_id="$OWN_PRIMARY_ID"
+      fi
+    else
+      _claim_status=foreign
+    fi
+    return 0
+  fi
+  [[ -d "$bucket" ]] || mkdir -p "$bucket" 2>/dev/null || { _claim_status=readonly; return 0; }
+  _slug_write_temp_into "$bucket" "repo-identity.tmp" "${OWN_PRIMARY_ID}"$'\n' || { _claim_status=readonly; return 0; }
+  tmp="$_swt_out"
+  if ln "$tmp" "$id_file" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    _claim_status=owned; _claimed_id="$OWN_PRIMARY_ID"
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  # Fallback when hard links are unsupported (e.g. FUSE/FAT): kernel-atomic O_CREAT|O_EXCL via noclobber.
+  if [[ ! -e "$id_file" && ! -L "$id_file" ]]; then
+    if ( set -o noclobber; printf '%s\n' "$OWN_PRIMARY_ID" > "$id_file" ) 2>/dev/null; then
+      _claim_status=owned; _claimed_id="$OWN_PRIMARY_ID"
+      return 0
+    fi
+  fi
+  # Re-read after losing race; if a noclobber winner just created an empty file, retry briefly before treating as foreign.
+  _read_repo_identity "$slug"
+  while [[ -z "$_rri_out" && -f "$id_file" && ! -L "$id_file" && $_retry -lt 3 ]]; do
+    _retry=$((_retry + 1))
+    sleep 0.01 2>/dev/null || true
+    _read_repo_identity "$slug"
+  done
+  if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local" "$_eff_prev"; then
+    _claim_status=owned; _claimed_id="$_rri_out"
+    if _should_upgrade_identity "$allow_local" "$_rri_out"; then
+      _upgrade_repo_identity "$slug" "$OWN_PRIMARY_ID" && _claimed_id="$OWN_PRIMARY_ID"
+    fi
+  elif [[ -n "$_rri_out" || -e "$id_file" || -L "$id_file" ]]; then
+    _claim_status=foreign
+  else
+    _claim_status=readonly
+  fi
+}
+
+_find_unique_remote_bucket() { # $1 primary_id -> sets _furb_out (unique slug if count == 1, else "")
+  local want="$1" pdir="$GSTACK_STATE_ROOT/projects" d name found="" count=0
+  _furb_out=""
+  [[ "$want" == remote:* && -d "$pdir" && ! -L "$pdir" ]] || return 0
+  for d in "$pdir"/* "$pdir"/.[!.]* "$pdir"/..?*; do
+    [[ -d "$d" && ! -L "$d" ]] || continue
+    name="${d##*/}"
+    _slug_clean "$name"
+    [[ "$_sc_out" == "$name" && -n "$name" && "$name" != "." && "$name" != ".." ]] || continue
+    [[ -f "$d/$_REPO_ID_FILE" && ! -L "$d/$_REPO_ID_FILE" ]] || continue
+    _read_repo_identity "$name"
+    if [[ "$_rri_out" == "$want" ]]; then
+      count=$((count + 1))
+      if [[ "$count" -eq 1 ]]; then
+        found="$name"
+      else
+        _furb_out=""
+        return 0
+      fi
+    fi
+  done
+  [[ "$count" -eq 1 ]] && _furb_out="$found"
+  return 0
+}
+
+_try_claim_candidate() { # $1 candidate_slug, $2 is_base (1|0), $3 seeded_from_v2 (1|0), [$4 allow_local (1|0)] -> sets _tc_status, _tc_id
+  local cand="$1" is_base="$2" seeded="$3" allow_local="${4:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file _eff_local="" _eff_prev=""
+  id_file="$bucket/$_REPO_ID_FILE"
+  _tc_status="" _tc_id="" _tc_adoptable=0 _tc_seeded_adopt=0
+  if [[ "$allow_local" -eq 1 ]]; then _eff_local="$OWN_LOCAL_ID"; _eff_prev="$OWN_PREV_DIR_ID"; fi
+  if [[ -L "$bucket" ]] || { [[ -e "$bucket" ]] && [[ ! -d "$bucket" ]]; }; then
+    _tc_status=foreign; return 0
+  fi
+  if [[ -L "$id_file" ]] || { [[ -e "$id_file" ]] && [[ ! -f "$id_file" ]]; }; then
+    _tc_status=foreign; return 0
+  fi
+  if [[ -f "$id_file" ]]; then
+    _read_repo_identity "$cand"
+    if _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local" "$_eff_prev"; then
+      _tc_status=owned; _tc_id="$_rri_out"
+      if _should_upgrade_identity "$allow_local" "$_rri_out"; then
+        _upgrade_repo_identity "$cand" "$OWN_PRIMARY_ID" && _tc_id="$OWN_PRIMARY_ID"
+      fi
+    else
+      _tc_status=foreign
+    fi
+    return 0
+  fi
+  if ! _bucket_has_user_files "$bucket"; then
+    if [[ "$is_base" -eq 1 ]] && _has_competing_cache_entry "$cand"; then
+      _tc_status=foreign; return 0
+    fi
+    _atomic_claim_repo_identity "$cand" "$allow_local"
+    _tc_status="$_claim_status"; _tc_id="$_claimed_id"
+    return 0
+  fi
+  # Non-empty legacy bucket without .repo-identity: claim ONLY with independent ownership evidence.
+  _inspect_legacy_checkpoints "$bucket"
+  if _has_competing_cache_entry "$cand"; then _tc_status=ambiguous; return 0; fi
+  if [[ "$_lcp_foreign" -gt 0 ]]; then
+    _tc_status=ambiguous
+    if [[ "$is_base" -eq 1 && "$seeded" -eq 1 ]]; then _tc_adoptable=1; _tc_seeded_adopt=1; fi
+    return 0
+  fi
+  if [[ "$_lcp_matches" -eq 0 && ! ( "$is_base" -eq 1 && ( "$seeded" -eq 1 || ( -n "$OWN_HASHED_REMOTE_SLUG" && "$cand" == "$OWN_HASHED_REMOTE_SLUG" ) || ( "$OWN_PRIMARY_ID" == remote:* && "$_hcce_same_id" -eq 1 ) ) ) ]]; then
+    _tc_status=ambiguous; _tc_adoptable=1; return 0
+  fi
+  _atomic_claim_repo_identity "$cand" "$allow_local"
+  _tc_status="$_claim_status"; _tc_id="$_claimed_id"
+}
+
+_claim_or_disambiguate_bucket() { # $1 base_slug, $2 seeded_from_v2, [$3 allow_local (1|0)] -> sets _res_slug, _res_claimed_id, _res_readonly, _res_contested_legacy, _res_adoptable_legacy, _res_seeded_adopt_legacy
+  local base="$1" seeded="$2" allow_local="${3:-1}" attempt=0 cand="" _eff_local="" _eff_prev="" _base_dir="$GSTACK_STATE_ROOT/projects/$1" _base_id_file="" _base_owned=0
+  _res_slug="$base" _res_claimed_id="" _res_readonly=0 _res_contested_legacy="" _res_adoptable_legacy="" _res_seeded_adopt_legacy=""
+  _ensure_own_identity
+  if [[ "$allow_local" -eq 1 ]]; then _eff_local="$OWN_LOCAL_ID"; _eff_prev="$OWN_PREV_DIR_ID"; fi
+  _base_id_file="$_base_dir/$_REPO_ID_FILE"
+  if [[ -d "$_base_dir" && ! -L "$_base_dir" && -f "$_base_id_file" && ! -L "$_base_id_file" ]]; then
+    _read_repo_identity "$base"
+    _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$_eff_local" "$_eff_prev" && _base_owned=1
+  fi
+  if [[ "$_base_owned" -eq 0 && "$seeded" -eq 0 && "$OWN_PRIMARY_ID" == remote:* ]]; then
+    if [[ -e "$_base_id_file" || -L "$_base_id_file" || -L "$_base_dir" ]] || ! _bucket_has_user_files "$_base_dir"; then
+      _find_unique_remote_bucket "$OWN_PRIMARY_ID"
+      if [[ -n "$_furb_out" ]]; then
+        _res_slug="$_furb_out"; _res_claimed_id="$OWN_PRIMARY_ID"; return 0
+      fi
+    fi
+  fi
+  _try_claim_candidate "$base" 1 "$seeded" "$allow_local"
+  case "$_tc_status" in
+    owned) _res_slug="$base"; _res_claimed_id="$_tc_id"; return 0 ;;
+    readonly) _res_slug="$base"; _res_readonly=1; return 0 ;;
+    ambiguous)
+      _res_contested_legacy="$base"
+      [[ "$_tc_adoptable" -eq 1 ]] && _res_adoptable_legacy="$base"
+      [[ "$_tc_seeded_adopt" -eq 1 ]] && _res_seeded_adopt_legacy="$base"
+      ;;
+  esac
+  if [[ "$OWN_PRIMARY_ID" == remote:* ]]; then
+    _find_unique_remote_bucket "$OWN_PRIMARY_ID"
+    if [[ -n "$_furb_out" ]]; then
+      _res_slug="$_furb_out"; _res_claimed_id="$OWN_PRIMARY_ID"; return 0
+    fi
+  fi
+  while [[ $attempt -lt 64 ]]; do
+    gstack_collision_slug "$base" "$OWN_PRIMARY_ID" "$attempt"
+    cand="$_gri_collision_slug"
+    case "$cand" in ""|.|..) attempt=$((attempt + 1)); continue ;; esac
+    _try_claim_candidate "$cand" 0 "$seeded" "$allow_local"
+    case "$_tc_status" in
+      owned) _res_slug="$cand"; _res_claimed_id="$_tc_id"; return 0 ;;
+      readonly) _res_slug="$cand"; _res_readonly=1; return 0 ;;
+    esac
+    attempt=$((attempt + 1))
+  done
+  gstack_collision_slug "$base" "$OWN_PRIMARY_ID" 64
+  _res_slug="$_gri_collision_slug"; _res_readonly=1
+}
+
+_bucket_has_foreign_owner() { # $1 slug, [$2 ignore_legacy_cp (0|1)] -> 0 if foreign-owned or contested by another live repo, 1 otherwise
+  local slug="$1" ignore_cp="${2:-0}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file dir f
+  id_file="$bucket/$_REPO_ID_FILE"
+  _ensure_own_identity
+  [[ -L "$bucket" ]] && return 0
+  if [[ -L "$id_file" ]]; then return 0; fi
+  if [[ -f "$id_file" ]]; then
+    _read_repo_identity "$slug"
+    _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || return 0
+  fi
+  if [[ "$ignore_cp" -eq 0 ]]; then
+    _inspect_legacy_checkpoints "$bucket"
+    [[ "$_lcp_foreign" -gt 0 ]] && return 0
+  fi
+  for dir in "$V3_CACHE_DIR" "$V3_CACHE_DIR/marker"; do
+    [[ -d "$dir" ]] || continue
+    for f in "$dir"/*; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      _parse_v3_entry "$f" || continue
+      [[ "$_pv3_slug" == "$slug" || "$_pv3_legacy" == "$slug" ]] || continue
+      _identity_matches "$_pv3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || return 0
+    done
+  done
+  _has_competing_cache_entry "$slug" && return 0
+  return 1
+}
+
+# The owner this checkout's own v3 cache entry recorded before its remote
+# changed (its prev: line). A bucket that still carries that owner is this
+# folder's earlier bucket: --adopt-legacy --from may copy from it.
+_V3_PREV=""
+_is_prev_owner_bucket() { # $1 slug -> 0 when its .repo-identity equals _V3_PREV
+  local b="$GSTACK_STATE_ROOT/projects/$1"
+  [[ -n "$_V3_PREV" && -d "$b" && ! -L "$b" && -f "$b/$_REPO_ID_FILE" && ! -L "$b/$_REPO_ID_FILE" ]] || return 1
+  _read_repo_identity "$1"
+  [[ "$_rri_out" == "$_V3_PREV" ]]
+}
+
+# Prior v2-seeded bucket split during upgrade because its legacy checkpoints
+# carry a previous remote; adoptable unless another live repo claims or contests it.
+_V3_ADOPT=""
+_is_seeded_legacy_adoptable() { # $1 slug -> 0 when adoptable as this checkout's prior v2 bucket
+  [[ -n "$_V3_ADOPT" && "$_V3_ADOPT" == "$1" ]] && ! _bucket_has_foreign_owner "$1" 1
+}
+
+_note_former_slug() { # $1 active_slug, $2 former_slug -> 0 if newly appended, 1 if already present or skipped
+  local ffile="$GSTACK_STATE_ROOT/projects/$1/.former-slugs"
+  [[ -n "$1" && -n "$2" && "$1" != "$2" && "$2" != . && "$2" != .. ]] || return 1
+  ! grep -qxF -- "$2" "$ffile" 2>/dev/null || return 1
+  _slug_dirname "$ffile"
+  mkdir -p "$_sd_out" 2>/dev/null && printf '%s\n' "$2" >> "$ffile" 2>/dev/null
+}
+
+SLUG=""
+
+# 0. Explicit env override — wins over everything. Escape hatch for vendored
+#    sub-repos and other genuine "subdir IS its own project" edge cases.
+SLUG_FROM_ENV=0
+if [[ -n "${GSTACK_PROJECT_SLUG:-}" ]]; then
+  _slug_clean "$GSTACK_PROJECT_SLUG"; SLUG="$_sc_out"
+  # A pin of "." or ".." would file state outside projects/; ignore it.
+  case "$SLUG" in .|..) SLUG="" ;; esac
+  # Per-invocation escape hatch, never a durable identity: persisting it
+  # would rebind THIS cwd's slug for every later env-less run (observed: a
+  # test exporting GSTACK_PROJECT_SLUG from the repo root rebound the whole
+  # repo's session state to the test's slug). Only activate when sanitized
+  # pin is actually usable so invalid pins like ".." still run ownership checks.
+  if [[ -n "$SLUG" ]]; then SLUG_FROM_ENV=1; fi
+fi
+
+# 1. Walk up from pwd, tracking the OUTERMOST ancestor with a canonical
+#    project-identity marker. The walk stops at "/" so we never escape the
+#    filesystem root. Markers are an allow-list (not a blacklist) so new
+#    build/deploy tools cannot silently establish phantom project roots.
+#
+#    Markers: .git can be a directory (normal repo) or a file (worktree /
+#    submodule pointer). Everything else is a file at the directory's top
+#    level.
+#    Two tiers of markers:
+#    - STRONG markers (canonical version-control / language project files):
+#      .git, .project.yaml, package.json, pyproject.toml, Cargo.toml, Gemfile,
+#      go.mod. These signal "this directory is a real project of its own."
+#    - WEAK markers (content-only project signals): README.md, README, LICENSE.
+#      These catch content folders (markdown bundles, asset collections, AJ's
+#      loadout-style folders) that have no programming-language project files
+#      but ARE the user's project root.
+#    Rule: outermost STRONG marker wins. If no strong marker exists anywhere on
+#    the chain, outermost WEAK marker wins. This means a vendored sub-repo
+#    (e.g. `loadout/starter-pack/.git`) correctly keeps its own slug even when
+#    a weak-marker parent (`loadout/README.md`) is higher up — the sub-repo IS
+#    its own project. But a deploy-artifact-only subdir (`loadout/site/.vercel`)
+#    correctly folds into the content-project parent (`loadout/README.md`),
+#    because `.vercel` is not a marker at all.
+_outermost_project_root() {
+  local dir="$1"
+  local outermost_strong=""
+  local outermost_weak=""
+  local parent="" depth=0
+  # Terminate on dirname's FIXED POINT, not on a literal "/": under git-bash
+  # on Windows a mixed-form path walks C:/Users -> C: -> . -> . forever, which
+  # hung every bin that evals gstack-slug (caught by windows-free-tests CI).
+  # The depth cap is belt-and-braces for exotic path forms (UNC, //server).
+  while [[ -n "$dir" && "$dir" != "/" && $depth -lt 64 ]]; do
+    if [[ -e "$dir/.git" \
+       || -f "$dir/.project.yaml" \
+       || -f "$dir/package.json" \
+       || -f "$dir/pyproject.toml" \
+       || -f "$dir/Cargo.toml" \
+       || -f "$dir/Gemfile" \
+       || -f "$dir/go.mod" ]]; then
+      outermost_strong="$dir"
+    elif [[ -f "$dir/README.md" \
+         || -f "$dir/README" \
+         || -f "$dir/README.rst" \
+         || -f "$dir/LICENSE" \
+         || -f "$dir/LICENSE.md" ]]; then
+      outermost_weak="$dir"
+    fi
+    _slug_dirname "$dir"; parent="$_sd_out"
+    [[ "$parent" == "$dir" ]] && break # dirname fixed point (C:/, ., //srv)
+    dir="$parent"
+    depth=$((depth + 1))
+  done
+  # Strong markers win over weak; either wins over nothing.
+  if [[ -n "$outermost_strong" ]]; then
+    _opr_out="$outermost_strong"
+  else
+    _opr_out="$outermost_weak"
+  fi
+}
+
+# 1a. Outermost REMOTE-BEARING repo root: walk the same ancestor chain and
+#     track the outermost dir that has a `.git` entry (directory for normal
+#     clones, FILE for git-worktrees/submodules — `git -C` resolves a
+#     worktree's remote through its main clone) AND whose `origin` remote
+#     resolves. This is the canonical-identity walk: a marker-only ancestor
+#     with no resolvable origin (stray empty ~/.git, stray package.json)
+#     cannot win here, so it cannot hijack remote-derived identity the way
+#     it can hijack the marker walk above. Nested-repo semantics preserved:
+#     an inner repo under an outer canonical-remote repo still resolves to
+#     the OUTER repo's remote (outermost wins), same as before.
+#     Note: git spawns only at `.git`-bearing ancestors — typically one.
+_outermost_remote_repo_into() { # $1 dir -> sets _orr_root, _orr_url
+  local dir="$1" parent="" depth=0 u=""
+  _orr_root=""
+  _orr_url=""
+  while [[ -n "$dir" && "$dir" != "/" && $depth -lt 64 ]]; do
+    if [[ -e "$dir/.git" ]]; then
+      if u=$(_git_raw_origin_url "$dir") && [[ -n "$u" ]]; then
+        _orr_root="$dir"
+        _orr_url="$u"
+      fi
+    fi
+    _slug_dirname "$dir"; parent="$_sd_out"
+    [[ "$parent" == "$dir" ]] && break # dirname fixed point (C:/, ., //srv)
+    dir="$parent"
+    depth=$((depth + 1))
+  done
+}
+
+_outermost_remote_repo() {
+  _outermost_remote_repo_into "$1"
+  printf '%s' "$_orr_root"
+}
+
+# Only compute the project root if we don't already have a slug (env override
+# took precedence). The walk is cheap (~10 stats on the deepest realistic cwd).
+PROJECT_ROOT=""
+if [[ -z "$SLUG" ]]; then
+  _opr_out=""
+  _outermost_project_root "$PROJECT_DIR"
+  PROJECT_ROOT="$_opr_out"
+fi
+
+# Lazy, memoized remote discovery. Needed on exactly two paths: fresh
+# resolution (no usable cache) and the degraded-ancestor heal check below.
+# Gating it keeps ordinary cache hits git-spawn-free.
+REMOTE_ROOT=""
+REMOTE_URL=""
+_REMOTE_RESOLVED=0
+_resolve_remote() {
+  if [[ "$_REMOTE_RESOLVED" -eq 1 ]]; then return 0; fi
+  _REMOTE_RESOLVED=1
+  REMOTE_ROOT=""
+  REMOTE_URL=""
+  if [[ -n "${MARKER_ROOT:-}" ]]; then
+    # A marked folder consults only its own remote, never an outer repo's.
+    if [[ -e "$MARKER_ROOT/.git" ]]; then
+      REMOTE_URL=$(_git_raw_origin_url "$MARKER_ROOT") || REMOTE_URL=""
+      [[ -n "$REMOTE_URL" ]] && REMOTE_ROOT="$MARKER_ROOT"
+    fi
+  else
+    _outermost_remote_repo_into "$PROJECT_DIR"
+    REMOTE_ROOT="$_orr_root"
+    REMOTE_URL="$_orr_url"
+  fi
+  return 0
+}
+
+# 0m. Project marker (#2649, #1923). A .gstack-project counts when it is a
+#     regular file (not a link or a directory) owned by this user, below $HOME
+#     when the cwd is under $HOME, and its folder is a git toplevel or not inside
+#     any git work tree. So a cloned repo can't plant one in a subfolder to pick a
+#     bucket by folder name, and a stray ~/.gstack-project can't swallow every
+#     project. Ignored markers are listed by --identity only.
+MARKER_ROOT=""
+MARKER_IGNORED=""
+_HOME_LOG="${HOME:-}"
+_HOME_PHYS=""
+_UNDER_HOME=0
+_is_home_or_above() {
+  local h
+  for h in "$_HOME_LOG" "$_HOME_PHYS"; do
+    [[ -n "$h" && ( "$h" == "$1" || "$h" == "$1"/* || "$1" == / ) ]] && return 0
+  done
+  return 1
+}
+# Prints why the marker in folder $1 does not count; nothing when it counts.
+# $2 overrides whether the walk stops at $HOME (default: the cwd is under it).
+_marker_reason() {
+  local m="$1/.gstack-project" d parent depth=0 under="${2:-$_UNDER_HOME}"
+  if [[ -L "$m" ]]; then echo "a symbolic link"; return 0; fi
+  if [[ -d "$m" ]]; then echo "a directory, not a file: rmdir '$m' && touch '$m'"; return 0; fi
+  [[ -f "$m" ]] || { echo "not a regular file"; return 0; }
+  [[ -O "$m" ]] || { echo "owned by another user"; return 0; }
+  _slug_basename "$1"; _slug_clean "$_sb_out"
+  case "$_sc_out" in
+    ""|.|..) echo "its folder name has no letter or digit gstack can use in a project name; rename the folder or set GSTACK_PROJECT_SLUG"; return 0 ;;
+  esac
+  if [[ "$under" -eq 1 ]] && _is_home_or_above "$1"; then echo "at or above \$HOME"; return 0; fi
+  [[ ! -e "$1/.git" ]] || return 0
+  _slug_dirname "$1"; d="$_sd_out"
+  while [[ $depth -lt 64 ]]; do
+    if [[ "$under" -eq 1 ]] && _is_home_or_above "$d"; then break; fi
+    if [[ -e "$d/.git" ]]; then echo "inside the git work tree at $d; a marker counts only at a repository's top folder"; return 0; fi
+    _slug_dirname "$d"; parent="$_sd_out"; [[ "$parent" == "$d" ]] && break
+    d="$parent"; depth=$((depth + 1))
+  done
+  return 0
+}
+_find_project_marker() {
+  local dir="$1" parent="" why="" depth=0
+  while [[ -n "$dir" && $depth -lt 64 ]]; do
+    if [[ -e "$dir/.gstack-project" || -L "$dir/.gstack-project" ]]; then
+      why=$(_marker_reason "$dir")
+      if [[ -z "$why" ]]; then MARKER_ROOT=$(cd "$dir" 2>/dev/null && pwd -P) || MARKER_ROOT=""; [[ -z "$MARKER_ROOT" ]] || return 0; why="unreadable folder"; fi
+      MARKER_IGNORED="${MARKER_IGNORED}$dir/.gstack-project ($why)"$'\n'
+    fi
+    if [[ "$_UNDER_HOME" -eq 1 ]] && _is_home_or_above "$dir"; then break; fi
+    _slug_dirname "$dir"; parent="$_sd_out"; [[ "$parent" == "$dir" ]] && break
+    dir="$parent"; depth=$((depth + 1))
+  done
+  return 0
+}
+# A linked worktree outside the marked folder follows its main checkout: on a
+# miss the walk repeats from the main checkout, under that folder's $HOME rule.
+if [[ -z "$SLUG" && "$MODE" != "repo" && ! ( "$MODE" == get && "$MODE_ARG" == REPO_SLUG ) ]]; then
+  _HOME_PHYS=$(cd "$_HOME_LOG" 2>/dev/null && pwd -P) || _HOME_PHYS=""
+  for _h in "$_HOME_LOG" "$_HOME_PHYS"; do
+    [[ -n "$_h" && "$_h" != / && "$PROJECT_DIR" == "$_h"/* ]] && _UNDER_HOME=1
+  done
+  _find_project_marker "$PROJECT_DIR"
+  _main=""
+  _slug_basename "${GIT_COMMON_DIR:-x}"
+  if [[ "$_sb_out" == .git ]]; then _slug_dirname "$GIT_COMMON_DIR"; _main="$_sd_out"; fi
+  if [[ -z "$MARKER_ROOT" && -n "$_main" && "$PROJECT_DIR" != "$_main" && "$PROJECT_DIR" != "$_main"/* ]]; then
+    _cwd_under=$_UNDER_HOME
+    _UNDER_HOME=0
+    for _h in "$_HOME_LOG" "$_HOME_PHYS"; do
+      [[ -n "$_h" && "$_h" != / && "$_main" == "$_h"/* ]] && _UNDER_HOME=1
+    done
+    _find_project_marker "$_main"
+    _UNDER_HOME=$_cwd_under
+  fi
+  # A marker at a linked worktree's top folder stands for its main checkout.
+  if [[ -n "$MARKER_ROOT" && -f "$MARKER_ROOT/.git" ]]; then
+    _git_common_dir_into "$MARKER_ROOT"; _mc="$_gcd_out"
+    _slug_basename "${_mc:-x}"
+    if [[ "$_sb_out" == .git ]]; then _slug_dirname "$_mc"; MARKER_ROOT="$_sd_out"; fi
+  fi
+fi
+_write_cache_entry() { # $1 file, $2 content; atomic, best-effort
+  local dir tmp
+  _slug_dirname "$1"; dir="$_sd_out"
+  [[ -d "$dir" ]] || mkdir -p "$dir" 2>/dev/null || return 0
+  _slug_write_temp_into "$dir" "slug" "$2" || return 0
+  tmp="$_swt_out"
+  mv "$tmp" "$1" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  return 0
+}
+CONTESTED_LEGACY=""
+_WARM_V3_HIT=0
+if [[ -n "$MARKER_ROOT" ]]; then
+  PROJECT_ROOT="$MARKER_ROOT"
+  _slug_msys_path "$MARKER_ROOT"
+  _mk_v2="${_smp_out//%/%25}"; _mk_v2="${_mk_v2//_/%5f}"; _mk_v2="${_mk_v2//\//_}"
+  MARKER_CACHE="$CACHE_DIR/marker/$_mk_v2"
+  _slug_v3_key "$MARKER_ROOT"; MARKER_V3_CACHE="$V3_CACHE_DIR/marker/$_sv3k_out"
+  _m_old_v3_slug="" _m_old_v3_id="" _m_old_v3_rem="" _m_old_v3_prev="" _m_old_v3_adopt=""
+  if [[ -f "$MARKER_V3_CACHE" ]] && _parse_v3_entry "$MARKER_V3_CACHE"; then
+    _m_old_v3_slug="$_pv3_slug"
+    _m_old_v3_id="$_pv3_id"
+    _m_old_v3_rem="$_pv3_rem"
+    _m_old_v3_prev="$_pv3_prev"
+    _m_old_v3_adopt="$_pv3_adopt"
+    _V3_PREV="$_pv3_prev"
+    _V3_ADOPT="$_pv3_adopt"
+    _read_repo_identity "$_pv3_slug"
+    if [[ -n "$_rri_out" && "$_rri_out" == "$_pv3_id" ]] && _v2_agrees_with_v3 "$MARKER_CACHE" "$_pv3_slug" "$_pv3_id" && _v3_config_agrees "$_pv3_id" "$_pv3_cfg" "$PROJECT_DIR" "$MARKER_ROOT"; then
+      SLUG="$_pv3_slug"
+      CONTESTED_LEGACY="$_pv3_legacy"
+      _WARM_V3_HIT=1
+    fi
+  fi
+  if [[ -z "$SLUG" ]]; then
+    _ensure_own_identity
+    _m_v3_replaced=0
+    case "$_m_old_v3_id" in
+      remote:*|git:*) _identity_matches "$_m_old_v3_id" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || _m_v3_replaced=1 ;;
+    esac
+    if [[ "$_m_v3_replaced" -eq 0 && -n "$_m_old_v3_rem" && -n "$OWN_CANON_REMOTE" && "$OWN_CANON_REMOTE" != "$_m_old_v3_rem" ]]; then
+      _m_v3_replaced=1
+    fi
+    if [[ "$_m_v3_replaced" -eq 1 ]]; then _V3_PREV="$_m_old_v3_id"; _V3_ADOPT=""; else _V3_PREV="$_m_old_v3_prev"; _V3_ADOPT="$_m_old_v3_adopt"; fi
+    _m_seed=""; _m_seeded=0
+    if [[ "$_m_v3_replaced" -eq 0 && -f "$MARKER_CACHE" ]]; then
+      _slug_read1 "$MARKER_CACHE"; _m="${_sr_out%$'\r'}"
+      if [[ "$_m" == v2:* ]]; then
+        _slug_clean "${_m#v2:}"; _m_seed="$_sc_out"
+        case "$_m_seed" in ""|.|..) _m_seed="" ;; *) _m_seeded=1 ;; esac
+      fi
+    fi
+    _m_base="$_m_seed"
+    if [[ -z "$_m_base" ]]; then
+      _resolve_remote
+      if [[ -n "$REMOTE_URL" ]]; then
+        gstack_remote_slug "$REMOTE_URL"
+        _m_base="$_gri_slug"
+        case "$_m_base" in ""|.|..|*/*) _m_base="" ;; esac
+      fi
+      _m_base="${_m_base:-$(basename "$MARKER_ROOT" | tr -cd 'a-zA-Z0-9._-')}"
+      case "$_m_base" in .|..) _m_base="" ;; esac
+    fi
+    if [[ -n "$_m_base" ]]; then
+      _claim_or_disambiguate_bucket "$_m_base" "$_m_seeded" "$((1 - _m_v3_replaced))"
+      SLUG="$_res_slug"
+      CONTESTED_LEGACY="$_res_contested_legacy"
+      [[ -n "$_res_seeded_adopt_legacy" ]] && _V3_ADOPT="$_res_seeded_adopt_legacy"
+      if [[ "$_res_readonly" -eq 0 ]]; then
+        if [[ "$_m_v3_replaced" -eq 1 && -n "$_m_old_v3_slug" && "$_m_old_v3_slug" != "$SLUG" ]] \
+          && _is_prev_owner_bucket "$_m_old_v3_slug" \
+          && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_m_old_v3_slug"; then
+          if _note_former_slug "$SLUG" "$_m_old_v3_slug"; then
+            echo "gstack: this folder's git remote changed, so it now files under projects/$SLUG; what it saved under the previous remote is still in projects/$_m_old_v3_slug (bring it over with: gstack-slug --adopt-legacy --from $_m_old_v3_slug)" >&2
+          fi
+        fi
+        if [[ -n "$_res_adoptable_legacy" && "$_res_adoptable_legacy" != "$SLUG" ]] \
+          && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_res_adoptable_legacy" \
+          && { _is_seeded_legacy_adoptable "$_res_adoptable_legacy" || ! _bucket_has_foreign_owner "$_res_adoptable_legacy"; }; then
+          if _note_former_slug "$SLUG" "$_res_adoptable_legacy" && [[ -n "$_V3_ADOPT" && "$_V3_ADOPT" == "$_res_adoptable_legacy" ]]; then
+            echo "gstack: this folder's git remote changed, so it now files under projects/$SLUG; what it saved under the previous remote is still in projects/$_res_adoptable_legacy (bring it over with: gstack-slug --adopt-legacy --from $_res_adoptable_legacy)" >&2
+          fi
+        fi
+      fi
+      if [[ "$_res_readonly" -eq 0 && -n "$_res_claimed_id" ]]; then
+        _write_v3_if_changed "$MARKER_V3_CACHE" "$SLUG" "$_res_claimed_id" "$OWN_CFG_FP" "$CONTESTED_LEGACY" "$OWN_CANON_REMOTE" "$_V3_PREV" "$_V3_ADOPT"
+        _write_cache_entry "$MARKER_CACHE" "v2:$SLUG"
+      fi
+      if [[ "$_m_seeded" -eq 0 && "$_m_v3_replaced" -eq 0 ]]; then
+        # One notice when the marker first moves this folder away from a bucket
+        # that holds checkpoints (stderr only; later runs are marker-cache hits).
+        for _f in "$CACHE_FILE" "$MAIN_CACHE_FILE" "$LEGACY_CACHE_FILE"; do
+          [[ -n "$_f" && -f "$_f" ]] || continue
+          _old=$(cat "$_f" 2>/dev/null || true); _old=$(printf '%s' "${_old#v2:}" | tr -cd 'a-zA-Z0-9._-')
+          if [[ -n "$_old" && "$_old" != "$SLUG" && "$_old" != . && "$_old" != .. && -n "$(ls -A "$GSTACK_STATE_ROOT/projects/$_old/checkpoints" 2>/dev/null)" ]]; then
+            echo "gstack: $MARKER_ROOT/.gstack-project files this folder under projects/$SLUG; checkpoints saved here before are in projects/$_old (preview recovering them with: gstack-slug --adopt-legacy --from $_old --under-root)" >&2
+          fi
+          break
+        done
+      fi
+    fi
+  fi
+fi
+
+# 1b. Cached identity is STICKY (#2212): a project that used gstack before it
+#     adopted a git remote keeps its pre-origin slug — recomputing from the
+#     remote here would rename the project mid-life and orphan everything
+#     under ~/.gstack/projects/<slug>/. TWO provable bug shapes are exempt
+#     and fall through to recompute (self-heal):
+#     - Old-bug shape (#1125): the pre-walk-up resolver cached basename(pwd)
+#       for a SUBDIRECTORY of the real project — cached == pwd basename while
+#       the walk-up says pwd is NOT the project root.
+#     - Degraded-ancestor shape (2026-08-17), STRAY-REPO shape ONLY: the
+#       pre-remote-first resolver cached basename(PROJECT_ROOT) for an
+#       ancestor anchored by a .git entry whose origin does NOT resolve (the
+#       stray empty ~/.git live bug) while a remote-bearing repo BELOW it
+#       exists. A marker root anchored by package.json / pyproject etc. with
+#       NO .git is legit #2212 sticky identity (a monorepo wrapper that used
+#       gstack before its inner dir grew a remote) and must NOT be healed.
+#       Legit remote-adopting stickiness is safe too: there the repo that
+#       adopted the remote IS the marker root (REMOTE_ROOT == PROJECT_ROOT),
+#       so the heal never fires.
+_CACHE_V2=0
+_SEEDED_FROM_V2=0
+LEGACY_NOTICE_SLUG=""
+_ENTRY_FILE=""
+for _f in "$CACHE_FILE" "$NORM_CACHE_FILE" "$MAIN_CACHE_FILE" "$LEGACY_CACHE_FILE" "$NORM_LEGACY_CACHE_FILE"; do
+  if [[ -n "$_f" && -f "$_f" ]]; then _ENTRY_FILE="$_f"; break; fi
+done
+
+_is_bug_shape() { # $1 candidate -> 0 if old-bug or degraded-ancestor stray-repo shape
+  local cand="$1" pwd_base root_base=""
+  _slug_basename "$PROJECT_DIR"; _slug_clean "$_sb_out"; pwd_base="$_sc_out"
+  if [[ -n "$PROJECT_ROOT" ]]; then
+    _slug_basename "$PROJECT_ROOT"; _slug_clean "$_sb_out"; root_base="$_sc_out"
+  fi
+  if [[ "$cand" == "$pwd_base" && -n "$PROJECT_ROOT" && "$PROJECT_ROOT" != "$PROJECT_DIR" ]]; then
+    return 0
+  fi
+  if [[ -n "$PROJECT_ROOT" && "$cand" == "$root_base" && -e "$PROJECT_ROOT/.git" ]] \
+    && ! _git_raw_origin_url "$PROJECT_ROOT" >/dev/null \
+    && { _resolve_remote; [[ -n "$REMOTE_URL" && "$REMOTE_ROOT" != "$PROJECT_ROOT" ]]; }; then
+    return 0
+  fi
+  return 1
+}
+
+# 1a. Warm v3 cache hit: verified against bucket .repo-identity, v2, and current checkout config.
+_V3_CLAIMED_ID=""
+_V3_CFG_FP=""
+_V3_REM=""
+_V3_OLD_ID=""
+_V3_OLD_SLUG=""
+_V3_OLD_REM=""
+_V3_REPLACED=0
+if [[ -z "$SLUG" ]]; then
+  _v3_idx=0
+  for _v3f in "$V3_CACHE_FILE" "$V3_MAIN_CACHE_FILE" "$V3_LEGACY_CACHE_FILE"; do
+    case "$_v3_idx" in
+      0) _v2f="$CACHE_FILE"; _v2f_alt="$NORM_CACHE_FILE" ;;
+      1) _v2f="$MAIN_CACHE_FILE"; _v2f_alt="" ;;
+      2) _v2f="$LEGACY_CACHE_FILE"; _v2f_alt="$NORM_LEGACY_CACHE_FILE" ;;
+    esac
+    _v3_idx=$((_v3_idx + 1))
+    [[ -n "$_v3f" && -f "$_v3f" ]] || continue
+    if _parse_v3_entry "$_v3f"; then
+      _V3_OLD_ID="$_pv3_id"
+      _V3_OLD_SLUG="$_pv3_slug"
+      _V3_PREV="$_pv3_prev"
+      _V3_ADOPT="$_pv3_adopt"
+      _V3_OLD_REM="$_pv3_rem"
+      if ! _is_bug_shape "$_pv3_slug"; then
+        _read_repo_identity "$_pv3_slug"
+        if [[ -n "$_rri_out" && "$_rri_out" == "$_pv3_id" ]] \
+          && { _v2_agrees_with_v3 "$_v2f" "$_pv3_slug" "$_pv3_id" || { [[ -n "$_v2f_alt" ]] && _v2_agrees_with_v3 "$_v2f_alt" "$_pv3_slug" "$_pv3_id"; }; } \
+          && _v3_config_agrees "$_pv3_id" "$_pv3_cfg" "$PROJECT_DIR" ""; then
+          SLUG="$_pv3_slug"
+          _V3_CLAIMED_ID="$_pv3_id"
+          _V3_CFG_FP="$_pv3_cfg"
+          _V3_REM="$_pv3_rem"
+          if [[ -z "$_V3_CFG_FP" ]]; then
+            _effective_origin_cfg_fp "$PROJECT_DIR" ""
+            _V3_CFG_FP="$_eocf_out"
+          fi
+          CONTESTED_LEGACY="$_pv3_legacy"
+          _WARM_V3_HIT=1
+        fi
+      fi
+    fi
+    break
+  done
+fi
+
+if [[ -z "$SLUG" && -n "$_V3_OLD_ID" ]]; then
+  case "$_V3_OLD_ID" in
+    remote:*|git:*)
+      _ensure_own_identity
+      _identity_matches "$_V3_OLD_ID" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || _V3_REPLACED=1
+      ;;
+  esac
+  if [[ "$_V3_REPLACED" -eq 0 && -n "$_V3_OLD_REM" ]]; then
+    _ensure_own_identity
+    if [[ -n "$OWN_CANON_REMOTE" && "$OWN_CANON_REMOTE" != "$_V3_OLD_REM" ]]; then
+      _V3_REPLACED=1
+    fi
+  fi
+fi
+
+if [[ "$_V3_REPLACED" -eq 1 ]]; then _V3_PREV="$_V3_OLD_ID"; _V3_ADOPT=""; fi
+
+# 1b. Cold / migration path: seed from v2/unversioned entry if valid (preserving #2212 stickiness),
+#     unless an existing v3 entry at this path recorded a DIFFERENT remote: identity (replaced checkout).
+if [[ -z "$SLUG" && "$_V3_REPLACED" -eq 0 && -n "$_ENTRY_FILE" ]]; then
+  _slug_read1 "$_ENTRY_FILE"; _RAW_CACHE="${_sr_out%$'\r'}"
+  if [[ "$_RAW_CACHE" == v2:* ]]; then
+    _CACHE_V2=1
+    _RAW_CACHE="${_RAW_CACHE#v2:}"
+  fi
+  _slug_clean "$_RAW_CACHE"; _CACHED="$_sc_out"
+  case "$_CACHED" in .|..) _CACHED="" ;; esac
+  if [[ -n "$_CACHED" ]] && ! _is_bug_shape "$_CACHED"; then
+    _seed_foreign=0
+    _read_repo_identity "$_CACHED"
+    if [[ -n "$_rri_out" ]]; then
+      _ensure_own_identity
+      _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID" || _seed_foreign=1
+    fi
+    if [[ "$_seed_foreign" -eq 0 ]]; then
+      SLUG="$_CACHED"
+      _SEEDED_FROM_V2=1
+    fi
+    if [[ -n "$SLUG" && "$_CACHE_V2" -eq 0 ]]; then
+      # Unversioned (pre-#3003) entry: recompute once. Keep the sticky value
+      # unless it is exactly the old last-two slug of a 3+-segment remote.
+      _resolve_remote
+      if [[ -n "$REMOTE_URL" ]]; then
+        gstack_remote_slug "$REMOTE_URL"
+        if [[ -n "$_gri_slug" && "$_gri_slug" != "$_gri_legacy_slug" && "$_CACHED" == "$_gri_legacy_slug" ]]; then
+          SLUG="$_gri_slug"
+          LEGACY_NOTICE_SLUG="$_gri_legacy_slug"
+          _SEEDED_FROM_V2=0
+        fi
+      fi
+    fi
+  fi
+fi
+
+# 2. Canonical remote-derived slug from the outermost remote-bearing repo.
+if [[ -z "$SLUG" ]]; then
+  _resolve_remote
+  if [[ -n "$REMOTE_URL" ]]; then
+    gstack_remote_slug "$REMOTE_URL"
+    SLUG="$_gri_slug"
+    if [[ -n "$SLUG" && "$_gri_slug" != "$_gri_legacy_slug" ]]; then
+      LEGACY_NOTICE_SLUG="$_gri_legacy_slug"
+    fi
+    case "$SLUG" in ""|.|..|*/*) SLUG="" ;; esac
+    # One hint on a fresh resolve: this checkout has its own differing remote
+    # but files under an outer repo's (stderr only; the cache keeps it quiet).
+    if [[ -n "$SLUG" && -n "$REMOTE_ROOT" && "$(basename "${GIT_COMMON_DIR:-x}")" == .git ]]; then
+      _here=$(dirname "$GIT_COMMON_DIR")
+      _outer=$(cd "$REMOTE_ROOT" 2>/dev/null && pwd -P) || _outer=""
+      if [[ -n "$_outer" && "$_here" != "$_outer" ]]; then
+        _own=$(_git_raw_origin_url "$_here") || _own=""
+        if [[ -n "$_own" ]] && gstack_remote_slug "$_own" && [[ -n "$_gri_slug" && "$_gri_slug" != "$SLUG" ]]; then
+          echo "gstack: $_here has its own remote but files under projects/$SLUG (the outer repo at $_outer); to give it its own memory: touch '$_here/.gstack-project' (docs/state-root.md#nested-repos-and-umbrella-folders)" >&2
+        fi
+        gstack_remote_slug "$REMOTE_URL"
+      fi
+    fi
+  fi
+fi
+
+# 3. No git remote (or no remote at all) — use the project root's basename.
+if [[ -z "$SLUG" && -n "$PROJECT_ROOT" ]]; then
+  _slug_basename "$PROJECT_ROOT"; _slug_clean "$_sb_out"; SLUG="$_sc_out"
+fi
+
+# 4. Final fallback: no project root found anywhere on the chain. Use pwd's
+#    basename (preserves the old behavior for plain non-project folders).
+if [[ -z "$SLUG" ]]; then
+  _slug_basename "$PROJECT_DIR"; _slug_clean "$_sb_out"; SLUG="$_sc_out"
+fi
+
+# 3b. Re-sanitize unconditionally before claiming or printing.
+_slug_clean "$SLUG"; SLUG="$_sc_out"
+case "$SLUG" in .|..) SLUG="" ;; esac
+
+# 3c. A folder whose name leaves no usable letter or digit (a non-ASCII name
+#     with no remote) gets a deterministic local-<8hex> name from its own
+#     identity, claimed below like any other slug. Twin of slugFromEnvironment.
+if [[ -z "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" ]]; then
+  _ensure_own_identity
+  _lf_h=$(gstack_sha256_16 "${OWN_PREV_DIR_ID:-$OWN_PRIMARY_ID}")
+  if [[ "${#_lf_h}" -eq 16 ]]; then SLUG="local-${_lf_h:0:8}"; fi
+fi
+
+# 4b. Atomic .repo-identity ownership claim / <slug>-<8hex> disambiguation
+#     BEFORE publishing v3 or v2 cache entries.
+_RES_READONLY=0
+_ADOPTABLE_LEGACY=""
+if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_WARM_V3_HIT" -eq 0 ]]; then
+  _claim_or_disambiguate_bucket "$SLUG" "$_SEEDED_FROM_V2" "$((1 - _V3_REPLACED))"
+  SLUG="$_res_slug"
+  _V3_CLAIMED_ID="$_res_claimed_id"
+  _RES_READONLY="$_res_readonly"
+  CONTESTED_LEGACY="$_res_contested_legacy"
+  _ADOPTABLE_LEGACY="$_res_adoptable_legacy"
+  [[ -n "$_res_seeded_adopt_legacy" ]] && _V3_ADOPT="$_res_seeded_adopt_legacy"
+fi
+
+# A worktree whose own pre-#2767 entry named a different bucket that still
+# holds user files (and is NOT owned by a foreign live repo): remember it so
+# skill start can name the merge command.
+if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_ENTRY_FILE" != "$LEGACY_CACHE_FILE" && -f "$LEGACY_CACHE_FILE" ]]; then
+  _slug_read1 "$LEGACY_CACHE_FILE"; _slug_clean "${_sr_out#v2:}"; _OWN="$_sc_out"
+  _FORMER_FILE="$GSTACK_STATE_ROOT/projects/$SLUG/.former-slugs"
+  if [[ -n "$_OWN" && "$_OWN" != "$SLUG" && "$_OWN" != . && "$_OWN" != .. ]] \
+    && ! grep -qxF -- "$_OWN" "$_FORMER_FILE" 2>/dev/null \
+    && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_OWN" \
+    && ! _bucket_has_foreign_owner "$_OWN"; then
+    _slug_dirname "$_FORMER_FILE"
+    mkdir -p "$_sd_out" 2>/dev/null && printf '%s\n' "$_OWN" >> "$_FORMER_FILE" 2>/dev/null || true
+  fi
+fi
+
+# A checkout whose remote changed files under a new bucket: it may be another
+# repository cloned at the same path, so nothing is merged. The bucket its
+# previous remote owned is remembered, so skill start names it and
+# --adopt-legacy --from can copy its files over.
+if [[ "$_V3_REPLACED" -eq 1 && -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READONLY" -eq 0 \
+  && -n "$_V3_OLD_SLUG" && "$_V3_OLD_SLUG" != "$SLUG" ]] && _is_prev_owner_bucket "$_V3_OLD_SLUG" \
+  && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_V3_OLD_SLUG"; then
+  if _note_former_slug "$SLUG" "$_V3_OLD_SLUG"; then
+    echo "gstack: this folder's git remote changed, so it now files under projects/$SLUG; what it saved under the previous remote is still in projects/$_V3_OLD_SLUG (bring it over with: gstack-slug --adopt-legacy --from $_V3_OLD_SLUG)" >&2
+  fi
+fi
+
+# Fresh-machine isolation or v2-seeded remote change against an unowned legacy
+# bucket: surface the bucket in .former-slugs when no foreign repo owns or
+# contests it so skill start names it and --adopt-legacy --from works without
+# weakening isolation.
+if [[ -n "$_ADOPTABLE_LEGACY" && -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READONLY" -eq 0 && "$_ADOPTABLE_LEGACY" != "$SLUG" ]] \
+  && _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_ADOPTABLE_LEGACY" \
+  && { _is_seeded_legacy_adoptable "$_ADOPTABLE_LEGACY" || ! _bucket_has_foreign_owner "$_ADOPTABLE_LEGACY"; }; then
+  if _note_former_slug "$SLUG" "$_ADOPTABLE_LEGACY" && [[ -n "$_V3_ADOPT" && "$_V3_ADOPT" == "$_ADOPTABLE_LEGACY" ]]; then
+    echo "gstack: this folder's git remote changed, so it now files under projects/$SLUG; what it saved under the previous remote is still in projects/$_ADOPTABLE_LEGACY (bring it over with: gstack-slug --adopt-legacy --from $_ADOPTABLE_LEGACY)" >&2
+  fi
+fi
+
+# 5. Publish v3 cache and v2-compatible companion cache ONLY after ownership is
+#    durably recorded in projects/<slug>/.repo-identity.
+if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READONLY" -eq 0 && -n "$_V3_CLAIMED_ID" ]]; then
+  _pub_cfg="${_V3_CFG_FP:-$OWN_CFG_FP}"
+  _pub_rem="${_V3_REM:-$OWN_CANON_REMOTE}"
+  for _v3f in "$V3_CACHE_FILE" "$V3_LEGACY_CACHE_FILE"; do
+    _write_v3_if_changed "$_v3f" "$SLUG" "$_V3_CLAIMED_ID" "$_pub_cfg" "$CONTESTED_LEGACY" "$_pub_rem" "$_V3_PREV" "$_V3_ADOPT"
+    [[ "$V3_CACHE_FILE" == "$V3_LEGACY_CACHE_FILE" ]] && break
+  done
+  _v2_seen=$'\n'
+  for _f in "$CACHE_FILE" "$NORM_CACHE_FILE" "$LEGACY_CACHE_FILE" "$NORM_LEGACY_CACHE_FILE"; do
+    [[ -n "$_f" ]] || continue
+    case "$_v2_seen" in *$'\n'"$_f"$'\n'*) continue ;; esac
+    _v2_seen="${_v2_seen}${_f}"$'\n'
+    _write_v2_safe "$_f" "$SLUG" "$_V3_CLAIMED_ID" "$_V3_REPLACED"
+  done
+fi
+
+# One notice on the resolve that first files this project under its new
+# nested-group slug while the old shared bucket still exists (stderr only, so
+# eval consumers are unaffected; later runs are v2 cache hits and stay quiet).
+if [[ -n "$LEGACY_NOTICE_SLUG" && "$SLUG" != "$LEGACY_NOTICE_SLUG" && -d "$GSTACK_STATE_ROOT/projects/$LEGACY_NOTICE_SLUG" ]]; then
+  echo "gstack now files this project under projects/$SLUG; earlier data is still in projects/$LEGACY_NOTICE_SLUG (review and copy it with: gstack-slug --adopt-legacy)" >&2
+fi
+
+if [[ "$MODE" == "get" && ( "$MODE_ARG" == SLUG || "$MODE_ARG" == REPO_SLUG ) ]]; then
+  printf '%s\n' "$SLUG"
+  exit 0
+fi
+
+RAW_BRANCH=""
+if [[ "$MODE" != "get" || "$MODE_ARG" != FORMER_SLUGS ]]; then
+  _branch_resolved=0
+  if [[ -z "${GIT_DIR:-}" && -z "${GIT_WORK_TREE:-}" && -n "$GIT_LOCAL_DIR" && -f "$GIT_LOCAL_DIR/HEAD" ]]; then
+    _slug_read1 "$GIT_LOCAL_DIR/HEAD"; _head_line="${_sr_out%$'\r'}"
+    case "$_head_line" in
+      "ref: refs/heads/.invalid") ;;
+      "ref: refs/heads/"*)
+        _bname="${_head_line#ref: refs/heads/}"
+        if [[ -n "$GIT_COMMON_DIR" && -f "$GIT_COMMON_DIR/refs/heads/$_bname" ]] \
+          && [[ ! -e "$GIT_COMMON_DIR/refs/tags/$_bname" && ! -e "$GIT_COMMON_DIR/refs/remotes/$_bname" && ! -e "$GIT_COMMON_DIR/refs/$_bname" ]] \
+          && { [[ ! -f "$GIT_COMMON_DIR/packed-refs" ]] || ! grep -Fq -e " refs/tags/$_bname" -e " refs/remotes/$_bname" -e " refs/$_bname" "$GIT_COMMON_DIR/packed-refs" 2>/dev/null; }; then
+          RAW_BRANCH="$_bname"; _branch_resolved=1
+        fi
+        ;;
+      *)
+        if [[ "$_head_line" =~ ^[0-9a-f]{40}$ || "$_head_line" =~ ^[0-9a-f]{64}$ ]]; then
+          RAW_BRANCH="HEAD"; _branch_resolved=1
+        fi
+        ;;
+    esac
+  fi
+  if [[ "$_branch_resolved" -eq 0 ]]; then
+    RAW_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || RAW_BRANCH=""
+  fi
+fi
+_slug_clean "${RAW_BRANCH//\//-}"
+BRANCH="${_sc_out:-unknown}"
+
+if [[ "$MODE" == "get" && "$MODE_ARG" == BRANCH ]]; then
+  printf '%s\n' "$BRANCH"
+  exit 0
+fi
+FORMER_FILE="$GSTACK_STATE_ROOT/projects/$SLUG/.former-slugs"
+if [[ "$MODE" == "get" && "$MODE_ARG" == FORMER_SLUGS ]]; then
+  # Former buckets still holding user files, not owned by another project, and not dismissed.
+  while IFS= read -r _former || [[ -n "$_former" ]]; do
+    _former=$(printf '%s' "$_former" | tr -cd 'a-zA-Z0-9._-')
+    case "$_former" in ""|.|..) continue ;; esac
+    _bucket_has_user_files "$GSTACK_STATE_ROOT/projects/$_former" \
+      && { _is_prev_owner_bucket "$_former" || _is_seeded_legacy_adoptable "$_former" || ! _bucket_has_foreign_owner "$_former"; } \
+      && printf '%s\n' "$_former"
+  done < <(cat "$FORMER_FILE" 2>/dev/null || true)
+  exit 0
+fi
+_forget_former() {
+  [[ -f "$FORMER_FILE" ]] || return 0
+  local tmp
+  tmp=$(mktemp "$FORMER_FILE.XXXXXX") || return 1
+  grep -vxF -- "$1" "$FORMER_FILE" > "$tmp" || true
+  mv "$tmp" "$FORMER_FILE"
+}
+if [[ "$MODE" == "adopt-dismiss" ]]; then
+  _forget_former "$MODE_ARG" && echo "Dismissed projects/$MODE_ARG; its files are kept and skill start no longer names it."
+  exit $?
+fi
+if [[ "$MODE" == "adopt-from" ]]; then
+  FROM_BUCKET="$GSTACK_STATE_ROOT/projects/$MODE_ARG"
+  TO_BUCKET="$GSTACK_STATE_ROOT/projects/$SLUG"
+  [[ "$MODE_ARG" != "$SLUG" ]] || { echo "gstack-slug: projects/$MODE_ARG is this project's own bucket." >&2; exit 2; }
+  [[ -d "$FROM_BUCKET" && ! -L "$FROM_BUCKET" ]] || { echo "gstack-slug: no bucket at $FROM_BUCKET." >&2; exit 1; }
+  if ! _is_prev_owner_bucket "$MODE_ARG" && ! _is_seeded_legacy_adoptable "$MODE_ARG" && _bucket_has_foreign_owner "$MODE_ARG"; then
+    echo "gstack-slug: refused --adopt-legacy --from $MODE_ARG: projects/$MODE_ARG belongs to or is contested by another project (foreign identity; inspect files individually with --adopt-legacy --copy)." >&2
+    exit 1
+  fi
+  mkdir -p "$TO_BUCKET" || exit 1
+  MIGRATED=0; PENDING=0; CONFLICTING=0; UNCHANGED=0; CONFLICTS=""; PENDINGS=""
+  while IFS= read -r -d '' rel; do
+    rel="${rel#./}"
+    src="$FROM_BUCKET/$rel"; dst="$TO_BUCKET/$rel"
+    if [[ -L "$src" || ! -f "$src" ]]; then
+      PENDING=$((PENDING + 1)); PENDINGS="$PENDINGS  $rel (not a regular file; review by hand)"$'\n'; continue
+    fi
+    if [[ ! -e "$dst" ]]; then
+      mkdir -p "$(dirname "$dst")" && cp -p "$src" "$dst" && MIGRATED=$((MIGRATED + 1)) && continue
+      PENDING=$((PENDING + 1)); PENDINGS="$PENDINGS  $rel (copy failed)"$'\n'; continue
+    fi
+    if cmp -s "$src" "$dst"; then UNCHANGED=$((UNCHANGED + 1)); continue; fi
+    if [[ "$rel" == *.jsonl && -f "$dst" && ! -L "$dst" ]]; then
+      # Append-only logs: add the lines this bucket lacks, keeping its order.
+      tmp=$(mktemp "$dst.XXXXXX") || { PENDING=$((PENDING + 1)); continue; }
+      if { cat "$dst"; awk 'FNR == NR { seen[$0] = 1; next } !($0 in seen) { seen[$0] = 1; print }' "$dst" "$src"; } > "$tmp"; then
+        if cmp -s "$tmp" "$dst"; then rm -f "$tmp"; UNCHANGED=$((UNCHANGED + 1)); else mv "$tmp" "$dst"; MIGRATED=$((MIGRATED + 1)); fi
+      else
+        rm -f "$tmp"; PENDING=$((PENDING + 1)); PENDINGS="$PENDINGS  $rel (merge failed)"$'\n'
+      fi
+      continue
+    fi
+    CONFLICTING=$((CONFLICTING + 1)); CONFLICTS="$CONFLICTS  $rel"$'\n'
+  done < <(cd "$FROM_BUCKET" && find . \( -type f -o -type l \) ! -name .former-slugs ! -name .repo-identity ! -name '.repo-identity.*' -print0 2>/dev/null)
+  echo "adopt-legacy --from $MODE_ARG into projects/$SLUG: migrated $MIGRATED, pending $PENDING, conflicting $CONFLICTING, unchanged $UNCHANGED"
+  [[ -z "$PENDINGS" ]] || printf 'Pending (left in projects/%s):\n%s' "$MODE_ARG" "$PENDINGS"
+  [[ -z "$CONFLICTS" ]] || printf 'Conflicting (both differ; nothing overwritten, compare by hand):\n%s' "$CONFLICTS"
+  echo "projects/$MODE_ARG is kept; delete it yourself once you are satisfied."
+  _forget_former "$MODE_ARG" || true
+  [[ "$PENDING" -eq 0 ]]
+  exit $?
+fi
+if [[ "$MODE" == "default" || "$MODE" == "repo" ]]; then
+  echo "SLUG=$SLUG"
+  echo "BRANCH=$BRANCH"
+  exit 0
+fi
+
+# ── Project identity (#3003) ─────────────────────────────────────────────────
+# Identity = canonical remote; the root is identity only when there is no
+# remote. Roots are physical (pwd -P) so a symlinked spelling compares equal.
+ID_REMOTE=""
+ID_ROOT=""
+ID_LEGACY=""
+_resolve_identity() {
+  _resolve_remote
+  if [[ -n "$REMOTE_URL" ]]; then
+    gstack_remote_slug "$REMOTE_URL"
+    ID_REMOTE="$_gri_canon"
+    ID_ROOT="$REMOTE_ROOT"
+    if [[ -n "$_gri_legacy_slug" && "$_gri_slug" != "$_gri_legacy_slug" && "$_gri_legacy_slug" != "$SLUG" ]]; then
+      ID_LEGACY="$_gri_legacy_slug"
+    fi
+  else
+    if [[ -n "$PROJECT_ROOT" ]]; then
+      ID_ROOT="$PROJECT_ROOT"
+    else
+      _opr_out=""
+      _outermost_project_root "$PROJECT_DIR"
+      ID_ROOT="${_opr_out:-$PROJECT_DIR}"
+    fi
+  fi
+  ID_ROOT=$(cd "$ID_ROOT" 2>/dev/null && pwd -P) || ID_ROOT="$PROJECT_DIR"
+  if [[ -z "$ID_LEGACY" && -n "$CONTESTED_LEGACY" && "$CONTESTED_LEGACY" != "$SLUG" ]]; then
+    ID_LEGACY="$CONTESTED_LEGACY"
+  fi
+  if [[ -n "$ID_LEGACY" ]]; then
+    _ensure_own_identity
+    _read_repo_identity "$ID_LEGACY"
+    if [[ -n "$_rri_out" ]] && ! _identity_matches "$_rri_out" "$OWN_PRIMARY_ID" "$OWN_LOCAL_ID" "$OWN_PREV_DIR_ID"; then
+      ID_LEGACY=""
+    fi
+  fi
+}
+
+# Prints "<remote>\037<project_root>" from the file's leading frontmatter only.
+_checkpoint_fields() {
+  awk 'NR == 1 { if ($0 != "---") exit; next }
+       $0 == "---" { exit }
+       /^remote:/ && !r { v = $0; sub(/^remote:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); rem = v; r = 1 }
+       /^project_root:/ && !p { v = $0; sub(/^project_root:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); root = v; p = 1 }
+       END { printf "%s\037%s\n", rem, root }' "$1" 2>/dev/null || true
+}
+
+# Sets _ck_status: match | match-root (same remote, different root: info only)
+# | foreign | unstamped (checkpoint written before identity stamping existed).
+_classify_checkpoint() {
+  local fields r root
+  fields=$(_checkpoint_fields "$1")
+  r="${fields%%$'\037'*}"
+  root="${fields#*$'\037'}"
+  if [[ -n "$ID_REMOTE" && -n "$r" ]]; then
+    if [[ "$r" != "$ID_REMOTE" ]]; then _ck_status=foreign
+    elif [[ -n "$root" && "$root" != "$ID_ROOT" ]]; then _ck_status=match-root
+    else _ck_status=match
+    fi
+  elif [[ -n "$root" ]]; then
+    if [[ "$root" == "$ID_ROOT" ]]; then _ck_status=match; else _ck_status=foreign; fi
+  elif [[ -n "$r" ]]; then
+    _ck_status=foreign
+  else
+    _ck_status=unstamped
+  fi
+}
+
+# Physical root of the checkout holding $1 (nearest .git entry), or nothing.
+_git_toplevel() {
+  local dir="$1" parent="" depth=0
+  while [[ -n "$dir" && $depth -lt 64 ]]; do
+    if [[ -e "$dir/.git" ]]; then (cd "$dir" 2>/dev/null && pwd -P); return 0; fi
+    parent=$(dirname "$dir")
+    [[ "$parent" == "$dir" ]] && break
+    dir="$parent"
+    depth=$((depth + 1))
+  done
+  return 0
+}
+
+# Prints "<branch>\037<project_root>\037<worktree>\037<title>": frontmatter
+# fields and the "## Working on:" heading (the filename's title part without it).
+_checkpoint_meta() {
+  local name
+  name=$(basename "$1" .md)
+  awk -v fallback="$name" '
+    function val(key) { v = $0; sub("^" key ":[ \t]*", "", v); sub(/[ \t\r]+$/, "", v); return v }
+    NR == 1 && $0 == "---" { fm = 1; next }
+    fm && $0 == "---" { fm = 0; next }
+    fm && /^branch:/ && !hb { b = val("branch"); hb = 1 }
+    fm && /^project_root:/ && !hr { r = val("project_root"); hr = 1 }
+    fm && /^worktree:/ && !hw { w = val("worktree"); hw = 1 }
+    !fm && /^## Working on:/ { t = val("## Working on"); exit }
+    END {
+      if (t == "") { t = fallback; sub(/^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-?/, "", t) }
+      printf "%s\037%s\037%s\037%s\n", b, r, w, t
+    }' "$1" 2>/dev/null || true
+}
+
+# Task-title form: lowercased, a leading date removed, punctuation and
+# whitespace collapsed to single spaces. Generic titles normalize to nothing.
+_norm_title() {
+  local t
+  t=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/^[[:space:]]*[0-9]{4}-?[0-9]{2}-?[0-9]{2}([-_t ]?[0-9]{2}:?[0-9]{2}(:?[0-9]{2})?)?//; s/[[:punct:][:space:]]+/ /g; s/^ //; s/ $//')
+  case "$t" in wip|checkpoint|save|notes|todo) t="" ;; esac
+  printf '%s' "$t"
+}
+
+# Ticket tokens (#123, ABC-123), one per line.
+_ticket_tokens() {
+  printf '%s\n' "$@" | grep -oE '#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+' 2>/dev/null | sort -u || true
+}
+
+_json_str() {
+  local v="${1//\\/\\\\}"
+  v="${v//\"/\\\"}"
+  printf '"%s"' "$v"
+}
+
+# Prints the checkpoint path recorded in pointer $1 when it names a regular
+# file inside a bucket's checkpoints directory; nothing otherwise.
+_pointer_target() {
+  local v dir
+  v=$(sed -n 's/^  "checkpoint": "\(.*\)",$/\1/p' "$1" 2>/dev/null | head -1)
+  v="${v//\\\"/\"}"
+  v="${v//\\\\/\\}"
+  [[ -n "$v" && -f "$v" && ! -L "$v" ]] || return 0
+  dir=$(cd "$(dirname "$v")" 2>/dev/null && pwd -P) || return 0
+  [[ "$(basename "$dir")" == checkpoints && "$(dirname "$(dirname "$dir")")" == "$STATE_PHYS/projects" ]] || return 0
+  printf '%s\n' "$v"
+}
+
+_resolve_identity
+STATE_PHYS=$(cd "$GSTACK_STATE_ROOT" 2>/dev/null && pwd -P) || STATE_PHYS="$GSTACK_STATE_ROOT"
+
+case "$MODE" in
+  get)
+    case "$MODE_ARG" in
+      PROJECT_REMOTE) printf '%s\n' "$ID_REMOTE" ;;
+      PROJECT_ROOT) printf '%s\n' "$ID_ROOT" ;;
+      PROJECT_MARKER) [[ -z "$MARKER_ROOT" ]] && echo || printf '%s\n' "$MARKER_ROOT/.gstack-project" ;;
+      LEGACY_SLUG) printf '%s\n' "$ID_LEGACY" ;;
+    esac
+    ;;
+
+  identity)
+    echo "SLUG=$SLUG"
+    echo "BRANCH=$BRANCH"
+    printf 'PROJECT_REMOTE=%q\n' "$ID_REMOTE"
+    printf 'PROJECT_ROOT=%q\n' "$ID_ROOT"
+    printf 'PROJECT_MARKER=%q\n' "${MARKER_ROOT:+$MARKER_ROOT/.gstack-project}"
+    echo "LEGACY_SLUG=$ID_LEGACY"
+    while IFS= read -r _ign; do
+      if [[ -n "$_ign" ]]; then printf 'MARKER_IGNORED=%q\n' "$_ign"; fi
+    done <<<"$MARKER_IGNORED"
+    ;;
+
+  stamp)
+    [[ -f "$MODE_ARG" ]] || { echo "gstack-slug: no such checkpoint file: $MODE_ARG" >&2; exit 1; }
+    STAMP_TMP=$(mktemp "${MODE_ARG}.stamp-XXXXXX") || exit 1
+    STAMP_WORKTREE=$(_git_toplevel "$PROJECT_DIR")
+    [[ "$STAMP_WORKTREE" != "$ID_ROOT" ]] || STAMP_WORKTREE=""
+    # The commit the save describes, so /context-restore can tell when work landed after it.
+    STAMP_HEAD=$(git -C "$PROJECT_DIR" rev-parse --verify -q HEAD 2>/dev/null) || STAMP_HEAD=""
+    if GRI_REMOTE="$ID_REMOTE" GRI_ROOT="$ID_ROOT" GRI_WORKTREE="$STAMP_WORKTREE" GRI_HEAD="$STAMP_HEAD" awk '
+      function ids() {
+        if (ENVIRON["GRI_REMOTE"] != "") print "remote: " ENVIRON["GRI_REMOTE"]
+        print "project_root: " ENVIRON["GRI_ROOT"]
+        if (ENVIRON["GRI_WORKTREE"] != "") print "worktree: " ENVIRON["GRI_WORKTREE"]
+        if (ENVIRON["GRI_HEAD"] != "") print "head: " ENVIRON["GRI_HEAD"]
+      }
+      NR == 1 { if ($0 == "---") { infm = 1; print; next } print "---"; ids(); print "---" }
+      infm && $0 == "---" { ids(); print; infm = 0; next }
+      infm && (/^remote:/ || /^project_root:/ || /^worktree:/ || /^head:/) { next }
+      { print }
+      END { if (NR == 0) { print "---"; ids(); print "---" } }' "$MODE_ARG" > "$STAMP_TMP"; then
+      mv "$STAMP_TMP" "$MODE_ARG"
+    else
+      rm -f "$STAMP_TMP"
+      exit 1
+    fi
+    ;;
+
+  classify)
+    while IFS= read -r ck_file || [[ -n "$ck_file" ]]; do
+      [[ -n "$ck_file" ]] || continue
+      _classify_checkpoint "$ck_file"
+      printf '%s\t%s\n' "$_ck_status" "$ck_file"
+    done
+    ;;
+
+  below)
+    # Checkpoints a session saved in a repository below this directory: the
+    # pointers a /context-save started here left, and (outside git) other
+    # buckets' checkpoints whose project_root lies below the cwd. Only the 200
+    # newest are read; from $HOME each project shows only its newest.
+    BELOW_CWD=$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P) || BELOW_CWD="$PROJECT_DIR"
+    BELOW_HOME=$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P) || BELOW_HOME=""
+    BELOW_SEEN=$'\n'; BELOW_ROOTS=$'\n'; BELOW_OUT=""
+    while IFS= read -r ptr; do
+      [[ -n "$ptr" ]] || continue
+      target=$(_pointer_target "$ptr")
+      [[ -n "$target" && "$BELOW_SEEN" != *$'\n'"$target"$'\n'* ]] || continue
+      BELOW_SEEN="$BELOW_SEEN$target"$'\n'
+      BELOW_OUT="$BELOW_OUT$(basename "$target")"$'\t'"POINTER $target"$'\n'
+    done < <(find "$STATE_PHYS/projects/$SLUG/checkpoint-pointers" -maxdepth 1 -name '*.json' -type f 2>/dev/null | LC_ALL=C sort -r | head -200)
+    if [[ -z "$GIT_COMMON_DIR" ]]; then
+      while IFS= read -r f; do
+        [[ -n "$f" && "$BELOW_SEEN" != *$'\n'"$f"$'\n'* ]] || continue
+        meta=$(_checkpoint_meta "$f")
+        IFS=$'\037' read -r _b root _w _t <<<"$meta"
+        [[ -n "$root" && "$root" == "$BELOW_CWD"/* ]] || continue
+        if [[ "$BELOW_CWD" == "$BELOW_HOME" ]]; then
+          [[ "$BELOW_ROOTS" != *$'\n'"$root"$'\n'* ]] || continue
+          BELOW_ROOTS="$BELOW_ROOTS$root"$'\n'
+        fi
+        BELOW_OUT="$BELOW_OUT$(basename "$f")"$'\t'"BELOW_CWD $f"$'\n'
+      done < <(find "$STATE_PHYS/projects" -mindepth 3 -maxdepth 3 -path '*/checkpoints/*.md' -type f \
+        ! -path "$STATE_PHYS/projects/$SLUG/*" 2>/dev/null \
+        | awk -F/ '{ print $NF "\t" $0 }' | LC_ALL=C sort -r | head -200 | cut -f2-)
+    fi
+    printf '%s' "$BELOW_OUT" | LC_ALL=C sort -r | head -20 | cut -f2-
+    ;;
+
+  point)
+    # A /context-save that started in DIR but filed elsewhere (a nested repo)
+    # leaves a JSON pointer in DIR's bucket so /context-restore there finds it.
+    [[ -d "$MODE_ARG" ]] || { echo "gstack-slug: no such start directory: $MODE_ARG" >&2; exit 1; }
+    [[ -f "$MODE_ARG2" && ! -L "$MODE_ARG2" ]] || { echo "gstack-slug: no such checkpoint file: $MODE_ARG2" >&2; exit 1; }
+    PT_FILE="$(cd "$(dirname "$MODE_ARG2")" && pwd -P)/$(basename "$MODE_ARG2")"
+    PT_BUCKET=$(basename "$(dirname "$(dirname "$PT_FILE")")")
+    [[ "$(basename "$(dirname "$PT_FILE")")" == checkpoints && "$(dirname "$(dirname "$(dirname "$PT_FILE")")")" == "$STATE_PHYS/projects" ]] \
+      || { echo "gstack-slug: $MODE_ARG2 is not a saved checkpoint under $GSTACK_STATE_ROOT/projects" >&2; exit 1; }
+    PT_START=$(cd "$MODE_ARG" && "$0" --get SLUG 2>/dev/null) || exit 1
+    case "$PT_START" in ""|.|..) exit 1 ;; esac
+    [[ "$PT_START" != "$PT_BUCKET" ]] || exit 0
+    IFS=$'\037' read -r _b PT_ROOT _w _t <<<"$(_checkpoint_meta "$PT_FILE")"
+    PT_DIR="$GSTACK_STATE_ROOT/projects/$PT_START/checkpoint-pointers"
+    mkdir -p "$PT_DIR" || exit 1
+    PT_OUT="$PT_DIR/$(basename "$PT_FILE" .md)--$PT_BUCKET.json"
+    printf '{\n  "checkpoint": %s,\n  "bucket": %s,\n  "project_root": %s\n}\n' \
+      "$(_json_str "$PT_FILE")" "$(_json_str "$PT_BUCKET")" "$(_json_str "$PT_ROOT")" > "$PT_OUT" || exit 1
+    echo "POINTER_WRITTEN $PT_OUT"
+    ;;
+
+  newer-task)
+    # Restore candidates arrive current-branch first. When another branch of
+    # this repository holds a newer checkpoint for the same task (a worktree
+    # below the main tree, the same title, or the same ticket token), name it
+    # so /context-restore shows both instead of silently taking the branch match.
+    NT_FIRST=""; NT_FB=""; NT_FR=""; NT_FW=""; NT_FT=""; NT_FTOK=""
+    NT_HERE=$(_git_toplevel "$PROJECT_DIR")
+    NT_MAIN=""
+    [[ "$(basename "$GIT_COMMON_DIR")" != .git ]] || NT_MAIN=$(dirname "$GIT_COMMON_DIR")
+    while IFS= read -r f || [[ -n "$f" ]]; do
+      [[ -n "$f" ]] || continue
+      if [[ -n "$NT_FIRST" ]]; then
+        nb=$(basename "$f"); fb=$(basename "$NT_FIRST")
+        [[ "${nb:0:15}" > "${fb:0:15}" ]] || continue
+      fi
+      IFS=$'\037' read -r b root wt title <<<"$(_checkpoint_meta "$f")"
+      if [[ -z "$NT_FIRST" ]]; then
+        [[ -n "$MODE_ARG" && "$b" == "$MODE_ARG" ]] || exit 0
+        NT_FIRST="$f"; NT_FB="$b"; NT_FT=$(_norm_title "$title"); NT_FTOK=$(_ticket_tokens "$title" "$b")
+        continue
+      fi
+      [[ "$b" != "$NT_FB" ]] || continue
+      wt="${wt:-$root}"
+      if [[ -n "$NT_MAIN" && "$NT_HERE" == "$NT_MAIN" && "$wt" == "$NT_MAIN"/* ]]; then
+        echo "NEWER_TASK $f"; exit 0
+      fi
+      nt=$(_norm_title "$title")
+      if [[ -n "$nt" && "$nt" == "$NT_FT" ]]; then echo "NEWER_TASK $f"; exit 0; fi
+      if [[ -n "$NT_FTOK" ]] && [[ -n "$(comm -12 <(printf '%s\n' "$NT_FTOK") <(_ticket_tokens "$title" "$b") 2>/dev/null)" ]]; then
+        echo "NEWER_TASK $f"; exit 0
+      fi
+    done
+    ;;
+
+  adopt-under)
+    # Recover checkpoints a former bucket holds for the marked folder: only
+    # those stamped (worktree:, else project_root:) at or below it. Preview
+    # unless --apply; copies are restamped with this identity and keep head:.
+    [[ -n "$MARKER_ROOT" ]] || { echo "gstack-slug: no .gstack-project applies here, so there is no marked folder to recover checkpoints for (see gstack-slug --identity)" >&2; exit 2; }
+    [[ "$MODE_ARG" != "$SLUG" ]] || { echo "gstack-slug: projects/$MODE_ARG is this project's own bucket." >&2; exit 2; }
+    AU_FROM="$STATE_PHYS/projects/$MODE_ARG/checkpoints"
+    AU_TO="$STATE_PHYS/projects/$SLUG/checkpoints"
+    if [[ ! -d "$AU_FROM" || -L "$AU_FROM" ]]; then echo "Nothing to recover: no checkpoints in projects/$MODE_ARG."; exit 0; fi
+    AU_WANT=0; AU_HAVE=0; AU_UNSTAMPED=0; AU_RC=0
+    while IFS= read -r f; do
+      [[ -n "$f" && -f "$f" && ! -L "$f" ]] || continue
+      IFS=$'\037' read -r _b root wt _t <<<"$(_checkpoint_meta "$f")"
+      if [[ -z "$root" && -z "$wt" ]]; then AU_UNSTAMPED=$((AU_UNSTAMPED + 1)); continue; fi
+      where="${wt:-$root}"
+      [[ "$where" == "$MARKER_ROOT" || "$where" == "$MARKER_ROOT"/* ]] || continue
+      dst="$AU_TO/$(basename "$f")"
+      if [[ -e "$dst" || -L "$dst" ]]; then echo "ALREADY $dst"; AU_HAVE=$((AU_HAVE + 1)); continue; fi
+      AU_WANT=$((AU_WANT + 1))
+      if [[ "$ADOPT_APPLY" -eq 0 ]]; then echo "WOULD_COPY $f"; continue; fi
+      AU_WT="${wt:-$root}"; [[ "$AU_WT" != "$ID_ROOT" ]] || AU_WT=""
+      mkdir -p "$AU_TO" && AU_TMP=$(mktemp "$AU_TO/.adopt-XXXXXX") || { echo "FAILED $f"; AU_RC=1; continue; }
+      if GRI_REMOTE="$ID_REMOTE" GRI_ROOT="$ID_ROOT" GRI_WORKTREE="$AU_WT" awk '
+        function ids() {
+          if (ENVIRON["GRI_REMOTE"] != "") print "remote: " ENVIRON["GRI_REMOTE"]
+          print "project_root: " ENVIRON["GRI_ROOT"]
+          if (ENVIRON["GRI_WORKTREE"] != "") print "worktree: " ENVIRON["GRI_WORKTREE"]
+        }
+        NR == 1 && $0 == "---" { infm = 1; print; next }
+        infm && $0 == "---" { ids(); print; infm = 0; next }
+        infm && (/^remote:/ || /^project_root:/ || /^worktree:/) { next }
+        { print }' "$f" > "$AU_TMP" && touch -r "$f" "$AU_TMP" && ln "$AU_TMP" "$dst" 2>/dev/null; then
+        rm -f "$AU_TMP"; echo "COPIED $dst"
+      elif [[ -e "$dst" || -L "$dst" ]]; then
+        rm -f "$AU_TMP"; echo "ALREADY $dst"; AU_WANT=$((AU_WANT - 1)); AU_HAVE=$((AU_HAVE + 1))
+      else
+        rm -f "$AU_TMP"; echo "FAILED $f"; AU_RC=1
+      fi
+    done < <(find "$AU_FROM" -maxdepth 1 -name '*.md' -type f 2>/dev/null | LC_ALL=C sort)
+    if [[ "$ADOPT_APPLY" -eq 1 ]]; then
+      echo "recovered $AU_WANT checkpoint(s) from projects/$MODE_ARG into projects/$SLUG ($AU_HAVE already there); projects/$MODE_ARG is unchanged"
+    else
+      echo "$AU_WANT checkpoint(s) in projects/$MODE_ARG were saved inside $MARKER_ROOT ($AU_HAVE already here); nothing copied. To copy and restamp them: gstack-slug --adopt-legacy --from $MODE_ARG --under-root --apply"
+    fi
+    [[ "$AU_UNSTAMPED" -eq 0 ]] || echo "$AU_UNSTAMPED checkpoint(s) predate identity stamps, so their folder is unknown; they stay in projects/$MODE_ARG"
+    exit "$AU_RC"
+    ;;
+
+  adopt)
+    if [[ -z "$ID_LEGACY" ]]; then
+      echo "Nothing to adopt: this project's slug ($SLUG) did not change."
+      exit 0
+    fi
+    OLD_BUCKET="$GSTACK_STATE_ROOT/projects/$ID_LEGACY"
+    NEW_BUCKET="$GSTACK_STATE_ROOT/projects/$SLUG"
+    if [[ ! -d "$OLD_BUCKET" ]]; then
+      echo "Nothing to adopt: no earlier bucket at $OLD_BUCKET."
+      exit 0
+    fi
+    OLD_REAL=$(cd "$OLD_BUCKET" && pwd -P)
+
+    # Sets _ad_label and _ad_copyable (1/0) for one path relative to OLD_BUCKET.
+    _adopt_label() {
+      _ad_copyable=1
+      case "$1" in
+        checkpoints/*.md)
+          _classify_checkpoint "$OLD_BUCKET/$1"
+          case "$_ck_status" in
+            match|match-root) _ad_label="checkpoint: matching this project" ;;
+            foreign) _ad_label="checkpoint: another project (not copyable)"; _ad_copyable=0 ;;
+            *) _ad_label="checkpoint: unknown project (saved before identity stamps)" ;;
+          esac ;;
+        *) _ad_label="no project identity: the old bucket may be shared, check before copying" ;;
+      esac
+      if [[ "$_ad_copyable" -eq 1 && -e "$NEW_BUCKET/$1" ]]; then
+        _ad_label="$_ad_label; already in new bucket (skipped)"; _ad_copyable=0
+      fi
+    }
+
+    _adopt_copy() {
+      mkdir -p "$(dirname "$NEW_BUCKET/$1")" && cp -p "$OLD_BUCKET/$1" "$NEW_BUCKET/$1" && echo "COPIED $1"
+    }
+
+    if [[ ${#COPY_PATHS[@]} -gt 0 ]]; then
+      ADOPT_RC=0
+      for rel in "${COPY_PATHS[@]}"; do
+        case "/$rel/" in
+          */../*|*/./*|//*) echo "REFUSED $rel (must be a plain path relative to $OLD_BUCKET)"; ADOPT_RC=1; continue ;;
+        esac
+        case "${rel##*/}" in
+          .repo-identity|.repo-identity.*|.former-slugs) echo "REFUSED $rel (ownership metadata cannot be copied)"; ADOPT_RC=1; continue ;;
+        esac
+        src="$OLD_BUCKET/$rel"
+        src_dir=$(cd "$(dirname "$src")" 2>/dev/null && pwd -P) || src_dir=""
+        if [[ ! -f "$src" || -L "$src" || -z "$src_dir" ]] || [[ "$src_dir" != "$OLD_REAL" && "$src_dir" != "$OLD_REAL"/* ]]; then
+          echo "REFUSED $rel (not a regular file inside $OLD_BUCKET)"; ADOPT_RC=1; continue
+        fi
+        _adopt_label "$rel"
+        if [[ "$_ad_copyable" -eq 0 ]]; then
+          echo "SKIPPED $rel ($_ad_label)"; continue
+        fi
+        _adopt_copy "$rel" || ADOPT_RC=1
+      done
+      exit "$ADOPT_RC"
+    fi
+
+    echo "gstack now files this project under: $NEW_BUCKET"
+    echo "Earlier data (shared nested-group bucket): $OLD_BUCKET"
+    echo "Nothing is copied unless you confirm it. Files:"
+    ADOPT_FILES=$(cd "$OLD_BUCKET" && find . -type f ! -name .repo-identity ! -name '.repo-identity.*' ! -name .former-slugs 2>/dev/null | sed 's#^\./##' | LC_ALL=C sort)
+    INTERACTIVE=0
+    if [[ -t 0 && -t 1 ]]; then INTERACTIVE=1; fi
+    while IFS= read -r rel; do
+      [[ -n "$rel" ]] || continue
+      _adopt_label "$rel"
+      echo "  $rel  [$_ad_label]"
+      if [[ "$INTERACTIVE" -eq 1 && "$_ad_copyable" -eq 1 ]]; then
+        printf '    copy into the new bucket? [y/N] '
+        ans=""
+        read -r ans </dev/tty || ans=""
+        case "$ans" in y|Y|yes|YES) _adopt_copy "$rel" ;; esac
+      fi
+    done <<ADOPT_LIST
+$ADOPT_FILES
+ADOPT_LIST
+    if [[ "$INTERACTIVE" -eq 0 ]]; then
+      echo "Nothing copied. Copy chosen files with: gstack-slug --adopt-legacy --copy <path> [<path>...]"
+    fi
+    ;;
+esac

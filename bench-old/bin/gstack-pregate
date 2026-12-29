@@ -1,0 +1,654 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+/**
+ * gstack-pregate — cheap checks before anything paid or remote (plan C8).
+ *
+ *   gstack-pregate [run] [--stage preflight|tests|guards|all] [--only <check,..>] [--base <branch>]
+ *                  [--allow-repo-commands] [--policy-from base|head] [--out <pregate.json>]
+ *                  [--timeout <s>] [--stall-timeout <s>] [--remote --spend-cap <usd>] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
+ *   gstack-pregate verify [--base <branch>] [--out <pregate.json>] [--json]   publication check: current tree, every registered check, no fail/incomplete, obligations cleared
+ *   gstack-pregate clear --remote <workflow.yml/job> --run-url <url> | --run <id|url> [--run …] [--allow-repo-commands] | --bundle-lane <label> | --receipt <file> [--base <branch>] [--out <pregate.json>]
+ *                  [--flaky-exception "<test file>::<case>" … --pr <n> [--grant <approval id>]]   a run with failures, under the owner's grant
+ *   gstack-pregate lanes [--explain]                             the lane list and platform tiers read from .github/workflows
+ *   gstack-pregate validate | init [--explain] [--force]         the working-tree .gstack/pregate.json
+ *   gstack-pregate pin <path>... --source <text> --reason <text> [--accept <id>]... [--into <index>] [--json]
+ *                                                                the allowlist pin entry for tracked files (lib/pregate/pin-command.ts)
+ *   gstack-pregate sealed [--range <a..b>] [--remote <name>] [--base <branch>] [--no-skip] [--json]
+ *   gstack-pregate regate --against <gated-head> --bundle <evidence-bundle.json> [--require <lanes>] [--pr <n>]
+ *                  [--from <gate-ahead.json>] [--predecessor-pr <n> | --predecessor-ref <ref>] [--base <branch>] [--json]
+ *                                                                does the gated head's evidence still cover HEAD (lib/pregate/regate.ts)
+ *                                                                the sealed-output guard (lib/sealed-guard.ts) before any push or PR creation
+ *
+ * Runs before a push (and before paid evals and any
+ * remote gate) under `set -o pipefail`, aggregates exit codes itself, prints
+ * a table plus pregate.json (schema: gstack-artifact schema pregate). Two
+ * stages with separate clocks: mechanical preflight, then test execution.
+ * Pin files (.gstack/pregate.json, .gstack/generated.json) are read from
+ * origin/<base>; their commands and the test runner run only with
+ * --allow-repo-commands. Logic: lib/pregate/*.
+ */
+import { spawnSync } from '../lib/spawn-sync';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { baseContainsHead } from '../lib/default-base';
+import { EXIT, exitTableHelp, formatResult, type PregateFile } from '../lib/headless-artifacts';
+import { PREGATE_CONFIG_PATH, explainConfig, loadConfigFromHead } from '../lib/pregate/config';
+import { describeDraft, draftConfig } from '../lib/pregate/init-draft';
+import { cmdPin } from '../lib/pregate/pin-command';
+import { entryPatterns, patternRisk } from '../lib/pregate/config';
+import { buildRunCheck } from '../lib/pregate/run-check';
+import { buildContext, defaultUserConfigPath, describeRefusal, loadedDotenvFiles } from '../lib/pregate/context';
+import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, pregateMirrorPath, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
+import { describeLane, discoverLanes } from '../lib/pregate/workflows';
+import { REMOTE_GATE_LANE } from '../lib/pregate/checks/lanes';
+import { baseBranchOf, describeSubstitution } from '../lib/pregate/remote-receipt';
+import { approvalGrants, describeExceptions, type FlakyInput } from '../lib/pregate/flaky-exception';
+import { ensureTmpExcluded } from '../lib/restamp';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession } from '../lib/lab-provenance';
+import { RESULT_CODES, resultCodeSuffix, resultLine } from '../lib/result-codes';
+import { DEFAULT_STALL_TIMEOUT_S } from '../lib/pregate/context';
+import { cancelActive, cancelActiveGraceful } from '../lib/pregate/supervise';
+import { defaultGh, evaluateRegate, renderRegate } from '../lib/pregate/regate';
+import { GATE_AHEAD_REL } from '../lib/restamp';
+import { effectivePolicy, evaluateSealed, declaredPrivate, homeRemotes, rangeCommits, renderSealed, repository, sealedErrorReport, type SealedReport } from '../lib/sealed-guard';
+import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
+import { destinationRefsUnprompted, pushUrls } from '../lib/commit-message-scan';
+import { unpublishedOnPush } from '../lib/published-commits';
+import { pushDestination } from '../lib/push-destination';
+import { fromGateAhead } from '../lib/tree-receipt';
+import { DEFAULT_EDIT_BUDGET_S, EDIT_VERDICT_OUT_REL, formatEditVerdictLine, isForbiddenOutPath, makeEditVerdict, runEditCheck, verifyEditVerdict, withEditCancelGuard } from '../lib/pregate/edit-verdict';
+
+const HELP = `gstack-pregate — cheap checks before anything paid or remote (docs/pregate.md)
+
+  run (default)   stage 1 mechanical preflight (${CHECKS.filter(c => c.stage === 'preflight').map(c => c.id).join(', ')}), then stage 2 test execution (${CHECKS.filter(c => c.stage === 'tests').map(c => c.id).join(', ')})
+  verify          publication check against ${PREGATE_OUT_REL}: current tree, every registered check present (checks=N of M;
+                  a --only or --stage record is PREGATE_INCOMPLETE), no fail or incomplete, every requires-remote obligation cleared;
+                  --base <branch> also refuses a record taken against another base (PREGATE_STALE)
+  clear           record the receipt that clears one requires-remote obligation: pregate.json/remote_gate needs
+                  --receipt <file> (the gate's PREGATE_REMOTE: line, checked against the tested tree; a tree that
+                  differs from pregate.json's only in the base branch's stamp rule is accepted and recorded as a
+                  substitution, docs/pregate.md#remote-gate-stamp-only); a
+                  test_backend/<backend> run URL is recorded as attested, not validated. --run <id|url> (repeatable)
+                  verifies GitHub Actions runs against run_profiles instead (docs/pregate.md#run-evidence), read from the base
+                  pregate.json was recorded against (a --base naming another branch refuses, base_mismatch):
+                  one run of the profile named after the lane, or for pregate.json/remote_gate one run per
+                  remote_gate_runs profile covering the gate's inventory (needs --allow-repo-commands); where a lane has a
+                  profile, --run-url is verified the same way. --flaky-exception "<test file>::<case>" (at most 3) --pr <n>
+                  --grant <approval id> takes such runs with failures when every failure is named from the run's shard
+                  results and logs, outside the PR's diff and import closure, and an owner's gstack-approvals row binds
+                  them; without --grant it prints the row to record (pregate only; docs/pregate.md#flaky-exception)
+  lanes           print every CI lane with its platform tier (from .github/workflows/*.yml)
+  validate | init the working-tree ${PREGATE_CONFIG_PATH}; validate also warns (PREGATE_PATTERN_WARN, never a failure) on an allowlist
+                  pattern that can backtrack heavily (a nested or doubled unbounded quantifier, a backreference)
+  pin <path>... --source "<upstream repository@commit and the command that built it>" --reason "<why>" [--accept <id>]... [--into <index>]
+                  print the allowlist pin entry for tracked files: each file's SHA-256 and the finding ids the secrets scan
+                  reports in it, with PIN_EVIDENCE lines (count per id, masked previews) for the policy PR; a provider-format
+                  key or private key needs --accept <id>, env.value and engine.* are refused (PREGATE_PIN_REFUSED); --into
+                  merges into an existing pin entry; read-only, and the entry counts only once it lands on the base branch
+                  (docs/pregate.md#allowlist-pins)
+  sealed [--range <a..b>] [--remote <name>] [--base <branch>] [--no-skip]
+                  the sealed-output guard (docs/pregate.md#sealed) over the commits <remote> (default: where the branch pushes) lacks, or the range,
+                  minus commits <remote> already holds as a squashed PR's refs/pull/<n>/head or whose patch landed (--no-skip scans all):
+                  run it before any push or PR creation in a repo with a \`sealed\` config; exit 1 refuses (SEALED_OUTPUT_REFUSED);
+                  it never pushes: policy=<base> + commit <sha> names where the policy was read
+  edit-check      opt-in local pre-push check (--allow-repo-commands, --budget-s 120, --verify) writing .gstack/tmp/edit-verdict.json (ship_gate=no)
+  regate --against <gated-head> --bundle <file> [--require <lanes>] [--pr <n>] [--predecessor-pr <n> | --predecessor-ref <ref>]
+                  a fresh tree receipt, each lane's reuse verdict, migration collisions (base branch and open PRs), then
+                  REGATE: needed|not-needed (docs/pregate.md#regate); \`gstack-pregate --against <head>\` is the same verb; exit 1 = needed
+
+  --stage preflight|tests|guards|all   default all; guards is the pre-push housekeeping run (docs/pregate.md#prepush):
+                                only ${PREPUSH_CHECK_IDS.join(' and ')}, each for the files the diff touched, written to ${PREGATE_GUARDS_OUT_REL}
+  --only <check,...>            restrict to these checks (${CHECK_IDS.join(', ')}; tier 2 later: ${PREGATE_TIER2.join(', ')});
+                                with --stage preflight|tests, the record keeps the checks this run skipped only from a record at
+                                the same head, tree, base and policy (PREGATE_MERGED: kept …); otherwise verify refuses it
+  --base <branch>               a branch on origin, not a commit (default: origin/HEAD's branch unless it is the
+                                checked-out one, else the PR's base, origin/main, origin/master; lib/default-base.ts)
+  --allow-repo-commands         run pin-file commands and the test runner; without it those checks are incomplete
+  --policy-from base|head       base (default, reviewed) or head (unreviewed; needs --allow-repo-commands; the head file may
+                                only add test lanes over the base copy, else PREGATE_HEAD_POLICY_LOOSENS)
+  --out <file>                  pregate.json path (default ${PREGATE_OUT_REL})
+  --timeout <s>                 timeout for each runner process (default timeout_s from the base .gstack/pregate.json, else 600):
+                                the unit-file group, each serial file, each guard without timeout_s, the remote gate; the stall
+                                timeout catches a silent one sooner
+  --step-timeout <s>            step-level timeout budget in whole seconds (1 to 86400); when --timeout is omitted, applies
+                                as the per-runner timeout instead of the 600 s default
+  --stall-timeout <s>           kill a test command's process group after this long with no output and record the check
+                                incomplete (PREGATE_STALLED); default stall_timeout_s from the base .gstack/pregate.json,
+                                else ${DEFAULT_STALL_TIMEOUT_S}; 0 disables; the --remote gate is exempt (only --timeout bounds it)
+  --remote                      run the base branch's remote_gate now instead of local tests (needs --allow-repo-commands;
+                                under --policy-from head the gate is still the base copy's); it clears the requires-remote obligation only on its
+                                PREGATE_REMOTE: tree=<tested tree> tests=<n> failed=0 line with n > 0
+  --spend-cap <usd>             the cap --remote passes to the gate (default \$GSTACK_SPEND_CAP_USD); spend is reported as
+                                spent, reserved and unknown
+  --run <id>                    the run label recorded in pregate.json and the name of this run's scratch directory (a taken name gets a numbered sibling, <id>-2 … -9)
+                                (<state root>/projects/<slug>/pregate/runs/<id>: lane and guard logs, scan files; default a unique id)
+  --from-run <id|url>           a Free Tests run on this exact tree, verified against the base branch's run profile for this OS
+                                whose workflow holds a local lane (docs/pregate.md#from-run): the selected test files its tree.json lists count as passed and
+                                are recorded with its receipt; the rest still run. A refused run prints REUSE: refused and runs everything
+  --no-mirror                   do not mirror pregate.json under the shared state root
+  --no-ci-carry                 without --from-run, the tests stage looks up the newest verified CI run at HEAD's clean tree under
+                                those profiles itself and uses it (CI_CARRY: accepted <receipt> or CI_CARRY: none (<reason>);
+                                docs/pregate.md#ci-carry), and guards reuse verified same-tree passes; this flag skips both
+  --explain                     print each selected test's provenance and each uncertain mapping
+  --json                        one JSON object on stdout; a refusal before any check runs (unavailable base, invalid pin
+                                file, WTREE_UNAVAILABLE) is {ok:false,status:'refused',code,detail,fix,docs} with exit 3,
+                                and a run carries ok and status (complete|incomplete); GSTACK_RESULT goes to stderr
+
+A failing check blocks (exit 1); incomplete never passes; requires-remote lanes are persisted
+obligations publication needs receipts for. Under 8 cores, a base-branch remote_gate or a remote
+test_backend (gstack-config) records the local test tier as a requires-remote obligation with the
+command to run instead of running it. Test progress goes to stderr live (PREGATE_TEST: per file
+for bun test, PREGATE_HEARTBEAT: after each 60 s without progress, then PREGATE: tests <verdict>);
+--json keeps stdout to the JSON document. Ends with GSTACK_RESULT: skill=pregate status=… run=<pregate.json>
+(on stderr under --json).
+${exitTableHelp()}`;
+
+function flag(args: string[], name: string): string | undefined { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; }
+
+/** Flags each verb accepts: `[flags that take a value, bare flags]`. Anything else is usage (exit 2), never a silent default run. */
+const VERB_FLAGS: Record<string, [string[], string[]]> = {
+  run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--step-timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--explain', '--json', '--remote', '--no-ci-carry', '--no-mirror']],
+  verify: [['--out', '--base'], ['--json']],
+  clear: [['--remote', '--run-url', '--run', '--bundle-lane', '--receipt', '--out', '--flaky-exception', '--pr', '--grant', '--base'], ['--allow-repo-commands']],
+  lanes: [[], ['--explain', '--json']],
+  validate: [[], ['--json']],
+  pin: [['--source', '--reason', '--accept', '--into'], ['--json']],
+  init: [[], ['--explain', '--force']],
+  sealed: [['--range', '--base', '--remote'], ['--json', '--no-skip']],
+  regate: [['--against', '--bundle', '--require', '--pr', '--from', '--predecessor', '--predecessor-pr', '--predecessor-ref', '--base', '--current'], ['--json']],
+  'edit-check': [['--base', '--budget-s', '--out'], ['--json', '--verify', '--allow-repo-commands']],
+};
+const HINTS: Record<string, string> = { '--sealed': 'the sealed-output guard is the verb `gstack-pregate sealed`' };
+
+function flagError(cmd: string, rest: string[]): string | null {
+  const spec = VERB_FLAGS[cmd];
+  if (!spec) return null;
+  const [valued, bare] = spec;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (valued.includes(a)) { if (rest[i + 1] === undefined || rest[i + 1]!.startsWith('--')) return `${a} needs a value`; i += 1; continue; }
+    if (bare.includes(a)) continue;
+    if (cmd === 'pin' && !a.startsWith('-')) continue;
+    if (a.startsWith('-')) return `unknown flag ${a} for \`${cmd}\`${HINTS[a] ? ` (${HINTS[a]})` : ''}`;
+    return `unexpected argument ${JSON.stringify(a)} for \`${cmd}\``;
+  }
+  return null;
+}
+function repoRoot(): string | null {
+  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 15_000 });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+}
+const PREGATE_LAB_OUT_REL = '.gstack/tmp/pregate.lab.json';
+const PREGATE_LAB_GUARDS_OUT_REL = '.gstack/tmp/pregate-guards.lab.json';
+function outPath(root: string, rest: string[]): string { const o = flag(rest, '--out'); return o ? path.resolve(o) : path.join(root, isLabSession(process.env) ? PREGATE_LAB_OUT_REL : PREGATE_OUT_REL); }
+
+async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: boolean): Promise<number> {
+  const stage = (flag(rest, '--stage') ?? 'all') as 'preflight' | 'tests' | 'guards' | 'all';
+  if (!['preflight', 'tests', 'guards', 'all'].includes(stage)) { process.stderr.write('gstack-pregate: --stage needs preflight, tests, guards or all\n'); return EXIT.usage; }
+  if (stage === 'guards' && (flag(rest, '--only') !== undefined || rest.includes('--remote'))) { process.stderr.write(`gstack-pregate: --stage guards runs only ${PREPUSH_CHECK_IDS.join(' and ')}; drop --only and --remote\n`); return EXIT.usage; }
+  const fromRun = flag(rest, '--from-run');
+  if (fromRun !== undefined && (stage === 'preflight' || stage === 'guards')) { process.stderr.write('gstack-pregate: --from-run applies to the tests stage (--stage tests or all)\n'); return EXIT.usage; }
+  const only = flag(rest, '--only')?.split(',').map(s => s.trim()).filter(Boolean);
+  const unknown = (only ?? []).filter(id => !CHECK_IDS.includes(id));
+  if (unknown.length) { process.stderr.write(`gstack-pregate: unknown check(s) ${unknown.join(', ')}${unknown.some(u => (PREGATE_TIER2 as readonly string[]).includes(u)) ? ' (tier 2, not in this gstack)' : ''}; known: ${CHECK_IDS.join(', ')}\n`); return EXIT.usage; }
+  const policyFrom = (flag(rest, '--policy-from') ?? 'base') as 'base' | 'head';
+  if (!['base', 'head'].includes(policyFrom)) { process.stderr.write('gstack-pregate: --policy-from needs base|head\n'); return EXIT.usage; }
+  const allow = rest.includes('--allow-repo-commands');
+  if (policyFrom === 'head' && !allow) { process.stderr.write('gstack-pregate: --policy-from head needs --allow-repo-commands (the working-tree pin files are unreviewed)\n'); return EXIT.refused; }
+  const timeoutFlag = flag(rest, '--timeout');
+  const timeoutMs = timeoutFlag === undefined ? undefined : Number(timeoutFlag) * 1000;
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) { process.stderr.write('gstack-pregate: --timeout needs a positive number of seconds\n'); return EXIT.usage; }
+  const stepTimeoutFlag = flag(rest, '--step-timeout');
+  if (stepTimeoutFlag !== undefined && !(/^[1-9]\d*$/.test(stepTimeoutFlag) && Number(stepTimeoutFlag) <= 86_400)) { process.stderr.write('gstack-pregate: --step-timeout needs whole seconds from 1 to 86400\n'); return EXIT.usage; }
+  const stepTimeoutMs = stepTimeoutFlag === undefined ? undefined : Number(stepTimeoutFlag) * 1000;
+  const stallFlag = flag(rest, '--stall-timeout');
+  const stallTimeoutMs = stallFlag === undefined ? undefined : Number(stallFlag) * 1000;
+  if (stallTimeoutMs !== undefined && (!Number.isFinite(stallTimeoutMs) || stallTimeoutMs < 0)) { process.stderr.write('gstack-pregate: --stall-timeout needs a number of seconds (0 disables)\n'); return EXIT.usage; }
+  let remote: { spendCapUsd: number } | null = null;
+  if (rest.includes('--remote')) {
+    if (!allow) { process.stderr.write('gstack-pregate: --remote runs the trusted policy\'s remote_gate (the base branch\'s copy, or the user-owned file when the base carries none; a head policy may not change it) and needs --allow-repo-commands\n'); return EXIT.refused; }
+    const cap = Number(flag(rest, '--spend-cap') ?? process.env.GSTACK_SPEND_CAP_USD ?? NaN);
+    if (!Number.isFinite(cap) || cap <= 0) { process.stderr.write('gstack-pregate: --remote spends money; pass --spend-cap <usd> (or set GSTACK_SPEND_CAP_USD)\n'); return EXIT.usage; }
+    remote = { spendCapUsd: cap };
+  } else if (flag(rest, '--spend-cap') !== undefined) { process.stderr.write('gstack-pregate: --spend-cap applies only with --remote\n'); return EXIT.usage; }
+  const out = stage === 'guards' && !flag(rest, '--out') ? path.join(root, isLabSession(process.env) ? PREGATE_LAB_GUARDS_OUT_REL : PREGATE_GUARDS_OUT_REL) : outPath(root, rest);
+  const prev = fs.existsSync(out) ? readPregateFile(out).file : null;
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 15_000 }).stdout?.trim();
+  const recordedBase = flag(rest, '--base') === undefined && prev?.head && prev.head === head ? baseBranchOf(prev.base) : null;
+  const base = recordedBase ?? resolveBaseBranch(root, flag(rest, '--base'));
+  if (recordedBase) { const fallback = resolveBaseBranch(root); if (fallback !== recordedBase) process.stderr.write(`gstack-pregate: no --base; using ${recordedBase}, the base of the record at this head (${path.relative(root, out)}), not ${fallback}; pass --base to change it\n`); }
+  const userConfigPath = defaultUserConfigPath(root);
+  const loaded = buildContext({ repoRoot: root, base, policyFrom, allowRepoCommands: allow, timeoutMs, stepTimeoutMs, stallTimeoutMs, remote, knownChecks: [...CHECK_IDS, ...PREGATE_TIER2], userConfigPath, runId: flag(rest, '--run') });
+  if ('refused' in loaded) {
+    const refusal = describeRefusal(loaded.refused, base);
+    process.stderr.write(refusal.line + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, status: 'refused', code: refusal.code, detail: refusal.detail, fix: refusal.fix, docs: refusal.docs }) + '\n');
+    (json ? process.stderr : process.stdout).write(formatResult('pregate', 'refused', `origin/${base}`) + '\n');
+    return EXIT.refused;
+  }
+  const ctx = loaded.ctx;
+  if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base) };
+  if (rest.includes('--no-ci-carry')) ctx.ciCarry = false;
+  if (ctx.ciCarry !== false) {
+    const lstatKind = (p: string): 'missing' | 'exists' | 'error' => {
+      try { fs.lstatSync(p); return 'exists'; }
+      catch (e: any) { return e?.code === 'ENOENT' ? 'missing' : 'error'; }
+    };
+    const realish = (p: string): { path: string; dangling: boolean } => {
+      const abs = path.resolve(p);
+      const tail: string[] = [];
+      let cur = abs;
+      while (true) {
+        try {
+          const st = fs.lstatSync(cur);
+          if (st.isSymbolicLink()) {
+            try { return { path: path.join(fs.realpathSync.native(cur), ...tail), dangling: false }; }
+            catch { return { path: abs, dangling: true }; }
+          }
+          try { return { path: path.join(fs.realpathSync.native(cur), ...tail), dangling: false }; }
+          catch { return { path: abs, dangling: true }; }
+        } catch (e: any) {
+          if (e?.code !== 'ENOENT') return { path: abs, dangling: true };
+          const parent = path.dirname(cur);
+          if (parent === cur) return { path: abs, dangling: false };
+          tail.unshift(path.basename(cur));
+          cur = parent;
+        }
+      }
+    };
+    const loadGuardReuseFiles = () => {
+      let blocked = false;
+      const vetoPaths = new Set<string>();
+      const addVeto = (raw: string): void => {
+        const r = realish(raw);
+        if (r.dangling) { blocked = true; return; }
+        vetoPaths.add(r.path);
+      };
+      addVeto(pregateMirrorPath(ctx.wtree, ctx.env));
+      const shadowRels = ['gstack/pregate-guards.json', 'gstack/pregate-finish-preflight.json'];
+      const gp = spawnSync('git', ['rev-parse', ...shadowRels.flatMap(rel => ['--git-path', rel])], { cwd: root, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
+      const gpLines = gp.status === 0 ? gp.stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean) : [];
+      if (gpLines.length !== shadowRels.length) blocked = true;
+      else for (const relOut of gpLines) addVeto(path.resolve(root, relOut));
+      const norm = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+      const rootCanon = realish(root);
+      if (rootCanon.dangling) blocked = true;
+      const rootNorm = norm(rootCanon.path);
+      const vetoNorm = new Set([...vetoPaths].map(norm));
+      const withinRoot = (canon: string): boolean => {
+        const rel = path.relative(rootNorm, norm(canon));
+        return Boolean(rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+      };
+      const passPaths = new Set<string>();
+      const passNorm = new Set<string>();
+      const passRels = isLabSession(ctx.env)
+        ? [PREGATE_OUT_REL, PREGATE_GUARDS_OUT_REL, PREGATE_LAB_OUT_REL, PREGATE_LAB_GUARDS_OUT_REL]
+        : [PREGATE_OUT_REL, PREGATE_GUARDS_OUT_REL];
+      for (const rel of passRels) {
+        const rawPath = path.join(root, rel);
+        const kind = lstatKind(rawPath);
+        if (kind === 'error') { blocked = true; continue; }
+        const r = realish(rawPath);
+        if (r.dangling || !withinRoot(r.path) || vetoNorm.has(norm(r.path))) {
+          if (kind === 'exists') blocked = true;
+          continue;
+        }
+        passPaths.add(r.path);
+        passNorm.add(norm(r.path));
+      }
+      // Non-default --out paths (including .git/gstack/*, pregate-carry-* copies, or external files) are veto-only:
+      // they never grant guard reuse, while any newer failure or corrupt JSON at --out still vetoes stale passes.
+      const outCanon = realish(out);
+      if (outCanon.dangling) blocked = true;
+      else if (!passNorm.has(norm(outCanon.path))) vetoPaths.add(outCanon.path);
+      const loadFiles = (paths: Set<string>): PregateFile[] => {
+        const outFiles: PregateFile[] = [];
+        for (const p of paths) {
+          const kind = lstatKind(p);
+          if (kind === 'missing') continue;
+          if (kind === 'error') { blocked = true; continue; }
+          try { if (!fs.statSync(p).isFile()) { blocked = true; continue; } } catch { blocked = true; continue; }
+          const parsed = readPregateFile(p).file;
+          if (!parsed) { blocked = true; continue; }
+          if (!isAuthoritativeForChannel(parsed, ctx.env)) continue;
+          outFiles.push(parsed);
+        }
+        return outFiles;
+      };
+      return { prior: loadFiles(passPaths), veto: loadFiles(vetoPaths), blocked };
+    };
+    ctx.loadGuardReuseFiles = loadGuardReuseFiles;
+  }
+  ensureTmpExcluded(root);
+  let shuttingDown = false;
+  const shutdown = (reason: 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'parent-exit' | 'pipe-close', exitCode: number) => {
+    if (shuttingDown) {
+      cancelActive();
+      process.exit(exitCode);
+    }
+    shuttingDown = true;
+    void cancelActiveGraceful(1000, { keepShutdown: true }).then(killed => {
+      try {
+        process.stderr.write(`gstack-pregate: cancelled by ${reason}; killed ${killed} test process group(s); no pregate.json written\n`);
+      } catch { /* stderr pipe already closed */ }
+      process.exit(exitCode);
+    });
+  };
+  const onSignal = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP', code: number) => () => shutdown(signal, code);
+  const sigHandlers: Array<['SIGINT' | 'SIGTERM' | 'SIGHUP', () => void]> = [
+    ['SIGINT', onSignal('SIGINT', 130)],
+    ['SIGTERM', onSignal('SIGTERM', 143)],
+    ['SIGHUP', onSignal('SIGHUP', 129)],
+  ];
+  for (const [signal, fn] of sigHandlers) process.on(signal, fn);
+  const onPipeError = (err: NodeJS.ErrnoException) => { if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') shutdown('pipe-close', 143); };
+  process.stdout.on('error', onPipeError);
+  process.stderr.on('error', onPipeError);
+  const onExit = () => { cancelActive(); };
+  process.on('exit', onExit);
+  let stopParentGuard: (() => void) | undefined;
+  if (parentGuard) {
+    let parentGoneHandled = false;
+    const onParentGone = () => {
+      if (parentGoneHandled) return;
+      parentGoneHandled = true;
+      process.stdin.off('end', onParentGone);
+      process.stdin.off('close', onParentGone);
+      shutdown('parent-exit', 143);
+    };
+    process.stdin.resume();
+    process.stdin.once('end', onParentGone);
+    process.stdin.once('close', onParentGone);
+    if (process.stdin.readableEnded) onParentGone();
+    stopParentGuard = () => {
+      process.stdin.off('end', onParentGone);
+      process.stdin.off('close', onParentGone);
+      process.stdin.pause();
+      (process.stdin as { unref?: () => void }).unref?.();
+    };
+  }
+  let file: PregateFile;
+  try {
+    file = await runPregate(ctx, { stage, only, run: flag(rest, '--run') });
+  } finally {
+    stopParentGuard?.();
+    for (const [signal, fn] of sigHandlers) process.off(signal, fn);
+    process.stdout.off('error', onPipeError);
+    process.stderr.off('error', onPipeError);
+    process.off('exit', onExit);
+  }
+  if (shuttingDown) return EXIT.fail;
+  const before = fs.existsSync(out) ? readPregateFile(out).file : null;
+  const merged = stage === 'guards' ? null : mergeSameTreeChecks(before, file);
+  const kept = [...(merged ? [merged] : []), ...keepSameTreeClears(before, file)];
+  let written: string;
+  try { written = writePregateFile(root, out, file, { mirror: !rest.includes('--no-mirror') }); }
+  catch (e: any) { process.stderr.write(resultLine('gstack-pregate', 'ARTIFACT_SCHEMA', e.message) + '\n'); return EXIT.fail; }
+  for (const line of kept) (json ? process.stderr : process.stdout).write(`${line}\n`);
+  const blocking = file.checks.some(c => c.status === 'fail' || c.status === 'incomplete' || c.status === 'not_installed');
+  const status = file.checks.some(c => c.status === 'incomplete' || c.status === 'not_installed') && !file.checks.some(c => c.status === 'fail') ? 'incomplete' : 'complete';
+  const former = ctx.formerUserPolicy;
+  const formerLine = former ? `pregate: warning: ${former.path} is not read: this project now files under projects/${path.basename(path.dirname(ctx.absentUserPolicy!))}; to use it again: gstack-slug --adopt-legacy --from ${former.slug} (to drop it: gstack-slug --adopt-legacy --dismiss ${former.slug})\n` : '';
+  if (json) {
+    process.stderr.write(formerLine);
+    process.stdout.write(JSON.stringify({ ...file, out: written, explain: rest.includes('--explain') ? ctx.explain : undefined, ok: !blocking, status }) + '\n');
+    process.stderr.write(formatResult('pregate', status, written) + '\n');
+    return blocking ? EXIT.fail : EXIT.ok;
+  }
+  process.stdout.write(`pregate: policy ${ctx.configLabel}; registry ${ctx.registryLabel}; base ${ctx.baseRef}@${ctx.baseSha.slice(0, 12)}; ${ctx.touched.length} touched file(s); platform ${ctx.platform}\n${formerLine}`);
+  process.stdout.write(renderTable(file));
+  if (rest.includes('--explain')) { process.stdout.write('--- explain ---\n'); for (const line of ctx.explain) process.stdout.write(`${line}\n`); }
+  for (const c of file.checks) {
+    if (c.status !== 'fail' && c.status !== 'incomplete') continue;
+    if (c.code === 'PREGATE_STALLED') process.stderr.write(`gstack-pregate: ${c.id} stalled — ${c.detail}; fix: ${c.fix} ${resultCodeSuffix(c.code)}\n`);
+    else process.stderr.write(`gstack-pregate: ${c.id}: ${c.detail}; fix: ${c.fix ?? 'see the table'} (${c.code ?? 'PREGATE_INCOMPLETE'})\n`);
+  }
+  process.stdout.write(`pregate.json: ${written}\n`);
+  process.stdout.write(formatResult('pregate', status, written) + '\n');
+  return blocking ? EXIT.fail : EXIT.ok;
+}
+
+function cmdVerify(root: string, rest: string[], json: boolean): number {
+  const out = outPath(root, rest);
+  if (!fs.existsSync(out)) { process.stderr.write(resultLine('gstack-pregate verify', 'PREGATE_STALE', `${out} does not exist; run gstack-pregate first`) + '\n'); return EXIT.fail; }
+  const read = readPregateFile(out);
+  if (!read.file) { for (const e of read.errors) process.stderr.write(resultLine('gstack-pregate verify', e.code, `${e.message} at ${e.path}`) + '\n'); return EXIT.fail; }
+  const v = verifyPregate(root, read.file, undefined, flag(rest, '--base'));
+  if (json) { process.stdout.write(JSON.stringify({ ...v, verdict: read.file.verdict, tree: read.file.tree, head: read.file.head, out }) + '\n'); return v.ok ? EXIT.ok : EXIT.fail; }
+  if (v.ok) {
+    const excepted = describeExceptions(read.file);
+    if (excepted) process.stdout.write(`PREGATE: ${excepted}\n`);
+    process.stdout.write(`PREGATE_VERIFY: ok ${v.message}\n`);
+    return EXIT.ok;
+  }
+  process.stderr.write(resultLine('gstack-pregate verify', v.code!, v.message) + '\n');
+  for (const r of v.uncleared) process.stdout.write(`requires-remote: ${r.lane} (${r.platform}) ${r.tests.length} test(s) uncleared\n`);
+  process.stdout.write(`PREGATE_VERIFY: refused ${v.code}\n`);
+  return EXIT.fail;
+}
+
+function cmdClear(root: string, rest: string[]): number {
+  const lane = flag(rest, '--remote');
+  if (!lane) { process.stderr.write(`gstack-pregate clear: --remote <workflow.yml/job> with --run-url <url>, --bundle-lane <label> or (for ${REMOTE_GATE_LANE}) --receipt <file> is required\n`); return EXIT.usage; }
+  const cases = rest.flatMap((a, i) => a === '--flaky-exception' ? [rest[i + 1]!] : []);
+  let flaky: FlakyInput | undefined;
+  if (cases.length) {
+    if (!rest.includes('--run') && !rest.includes('--run-url')) { process.stderr.write('gstack-pregate clear: --flaky-exception needs --run <id|url>: an exception reads GitHub Actions runs\n'); return EXIT.usage; }
+    const pr = Number(flag(rest, '--pr'));
+    if (!Number.isInteger(pr) || pr <= 0) { process.stderr.write('gstack-pregate clear: --flaky-exception needs --pr <n>, the pull request the grant binds\n'); return EXIT.usage; }
+    flaky = { cases, pr, grant: flag(rest, '--grant'), grantRow: approvalGrants(root) };
+  } else if (flag(rest, '--pr') !== undefined || flag(rest, '--grant') !== undefined) { process.stderr.write('gstack-pregate clear: --pr and --grant apply only with --flaky-exception\n'); return EXIT.usage; }
+  const out = outPath(root, rest);
+  const read = fs.existsSync(out) ? readPregateFile(out) : { file: null, errors: [] };
+  if (!read.file) { process.stderr.write(resultLine('gstack-pregate clear', 'PREGATE_STALE', `${out} is missing or invalid; run gstack-pregate first`) + '\n'); return EXIT.fail; }
+  if (!isAuthoritativeForChannel(read.file, process.env) || (isLabSession(process.env) && !isLabOriginatedRecord(read.file))) {
+    process.stderr.write(resultLine('gstack-pregate clear', 'PREGATE_STALE', `${out} belongs to the other tool channel (lab vs stable); rerun gstack-pregate on this channel`) + '\n');
+    return EXIT.fail;
+  }
+  const runs = rest.flatMap((a, i) => a === '--run' ? [rest[i + 1]!] : []);
+  const runUrls = rest.flatMap((a, i) => a === '--run-url' ? [rest[i + 1]!] : []);
+  if (runUrls.some(u => !u || u.startsWith('--'))) { process.stderr.write('gstack-pregate clear: --run-url requires a run URL or id\n'); return EXIT.usage; }
+  const bundleLane = flag(rest, '--bundle-lane');
+  const recordedBase = baseBranchOf(read.file.base);
+  const base = resolveBaseBranch(root, flag(rest, '--base') ?? recordedBase ?? undefined);
+  if (flag(rest, '--base') !== undefined && recordedBase && base !== recordedBase) { process.stderr.write(`gstack-pregate clear: receipt refused — REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${recordedBase}, but run profiles come from origin/${base}; ${lane} stays uncleared; fix: clear without --base, which reads the record's own base origin/${recordedBase}; or rerun gstack-pregate --base ${base}, then clear again ${resultCodeSuffix('PREGATE_RECEIPT_INVALID')}\n`); return EXIT.fail; }
+  const self = baseContainsHead(root, `origin/${base}`, read.file.head ?? 'HEAD');
+  if (self) { process.stderr.write(`${resultLine('gstack-pregate clear', 'BASE_CONTAINS_HEAD', self)}; its policy would be the branch's own, so ${lane} stays uncleared\n`); return EXIT.refused; }
+  const checked = runs.length || runUrls.length || bundleLane ? buildRunCheck(root, lane, rest.includes('--allow-repo-commands'), base) : undefined;
+  if (checked && 'error' in checked && (runs.length || checked.profiled)) { process.stderr.write(`gstack-pregate clear: ${checked.error}${checked.profiled ? `; ${lane} may have a run profile on the base branch, so it clears only with a verified --run` : ''}\n`); return EXIT.fail; }
+  const evidence = checked && !('error' in checked) ? checked : undefined;
+  const decision = clearDecision(read.file, lane, { runUrls: runUrls.length ? runUrls : undefined, runs, bundleLane, receiptPath: flag(rest, '--receipt'), evidence, flaky, allowRepoCommands: rest.includes('--allow-repo-commands'), base }, root);
+  if ('refused' in decision) {
+    if (decision.refused === 'usage') { process.stderr.write(`gstack-pregate clear: ${decision.message}\n`); return EXIT.usage; }
+    process.stderr.write(`gstack-pregate clear: receipt refused — ${decision.message}; fix: ${decision.fix ?? RESULT_CODES.PREGATE_RECEIPT_INVALID.fix} ${resultCodeSuffix('PREGATE_RECEIPT_INVALID')}\n`);
+    return EXIT.fail;
+  }
+  const current = readPregateFile(out).file;
+  if (!current || current.tree !== read.file.tree || current.generated_at !== read.file.generated_at) { process.stderr.write(resultLine('gstack-pregate clear', 'PREGATE_STALE', `${out} changed while ${lane} was being verified; rerun the clear against the new file`) + '\n'); return EXIT.fail; }
+  const file = clearObligation(current, lane, decision.receipt, `gstack-pregate clear ${new Date().toISOString()}`, decision.substitution, decision.exception);
+  writePregateFile(root, out, file);
+  const e = decision.exception;
+  if (e) process.stdout.write(`FLAKY_EXCEPTION: accepted ${lane} cases=${e.cases.join(' | ')} run=${e.runs.join(',')} grant=${e.grant} by=${e.by} (pregate only; every required CI check still needs its own green run at this head)\n`);
+  else if (/ runs=\S+ profiles=/.test(decision.receipt)) process.stdout.write(`REUSE: accepted ${lane} ${decision.receipt}\n`);
+  if (decision.substitution) process.stdout.write(`PREGATE_RECEIPT_SUBSTITUTED: ${describeSubstitution(decision.substitution)}\n`);
+  process.stdout.write(`PREGATE_CLEARED: ${lane} receipt=${decision.receipt} verdict=${file.verdict}${decision.attested ? ` (attested, not validated: ${lane} has no machine-checkable receipt)` : ''}\n`);
+  if (checked && 'error' in checked) process.stderr.write(`gstack-pregate clear: run profiles unavailable (${checked.error}); ${lane} was recorded without run verification\n`);
+  return EXIT.ok;
+}
+
+function gitOut(root: string, args: string[]): string | null {
+  const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000 });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/** What the sealed guard says about a push to one remote, or the exit code when it can't say. */
+function sealedFor(root: string, rest: string[], to: string): { report: SealedReport; policy: string } | number {
+  const refuse = (why: string, code: number = EXIT.refused) => { process.stderr.write(`gstack-pregate sealed: ${why}\n`); return code; };
+  const base = resolveBaseBranch(root, flag(rest, '--base'));
+  const range = flag(rest, '--range');
+  const end = range ? (range.split(/\.\.\.?/)[1] || 'HEAD') : 'HEAD';
+  const pushedSha = gitOut(root, ['rev-parse', '--verify', '--quiet', `${end}^{commit}`]);
+  if (!pushedSha) return refuse(`${end} is not a commit`, EXIT.usage);
+  const baseRef = gitOut(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/${to}/${base}^{commit}`]) ? `refs/remotes/${to}/${base}` : null;
+  const self = baseRef && baseContainsHead(root, baseRef);
+  if (self) { process.stderr.write(`${resultLine('gstack-pregate sealed', 'BASE_CONTAINS_HEAD', self)}; the policy would be the branch's own\n`); return EXIT.refused; }
+  const urls = pushUrls(root, to);
+  const fetchUrl = gitOut(root, ['remote', 'get-url', to]);
+  const target = fetchUrl ?? to;
+  const governing = effectivePolicy({ repoRoot: root, targets: [{ pushedSha }], baseRef, baseLabel: `${to}/${base}`, baseBranch: base, urls });
+  const evaluate = (commits: string[], lacks?: (tip: string) => string[] | null) => evaluateSealed({ repoRoot: root, targets: [{ commits, pushedSha }], baseRef, governing, urls, target, remoteName: urls.length === 1 && urls[0] === fetchUrl ? to : null, skip: !rest.includes('--no-skip'), lacks });
+  const answers = new Map<string, ReturnType<typeof destinationRefsUnprompted>>();
+  const ask = (cwd: string, url: string) => { if (!answers.has(url)) answers.set(url, destinationRefsUnprompted(cwd, url)); return answers.get(url)!; };
+  const lacks = (tip: string) => unpublishedOnPush(tip, to, { cwd: root, timeout: 60_000 }, ask);
+  const judged = (listed: ReturnType<typeof rangeCommits>, ...asked: [typeof lacks?]) => 'error' in listed ? sealedErrorReport(listed.error, target) : evaluate(listed.commits, ...asked);
+  const done = (report: SealedReport) => ({ report, policy: report.policyLabels.length ? report.policyLabels.join(' + ') : `no sealed key on ${baseRef ?? `${to}/${base}`} or ${end}` });
+  if (range) return done(judged(rangeCommits(root, range), lacks));
+  if ('error' in governing || !governing.policy) return done(evaluate([]));
+  const added = lacks(pushedSha);
+  if (added) return done(evaluate(added, lacks));
+  if (!urls.length && gitOut(root, ['remote'])) return refuse(`this repository has no remote called ${to}: name the one you push to with --remote <name>`, EXIT.usage);
+  const mine = new Set([...homeRemotes(root).map(home => repository(home.url)), ...declaredPrivate(root)]);
+  if (urls.some(url => !mine.has(repository(url)))) return refuse(`${to} couldn't be asked which commits it already has: check its addresses with git remote -v, and that git can read them without a question. To check a push to another remote, name it: --remote <name>`);
+  process.stderr.write(`gstack-pregate sealed: ${to} couldn't be asked which commits it already has, so this checks every commit that ${baseRef ? `${to}/${base}` : 'its base branch'} didn't have when you last fetched; run it again once it can be reached\n`);
+  return done(judged(rangeCommits(root, baseRef ? `${baseRef}..${pushedSha}` : pushedSha)));
+}
+
+/** The sealed-output guard before any push or PR creation: the commits `--remote`, else the branch's push destination, lacks (or `--range a..b`), under base ∪ pushed policy. */
+function cmdSealed(root: string, rest: string[], json: boolean): number {
+  const usage = (why: string) => { process.stderr.write(`gstack-pregate sealed: ${why}\n`); return EXIT.usage; };
+  const named = flag(rest, '--remote');
+  const remotes = (gitOut(root, ['remote']) ?? '').split('\n').filter(Boolean);
+  if (named && !remotes.includes(named)) return usage(`${named} isn't one of this repository's remotes (git remote -v lists them)`);
+  const run = (args: string[]) => { const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000 }); return { status: r.status, stdout: r.stdout ?? '' }; };
+  const branch = gitOut(root, ['branch', '--show-current']) ?? '';
+  const chosen = named ? { remote: named } : pushDestination(branch, run);
+  if ('error' in chosen) return usage(chosen.error);
+  /** The remote git itself would take this branch to, and whether a plain `git push` does so or stops because the names differ. */
+  const [tracks = '', merge = ''] = named || !branch ? [] : run(['for-each-ref', '--format=%(push:remotename)%09%(upstream:remoteref)', `refs/heads/${branch}`]).stdout.replace(/\n$/, '').split('\t');
+  const to = remotes.includes(chosen.remote) ? chosen.remote : [tracks, homeRemotes(root)[0]?.name].find(n => n && remotes.includes(n)) ?? chosen.remote;
+  const other = tracks !== to && remotes.includes(tracks) ? tracks : null;
+  const goes = other && (!merge || merge === `refs/heads/${branch}` || !['', 'simple', 'nothing'].includes(gitOut(root, ['config', 'push.default']) ?? ''));
+  let shown: Exclude<ReturnType<typeof sealedFor>, number> | null = null;
+  for (const dest of goes ? [other, to] : [to]) {
+    const said = sealedFor(root, rest, dest);
+    if (typeof said === 'number') return said;
+    shown = said;
+    const stop = said.report.status === 'refused' || said.report.status === 'error';
+    if (dest === other && said.report.status !== 'no-policy') process.stderr.write(`gstack-pregate sealed: git takes ${branch} to ${other} unless you name another remote: ${said.report.status} there${stop ? ` (to check ${to} alone: --remote ${to})` : ''}\n`);
+    if (stop) break;
+  }
+  if (other && !goes && shown!.report.status !== 'no-policy') process.stderr.write(`gstack-pregate sealed: this checked ${to}, but ${branch} tracks ${other}; before you send it there: --remote ${other}\n`);
+  const { report, policy } = shown!;
+  const blocks = report.status === 'refused' || report.status === 'error';
+  if (json) { process.stdout.write(JSON.stringify({ ...report, ok: !blocks }) + '\n'); return blocks ? EXIT.fail : EXIT.ok; }
+  process.stderr.write(renderSealed(report, 'gstack-pregate sealed'));
+  const unchecked = report.findings.filter(f => f.rule === 'sealed.label_join_unchecked').length;
+  process.stdout.write(`SEALED: ${report.status} findings=${report.findings.length} commits=${report.commits} skipped=${report.skipped.length} visibility=${report.visibility}${report.visibility === 'unknown' ? ' (counted public)' : ''} waived=${report.waived.length} exempt=${report.exempt.length}${unchecked ? ` unchecked=${unchecked}` : ''} policy=${policy}\n`);
+  return blocks ? EXIT.fail : EXIT.ok;
+}
+
+function cmdRegate(root: string, rest: string[], json: boolean): number {
+  const against = flag(rest, '--against');
+  if (!against) { process.stderr.write('gstack-pregate regate: --against <gated-head> is required; see gstack-pregate --help\n'); return EXIT.usage; }
+  const base = resolveBaseBranch(root, flag(rest, '--base'));
+  const loaded = loadPolicyFromBase(root, base);
+  if (isUnavailable(loaded)) { process.stderr.write(policyUnavailableLine('gstack-pregate regate', base, loaded.detail) + '\n'); return EXIT.refused; }
+  if (loaded.errors.length) { for (const e of loaded.errors) process.stderr.write(resultLine('gstack-pregate regate', e.code, `${e.message} at ${e.path}`) + '\n'); return EXIT.refused; }
+  const fromFile = flag(rest, '--from') ?? (fs.existsSync(path.join(root, GATE_AHEAD_REL)) ? path.join(root, GATE_AHEAD_REL) : undefined);
+  const rec = fromFile ? fromGateAhead(fromFile) : null;
+  const gated = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${against}^{commit}`], { cwd: root, encoding: 'utf8', timeout: 15_000 }).stdout?.trim();
+  const fromRec = rec && rec.gated_head === gated ? rec : null;
+  const predPr = flag(rest, '--predecessor-pr') ?? fromRec?.predecessor_pr ?? null;
+  const predRef = flag(rest, '--predecessor-ref') ?? null;
+  const predHead = flag(rest, '--predecessor') ?? fromRec?.predecessor_head ?? null;
+  const report = evaluateRegate({
+    repoRoot: root, gated: against, current: flag(rest, '--current'), policy: loaded.policy, policyLabel: loaded.source.label,
+    predecessor: predPr || predRef || predHead ? { pr: predPr, recordedHead: predHead, ref: predRef } : undefined,
+    bundlePath: flag(rest, '--bundle'), baseRef: `origin/${base}`, require: (flag(rest, '--require') ?? '').split(',').map(s => s.trim()).filter(Boolean),
+    self: flag(rest, '--pr') ?? fromRec?.pr ?? null, gh: defaultGh(root),
+  });
+  process.stdout.write(json ? JSON.stringify(report) + '\n' : renderRegate(report));
+  if (report.migration.status === 'collision') process.stderr.write(resultLine('gstack-pregate regate', 'MIGRATION_COLLISION', report.migration.collisions.map(c => `${c.id} ${c.file} vs ${c.where} ${c.other}`).join('; ')) + '\n');
+  return report.verdict === 'not-needed' ? EXIT.ok : EXIT.fail;
+}
+
+async function cmdEditCheck(root: string, rest: string[], json: boolean, parentGuard: boolean): Promise<number> {
+  const budgetRaw = flag(rest, '--budget-s'), budgetS = budgetRaw === undefined ? DEFAULT_EDIT_BUDGET_S : Number(budgetRaw);
+  const out = flag(rest, '--out') ? path.resolve(flag(rest, '--out')!) : path.join(root, EDIT_VERDICT_OUT_REL);
+  if (!Number.isFinite(budgetS) || budgetS <= 0 || budgetS > 86_400 || isForbiddenOutPath(root, out)) {
+    const v = makeEditVerdict('USAGE_OR_PARSE_ERROR', 'usage_error');
+    process.stdout.write((json ? JSON.stringify(v) : formatEditVerdictLine(v)) + '\n');
+    process.stderr.write('gstack-pregate edit-check: invalid --budget-s or forbidden --out path\n');
+    return v.exit_code;
+  }
+  const v = rest.includes('--verify') ? verifyEditVerdict(root, out, process.env, flag(rest, '--base') ? resolveBaseBranch(root, flag(rest, '--base')) : undefined) : await withEditCancelGuard(parentGuard, isCancelled => runEditCheck({ repoRoot: root, base: resolveBaseBranch(root, flag(rest, '--base')), allowRepoCommands: rest.includes('--allow-repo-commands'), budgetS, outFile: out, isCancelled }));
+  if (!v) return EXIT.fail;
+  process.stdout.write((json ? JSON.stringify(v) : formatEditVerdictLine(v)) + '\n');
+  if (!json && v.first_failure) process.stdout.write(`FIRST_FAILURE: ${v.first_failure}\n${v.repro ? `REPRO: ${v.repro}\n` : ''}`);
+  return v.exit_code;
+}
+
+function pidMissing(pid: number): boolean {
+  try { process.kill(pid, 0); return false; } catch (e: any) { return e?.code === 'ESRCH'; }
+}
+
+async function main(argv: string[]): Promise<number> {
+  const rawParentGuard = process.env.GSTACK_PARENT_GUARD;
+  delete process.env.GSTACK_PARENT_GUARD;
+  let parentGuard = false;
+  if (rawParentGuard && /^[1-9]\d*$/.test(rawParentGuard)) {
+    const guardPid = Number(rawParentGuard);
+    if (process.ppid === guardPid) {
+      parentGuard = true;
+    } else if (process.platform !== 'win32' || pidMissing(guardPid)) {
+      process.stderr.write('gstack-pregate: cancelled by parent-exit; killed 0 test process group(s); no pregate.json written\n');
+      return 143;
+    }
+  }
+  const cmd = argv[0] && !argv[0].startsWith('--') ? argv[0] : argv.includes('--against') ? 'regate' : 'run';
+  const rest = argv[0] && !argv[0].startsWith('--') ? argv.slice(1) : argv;
+  const json = rest.includes('--json');
+  if (argv.includes('--help') || argv.includes('-h') || cmd === 'help') { process.stdout.write(HELP + '\n'); return EXIT.ok; }
+  const bad = flagError(cmd, rest);
+  if (bad) { if (cmd === 'edit-check') { const v = makeEditVerdict('USAGE_OR_PARSE_ERROR', 'usage_error'); process.stdout.write((json ? JSON.stringify(v) : formatEditVerdictLine(v)) + '\n'); } process.stderr.write(`gstack-pregate: ${bad}; see gstack-pregate --help\n`); return EXIT.usage; }
+  const root = repoRoot();
+  if (!root) { process.stderr.write('gstack-pregate: not inside a git repository\n'); return EXIT.usage; }
+  const dotenv = loadedDotenvFiles(process.cwd(), process.execArgv);
+  if (dotenv.length) { process.stderr.write(resultLine('gstack-pregate', 'POLICY_SOURCE_UNAVAILABLE', `bun loaded ${dotenv.join(', ')} from the working directory, and a checkout's .env must not choose the state root or slug behind the policy; run gstack-pregate directly (its shebang passes --no-env-file) or as bun --no-env-file`) + '\n'); return EXIT.refused; }
+  if (cmd === 'run') return await cmdRun(root, rest, json, parentGuard);
+  if (cmd === 'verify') return cmdVerify(root, rest, json);
+  if (cmd === 'clear') return cmdClear(root, rest);
+  if (cmd === 'pin') return cmdPin(root, rest);
+  if (cmd === 'sealed') return cmdSealed(root, rest, json);
+  if (cmd === 'regate') return cmdRegate(root, rest, json);
+  if (cmd === 'edit-check') return await cmdEditCheck(root, rest, json, parentGuard);
+  if (cmd === 'lanes') {
+    const lanes = discoverLanes(root);
+    if (json) { process.stdout.write(JSON.stringify(lanes) + '\n'); return EXIT.ok; }
+    for (const l of lanes) process.stdout.write(describeLane(l) + '\n');
+    process.stdout.write(`LANES: ${lanes.length} jobs; tests ${lanes.filter(l => l.runsTests).length}; platform ${lanes.filter(l => l.tier === 'platform').length}\n`);
+    return EXIT.ok;
+  }
+  if (cmd === 'validate') {
+    const loaded = loadConfigFromHead(root, [...CHECK_IDS, ...PREGATE_TIER2]);
+    if ('unavailable' in loaded) return EXIT.refused;
+    for (const e of loaded.errors) process.stderr.write(resultLine('gstack-pregate validate', e.code, `${e.message} at ${e.path || PREGATE_CONFIG_PATH}`) + '\n');
+    if (!loaded.errors.length) loaded.config.allowlist.forEach((entry, i) => entryPatterns(entry).forEach((p, j) => { const why = patternRisk(p); if (why) process.stderr.write(`PREGATE_PATTERN_WARN: allowlist[${i}].${'patterns' in entry ? `patterns[${j}]` : 'pattern'} ${why}; the check tests it on at most 4096 characters from the finding, but a pattern like this can still take seconds on a long line (a warning, not a failure)\n`); }));
+    process.stdout.write(loaded.errors.length ? `PREGATE_CONFIG_INVALID: ${loaded.errors.length} error(s)\n` : `PREGATE_CONFIG_VALID: ${loaded.present ? PREGATE_CONFIG_PATH : `no ${PREGATE_CONFIG_PATH} (defaults apply)`}\n`);
+    return loaded.errors.length ? EXIT.fail : EXIT.ok;
+  }
+  if (cmd === 'init') {
+    if (rest.includes('--explain')) { process.stdout.write(explainConfig()); if (rest.length === 1) return EXIT.ok; }
+    const file = path.join(root, PREGATE_CONFIG_PATH);
+    if (fs.existsSync(file) && !rest.includes('--force')) { process.stderr.write(resultLine('gstack-pregate init', 'POLICY_EXISTS', file) + '\n'); return EXIT.refused; }
+    const draft = draftConfig(root);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, draft.json);
+    process.stdout.write(`PREGATE_CONFIG_WRITTEN: ${PREGATE_CONFIG_PATH} (a draft from this repo: review it, then gstack-pregate validate; commit it on the base branch before /ship reads it)\n`);
+    for (const line of describeDraft(draft)) process.stdout.write(`${line}\n`);
+    return EXIT.ok;
+  }
+  process.stderr.write(`gstack-pregate: unknown command ${cmd}\n${HELP}\n`);
+  return EXIT.usage;
+}
+
+process.exitCode = await main(process.argv.slice(2));

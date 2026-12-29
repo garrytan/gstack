@@ -1,0 +1,477 @@
+#!/usr/bin/env bash
+# gstack-lease — the workflow lease on a shared gstack installation. Several
+# agents (eight Capy subagents, say) share one checkout; a session-start
+# fast-forward must not move it under a session mid-workflow. The state-root
+# session markers (bin/gstack-skill-start) differ per agent, so an updater
+# cannot see them; leases live in the installation's own git dir, beside
+# gstack-upgrade.pending, where every session and updater of this checkout
+# shares them.
+#
+# Usage:
+#   gstack-lease touch [--root <checkout>] [--pid <p> | --from <pid>] [--run <id>]
+#       write <git dir>/gstack-leases/<pid> holding the pid's start identity
+#       and the open run <id> (gstack-skill-start's SESSION_ID); without --run
+#       it records a hold no release closes; a run counts 120 min from its
+#       start and a hold 120 min from its last renewal;
+#       pid defaults to the harness pid behind this call
+#       (bin/gstack-harness-pid.sh, the same derivation the session marker
+#       uses), or behind --from (a caller whose own parent is short-lived
+#       passes its parent pid); leases older than 120 min are pruned. Exits 3
+#       and writes nothing when a live process holds the directory lock or
+#       the lock cannot be taken
+#   gstack-lease live [--root <checkout>] [--exclude-ancestry-of <pid>] [--count-shared-harness]
+#       print `<pid> <age>m <command>` per lease held by a live process that
+#       is neither the given pid nor one of its ancestors (the caller's own
+#       session); exit 0 when any live lease exists, 1 when none. A stale lease
+#       is reclaimed (deleted, one `gstack-lease: reclaimed …` line on stderr).
+#       --count-shared-harness (bin/gstack-upgrade only) still prints an
+#       ancestor that is a shared harness (capy-server: every session on the
+#       machine runs under it) while its lease is under 120 minutes old
+#   gstack-lease release --pid <p> --run <id> [--root <checkout>]
+#       close run <id> on <pid>'s lease (gstack-skill-end); once every run it
+#       recorded is closed the lease is idle and live skips it (GST-1205)
+#   gstack-lease open --run <id> [--pid <p> | --from <pid>] [--root <checkout>]
+#       exit 0 while run <id> on a lease (<pid>'s, the harness's behind
+#       --from, or any) is open (not released, under 120 minutes) and its
+#       holder alive; 1 otherwise
+#   gstack-lease list [--root <checkout>]
+#       print `<pid> <age>m alive|idle|dead|stale` for every lease
+# A pid alone is not a holder: pids are reused after a reboot or a machine
+# wake. A lease records its process's start identity (Linux: boot id and
+# /proc start time; elsewhere `ps -o lstart`), and a lease whose pid now
+# belongs to another process is stale. A lease without an identity (written by
+# an older gstack) is stale once it is older than the 120-minute prune window.
+# <checkout> defaults to the source checkout behind this bin (an installed
+# runtime root's .source-path, else ../). A root that is not a git checkout
+# exits 2 and writes nothing. GSTACK_LEASE_DIR overrides the lease directory
+# (hermetic tests; a dev checkout's own tests must not lease it). Bash 3.2
+# plus git, ps, find, stat, date, head, mkdir, mv, readlink.
+set -u
+_ls_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _ls_self="${_ls_self//\\//}" ;; esac
+case "$_ls_self" in [A-Za-z]:\\*) _ls_self="${_ls_self//\\//}" ;; esac
+case "$_ls_self" in
+  */*) _LS_BIN_REL="${_ls_self%/*}"; [ -n "$_LS_BIN_REL" ] || _LS_BIN_REL="/" ;;
+  *)   _LS_BIN_REL="." ;;
+esac
+BIN="$(cd "$_LS_BIN_REL" && pwd -P)"
+VERB="${1:-}"; [ $# -gt 0 ] && shift
+ROOT="" PID="" EXCLUDE="" FROM="" SHARED=0 RUN=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) ROOT="${2:-}"; shift ;;
+    --pid) PID="${2:-}"; shift ;;
+    --from) FROM="${2:-}"; shift ;;
+    --run) RUN="${2:-}"; shift ;;
+    --exclude-ancestry-of) EXCLUDE="${2:-}"; shift ;;
+    --count-shared-harness) SHARED=1 ;;
+    *) echo "gstack-lease: unknown argument '$1'" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$VERB" in
+  touch|live|list|release|open) ;;
+  -h|--help|'') sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "gstack-lease: unknown verb '$VERB'" >&2; exit 2 ;;
+esac
+# shellcheck source=bin/gstack-lock.sh
+. "$BIN/gstack-lock.sh" 2>/dev/null || gstack_lock_take() { echo "gstack-lease: $BIN/gstack-lock.sh is missing; reinstall with ./setup" >&2; return 2; }
+if [ -z "$ROOT" ]; then
+  # shellcheck source=bin/gstack-install-verdict.sh
+  . "$BIN/gstack-install-verdict.sh" 2>/dev/null || gstack_source_root() { (cd "$1/.." && pwd -P); }
+  ROOT=$(gstack_source_root "$BIN")
+fi
+if [ -z "$PID" ] || [ -n "$FROM" ] || [ "$VERB" = live ]; then
+  # shellcheck source=bin/gstack-harness-pid.sh
+  . "$BIN/gstack-harness-pid.sh" 2>/dev/null || {
+    gstack_harness_pid() { printf '%s\n' "$1"; }
+    gstack_shared_harness() { [ "$(ps -o comm= -p "$1" 2>/dev/null | head -1 | sed 's|.*/||; s/^-//')" = capy-server ]; }
+  }
+fi
+GIT_DIR_ABS=""
+if [ -d "$ROOT/.git" ] && [ -f "$ROOT/.git/HEAD" ]; then
+  GIT_DIR_ABS=$(cd "$ROOT/.git" 2>/dev/null && pwd -P) || GIT_DIR_ABS=""
+elif [ -f "$ROOT/.git" ]; then
+  _gl=""
+  IFS= read -r _gl < "$ROOT/.git" 2>/dev/null || true
+  _gl="${_gl%$'\r'}"
+  case "$_gl" in
+    "gitdir: "*)
+      _gd="${_gl#gitdir: }"; _gd="${_gd#"${_gd%%[! ]*}"}"
+      case "$_gd" in /*|[A-Za-z]:*) ;; *) _gd="$ROOT/$_gd" ;; esac
+      GIT_DIR_ABS=$(cd "$_gd" 2>/dev/null && pwd -P) || GIT_DIR_ABS=""
+      [ -n "$GIT_DIR_ABS" ] && [ -f "$GIT_DIR_ABS/HEAD" ] || GIT_DIR_ABS=""
+      ;;
+  esac
+fi
+if [ -z "$GIT_DIR_ABS" ]; then
+  GIT_DIR_ABS=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) \
+    || { echo "gstack-lease: $ROOT is not a git checkout" >&2; exit 2; }
+fi
+DIR="${GSTACK_LEASE_DIR:-$GIT_DIR_ABS/gstack-leases}"
+
+alive() { kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1; }
+identity() { # PID — the process's start identity, empty when unknown
+  if [ -r "/proc/$1/stat" ] && [ -r /proc/sys/kernel/random/boot_id ]; then
+    if declare -F cat >/dev/null 2>&1; then
+      _st=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+      _bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || return 0
+    else
+      _st="" _bid=""
+      IFS= read -r _st < "/proc/$1/stat" 2>/dev/null || true
+      IFS= read -r _bid < /proc/sys/kernel/random/boot_id 2>/dev/null || true
+      [ -n "$_st" ] && [ -n "$_bid" ] || return 0
+    fi
+    _st=${_st##*) }
+    set -- $_st
+    _id="linux $_bid ${20:-}"
+  else
+    _id="ps $(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//')"
+  fi
+  valid_identity "$_id" && printf '%s\n' "$_id"
+  return 0
+}
+# valid_identity ID — a well-formed identity from either backend
+valid_identity() {
+  case "$1" in
+    "linux "*) [[ "$1" =~ ^linux\ [0-9a-f-]{36}\ [0-9]+$ ]] ;;
+    "ps "?*) case "$1" in "ps "*[!\ ]*) return 0 ;; esac; return 1 ;;
+    *) return 1 ;;
+  esac
+}
+# state PID RECORD AGE — alive | dead | stale for a lease whose record (first
+# line) and age were read once by the caller. Stale needs proof: two
+# well-formed identities from the same backend that differ. An identity that
+# cannot be read now, a malformed record or a backend change keeps the lease
+# (never reclaim a live session on missing evidence).
+state() {
+  alive "$1" || { echo dead; return; }
+  if [ -z "$2" ]; then
+    [ "$3" -ge 120 ] && echo stale || echo alive
+    return
+  fi
+  _now=$(identity "$1")
+  if valid_identity "$2" && [ -n "$_now" ] && [ "${2%% *}" = "${_now%% *}" ] && [ "$2" != "$_now" ]; then echo stale
+  else echo alive
+  fi
+}
+# The lease directory's lock: touch's publish and prune, and reclaim's
+# reread-and-delete, run under it, so a reclaim never deletes a renewal and a
+# lease never disappears while it is live. The lock is a directory, .lock,
+# whose owner file names its holder (`<pid> <start identity>`). It is taken
+# with gstack_lock_take (bin/gstack-lock.sh), which creates the owner file
+# with O_EXCL: mkdir's exit status is not a lock on Ubuntu 26.04's uutils
+# mkdir, and ln -s to a target that does not exist always fails on Git Bash
+# (#3330). A taker publishes its token as a claim (.lock.claim.<pid>) before
+# its mkdir and creates the owner file after, so a lock without an owner is either being
+# taken by a live claimant or orphaned by a dead one. A lock is broken only
+# when its holder is dead or its pid now belongs to another process, never by
+# age, and unlock removes only the caller's own lock. An ownerless lock is
+# broken once no claimant lives and it is at least 2 s old (and unchanged
+# while it was checked), so a taker between its mkdir and its owner create is
+# never taken for a crash, even when its claim landed after the claims were
+# read. A claim is honored while its claimant lives; one that records no
+# start identity (so a reused pid cannot be told apart) is abandoned after 2
+# minutes, since a live taker holds one for milliseconds. Known limit: on such
+# a host a taker stalled over 2 minutes between its mkdir and its owner create
+# can be broken and then publish into its successor's lock. An owner whose
+# pid is 0, zero-padded or not a number counts as a dead holder, and a lock
+# whose owner file exists but cannot be read is never treated as ownerless. A symlink .lock left by an older
+# gstack names its holder the same way and excludes a directory lock at the
+# same path. Known limit: the reverse does not hold, since an older gstack's
+# ln -s onto a directory lock links inside it and succeeds; only a process
+# that started before an upgrade of this checkout can run that code. A live holder
+# makes lock() give up after GSTACK_LEASE_LOCK_TRIES tries 0.1 s apart
+# (default 300) or 30 s, whichever comes first.
+LOCK="$DIR/.lock" TOKEN=""
+# take PATH — create the lock PATH owned by TOKEN; 1 when it exists.
+take() {
+  if [ -e "$1" ] || [ -L "$1" ]; then return 1; fi
+  { printf '%s\n' "$TOKEN" > "$1.claim.$$"; } 2>/dev/null || { rm -f "$1.claim.$$"; return 1; }
+  if gstack_lock_take "$1" owner "$TOKEN"; then rm -f "$1.claim.$$"; return 0; fi
+  rm -f "$1.claim.$$"
+  return 1
+}
+# owner_of PATH — the token the lock PATH names, empty when it names none.
+owner_of() {
+  if [ -L "$1" ]; then readlink "$1" 2>/dev/null
+  elif [ -f "$1/owner" ] && [ -r "$1/owner" ]; then
+    _ow=""; IFS= read -r _ow < "$1/owner" 2>/dev/null || true
+    [ -n "$_ow" ] && printf '%s\n' "$_ow" || true
+  fi
+}
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
+# orphaned PATH — PATH is a lock (not a legacy symlink) whose owner file is
+# missing or readable and empty, has no live claimant, is at least 2 s old and kept
+# its mtime throughout. The clock is read before the first mtime, so a pause
+# only makes the lock look younger, and a lock made since (a new generation)
+# has a newer mtime. Claims are read before the owner, and a taker removes its
+# claim only after its owner file is written, so a taker that finishes in
+# between is seen as the owner. An empty claim is a taker that
+# has not reached its mkdir, so it never made this lock. An mtime a minute or
+# more in the future (clock skew) counts as old.
+orphaned() {
+  _oclock=$(date +%s)
+  [ -e "$1" ] && [ ! -L "$1" ] || return 1
+  _om=$(mtime "$1") || return 1
+  for _c in "$1".claim.*; do
+    _t=$(head -1 "$_c" 2>/dev/null)
+    abandoned "$_c" "$_t" && continue
+    [ -n "$_t" ] && ! holder_gone "$_t" && return 1
+  done
+  if [ -d "$1" ] && [ -e "$1/owner" ]; then
+    _o=$(head -1 "$1/owner" 2>/dev/null) || return 1
+    [ -z "$_o" ] || return 1
+  fi
+  [ "$(mtime "$1")" = "$_om" ] || return 1
+  _oage=$((_oclock - _om))
+  [ "$_oage" -ge 2 ] || [ "$_oage" -le -60 ]
+}
+# drop PATH — remove a lock in one step: a directory is renamed aside first,
+# so nobody sees it ownerless on the way out. Once renamed the lock is
+# released, whether or not the renamed copy can be deleted (touch prunes it).
+drop() {
+  if [ -L "$1" ]; then rm -f "$1"; return; fi
+  mv "$1" "$1.gone.$$" 2>/dev/null || return 1
+  rm -rf "$1.gone.$$" 2>/dev/null
+  return 0
+}
+lock() {
+  [ -n "$TOKEN" ] || TOKEN="$$ $(identity $$)"
+  _tries=0 _gone=0 _max=${GSTACK_LEASE_LOCK_TRIES:-300} _start=$SECONDS
+  case "$_max" in ''|*[!0-9]*) _max=300 ;; esac
+  until take "$LOCK"; do
+    LOCK_OWNER=$(owner_of "$LOCK")
+    if [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]; then
+      # Released since take, or take itself cannot work here: never wait out
+      # the tries for a lock nobody holds.
+      _gone=$((_gone + 1))
+      [ "$_gone" -ge 10 ] && return 1
+      continue
+    fi
+    _gone=0 _tries=$((_tries + 1))
+    if [ -n "$LOCK_OWNER" ]; then holder_gone "$LOCK_OWNER" && break_lock "$LOCK_OWNER" && continue
+    elif orphaned "$LOCK"; then break_lock "" && continue
+    fi
+    [ "$_tries" -ge "$_max" ] && return 1
+    [ $((SECONDS - _start)) -ge 30 ] && return 1
+    sleep 0.1
+  done
+}
+# abandoned CLAIM TOKEN — the claim records no start identity and is over 2
+# minutes old.
+abandoned() { [ -z "${2#* }" ] && [ -z "$(find "$1" -mmin -2 2>/dev/null)" ]; }
+holder_gone() {
+  case "${1%% *}" in ''|*[!0-9]*|0*) return 0 ;; esac
+  case "$(state "${1%% *}" "${1#* }" 0)" in dead|stale) return 0 ;; esac; return 1
+}
+# break_lock OWNER — remove the lock only if it still names OWNER (empty: is
+# still orphaned). Breakers take a second lock, .lock.break, and reread the
+# lock under it, so a lock taken since the verdict is never removed; a
+# .lock.break whose holder is gone is cleared. A lock that cannot be renamed
+# aside is removed in place (other breakers wait on .lock.break meanwhile).
+# Returns 1 when another breaker holds .lock.break or the lock could not be
+# removed, so lock() counts the try instead of spinning. Known limit: that
+# clear is check-then-remove, so a breaker killed while holding .lock.break,
+# followed by two live breakers clearing it at once, can let both break and a
+# reclaim delete a renewal.
+break_lock() {
+  if ! take "$LOCK.break"; then
+    _b=$(owner_of "$LOCK.break")
+    if [ -n "$_b" ]; then
+      holder_gone "$_b" && [ "$(owner_of "$LOCK.break")" = "$_b" ] && drop "$LOCK.break"
+    else
+      orphaned "$LOCK.break" && drop "$LOCK.break"
+    fi
+    return 1
+  fi
+  _kept=0
+  if [ -n "$1" ]; then
+    [ "$(owner_of "$LOCK")" = "$1" ] && { drop "$LOCK" || rm -rf "$LOCK" || _kept=1; }
+  else
+    orphaned "$LOCK" && { drop "$LOCK" || rm -rf "$LOCK" || _kept=1; }
+  fi
+  drop "$LOCK.break"
+  return $_kept
+}
+unlock() { [ "$(owner_of "$LOCK")" = "$TOKEN" ] && { drop "$LOCK" || rm -rf "$LOCK"; }; return 0; }
+# reclaim FILE RECORD — delete a stale lease only if, under the lock, it still
+# holds the record judged stale; a renewal since then keeps it.
+reclaim() {
+  lock || return 1
+  if [ "$(head -1 "$1" 2>/dev/null)" = "$2" ]; then rm -f "$1"; unlock; return 0; fi
+  unlock
+  return 1
+}
+# Run entries (GST-1205), lines after the identity: `run <id> <epoch>` per
+# open run, `hold <epoch>` for a holder that opened none, `idle` once every
+# run closed. An entry older than 120 minutes no longer counts.
+# fresh FILE [DROP] — the entries under 120 minutes old, minus the line whose
+# first two fields are DROP ("run <id>" or "hold").
+fresh() {
+  local _f="$1" _drop="${2:-}" _fnow="${EPOCHSECONDS:-$(date +%s)}" _first=1 _line="" _a="" _b="" _c="" _d=""
+  [ -r "$_f" ] || return 0
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    if [ "$_first" -eq 1 ]; then _first=0; continue; fi
+    _a="" _b="" _c="" _d=""
+    IFS=' 	' read -r _a _b _c _d <<< "$_line"
+    if [ "$_a" = "run" ] && [ -n "$_b" ] && [ -n "$_c" ] && [ -z "$_d" ] && [ "run $_b" != "$_drop" ]; then
+      case "$_c" in ''|*[!0-9]*) continue ;; esac
+      [ $((_fnow - _c)) -lt 7200 ] && printf '%s\n' "$_line"
+    elif [ "$_a" = "hold" ] && [ -n "$_b" ] && [ -z "$_c" ] && [ "$_a" != "$_drop" ]; then
+      case "$_b" in ''|*[!0-9]*) continue ;; esac
+      [ $((_fnow - _b)) -lt 7200 ] && printf '%s\n' "$_line"
+    fi
+  done < "$_f"
+}
+# idle FILE — the lease records entries and none of them still counts. A lease
+# with no entries (written without --run, or by an older gstack) is never idle.
+_has_entries() {
+  local _first=1 _line=""
+  [ -r "$1" ] || return 1
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    if [ "$_first" -eq 1 ]; then _first=0; continue; fi
+    [ -n "$_line" ] && return 0
+  done < "$1"
+  return 1
+}
+idle() { _has_entries "$1" && [ -z "$(fresh "$1")" ]; }
+age_min() { # FILE — minutes since its mtime
+  _m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0)
+  echo $(( ( ${EPOCHSECONDS:-$(date +%s)} - _m ) / 60 ))
+}
+
+case "$VERB" in
+  touch)
+    [ -n "$PID" ] || PID=$(gstack_harness_pid "${FROM:-$PPID}")
+    [ -d "$DIR" ] || mkdir -p "$DIR" || exit 2
+    lock || {
+      if [ -n "${LOCK_OWNER:-}" ] && ! holder_gone "$LOCK_OWNER"; then echo "gstack-lease: the lease directory is locked by live process ${LOCK_OWNER%% *}; lease $PID not renewed" >&2
+      else echo "gstack-lease: cannot take the lease directory lock $LOCK; lease $PID not renewed" >&2
+      fi
+      exit 3
+    }
+    _tmp="$DIR/.$PID.$$"
+    _id=$(identity "$PID") _keep="" _held=0 _now="${EPOCHSECONDS:-$(date +%s)}"
+    _cur_id=""
+    if [ -f "$DIR/$PID" ]; then
+      IFS= read -r _cur_id < "$DIR/$PID" 2>/dev/null || true
+    fi
+    if [ -f "$DIR/$PID" ] && [ "$_cur_id" = "$_id" ]; then
+      if [ -n "$RUN" ]; then _keep=$(fresh "$DIR/$PID" "run $RUN"); else _keep=$(fresh "$DIR/$PID" hold); fi
+      _has_entries "$DIR/$PID" || _held=1
+    fi
+    {
+      printf '%s\n' "$_id"
+      [ -z "$_keep" ] || printf '%s\n' "$_keep"
+      if [ -n "$RUN" ]; then
+        [ "$_held" -eq 1 ] && echo "hold $(stat -c %Y "$DIR/$PID" 2>/dev/null || stat -f %m "$DIR/$PID" 2>/dev/null || echo "$_now")"
+        echo "run $RUN $_now"
+      elif [ -n "$_keep" ]; then echo "hold $_now"
+      fi
+    } > "$_tmp" && mv -f "$_tmp" "$DIR/$PID" || { rm -f "$_tmp"; unlock; exit 2; }
+    if declare -F find >/dev/null 2>&1; then
+      find "$DIR" -maxdepth 1 -mmin +120 -type f ! -name '.lock*' -exec rm -f {} + 2>/dev/null
+    else
+      _others=()
+      for _lf in "$DIR"/* "$DIR"/.[!.]* "$DIR"/..?*; do
+        [ ! -L "$_lf" ] && [ -f "$_lf" ] || continue
+        case "${_lf##*/}" in .lock*|"$PID") continue ;; esac
+        _others+=("$_lf")
+      done
+      if [ "${#_others[@]}" -gt 0 ]; then
+        _raw="" _pruned=0
+        if _raw=$(stat -c '%Y' "${_others[@]}" 2>/dev/null || stat -f '%m' "${_others[@]}" 2>/dev/null); then
+          _stale=() _idx=0
+          while IFS= read -r _mt; do
+            [ -n "$_mt" ] || continue
+            case "$_mt" in ''|*[!0-9]*) _idx=-1; break ;; esac
+            if [ "$_idx" -ge "${#_others[@]}" ]; then _idx=-1; break; fi
+            [ $((_now - _mt)) -gt 7200 ] && _stale+=("${_others[$_idx]}")
+            _idx=$((_idx + 1))
+          done <<< "$_raw"
+          if [ "$_idx" -eq "${#_others[@]}" ]; then
+            [ "${#_stale[@]}" -gt 0 ] && rm -f -- "${_stale[@]}" 2>/dev/null || true
+            _pruned=1
+          fi
+        fi
+        [ "$_pruned" -eq 1 ] || find "$DIR" -maxdepth 1 -mmin +120 -type f ! -name '.lock*' -exec rm -f -- {} + 2>/dev/null
+      fi
+    fi
+    for _c in "$DIR"/.lock*.claim.*; do
+      [ -f "$_c" ] || continue
+      _t=""; IFS= read -r _t < "$_c" 2>/dev/null || true
+      [ -n "$(find "$_c" -mmin +2 2>/dev/null)" ] && { abandoned "$_c" "$_t" || holder_gone "$_t"; } && rm -f "$_c"
+    done
+    for _g in "$DIR"/.lock*.gone.*; do
+      [ -e "$_g" ] || [ -L "$_g" ] || continue
+      rm -rf "$_g" 2>/dev/null
+    done
+    unlock
+    exit 0 ;;
+  release)
+    case "$PID" in ''|*[!0-9]*) echo "gstack-lease: release needs --pid <number> and --run <id>" >&2; exit 2 ;; esac
+    [ -n "$RUN" ] && [ "$RUN" != - ] || { echo "gstack-lease: release needs --pid <number> and --run <id>" >&2; exit 2; }
+    [ -f "$DIR/$PID" ] || exit 0
+    lock || exit 3
+    f="$DIR/$PID" _tmp="$DIR/.$PID.$$"
+    if sed -n '2,$p' "$f" | awk -v id="$RUN" '$1 == "run" && $2 == id { found = 1 } END { exit !found }'; then
+      _keep=$(fresh "$f" "run $RUN")
+      {
+        head -1 "$f"
+        if [ -n "$_keep" ]; then printf '%s\n' "$_keep"; else echo idle; fi
+      } > "$_tmp" && touch -r "$f" "$_tmp" && mv -f "$_tmp" "$f" || { rm -f "$_tmp"; unlock; exit 2; }
+    fi
+    unlock
+    exit 0 ;;
+  open)
+    [ -z "$FROM" ] || PID=$(gstack_harness_pid "$FROM")
+    case "$PID" in *[!0-9]*) echo "gstack-lease: open needs --run <id> and an optional --pid <number>" >&2; exit 2 ;; esac
+    [ -n "$RUN" ] || { echo "gstack-lease: open needs --run <id> and an optional --pid <number>" >&2; exit 2; }
+    for f in "$DIR"/${PID:-*}; do
+      [ -f "$f" ] || continue
+      [ "$(state "${f##*/}" "$(head -1 "$f" 2>/dev/null)" "$(age_min "$f")")" = alive ] || continue
+      fresh "$f" | awk -v id="$RUN" '$1 == "run" && $2 == id { found = 1 } END { exit !found }' && exit 0
+    done
+    exit 1 ;;
+  list)
+    for f in "$DIR"/*; do
+      [ -f "$f" ] || continue
+      p=${f##*/}
+      _age=$(age_min "$f")
+      _st=$(state "$p" "$(head -1 "$f" 2>/dev/null)" "$_age")
+      [ "$_st" = alive ] && idle "$f" && _st=idle
+      echo "$p ${_age}m $_st"
+    done
+    exit 0 ;;
+esac
+
+# live: the caller's own chain (the pid and its ancestors, up to 64 hops) never counts.
+ANCESTRY=" "
+p="$EXCLUDE"; hops=0
+while [ -n "$p" ] && [ "$hops" -lt 64 ]; do
+  case "$p" in ''|*[!0-9]*|0|1) break ;; esac
+  ANCESTRY="$ANCESTRY$p "
+  p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  hops=$((hops + 1))
+done
+FOUND=1
+for f in "$DIR"/*; do
+  [ -f "$f" ] || continue
+  idle "$f" && continue
+  p=${f##*/}
+  _age=$(age_min "$f")
+  case "$ANCESTRY" in *" $p "*) [ "$SHARED" -eq 1 ] && [ "$_age" -lt 120 ] && gstack_shared_harness "$p" || continue ;; esac
+  _rec=$(head -1 "$f" 2>/dev/null)
+  case "$(state "$p" "$_rec" "$_age")" in
+    dead) continue ;;
+    stale)
+      if reclaim "$f" "$_rec"; then
+        echo "gstack-lease: reclaimed stale lease $p (${_age}m; recorded '$_rec', pid $p is now $(ps -o comm= -p "$p" 2>/dev/null | head -1) '$(identity "$p")')" >&2
+        continue
+      fi ;;
+  esac
+  echo "$p $(age_min "$f")m $(ps -o comm= -p "$p" 2>/dev/null | head -1 | sed 's|.*/||')"
+  FOUND=0
+done
+exit $FOUND

@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+# gstack-telemetry-log — append a telemetry event to local JSONL
+#
+# Data flow:
+#   preamble (start) ──▶ .pending marker
+#   preamble (epilogue) ──▶ gstack-telemetry-log ──▶ skill-usage.jsonl
+#                                                 └──▶ gstack-telemetry-sync (bg)
+#
+# Usage:
+#   gstack-telemetry-log --skill qa --duration 142 --outcome success \
+#     --used-browse true --session-id "12345-1710756600"
+#
+#   --no-sweep  one-shot events with no session of their own (setup's
+#               onboarding events) must not finalize OTHER sessions' in-flight
+#               .pending markers as outcome:unknown — only a skill's own
+#               epilogue may sweep.
+#
+# Env overrides (for testing):
+#   GSTACK_HOME     — relocate the state root (chain: bin/gstack-state-root.sh)
+#   GSTACK_DIR        — override auto-detected gstack root
+#
+# NOTE: Uses set -uo pipefail (no -e) — telemetry must never exit non-zero
+set -uo pipefail
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+
+GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+SCRIPT_DIR="$GSTACK_DIR/bin"
+_lab_early_active=0
+if [ -r "$(dirname "$0")/gstack-lab-env.sh" ]; then
+  . "$(dirname "$0")/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _lab_early_active=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _lab_early_active=1 ;; esac
+  if [ "$_lab_early_active" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _lab_early_active=1
+    else
+      _le_t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_le_t# }" != "$_le_t" ]; do _le_t="${_le_t# }"; done
+      while [ "${_le_t% }" != "$_le_t" ]; do _le_t="${_le_t% }"; done
+      case "$(printf '%s' "$_le_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _lab_early_active=1 ;; esac
+    fi
+  fi
+fi
+[ "$_lab_early_active" -eq 1 ] && exit 0
+# Windows git-bash (#1950): pwd yields a POSIX path (/c/Users/...), which Bun
+# on Windows cannot resolve as an ES module specifier in bun -e imports.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")" ;;
+esac
+. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+STATE_DIR="$_gstack_sr_root"
+ANALYTICS_DIR="$STATE_DIR/analytics"
+JSONL_FILE="$ANALYTICS_DIR/skill-usage.jsonl"
+PENDING_DIR="$ANALYTICS_DIR"  # .pending-* files live here
+VERSION_FILE="$GSTACK_DIR/VERSION"
+
+# ─── Parse flags ─────────────────────────────────────────────
+SKILL=""
+DURATION=""
+OUTCOME="unknown"
+USED_BROWSE="false"
+SESSION_ID=""
+ERROR_CLASS=""
+EVENT_TYPE="skill_run"
+SOURCE=""
+# Security-event fields (populated only when --event-type attack_attempt)
+SEC_URL_DOMAIN=""
+SEC_PAYLOAD_HASH=""
+SEC_CONFIDENCE=""
+SEC_LAYER=""
+SEC_VERDICT=""
+NO_SWEEP=""
+# Next-telemetry fields (docs/privacy.md): fixed lists, a random session id, versions.
+HOST=""; MODEL_FAMILY=""; INVOKED=""; EXIT_REASON=""; CHECKS=""; ROUTING=""
+HARNESS_SESSION=""; FROM_VERSION=""; UPGRADE_ERROR=""
+# Optional local-only run-manifest fields (written to run-manifests.jsonl, never skill-usage.jsonl)
+HAS_MANIFEST_FLAG=""
+PROMPT_SHA=""; RESOLVED_MODEL=""; BASE_SHA=""; COST_USD=""; ISSUE_ID=""; PR_NUM=""; HEAD_SHA=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-sweep)      NO_SWEEP=1; shift ;;
+    --skill)         SKILL="$2"; shift 2 ;;
+    --duration)      DURATION="$2"; shift 2 ;;
+    --outcome)       OUTCOME="$2"; shift 2 ;;
+    --used-browse)   USED_BROWSE="$2"; shift 2 ;;
+    --session-id)    SESSION_ID="$2"; shift 2 ;;
+    --error-class)   ERROR_CLASS="$2"; shift 2 ;;
+    # Older skill text still passes these two. Free text is never recorded (docs/privacy.md).
+    --error-message|--failed-step) shift; [ $# -gt 0 ] && shift ;;
+    --event-type)    EVENT_TYPE="$2"; shift 2 ;;
+    --source)        SOURCE="$2"; shift 2 ;;
+    # Security event fields: nothing in gstack sends them today; the row keeps its shape.
+    --url-domain)    SEC_URL_DOMAIN="$2"; shift 2 ;;
+    --payload-hash)  SEC_PAYLOAD_HASH="$2"; shift 2 ;;
+    --confidence)    SEC_CONFIDENCE="$2"; shift 2 ;;
+    --layer)         SEC_LAYER="$2"; shift 2 ;;
+    --verdict)       SEC_VERDICT="$2"; shift 2 ;;
+    --host)            HOST="$2"; shift 2 ;;
+    --model-family)    MODEL_FAMILY="$2"; shift 2 ;;
+    --invoked)         INVOKED="$2"; shift 2 ;;
+    --exit-reason)     EXIT_REASON="$2"; shift 2 ;;
+    --checks)          CHECKS="$2"; shift 2 ;;
+    --routing)         ROUTING="$2"; shift 2 ;;
+    --harness-session) HARNESS_SESSION="$2"; shift 2 ;;
+    --from-version)    FROM_VERSION="$2"; shift 2 ;;
+    --upgrade-error)   UPGRADE_ERROR="$2"; shift 2 ;;
+    --prompt-sha)      HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then PROMPT_SHA="$2"; shift 2; else shift; fi ;;
+    --resolved-model)  HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then RESOLVED_MODEL="$2"; shift 2; else shift; fi ;;
+    --base-sha)        HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then BASE_SHA="$2"; shift 2; else shift; fi ;;
+    --cost-usd)        HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then COST_USD="$2"; shift 2; else shift; fi ;;
+    --issue-id)        HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then ISSUE_ID="$2"; shift 2; else shift; fi ;;
+    --pr)              HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then PR_NUM="$2"; shift 2; else shift; fi ;;
+    --head)            HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then HEAD_SHA="$2"; shift 2; else shift; fi ;;
+    *) shift ;;
+  esac
+done
+
+# Source: flag > GSTACK_TELEMETRY_SOURCE > an eval run (the eval harness sets
+# EVALS_RUN_ID or GSTACK_EVAL_DIR) > CI > Capy (GSTACK_CAPY=1, gstack's own
+# use on Capy: capy, or gt from the owner's preferences file, never free text)
+# > live. An explicit value always wins, so CI=true never relabels a row a test
+# marked source=test, and an eval lane on Capy stays eval.
+if [ -z "$SOURCE" ]; then
+  if [ -n "${GSTACK_TELEMETRY_SOURCE:-}" ]; then SOURCE="$GSTACK_TELEMETRY_SOURCE"
+  elif [ -n "${EVALS_RUN_ID:-}" ] || [ -n "${GSTACK_EVAL_DIR:-}" ]; then SOURCE="eval"
+  elif [ "${CI:-}" = "true" ]; then SOURCE="ci"
+  elif [ "${GSTACK_CAPY:-}" = "1" ]; then SOURCE="$("$GSTACK_DIR/bin/gstack-telemetry-tier" --source 2>/dev/null || echo capy)"
+  else SOURCE="live"; fi
+fi
+
+# ─── Read telemetry tier ─────────────────────────────────────
+# gstack-telemetry-tier adds the Capy opt-in to this machine's setting.
+TIER="$("$GSTACK_DIR/bin/gstack-telemetry-tier" 2>/dev/null || true)"
+TIER="${TIER:-off}"
+
+# Validate tier
+case "$TIER" in
+  off|anonymous|community) ;;
+  *) TIER="off" ;;  # invalid value → default to off
+esac
+
+if [ "$TIER" = "off" ]; then
+  # Still clear pending markers for this session even if telemetry is off
+  [ -n "$SESSION_ID" ] && rm -f "$PENDING_DIR/.pending-$SESSION_ID" 2>/dev/null || true
+  exit 0
+fi
+
+# One row per onboarding step and outcome per install a day: setup sends its step on
+# every run, so anything rerunning ./setup in a loop repeated it hundreds of times an hour.
+# The day's marker is claimed with noclobber (O_EXCL), so concurrent runs send it once.
+if [ "$EVENT_TYPE" = "onboarding" ]; then
+  OB_NAME="$(printf '%s' "$SKILL" | tr -cd 'A-Za-z0-9_-')--$(printf '%s' "$OUTCOME" | tr -cd 'A-Za-z0-9_-')"
+  OB_DAY="$(date -u +%Y-%m-%d)"
+  OB_MARKER="$ANALYTICS_DIR/.onboarding-$OB_NAME-$OB_DAY"
+  mkdir -p "$ANALYTICS_DIR" 2>/dev/null
+  ( set -C; : > "$OB_MARKER" ) 2>/dev/null || exit 0 # best-effort: another run already recorded this step today
+  # Only older days' markers go: a run still on yesterday's date at UTC midnight must not delete today's (#4597).
+  for _ob in "$ANALYTICS_DIR"/.onboarding-"$OB_NAME"-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do [[ "${_ob: -10}" < "$OB_DAY" ]] && rm -f "$_ob"; done
+fi
+
+# ─── Finalize stale .pending markers ────────────────────────
+# Each session gets its own .pending-$SESSION_ID file to avoid races
+# between concurrent sessions. Finalize any that don't match our session.
+# --no-sweep (one-shot events from setup) skips this: a marker that is not
+# ours is another live session's, not a stale one.
+if [ -z "$NO_SWEEP" ]; then
+for PFILE in "$PENDING_DIR"/.pending-*; do
+  [ -f "$PFILE" ] || continue
+  # Skip our own session's marker (it's still in-flight)
+  PFILE_BASE="$(basename "$PFILE")"
+  PFILE_SID="${PFILE_BASE#.pending-}"
+  [ "$PFILE_SID" = "$SESSION_ID" ] && continue
+
+  PENDING_DATA="$(cat "$PFILE" 2>/dev/null || true)"
+  rm -f "$PFILE" 2>/dev/null || true
+  if [ -n "$PENDING_DATA" ]; then
+    # Extract fields from pending marker using grep -o + awk
+    P_SKILL="$(echo "$PENDING_DATA" | grep -o '"skill":"[^"]*"' | head -1 | awk -F'"' '{print $4}')"
+    P_TS="$(echo "$PENDING_DATA" | grep -o '"ts":"[^"]*"' | head -1 | awk -F'"' '{print $4}')"
+    P_SID="$(echo "$PENDING_DATA" | grep -o '"session_id":"[^"]*"' | head -1 | awk -F'"' '{print $4}')"
+    P_VER="$(echo "$PENDING_DATA" | grep -o '"gstack_version":"[^"]*"' | head -1 | awk -F'"' '{print $4}')"
+    P_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+    P_ARCH="$(uname -m)"
+
+    # Write the stale event as outcome: unknown
+    mkdir -p "$ANALYTICS_DIR"
+    printf '{"v":1,"ts":"%s","event_type":"skill_run","skill":"%s","session_id":"%s","gstack_version":"%s","os":"%s","arch":"%s","duration_s":null,"outcome":"unknown","error_class":null,"used_browse":false,"sessions":1}\n' \
+      "$P_TS" "$P_SKILL" "$P_SID" "$P_VER" "$P_OS" "$P_ARCH" >> "$JSONL_FILE" 2>/dev/null || true
+  fi
+done
+fi
+
+# Clear our own session's pending marker (we're about to log the real event)
+[ -n "$SESSION_ID" ] && rm -f "$PENDING_DIR/.pending-$SESSION_ID" 2>/dev/null || true
+
+# ─── Collect metadata ────────────────────────────────────────
+TS="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%S 2>/dev/null || echo "")"
+GSTACK_VERSION="$(cat "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]' || echo "unknown")"
+OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+ARCH="$(uname -m)"
+SESSIONS="1"
+if [ -d "$STATE_DIR/sessions" ]; then
+  _SC="$(find "$STATE_DIR/sessions" -mmin -120 -type f 2>/dev/null | wc -l | tr -d ' \n\r\t')"
+  [ -n "$_SC" ] && [ "$_SC" -gt 0 ] 2>/dev/null && SESSIONS="$_SC"
+fi
+
+# Generate installation_id for community tier
+# Uses a random UUID stored locally — not derived from hostname/user so it
+# can't be guessed or correlated by someone who knows your machine identity.
+INSTALL_ID=""
+if [ "$TIER" = "community" ]; then
+  ID_FILE="$STATE_DIR/installation-id"
+  if [ -f "$ID_FILE" ]; then
+    INSTALL_ID="$(cat "$ID_FILE" 2>/dev/null)"
+  fi
+  if [ -z "$INSTALL_ID" ]; then
+    # Generate a random UUID v4
+    if command -v uuidgen >/dev/null 2>&1; then
+      INSTALL_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+    elif [ -r /proc/sys/kernel/random/uuid ]; then
+      INSTALL_ID="$(cat /proc/sys/kernel/random/uuid)"
+    else
+      # Fallback: random hex from /dev/urandom
+      INSTALL_ID="$(od -An -tx1 -N16 /dev/urandom 2>/dev/null | tr -d ' \n')"
+    fi
+    if [ -n "$INSTALL_ID" ]; then
+      mkdir -p "$(dirname "$ID_FILE")" 2>/dev/null
+      printf '%s' "$INSTALL_ID" > "$ID_FILE" 2>/dev/null
+    fi
+  fi
+fi
+
+# Local-only fields (never sent remotely)
+REPO_SLUG=""
+BRANCH=""
+if command -v git >/dev/null 2>&1; then
+  REPO_SLUG="$(git remote get-url origin 2>/dev/null | sed 's|.*[:/]\([^/]*/[^/]*\)\.git$|\1|;s|.*[:/]\([^/]*/[^/]*\)$|\1|' | tr '/' '-' 2>/dev/null || true)"
+  BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+fi
+
+# ─── Construct and append JSON ───────────────────────────────
+mkdir -p "$ANALYTICS_DIR"
+
+# Sanitize string fields for JSON safety (strip quotes, backslashes, control chars)
+json_safe() { printf '%s' "$1" | tr -d '"\\\n\r\t' | head -c 200; }
+SKILL="$(json_safe "$SKILL")"
+OUTCOME="$(json_safe "$OUTCOME")"
+SESSION_ID="$(json_safe "$SESSION_ID")"
+SOURCE="$(json_safe "$SOURCE")"
+EVENT_TYPE="$(json_safe "$EVENT_TYPE")"
+REPO_SLUG="$(json_safe "$REPO_SLUG")"
+BRANCH="$(json_safe "$BRANCH")"
+
+# Escape null fields — sanitize ERROR_CLASS via json_safe()
+ERR_FIELD="null"
+[ -n "$ERROR_CLASS" ] && ERR_FIELD="\"$(json_safe "$ERROR_CLASS")\""
+
+# Integrity first: a non-numeric duration would splice raw text into the
+# JSON line ("duration_s":%s) and corrupt the whole JSONL stream — the range
+# caps below silently no-op on non-integers because both test(1) comparisons
+# fail. Reject anything that isn't a plain integer.
+case "$DURATION" in
+  ''|*[!0-9]*) DURATION="" ;;
+esac
+# Cap unreasonable durations
+if [ -n "$DURATION" ] && [ "$DURATION" -gt 86400 ] 2>/dev/null; then
+  DURATION=""  # null if > 24h
+fi
+if [ -n "$DURATION" ] && [ "$DURATION" -lt 0 ] 2>/dev/null; then
+  DURATION=""  # null if negative
+fi
+
+DUR_FIELD="null"
+[ -n "$DURATION" ] && DUR_FIELD="$DURATION"
+
+INSTALL_FIELD="null"
+[ -n "$INSTALL_ID" ] && INSTALL_FIELD="\"$INSTALL_ID\""
+
+BROWSE_BOOL="false"
+case "$USED_BROWSE" in
+  [Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1) BROWSE_BOOL="true" ;;
+esac
+
+# Sanitize security fields — they're salted hashes and controlled enum values,
+# but apply json_safe() defensively. Domain is limited to 253 chars (RFC 1035).
+SEC_URL_DOMAIN="$(json_safe "$SEC_URL_DOMAIN")"
+SEC_PAYLOAD_HASH="$(json_safe "$SEC_PAYLOAD_HASH")"
+SEC_LAYER="$(json_safe "$SEC_LAYER")"
+SEC_VERDICT="$(json_safe "$SEC_VERDICT")"
+
+# Confidence is numeric 0-1. Default null if unset or malformed.
+SEC_CONF_FIELD="null"
+if [ -n "$SEC_CONFIDENCE" ]; then
+  # awk validates + clamps to [0,1]. Falls back to null on parse failure.
+  _sc="$(awk -v v="$SEC_CONFIDENCE" 'BEGIN { if (v+0 >= 0 && v+0 <= 1) printf "%.4f", v+0; else print "" }' 2>/dev/null || echo "")"
+  [ -n "$_sc" ] && SEC_CONF_FIELD="$_sc"
+fi
+
+SEC_DOMAIN_FIELD="null"
+[ -n "$SEC_URL_DOMAIN" ] && SEC_DOMAIN_FIELD="\"$SEC_URL_DOMAIN\""
+SEC_HASH_FIELD="null"
+[ -n "$SEC_PAYLOAD_HASH" ] && SEC_HASH_FIELD="\"$SEC_PAYLOAD_HASH\""
+SEC_LAYER_FIELD="null"
+[ -n "$SEC_LAYER" ] && SEC_LAYER_FIELD="\"$SEC_LAYER\""
+SEC_VERDICT_FIELD="null"
+[ -n "$SEC_VERDICT" ] && SEC_VERDICT_FIELD="\"$SEC_VERDICT\""
+
+# Next-telemetry fields: an empty value is null; a value off its fixed list is
+# "unknown", so nothing free-form ever leaves the machine.
+enum_field() { # <value> <allowed values...>
+  local v="$1"; shift
+  [ -z "$v" ] && { printf 'null'; return; }
+  local a; for a in "$@"; do [ "$v" = "$a" ] && { printf '"%s"' "$v"; return; }; done
+  printf '"unknown"'
+}
+HOST_FIELD="$(enum_field "$HOST" claude_code codex cursor openclaw hermes other)"
+MODEL_FIELD="$(enum_field "$MODEL_FAMILY" claude_opus claude_sonnet claude_haiku claude_other gpt gemini other)"
+INVOKED_FIELD="$(enum_field "$INVOKED" user model chained)"
+EXIT_FIELD="$(enum_field "$EXIT_REASON" completed user_stopped blocked tool_error test_failed context_limit gave_up)"
+CHECKS_FIELD="$(enum_field "$CHECKS" passed failed not_run)"
+ROUTING_FIELD="$(enum_field "$ROUTING" none block hooks both)"
+UPGRADE_ERR_FIELD="$(enum_field "$UPGRADE_ERROR" none refused_dirty busy fetch_failed setup_failed other)"
+HSESS_FIELD="null"
+case "$HARNESS_SESSION" in *[!0-9a-f]*|'') ;; *) [ ${#HARNESS_SESSION} -eq 16 ] && HSESS_FIELD="\"$HARNESS_SESSION\"" ;; esac
+FROM_FIELD="null"
+if printf '%s' "$FROM_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$'; then FROM_FIELD="\"$FROM_VERSION\""; fi
+
+printf '{"v":1,"ts":"%s","event_type":"%s","skill":"%s","session_id":"%s","gstack_version":"%s","os":"%s","arch":"%s","duration_s":%s,"outcome":"%s","error_class":%s,"used_browse":%s,"sessions":%s,"installation_id":%s,"source":"%s","security_url_domain":%s,"security_payload_hash":%s,"security_confidence":%s,"security_layer":%s,"security_verdict":%s,"host":%s,"model_family":%s,"invoked":%s,"exit_reason":%s,"checks":%s,"routing":%s,"harness_session_id":%s,"from_version":%s,"upgrade_error":%s,"_repo_slug":"%s","_branch":"%s"}\n' \
+  "$TS" "$EVENT_TYPE" "$SKILL" "$SESSION_ID" "$GSTACK_VERSION" "$OS" "$ARCH" \
+  "$DUR_FIELD" "$OUTCOME" "$ERR_FIELD" \
+  "$BROWSE_BOOL" "${SESSIONS:-1}" \
+  "$INSTALL_FIELD" "$SOURCE" \
+  "$SEC_DOMAIN_FIELD" "$SEC_HASH_FIELD" "$SEC_CONF_FIELD" "$SEC_LAYER_FIELD" "$SEC_VERDICT_FIELD" \
+  "$HOST_FIELD" "$MODEL_FIELD" "$INVOKED_FIELD" "$EXIT_FIELD" "$CHECKS_FIELD" "$ROUTING_FIELD" \
+  "$HSESS_FIELD" "$FROM_FIELD" "$UPGRADE_ERR_FIELD" \
+  "$REPO_SLUG" "$BRANCH" >> "$JSONL_FILE" 2>/dev/null || true
+
+# Local-only run-manifest sidecar (0600, never read or uploaded by gstack-telemetry-sync).
+# Joins locally to skill-usage.jsonl via session_id, and by
+# head/pr/prompt_sha/manifest_sha, using the shared lib/run-manifest.ts contract.
+if [ -n "$HAS_MANIFEST_FLAG" ]; then
+  MANIFEST_FILE="$ANALYTICS_DIR/run-manifests.jsonl"
+  printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s' \
+    "$TS" "$SKILL" "$SESSION_ID" "$PROMPT_SHA" "$RESOLVED_MODEL" "$BASE_SHA" "$COST_USD" "$ISSUE_ID" "$PR_NUM" "$HEAD_SHA" \
+    | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_MANIFEST_FILE="$MANIFEST_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+const { appendTelemetryRunManifest } = await import(process.env.GSTACK_LIB_DIR + "/run-manifest.ts");
+const parts = (await Bun.stdin.text()).split("\0");
+appendTelemetryRunManifest(process.env.GSTACK_MANIFEST_FILE!, {
+  ts: parts[0] ?? "",
+  skill: parts[1] ?? "",
+  session_id: parts[2] || undefined,
+  prompt_sha: parts[3] || undefined,
+  resolved_model: parts[4] || undefined,
+  base_sha: parts[5] || undefined,
+  cost_usd: parts[6] || undefined,
+  issue_id: parts[7] || undefined,
+  pr: parts[8] || undefined,
+  head: parts[9] || undefined,
+});
+' 2>/dev/null || true
+fi
+
+# ─── Trigger sync if tier is not off ─────────────────────────
+SYNC_CMD="$GSTACK_DIR/bin/gstack-telemetry-sync"
+if [ -x "$SYNC_CMD" ]; then
+  "$SYNC_CMD" 2>/dev/null &
+fi
+
+exit 0

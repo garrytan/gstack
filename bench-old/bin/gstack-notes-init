@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# gstack-notes-init — non-destructive 10-line Owner Card and plain notes/ starter.
+set -euo pipefail
+umask 077  # Owner-only permissions (0o600 files, 0o700 dirs)
+BASH_COMPAT=50
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -r "$SCRIPT_DIR/gstack-state-root.sh" ] && . "$SCRIPT_DIR/gstack-state-root.sh" || { echo "gstack-notes-init: missing $SCRIPT_DIR/gstack-state-root.sh" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+gstack-notes-init — 10-line Owner Card and plain notes/ starter (docs/plain-notes.md)
+Usage: gstack-notes-init [--user] [--project <dir>] [--print-owner-card] [--print-snippet [claude|codex|both]] [--status] [-q|--quiet] [-h|--help]
+EOF
+}
+
+_owner_card_template() {
+  cat <<'EOF'
+# Owner: <Your Name>
+
+- Name: <Your Name> (nickname <Nickname>)
+- Email: <primary@example.com>; send-as alias <alias@example.com>
+- Phones: <+1 (555) 555-0100>
+- GitHub: <@handle>
+- Slack: <@handle>; Telegram: <@handle>; Discord: <handle>; Signal: <name>
+- iMessage: <phone or email>; WhatsApp name: <display name>; Teams: <display name>
+
+This is the person you work for. Facts they state about themselves belong on their page (~/.gstack/notes/people/<your-slug>.md).
+EOF
+}
+
+_snippet_text() {
+  printf 'This work goes on over several sessions, and you will not remember this conversation in the next one. Keep what a later session needs to know (decisions, approaches that failed and why, promises you made, open work) up to date in %s at the root of this project and in files under notes/. Both are kept for your future sessions.\n' "$1"
+}
+
+_notes_readme_template() {
+  cat <<'EOF'
+# Project Notes
+
+Plain Markdown memory across coding sessions: keep one short file per topic (`decisions.md`, `failed-approaches.md`, `open-work.md`). Keep personal owner facts in `~/.gstack/`, not in shared project repos.
+
+## How agents read and update these notes
+
+1. **Owner Card (once per machine):** fill in `~/.gstack/owner.md` (or `$GSTACK_HOME/owner.md`) and add it to `~/.claude/CLAUDE.md` (Claude Code) or `~/.codex/AGENTS.md` (Codex).
+2. **Project memory (per repo):** add this instruction to `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex) at the project root:
+
+> This work goes on over several sessions, and you will not remember this conversation in the next one. Keep what a later session needs to know (decisions, approaches that failed and why, promises you made, open work) up to date in CLAUDE.md (or AGENTS.md) at the root of this project and in files under notes/. Both are kept for your future sessions.
+EOF
+}
+
+_CREATED_OWNER=0; _CREATED_USER_NOTES=0; _CREATED_PROJECT_NOTES=0
+
+_publish_new_file() {
+  local dir="$1" target="$2" gen="$3" tmp=""
+  if [ -e "$target" ] || [ -L "$target" ]; then return 1; fi
+  tmp="$(mktemp "$dir/.gstack-notes-init.XXXXXX")" || return 2
+  if ! "$gen" > "$tmp" || ! chmod 600 "$tmp"; then rm -f "$tmp"; return 2; fi
+  if ln "$tmp" "$target" 2>/dev/null; then rm -f "$tmp"; return 0; fi
+  rm -f "$tmp"
+  if [ -e "$target" ] || [ -L "$target" ]; then return 1; fi
+  return 2
+}
+
+_write_owner_card() {
+  local dir="$1" target="$1/owner.md" rc=0
+  if [ -e "$target" ] || [ -L "$target" ]; then return 0; fi
+  if [ -e "$dir" ] && [ ! -d "$dir" ]; then echo "gstack-notes-init: state root is not a directory: $dir" >&2; return 1; fi
+  mkdir -p "$dir"
+  _publish_new_file "$dir" "$target" _owner_card_template || rc=$?
+  if [ "$rc" -eq 0 ]; then _CREATED_OWNER=1
+  elif [ "$rc" -ne 1 ]; then echo "gstack-notes-init: failed to create $target" >&2; return 1; fi
+}
+
+_write_notes_dir() {
+  local parent="$1" notes_dir="$1/notes" readme="$1/notes/README.md" kind="$2" rc=0
+  if [ -e "$notes_dir" ] || [ -L "$notes_dir" ]; then
+    if [ "$kind" = "project" ] && [ ! -d "$notes_dir" ]; then
+      echo "gstack-notes-init: $notes_dir exists and is not a directory; leaving it untouched" >&2; return 1
+    fi
+    return 0
+  fi
+  if [ -e "$parent" ] && [ ! -d "$parent" ]; then echo "gstack-notes-init: parent is not a directory: $parent" >&2; return 1; fi
+  mkdir -p "$notes_dir"
+  _publish_new_file "$notes_dir" "$readme" _notes_readme_template || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    if [ "$kind" = "user" ]; then _CREATED_USER_NOTES=1; else _CREATED_PROJECT_NOTES=1; fi
+  elif [ "$rc" -ne 1 ]; then
+    echo "gstack-notes-init: failed to create $readme" >&2; return 1
+  fi
+}
+
+_path_state() {
+  if [ -L "$1" ]; then echo "present (symlink)"
+  elif [ "$2" = "dir" ] && [ -d "$1" ]; then echo "present"
+  elif [ "$2" = "file" ] && [ -f "$1" ]; then echo "present"
+  elif [ -e "$1" ]; then echo "present (other)"
+  else echo "missing"; fi
+}
+
+MODE="init"; PROJECT_DIR=""; SNIPPET_HOST="both"; QUIET=0; FROM_SETUP=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --user) shift ;;
+    --from-setup) FROM_SETUP=1; shift ;;
+    --project) if [ "$#" -lt 2 ] || [ -z "$2" ]; then echo "gstack-notes-init: missing value for --project" >&2; exit 2; fi; PROJECT_DIR="$2"; shift 2 ;;
+    --project=*) PROJECT_DIR="${1#--project=}"; if [ -z "$PROJECT_DIR" ]; then echo "gstack-notes-init: missing value for --project" >&2; exit 2; fi; shift ;;
+    --print-owner-card) MODE="print-owner"; shift ;;
+    --print-snippet) MODE="print-snippet"; if [ "$#" -ge 2 ] && [ "${2#-}" = "$2" ]; then SNIPPET_HOST="$2"; shift 2; else shift; fi ;;
+    --print-snippet=*) MODE="print-snippet"; SNIPPET_HOST="${1#--print-snippet=}"; shift ;;
+    --status) MODE="status"; shift ;;
+    -q|--quiet) QUIET=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "gstack-notes-init: unknown option: $1 (run --help)" >&2; exit 2 ;;
+  esac
+done
+case "$PROJECT_DIR" in /|?:/) ;; */) PROJECT_DIR="${PROJECT_DIR%/}" ;; esac
+
+case "$MODE" in
+  print-owner) _owner_card_template; exit 0 ;;
+  print-snippet)
+    case "$SNIPPET_HOST" in
+      claude) _snippet_text "CLAUDE.md" ;;
+      codex)  _snippet_text "AGENTS.md" ;;
+      both)   _snippet_text "CLAUDE.md (or AGENTS.md)" ;;
+      *) echo "gstack-notes-init: unknown snippet host: $SNIPPET_HOST (expected claude, codex, or both)" >&2; exit 2 ;;
+    esac; exit 0 ;;
+esac
+
+gstack_state_root_select; STATE_ROOT="$_gstack_sr_root"
+if [ "$MODE" = "status" ]; then
+  echo "state_root: $STATE_ROOT"
+  echo "owner_card: $STATE_ROOT/owner.md ($(_path_state "$STATE_ROOT/owner.md" file))"
+  echo "user_notes: $STATE_ROOT/notes ($(_path_state "$STATE_ROOT/notes" dir))"
+  if [ -n "$PROJECT_DIR" ]; then echo "project_notes: $PROJECT_DIR/notes ($(_path_state "$PROJECT_DIR/notes" dir))"; fi
+  exit 0
+fi
+
+if [ -n "$PROJECT_DIR" ] && [ ! -d "$PROJECT_DIR" ]; then echo "gstack-notes-init: project directory does not exist: $PROJECT_DIR" >&2; exit 1; fi
+_write_owner_card "$STATE_ROOT"
+_write_notes_dir "$STATE_ROOT" user
+if [ -n "$PROJECT_DIR" ]; then _write_notes_dir "$PROJECT_DIR" project; fi
+
+if [ "$QUIET" -eq 1 ]; then exit 0; fi
+if [ "$FROM_SETUP" -eq 1 ] && [ -z "$PROJECT_DIR" ]; then
+  if [ "$_CREATED_OWNER" -eq 1 ] || [ "$_CREATED_USER_NOTES" -eq 1 ]; then
+    echo "Starter notes ready: $STATE_ROOT/owner.md (add to ~/.claude/CLAUDE.md or ~/.codex/AGENTS.md; project notes: ./setup --init-notes <dir>)"
+  fi
+  exit 0
+fi
+if [ "$_CREATED_OWNER" -eq 1 ]; then echo "Created: $STATE_ROOT/owner.md"; else echo "Kept existing: $STATE_ROOT/owner.md"; fi
+if [ "$_CREATED_USER_NOTES" -eq 1 ]; then echo "Created: $STATE_ROOT/notes/README.md"; else echo "Kept existing: $STATE_ROOT/notes"; fi
+if [ -n "$PROJECT_DIR" ]; then
+  if [ "$_CREATED_PROJECT_NOTES" -eq 1 ]; then echo "Created: $PROJECT_DIR/notes/README.md"; else echo "Kept existing: $PROJECT_DIR/notes"; fi
+  printf '\nAdd to %s/CLAUDE.md (Claude Code) or %s/AGENTS.md (Codex):\n' "$PROJECT_DIR" "$PROJECT_DIR"
+  _snippet_text "CLAUDE.md (or AGENTS.md)"
+fi
+exit 0

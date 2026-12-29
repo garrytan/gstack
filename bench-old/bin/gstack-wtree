@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# gstack-wtree — print a working-tree CONTENT fingerprint (a git tree hash).
+#
+# Builds a temp index, stages the full working tree into it (`git add -u` for
+# every tracked file, then `git add -A` for the rest, so .gitignore'd scratch
+# stays out and UNTRACKED source is included), and prints `git write-tree` of
+# that index. Deterministic untracked cache paths (root `.bun/`, plus files
+# under `__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`,
+# and `.DS_Store` / `Thumbs.db` anywhere in the tree; mirrored in
+# lib/wtree-cache.ts) are left out so tool/OS caches created before or during a
+# run cannot poison review or evidence fingerprints; loose `*.pyc`/`*.pyo`
+# outside `__pycache__/` and tracked files under cache dirs still count, and a
+# tree without untracked caches hashes identically to a plain `git add -A`.
+#
+# --review (gstack-review-log and gstack-review-read only, GST-985) also leaves
+# out every root dot-directory that holds no tracked file, such as a test
+# lane's `.review-units-test-*/` scratch, so scratch appearing or vanishing
+# mid-review cannot unbind a review. `.github/` and `.gstack/` always stay in:
+# they hold CI and gate policy. Every other caller keeps the whole tree.
+# Properties that make this the right staleness fingerprint, vs
+# `git rev-parse HEAD^{tree}`:
+#
+#   - Committing identical content does NOT change the fingerprint, so a
+#     record made on a dirty tree stays valid after the exact same content is
+#     committed (the /ship Step 5 -> Step 16 case).
+#   - Untracked new source files DO change the fingerprint, so "tests passed"
+#     can't stay FRESH after a new file appears.
+#   - Rebase/amend/squash that preserve content do not change it.
+#
+# Performance: the temp index is seeded by COPYING the real index (git writes
+# it atomically via rename, so the copy is a consistent snapshot). That
+# preserves the stat cache, so staging only re-hashes files whose stat
+# changed — measured 40x faster than a `read-tree HEAD` seed, which zeroes
+# stat data and forces a full re-hash of every tracked file. Both seeds
+# produce the identical write-tree hash. Fallback: `read-tree HEAD` when the
+# index copy is unavailable (fresh repo, exotic index).
+#
+# The real repo index is never touched. Run standalone, staged blobs land in
+# the object store as unreachable objects and get gc'd like stash churn (the
+# CONTENT of untracked, non-ignored files enters .git/objects until gc — the
+# same property `git stash -u` has), so `git diff <tree> <tree>` between saved
+# snapshots works. With GSTACK_WTREE_OBJECT_DIR set (gstack-review-log, E4),
+# new objects go to that private directory instead, with the repository's
+# object store as an alternate: the fingerprint works under a read-only .git
+# (Codex's sandbox), and the caller owns the directory's lifetime because its
+# consumers read the tree afterwards. Exit 1 outside a git repo, in a repo with
+# no commits, or when a write fails (one stderr line names the cause) — callers
+# treat that as "no fingerprint"; a partial hash is never printed.
+set -euo pipefail
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+
+REVIEW=""
+case "$#:${1:-}" in
+  0:) ;;
+  1:--review) REVIEW=1 ;;
+  *) echo "Usage: gstack-wtree [--review]" >&2; exit 2 ;;
+esac
+
+TOP=$(git rev-parse --show-toplevel 2>/dev/null) || exit 1
+# Resolve the REAL index path BEFORE exporting GIT_INDEX_FILE — with the env
+# var set, `git rev-parse --git-path index` returns the temp index itself and
+# the stat-cache seed silently self-copies into a dead fast path.
+REAL_INDEX=$(git -C "$TOP" rev-parse --git-path index 2>/dev/null || true)
+# Same for the object store: the common dir's objects (linked worktrees share
+# it), resolved to an absolute path before GIT_OBJECT_DIRECTORY is exported.
+REAL_OBJECTS=$(git -C "$TOP" rev-parse --git-path objects 2>/dev/null || true)
+OBJ_DIR="${GSTACK_WTREE_OBJECT_DIR:-}"
+if [ -n "$OBJ_DIR" ] && [ ! -d "$OBJ_DIR" ]; then
+  echo "gstack-wtree: private object directory $OBJ_DIR does not exist" >&2
+  exit 1
+fi
+if [ -z "${GIT_INDEX_FILE:-}" ] && [ -d "${TMPDIR:-/tmp}" ] && [ -w "${TMPDIR:-/tmp}" ]; then
+  if WTREE_STATUS=$(GIT_OPTIONAL_LOCKS=0 git --no-optional-locks -C "$TOP" status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null) \
+    && [ -z "$WTREE_STATUS" ] \
+    && HEAD_TREE=$(git -C "$TOP" rev-parse --verify -q 'HEAD^{tree}' 2>/dev/null) \
+    && [ -n "$HEAD_TREE" ]; then
+    printf '%s\n' "$HEAD_TREE"
+    exit 0
+  fi
+fi
+TMPCACHE=""
+TMPPS=""
+TMPTRK=""
+TMPPOST=""
+TMPDROP=""
+TMPIDX=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-XXXXXX" 2>/dev/null) || {
+  echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+  exit 1
+}
+trap 'rm -f "$TMPIDX" "$TMPCACHE" "$TMPPS" "$TMPTRK" "$TMPPOST" "$TMPDROP"' EXIT
+trap 'exit 130' INT TERM
+export GIT_INDEX_FILE="$TMPIDX"
+# Resolve relative --git-path output against the repo root. Git for Windows
+# answers in drive-letter form (C:/…) wherever the path is absolute (a linked
+# worktree, a submodule, --separate-git-dir); that is absolute too (#3101).
+# shellcheck source=bin/gstack-path-spelling.sh
+. "$(cd "$(dirname "$0")" && pwd)/gstack-path-spelling.sh"
+if [ -n "$REAL_INDEX" ] && ! gstack_path_absolute "$REAL_INDEX"; then REAL_INDEX="$TOP/$REAL_INDEX"; fi
+if [ -n "$REAL_OBJECTS" ] && ! gstack_path_absolute "$REAL_OBJECTS"; then REAL_OBJECTS="$TOP/$REAL_OBJECTS"; fi
+if [ -n "$OBJ_DIR" ]; then
+  export GIT_OBJECT_DIRECTORY="$OBJ_DIR"
+  export GIT_ALTERNATE_OBJECT_DIRECTORIES="$REAL_OBJECTS${GIT_ALTERNATE_OBJECT_DIRECTORIES:+:$GIT_ALTERNATE_OBJECT_DIRECTORIES}"
+fi
+if [ -n "$REAL_INDEX" ] && [ -f "$REAL_INDEX" ] && cp "$REAL_INDEX" "$TMPIDX" 2>/dev/null; then
+  # Carry the real index's mtime onto the copy. Git's racy-git protection
+  # re-hashes any entry whose cached mtime is not older than the index file
+  # itself; `cp` stamps the copy "now", which silently marks every entry
+  # non-racy and lets a same-size rewrite in the same second as the original
+  # `git add` keep its stale stat-cache entry — the content change vanishes
+  # from the fingerprint. touch -r restores the original racy window.
+  # #2687 hardening: a FAILED touch silently reopened that exact hole (the
+  # copy keeps its "now" stamp). Fall through to the HEAD seed instead —
+  # slower, but every entry gets re-hashed, so the fingerprint stays honest.
+  if ! touch -r "$REAL_INDEX" "$TMPIDX" 2>/dev/null; then
+    rm -f "$TMPIDX" 2>/dev/null || true
+    git -C "$TOP" read-tree HEAD 2>/dev/null || exit 1
+  fi
+else
+  git -C "$TOP" read-tree HEAD 2>/dev/null || exit 1
+fi
+if ! ERR=$(git -C "$TOP" add -u 2>&1 >/dev/null); then
+  echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+  exit 1
+fi
+CACHE_PATHSPECS=(
+  ':(top).bun'
+  ':(glob)__pycache__/**' ':(glob)**/__pycache__/**'
+  ':(glob).pytest_cache/**' ':(glob)**/.pytest_cache/**'
+  ':(glob).mypy_cache/**' ':(glob)**/.mypy_cache/**'
+  ':(glob).ruff_cache/**' ':(glob)**/.ruff_cache/**'
+  ':(glob).DS_Store' ':(glob)**/.DS_Store'
+  ':(glob)Thumbs.db' ':(glob)**/Thumbs.db'
+)
+# Record tracked cache paths already in the index so any untracked cache file
+# created concurrently during `git add -A` can still be stripped from TMPIDX
+# without dropping tracked files under cache directories.
+TMPTRK=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-trk-XXXXXX" 2>/dev/null) || {
+  echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+  exit 1
+}
+if ! ERR=$(git -C "$TOP" ls-files -z --cached -- "${CACHE_PATHSPECS[@]}" 2>&1 >"$TMPTRK"); then
+  echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+  exit 1
+fi
+# Find only non-ignored untracked cache files inside git (C-speed even with
+# large untracked trees, never passes ignored pathspecs to git add -A, and
+# avoids listing non-cache files so concurrent deletions never fail git add).
+TMPCACHE=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-cache-XXXXXX" 2>/dev/null) || {
+  echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+  exit 1
+}
+if ! ERR=$(git -C "$TOP" ls-files -z --others --exclude-standard -- "${CACHE_PATHSPECS[@]}" 2>&1 >"$TMPCACHE"); then
+  echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+  exit 1
+fi
+TMPPS=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-ps-XXXXXX" 2>/dev/null) || {
+  echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+  exit 1
+}
+{
+  printf '.\0'
+  if [ -n "$REVIEW" ]; then
+    TRACKED_INDEX="$TMPIDX"
+    if [ -n "$REAL_INDEX" ] && [ -f "$REAL_INDEX" ]; then TRACKED_INDEX="$REAL_INDEX"; fi
+    for DOTDIR in "$TOP"/.[!.]* "$TOP"/..?*; do
+      NAME=${DOTDIR##*/}
+      case "$NAME" in .git|.github|.gstack|.bun) continue ;; esac
+      if [ ! -d "$DOTDIR" ] || [ -L "$DOTDIR" ]; then continue; fi
+      if GIT_INDEX_FILE="$TRACKED_INDEX" git -C "$TOP" ls-files --error-unmatch -- ":(top,literal)$NAME" >/dev/null 2>&1; then continue; fi
+      if git -C "$TOP" check-ignore --no-index -q -- "$NAME" 2>/dev/null; then continue; fi
+      printf ':(exclude,top,literal)%s\0' "$NAME"
+    done
+  fi
+  if [ -s "$TMPCACHE" ]; then
+    LAST_DIR=""
+    LAST_DIR_OK=""
+    while IFS= read -r -d '' P; do
+      case "$P" in
+        .bun/) ;;
+        */) continue ;;
+      esac
+      DIR=""
+      case "$P" in
+        .bun/*) DIR=".bun" ;;
+        __pycache__/*) DIR="__pycache__" ;;
+        */__pycache__/*) DIR="${P%%/__pycache__/*}/__pycache__" ;;
+        .pytest_cache/*) DIR=".pytest_cache" ;;
+        */.pytest_cache/*) DIR="${P%%/.pytest_cache/*}/.pytest_cache" ;;
+        .mypy_cache/*) DIR=".mypy_cache" ;;
+        */.mypy_cache/*) DIR="${P%%/.mypy_cache/*}/.mypy_cache" ;;
+        .ruff_cache/*) DIR=".ruff_cache" ;;
+        */.ruff_cache/*) DIR="${P%%/.ruff_cache/*}/.ruff_cache" ;;
+      esac
+      if [ -n "$DIR" ]; then
+        if [ "$DIR" = "$LAST_DIR" ]; then
+          if [ -n "$LAST_DIR_OK" ]; then continue; fi
+          printf ':(exclude,top,literal)%s\0' "$P"
+        else
+          LAST_DIR="$DIR"
+          if ! git -C "$TOP" check-ignore --no-index -q -- "$DIR" 2>/dev/null; then
+            LAST_DIR_OK=1
+            printf ':(exclude,top,literal)%s\0' "$DIR"
+          else
+            LAST_DIR_OK=""
+            printf ':(exclude,top,literal)%s\0' "$P"
+          fi
+        fi
+      else
+        case "$P" in
+          .bun|.DS_Store|*/.DS_Store|Thumbs.db|*/Thumbs.db)
+            printf ':(exclude,top,literal)%s\0' "$P" ;;
+        esac
+      fi
+    done < "$TMPCACHE"
+  fi
+} > "$TMPPS"
+if ! ERR=$(git -C "$TOP" add -A --pathspec-from-file=- --pathspec-file-nul < "$TMPPS" 2>&1 >/dev/null); then
+  echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+  exit 1
+fi
+TMPPOST=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-post-XXXXXX" 2>/dev/null) || {
+  echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+  exit 1
+}
+if ! ERR=$(git -C "$TOP" ls-files -z --cached -- "${CACHE_PATHSPECS[@]}" 2>&1 >"$TMPPOST"); then
+  echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+  exit 1
+fi
+if ! cmp -s "$TMPTRK" "$TMPPOST"; then
+  TMPDROP=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-drop-XXXXXX" 2>/dev/null) || {
+    echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+    exit 1
+  }
+  TRK_LIST=()
+  if [ -s "$TMPTRK" ]; then
+    while IFS= read -r -d '' T; do TRK_LIST+=("$T"); done < "$TMPTRK"
+  fi
+  while IFS= read -r -d '' P; do
+    case "$P" in
+      .bun|.bun/*|__pycache__/*|*/__pycache__/*|.pytest_cache/*|*/.pytest_cache/*|.mypy_cache/*|*/.mypy_cache/*|.ruff_cache/*|*/.ruff_cache/*|.DS_Store|*/.DS_Store|Thumbs.db|*/Thumbs.db) ;;
+      *) continue ;;
+    esac
+    case "$P" in .bun/) ;; */) continue ;; esac
+    IS_TRK=""
+    for T in "${TRK_LIST[@]+"${TRK_LIST[@]}"}"; do
+      if [ "$T" = "$P" ]; then IS_TRK=1; break; fi
+    done
+    if [ -z "$IS_TRK" ]; then printf '%s\0' "$P"; fi
+  done < "$TMPPOST" > "$TMPDROP"
+  if [ -s "$TMPDROP" ]; then
+    if ! ERR=$(git -C "$TOP" update-index --force-remove -z --stdin < "$TMPDROP" 2>&1 >/dev/null); then
+      echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+      exit 1
+    fi
+  fi
+fi
+if ! TREE=$(git -C "$TOP" write-tree 2>&1) || ! printf '%s' "$TREE" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'; then
+  echo "gstack-wtree: cannot write the tree: $(printf '%s' "$TREE" | head -1)" >&2
+  exit 1
+fi
+printf '%s\n' "$TREE"

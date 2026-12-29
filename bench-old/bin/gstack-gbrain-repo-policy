@@ -1,0 +1,552 @@
+#!/usr/bin/env bash
+# gstack-gbrain-repo-policy — per-remote trust tier for gbrain repo ingest.
+#
+# Usage:
+#   gstack-gbrain-repo-policy get [<remote-url>]
+#     Print the tier for the given remote, or the current repo's origin
+#     if no URL is passed. Exits 0 with one of: read-write, read-only,
+#     deny, unset.
+#
+#   gstack-gbrain-repo-policy get --batch
+#     Read remote URLs from stdin (one per line); print one tier per line
+#     in input order: read-write, read-only, deny, or none (no entry / no
+#     store). A corrupt store is a hard error (exit 2), NEVER quarantined:
+#     batch callers are unattended ingest gates that must fail closed
+#     rather than bypass a set policy.
+#
+#   gstack-gbrain-repo-policy set <remote-url> <read-write|read-only|deny>
+#     Persist a tier for the given remote. Exits 0 on success. Changing a
+#     remote's tier clears its Memorable recall opt-in.
+#
+#   gstack-gbrain-repo-policy memorable get [<remote-url>]
+#     Print "<tier>\t<allow|off>": the tier (as `get` prints it) and whether
+#     Memorable recall is opted in for this remote. Read-only lookup for the
+#     recall hook: a corrupt store is a hard error (exit 2), never quarantined.
+#
+#   gstack-gbrain-repo-policy memorable set <remote-url> <allow|off>
+#     Opt a read-only remote in to (or back out of) Memorable recall. Off by
+#     default. Refused unless the remote's tier is read-only: a deny tier
+#     always vetoes recall, and read-write never needed an opt-in.
+#
+#   gstack-gbrain-repo-policy list
+#     Print every entry as "<key>\t<tier>", sorted by key, with a third
+#     column "memorable=allow" on remotes opted in to Memorable recall.
+#
+#   gstack-gbrain-repo-policy normalize <url>
+#     Print the normalized (canonical) key for a given remote URL.
+#     Use this when other skills or tests need the same collapsing logic.
+#
+#   gstack-gbrain-repo-policy --help
+#
+# Storage:
+#   ~/.gstack/gbrain-repo-policy.json, mode 0600.
+#
+# File format:
+#   {
+#     "_schema_version": 2,
+#     "github.com/foo/bar": "read-write",
+#     "github.com/baz/qux": "deny",
+#     "_memorable_recall": { "github.com/foo/bar": "allow" }
+#   }
+#   The keys _schema_version and _memorable_recall are reserved; other keys
+#   name remotes (including the _unattributed sentinel memory-ingest uses).
+#
+# Tier semantics:
+#   read-write — agent may search AND write new pages from this repo.
+#   read-only  — agent may search but NEVER write pages from this repo.
+#                (Enforced at the caller level; this binary just stores the
+#                decision.)
+#   deny       — no gbrain interaction at all.
+#
+# Memorable recall opt-in: the recall hook skips deny and read-only remotes.
+# A read-only remote listed in _memorable_recall with exactly "allow" is
+# recalled anyway; any other value or shape counts as off. Every store that
+# makes the remote read-only (see the merge below) must opt it in.
+#
+# Legacy migration:
+#   On any read of a file missing `_schema_version` (or with version < 2),
+#   legacy `allow` values are atomically rewritten to `read-write`, and
+#   `_schema_version: 2` is added. Log line emitted on stderr when the
+#   migration actually changes anything. Idempotent: running twice is safe.
+#
+# Env:
+#   GSTACK_HOME — override the state root (the shared chain in
+#                 bin/gstack-state-root.sh; used heavily in tests).
+#
+# Deny tiers merge across state roots: when the resolved root is not
+# ~/.gstack, `get` also reads ~/.gstack/gbrain-repo-policy.json and returns
+# its deny or read-only tier when that is more restrictive. Nothing is written
+# there. Docs: https://github.com/garrytan/gstack/blob/main/docs/state-root.md
+set -euo pipefail
+
+. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+STATE_DIR="$_gstack_sr_root"
+POLICY_FILE="$STATE_DIR/gbrain-repo-policy.json"
+gstack_legacy_root_select
+LEGACY_POLICY_FILE=""
+[ -n "$_gstack_legacy_root" ] && [ -f "$_gstack_legacy_root/gbrain-repo-policy.json" ] && LEGACY_POLICY_FILE="$_gstack_legacy_root/gbrain-repo-policy.json"
+SCHEMA_VERSION=2
+
+die() { echo "gstack-gbrain-repo-policy: $*" >&2; exit 2; }
+
+require_jq() {
+  if ! command -v jq >/dev/null 2>&1; then
+    die "jq is required. Install with: brew install jq"
+  fi
+}
+
+# normalize <url> — canonical form: lowercase host + path, no protocol,
+# no userinfo, no trailing .git or /. SSH shorthand (git@host:path) collapses
+# to the same key as https://host/path.
+normalize() {
+  local url="$1"
+  [ -z "$url" ] && { echo ""; return 0; }
+  # Strip protocol://
+  url="${url#*://}"
+  # Strip userinfo (git@, user:password@, etc.) — everything up to and
+  # including the first @ iff an @ appears before the first / or :.
+  case "$url" in
+    *@*)
+      local before_at="${url%%@*}"
+      case "$before_at" in
+        */*|*:*) : ;;  # @ is in the path, not userinfo — leave it
+        *) url="${url#*@}" ;;
+      esac
+      ;;
+  esac
+  # SSH shorthand: github.com:foo/bar → github.com/foo/bar. Only when the
+  # hostname-part (before first /) contains a colon. sed is clearer than
+  # bash's `${var/:/\/}` which has tricky escaping.
+  local head="${url%%/*}"
+  case "$head" in
+    *:*) url=$(printf '%s' "$url" | sed 's|:|/|') ;;
+  esac
+  # Lowercase BEFORE the suffix strips so a `.GIT` suffix still strips —
+  # parity with lib/gstack-memory-helpers' canonicalizeRemote, which strips
+  # `.git` case-insensitively. GitHub and most hosts are case-insensitive on
+  # paths anyway; collapsing avoids duplicate entries for "Foo/Bar" vs
+  # "foo/bar". (Parity is pinned by test/gbrain-repo-policy-client.test.ts:
+  # a key set through THIS normalize must be found via the canonicalized form
+  # memory-ingest passes to `get --batch`.)
+  url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')
+  # Strip trailing slash(es) FIRST, so ".git/" still loses its suffix (same
+  # order as canonicalizeRemote — slash-first, then .git, then re-strip).
+  while [ "${url%/}" != "$url" ]; do url="${url%/}"; done
+  # Strip trailing .git
+  url="${url%.git}"
+  # Re-strip trailing slash(es): a path remote ending in a `.git` directory
+  # component ("/repo/.git") exposes a new trailing slash once .git is gone.
+  while [ "${url%/}" != "$url" ]; do url="${url%/}"; done
+  printf '%s\n' "$url"
+}
+
+# ensure_file — create the policy file if missing, migrate if legacy.
+# Emits the migration log line on stderr exactly once per run when a
+# migration actually rewrites values.
+ensure_file() {
+  require_jq
+  mkdir -p "$STATE_DIR"
+
+  if [ ! -f "$POLICY_FILE" ]; then
+    # Fresh file — just the schema version, no entries.
+    local tmp
+    tmp=$(mktemp "$POLICY_FILE.tmp.XXXXXX")
+    printf '{"_schema_version":%d}\n' "$SCHEMA_VERSION" > "$tmp"
+    mv "$tmp" "$POLICY_FILE"
+    chmod 0600 "$POLICY_FILE"
+    return 0
+  fi
+
+  # File exists — validate, migrate if needed.
+  local raw
+  if ! raw=$(cat "$POLICY_FILE" 2>/dev/null); then
+    die "Cannot read $POLICY_FILE"
+  fi
+
+  # Corrupt JSON → quarantine and start fresh.
+  if ! echo "$raw" | jq empty 2>/dev/null; then
+    local ts
+    ts=$(date +%Y%m%d-%H%M%S)
+    local quarantine="$POLICY_FILE.corrupt-$ts"
+    mv "$POLICY_FILE" "$quarantine"
+    echo "gstack-gbrain-repo-policy: corrupt policy file quarantined to $quarantine; starting fresh" >&2
+    local tmp
+    tmp=$(mktemp "$POLICY_FILE.tmp.XXXXXX")
+    printf '{"_schema_version":%d}\n' "$SCHEMA_VERSION" > "$tmp"
+    mv "$tmp" "$POLICY_FILE"
+    chmod 0600 "$POLICY_FILE"
+    return 0
+  fi
+
+  # Check schema version.
+  local version
+  version=$(echo "$raw" | jq -r '._schema_version // 0')
+  if [ "$version" -ge "$SCHEMA_VERSION" ]; then
+    return 0
+  fi
+
+  # Migrate: rename `allow` → `read-write`, add _schema_version.
+  local allow_count migrated
+  allow_count=$(echo "$raw" | jq '[to_entries[] | select(.key != "_schema_version" and .value == "allow")] | length')
+  migrated=$(echo "$raw" | jq --argjson v "$SCHEMA_VERSION" '
+    (to_entries | map(
+      if .key == "_schema_version" then empty
+      elif .value == "allow" then .value = "read-write"
+      else .
+      end
+    ) | from_entries) + {_schema_version: $v}
+  ')
+  local tmp
+  tmp=$(mktemp "$POLICY_FILE.tmp.XXXXXX")
+  printf '%s\n' "$migrated" > "$tmp"
+  mv "$tmp" "$POLICY_FILE"
+  chmod 0600 "$POLICY_FILE"
+  if [ "$allow_count" -gt 0 ]; then
+    echo "[gstack-gbrain-repo-policy] Migrated $allow_count legacy allow entries to read-write" >&2
+  fi
+}
+
+# memorable_optin FILE KEY — "allow" when FILE's _memorable_recall map holds
+# exactly the string "allow" for KEY; any other value or shape is "off".
+memorable_optin() {
+  jq -r --arg key "$2" '(._memorable_recall | if type == "object" then .[$key] else null end) as $v
+    | if $v == "allow" then "allow" else "off" end' "$1"
+}
+
+# jq filter that removes $key's opt-in (and an emptied map).
+DROP_MEMORABLE_OPTIN='if (._memorable_recall | type) == "object" then (._memorable_recall |= del(.[$key])) | (if ._memorable_recall == {} then del(._memorable_recall) else . end) else . end'
+
+# _schema_version and _memorable_recall hold store metadata; a remote that
+# normalizes to one of them cannot be stored.
+reject_reserved_key() {
+  case "$1" in
+    _schema_version|_memorable_recall) die "'$1' is a reserved key in the policy store, not a remote" ;;
+  esac
+}
+
+_tier_rank() {
+  case "$1" in deny) echo 0 ;; read-only) echo 1 ;; read-write) echo 2 ;; *) echo 3 ;; esac
+}
+
+# repo_name URL — what every form of a remote's URL has in common. normalize keeps user:password@, and then also a
+# port's colon, in the key, so one repository can sit in the store under several keys.
+repo_name() {
+  local url="$1" authority
+  case "$url" in
+    *://*)
+      url="${url#*://}"; authority="${url%%/*}"
+      url="https://${authority##*@}${url#"$authority"}" ;;
+  esac
+  normalize "$url"
+}
+
+# jq: whether an entry's key is another form of the remote named $name: a login, a colon, a doubled slash or a
+# default port apart. It may only ever tighten an answer, because it can also match a path that looks like a port.
+SAME_REPO='def plain: gsub(":"; "/") | gsub("/+"; "/") | sub("(?<host>(^|@)[^/@]+)/(22|80|443)/"; "\(.host)/");
+  def same_repo: ($name | plain) as $n | .key | plain | . == $n or endswith("@" + $n);'
+
+# tier_in FILE URL DEFAULT — the tier FILE holds for URL, tightened by a deny or read-only that it holds for the
+# same repository under another form of the URL. Never looser than the entry for URL itself. A value that is no tier
+# prints `invalid`, which every caller reads as a store it can't trust: DEFAULT means the entry is absent.
+tier_in() {
+  jq -r --arg key "$(normalize "$2")" --arg name "$(repo_name "$2")" --arg default "$3" "$SAME_REPO"'
+    (if has($key) then .[$key] else $default end) as $own | [to_entries[] | select(.key == $key or same_repo) | .value]
+    | if index("deny") then "deny"
+      elif any(.[]; . != "read-only" and . != "read-write" and . != "allow") then "invalid"
+      elif index("read-only") then "read-only" else $own end' "$1"
+}
+
+# merge_legacy_tier URL TIER — TIER, or the other root's deny/read-only tier
+# when that is more restrictive. Never more permissive than TIER. `invalid` when the other root's answer can't be read.
+merge_legacy_tier() {
+  local url="$1" tier="$2" other
+  if [ -z "$LEGACY_POLICY_FILE" ]; then printf '%s\n' "$tier"; return 0; fi
+  other=$(tier_in "$LEGACY_POLICY_FILE" "$url" none 2>/dev/null) || other="invalid"
+  case "$tier/$other" in
+    deny/*|*/deny) printf 'deny\n'; return 0 ;;
+    invalid/*|*/invalid) printf 'invalid\n'; return 0 ;;
+  esac
+  case "$other" in
+    deny|read-only)
+      if [ "$(_tier_rank "$other")" -lt "$(_tier_rank "$tier")" ]; then tier="$other"; fi ;;
+  esac
+  printf '%s\n' "$tier"
+}
+
+# store_absent FILE — true when FILE is confirmed absent; dies when that cannot
+# be told: a dangling link, or an ancestor that is not a searchable directory.
+store_absent() {
+  local store="$1" up
+  [ -e "$store" ] || [ -L "$store" ] && return 1
+  up=$(dirname "$store")
+  while ! [ -e "$up" ] && ! [ -L "$up" ] && [ "$up" != "/" ] && [ "$up" != "." ]; do up=$(dirname "$up"); done
+  [ -d "$up" ] && [ -x "$up" ] && return 0
+  die "cannot confirm whether $store exists ($up is not a searchable directory) — refusing the lookup."
+}
+
+# is_policy_store FILE — exactly one JSON object. An empty file is valid input
+# to `jq empty`, and reading it as "no policy" would lift every deny.
+is_policy_store() {
+  jq -e -s 'length == 1 and (.[0] | type) == "object"' "$1" >/dev/null 2>&1
+}
+
+# get --batch — bulk lookup for ingest gates. One URL per stdin line, one
+# tier per stdout line, input order preserved. Reuses normalize() (the same
+# code path single `get` uses) per line. Prints `none` where single `get`
+# prints `unset` — batch consumers (lib/gbrain-repo-policy-client.ts) speak
+# the RepoPolicyTierValue vocabulary directly.
+#
+# Corruption polarity differs from single `get` ON PURPOSE: interactive
+# `get` quarantines a corrupt store and starts fresh because /setup-gbrain
+# re-asks the user; a batch caller is an unattended ingest gate with nobody
+# to re-ask, so silently quarantining would BYPASS a set deny policy. Batch
+# fails hard (exit 2) instead and names the recovery path.
+cmd_get_batch() {
+  require_jq
+  local legacy="${_gstack_legacy_root:+$_gstack_legacy_root/gbrain-repo-policy.json}"
+  if [ -n "$legacy" ] && ! store_absent "$legacy" && ! is_policy_store "$legacy"; then
+    die "policy store $legacy is corrupt (invalid JSON) — refusing batch read. Inspect or remove it; its deny tiers apply to every state root."
+  fi
+  if ! store_absent "$POLICY_FILE" && ! is_policy_store "$POLICY_FILE"; then
+    die "policy store $POLICY_FILE is corrupt (invalid JSON) — refusing batch read. Inspect with: gstack-gbrain-repo-policy list; re-run /setup-gbrain to rebuild the store."
+  fi
+  if [ ! -f "$POLICY_FILE" ] && [ -n "$LEGACY_POLICY_FILE" ]; then
+    local url key
+    while IFS= read -r url || [ -n "$url" ]; do
+      key=$(normalize "$url")
+      if [ -z "$key" ]; then printf 'none\n'; continue; fi
+      merge_legacy_tier "$url" none
+    done
+    return 0
+  fi
+  if [ ! -f "$POLICY_FILE" ]; then
+    # No store = no policy was ever set. Every URL is `none`; don't create
+    # the file just for a read (matches cmd_list).
+    while IFS= read -r url || [ -n "$url" ]; do
+      printf 'none\n'
+    done
+    return 0
+  fi
+  # Valid JSON from here, so ensure_file only performs the legacy
+  # allow → read-write migration (never the quarantine branch).
+  ensure_file
+  local url key
+  while IFS= read -r url || [ -n "$url" ]; do
+    key=$(normalize "$url")
+    if [ -z "$key" ]; then
+      printf 'none\n'
+      continue
+    fi
+    merge_legacy_tier "$url" "$(tier_in "$POLICY_FILE" "$url" none)"
+  done
+}
+
+cmd_get() {
+  local url="${1:-}"
+  if [ "$url" = "--batch" ]; then
+    cmd_get_batch
+    return 0
+  fi
+  if [ -z "$url" ]; then
+    url=$(git config --get remote.origin.url 2>/dev/null || true)
+    if [ -z "$url" ]; then
+      echo "unset"
+      return 0
+    fi
+  fi
+  local key
+  key=$(normalize "$url")
+  if [ -z "$key" ]; then
+    echo "unset"
+    return 0
+  fi
+  ensure_file
+  local tier
+  tier=$(tier_in "$POLICY_FILE" "$url" unset)
+  if [ -n "$LEGACY_POLICY_FILE" ] && ! jq empty "$LEGACY_POLICY_FILE" 2>/dev/null; then
+    echo "gstack-gbrain-repo-policy: ignoring corrupt $LEGACY_POLICY_FILE (inspect or remove it)" >&2
+    LEGACY_POLICY_FILE=""
+  fi
+  merge_legacy_tier "$url" "$tier"
+}
+
+cmd_set() {
+  local url="${1:-}"
+  local tier="${2:-}"
+  [ -z "$url" ] && die "usage: set <remote-url> <tier>"
+  [ -z "$tier" ] && die "usage: set <remote-url> <tier>"
+  case "$tier" in
+    read-write|read-only|deny) ;;
+    *) die "invalid tier '$tier' (must be one of: read-write, read-only, deny)" ;;
+  esac
+  local key
+  key=$(normalize "$url")
+  [ -z "$key" ] && die "cannot normalize remote URL: $url"
+  reject_reserved_key "$key"
+  ensure_file
+  local previous opted tmp
+  previous=$(jq -r --arg key "$key" '.[$key] // "unset"' "$POLICY_FILE")
+  opted=$(memorable_optin "$POLICY_FILE" "$key")
+  tmp=$(mktemp "$POLICY_FILE.tmp.XXXXXX")
+  if [ "$previous" != "$tier" ]; then
+    jq --arg key "$key" --arg tier "$tier" ".[\$key] = \$tier | $DROP_MEMORABLE_OPTIN" "$POLICY_FILE" > "$tmp"
+  else
+    jq --arg key "$key" --arg tier "$tier" '.[$key] = $tier' "$POLICY_FILE" > "$tmp"
+  fi
+  mv "$tmp" "$POLICY_FILE"
+  chmod 0600 "$POLICY_FILE"
+  echo "Set $key → $tier"
+  local now
+  now=$(tier_in "$POLICY_FILE" "$url" "$tier")
+  if [ "$now" != "$tier" ]; then
+    echo "It is still $now: an entry for the same repository under another form of its URL, such as one with a login, says so. Find it with: gstack-gbrain-repo-policy list"
+  fi
+  if [ "$previous" != "$tier" ] && [ "$opted" = "allow" ]; then
+    echo "Cleared the Memorable recall opt-in for $key (the tier changed; opt in again with: gstack-gbrain-repo-policy memorable set $key allow)"
+  fi
+}
+
+# memorable_store_answer FILE KEY — "<tier> <allow|off>" for KEY in one store,
+# read from a single snapshot of the file with no write, migration or
+# quarantine (tier is none when the file or the key is absent; a legacy
+# "allow" reads as read-write in memory). Dies (exit 2) on anything else: a
+# path that is present but not a readable regular file, a path whose
+# existence cannot be confirmed (an unsearchable ancestor), content that is not exactly one JSON object, or a
+# present key whose value is not a known tier.
+memorable_store_answer() {
+  local store="$1" key="$2" raw
+  if store_absent "$store"; then
+    printf 'none off\n'
+    return 0
+  fi
+  if ! [ -f "$store" ] || ! [ -r "$store" ]; then
+    die "policy store $store exists but is not a readable file — refusing the Memorable recall lookup. Inspect or remove it."
+  fi
+  raw=$(cat -- "$store") || die "cannot read policy store $store — refusing the Memorable recall lookup."
+  printf '%s' "$raw" | jq -e -s -r --arg key "$key" '
+    if length == 1 and (.[0] | type) == "object" then .[0] else error("not one JSON object") end
+    | (if has($key) then
+         (.[$key] | if . == "allow" then "read-write"
+                    elif . == "deny" or . == "read-only" or . == "read-write" then .
+                    else error("invalid tier") end)
+       else "none" end) as $tier
+    | ((._memorable_recall | if type == "object" then .[$key] else null end) == "allow") as $opt
+    | "\($tier) \(if $opt then "allow" else "off" end)"' 2>/dev/null \
+    || die "policy store $store is corrupt (not one JSON object, or an invalid tier for $key) — refusing the Memorable recall lookup. Inspect with: gstack-gbrain-repo-policy list; re-run /setup-gbrain to rebuild the store."
+}
+
+# memorable get — tier plus the effective Memorable recall opt-in, for the
+# recall hook. Pure read: each store is read once, never migrated, never
+# quarantined, and any doubt about a present store is a hard error (exit 2),
+# because reading it as "no policy" would silently lift a deny or read-only
+# veto. The tier merges as get does (the ~/.gstack store contributes only deny
+# or read-only). The opt-in counts only when the merged tier is read-only and
+# every store that restricts the remote (deny or read-only) opts it in, so an
+# opt-in can never relax a restriction another store imposed.
+cmd_memorable_get() {
+  local url="${1:-}"
+  require_jq
+  if [ -z "$url" ]; then
+    url=$(git config --get remote.origin.url 2>/dev/null || true)
+  fi
+  local key
+  key=$(normalize "$url")
+  if [ -z "$key" ]; then
+    printf 'unset\toff\n'
+    return 0
+  fi
+  local answer p_tier p_opt l_tier="none" l_opt="off"
+  answer=$(memorable_store_answer "$POLICY_FILE" "$key") || exit 2
+  read -r p_tier p_opt <<<"$answer"
+  if [ -n "$_gstack_legacy_root" ]; then
+    answer=$(memorable_store_answer "$_gstack_legacy_root/gbrain-repo-policy.json" "$key") || exit 2
+    read -r l_tier l_opt <<<"$answer"
+  fi
+  local merged="$p_tier"
+  case "$l_tier" in
+    deny|read-only)
+      if [ "$(_tier_rank "$l_tier")" -lt "$(_tier_rank "$merged")" ]; then merged="$l_tier"; fi ;;
+  esac
+  if [ "$merged" != "read-only" ]; then
+    [ "$merged" = "none" ] && merged="unset"
+    printf '%s\toff\n' "$merged"
+    return 0
+  fi
+  local optin="allow"
+  case "$p_tier" in deny|read-only) [ "$p_opt" = "allow" ] || optin="off" ;; esac
+  case "$l_tier" in deny|read-only) [ "$l_opt" = "allow" ] || optin="off" ;; esac
+  printf 'read-only\t%s\n' "$optin"
+}
+
+cmd_memorable_set() {
+  local url="${1:-}" value="${2:-}"
+  if [ -z "$url" ] || [ -z "$value" ]; then die "usage: memorable set <remote-url> <allow|off>"; fi
+  case "$value" in
+    allow|off) ;;
+    *) die "invalid value '$value' (must be allow or off)" ;;
+  esac
+  local key
+  key=$(normalize "$url")
+  [ -z "$key" ] && die "cannot normalize remote URL: $url"
+  reject_reserved_key "$key"
+  if [ "$value" = "allow" ]; then
+    local current
+    current=$(cmd_memorable_get "$url" | cut -f1)
+    case "$current" in
+      read-only) ;;
+      deny) die "$key is deny: a deny tier always vetoes Memorable recall, so an opt-in is refused. Change the tier first if you mean it: gstack-gbrain-repo-policy set $key read-only" ;;
+      *) die "$key is $current, not read-only: the opt-in only applies to read-only remotes (read-write is already recalled; an unset remote has no veto)" ;;
+    esac
+  fi
+  ensure_file
+  local tmp
+  tmp=$(mktemp "$POLICY_FILE.tmp.XXXXXX")
+  if [ "$value" = "allow" ]; then
+    jq --arg key "$key" '._memorable_recall = ((._memorable_recall | if type == "object" then . else {} end) + {($key): "allow"})' "$POLICY_FILE" > "$tmp"
+  else
+    jq --arg key "$key" "$DROP_MEMORABLE_OPTIN" "$POLICY_FILE" > "$tmp"
+  fi
+  mv "$tmp" "$POLICY_FILE"
+  chmod 0600 "$POLICY_FILE"
+  echo "Set $key memorable recall → $value"
+  if [ "$value" = "allow" ] && [ "$(cmd_memorable_get "$url" | cut -f2)" != "allow" ]; then
+    echo "gstack-gbrain-repo-policy: $LEGACY_POLICY_FILE also makes $key read-only and does not opt it in, so recall stays off. Opt in there too: GSTACK_STATE_ROOT=$_gstack_legacy_root gstack-gbrain-repo-policy memorable set $key allow" >&2
+  fi
+}
+
+cmd_memorable() {
+  case "${1:-}" in
+    get) shift; cmd_memorable_get "$@" ;;
+    set) shift; cmd_memorable_set "$@" ;;
+    *) die "usage: memorable {get [<remote-url>]|set <remote-url> <allow|off>}" ;;
+  esac
+}
+
+cmd_list() {
+  if [ ! -f "$POLICY_FILE" ]; then
+    # Nothing to list; don't create the file just for a read.
+    return 0
+  fi
+  ensure_file
+  jq -r '(._memorable_recall | if type == "object" then . else {} end) as $m
+    | to_entries[] | select(.key != "_schema_version" and .key != "_memorable_recall")
+    | "\(.key)\t\(.value)" + (if $m[.key] == "allow" then "\tmemorable=allow" else "" end)' "$POLICY_FILE" | sort
+}
+
+cmd_normalize() {
+  local url="${1:-}"
+  [ -z "$url" ] && die "usage: normalize <url>"
+  normalize "$url"
+}
+
+case "${1:-}" in
+  get) shift; cmd_get "$@" ;;
+  set) shift; cmd_set "$@" ;;
+  list) shift; cmd_list "$@" ;;
+  memorable) shift; cmd_memorable "$@" ;;
+  normalize) shift; cmd_normalize "$@" ;;
+  --help|-h|help) sed -n '2,73p' "$0" | sed 's/^# \{0,1\}//' ;;
+  "") die "usage: gstack-gbrain-repo-policy {get|set|memorable|list|normalize|--help}" ;;
+  *) die "unknown subcommand: $1" ;;
+esac

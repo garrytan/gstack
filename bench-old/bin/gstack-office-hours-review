@@ -1,0 +1,139 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { atomicWriteSync } from '../lib/fs-atomic.ts';
+import { assessOfficeHoursReviews, loadOfficeHoursReviews, officeHoursDesignChanges, officeHoursSnapshotChanges, officeHoursVerdictReceipt, parseOfficeHoursVerdictReceipt, renderOfficeHoursReview, renderOfficeHoursReviewerPrompt, replaceOfficeHoursReviewBlock, sameDesign, verifyOfficeHoursCitations, verifyOfficeHoursVerdictReceipt } from '../lib/office-hours-review.ts';
+import { repoRootOf, resolveProbe, runProbe } from '../lib/office-hours-probe.ts';
+import { resultLine } from '../lib/result-codes.ts';
+
+const shellQuote = value => `'${value.replaceAll("'", `'\\''`)}'`;
+
+// The reviewer's one execution right: --help for a gstack bin or a listed read-only CLI (lib/office-hours-probe.ts).
+function probe(args) {
+  if (args.length < 2 || args.length > 4 || args[0] !== '--help') throw new Error('usage: gstack-office-hours-review probe --help <command> [<subcommand> [<subcommand>]]');
+  const named = args.slice(1).join(' ');
+  const where = { pathEnv: process.env.PATH ?? '', repoRoot: repoRootOf(process.cwd()) };
+  const target = resolveProbe(args[1], { ...where, gstackBin: path.dirname(fs.realpathSync(process.argv[1])) }, args.slice(2));
+  if ('refused' in target) {
+    console.error(resultLine('gstack-office-hours-review probe', 'OFFICE_HOURS_PROBE_REFUSED', `${named}: ${target.refused}`));
+    process.exitCode = 3;
+    return;
+  }
+  const r = runProbe(target.exe, args.slice(2), where);
+  console.log(`PROBE: ${named} ${r.timedOut ? 'timeout' : `exit=${r.status}`}`);
+  if (r.output) console.log(r.output);
+  if (r.timedOut) process.exitCode = 1;
+}
+
+function main(args) {
+  const command = args.shift();
+  if (command === 'probe') return probe(args);
+  if (!['check', 'prepare', 'seal', 'finalize'].includes(command)) throw new Error('usage: gstack-office-hours-review probe --help <command> [<subcommand>] | check --receipt <reviewer response> <round.json...> | prepare --design <doc> --out-dir <reviewdir> [round.json...] | seal --design <doc> --verdict <round-N.json> [preceding round.json...] | finalize --design <doc> [--report <report>] [--unreviewed <reason>] <round.json...>');
+  const options = {};
+  const files = [];
+  while (args.length) {
+    const value = args.shift();
+    if (value.startsWith('--')) {
+      const allowed = { check: ['--receipt'], prepare: ['--design', '--out-dir'], seal: ['--design', '--verdict'], finalize: ['--design', '--report', '--unreviewed'] }[command];
+      if (!allowed.includes(value)
+          || options[value] !== undefined || !args.length) throw new Error(`invalid option: ${value}`);
+      options[value] = args.shift();
+    } else files.push(value);
+  }
+  const rounds = loadOfficeHoursReviews(files);
+  if (command === 'check') {
+    // The receipt binds the reviewer's response to the last round's exact bytes.
+    if (!options['--receipt'] || !files.length) throw new Error('check requires --receipt with the reviewer response and every completed round');
+    const last = files.at(-1);
+    const named = parseOfficeHoursVerdictReceipt(options['--receipt']).path;
+    const same = fs.existsSync(named) && fs.realpathSync(named) === fs.realpathSync(last);
+    verifyOfficeHoursVerdictReceipt(options['--receipt'], { round: files.length, verdictPath: same ? named : last, bytes: fs.readFileSync(last) });
+    console.log(JSON.stringify(assessOfficeHoursReviews(rounds)));
+    return;
+  }
+  if (!options['--design']) throw new Error(`${command} requires --design`);
+  const designPath = path.resolve(options['--design']);
+  if (rounds.some(review => path.resolve(review.document) !== designPath)) throw new Error('artifact document does not match --design');
+  if (command === 'seal') {
+    if (!options['--verdict']) throw new Error('seal requires --verdict');
+    const verdictPath = path.resolve(options['--verdict']);
+    const round = rounds.length + 1;
+    if (path.basename(verdictPath) !== `round-${round}.json`) throw new Error(`verdict must be round-${round}.json after the supplied history`);
+    const bytes = fs.readFileSync(verdictPath);
+    let value;
+    try { value = JSON.parse(bytes.toString('utf8')); }
+    catch (error) { throw new Error(`saved verdict is invalid JSON: ${error instanceof Error ? error.message : String(error)}`); }
+    const review = assessOfficeHoursReviews([...rounds, value]).rounds.at(-1);
+    if (path.resolve(review.document) !== designPath) throw new Error('verdict document does not match --design');
+    if (round > 1) verifyOfficeHoursCitations(review, officeHoursSnapshotChanges(verdictPath, round).changed);
+    console.log(officeHoursVerdictReceipt(round, verdictPath, bytes));
+    return;
+  }
+  if (command === 'prepare') {
+    if (!options['--out-dir']) throw new Error('prepare requires --out-dir');
+    if (!fs.statSync(designPath).isFile()) throw new Error('design must be an existing file');
+    const outDir = fs.realpathSync(options['--out-dir']);
+    if (!fs.statSync(outDir).isDirectory()) throw new Error('out-dir must be an existing directory');
+    const round = rounds.length + 1;
+    const promptPath = path.join(outDir, `round-${round}.prompt.md`);
+    const verdictPath = path.join(outDir, `round-${round}.json`);
+    // Each round records the exact design it reviewed; later rounds see the diff since then.
+    const snapshotPath = path.join(outDir, `round-${round}.design.md`);
+    const design = fs.readFileSync(designPath, 'utf8');
+    let changes;
+    if (round > 1 && assessOfficeHoursReviews(rounds).stop !== 'CONTINUE') throw new Error('cannot prepare another round after a terminal review');
+    if (round > 1) {
+      const before = path.join(outDir, `round-${round - 1}.design.md`);
+      if (!fs.existsSync(before)) throw new Error(`out-dir lacks round-${round - 1}.design.md; prepare every round in the same review directory`);
+      const reviewed = fs.readFileSync(before, 'utf8');
+      if (sameDesign(reviewed, design)) throw new Error(`the design has not changed since round ${round - 1}; fix a blocking finding, or finalize to record the open ones`);
+      changes = officeHoursDesignChanges(reviewed, design).diff;
+    }
+    const prompt = renderOfficeHoursReviewerPrompt({ document: designPath, verdictPath, previous: rounds.at(-1), changes });
+    const inputs = new Set([fs.realpathSync(designPath), ...files.map(file => fs.realpathSync(file))]);
+    for (const destination of [promptPath, verdictPath, snapshotPath]) {
+      if (fs.existsSync(destination) && inputs.has(fs.realpathSync(destination))) throw new Error('output destination overlaps input evidence');
+    }
+    if (fs.lstatSync(verdictPath, { throwIfNoEntry: false })) throw new Error('next verdict already exists; check it before preparing another attempt');
+    const captured = fs.lstatSync(snapshotPath, { throwIfNoEntry: false });
+    if (captured && (!captured.isFile() || fs.readFileSync(snapshotPath, 'utf8') !== design)) throw new Error(`the design changed after round ${round} was prepared`);
+    const existing = fs.lstatSync(promptPath, { throwIfNoEntry: false });
+    if (existing && (!existing.isFile() || fs.readFileSync(promptPath, 'utf8') !== prompt)) throw new Error('existing review prompt differs from the complete saved evidence');
+    if (!captured) atomicWriteSync(snapshotPath, design, { mode: 0o600 });
+    if (!existing) atomicWriteSync(promptPath, prompt, { mode: 0o600 });
+    const seal = [shellQuote(fs.realpathSync(process.argv[1])), 'seal', '--design', shellQuote(designPath), '--verdict', shellQuote(verdictPath), ...files.map(file => shellQuote(fs.realpathSync(file)))].join(' ');
+    const dispatch = `Read ${JSON.stringify(promptPath)} and execute the independent spec review as instructed.\nDocument: ${designPath}\nPrompt: ${promptPath}\nVerdict: ${verdictPath}\nProbe: ${shellQuote(fs.realpathSync(process.argv[1]))} probe --help <command> [<subcommand>]\nSeal: ${seal}`;
+    console.log(JSON.stringify({ round, promptPath, verdictPath, dispatch }));
+    return;
+  }
+  const reportPath = options['--report'] ? path.resolve(options['--report']) : null;
+  if (reportPath === designPath) throw new Error('design and report must be different files');
+  const inputs = new Set(files.map(file => fs.realpathSync(file)));
+  for (const destination of [designPath, reportPath].filter(Boolean)) {
+    if (inputs.has(fs.realpathSync(destination))) throw new Error('output destination overlaps a review artifact');
+  }
+  if (reportPath && fs.realpathSync(reportPath) === fs.realpathSync(designPath)) throw new Error('design and report must be different files');
+  // With blocking findings open, the review ends only when the design has not changed since its last review.
+  let unchanged = false;
+  if (rounds.length && options['--unreviewed'] === undefined && assessOfficeHoursReviews(rounds).stop === 'CONTINUE') {
+    const snapshotPath = path.join(path.dirname(files.at(-1)), `round-${rounds.length}.design.md`);
+    if (!fs.existsSync(snapshotPath)) throw new Error(`round ${rounds.length} lacks its captured design snapshot ${snapshotPath}`);
+    unchanged = sameDesign(fs.readFileSync(snapshotPath, 'utf8'), fs.readFileSync(designPath, 'utf8'));
+  }
+  const rendered = renderOfficeHoursReview(rounds, options['--unreviewed'], unchanged);
+  // Validate/read/render both destinations before publishing either. Each rename
+  // is atomic; any publication error fails the command and final verification.
+  const design = fs.readFileSync(designPath, 'utf8');
+  const report = reportPath ? fs.readFileSync(reportPath, 'utf8') : '';
+  const nextDesign = replaceOfficeHoursReviewBlock(design, 'concerns', rendered.concerns);
+  const nextReport = reportPath ? replaceOfficeHoursReviewBlock(report, 'report', rendered.report) : null;
+  if (nextDesign !== design) atomicWriteSync(designPath, nextDesign, { mode: fs.statSync(designPath).mode & 0o777 });
+  if (reportPath && nextReport !== null && nextReport !== report) atomicWriteSync(reportPath, nextReport, { mode: fs.statSync(reportPath).mode & 0o777 });
+  console.log(JSON.stringify({ stop: rendered.stop, metrics: rendered.metrics, report: rendered.report }));
+}
+
+try { main(process.argv.slice(2)); }
+catch (error) {
+  console.error(`gstack-office-hours-review: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+}

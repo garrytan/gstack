@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Starts the pre-push check (gstack-redact-prepush.ts). Installed hooks call this file, so how the check starts can change without touching them.
+#   gstack-redact-prepush-run [--clear-project-env] <remote name> <remote URL>   the pushed refs on stdin
+# --clear-project-env drops every variable the project's .env files name, for a caller that may have loaded them.
+set -u
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+
+project_env_names() (
+  LC_ALL=C
+  unset _file _name _text
+  _text=""
+  for _file in .env .env.*; do
+    [ -f "$_file" ] && _text="$_text
+$(< "$_file")"
+  done
+  [ -n "$_text" ] || exit 0
+  shopt -s nocasematch
+  compgen -e | while IFS= read -r _name; do
+    [[ $_name == HOME || $_name == PATH || $_text != *"$_name"* ]] || printf '%s\n' "$_name"
+  done
+) 2>/dev/null
+
+if [ "${1-}" = --clear-project-env ]; then
+  shift
+  [ -n "${1-}${2-}" ] || set --
+  for _name in $(project_env_names); do unset "$_name" 2>/dev/null || :; done
+  for _name in LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH GCONV_PATH LOCPATH DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_FALLBACK_LIBRARY_PATH \
+    DYLD_FALLBACK_FRAMEWORK_PATH DYLD_VERSIONED_LIBRARY_PATH DYLD_VERSIONED_FRAMEWORK_PATH BASH_ENV ENV; do
+    [ -n "${!_name-}" ] || unset "$_name"
+  done
+fi
+exec bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "${BASH_SOURCE[0]%-run}.ts" ${1+"$@"}

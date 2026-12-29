@@ -1,0 +1,436 @@
+#!/usr/bin/env bash
+# gstack-brain-restore — bootstrap a new machine from an existing brain repo.
+#
+# Usage:
+#   gstack-brain-restore [<git-remote-url>]
+#
+# If no URL is given, reads from ~/.gstack-brain-remote.txt (written by
+# gstack-brain-init on the original machine). Copy that file to the new
+# machine before running this command.
+#
+# Safety gates (refuses with clear message):
+#   - ~/.gstack/.git already exists with a DIFFERENT remote
+#   - ~/.gstack/ contains non-allowlisted, non-gitignored user files
+#     that would be clobbered by restore
+#   - a projects/<slug>/ bucket here belongs to a different repository than
+#     the backup bucket of the same name (checked on every restore)
+#
+# What it does:
+#   1. Clone the remote to a staging directory
+#   2. Validate the repo is gstack-brain-shaped (.brain-allowlist, .gitattributes)
+#   3. rsync-copy tracked files into ~/.gstack/ with skip-if-same-hash
+#   4. Move staging's .git into ~/.gstack/.git
+#   5. Register local git config merge drivers (they don't clone from remote)
+#   6. Wire the cloned brain into gbrain via gstack-gbrain-source-wireup
+#      (best-effort; restore continues even if gbrain wireup fails)
+#
+# Env:
+#   GSTACK_HOME — override ~/.gstack
+
+# Heredoc delivery guard. bash 5.2+ writes a heredoc body <=64KiB through a
+# pipe in the forked child before exec, with no reader on the other end. On
+# macOS under pipe-KVA pressure a fresh pipe gets a 512-byte buffer, so any
+# body >=512B blocks write() forever and the script hangs at startup with no
+# output. Compat level 50 restores the tempfile path. These scripts are
+# bash-3.2-clean, so the compat level costs them nothing. Not exported: the
+# guard is per-script, and it survives `bash script.sh` call sites that
+# bypass the shebang.
+BASH_COMPAT=50
+
+set -euo pipefail
+
+. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select
+GSTACK_HOME="$_gstack_sr_root"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+_lab_early_active=0
+if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
+  . "$SCRIPT_DIR/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _lab_early_active=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _lab_early_active=1 ;; esac
+  if [ "$_lab_early_active" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _lab_early_active=1
+    else
+      _le_t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_le_t# }" != "$_le_t" ]; do _le_t="${_le_t# }"; done
+      while [ "${_le_t% }" != "$_le_t" ]; do _le_t="${_le_t% }"; done
+      case "$(printf '%s' "$_le_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _lab_early_active=1 ;; esac
+    fi
+  fi
+fi
+if [ "$_lab_early_active" -eq 1 ]; then
+  echo "LAB_SYNC_REFUSED: refusing gstack-brain-restore while GSTACK_LAB_ACTIVE is set; roll back to stable gstack first" >&2
+  exit 3
+fi
+CONFIG_BIN="$SCRIPT_DIR/gstack-config"
+
+# Egress receipt helpers (_receipted_git): fail-open for user-directed
+# git ops against the user's own artifacts remote.
+. "$SCRIPT_DIR/gstack-egress-lib.sh"
+# v1.27.0.0+ canonical name; brain-remote is the legacy fallback during the
+# migration window. The migration script renames the file in place.
+if [ -f "$HOME/.gstack-artifacts-remote.txt" ]; then
+  REMOTE_FILE="$HOME/.gstack-artifacts-remote.txt"
+else
+  REMOTE_FILE="$HOME/.gstack-brain-remote.txt"
+fi
+
+REMOTE_URL="${1:-}"
+if [ -z "$REMOTE_URL" ]; then
+  if [ -f "$REMOTE_FILE" ]; then
+    REMOTE_URL=$(head -1 "$REMOTE_FILE" | tr -d '[:space:]')
+  fi
+fi
+
+if [ -z "$REMOTE_URL" ]; then
+  cat >&2 <<EOF
+gstack-brain-restore: no remote URL provided.
+
+Provide one of:
+  gstack-brain-restore <git-url>
+  or put the URL in $REMOTE_FILE (copy from the original machine)
+EOF
+  exit 1
+fi
+
+# ---- safety gates ----
+if [ -d "$GSTACK_HOME/.git" ]; then
+  EXISTING_REMOTE=$(git -C "$GSTACK_HOME" remote get-url origin 2>/dev/null || echo "")
+  if [ -n "$EXISTING_REMOTE" ] && [ "$EXISTING_REMOTE" != "$REMOTE_URL" ]; then
+    cat >&2 <<EOF
+gstack-brain-restore: ~/.gstack/.git already points at:
+  $EXISTING_REMOTE
+
+You asked to restore from:
+  $REMOTE_URL
+
+Refusing to overwrite. Run 'gstack-brain-uninstall' first or pass a matching URL.
+EOF
+    exit 1
+  fi
+fi
+
+# ---- drain lock ----
+# Every gstack writer to the artifacts repo's git state takes the same lock;
+# the wireup this script runs at the end inherits it.
+. "$SCRIPT_DIR/gstack-brain-lock.sh"
+if ! gstack_brain_lock_acquire "$GSTACK_HOME" wait; then
+  echo "gstack-brain-restore: another gstack sync (pid ${_GSTACK_BRAIN_LOCK_HOLDER:-unknown}) is using $GSTACK_HOME; re-run when it finishes" >&2
+  exit 1
+fi
+
+# ---- clone to staging ----
+STAGING=$(mktemp -d "${TMPDIR:-/tmp}/gstack-brain-restore.XXXXXX")
+trap 'rm -rf "$STAGING" 2>/dev/null; gstack_brain_lock_release' EXIT
+
+echo "Cloning $REMOTE_URL to staging..."
+RESTORE_HOST="${REMOTE_URL#*://}"; RESTORE_HOST="${RESTORE_HOST#*@}"; RESTORE_HOST="${RESTORE_HOST%%[/:]*}"
+if ! _receipted_git open brain-restore "${RESTORE_HOST:-unknown}" brain-restore-clone "user ran gstack-brain-restore" \
+    bash -c 'git clone --quiet "$1" "$2" 2>/dev/null' _ "$REMOTE_URL" "$STAGING/repo"; then
+  echo "Clone failed. Check:" >&2
+  echo "  - URL is correct: $REMOTE_URL" >&2
+  echo "  - Auth: gh auth status (github) / glab auth status (gitlab)" >&2
+  exit 1
+fi
+
+# ---- validate shape ----
+if [ ! -f "$STAGING/repo/.brain-allowlist" ] || [ ! -f "$STAGING/repo/.gitattributes" ]; then
+  cat >&2 <<EOF
+gstack-brain-restore: $REMOTE_URL does not look like a gstack-brain repo.
+Missing: .brain-allowlist and/or .gitattributes
+
+This command only works on repos created by gstack-brain-init.
+EOF
+  exit 1
+fi
+
+# ---- validate target ~/.gstack/: bucket ownership (every restore) and
+# ---- clobbered files (first restore only) ----
+mkdir -p "$GSTACK_HOME"
+RESTORE_REPEAT=0
+[ -d "$GSTACK_HOME/.git" ] && RESTORE_REPEAT=1
+# Git runs here, not in Python: target.z lists the backup's tracked files,
+# head.z what the artifacts repo on this machine already tracks, and base.z what
+# the newest commit both histories share tracks (buckets already shared).
+PF_DIR="$STAGING/preflight"
+mkdir -p "$PF_DIR"
+: > "$PF_DIR/head.z"
+: > "$PF_DIR/base.z"
+if ! git -C "$STAGING/repo" ls-tree -r -z --name-only HEAD > "$PF_DIR/target.z" 2>/dev/null; then
+  echo "gstack-brain-restore: git ls-tree failed while checking restore safety; refusing to overwrite $GSTACK_HOME" >&2
+  exit 1
+fi
+if [ "$RESTORE_REPEAT" -eq 1 ] && git -C "$GSTACK_HOME" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  if ! git -C "$GSTACK_HOME" ls-tree -r -z --name-only HEAD -- projects > "$PF_DIR/head.z" 2>/dev/null; then
+    echo "gstack-brain-restore: git ls-tree failed for the local artifacts repo while checking restore safety; refusing to overwrite $GSTACK_HOME" >&2
+    exit 1
+  fi
+  RESTORE_BASE=$(git -C "$GSTACK_HOME" rev-list HEAD 2>/dev/null \
+    | git -C "$STAGING/repo" cat-file --batch-check 2>/dev/null \
+    | awk '$2 == "commit" && !found { print $1; found = 1 }') || RESTORE_BASE=""
+  if [ -n "$RESTORE_BASE" ] \
+    && ! git -C "$GSTACK_HOME" ls-tree -r -z --name-only "$RESTORE_BASE" -- projects > "$PF_DIR/base.z" 2>/dev/null; then
+    echo "gstack-brain-restore: git ls-tree failed for the shared history while checking restore safety; refusing to overwrite $GSTACK_HOME" >&2
+    exit 1
+  fi
+fi
+CLOBBER_RC=0
+CLOBBER_RISK=$(python3 -I - "$GSTACK_HOME" "$STAGING/repo" "$PF_DIR" "$RESTORE_REPEAT" <<'PYEOF'
+import sys, os
+home, repo, pf_dir, repeat_flag = sys.argv[1:5]
+repeat = repeat_flag == "1"
+
+def read_z_paths(name):
+    with open(os.path.join(pf_dir, name), "rb") as f:
+        raw = f.read()
+    return [p for p in raw.decode("utf-8", "surrogateescape").split("\0") if p]
+
+def slug_of(rel):
+    parts = rel.split("/")
+    if len(parts) >= 3 and parts[0] == "projects" and parts[1] not in ("", ".", ".."):
+        return parts[1]
+    return None
+
+tracked = read_z_paths("target.z")
+tracked_set = set(tracked)
+head_set = set(read_z_paths("head.z"))
+base_slugs = {s for s in (slug_of(p) for p in read_z_paths("base.z")) if s}
+
+def is_bucket_meta(name):
+    return (
+        name == ".repo-identity"
+        or name.startswith(".repo-identity.")
+        or name == ".former-slugs"
+        or name.startswith(".former-slugs.")
+    )
+
+# Same rule as the gstack-brain-sync preflight: .repo-identity* and
+# .former-slugs* at the top level of a bucket are metadata, every other file
+# and any symlink is a user file. Paths in known are not counted.
+def bucket_has_files_beyond(slug, known):
+    bucket = os.path.join(home, "projects", slug)
+    if os.path.islink(bucket):
+        return True
+    if not os.path.isdir(bucket):
+        return False
+    for root, dirs, files in os.walk(bucket):
+        top = os.path.relpath(root, bucket) == "."
+        for dname in list(dirs):
+            if top and is_bucket_meta(dname):
+                dirs.remove(dname)
+                continue
+            if os.path.islink(os.path.join(root, dname)):
+                return True
+        for fname in files:
+            if top and is_bucket_meta(fname):
+                continue
+            frel = os.path.relpath(os.path.join(root, fname), home).replace(os.sep, "/")
+            if frel not in known:
+                return True
+    return False
+
+def bucket_has_local_user_files(slug):
+    for rel in head_set:
+        parts = rel.split("/")
+        if len(parts) >= 3 and parts[1] == slug and not is_bucket_meta(parts[2]):
+            return True
+    return bucket_has_files_beyond(slug, set())
+
+def is_regular(path):
+    return os.path.isfile(path) and not os.path.islink(path)
+
+def read_identity(path):
+    if not is_regular(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+    except (OSError, UnicodeDecodeError):
+        return None
+    return lines[0] if len(lines) == 1 else None
+
+# A bucket that holds only a regular .repo-identity (gstack-slug writes one the
+# first time any skill runs in a project) has nothing to lose: restore adopts
+# the backup files and marker instead of refusing.
+def is_metadata_only_bucket(slug):
+    bucket = os.path.join(home, "projects", slug)
+    return (
+        os.path.isdir(bucket)
+        and not os.path.islink(bucket)
+        and is_regular(os.path.join(bucket, ".repo-identity"))
+        and not bucket_has_local_user_files(slug)
+    )
+
+risks = []
+for rel in tracked:
+    slug = slug_of(rel)
+    if repeat and (not slug or rel in head_set):
+        continue
+    dst = os.path.join(home, rel)
+    src = os.path.join(repo, rel)
+    if not os.path.lexists(dst):
+        continue
+    try:
+        if is_regular(dst) and os.path.isfile(src):
+            with open(dst, "rb") as fd, open(src, "rb") as fs:
+                if fd.read() == fs.read():
+                    continue
+    except OSError:
+        pass
+    if slug and rel == f"projects/{slug}/.repo-identity":
+        if is_metadata_only_bucket(slug):
+            continue
+        local_id = read_identity(dst)
+        backup_id = read_identity(src)
+        if local_id is not None and backup_id is not None and local_id == backup_id:
+            continue
+    risks.append(rel)
+
+backup_slugs = sorted({s for s in (slug_of(p) for p in tracked) if s})
+for slug in backup_slugs:
+    local_dir = os.path.join(home, "projects", slug)
+    if os.path.islink(local_dir):
+        risks.append(f"projects/{slug}/ (symlink)")
+        continue
+    if not os.path.isdir(local_dir):
+        continue
+    id_rel = f"projects/{slug}/.repo-identity"
+    local_id_path = os.path.join(home, id_rel)
+    has_local_id_entry = os.path.lexists(local_id_path)
+    local_id = read_identity(local_id_path) if has_local_id_entry else None
+    has_backup_id = id_rel in tracked_set
+    backup_id = read_identity(os.path.join(repo, id_rel)) if has_backup_id else None
+    if has_local_id_entry:
+        if not has_backup_id:
+            if slug not in base_slugs and bucket_has_local_user_files(slug):
+                risks.append(f"projects/{slug}/ (local bucket has .repo-identity; backup has none)")
+        elif local_id is not None and backup_id is not None and local_id == backup_id:
+            pass
+        elif not is_metadata_only_bucket(slug):
+            if id_rel not in risks:
+                risks.append(f"projects/{slug}/ (.repo-identity mismatch)")
+    elif has_backup_id:
+        # A bucket already in the shared history belongs to the same project
+        # across machines, so local untracked state (e.g. checkpoints/) does
+        # not block taking the backup's .repo-identity (any differing untracked
+        # file at an incoming path is already refused above). Non-base buckets
+        # stay strictly fail-closed.
+        if slug not in base_slugs and bucket_has_local_user_files(slug):
+            risks.append(f"projects/{slug}/ (unowned local files would merge into backup bucket with .repo-identity)")
+
+for r in risks[:5]:
+    print(r)
+if len(risks) > 5:
+    print(f"...and {len(risks) - 5} more")
+sys.exit(0 if not risks else 2)
+PYEOF
+) || CLOBBER_RC=$?
+if [ "$CLOBBER_RC" -eq 2 ] || [ -n "$CLOBBER_RISK" ]; then
+  cat >&2 <<EOF
+gstack-brain-restore: ~/.gstack/ has existing allowlisted files that would
+be clobbered by restore:
+
+$CLOBBER_RISK
+
+Back these up first, or run this command on a machine with an empty
+~/.gstack/. If these files are from an earlier gstack session on THIS
+machine, you probably want to run gstack-brain-init instead (to create a
+new brain repo with this machine's state).
+EOF
+  exit 1
+elif [ "$CLOBBER_RC" -ne 0 ]; then
+  echo "gstack-brain-restore: restore safety preflight failed (exit $CLOBBER_RC); refusing to overwrite $GSTACK_HOME" >&2
+  exit 1
+fi
+
+# ---- copy tracked files in ----
+echo "Copying tracked files into ~/.gstack/ ..."
+# Use git-ls-tree to get exact tracked file list (avoids staged/untracked files).
+cd "$STAGING/repo"
+git ls-tree -r --name-only HEAD | while IFS= read -r rel_path; do
+  src="$STAGING/repo/$rel_path"
+  dst="$GSTACK_HOME/$rel_path"
+  mkdir -p "$(dirname "$dst")"
+  # Skip if identical (content hash). Otherwise copy.
+  if [ -f "$dst" ] && cmp -s "$src" "$dst"; then
+    continue
+  fi
+  cp "$src" "$dst"
+done
+
+# ---- move .git into place ----
+if [ -d "$GSTACK_HOME/.git" ]; then
+  # Existing .git with matching remote — just fetch + fast-forward.
+  _receipted_git open brain-restore "${RESTORE_HOST:-unknown}" brain-restore-fetch "user ran gstack-brain-restore" \
+    bash -c 'git -C "$1" fetch origin >/dev/null 2>&1' _ "$GSTACK_HOME" || true
+else
+  mv "$STAGING/repo/.git" "$GSTACK_HOME/.git"
+fi
+
+# ---- register merge drivers (local git config; don't survive clones) ----
+git -C "$GSTACK_HOME" config merge.jsonl-append.driver "$SCRIPT_DIR/gstack-jsonl-merge %O %A %B"
+git -C "$GSTACK_HOME" config merge.jsonl-append.name "gstack JSONL append-only merger"
+git -C "$GSTACK_HOME" config merge.union.driver "cat %A %B > %A.merged && mv %A.merged %A"
+git -C "$GSTACK_HOME" config merge.union.name "union concat"
+
+# ---- install pre-commit hook (same as init) ----
+HOOK="$GSTACK_HOME/.git/hooks/pre-commit"
+mkdir -p "$(dirname "$HOOK")"
+cp "$SCRIPT_DIR/gstack-brain-secret-scan.py" "$(dirname "$HOOK")/gstack-brain-secret-scan.py"
+cat > "$HOOK" <<'HOOK_EOF'
+#!/usr/bin/env bash
+# gstack-brain pre-commit hook: secret-scan defense-in-depth. It runs a copy of the
+# scanner gstack-brain-sync runs before staging (same families, the whole
+# staged diff, JSON string values decoded), written beside this hook by
+# gstack-artifacts-init and gstack-brain-restore, so a manual `git commit` against
+# the artifacts repo is held the same way.
+set -uo pipefail
+SCAN="$(dirname "$0")/gstack-brain-secret-scan.py"
+if [ ! -f "$SCAN" ]; then
+  echo "gstack-brain pre-commit: refusing commit — the secret scanner $SCAN is missing; rerun gstack-brain-restore to reinstall this hook." >&2
+  exit 1
+fi
+TEXT=$(mktemp) || { echo "gstack-brain pre-commit: refusing commit — could not create a temporary file for the secret scan." >&2; exit 1; }
+trap 'rm -f "$TEXT"' EXIT
+if ! git diff --cached --no-renames --no-color --no-ext-diff --text --no-textconv -U3 > "$TEXT"; then
+  echo "gstack-brain pre-commit: refusing commit — git could not read the staged diff for the secret scan." >&2
+  exit 1
+fi
+hits=$(git diff --cached --no-renames --no-color --no-ext-diff | python3 "$SCAN" gate - "$TEXT")
+rc=$?
+[ "$rc" -eq 0 ] && exit 0
+if [ "$rc" -eq 3 ]; then
+  echo "gstack-brain pre-commit: refusing commit — $hits detected in staged diff." >&2
+else
+  echo "gstack-brain pre-commit: refusing commit — the secret scan failed (exit $rc)." >&2
+fi
+exit 1
+HOOK_EOF
+chmod +x "$HOOK"
+
+# ---- write remote helper file if missing ----
+if [ ! -f "$REMOTE_FILE" ]; then
+  echo "$REMOTE_URL" > "$REMOTE_FILE"
+  chmod 600 "$REMOTE_FILE"
+  echo ""
+  echo "Wrote $REMOTE_FILE for future skill-run auto-detection."
+fi
+
+# ---- wire the cloned brain into gbrain (best-effort) ----
+WIREUP_BIN="$SCRIPT_DIR/gstack-gbrain-source-wireup"
+if [ -x "$WIREUP_BIN" ]; then
+  "$WIREUP_BIN" || >&2 echo "WARNING: gbrain wireup failed; run $WIREUP_BIN manually after fixing prereqs"
+fi
+
+cat <<EOF
+
+gstack-brain-restore complete.
+Local:   $GSTACK_HOME
+Remote:  $REMOTE_URL
+
+Next skill run will ask about privacy mode (one-time question) and then
+sync automatically at skill boundaries.
+
+Status anytime:  gstack-brain-sync --status
+EOF

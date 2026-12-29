@@ -1,0 +1,499 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { resolveClaudeCommand } from '../lib/claude-bin';
+import { isOfflineEnv } from '../lib/default-base';
+import { outsideConsent } from '../lib/outside-consent';
+import {
+  formatCanonicalFinding,
+  GATE_JSONL_SCHEMA_HINT,
+  loadDiffHunksFromGit,
+  parsePreflightHost,
+  refreshBaseBranch,
+  resolveBaseBranchMergeBase,
+  REVIEW_BODY_BYTE_BUDGET,
+  type PreflightHost,
+  REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
+  REVIEW_SKILL_TOKEN_BUDGET,
+  verifyAndDeduplicateFindings,
+  type CandidateFindingInput,
+} from '../lib/review-precision';
+import { runScriptSync } from '../lib/script-invocation';
+
+function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
+  stream.write(
+    'Usage:\n' +
+      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--diff-base <rev> | --base <branch>]\n' +
+      '  gstack-review-precision base-refresh <branch> [--repo <dir>]\n' +
+      '  gstack-review-precision preflight [--host claude|codex|gemini]\n' +
+      '  gstack-review-precision budget [--root <dir>]\n' +
+      'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n' +
+      'Cross-file regressions: include "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}] when anchoring on an unchanged caller.\n',
+  );
+  process.exit(code);
+}
+
+function sanitizeTextField(raw: string): string {
+  return raw
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never {
+  stream.write(
+    'Usage:\n' +
+      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--diff-base <rev> | --base <branch>]\n\n' +
+      'Pipe JSONL candidate findings (1 JSON object per line) or NO FINDINGS on stdin.\n' +
+      'Pass --diff-base <rev> to enforce diff-locus scoping (downgrading purely pre-existing out-of-diff findings).\n' +
+      GATE_JSONL_SCHEMA_HINT + '\n' +
+      'Cross-file regressions: include "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}] when anchoring on an unchanged caller.\n' +
+      'Aliases: path (file, file_path, filePath); summary (claim, title, description, issue, message); ' +
+      'quote (verbatim_quote, verbatimQuote, snippet, excerpt, code); ' +
+      'executionTrace (execution_trace, trace, evidence); ' +
+      'caller_guard_checked (callerGuardChecked, callers_checked, callersChecked, checked_callers, verified_callers).\n',
+  );
+  process.exit(code);
+}
+
+function hasOwnDefined(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
+}
+
+function firstNonEmptyStr(...vals: unknown[]): string | null {
+  for (const v of vals) {
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return null;
+}
+
+function formatDisplayLine(val: unknown): string | null {
+  if (typeof val === 'number') return Number.isSafeInteger(val) && val >= 1 ? String(val) : null;
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const parsed = Number(val.trim());
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? String(parsed) : null;
+  }
+  return null;
+}
+
+function parseJsonStream(raw: string): CandidateFindingInput[] {
+  const out: CandidateFindingInput[] = [];
+  let i = 0;
+  const n = raw.length;
+  while (i < n) {
+    while (i < n && /\s/.test(raw[i]!)) i++;
+    if (i >= n) break;
+    const restLineEnd = raw.indexOf('\n', i);
+    const currentLine = (restLineEnd === -1 ? raw.slice(i) : raw.slice(i, restLineEnd)).trim();
+    if (currentLine === 'NO FINDINGS') {
+      i = restLineEnd === -1 ? n : restLineEnd + 1;
+      continue;
+    }
+    const start = i;
+    const open = raw[i];
+    if (open !== '{' && open !== '[') {
+      const lineNo = raw.slice(0, start).split(/\r?\n/).length;
+      throw new Error(`Invalid JSON candidate input at line ${lineNo}: unexpected token ${JSON.stringify(raw.slice(start, start + 24))}`);
+    }
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    while (i < n) {
+      const ch = raw[i]!;
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') {
+        inStr = true;
+      } else if (ch === '{' || ch === '[') {
+        depth++;
+      } else if (ch === '}' || ch === ']') {
+        depth--;
+        if (depth === 0) {
+          i++;
+          break;
+        }
+      }
+      i++;
+    }
+    if (depth !== 0 || inStr) {
+      const lineNo = raw.slice(0, start).split(/\r?\n/).length;
+      throw new Error(`Unterminated JSON candidate starting at line ${lineNo}`);
+    }
+    const chunk = raw.slice(start, i);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(chunk);
+    } catch (err) {
+      const lineNo = raw.slice(0, start).split(/\r?\n/).length;
+      throw new Error(`Invalid JSON candidate at line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (Array.isArray(parsed)) out.push(...(parsed as CandidateFindingInput[]));
+    else out.push(parsed as CandidateFindingInput);
+  }
+  return out;
+}
+
+function parseCandidateInput(raw: string): CandidateFindingInput[] {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('empty input (incomplete review; pass NO FINDINGS or [] for a clean review)');
+  }
+  try {
+    const whole = JSON.parse(trimmed);
+    if (Array.isArray(whole)) return whole as CandidateFindingInput[];
+    return [whole as CandidateFindingInput];
+  } catch {
+    return parseJsonStream(trimmed);
+  }
+}
+
+async function runGate(args: string[]): Promise<void> {
+  let repoRoot = process.cwd();
+  let sandboxReadOnly = false;
+  let format: 'json' | 'text' = 'json';
+  let diffBase: string | undefined;
+  let baseBranch: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--help' || arg === '-h') {
+      gateHelp();
+    } else if (arg === '--repo' && args[i + 1]) {
+      repoRoot = args[++i]!;
+    } else if (arg.startsWith('--repo=') && arg.length > '--repo='.length) {
+      repoRoot = arg.slice('--repo='.length);
+    } else if (arg === '--read-only') {
+      sandboxReadOnly = true;
+    } else if (arg === '--format' && (args[i + 1] === 'json' || args[i + 1] === 'text')) {
+      format = args[++i] as 'json' | 'text';
+    } else if (arg === '--format=json' || arg === '--format=text') {
+      format = arg.slice('--format='.length) as 'json' | 'text';
+    } else if (arg === '--diff-base' && i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
+      const val = args[++i]!.trim();
+      if (val) {
+        diffBase = val;
+      } else {
+        process.stderr.write(
+          'gstack-review-precision: --diff-base is empty; diff-locus scoping is disabled (pass a valid base revision to enable)\n',
+        );
+      }
+    } else if (arg.startsWith('--diff-base=')) {
+      const val = arg.slice('--diff-base='.length).trim();
+      if (val) {
+        diffBase = val;
+      } else {
+        process.stderr.write(
+          'gstack-review-precision: --diff-base is empty; diff-locus scoping is disabled (pass a valid base revision to enable)\n',
+        );
+      }
+    } else if (arg === '--base' && i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
+      const val = args[++i]!.trim();
+      if (!val) gateHelp(process.stderr, 2);
+      baseBranch = val;
+    } else if (arg.startsWith('--base=')) {
+      const val = arg.slice('--base='.length).trim();
+      if (!val) gateHelp(process.stderr, 2);
+      baseBranch = val;
+    } else {
+      gateHelp(process.stderr, 2);
+    }
+  }
+  if (diffBase !== undefined && baseBranch !== undefined) {
+    process.stderr.write('gstack-review-precision gate: pass either --diff-base or --base, not both\n');
+    process.exit(2);
+  }
+  if (baseBranch !== undefined) {
+    try {
+      diffBase = resolveBaseBranchMergeBase(repoRoot, baseBranch).mergeBaseSha;
+    } catch (err) {
+      process.stderr.write(
+        `gstack-review-precision: --base ${sanitizeTextField(baseBranch)} could not be resolved (${err instanceof Error ? err.message : String(err)}); diff-locus scoping failed open\n`,
+      );
+    }
+  }
+  const stdin = await Bun.stdin.text();
+  let candidates: CandidateFindingInput[];
+  try {
+    candidates = parseCandidateInput(stdin);
+  } catch (err) {
+    process.stderr.write(
+      `gstack-review-precision: ${err instanceof Error ? err.message : String(err)}\n` +
+        `Hint: ${GATE_JSONL_SCHEMA_HINT}\n`,
+    );
+    process.exit(2);
+  }
+  let diffHunks: ReturnType<typeof loadDiffHunksFromGit> | undefined;
+  if (diffBase !== undefined) {
+    diffHunks = loadDiffHunksFromGit(repoRoot, diffBase);
+    if (diffHunks === null) {
+      process.stderr.write(
+        `gstack-review-precision: unable to resolve diff hunks for --diff-base ${sanitizeTextField(diffBase)}; diff-locus scoping failed open\n`,
+      );
+    }
+  }
+  const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly, diffBase, diffHunks });
+  const hasMalformedDrop = result.dropped.some((d) => d.reasons.includes('malformed_candidate'));
+  const hasMissingCallerGuard = result.needsEvidence.some((f) =>
+    f.downgradeReasons?.includes('missing_caller_guard_check'),
+  );
+  const hasOutsideDiffDowngrade = result.nonBlocking.some((f) =>
+    f.downgradeReasons?.includes('outside_diff_preexisting'),
+  );
+  if (format === 'text') {
+    const defectsNonBlocking = result.nonBlocking.filter((f) => !f.advisory);
+    const advisories = result.nonBlocking.filter((f) => f.advisory);
+    const defectCount = result.acceptedBlockers.length + defectsNonBlocking.length;
+    if (defectCount === 0 && advisories.length === 0 && result.needsEvidence.length === 0 && result.dropped.length === 0) {
+      process.stdout.write('Pre-Landing Review: No issues found.\n');
+    } else {
+      const pendingPart = result.needsEvidence.length > 0 ? `, ${result.needsEvidence.length} needs-evidence` : '';
+      const advisoryPart = advisories.length > 0 ? `, ${advisories.length} advisory` : '';
+      process.stdout.write(
+        `Pre-Landing Review: ${defectCount} issues (${result.acceptedBlockers.length} critical, ${defectsNonBlocking.length} informational${pendingPart}${advisoryPart})\n`,
+      );
+      for (const f of result.acceptedBlockers) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      if (result.needsEvidence.length > 0) {
+        process.stdout.write(
+          `Needs parent evidence verification (${result.needsEvidence.length} CRITICAL candidates — verify on disk before reporting or dropping):\n`,
+        );
+        for (const f of result.needsEvidence) process.stdout.write(formatCanonicalFinding(f) + '\n');
+        if (hasMissingCallerGuard) {
+          process.stdout.write(
+            `  Hint: verify callers/guards and set "caller_guard_checked":true. ${GATE_JSONL_SCHEMA_HINT}\n`,
+          );
+        } else {
+          process.stdout.write(`  Hint: ${GATE_JSONL_SCHEMA_HINT}\n`);
+        }
+      }
+      for (const f of defectsNonBlocking) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      for (const f of advisories) process.stdout.write(formatCanonicalFinding(f) + '\n');
+      if (hasOutsideDiffDowngrade) {
+        process.stdout.write(
+          '  Hint: for cross-file regressions anchored on an unchanged caller, include "cause":{"path":"<changed-file>","line":<n>} or "secondaryPaths":[{"path":"<changed-file>","line":<n>}].\n',
+        );
+      }
+      if (result.mergedDuplicates.length > 0) {
+        process.stdout.write(`Merged: ${result.mergedDuplicates.length}\n`);
+        for (const m of result.mergedDuplicates) {
+          const loc = m.absorbed.path ? (m.absorbed.line ? `${m.absorbed.path}:${m.absorbed.line}` : m.absorbed.path) : '<missing-path>';
+          process.stdout.write(`  - [MERGED -> ${m.intoAnchor}] ${loc} — ${m.absorbed.summary.trim()}\n`);
+        }
+      }
+      if (result.dropped.length > 0) {
+        const counts = new Map<string, number>();
+        for (const d of result.dropped) {
+          const key = d.reasons.join('+') || 'unknown';
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+        const summary = [...counts.entries()].map(([k, v]) => `${k}=${v}`).join(', ');
+        process.stdout.write(`Dropped: ${result.dropped.length} (${summary})\n`);
+        for (const d of result.dropped) {
+          const f = d.finding && typeof d.finding === 'object' && !Array.isArray(d.finding) ? (d.finding as Record<string, unknown>) : null;
+          const displayPath = f
+            ? hasOwnDefined(f, 'path')
+              ? typeof f.path === 'string' && f.path.trim()
+                ? f.path.trim()
+                : null
+              : firstNonEmptyStr(f.file, f.file_path, f.filePath)
+            : null;
+          const displayLine = f ? formatDisplayLine(f.line) : null;
+          const loc = displayPath ? (displayLine ? `${displayPath}:${displayLine}` : displayPath) : '<missing-path>';
+          const text =
+            (f
+              ? hasOwnDefined(f, 'summary')
+                ? typeof f.summary === 'string' && f.summary.trim()
+                  ? f.summary.trim()
+                  : null
+                : firstNonEmptyStr(f.claim, f.title, f.description, f.issue, f.message)
+              : null) ?? '<missing-summary>';
+          process.stdout.write(`  - [DROPPED] ${loc} (${d.reasons.join(',')}) — ${text}\n`);
+        }
+        if (hasMalformedDrop) {
+          process.stdout.write(
+            `  Hint: required fields are path, line, severity ("CRITICAL"|"MEDIUM"|"LOW"|"INFORMATIONAL"), summary. ${GATE_JSONL_SCHEMA_HINT}\n`,
+          );
+        }
+      }
+    }
+    return;
+  }
+  process.stdout.write(JSON.stringify(result) + '\n');
+  const hintParts: string[] = [];
+  if (hasMalformedDrop) hintParts.push('malformed_candidate: require path, line, severity, summary');
+  if (hasMissingCallerGuard) hintParts.push('missing_caller_guard_check: verify callers/guards and set "caller_guard_checked":true');
+  if (hasOutsideDiffDowngrade) hintParts.push('outside_diff_preexisting: for cross-file regressions on an unchanged caller, include cause or secondaryPaths');
+  if (hintParts.length > 0) {
+    process.stderr.write(`gstack-review-precision hint (${hintParts.join('; ')}): ${GATE_JSONL_SCHEMA_HINT}\n`);
+  }
+}
+
+function isExecutableCommand(cmd: string): boolean {
+  if (!cmd) return false;
+  const looksLikePath = path.isAbsolute(cmd) || cmd.includes('/') || cmd.includes('\\');
+  if (!looksLikePath) return Boolean(Bun.which(cmd));
+  try {
+    const st = fs.statSync(cmd);
+    if (!st.isFile()) return false;
+    if (process.platform !== 'win32') fs.accessSync(cmd, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function runPreflight(args: string[]): void {
+  let host: PreflightHost = 'claude';
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--host') {
+      const parsed = parsePreflightHost(args[++i]);
+      if (!parsed) usage();
+      host = parsed;
+    } else if (arg.startsWith('--host=')) {
+      const parsed = parsePreflightHost(arg.slice('--host='.length));
+      if (!parsed) usage();
+      host = parsed;
+    } else {
+      usage();
+    }
+  }
+  const env = process.env;
+  if (!outsideConsent({ userInvoked: false, env }).allowed) {
+    process.stdout.write('CODEX_MODE: disabled\n');
+    return;
+  }
+  if (host === 'codex') {
+    if (Boolean(env.CLAUDECODE) || env.GSTACK_ACTIVE_HOST === 'claude') {
+      process.stdout.write('CODEX_MODE: under_current_harness\n');
+      return;
+    }
+    if (isOfflineEnv(env)) {
+      process.stdout.write('CODEX_MODE: offline\n');
+      return;
+    }
+    const resolved = resolveClaudeCommand(env);
+    process.stdout.write(resolved && isExecutableCommand(resolved.command) ? 'CODEX_MODE: ready\n' : 'CODEX_MODE: not_installed\n');
+    return;
+  }
+  if (Boolean(env.CODEX_THREAD_ID) || Boolean(env.CODEX_SANDBOX) || env.GSTACK_ACTIVE_HOST === 'codex') {
+    process.stdout.write('CODEX_MODE: under_codex\n');
+    return;
+  }
+  if (isOfflineEnv(env)) {
+    process.stdout.write('CODEX_MODE: offline\n');
+    return;
+  }
+  if (!Bun.which('codex')) {
+    process.stdout.write('CODEX_MODE: not_installed\n');
+    return;
+  }
+  const probePath = path.join(import.meta.dir, 'gstack-codex-probe');
+  if (!fs.existsSync(probePath)) {
+    process.stdout.write('CODEX_MODE: helper_unavailable\n');
+    return;
+  }
+  const auth = runScriptSync(probePath, ['check-auth'], { encoding: 'utf8', timeout: 30_000, env });
+  if (auth.error || (auth.status !== 0 && /BASH_UNAVAILABLE/i.test(auth.stderr ?? ''))) {
+    process.stdout.write('CODEX_MODE: helper_unavailable\n');
+    return;
+  }
+  if (auth.status !== 0) {
+    process.stdout.write('CODEX_MODE: not_authed\n');
+    return;
+  }
+  const sandbox = runScriptSync(probePath, ['check-sandbox'], { encoding: 'utf8', timeout: 30_000, env });
+  if (sandbox.error || (sandbox.status !== 0 && /BASH_UNAVAILABLE/i.test(sandbox.stderr ?? ''))) {
+    process.stdout.write('CODEX_MODE: helper_unavailable\n');
+    return;
+  }
+  if (sandbox.status !== 0) {
+    process.stdout.write('CODEX_MODE: sandbox_unavailable\n');
+    return;
+  }
+  process.stdout.write('CODEX_MODE: ready\n');
+}
+
+function runBudget(args: string[]): void {
+  let root = path.resolve(import.meta.dir, '..');
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--root' && args[i + 1]) root = path.resolve(args[++i]!);
+    else usage();
+  }
+  const claude = fs.readFileSync(path.join(root, 'review', 'SKILL.md'), 'utf8');
+  const tmpl = fs.readFileSync(path.join(root, 'review', 'SKILL.md.tmpl'), 'utf8');
+  const preambleStart = claude.indexOf('## Shared preamble (load first)');
+  const bodyStart = claude.indexOf('# Pre-Landing PR Review');
+  const preambleBytes = preambleStart >= 0 && bodyStart > preambleStart
+    ? Buffer.byteLength(claude.slice(preambleStart, bodyStart))
+    : 0;
+  const totalBytes = Buffer.byteLength(claude);
+  const exclPreambleBytes = totalBytes - preambleBytes;
+  const coreBodyBytes = bodyStart >= 0 ? Buffer.byteLength(claude.slice(bodyStart)) : totalBytes;
+  const templateBytes = Buffer.byteLength(tmpl);
+  const ok =
+    exclPreambleBytes <= REVIEW_EXCL_PREAMBLE_BYTE_BUDGET &&
+    coreBodyBytes <= REVIEW_BODY_BYTE_BUDGET &&
+    Math.ceil(exclPreambleBytes / 4) <= REVIEW_SKILL_TOKEN_BUDGET;
+  process.stdout.write(
+    JSON.stringify({
+      ok,
+      templateBytes,
+      totalBytes,
+      preambleBytes,
+      exclPreambleBytes,
+      coreBodyBytes,
+      estimatedCoreTokens: Math.ceil(exclPreambleBytes / 4),
+      maxExclPreambleBytes: REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
+      maxCoreBodyBytes: REVIEW_BODY_BYTE_BUDGET,
+      maxCoreTokens: REVIEW_SKILL_TOKEN_BUDGET,
+    }) + '\n',
+  );
+  if (!ok) process.exit(1);
+}
+
+function runBaseRefresh(args: string[]): void {
+  let repoRoot = process.cwd();
+  let baseBranch: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--help' || arg === '-h') {
+      process.stdout.write('Usage: gstack-review-precision base-refresh <branch> [--repo <dir>]\n');
+      process.exit(0);
+    } else if (arg === '--repo' && args[i + 1] !== undefined) {
+      repoRoot = path.resolve(args[++i]!);
+    } else if (arg.startsWith('--repo=') && arg.length > '--repo='.length) {
+      repoRoot = path.resolve(arg.slice('--repo='.length));
+    } else if (arg === '--base' && args[i + 1] !== undefined && baseBranch === null) {
+      baseBranch = args[++i]!.trim();
+    } else if (arg.startsWith('--base=') && baseBranch === null) {
+      baseBranch = arg.slice('--base='.length).trim();
+    } else if (!arg.startsWith('-') && baseBranch === null) {
+      baseBranch = arg.trim();
+    } else {
+      usage();
+    }
+  }
+  if (!baseBranch) usage();
+  try {
+    const res = refreshBaseBranch(repoRoot, baseBranch, process.env);
+    process.stdout.write(
+      res.refreshStatus === 'fresh' ? 'BASE_REFRESH: fresh\n' : `BASE_REFRESH: stale ${res.shortRev}\n`,
+    );
+    process.stdout.write(`DIFF_BASE: ${res.mergeBaseSha}\n`);
+    if (res.diffStat) process.stdout.write(res.diffStat);
+  } catch (err) {
+    process.stderr.write(`gstack-review-precision base-refresh error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(2);
+  }
+}
+
+const [cmd, ...rest] = process.argv.slice(2);
+if (cmd === 'gate') await runGate(rest);
+else if (cmd === 'base-refresh') runBaseRefresh(rest);
+else if (cmd === 'preflight') runPreflight(rest);
+else if (cmd === 'budget') runBudget(rest);
+else if (cmd === '--help' || cmd === '-h') usage(process.stdout, 0);
+else usage();

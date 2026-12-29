@@ -1,0 +1,594 @@
+#!/usr/bin/env bash
+# gstack-settings-hook — manage Claude Code hooks in ~/.claude/settings.json
+#
+# Three shapes:
+#
+#   1. Legacy (SessionStart only — kept so old installs still clean up):
+#        gstack-settings-hook add <cmd>            # adds SessionStart hook
+#        gstack-settings-hook remove <cmd>         # removes gstack-session-update items
+#                                                  # (the <cmd> arg is accepted for
+#                                                  # interface compat; matching is by
+#                                                  # the gstack-session-update basename)
+#
+#   2. Schema-aware (plan-tune cathedral T3):
+#        gstack-settings-hook add-event --event <name — see the validator in add-event> \
+#          --command <cmd> --source <tag> [--matcher <regex>] [--timeout <s>] [--command-windows <cmd>]
+#        gstack-settings-hook ensure-event --event ... --command ... --source ... [--matcher ...] [--timeout <s>] [--command-windows <cmd>]
+#        gstack-settings-hook remove-source --source <tag> [--event <name>]
+#                                          # removes items the table identifies as <tag>'s, tagged or not
+#        gstack-settings-hook diff-event   --event ... --command ... --source ... [--matcher ...] [--command-windows <cmd>]
+#        gstack-settings-hook rollback     # restore latest backup (single-step undo)
+#        gstack-settings-hook list-sources # show all gstack-tagged hook entries
+#        gstack-settings-hook list-items --event <name> [--owned-by <tag>] [--command-regex <js-re>]
+#                                          # read-only: one JSON string literal per matching hook COMMAND
+#                                          # (identity via KNOWN_HOOKS, never the tag); empty stdout = none
+#
+#   3. Self-heal (phantom-hooks fix):
+#        gstack-settings-hook prune-stale                     # prune dead gstack hook items
+#        gstack-settings-hook prune-stale --repoint <root>    # re-point gstack items at <root>, prune still-dead
+#        gstack-settings-hook prune-stale --all               # remove ALL gstack hook items (uninstall sweep)
+#
+#   4. Codex format (GSTACK_HOOKS_FORMAT=codex): the same verbs (but not the
+#      legacy add/remove) on ${CODEX_HOME:-~/.codex}/hooks.json, plus
+#        gstack-settings-hook trust-status   # read-only: "<source>\t<event>\ttrusted|untrusted|disabled"
+#      Codex 0.170 skips the whole hooks.json when it holds a key it does not
+#      know, which would switch off the user's own hooks too. So this format
+#      never writes _gstack_source (identity is the KNOWN_HOOKS rows marked
+#      host codex), refuses a file that already fails the schema, re-reads the
+#      temp file against the schema before the rename, appends new groups after
+#      the user's (Codex keys trust by group index), and refuses ensure-event
+#      while config.toml declares a gstack hook under [hooks] (it would run twice).
+#
+# ensure-event is the update-in-place verb: same flags as add-event, but keyed
+# on (event, source) — any entry carrying our source tag for the event is THE
+# registration to compare/update, so a matcher change re-points in place
+# instead of pushing a second entry, and duplicate same-source twins from the
+# old matcher-keyed dedup collapse to one (reported on stderr). Identical
+# payload → no write, no backup ("unchanged"); a re-run of ./setup stays a
+# true no-op. This heals a stale absolute hook path (e.g. a deleted dev
+# worktree) baked into settings.json by an earlier setup.
+#
+# Ownership model (KNOWN_HOOKS identity table): a hook ITEM is gstack-owned iff
+# its command basename + relpath suffix + event (+ matcher where the table row
+# defines one) match a table row. Entry-level `_gstack_source` tags are
+# best-effort metadata — Claude Code strips unknown keys when it rewrites
+# settings.json, so identity is intrinsic (the table), never tag-only. A tag
+# NEVER claims foreign items: in a tagged multi-item entry, unrecognized items
+# are always preserved; only a tagged SINGLE-item entry with no table match is
+# treated as an owned legacy stray.
+#
+# Mutation safety:
+#   - every mutation runs under a lock directory (<settings>.lock/) whose owner
+#     token file is created with O_EXCL (gstack_lock_take, bin/gstack-lock.sh;
+#     mkdir's exit status is not a lock on Ubuntu 26.04's uutils mkdir);
+#     release is ownership-checked; stale locks (>30s) are taken over
+#     via atomic rename. On lock give-up the mutation is SKIPPED with a warning
+#     (the next setup retries — the system is convergent).
+#   - parse failure fails CLOSED: a corrupt settings.json is never overwritten
+#     (only ENOENT starts fresh). Exit 3.
+#   - backup-on-change: a backup (unique name, .bak-latest pointer) is written
+#     only when the file content actually changes. No-op mutations are silent
+#     on disk. `rollback` is a single-step undo of the last real mutation.
+#   - writes are atomic: unique tmp file + rename (a fixed tmp name would let
+#     two concurrent writers rename a half-written file into place).
+# Heredoc delivery guard. bash 5.2+ writes a heredoc body <=64KiB through a
+# pipe in the forked child before exec, with no reader on the other end. On
+# macOS under pipe-KVA pressure a fresh pipe gets a 512-byte buffer, so any
+# body >=512B blocks write() forever and the script hangs at startup with no
+# output. Compat level 50 restores the tempfile path. These scripts are
+# bash-3.2-clean, so the compat level costs them nothing. Not exported: the
+# guard is per-script, and it survives `bash script.sh` call sites that
+# bypass the shebang.
+BASH_COMPAT=50
+
+set -euo pipefail
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+
+ACTION="${1:-}"
+SETTINGS_FILE="${GSTACK_SETTINGS_FILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"
+if [ "${GSTACK_HOOKS_FORMAT:-}" = codex ]; then
+  SETTINGS_FILE="${GSTACK_SETTINGS_FILE:-${CODEX_HOME:-$HOME/.codex}/hooks.json}"
+  # Codex reads config.toml from CODEX_HOME, beside the hooks.json path it was
+  # given, so take its directory before the symlink-resolving step below.
+  GSTACK_CODEX_CONFIG="${GSTACK_CODEX_CONFIG:-$(dirname "$SETTINGS_FILE")/config.toml}"
+  export GSTACK_CODEX_CONFIG
+  case "$ACTION" in
+    add|remove) echo "gstack-settings-hook: $ACTION is the legacy settings.json verb; use ensure-event or remove-source with GSTACK_HOOKS_FORMAT=codex" >&2; exit 1 ;;
+  esac
+fi
+
+if [ -z "$ACTION" ]; then
+  cat <<EOF >&2
+Usage:
+  gstack-settings-hook add <hook-command>             # legacy SessionStart add
+  gstack-settings-hook remove <hook-command>          # legacy SessionStart remove
+  gstack-settings-hook add-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>] [--command-windows <cmd>]
+  gstack-settings-hook ensure-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>] [--command-windows <cmd>]
+  gstack-settings-hook remove-source --source <tag> [--event <name>]   # tagged OR table-identified items of <tag>
+  gstack-settings-hook diff-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>] [--command-windows <cmd>]
+  gstack-settings-hook prune-stale [--repoint <root>] [--all]
+  gstack-settings-hook rollback
+  gstack-settings-hook list-sources
+  gstack-settings-hook list-items --event <name> [--owned-by <tag>] [--command-regex <js-re>]
+  GSTACK_HOOKS_FORMAT=codex gstack-settings-hook <verb> ...   # Codex hooks.json; adds trust-status
+EOF
+  exit 1
+fi
+
+_SH_SELF="${BASH_SOURCE[0]:-$0}"
+_sh_hops=0
+while [ -L "$_SH_SELF" ] && [ "$_sh_hops" -lt 40 ]; do
+  case "$_SH_SELF" in
+    -*) _SH_SELF="./$_SH_SELF" ;;
+  esac
+  _SH_LINK="$(readlink "$_SH_SELF" 2>/dev/null || true)"
+  [ -n "$_SH_LINK" ] || break
+  case "$_SH_LINK" in
+    /*|[A-Za-z]:[\\/]*) _SH_SELF="$_SH_LINK" ;;
+    *)  _SH_SELF="$(CDPATH="" cd -P -- "$(dirname -- "$_SH_SELF")" >/dev/null && pwd -P)/$_SH_LINK" ;;
+  esac
+  _sh_hops=$((_sh_hops + 1))
+done
+if [ -L "$_SH_SELF" ]; then
+  echo "gstack-settings-hook: unable to resolve symlink $_SH_SELF -- refusing to run" >&2
+  exit 1
+fi
+_SH_BIN_DIR="$(CDPATH="" cd -P -- "$(dirname -- "$_SH_SELF")" >/dev/null && pwd -P)"
+
+_lab_early_active=0
+if [ -r "$_SH_BIN_DIR/gstack-lab-env.sh" ]; then
+  . "$_SH_BIN_DIR/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _lab_early_active=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _lab_early_active=1 ;; esac
+  if [ "$_lab_early_active" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _lab_early_active=1
+    else
+      _le_t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_le_t# }" != "$_le_t" ]; do _le_t="${_le_t# }"; done
+      while [ "${_le_t% }" != "$_le_t" ]; do _le_t="${_le_t% }"; done
+      case "$(printf '%s' "$_le_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _lab_early_active=1 ;; esac
+    fi
+  fi
+fi
+if [ "$_lab_early_active" -eq 1 ]; then
+  case "$ACTION" in
+    list-sources|list-items|diff-event|trust-status|-h|--help) ;;
+    *)
+      _sh_canon() {
+        local raw="$1" dir base prefix="" rel="" full="" _seg _rest _hops=0 _target
+        while [ "$raw" != "/" ] && [ "${raw%/}" != "$raw" ]; do raw="${raw%/}"; done
+        case "$raw" in /*) full="$raw" ;; *) full="$(pwd -P)/$raw" ;; esac
+        while [ "$_hops" -lt 40 ]; do
+          local _norm=""
+          _rest="${full#/}"
+          while [ -n "$_rest" ]; do
+            case "$_rest" in */*) _seg="${_rest%%/*}"; _rest="${_rest#*/}" ;; *) _seg="$_rest"; _rest="" ;; esac
+            case "$_seg" in ""|".") ;; "..") _norm="${_norm%/*}" ;; *) _norm="$_norm/$_seg" ;; esac
+          done
+          [ -n "$_norm" ] || _norm="/"
+          dir="$_norm"
+          rel=""
+          while [ ! -e "$dir" ] && [ ! -L "$dir" ] && [ "$dir" != "/" ] && [ "$dir" != "." ]; do
+            base="$(basename -- "$dir")"
+            rel="$base${rel:+/$rel}"
+            dir="$(dirname -- "$dir")"
+          done
+          if [ -L "$dir" ]; then
+            _target="$(readlink "$dir" 2>/dev/null || true)"
+            [ -n "$_target" ] || return 1
+            case "$_target" in
+              /*) full="${_target%/}${rel:+/$rel}" ;;
+              *) full="$(dirname -- "$dir")/${_target%/}${rel:+/$rel}" ;;
+            esac
+            _hops=$((_hops + 1))
+            continue
+          fi
+          if [ -d "$dir" ]; then prefix="$(cd -P -- "$dir" 2>/dev/null && pwd -P || printf '%s' "$dir")"
+          elif [ -e "$dir" ]; then
+            local _pd _pb
+            _pd="$(cd -P -- "$(dirname -- "$dir")" 2>/dev/null && pwd -P || dirname -- "$dir")"
+            _pb="$(basename -- "$dir")"
+            prefix="${_pd%/}/$_pb"
+          else prefix="$dir"; fi
+          [ -n "$rel" ] && printf '%s\n' "${prefix%/}/$rel" || printf '%s\n' "$prefix"
+          return 0
+        done
+        return 1
+      }
+      _sh_overlap() {
+        local a b
+        a="$(_sh_canon "$1")" || return 0
+        b="$(_sh_canon "$2")" || return 0
+        [ -n "$a" ] && [ -n "$b" ] || return 0
+        if [ "$a" = "$b" ] || [ "$a" = "/" ] || [ "$b" = "/" ]; then return 0; fi
+        case "$a" in "$b"/*) return 0 ;; esac
+        case "$b" in "$a"/*) return 0 ;; esac
+        return 1
+      }
+      if _sh_overlap "$SETTINGS_FILE" "$HOME/.claude" || _sh_overlap "$SETTINGS_FILE" "$HOME/.codex"; then
+        echo "gstack-settings-hook: LAB_SETTINGS_REFUSED: refusing to modify shared host config ($SETTINGS_FILE) while GSTACK_LAB_ACTIVE is set" >&2
+        exit 3
+      fi
+      ;;
+  esac
+fi
+
+if ! command -v bun >/dev/null 2>&1; then
+  echo "Error: bun is required but not installed." >&2
+  exit 1
+fi
+
+# ─── Shared JS runner ─────────────────────────────────────────────────
+# Single source of truth for the KNOWN_HOOKS identity table, Codex 0.170 schema
+# validation, and ownership/liveness/atomic-IO helpers lives in sibling
+# gstack-settings-hook-core.ts + gstack-settings-hook-runner.ts. Running the
+# script by path keeps bun's argv tiny (< 4 KB) and avoids Windows' ~32,767-char
+# CreateProcess command-line limit (#5613).
+_HOOK_RUNNER_NAME="gstack-settings-hook-runner.ts"
+_HOOK_CORE_NAME="gstack-settings-hook-core.ts"
+_HOOK_RUNNER="$_SH_BIN_DIR/$_HOOK_RUNNER_NAME"
+_HOOK_CORE="$_SH_BIN_DIR/$_HOOK_CORE_NAME"
+if [ ! -f "$_HOOK_RUNNER" ]; then
+  echo "gstack-settings-hook: $_HOOK_RUNNER is missing -- refusing to mutate (fix: reinstall with ./setup)" >&2
+  exit 1
+fi
+if [ ! -f "$_HOOK_CORE" ]; then
+  echo "gstack-settings-hook: $_HOOK_CORE is missing -- refusing to mutate (fix: reinstall with ./setup)" >&2
+  exit 1
+fi
+_SH_RUNNER_DIR="$_SH_BIN_DIR"
+_SH_CALLER_CWD="$(pwd -P 2>/dev/null || printf '%s' "$PWD")"
+case "${OSTYPE:-}" in
+  msys*|cygwin*)
+    if command -v cygpath >/dev/null 2>&1; then
+      _SH_RUNNER_DIR="$(cygpath -m "$_SH_BIN_DIR" 2>/dev/null || printf '%s' "$_SH_BIN_DIR")"
+      _SH_CALLER_CWD="$(cygpath -m "$_SH_CALLER_CWD" 2>/dev/null || printf '%s' "$_SH_CALLER_CWD")"
+    fi
+    ;;
+esac
+_SH_RUNNER_DIR="${_SH_RUNNER_DIR%/}"
+case "$_SH_RUNNER_DIR" in
+  [A-Za-z]:/*) _SH_BUN_CWD="${_SH_RUNNER_DIR%%/*}/" ;;
+  *)           _SH_BUN_CWD="/" ;;
+esac
+GSTACK_CALLER_CWD="$_SH_CALLER_CWD"
+export GSTACK_CALLER_CWD
+
+GSTACK_SETTINGS_INPUT="$SETTINGS_FILE"
+export GSTACK_SETTINGS_INPUT
+SETTINGS_FILE=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" resolve-path) || exit $?
+if [ "$_lab_early_active" -eq 1 ]; then
+  case "$ACTION" in
+    list-sources|list-items|diff-event|trust-status|-h|--help) ;;
+    *)
+      if _sh_overlap "$SETTINGS_FILE" "$HOME/.claude" || _sh_overlap "$SETTINGS_FILE" "$HOME/.codex"; then
+        echo "gstack-settings-hook: LAB_SETTINGS_REFUSED: refusing to modify shared host config ($SETTINGS_FILE) while GSTACK_LAB_ACTIVE is set" >&2
+        exit 3
+      fi
+      ;;
+  esac
+fi
+
+# ─── Mutation lock ────────────────────────────────────────────────────
+# Accepted tradeoffs (adversarial-reviewed): (1) the lock serializes gstack
+# writers only -- Claude Code rewrites settings.json without honoring it, so a
+# lost update against a live session remains possible (convergent: the next
+# heal repairs); (2) stale takeover is mtime-based -- a holder legitimately
+# slower than the stale window can be stolen from, and a fresh crash stalls
+# callers for the give-up window. PID-aware takeover was considered and
+# deferred (owner file already carries $$ if it becomes worth it).
+_LOCK_DIR="$SETTINGS_FILE.lock"
+_LOCK_TOKEN=""
+
+_release_lock() {
+  if [ -n "$_LOCK_TOKEN" ] && [ -d "$_LOCK_DIR" ]; then
+    # Ownership-checked: never remove a lock another process re-acquired
+    # after a stale takeover.
+    _OWNER_CONTENT="$(cat "$_LOCK_DIR/owner" 2>/dev/null || true)"
+    if [ "$_OWNER_CONTENT" = "$_LOCK_TOKEN" ] || [ -z "$_OWNER_CONTENT" ]; then
+      rm -rf "$_LOCK_DIR" 2>/dev/null || true
+    fi
+  fi
+  _LOCK_TOKEN=""
+}
+
+_acquire_lock() {
+  # GSTACK_SETTINGS_LOCK_TIMEOUT_MS: test-only override for the give-up
+  # (a contention test should not stall the suite for 10 real seconds).
+  local waited_ms=0 token stale mtime now vanished=0
+  local give_up_ms="${GSTACK_SETTINGS_LOCK_TIMEOUT_MS:-10000}"
+  local stale_after_s=30   # lock older than this belongs to a crashed holder
+  local poll_ms=50         # retry cadence; sleep below derives from this
+  token="$$-$RANDOM$RANDOM"
+  . "$_SH_BIN_DIR/gstack-lock.sh" 2>/dev/null || { echo "gstack-settings-hook: $_SH_BIN_DIR/gstack-lock.sh is missing -- skipping this mutation, exit 5 (fix: reinstall with ./setup)" >&2; return 1; }
+  while :; do
+    if gstack_lock_take "$_LOCK_DIR" owner "$token"; then
+      _LOCK_TOKEN="$token"
+      trap _release_lock EXIT
+      trap 'exit 129' INT
+      trap 'exit 143' TERM
+      return 0
+    fi
+    # The take failed but no lock dir exists: either a holder released between
+    # our take and this check, or NOT contention (unwritable parent, read-only
+    # fs, missing directory). Retry the take once; a second failure with still no
+    # lock dir is the environment, and waiting cannot help, so give up loudly
+    # now instead of spinning out the full timeout.
+    if [ ! -e "$_LOCK_DIR" ]; then
+      if [ "$vanished" -eq 0 ]; then vanished=1; continue; fi
+      echo "gstack-settings-hook: cannot create lock $_LOCK_DIR (unwritable parent?) -- skipping this mutation, exit 5" >&2
+      return 1
+    fi
+    vanished=0
+    # Stale takeover: atomic rename means exactly one contender wins; the
+    # loser loops and re-contends against the winner's fresh mkdir.
+    # GNU stat (-c %Y) first: on Linux, BSD-style `stat -f %m` prints a
+    # multi-line FILESYSTEM block to stdout before failing, and the || chain
+    # would capture that garbage alongside the real epoch. BSD stat rejects
+    # -c with no stdout, so macOS falls through cleanly. The numeric guard
+    # below makes any residual garbage inert (no takeover, normal give-up)
+    # instead of an arithmetic abort under set -e.
+    mtime=$(stat -c %Y "$_LOCK_DIR" 2>/dev/null || stat -f %m "$_LOCK_DIR" 2>/dev/null || echo "")
+    case "$mtime" in *[!0-9]*) mtime="" ;; esac
+    now=$(date +%s)
+    if [ -n "$mtime" ] && [ $(( now - mtime )) -gt "$stale_after_s" ]; then
+      stale="$_LOCK_DIR.stale.$$-$RANDOM"
+      if mv "$_LOCK_DIR" "$stale" 2>/dev/null; then rm -rf "$stale" 2>/dev/null || true; fi
+      continue
+    fi
+    if [ "$waited_ms" -ge "$give_up_ms" ]; then
+      echo "gstack-settings-hook: could not acquire lock $_LOCK_DIR -- skipping this mutation, exit 5 (the next setup retries it)" >&2
+      return 1
+    fi
+    sleep "$(printf '0.%03d' "$poll_ms")"
+    waited_ms=$(( waited_ms + poll_ms ))
+  done
+}
+
+# Per-invocation unique backup + tmp paths, exported for gsWriteIfChanged.
+_mutation_env() {
+  GSTACK_BACKUP_PATH="$SETTINGS_FILE.bak.$(date +%Y%m%d-%H%M%S).$$.$RANDOM"
+  GSTACK_BAK_LATEST="$SETTINGS_FILE.bak-latest"
+  GSTACK_TMP_PATH="$SETTINGS_FILE.tmp.$$.$RANDOM"
+  export GSTACK_BACKUP_PATH GSTACK_BAK_LATEST GSTACK_TMP_PATH
+}
+
+case "$ACTION" in
+  # --- legacy SessionStart add/remove (backwards compat) -----------------
+  add)
+    HOOK_CMD="${2:-}"
+    if [ -z "$HOOK_CMD" ]; then
+      echo "Usage: gstack-settings-hook add <hook-command>" >&2
+      exit 1
+    fi
+    _acquire_lock || exit 5
+    _mutation_env
+    GSTACK_SETTINGS_PATH="$SETTINGS_FILE" GSTACK_HOOK_CMD="$HOOK_CMD" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" add
+    ;;
+
+  remove)
+    HOOK_CMD="${2:-}"
+    if [ -z "$HOOK_CMD" ]; then
+      echo "Usage: gstack-settings-hook remove <hook-command>" >&2
+      exit 1
+    fi
+    [ -f "$SETTINGS_FILE" ] || exit 1
+    _acquire_lock || exit 5
+    _mutation_env
+    GSTACK_SETTINGS_PATH="$SETTINGS_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" remove
+    ;;
+
+  add-event|diff-event|ensure-event)
+    EVENT=""
+    COMMAND=""
+    SOURCE=""
+    MATCHER=""
+    TIMEOUT=""
+    COMMAND_WINDOWS=""
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --event)   EVENT="$2"; shift 2 ;;
+        --command) COMMAND="$2"; shift 2 ;;
+        --source)  SOURCE="$2"; shift 2 ;;
+        --matcher) MATCHER="$2"; shift 2 ;;
+        --timeout) TIMEOUT="$2"; shift 2 ;;
+        --command-windows)
+          if [ $# -lt 2 ]; then
+            echo "--command-windows requires a value" >&2
+            exit 1
+          fi
+          COMMAND_WINDOWS="$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 1 ;;
+      esac
+    done
+    if [ -z "$EVENT" ] || [ -z "$COMMAND" ] || [ -z "$SOURCE" ]; then
+      echo "add-event/ensure-event/diff-event require --event, --command, --source" >&2
+      exit 1
+    fi
+    if [ -n "$COMMAND_WINDOWS" ] && [ "${GSTACK_HOOKS_FORMAT:-}" != codex ]; then
+      echo "--command-windows is only supported with GSTACK_HOOKS_FORMAT=codex" >&2
+      exit 1
+    fi
+    case "$EVENT" in
+      SessionStart|PreToolUse|PostToolUse|PostToolUseFailure|UserPromptSubmit|Stop|SubagentStop|Notification) ;;
+      *) echo "invalid --event '$EVENT'; must be one of SessionStart|PreToolUse|PostToolUse|PostToolUseFailure|UserPromptSubmit|Stop|SubagentStop|Notification" >&2; exit 1 ;;
+    esac
+    DIFF_ONLY=""
+    ENSURE=""
+    if [ "$ACTION" = "diff-event" ]; then
+      DIFF_ONLY=1
+    else
+      [ "$ACTION" = "ensure-event" ] && ENSURE=1
+      _acquire_lock || exit 5
+    fi
+    _mutation_env
+    GSTACK_SETTINGS_PATH="$SETTINGS_FILE" \
+    GSTACK_EVENT="$EVENT" \
+    GSTACK_COMMAND="$COMMAND" \
+    GSTACK_SOURCE="$SOURCE" \
+    GSTACK_MATCHER="$MATCHER" \
+    GSTACK_TIMEOUT="$TIMEOUT" \
+    MSYS2_ENV_CONV_EXCL='GSTACK_COMMAND_WINDOWS' \
+    GSTACK_COMMAND_WINDOWS="$COMMAND_WINDOWS" \
+    GSTACK_DIFF_ONLY="$DIFF_ONLY" \
+    GSTACK_ENSURE="$ENSURE" \
+        bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" add-event
+    ;;
+
+  remove-source)
+    SOURCE=""
+    RS_EVENT=""
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --source) SOURCE="$2"; shift 2 ;;
+        --event)  RS_EVENT="$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 1 ;;
+      esac
+    done
+    if [ -z "$SOURCE" ]; then
+      echo "remove-source requires --source <tag>" >&2
+      exit 1
+    fi
+    [ -f "$SETTINGS_FILE" ] || exit 0
+    _acquire_lock || exit 5
+    _mutation_env
+    GSTACK_SETTINGS_PATH="$SETTINGS_FILE" GSTACK_SOURCE="$SOURCE" GSTACK_RS_EVENT="$RS_EVENT" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" remove-source
+    ;;
+
+  prune-stale)
+    REPOINT_ROOT=""
+    PRUNE_ALL=""
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --repoint) REPOINT_ROOT="$2"; shift 2 ;;
+        --all)     PRUNE_ALL=1; shift ;;
+        *) echo "unknown flag: $1" >&2; exit 1 ;;
+      esac
+    done
+    if [ -n "$REPOINT_ROOT" ] && [ -n "$PRUNE_ALL" ]; then
+      echo "prune-stale: --repoint and --all are mutually exclusive" >&2
+      exit 1
+    fi
+    if [ ! -f "$SETTINGS_FILE" ]; then
+      echo "OK: removed 0 gstack hook entries (repointed 0)"
+      exit 0
+    fi
+    # Explicit plan_tune_hooks opt-out: dead plan-tune items are still pruned,
+    # but live ones are never re-pointed (re-activation needs consent; removal
+    # of live ones is --no-team/uninstall territory).
+    GSTACK_PT_OPTOUT=0
+    # The opt-out lookup is repoint/heal-only — the --all sweep never
+    # re-points, and uninstall must not depend on a sibling gstack-config.
+    if [ -z "$PRUNE_ALL" ]; then
+      _CFG_BIN="$_SH_BIN_DIR/gstack-config"
+      if [ -x "$_CFG_BIN" ] && "$_CFG_BIN" has plan_tune_hooks 2>/dev/null; then
+        _PT_VAL=$("$_CFG_BIN" get plan_tune_hooks 2>/dev/null || true)
+        _PT_VAL=$(printf '%s' "$_PT_VAL" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+        case "$_PT_VAL" in
+          n|no|false|skip|off|0) GSTACK_PT_OPTOUT=1 ;;
+        esac
+      fi
+    fi
+    _acquire_lock || exit 5
+    _mutation_env
+    GSTACK_SETTINGS_PATH="$SETTINGS_FILE" \
+    GSTACK_REPOINT_ROOT="$REPOINT_ROOT" \
+    GSTACK_PRUNE_ALL="$PRUNE_ALL" \
+    GSTACK_PT_OPTOUT="$GSTACK_PT_OPTOUT" \
+    GSTACK_SWEEP_EXCLUDE_SOURCES="${GSTACK_SWEEP_EXCLUDE_SOURCES:-}" \
+    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" prune-stale
+    ;;
+
+  rollback)
+    _acquire_lock || exit 1
+    if [ ! -f "$SETTINGS_FILE.bak-latest" ]; then
+      echo "rollback: no backup pointer at $SETTINGS_FILE.bak-latest" >&2
+      exit 1
+    fi
+    LATEST=$(cat "$SETTINGS_FILE.bak-latest")
+    LATEST=$(printf '%s' "$LATEST" | tr -d '\n')
+    # Defense in depth: only ever restore a sibling settings.json.bak.* file
+    # (a corrupted/hostile pointer must not install an arbitrary file as the
+    # live settings.json).
+    case "$LATEST" in
+      "$SETTINGS_FILE".bak.*) ;;
+      *)
+        echo "rollback: pointer target $LATEST is not a $SETTINGS_FILE.bak.* file -- refusing" >&2
+        exit 1
+        ;;
+    esac
+    case "${LATEST#"$SETTINGS_FILE".bak.}" in
+      */*)
+        echo "rollback: pointer suffix contains a path separator -- refusing" >&2
+        exit 1
+        ;;
+    esac
+    if [ ! -f "$LATEST" ]; then
+      echo "rollback: pointer references missing backup $LATEST" >&2
+      exit 1
+    fi
+    _mutation_env
+    GSTACK_SETTINGS_PATH="$SETTINGS_FILE" GSTACK_RESTORE_PATH="$LATEST" \
+    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" rollback
+    echo "OK: restored $SETTINGS_FILE from $LATEST"
+    ;;
+
+  list-items)
+    # Read-only identity view: one JSON string literal per matching hook
+    # command (JSON.stringify, so a command containing tabs or newlines
+    # cannot split a line), filters applied inside the JS. Empty stdout
+    # means no match. Exit 1 usage, 3 unparseable settings, 4 unexpected
+    # shape -- the same codes the mutating verbs use, because callers
+    # (bin/gstack-memorable) decide mutations from this output.
+    LI_EVENT=""
+    LI_OWNED_BY=""
+    LI_CMD_RE=""
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --event)         LI_EVENT="$2"; shift 2 ;;
+        --owned-by)      LI_OWNED_BY="$2"; shift 2 ;;
+        --command-regex) LI_CMD_RE="$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 1 ;;
+      esac
+    done
+    if [ -z "$LI_EVENT" ]; then
+      echo "list-items requires --event <name>" >&2
+      exit 1
+    fi
+    [ -f "$SETTINGS_FILE" ] || exit 0
+    GSTACK_SETTINGS_PATH="$SETTINGS_FILE" GSTACK_LI_EVENT="$LI_EVENT" GSTACK_LI_OWNED_BY="$LI_OWNED_BY" GSTACK_LI_CMD_RE="$LI_CMD_RE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" list-items
+    ;;
+
+  trust-status)
+    # Read-only, Codex only: one line per gstack handler in hooks.json,
+    # "<source>\t<event>\t<state>", where state is trusted (config.toml holds a
+    # trusted_hash under [hooks.state."<hooks.json path>:<event>:<group>:<handler>"],
+    # the key Codex 0.170 builds in codex-rs/hooks/src/lib.rs hook_key, from the
+    # canonical CODEX_HOME when that is set, else $HOME/.codex as written),
+    # untrusted (no entry yet: Codex skips the hook until the user trusts it) or
+    # disabled (enabled = false). It never computes a hash, so a trusted line
+    # means an entry exists, not that it matches the current definition.
+    if [ "${GSTACK_HOOKS_FORMAT:-}" != codex ]; then
+      echo "trust-status needs GSTACK_HOOKS_FORMAT=codex" >&2
+      exit 1
+    fi
+    [ -f "$SETTINGS_FILE" ] || exit 0
+    GSTACK_SETTINGS_PATH="$SETTINGS_FILE" GSTACK_CODEX_HOOKS_INPUT="$GSTACK_SETTINGS_INPUT" \
+        bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" trust-status
+    ;;
+
+  list-sources)
+    [ -f "$SETTINGS_FILE" ] || { echo "(no settings file)"; exit 0; }
+    GSTACK_SETTINGS_PATH="$SETTINGS_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" list-sources
+    ;;
+
+  *)
+    echo "Unknown action: $ACTION" >&2
+    exit 1
+    ;;
+esac
