@@ -621,7 +621,7 @@ export function summarizeCommitIntents(commits: readonly RawCommit[]): CommitInt
   const totalCommits = commits.length;
   const nonMergeCommits = totalCommits - mergeCommits;
   const coveragePct = nonMergeCommits > 0 ? Math.round((classifiedCommits * 100) / nonMergeCommits) : null;
-  // Invariant: classifiedCommits + unclassifiableCommits + mergeCommits === totalCommits.
+  // Invariant: classifiedCommits + unclassifiableCommits === nonMergeCommits, the commits every ratio is a share of.
   const partition = `classified=${classifiedCommits}, unclassifiable=${unclassifiableCommits}, merges=${mergeCommits}`;
   const covTail = `coverage=${coveragePct ?? 0}%, ${classifiedCommits}/${nonMergeCommits} non-merge`;
 
@@ -638,26 +638,26 @@ export function summarizeCommitIntents(commits: readonly RawCommit[]): CommitInt
   } else if (nonMergeCommits === 0) {
     fixRatioStatus = 'zero';
     fixRatioPercent = 0;
-    fixRatioDisplay = `0% (0/${totalCommits} all commits; ${partition})`;
+    fixRatioDisplay = `0% (0/${nonMergeCommits} all commits; ${partition})`;
     fixRatioClassifiedDisplay = `n/a (0 non-merge commits; merges=${mergeCommits})`;
   } else if (
     defectFixCommits === 0 &&
     (classifiedCommits === 0 || unclassifiableCommits / nonMergeCommits >= 0.25)
   ) {
     fixRatioStatus = 'unknown';
-    fixRatioDisplay = `unknown (0 detected fixes of ${totalCommits} all commits; ${partition})`;
+    fixRatioDisplay = `unknown (0 detected fixes of ${nonMergeCommits} all commits; ${partition})`;
     fixRatioClassifiedDisplay = `unknown (0/${classifiedCommits} classified non-merge; ${covTail})`;
   } else if (defectFixCommits === 0) {
     fixRatioStatus = 'zero';
     fixRatioPercent = 0;
     fixRatioClassifiedPercent = 0;
-    fixRatioDisplay = `0% (0/${totalCommits} all commits; ${partition})`;
+    fixRatioDisplay = `0% (0/${nonMergeCommits} all commits; ${partition})`;
     fixRatioClassifiedDisplay = `0% (0/${classifiedCommits} classified non-merge; ${covTail})`;
   } else {
     fixRatioStatus = 'measured';
-    fixRatioPercent = Math.round((defectFixCommits * 100) / totalCommits);
+    fixRatioPercent = Math.round((defectFixCommits * 100) / nonMergeCommits);
     fixRatioClassifiedPercent = Math.round((defectFixCommits * 100) / classifiedCommits);
-    fixRatioDisplay = `${fixRatioPercent}% (${defectFixCommits}/${totalCommits} all commits; ${partition})`;
+    fixRatioDisplay = `${fixRatioPercent}% (${defectFixCommits}/${nonMergeCommits} all commits; ${partition})`;
     fixRatioClassifiedDisplay = `${fixRatioClassifiedPercent}% (${defectFixCommits}/${classifiedCommits} classified non-merge; ${covTail})`;
   }
 
