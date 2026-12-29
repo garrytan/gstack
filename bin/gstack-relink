@@ -199,7 +199,7 @@ OFF="$DISABLED"
 [ -z "${GSTACK_RETIRED_SKILLS:-}" ] || OFF="$(gstack_disabled_normalize "$GSTACK_RETIRED_SKILLS $DISABLED")"
 DISABLED_COUNT=0
 
-# Active skill packs (packs/skill-packs.json): default core (9 skills).
+# Active skill packs (packs/skill-packs.json): default core (10 skills).
 # GSTACK_SKILL_PACKS / GSTACK_SKILL_INCLUDES env vars override saved config for one run.
 GSTACK_ENABLED_SKILLS=""
 _PACKS_REG="$INSTALL_DIR/packs/skill-packs.json"
@@ -210,7 +210,7 @@ if [ -f "$SCRIPT_DIR/gstack-skill-packs.sh" ] && [ -f "$_PACKS_REG" ]; then
   _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$(gstack_packs_known_includes "$_PACKS_REG" "$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)")}"
   gstack_packs_resolve "$_PACKS_REG" "$_RELINK_PACKS" "$_RELINK_INCLUDES" || {
     echo "gstack-relink: invalid skill_packs/skill_includes; keeping core default." >&2
-    gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship careful freeze unfreeze "
+    gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship captain careful freeze unfreeze "
   }
 fi
 

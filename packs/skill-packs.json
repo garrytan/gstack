@@ -4,7 +4,7 @@
   "routing": "explicit-opt-in",
   "packs": {
     "core": {
-      "description": "Default 9 core engineering workflow skills (planning, code review, shipping, safety guards).",
+      "description": "Default 10 core engineering workflow skills (planning, code review, shipping, leading several agents, safety guards).",
       "default": true,
       "skills": [
         "office-hours",
@@ -13,6 +13,7 @@
         "plan-eng-review",
         "review",
         "ship",
+        "captain",
         "careful",
         "freeze",
         "unfreeze"
@@ -65,11 +66,10 @@
       ]
     },
     "ops": {
-      "description": "Operational telemetry, retros, benchmarks, context save/restore, crew coordination, and cloud runners.",
+      "description": "Operational telemetry, retros, benchmarks, context save/restore, and cloud runners.",
       "skills": [
         "benchmark",
         "benchmark-models",
-        "captain",
         "ci-audit",
         "complexity-killer",
         "context-restore",

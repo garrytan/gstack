@@ -21,8 +21,7 @@ How the whole factory fits together: [capy/README.md](../capy/README.md).
 
 ## How it is loaded
 
-`/captain` is part of the opt-in `ops` pack on every machine: add it with
-`./setup --add-include captain`. Capy's cloud machines install every pack.
+`/captain` comes with the default install on every machine. Capy's cloud machines install every pack.
 
 On Capy the session launch file (`bin/gstack-capy-install`) also puts
 `crew/bin/` on PATH, so the crew commands keep their bare names there. Public

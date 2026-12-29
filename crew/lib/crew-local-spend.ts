@@ -54,7 +54,7 @@ function effectiveModelFor(model: string | undefined, harness: LocalHarness): st
   return harness === 'claude' ? DEFAULT_CLAUDE_FALLBACK_MODEL : DEFAULT_CODEX_FALLBACK_MODEL;
 }
 
-function priceCodexUsage(usage: Record<string, unknown>, model: string | undefined): number | undefined {
+export function priceCodexUsage(usage: Record<string, unknown>, model: string | undefined): number | undefined {
   const details = asObj(usage.input_tokens_details);
   const rawInput = numField(usage, ['input_tokens']);
   const cached = numField(usage, ['cached_input_tokens', 'cache_read_input_tokens'])

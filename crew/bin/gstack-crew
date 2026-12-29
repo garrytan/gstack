@@ -21,7 +21,7 @@ import {
   startLane,
   stopLanes,
 } from '../lib/crew-local-runner';
-import { captainGuide, claimCaptain, dayLine, readDay, saveDailyLimit, waitForWorkers } from '../lib/crew-local-day';
+import { captainGuide, captainSelf, claimCaptain, dayLine, readDay, saveDailyLimit, waitForWorkers } from '../lib/crew-local-day';
 import { mutateCrewState, readCrewState } from '../lib/crew-local-state';
 import { executePreparedLane } from '../lib/crew-local-supervise';
 import {
@@ -236,7 +236,7 @@ async function dispatch(parsed: ParsedCliArgs): Promise<number> {
         return 0;
       }
       const out = buildStatusViews(stateDir, repoRoot, detectBaseBranch(repoRoot));
-      process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
+      process.stdout.write(`${captainGuide({ bin: import.meta.path, stateDir, self: captainSelf(), status: `${formatStatusTable(out.views, out.recovered)}\n${dayLine(readDay(stateDir, out.state))}` })}\n`);
       return 0;
     }
 
