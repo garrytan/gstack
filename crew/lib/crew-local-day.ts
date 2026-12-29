@@ -8,7 +8,7 @@
  * its transcript, because it often costs more than its workers, and what its
  * next answers will cost is kept back, so that it hears STOP before the limit.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../../lib/spawn-sync';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
