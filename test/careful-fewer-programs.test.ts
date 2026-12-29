@@ -99,7 +99,7 @@ describe('the parsed command that the hook hands over', () => {
       const json = payload(command, { description: 'x'.repeat(200_000) });
       const v = check(json);
       expect(fieldsFitVariable(frameOf(json), 'win32')).toBe(true);
-      const got = spawnSync(BASH, ['-c', `printf %s "$${HOOK_FIELDS_ENV}"`], { env: { PATH: process.env.PATH ?? '', [HOOK_FIELDS_ENV]: frameOf(json) }, encoding: 'utf8' });
+      const got = spawnSync(BASH, ['-c', `printf %s "$${HOOK_FIELDS_ENV}"`], { env: { PATH: process.env.PATH ?? '', [HOOK_FIELDS_ENV]: frameOf(json) }, encoding: 'utf8', timeout: 30_000 });
       expect(got.stdout).toBe(frameOf(json));
       expect({ command, v: check(json, { frame: true }) }).toEqual({ command, v });
       const hook = await carefulDecision(json);
