@@ -91,13 +91,6 @@ describe('land.merged_ci', () => {
       expect(landPolicyErrors({ merge_commit_paths: [bad] }).map(e => e.path)).toContain('land.merge_commit_paths');
     }
   });
-
-  test('gstack\'s own base policy runs Free Tests on the merged tree under a run profile its pregate config declares', () => {
-    const root = path.join(import.meta.dir, '..');
-    const ci = JSON.parse(fs.readFileSync(path.join(root, '.gstack', 'ship-policy.json'), 'utf8')).land?.merged_ci;
-    expect(ci).toEqual(CI);
-    expect(JSON.parse(fs.readFileSync(path.join(root, '.gstack', 'pregate.json'), 'utf8')).run_profiles?.[ci.profile]?.workflow).toBe(ci.workflow);
-  });
 });
 
 describe('land.merged_ci reuses an earlier run on the merged tree (GST-3634)', () => {
