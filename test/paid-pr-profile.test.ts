@@ -203,10 +203,10 @@ describe('PR profile paid-runner integration', () => {
   });
 
   test('name filters handle literal labels and never select broad raw tests', () => {
-    const selection = { e2e: ['plan-review-report', 'auq-format-gate'], judges: ['plan-ceo-review/SKILL.md modes'] };
-    const report = new RegExp(prProfileTestNamePattern('test/skill-e2e-plan.test.ts', selection));
-    expect(report.test('Plan Review Report E2E /plan-eng-review writes GSTACK REVIEW REPORT to plan file')).toBe(true);
-    expect(report.test('Plan Review Report E2E plan-ceo-review')).toBe(false);
+    const selection = { e2e: ['plan-ceo-review-plan-mode', 'auq-format-gate'], judges: ['plan-ceo-review/SKILL.md modes'] };
+    const report = new RegExp(prProfileTestNamePattern('test/skill-e2e-plan-ceo-plan-mode.test.ts', selection));
+    expect(report.test('plan-ceo-review plan mode first terminal outcome is asked (Step 0 fires before any plan write)')).toBe(true);
+    expect(report.test('plan-ceo-review plan mode plan-ceo-review')).toBe(false);
     const auq = new RegExp(prProfileTestNamePattern('test/skill-e2e-ask-user-question-format-compliance.test.ts', selection));
     expect(auq.test("/plan-ceo-review's first AskUserQuestion is a compliant decision brief (7/7 + substance)")).toBe(true);
     const judge = new RegExp(prProfileTestNamePattern('test/skill-llm-eval.test.ts', selection));
@@ -217,17 +217,17 @@ describe('PR profile paid-runner integration', () => {
 
   test('real Bun child executes only the persisted case through the actual registered helper', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-profile-'));
-    const file = 'test/skill-e2e-plan.test.ts';
+    const file = 'test/skill-e2e-plan-ceo-plan-mode.test.ts';
     const receipt = path.join(root, 'receipt.txt');
-    const selection: PaidCaseSelection = { e2e: ['plan-review-report'], judges: [] };
+    const selection: PaidCaseSelection = { e2e: ['plan-ceo-review-plan-mode'], judges: [] };
     try {
       fs.mkdirSync(path.join(root, 'test'));
       fs.writeFileSync(path.join(root, file), `
         import { test } from 'bun:test';
         import { appendFileSync } from 'node:fs';
         import { describeIfSelected, testIfSelected } from ${JSON.stringify(path.join(ROOT, 'test/helpers/e2e-helpers.ts'))};
-        describeIfSelected('fixture', ['plan-review-report', 'plan-ceo-review'], () => {
-          test('/plan-eng-review writes GSTACK REVIEW REPORT to plan file', async () => { appendFileSync(${JSON.stringify(receipt)}, 'selected\\n'); }, 5000);
+        describeIfSelected('fixture', ['plan-ceo-review-plan-mode', 'plan-ceo-review'], () => {
+          test('first terminal outcome is asked (Step 0 fires before any plan write)', async () => { appendFileSync(${JSON.stringify(receipt)}, 'selected\\n'); }, 5000);
           testIfSelected('plan-ceo-review', async () => { throw new Error('unselected model boundary executed'); }, 5000);
           test('unexpected raw paid call', () => { throw new Error('raw model boundary executed'); });
         });

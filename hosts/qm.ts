@@ -100,11 +100,6 @@ export const QM_EDITION = {
   /** Text that points at gstack machinery or files the edition does not ship. */
   forbiddenText: ['~/.claude', '$GSTACK', 'GSTACK_', '{{', 'CLAUDE_SKILL_DIR', '<skill dir>', 'checklist.md', 'greptile',
     'review-log', 'Step 4.', 'Step 5.8', 'Review Army', 'Outside Voice', 'Decision procedure', 'Aside'],
-  /** Template placeholders a kept section may contain; anything else fails generation. */
-  dropResolvers: [
-    'LEARNINGS_LOG', 'GBRAIN_SAVE_RESULTS', 'SHARED_LIBS_RUBRIC', 'TEST_COVERAGE_AUDIT_PLAN',
-    'PLAN_REALITY_ROWS', 'CODEX_PLAN_REVIEW', 'CONFIDENCE_CALIBRATION',
-  ],
   skills: [] as QmSkill[],
   tools: [] as QmTool[],
 };
@@ -157,11 +152,11 @@ QM_EDITION.skills.push(
   {
     id: 'gstack-plan',
     source: 'plan-eng-review',
-    description: 'Use before building a feature: challenge the scope, then review architecture, code quality, tests and performance, and end with a plan to build. (gstack)',
+    description: 'Use before building a feature: check the plan against the code, find what it forgot, and put the fixes in. (gstack)',
     header: [
-      '# Plan a feature: scope first, then the engineering review',
+      '# Plan a feature: check it against the code before anyone builds it',
       '',
-      'Review a plan, not code: do not build the feature. If the user has not given you the plan or feature description, ask for it and stop.',
+      'Work on the plan, not the code: do not build the feature. If the user has not given you a plan or a feature description, ask for it and stop.',
       '',
       '**Start here.** In the repository (`cd` into it first: the shell starts in the workspace root), run with `execute` to see what already exists:',
       '',
@@ -170,27 +165,10 @@ QM_EDITION.skills.push(
       'ls',
       '```',
       '',
-      'Then read the files the plan touches. Work through Scope Challenge, then Sections 1-4 in order; for each finding give severity, a recommendation and the alternative. Ask about decisions that change scope in one message and stop until the user answers. Finish with the revised plan: what to build, in order, the files it touches, the tests that prove it, and what is NOT in scope.',
+      'Then work through the parts below in order. Put the questions from part 4 in one message, one by one, and stop until the user answers. Finish with one plan: the steps in order with their files, a test for every case from part 2, and what is not included. Then say what you changed in it and what is still open.',
     ].join('\n'),
     parts: [
-      { file: 'plan-eng-review/SKILL.md.tmpl', heading: 'My engineering preferences (use these to guide your recommendations):', level: 2, dropBlocks: ['{{RECOVERABLE_SPEED:compact}}'] },
-      {
-        file: 'plan-eng-review/sections/review-sections.md.tmpl', heading: 'A. Assess the target', level: 2,
-        dropBlocks: ['Search check', 'TODOS cross-reference', 'CC+gstack'],
-        replaceText: [
-          ['Complete these checks before the complexity decision in B. Do not apply scope\nchanges or write findings into the plan yet.', 'Complete these checks before proposing scope changes. Do not write findings into the plan yet.'],
-          [' Use these counts in B.', ' At 8+ files or 2+ new classes or services, propose a smaller arrangement and ask before changing scope.'],
-        ],
-      },
-      {
-        file: 'plan-eng-review/sections/review-sections.md.tmpl', heading: 'Review Sections (after scope is agreed)', level: 2,
-        skipHeadings: ['Continue after Outside Voice'],
-        dropBlocks: ['Decision procedure', 'Test Plan Artifact', 'Confidence Calibration format'],
-        replaceText: [
-          [', using the rubric below', ''],
-          ['Rejected extractions still need coverage for real duplicated-code defects.', 'Rejected extractions still need coverage for real duplicated-code defects.\n\nFor every new codepath, branch and error path in the plan, name the test that proves it (unit, integration or end-to-end) and the regression it would catch. Missing tests become plan items.'],
-        ],
-      },
+      { file: 'plan-eng-review/SKILL.md.tmpl', heading: 'Make the plan ready to build', level: 2, skipHeadings: ['Finish'] },
     ],
     firstStep: { command: 'git log --oneline -10', marker: '\\bgit\\s+log\\b' },
     scripts: {},

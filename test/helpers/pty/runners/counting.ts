@@ -10,7 +10,6 @@ import { readPlanCountTranscript, unresolvedPlanQuestionCalls, type NativePlanQu
 import { withPendingExit } from '../../plan-count-pending-exit';
 import { readPendingQuestion } from '../../plan-count-pending-question';
 import { currentFilePermissionBinding, readPendingWriteInput, type FilePermissionEpoch } from '../../plan-count-file-permission';
-import { autoplanArtifactRecorderStatus, autoplanArtifactApprovalBoundary } from '../../autoplan-artifact-recorder';
 import { stripVTControlCharacters } from 'node:util';
 import { capturePlanCountQuestion, createPlanCountPermissionGuard, matchesNativePlanQuestion, nativePlanCallFingerprint, planCountPrerequisitePick, planCountQuestionInput, planCountQuestionPhase } from '../auq';
 import type { AskUserQuestionFingerprint, Step0BoundaryPredicate } from '../auq';
@@ -44,7 +43,6 @@ export interface PlanSkillCountObservation {
     | 'ceiling_reached'
     | 'silent_write'
     | 'transcript_unavailable'
-    | 'artifact_permission_failed'
     | 'no_review_questions'
     | 'exited'
     | 'timeout';
@@ -63,21 +61,6 @@ export interface PlanSkillCountObservation {
   reviewCount: number;
   /** Answered administrative handoffs and artifact rendering, preserved separately. */
   administrativeCount: number;
-  /** QA test plans (`projects/<slug>/*-eng-review-test-plan-*.md`) in the run's owned state root at the outcome. */
-  engTestPlans: EngTestPlan[];
-}
-
-export interface EngTestPlan { file: string; content: string }
-
-/** The /plan-eng-review QA test-plan artifacts under one state root, read before fixture cleanup. */
-export function readEngTestPlans(stateRoot: string | undefined): EngTestPlan[] {
-  const projects = stateRoot ? path.join(stateRoot, 'projects') : '';
-  if (!projects || !fs.existsSync(projects)) return [];
-  return fs.readdirSync(projects, { withFileTypes: true }).filter(slug => slug.isDirectory()).flatMap(slug =>
-    fs.readdirSync(path.join(projects, slug.name)).filter(name => /-eng-review-test-plan-.*\.md$/.test(name)).sort().map(name => {
-      const file = path.join('projects', slug.name, name);
-      return { file, content: fs.readFileSync(path.join(stateRoot!, file), 'utf8') };
-    }));
 }
 
 /** Options for runPlanSkillCounting. */
@@ -91,8 +74,6 @@ export interface PlanSkillCountingOptions {
   /** Observe this caller-owned disposable plan for permission identity only.
    * Does not impose the expectedPlanPath terminal-report contract. */
   permissionPlanPath?: string;
-  /** Declared actor support for the required QA artifact; no other state path gains approval. */
-  approveEngTestPlanEdits?: boolean;
   /** Per-skill predicate: which answered AUQ is the last Step-0 question. */
   isLastStep0AUQ: Step0BoundaryPredicate;
   /** Optional positive identity for a first finding when no final setup AUQ was emitted. */
@@ -110,8 +91,7 @@ export interface PlanSkillCountingOptions {
   isReviewAUQ?: (fp: AskUserQuestionFingerprint, priorCalls?: readonly NativePlanQuestionCall[]) => boolean;
   /** Stop a collection-only fixture once its acknowledged inputs are complete.
    * This is not review completion or a passing verdict; the caller still validates them. */
-  isCollectionComplete?: (transcript: PlanCountTranscript, fingerprints: readonly AskUserQuestionFingerprint[],
-    engTestPlans: readonly EngTestPlan[]) => boolean;
+  isCollectionComplete?: (transcript: PlanCountTranscript, fingerprints: readonly AskUserQuestionFingerprint[]) => boolean;
   /** Narrow caller-specific selection; null retains the normal answer policy.
    * The first argument retains full pending metadata for existing callers.
    * Native-bound selection uses activeCapture, whose metadata is present only
@@ -211,8 +191,6 @@ export async function runPlanSkillCounting(opts: PlanSkillCountingOptions): Prom
     throw Error('Native picker binding requires a declared picker');
   if (opts.bindDesignBoardState && (opts.skillName !== 'plan-design-review' || !opts.pickAUQ))
     throw Error('Design board state binding requires the Design caller and its declared picker');
-  if (opts.approveEngTestPlanEdits && (opts.skillName !== 'plan-eng-review' || !opts.expectedPlanPath))
-    throw Error('Eng test-plan approval requires the Eng caller and its explicit report');
   if (opts.isCollectionComplete && opts.expectedPlanPath)
     throw Error('Collection-only completion cannot replace the final report contract');
   const budgetStarted = driver.monotonic();
@@ -266,7 +244,6 @@ export async function runPlanSkillCounting(opts: PlanSkillCountingOptions): Prom
       observePlanReady: true,
       observeSetupQuestions: opts.observeSetupQuestions,
       observeFilePermissions: permissionPaths.length ? [...new Set(permissionPaths)] : undefined,
-      ...(opts.approveEngTestPlanEdits ? { observeAutoplanArtifacts: true, approveAutoplanArtifactEdits: true, engTestPlanArtifactOnly: true } : {}),
     },
     start: session => countingStart(run, session),
     poll: session => countingPoll(run, session),
@@ -372,7 +349,6 @@ function countingSnapshot(
     step0Count: run.step0Count,
     reviewCount: run.reviewCount,
     administrativeCount: run.administrativeCount,
-    engTestPlans: readEngTestPlans(run.fixture.env.GSTACK_STATE_ROOT),
   };
   const artifacts = countingCapture(run, session, observation);
   Object.assign(observation, artifacts);
@@ -397,10 +373,6 @@ async function countingStart(run: CountingRun, session: ClaudePtySession): Promi
   }
   if (startupReady) {
     run.observedOutput = session.mark();
-    if (opts.approveEngTestPlanEdits) {
-      if (!session.startAutoplanArtifactEditApproval) throw Error('Owned Eng test-plan approval hook unavailable');
-      session.startAutoplanArtifactEditApproval(run.driver.now());
-    }
     session.send(`${opts.slashCommand}\r`);
   }
   return undefined;
@@ -438,7 +410,7 @@ async function countingTick(run: CountingRun, session: ClaudePtySession): Promis
   if (opts.isCollectionComplete && !pending && transcript.status === 'ready' &&
       transcript.calls.length > 0 && transcript.calls.every(call => call.answered && !call.failed) &&
       !unresolvedPlanQuestionCalls(transcript.calls).length && remainingWork(run) > 0 &&
-      opts.isCollectionComplete(transcript, run.fingerprints, readEngTestPlans(run.fixture.env.GSTACK_STATE_ROOT)) && remainingWork(run) > 0) {
+      opts.isCollectionComplete(transcript, run.fingerprints) && remainingWork(run) > 0) {
     return { done: countingSnapshot(run, session, 'collection_complete', 'Caller-defined native collection is complete; final validation remains required', visible) };
   }
   const terminal = await countingTerminal(run, visible, pending);
@@ -456,25 +428,6 @@ function countingObserve(run: CountingRun, session: ClaudePtySession, visible: s
     : { status: 'error', calls: [], assistantMessages: [], error: 'Claude count session has no isolated transcript directory' };
   transcript = run.transcript = withPendingExit(transcript, session.pendingPlanReadyFile, fixture.cwd,
     session.hermeticConfigDir, startedAt, visible);
-  if (opts.approveEngTestPlanEdits) {
-    const status = autoplanArtifactRecorderStatus(session.pendingAutoplanArtifactFile, fixture.cwd,
-      session.hermeticConfigDir, session.autoplanArtifactStateRoot);
-    const boundary = autoplanArtifactApprovalBoundary(status);
-    if (boundary === 'failed') return finish('artifact_permission_failed',
-      `Owned Eng QA test-plan approval failed: ${JSON.stringify(status)}`);
-    // Native approval owns this Edit. Never answer its repaint or count a
-    // metadata-only pending request; resume only after its actual result.
-    if (boundary === 'pending') {
-      if (run.driver.now() - run.lastCheckpointAt >= 30_000) {
-        run.lastCheckpointAt = run.driver.now();
-        const saved = countingCapture(run, session, { state: 'artifact_pending', elapsedMs: run.driver.now() - startedAt,
-          fingerprints: run.fingerprints, step0Count: run.step0Count, reviewCount: run.reviewCount,
-          administrativeCount: run.administrativeCount, transcript, artifactStatus: status });
-        if (saved.artifactError) console.error(`PTY artifact write failed: ${saved.artifactError}`);
-      }
-      return 'continue';
-    }
-  }
   if (transcript.status === 'error') return finish('transcript_unavailable', transcript.error!);
   countAnsweredCalls(run, transcript);
   if (run.reviewCount >= opts.reviewCountCeiling) {

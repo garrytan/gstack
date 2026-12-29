@@ -58,7 +58,7 @@ Conventions:
 - [/plan-ceo-review](plan-ceo-review/SKILL.md): CEO/founder-mode plan review.
 - [/plan-design-review](plan-design-review/SKILL.md): Designer's eye plan review (interactive).
 - [/plan-devex-review](plan-devex-review/SKILL.md): Interactive developer experience plan review.
-- [/plan-eng-review](plan-eng-review/SKILL.md): Use when planning a feature or reviewing a plan: locks in architecture, data flow, edge cases, tests.
+- [/plan-eng-review](plan-eng-review/SKILL.md): Makes a plan ready to build: checks it against the code, finds what it forgot (existing data, parallel runs, half-failed steps) and fixes the plan.
 - [/plan-tune](plan-tune/SKILL.md): Self-tuning question sensitivity + developer psychographic for gstack (v1: observational).
 - [/port](port/SKILL.md): Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites.
 - [/retro](retro/SKILL.md): Weekly engineering retrospective.

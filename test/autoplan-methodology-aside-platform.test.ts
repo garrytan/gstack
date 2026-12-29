@@ -29,7 +29,7 @@ describe('autoplan methodology platform-conditional Aside loading', () => {
       ['ceo', join(ROOT, 'plan-ceo-review', 'SKILL.md'), true],
       ['design', join(ROOT, 'plan-design-review', 'SKILL.md'), false],
       ['dx', join(ROOT, 'plan-devex-review', 'SKILL.md'), true],
-      ['eng', join(ROOT, 'plan-eng-review', 'SKILL.md'), true],
+      ['eng', join(ROOT, 'plan-eng-review', 'SKILL.md'), false],
     ];
 
     for (const [phase, skillFile, hasAside] of phases) {
@@ -57,7 +57,7 @@ describe('autoplan methodology platform-conditional Aside loading', () => {
         // Query sanitization security rule stays active on Linux for host WebSearch
         expect(linText).toContain('Sanitize every query before it leaves the machine');
       } else {
-        // design has no Aside block -> 0-byte diff between darwin and linux
+        // design and eng have no Aside block -> 0-byte diff between darwin and linux
         expect(lin.bytes).toBe(mac.bytes);
         expect(linText).toBe(macText);
       }
@@ -70,9 +70,7 @@ describe('autoplan methodology platform-conditional Aside loading', () => {
         expect(linText).toContain('## Step 0: Nuclear Scope Challenge + Mode Selection');
       }
       if (phase === 'eng') {
-        expect(linText).toContain('## Brain Context (preflight)');
-        expect(linText).toContain('## Prerequisite Skill Offer');
-        expect(linText).toContain('## Decision procedure');
+        expect(linText).toContain('# Make the plan ready to build');
       }
       if (phase === 'dx') {
         expect(linText).toContain('## Step 0: DX Investigation (before scoring)');

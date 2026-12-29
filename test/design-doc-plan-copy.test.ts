@@ -156,7 +156,6 @@ describe('/office-hours writes the plan copy through before telemetry (#542)', (
 describe('plan reviews act on the helper lines (#542)', () => {
   const targets: Array<[string, string]> = [
     ['plan-ceo-review', 'plan-ceo-review/sections/review-sections.md'],
-    ['plan-eng-review', 'plan-eng-review/SKILL.md'],
   ];
   for (const [skill, relPath] of targets) {
     test(`${skill} follows DESIGN_PLAN_COPY and STALE_DESIGN_DOC`, () => {

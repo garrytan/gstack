@@ -1088,7 +1088,7 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
     );
     expect(genRes.status, genRes.stderr).toBe(0);
     const renderedSkill = fs.readFileSync(path.join(gemRender, '.gemini-cli', 'skills', 'gstack-ship', 'sections', 'preamble.md'), 'utf8');
-    const renderedSkillWithBin = fs.readFileSync(path.join(gemRender, '.gemini-cli', 'skills', 'gstack-benchmark', 'SKILL.md'), 'utf8');
+    const renderedSkillWithBin = fs.readFileSync(path.join(gemRender, '.gemini-cli', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
 
     const startFence = /\`\`\`bash\n([\s\S]*?GSTACK_ROOT=\$_r[\s\S]*?)\n\`\`\`/.exec(renderedSkill)?.[1] ?? '';
     const startLookup = startFence.split('\n').filter((l) => !l.includes('gstack-skill-start')).join('\n');

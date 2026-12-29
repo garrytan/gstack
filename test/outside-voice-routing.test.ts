@@ -77,7 +77,7 @@ describe('outside-review host and model matrix', () => {
 });
 
 describe('generated automatic review coverage', () => {
-  const skills = ['office-hours', 'plan-ceo-review', 'plan-eng-review', 'plan-devex-review', 'plan-design-review', 'design-consultation', 'review', 'spec'];
+  const skills = ['office-hours', 'plan-ceo-review', 'plan-devex-review', 'plan-design-review', 'design-consultation', 'review', 'spec'];
   for (const skill of skills) {
     test(`Codex /${skill} invokes Claude Code, including lazy sections`, () => {
       const host = ALL_HOST_CONFIGS.find(h => h.name === 'codex')!;
@@ -85,7 +85,7 @@ describe('generated automatic review coverage', () => {
       expect(text).toContain('gstack-claude-code');
       // Prose about the CLI is permitted; executable codex review commands are not.
       expect(shellLines(text).filter(line => /\bcodex\s+(?:exec|review)\b/.test(line))).toEqual([]);
-      expect(text).toContain('Claude Code');
+      if (skill !== 'review') expect(text).toContain('Claude Code');
     });
   }
 

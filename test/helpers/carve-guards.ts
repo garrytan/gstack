@@ -140,38 +140,6 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
     // prose replacing the smaller opt-in question) lands this ~5.2% over baseline.
     maxSizeRatio: 1.1026, // GSTA-902 (2026-11-28, Garry "do it" on GST-4130 B via GStack Minder): public-only mode (#4812) makes the shared Aside probe skip Aside when BROWSE_PUBLIC_ONLY is on, because Aside is not guarded; measured on the tree; was 1.1020. Before that: GSTA-812 (2026-11-22, Captain GStack Minder ruling A, extended to every skill carrying the shared boundary): #3924, the shared second-model boundary reads the repo agents/ folder, +90 bytes; was 1.1014. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 1.1008. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 1.1006. + the Aside probe's failure reason; measured 1.0803 + Oct 10 multi-agent wave PR D1 (reality rows): 0A/0B block in the skeleton, the Reality rows required output, the Completion Summary row and the checklist row; measured 165,042 / 151,747 = 1.0876 (2026-10-10). + GSTA-96 shared-preamble hoist (owner-approved raise, Garry 2026-10-25: "do it"): the union now holds sections/preamble.md, so a fresh invocation reads the pointer plus the shared file; measured 166,899 / 151,747 = 1.0999 (2026-10-25). + GSTA-96 completeness rewording (#3425, Garry 2026-10-25: "1/ yes fix this") merged into the hoist (#3434): the COMPLETENESS IS COVERAGE bullet replaces COMPLETENESS IS CHEAP, +106 bytes under the same "do it" (parity caps to measured size); measured 167,012 / 151,747 = 1.1006 (2026-10-26). Before: 1.088.
   },
-  'plan-eng-review': {
-    skill: 'plan-eng-review',
-    expectedSections: ['review-sections.md'],
-    requiredReads: ['review-sections.md'],
-    scenario:
-      'Review the plan in PLAN.md. Accept the current scope. Run the full engineering review (architecture, code quality, tests, performance) and produce the review report.',
-    staticInvariants: {
-      mustStayInSkeleton: ['### Step 0: Scope Challenge'],
-      mustMoveToSection: ['### 1. Architecture review', '### Two shapes before one (design-twice)', '**The eight red flags.**'],
-      gateAfterStop: 'EXIT PLAN MODE GATE',
-    },
-    behavioral: 'plan',
-    // v1.2.0 activation lift (shared first-run-guidance preamble) + #2077 ask-first scope gate.
-    // +~1 KB: plan-mode auto-select-B scope-gate exceptions (2026-08).
-    // v1.65 merge: provisional larger-of-both-waves budget; re-measured below.
-        // Fork port wave 2 (#703): the repo-doc-preference block in the design
-    // check grew every plan-review skeleton ~0.7KB. Measured values noted.
-    // #2499 project-scope MCP jq in the brain-sync block grew every tier-2+
-    // skeleton ~1.5KB (entry resolution emitted once per SKILL.md).
-    maxSkeletonBytes: 10_500, // GST-4793 / B1.2c (2026-12-01): progressive-disclosure slim-down of /plan-eng-review (excl. shared preamble 7,948 B / 1,987 est. tok <= 2,000 tok; total measured 10,020 B; was 49_659). // GSTA-96 hoist (2026-10-26): lowered from 57_800 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 6,098 bytes; measured 43,561. Before: Scoped reuse entry guidance; measured 57,549 bytes (2026-09-16). Shared rubric remains in the existing section.
-    minUnionBytes: 99_800, // token-reduction Phases 1-2 (v1.69.x branch); measured union 110,910
-    mustContain: ['Architecture', 'Code Quality', 'Test', 'Performance', 'interface depth'],
-    // Cross-cutting preamble growth (v1.57.2.0 AUQ-failure prose fallback + the
-    // decision-memory nudge + the v1.57.4.0 Boil-the-Ocean rename) plus the
-    // default-on Codex outside-voice (codexPreflight block + CODEX_MODE branch
-    // prose, replacing the smaller opt-in question) land this at ~6.6% over the
-    // v1.53.0.0 baseline. Headroom for those intentional additions.
-    // 1.08 → 1.10: the scope-gate exceptions block (+ its adversarial-review
-    // hardening: host-anchored mode signal, precedence, passing-mention
-    // guards) and the plan-mode preamble reword land the union at 1.092.
-    maxSizeRatio: 1.3532, // GSTA-96 hoist merged with v1.91.273.0 (#3500, 2026-10-27): the union now includes the shared sections/preamble.md (the hoist's owner-approved raise, Garry 2026-10-25 "do it") on top of main's 1.2400; measured 168,601 / 124,597 = 1.3532 on the merged tree. Its own versions of shared sections stay after the GSTA-96 dedupe (2026-10-26) because each differs on purpose: the Scope gate in Tool resolution, D-numbering after the target menu, the em-dash rule for composed prose, the selected-report footer, its own self-check and plan-mode invocation. Before: pstack item 9 (Garry 2026-10-26 "do it"): the design-twice pass (two shapes, eight red flags, ~2.4 KB) joins Section 1 of the lazy review section; measured 154,366 / 124,597 = 1.2389 (2026-10-26). Earlier history: + clarity rules for saved decisions/setup gates + the Aside probe's failure reason; measured 1.1504. + test value bar and Tests to Retire in the lazy Test review section (~2.6KB); measured 1.168 + W1 guarded state-root resolution (`eval gstack-paths; : "${GSTACK_STATE_ROOT:?…}"`) in the Context Recovery preamble, the eureka log and each state-writing bash block; measured 1.173 (2026-09-30). + v1.91.12.0 merge of #2999 (headless rule: a disallowed question tool never qualifies) with #3002; measured 1.1741 (2026-10-01). + Oct 6 fix wave A3/CEO-12: free text reaches commands only through agent-written mktemp files (mktemp block, write rule, path rebuild and refusal at each posting, prompt and brief site); measured 146,905 / 124,597 = 1.1790 (2026-10-06). Combined Oct 6 wave head (A and B): measured 147,524 / 124,597 = 1.1840 (2026-10-06). + Oct 7 wave B3: the Codex probe runs as a command (select-model capture lines, check-sandbox/probe-model/run-with-timeout subcommands) instead of being sourced; measured 147,693 / 124,597 = 1.1854 (2026-10-07). + Oct 7 wave CEO-28/DX-11: review prompts ask for a severity per finding and design proposals use the proposal gate; measured 147,752 / 124,597 = 1.1858 (2026-10-07). + fix wave PR D: the prerequisite offer is skipped in spawned/headless sessions (#1958); measured 147,864 / 124,597 = 1.1867 (2026-10-07). + Oct 10 multi-agent wave PR D1 (reality rows): the Scope Challenge reality-rows block, the deep incident table (18 rows, each tied to the incident that earned it), the Completion summary line and the checklist row; measured 151,423 / 124,597 = 1.2153 (2026-10-10). + #280: the Design Doc Check finds the CEO plan (`gstack-ceo-plan-find`) and names it in the data rule, +325 bytes on main's 151,630; measured 151,955 / 124,597 = 1.2196 (2026-10-12). Fix wave PR 4 (owner-approved raise 1.2170 → 1.2196): #3182's timer-bounded native fallback (net −17 bytes) plus #280's cross-branch rule, offset by tightening the Design Doc Check; measured 151,950 / 124,597 = 1.2195 (2026-10-15).
-  },
   'plan-design-review': {
     skill: 'plan-design-review',
     expectedSections: ['review-sections.md'],

@@ -18,8 +18,6 @@ export function generateAntiShortcutClause(_ctx: TemplateContext): string {
 - **Factual correction:** Correct descriptions against source evidence without authorizing behavior changes.
 
 Never skip sections or the terminal report. Do not invent a question merely because a finding came from another section or reviewer.`;
-  if (_ctx.skillName === 'plan-eng-review') return `**Anti-shortcut clause:** Use the decision gate for all four sections and outside voice. Retain findings and evidence. Ask only for new or reopened choices and apply their exact answers. Never prewrite unapproved remedies or skip sections or the terminal report.`;
-
   if (_ctx.skillName === 'plan-devex-review') return `**Anti-shortcut clause:** Evaluate every section and outside voice finding through the decision gate below. The plan records the interactive review; writing findings into it never substitutes for approval. Ask once per new or reopened independent decision, wait for the actual answer, and apply only its accepted scope. Necessary code, tests and docs for an exact previously selected contract do not reopen it: cite that selected answer and scope, retain the finding and proof, and disclose the follow-through. Correct factual descriptions against source evidence without authorizing behavior changes. A broad approach or recommendation does not approve independent remedies or optional verification depth. Concrete new risks or changed assumptions may reopen a decision and must be presented. Never skip sections or the terminal report, or invent a question merely because a finding came from another section or reviewer.`;
   return `**Anti-shortcut clause:** The plan file records the interactive review; it cannot replace it. Take each non-trivial finding through AskUserQuestion, wait for the answer, and apply only the accepted choice before writing it into the plan. Only a review with zero findings in every section reaches ExitPlanMode without asking. Never skip sections or the terminal report.`;
 }
@@ -249,7 +247,7 @@ skill before proceeding.
 
 Skip the offer and proceed with the standard review when the preamble echoed \`SESSION_KIND\` \`spawned\` or \`headless\`.
 
-${ctx.skillName === 'plan-eng-review' ? 'Build the next full decision brief from these facts and options, using the preamble transport, numbering and format:' : 'Say to the user via AskUserQuestion:'}
+Say to the user via AskUserQuestion:
 
 > "No design doc found for this branch. ${skillList} produces a structured problem
 > statement, premise challenge, and explored alternatives — it gives this review much
@@ -270,7 +268,7 @@ the review right where we left off."
 
 ${invokeBlock}
 
-${['plan-eng-review', 'plan-ceo-review'].includes(ctx.skillName) ? `After /${first} completes, rerun the complete **Design Doc Check** block above.
+${ctx.skillName === 'plan-ceo-review' ? `After /${first} completes, rerun the complete **Design Doc Check** block above.
 This is a fresh execution: the prerequisite may have created a design doc.
 Read the resulting doc if found; otherwise continue the standard review.
 Do not rerun the preamble or re-offer the prerequisite.` : `After /${first} completes, re-run the design doc check:

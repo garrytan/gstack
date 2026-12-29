@@ -123,7 +123,7 @@ the chat — dangling references ("as we discussed", "the earlier option"),
 unexplained shorthand or acronyms, or chat-history artifacts.
 
 After writing, tell the user:
-**"Design doc saved to: {repo path if written, else ~/.gstack path}{when both: ' (cross-session copy in ~/.gstack)'}. Other skills (/plan-ceo-review, /plan-eng-review) will find it automatically."**
+**"Design doc saved to: {repo path if written, else ~/.gstack path}{when both: ' (cross-session copy in ~/.gstack)'}. Other skills (/plan-ceo-review, /plan-devex-review) will find it automatically."**
 
 ### Startup mode design doc template:
 

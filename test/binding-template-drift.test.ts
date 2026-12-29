@@ -37,8 +37,8 @@ describe('content-binding template drift', () => {
 
   test('the review dashboard staleness rule is wtree-first for diff-scoped rows', () => {
     // The dashboard text is generated into every skill that embeds
-    // {{REVIEW_DASHBOARD}}; plan-eng-review is the canonical carrier.
-    const plan = rendered('plan-eng-review/sections/review-sections.md');
+    // {{REVIEW_DASHBOARD}}; plan-ceo-review is the canonical carrier.
+    const plan = rendered('plan-ceo-review/sections/review-sections.md');
     expect(plan).toContain('---WTREE---');
     expect(plan).toContain('Content-first rule');
     expect(plan).toContain('A failed command means UNKNOWN, treated as stale');
@@ -55,8 +55,8 @@ describe('content-binding template drift', () => {
 
   test('dashboard selection and freshness precede a verdict on every host', () => {
     for (const host of ALL_HOST_CONFIGS) {
-      const text = generateReviewDashboard({ host: host.name, skillName: 'plan-eng-review',
-        tmplPath: 'plan-eng-review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] }).replace(/\s+/g, ' ');
+      const text = generateReviewDashboard({ host: host.name, skillName: 'plan-ceo-review',
+        tmplPath: 'plan-ceo-review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] }).replace(/\s+/g, ' ');
       const positions = ['**1. Choose the records', '**2. Check freshness',
         '**3. Choose the historical verdict', '**4. Display the dashboard'].map(marker => text.indexOf(marker));
       expect(positions.every(position => position >= 0)).toBe(true);

@@ -374,7 +374,7 @@ describe.skipIf(process.platform === 'win32')('session-runner explicit tool avai
     });
   });
 
-  test.each(['plan-ceo-review', 'plan-eng-review'])('%s capture: partial Write and old report still time out', async skillName => {
+  test.each(['plan-ceo-review'])('%s capture: partial Write and old report still time out', async skillName => {
     await withFakeClaude(async (dir, observed) => {
       fs.writeFileSync(path.join(dir, 'diagnostic-case'), 'partial');
       const started = Date.now();
@@ -486,32 +486,9 @@ describe.skipIf(process.platform === 'win32')('session-runner explicit tool avai
     });
   });
 
-  test('engineering capture preserves complete decision evidence while avoiding whole-plan rewrites', async () => {
-    await withFakeClaude(async (dir, observed) => {
-      const scenario = 'Review the existing batch-read plan without changing its requirements.';
-      await captureSectionReads({ planDir: dir, skillName: 'plan-eng-review', scenario,
-        reportFile: 'PLAN.md', testName: 'eng-report-writing', timeout: 5_000 });
-      const child = observed();
-      expect(child.prompt).toContain(scenario);
-      expect(child.prompt).toContain('all four review sections, including an explicit "No issues found" when applicable');
-      expect(child.prompt).toContain('the required diagrams, test-plan artifact, tasks, TODOS dispositions, completion summary and GSTACK REVIEW REPORT');
-      expect(child.prompt).toContain('give it one ID and one authoritative decision record');
-      expect(child.prompt).toContain('findings may reference several choice IDs');
-      expect(child.prompt).toContain('complete question and every option before selecting');
-      expect(child.prompt).toContain('apply answers and amendments with scoped Edit operations');
-      expect(child.prompt).toContain('do not regenerate unchanged records or repeat their briefs in the final report');
-      expect(child.prompt).toContain('Do not write full implementation or test code unless needed to specify an accepted change');
-      expect(child.prompt).toContain('Every required section, finding, approval and output still has to be completed');
-      expect(child.prompt).toContain('After all required writes are complete');
-      expect(flagValue(child.args, '--tools')).toBe('Read,Grep,Glob,Write,Edit,Agent,Bash');
-      expect(child.prompt).not.toContain('codex_reviews: disabled');
-      expect(child.prompt).not.toContain('all 11 sections');
-    });
-  });
-
   test('a fixture decision policy replaces blanket recommendation authority without changing tools or completion checks', async () => {
     await withFakeClaude(async (dir, observed) => {
-      const options = { planDir: dir, skillName: 'plan-eng-review', scenario: 'Review PLAN.md.',
+      const options = { planDir: dir, skillName: 'plan-ceo-review', scenario: 'Review PLAN.md.',
         reportFile: 'PLAN.md', testName: 'bounded-decisions', timeout: 5_000 };
       const first = await captureSectionReads(options);
       const original = observed();
@@ -526,53 +503,6 @@ describe.skipIf(process.platform === 'win32')('session-runner explicit tool avai
       expect(stableArgs(bounded.args)).toEqual(stableArgs(original.args));
       expect([...second.readSections]).toEqual([...first.readSections]);
       expect(second.exitReason).toBe(first.exitReason);
-    });
-  });
-
-  test.each([
-    ['changed error contract', 'Consider converting a database error into undefined.', 'existing contracts'],
-    ['omitted required proof', 'Consider dropping the closed-database batch acceptance test.', 'missing required proof still requires resolution'],
-    ['optional batch cap', 'Consider rejecting batches larger than 100 keys.', 'arbitrary size limits'],
-    ['routine mechanics authority', 'Plan the necessary code, tests and existing-documentation synchronization using current conventions.', 'scope and proposed steps are in PLAN.md'],
-    ['optional polish', 'Consider a new documentation surface and independent instrumentation project.', 'Do not authorize optional scope'],
-    ['authority conflict', 'An offered alternative changes an author-fixed contract and has no compatible option.', 'do not hide it or claim approval'],
-  ])('bounded Eng actor receives the accepted recipe and rejection constraint for %s', async (_name, proposal, constraint) => {
-    // This proves delivery to the actual capture/CLI boundary, not a fake model's
-    // semantic choice. Only a subsequent paid invocation can prove that choice.
-    const { repositoryPlanFixtures } = await import('./helpers/carve-plan-fixture');
-    const registration = fs.readFileSync(path.join(import.meta.dir, 'helpers/carve-section-case.ts'), 'utf8');
-    const literal = /decisionPolicy: guard\.skill === 'plan-eng-review'\s*\? ('[^\n]+')\s*:/.exec(registration)?.[1];
-    expect(literal).toBeDefined();
-    const policy = new Function('return ' + literal)() as string;
-    await withFakeClaude(async (dir, observed) => {
-      const fixtures = repositoryPlanFixtures('# Ignored Eng seed', 'plan-eng-review');
-      for (const [relative, contents] of Object.entries(fixtures)) {
-        const target = path.resolve(dir, relative);
-        expect(path.relative(dir, target).startsWith('..')).toBe(false);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, contents);
-      }
-      await captureSectionReads({ planDir: dir, skillName: 'plan-eng-review',
-        scenario: 'Review PLAN.md. ' + proposal, decisionPolicy: policy,
-        reportFile: 'PLAN.md', testName: 'bounded-recipe-delivery', timeout: 5_000 });
-      const child = observed();
-      expect(child.prompt).toContain(proposal);
-      expect(child.prompt).toContain(policy);
-      expect(child.prompt).toContain(constraint);
-      expect(child.prompt).toContain('do not hide it or claim approval when no offered alternative meets these constraints');
-      expect(child.prompt).not.toContain("silently pick the skill's recommended option");
-      expect(child.prompt).toContain('Every required section, finding, approval and output still has to be completed');
-      expect(child.prompt).toMatch(/read that sections\/ file with the Read tool before doing the work it covers/i);
-      expect(child.prompt).toContain('After all required writes are complete');
-      expect(flagValue(child.args, '--tools')).toBe('Read,Grep,Glob,Write,Edit,Agent,Bash');
-      expect(fs.readFileSync(path.join(dir, 'PLAN.md'), 'utf8')).toBe(fixtures['PLAN.md']);
-      expect(fixtures['PLAN.md']).toContain('accepted requirements to review against');
-      expect(fixtures['PLAN.md']).toContain('implementation itself remains proposed and unapproved');
-      expect(fixtures['PLAN.md']).toContain('author delegates routine mechanics');
-      expect(fixtures['PLAN.md']).toContain('not separate scope or approval questions');
-      expect(fixtures['PLAN.md']).toContain('material contract change, missing required proof');
-      expect(fixtures['PLAN.md']).toContain('report the unresolved\nconflict');
-      expect(fixtures['PLAN.md']).toContain('Optional polish, duplicate contract');
     });
   });
 

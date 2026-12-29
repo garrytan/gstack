@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { readWorkflowJudgeInput } from './helpers/workflow-judge-input';
-import { ASK_QUESTIONS_HEADING, ENG_REVIEW_EXCERPT } from './helpers/workflow-excerpt';
+import { ASK_QUESTIONS_HEADING } from './helpers/workflow-excerpt';
 import { readSkillStartup, SHARED_PREAMBLE_FILE } from './helpers/skill-startup';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -39,20 +39,6 @@ function sectionPaths(skill: string): string[] {
 }
 
 describe('skill file bundle', () => {
-  test('the Eng bundle includes authorization and the referenced final gate', () => {
-    const options = { skillPath: ENG_REVIEW_EXCERPT.skillPath, startMarker: '# Plan Review Mode', endMarker: null };
-    const input = readWorkflowJudgeInput({ root: ROOT, ...options });
-    const entry = input.files.find(file => file.kind === 'entrypoint')!;
-    const complete = readSkillStartup(join(ROOT, options.skillPath));
-    expect(entry.content).toBe(complete.slice(complete.indexOf('# Plan Review Mode')));
-    expect(entry.content).toContain('Do not build features, acceptance suites or benchmarks unless explicitly authorized');
-    expect(entry.content).toContain('## Scope gate');
-    expect(entry.content).toContain('## Section self-check');
-    const reviewSection = input.files.find(file => file.path === 'plan-eng-review/sections/review-sections.md')!;
-    expect(reviewSection.content).toContain('## EXIT PLAN MODE GATE (BLOCKING)');
-    expect(reviewSection.content.trimEnd()).toMatch(/After success telemetry and cache dispatch, call ExitPlanMode[^\n]*\.$/);
-  });
-
   test('preserves the exact entrypoint excerpt and each complete section in sorted named files', () => {
     const entrypoint = 'excluded preamble\n## Begin\nRead sections/z-last.md when directed.\n## End\nexcluded epilogue';
     const sections = {
@@ -195,32 +181,6 @@ describe('skill file bundle', () => {
     expect(() => readWorkflowJudgeInput({ root, skillPath: 'example/SKILL.md', startMarker: '## Missing', endMarker: null })).toThrow(/Start marker not found/);
     expect(() => readWorkflowJudgeInput({ root, skillPath: 'example/SKILL.md', startMarker: '## Begin', endMarker: '## Missing' })).toThrow(/End marker not found/);
     expect(() => readWorkflowJudgeInput({ root, skillPath: 'example/SKILL.md', startMarker: '## Begin', endMarker: '## Earlier' })).toThrow(/End marker not found/);
-  });
-
-  test('generated engineering review includes the scope choices and readiness probe its steps reference', () => {
-    const skillPath = 'plan-eng-review/SKILL.md';
-    expect(ENG_REVIEW_EXCERPT.skillPath).toBe(skillPath);
-    const options = { skillPath, startMarker: '# Plan Review Mode', endMarker: null };
-    const input = readWorkflowJudgeInput({ root: ROOT, ...options });
-    const entrypoint = input.files.find(file => file.kind === 'entrypoint')!;
-    expect(entrypoint.content).toContain('B) A plan or design doc');
-    expect(entrypoint.content).toContain('## Scope gate');
-    expect(entrypoint.content.indexOf('## Scope gate')).toBeLessThan(entrypoint.content.indexOf('### Step 0: Scope Challenge'));
-    expect(input.text).toContain('## Web research runs in Aside');
-    // E7: the readiness probe prints the resolved Aside path (READY: $_A).
-    expect(input.text).toContain('echo "READY: $_A');
-    expect(input.text.indexOf('echo "READY: $_A')).toBeLessThan(input.text.indexOf('- **Search check:**'));
-    expect(entrypoint.content).not.toContain('- **Search check:**');
-    expect(occurrences(input.text, '- **Search check:**')).toBe(1);
-    expect(occurrences(input.text, '## Scope gate')).toBe(1);
-    expect(occurrences(input.text, '### 1. Architecture review')).toBe(1);
-    const sections = input.files.filter(file => file.kind === 'section');
-    expect(sections.map(file => file.path)).toEqual(sectionPaths('plan-eng-review'));
-    for (const file of sections) {
-      const source = readFileSync(join(ROOT, file.path), 'utf8');
-      expect(file.content).toBe(source);
-      expect(occurrences(input.text, source)).toBe(1);
-    }
   });
 
   test('generated design consultation includes the prechecks its proposal and preview reference', () => {

@@ -65,7 +65,6 @@ const MANDATORY: Array<{ name: string; re: RegExp }> = [
  * must never be DROPPED. Asserted against the skeleton+sections union. */
 const PER_SKILL_RULES: Record<string, RegExp[]> = {
   'plan-ceo-review': [/One decision unit = one AskUserQuestion call/i],
-  'plan-eng-review': [/one\s+question object for one choice/i, /independently selectable changes separate IDs/i],
   'plan-design-review': [/One issue = one AskUserQuestion call/i],
   'plan-devex-review': [
     /One new or reopened decision = one AskUserQuestion call/i,

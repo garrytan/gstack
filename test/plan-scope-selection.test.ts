@@ -850,7 +850,7 @@ describe('plan-scope-recovery-av', () => {
 const fs = fs_design_scope_entry_aq;
 const path = path_design_scope_entry_aq;
 const observedFailures = observedFailures_plan_scope_recovery_av;
-const skills = ['plan-eng-review', 'plan-design-review'] as const;
+const skills = ['plan-design-review'] as const;
 const read = (skill: string) => fs.readFileSync(path.join(import.meta.dir, '..', skill, 'SKILL.md.tmpl'), 'utf8');
 const recovery = (text: string) => text.split('\n').find(line => line.startsWith('> Before ') && line.includes('publicly identified'))!;
 
@@ -862,20 +862,12 @@ test('the review handoff repairs a missing public declaration without claiming t
     expectMentions(check, [['before', 'auto-selection', 'identified']], 'check');
     expect(check).toContain('If missing, send "Scope gate: plan mode — auto-selected B (reviewing <target>)." now');
     expectMentions(check, [['do not', 'announcement', 'earlier']], 'check');
-    const start = skill === 'plan-eng-review' ? '### Step 0: Scope Challenge' : '## PRE-REVIEW SYSTEM AUDIT';
+    const start = '## PRE-REVIEW SYSTEM AUDIT';
     expect(text.indexOf(check)).toBeGreaterThan(text.indexOf('{{PREAMBLE}}'));
     expect(text.indexOf(check)).toBeGreaterThan(text.indexOf(start));
-    const reviewStart = text.indexOf(skill === 'plan-eng-review' ? '{{SECTION:review-sections}}' : 'Before reviewing the plan, gather context');
+    const reviewStart = text.indexOf('Before reviewing the plan, gather context');
     expect(reviewStart).toBeGreaterThanOrEqual(0);
     expect(text.indexOf(check)).toBeLessThan(reviewStart);
-    if (skill === 'plan-eng-review') {
-      const section = fs.readFileSync(path.join(import.meta.dir, '..', skill, 'sections/review-sections.md.tmpl'), 'utf8');
-      expect(section).toContain('### A. Assess the target');
-      expectMentions(section, [['before', 'complexity', 'complete']], 'section');
-      expect(section.indexOf('### A. Assess the target')).toBeLessThan(section.indexOf('### B. Resolve complexity selectors'));
-      expect(section.indexOf('### B. Resolve complexity selectors')).toBeLessThan(section.indexOf('### C. Resolve findings'));
-      expectMentions(text.slice(text.indexOf(check), reviewStart), [['before', 'challenge', 'mandatory']], 'section');
-    }
   }
 });
 
@@ -883,20 +875,14 @@ test('unseeded, explicit-target and early announcement rules remain authoritativ
   for (const skill of skills) {
     const template = read(skill);
     const gate = template.slice(template.indexOf('## Scope gate'), template.indexOf('{{PREAMBLE}}'));
-    const entry = skill === 'plan-eng-review'
-      ? 'Before discovery tools or preamble, check provided messages, listed tools and explicit host metadata for a target'
-      : 'After this skill loads, resolve this gate before any tool';
-    const announce = skill === 'plan-eng-review'
-      ? 'Announce an auto-selected plan in one line so the user can interrupt'
-      : 'Announce plan-mode auto-selection before review tools';
+    const entry = 'After this skill loads, resolve this gate before any tool';
+    const announce = 'Announce plan-mode auto-selection before review tools';
     expect(gate).toContain(entry);
     expect(gate).toContain(announce);
     expectMentions(gate, [['ask', 'host-referenced', 'candidates']], 'gate');
     expectMentions(gate, [['no', 'indicated', 'exists']], 'gate');
     expect(gate).toContain('When no exception above applied:');
-    expect(gate).toContain(skill === 'plan-eng-review'
-      ? 'First tool call = AskUserQuestion (tool_use). Send this exact menu and wait'
-      : 'First tool call = AskUserQuestion (tool_use). Confirm what to review.');
+    expect(gate).toContain('First tool call = AskUserQuestion (tool_use). Confirm what to review.');
     expectMentions(gate, [['stop', 'answer', 'wait']], 'gate');
     for (const host of ALL_HOST_CONFIGS) {
       const ctx: TemplateContext = {skillName: skill, tmplPath: `${skill}/SKILL.md.tmpl`, host: host.name,
