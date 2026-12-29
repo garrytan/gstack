@@ -247,7 +247,7 @@ describe('PR-lane shard wall (I5)', () => {
     expect(shardDurationViolations(['test/a.test.ts#x~t2'], { 'test/a.test.ts#x': 612_000 })).toEqual(['test/a.test.ts#x~t2: recorded 612s > 600s']);
     expect(CASE_SHARDED_FILES).toContain('test/skill-e2e-deploy.test.ts');
     expect(gateKeys().filter(key => shardFile(key) === 'test/skill-e2e-deploy.test.ts').sort()).toEqual([
-      'benchmark-workflow', 'canary-workflow', 'land-and-deploy-first-run', 'land-and-deploy-review-gate', 'land-and-deploy-workflow', 'setup-deploy-workflow',
+      'benchmark-workflow', 'canary-workflow', 'setup-deploy-workflow',
     ].map(id => `test/skill-e2e-deploy.test.ts#${id}`));
   });
 });

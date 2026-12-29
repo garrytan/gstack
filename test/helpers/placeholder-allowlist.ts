@@ -55,7 +55,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<cap-usd>': { grammar: NUMBER, what: 'spend cap in USD' },
   '<DIFF_BASE>': { grammar: /^[0-9a-f]{7,64}$/, what: 'commit printed by gstack-gate-diff' },
   '<prompt-file>': { grammar: PATH, what: 'path of a prompt that /review ships or a private file it wrote' },
-  '<run-id>': { grammar: NUM, what: 'GitHub Actions run id' },
   '<VARIANT>': { grammar: /^[A-Z]$/, what: 'variant letter' },
   '<SCREEN>': { grammar: ID, what: 'screen name slug' },
   '<screen-name>': { grammar: ID, what: 'screen name slug' },
@@ -90,6 +89,9 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<base>': { grammar: REF, what: 'base branch detected by the skill' },
   '<default>': { grammar: REF, what: 'default branch detected by the skill' },
   '<tested-sha>': { grammar: /^[0-9a-f]{40}$/, what: 'the full commit the tests ran on' },
+  '<head-sha>': { grammar: /^[0-9a-f]{40}$/, what: 'the full commit that was read and will be merged' },
+  '<owner/name>': { grammar: /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/, what: 'GitHub repository' },
+  '<merge-flag>': { grammar: oneOf('--squash', '--merge', '--rebase'), what: "the project's way of merging" },
   '<detected-base-branch>': { grammar: REF, what: 'base branch detected by the skill' },
 
   // Paths printed by earlier gstack blocks or chosen by the skill.

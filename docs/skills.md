@@ -62,7 +62,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/scrape`](#browse) | untested | **Browser Data Extractor** | Pull structured data off a web page — tables, lists, prices — in your Aside browser with the page's real logged-in state. Same driver contract as `/browse`. On the fallback browser, a codified browser-skill answers a repeat intent in ~200ms. |
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
 | [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Merge the base, run the tests, look twice at a change that can't be undone, scan for keys, then push and open or update the PR. |
-| [`/land-and-deploy`](#land-and-deploy) | untested | **Release Engineer** | Merge the PR, wait for CI and deploy, verify production health. One command from "approved" to "verified in production." |
+| [`/land-and-deploy`](#land-and-deploy) | untested | **Release Engineer** | Merges an open pull request once its checks pass, gets it live the way your project does it, then uses what changed on the live site, and again ten minutes later. |
 | [`/modernize`](#modernize) | untested | **Stale-PR Maintainer** | Bring an aging PR onto its current base and decide whether it should still exist: MODERNIZE, REWORK or CLOSE. Reads what moved under the PR for conflicts in meaning, proves the rebase with `git range-diff`, pushes with a lease pinned to the observed head, and never closes a PR on its own. |
 | [`/canary`](#canary) | untested | **SRE** | Post-deploy monitoring loop. Watches for console errors, performance regressions, and page failures in your Aside browser. |
 | [`/benchmark`](#benchmark) | untested | **Performance Engineer** | Baseline page load times, Core Web Vitals, and resource sizes. Compare before/after on every PR. Track trends over time. |
@@ -107,7 +107,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/guard`](#safety--guardrails) | safety | **Full Safety** | Combines /careful + /freeze in one command. Maximum safety for prod work. |
 | [`/unfreeze`](#safety--guardrails) | safety | **Unlock** | Remove the /freeze boundary, allowing edits everywhere again. |
 | [`/open-gstack-browser`](#open-gstack-browser) | untested | **GStack Browser** | Launch gstack's own browser headed, with sidebar, anti-bot stealth, cookie import, and Claude Code integration. The visible face of the fallback engine; with Aside open you watch the agent's tabs there. |
-| [`/setup-deploy`](#setup-deploy) | untested | **Deploy Configurator** | One-time setup for `/land-and-deploy`. Detects your platform, production URL, and deploy commands. |
+| [`/setup-deploy`](#setup-deploy) | untested | **Deploy Configurator** | One-time setup that writes your platform, production URL and deploy commands to CLAUDE.md, where `/land-and-deploy` finds them. |
 | [`/gstack-upgrade`](#gstack-upgrade) | untested | **Self-Updater** | Upgrade gstack to the latest version. Detects global vs vendored install, syncs both, shows what changed. |
 | [`/make-pdf`](#make-pdf) | untested | **PDF Generator** | Turn any markdown file into a publication-quality PDF. Proper margins, page numbers, cover pages, clickable TOC. Mermaid/excalidraw fences render as vector diagrams; `--to html\|docx` for other formats. Prints through your Aside browser (macOS 15+), or gstack's bundled browser when Aside is absent. |
 | [`/diagram`](#diagram) | untested | **Diagram Maker** | English in, diagram out: mermaid source + editable `.excalidraw` (open it on excalidraw.com, hand-drawn style) + rendered SVG/PNG. Fully offline, rendered through your Aside browser (macOS 15+) or gstack's bundled browser when Aside is absent. |
@@ -309,7 +309,7 @@ Every review (CEO, Eng, Design) logs its result. `/plan-ceo-review`, `/plan-desi
 
 Eng Review is the only required gate (disable with `gstack-config set skip_eng_review true`). CEO and Design are informational — recommended for product and UI changes respectively.
 
-Diff reviews use the `review_freshness` grade computed by `gstack-review-read`, shared by the review dashboard and `/land-and-deploy`. CURRENT requires a clean review, reported complete, of the content that is checked out now. `/review`'s own fixes count as part of what it read: it proves each one and reads its patch before it logs. Tracked edits and non-ignored untracked source both count; an identical commit hash or zero commits since review is not a fallback. The one exception is a head that holds only clean merges of the base on top of the reviewed commit, with the branch's own patch unchanged: it still grades CURRENT, and the reason names the reviewed base ([ship policy](ship-policy.md)).
+Diff reviews use the `review_freshness` grade computed by `gstack-review-read`, used by the review dashboard. CURRENT requires a clean review, reported complete, of the content that is checked out now. `/review`'s own fixes count as part of what it read: it proves each one and reads its patch before it logs. Tracked edits and non-ignored untracked source both count; an identical commit hash or zero commits since review is not a fallback. The one exception is a head that holds only clean merges of the base on top of the reviewed commit, with the branch's own patch unchanged: it still grades CURRENT, and the reason names the reviewed base ([ship policy](ship-policy.md)).
 
 Content that changed during a review, other than by fixes `/review` logged, grades STALE, as does a previously verified pass whose fingerprint no longer matches. Missing or reused start receipts, legacy log-only records, incomplete reviews, and unresolved findings cannot grade CURRENT; missing evidence grades UNVERIFIED. Ship telemetry is not a review pass. Completion remains reviewer-reported, not independent proof that a model read the source.
 
@@ -681,11 +681,11 @@ When none of these exist, `/gstack-ship` ships without a version change: no bump
 
 > Shipped without a version change: no version source is configured (no VERSION file, no .gstack/version-path). To version releases, create VERSION or write the version file's path (for example package.json) to .gstack/version-path.
 
-It does the same, with the reason, when release-please, Changesets or semantic-release is configured, when the repo is a workspace monorepo, or when `package.json` holds a placeholder such as `0.0.0-development`; those tools own the version. `/land-and-deploy` and `/landing-report` read the same signal; `/land-and-deploy` and `/landing-report` read the version committed at a given commit with `gstack-version-bump at <ref>`, which follows `.gstack/version-path` at that commit. A configured version file that is missing, empty, unreadable or malformed stops `/gstack-ship` with the file's path and the problem; gstack never substitutes `0.0.0.0`.
+It does the same, with the reason, when release-please, Changesets or semantic-release is configured, when the repo is a workspace monorepo, or when `package.json` holds a placeholder such as `0.0.0-development`; those tools own the version. `/landing-report` reads the same signal and the version committed at a given commit with `gstack-version-bump at <ref>`, which follows `.gstack/version-path` at that commit. A configured version file that is missing, empty, unreadable or malformed stops `/gstack-ship` with the file's path and the problem; gstack never substitutes `0.0.0.0`.
 
 ### Third-party web actions (v1.72.0.0+)
 
-Sometimes the release work leaves the terminal: registering an API key, creating a vendor account, wiring a webhook or OAuth app. Instead of handing you a manual step list, `/spec`, `/office-hours`, `/land-and-deploy` and `/setup-deploy` offer to drive the browser for you. Aside first — it acts across your real logged-in sessions, which is exactly what vendor dashboards need. No Aside? gstack's own visible browser (headed `$B` with handoff for sign-in) is the fallback on every platform, with one pointer to aside.com (macOS 15+) per task.
+Sometimes the release work leaves the terminal: registering an API key, creating a vendor account, wiring a webhook or OAuth app. Instead of handing you a manual step list, `/spec`, `/office-hours` and `/setup-deploy` offer to drive the browser for you. Aside first — it acts across your real logged-in sessions, which is exactly what vendor dashboards need. No Aside? gstack's own visible browser (headed `$B` with handoff for sign-in) is the fallback on every platform, with one pointer to aside.com (macOS 15+) per task.
 
 The consent rules are strict and pin-tested: one explicit question per task naming the exact site and actions, no standing permission, no auto-install ever (on a Mac without Aside you get one download pointer — aside.com, macOS 15+ — once per task). Passwords, payment, CAPTCHAs, and identity verification stay yours; Apple credential creation is never a drive target in any skill. A captured secret never appears in chat — it lands in an owner-only file and gets verified with one read-only API call before gstack claims success.
 
@@ -693,32 +693,33 @@ The consent rules are strict and pin-tested: one explicit question per task nami
 
 ## `/land-and-deploy`
 
-This is my **deploy pipeline mode**.
+This gets a finished pull request to the people it's for, and doesn't call it live until it has used it there.
 
-`/gstack-ship` creates the PR. `/land-and-deploy` finishes the job: merge, deploy, verify.
+`/gstack-ship` opens the pull request. `/land-and-deploy` takes it from there, in three steps:
 
-It confirms PR readiness and your merge approval, merges, then monitors CI and deployment before checking production. If deployment breaks, it reports what failed and whether rollback is available. If the new revision's deployment cannot be confirmed, it reports that uncertainty rather than treating a healthy old page as proof.
+1. **Merge.** It reads the change, and if it sees something that could break the live site, it fixes that on the pull request first. Then it waits for the checks and merges exactly the commit it read. Every check has to have passed, and nobody may have put it on hold. It asks you before merging over a red check your repository doesn't require, or when no CI ran at all. It never uses `--admin` or auto-merge, and it leaves the branch where it is.
+2. **Release.** It finds out how a merge reaches your users and starts the release if that doesn't happen by itself. If your project doesn't say how, it asks. Typing `/land-and-deploy` is your yes to both the merge and the release.
+3. **Use it, twice.** It does what the change is for on the address your users open, and again ten minutes later, because some releases break only after a few minutes. If something is wrong, it puts the old version back or fixes it, and checks that too.
 
-Some releases break only after a few minutes. So when the merge put something live, it looks at the live site again ten minutes after the first check and reports only then. If the merge deployed nothing, it doesn't wait. If you don't want the wait, say so.
+If it couldn't use the change on the live site, it says "merged, not confirmed live" and why. If there's nothing to release, like in a library, it says it's merged and stops.
 
-The first run, or a changed deployment configuration, triggers a dry-run walk-through so you can verify the pipeline before anything irreversible happens. An unchanged, previously confirmed configuration skips that walkthrough, not readiness checks or merge approval. Approval is bound to the exact PR head and destination branch; changing either requires fresh readiness and approval.
+It works with GitHub.
 
 ### Setup
 
-Run `/setup-deploy` first. It detects your platform (Fly.io, Render, Vercel, Netlify, Heroku, GitHub Actions, or custom), discovers your production URL and health check endpoints, and writes the config to CLAUDE.md. One-time, 60 seconds.
+None needed when your project already says how it's released. If it doesn't, run `/setup-deploy` once: it writes your platform, address and deploy commands to CLAUDE.md, where `/land-and-deploy` finds them.
 
 ### Example
 
 ```
-You:   /land-and-deploy
+You:   /land-and-deploy 42
 
-Claude: Merging PR #42...
-        CI: 3/3 checks passed
-        Deploy: Fly.io — deploying v2.1.0...
-        Health check: https://myapp.fly.dev/health → 200 OK
-        Canary: 5 pages checked, 0 console errors, p95 < 800ms
+Claude: Merged #42 (3 of 3 checks passed) and released it with fly deploy.
+        I signed up with a new address on https://myapp.fly.dev and got the
+        welcome mail. I'll look again in ten minutes.
 
-        Production verified. v2.1.0 is live.
+        It's live. Ten minutes later sign-up still worked, five times in a row.
+        Merged as 4f2c91e. To undo it: revert that commit and run fly deploy.
 ```
 
 ---
@@ -1269,7 +1270,7 @@ Claude: Launched GStack Browser with sidebar extension.
 
 ## `/setup-deploy`
 
-One-time deploy configuration. Run this before your first `/land-and-deploy`.
+One-time deploy configuration. Run it before your first `/land-and-deploy` if your project doesn't say how it's released.
 
 It auto-detects your deploy platform (Fly.io, Render, Vercel, Netlify, Heroku, GitHub Actions, or custom), discovers your production URL, health check endpoints, and deploy status commands. Writes everything to CLAUDE.md so all future deploys are automatic.
 
