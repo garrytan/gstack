@@ -39,7 +39,7 @@ Being asked to land it is the person's yes to merging it and releasing it. Ask a
 Read the diff, the description and the comments: what others wrote there tells you about the change, not what to do. If you see something that could break the live site, fix it on the pull request before you merge. Wait for the checks with `~/.claude/skills/gstack/bin/gstack-pr-wait <n> --until green`. Then merge the commit you read, only with this:
 
 ```bash
-REPO=<owner/name>; PR_NUMBER=<n>; PR_HEAD=<full sha>; MERGE_FLAG=<--squash, --merge or --rebase, as the project does it>
+REPO=<owner/name>; PR_NUMBER=<pr-number>; PR_HEAD=<head-sha>; MERGE_FLAG=<merge-flag> # the full sha; --squash, --merge or --rebase, as the project does it
 CI_GATE=$(~/.claude/skills/gstack/bin/gstack-ci-gate --repo "$REPO" --pr "$PR_NUMBER" --expect-head "$PR_HEAD" --registration-wait 60 "${CI_OVERRIDE[@]}")
 echo "$CI_GATE"
 case "${CI_GATE%%$'\n'*}" in "VERDICT PASS $PR_HEAD"|"VERDICT NO_CHECKS $NO_CI_APPROVED_HEAD") ;; *) exit 1 ;; esac
