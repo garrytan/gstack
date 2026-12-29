@@ -260,14 +260,14 @@ replaceable from disk on each Mac.
 
 - **Delete a page:**
   ```bash
-  gbrain delete <slug> --source-id <source> --force
+  gbrain delete <slug> --source-id <id> --force
   ```
   Caveat: with brain-sync enabled, the page is removed from gbrain's
   index but git history retains it. For hard-delete, run `git filter-repo`
   on the brain remote.
 
 - **Bulk-delete by criteria** (V1.0.1 follow-up — `gstack-transcript-prune`
-  helper). For V1.0, use `gbrain delete <slug> --source-id <source> --force` per-page or write
+  helper). For V1.0, use `gbrain delete <slug> --source-id <id> --force` per-page or write
   a small loop over `gbrain list` output.
 
 - **Disable entirely:**
@@ -326,7 +326,7 @@ Common cases:
   write the pages there as files.
 
 - **A page has stale or wrong content** — `gbrain delete <slug>
-  --source-id <source> --force`, then re-run `bun run bin/gstack-gbrain-sync.ts --incremental` to re-ingest from
+  --source-id <id> --force`, then re-run `bun run bin/gstack-gbrain-sync.ts --incremental` to re-ingest from
   source if the source file is still on disk and unchanged.
 
 ## Privacy + audit
