@@ -4,7 +4,7 @@
   "started_at": "2026-12-29T03:32:53.230Z",
   "phase": "merging",
   "journal": "land-pin:06f8bdc4acc2dd6b7ea077be0ec244d588cb866b",
-  "phase_at": "2026-12-29T03:32:53.231Z",
+  "phase_at": "2026-12-29T03:41:39.833Z",
   "proc": {
     "boot": "c443efe3-4c48-4a59-bf4c-b83011478280",
     "pidns": "pid:[4026531836]",
@@ -13,12 +13,5 @@
     "start": 809306,
     "mark": "61c51829-f0d7-42a9-aea2-35fdf0b4a3f8"
   },
-  "expires_at": "2026-12-29T05:02:53.231Z",
-  "took_over": {
-    "pr": "5967",
-    "holder": "cox.local:3040097",
-    "sha": "73c0890ed726725adff924e082c65d8194e4dfc4",
-    "why": "its land (process 3040097) and every process it started have exited",
-    "at": "2026-12-29T03:32:53.230Z"
-  }
+  "expires_at": "2026-12-29T05:11:39.833Z"
 }
