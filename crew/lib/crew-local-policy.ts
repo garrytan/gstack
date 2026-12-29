@@ -194,6 +194,12 @@ function forwardSlashes(p: string): string {
   return p.replace(/\\/g, '/').replace(/\/+$/, '');
 }
 
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
+
+function resolveWorktreePath(worktreePath: string): string {
+  return WINDOWS_DRIVE_RE.test(worktreePath) ? path.win32.resolve(worktreePath) : path.resolve(worktreePath);
+}
+
 /** Validate and normalize a user-supplied --allow-bash command prefix into `Bash(<prefix>:*)`. */
 export function validateBashAllowPattern(raw: string): string {
   const trimmed = raw.trim();
@@ -244,7 +250,7 @@ export function buildClaudeWorktreePolicy(
   worktreePath: string,
   extraBash: readonly string[] = [],
 ): ClaudePermissionPolicy {
-  const resolved = path.resolve(worktreePath);
+  const resolved = resolveWorktreePath(worktreePath);
   if (UNSAFE_WORKTREE_CHARS_RE.test(resolved) || resolved.split(/[\\/]/).includes('..')) {
     throw new CrewValidationError(
       'UNSAFE_WORKTREE_PATH',
@@ -252,7 +258,10 @@ export function buildClaudeWorktreePolicy(
     );
   }
   const norm = forwardSlashes(resolved);
-  const fileScope = norm.startsWith('/') ? `/${norm}/**` : `//${norm}/**`;
+  const drive = /^([A-Za-z]):\//.exec(norm);
+  const fileScope = drive
+    ? `//${drive[1]!.toLowerCase()}${norm.slice(2)}/**`
+    : norm.startsWith('/') ? `/${norm}/**` : `//${norm}/**`;
   const scopedFileTools = [
     `Read(${fileScope})`,
     `Edit(${fileScope})`,
