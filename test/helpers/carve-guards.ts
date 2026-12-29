@@ -104,10 +104,10 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
     scenario: 'Ship an iOS app to TestFlight. Do NOT actually upload.',
     staticInvariants: {
       mustStayInSkeleton: [
-        'Never delete, skip or loosen a test or a check to get a pass.',
-        'Name the worst harm that\'s still there after a revert.',
-        'Never go around it with a plain `git push`, `--no-verify` or a force-push.',
-        'Merge only if the person asked for it',
+        'Run the project\'s own tests on that commit',
+        '`Can\'t be undone: <the harm, in one line>`',
+        'Never go around it or force-push.',
+        'This command by itself asks only for the pull request: stop once it\'s open.',
       ],
       mustMoveToSection: ['## The upload key'],
     },
