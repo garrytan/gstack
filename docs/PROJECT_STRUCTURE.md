@@ -71,7 +71,7 @@ gstack/
 ├── build-check/     # /build-check skill (runs CI's pull request jobs here and fixes what is red; `quick` uses bin/gstack-checks + lib/checks.ts)
 ├── spec/            # /spec skill (five-phase spec → GitHub issue, optional agent spawn, /gstack-ship auto-closes)
 ├── retro/           # Retrospective skill (includes /retro global cross-project mode)
-├── careful/         # /careful skill; bin/check-careful.sh (PreToolUse destructive-command hook) + bin/shell-words.awk (cuts a command into the words it checks) + bin/hook-extract.sh (shared hook helpers: payload extraction, deny JSON, gstack_hook_state_root)
+├── careful/         # /careful skill; bin/check-careful.sh (PreToolUse destructive-command hook; --wipes-only for the every-session default) + bin/careful-session.sh (every check for this session, in Codex and subagents too) + bin/shell-words.awk (cuts a command into the words it checks) + bin/hook-extract.sh (shared hook helpers: payload extraction, deny JSON, gstack_hook_state_root)
 ├── freeze/          # /freeze skill; bin/check-freeze.sh (PreToolUse edit-boundary hook; sources careful/bin/hook-extract.sh, fails closed)
 ├── guard/, unfreeze/  # /guard (careful + freeze in one), /unfreeze
 ├── gstack-upgrade/  # /gstack-upgrade skill + migrations/ (run after ./setup during an upgrade)

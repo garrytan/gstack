@@ -1,7 +1,8 @@
 /**
  * The destructive-command hooks when `bun` is not on PATH (bin/gstack-guard-fallback.sh): find another Bun, else run
  * check-careful.sh from the shell in a session with nobody to answer, else block and say how to fix it. Before this,
- * every shell command in such a session was denied, `echo test` included.
+ * every shell command in such a session was denied, `echo test` included. destructive_guard is on here; the default,
+ * wipes, is in test/destructive-guard-wipes.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -76,6 +77,11 @@ const payload = (command: string) => JSON.stringify({ session_id: 'x', hook_even
 const HEADLESS = { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', GSTACK_HEADLESS: '1' };
 
 function hook(rel: string, input: string, env: Record<string, string> = HEADLESS, root = plain, cwd = tmp) {
+  const config = path.join(env.HOME ?? path.join(tmp, 'home'), '.gstack', 'config.yaml');
+  if (!fs.existsSync(config)) {
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, 'destructive_guard: on\n');
+  }
   const r = spawnSync(Bun.which('bash')!, [path.join(root, rel)], {
     cwd,
     input,
@@ -328,7 +334,7 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
         fs.rmSync(path.join(bin, 'gstack-guard-fallback.sh'));
         expect(decide('echo test', env)).toEqual(blocked('headless'));
         fs.writeFileSync(path.join(bin, 'gstack-state-root.sh'), 'gstack_config_select() {\n');
-        expect(decide('echo test', env)).toEqual(blocked('headless'));
+        expect(decide('echo test', { ...env, GSTACK_DESTRUCTIVE_GUARD: 'on' })).toEqual(blocked('headless'));
       }
     });
 

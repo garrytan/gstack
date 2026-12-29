@@ -7,10 +7,10 @@
 #
 # Order (docs/skill-routing-and-contracts.md#destructive-command-check):
 #   1. gstack_guard_find_bun: another Bun that starts.
-#   2. gstack_guard_shell_check: careful/bin/check-careful.sh without Bun, in
-#      sessions with nobody to answer.
-#   3. Neither: the hook blocks and says how to fix it.
-# An interactive session skips step 2 and asks, as it did before.
+#   2. gstack_guard_shell_check: careful/bin/check-careful.sh without Bun.
+#   3. Neither: the command runs with destructive_guard at wipes, its default.
+#      With every check on, the hook blocks and says how to fix it.
+# With every check on, an interactive session skips step 2 and asks.
 #
 # The host drops a hook after 10 seconds and then runs the command, so nothing
 # here waits without a limit: the hook sets SECONDS to 0 when it starts, and
@@ -100,32 +100,42 @@ gstack_guard_find_bun() {
   return 1
 }
 
-# gstack_guard_shell_check CHECKOUT KIND HOST — run check-careful.sh on the
-# hook's stdin and print what the Bun hook prints for the same answer in a
-# headless, unattended or spawned session (formatClaudeDecision and
-# codexDecision; test/destructive-guard-no-bun.test.ts compares the two): a
-# deny stays a deny, an ask becomes a warning, a pass is {} on Claude Code and
-# nothing on Codex. Prints nothing and returns 1 when the command could not be
-# checked, and then the caller blocks it. That covers a missing or failing
+# gstack_guard_shell_check CHECKOUT KIND HOST [--wipes-only] — run
+# check-careful.sh on the hook's stdin and print what the Bun hook prints for the same answer
+# (formatClaudeDecision and codexDecision; test/destructive-guard-no-bun.test.ts
+# compares the two): a deny stays a deny, an ask becomes a warning in a
+# headless, unattended or spawned session, a pass is {} on Claude Code and
+# nothing on Codex. --wipes-only goes on to the script, unless /careful or
+# /guard was started in this session (careful/bin/careful-session.sh). Prints
+# nothing and returns 1 when the command could not be checked; the caller then
+# blocks it, or lets it run at wipes. That covers a missing or failing
 # script, no python3 or node to read the JSON, input that is not one JSON
 # object, is over the Bun hook's 2 MiB or does not end in time, and any output
 # this does not recognize.
 gstack_guard_shell_check() {
   local _gc_check="$1/careful/bin/check-careful.sh" _gc_kind="$2" _gc_host="$3"
-  local _gc_out _gc_reason _gc_rest
+  local _gc_out _gc_reason _gc_rest _gc_sessions="" _gc_mode="${4:-}"
   local _gc_pre='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"'
   local _gc_mid='","permissionDecisionReason":"' _gc_end='"}}'
   local _gc_esc='\\["/bfnrt]' _gc_uni='\\u[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]'
   [ -f "$_gc_check" ] && [ -r "$_gc_check" ] || return 1
   gstack_guard_tools_work || return 1
   [ "$_gc_host" != codex ] || export GSTACK_HOOK_HOST=codex
+  if [ -n "$_gc_mode" ] && { command -v gstack_state_root_select >/dev/null 2>&1 || . "$1/bin/gstack-state-root.sh"; } 2>/dev/null; then
+    gstack_state_root_select
+    _gc_sessions="$_gstack_sr_root/careful-sessions"
+  fi
   # Bash drops NUL bytes, so tr turns each into a byte JSON does not allow.
   # shellcheck disable=SC2016
   gstack_guard_timed 6 "${BASH:-bash}" -c '
     in="$(head -c 2097153 | LC_ALL=C tr "\000" "\001"; printf x)"; in="${in%x}"
     (LC_ALL=C; [ "${#in}" -le 2097152 ]) || exit 1
     object="^[[:space:]]*[{]"; [[ $in =~ $object ]] || exit 1
-    printf "%s" "$in" | "${BASH:-bash}" "$1"' bash "$_gc_check" || return 1
+    id="\"session_id\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9_-]*)\""; [[ $in =~ $id ]] && id="${BASH_REMATCH[1]}" || id=""
+    for id in "$id" "${CLAUDE_CODE_SESSION_ID:-}" "${CODEX_SESSION_ID:-}"; do
+      case "$id" in ""|*[!A-Za-z0-9_-]*) ;; *) [ ! -f "$3/$id" ] || set -- "$1" "" "" ;; esac
+    done
+    printf "%s" "$in" | "${BASH:-bash}" "$1" ${2:+"$2"}' bash "$_gc_check" "$_gc_mode" "$_gc_sessions" || return 1
   _gc_out="${_gstack_guard_out%$'\r'}"
   case "$_gc_out" in
     *$'\n'*) return 1 ;;
@@ -144,14 +154,22 @@ gstack_guard_shell_check() {
   case "$_gc_out" in "${_gc_pre}deny"*) printf '%s\n' "$_gc_out"; return 0 ;; esac
   # Asks that mean "could not be checked" block instead (UNVERIFIED_CLASSIFIER_ASK_RE).
   _gc_rest="${_gc_reason#\[careful\] }"
+  case "$_gc_kind" in headless|unattended|spawned) ;; *) _gc_rest="interactive $_gc_rest" ;; esac
   case "${_gc_rest#careful }" in
     'Hook helpers unavailable'*|'Could not parse the tool payload'*) return 1 ;;
     'The destructive-command check failed on this command'*|'This command writes to more than 64 folders under disk-like names'*)
       printf '%sdeny%s%s Blocked in this %s session because the destructive-command guard is unavailable."}}\n' \
         "$_gc_pre" "$_gc_mid" "${_gc_reason% Approve only if you know what it does.}" "$_gc_kind"
       return 0 ;;
+    interactive\ *)
+      if [ "$_gc_host" = codex ]; then
+        printf '%sdeny%s%s Codex hooks cannot ask, so gstack blocked this command: stop and ask the user whether to run it. If they want it, they can run it themselves by typing ! followed by the command in Codex, or turn this check off with gstack-config set destructive_guard off."}}\n' "$_gc_pre" "$_gc_mid" "$_gc_reason"
+      else
+        printf '%sask%s%s (gstack'\''s destructive-command check; off: gstack-config set destructive_guard off)"}}\n' "$_gc_pre" "$_gc_mid" "$_gc_reason"
+      fi
+      return 0 ;;
     *[![:space:]]*) ;;
     *) return 1 ;;
   esac
-  printf '{"systemMessage":"%s (gstack'\''s destructive-command check, on in every session; off: gstack-config set destructive_guard off) Allowed without asking: this %s session has nobody to answer."}\n' "$_gc_reason" "$_gc_kind"
+  printf '{"systemMessage":"%s (gstack'\''s destructive-command check; off: gstack-config set destructive_guard off) Allowed without asking: this %s session has nobody to answer."}\n' "$_gc_reason" "$_gc_kind"
 }

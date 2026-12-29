@@ -10,7 +10,7 @@
  * score, best trigger and source (gstack, or the installed SKILL.md), the
  * route the hook would take (up to two skills) and the exact line it
  * would inject. Works with the switch off (a dry run): it never injects
- * anything. --default prints a switch's SWITCH_DEFAULT (on or off), the value
+ * anything. --default prints a switch's SWITCH_DEFAULT (on or off; destructive_guard: wipes), the value
  * setup and gstack-config use when the switch is unset. Exit 0, or 2 on a usage error. Docs: docs/skill-routing-and-contracts.md.
  */
 import {

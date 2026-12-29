@@ -28,10 +28,14 @@ hooks:
 # /careful — Destructive Command Guardrails
 
 Safety mode is **active**. You ask before destructive work, whatever tool runs
-it. Where installed, the hook also checks every Bash and PowerShell command; the
-user can approve any ask.
+it. The hook also checks Bash and PowerShell; the user can approve any ask.
+First run this, for Codex and subagents too, and pass on any answer but
+`CAREFUL_SESSION=on`:
+```bash
+bash "$HOME/.claude/skills/gstack/careful/bin/careful-session.sh" on
+```
 
-## SQL that deletes rows: always ask first
+## SQL that deletes rows
 
 Get a yes before any `DELETE` with or without a `WHERE`, `DROP`, `TRUNCATE` or
 `MERGE ... THEN DELETE`, through a shell, a database or MCP tool, a script or a
@@ -72,7 +76,7 @@ asks, even for one Git doesn't have.
 
 The hook also checks the PowerShell tool and any `pwsh`/`powershell`/`cmd`
 launched from Bash, in any case, with aliases, short parameters (`-r`, `-fo`)
-and cmd `^` escapes. All rows above apply.
+and cmd `^` escapes.
 
 | Pattern | Example |
 |---------|---------|
@@ -92,23 +96,21 @@ A recursive delete never asks when every target is scratch: under `/tmp/` or
 cache (`~/.cache`, `~/.npm`, etc.), or a build artifact
 (`node_modules`, `dist`, `build`, `.next`, `.venv`, etc.). A path containing `..` is never scratch.
 
-## HIGH tier (hard deny)
+## HIGH tier: denied, not asked
 
-**Denied**, not asked: a recursive delete of `/`, `~`, a system folder or
-`~/.ssh`-style personal folder; a force-push to `main`, `master` or the
-**default branch** (`--force-with-lease` is never HIGH); a disk wipe
-(`dd of=/dev/sda`, `mkfs`). The user can still run it.
+A recursive delete of `/`, `~`, a system folder or `~/.ssh`-style personal
+folder; a force-push to `main`, `master` or the **default branch**
+(`--force-with-lease` is never HIGH); a disk wipe (`dd of=/dev/sda`, `mkfs`).
 
-## Project patterns (additive only)
+## Project patterns
 
 Add warn rules — one POSIX ERE per line, `#` comments OK — in
 `~/.gstack/careful-patterns.txt` (global) or
 `~/.gstack/projects/<slug>/careful-patterns.txt` (per-project). They only
-add to the built-in rules. Invalid lines are skipped.
+add rules. Invalid lines are skipped.
 
-## Always on
+## Without /careful
 
-`./setup` registers this check for every session, even without
-/careful; /guard adds the edit boundary.
-Turn it off with `gstack-config set destructive_guard off`; /careful's own
-hooks then last until the conversation ends.
+Other sessions only refuse wiping a disk, the home folder, or a system or
+personal folder. To run every check everywhere: `gstack-config set destructive_guard on`
+(`off`: none).

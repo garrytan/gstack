@@ -118,7 +118,12 @@ describe('the parsed command that the hook hands over', () => {
       const got = spawnSync(BASH, ['-c', `printf %s "$${HOOK_FIELDS_ENV}"`], { env: { PATH: process.env.PATH ?? '', [HOOK_FIELDS_ENV]: frameOf(json) }, encoding: 'utf8', timeout: 30_000 });
       expect(got.stdout).toBe(frameOf(json));
       expect({ command, v: check(json, { frame: true }) }).toEqual({ command, v });
-      const hook = await carefulDecision(json);
+      const saved = process.env.GSTACK_DESTRUCTIVE_GUARD;
+      process.env.GSTACK_DESTRUCTIVE_GUARD = 'on';
+      const hook = await carefulDecision(json).finally(() => {
+        if (saved === undefined) delete process.env.GSTACK_DESTRUCTIVE_GUARD;
+        else process.env.GSTACK_DESTRUCTIVE_GUARD = saved;
+      });
       expect({ command, v: hook && 'decision' in hook ? (hook.decision.hookSpecificOutput?.permissionDecision ?? 'pass') : hook }).toEqual({ command, v });
     }
   }, 120_000);

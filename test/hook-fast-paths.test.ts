@@ -57,7 +57,7 @@ beforeAll(() => {
 });
 afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 
-const env = (root = state, extra: Record<string, string> = {}) => ({ PATH: process.env.PATH ?? '', HOME: root, GSTACK_STATE_ROOT: root, GIT_CEILING_DIRECTORIES: base, ...extra });
+const env = (root = state, extra: Record<string, string> = {}) => ({ PATH: process.env.PATH ?? '', HOME: root, GSTACK_STATE_ROOT: root, GSTACK_DESTRUCTIVE_GUARD: 'on', GIT_CEILING_DIRECTORIES: base, ...extra });
 const bashPayload = (command: string, tool = 'Bash') => JSON.stringify({ session_id: 's', hook_event_name: 'PreToolUse', tool_name: tool, cwd: repo, tool_input: { command } });
 const runSync = (argv: string[], input: string, cwd = repo, e: Record<string, string> = env()) => {
   const r = spawnSync(argv[0], argv.slice(1), { input, cwd, env: e, encoding: 'utf8', timeout: 30_000 });
@@ -208,8 +208,9 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     const lines = fs.readFileSync(CHECK, 'utf8').split('\n');
     const read = lines.findIndex(line => line.includes('_HOOK_FIELDS="${GSTACK_HOOK_FIELDS_V1:-}"'));
     expect(read).toBeGreaterThan(-1);
-    expect(lines[read + 1]).toBe('unset GSTACK_HOOK_FIELDS_V1');
-    expect(lines.slice(0, read).some(line => /^\s*[^#\s].*\$\(|^\s*(python3|node|git|find)\b/.test(line) && !/^\s*(INPUT=\$\(cat\)|_HOOK_DIR=)/.test(line))).toBe(false);
+    const unset = lines.indexOf('unset GSTACK_HOOK_FIELDS_V1');
+    expect(lines.slice(read + 1, unset).map(line => line.trim())).toEqual(['--wipes-only) _WIPES=1 ;;', 'esac', 'done']);
+    expect(lines.slice(0, unset).some(line => /^\s*[^#\s].*\$\(|^\s*(python3|node|git|find)\b/.test(line) && !/^\s*(INPUT=\$\(cat\)|_HOOK_DIR=)/.test(line))).toBe(false);
   });
 
   test('the prefilter was checked against this hook-extract.sh', () => {
@@ -238,7 +239,7 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
       if (older === 'check') {
         const file = path.join(root, 'careful/bin/check-careful.sh');
         const text = fs.readFileSync(file, 'utf8');
-        const flagLine = 'case "${1:-}" in --hook-fields-v1) _HOOK_FIELDS="${GSTACK_HOOK_FIELDS_V1:-}" ;; esac\n';
+        const flagLine = '    --hook-fields-v1) _HOOK_FIELDS="${GSTACK_HOOK_FIELDS_V1:-}" ;;\n';
         expect(text).toContain(flagLine);
         fs.writeFileSync(file, text.replace(flagLine, ''));
       }
