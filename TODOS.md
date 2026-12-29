@@ -846,8 +846,9 @@ reviews deliberately deferred, each with rationale:
   the mixed-language tests the issue asked for. Not an always-on voice line
   (community-PR guardrail). Effort S. Priority P3.
 - **Remove the `~/.gstack/.auth.json` writer** — browser-manager.ts:638-640
-  says the component-baked GBrowser extension reads it. Confirm GBrowser
-  bootstraps via `POST /extension-token`; if so, delete the writer plus a
+  says the component-baked GBrowser extension reads it. The daemon now gives
+  the extension its token through the browser (`connectExtension`). Confirm
+  that covers GBrowser; if so, delete the writer plus a
   migration that removes the orphaned credential file. Effort S. Priority P3.
   Depends on: GBrowser source check.
 - **CONTRIBUTING rule for fork-derived changes** — a change lifted from a fork
@@ -1067,9 +1068,7 @@ silent regression:
   200 chars vs ingest's 500 (dead server cap); no column↔migration pin.
 - **gbrain-repo-policy-client** — no direct test file; the spawn-failed vs
   unreadable split (its raison d'être) and win32 bash-wrapping unpinned.
-- **extension client half of token bootstrap** — `POST /extension-token` 403
-  → disconnected path untested (server half is exhaustively pinned); also
-  pin manifest `key` ↔ `GSTACK_EXTENSION_ID` via extension-id.ts. Effort S.
+- **extension identity** — pin manifest `key` ↔ `GSTACK_EXTENSION_ID` via extension-id.ts. Effort S.
 - **`assertJsOriginAllowed`** — this wave made the js/eval origin gate
   mandatory; the gate itself has zero direct tests. Effort S.
 - **`runBoundedChromiumReinstall`** — every heal test stubs it; the 120s
@@ -4651,30 +4650,6 @@ design sketch in its rotation TODO comment. Start from the `attempts.jsonl`
 rotation precedent.
 
 **Effort:** S (human ~4h, CC ~25min). **Depends on:** v1.63 port wave landed.
-
-### P3: launch-nonce token bootstrap (local-process impersonation)
-
-**What:** Add a launch-time nonce to the `/extension-token` bootstrap: `browse`
-mints a nonce at headed launch, seeds it into the extension (CDP
-`chrome.storage` injection or a launcher-written sidecar), and the endpoint
-requires it alongside the pinned origin.
-
-**Why:** v1.63's pinned-origin check authenticates browser contexts; any local
-PROCESS can still forge an Origin header with curl. That threat is explicitly
-outside the current model (any local process can hit the port anyway) — this
-TODO documents the deliberate boundary and the designed path across it.
-
-**Pros:** Closes the local-process impersonation path (strongest of the three
-options evaluated in the v1.63 plan review).
-**Cons:** Largest bootstrap change; CDP seeding is fiddly across the three
-launch paths (`--load-extension`, baked-in Browser.app, real-Chrome fallback);
-low present-day value.
-
-**Context:** `browse/src/server.ts` `/extension-token` handler +
-`GSTACK_EXTENSION_ID`; launch paths in `browse/src/browser-manager.ts` (~358,
-~455, ~1562); `extension/background.js` bootstrap.
-
-**Effort:** M (human ~2 days, CC ~1h). **Depends on:** none.
 
 ### Won't do (2026-10 audit): eval-watch shard-awareness
 

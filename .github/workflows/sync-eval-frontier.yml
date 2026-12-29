@@ -89,23 +89,41 @@ jobs:
                   raise SystemExit('Refusing a downgrade for ' + key)
           changes = [f"- {key}: `{local['models'].get(key, 'unset')}` → `{model}`"
                      for key, model in models.items() if local['models'].get(key) != model]
+          unplaced = upstream.get('unplaced', []) if repo == 'garrytan/gstack' else []
+          for model in unplaced:
+              if not re.fullmatch(r'(?:claude|gpt|gemini)-[a-z0-9.-]{1,70}', model):
+                  raise SystemExit('Unexpected model name in the new families')
+              if model not in local.get('unplaced', []):
+                  changes.append(f"- new family without a seat: `{model}`")
           if not changes:
               print('Eval models already match.')
               exit(0)
           if datetime.date.fromisoformat(upstream['checked']) < datetime.date.fromisoformat(local['checked']):
               raise SystemExit('Refusing older upstream roster')
+          new = [model for key, model in models.items() if local['models'].get(key) != model]
+          new += [model for model in unplaced if model not in local.get('unplaced', [])]
           local['models'].update(models)
           local['checked'] = upstream['checked']
+          if repo == 'garrytan/gstack':
+              local['unplaced'] = unplaced
           content = json.dumps(local, indent=2) + '\n'
           branch = 'bot/eval-frontier-' + hashlib.sha256(content.encode()).hexdigest()[:16]
           owner = repo.split('/')[0]
-          existing = json.loads(subprocess.check_output(['gh', 'pr', 'list', '--repo', repo, '--state', 'open',
-              '--base', default, '--limit', '1000', '--json', 'headRefName,isCrossRepository']))
-          if any(not p['isCrossRepository'] and p['headRefName'].startswith('bot/eval-frontier-') for p in existing):
-              print('An eval model update is already open.')
+          listed = json.loads(subprocess.check_output(['gh', 'pr', 'list', '--repo', repo, '--state', 'open',
+              '--base', default, '--limit', '1000', '--json', 'number,headRefName,isCrossRepository']))
+          waiting = [p for p in listed if not p['isCrossRepository'] and p['headRefName'].startswith('bot/eval-frontier-')]
+          named = set()
+          for pull in waiting:
+              other = roster(api('contents/' + path + '?ref=' + pull['headRefName']))
+              named.update(other['models'].values(), other.get('unplaced', []))
+          if waiting and named.issuperset(new):
+              print('Open eval model updates already name every new model.')
               exit(0)
           title = 'Update eval models for ' + upstream['checked']
           body = '\n'.join(changes) + '\n\nCheck provider availability and prices. Start a new series with fresh baselines on the same models. Do not reuse earlier judge scores or merge without CI.'
+          if waiting:
+              body += ('\n\nAlso open: ' + ', '.join('#' + str(p['number']) for p in waiting) + '. This one is built from current '
+                       + default + '. After one merges, close any other that conflicts; the next day\'s run proposes what is left.')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
               print(title, body, sep='\n\n', file=out)
           if api('pulls?state=closed&head=' + owner + ':' + branch):

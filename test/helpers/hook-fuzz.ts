@@ -27,6 +27,7 @@ const RISKY_WORDS = [
   'kubectl', 'pod', 'docker', 'system', 'prune', 'volume', 'terraform', 'destroy', 'apply', '-destroy', 'pulumi', 'aws', 's3', 'rb', 'ec2', 'terminate-instances', 'gcloud', 'az', 'fly', 'apps', 'heroku',
   'pg:reset', 'apps:destroy', 'helm', 'uninstall', 'gh', 'repo', 'release', 'prisma', 'migrate', 'db', 'alembic', 'downgrade', 'base', 'supabase', 'rails', 'rake', 'db:reset', 'db:drop', 'manage.py', 'flush',
   'redis-cli', 'flushall', 'dropdb', 'bfg', '--strip-blobs-bigger-than', 'powershell', 'pwsh', 'cmd', '/c', 'rd', '/s', '-enc', 'abc', 'Remove-Item', '-Recurse', '-Force', 'Format-Volume', 'Clear-Disk', 'Clear-Content', 'Invoke-Expression', 'Start-Process', '[IO.Directory]::Delete',
+  'tar', '--remove-files', 'send-pack', 'checkout-index', 'read-tree', '--reset', '-u', 'update-ref', '-d', 'refs/stash', '-i', '-s', '0', 'if=/dev/null', '/dev/null', 'python3', 'xargs', 'eval', 'of=/etc/hosts',
 ];
 const PLAIN_WORDS = ['-la', '-n', '5', '--oneline', '--stat', 'foo', 'bar.txt', 'src/lib', '--format=%h', 'README.md', 'node_modules', 'dist', '/tmp/x', 'x', 'bucket', '1M', 'a,b', 'user@host:path', 'v1.2.3+build'];
 const SYNTAX = [';', '&&', '||', '|', '>', '>>', '<', '$(', ')', '`', '$HOME', '$IFS', '${IFS}', '"x"', "'y'", '\n', '\t', '*', '#', '\\', '~', '~/', '>/dev/sda', '| sh', 'base64 -d'];

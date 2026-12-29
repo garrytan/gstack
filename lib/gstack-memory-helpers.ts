@@ -21,7 +21,7 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, statSync } from "fs";
 import { appendJsonl } from "./jsonl-store";
-import { gbrainConfigDir, isExecTimeout } from "./gbrain-exec";
+import { gbrainChildCwd, gbrainConfigDir, isExecTimeout } from "./gbrain-exec";
 import { dirname, join } from "path";
 import { execFileSync } from "child_process";
 import { tmpdir } from "os";
@@ -408,6 +408,7 @@ function freshDetectEngineTier(): EngineDetect {
       encoding: "utf-8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
+      cwd: gbrainChildCwd(),
     });
     parsed = JSON.parse(out);
   } catch (err: unknown) {

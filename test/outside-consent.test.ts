@@ -40,7 +40,7 @@ function fixture(consent: Consent) {
     fs.writeFileSync(path.join(legacy, 'config.yaml'), 'codex_reviews: disabled\n');
   }
   const log = `printf '%s\\n' "$(basename "$0") $*" >> '${launches}'`;
-  fs.writeFileSync(path.join(stubs, 'codex'), `#!/usr/bin/env bash\n${log}\ncat >/dev/null\necho 'stub codex review'\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(stubs, 'codex'), `#!/usr/bin/env bash\ncase " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac\n${log}\ncat >/dev/null\necho 'stub codex review'\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(stubs, 'claude'), `#!/usr/bin/env bash\n${log}\ncat >/dev/null\necho '{"type":"result","subtype":"success","is_error":false,"result":"stub"}'\n`, { mode: 0o755 });
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^(OPENAI|ANTHROPIC|CODEX|GEMINI|GOOGLE)_|^GSTACK_(STATE_ROOT|HOME|STATE_DIR|OUTSIDE_RUNNER|OFFLINE)$/.test(k)) env[k] = v;

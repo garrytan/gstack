@@ -8,5 +8,6 @@
     "openai/frontier": "gpt-6.3-astra",
     "google/frontier": "gemini-4-neon",
     "google/judge": "gemini-4-carbon"
-  }
+  },
+  "unplaced": []
 }

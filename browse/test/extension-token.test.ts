@@ -1,15 +1,12 @@
 /**
- * Live behavioral tests for the v1.62 token-bootstrap contract:
+ * Live behavioral tests for who gets the daemon's key:
  *
  *   - GET /health NEVER carries a token — not in headed mode, not for a
  *     chrome-extension:// Origin (the two pre-v1.62 carve-outs). IRON-RULE
- *     regression tests.
- *   - POST /extension-token releases the token ONLY to the pinned extension
- *     Origin (chrome-extension://GSTACK_EXTENSION_ID) with a loopback Host.
- *   - Host arrives with a port ('127.0.0.1:34567') and must be parsed to a
- *     hostname, not compared literally (amendment C9). 'localhost:34567'
- *     is accepted too.
- *   - The tunnel surface 404s /extension-token (not in TUNNEL_PATHS).
+ *     regression tests. No other route answers with it either.
+ *   - The side panel's extension is told through the browser the daemon
+ *     started, and only the one with the pinned or configured id.
+ *   - The daemon's own files are closed to paired agents.
  *
  * Uses the buildFetchHandler factory (same pattern as server-factory.test.ts)
  * so no listener/browser is needed. Real-HTTP coverage (Host header set by
@@ -21,12 +18,17 @@ import * as crypto from 'crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { pathToFileURL } from 'node:url';
 import {
   buildFetchHandler,
   GSTACK_EXTENSION_ID,
   type ServerConfig,
 } from '../src/server';
-import { __resetRegistry } from '../src/token-registry';
+import { __resetRegistry, createToken, type TokenInfo } from '../src/token-registry';
+import { mayFetchFile, runAsClient } from '../src/agent-sites';
+import { mayLoadFile, validateReadPath } from '../src/path-security';
+import { ROUTES } from '../src/routes';
 import { BrowserManager } from '../src/browser-manager';
 import { resolveConfig } from '../src/config';
 import { usePrivateStateRoot } from '../../test/helpers/private-state-root';
@@ -61,15 +63,6 @@ function headedBrowserManager(): BrowserManager {
   // carve-out keyed on.
   (bm as any).connectionMode = 'headed';
   return bm;
-}
-
-function tokenRequest(headers: Record<string, string>): Request {
-  // Direct handler invocation — no network stack to synthesize Host, so
-  // every test sets it explicitly (Bun.serve always delivers one).
-  return new Request('http://127.0.0.1:34567/extension-token', {
-    method: 'POST',
-    headers,
-  });
 }
 
 describe('GET /health never carries a token (IRON RULE)', () => {
@@ -127,106 +120,116 @@ describe('GET /health is liveness-only', () => {
   }
 });
 
-describe('POST /extension-token pinned-origin bootstrap', () => {
+describe("the daemon's key", () => {
   beforeEach(() => __resetRegistry());
 
-  test('pinned Origin + Host with port → 200 with the token', async () => {
+  test('no route answers with it, whoever asks', async () => {
     const cfg = makeConfig();
     const handle = buildFetchHandler(cfg);
-    const resp = await handle.fetchLocal(tokenRequest({
-      Origin: PINNED_ORIGIN,
-      Host: '127.0.0.1:34567',
-    }), null);
-    expect(resp.status).toBe(200);
-    const body = await resp.json() as any;
-    expect(body.token).toBe(cfg.authToken);
+    for (const { method, path: route } of ROUTES) {
+      for (const Origin of [undefined, PINNED_ORIGIN, 'http://127.0.0.1:34567']) {
+        const resp = await handle.fetchLocal(new Request(`http://127.0.0.1:34567${route}`, {
+          method: method === '*' ? 'GET' : method,
+          headers: { Host: '127.0.0.1:34567', ...(Origin ? { Origin } : {}) },
+        }), null);
+        expect([route, (resp.headers.get('content-type') ?? '').includes('event-stream') ? '' : await resp.text()])
+          .toEqual([route, expect.not.stringContaining(cfg.authToken)]);
+      }
+    }
+  });
+});
+
+describe('connecting the side panel', () => {
+  beforeEach(() => __resetRegistry());
+
+  const worker = (id: string) => {
+    const told: unknown[] = [];
+    return { told, url: () => `chrome-extension://${id}/background.js`, evaluate: async (_fn: unknown, connection: unknown) => { told.push(connection); } };
+  };
+
+  function browserWith(...workers: ReturnType<typeof worker>[]) {
+    const bm = new BrowserManager();
+    const context = Object.assign(new EventEmitter(), { serviceWorkers: () => workers });
+    (bm as any).context = context;
+    return { bm, context };
+  }
+
+  test('the daemon tells its extension the port and the key, each new worker too, and no other extension', () => {
+    const [own, other, later] = [worker(GSTACK_EXTENSION_ID), worker('a'.repeat(32)), worker(GSTACK_EXTENSION_ID)];
+    const { bm, context } = browserWith(own, other);
+    const cfg = makeConfig({ browserManager: bm });
+    buildFetchHandler(cfg);
+    context.emit('serviceworker', later);
+    const connection = { port: 34567, token: cfg.authToken };
+    expect([own.told, later.told, other.told]).toEqual([[connection], [connection], []]);
   });
 
-  test("Host 'localhost:34567' is accepted too (C9 hostname parse)", async () => {
-    const cfg = makeConfig();
-    const handle = buildFetchHandler(cfg);
-    const resp = await handle.fetchLocal(tokenRequest({
-      Origin: PINNED_ORIGIN,
-      Host: 'localhost:34567',
-    }), null);
-    expect(resp.status).toBe(200);
-    const body = await resp.json() as any;
-    expect(body.token).toBe(cfg.authToken);
+  test('a browser opened later is connected as well, each one once', () => {
+    const { bm } = browserWith();
+    const cfg = makeConfig({ browserManager: bm });
+    buildFetchHandler(cfg);
+    const own = worker(GSTACK_EXTENSION_ID);
+    (bm as any).context = Object.assign(new EventEmitter(), { serviceWorkers: () => [own] });
+    bm.connectExtension();
+    bm.connectExtension();
+    expect(own.told).toEqual([{ port: 34567, token: cfg.authToken }]);
   });
 
-  test('wrong extension Origin → 403, no token, no detail', async () => {
-    const handle = buildFetchHandler(makeConfig());
-    const resp = await handle.fetchLocal(tokenRequest({
-      Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-      Host: '127.0.0.1:34567',
-    }), null);
-    expect(resp.status).toBe(403);
-    const body = await resp.json() as any;
-    expect(body.token).toBeUndefined();
-    // No detail about WHICH check failed
-    expect(JSON.stringify(body)).not.toContain('origin');
-    expect(JSON.stringify(body)).not.toContain('host');
-  });
-
-  test('gstack-config browse_extension_id moves the token to the configured extension; the env var does not', async () => {
+  test('gstack-config browse_extension_id moves it to the configured extension; the env var does not', () => {
     const fork = 'b'.repeat(32);
-    const cfg = makeConfig();
-    const handle = buildFetchHandler(cfg);
-    const status = async (origin: string) => (await handle.fetchLocal(tokenRequest({ Origin: origin, Host: '127.0.0.1:34567' }), null)).status;
     const saved = process.env.BROWSE_EXTENSION_ID;
     process.env.BROWSE_EXTENSION_ID = fork;
     try {
-      expect(await status(`chrome-extension://${fork}`)).toBe(403);
+      const [before, after, pinned] = [worker(fork), worker(fork), worker(GSTACK_EXTENSION_ID)];
+      buildFetchHandler(makeConfig({ browserManager: browserWith(before).bm }));
+      expect(before.told).toEqual([]);
       fs.writeFileSync(path.join(privateRoot.dir, 'config.yaml'), `browse_extension_id: ${fork}\n`);
-      expect(await status(`chrome-extension://${fork}`)).toBe(200);
-      expect(await status(PINNED_ORIGIN)).toBe(403);
+      __resetRegistry();
+      buildFetchHandler(makeConfig({ browserManager: browserWith(after, pinned).bm }));
+      expect([after.told.length, pinned.told.length]).toEqual([1, 0]);
     } finally {
       if (saved === undefined) delete process.env.BROWSE_EXTENSION_ID;
       else process.env.BROWSE_EXTENSION_ID = saved;
     }
   });
+});
 
-  test('missing Origin → 403', async () => {
-    const handle = buildFetchHandler(makeConfig());
-    const resp = await handle.fetchLocal(tokenRequest({
-      Host: '127.0.0.1:34567',
-    }), null);
-    expect(resp.status).toBe(403);
+describe("the daemon's own files", () => {
+  beforeEach(() => __resetRegistry());
+  const agent = (domains?: string[]) => ({ clientId: 'agent', domains }) as unknown as TokenInfo;
+  const reads = async (info: TokenInfo | null, file: string) => {
+    let allowed = true;
+    await runAsClient(info, async () => {
+      try { validateReadPath(file); } catch { allowed = false; }
+      return { status: 200 };
+    });
+    return [allowed, mayFetchFile(info, file)];
+  };
+
+  test('are the owner\'s alone; an agent still reads other files of the project', async () => {
+    buildFetchHandler(makeConfig());
+    const state = path.join(fixtureDir, 'state');
+    const files = Object.fromEntries(['browse.json', 'browse-states/me.json', 'qa-reports/report.html', '../page.html'].map((name) => {
+      const file = path.join(state, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{}');
+      return [name, file];
+    }));
+    for (const name of ['browse.json', 'browse-states/me.json']) {
+      expect([name, await reads(null, files[name]), await reads(agent(), files[name]), await reads(agent(['example.com']), files[name])])
+        .toEqual([name, [true, true], [false, false], [false, false]]);
+    }
+    for (const name of ['qa-reports/report.html', '../page.html']) expect([name, await reads(agent(), files[name])]).toEqual([name, [true, true]]);
   });
 
-  test('web-page Origin → 403 (DNS-rebinding page cannot mint a token)', async () => {
-    const handle = buildFetchHandler(makeConfig());
-    const resp = await handle.fetchLocal(tokenRequest({
-      Origin: 'http://evil.example.com',
-      Host: '127.0.0.1:34567',
-    }), null);
-    expect(resp.status).toBe(403);
-  });
-
-  test('non-loopback Host → 403 even with the pinned Origin', async () => {
-    const handle = buildFetchHandler(makeConfig());
-    const resp = await handle.fetchLocal(tokenRequest({
-      Origin: PINNED_ORIGIN,
-      Host: 'evil.example.com:34567',
-    }), null);
-    expect(resp.status).toBe(403);
-  });
-
-  test('malformed Host → 403, not a crash', async () => {
-    const handle = buildFetchHandler(makeConfig());
-    const resp = await handle.fetchLocal(tokenRequest({
-      Origin: PINNED_ORIGIN,
-      Host: ':::not a host:::',
-    }), null);
-    expect(resp.status).toBe(403);
-  });
-
-  test('tunnel surface 404s /extension-token (not in TUNNEL_PATHS)', async () => {
-    const handle = buildFetchHandler(makeConfig());
-    const resp = await handle.fetchTunnel(tokenRequest({
-      Origin: PINNED_ORIGIN,
-      Host: '127.0.0.1:34567',
-    }), null);
-    expect(resp.status).toBe(404);
+  test('while an agent is paired, the browser opens only local files that goto would open', () => {
+    const cfg = makeConfig();
+    buildFetchHandler(cfg);
+    const page = path.join(fixtureDir, 'page.html');
+    fs.writeFileSync(page, '<p>hi</p>');
+    const answers = () => [page, path.join(fixtureDir, 'state/browse.json'), path.resolve(os.homedir(), '..')].map((file) => mayLoadFile(pathToFileURL(file).href));
+    expect(answers()).toEqual([true, true, true]);
+    createToken({ clientId: 'agent' });
+    expect(answers()).toEqual([true, false, false]);
   });
 });

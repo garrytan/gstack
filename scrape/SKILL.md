@@ -66,7 +66,8 @@ Use Aside first: the user's real browser and signed-in sessions. If unavailable,
 _gs_d() { if command -v gtimeout >/dev/null; then gtimeout 30 "$@"; elif command -v timeout >/dev/null; then timeout 30 "$@"
 elif command -v perl >/dev/null; then perl -e 'alarm(shift);exec(@ARGV)' 30 "$@"; else return 125; fi; }
 _A=aside; command -v aside >/dev/null || _A=$(command -v ~/.local/bin/aside)
-if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ] || [ -z "$_A" ]; then
+if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then echo "ASIDE_SKIPPED: GSTACK_SKIP_ASIDE=1 (don't offer Aside)"
+elif [ -z "$_A" ]; then
   echo "NEEDS_ASIDE: ${GSTACK_PLATFORM:-$(uname)}"
 elif case ${BROWSE_PUBLIC_ONLY-} in ''|0|false|off) false;; esac; then echo "ASIDE_SKIPPED: BROWSE_PUBLIC_ONLY"
 else
@@ -111,7 +112,7 @@ Applies to any non-READY BROWSER SETUP result (absent, stopped, timed-out, unava
 ```bash
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
 B="$HOME/.claude/skills/gstack/browse/dist/browse"
-[ ! -x "$B" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
+[ ! -d "$HOME/.claude/skills/gstack" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
 [ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" && echo "READY: $B" || echo "NEEDS_SETUP"
 ```
 
@@ -150,7 +151,11 @@ Label `$B` output with the same evidence lines (`URL=`, `CONSOLE_ERRORS=`, `DIFF
 **On the gstack-browser fallback, the browser-skills runtime applies.** Before
 prototyping, run `$B skill list` and read each candidate with `$B skill show
 <name>`; on a confident match (host, triggers, args all line up) run `$B skill
-run <name> [--arg key=value ...]` and emit its JSON. No match: prototype with
+run <name> [--arg key=value ...]` and emit its JSON. A skill marked
+`[not allowed yet]` came with this project. If only such a one matches, run
+`$B skill allow <name>`, read its files, tell the user what they do, and ask
+(AskUserQuestion) whether it may run here; on yes run the command it printed, on
+no treat it as no match. Never allow one without that yes. No match: prototype with
 `$B goto`, `$B text`, `$B html`, `$B links`, then append the one-line nudge
 "Say /skillify to make this a permanent skill (200ms on next call)." Codified
 skills only exist on this path — Aside has its own skills (`aside skills list`).

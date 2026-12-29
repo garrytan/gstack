@@ -19,7 +19,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ASK_NOTE } from '../hosts/claude/hooks/destructive-guard-hook.ts';
 import { freezePrecheck, plainlyInside } from '../hosts/claude/hooks/freeze-precheck.ts';
-import { CHECK_CAREFUL_SHA256, HOOK_EXTRACT_SHA256, PREFILTER_RULES, carefulFastAllow, commandIsPlainReadOnly } from '../lib/careful-prefilter';
+import { CHECK_CAREFUL_SHA256, HOOK_EXTRACT_SHA256, PREFILTER_RULES, SHELL_WORDS_SHA256, carefulFastAllow, commandIsPlainReadOnly } from '../lib/careful-prefilter';
 import { HOOK_FIELDS_ENV, HOOK_FIELDS_FLAG, hookFields, parseHookPayload } from '../lib/hook-payload';
 import { EDGE_COMMANDS, PREFILTER_MUTANTS, generateCommands, generateFreezeCases, makeFreezeLayout, type FreezeLayout } from './helpers/hook-fuzz';
 
@@ -219,6 +219,13 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     }
   });
 
+  test('the prefilter was checked against this shell-words.awk', () => {
+    const actual = createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'careful/bin/shell-words.awk'))).digest('hex');
+    if (actual !== SHELL_WORDS_SHA256) {
+      throw new Error(`careful/bin/shell-words.awk changed (sha256 ${actual}), so the prefilter now passes nothing. Re-check PREFILTER_RULES in lib/careful-prefilter.ts against it, add a new kind of command's words to test/helpers/hook-fuzz.ts, then set SHELL_WORDS_SHA256 to that value.`);
+    }
+  });
+
   test('older scripts under the new hook still read the JSON and give their own answer', () => {
     const python = Bun.which('python3');
     const tree = (older?: 'check' | 'extract') => {
@@ -295,7 +302,7 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     fs.symlinkSync(process.execPath, path.join(bunOnly, 'bun'));
     expect(carefulFastAllow(payload, ROOT, { ...env(), PATH: bunOnly })).toBe(true);
     const copy = fs.mkdtempSync(path.join(base, 'install-'));
-    for (const rel of ['careful/bin/check-careful.sh', 'careful/bin/hook-extract.sh', 'bin/gstack-state-root.sh']) {
+    for (const rel of ['careful/bin/check-careful.sh', 'careful/bin/hook-extract.sh', 'careful/bin/shell-words.awk', 'bin/gstack-state-root.sh']) {
       fs.mkdirSync(path.dirname(path.join(copy, rel)), { recursive: true });
       fs.copyFileSync(path.join(ROOT, rel), path.join(copy, rel));
     }
@@ -303,6 +310,9 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     fs.appendFileSync(path.join(copy, 'careful/bin/check-careful.sh'), '# a later rule\n');
     expect(carefulFastAllow(payload, copy, env())).toBe(false);
     fs.copyFileSync(CHECK, path.join(copy, 'careful/bin/check-careful.sh'));
+    fs.rmSync(path.join(copy, 'careful/bin/shell-words.awk'));
+    expect(carefulFastAllow(payload, copy, env())).toBe(false);
+    fs.copyFileSync(path.join(ROOT, 'careful/bin/shell-words.awk'), path.join(copy, 'careful/bin/shell-words.awk'));
     const helper = path.join(copy, 'careful/bin/hook-extract.sh');
     fs.appendFileSync(helper, '# a local edit\n');
     expect(carefulFastAllow(payload, copy, env())).toBe(false);

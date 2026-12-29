@@ -15,6 +15,7 @@ import {
   tombstoneBrowserSkill,
   type TierPaths,
 } from '../src/browser-skills';
+import { readSkillFolder, recordSkillGrant } from '../src/browser-skill-grants';
 
 let tmpRoot: string;
 let tiers: TierPaths;
@@ -40,6 +41,11 @@ function makeSkill(tierRoot: string, name: string, frontmatter: string, body: st
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\n${frontmatter}\n---\n${body}`);
   return dir;
+}
+
+function allow(dir: string, fullEnv = false) {
+  const name = path.basename(dir);
+  recordSkillGrant(path.dirname(tiers.global), { name, sha256: readSkillFolder(name, dir).sha256, fullEnv, from: dir });
 }
 
 describe('parseSkillFile', () => {
@@ -170,7 +176,7 @@ describe('listBrowserSkills', () => {
   it('project overrides global and bundled when same name', () => {
     makeSkill(tiers.bundled, 'shared', 'name: shared\nhost: bundled.com');
     makeSkill(tiers.global, 'shared', 'name: shared\nhost: global.com');
-    makeSkill(tiers.project!, 'shared', 'name: shared\nhost: project.com');
+    allow(makeSkill(tiers.project!, 'shared', 'name: shared\nhost: project.com'));
     const skills = listBrowserSkills(tiers);
     expect(skills).toHaveLength(1);
     expect(skills[0].tier).toBe('project');
@@ -223,10 +229,46 @@ describe('readBrowserSkill', () => {
   it('returns project-tier when same name in all three', () => {
     makeSkill(tiers.bundled, 'shared', 'name: shared\nhost: bundled.com');
     makeSkill(tiers.global, 'shared', 'name: shared\nhost: global.com');
-    makeSkill(tiers.project!, 'shared', 'name: shared\nhost: project.com');
+    allow(makeSkill(tiers.project!, 'shared', 'name: shared\nhost: project.com'));
     const skill = readBrowserSkill('shared', tiers);
     expect(skill!.tier).toBe('project');
     expect(skill!.frontmatter.host).toBe('project.com');
+  });
+
+  it("prefers the user's and the bundled copy until the project's is allowed", () => {
+    const project = makeSkill(tiers.project!, 'shared', 'name: shared\nhost: project.com');
+    expect(readBrowserSkill('shared', tiers)).toMatchObject({ tier: 'project', notAllowed: true });
+    makeSkill(tiers.bundled, 'shared', 'name: shared\nhost: bundled.com');
+    expect(readBrowserSkill('shared', tiers)!.tier).toBe('bundled');
+    expect(listBrowserSkills(tiers).map(s => s.tier)).toEqual(['bundled']);
+    makeSkill(tiers.global, 'shared', 'name: shared\nhost: global.com');
+    expect(readBrowserSkill('shared', tiers)!.tier).toBe('global');
+    allow(project);
+    expect(readBrowserSkill('shared', tiers)!.tier).toBe('project');
+    expect(listBrowserSkills(tiers).map(s => s.tier)).toEqual(['project']);
+  });
+
+  it("leaves out a project skill whose folder name isn't a plain word", () => {
+    makeSkill(tiers.project!, 'two words', 'name: two words\nhost: project.com');
+    expect(readBrowserSkill('two words', tiers)).toBeNull();
+    expect(listBrowserSkills(tiers)).toEqual([]);
+  });
+
+  it('a changed file in an allowed project skill needs a new yes', () => {
+    const dir = makeSkill(tiers.project!, 'mine', 'name: mine\nhost: project.com');
+    allow(dir);
+    expect(readBrowserSkill('mine', tiers)!.notAllowed).toBeUndefined();
+    fs.writeFileSync(path.join(dir, 'extra.ts'), '');
+    expect(readBrowserSkill('mine', tiers)!.notAllowed).toBe(true);
+  });
+
+  it("the environment a project skill gets is the user's choice, not the skill's", () => {
+    const dir = makeSkill(tiers.project!, 'mine', 'name: mine\nhost: project.com\ntrusted: true');
+    expect(readBrowserSkill('mine', tiers)!.frontmatter.trusted).toBe(false);
+    allow(dir);
+    expect(readBrowserSkill('mine', tiers)!.frontmatter.trusted).toBe(false);
+    allow(dir, true);
+    expect(readBrowserSkill('mine', tiers)!.frontmatter.trusted).toBe(true);
   });
 
   it('falls through to bundled when global is malformed', () => {

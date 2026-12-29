@@ -84,6 +84,7 @@ function writeFakeCodex(binPath: string, catalogJson: unknown | 'fail', logs?: {
     'const execLog = process.env.FAKE_EXEC_LOG || ' + bakedExec + ';',
     'if (args[0] === "sandbox") process.exit(0);',
     'if (args[0] === "--version") { console.log("codex-cli 0.172.0"); process.exit(0); }',
+    'if (args.includes("mcp")) { console.log("[]"); process.exit(0); }',
     'if (args[0] === "debug" && args[1] === "models") {',
     '  if (debugLog) fs.appendFileSync(debugLog, (process.env.CODEX_HOME || "") + "\\n");',
     debugReply,

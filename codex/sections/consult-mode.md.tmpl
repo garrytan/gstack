@@ -29,11 +29,11 @@ ls -t "$PLAN_ROOT"/*.md 2>/dev/null | xargs grep -l "$(basename $(pwd))" 2>/dev/
 If no project-scoped match, fall back to `ls -t "$PLAN_ROOT"/*.md 2>/dev/null | head -1`
 but warn: "Note: this plan may be from a different project — verify before sending to Codex."
 
-**IMPORTANT — embed content, don't reference path:** Codex runs sandboxed to the repo
-root and cannot access `~/.claude/plans/` or any files outside the repo. You MUST
-read the plan file yourself and embed its FULL CONTENT in the prompt below. Do NOT tell
-Codex the file path or ask it to read the plan file — it will waste 10+ tool calls
-searching and fail.
+**IMPORTANT — embed content, don't reference path:** Codex's read-only sandbox stops
+writes, not reads: it can open files outside the repo, private ones included. So never
+count on the sandbox to keep a file from Codex. You MUST read the plan file yourself and
+embed its FULL CONTENT in the prompt below. Do NOT tell Codex the file path or ask it to
+read the plan file: that sends it searching outside the repo.
 
 Also: scan the plan content for referenced source file paths (patterns like `src/foo.ts`,
 `lib/bar.py`, paths containing `/` that exist in the repo). If found, list them in the
@@ -89,7 +89,7 @@ if [ -z "$PYTHON_CMD" ]; then
   exit 1
 fi
 cd "$_REPO_ROOT" || exit 1
-PROMPT_FILE="$_REPO_ROOT/.gstack/tmp/<prompt-file-name>"
+PROMPT_FILE="${_REPO_ROOT:?}/.gstack/tmp/<prompt-file-name>"
 [ -s "$PROMPT_FILE" ] || { echo "Not run: $PROMPT_FILE is missing or empty, so the prompt was never written. Write it, then run by hand: codex exec - -C $_REPO_ROOT < $PROMPT_FILE" >&2; exit 1; }
 {{CODEX_SELECT:exec:540}}
 _SID=""

@@ -665,7 +665,7 @@ One short page does it, in six steps:
 3. **Can a revert undo it?** For most changes it can, and no reviewer starts. Data lost, private data or access exposed, money or messages sent, a permanent release, people hurt or outside code trusted gets [a second look](../review/second-look.md) by two readers. A serious problem that can't be fixed makes the pull request a draft, with that problem in its first line.
 4. **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
 5. **Pull request.** At most three plain lines on what changes for the person using it, then how to undo it and how it was tested. [writing-prs.md](writing-prs.md) has the full shape.
-6. **Finish.** It merges only if you asked, and only the exact commit it tested.
+6. **Finish.** It merges only if you asked, and only the exact commit it tested. Right before that it reads the new comments on the pull request; if someone asks to wait, it doesn't merge.
 
 It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework: if the project has no tests, the pull request says so.
 
@@ -702,6 +702,8 @@ This is my **deploy pipeline mode**.
 `/gstack-ship` creates the PR. `/land-and-deploy` finishes the job: merge, deploy, verify.
 
 It confirms PR readiness and your merge approval, merges, then monitors CI and deployment before checking production. If deployment breaks, it reports what failed and whether rollback is available. If the new revision's deployment cannot be confirmed, it reports that uncertainty rather than treating a healthy old page as proof.
+
+Some releases break only after a few minutes. So when the merge put something live, it looks at the live site again ten minutes after the first check and reports only then. If the merge deployed nothing, it doesn't wait. If you don't want the wait, say so.
 
 The first run, or a changed deployment configuration, triggers a dry-run walk-through so you can verify the pipeline before anything irreversible happens. An unchanged, previously confirmed configuration skips that walkthrough, not readiness checks or merge approval. Approval is bound to the exact PR head and destination branch; changing either requires fresh readiness and approval.
 
@@ -1379,14 +1381,22 @@ Four skills that add safety rails to any Claude Code session. They work via Clau
 Say "careful mode" or run `/careful` when you're working near production, running destructive commands, or just want a safety net. Every Bash and PowerShell command gets checked against known-dangerous patterns:
 
 - `rm -rf` / `rm -r` of anything that isn't scratch — recursive delete
-- `rm`, `find -delete`, `rsync --delete`, `shred` or `unlink` outside the session folder, or through a variable that may be unset — files git can't bring back (a plain `rm` or `unlink` of a file inside another `git worktree` of the same repository doesn't ask)
+- `rm`, `find -delete`, `rsync --delete`, `shred` or `unlink` outside the session folder, or through a variable that may be unset, and emptying a file there (`truncate -s 0`, `: >`, `cp /dev/null`) — files git can't bring back (a plain `rm` or `unlink` of a file inside another `git worktree` of the same repository doesn't ask)
 - SQL `DELETE` with or without a `WHERE`, `TRUNCATE`, and `DROP TABLE` / `DROP DATABASE` run by a database client — data loss. Matching is best effort. Some searches that contain delete text ask too. Codex can't ask, so an interactive session blocks the command. With nobody there to answer (`claude -p`, `codex exec`), the every-session hook warns and lets it run. The hook reads shell commands only. It doesn't see a delete sent through an MCP or other database tool, or SQL inside a file (`psql -f cleanup.sql`). There, the skill's instructions tell the agent to ask, and nothing enforces it
 - `git push --force` / `-f` / `+ref` / `--force-with-lease` and remote branch deletes — history rewrite
-- `git reset --hard`, `checkout -- paths`, `checkout -f`, `switch -f`, `restore`, `clean -f` — only when the tree really has uncommitted work they would discard; `stash drop` and `worktree remove --force` always
+- `git reset --hard`, `checkout -- paths`, `checkout -f`, `switch -f`, `restore`, `clean -f`, `clean -i` — only when the tree really has uncommitted work they would discard; `stash drop` and `worktree remove --force` always
 - `filter-branch`, `filter-repo`, BFG, `reflog expire --expire=now`, `gc --prune=now` — history you can't get back
 - database resets (`prisma migrate reset`, `supabase db reset`, `rails db:drop`, `dropdb`, `FLUSHALL`) and cloud deletes (`terraform destroy`, `aws` delete calls, `helm uninstall`, `gh repo delete`, `docker volume rm`)
 - `kubectl delete` — production resource deletion
 - `docker rm -f` / `docker system prune` — container/image loss
+
+What the check reads is the command, not what a program does when it runs. It fills in variables the command itself sets, follows `cd`, and looks into `bash -c`, `xargs`, Git aliases given with `-c` and short `python -c` / `node -e` code. These it doesn't see, or lets pass on purpose:
+
+- a delete inside a script file, a Makefile target or an npm script, or in program code that works out the path itself
+- a program or path that comes from another program's output, a file or your shell's own settings (an alias in `.gitconfig`, a function in `.bashrc`)
+- new content written over a file (`>`, `cp`, `mv`), inside or outside the session folder
+- changing branches in another repository without a push (`fetch` with `+`, `update-ref`, `fast-import`), or undoing an uncommitted edit by patching it back or writing the old version over it
+- a plain `rm` of files inside the session folder, including files Git has never seen
 
 On Windows the same hook checks Claude Code's PowerShell tool and any `pwsh`/`powershell`/`cmd` launched from Bash: `Remove-Item` and its aliases with `-Recurse`/`-Force` (any parameter prefix), cmd `rd /s` and `del /s`, `Format-Volume`, `Clear-Disk`, `Clear-Content` and .NET deletes ask, and encoded or dynamic PowerShell (`-EncodedCommand`, `iex`, `Start-Process` of a shell, `& $cmd`) asks because it can't be inspected. PowerShell coverage is best-effort; Claude Code permission deny rules such as `"PowerShell(Remove-Item *)"` are the hard stop.
 

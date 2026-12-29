@@ -9,6 +9,8 @@
 #   GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
 #   git --no-pager --no-lazy-fetch --no-replace-objects
 #       -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short
+#       -c log.diffMerges=separate -c format.pretty=medium -c submodule.recurse=false
+#       -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false -c gpg.ssh.program=false
 #
 # Only query shapes that cannot run clean/process filters, textconv or external
 # diff drivers, signature verifiers, pagers, transports, or index/ref writes are
@@ -46,9 +48,13 @@ for arg in "$@"; do
   [ "$arg" = "--" ] && break
   case "$arg" in
     --output|--output=*) refuse "'$arg' writes files" ;;
-    --ext-diff|--textconv|--filters|--path|--path=*) refuse "'$arg' can run configured diff drivers or filters" ;;
+    --ext-d*|--textc*|--filters|--path|--path=*) refuse "'$arg' can run configured diff drivers or filters" ;;
     --show-signature|*%G*|*'%(signature'*) refuse "'$arg' runs a signature verifier" ;;
-    --no-index|--recurse-submodules) refuse "'$arg' reads outside the repository's committed objects" ;;
+    --remerge-diff|--diff-merges|--diff-merges=r*) refuse "'$arg' can run configured merge drivers" ;;
+    --alternate-refs) refuse "'$arg' runs a configured command" ;;
+    --submodule=short) ;;
+    --subm*) refuse "'$arg' can run a submodule's configured diff drivers" ;;
+    --no-ind*|--recurse*) refuse "'$arg' reads outside the repository's committed objects" ;;
   esac
 done
 
@@ -63,14 +69,24 @@ positional_before_dashdash() {
 
 extra=()
 case "$sub" in
-  rev-parse|ls-tree|cat-file|rev-list|merge-base|for-each-ref|show-ref) ;;
+  rev-parse|ls-tree|rev-list|merge-base|for-each-ref|show-ref) ;;
+  cat-file)
+    for arg in "$@"; do
+      case "$arg" in
+        --filter=*) ;;
+        --t*|--fil*) refuse "'$arg' can run configured diff drivers or filters" ;;
+      esac
+    done
+    ;;
   log|show) extra=(--no-ext-diff --no-textconv) ;;
   grep)
+    pager_flag='^-[^-efmABC]*O' # also inside a group such as -nO; the letters left out take the rest of the word as their value
     for arg in "$@"; do
       [ "$arg" = "--" ] && break
       case "$arg" in
-        -O*|--open-files-in-pager*) refuse "'$arg' launches a pager program" ;;
+        --op*) refuse "'$arg' launches a pager program" ;;
       esac
+      [[ ! $arg =~ $pager_flag ]] || refuse "'$arg' launches a pager program"
     done
     ;;
   symbolic-ref)
@@ -146,4 +162,6 @@ unset GIT_EXTERNAL_DIFF GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
 export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
 exec git --no-pager --no-lazy-fetch --no-replace-objects \
   -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short \
+  -c log.diffMerges=separate -c format.pretty=medium -c submodule.recurse=false \
+  -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false -c gpg.ssh.program=false \
   ${dir_args[@]+"${dir_args[@]}"} "$sub" ${extra[@]+"${extra[@]}"} "$@"

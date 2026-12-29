@@ -2493,8 +2493,12 @@ EOF
 # Reads _PW_FAIL_REASON (the best-effort Chromium bootstrap in # 2 records why
 # the bundled browser is unusable) so the line never promises a fallback
 # browser that cannot launch. GSTACK_SKIP_ASIDE=1 (the library's and the
-# skills' opt-out) counts as Aside absent. Pinned by test/setup-browser-hint.test.ts.
+# skills' opt-out) counts as Aside absent and is never asked to install it. Pinned by test/setup-browser-hint.test.ts.
 _browser_hint() {
+  local _install="install Aside (aside.com, macOS 15+) or " _primary=" (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
+  if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then
+    _install="Aside skipped by request (GSTACK_SKIP_ASIDE=1); " _primary="; Aside skipped by request (GSTACK_SKIP_ASIDE=1)"
+  fi
   if [ "${GSTACK_SKIP_ASIDE:-}" != "1" ] && command -v aside >/dev/null 2>&1; then
     if [ -n "${_PW_FAIL_REASON:-}" ]; then
       log "  browser: Aside (primary) — gstack browser fallback unavailable (Chromium bootstrap: ${_PW_FAIL_REASON})"
@@ -2503,11 +2507,11 @@ _browser_hint() {
     fi
   elif [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
     # An explicit opt-out (GSTACK_SKIP_PLAYWRIGHT=1) is a request, not a failure — same wording as the summary.
-    log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); install Aside (aside.com, macOS 15+) or re-run ./setup without the flag"
+    log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); ${_install}re-run ./setup without the flag"
   elif [ -n "${_PW_FAIL_REASON:-}" ]; then
-    log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; install Aside (aside.com, macOS 15+) or fix the bootstrap and re-run ./setup"
+    log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; ${_install}fix the bootstrap and re-run ./setup"
   else
-    log "  browser: gstack browser (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
+    log "  browser: gstack browser${_primary}"
   fi
 }
 
@@ -3312,6 +3316,21 @@ if [ "$LAB_MODE" -eq 0 ]; then
     --install-dir "$SOURCE_GSTACK_DIR" --skills-dir "$INSTALL_SKILLS_DIR"; then
     if [ "$CODEX_REPO_LOCAL" -eq 0 ]; then unset GSTACK_DEFER_CLAUDE_RENAME_PRUNE; fi
   fi
+fi
+
+# Without support for links (the default on Windows) Git writes a tracked link as a text file holding the link's target, and
+# installed pre-push hooks start this one by name. Make it a link again, or a small program where that can't be done.
+# Git Bash gets the program in any case: its cp stops at a link or copies what it leads to, so the copies made below need a file.
+# --assume-unchanged keeps an update from taking the program for a local edit.
+_REFRESH_HOOKS="$IS_WINDOWS"
+_HOOK_LINK="$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush"
+case "${OSTYPE:-}" in msys*|cygwin*) _HOOK_LINK="" ;; esac
+if [ -z "$_HOOK_LINK" ] || { [ ! -L "$_HOOK_LINK" ] \
+  && { [ "$IS_WINDOWS" -eq 1 ] || ! _link_or_copy gstack-redact-prepush.sh "$_HOOK_LINK"; }; }; then
+  _REFRESH_HOOKS=1
+  cp -f "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush-start.js" "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush.new.$$" \
+    && mv -f "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush.new.$$" "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush"
+  git -C "$SOURCE_GSTACK_DIR" update-index --assume-unchanged bin/gstack-redact-prepush 2>/dev/null || true
 fi
 
 # 1. Build browse binary if needed (smart rebuild: stale sources, package.json, lock).
@@ -7028,6 +7047,12 @@ if [ "${LAB_MODE:-0}" -eq 0 ] && ! grep -q '^redact_prepush_hook:' "$_GSTACK_CFG
     log "     Enable once: gstack-config set redact_prepush_hook true — /gstack-ship"
     log "     installs the hook automatically in every repo you ship from."
   fi
+fi
+
+# Elsewhere an installed hook from an earlier gstack replaces itself at its next push.
+if [ "$_REFRESH_HOOKS" -eq 1 ] && [ "${LAB_MODE:-0}" -eq 0 ]; then
+  bun_cmd --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SOURCE_GSTACK_DIR/bin/gstack-global-discover.ts" --since 730d --format json 2>/dev/null \
+    | bun_cmd --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SOURCE_GSTACK_DIR/bin/gstack-redact" refresh-prepush-hooks || true
 fi
 
 if [ -n "$_UC_INITIAL" ]; then

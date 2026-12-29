@@ -98,6 +98,7 @@ describe('gstack outside reviews use the same precedence', () => {
   fs.mkdirSync(fakeBin, { recursive: true });
   fs.writeFileSync(path.join(fakeBin, 'codex'), `#!/usr/bin/env bash
 [ "$1" = sandbox ] && exit 0
+case " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac
 printf '%s\\n' "$@" > '${capture}'
 cat >/dev/null
 while [ "$#" -gt 0 ]; do [ "$1" = -o ] && printf 'SCORE: 8\\nAMBIGUITIES: NONE\\n' > "$2"; shift; done

@@ -26,6 +26,7 @@ if (args[0] === 'sandbox') process.exit(0);
 if (args[0] === 'debug') process.exit(1);
 if (args[0] === '--version') { console.log('codex-cli 0.170.0'); process.exit(0); }
 if (args.includes('reply OK')) { console.log('OK'); process.exit(0); }
+if (args.includes('mcp')) { console.log('[]'); process.exit(0); }
 const prompt = await Bun.stdin.text();
 if (process.env.PROMPT_SINK) writeFileSync(process.env.PROMPT_SINK, prompt);
 if (process.env.ARGS_SINK) writeFileSync(process.env.ARGS_SINK, args.join('\\n'));

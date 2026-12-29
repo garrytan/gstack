@@ -1,0 +1,62 @@
+/** bin/gstack-gbrain: how gstack's skills save a page to the brain. */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { runScriptSync } from '../lib/script-invocation';
+
+const BIN = path.join(import.meta.dir, '..', 'bin', 'gstack-gbrain');
+const PAGE = '---\ntitle: "Retro: week 12"\ntags: [retro, week-12]\n---\n# Week 12\n\nWe shipped 4 changes. Ünïcode stays.\n';
+let root: string;
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-gbrain-'));
+  fs.mkdirSync(path.join(root, 'bin'));
+});
+afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+/** A gbrain that notes its arguments, keeps the page it was given, and exits with `code`. */
+function fakeGbrain(code = 0): void {
+  const file = path.join(root, 'bin', 'gbrain');
+  fs.writeFileSync(file, `#!/bin/sh\necho "$@" >> "${root}/calls"\ncat > "${root}/page"\nexit ${code}\n`, { mode: 0o755 });
+}
+function save(args: string[], input = PAGE) {
+  const PATH = `${path.join(root, 'bin')}:${path.dirname(process.execPath)}:/usr/bin:/bin`;
+  return runScriptSync(BIN, args, { input, encoding: 'utf-8', env: { PATH, HOME: root, GSTACK_HOME: path.join(root, '.gstack') } });
+}
+const calls = () => (fs.existsSync(path.join(root, 'calls')) ? fs.readFileSync(path.join(root, 'calls'), 'utf-8') : '');
+
+describe.skipIf(process.platform === 'win32')('gstack-gbrain put', () => {
+  test('hands an ordinary page to gbrain byte for byte, in the default source', () => {
+    fakeGbrain();
+    expect(save(['put', 'retros/week-12']).status).toBe(0);
+    expect(fs.readFileSync(path.join(root, 'page'), 'utf-8')).toBe(PAGE);
+    expect(calls()).toBe('put retros/week-12 --source default\n');
+  });
+
+  test('passes a source and a revision on', () => {
+    fakeGbrain();
+    expect(save(['put', 'retros/week-12', '--source', 'notes', '--expected-revision', 'a1-b2']).status).toBe(0);
+    expect(calls()).toBe('put retros/week-12 --source notes --expected-revision a1-b2\n');
+  });
+
+  test('returns gbrain\'s own exit code when it saves nothing', () => {
+    fakeGbrain(7);
+    expect(save(['put', 'retros/week-12']).status).toBe(7);
+  });
+
+  test('refuses anything else without calling gbrain', () => {
+    fakeGbrain();
+    for (const args of [[], ['put'], ['get', 'a'], ['put', 'a', '--content', 'x'], ['put', '--source', 'a'], ['put', 'a b'], ['put', 'a', '--source']]) {
+      expect(save(args).status).toBe(2);
+    }
+    expect(save(['put', 'a'], ' \n').status).toBe(2);
+    expect(calls()).toBe('');
+  });
+
+  test('says so when gbrain is not installed', () => {
+    const result = save(['put', 'retros/week-12']);
+    expect(result.status).toBe(127);
+    expect(result.stderr).toContain('gbrain is not on PATH');
+  });
+});

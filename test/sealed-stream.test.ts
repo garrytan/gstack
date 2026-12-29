@@ -153,7 +153,7 @@ function landedFixture() {
 }
 
 const OLD_LIMIT = 256 * 1024 * 1024;
-const opts = (dir: string) => ({ repoRoot: dir, targets: [], baseRef: 'main', remoteUrl: null, target: 't' });
+const opts = (dir: string) => ({ repoRoot: dir, targets: [], baseRef: 'main', urls: [], target: 't' });
 
 describe('streamed reads match the pre-fix buffered path', () => {
   test('textFindings: equal findings at every read size', () => {
@@ -246,7 +246,7 @@ describe('streamed reads still fail closed, and say why', () => {
     const blob = r.git('rev-parse', 'HEAD:payload.txt');
     fs.rmSync(path.join(r.dir, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
     fs.rmSync(path.join(r.dir, 'payload.txt'));
-    const report = evaluateSealed({ repoRoot: r.dir, targets: [{ commits: [pushed], pushedSha: pushed }], baseRef: 'main', remoteUrl: null, target: 'origin' });
+    const report = evaluateSealed({ repoRoot: r.dir, targets: [{ commits: [pushed], pushedSha: pushed }], baseRef: 'main', urls: [], target: 'origin' });
     expect(report.status).toBe('error');
     expect(report.error).toMatch(/^could not read the published commits: git diff-tree -p failed \(exit 128\): (fatal|error): /);
     expect(report.notes.some(n => /^skipping failed \(git diff-tree -p failed \(exit 128\)/.test(n))).toBe(true);

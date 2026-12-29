@@ -113,9 +113,12 @@ function loadBackground() {
     },
     storage: {
       local: {
+        setAccessLevel: () => Promise.resolve(),
         get: () => never,
         set: (obj: unknown) => { calls.storageSet.push(obj); return Promise.resolve(); },
       },
+      session: { get: () => never, set: () => Promise.resolve() },
+      onChanged: { addListener: () => {} },
     },
     tabs: {
       onActivated: { addListener: () => {} },
@@ -279,7 +282,7 @@ describe('background.js ↔ sender-auth.js wiring', () => {
 
   test('manifest keeps a classic (non-module) service worker — importScripts requires it', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf-8'));
-    expect(manifest.background.service_worker).toBe('background.js');
+    expect(fs.readFileSync(path.join(EXT_DIR, manifest.background.service_worker), 'utf-8')).toContain("importScripts('background.js')");
     expect(manifest.background.type).toBeUndefined();
   });
 });

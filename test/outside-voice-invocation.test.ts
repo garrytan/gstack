@@ -57,7 +57,7 @@ if (process.env.FAKE_STDERR_FILE) process.stderr.write(await Bun.file(process.en
 process.exit(process.env.FAKE_MODE === 'nonzero' ? 4 : 0);
 `;
 fs.writeFileSync(FAKE_CLAUDE, fakeSource);
-fs.writeFileSync(path.join(BIN, 'codex'), `#!/usr/bin/env bun\n${fakeSource}`, {mode:0o755});
+fs.writeFileSync(path.join(BIN, 'codex'), `#!/usr/bin/env bun\nif (process.argv.includes('mcp')) { console.log('[]'); process.exit(0); }\n${fakeSource}`, {mode:0o755});
 
 function environment(host: 'codex' | 'claude'): NodeJS.ProcessEnv {
   return {...process.env, GSTACK_ROOT:ROOT, GSTACK_BIN:path.join(ROOT,'bin'),
@@ -422,6 +422,7 @@ esac
     fs.writeFileSync(path.join(stubborn, 'codex'), `#!/bin/bash
 [ "$1" = sandbox ] && exit 0
 [ "$1" = debug ] && exit 1
+case " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac
 trap '' TERM
 echo $$ > "$STUBBORN_PID"
 echo 'Partial finding before the deadline'

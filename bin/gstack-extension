@@ -3,11 +3,46 @@
 #
 # When using $B connect, the extension auto-loads. This script is for
 # installing it in your regular Chrome (not the Playwright-controlled one).
+#
+#   gstack-extension       how to install it
+#   gstack-extension key   put PORT:KEY on the clipboard, for the side panel's
+#                          port field: needed once
+#   gstack-extension key --new   the same with a new key; the old one stops working
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+clip() {
+  if command -v pbcopy >/dev/null 2>&1; then pbcopy
+  elif command -v clip.exe >/dev/null 2>&1; then clip.exe
+  elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then wl-copy
+  elif command -v xclip >/dev/null 2>&1; then xclip -selection clipboard >/dev/null 2>&1
+  else return 1
+  fi
+}
+
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+STATE_FILE="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'const { resolveConfig } = await import(process.argv[1]); process.stdout.write(resolveConfig().stateFile)' "$REPO_ROOT/browse/src/config.ts" 2>/dev/null || true)"
+STATE_FILE="${STATE_FILE:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/browse.json}"
+field() { sed -n 's/^ *"'"$1"'": *"\{0,1\}\([^",]*\)"\{0,1\},\{0,1\}$/\1/p' "$STATE_FILE" 2>/dev/null | head -1; }
+
+if [ "${1:-}" = "key" ]; then
+  shift
+  OUT="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$REPO_ROOT/browse/src/panel-key-cli.ts" "$@")" || exit 1
+  CONNECTION="${OUT%%$'\n'*}"
+  if ! printf '%s' "$CONNECTION" | clip; then
+    echo "No clipboard tool found. Type PORT:KEY yourself: the port is ${CONNECTION%%:*}, the key is in ${OUT#*$'\n'}."
+    exit 1
+  fi
+  echo "Copied. In Chrome's gstack side panel click the text at the bottom right and paste. You need this only once."
+  echo "Whoever has this key can steer the browser from this computer, so don't paste it anywhere else."
+  if [ "${1:-}" = "--new" ]; then
+    echo "The old key no longer connects a panel. If somebody else had it, also run \$B stop: that ends what they have open."
+  fi
+  exit 0
+fi
 
 # Find the extension directory
 EXT_DIR=""
@@ -24,14 +59,9 @@ if [ -z "$EXT_DIR" ]; then
 fi
 
 # Copy path to clipboard
-echo -n "$EXT_DIR" | pbcopy 2>/dev/null
+printf '%s' "$EXT_DIR" | clip 2>/dev/null || true
 
-# Get browse server port
-PORT=""
-STATE_FILE="$REPO_ROOT/.gstack/browse.json"
-if [ -f "$STATE_FILE" ]; then
-  PORT=$(grep -o '"port":[0-9]*' "$STATE_FILE" | grep -o '[0-9]*')
-fi
+PORT="$(field port)"
 
 echo "gstack Chrome Extension Setup"
 echo "=============================="
@@ -63,5 +93,6 @@ osascript -e 'tell application "Google Chrome" to open location "chrome://extens
 echo "  2. Toggle 'Developer mode' ON (top-right)"
 echo "  3. Click 'Load unpacked'"
 echo "  4. In the file picker: Cmd+Shift+G → paste (path is in your clipboard) → Enter → Select"
-echo "  5. Click the gstack puzzle icon in toolbar → enter port: ${PORT:-<check \$B status>}"
-echo "  6. Click 'Open Side Panel'"
+echo "  5. Click the gstack icon in the toolbar to open the side panel"
+echo "  6. Run '$SCRIPT_DIR/gstack-extension key' in your project's folder, click 'enter key' at the bottom right of the side panel, paste"
+echo "     Once is enough: the panel finds the browse server again after a restart."

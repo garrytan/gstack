@@ -25,6 +25,7 @@ const BUN_SHEBANG = '#!/usr/bin/env -S bun --no-env-file --config=/dev/null --ts
 function writeCommandShim(dir: string, name: string, tsBody: string): string {
   fs.mkdirSync(dir, { recursive: true });
   const script = path.join(dir, `${name}.shim.ts`);
+  if (name === 'codex') tsBody = `if (process.argv.includes('mcp')) { console.log('[]'); process.exit(0); }\n${tsBody}`;
   fs.writeFileSync(script, tsBody);
   if (IS_WIN) {
     const cmd = path.join(dir, `${name}.cmd`);

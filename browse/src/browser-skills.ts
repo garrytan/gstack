@@ -10,6 +10,10 @@
  *   global:   ~/.gstack/browser-skills/<name>/
  *   bundled:  <gstack-install>/browser-skills/<name>/   (read-only, ships with gstack)
  *
+ * A project skill counts only once the user allowed it on this machine
+ * (browser-skill-grants.ts). Until then it can be listed and shown but not run,
+ * and it never hides a global or bundled skill of the same name.
+ *
  * No INDEX.json. `listBrowserSkills()` walks the three directories every call
  * (~5-10ms for 50 skills, invisible). Eliminates a whole class of "index
  * drifted from disk" bugs.
@@ -24,6 +28,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as cp from 'child_process';
 import { resolveStateRoot } from '../../lib/state-root';
+import { readSkillFolder, skillGrant, type SkillFile } from './browser-skill-grants';
 
 // ─── Types ──────────────────────────────────────────────────────
 
@@ -48,6 +53,8 @@ export interface SkillFrontmatter {
    * Trust flag. true = full env passed to spawn (human-authored, audited).
    * false (default) = scrubbed env, locked cwd. Orthogonal to scoped-token
    * capabilities: untrusted skills still get a read+write daemon token.
+   * A project skill can't set this for itself: listBrowserSkills and
+   * readBrowserSkill take it from the user's grant.
    */
   trusted: boolean;
   /** Optional semver-ish version string for skill upgrades. */
@@ -69,6 +76,10 @@ export interface BrowserSkill {
   frontmatter: SkillFrontmatter;
   /** SKILL.md prose body (everything after the frontmatter block). */
   bodyMd: string;
+  /** Project tier only: the user hasn't allowed these contents, so it must not run. */
+  notAllowed?: true;
+  /** Project tier, allowed: the exact files the user allowed. Run these, not the ones in `dir`. */
+  files?: SkillFile[];
 }
 
 export interface TierPaths {
@@ -76,6 +87,11 @@ export interface TierPaths {
   project: string | null;
   global: string;
   bundled: string;
+}
+
+/** The gstack state folder these tiers belong to (the global tier sits directly in it). */
+export function tierStateRoot(tiers: TierPaths): string {
+  return path.dirname(tiers.global);
 }
 
 // ─── Tier resolution ────────────────────────────────────────────
@@ -314,81 +330,85 @@ function stripQuotes(v: string): string {
 
 // ─── Listing + reading ──────────────────────────────────────────
 
+/** Read one skill folder. Null when it isn't there or its SKILL.md doesn't parse. */
+function loadSkill(name: string, tier: SkillTier, t: TierPaths): BrowserSkill | null {
+  const root = t[tier];
+  if (!root || name.startsWith('.') || /[\\/]/.test(name)) return null;
+  // Its name ends up in commands gstack prints for the user to run.
+  if (tier === 'project' && !/^[\w.-]+$/.test(name)) return null;
+  const dir = path.join(root, name);
+  try {
+    const { frontmatter, bodyMd } = parseSkillFile(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf-8'), { skillName: name });
+    const skill: BrowserSkill = { name, tier, dir, frontmatter, bodyMd };
+    if (tier !== 'project') return skill;
+
+    frontmatter.trusted = false;
+    try {
+      const folder = readSkillFolder(name, dir);
+      const grant = skillGrant(tierStateRoot(t), folder.sha256);
+      if (grant) {
+        frontmatter.trusted = grant === 'full-env';
+        return { ...skill, files: folder.files };
+      }
+    } catch {
+      // A folder that can't be hashed can't be allowed either.
+    }
+    return { ...skill, notAllowed: true };
+  } catch {
+    // Malformed skill — best-effort; skill-validation tests catch these at build time.
+    return null;
+  }
+}
+
+/** Every skill of one tier, tombstones and other dotfiles excluded. */
+function listTier(tier: SkillTier, t: TierPaths): BrowserSkill[] {
+  const root = t[tier];
+  if (!root) return [];
+  let entries: string[];
+  try { entries = fs.readdirSync(root); } catch { return []; }
+  return entries.sort().map(entry => loadSkill(entry, tier, t)).filter(s => s !== null);
+}
+
+/** The project's skills the user hasn't allowed, including those a global or bundled one hides. */
+export function listNotAllowedSkills(tiers?: TierPaths): BrowserSkill[] {
+  return listTier('project', tiers ?? defaultTierPaths()).filter(s => s.notAllowed);
+}
+
+/** The project's own copy of a skill, allowed or not, whatever the other tiers hold. */
+export function readProjectSkill(name: string, tiers?: TierPaths): BrowserSkill | null {
+  return loadSkill(name, 'project', tiers ?? defaultTierPaths());
+}
+
 /**
  * Walk all three tiers and return every visible skill (tombstones excluded).
  * Tier precedence: project > global > bundled. If the same skill name appears
- * in multiple tiers, the entry from the highest-priority tier wins.
+ * in multiple tiers, the entry from the highest-priority tier wins. Project
+ * skills the user hasn't allowed come last.
  */
 export function listBrowserSkills(tiers?: TierPaths): BrowserSkill[] {
   const t = tiers ?? defaultTierPaths();
+  const project = listTier('project', t);
   const seen = new Map<string, BrowserSkill>();
-
-  // Walk in priority order: project first, so it wins over global/bundled.
-  const order: Array<{ tier: SkillTier; root: string | null }> = [
-    { tier: 'project', root: t.project },
-    { tier: 'global', root: t.global },
-    { tier: 'bundled', root: t.bundled },
-  ];
-
-  for (const { tier, root } of order) {
-    if (!root || !fs.existsSync(root)) continue;
-    let entries: string[];
-    try { entries = fs.readdirSync(root); } catch { continue; }
-    for (const entry of entries) {
-      if (entry.startsWith('.') || entry === '.tombstones') continue;
-      if (seen.has(entry)) continue; // higher-priority tier already claimed this name
-      const dir = path.join(root, entry);
-      let stat: fs.Stats;
-      try { stat = fs.statSync(dir); } catch { continue; }
-      if (!stat.isDirectory()) continue;
-
-      const skillFile = path.join(dir, 'SKILL.md');
-      if (!fs.existsSync(skillFile)) continue;
-
-      try {
-        const content = fs.readFileSync(skillFile, 'utf-8');
-        const { frontmatter, bodyMd } = parseSkillFile(content, { skillName: entry });
-        seen.set(entry, { name: entry, tier, dir, frontmatter, bodyMd });
-      } catch {
-        // Malformed skill — skip silently. listBrowserSkills is best-effort;
-        // skill-validation tests catch these at build time.
-        continue;
-      }
-    }
+  for (const skill of [
+    ...project.filter(s => !s.notAllowed),
+    ...listTier('global', t),
+    ...listTier('bundled', t),
+    ...project.filter(s => s.notAllowed),
+  ]) {
+    if (!seen.has(skill.name)) seen.set(skill.name, skill);
   }
-
   return Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
- * Read a single skill by name (first-tier-wins). Returns null if not found
- * in any tier.
+ * Read a single skill by name, in the same order as listBrowserSkills. Returns
+ * null if not found in any tier.
  */
 export function readBrowserSkill(name: string, tiers?: TierPaths): BrowserSkill | null {
   const t = tiers ?? defaultTierPaths();
-  const order: Array<{ tier: SkillTier; root: string | null }> = [
-    { tier: 'project', root: t.project },
-    { tier: 'global', root: t.global },
-    { tier: 'bundled', root: t.bundled },
-  ];
-
-  for (const { tier, root } of order) {
-    if (!root) continue;
-    const dir = path.join(root, name);
-    const skillFile = path.join(dir, 'SKILL.md');
-    if (!fs.existsSync(skillFile)) continue;
-
-    try {
-      const content = fs.readFileSync(skillFile, 'utf-8');
-      const { frontmatter, bodyMd } = parseSkillFile(content, { skillName: name });
-      return { name, tier, dir, frontmatter, bodyMd };
-    } catch {
-      // Malformed — try next tier.
-      continue;
-    }
-  }
-
-  return null;
+  const project = loadSkill(name, 'project', t);
+  if (project && !project.notAllowed) return project;
+  return loadSkill(name, 'global', t) ?? loadSkill(name, 'bundled', t) ?? project;
 }
 
 // ─── Tombstone (rm) ─────────────────────────────────────────────

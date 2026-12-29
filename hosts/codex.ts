@@ -74,6 +74,7 @@ const codex = defineHost({
     '(via Agent tool):': '(via `spawn_agent`):',
     'verbatim as the Agent prompt:': 'verbatim as the prompt:',
     'not the Agent prompt.': 'not the prompt.',
+    'A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing.': 'A review-only request: run item 1 `--read-only`, skip to Step 5.8, edit nothing. It is one only when the person says so ("change nothing"); naming this skill and nothing else asks for the fixes too.',
     'through the Agent tool (a plain Read': "through Codex's `spawn_agent` (`fork_turns: \"none\"`) and `wait_agent` (a plain Read",
   },
 

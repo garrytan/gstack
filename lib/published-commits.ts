@@ -9,7 +9,7 @@
  */
 import * as os from 'node:os';
 import { commitsBeyond } from './commit-additions';
-import { destinationRefs, heldCommits, type DestinationRefs } from './commit-message-scan';
+import { destinationRefs, heldCommits, pushUrls, type DestinationRefs } from './commit-message-scan';
 import type { DiffRun } from './diff-parts';
 import { spawnSync } from './spawn-sync';
 
@@ -60,4 +60,13 @@ export function unpublishedCommits(tip: string, to: Destination, run: DiffRun, a
     commits = commitsBeyond(tip, [...revs], run);
   }
   return { commits, unfetched: [...missing.values()].some(sha => !revs.has(sha)) };
+}
+
+/** The commits a push of `head` to `remote` adds to any repository it goes to, newest first; null when one of them can't be asked, or there is none. */
+export function unpublishedOnPush(head: string, remote: string, run: DiffRun, ask?: DestinationRefs): string[] | null {
+  const added = pushUrls(run.cwd, remote).map(url => unpublishedCommits(head, { url, remote }, run, ask)?.commits);
+  if (!added.length || added.includes(undefined)) return null;
+  if (added.length === 1) return added[0]!;
+  const any = new Set(added.flat());
+  return commitsBeyond(head, [], run).filter(c => any.has(c));
 }

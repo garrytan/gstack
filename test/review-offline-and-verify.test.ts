@@ -1501,7 +1501,7 @@ describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --s
       fs.writeFileSync(promptPath, 'Review this diff.\n', 'utf8');
       fs.writeFileSync(
         path.join(fakeBin, 'codex'),
-        `#!/usr/bin/env bash\ntouch "${readyFile}"\nexec sleep 30\n`,
+        `#!/usr/bin/env bash\ncase " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac\ntouch "${readyFile}"\nexec sleep 30\n`,
         { mode: 0o755 },
       );
 

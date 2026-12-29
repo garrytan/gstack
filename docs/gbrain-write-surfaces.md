@@ -58,10 +58,14 @@ not retry inline — the user can re-run the skill later.
 
 After completing the skill, save the output. The compact resolver block
 already shows the slug prefix + title + tag for your specific skill (e.g.
-`gbrain put "ceo-plans/<feature-slug>" ...`). The page is free text, so it
+`gstack-gbrain put "ceo-plans/<feature-slug>" ...`). The page is free text, so it
 never goes into a shell command, heredoc or quoted argument: create a private
 file at the repo root, write the page into it with your file-write tool, and
-let `gbrain put` read it on stdin.
+let `gstack-gbrain put` read it on stdin.
+
+`gstack-gbrain` is the one way to save a page: it checks the page and hands it
+to `gbrain put`. Don't call `gbrain put` or the `put_page` tool yourself. Use
+the path your skill page shows; it is written here as Claude Code has it.
 
 ```bash
 mkdir -p .gstack/tmp && mktemp .gstack/tmp/page.XXXXXX
@@ -80,7 +84,7 @@ tags: [<tag>, <feature-slug>]
 Then save it, substituting the printed path for `<page-file>`:
 
 ```bash
-gbrain put "<slug-prefix>/<feature-slug>" --source default < "<page-file>" && rm -f "<page-file>"
+~/.claude/skills/gstack/bin/gstack-gbrain put "<slug-prefix>/<feature-slug>" --source default < "<page-file>" && rm -f "<page-file>"
 ```
 
 `--source default` keeps skill output in the federated memory source rather than
@@ -98,7 +102,8 @@ gbrain get "<slug-prefix>/<feature-slug>" --source default
 ```
 
 Confirm that the returned page contains the intended title and substantive
-output. If the read fails or returns another page, report the save as
+output. A line that reads `[left out by gstack: this line may hold a password
+or key]` was left out on purpose; don't put it back. If the read fails or returns another page, report the save as
 unverified and retain the output for retry; do not claim a durable result.
 The same rule applies to entity stubs.
 
@@ -126,7 +131,7 @@ gbrain search "<entity name>" --source __all__
 # If no match, create a stub from a private file you write with your
 # file-write tool (same pattern as the page above)
 mktemp .gstack/tmp/entity.XXXXXX
-gbrain put "entities/<entity-slug>" --source default < "<entity-file>" && rm -f "<entity-file>"
+~/.claude/skills/gstack/bin/gstack-gbrain put "entities/<entity-slug>" --source default < "<entity-file>" && rm -f "<entity-file>"
 ```
 
 The stub file holds:
@@ -152,11 +157,17 @@ companies/teams.
 - **Throttle**: exit code 1 with stderr containing `throttle`, `rate
   limit`, `capacity`, or `busy`. Defer the save and move on — the brain
   is busy; the content isn't lost, just not persisted this run.
+- **Exit 2 or 3 from `gstack-gbrain`**: nothing was sent; it says why. Fix
+  the slug if it names the slug, else report it and keep the output.
+- **`revision_required`**: the page is already in the brain. Read it with
+  `gbrain get "<slug>" --source default --include-content`. If it is an earlier
+  version of the page you are saving, run the same `gstack-gbrain put` again
+  with `--expected-revision <revision>`; else save under another slug.
 - **Any other non-zero exit**: treat as transient failure. Do not retry
   inline — the user can re-run the skill or run
   `gstack-config gbrain-refresh` if they suspect gbrain itself is
   misconfigured.
-- **`gbrain: command not found`**: gbrain isn't on PATH. The compact
+- **Exit 127, `gbrain is not on PATH`**: nothing was saved. The compact
   resolver block told you to skip — you shouldn't reach this code. If
   you somehow did, silently skip and continue.
 
@@ -209,8 +220,8 @@ gbrain get "entities/<person>" --source default   # expect stub per named person
 
 ## Remote / Supabase / thin-client-MCP routing
 
-The resolver emits a single CLI shape — `gbrain put "<slug>" --source default < "<page-file>"`,
-the page on stdin — that works against every engine gbrain supports. The CLI
+The resolver emits a single CLI shape — `gstack-gbrain put "<slug>" --source default < "<page-file>"`,
+the page on stdin, which runs `gbrain put` — that works against every engine gbrain supports. The CLI
 internally routes to local PGLite, remote Supabase, or a remote MCP
 endpoint depending on the user's `~/.gbrain/config.json`. **gstack
 doesn't test that routing**: the storage layer is gbrain's contract to
@@ -237,6 +248,6 @@ If you're on Supabase or thin-client MCP and writes aren't landing:
   The resolver unit test (`test/resolvers-gbrain-save-results.test.ts`)
   covers wiring for all 5. Per-skill E2E expansion is tracked in TODOS.md.
 - **`.gbrain-source` write semantics**: gstack passes `--source default`
-  on skill `gbrain put` writes and `--source __all__` on skill recall so a
+  on skill `gstack-gbrain put` writes and `--source __all__` on skill recall so a
   repo's `.gbrain-source` pin does not divert skill memory into the code
   source or hide federated memory pages during recall.

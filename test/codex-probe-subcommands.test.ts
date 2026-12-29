@@ -26,6 +26,7 @@ if [ "$1" = sandbox ]; then
   echo 'bwrap: No permissions to create new namespace' >&2; exit 1
 fi
 case "$1" in --version) echo "codex-cli \${STUB_VERSION:-0.160.1}"; exit 0 ;; esac
+case " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac
 printf '%s\\n' "$*" >> "$STUB_ARGS_LOG"
 case "\${STUB_MODE:-ok}" in
   ok) echo OK; exit 0 ;;
@@ -200,9 +201,9 @@ describe('gstack-codex-probe subcommands', () => {
       expect(probe(f, 'run-with-timeout --user-invoked --effort high 20 codex review --base main').code).toBe(0);
       expect(probe(f, 'run-with-timeout --effort medium 20 codex exec -', { GSTACK_CODEX_EFFORT: 'xhigh' }).code).toBe(0);
       expect(calls(f)).toEqual([
-        'exec - --json -c model_reasoning_effort="high"',
-        'review --base main -c model_reasoning_effort="low"',
-        'exec - -c model_reasoning_effort="xhigh"',
+        'exec - --json -c model_reasoning_effort="high" -c features.apps=false -c features.plugins=false -c mcp_servers={}',
+        'review --base main -c model_reasoning_effort="low" -c features.apps=false -c features.plugins=false -c mcp_servers={}',
+        'exec - -c model_reasoning_effort="xhigh" -c features.apps=false -c features.plugins=false -c mcp_servers={}',
       ]);
       const bad = probe(f, 'run-with-timeout --effort high 20 codex exec -', { GSTACK_CODEX_EFFORT: 'banana' });
       expect([bad.code, bad.stdout]).toEqual([1, '']);
@@ -421,6 +422,7 @@ describe('gstack-codex-probe subcommands', () => {
       const customStub = `#!/usr/bin/env bash
 if [ "$1" = sandbox ]; then exit 0; fi
 case "$1" in --version) echo "codex-cli 0.160.1"; exit 0 ;; esac
+case " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac
 printf '%s\n' "$*" >> "$STUB_ARGS_LOG"
 case "$*" in
   *gpt-review-model*)

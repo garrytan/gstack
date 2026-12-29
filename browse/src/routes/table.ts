@@ -19,14 +19,13 @@ export type Surface = 'local' | 'tunnel';
  * The check the gate runs before a handler. `handler` means the gate admits
  * the request and the handler authenticates it itself; the entry's
  * `handlerAuth` says how (used only where today's denial differs from every
- * gate kind: POST /token, POST /pty-dispose and the /cookie-picker sub-router).
+ * gate kind: POST /token, POST /pty-dispose, POST /panel-connect and the /cookie-picker sub-router).
  */
 export type AuthKind =
   | 'none'
   | 'root-bearer'
   | 'root-token'
   | 'scoped'
-  | 'extension-origin'
   | 'root-or-sse-cookie'
   | 'handler';
 
@@ -38,14 +37,14 @@ export const AUTH_DENIALS: Record<GatedKind, { status: number; error: string }> 
   'scoped': { status: 401, error: 'Unauthorized' },
   'root-or-sse-cookie': { status: 401, error: 'Unauthorized' },
   'root-token': { status: 403, error: 'Root token required' },
-  'extension-origin': { status: 403, error: 'Forbidden' },
 };
 
 /**
  * What handlers may use instead of closing over buildFetchHandler locals.
  * Auth arrives as check functions; the raw root token is only
- * `bootstrapRootToken`, read by POST /extension-token (returns it) and
- * /cookie-picker* (passes it to its sub-router).
+ * `bootstrapRootToken`, which /cookie-picker* passes to its sub-router and
+ * POST /panel-connect returns to a caller that has the panel key. No other
+ * route may return it.
  */
 export interface RouteContext {
   browserManager: BrowserManager;
@@ -59,12 +58,12 @@ export interface RouteContext {
   getTokenInfo(req: Request): TokenInfo | null;
   /** The request carries a live view-only SSE session cookie. */
   hasSseCookie(req: Request): boolean;
-  /** Origin is the pinned gstack extension and Host is loopback. */
-  isPinnedExtensionRequest(req: Request): boolean;
   /** A token string (header or sendBeacon body) equals cfg.authToken. */
   isRootTokenValue(token: string | null): boolean;
   bootstrapRootToken: string;
   resetIdleTimer(): void;
+  /** The next daemon of this project starts on this port again. */
+  rememberPanelPort(): void;
   terminal: {
     readPort(): number | null;
     grantToken(token: string, sessionId?: string): Promise<boolean>;
@@ -138,8 +137,6 @@ export function checkRouteAuth(auth: AuthKind, req: Request, ctx: RouteContext):
       return ctx.validateAuth(req) || ctx.hasSseCookie(req) ? admitted : deny(auth);
     case 'root-token':
       return ctx.isRootRequest(req) ? admitted : deny(auth);
-    case 'extension-origin':
-      return ctx.isPinnedExtensionRequest(req) ? admitted : deny(auth);
     case 'scoped': {
       const tokenInfo = ctx.getTokenInfo(req);
       return tokenInfo ? { tokenInfo } : deny(auth);

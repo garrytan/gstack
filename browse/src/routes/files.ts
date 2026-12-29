@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { jsonError, type RouteEntry } from './table';
 import { validateTempPath } from '../path-security';
+import { mayFetchFile } from '../agent-sites';
 
 const MIME_MAP: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
@@ -21,7 +22,7 @@ const MIME_MAP: Record<string, string> = {
 export const fileRoutes: RouteEntry[] = [
   {
     method: 'GET', path: '/file', auth: 'scoped', surfaces: ['local'],
-    handler: (_req, { url }, ctx) => {
+    handler: (_req, { url, tokenInfo }, ctx) => {
       const filePath = url.searchParams.get('path');
       if (!filePath) return jsonError(400, 'Missing "path" query parameter');
       try {
@@ -30,6 +31,7 @@ export const fileRoutes: RouteEntry[] = [
         return jsonError(403, err.message);
       }
       if (!fs.existsSync(filePath)) return jsonError(404, 'File not found');
+      if (!mayFetchFile(tokenInfo, filePath)) return jsonError(403, 'Your token cannot fetch this file: it belongs to browse, or your token is limited to certain sites and gets only files its own commands wrote.');
       const stat = fs.statSync(filePath);
       if (stat.size > 200 * 1024 * 1024) return jsonError(413, 'File too large (max 200MB)');
       const contentType = MIME_MAP[path.extname(filePath).toLowerCase()] || 'application/octet-stream';

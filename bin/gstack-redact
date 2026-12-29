@@ -138,7 +138,7 @@ function writeAllSync(io: HookIo, fd: number, data: Buffer): void {
   }
 }
 
-function buildPrepushWrapper(prepushBin: string): string {
+function buildPrepushWrapper(prepushBin: string, start = `bash "${prepushBin}-run"`): string {
   // stdin is single-consume: capture it once, feed both the chained hook and ours.
   // The `printf x` sentinel preserves the trailing newline that `$(cat)` strips.
   // Without it, a chained shell pre-push.local built on `while read` silently
@@ -156,13 +156,13 @@ _local="$(git rev-parse --git-path hooks/pre-push.local)"
 if [ -x "$_local" ]; then
   _refs | "$_local" "$@" || exit $?
 fi
-_refs | bun "${prepushBin}" "$@"
+_refs | ${start} "$@"
 `;
 }
 
-/** The exact text earlier releases installed for `prepushBin`: before v1.64.0.0, and up to v1.115.0.0. */
+/** The exact text earlier versions installed for `prepushBin`: before v1.64.0.0, up to v1.115.0.0, and on main after it. */
 function earlierPrepushWrappers(prepushBin: string): string[] {
-  return ['_input="$(cat)"', '_input="$(cat; printf x)"\n_input="${_input%x}"'].map((read) => `#!/usr/bin/env bash
+  return [buildPrepushWrapper(prepushBin, `bun "${prepushBin}"`), ...['_input="$(cat)"', '_input="$(cat; printf x)"\n_input="${_input%x}"'].map((read) => `#!/usr/bin/env bash
 ${MANAGED_MARKER}
 set -euo pipefail
 ${read}
@@ -171,7 +171,7 @@ if [ -x "$_local" ]; then
   printf '%s' "$_input" | "$_local" "$@" || exit $?
 fi
 printf '%s' "$_input" | bun "${prepushBin}" "$@"
-`);
+`)];
 }
 
 /**
@@ -183,6 +183,17 @@ export function refreshEarlierPrepushHook(): void {
     const r = spawnSync("git", ["rev-parse", "--git-path", "hooks"], { encoding: "utf8" });
     if (r.status === 0) replaceEarlierPrepushHook(r.stdout.trim(), path.join(import.meta.dir, "gstack-redact-prepush"));
   } catch { /* the old hook stays, and the next push tries again */ }
+}
+
+/** The same for repositories recent sessions ran in: `gstack-global-discover --format json` on stdin. Setup calls it where Git writes links as text files. */
+function refreshEarlierPrepushHooks(): void {
+  const { repos } = JSON.parse(fs.readFileSync(0, "utf8")) as { repos: { paths: string[] }[] };
+  for (const root of repos.flatMap((r) => r.paths)) {
+    try {
+      const r = spawnSync("git", ["rev-parse", "--git-path", "hooks"], { cwd: root, encoding: "utf8", timeout: 30_000 });
+      if (r.status === 0) replaceEarlierPrepushHook(path.resolve(root, r.stdout.trim()), path.join(import.meta.dir, "gstack-redact-prepush"));
+    } catch { /* its next push tries again */ }
+  }
 }
 
 /**
@@ -787,6 +798,7 @@ function main() {
   const sub = process.argv[2];
   if (sub === "install-prepush-hook") return installPrepushHook();
   if (sub === "uninstall-prepush-hook") return uninstallPrepushHook();
+  if (sub === "refresh-prepush-hooks") return refreshEarlierPrepushHooks();
   if (sub === "--help" || sub === "-h" || sub === "help") return printUsage(0);
 
   // An unrecognized POSITIONAL is a typo, not input. This used to fall through

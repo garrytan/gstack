@@ -587,7 +587,12 @@ dispatch there. It never runs on a pull request. Only its read-only discovery
 job uses provider keys. It lists models from Anthropic, OpenAI and Google, without
 starting a model, and proposes newer exact family IDs in
 [`lib/eval-frontier.json`](../lib/eval-frontier.json). Missing providers keep
-their last pins with a warning. A new OpenAI family needs a human choice.
+their last pins with a warning. A family name nobody has placed yet, or a bare
+OpenAI name such as `gpt-7` above the Astra pin, also opens a proposal: it is
+added to `unplaced` and needs a human choice of seat. While a proposal is open,
+another opens only when a model appears that no open proposal names. Each starts
+from current `main`; if one conflicts after another merges, close it and the next
+day's run proposes what is left.
 `checked` is the date of the last roster update, not a daily heartbeat.
 
 The separate publication job opens a pull request, never merges or changes
