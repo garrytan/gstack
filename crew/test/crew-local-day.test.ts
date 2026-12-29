@@ -255,22 +255,61 @@ describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
   }, 60_000);
 });
 
-test('wait ends when the last worker is done, or at once when one fails', async () => {
-  start('one', 2, 'HOLD');
-  let ended = false;
+/** gstack-crew wait in a process of its own; `looked` resolves once it has seen which workers run (it saves the state then, and nothing else does while they hold). */
+async function startWait() {
+  const saved = () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).updated_at;
+  const before = saved();
   const cmd = scriptInvocation(CREW_BIN, ['wait', '--repo', repo, '--state-dir', state]);
   if (!cmd.ok) throw new Error(cmd.error);
-  const waiting = new Promise<string>((ok) => {
+  const w = { ended: false, out: Promise.resolve('') };
+  w.out = new Promise<string>((ok) => {
     const p = spawn(cmd.cmd, cmd.argv, { env, cwd: repo });
     let out = '';
     p.stdout.on('data', (d) => { out += d; });
-    p.on('close', () => { ended = true; ok(out); });
+    p.on('close', () => { w.ended = true; ok(out); });
   });
-  await Bun.sleep(1_500);
-  expect(ended).toBe(false);
+  while (saved() === before) await Bun.sleep(20);
+  return w;
+}
+const until = async (lane: string) => { while (!lanes().includes(lane)) await Bun.sleep(50); };
+
+test('wait ends when the last worker is done, or at once when one fails', async () => {
+  start('one', 2, 'HOLD');
+  await until('one:running');
+  const waiting = await startWait();
   start('two', 2, 'FAIL');
   expect(crew(['wait']).stdout).toMatch(/two .*failed/);
-  expect(ended).toBe(false);
+  expect(waiting.ended).toBe(false);
   letGo();
-  expect(await waiting).toMatch(/one .*completed/);
+  expect(await waiting.out).toMatch(/one .*completed/);
+}, 60_000);
+
+test('a worker that failed before the wait began ends that wait, and only that one; after a resume it counts again', async () => {
+  start('one', 2, 'HOLD');
+  await until('one:running');
+  start('two', 2, 'FAIL');
+  await until('two:failed');
+  expect(crew(['wait']).stdout).toMatch(/two .*failed/);
+
+  const waiting = await startWait();
+  await Bun.sleep(500);
+  expect(waiting.ended).toBe(false);
+  expect(crew(['resume', '--detach', '--lane', 'two', '--spend-cap', '4']).status).toBe(0);
+  await until('two:failed');
+  expect(crew(['wait']).stdout).toMatch(/two .*failed/);
+  letGo();
+  expect(await waiting.out).toMatch(/one .*completed/);
+}, 60_000);
+
+test('a worker the Captain stopped before the wait does not end it', async () => {
+  start('one', 2, 'HOLD');
+  start('two', 2, 'HOLD');
+  await until('two:running');
+  crew(['stop', '--lane', 'two']);
+  await until('one:running');
+  const waiting = await startWait();
+  await Bun.sleep(500);
+  expect(waiting.ended).toBe(false);
+  letGo();
+  expect(await waiting.out).toMatch(/one .*completed/);
 }, 60_000);

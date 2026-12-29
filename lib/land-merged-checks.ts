@@ -53,7 +53,9 @@ export interface LandPolicy {
   merged_ci?: { workflow: string; profile: string };
 }
 
-const MAX_CHECKS = 16, MAX_COMMAND = 512, CHECK_TIMEOUT_MS = 900_000;
+const MAX_CHECKS = 16, MAX_COMMAND = 512;
+/** The longest one of land.merged_checks may run. */
+export const CHECK_TIMEOUT_MS = 900_000;
 const KEPT_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR'];
 /** No hook or fsmonitor from the repository's config or the merged tree runs in the git calls around the checks. */
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
@@ -228,8 +230,8 @@ export function mergedCommit(root: string, base: string, pin: string): { ok: tru
   return commit.ok ? { ok: true, tree, commit: commit.out } : { ok: false, conflict: false, setup: true, tree, detail: `cannot build the merged tree ${tree.slice(0, 12)}: ${commit.err.split('\n')[0]}` };
 }
 
-/** Run `checks` on a throwaway commit of `pin` merged onto `base` (HEAD is that commit), in a fresh clone of `root` with a copy of its node_modules, deleted afterwards, with a scrubbed environment; a check that does not finish (its whole process group is killed), moves HEAD or changes a tracked file fails, one that changes a file land's later git or gh calls read fails as tampered, and a merged tree whose dependencies differ from the checkout's is refused before any check runs. */
-export function runMergedChecks(root: string, base: string, pin: string, checks: string[], timeoutMs = CHECK_TIMEOUT_MS): MergedRun {
+/** Run `checks` on a throwaway commit of `pin` merged onto `base` (HEAD is that commit), in a fresh clone of `root` with a copy of its node_modules, deleted afterwards, with a scrubbed environment; a check that does not finish (its whole process group is killed), moves HEAD or changes a tracked file fails, one that changes a file land's later git or gh calls read fails as tampered, and a merged tree whose dependencies differ from the checkout's is refused before any check runs. `beforeEach` runs before each command, never once a check changed a guarded path; a reason it returns stops the run. */
+export function runMergedChecks(root: string, base: string, pin: string, checks: string[], timeoutMs = CHECK_TIMEOUT_MS, beforeEach?: () => string | null): MergedRun {
   const merged = mergedCommit(root, base, pin);
   if (!merged.ok) return merged;
   const { tree } = merged;
@@ -258,6 +260,8 @@ export function runMergedChecks(root: string, base: string, pin: string, checks:
     let touched: string[] = [];
     try {
       for (const cmd of checks) {
+        const stop = beforeEach?.();
+        if (stop) { setup = true; failed = stop; break; }
         const group = process.platform !== 'win32';
         const log = path.join(scratch, 'check.log');
         const fd = fs.openSync(log, 'w');
@@ -266,6 +270,7 @@ export function runMergedChecks(root: string, base: string, pin: string, checks:
         fs.closeSync(fd);
         if (group && r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
         if (linux && !killStrays()) { failed = `\`${cmd}\` left processes running that land could not stop on the merged tree ${tree.slice(0, 12)}`; break; }
+        if (guarded.guard.changed().length) { failed = `\`${cmd}\` changed git files`; break; }
         if (r.status === 0 && !r.error) continue;
         const tail = fs.readFileSync(log, 'utf8').trim().split('\n').slice(-6).join('\n');
         failed = `\`${cmd}\` ${r.error ? `did not finish (${r.error.message})` : `exited ${r.status ?? r.signal}`} on the merged tree ${tree.slice(0, 12)}${tail ? `:\n${tail}` : ''}`;

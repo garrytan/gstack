@@ -68,7 +68,7 @@ gstack/
 ├── land-and-deploy/ # /land-and-deploy skill (merge → release → use it live, twice)
 ├── modernize/       # /modernize skill (aging PR → MODERNIZE / REWORK / CLOSE disposition, range-diff proof, pinned-lease push)
 ├── office-hours/    # /office-hours skill (YC Office Hours — startup diagnostic + builder brainstorm)
-├── build-check/     # /build-check skill (build-and-verify loop over bin/gstack-checks + lib/checks.ts; tests come from lib/pregate)
+├── build-check/     # /build-check skill (runs CI's pull request jobs here and fixes what is red; `quick` uses bin/gstack-checks + lib/checks.ts)
 ├── spec/            # /spec skill (five-phase spec → GitHub issue, optional agent spawn, /gstack-ship auto-closes)
 ├── retro/           # Retrospective skill (includes /retro global cross-project mode)
 ├── careful/         # /careful skill; bin/check-careful.sh (PreToolUse destructive-command hook) + bin/shell-words.awk (cuts a command into the words it checks) + bin/hook-extract.sh (shared hook helpers: payload extraction, deny JSON, gstack_hook_state_root)

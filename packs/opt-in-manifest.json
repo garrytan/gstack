@@ -143,7 +143,7 @@
       "name": "build-check",
       "dir": "build-check",
       "pack": "release",
-      "description": "Use when coding: run the checks and tests /gstack-ship picks until green. Use for: run the checks, make the tests pass, make it green. (gstack)",
+      "description": "Use when coding: run every check CI runs on a pull request, here, until green. Use for: run the checks, make the tests pass, make it green. (gstack)",
       "path": "build-check/SKILL.md",
       "template_path": "build-check/SKILL.md.tmpl"
     },

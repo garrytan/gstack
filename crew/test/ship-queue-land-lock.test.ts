@@ -10,10 +10,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../../lib/headless-artifacts';
-import { spawn, spawnSync } from 'node:child_process';
 import * as os from 'node:os';
-import { acquireLandLock, DIRECT_LOCK_TTL_MS, judgeOwner, LAND_LOCK_REF, readLock, thisProcess, writeLock, type LandLock, type LockOwner, type LockProcess } from '../lib/ship-queue-land-lock';
-import { bunIsolationArgs } from '../../lib/bun-isolation';
+import { acquireLandLock, LAND_LEASE_MS, LAND_LOCK_REF, readLock, writeLock, type LandLock, type LockOwner } from '../lib/ship-queue-land-lock';
 import { BASE_POLICY, cleanup, makeFixtureRepo, type FixtureRepo } from '../../test/helpers/restamp-fixture';
 import { flakyGit } from '../../test/helpers/flaky-git';
 import { coordinatorClone } from '../../test/helpers/ship-queue-fixture';
@@ -217,225 +215,230 @@ describe('the lock module', () => {
   }, 60_000);
 });
 
-/** A real process as a lock records it: its group and kernel start time, with this machine's boot id and pid namespace. */
-function procOf(pid: number, self: LockProcess, boot = self.boot): LockProcess {
-  const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-  const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-  return { boot, pidns: self.pidns, pid, pgid: Number(f[2]), start: Number(f[19]), mark: `mark-${pid}-${Date.now()}` };
-}
-/** A detached shell running script; resolves once /proc shows it leading its own process group. */
-async function group(script: string) {
-  const child = spawn('sh', ['-c', script], { detached: true, stdio: 'ignore' });
-  const exited = new Promise<void>(resolve => child.on('exit', () => resolve()));
-  const leads = () => { try { const s = fs.readFileSync(`/proc/${child.pid}/stat`, 'utf8'); return Number(s.slice(s.lastIndexOf(')') + 2).split(' ')[2]) === child.pid; } catch { return false; } };
-  while (!leads()) await Bun.sleep(5);
-  return { pid: child.pid!, exited, kill: () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* gone */ } } };
-}
-
-describe.skipIf(process.platform !== 'linux')('a direct land\'s lock cannot go stale (process-scoped locks)', () => {
+describe('a direct land\'s lock is a lease its land renews', () => {
   const pin = (n: string) => `land-pin:${n.repeat(40)}`;
-  const marksDirs: string[] = [];
-  afterEach(() => { while (marksDirs.length) fs.rmSync(marksDirs.pop()!, { recursive: true, force: true }); });
-  const newMarks = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-marks-')); marksDirs.push(d); return d; };
-  const takeDirect = (root: string, pr: string, o: { proc: LockProcess | null; marks: string; now?: () => Date; breakLock?: boolean; journal?: string; releasesHold?: boolean }) => acquireLandLock({
-    root, holder: `cox.local:${o.proc?.pid ?? 1}`, owner: { pr }, journal: o.journal ?? pin(pr.slice(-1)), now: o.now ?? at(0), phase: () => 'merging', breakLock: o.breakLock, releasesHold: o.releasesHold,
-    processScoped: { ttlMs: DIRECT_LOCK_TTL_MS, proc: o.proc, marks: o.marks },
+  const dirs: string[] = [];
+  afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
+  /** One machine's marks. Every machine here has the same host name, and the test process is on all of them, like machines started from one snapshot. */
+  const machine = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-marks-')); dirs.push(d); return d; };
+  const takeDirect = (root: string, pr: string, o: { marks: string; now?: () => Date; breakLock?: boolean; journal?: string; releasesHold?: boolean }) => acquireLandLock({
+    root, holder: 'cox.local:604', owner: { pr }, journal: o.journal ?? pin(pr.slice(-1)), now: o.now ?? at(0), phase: () => 'merging', breakLock: o.breakLock, releasesHold: o.releasesHold,
+    takeover: held => (held.pr === pr ? `LOCK: taking over #${pr}'s land lock` : null), lease: { ms: LAND_LEASE_MS, marks: o.marks },
   });
+  const heldBy = (r: ReturnType<typeof takeDirect>) => { if (!('held' in r)) throw new Error(`lock not taken: ${r.failure.message}`); return r.held; };
+  const release = (root: string) => writeLock(root, readLock(root).sha, { released: true, by: 'test', at: new Date(T0).toISOString() });
 
-  test('a lock whose land process has exited is taken over without --break-lock, and the takeover is logged in the output and in the new lock', async () => {
-    const self = thisProcess()!;
+  test('two machines that look alike: the second never takes the lock of a land that runs on the first, whichever PR or flag it comes with', () => {
     const repo = bareRepo();
-    const marks = newMarks();
-    const dead = await group('sleep 30');
-    const proc = procOf(dead.pid, self);
-    dead.kill();
-    await dead.exited;
+    const other = coordinatorClone(repo);
     withRepoEnv(repo, () => {
-      expect(failureOf(takeDirect(repo.work, '4670', { proc, marks }))).toBeNull();
-      expect(readLock(repo.work)).toMatchObject({ state: 'held', lock: { pr: '4670', proc: { pid: dead.pid }, expires_at: new Date(T0 + DIRECT_LOCK_TTL_MS).toISOString() } });
-      const judged = readLock(repo.work).sha;
-      const next = takeDirect(repo.work, '4671', { proc: { ...self, mark: 'next' }, marks, now: at(1) });
-      expect(failureOf(next)).toBeNull();
-      expect(next.lines.join('\n')).toMatch(new RegExp(`^LOCK_TAKEOVER: #4670's land lock \\(holder cox.local:${dead.pid}, phase merging, since .*\\): its land \\(process ${dead.pid}\\) and every process it started have exited$`, 'm'));
-      const now = readLock(repo.work);
-      expect(now).toMatchObject({ state: 'held', lock: { pr: '4671', took_over: { pr: '4670', sha: judged, holder: `cox.local:${dead.pid}` } } });
-      expect(repo.git('log', '-1', '--format=%s', LAND_LOCK_REF)).toContain('(took over #4670: its land');
-    });
-  }, 60_000);
-
-  test('a lock whose land is still running is refused, --break-lock included, even when the land\'s first process exited and left a child running', async () => {
-    const self = thisProcess()!;
-    const repo = bareRepo();
-    const marks = newMarks();
-    const live = await group('sleep 60');
-    const parent = await group('sleep 60 & sleep 0.5; exit 0');
-    try {
-      const parentProc = procOf(parent.pid, self);
-      await parent.exited;
-      withRepoEnv(repo, () => {
-        expect(failureOf(takeDirect(repo.work, '4670', { proc: procOf(live.pid, self), marks }))).toBeNull();
-        for (const breakLock of [false, true]) {
-          const refused = failureOf(takeDirect(repo.work, '4671', { proc: { ...self, mark: 'b' }, marks, now: at(500), breakLock }));
+      let minute = 0;
+      const clock = () => at(minute)();
+      const first = heldBy(takeDirect(repo.work, '4670', { marks: machine(), now: clock }));
+      const second = machine();
+      for (minute = 1; minute <= 60; minute += 4) {
+        expect(first.beat()).toBeNull();
+        for (const [pr, breakLock] of [['4671', false], ['4671', true], ['4670', false], ['4670', true]] as const) {
+          const refused = failureOf(takeDirect(other, pr, { marks: second, now: clock, breakLock }));
           expect(refused).toMatchObject({ code: 'QUEUE_LAND_LOCKED' });
-          expect(refused!.message).toContain(`#4670's land is still running: process ${live.pid} of its land`);
-          expect(refused!.fix).toContain(`stop process ${live.pid}`);
+          expect(refused!.message).toContain(`#4670 holds the land lock (cox.local:604, phase merging, since ${at(0)().toISOString()}): its last sign of life was at ${clock().toISOString()}`);
         }
-        live.kill();
-        writeLock(repo.work, readLock(repo.work).sha, { released: true, by: 'test', at: new Date(T0).toISOString() });
-        expect(failureOf(takeDirect(repo.work, '4672', { proc: parentProc, marks }))).toBeNull();
-        const orphaned = failureOf(takeDirect(repo.work, '4673', { proc: { ...self, mark: 'c' }, marks, now: at(1) }));
-        expect(orphaned!.message).toMatch(/#4672's land is still running: process \d+ of its land/);
-        expect(orphaned!.message).not.toContain(`process ${parent.pid} of`);
-      });
-    } finally { live.kill(); parent.kill(); }
+      }
+      expect(first.set('merging')).toBeNull();
+      expect(first.lost).toBe(false);
+    });
+  }, 120_000);
+
+  test('a land that died or slept loses the lock when its lease ends, and the takeover is logged; back again, it can neither renew, merge nor release', () => {
+    const repo = bareRepo();
+    const other = coordinatorClone(repo);
+    withRepoEnv(repo, () => {
+      const slept = heldBy(takeDirect(repo.work, '4670', { marks: machine() }));
+      const judged = readLock(other).sha;
+      const early = failureOf(takeDirect(other, '4671', { marks: machine(), now: at(4) }));
+      expect(early!.fix).toContain(`loses it at ${at(5)().toISOString()} (in 1 min)`);
+      const next = takeDirect(other, '4671', { marks: machine(), now: at(5) });
+      const why = `its last sign of life was at ${at(0)().toISOString()}, and none came by ${at(5)().toISOString()}`;
+      expect(failureOf(next)).toBeNull();
+      expect(next.lines).toEqual([`LOCK_TAKEOVER: #4670's land lock (holder cox.local:604, phase merging, since ${at(0)().toISOString()}): ${why}`]);
+      expect(readLock(other)).toMatchObject({ state: 'held', lock: { pr: '4671', took_over: { pr: '4670', sha: judged, why } } });
+      expect(repo.git('--git-dir', repo.origin, 'log', '-1', '--format=%s', LAND_LOCK_REF)).toContain('(took over #4670: its last sign of life');
+      const taken = readLock(other).sha;
+      expect(slept.beat()).toMatchObject({ code: 'QUEUE_LAND_LOCKED' });
+      expect(slept.lost).toBe(true);
+      expect(slept.set('merging')).toMatchObject({ code: 'QUEUE_LAND_LOCKED' });
+      expect(slept.release()).toBe(false);
+      expect(repo.git('--git-dir', repo.origin, 'rev-parse', LAND_LOCK_REF)).toBe(taken);
+    });
   }, 60_000);
 
-  test('a lock from another machine is refused until it expires, naming the expiry and the fix, then taken over; one this machine wrote before it restarted is taken over at once', () => {
-    const self = thisProcess()!;
+  test('a second land of the same commit takes the lock over after the lease too, and the first notices although PR, commit and host name are its own', () => {
     const repo = bareRepo();
-    const marks = newMarks();
+    const other = coordinatorClone(repo);
     withRepoEnv(repo, () => {
-      const elsewhere: LockProcess = { ...self, boot: 'another-boot', pid: 1640, pgid: 1640, start: 1, mark: 'elsewhere' };
-      expect(failureOf(takeDirect(repo.work, '4670', { proc: elsewhere, marks: newMarks() }))).toBeNull();
-      const early = failureOf(takeDirect(repo.work, '4671', { proc: { ...self, mark: 'x' }, marks, now: at(89) }));
-      expect(early).toMatchObject({ code: 'QUEUE_LAND_LOCKED' });
-      expect(early!.message).toContain('its land ran on another machine, so this one cannot check whether it still runs');
-      expect(early!.fix).toContain(`the lock expires at ${new Date(T0 + DIRECT_LOCK_TTL_MS).toISOString()} (in 1 min)`);
+      const slept = heldBy(takeDirect(repo.work, '4670', { marks: machine() }));
+      const again = heldBy(takeDirect(other, '4670', { marks: machine(), now: at(5) }));
+      expect(slept.set('merging')).toMatchObject({ code: 'QUEUE_LAND_LOCKED' });
+      expect(again.set('merging')).toBeNull();
+    });
+  }, 60_000);
+
+  test('before a long check the longer lease must get through: one failed push is tried again, two stop the land', () => {
+    const repo = bareRepo();
+    const g = flakyGit(repo.root);
+    withRepoEnv({ ...repo, env: { ...repo.env, ...g.env } }, () => {
+      const held = heldBy(takeDirect(repo.work, '4670', { marks: machine() }));
+      g.pushFails(1);
+      expect(held.beat(20 * 60_000)).toBeNull();
+      expect(readLock(repo.work)).toMatchObject({ lock: { expires_at: at(20)().toISOString() } });
+      g.pushFails(2);
+      expect(held.beat(20 * 60_000)).toMatchObject({ code: 'QUEUE_NOT_READY' });
+      expect(held.lost).toBe(false);
+    });
+  }, 60_000);
+
+  test('a first push that landed but was answered with an error, with origin unreadable after it: the rerun on this machine goes on at once', () => {
+    const repo = bareRepo();
+    const g = flakyGit(repo.root);
+    withRepoEnv({ ...repo, env: { ...repo.env, ...g.env } }, () => {
+      const marks = machine();
+      expect(heldBy(takeDirect(repo.work, '4669', { marks })).release()).toBe(true);
+      const tried = acquireLandLock({ root: repo.work, holder: 'cox.local:604', owner: { pr: '4670' }, journal: pin('0'), now: at(0), lease: { ms: LAND_LEASE_MS, marks }, phase: () => { g.pushLandsThenFails(1); g.fetchFails(true); g.lsRemoteFails(9); return 'merging'; } });
+      expect(failureOf(tried)).toMatchObject({ code: 'QUEUE_NOT_READY' });
+      g.reset();
+      expect(readLock(repo.work)).toMatchObject({ state: 'held', lock: { pr: '4670' } });
+      expect(failureOf(takeDirect(repo.work, '4670', { marks }))).toBeNull();
+    });
+  }, 60_000);
+
+  test('a hold an older gstack left on this machine counts at once, and that PR\'s own land without repo commands or --break-lock frees it', () => {
+    const repo = bareRepo();
+    withRepoEnv(repo, () => {
+      const marks = machine();
+      const held = heldBy(takeDirect(repo.work, '4670', { marks }));
+      held.hold("land.merged_checks changed this checkout's git directory while landing #4670");
+      const { run, ...old } = held.lock;
+      for (const [pr, more] of [['4670', { releasesHold: true }], ['4671', { breakLock: true }]] as const) {
+        fs.copyFileSync(path.join(marks, `${run}.json`), path.join(marks, 'old.json'));
+        writeLock(repo.work, readLock(repo.work).sha, { ...old, proc: { mark: 'old' }, expires_at: at(90)().toISOString() });
+        for (const other of ['4670', '4671']) expect(failureOf(takeDirect(repo.work, other, { marks, now: at(20) }))!.message).toContain('held on purpose');
+        expect(failureOf(takeDirect(repo.work, pr, { marks, now: at(20), ...more }))).toBeNull();
+        expect(fs.existsSync(path.join(marks, 'old.json'))).toBe(false);
+      }
+    });
+  }, 60_000);
+
+  test('a sign of life that did not get through is not a lost lock, and the next one renews it', () => {
+    const repo = bareRepo();
+    const g = flakyGit(repo.root);
+    withRepoEnv({ ...repo, env: { ...repo.env, ...g.env } }, () => {
+      let minute = 0;
+      const held = heldBy(takeDirect(repo.work, '4670', { marks: machine(), now: () => at(minute)() }));
+      minute = 2;
+      g.pushFails(1);
+      expect(held.beat()).toBeNull();
+      expect(readLock(repo.work)).toMatchObject({ lock: { expires_at: at(5)().toISOString() } });
+      expect(held.beat()).toBeNull();
+      expect(readLock(repo.work)).toMatchObject({ lock: { expires_at: at(7)().toISOString() } });
+      expect(held.beat(20 * 60_000)).toBeNull();
+      expect(readLock(repo.work)).toMatchObject({ lock: { expires_at: at(22)().toISOString() } });
+    });
+  }, 60_000);
+
+  test('a land that ended without its release getting through frees the lock on its own machine at once, elsewhere when the lease ends', () => {
+    const repo = bareRepo();
+    const g = flakyGit(repo.root);
+    withRepoEnv({ ...repo, env: { ...repo.env, ...g.env } }, () => {
+      const here = machine();
+      const held = heldBy(takeDirect(repo.work, '4670', { marks: here }));
+      g.pushFails(1);
+      expect(held.release()).toBe(false);
+      expect(failureOf(takeDirect(repo.work, '4671', { marks: machine(), now: at(1) }))).toMatchObject({ code: 'QUEUE_LAND_LOCKED' });
+      expect(failureOf(takeDirect(repo.work, '4671', { marks: here, now: at(1) }))).toBeNull();
+      expect(fs.readdirSync(here)).toHaveLength(1);
+    });
+  }, 60_000);
+
+  test('a lock an older gstack wrote names no run: it expires 90 minutes after its last phase or at its own expiry, or by --break-lock once it is 10 minutes old', () => {
+    const repo = bareRepo();
+    const marks = machine();
+    withRepoEnv(repo, () => {
+      const old = { pr: '4670', holder: 'cox.local:74326', started_at: at(0)().toISOString(), phase_at: at(0)().toISOString(), phase: 'merging', journal: pin('4'), proc: { boot: 'b', pidns: 'pid:[4026531836]', pid: 74326, pgid: 74326, start: 1, mark: 'm' } } as LandLock;
+      const hold = () => expect(writeLock(repo.work, readLock(repo.work).sha, old).ok).toBe(true);
+      hold();
+      const early = failureOf(takeDirect(repo.work, '4671', { marks, now: at(89) }));
+      expect(early!.fix).toContain(`the lock expires at ${at(90)().toISOString()} (in 1 min)`);
       expect(early!.fix).toContain('--break-lock');
-      const expired = takeDirect(repo.work, '4671', { proc: { ...self, mark: 'y' }, marks, now: at(90) });
-      expect(failureOf(expired)).toBeNull();
-      expect(expired.lines.join('\n')).toContain(`LOCK_TAKEOVER: #4670's land lock (holder cox.local:1640, phase merging, since ${new Date(T0).toISOString()}): it expired at ${new Date(T0 + DIRECT_LOCK_TTL_MS).toISOString()}`);
-
-      const before: LockProcess = { ...self, boot: 'before-restart', pid: 1639, pgid: 1639, start: 1, mark: 'restarted' };
-      writeLock(repo.work, readLock(repo.work).sha, { released: true, by: 'test', at: new Date(T0).toISOString() });
-      expect(failureOf(takeDirect(repo.work, '4672', { proc: before, marks }))).toBeNull();
-      expect(fs.existsSync(path.join(marks, 'restarted.json'))).toBe(true);
-      const rebooted = takeDirect(repo.work, '4673', { proc: { ...self, mark: 'z' }, marks, now: at(1) });
-      expect(failureOf(rebooted)).toBeNull();
-      expect(rebooted.lines.join('\n')).toContain('this machine wrote it before it last restarted, so its land is gone');
-      expect(fs.existsSync(path.join(marks, 'restarted.json'))).toBe(false);
+      expect(failureOf(takeDirect(repo.work, '4671', { marks, now: at(9), breakLock: true }))!.message).toContain('mid-merge');
+      expect(failureOf(takeDirect(repo.work, '4671', { marks, now: at(11), breakLock: true }))).toBeNull();
+      hold();
+      expect(failureOf(takeDirect(repo.work, '4671', { marks, now: at(90) }))).toBeNull();
     });
   }, 60_000);
 
-  test('a lock from an older gstack (no process, no expiry) expires 90 minutes after its last phase; a deliberate hold refuses even after it expires', () => {
-    const self = thisProcess()!;
+  test('a hold set while land.merged_checks run keeps a dead land\'s lock refused on its machine after the lease, not on another; cleared, it is taken over', () => {
     const repo = bareRepo();
-    const marks = newMarks();
+    const marks = machine();
     withRepoEnv(repo, () => {
-      const old: LandLock = { pr: '4670', holder: 'cox.local:74326', started_at: new Date(T0).toISOString(), phase_at: new Date(T0).toISOString(), phase: 'merging', journal: pin('4') };
-      writeLock(repo.work, readLock(repo.work).sha, old);
-      expect(failureOf(takeDirect(repo.work, '4671', { proc: { ...self, mark: 'p' }, marks, now: at(30) }))!.message).toContain('it records no land process (an older gstack wrote it)');
-      expect(failureOf(takeDirect(repo.work, '4671', { proc: { ...self, mark: 'q' }, marks, now: at(91) }))).toBeNull();
-
-      const holder: LockProcess = { ...self, boot: 'held-boot', pid: 77, pgid: 77, start: 1, mark: 'held' };
-      writeLock(repo.work, readLock(repo.work).sha, { released: true, by: 'test', at: new Date(T0).toISOString() });
-      const tampered = takeDirect(repo.work, '4672', { proc: holder, marks });
-      if (!('held' in tampered)) throw new Error('lock not taken');
-      tampered.held.hold('land.merged_checks changed this checkout\'s git directory while landing #4672');
-      const refused = failureOf(takeDirect(repo.work, '4673', { proc: { ...self, mark: 'r' }, marks, now: at(500) }));
-      expect(refused!.message).toContain('its land left it held on purpose: land.merged_checks changed');
-      expect(refused!.fix).toContain(`gstack-ship-queue land --pr 4672 --pin ${'2'.repeat(40)}`);
-    });
-  }, 60_000);
-
-  test('a hold set while land.merged_checks run keeps a dead land\'s lock refused; cleared, the lock is taken over', async () => {
-    const self = thisProcess()!;
-    const repo = bareRepo();
-    const marks = newMarks();
-    const dead = await group('sleep 30');
-    const proc = procOf(dead.pid, self);
-    dead.kill();
-    await dead.exited;
-    withRepoEnv(repo, () => {
-      const got = takeDirect(repo.work, '4670', { proc, marks });
-      if (!('held' in got)) throw new Error('lock not taken');
-      expect(got.held.hold('land.merged_checks were running when it stopped')).toBe(true);
-      const refused = failureOf(takeDirect(repo.work, '4671', { proc: { ...self, mark: 'h1' }, marks, now: at(1) }));
-      expect(refused!.message).toContain('its land left it held on purpose: land.merged_checks were running when it stopped');
+      const got = heldBy(takeDirect(repo.work, '4670', { marks }));
+      expect(got.hold('land.merged_checks were running when it stopped')).toBe(true);
+      expect(failureOf(takeDirect(repo.work, '4671', { marks, now: at(1) }))!.message).toContain('its last sign of life');
+      const refused = failureOf(takeDirect(repo.work, '4671', { marks, now: at(500) }));
+      expect(refused!.message).toContain('earlier land left the lock held on purpose: land.merged_checks were running when it stopped');
       expect(refused!.fix).toContain('or pass --break-lock');
-      const retry = failureOf(takeDirect(repo.work, '4670', { proc: { ...self, mark: 'h0' }, marks, now: at(1) }));
+      const retry = failureOf(takeDirect(repo.work, '4670', { marks, now: at(500) }));
       expect(retry!.message).toBe("#4670's earlier land left the lock held on purpose: land.merged_checks were running when it stopped");
-      expect(failureOf(takeDirect(repo.work, '4670', { proc: { ...self, mark: 'h0' }, marks, now: at(1), releasesHold: true }))).toBeNull();
-      writeLock(repo.work, readLock(repo.work).sha, { released: true, by: 'test', at: new Date(T0).toISOString() });
+      expect(failureOf(takeDirect(repo.work, '4670', { marks, now: at(500), releasesHold: true }))).toBeNull();
+      release(repo.work);
 
-      const again = takeDirect(repo.work, '4672', { proc, marks });
-      if (!('held' in again)) throw new Error('lock not taken');
-      expect(again.held.hold('land.merged_checks were running when it stopped')).toBe(true);
-      expect(again.held.hold(null)).toBe(true);
-      expect(failureOf(takeDirect(repo.work, '4671', { proc: { ...self, mark: 'h2' }, marks, now: at(1) }))).toBeNull();
+      const elsewhere = heldBy(takeDirect(repo.work, '4672', { marks }));
+      elsewhere.hold('land.merged_checks were running when it stopped');
+      expect(failureOf(takeDirect(repo.work, '4671', { marks: machine(), now: at(5) }))).toBeNull();
+      release(repo.work);
+
+      const again = heldBy(takeDirect(repo.work, '4672', { marks }));
+      again.hold('land.merged_checks were running when it stopped');
+      expect(again.hold(null)).toBe(true);
+      expect(failureOf(takeDirect(repo.work, '4671', { marks, now: at(5) }))).toBeNull();
 
       const unwritable = path.join(marks, 'not-a-dir');
       fs.writeFileSync(unwritable, '');
-      writeLock(repo.work, readLock(repo.work).sha, { released: true, by: 'test', at: new Date(T0).toISOString() });
-      const blind = takeDirect(repo.work, '4673', { proc: { ...self, mark: 'h3' }, marks: unwritable });
-      if (!('held' in blind)) throw new Error('lock not taken');
-      expect(blind.held.hold('land.merged_checks were running when it stopped')).toBe(false);
+      release(repo.work);
+      const blind = heldBy(takeDirect(repo.work, '4673', { marks: unwritable }));
+      expect(blind.hold('land.merged_checks were running when it stopped')).toBe(false);
     });
   }, 60_000);
 
-  test('a mark file proves a restart only for this machine and a different boot: another pid namespace or another machine\'s mark is unknown', () => {
-    const self = thisProcess()!;
-    const marks = newMarks();
-    const lock = (proc: LockProcess): LandLock => ({ pr: '4670', holder: 'cox.local:9', started_at: new Date(T0).toISOString(), phase: 'merging', journal: pin('4'), proc });
-    const otherNs: LockProcess = { ...self, pidns: 'pid:[1]', pid: 9, pgid: 9, start: 1, mark: 'ns' };
-    const machine = `${os.hostname()}/${(() => { try { return fs.readFileSync('/etc/machine-id', 'utf8').trim(); } catch { return ''; } })()}`;
-    fs.writeFileSync(path.join(marks, 'ns.json'), JSON.stringify({ machine, boot: self.boot }));
-    expect(judgeOwner(lock(otherNs), self, marks).state).toBe('unknown');
-    const heldElsewhere: LockProcess = { ...self, boot: 'their-boot', pid: 9, pgid: 9, start: 1, mark: 'held-elsewhere' };
-    fs.writeFileSync(path.join(marks, 'held-elsewhere.json'), JSON.stringify({ machine: 'another-host/another-id', boot: 'their-boot', hold: 'land.merged_checks were running when it stopped' }));
-    expect(judgeOwner(lock(heldElsewhere), self, marks).state).toBe('unknown');
-    const otherMachine: LockProcess = { ...self, boot: 'their-boot', pid: 9, pgid: 9, start: 1, mark: 'theirs' };
-    fs.writeFileSync(path.join(marks, 'theirs.json'), JSON.stringify({ machine: 'another-host/another-id', boot: 'their-boot' }));
-    expect(judgeOwner(lock(otherMachine), self, marks).state).toBe('unknown');
-  });
-
-  test('a rerun in the dead holder\'s own process group is not refused because of its own siblings (a | cat beside it)', () => {
-    const dir = newMarks();
-    const judge = path.join(dir, 'judge.ts');
-    fs.writeFileSync(judge, `import * as fs from 'node:fs';
-import { judgeOwner, thisProcess } from ${JSON.stringify(path.resolve(import.meta.dir, '../lib/ship-queue-land-lock.ts'))};
-const self = thisProcess()!;
-const stat = fs.readFileSync(process.argv[2]!, 'utf8');
-const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-const proc = { ...self, pid: Number(stat.split(' ')[0]), pgid: Number(f[2]), start: Number(f[19]), mark: 'none' };
-console.log(judgeOwner({ pr: '1', holder: 'h', started_at: '', phase: 'merging', journal: 'land-pin:1', proc }, self, process.argv[3]!).state);
-`);
-    const bun = [process.execPath, ...bunIsolationArgs()].map(a => `'${a}'`).join(' ');
-    const script = `sleep 0.5 & cat /proc/$!/stat > '${dir}/holder.stat'; wait; ${bun} '${judge}' '${dir}/holder.stat' '${dir}' | cat`;
-    const r = spawnSync('setsid', ['sh', '-c', script], { encoding: 'utf8', timeout: 30_000 });
-    expect(r.stdout.trim(), r.stderr).toBe('gone');
+  test('a hold a land leaves when it ends counts before its lease does, and that PR\'s own land without repo commands releases it', () => {
+    const repo = bareRepo();
+    const marks = machine();
+    withRepoEnv(repo, () => {
+      heldBy(takeDirect(repo.work, '4672', { marks })).hold('land.merged_checks changed this checkout\'s git directory while landing #4672', true);
+      const refused = failureOf(takeDirect(repo.work, '4673', { marks, now: at(1) }));
+      expect(refused!.message).toContain('earlier land left the lock held on purpose: land.merged_checks changed');
+      expect(refused!.fix).toContain(`gstack-ship-queue land --pr 4672 --pin ${'2'.repeat(40)}`);
+      expect(failureOf(takeDirect(repo.work, '4672', { marks, now: at(1), releasesHold: true }))).toBeNull();
+    });
   }, 60_000);
 
-  test('a stalled takeover never replaces a newer owner\'s lock, and a taken-over land can neither move nor release the lock it lost', async () => {
-    const self = thisProcess()!;
+  test('a stalled takeover never replaces a newer owner\'s lock', () => {
     const repo = bareRepo();
     const other = coordinatorClone(repo);
-    const marks = newMarks();
-    const dead = await group('sleep 30');
-    const deadProc = procOf(dead.pid, self);
-    dead.kill();
-    await dead.exited;
     withRepoEnv(repo, () => {
-      const lost = takeDirect(repo.work, '4670', { proc: deadProc, marks });
-      if (!('held' in lost)) throw new Error('lock not taken');
+      heldBy(takeDirect(repo.work, '4670', { marks: machine() }));
       let fresh = '';
       const stalled = takeDirect(repo.work, '4671', {
-        proc: { ...self, mark: 'stalled' }, marks,
+        marks: machine(),
         now: () => {
           if (!fresh) {
-            const seen = readLock(other);
-            const w = writeLock(other, seen.sha, { pr: '4672', holder: 'fresh:1', started_at: new Date(T0).toISOString(), phase: 'merging', journal: pin('7'), proc: { ...self, mark: 'fresh' }, expires_at: new Date(T0 + DIRECT_LOCK_TTL_MS).toISOString() });
-            expect(w.ok).toBe(true);
-            fresh = w.sha;
+            heldBy(takeDirect(other, '4672', { marks: machine(), now: at(6) }));
+            fresh = readLock(other).sha;
           }
-          return new Date(T0 + 60_000);
+          return at(6)();
         },
       });
       expect(failureOf(stalled)).toMatchObject({ code: 'QUEUE_LAND_LOCKED', message: 'the land lock moved under this run (another lander took it)' });
       expect(repo.git('--git-dir', repo.origin, 'rev-parse', LAND_LOCK_REF)).toBe(fresh);
-      expect(lost.held.set('merging')).toMatchObject({ code: 'QUEUE_LAND_LOCKED' });
-      expect(lost.held.release()).toBe(false);
-      expect(readLock(repo.work)).toMatchObject({ state: 'held', lock: { pr: '4672', holder: 'fresh:1' } });
     });
   }, 60_000);
 });

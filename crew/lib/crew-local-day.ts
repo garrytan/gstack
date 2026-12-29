@@ -16,8 +16,8 @@ import { atomicWriteSync } from '../../lib/fs-atomic';
 import { newestModel } from '../../lib/model-families';
 import { readLedger } from '../../lib/spend-ledger';
 import { priceCodexUsage, SpendTracker } from './crew-local-spend';
-import { captureProcessIdentity, isTrackedProcessAlive, reconcileCrewState } from './crew-local-state';
-import { CrewValidationError, isActiveStatus, spendFilePath, type CrewStateFile, type LocalHarness } from './crew-local-types';
+import { captureProcessIdentity, isTrackedProcessAlive, mutateCrewState, reconcileCrewState } from './crew-local-state';
+import { CrewValidationError, isActiveStatus, spendFilePath, type CrewStateFile, type LaneRecord, type LocalHarness } from './crew-local-types';
 
 const cents = (n: number) => (n > 0 && n < 0.01 ? 'under $0.01' : `$${n.toFixed(2)}`);
 const clock = (iso: string) => new Date(iso).toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -217,16 +217,27 @@ export function claimCaptain(state: CrewStateFile, opts: { takeOver?: boolean; e
   state.captain_sessions = sessions;
 }
 
-/** Return once every running worker is done, or as soon as one ends in any other way. No model calls. */
+/** Ended without finishing, and not because someone stopped it with `gstack-crew stop`. */
+const endedEarly = (lane: LaneRecord): boolean => ['failed', 'crashed', 'stopped'].includes(lane.status) && lane.stop_reason !== 'stopped';
+
+/**
+ * Return once every running worker is done, or as soon as one ends in any other way. A worker that ended early
+ * before this wait began counts too, unless an earlier wait already returned with it. No model calls.
+ */
 export async function waitForWorkers(opts: { repoRoot: string; stateDir: string; base: string; everyMs?: number }): Promise<void> {
-  let watched: string[] | null = null;
-  for (;;) {
-    const { lanes } = reconcileCrewState(opts.stateDir, opts.repoRoot, opts.base).state;
-    watched ??= Object.values(lanes).filter((lane) => isActiveStatus(lane.status)).map((lane) => lane.id);
-    const open = watched.filter((id) => lanes[id] && isActiveStatus(lanes[id]!.status));
-    if (open.length === 0 || watched.some((id) => lanes[id] && !isActiveStatus(lanes[id]!.status) && lanes[id]!.status !== 'completed')) return;
+  const look = () => reconcileCrewState(opts.stateDir, opts.repoRoot, opts.base).state.lanes;
+  let lanes = look();
+  const early = Object.values(lanes).some((lane) => endedEarly(lane) && lane.told_attempt !== lane.attempts);
+  const watched = Object.values(lanes).filter((lane) => isActiveStatus(lane.status)).map((lane) => lane.id);
+  while (!early) {
+    const now = watched.map((id) => lanes[id]).filter((lane) => lane !== undefined);
+    if (now.every((lane) => !isActiveStatus(lane.status)) || now.some((lane) => !isActiveStatus(lane.status) && lane.status !== 'completed')) break;
     await Bun.sleep(opts.everyMs ?? 3_000);
+    lanes = look();
   }
+  if (Object.values(lanes).some(endedEarly)) mutateCrewState(opts.stateDir, opts.repoRoot, opts.base, (s) => {
+    for (const lane of Object.values(s.lanes)) if (endedEarly(lane)) lane.told_attempt = lane.attempts;
+  });
 }
 
 /** What `/captain` follows on a machine without Capy: how to lead with this tool, then where the crew stands. */
