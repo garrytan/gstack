@@ -176,7 +176,6 @@ exec ${quote(Bun.which('cat')!)} "$@"
 // other synchronous dispatch keeps the existing explicit foreground rule.
 const BOUNDED_OUTSIDE_VOICE_SITES = new Set([
   'plan-ceo-review/sections/review-sections.md',
-  'plan-eng-review/sections/review-sections.md',
   'plan-devex-review/sections/review-sections.md',
 ]);
 function boundedOutsideVoice(content: string): string {
@@ -203,14 +202,12 @@ describe('outside-voice dispatch contract', () => {
   const rendered = generateCodexPlanReview(reviewContext('claude'));
   const fallback = boundedOutsideVoice(rendered);
 
-  test('CEO and Eng disabled or unavailable reviewers still reach decision readiness', () => {
-    for (const skillName of ['plan-ceo-review', 'plan-eng-review']) {
-      const output = generateCodexPlanReview({ ...reviewContext('claude'), skillName });
-      expectMentions(output, [['approval', 'remaining', 'decisions']], 'output');
-      expectMentions(output, [['approval', 'continuing', 'decisions']], 'output');
-      expect(output).not.toContain('then continue directly to outputs');
-      expect(hasBoundedOutsideVoiceWait(output)).toBe(true);
-    }
+  test('CEO disabled or unavailable reviewers still reach decision readiness', () => {
+    const output = generateCodexPlanReview({ ...reviewContext('claude'), skillName: 'plan-ceo-review' });
+    expectMentions(output, [['approval', 'remaining', 'decisions']], 'output');
+    expectMentions(output, [['approval', 'continuing', 'decisions']], 'output');
+    expect(output).not.toContain('then continue directly to outputs');
+    expect(hasBoundedOutsideVoiceWait(output)).toBe(true);
     // Reviews without the split gate retain their own output continuation.
     expect(rendered).toContain('then continue directly to outputs');
   });
@@ -325,7 +322,6 @@ const GENERATED_WITH_GUIDANCE = [
   'plan-ceo-review/sections/review-sections.md',
   'plan-design-review/SKILL.md',
   'plan-devex-review/sections/review-sections.md',
-  'plan-eng-review/sections/review-sections.md',
 ];
 
 // The inverted, post-2.1.198-inert phrasings. Checked across every generated

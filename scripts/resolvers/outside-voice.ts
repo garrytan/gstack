@@ -59,11 +59,11 @@ export function outsideVoicePreflight(ctx: TemplateContext, opts: { disabledBeha
       preflight = preflight.replace('```bash\n', `\`\`\`bash\n${runtimeRootPrelude(ctx)}\n`);
     }
     if (opts.redTeam) preflight = preflight.replace(" and follow the workflow's native-review instructions below", `; the ${opts.redTeam} still runs`);
-    if (['plan-eng-review', 'plan-ceo-review'].includes(ctx.skillName)) {
+    if (ctx.skillName === 'plan-ceo-review') {
       preflight = preflight.replace("follow the workflow's native-review instructions below",
         'construct the prompt below, then follow **Native fallback**');
     }
-    return ['plan-ceo-review', 'plan-eng-review'].includes(ctx.skillName)
+    return ctx.skillName === 'plan-ceo-review'
       ? preflight.replace('Skip this section entirely;', 'Skip the reviewer invocation; record disabled coverage as directed below;')
       : preflight;
   }
@@ -190,7 +190,7 @@ export function outsideVoiceInvocation(ctx: TemplateContext, requested: OutsideC
   // The provider deadline, not each caller, sets the outer gate (#2776).
   const opts = { ...requested, timeoutMs: Math.min(requested.timeoutMs, OUTSIDE_GATE_MAX_MS - OUTSIDE_CLEANUP_MS) };
   const gateMs = opts.timeoutMs + OUTSIDE_CLEANUP_MS;
-  const planRecommendation = ['plan-ceo-review', 'plan-eng-review'].includes(ctx.skillName)
+  const planRecommendation = ctx.skillName === 'plan-ceo-review'
     && (opts.gate ?? 'review') === 'review';
   // ship and review sections are SHA-pinned by test/review-packets-removed.test.ts and already specify a standalone Recommendation line.
   const pinnedReviewSkill = ctx.skillName === 'review';
@@ -205,7 +205,7 @@ export function outsideVoiceInvocation(ctx: TemplateContext, requested: OutsideC
           : pinnedReviewSkill
             ? `Request severity (Critical, High, Medium or Low) per finding, a Recommendation: <action> because <reason> line, and ${VERDICT_LAST_LINE}.`
             : `Request Critical/High/Medium/Low per finding, a Recommendation: <action> because <reason> line above \`VERDICT\`, and ${VERDICT_LAST_LINE}.`;
-  const planPrompt = ['plan-ceo-review', 'plan-eng-review'].includes(ctx.skillName);
+  const planPrompt = ctx.skillName === 'plan-ceo-review';
   const preparation = `${planPrompt
       ? 'Create a private prompt file: run `[ ! -L .gstack -a ! -L .gstack/tmp ] && mkdir -p -m700 .gstack/tmp && mktemp "$PWD/.gstack/tmp/gstack-plan-prompt.XXXXXX"` and keep the returned path. Use Write to put the **complete prompt and context**, including actual plan/spec/source, in it'
       : 'Write the **complete prompt and context**, including actual plan/spec/source, to a private file'}${outsideVoiceFor(ctx).id === 'claude-code' ? ' (Claude Code has no tools, git or path access)' : ''}. Substitute its shell-quoted path for \`<prepared-prompt-file>\`; never interpolate user text into shell source. ${completion}`;

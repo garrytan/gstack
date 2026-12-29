@@ -584,7 +584,6 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
 
     const renderedSkills = [
       'plan-ceo-review/sections/review-sections.md',
-      'plan-eng-review/SKILL.md',
       'autoplan/SKILL.md',
     ];
     for (const rel of renderedSkills) {

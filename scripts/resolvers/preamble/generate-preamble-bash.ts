@@ -53,7 +53,7 @@ export function generatePreambleBash(ctx: TemplateContext): string {
   const loadoutFlags = loadoutStartFlags(ctx);
   const startCommand = start ? start.command : `${ctx.paths.binDir}/gstack-skill-start`;
 
-  const gated = ['plan-design-review', 'plan-eng-review'].includes(ctx.skillName);
+  const gated = ctx.skillName === 'plan-design-review';
   const atLoad = injectsAtLoad(ctx) && !gated;
   const startArgs = `--skill "${ctx.skillName}" --model "${ctx.model ?? 'none'}"${loadoutFlags}${brainHealthFlag}`;
   const entry = gated

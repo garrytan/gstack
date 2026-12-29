@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { resolvePaidShardBudget, retriesForFiles, planPaidShards, parseRunManifest, verifySliceResults, runPaidShard, buildRunManifest, paidShardWallUpperBoundMs, collectPaidTestFiles, selectPaidTestFiles, isOverlayTestFile, DEFAULT_SHARD_TIMEOUT_MS, DEFAULT_JOBS, parseCliOptions, expandCaseShards, expandTrialShards, shardFile, sliceExecutionOrder, sliceSupervisedWallMs, resolvePaidShardTimeoutMs } from '../scripts/test-paid-shards';
-import { FINDING_RETRY_BUDGETS, ALL_TIERS, SHARD_RESERVE_MS } from './helpers/eval-budgets';
+import { FINDING_RETRY_BUDGETS, AUQ_CONSISTENCY_RETRY_BUDGET, ALL_TIERS, SHARD_RESERVE_MS } from './helpers/eval-budgets';
 import { PERIODIC_CI_EXCLUDE } from './helpers/periodic-exclude-data';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -87,11 +87,11 @@ test('ordinary tiers and registered allocations remain unchanged', () => {
   for (const value of [NaN, Infinity, -1, 0, 1.5, 2_147_483_648]) {
     expect(() => resolvePaidShardBudget(['test/other.test.ts'], value)).toThrow('timer-safe');
   }
-  expect(new Set(FINDING_RETRY_BUDGETS.map(b => b.file)).size).toBe(2);
+  expect(new Set(FINDING_RETRY_BUDGETS.map(b => b.file)).size).toBe(1);
 });
 
 test('actual shard launcher honors the explicit saved planner limit without a provider', async () => {
-  const budget = FINDING_RETRY_BUDGETS.find(b => b.file.includes('plan-eng-multi-finding-batching'))!;
+  const budget = FINDING_RETRY_BUDGETS.find(b => b.file.includes('plan-ceo-split-overflow'))!;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finding-retry-wall-'));
   try {
     const outcome = await runPaidShard([budget.file], 1, 1, { rootDir: dir, logDir: dir, jobs: 2,
@@ -142,7 +142,7 @@ test('live periodic census fits the declared CI wall including setup', () => {
 
 test('registered allocation is deterministic and preserves every discovered file', () => {
   const files = collectPaidTestFiles();
-  expect(files).toHaveLength(85); // - skill-e2e-ship-docsync, -docsync-spawned, -ship-measure-loop, -triage, -ship-hook-consent, -ship-hook-refresh and -ship-section-loading (/gstack-ship is one page); - skill-e2e-safety-design-risk (/design-review removed, GSTA-1745); - skill-e2e-qa-bugs, -qa-functional, -qa-functional-fix and -qa-workflow (/qa and /qa-only removed, GSTA-1738); - skill-e2e-qa-callers and skill-e2e-shared-libs-paths (/review has one reader and no longer explores the app or checks shared code); - skill-e2e-autoplan-ceo-only, -dual-voice, -guard-pty, -long-session and -schema-canary (/autoplan starts no plan reviewer); - skill-e2e-cso (/cso removed, GST-3920); - skill-e2e-failure-routing (router bug-fix route removed, GST-2873); - skill-e2e-investigate-owned-completion, -owned-termination and codex-e2e-sol-scope (/investigate retired, GST-1717); - skill-e2e-plan-eng-plan-mode, -plan-eng-finding-floor and -plan-eng-artifact-full (standalone /plan-eng-review retired, GST-1698); - skill-llm-eval (last standalone judges removed, GST-1403); + skill-e2e-autoplan-ceo-only (GST-537); + skill-e2e-planning-wave (GSTA-228); + skill-e2e-model-panel (GSTA-173); + skill-e2e-write-skill (GSTA-133); + skill-e2e-ship-frozen-scope (frozen review scope, GSTA-113 PR 2); + skill-e2e-failure-routing (#3157/#3158); + skill-e2e-dx-error-contract (#3226); + skill-e2e-gate-integrity (HONEST_WORK_GATE_INTEGRITY W8); + skill-e2e-autoplan-schema-canary, -guard-pty and -long-session (Oct 7 wave, CEO-13, ENG-18, CEO-15); + skill-e2e-ship-measure-seeded-flake (v1.91.32.0); W5a: 15 carve wrappers became one case-sharded file; + codex-e2e-multiblock-live and skill-e2e-design-model-smoke (v1.91.30.0);
+  expect(files).toHaveLength(82); // - skill-e2e-coverage-audit, -plan-eng-artifact and -plan-eng-multi-finding-batching (/plan-eng-review is one page); - skill-e2e-ship-docsync, -docsync-spawned, -ship-measure-loop, -triage, -ship-hook-consent, -ship-hook-refresh and -ship-section-loading (/gstack-ship is one page); - skill-e2e-safety-design-risk (/design-review removed, GSTA-1745); - skill-e2e-qa-bugs, -qa-functional, -qa-functional-fix and -qa-workflow (/qa and /qa-only removed, GSTA-1738); - skill-e2e-qa-callers and skill-e2e-shared-libs-paths (/review has one reader and no longer explores the app or checks shared code); - skill-e2e-autoplan-ceo-only, -dual-voice, -guard-pty, -long-session and -schema-canary (/autoplan starts no plan reviewer); - skill-e2e-cso (/cso removed, GST-3920); - skill-e2e-failure-routing (router bug-fix route removed, GST-2873); - skill-e2e-investigate-owned-completion, -owned-termination and codex-e2e-sol-scope (/investigate retired, GST-1717); - skill-e2e-plan-eng-plan-mode, -plan-eng-finding-floor and -plan-eng-artifact-full (standalone /plan-eng-review retired, GST-1698); - skill-llm-eval (last standalone judges removed, GST-1403); + skill-e2e-autoplan-ceo-only (GST-537); + skill-e2e-planning-wave (GSTA-228); + skill-e2e-model-panel (GSTA-173); + skill-e2e-write-skill (GSTA-133); + skill-e2e-ship-frozen-scope (frozen review scope, GSTA-113 PR 2); + skill-e2e-failure-routing (#3157/#3158); + skill-e2e-dx-error-contract (#3226); + skill-e2e-gate-integrity (HONEST_WORK_GATE_INTEGRITY W8); + skill-e2e-autoplan-schema-canary, -guard-pty and -long-session (Oct 7 wave, CEO-13, ENG-18, CEO-15); + skill-e2e-ship-measure-seeded-flake (v1.91.32.0); W5a: 15 carve wrappers became one case-sharded file; + codex-e2e-multiblock-live and skill-e2e-design-model-smoke (v1.91.30.0);
     const m = livePlan(files);
   expect(livePlan([...files].reverse())).toEqual(m);
   expect([...new Set(m.entries.map(e => shardFile(e.file)))].sort()).toEqual([...files].sort());
@@ -189,7 +189,7 @@ for (const jobs of [1, 2, 3]) test(`FIFO bound covers partial durations with ${j
   const long = FINDING_RETRY_BUDGETS[0]!.file;
   for (const files of [[], ['test/a.test.ts'], [long, 'test/a.test.ts', 'test/b.test.ts'],
     ['test/a.test.ts', 'test/b.test.ts', long, 'test/c.test.ts', 'test/d.test.ts'],
-    [long, FINDING_RETRY_BUDGETS[1]!.file, 'test/a.test.ts', 'test/b.test.ts']]) {
+    [long, AUQ_CONSISTENCY_RETRY_BUDGET.file, 'test/a.test.ts', 'test/b.test.ts']]) {
     const ceilings = files.map(file => resolvePaidShardBudget([file]).timeoutMs);
     const bound = paidShardWallUpperBoundMs(files, jobs);
     const durationOptions = ceilings.map(ms => [0, Math.floor(ms / 2), ms]);

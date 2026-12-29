@@ -49,8 +49,6 @@ const ADAPTER_ONLY: readonly string[] = [
   'learnings-show',
   'operational-learning',
   'plan-design-review-no-ui-scope',
-  'plan-eng-coverage-audit',
-  'plan-review-report',
   'plan-tune-inspect',
   'retro-base-branch',
   'review-army-json-findings',

@@ -5,8 +5,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { discoverTemplates } from '../scripts/discover-skills';
-import { sharedLibsPlanExcerpt } from './helpers/shared-libs-plan-excerpt';
-import { readSkillEffective } from './helpers/skill-startup';
 
 const ROOT = resolve(import.meta.dir, '..');
 let output: string;
@@ -38,17 +36,13 @@ describe('shared-code skill distribution', () => {
   });
 
   for (const host of ALL_HOST_CONFIGS) {
-    test(`${host.name}: the audit and the plan review receive the same evaluation criteria`, () => {
-      const texts = ['deslop-shared-libs', 'plan-eng-review'].map(skill => rendered(host, skill));
+    test(`${host.name}: the audit carries the evaluation criteria`, () => {
+      const standalone = rendered(host, 'deslop-shared-libs');
       expect(rendered(host, 'review')).not.toContain('### Shared-code evaluation rubric');
-      for (const text of texts) {
-        expect(text.match(/### Shared-code evaluation rubric/g)?.length).toBe(1);
-        expect(text).toContain('at least two verified, first-party authored source');
-        expect(text).toContain('Count moved code on both sides');
-        expect(text).toContain('Only an engineering-plan review may use proposed callers');
-        expect(text).not.toContain('{{SHARED_LIBS_RUBRIC}}');
-      }
-      const standalone = texts[0];
+      expect(standalone.match(/### Shared-code evaluation rubric/g)?.length).toBe(1);
+      expect(standalone).toContain('at least two verified, first-party authored source');
+      expect(standalone).toContain('Count moved code on both sides');
+      expect(standalone).not.toContain('{{SHARED_LIBS_RUBRIC}}');
       expect(standalone).not.toContain('gstack-skill-start');
       expect(standalone).not.toContain('gstack-skill-end');
       expect(standalone).not.toContain('## Preamble');
@@ -77,50 +71,6 @@ describe('shared-code skill distribution', () => {
     const review = rendered(ALL_HOST_CONFIGS.find(host => host.name === 'codex')!, 'review');
     expect(review).not.toContain('### Dispatch specialists');
     expect(review).not.toContain('sharedLibsFingerprint');
-  });
-
-  test('the bounded plan fixture includes the generated decision prerequisites before Code Quality', () => {
-    const entrypoint = readSkillEffective(join(output, 'plan-eng-review/SKILL.md'));
-    const review = readFileSync(join(output, 'plan-eng-review/sections/review-sections.md'), 'utf8');
-    const preambleRef = readFileSync(join(output, 'references/preamble-full.md'), 'utf8');
-    const excerpt = sharedLibsPlanExcerpt(entrypoint, review, preambleRef);
-    const headings = ['## AskUserQuestion Format', '## My engineering preferences',
-      '## Review record and write policy', '**Plan-review evidence:**',
-      '## Confidence Calibration', '## Decision procedure',
-      '### Prepare an unanswered choice', '**Separate independent choices.**',
-      '**Compare one choice.**', '**Pending-record checkpoint.**',
-      '### Send once and wait', '### Record the answer',
-      '### 2. Code quality review', '### Shared-code evaluation rubric', '**Blocked outcome:**'];
-    const positions = headings.map(heading => excerpt.indexOf(heading));
-    expect(positions.every(index => index >= 0)).toBe(true);
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
-    expect(excerpt.match(/^## Decision procedure$/gm)).toHaveLength(1);
-    expect(excerpt).toContain('AskUserQuestion({ questions: [currentDecision] })');
-    expect(excerpt).toContain('D-numbering: exclude the initial target menu');
-    expect(excerpt).toContain('**Check each artifact and parent directory\'s permission before writing.**');
-    expect(excerpt).toContain('Check the Write/Edit result, then use Read to fetch the entire saved record.');
-    expect(excerpt).toContain('Check the save result, then Read the entire resolution block, including State.');
-    expect(excerpt).toContain('Only an engineering-plan review may use proposed callers');
-    expect(excerpt).not.toMatch(/^## (?:Scope Challenge|Outside Voice|Required outputs)/m);
-    expect(excerpt).not.toMatch(/^### [134]\. (?:Architecture|Test|Performance) review/m);
-    expect(excerpt).not.toContain('gstack-skill-start --');
-
-    // Exact source slices preserve the complete native brief and decision loop.
-    for (const [source, start, end] of [
-      [preambleRef, '## AskUserQuestion Format', '## Artifacts Sync'],
-      [review, '## Review record and write policy', '## Prior Learnings'],
-      [review, '## Decision procedure', '## Scope Challenge'],
-      [review, '### 2. Code quality review', '### 3. Test review'],
-    ]) expect(excerpt).toContain(source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))));
-
-    for (const [source, marker] of [[preambleRef, '## AskUserQuestion Format'],
-      [review, '## Review record and write policy'], [review, '## Decision procedure'],
-      [review, '## Scope Challenge']] as const) {
-      const damaged = source.replace(marker, '## Missing prerequisite');
-      expect(() => sharedLibsPlanExcerpt(entrypoint,
-        source === review ? damaged : review,
-        source === preambleRef ? damaged : preambleRef)).toThrow(/marker not found/);
-    }
   });
 
   test('every rendered recommendation names a concrete risk, never "none"', () => {

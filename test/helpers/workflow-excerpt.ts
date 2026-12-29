@@ -3,13 +3,6 @@ import * as path from 'path';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 
-// Include the scope/Aside prerequisites used by Step 0, through report outputs.
-export const ENG_REVIEW_EXCERPT = {
-  skillPath: 'plan-eng-review/SKILL.md',
-  startMarker: '## Scope gate',
-  endMarker: '## Section self-check (before you finish)',
-} as const;
-
 // The question-procedure heading in the plan-review sections, with or without
 // its older "CRITICAL RULE — " prefix.
 export const ASK_QUESTIONS_HEADING = /^## [^\n]*How to ask questions[^\n]*$/m;

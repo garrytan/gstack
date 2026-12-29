@@ -1,10 +1,8 @@
 # Test value bar
 
 gstack's test workflows share one rule: a test earns its place by protecting
-behavior that a real regression would break. Test count is not a goal. The bar is
-embedded in `/plan-eng-review` and `/test-audit`, so every
-new or changed test in a diff meets it without a separate step. `/test-audit`
-applies the same bar to tests that already exist.
+behavior that a real regression would break. Test count is not a goal. `/test-audit`
+applies the bar to tests that already exist.
 
 The source of truth is `scripts/resolvers/test-value.ts`. It was adapted from
 OpenClaw's `test-audit` skill (openclaw/openclaw@a214e76,
@@ -68,7 +66,7 @@ OpenClaw's `test-audit` skill (openclaw/openclaw@a214e76,
 
 ## Behavior-first rules, fast unit tests, and E2E routing
 
-Test bootstrap and coverage audits follow the same behavior-first boundary across
+New tests follow the same behavior-first boundary across
 all test layers:
 
 - **Preserve fast behavior, invariant, and security unit tests.** Keep fast unit
@@ -172,5 +170,5 @@ deletion. Run the search by hand to complete the evidence.
 ### unknown-test-value-bar-mode
 
 A template used `{{TEST_VALUE_BAR:<mode>}}` with a mode other than
-`plan|audit`. Fix the placeholder or add the mode in
+`audit`. Fix the placeholder or add the mode in
 `scripts/resolvers/test-value.ts`.

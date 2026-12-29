@@ -28,13 +28,8 @@
         "plan-design-review-plan-mode",
         "plan-devex-finding-floor",
         "plan-devex-review-plan-mode",
-        "plan-eng-coverage-audit",
-        "plan-eng-multi-finding-batching",
-        "plan-eng-review",
-        "plan-eng-review-artifact",
         "plan-mode-no-op",
         "plan-review-prosons-format",
-        "plan-review-report",
         "review-dashboard-via"
       ],
       "llmJudge": []

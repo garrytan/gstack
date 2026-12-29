@@ -883,7 +883,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     return { envCodex, runCodex, codexSkillsDir: path.join(f.home, '.codex', 'skills') };
   }
 
-  test('/plan-ceo-review and /plan-eng-review next-step menus gate /plan-design-review on installed availability across Claude and Codex', () => {
+  test('/plan-ceo-review next-step menus gate /plan-design-review on installed availability across Claude and Codex', () => {
     const f = makeSetupFixture();
     for (const skill of f.allSkills) {
       const tmplSrc = path.join(ROOT, skill, 'SKILL.md.tmpl');
@@ -915,7 +915,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(f.linkedSkills()).not.toContain('plan-design-review');
     expect(fs.existsSync(path.join(f.skillsDir, 'plan-design-review', 'SKILL.md'))).toBe(false);
 
-    for (const skill of ['plan-ceo-review', 'plan-eng-review']) {
+    for (const skill of ['plan-ceo-review']) {
       const installedSec = path.join(f.skillsDir, skill, 'sections', 'review-sections.md');
       expect(fs.existsSync(installedSec), installedSec).toBe(true);
       const nextSteps = extractNextSteps(installedSec).replace(/\s+/g, ' ');
@@ -946,7 +946,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(cCore.status, cCore.stdout + cCore.stderr).toBe(0);
     expect(fs.existsSync(path.join(codexSkillsDir, 'gstack-plan-design-review', 'SKILL.md'))).toBe(false);
 
-    for (const skill of ['gstack-plan-ceo-review', 'gstack-plan-eng-review']) {
+    for (const skill of ['gstack-plan-ceo-review']) {
       const installedSec = path.join(codexSkillsDir, skill, 'sections', 'review-sections.md');
       expect(fs.existsSync(installedSec), installedSec).toBe(true);
       const nextSteps = extractNextSteps(installedSec).replace(/\s+/g, ' ');
