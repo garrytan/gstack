@@ -211,11 +211,11 @@ describe('three PRs, reordered twice, zero manual edits', () => {
     makePr(repo, 'pr-a');
     const shim = path.join(repo.root, 'gh-unknown-claim');
     fs.mkdirSync(shim);
-    const list = JSON.stringify([41, 42].map(n => ({ number: n, headRefName: `pr-${n}`, headRepositoryOwner: { login: 'o' }, url: `https://github.com/o/r/pull/${n}`, isDraft: false })));
+    const list = JSON.stringify([41, 42].map(n => ({ number: n, headRefName: `pr-${n}`, baseRefName: 'main', headRepositoryOwner: { login: 'o' }, url: `https://github.com/o/r/pull/${n}`, isDraft: false })));
     fs.writeFileSync(path.join(shim, 'gh'), [
       '#!/bin/sh',
       'case "$*" in',
-      `  "pr list --state open --base main --limit 200 --json number,headRefName,headRepositoryOwner,url,isDraft") printf '%s\\n' '${list}'; exit 0 ;;`,
+      `  "pr list --state open --limit 1000 --json number,headRefName,headRefOid,baseRefName,headRepositoryOwner,url,isDraft") printf '%s\\n' '${list}'; exit 0 ;;`,
       "  \"repo view --json owner -q .owner.login\") echo o; exit 0 ;;",
       `  "api repos/{owner}/{repo}/contents/VERSION?ref=pr-41 -q .content") echo '${Buffer.from('1.2.5.0\n').toString('base64')}'; exit 0 ;;`,
       "  \"api repos/{owner}/{repo}/contents/VERSION?ref=pr-42 -q .content\") echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;",

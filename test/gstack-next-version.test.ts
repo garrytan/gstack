@@ -1182,7 +1182,7 @@ describe("integration (smoke)", () => {
   function fakeGh(dir: string): { calls: () => string[][]; glabCalls: () => string } {
     const log = join(dir, "gh-calls.log");
     const glabLog = join(dir, "glab-calls.log");
-    const prList = JSON.stringify([{ number: CLAIM.pr, headRefName: CLAIM.branch, headRepositoryOwner: { login: FAKE_OWNER }, url: CLAIM.url, isDraft: false }]);
+    const prList = JSON.stringify([{ number: CLAIM.pr, headRefName: CLAIM.branch, baseRefName: "main", headRepositoryOwner: { login: FAKE_OWNER }, url: CLAIM.url, isDraft: false }]);
     const content = Buffer.from(`${CLAIM.version}\n`).toString("base64");
     writeFileSync(join(dir, "gh"), [
       "#!/bin/sh",
@@ -1190,7 +1190,7 @@ describe("integration (smoke)", () => {
       'case "$*" in',
       '  "auth status") exit 0 ;;',
       '  "pr view --json number -q .number") exit 1 ;;',
-      `  "pr list --state open --base main --limit 200 --json number,headRefName,headRepositoryOwner,url,isDraft") printf '%s\\n' '${prList}'; exit 0 ;;`,
+      `  "pr list --state open --limit 1000 --json number,headRefName,headRefOid,baseRefName,headRepositoryOwner,url,isDraft") printf '%s\\n' '${prList}'; exit 0 ;;`,
       `  "repo view --json owner -q .owner.login") echo '${FAKE_OWNER}'; exit 0 ;;`,
       `  "api repos/{owner}/{repo}/contents/VERSION?ref=${encodeURIComponent(CLAIM.branch)} -q .content") echo '${content}'; exit 0 ;;`,
       "esac",
@@ -1242,7 +1242,7 @@ describe("integration (smoke)", () => {
       expect(gh.calls()).toEqual([
         ...(remote.includes("github.com") ? [] : [["auth", "status"]]),
         ["pr", "view", "--json", "number", "-q", ".number"],
-        ["pr", "list", "--state", "open", "--base", "main", "--limit", "200", "--json", "number,headRefName,headRepositoryOwner,url,isDraft"],
+        ["pr", "list", "--state", "open", "--limit", "1000", "--json", "number,headRefName,headRefOid,baseRefName,headRepositoryOwner,url,isDraft"],
         ["repo", "view", "--json", "owner", "-q", ".owner.login"],
         ["api", `repos/{owner}/{repo}/contents/VERSION?ref=${encodeURIComponent(CLAIM.branch)}`, "-q", ".content"],
       ]);
@@ -1476,7 +1476,7 @@ describe("concurrent VERSION fetches (W2-A3)", () => {
 
   function delayedGh(dir: string, prs: FakePR[]): string {
     const flight = join(dir, "flight.log");
-    const list = JSON.stringify(prs.map((p) => ({ number: p.pr, headRefName: prBranch(p.pr), headRepositoryOwner: { login: OWNER }, url: prUrl(p.pr), isDraft: false })));
+    const list = JSON.stringify(prs.map((p) => ({ number: p.pr, headRefName: prBranch(p.pr), baseRefName: "main", headRepositoryOwner: { login: OWNER }, url: prUrl(p.pr), isDraft: false })));
     const reply = (p: FakePR) => {
       if (p.reply === "404") return `echo 'gh: Not Found (HTTP 404)' >&2; exit 1`;
       if (p.reply === "502") return `echo 'gh: Server Error (HTTP 502)' >&2; exit 1`;
@@ -1486,7 +1486,7 @@ describe("concurrent VERSION fetches (W2-A3)", () => {
     writeFileSync(join(dir, "gh"), [
       "#!/bin/sh",
       'case "$*" in',
-      `  "pr list --state open --base main --limit 200 --json number,headRefName,headRepositoryOwner,url,isDraft") printf '%s\\n' '${list}'; exit 0 ;;`,
+      `  "pr list --state open --limit 1000 --json number,headRefName,headRefOid,baseRefName,headRepositoryOwner,url,isDraft") printf '%s\\n' '${list}'; exit 0 ;;`,
       `  "repo view --json owner -q .owner.login") echo '${OWNER}'; exit 0 ;;`,
       ...prs.map((p) => `  "api repos/{owner}/{repo}/contents/VERSION?ref=${encodeURIComponent(prBranch(p.pr))} -q .content") echo + >> '${flight}'; sleep ${p.delay}; echo - >> '${flight}'; ${reply(p)} ;;`),
       "esac",
@@ -1809,9 +1809,9 @@ describe("--summary and --ship-summary redaction", () => {
 case "$1 $2" in
   "pr list")
     if [ "\${FAKE_FAIL_PR:-0}" = "1" ]; then
-      printf '%s\n' '[{"number":81,"headRefName":"feat-valid","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/81","isDraft":false},{"number":82,"headRefName":"feat-malformed","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/82","isDraft":false},{"number":83,"headRefName":"feat-error","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/83","isDraft":false}]'
+      printf '%s\n' '[{"number":81,"headRefName":"feat-valid","baseRefName":"main","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/81","isDraft":false},{"number":82,"headRefName":"feat-malformed","baseRefName":"main","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/82","isDraft":false},{"number":83,"headRefName":"feat-error","baseRefName":"main","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/83","isDraft":false}]'
     else
-      printf '%s\n' '[{"number":81,"headRefName":"feat-valid","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/81","isDraft":false},{"number":82,"headRefName":"feat-malformed","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/82","isDraft":false}]'
+      printf '%s\n' '[{"number":81,"headRefName":"feat-valid","baseRefName":"main","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/81","isDraft":false},{"number":82,"headRefName":"feat-malformed","baseRefName":"main","headRepositoryOwner":{"login":"example"},"url":"https://github.com/example/demo/pull/82","isDraft":false}]'
     fi
     exit 0
     ;;
@@ -2153,5 +2153,100 @@ esac
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }, 30_000);
+});
+
+describe("forks, stacks and published tags", () => {
+  const OWNER = "quayside";
+  type PR = { number: number; branch: string; version: string; base?: string; fork?: string };
+
+  /** A pushed repo on 1.6.2.0 whose `gh` knows these PRs; `tags` exist only on origin. */
+  function run(prs: PR[], opts: { bump: string; tags?: string[]; exclude?: number; forksFail?: boolean; unread?: number }) {
+    const dir = mkdtempSync(join(tmpdir(), "nextver-queue-"));
+    try {
+      const bare = join(dir, "github.com", "origin.git");
+      const work = join(dir, "work");
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, timeout: 30_000, stdio: "pipe" });
+      mkdirSync(bare, { recursive: true });
+      mkdirSync(work);
+      git(bare, "init", "-q", "--bare", "-b", "main");
+      git(work, "init", "-q", "-b", "main");
+      writeFileSync(join(work, "VERSION"), "1.6.2.0\n");
+      git(work, "add", "-A");
+      git(work, "commit", "-qm", "base");
+      git(work, "remote", "add", "origin", bare);
+      git(work, "push", "-q", "origin", "main");
+      for (const tag of opts.tags ?? []) git(bare, "tag", tag, "main");
+      const list = prs.map((p) => ({ number: p.number, headRefName: p.branch, headRefOid: `sha${p.number}`, baseRefName: p.base ?? "main", headRepositoryOwner: { login: p.fork ?? OWNER }, url: `https://x/${p.number}`, isDraft: false }));
+      const forks = prs.filter((p) => p.fork);
+      const reply = JSON.stringify({ data: { repository: Object.fromEntries(forks.map((p) => [`p${p.number}`, { text: `${p.version}\n` }])) } });
+      writeFileSync(join(dir, "gh"), [
+        "#!/bin/sh",
+        'case "$*" in',
+        `  "pr list "*) echo '${JSON.stringify(list)}'; exit 0 ;;`,
+        `  "repo view "*) echo ${OWNER}; exit 0 ;;`,
+        `  "api graphql "*sha*:VERSION*) ${opts.forksFail ? "exit 1" : `printf '%s\\n' '${reply}'; exit 0`} ;;`,
+        // Our own repository answers a fork's branch name with main's VERSION.
+        ...prs.map((p) => `  "api "*"ref=${p.branch} "*) ${p.number === opts.unread ? "echo 'HTTP 502' >&2; exit 1" : `echo '${Buffer.from(p.fork ? "1.6.2.0\n" : `${p.version}\n`).toString("base64")}'; exit 0`} ;;`),
+        "esac",
+        "exit 2",
+      ].join("\n"), { mode: 0o755 });
+      const proc = Bun.spawnSync(["bun", "run", join(import.meta.dir, "..", "bin", "gstack-next-version"), "--base", "main", "--bump", opts.bump,
+        "--current-version", "1.6.2.0", "--workspace-root", "null", "--exclude-pr", String(opts.exclude ?? 999)],
+      { cwd: work, timeout: 30_000, env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` } });
+      expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+      const out = JSON.parse(proc.stdout.toString());
+      const brief = (list: { pr: number; version: string }[]) => list.map((c) => `${c.pr} ${c.version}`);
+      return { ...out, own: brief(out.claimed), forks: brief(out.fork_claims) };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("a fork PR's own version is listed and never picked, without letting it push the pick further", () => {
+    const dutch = { number: 77, branch: "dutch", version: "1.7.0.0", fork: "piet" };
+    const r = run([dutch], { bump: "minor" });
+    expect(r.forks).toEqual(["77 1.7.0.0"]);
+    expect(r.own).toEqual([]);
+    expect(r.fork_claims[0].branch).toBe("piet:dutch");
+    expect(r.version).toBe("1.8.0.0");
+    expect(run([{ ...dutch, version: "99.0.0.0" }], { bump: "minor" }).version).toBe("1.7.0.0");
+  }, 30_000);
+
+  test("fork versions that cannot be read are named in a warning", () => {
+    const r = run([{ number: 77, branch: "dutch", version: "1.7.0.0", fork: "piet" }], { bump: "minor", forksFail: true });
+    expect(r.forks).toEqual([]);
+    expect(r.warnings.join()).toContain("#77");
+  }, 30_000);
+
+  test("a PR stacked on another counts once it raises its own version, at any depth", () => {
+    const r = run([
+      { number: 71, branch: "anchor", version: "1.7.0.0" },
+      { number: 78, branch: "fees", version: "1.7.1.0", base: "anchor" },
+      { number: 79, branch: "receipts", version: "1.7.1.0", base: "fees" },
+      { number: 80, branch: "invoices", version: "1.7.2.0", base: "receipts" },
+      { number: 90, branch: "old", version: "3.0.0.0", base: "release/2" },
+    ], { bump: "patch" });
+    expect(r.own).toEqual(["71 1.7.0.0", "78 1.7.1.0", "80 1.7.2.0"]);
+    expect(r.claimed.map((c: { stacked_on?: number }) => c.stacked_on)).toEqual([undefined, 71, 79]);
+    expect(r.version).toBe("1.7.3.0");
+  }, 30_000);
+
+  test("a stacked PR does not contest the version of the PR it stands on while that one lands", () => {
+    const stack = [{ number: 71, branch: "anchor", version: "1.7.0.0" }, { number: 78, branch: "fees", version: "1.7.0.0", base: "anchor" }];
+    const r = run(stack, { bump: "patch", exclude: 71 });
+    expect(r.own).toEqual([]);
+    expect(r.complete).toBe(true);
+    const unread = run(stack, { bump: "patch", exclude: 71, unread: 71 });
+    expect(unread.own).toEqual([]);
+    expect(unread.unknown_claims).toEqual([78]);
+  }, 30_000);
+
+  test("a version published as a tag is never picked, even when this checkout has not fetched the tag", () => {
+    const r = run([], { bump: "patch", tags: ["v1.6.3.0", "1.6.4", "v2.0.0-rc1", "v9.0.0"] });
+    expect(r.tags_read).toBe("origin");
+    expect(r.version).toBe("1.6.5.0");
+    expect(r.reason).toContain("tag");
+    expect(run([], { bump: "minor", tags: ["v1.6.3.0"] }).version).toBe("1.7.0.0");
   }, 30_000);
 });
