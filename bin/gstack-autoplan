@@ -54,7 +54,7 @@ import { preparePriorArtCommand, researchNeed, runPriorArtCommand } from '../lib
 import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS } from '../lib/autoplan-draft';
-import { asksForReviewers, noReader, pointLines, readerLine } from '../lib/autoplan-direct';
+import { asksForReviewers, checkTrackedOnly, noReader, pointLines, readerLine } from '../lib/autoplan-direct';
 import { READ_MAX_TOKENS, READ_TIMEOUT_MS, chooseReader, readerRunner } from '../lib/autoplan-reader';
 import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
 import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
@@ -79,10 +79,9 @@ DRIVER: ${driverFile()}
           [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--classify-only|--dry-run]
           [--no-outside] [--light] [--spend-cap <usd>] [--max-rounds <n>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
           the default (--kind feature is the same): one top model from another family than --native-model (the model that wrote the plan) reads the
-          whole plan and its draft code (git diff of --base, default origin/HEAD, plus untracked files, which DRAFT_UNTRACKED: names) once: one ATTEMPT line. You answer each POINT, then the owner approves.
+          whole plan and its draft code (git diff of --base, default origin/HEAD, plus untracked files, which DRAFT_UNTRACKED: names; --tracked-only on the first next sends none of them) once: one ATTEMPT line. You answer each POINT, then the owner approves.
           --no-outside, --crossfire off, codex_reviews=disabled or GSTACK_OFFLINE=1 goes straight to approval, which says no other model read it. No edit
           starts a second read. The plan needs Alternatives, Trade-offs, What can't be undone and What's still uncertain (PLAN_DISCLOSURES_MISSING)
-          --tracked-only (first next): the draft code is the tracked changes alone, committed or not; no untracked file is sent
           --full (first next): a person asked for more reviewers: every phase and both voices. --crossfire 1|2|3 asks for that many
           --max-rounds (first next): review rounds per phase of a --full run (no default: rounds have no limit); at the cap a phase closes accepted-with-findings
           --docs-only (first next; also detected when every Implementation-plan path is docs-class): CEO (native voice only) + Eng
@@ -380,11 +379,7 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
   const cfArgs = parseCrossfireArgs(rest);
   if (cfArgs.error) throw new RunError('CROSSFIRE_FLAG_INVALID', cfArgs.error, EXIT.usage);
   const fresh = !fs.existsSync(path.join(out, FILES.run));
-  if (!fresh) {
-    const held = readState(out);
-    checkCeoOnlyFlags(rest, undefined, held);
-    if (rest.includes('--tracked-only') && held.direct && !held.direct.tracked_only) throw new RunError('ARTIFACT_SCHEMA', `--tracked-only goes on the first next, and ${out} holds a run whose draft may already name untracked files: start again with a new --out`, 1);
-  }
+  if (!fresh) { const held = readState(out); checkCeoOnlyFlags(rest, undefined, held); checkTrackedOnly(rest.includes('--tracked-only'), held.direct, out); }
   if (fresh) {
     const plan = flag(rest, '--plan');
     if (!plan) throw new RunError('RUN_NOT_INITIALIZED', `${out} has no run.json; pass --plan <file> on the first next`, 3);

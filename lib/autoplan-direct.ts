@@ -154,6 +154,11 @@ export function reviewStatement(state: RunState): string {
 /** True only for a named request for more reviewers; anything else is the default run. */
 export const asksForReviewers = (o: { full?: boolean; ceoOnly?: boolean; crossfire?: string }): boolean => Boolean(o.full || o.ceoOnly || ['1', '2', '3'].includes(o.crossfire ?? ''));
 
+/** The draft is captured on the first next, so --tracked-only later could not take back a file that is already named there. */
+export function checkTrackedOnly(asked: boolean, direct: DirectMode | undefined, out: string): void {
+  if (asked && direct && !direct.tracked_only) throw new RunError('ARTIFACT_SCHEMA', `--tracked-only goes on the first next, and ${out} holds a run whose draft may already name untracked files: start again with a new --out`, 1);
+}
+
 /** Whether the default run asks another model to read the plan, and why not. */
 export const readerLine = (none: string | undefined): string => none
   ? `REVIEW: none; no other model reads this plan: ${none}`
