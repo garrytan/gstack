@@ -2,7 +2,7 @@
  * A fake `gbrain` CLI backed by a JSON file, for memory-ingest landing tests
  * (A1/A4). It speaks the gbrain HEAD (0.60) shapes gstack relies on:
  * `import <dir> --json [--source-id]`, `list --source-id --limit`,
- * `get <slug> --source-id --json`, `sources list --json`, `sources add`.
+ * `get <slug> --source-id --json`, `put <slug> --source`, `sources list --json`, `sources add`.
  *
  * Behavior switches (env, read by the fake at run time):
  *   FAKE_FAIL=<substr>     pages whose path contains it fail by name (HEAD `failures`)
@@ -23,6 +23,8 @@
  *   FAKE_SHARED_FROM=<n>   another machine shares every source before the nth `sources list` in the call log
  *   FAKE_LIST=<text>       `sources list` succeeds with exactly this answer
  *   FAKE_COPY_STAGE=<dir>  import copies the staged directory to <dir> first
+ * In the JSON file: `repo_path` answers `config get sync.repo_path`, and `put`
+ * also writes the page's file under `put_folder`.
  * Every call is appended to $HOME/gbrain-calls.log.
  */
 import { chmodSync, mkdirSync, writeFileSync } from "fs";
@@ -48,6 +50,7 @@ const cmd = args[0];
 const managed = env.FAKE_MANAGED === "1";
 const hostId = env.FAKE_HOST_ID || "host-local";
 const ownBinding = (id) => { const b = brain.sources[id]?.binding; return b && b.owner_host_id === hostId && b.state === "active" ? b : null; };
+if (cmd === "--version") { console.log("gbrain 0.60.0.0"); process.exit(0); }
 if (cmd === "--help") { console.log("Commands:\\n  import <dir>   Import"); process.exit(0); }
 if (cmd === "import") {
   const dir = args[1];
@@ -121,7 +124,21 @@ if (cmd === "get") {
   const source = flag("--source-id") ?? "default";
   const page = brain.pages[source]?.[args[1]];
   if (!page) { console.error("Page not found: " + args[1]); process.exit(1); }
-  console.log(JSON.stringify({ slug: args[1], source_id: source, frontmatter: page.sha ? { gstack_content_sha256: page.sha } : {} }));
+  console.log(JSON.stringify({ slug: args[1], source_id: source, frontmatter: page.sha ? { gstack_content_sha256: page.sha } : {}, source_kind: page.source_kind ?? null }));
+  process.exit(0);
+}
+if (cmd === "config" && args[1] === "get" && args[2] === "sync.repo_path" && brain.repo_path) { console.log(brain.repo_path); process.exit(0); }
+if (cmd === "put") {
+  const source = flag("--source") ?? "default";
+  const body = fs.readFileSync(0, "utf8");
+  brain.pages[source] ??= {};
+  brain.pages[source][args[1]] = { sha: null, source_kind: "put_page" };
+  save();
+  if (brain.put_folder) {
+    const file = path.join(brain.put_folder, args[1] + ".md");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  }
   process.exit(0);
 }
 if (cmd === "sources" && args[1] === "list") {
@@ -131,7 +148,7 @@ if (cmd === "sources" && args[1] === "list") {
     save();
   }
   if (env.FAKE_LIST) { console.log(env.FAKE_LIST); process.exit(0); }
-  console.log(JSON.stringify({ sources: Object.entries(brain.sources).map(([id, s]) => ({ id, federated: s.federated, local_path: s.local_path ?? null, page_count: Object.keys(brain.pages[id] ?? {}).length })) }));
+  console.log(JSON.stringify({ sources: Object.entries(brain.sources).map(([id, s]) => ({ id, federated: s.federated, local_path: s.local_path ?? null, strategy: s.strategy ?? null, page_count: Object.keys(brain.pages[id] ?? {}).length })) }));
   process.exit(0);
 }
 if (cmd === "sources" && args[1] === "writer" && args[2] === "status" && managed) {

@@ -665,10 +665,9 @@ the user chooses, and `/sync-gbrain` asks.
 
 If any row is YELLOW or RED, the verdict line says so and the failing rows
 surface a one-line "next action" (e.g.,
-`Engine .......... ERR  PGLite corrupt — re-import from a clone of your brain remote with \`gbrain import\``).
+`Engine .......... ERR  PGLite corrupt — re-import from a clone of your brain remote with \`gbrain import <clone> --source-id default\``).
 There is no automatic restore: with brain-sync enabled, the brain remote holds
-curated artifacts as markdown + git, recoverable via `gbrain import` from a
-clone.
+curated artifacts as markdown + git, recoverable via `gbrain import <clone> --source-id default`.
 
 ### Next: `/sync-gbrain`
 

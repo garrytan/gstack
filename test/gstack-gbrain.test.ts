@@ -15,10 +15,16 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
-/** A gbrain that notes its arguments, keeps the page it was given, and exits with `code`. */
-function fakeGbrain(code = 0): void {
+/** A gbrain with `sources` that notes each put, keeps the page it was given, and exits with `code`. */
+function fakeGbrain(code = 0, sources: object[] = []): void {
   const file = path.join(root, 'bin', 'gbrain');
-  fs.writeFileSync(file, `#!/bin/sh\necho "$@" >> "${root}/calls"\ncat > "${root}/page"\nexit ${code}\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(root, 'sources.json'), JSON.stringify({ sources }));
+  fs.writeFileSync(file, `#!/bin/sh
+case "$1" in
+  sources) cat "${root}/sources.json"; exit 0 ;;
+  config) exit 1 ;;
+esac
+echo "$@" >> "${root}/calls"\ncat > "${root}/page"\nexit ${code}\n`, { mode: 0o755 });
 }
 function save(args: string[], input = PAGE) {
   const PATH = `${path.join(root, 'bin')}:${path.dirname(process.execPath)}:/usr/bin:/bin`;
@@ -43,6 +49,26 @@ describe.skipIf(process.platform === 'win32')('gstack-gbrain put', () => {
   test('returns gbrain\'s own exit code when it saves nothing', () => {
     fakeGbrain(7);
     expect(save(['put', 'retros/week-12']).status).toBe(7);
+  });
+
+  test('saves nothing in a code project, and says which one', () => {
+    fakeGbrain(0, [{ id: 'default', local_path: null }, { id: 'app', local_path: '/work/app', strategy: 'code' }]);
+    const result = save(['put', 'retros/week-12', '--source', 'app']);
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain('source app is the code project /work/app');
+    expect(calls()).toBe('');
+  });
+
+  test('exits 4 and names the file when gbrain wrote it into a code project', () => {
+    const project = path.join(root, 'app');
+    fakeGbrain();
+    fs.mkdirSync(path.join(root, '.gstack'));
+    fs.writeFileSync(path.join(root, '.gstack', '.gbrain-sync-state.json'), JSON.stringify({ code_sources: { app: { path: project } } }));
+    const script = fs.readFileSync(path.join(root, 'bin', 'gbrain'), 'utf-8');
+    fs.writeFileSync(path.join(root, 'bin', 'gbrain'), script.replace('\nexit 0\n', `\nmkdir -p "${project}/retros" && cp "${root}/page" "${project}/retros/week-12.md"\nexit 0\n`));
+    const result = save(['put', 'retros/week-12']);
+    expect(result.status).toBe(4);
+    expect(result.stderr).toContain(path.join(project, 'retros', 'week-12.md'));
   });
 
   test('refuses anything else without calling gbrain', () => {

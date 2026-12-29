@@ -1413,6 +1413,7 @@ describe("GBrain document ops (add/delete/export) via fake gbrain shim", () => {
       `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "${argvLog}"
 case "$1" in
+  sources) echo '{"sources":[]}'; exit 0;;
   put) cat > "${stdinLog}"; echo "stored $2"; exit 0;;
   delete) read -r _confirm; echo "deleted $2"; exit 0;;
   export) printf 'line-one\\nline-two\\n'; exit 0;;
@@ -1431,7 +1432,7 @@ exit 1
     const body = "# curated memory\nthe exact body bytes\n";
     const s = await new GbrainProvider().add({ slug: "my-doc", body }, { env: env(), consented: true });
     expect(s).toEqual({ id: "my-doc", state: "ready" });
-    expect(fs.readFileSync(argvLog, "utf-8").trim()).toBe("put my-doc");
+    expect(fs.readFileSync(argvLog, "utf-8").trim().split("\n").at(-1)).toBe("put my-doc --source default");
     // The body reached gbrain via stdin, byte-for-byte (not argv, not a temp file).
     expect(fs.readFileSync(stdinLog, "utf-8")).toBe(body);
     const lines = ledgerLines();
@@ -1457,7 +1458,7 @@ exit 1
     // op timeout (PROVIDER_TIMEOUT) instead of returning state=absent.
     const s = await new GbrainProvider().delete("stale-doc", { env: env(), timeout: 5_000 });
     expect(s).toEqual({ id: "stale-doc", state: "absent" });
-    expect(fs.readFileSync(argvLog, "utf-8").trim()).toBe("delete stale-doc");
+    expect(fs.readFileSync(argvLog, "utf-8").trim()).toBe("delete stale-doc --source-id default");
   });
 
   test("export() returns the CLI's stdout verbatim (multi-line, unparsed)", async () => {

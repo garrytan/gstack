@@ -62,6 +62,8 @@ import { dbUnreachableReason, localEngineStatus, localEngineStatusDetail, type L
 import { buildGbrainEnv, spawnGbrain, spawnGbrainAsync, execGbrainJson, NEEDS_SHELL_ON_WINDOWS, bashScriptInvocation } from "../lib/gbrain-exec";
 import { repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { checkOwnedStagingDir } from "../lib/staging-guard";
+import { describeNotes, findNotesInProjects, noteLevel, noteSummary, type NoteCheck } from "../lib/note-leaks";
+import { loadStateFile } from "../lib/memory-ingest-landing";
 import { resolveStateRoot } from "../lib/state-root";
 import { isKeptOut, originLimit } from "../lib/code-intelligence/selection";
 import type { TranscriptConsent } from "./gstack-memory-ingest";
@@ -98,6 +100,8 @@ export interface CliArgs {
   pruneGone?: boolean;
   /** Sync only the registered curated-artifacts source (used by gstack-brain-sync / wireup after worktree advance). */
   artifactsSyncOnly?: boolean;
+  /** Only look for the person's notes in code projects and list every one. Changes nothing. */
+  checkNotes?: boolean;
 }
 
 interface CodeStageDetail {
@@ -764,6 +768,9 @@ Options:
                        the mode for that run, but a new@ cutoff and the
                        transcript_repos allowlist still apply. See
                        setup-gbrain/memory.md#transcripts.
+  --check-notes        List private notes that ended up in a code project, with
+                       how to remove each. Changes nothing. Exits 1 when it
+                       finds any. Every sync also looks for them.
   --help               This text.
 
 Stages run in order: code → memory ingest → curated git push, then (lock-free)
@@ -789,6 +796,7 @@ function parseArgs(): CliArgs {
   let memorySources: string | undefined;
   let pruneGone = false;
   let artifactsSyncOnly = false;
+  let checkNotes = false;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -821,6 +829,7 @@ function parseArgs(): CliArgs {
       case "--no-dream": noDream = true; break;
       case "--prune-gone-worktrees": pruneGone = true; break;
       case "--artifacts-sync-only": artifactsSyncOnly = true; break;
+      case "--check-notes": checkNotes = true; break;
       case "--help":
       case "-h":
         printUsage();
@@ -832,7 +841,7 @@ function parseArgs(): CliArgs {
     }
   }
 
-  return { mode, quiet, noCode, noMemory, noBrainSync, codeOnly, dream, noDream, embed, allowReclone, memorySources, pruneGone, artifactsSyncOnly };
+  return { mode, quiet, noCode, noMemory, noBrainSync, codeOnly, dream, noDream, embed, allowReclone, memorySources, pruneGone, artifactsSyncOnly, checkNotes };
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -3011,6 +3020,8 @@ interface SyncState {
   unavailable_sources?: Record<string, UnavailableSource>;
   /** A6: what this machine knew about each code source it synced (ownership proof). */
   code_sources?: Record<string, CodeSourceRecord>;
+  /** Notes in code projects: when every page and every history was looked at, and what the person was told once. */
+  notes_check?: { pages?: string; history?: string; told?: string[]; settings?: string[] };
 }
 
 function loadSyncState(): SyncState {
@@ -3188,8 +3199,64 @@ function pruneGoneWorktrees(dryRun: boolean): number {
   }
 }
 
+// ── Private notes in code projects ─────────────────────────────────────────
+
+function checkNotes(state: SyncState, pages: "all" | string[], history: boolean): NoteCheck {
+  const engine = localEngineStatus({ noCache: false });
+  const root = repoRoot();
+  return findNotesInProjects({
+    env: buildGbrainEnv({ announce: false }),
+    brain: engine === "ok" || engine === "timeout" ? "ask" : engine === "no-cli" || engine === "missing-config" || engine === "thin-client" ? "none" : "unavailable",
+    saved: loadStateFile(join(GSTACK_HOME, ".transcript-ingest-state.json")).state,
+    folders: [...Object.values(state.code_sources ?? {}).map((r) => r.path), ...(root ? [root] : [])],
+    pages,
+    history,
+  });
+}
+
+/**
+ * After the other stages: did a note end up in a code project, now or with an
+ * older gstack? The first complete look reads every code source and its Git
+ * history; later ones read the files, and the pages of the source just synced.
+ */
+function runNoteCheck(state: SyncState, stages: StageResult[]): StageResult {
+  const t0 = Date.now();
+  const saved = state.notes_check ?? {};
+  const source = stages.find((s) => s.name === "code")?.detail?.source_id;
+  const wrote = (stages.find((s) => s.name === "memory")?.pages_written ?? 0) > 0;
+  const check = checkNotes(state, !saved.pages ? "all" : source && wrote ? [source] : [], !saved.history);
+  // Told once: what is only in the history, pages somebody may have saved there on purpose, and what an older gbrain can't answer.
+  const told = new Set(saved.told ?? []);
+  const isNew = (key: string) => !told.has(key) && !!told.add(key);
+  check.past = check.past.filter((p) => isNew(`${p.folder}:${p.path}`));
+  check.notes = check.notes.filter((n) => n.kind !== "put" || isNew(`${n.folder}:${n.slug}`));
+  check.unchecked = check.unchecked.filter(isNew);
+  const now = new Date().toISOString();
+  state.notes_check = {
+    ...(saved.pages || !check.again ? { pages: saved.pages ?? now } : {}),
+    history: saved.history ?? now,
+    ...(told.size > 0 ? { told: [...told] } : {}),
+    settings: check.asked ? check.settings : saved.settings,
+  };
+  const level = noteLevel(check);
+  if (level !== "clean") console.error(["", ...describeNotes(check, 10), ""].join("\n"));
+  return {
+    name: "notes",
+    ran: true,
+    ok: level !== "error",
+    ...(level === "warn" ? { warn: true } : {}),
+    duration_ms: Date.now() - t0,
+    summary: noteSummary(check) + (level === "clean" ? "" : " (see above; again with: gstack-gbrain-sync --check-notes)"),
+  };
+}
+
 async function main(): Promise<void> {
   const args = parseArgs();
+  if (args.checkNotes) {
+    const check = checkNotes(loadSyncState(), "all", true);
+    console.log([noteSummary(check), ...describeNotes(check)].join("\n"));
+    process.exit(noteLevel(check) === "clean" ? 0 : 1);
+  }
   if (args.pruneGone) process.exit(pruneGoneWorktrees(args.mode === "dry-run"));
   if (args.artifactsSyncOnly) {
     const out = syncArtifactsSourceIfNeeded({ status: "ok" }, process.env, args.allowReclone);
@@ -3254,6 +3321,7 @@ async function main(): Promise<void> {
       if (args.mode === "full") state.last_full_sync = state.last_sync;
       state.last_stages = stages;
       recordCodeSource(state, stages);
+      if (stages.length > 0) stages.push(await withErrorContext("sync:notes", () => runNoteCheck(state, stages), "gstack-gbrain-sync"));
       trackGoneSources(state, args.quiet);
       saveSyncState(state);
     }
