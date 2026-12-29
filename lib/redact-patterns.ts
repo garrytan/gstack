@@ -1503,11 +1503,14 @@ function declaredName(head: string): string | undefined {
 /**
  * GBRA-108: in a .json, .json5, .jsonc or .jsonl file, a field named exactly `"key"` whose value is a short
  * lowercase path of words (`"key": "sources/vector-index"`,
- * `"key": "config/embedding_model"` in a check's golden output) names a
+ * `"key": "config/embedding_model"` in a check's golden output) or a dotted
+ * one (`"key": "readers.brief_note"` in a policy file, #5765) names a
  * setting, not a credential. Every `/`, `_`, `.` or `-` separated word is
  * letters only or at most four characters (`v2`, `e2e`), the value holds a
- * `/` and is at most 120 characters, and it is not secret-shaped. Any other
- * name, quoting, an uppercase letter, a long mixed run of letters and digits
+ * `/` or a `.` and is at most 120 characters, and it is not secret-shaped.
+ * One without a `/` also needs a vowel in every longer word, and its text
+ * without the separators (`x7k2.m9q4.p8rt.kw7y`) is not secret-shaped either.
+ * Any other name, quoting, an uppercase letter, a long mixed run of letters and digits
  * (`sources/x7k2m9q4`), a key prefix (`"key": "sk-…"`), another file type or
  * a scan without a path is checked as before.
  */
@@ -1515,8 +1518,11 @@ const JSON_KEY_FIELD = /"key"[ \t]*:[ \t]*"$/;
 const JSON_SOURCE = /\.json[5cl]?$/i;
 const LOWERCASE_KEY_PATH = /^[a-z][a-z0-9]*(?:[/_.-][a-z0-9]+)*$/;
 function isJsonKeyPath(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
-  if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !span.includes("/") || !LOWERCASE_KEY_PATH.test(span)) return false;
-  if (!span.split(/[/_.-]/).every((word) => /^[a-z]+$/.test(word) || word.length <= 4)) return false;
+  if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !/[/.]/.test(span) || !LOWERCASE_KEY_PATH.test(span)) return false;
+  const dotted = !span.includes("/");
+  const word = dotted ? /^(?=.*[aeiouy])[a-z]+$/ : /^[a-z]+$/;
+  if (!span.split(/[/_.-]/).every((w) => word.test(w) || w.length <= 4)) return false;
+  if (dotted && isSecretShapedValue(span.replace(/[_.-]/g, ""))) return false;
   const { start, end } = spanBounds(match);
   return JSON_KEY_FIELD.test(match.input.slice(match.index, start)) && match.input[end] === '"' && !isSecretShapedValue(span);
 }

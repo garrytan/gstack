@@ -169,6 +169,9 @@ describe("env.kv: a JSON key path is a name; an environment-variable name as a v
       ['  "key": "config/embedding_model",', "test/goldens/doctor.json"],
       ['  "key": "sources/foo"', "data/sources.jsonl"],
       ['    { "key": "checks/e2e/doctor", "ok": true }', "golden.json"],
+      ['"key": "readers.brief_note",', "policy.json"],
+      ['"key": "checks.e2e.doctor",', "config/app.jsonc"],
+      ['"key": "release.v1.2.3",', "config/app.json"],
     ], false);
   });
 
@@ -179,6 +182,13 @@ describe("env.kv: a JSON key path is a name; an environment-variable name as a v
       ['"key": "sources/' + S.toLowerCase() + '",', "test/fixtures/doctor.json"],
       ['"key": "sources/x7k2m9q4",', "test/fixtures/doctor.json"],
       ['"key": "Sources/VectorIndex9",', "test/fixtures/doctor.json"],
+      ['"key": "settings.x7k2m9q4",', "policy.json"],
+      ['"key": "x7k2.m9q4.p8rt.kw7y",', "policy.json"],
+      ['"key": "qzxwvkjp.mnbvcxlk",', "policy.json"],
+      ['"key": "eyJhbGciOiJIUzI1NiJ9.' + S + '.' + S + '",', "policy.json"],
+      ['"key": "' + S.toLowerCase().slice(0, 12) + '.' + S.toLowerCase().slice(12) + '",', "policy.json"],
+      ['"api_key": "readers.brief_note",', "policy.json"],
+      ['"key": "readers.brief_note",', "src/config.ts"],
       ['"api_key": "sources/vector-index",', "test/fixtures/doctor.json"],
       ['"key": "sources/vector-index",', "src/config.ts"],
       ['"key": "sources/vector-index",', undefined],
