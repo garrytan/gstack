@@ -332,20 +332,11 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
     t = type_of(subj, 0); types[t]++; atypes[author "|" t]++
     hour = substr(dt, 12, 2); hours[hour]++; ahours[author "|" hour]++
     day = substr(dt, 1, 10); days[day] = 1
-    wk = int((anchor - at) / 604800)
-    wcommits[wk]++; wins[wk] += cins; wdel[wk] += cdel; wtins[wk] += ctins
-    if (wk > maxwk) maxwk = wk
+    when[commits] = at; whenins[commits] = cins; whendel[commits] = cdel; whentins[commits] = ctins
     acommits[author]++; ains[author] += cins; adel[author] += cdel; atins[author] += ctins
     loc = cins + cdel; sizes[bucket_of(loc)]++
     if (loc > bigloc) { bigloc = loc; bigline = h "|" loc "|" author "|" subj }
     if (loc > abigloc[author]) { abigloc[author] = loc; abig[author] = h "|" loc "|" subj }
-    # 45-minute session gaps (walked newest→oldest; equivalent to ascending).
-    if (prev_at == 0) { sess = 1; sess_end = at; }
-    else if (prev_at - at > 2700) {
-      sess_dur = (sess_end - sess_start_at) / 60; classify(sess_dur)
-      sess++; sess_end = at
-    }
-    sess_start_at = at; prev_at = at
     if (commits <= 300) printf "COMMIT: %s|%s|%s|+%d/-%d|%s\n", h, author, dt, cins, cdel, subj
     h = ""
   }
@@ -360,7 +351,7 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
     if (!bot && author in joined) author = joined[author]
     cmerge = (split(a[7], _mp, " ") > 1 ? 1 : 0)
     subj = a[8]; for (i = 9; i <= n; i++) subj = subj "|" a[i]
-    if (anchor == 0) anchor = at
+    if (at > anchor) anchor = at
     cins = 0; cdel = 0; ctins = 0; cfiles = 0
     next
   }
@@ -377,7 +368,22 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
   }
   END {
     flush()
-    if (commits > 0 && prev_at != 0) { sess_dur = (sess_end - sess_start_at) / 60; classify(sess_dur) }
+    for (i = 1; i <= commits; i++) {
+      wk = int((anchor - when[i]) / 604800)
+      wcommits[wk]++; wins[wk] += whenins[i]; wdel[wk] += whendel[i]; wtins[wk] += whentins[i]
+      if (wk > maxwk) maxwk = wk
+    }
+    # git lists commits by when they landed; a rebased or cherry-picked one was
+    # written earlier than its neighbours. Newest first, by when it was written.
+    for (i = 2; i <= commits; i++) {
+      t = when[i]; for (j = i - 1; j > 0 && when[j] < t; j--) when[j + 1] = when[j]
+      when[j + 1] = t
+    }
+    # A pause of more than 45 minutes ends a session.
+    for (i = 1; i <= commits; i++) {
+      if (i == 1 || when[i - 1] - when[i] > 2700) { sess++; sess_end = when[i] }
+      if (i == commits || when[i] - when[i + 1] > 2700) classify((sess_end - when[i]) / 60)
+    }
     if (commits > 300) printf "COMMIT_LIST_TRUNCATED: showing 300 of %d (newest first; git log for the rest)\n", commits
     printf "COMMITS: %d\n", commits
     printf "MERGE_COMMITS: %d\n", merges
