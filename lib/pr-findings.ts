@@ -4,6 +4,7 @@
  * A finding gets its ID when it's reported; everything later names that ID. Asked by lib/land-check.ts, written by
  * bin/gstack-land-check.
  */
+import { securityAnswer } from './outside-review-result';
 import { createHash } from 'node:crypto';
 import type { Gh } from './ship-queue';
 
@@ -69,7 +70,7 @@ export function parseReply(reply: string, by: string, commit: string, o: { attac
   }
   look.closed = look.closed.filter(c => !look.kept.includes(c.id));
   const listed = look.findings.length;
-  look.finished = ends === 1 && odd === 0 && look.counted === listed;
+  look.finished = ends === 1 && odd === 0 && look.counted === listed && (!o.attack || securityAnswer(reply) === 'answered');
   if ((look.counted ?? 0) > listed) look.findings.push({ id: `F-${shortHash(by, commit, reply, 'uncounted')}`, undo: false, uncounted: true, text: `the reply counts ${look.counted} serious finding(s) and lists ${listed}` });
   return look;
 }
@@ -91,6 +92,9 @@ Anything smaller goes in ordinary sentences. A remark about how the code, a comm
 The very last line counts your SERIOUS lines. Without it the answer doesn't count:
 
 END | serious: <number>`;
+
+/** What the reader who looks for attacks is asked on top: a model that may not look for them often answers the rest and counts 0. */
+export const SECURITY_LINE = `Before that last line, say in one line whether you looked for attacks: \`SECURITY_QUESTION: answered\`, or \`SECURITY_QUESTION: not answered\` if you left that out, even in part. Without \`answered\` another model family is asked just that.`;
 
 /** The comment that carries an entry: the marker with the data, then the same thing in words. */
 export function renderEntry(e: Entry, words: string): string {
