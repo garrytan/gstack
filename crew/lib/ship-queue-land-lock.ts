@@ -81,12 +81,14 @@ export const lockExpiry = (lock: LandLock): number => Date.parse(lock.expires_at
 
 /** running: the lease has not ended. held: its land left it held on purpose, here. stopped: the lease ended with no newer sign of life. */
 export interface OwnerVerdict { state: 'running' | 'held' | 'stopped'; why: string }
+/** Held because checks changed the checkout's git directory, which a land writes only when it ends. */
+const changedCheckout = (v: OwnerVerdict | null): boolean => v?.state === 'held' && /changed this checkout/.test(v.why);
 export function judgeOwner(lock: LandLock, now: number, marks: string): OwnerVerdict {
   const id = lock.run ?? lock.proc?.mark;
   const mark = id ? readMark(marks, id) : null;
   const mine = mark?.machine === thisMachine() ? mark : null;
   const held: OwnerVerdict | null = mine?.hold ? { state: 'held', why: `its land left it held on purpose: ${mine.hold}` } : null;
-  if (mine?.ended || (held && !lock.run)) return held ?? { state: 'stopped', why: 'its land ended on this machine and could not release it' };
+  if (mine?.ended || (!lock.run && changedCheckout(held))) return held ?? { state: 'stopped', why: 'its land ended on this machine and could not release it' };
   const until = new Date(lockExpiry(lock)).toISOString();
   if (now < lockExpiry(lock)) return { state: 'running', why: `its last sign of life was at ${lastSign(lock)}, and the lock is its until ${until}` };
   return held ?? { state: 'stopped', why: `its last sign of life was at ${lastSign(lock)}, and none came by ${until}` };
@@ -205,7 +207,7 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
   } else if (current) {
     const at = o.now().getTime();
     const verdict = leasedLock(current) ? judgeOwner(current, at, marks) : null;
-    const tampered = verdict?.state === 'held' && /changed this checkout/.test(verdict.why);
+    const tampered = changedCheckout(verdict);
     const fix = verdict ? { fix: leaseFix(current, verdict.state, at, tampered) } : {};
     if (verdict?.state === 'running' && (current.run || !o.breakLock)) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `${lockLabel(current)} holds the land lock (${current.holder}, phase ${current.phase}, since ${current.started_at}): ${verdict.why}${o.breakLock ? '; --break-lock never breaks a running land\'s lock' : ''}`, ...fix }, lines };
     if (verdict?.state === 'held' && !(o.releasesHold && current.pr === o.owner.pr) && !o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `#${current.pr}'s earlier land left the lock held on purpose: ${verdict.why.replace(/^its land left it held on purpose: /, '')}`, ...fix }, lines };
