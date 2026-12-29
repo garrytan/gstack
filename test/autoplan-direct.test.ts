@@ -604,6 +604,46 @@ describe('draft capture edges', () => {
     expect(ps.draft.files).toEqual(['lib/backoff-state.ts', 'lib/worker.ts']);
   });
 
+  test('--tracked-only: no name or text of an untracked file reaches the reader; without it the untracked files are named first', () => {
+    const cwd = repo('tracked-only', true);
+    fs.writeFileSync(path.join(cwd, 'my notes.txt'), 'private remark\n');
+    fs.writeFileSync(path.join(cwd, '.env.old'), 'X=1\n');
+    const next = (name: string, ...more: string[]) => {
+      const out = path.join(TMP, name, 'run');
+      const r = run(['next', '--base', 'main', '--out', out, '--plan', plan(name), '--no-ui', ...more], cwd, isolated);
+      return { r, out };
+    };
+    const all = next('tracked-only-all');
+    expect(all.r.stdout).toContain('DRAFT_UNTRACKED: 2 untracked file(s) are in what the reader gets: "lib/backoff-state.ts" "my notes.txt" ');
+    expect(readRun(all.out).phases.plan.draft.files).toEqual(['lib/backoff-state.ts', 'lib/worker.ts', 'my notes.txt']);
+    expect(fs.readFileSync(path.join(all.out, 'plan-outside-prompt.md'), 'utf8')).toContain('private remark');
+
+    const { r, out } = next('tracked-only-off', '--tracked-only');
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    expect(r.stdout).toMatch(/^DRAFT: [0-9a-f]{12} .* files=1 /m);
+    expect(r.stdout).not.toContain('DRAFT_UNTRACKED');
+    const draft = readRun(out).phases.plan.draft;
+    expect(draft.files).toEqual(['lib/worker.ts']);
+    for (const f of ['plan-outside-prompt.md', path.relative(out, path.join(readRun(out).phases.plan.snapshot_dir, 'draft.diff'))]) {
+      const text = fs.readFileSync(path.join(out, f), 'utf8');
+      expect(text).toContain('+export const JITTER = 0.1;');
+      for (const gone of ['my notes.txt', 'private remark', '.env.old', 'backoff-state']) expect(text).not.toContain(gone);
+    }
+
+    const late = run(['next', '--out', all.out, '--tracked-only'], cwd, isolated);
+    expect(late.status).toBe(1);
+    expect(late.stderr).toContain('--tracked-only goes on the first next');
+  });
+
+  test('--tracked-only with only untracked files is no draft at all', () => {
+    const cwd = repo('only-untracked', false);
+    fs.writeFileSync(path.join(cwd, 'scratch.txt'), 'private remark\n');
+    const out = path.join(TMP, 'only-untracked', 'run');
+    const r = run(['next', '--base', 'main', '--out', out, '--plan', plan('only-untracked'), '--no-ui', '--tracked-only'], cwd, isolated);
+    expect(r.stdout).toContain('DRAFT: none (no code changes against main)');
+    expect(fs.readFileSync(path.join(out, 'plan-outside-prompt.md'), 'utf8')).not.toContain('scratch.txt');
+  });
+
   test('a base with no shared history is an honest none', () => {
     const cwd = repo('orphan', true);
     git(cwd, 'checkout', '-q', '--orphan', 'island');

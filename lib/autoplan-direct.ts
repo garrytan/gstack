@@ -30,7 +30,7 @@ import type { FindingRow } from './headless-artifacts';
 import { envOutsideVoiceDisabled, outsideConsent, readStoredCodexReviews } from './outside-consent';
 import { USER_TEXT_RULE } from './user-text-rule';
 
-export interface DirectMode { base?: string; /** Why no other model may read the plan on this run (noReader). */ no_reader?: string }
+export interface DirectMode { base?: string; /** Leave untracked files out of the draft (--tracked-only). */ tracked_only?: true; /** Why no other model may read the plan on this run (noReader). */ no_reader?: string }
 
 /** Other headings a plan may give the four sections the approval step shows (DISCLOSURE_FIELDS). */
 const ALIASES: Record<keyof GateDisclosures, string[]> = {
@@ -178,7 +178,7 @@ export function openRead(state: RunState, cwd: string): Pick<PhaseState, 'snapsh
   const dir = fs.mkdtempSync(path.join(state.out, 'plan-'));
   const copy = path.join(dir, 'plan.md');
   fs.writeFileSync(copy, plan, { mode: 0o444 });
-  const draft = captureDraft(cwd, dir, state.out, state.direct!.base);
+  const draft = captureDraft(cwd, dir, state.out, state.direct!.base, state.direct!.tracked_only);
   const outside = path.join(state.out, 'plan-outside-prompt.md');
   const outsideResult = path.join(state.out, 'plan-outside.md');
   fs.writeFileSync(outside, readPrompt({ plan, planPath: copy, sha, code: draftBlock(draft, dir), result: outsideResult }));
