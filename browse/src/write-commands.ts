@@ -26,7 +26,7 @@ import { modifyStyle, undoModification, resetModifications, getModificationHisto
 import { withCdpSession } from './cdp-bridge';
 import { handleDeviceCommand, reassertDevice, refuseWhileDevice } from './device-emulation';
 import { TOUCH_COMMANDS, handleTouchCommand } from './touch-commands';
-import { settleAfterAction } from './action-settle';
+import { isClosed, settleAfterAction } from './action-settle';
 import { markErrorReachedPage } from './error-diagnostics';
 
 /**
@@ -137,6 +137,17 @@ const CLEANUP_SELECTORS = {
     '[class*="follow-us"]', '[class*="social-follow"]',
   ],
 };
+
+/**
+ * A button can close its own window before Playwright hears back from the mouse
+ * click, which then fails with "closed" although it worked. Its call log says
+ * whether the click was already on its way; a window that closed before that,
+ * or a browser that is gone, stays an error.
+ */
+function closedByClick(page: import('playwright').Page, err: Error): boolean {
+  return isClosed(page) && page.context().browser()?.isConnected() !== false
+    && err.message.includes('page, context or browser has been closed') && err.message.includes('performing click action');
+}
 
 export async function handleWriteCommand(
   command: string,
@@ -367,6 +378,7 @@ export async function handleWriteCommand(
           }
         });
       } catch (err: any) {
+        if (closedByClick(page, err)) return `Clicked ${selector} → its window closed`;
         // Enhanced error guidance: clicking <option> elements always fails (not visible / timeout)
         const optionCheckTimeoutMs = 500;
         const isOption = 'locator' in resolved
@@ -381,7 +393,7 @@ export async function handleWriteCommand(
         }
         throw err;
       }
-      return `Clicked ${selector} → now at ${page.url()}`;
+      return isClosed(page) ? `Clicked ${selector} → its window closed` : `Clicked ${selector} → now at ${page.url()}`;
     }
 
     case 'fill': {
