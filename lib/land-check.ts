@@ -351,5 +351,5 @@ function testsPassed(ctx: QueueContext, commit: string): Answer {
   const passed = new Set([...ci.checks.filter(k => k.conclusion === 'success').map(k => k.name), ...ci.contexts.filter(k => k.state === 'success').map(k => k.name)]);
   const missing = (loaded.policy.changelog_fragments?.required_checks ?? []).filter(n => !passed.has(n));
   const problem = ci.none ? `no test ran on ${commit.slice(0, 12)} where GitHub shows it` : ci.skipped ? `no test passed on ${commit.slice(0, 12)}, every one was skipped` : !ci.green ? `the checks are ${ci.line}` : missing.length ? `required check(s) ${missing.join(', ')} did not pass at ${commit.slice(0, 12)}` : null;
-  return problem ? { ok: false, lines: [`tests: no, ${problem}`], reason: problem, fix: ci.none ? 'run the project\'s tests on this commit in CI' : ci.skipped ? ALL_SKIPPED_FIX : 'wait for the checks, or fix the red one and push' } : { ok: true, lines: [`tests: ${ci.line}`] };
+  return problem ? { ok: false, lines: [`tests: no, ${problem}`], reason: problem, fix: ci.none ? 'if it was pushed just now, wait a minute and try again; otherwise run the project\'s tests on this commit in CI' : ci.skipped ? ALL_SKIPPED_FIX : 'wait for the checks, or fix the red one and push' } : { ok: true, lines: [`tests: ${ci.line}`] };
 }

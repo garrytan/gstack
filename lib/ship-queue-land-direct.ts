@@ -264,7 +264,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const existed = (f: string) => { const r = git(root, ['--literal-pathspecs', 'ls-tree', '-z', `${mergeBase}^{tree}`, '--', f]); return !r.ok || r.out !== ''; };
     const toRestore = files.filter(existed);
     const toRemove = files.filter(f => !existed(f));
-    const restore = toRestore.length ? `git checkout $(git merge-base origin/${ctx.base} HEAD) -- ${toRestore.map(shArg).join(' ')}` : '';
+    const restore = toRestore.length ? `git checkout $(git merge-base ${shArg(`origin/${ctx.base}`)} HEAD) -- ${toRestore.map(shArg).join(' ')}` : '';
     const remove = toRemove.length ? `git rm -- ${toRemove.map(shArg).join(' ')}` : '';
     const npm = stamped.includes('package.json version') ? 'set package.json "version" back to its merge base value' : '';
     return fail(lines, { code: 'QUEUE_LAND_STAMPED', message: `#${o.pr} changes ${stamped.join(', ')}; under merge: direct the release sets versions and the CHANGELOG, a PR carries only its changelog fragment`, fix: `${[restore, remove, npm].filter(Boolean).join(' and ')}, keep (or add) the changelog.d fragment, commit, then /gstack-ship and ready at the new head` });
