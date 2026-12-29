@@ -184,15 +184,19 @@ export function savedInProject(slug: string, source: string, since: number, env?
 export function keepDraftsOutOfGit(): void {
   const git = (...args: string[]) => spawnSync("git", args, { encoding: "utf-8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
   const top = git("rev-parse", "--show-toplevel").stdout?.trim();
-  if (!top || !existsSync(join(top, ".gstack", "tmp")) || git("-C", top, "check-ignore", "-q", ".gstack/tmp/page").status !== 1) return;
+  if (!top || !existsSync(join(top, ".gstack", "tmp"))) return;
+  const seen = () => git("-C", top, "check-ignore", "-q", ".gstack/tmp/page").status === 1;
+  if (!seen()) return;
   const exclude = git("rev-parse", "--git-path", "info/exclude").stdout?.trim();
-  if (!exclude) return;
   try {
     const file = resolve(exclude);
-    mkdirSync(dirname(file), { recursive: true });
     const text = existsSync(file) ? readFileSync(file, "utf-8") : "";
-    appendFileSync(file, `${text && !text.endsWith("\n") ? "\n" : ""}/.gstack/tmp/\n`);
-  } catch {
+    if (exclude && !text.split(/\r?\n/).includes("/.gstack/tmp/")) {
+      mkdirSync(dirname(file), { recursive: true });
+      appendFileSync(file, `${text && !text.endsWith("\n") ? "\n" : ""}/.gstack/tmp/\n`);
+    }
+  } catch {}
+  if (seen()) {
     console.error(`gstack-gbrain: Git still sees ${join(top, ".gstack", "tmp")}, where the draft of this page is. Do not commit it.`);
   }
 }

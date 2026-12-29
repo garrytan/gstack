@@ -132,6 +132,7 @@ const undated = (slug: string): string => gbrainSlug(slug).replace(/\/\d{4}-\d{2
 function pageRoots(folder: string): Array<{ root: string; owner: string | null }> {
   const nested = join(folder, ".sources");
   const top = { root: folder, owner: null };
+  if (!lstatSync(nested, { throwIfNoEntry: false })?.isDirectory()) return [top];
   try {
     return [top, ...readdirSync(nested, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => ({ root: join(nested, e.name), owner: e.name }))];
   } catch {
@@ -139,9 +140,9 @@ function pageRoots(folder: string): Array<{ root: string; owner: string | null }
   }
 }
 
-/** Files Git sees whose text has a line like `pattern`. Null when Git did not answer. */
-function grepFiles(folder: string, pattern: string): string[] | null {
-  const r = spawnSync("git", ["-C", folder, "grep", "-l", "-z", "--untracked", "-E", "-e", pattern, "--", "*.md", "*.mdx"], {
+/** Files Git sees (or also those it ignores) whose text has a line like `pattern`. Null when Git did not answer. */
+function grepFiles(folder: string, pattern: string, ignored = false): string[] | null {
+  const r = spawnSync("git", ["-C", folder, "grep", "-l", "-z", "--untracked", ...(ignored ? ["--no-exclude-standard"] : []), "-E", "-e", pattern, "--", "*.md", "*.mdx"], {
     encoding: "utf-8", timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024,
   });
   return r.status === 0 || r.status === 1 ? r.stdout.split("\0").filter(Boolean) : null;
@@ -204,7 +205,7 @@ function markedFiles(folder: string, inGit: boolean): { found: MarkedFile[]; com
  */
 function filesByPage(folder: string): Map<string, string[]> | null {
   const files = git(folder, ["ls-files", "-co", "-z"]);
-  const named = grepFiles(folder, "^slug:");
+  const named = grepFiles(folder, "^slug:", true);
   if (files === null || named === null) return null;
   const pages = new Map<string, string[]>();
   const add = (name: string, path: string) => {
@@ -215,7 +216,7 @@ function filesByPage(folder: string): Map<string, string[]> | null {
   for (const path of files.split("\0").filter(Boolean)) add(path, path);
   for (const path of named) {
     const slug = /^slug:\s*("[^"]*"|'[^']*'|.*?)\s*(\s#.*)?$/m.exec(frontMatter(join(folder, path)))?.[1].replace(/^['"]|['"]$/g, "");
-    if (slug) add(slug, path);
+    if (slug) add(slug.replace(/^\.?\//, ""), path);
   }
   return pages;
 }
@@ -398,7 +399,6 @@ export function findNotesInProjects(opts: CheckOptions): NoteCheck {
       unanswered(`gbrain did not list the pages of source ${source}${cannot ? " (it can't before version 0.46.25)" : ""}`, cannot);
       continue;
     }
-    const before = check.unchecked.length + check.notes.length;
     const left = [...slugs].filter((slug) => PAGE_FOLDERS.includes(slug.split("/")[0]) && !byPage.has(`${source}\n${slug}`));
     const files = left.length > 0 && row.local_path && existsSync(row.local_path) ? filesOfPage(real(row.local_path)) : new Map<string, string[]>();
     if (!files) {
@@ -427,7 +427,7 @@ export function findNotesInProjects(opts: CheckOptions): NoteCheck {
       }
       check.notes.push({ kind, file: null, slug, source, folder: row.local_path ?? "", git: "no file", mine: true, safe: isSafe(kind, slug) });
     }
-    if (check.unchecked.length + check.notes.length === before && !holders.has(source)) check.pagesDone.push(source);
+    if (left.length === 0 && !holders.has(source)) check.pagesDone.push(source);
   }
   return check;
 }
@@ -458,8 +458,9 @@ export function noteSummary(check: NoteCheck): string {
 const shown = (text: string): string =>
   text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
-/** One word for any shell, PowerShell too, or null when a name holds more than letters, digits, spaces and plain signs. */
-const q = (text: string): string | null => (/^[A-Za-z0-9_./:@+=,-]+$/.test(text) ? text : /^[\p{L}\p{M}\p{N} _./:@+=,()\\-]+$/u.test(text) ? `'${text}'` : null);
+/** One word for any shell, or null when a name holds more than letters, digits, spaces and plain signs. cmd.exe knows only double quotes. */
+const QUOTE = process.platform === "win32" ? '"' : "'";
+const q = (text: string): string | null => (/^[A-Za-z0-9_./:@+=-]+$/.test(text) ? text : /^[\p{L}\p{M}\p{N} _./:@+=,()\\-]+$/u.test(text) ? `${QUOTE}${text}${QUOTE}` : null);
 
 function capped(lines: string[], limit: number): string[] {
   return lines.length <= limit ? lines : [...lines.slice(0, limit), `  and ${lines.length - limit} more: gstack-gbrain-sync --check-notes`];

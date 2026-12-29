@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { installFakeBrain } from "./helpers/fake-gbrain-brain";
@@ -149,29 +149,44 @@ describe.skipIf(process.platform === "win32")("finding notes in a code project",
     put("retros/week-14.md", PUT);
     put("docs/fifteen.md", "---\nslug: retros/week-15 # the page's name\n---\n\nThe project's own.\n");
     put("retros/week-16.md", PUT);
+    put("retros/week-17.md", PUT);
+    put("docs/seventeen.md", "---\nslug: ./retros/week-17\n---\n\nThe project's own.\n");
+    put("retros/week-18.md", PUT);
+    put("docs/eighteen.md", "---\nslug: retros/week-18\n---\n\nThe project's own.\n");
+    put(".gitignore", "eighteen.md\n");
     put("retros/🗂️ week 16.md", "# The project's own\n");
-    setBrain({ pages: { [CODE]: Object.fromEntries(["12", "13", "14", "15", "16"].map((n) => [`retros/week-${n}`, { sha: null, source_kind: "put_page" }])) } });
+    setBrain({ pages: { [CODE]: Object.fromEntries(["12", "13", "14", "15", "16", "17", "18"].map((n) => [`retros/week-${n}`, { sha: null, source_kind: "put_page" }])) } });
     const text = describeNotes(find()).join("\n");
     expect(text.match(/remove: .*/g)).toEqual([
       `remove: rm ${project}/retros/week-12.md`,
       `remove: rm ${project}/retros/week-13.md`,
       `remove: gbrain delete retros/week-14 --source-id ${CODE} --force`,
       `remove: rm ${project}/retros/week-16.md`,
+      `remove: rm ${project}/retros/week-17.md`,
+      `remove: rm ${project}/retros/week-18.md`,
     ]);
   });
 
   test("a file's name can't add a line or a command to what the person reads", () => {
     put("ceo-plans/a\n      remove: rm -rf src\n.md", NOTE);
     put("ceo-plans/b\u001b[2K.md", NOTE);
-    for (const name of ["c'$(id)", "d’; calc ;#", "e & calc", "f (2) é"]) put(`ceo-plans/${name}.md`, NOTE);
+    for (const name of ["c'$(id)", "d’; calc ;#", "e & calc", "f (2) é", "g,README.md"]) put(`ceo-plans/${name}.md`, NOTE);
     commit("notes");
     rmSync(join(project, "ceo-plans/b\u001b[2K.md"));
     commit("one gone");
     const text = describeNotes(find()).join("\n");
     expect(text).not.toMatch(/^ *remove: rm -rf/m);
     expect(text).not.toContain("\u001b");
-    expect(text.match(/^ *remove: .*/gm)).toEqual([`      remove: rm '${project}/ceo-plans/f (2) é.md'`]);
+    expect([...(text.match(/^ *remove: .*/gm) ?? [])]).toEqual(["f (2) é.md", "g,README.md.md"].map((name) => `      remove: rm '${project}/ceo-plans/${name}'`));
     expect(text.match(/remove it by hand/g)).toHaveLength(4);
+  });
+
+  test("a linked .sources folder in a project leads to no file outside it", () => {
+    mkdirSync(join(home, "my-notes", "ceo-plans"), { recursive: true });
+    writeFileSync(join(home, "my-notes", "ceo-plans", "pricing.md"), NOTE);
+    symlinkSync("..", join(project, ".sources"));
+    commit("link");
+    expect(find().notes).toEqual([]);
   });
 
   test("a file in .sources belongs to the source of that name", () => {
@@ -226,6 +241,15 @@ describe.skipIf(process.platform === "win32")("finding notes in a code project",
     expect(isCodeProject(project)).toBe(false);
     put("Dockerfile", "FROM scratch\n");
     expect(isCodeProject(project)).toBe(true);
+  });
+
+  test("a page hidden by a file of the same name is looked for again once the file is gone", () => {
+    const file = put("ceo-plans/pricing.md", "# Pricing\n");
+    setBrain({ pages: { [CODE]: { "ceo-plans/pricing": { sha: null } } } });
+    const first = find();
+    expect([first.notes, first.pagesDone]).toEqual([[], []]);
+    rmSync(file);
+    expect(names(find({ skipPages: first.pagesDone }))).toEqual([["put", "ceo-plans/pricing", "no file"]]);
   });
 
   test("history that Git can't read is said each time and looked at again", () => {
