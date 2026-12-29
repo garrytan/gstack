@@ -38,6 +38,7 @@ Go through these one by one, against the code, and write down what would really 
 - **Other features and callers** that touch the same thing, and a value that changes between the moment it's checked and the moment it's used.
 - **A step that fails halfway,** and what the next run finds.
 - **What it should be like.** If the request says "like X" or the project has a sibling of it, compare the two piece by piece: every value X hands on and where it comes from, every check X makes, everything it returns.
+- **Every kind that passes through.** List the kinds from the types and the branches in the code, the rare ones too, and follow each one to the end. That the usual one works says nothing about the others.
 - **Bugs it would take over.** Where the code you build on already gets one of these cases wrong, the new part has to get it right.
 
 Where reading doesn't settle it, try it in a throwaway script outside the repository.
