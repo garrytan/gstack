@@ -482,6 +482,17 @@ describe('setup: Chromium bootstrap block — fresh install, lock hygiene, overr
     expect(fs.readFileSync(path.join(r.tmp, 'mark'), 'utf-8')).toContain('npm install --no-save playwright');
   });
 
+  test('Windows without the C++ runtime ngrok needs: the browser still counts as working, and npm is not asked to help', () => {
+    const r = runBlock({
+      probe: 'fail-then-ok', bunx: 'exit 0', isWindows: '1',
+      prelude: 'node() { case "$*" in *ngrok*) return 1 ;; esac; return 0; }\nnpm() { echo "npm $*" >> "$MARK"; return 1; }',
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('REASON=\n');
+    expect(r.stdout).toContain('winget install --source winget Microsoft.VCRedist.2015+.x64');
+    expect(fs.readFileSync(path.join(r.tmp, 'mark'), 'utf-8')).not.toContain('npm');
+  });
+
   test('Windows with Node.js loading Playwright but the launch probe failing: Windows-specific post-install-launch hint', () => {
     const r = runBlock({ probe: 'fail', bunx: 'exit 0', isWindows: '1', prelude: 'node() { return 0; }' });
     expect(r.status).toBe(0);

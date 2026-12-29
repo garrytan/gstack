@@ -3972,18 +3972,14 @@ elif ! ensure_playwright_browser; then
       _pw_fail windows-no-node "Node.js is required on Windows to launch Chromium (Bun cannot: oven-sh/bun#4253) — install from https://nodejs.org/ and re-run ./setup"
     else
       echo "Windows detected — verifying Node.js can load Playwright..."
-      if ! (
-        cd "$SOURCE_GSTACK_DIR"
-        # Bun's node_modules already has playwright; verify Node can require it.
-        # @ngrok/ngrok is externalized in server-node.mjs and resolved at runtime;
-        # verify the platform-specific native binary is installed so /pair-agent
-        # tunnels don't fail later with a cryptic module-not-found error.
-        # &&-chained: errexit is off inside an `if` condition, so a failed npm
-        # install on the first line must not be masked by the second.
-        { node -e "require('playwright')" 2>/dev/null || npm install --no-save playwright; } &&
-        { node -e "require('@ngrok/ngrok')" 2>/dev/null || npm install --no-save @ngrok/ngrok; }
-      ); then
-        _pw_fail windows-node-modules "npm could not install playwright / @ngrok/ngrok for Node.js"
+      # Bun's node_modules already has playwright; verify Node can load it.
+      if ! (cd "$SOURCE_GSTACK_DIR" && { node -e "require('playwright')" || npm install --no-save playwright; }); then
+        _pw_fail windows-node-modules "npm could not install playwright for Node.js"
+      # Only /pair-agent's tunnel loads ngrok, so the browser counts as working
+      # without it. Its binary needs Microsoft's C++ runtime, which a new Windows
+      # lacks and npm can't add.
+      elif ! (cd "$SOURCE_GSTACK_DIR" && node -e "require('@ngrok/ngrok')") 2>/dev/null; then
+        echo "  note: ngrok can't start here, most likely because Microsoft's C++ runtime is missing. Only sharing your browser over the internet (/pair-agent) needs it. To add it: winget install --source winget Microsoft.VCRedist.2015+.x64"
       fi
     fi
   fi
