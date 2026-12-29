@@ -49,6 +49,23 @@ export function sessionPersistIntervalMs(env: NodeJS.ProcessEnv = process.env): 
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 30_000;
 }
 
+/** How long a command waits for the saved tabs. One page that never answers takes 15s; the CLI gives up at 30s. */
+export const SESSION_RESTORE_WAIT_MS = 20_000;
+export const SESSION_RESTORE_BUSY = 'Your saved tabs are still loading after the browser restart, so this command did not run. Run it again in a few seconds.';
+/** These answer without a tab, so a slow saved page can't hold them up. */
+export const WITHOUT_SAVED_TABS = new Set(['status', 'stop', 'restart']);
+
+/** Whether `work` settled within `ms`. */
+export async function settledWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ms); });
+  try {
+    return await Promise.race([work.then(() => true, () => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Serialize a BrowserState to the on-disk v1 shape. Strips loadedHtml,
  * loadedHtmlWaitUntil, and owner (in-memory-only invariants).
@@ -130,10 +147,13 @@ export function deserializeSessionState(raw: string): BrowserState | null {
 /**
  * Snapshot the live session to disk (0600). No-op outside launched
  * (headless) mode — the headed persistent profile owns its own state.
+ * `stillWanted` is asked once the tabs are read: a read that outlasts shutdown's
+ * deadline sees the tabs close and must not replace the good snapshot.
  */
-export async function persistSessionState(bm: BrowserManager, filePath: string): Promise<void> {
+export async function persistSessionState(bm: BrowserManager, filePath: string, stillWanted = () => true): Promise<void> {
   if (bm.getConnectionMode() !== 'launched') return;
   const state = await bm.saveState();
+  if (!stillWanted()) return;
   // Atomic replace: stage the new snapshot beside the target, then rename
   // over it. A crash mid-write must never destroy the previous good
   // snapshot — surviving crashes is the point of this feature.

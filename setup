@@ -120,7 +120,7 @@ Skill packs (packs/skill-packs.json):
                     and skill_includes without replacing them.
 
 Examples:
-  ./setup                          # install Core pack (9 skills) for Claude Code
+  ./setup                          # install Core pack (10 skills) for Claude Code
   ./setup --pack design,ios        # Core + Design + iOS packs
   ./setup --pack full              # install all gstack skills
   ./setup --add-include digital-twin         # add one opt-in skill without wiping packs
@@ -1389,7 +1389,7 @@ _resolve_active_skill_packs() {
   GSTACK_ENABLED_SKILLS=""
   GSTACK_SELECTED_PACKS="core"
   GSTACK_SELECTED_INCLUDES=""
-  GSTACK_ENABLED_COUNT=10
+  GSTACK_ENABLED_COUNT=11
   GSTACK_PACKS_IS_CORE_ONLY=1
   GSTACK_PACKS_IS_FULL=0
   _EFFECTIVE_SKILL_PACKS=""
@@ -1410,8 +1410,8 @@ _resolve_active_skill_packs() {
     _EFFECTIVE_SKILL_INCLUDES="$(_saved_skill_includes)"
   fi
   if ! gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "$_EFFECTIVE_SKILL_PACKS" "$_EFFECTIVE_SKILL_INCLUDES"; then
-    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (9 skills)." >&2
-    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship careful freeze unfreeze "
+    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (10 skills)." >&2
+    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship captain careful freeze unfreeze "
   fi
   _EFFECTIVE_SKILL_PACKS="$GSTACK_SELECTED_PACKS"
   _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SELECTED_INCLUDES"
@@ -1823,7 +1823,7 @@ fi
 # residue): the preamble's jargon list, question registry and AskUserQuestion
 # docs, the review checklists and specialists, /plan-devex-review's Hall of
 # Fame, /autoplan's DRIVER.md, the test-value bar and VERSION.
-# And crew/lib, which bin and lib import (the crew/ move, GST-1833), plus the
+# And crew/bin, which /captain runs, and crew/lib, which bin and lib import (the crew/ move, GST-1833), plus the
 # scripts/ modules they import: a root whose bin and lib are copies (Windows)
 # needs them beside it to start (/review and /gstack-ship's review planner imports
 # fix-check.ts), and the two classifiers bin/gstack-question-preference
@@ -1842,7 +1842,7 @@ _link_runtime_dists() {
   else
     printf '%s\n' "$1" > "$2/.source-path"
   fi
-  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists extension crew/lib digital-twin/references; do
+  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists extension crew/bin crew/lib digital-twin/references; do
     [ -d "$1/$d" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$d" ] || [ ! -e "$2/$d" ]; then
       case "$d" in */*) mkdir -p "$2/${d%/*}" ;; esac
@@ -2495,6 +2495,16 @@ EOF
 # browser that cannot launch. GSTACK_SKIP_ASIDE=1 (the library's and the
 # skills' opt-out) counts as Aside absent and is never asked to install it. Pinned by test/setup-browser-hint.test.ts.
 _browser_hint() {
+  if [ "$(uname -s)" != "Darwin" ]; then
+    if [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
+      log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); re-run ./setup without the flag"
+    elif [ -n "${_PW_FAIL_REASON:-}" ]; then
+      log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; fix the bootstrap and re-run ./setup"
+    else
+      log "  browser: gstack browser"
+    fi
+    return
+  fi
   local _install="install Aside (aside.com, macOS 15+) or " _primary=" (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
   if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then
     _install="Aside skipped by request (GSTACK_SKIP_ASIDE=1); " _primary="; Aside skipped by request (GSTACK_SKIP_ASIDE=1)"
@@ -2604,10 +2614,9 @@ fi
 # membership inline with "${_DISABLED_SKILLS:- }", so a linker extracted on its
 # own (tests) behaves as "nothing disabled".
 _USER_DISABLED_SKILLS="$(gstack_disabled_config "$("$GSTACK_CONFIG" get disabled_skills 2>/dev/null || true)")"
-# Retired skills, and the crew skills off a Capy machine
-# (GSTACK_UNREGISTERED_SKILLS), take the same no-entry path on every host; only
+# Retired skills take the same no-entry path on every host; only
 # the user's own list is reported and passed to the router.
-_DISABLED_SKILLS="$(gstack_disabled_normalize "$GSTACK_UNREGISTERED_SKILLS $_USER_DISABLED_SKILLS")"
+_DISABLED_SKILLS="$(gstack_disabled_normalize "$GSTACK_RETIRED_SKILLS $_USER_DISABLED_SKILLS")"
 # Every render of the router (committed-path renders of env-var hosts and the
 # per-install renders) omits disabled skills (C8); the default Claude router is
 # rendered in place by gstack-relink.
@@ -2911,8 +2920,10 @@ ensure_playwright_browser() {
   # #2136: fresh installs hung forever at this probe (macOS arm64) and
   # re-runs stacked stuck process trees, so skills never got linked. Prefer
   # Node everywhere it exists, fall back to Bun on non-Windows, bound with a
-  # 90s deadline, honor browse/src/chromium-sandbox.ts policy (explicit
-  # GSTACK_CHROMIUM_NO_SANDBOX=1 opt-in only) and GSTACK_CHROMIUM_PATH, and
+  # 90s deadline, honor browse/src/chromium-sandbox.ts policy (sandbox
+  # on unless GSTACK_CHROMIUM_NO_SANDBOX=1 or the host cannot have one; on
+  # Windows a crash with it, never a timeout, gets one try without, because
+  # browse does the same) and GSTACK_CHROMIUM_PATH, and
   # verify launch -> navigate -> close while recording _PW_PROBE_STAGE,
   # _PW_PROBE_ERR, and _PW_PROBE_RC so post-install diagnostics distinguish
   # missing shared libraries, sandbox denials, navigation errors, close
@@ -2921,7 +2932,7 @@ ensure_playwright_browser() {
   _PW_PROBE_ERR=""
   _PW_PROBE_RC=0
   local probe_js err_file stage_file stage_env rc=0
-  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; const mark = (s) => { if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { chromiumSandbox, handleSIGTERM: false, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; process.on("SIGTERM", () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); (async () => { mark("launch"); b = await chromium.launch(launchOpts); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await b.close(); mark("ok"); })().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
+  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; let stage = "launch"; const mark = (s) => { stage = s; if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { handleSIGTERM: false, ...(process.platform === "win32" ? { timeout: 60000 } : {}), ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; const killBrowser = () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} }; const closeTimeoutMs = Number(process.env.GSTACK_PW_CLOSE_TIMEOUT_MS) > 0 ? Math.min(Number(process.env.GSTACK_PW_CLOSE_TIMEOUT_MS), 10000) : 10000; const closeBrowser = async () => { let t; const timeout = new Promise((resolve) => { t = setTimeout(() => resolve("timeout"), closeTimeoutMs); }); try { const r = await Promise.race([Promise.resolve().then(() => b.close()), timeout]); if (r === "timeout") killBrowser(); } finally { clearTimeout(t); } }; process.on("SIGTERM", () => { killBrowser(); process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); const tryOnce = async (chromiumSandbox) => { mark("launch"); b = await chromium.launch({ ...launchOpts, chromiumSandbox }); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await closeBrowser(); mark("ok"); }; const probe = async () => { try { await tryOnce(chromiumSandbox); } catch (err) { if (process.platform !== "win32" || !chromiumSandbox) throw err; if (err && err.name === "TimeoutError") { err.message += "\nSomething on this computer, such as security software, may block the Chromium sandbox. To check, set GSTACK_CHROMIUM_NO_SANDBOX=1 and run it again. Keep that only for pages you trust."; throw err; } const first = stage; await tryOnce(false).catch(() => { mark(first); throw err; }); } }; probe().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
   err_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-err.XXXXXX" 2>/dev/null || true)"
   stage_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-stage.XXXXXX" 2>/dev/null || true)"
   stage_env="$stage_file"
@@ -3973,18 +3984,14 @@ elif ! ensure_playwright_browser; then
       _pw_fail windows-no-node "Node.js is required on Windows to launch Chromium (Bun cannot: oven-sh/bun#4253) — install from https://nodejs.org/ and re-run ./setup"
     else
       echo "Windows detected — verifying Node.js can load Playwright..."
-      if ! (
-        cd "$SOURCE_GSTACK_DIR"
-        # Bun's node_modules already has playwright; verify Node can require it.
-        # @ngrok/ngrok is externalized in server-node.mjs and resolved at runtime;
-        # verify the platform-specific native binary is installed so /pair-agent
-        # tunnels don't fail later with a cryptic module-not-found error.
-        # &&-chained: errexit is off inside an `if` condition, so a failed npm
-        # install on the first line must not be masked by the second.
-        { node -e "require('playwright')" 2>/dev/null || npm install --no-save playwright; } &&
-        { node -e "require('@ngrok/ngrok')" 2>/dev/null || npm install --no-save @ngrok/ngrok; }
-      ); then
-        _pw_fail windows-node-modules "npm could not install playwright / @ngrok/ngrok for Node.js"
+      # Bun's node_modules already has playwright; verify Node can load it.
+      if ! (cd "$SOURCE_GSTACK_DIR" && { node -e "require('playwright')" || npm install --no-save playwright; }); then
+        _pw_fail windows-node-modules "npm could not install playwright for Node.js"
+      # Only /pair-agent's tunnel loads ngrok, so the browser counts as working
+      # without it. Its binary needs Microsoft's C++ runtime, which a new Windows
+      # lacks and npm can't add.
+      elif ! (cd "$SOURCE_GSTACK_DIR" && node -e "require('@ngrok/ngrok')") 2>/dev/null; then
+        echo "  note: ngrok can't start here, most likely because Microsoft's C++ runtime is missing. Only sharing your browser over the internet (/pair-agent) needs it. To add it: winget install --source winget Microsoft.VCRedist.2015+.x64"
       fi
     fi
   fi

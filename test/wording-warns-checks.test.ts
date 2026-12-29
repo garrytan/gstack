@@ -22,13 +22,13 @@ const LINT = 'Prose lint (CHANGELOG [Unreleased] block, warnings only)';
 
 let tmp: string;
 beforeAll(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wording-checks-')); });
-afterAll(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+afterAll(() => { fs.rmSync(tmp, { recursive: true, force: true }); }, 120_000);
 
 /** A repository holding what the steps read, with a base commit and one PR commit writing `files`. */
 function repo(files: Record<string, string>, base: Record<string, string> = {}): { cwd: string; base: string; head: string } {
   const cwd = fs.mkdtempSync(path.join(tmp, 'repo-'));
   const git = (...args: string[]) => {
-    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8', timeout: 60_000 });
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'maintenance.auto=false', ...args], { cwd, encoding: 'utf8', timeout: 60_000 });
     if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
     return r.stdout.trim();
   };

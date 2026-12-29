@@ -38,7 +38,7 @@ import { SpendCapExceeded, release, renderSpend, reserve, settle, summarize, rea
 import { attemptEstimate, overCap, resumeStop, roundCap, roundOf, roundsLine, stopForBudget, stopLines } from './autoplan-budget';
 import { annotateConfirm, confirmBlock } from './autoplan-confirm';
 import { ownerWordsLine, parseOwnerWords } from './autoplan-owner-text';
-import { captureDraft, checkDraftReceipt, draftLine } from './autoplan-draft';
+import { captureDraft, checkDraftReceipt, draftLine, untrackedLines } from './autoplan-draft';
 import { adoptOlderReader, asksForReviewers, noReader, openRead, readDisclosures, readerLine } from './autoplan-direct';
 import { checkAuthor, readerHint } from './autoplan-reader';
 import { groundPlan, loadPriorArtRuntime, researchLines } from './autoplan-prior-art-cli';
@@ -87,7 +87,7 @@ export function withRunLock<T>(out: string, fn: () => T, opts: { steal?: boolean
 // ---------------------------------------------------------------------------
 export interface InitOptions { plan: string; out: string; cwd: string; scope?: ScopeFlags; ceoOnly?: boolean; shadow?: ShadowSwitch; planHeading?: string; outsideEnabled?: boolean; spendCap?: number | null; sessionKind?: string; deadlineMin?: number; light?: boolean; runId?: string; scaffold?: boolean; maxRounds?: number; carryForward?: boolean; carryCheckCapUsd?: number;
   /** `full` (or `ceoOnly`, or a crossfire seat count) asks for model reviewers; without one the run is direct (lib/autoplan-direct.ts). `base`: what the draft diff is taken against. */
-  full?: boolean; base?: string; /** The model that wrote the plan: a direct run's reader comes from another family. */ nativeModel?: string;
+  full?: boolean; base?: string; /** Leave untracked files out of that diff. */ trackedOnly?: boolean; /** The model that wrote the plan: a direct run's reader comes from another family. */ nativeModel?: string;
   /** Adaptive Crossfire controls (lib/autoplan-crossfire.ts). */
   ambition?: AmbitionLevel; crossfire?: CrossfireMode; crossfireExplicit?: boolean }
 
@@ -102,7 +102,7 @@ function groundInit(planText: string, input: string, out: string, o: InitOptions
     const active = path.join(tmp, FILES.active);
     fs.writeFileSync(active, wrapBare(planText));
     const scope = detectScope(active, o.cwd, o.scope ?? {}, input);
-    const draft = o.base ? captureDraft(o.cwd, tmp, fs.existsSync(out) ? out : tmp, o.base) : undefined;
+    const draft = o.base ? captureDraft(o.cwd, tmp, fs.existsSync(out) ? out : tmp, o.base, o.trackedOnly) : undefined;
     const probe = draft?.sha256 ? { diffText: fs.readFileSync(path.join(tmp, 'draft.diff'), 'utf8'), changedFiles: draft.files } : {};
     const found = groundPlan({ planText, scope, diffText: probe.diffText, changedFiles: probe.changedFiles, ambition: o.ambition });
     return { research: { ...found, ...(runtime ? { prior_art_runtime: runtime } : {}) }, probe };
@@ -130,7 +130,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   const sourceText = stagedText ?? fs.readFileSync(source, 'utf8');
   const asked = o.crossfire ?? readScopeMarker(fs.readFileSync(input, 'utf8'), input)?.flags.crossfire;
   const none = noReader({ outsideEnabled: o.outsideEnabled, crossfire: asked });
-  const direct = asksForReviewers({ full: o.full, ceoOnly: o.ceoOnly, crossfire: asked }) ? undefined : { ...(o.base ? { base: o.base } : {}), ...(none ? { no_reader: none } : {}) };
+  const direct = asksForReviewers({ full: o.full, ceoOnly: o.ceoOnly, crossfire: asked }) ? undefined : { ...(o.base ? { base: o.base } : {}), ...(o.trackedOnly ? { tracked_only: true as const } : {}), ...(none ? { no_reader: none } : {}) };
   if (direct) { readDisclosures(sourceText, input); checkAuthor(o.nativeModel); }
   const { research, probe } = groundInit(sourceText, input, out, o);
   fs.mkdirSync(out, { recursive: true });
@@ -351,7 +351,7 @@ export function nextStep(o: NextOptions): NextResult {
   const drift = driftLine(state, 'PLAN_CHANGED');
   if (drift) lines.push(drift);
   if (first && !state.direct) lines.push(...scopeLines(state.scope), ...(state.crossfire ? [formatCrossfirePlanLine(state.crossfire)] : []), ...researchLines(state), `DRIVER: ${driverFile()}`);
-  if (ps.draft) lines.push(draftLine(ps.draft));
+  if (ps.draft) lines.push(draftLine(ps.draft), ...untrackedLines(ps.draft));
   if (ps.outside?.reason === 'consent_missing') lines.push(`OUTSIDE: ${phase} not_run reason=consent_missing`, String(ps.outside.detail));
   if (ps.outside?.reason === 'offline') lines.push(`OUTSIDE: ${phase} not_run reason=offline`, String(ps.outside.detail));
   if (ps.outside?.reason === 'docs_only') lines.push(`OUTSIDE: ${phase} not_run reason=docs_only (native voice only)`);

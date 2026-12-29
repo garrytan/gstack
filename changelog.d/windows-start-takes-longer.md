@@ -1,0 +1,1 @@
+On a busy Windows computer the first browse command waits for the browser instead of giving up. That can take more than 30 seconds when every core is busy; browse now waits up to 60 and, after 10 seconds, says that it is still starting. If the browser can't start at all, you see the reason at once on every system, not after the whole wait.

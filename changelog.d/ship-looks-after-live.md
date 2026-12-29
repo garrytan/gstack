@@ -1,0 +1,1 @@
+`/gstack-ship` looks at the live site again after ten minutes even when your change was already live before you typed it. Before, it could say "nothing left to ship" and leave, and a site that broke a few minutes later went unnoticed.

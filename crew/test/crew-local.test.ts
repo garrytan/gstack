@@ -70,6 +70,13 @@ function mkTemp(prefix: string): string {
   return dir;
 }
 
+function expectedScopeFragment(p: string): string {
+  const norm = p.replace(/\\/g, '/');
+  const win = /^([A-Za-z]):\//.exec(norm);
+  if (win) return `/${win[1]!.toLowerCase()}${norm.slice(2)}`;
+  return path.resolve(p).replace(/\\/g, '/');
+}
+
 const GIT_ENV: NodeJS.ProcessEnv = {
   ...process.env,
   GIT_CONFIG_GLOBAL: '/dev/null',
@@ -244,7 +251,7 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
     expect(allow).not.toContain('Bash(git branch:*)');
     expect(allow).toContain('Bash(git branch --show-current:*)');
     expect(allow).toContain('Bash(git branch --list:*)');
-    expect(allow.some((t) => t.startsWith('Read(') && t.includes(wt.replace(/\\/g, '/')))).toBe(true);
+    expect(allow.some((t) => t.startsWith('Read(') && t.includes(expectedScopeFragment(wt)))).toBe(true);
     expect(allow).toContain('Bash(vitest:*)');
 
     const deny = spec.args[spec.args.indexOf('--disallowedTools') + 1]!.split(',');
@@ -263,6 +270,23 @@ describe('F1 permission allowlists, setting isolation and sandbox flags', () => 
     expect(settings.permissions.defaultMode).toBe('dontAsk');
     expect(settings.permissions.allow).toEqual(allow);
     expect(settings.permissions.deny).toEqual(deny);
+  });
+
+  test('writes Windows drive-letter worktree rules in lowercase //c/ form', () => {
+    for (const [input, scope] of [
+      ['C:\\work\\lane', '//c/work/lane/**'],
+      ['D:/work/lane', '//d/work/lane/**'],
+    ] as const) {
+      const policy = buildClaudeWorktreePolicy(input);
+      for (const tool of ['Read', 'Edit', 'Write', 'Glob', 'Grep']) {
+        expect(policy.allowedTools).toContain(`${tool}(${scope})`);
+      }
+    }
+    expect(() => buildClaudeWorktreePolicy('C:\\work\\la*ne')).toThrow(/cannot be safely scoped/);
+    expect(() => buildClaudeWorktreePolicy('C:\\work\\la,ne')).toThrow(/cannot be safely scoped/);
+    if (process.platform !== 'win32') {
+      expect(buildClaudeWorktreePolicy('/tmp/wt').allowedTools).toContain('Edit(//tmp/wt/**)');
+    }
   });
 
   test('refuses unsafe --allow-bash prefixes (paths, commas, bare roots, git/gh/bun flag bypasses, dd/mount)', () => {
@@ -427,6 +451,19 @@ describe('SpendTracker pricing, dedup, transient error handling and chunked reco
 
     tracker.ingestLine(JSON.stringify({ type: 'turn.failed', error: { message: 'sandbox denied' } }));
     expect(tracker.terminalError).toEqual({ kind: 'failed', detail: 'sandbox denied' });
+  });
+
+  test('a Codex worker turned away before its first answer cost nothing; one that failed later stays unknown', () => {
+    const failed = JSON.stringify({ type: 'turn.failed', error: { message: 'The model `gpt-5-mini` has been deprecated' } });
+    const refused = new SpendTracker('codex', 'gpt-5-mini', 0);
+    refused.ingestLine(JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'error', message: 'Model metadata not found' } }));
+    refused.ingestLine(failed);
+    expect([refused.hasUsage, refused.attemptUsd()]).toEqual([true, 0]);
+
+    const later = new SpendTracker('codex', 'gpt-6-luna', 0);
+    later.ingestLine(JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Reading the files.' } }));
+    later.ingestLine(failed);
+    expect(later.hasUsage).toBe(false);
   });
 
   test('prices Codex lanes with unset or unpriced models conservatively at gpt-6.3-astra rates', () => {

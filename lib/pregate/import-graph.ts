@@ -37,7 +37,7 @@ import { djangoEdges } from './django';
 import { rustEdges } from './rust';
 
 export const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|gjs|gts|py|rb|sh|bash|go|rs|dart)$/;
-export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.bats$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$|(?:^|\/)(?:test|tests)\/.*[^/]-test\.(?:[cm]?[jt]sx?|gjs|gts)$/;
+export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.(?:bats|test\.sh)$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$|(?:^|\/)(?:test|tests)\/.*[^/]-test\.(?:[cm]?[jt]sx?|gjs|gts)$/;
 
 export interface Edge { from: string; via: 'import' | 'literal' | 'convention' | 'declared' | 'generated' | 'framework' }
 export interface Graph {
@@ -689,6 +689,25 @@ export function testsFor(graph: Graph, file: string, declarations: Record<string
   if (declaredNone) provenance.push(`${file}: declared no lane needed (.gstack/pregate.json dependencies)`);
   if (tests.size === 0 && !declaredNone) provenance.push(...noLaneExplanation(graph, file));
   return { file, tests: [...tests].sort(), provenance, declaredNone };
+}
+
+/** The `dependencies` targets that can never select a test: nothing at that path, or a file that is no test and that no test depends on (#5377). `at` keeps the entries whose glob covers one of those paths. */
+export function deadDependencies(graph: Graph, declarations: Record<string, string[]>, at?: readonly string[]): string[] {
+  const lines: string[] = [];
+  for (const [glob, targets] of Object.entries(declarations)) {
+    if (at && !at.some(f => matchesAny([glob], f))) continue;
+    for (const target of new Set(targets)) {
+      if (graph.tests.has(target) || testsFor(graph, target).tests.length) continue;
+      lines.push(`dependencies[${JSON.stringify(glob)}] names ${target}, which selects no test: ${graph.files.has(target) && !isTestFile(target) ? 'it is not a test file by its name, and no test depends on it' : 'no such file'}`);
+    }
+  }
+  return lines;
+}
+
+/** `deadDependencies` for a whole policy; the repo is read only when an entry names something that is not plainly a test file. */
+export function deadDependenciesIn(repoRoot: string, declarations: Record<string, string[]>): string[] {
+  const plain = (t: string) => isTestFile(t) && fs.existsSync(path.join(repoRoot, t));
+  return Object.values(declarations).flat().every(plain) ? [] : deadDependencies(buildGraph(repoRoot, { declarations }), declarations);
 }
 
 /** Why the graph may have missed a file's tests: unresolved repo-path specifiers in test files and unfollowed `extends`. */

@@ -1,0 +1,1 @@
+- `/office-hours` sends a founder with no real outcome yet to the right place. The reality check said to follow "the memo route below", but that text is in another file, Phase 2C; it now names Phase 2C, so the agent opens it. Reported by @aryatafvizi (#5622), fixed by @naitik2608.

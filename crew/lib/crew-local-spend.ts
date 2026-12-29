@@ -54,7 +54,7 @@ function effectiveModelFor(model: string | undefined, harness: LocalHarness): st
   return harness === 'claude' ? DEFAULT_CLAUDE_FALLBACK_MODEL : DEFAULT_CODEX_FALLBACK_MODEL;
 }
 
-function priceCodexUsage(usage: Record<string, unknown>, model: string | undefined): number | undefined {
+export function priceCodexUsage(usage: Record<string, unknown>, model: string | undefined): number | undefined {
   const details = asObj(usage.input_tokens_details);
   const rawInput = numField(usage, ['input_tokens']);
   const cached = numField(usage, ['cached_input_tokens', 'cache_read_input_tokens'])
@@ -136,6 +136,7 @@ export class SpendTracker {
   private claudeByMsgId = new Map<string, { model?: string; usage: AnthropicUsage }>();
   private claudeAnonymousUsd = 0;
   private codexCumulativeUsd = 0;
+  private codexAnswered = false;
 
   constructor(
     private readonly harness: LocalHarness,
@@ -193,6 +194,10 @@ export class SpendTracker {
           this.codexCumulativeUsd = Math.max(this.codexCumulativeUsd, usd);
         }
       }
+      const item = asObj(obj.item);
+      if (item && item.type !== 'error') this.codexAnswered = true;
+      // Turned away before its first answer (an unknown model, say): that cost nothing, and is known.
+      if (obj.type === 'turn.failed' && !this.codexAnswered) this.hasUsage = true;
       return;
     }
 

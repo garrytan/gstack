@@ -2233,10 +2233,11 @@ first. Never force-push.
 
 **Meaning.** `git ls-remote` could not read the remote branch, or
 `git push` failed for a reason other than a rejection: authentication, a
-pre-push hook or the network. Nothing was pushed.
+pre-push hook, the network or its time limit. The remote doesn't show the commit.
 
-**Fix.** Repair the cause git printed in the `STOP:` line, then rerun push. Never bypass a failed
-guard.
+**Fix.** Repair the cause git printed in the `STOP:` line, then rerun push. If it names a time
+limit, rerun with a larger `--step-timeout <s>`, or set `step_timeout_s` in the base branch's
+`.gstack/pregate.json`. Never bypass a failed guard.
 
 <a id="queue-not-ready"></a>
 ### `QUEUE_NOT_READY`
