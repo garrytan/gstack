@@ -49,7 +49,7 @@ describe('/review', () => {
   test('/review alone asks for the repairs, and a repair never waits for a "shall I go on"', () => {
     at('Someone who just types `/review` wants the repairs too.');
     at('completely and without asking');
-    at('A bug stays `open` with a question only if every repair takes away something the person asked for.');
+    at('It stays `open` with a question only if every repair takes away something the person asked for.');
   });
 
   test('another company reads the change beside the readers, and one more reader stands in without it', () => {
@@ -61,7 +61,7 @@ describe('/review', () => {
   });
 
   test('every place of a bug is written down before the repair and tried again after it', () => {
-    const order = ['write `bugs.md`', '## 4. Repair', '## 5. Have the repair read', 'Try what triggered each bug in `bugs.md` once more, at every place', '--finish <token>'].map(at);
+    const order = ['Write `bugs.md`', '## 4. Repair', '## 5. Have the repair read', 'Try what triggered each bug in `bugs.md` once more, at every place', '--finish <token>'].map(at);
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
@@ -80,7 +80,7 @@ describe('/review', () => {
   });
 
   test('each fix has a test that failed first, and nothing counts rounds or findings', () => {
-    at('See each one fail of the first kind and pass of the second.');
+    at('See the first kind fail and the second pass.');
     expect(skill).not.toMatch(/\b(?:at most|up to|max(?:imum)?) \d+ (?:rounds?|findings?|bugs?)/i);
   });
 });
