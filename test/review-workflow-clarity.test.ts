@@ -11,8 +11,9 @@ const root = join(import.meta.dir, '..');
 test('a reader that never answers is named in the report, on every host', () => {
   for (const host of ['claude', 'codex', 'gemini'] as const) {
     const reads = generateReviewReads({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', host, paths: HOST_PATHS[host]! });
-    expect(reads, host).toContain('the report says how many read the change');
+    expect(reads, host).toContain('one more reader takes its place');
   }
+  expect(readFileSync(join(root, 'review/SKILL.md'), 'utf8')).toContain('who read the change, and whether another company');
 });
 
 test('a failed outside voice is missing coverage, never a pass', () => {

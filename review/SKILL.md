@@ -46,13 +46,13 @@ A review-only request: edit nothing, skip steps 4 and 5. Someone who just types 
 git status --short
 ```
 
-It prints `DIFF_BASE`, a token for step 6, and the tests and checks this change edits. Without any change, say "Nothing to review" and stop. `BASE_REFRESH: stale` goes into the report.
+It prints `DIFF_BASE`, a token for step 6, and the tests and checks this change edits. No change: say "Nothing to review" and stop. `BASE_REFRESH: stale` goes into the report.
 
-Then read the change and nothing else, in as few calls as you can: `git diff <DIFF_BASE>` without lockfiles, changelogs and generated files, the untracked files, the changed functions whole, what they call and what calls them. Take line ranges out of long files. If the repository has a page about its principles or real threats (`docs/SECURITY.md`, or one that `CLAUDE.md` or `AGENTS.md` names), read that too. Don't look for bugs yet and don't write any down.
+Then read, in as few calls as you can: `git diff <DIFF_BASE>` and the untracked files, without lockfiles, changelogs and generated files; the changed functions whole, what they call and what calls them. If the repository has a page about its principles or real threats (`docs/SECURITY.md`, or one that `CLAUDE.md` or `AGENTS.md` names), read that too. Don't look for bugs yet.
 
 ## 2. Independent readers
 
-In one message start 3 readers, or 1 when fewer than about 50 lines of code changed, and beside them the command below, with which another company's model reads it (10-minute timeout). For the readers use the Agent tool with `subagent_type: "fork"`, which starts from what you have read (and `run_in_background: false` if the tool offers it). If this conversation already wrote or discussed the change, or there is no `fork`, use `subagent_type: "general-purpose"` instead and give each the same prompt plus the `DIFF_BASE`, the changed files and the page about principles or threats. Their prompt, word for word:
+In one message start 3 readers, or 1 when fewer than about 50 lines of code changed, and beside them the command below, with which another company's model reads it (10-minute timeout). For the readers use the Agent tool with `subagent_type: "fork"`, which starts from what you have read (and `run_in_background: false` if the tool offers it). If this conversation already wrote or discussed the change, or there is no `fork`, use `subagent_type: "general-purpose"` instead and give each the prompt, `DIFF_BASE`, the changed files and the page about principles or threats. Their prompt, word for word:
 
 > Review this change on your own and tell me every bug you find in it, the serious ones first. For each: file and line, what triggers it, what goes wrong. Read more code if you need it. Run and change nothing: every finding gets tested afterwards.
 
@@ -67,26 +67,27 @@ If the change touches private data, access or keys and the other model left secu
 ## 3. What's real, and where else
 
 1. Put the findings together and look yourself at the parts no reader mentioned.
-2. A bug is **serious** when it can lose or expose data, let someone in, crash, give a wrong result or break what the change promises. A rare trigger, a hard fix, or code that was wrong before and that this change uses doesn't make it minor. Only a test that shows it doesn't happen drops what a reader calls serious. Style, docs, missing tests, speed and wishes for more are minor.
+2. A bug is **serious** when it can lose or expose data, let someone in, crash, give a wrong result or break what the change promises, however small. A rare trigger, a hard fix, or old code that this change uses doesn't make it minor. Only a test that shows it doesn't happen drops what a reader calls serious. Style, docs, missing tests, speed and wishes for more are minor.
 3. A test or check that this change loosens without a good reason is a serious finding. Only the person decides whether it's put back or stays (`<gstack-qid:review-gate-disposition>`); with nobody to ask it stays `open`.
 4. In a new `mktemp -d` folder, where all your helper files go, write `bugs.md`. For each serious bug: what triggers it, its cause, and **every place** it shows. Search for them: the other callers and paths, copies of the code, the sibling operations on the same data (write, read, change, delete, list), the other forms the input can take.
 
 ## 4. Repair
 
 1. Run `git stash create` before the first edit: the commit it prints, or else `HEAD`, is `<before>`.
-2. Write a test for every place in `bugs.md`, all in one go, and see each one fail.
-3. Repair all of them, also the big and the old ones. If several repairs would do, take the one the docs and the code around it suggest, and name your choice in the report. If a test this change added demands the bug, correct that test and name it. A bug stays `open` with a question only if every repair takes away something the person asked for.
-4. Repair the cause, at the one point all its places go through, with the smallest edit that does it. Keep what works and add the missing case beside it: valid input, saved data, defaults, order, and what a call returns or shows others stay as they were. No new table, setting or guess where a check, an error or less code does it.
-5. A bug is **fixed** when what triggered it, tried again, does no harm at any of its places. Run only the test files that cover this change, never the whole suite.
+2. In one go, write a test for every place in `bugs.md`, and tests for what works there today and has to stay: valid input, options, other callers. See each one fail of the first kind and pass of the second.
+3. Repair all of them, also the big and the old ones. Where several repairs would do, choose by the docs and the code around it, and report your choice. A test this change added that demands the bug is corrected and named. A bug stays `open` with a question only if every repair takes away something the person asked for.
+4. Repair the cause, at the one point all its places go through, with the smallest edit that does it. Keep what works and add the missing case beside it: refuse no input that worked, and leave defaults, order and what a call returns as they are. Only this change's own unreleased format may change. No new table, setting or guess where a check, an error or less code does it.
+5. Run only the test files that cover this change, never the whole suite.
 
 ## 5. Have the repair read
 
 If you changed code, another company's model reads the repair: put `~/.claude/skills/gstack/review/sections/repair-check.md` and `bugs.md` into one file, `<file>`, and run the command from step 2 with `--pass repair --diff-from <before> --prompt <file>`. If it doesn't complete, a fresh reader follows the same file (`subagent_type: "general-purpose"`, never `fork`).
 
 1. `git stash create` now gives `<repaired>`. Write a test for each finding, and drop only what its test shows doesn't happen.
-2. Repair what's serious, like step 4. What passes at `<before>` and fails now, the repair broke: make that edit smaller or take it back, never add to it. If a place comes up a second time, put the simplest version there.
-3. If this added code, have just that read again, with `<repaired>` in place of `<before>`. You're done when a reading leads to no new code. If the finished repair changes who can see, use or change something and the other model left that out, one fresh reader answers step 2's question about it.
-4. Try what triggered each bug in `bugs.md` once more, at every place, and run the tests of all repairs. What still happens is `open`, with what its test printed. Leave no failing test in the code.
+2. What passes at `<before>` and fails now, the repair broke. It has to work again, naming it isn't enough: make that edit smaller or take it back, never add to it. Repair the other serious findings like step 4.
+3. If this added code, have just that read again, with `<repaired>` in place of `<before>`. From now on change code only for what the repair broke or a bug from `bugs.md` that still happens, where people can really run into it. A place that comes up again gets the simplest version. You're done when a reading leads to no new code.
+4. If the finished repair changes who can see or do something and the other model left that out, one fresh reader answers step 2's question about it.
+5. Try what triggered each bug in `bugs.md` once more, at every place, and run the tests of all repairs. What still happens is `open`, with what its test printed. Leave no failing test in the code.
 
 ## 6. Record and report
 

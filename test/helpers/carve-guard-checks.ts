@@ -61,10 +61,14 @@ export function checkOrdering(root: string, guard: CarveGuard): string[] {
   const union = readUnion(root, guard.skill);
 
   // 1. The skeleton routes to sections via STOP-Read directives, and an index when there are several.
-  if (guard.expectedSections.length > 1 && !skeleton.includes('## Section index')) {
+  // A section that only a runner reads gets no STOP: the skeleton names its path in the command.
+  const manifestPath = path.join(root, guard.skill, 'sections', 'manifest.json');
+  const sections: Array<{ runner_only?: boolean }> = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf-8')).sections ?? [] : [];
+  const runnerOnly = sections.length > 0 && sections.every(section => section.runner_only);
+  if (!runnerOnly && guard.expectedSections.length > 1 && !skeleton.includes('## Section index')) {
     failures.push('skeleton is missing the "## Section index" table');
   }
-  if (!skeleton.includes(STOP)) {
+  if (!runnerOnly && !skeleton.includes(STOP)) {
     failures.push('skeleton has no STOP-Read directive');
   }
 

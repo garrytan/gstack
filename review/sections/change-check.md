@@ -2,7 +2,7 @@
 <!-- Regenerate: bun run gen:skill-docs -->
 Find every serious bug in the change at the end of this file. You read it on your own, at the same time as other readers. All of your findings are tested and repaired afterwards, so name them all, also the ones that need a rare trigger.
 
-Start from the diff. Then read only what it touches: the rest of each changed function, what calls it and what it calls, in 2 or 3 calls with everything in one go. Skip the project's rules, tests, history and open pull requests. Run and change nothing.
+Start from the diff. Then read only the rest of each changed function, what calls it and what it calls, in 2 or 3 calls. Skip the project's rules, tests, history and open pull requests. Run and change nothing.
 
 Ask of each part:
 - Which input, state or stored data breaks it?

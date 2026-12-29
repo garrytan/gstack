@@ -17,6 +17,13 @@
       "title": "The prompt for the reading of the repair",
       "trigger": "the repair is read (step 5)",
       "runner_only": true
+    },
+    {
+      "id": "edge-case-audit",
+      "file": "edge-case-audit.md",
+      "title": "The older reading by a model from another company",
+      "trigger": "/review no longer reads it; saved loadouts and older installs still name it",
+      "runner_only": true
     }
   ]
 }

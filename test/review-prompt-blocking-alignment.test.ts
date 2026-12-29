@@ -53,7 +53,7 @@ function assertProtectedHardBlockLanguage(text: string, label: string): void {
 
 function assertCompactReviewSkillHardBlockFloor(text: string, label: string): void {
   const flat = text.replace(/\s+/g, ' ');
-  expect(flat, `${label} must never mark a serious bug down`).toContain("Never mark one down because it's hard to fix");
+  expect(flat, `${label} must never mark a serious bug down`).toMatch(/hard fix[^.]*doesn't make it minor/);
   expect(flat, `${label} must leave a loosened check to the person`).toContain('Only the person decides');
   expect(flat, `${label} must record a serious open bug on the pull request`).toContain('gstack-land-check add');
 }
