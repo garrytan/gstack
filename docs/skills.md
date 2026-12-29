@@ -50,7 +50,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/office-hours`](#office-hours) | untested | **YC Office Hours** | Start here. Six forcing questions that reframe your product before you write code. Pushes back on your framing, challenges premises, generates implementation alternatives. Design doc feeds into every downstream skill. |
 | [`/spec`](../spec/SKILL.md) | untested | **Spec Author** | Turn vague intent into a precise, executable spec in five phases. Files a GitHub issue, optionally spawns a Claude Code agent in a fresh worktree, and lets `/gstack-ship` close the source issue on merge. |
 | [`/plan-ceo-review`](#plan-ceo-review) | no difference | **CEO / Founder** | Rethink the problem. Find the 10-star product hiding inside the request. Four modes: Expansion, Selective Expansion, Hold Scope, Reduction. |
-| [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Lock in architecture, data flow, diagrams, edge cases, and tests. Forces hidden assumptions into the open. |
+| [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Checks the plan against the code, finds what it forgot (existing data, parallel runs, other callers, a step that fails halfway) and fixes the plan. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
 | [`/review`](#review) | untested | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Fixes what it proves. One reader, plus a red team and a second model when a revert won't undo the harm or you ask. In v1.115.0.0, on Opus 5.6, it caught the same 7 of 11 serious bugs as a plain request, at 16 times the cost, on too few cases to rule out a difference ([result](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md)). An older version was ahead of plain ([older results](https://github.com/garrytan/gstack-evals#results-at-a-glance)). |
@@ -236,60 +236,40 @@ This is my **eng manager mode**.
 
 Once the product direction is right, I want a different kind of intelligence entirely. I do not want more sprawling ideation. I do not want more "wouldn't it be cool if." I want the model to become my best technical lead.
 
-This mode should nail:
+A plan usually fails on what it doesn't mention, so that's what the skill looks for. It reads the code the plan touches and what calls it, checks each thing the plan says about today's behaviour, and then goes through four questions:
 
-* architecture
-* system boundaries
-* data flow
-* state transitions
-* failure modes
-* edge cases
-* trust boundaries
-* test coverage
+* What about data and files people already have?
+* What if two processes do this at once?
+* Which other features and callers touch the same thing?
+* What if a step fails halfway, and what does the next run find?
 
-And one surprisingly big unlock for me: **diagrams**.
+Where reading doesn't settle it, it tries the case in a throwaway script outside your repository.
 
-LLMs get way more complete when you force them to draw the system. Sequence diagrams, state diagrams, component diagrams, data-flow diagrams, even test matrices. Diagrams force hidden assumptions into the open. They make hand-wavy planning much harder.
-
-So `/plan-eng-review` is where I want the model to build the technical spine that can carry the product vision.
+What it finds goes straight into the plan. You don't get a separate report: afterwards the plan itself lists the steps with their files, a test for every case it found, and what isn't included. If you only have a request and no plan yet, it writes the plan first. It asks you only what people will notice, such as what gets deleted or refused, and decides engineering details itself.
 
 ### Example
 
 Take the same listing app example.
 
-Let's say `/plan-ceo-review` already did its job. We decided the real feature is not just photo upload. It is a smart listing flow that:
+Let's say `/plan-ceo-review` already did its job. We decided the real feature is not just photo upload. It is a smart listing flow that uploads photos, identifies the product, enriches the listing from the web and drafts a title and description.
 
-* uploads photos
-* identifies the product
-* enriches the listing from the web
-* drafts a strong title and description
-* suggests the best hero image
+Now `/plan-eng-review` takes over, and the plan has to answer questions like:
 
-Now `/plan-eng-review` takes over.
-
-Now I want the model to answer questions like:
-
-* What is the architecture for upload, classification, enrichment, and draft generation?
-* Which steps happen synchronously, and which go to background jobs?
-* Where are the boundaries between app server, object storage, vision model, search/enrichment APIs, and the listing database?
 * What happens if upload succeeds but enrichment fails?
 * What happens if product identification is low-confidence?
-* How do retries work?
-* How do we prevent duplicate jobs?
-* What gets persisted when, and what can be safely recomputed?
-
-And this is where I want diagrams — architecture diagrams, state models, data-flow diagrams, test matrices. Diagrams force hidden assumptions into the open. They make hand-wavy planning much harder.
+* How do retries work, and how do we prevent duplicate jobs?
+* What happens to the listings people already have?
 
 That is `/plan-eng-review`.
 
 Not "make the idea smaller."
 **Make the idea buildable.**
 
-One note on invocation: in plan mode, the skill skips the "what should I review?" scope question and reviews your active plan automatically, announcing its pick in one line ("Scope gate: plan mode — auto-selected B") so you can redirect it. Name a target explicitly ("review PLAN.md") and your choice wins in any mode. Outside plan mode with nothing named, it asks first — that gate is a hard stop.
+Name what to review ("review PLAN.md"), or it takes the active plan-mode file or the plan just written in the conversation. If it can't tell, it asks.
 
 ### Review Readiness Dashboard
 
-Every review (CEO, Eng, Design) logs its result. At the end of each review, you see a dashboard:
+Every review (CEO, Eng, Design) logs its result. `/plan-ceo-review`, `/plan-design-review` and `/plan-devex-review` end with this dashboard:
 
 ```
 +====================================================================+
@@ -313,10 +293,6 @@ Content that changed during a review, other than by fixes `/review` logged, grad
 
 Plan-file reviews use the commit comparison and an optional plan-hash comparison; repository-content rules do not apply to them. No review record expires because of its age: it goes stale only when the reviewed code or plan changes. A diff review must grade CURRENT before it can clear Eng Review, in addition to the dashboard's clean-status requirement.
 
-### Plan-to-QA flow
-
-When `/plan-eng-review` finishes the test review section, it writes a test plan artifact to `~/.gstack/projects/`. `bin/gstack-test-plan-find <slug> <branch>` prints it, so you can hand it to the agent that tests the branch (plans from other branches or older unlabelled plans are only offered as labelled fallbacks).
-
 ---
 
 ## `/plan-design-review`
@@ -327,7 +303,7 @@ Most plans describe what the backend does but never specify what the user actual
 
 `/plan-design-review` catches all of this during planning, when it's cheap to fix.
 
-It works like `/plan-ceo-review` and `/plan-eng-review` — interactive, one issue at a time, with the **STOP + AskUserQuestion** pattern. It rates each design dimension 0-10, explains what a 10 looks like, then edits the plan to get there. The rating drives the work: rate low = lots of fixes, rate high = quick pass. Like `/plan-eng-review`, it skips the "what should I review?" scope question in plan mode and targets your active plan automatically (announced in one line so you can redirect); an explicitly named target wins in any mode.
+It works like `/plan-ceo-review` — interactive, one issue at a time, with the **STOP + AskUserQuestion** pattern. It rates each design dimension 0-10, explains what a 10 looks like, then edits the plan to get there. The rating drives the work: rate low = lots of fixes, rate high = quick pass. It skips the "what should I review?" scope question in plan mode and targets your active plan automatically (announced in one line so you can redirect); an explicitly named target wins in any mode.
 
 Seven passes over the plan: information architecture, interaction state coverage, user journey, AI slop risk, design system alignment, responsive/accessibility, and unresolved design decisions. For each pass, it finds gaps and either fixes them directly (obvious ones) or asks you to make a design choice (genuine tradeoffs).
 
@@ -805,10 +781,6 @@ bounded scan and discloses inaccessible history or incomplete coverage. It reads
 raw uncommitted source without running project hooks or filters. It never edits
 code, runs project tests, saves a report, or creates issues or PRs.
 
-`/plan-eng-review` applies the same criteria to the plan and proposed callers,
-without the history audit. Optional extractions are advisory: it asks before adding
-one to the plan. Actual defects keep their normal fix handling.
-
 ## `/write-skill`
 
 Every skill is read in full each time it runs, so every extra line costs tokens on every run, and a skill that names a
@@ -848,9 +820,8 @@ Opt-in (`dev-tools` pack; add without overwriting saved packs via `./setup --add
 
 ## `/test-audit`
 
-Find existing tests that cost more than they protect. `/review`, `/gstack-ship` and
-`/plan-eng-review` apply the same [test value bar](test-value-bar.md) to tests in a
-diff; `/test-audit` sweeps the tests that already exist.
+Find existing tests that cost more than they protect. `/review` and `/gstack-ship`
+apply the same [test value bar](test-value-bar.md) to tests in a diff; `/test-audit` sweeps the tests that already exist.
 
 ```text
 You: /test-audit
