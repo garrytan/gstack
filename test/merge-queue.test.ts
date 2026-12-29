@@ -13,6 +13,8 @@ import { noteBlobSha, readyHandoffEventsAsync, repoKeysFor, resolveNotesSource }
 import { Failure, GitHub, gitRaw, mapConcurrent, runConcurrentPair, slug, type Check, type Pull, type Target } from '../lib/merge-queue/provider';
 import { bounds, evidence, handoff, retro, type Evidence } from '../lib/merge-queue/retro';
 import { noteName, NOTES_REF, NOTES_REMOTE_REF, type TrainRecord } from '../crew/lib/ship-queue-train-record';
+import { runGateWithAudit } from '../lib/merge-queue/provider-helpers';
+import { ciRest } from './helpers/ci-attempts-fixture';
 import { gitEnv } from './helpers/git-env';
 
 const orderReceipt = <T,>(receipt: T): T => receipt;
@@ -516,6 +518,8 @@ test('combined proof binds exact ancestry, requires established rules and all re
   const api = { queue, checks: () => [{ id: 'check', name: 'ci', state: 'SUCCESS', isRequired: true }] } as unknown as GitHub;
   const first = prefixes(api, target, pulls);
   expect(first.proof).toHaveLength(2);
+  const skippedGroup = { queue, checks: () => [{ id: 'check', name: 'ci', status: 'COMPLETED', conclusion: 'SKIPPED', isRequired: true }] } as unknown as GitHub;
+  expect(prefixes(skippedGroup, target, pulls).proof).toHaveLength(0);
   const reqTarget = { ...target, access: { ...target.access, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'ci' }, { context: 'lint' }] } }] } } as Target;
   expect(prefixes(api, reqTarget, pulls).proof).toHaveLength(0);
   const unreadTarget = { ...target, access: { ...target.access, readable: false } } as Target;
@@ -1182,6 +1186,20 @@ describe('merge-queue Capy regressions: GitHub App auth, superseded checks, cros
     // 7. viewerCanPush: false overrides even verified permission
     const deniedPushTarget = { ...target, access: { ...target.access, update: { requiredApprovingReviewCount: 0, requiredStatusCheckContexts: [], requiresCodeOwnerReviews: false, viewerCanPush: false } } } as unknown as Target;
     expect(resolveAuthority(verifiedRest, deniedPushTarget).authority).toBe('insufficient');
+  });
+
+  test('a cancelled run whose only newer run was skipped leaves the head not green, so no superseded reconcile can list it; a newer pass does', async () => {
+    const audit = (newer: 'skipped' | 'success') => runGateWithAudit('o/r', '1', A, args => {
+      const runs = [{ id: 1, name: 'ci', conclusion: 'cancelled', completed_at: '2025-04-01T00:01:00Z' }, { id: 2, name: 'ci', conclusion: newer, completed_at: '2025-04-01T00:02:00Z' }]
+        .map(r => ({ ...r, status: 'completed', app: { id: 1 }, check_suite: { id: r.id } }));
+      const rest = ciRest(args, { check_runs: runs });
+      if (rest) return rest;
+      if (args[1] === 'view') return { status: 0, stdout: `${A}\n`, stderr: '' };
+      if (args.includes('--required')) return { status: 1, stdout: '', stderr: "no required checks reported on the 'x' branch" };
+      return { status: 0, stdout: JSON.stringify([{ name: 'ci', bucket: 'cancel', link: 'https://ci/1' }, { name: 'ci', bucket: newer === 'skipped' ? 'skipping' : 'pass', link: 'https://ci/2' }]), stderr: '' };
+    });
+    expect(await audit('skipped')).toMatchObject({ verdict: 'FAIL', headGreen: false });
+    expect(await audit('success')).toMatchObject({ verdict: 'FAIL', headGreen: true });
   });
 
   test('Defect 2: evaluateChecks uses newest run per (name, provider); superseded cancellation cannot poison success while real failures still block', () => {
@@ -1990,6 +2008,39 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
     const repClean = await inventory(cleanSuitesApi, target, [p1], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'));
     expect(gateCalls).toBe(0);
     expect(repClean.landNow).toEqual([1]);
+  });
+
+  test('a PR whose every batched check was skipped is never landable on its own list: the gate at the head decides, and its NO_CHECKS says what to do', async () => {
+    const p1 = mkPull(1, { headRefOid: A });
+    const listed = async (conclusions: string[], gate: 'NO_CHECKS' | 'PASS') => {
+      const commit = {
+        oid: A,
+        statusCheckRollup: { contexts: { totalCount: conclusions.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: conclusions.map((conclusion, i) => ({
+          id: `cr-${i}`, databaseId: i + 1, name: `job-${i}`, isRequired: false, status: 'COMPLETED', conclusion, startedAt: '2025-04-01T00:01:00Z', completedAt: '2025-04-01T00:05:00Z', link: '',
+          checkSuite: { id: 'CS', app: { slug: 'github-actions', id: 'APP1' }, workflowRun: { workflow: { id: 'WF', name: 'Tests' } } },
+        })) } },
+        checkSuites: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
+          id: 'CS', status: 'COMPLETED', conclusion: conclusions.includes('SUCCESS') ? 'SUCCESS' : 'SKIPPED', createdAt: '2025-04-01T00:00:00Z', app: { slug: 'github-actions' },
+          workflowRun: { databaseId: 100, url: '', runNumber: 1, runAttempt: 1, createdAt: '2025-04-01T00:00:00Z', file: { path: '.github/workflows/tests.yml' }, workflow: { id: 'WF', name: 'Tests' } },
+          checkRuns: { totalCount: conclusions.length },
+        }] },
+      };
+      const api = new GitHub('example/app', (args: string[]) => {
+        const joined = args.join(' ');
+        if (joined.includes('c0: object(expression:')) return { status: 0, stdout: JSON.stringify({ data: { repository: { c0: commit } } }), stderr: '' };
+        if (joined.includes('pullRequests(')) return { status: 0, stderr: '', stdout: JSON.stringify({ data: { repository: { pullRequests: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [{ id: p1.id, number: 1, headRefOid: A, headRefName: 'work1', headRepository: { nameWithOwner: 'example/app' }, baseRefName: 'main', state: 'OPEN', updatedAt: p1.updatedAt, mergedAt: null, mergeCommit: null }] } } } }) };
+        return { status: 1, stdout: '', stderr: 'HTTP 404' };
+      });
+      api.gate = (async () => ({ verdict: gate, sha: A, lines: [] })) as typeof api.gate;
+      return inventory(api, target, [p1], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'));
+    };
+    const skipped = await listed(['SKIPPED', 'NEUTRAL'], 'NO_CHECKS');
+    expect(skipped.landNow).toEqual([]);
+    expect(skipped.rows[0]!).toMatchObject({ state: 'ci', reasons: ['gate_no_checks'] });
+    expect(skipped.rows[0]!.next).toContain('the latest run of each was skipped');
+    expect((await listed(['SKIPPED', 'NEUTRAL'], 'PASS')).landNow).toEqual([1]);
+    expect((await listed(['SKIPPED', 'SUCCESS'], 'NO_CHECKS')).landNow).toEqual([1]);
   });
 
   test('Pass-2 #2: gateOnlySuperseded requires non-empty link matching a specifically dropped check run and never reconciles PENDING or empty-link ciAtHead failures', async () => {

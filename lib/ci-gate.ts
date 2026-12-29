@@ -1,4 +1,5 @@
 import { spawnSync } from './spawn-sync';
+import { ALL_SKIPPED_FIX, bucketState, listedBucket, outranks } from './ci-verdict';
 import { headCheckRows, type HeadCheckRow } from './ci-head-checks';
 import { MIN_POLL_MS, pollDelayMs, syncLimitEnv, withRateLimit } from './gh-poll';
 
@@ -31,8 +32,6 @@ type ChecksRead =
   | { kind: 'none-required' }
   | { kind: 'error'; cause: string; stderr: string };
 
-const SKIPPED_BUCKETS = new Set(['skipping', 'neutral']);
-const PASS_BUCKETS = new Set(['pass', ...SKIPPED_BUCKETS]);
 const HEAD_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const RANK: Record<Klass, number> = { pass: 0, pending: 1, fail: 2 };
 
@@ -56,7 +55,8 @@ Exit codes: 0 PASS, 1 FAIL, 2 PENDING, 3 NO_CHECKS, 4 ERROR.
 
 Buckets: pass, skipping and neutral pass; pending waits; fail, cancel and any
 unknown bucket fail; a missing bucket field is ERROR (needs gh >= ${MIN_GH_VERSION}).
-When every check is skipping or neutral, no CI ran: NO_CHECKS.
+When every check that isn't excluded is skipping or neutral, nothing was tested:
+NO_CHECKS.
 
 Options:
   --exclude NAME          drop one named non-required check from the verdict
@@ -74,8 +74,8 @@ Options:
   --help                  show this help`;
 
 export function bucketClass(bucket: string): Klass {
-  if (PASS_BUCKETS.has(bucket)) return 'pass';
-  return bucket === 'pending' ? 'pending' : 'fail';
+  const state = bucketState(bucket);
+  return state === 'failed' ? 'fail' : state === 'pending' ? 'pending' : 'pass';
 }
 
 function lastLine(text: string): string {
@@ -113,8 +113,11 @@ export function parseChecks(result: GhResult): ChecksRead {
 interface Evaluation { verdict: Exclude<CiVerdict, 'ERROR'>; lines: string[] }
 type EvalOrError = Evaluation | { verdict: 'ERROR'; cause: string; stderr: string };
 
-/** `head`: CI at the head from lib/ci-head-checks.ts, observed like the rest, so a check it reads worse than gh pr checks does gates. */
-export function evaluateChecks(required: GhResult, all: GhResult, excludes: string[], head: HeadCheckRow[] = []): EvalOrError {
+/**
+ * `head`: CI at the head from lib/ci-head-checks.ts, observed like the rest, so a check it reads worse than gh pr checks does
+ * gates. `nothingPassed` is its `skipped`: a pass that gh pr checks lists doesn't count then.
+ */
+export function evaluateChecks(required: GhResult, all: GhResult, excludes: string[], head: HeadCheckRow[] = [], nothingPassed = false): EvalOrError {
   const allRead = parseChecks(all);
   if (allRead.kind === 'error') return { verdict: 'ERROR', cause: allRead.cause, stderr: allRead.stderr };
   if (allRead.kind === 'none-required') return { verdict: 'ERROR', cause: 'gh pr checks without --required reported no required checks', stderr: '' };
@@ -130,18 +133,16 @@ export function evaluateChecks(required: GhResult, all: GhResult, excludes: stri
   const requiredNames = new Set(requiredRows.map(row => row.name));
   if (requiredKnown && requiredNames.size === 0) notes.push('NOTE no required checks configured; gating on all checks');
   const rows = new Map<string, Row>();
-  const observe = (obs: { name: string; bucket: string; link: string }) => {
+  const observe = (listed: { name: string; bucket: string; link: string }) => {
+    const obs = { ...listed, bucket: listedBucket(listed.bucket, nothingPassed) };
     const required: Required = !requiredKnown ? '?' : requiredNames.has(obs.name) ? 'y' : 'n';
     const prior = rows.get(obs.name);
-    if (!prior || RANK[bucketClass(obs.bucket)] > RANK[bucketClass(prior.bucket)]) rows.set(obs.name, { ...obs, required });
+    if (!prior || outranks(obs.bucket, prior.bucket)) rows.set(obs.name, { ...obs, required });
   };
   for (const obs of allRead.kind === 'rows' ? allRead.rows : []) observe(obs);
   for (const obs of requiredRows) observe(obs);
   for (const obs of head) observe({ ...obs, link: '' });
   if (rows.size === 0) return { verdict: 'NO_CHECKS', lines: notes.filter(n => !n.includes('no required checks')) };
-  if ([...rows.values()].every(row => SKIPPED_BUCKETS.has(row.bucket))) {
-    return { verdict: 'NO_CHECKS', lines: [`NOTE every check was skipped: ${[...rows.keys()].sort().join(', ')}`, ...notes] };
-  }
 
   const excluded = new Set<string>();
   const lines: string[] = [];
@@ -158,6 +159,16 @@ export function evaluateChecks(required: GhResult, all: GhResult, excludes: stri
     if (klass === 'pass') continue;
     const marker = isExcluded ? '\texcluded' : excludes.includes(row.name) ? '\toverride-refused' : '';
     lines.push(`CHECK\t${row.name}\t${row.bucket}\trequired=${row.required}\t${row.link}${marker}`);
+  }
+  const gating = [...rows.values()].filter(row => !excluded.has(row.name));
+  const allSkipped = (list: Row[]) => list.length > 0 && list.every(row => bucketState(row.bucket) === 'skipped');
+  if (allSkipped(gating)) {
+    const which = excluded.size ? 'every check that is not excluded' : 'every check';
+    return { verdict: 'NO_CHECKS', lines: [...lines, `NOTE the latest run of ${which} was skipped: ${gating.map(row => row.name).sort().join(', ')}`, `FIX ${ALL_SKIPPED_FIX}`, ...notes] };
+  }
+  const failed = gating.filter(row => bucketClass(row.bucket) === 'fail');
+  if (failed.length && failed.every(row => row.required === 'n') && allSkipped(gating.filter(row => !failed.includes(row)))) {
+    notes.push('NOTE every check that did not fail was skipped: excluding the failed ones also needs approval to merge without CI');
   }
   const verdict = worst === 'fail' ? 'FAIL' : worst === 'pending' ? 'PENDING' : 'PASS';
   return { verdict, lines: [...lines, ...notes] };
@@ -199,7 +210,7 @@ function evaluateOnce(gh: GhRunner, opts: CiGateOptions): CiGateResult {
   if (after.head !== before.head) {
     return fail([`HEAD ${after.head}`, 'CAUSE the PR head moved while checks were being read', 'FIX rerun /land-and-deploy from Step 1 for the new head']);
   }
-  const evaluation = evaluateChecks(required, all, opts.excludes, head.rows);
+  const evaluation = evaluateChecks(required, all, opts.excludes, head.rows, head.skipped);
   if (evaluation.verdict === 'ERROR') return fail(errorLines(evaluation.cause, evaluation.stderr));
   return { verdict: evaluation.verdict, sha: opts.expectHead, lines: evaluation.lines };
 }
@@ -237,7 +248,7 @@ export async function runCiGate(
     result = evaluateOnce(gh, opts);
   }
   if (result.verdict === 'NO_CHECKS') {
-    result.lines.push(`NOTE no CI ran on ${opts.expectHead} (looked for ${Math.round(elapsed())}s)`, workflowsNote(gh, opts));
+    result.lines.push(`NOTE no ${result.lines.some(l => l.startsWith('CHECK\t')) ? 'other ' : ''}CI ran on ${opts.expectHead} (looked for ${Math.round(elapsed())}s)`, workflowsNote(gh, opts));
   }
   if (result.verdict === 'PENDING' && opts.waitSeconds > 0) {
     result.lines.push(`NOTE still pending after waiting ${Math.round(elapsed())}s`);

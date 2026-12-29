@@ -25,11 +25,13 @@ const PAGE = 100;
 
 /**
  * Every check and commit-status context ciAtHead counts at `sha` in `repo`, or why they could not all be read (unknown is
- * never green). A check with an unknown conclusion keeps its spelling and one with none is `fail`, as ciAtHead counts them.
+ * never green). A check that passed before its newest run was skipped adds a `pass` row (ciAtHead's ranBefore); `skipped` is
+ * ciAtHead's: every check was skipped and none passed before that, so a pass the caller's own list shows doesn't count.
+ * A check with an unknown conclusion keeps its spelling and one with none is `fail`, as ciAtHead counts them.
  * `aside` removes those check runs and workflow runs from every list before ciAtHead reads it: each list is read whole and
  * served again without them, so ciAtHead's total_count check still holds, and a list that cannot be read whole is unknown.
  */
-export function headCheckRows(gh: GhRunner, repo: string, sha: string, aside?: AsideRuns): { rows: HeadCheckRow[] } | { error: string } {
+export function headCheckRows(gh: GhRunner, repo: string, sha: string, aside?: AsideRuns): { rows: HeadCheckRow[]; skipped: boolean } | { error: string } {
   const run = (args: string[]) => gh(args.map(a => a.replace('repos/{owner}/{repo}/', `repos/${repo}/`)));
   const lists = new Map<string, Array<Record<string, unknown>> | null>();
   const readWhole = (prefix: string, key: string, drop: ReadonlySet<number>) => {
@@ -63,7 +65,9 @@ export function headCheckRows(gh: GhRunner, repo: string, sha: string, aside?: A
   return {
     rows: [
       ...ci.checks.map(c => ({ name: c.name, bucket: c.status !== 'completed' ? 'pending' : CONCLUSION_BUCKET[c.conclusion ?? ''] ?? (c.conclusion || 'fail') })),
+      ...(ci.ranBefore ?? []).map(name => ({ name, bucket: 'pass' })),
       ...ci.contexts.map(s => ({ name: s.name, bucket: s.state === 'success' ? 'pass' : s.state === 'pending' ? 'pending' : 'fail' })),
     ],
+    skipped: ci.skipped === true,
   };
 }

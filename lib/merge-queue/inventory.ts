@@ -3,6 +3,7 @@ import { evaluateCheckSuites, gateOnlySuperseded, isCheckFailed, isCheckPending,
 export { latestChecks };
 import { repoKeysFor, resolveNotesSource, type NotesReader } from './notes';
 import { bucketClass } from '../ci-gate';
+import { ALL_SKIPPED_FIX } from '../ci-verdict';
 import { digest, git, GitHub, runConcurrentPair, sha, type AuditedGateResult, type Authority, type Check, type Identity, type Pull, type Target } from './provider';
 import { handoff, type Evidence } from './retro';
 
@@ -114,7 +115,8 @@ export function evaluateChecks(req: ReturnType<typeof requirements>, checks: Che
   if (anyFailed && !failed) failed = { name: anyFailed.name, link: anyFailed.link };
   const anyPending = effective.find(isCheckPending);
   if (anyPending && !pending) pending = { name: anyPending.name, link: anyPending.link };
-  return { missing, failed, pending, effective };
+  const skipped = effective.length > 0 && !failed && !pending && !effective.some(isCheckSuccess);
+  return { missing, failed, pending, skipped, effective };
 }
 function trainRoutingState(tr: TrainRecord) {
   return {
@@ -272,7 +274,7 @@ function applyGateVerdict(
   } else if (reconciled) {
     row.advisory.push('Superseded check run reconciled by latest run per workflow/app.');
   } else if (gate.verdict !== 'PASS' || !checks.length) {
-    block(gate.verdict === 'ERROR' ? 'unknown' : 'ci', `gate_${gate.verdict.toLowerCase()}`, 'Verify CI on this head');
+    block(gate.verdict === 'ERROR' ? 'unknown' : 'ci', `gate_${gate.verdict.toLowerCase()}`, gate.verdict === 'NO_CHECKS' && checks.length ? `No check passed, the latest run of each was skipped: ${ALL_SKIPPED_FIX}` : 'Verify CI on this head');
   }
 }
 export function stackContext(pulls: Pull[], all: Pull[], repo: string) {
@@ -394,7 +396,7 @@ export function prefixes(api: GitHub, t: Target, pulls: Pull[]) {
     if (parents?.totalCount !== 2 || parents.nodes[0]?.oid !== base || parents.nodes[1]?.oid !== p.headRefOid) break;
     const checks = api.checks(p, group);
     const ev = evaluateChecks(req, checks);
-    if (!checks.some(c => c.isRequired) || ev.missing.length || ev.failed) break;
+    if (!checks.some(c => c.isRequired) || ev.missing.length || ev.failed || ev.skipped) break;
     heads.push(p.headRefOid);
     const status = READY_QUEUE_ENTRY_STATES.has(entry.state) && !ev.pending && proof.every(x => x.status === 'observed')
       ? 'observed' : 'pending';
@@ -551,7 +553,7 @@ export async function inventory(
       }
     }
     if (!row.reasons.length && p.mergeStateStatus === 'CLEAN' && p.mergeable === 'MERGEABLE' && ciRes) {
-      if (row.checks.length === 0 || !batchedChecks?.has(p.number) || ciRes.suitesVerdict.kind === 'fallback') {
+      if (row.checks.length === 0 || !batchedChecks?.has(p.number) || ciRes.suitesVerdict.kind === 'fallback' || ciRes.ev.skipped) {
         const gate = await api.gate(p);
         applyGateVerdict(gate, row.checks, ciRes.ev, row, block);
       }

@@ -198,6 +198,17 @@ describe('stamped trains: build and land', () => {
     expect(fx.read().prs['1']).not.toMatchObject({ state: 'MERGED' });
   }, 300_000);
 
+  test('every check skipped on the stamp commit holds the merge and says so', () => {
+    const { fx, nonce } = stampedTrain();
+    expect(queue(fx, ['train', 'verdict', '--train', nonce]).status).toBe(EXIT.ok);
+    const stamp = /^PUSHED: ([0-9a-f]{40})/m.exec(land(fx, nonce, '1').out)![1]!;
+    const skipped = [{ id: 1, name: 'free-tests', status: 'completed', conclusion: 'skipped', completed_at: '2026-10-29T00:00:00Z' }];
+    fx.write(d => { d.ci[stamp] = skipped; });
+    const held = land(fx, nonce, '1');
+    expect(held.err).toMatch(new RegExp(`every check on ${stamp.slice(0, 12)} was skipped, so nothing shows a test passed there.*\\(QUEUE_NOT_READY\\)`));
+    expect(fx.read().prs['1']).not.toMatchObject({ state: 'MERGED' });
+  }, 300_000);
+
   test('a PR retargeted off the train base refuses before any push', () => {
     const { fx, h1, nonce } = stampedTrain();
     expect(queue(fx, ['train', 'verdict', '--train', nonce]).status).toBe(EXIT.ok);

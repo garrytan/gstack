@@ -15,6 +15,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { GhRunner } from './ci-gate';
+import { ALL_SKIPPED_FIX, allSkipped, bucketState } from './ci-verdict';
 import {
   GhError, behindBy, bucketClass, compareFiles, confirmPullRequest, currentRepo, fetchBaseOid, fetchChecks, fetchConversation,
   fetchPullState, pullRequestFiles, requiredChecks, type Check, type Conversation, type GhEnv, type PullRequest,
@@ -72,9 +73,9 @@ errors go to stderr. <pr> is a PR number or URL; without --repo the repository
 comes from the URL or the current checkout.
 
 --until
-  green       every CI check on the current head passed, confirmed by two
-              identical polls; a check the base branch requires counts as
-              pending until it appears
+  green       every CI check on the current head passed or was skipped, and at
+              least one passed, confirmed by two identical polls; a check the
+              base branch requires counts as pending until it appears
   ready       green, a gating review bot reviewed the current head (none
               configured: green alone), no review thread is unresolved and the
               merge state is known (default)
@@ -108,10 +109,10 @@ its checks gate like any other. The value none empties a list.
 
 Exit codes
   0  the --until condition is met, or the PR merged
-  1  the condition needs action (PR_WAIT_BLOCKED): a check failed, the
-     branch conflicts with its base, the PR closed, ready is blocked by
-     unresolved threads or a BEHIND branch, GitHub stayed unreachable, or
-     --timeout passed
+  1  the condition needs action (PR_WAIT_BLOCKED): a check failed, every
+     check was skipped (no test passed), the branch conflicts with its base, the
+     PR closed, ready is blocked by unresolved threads or a BEHIND branch,
+     GitHub stayed unreachable, or --timeout passed
   2  bad arguments, an unknown PR, another watcher holds this PR, or a local
      error stopped the watch before a verdict (PR_WAIT_REFUSED)
 
@@ -368,7 +369,9 @@ export class Watcher {
     const snapshot = JSON.stringify([...watched].map(([name, check]) => [name, check.bucket]).sort());
     const stable = snapshot === this.prevSnapshot;
     this.prevSnapshot = snapshot;
-    return { watched, failLines, allDone, stable, green: allDone && stable && failLines.length === 0, requiredGreen: [...required].filter(name => bucketClass(bucketOf(name)) === 'pass').length };
+    const settled = allDone && stable && failLines.length === 0;
+    const passed = [...gate].some(name => bucketState(bucketOf(name)) === 'passed');
+    return { watched, failLines, allDone, stable, green: settled && passed, skipped: settled && !passed, requiredGreen: [...required].filter(name => bucketClass(bucketOf(name)) === 'pass').length };
   }
 
   /** People talking. Edits are never events. Returns the unresolved threads' first-comment URLs. */
@@ -522,6 +525,7 @@ export class Watcher {
     if (this.until !== 'any-change') {
       if (mergeState === 'DIRTY') return this.finish(PR_WAIT_EXIT.blocked, [this.dirtyLine(base, head)]);
       if (ci.failLines.length > 0) return this.finish(PR_WAIT_EXIT.blocked, ci.failLines);
+      if (ci.skipped) return this.finish(PR_WAIT_EXIT.blocked, [`${allSkipped(head)}: ${ALL_SKIPPED_FIX}`]);
       if (ci.green && this.until === 'green') {
         this.reported.add(checksKey);
         return this.finish(PR_WAIT_EXIT.met, [`green on ${short}: ${summary}${this.behindSuffix(base, pr.baseOid, head)}`]);

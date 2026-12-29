@@ -31,6 +31,7 @@ import { gitIn } from '../crew/scripts/train-gate';
 import type { GhRunner } from '../crew/scripts/recover-receipts';
 import { TRAIN_BLOCK } from './helpers/ship-queue-train-fixture';
 import { CHECK_IDS } from '../lib/pregate/index';
+import { DOCS_ONLY_KEY_VERSION } from '../lib/ship-policy-keys';
 
 const REQUIRED = ['free-tests', 'Check VERSION is not stale vs queue'];
 const POLICY = { ...BASE_POLICY, release_tool: null, release_outputs: [], changelog_fragments: { dir: 'changelog.d', required_checks: REQUIRED }, merge: 'direct', min_gstack_version: MERGE_KEY_VERSION };
@@ -883,6 +884,81 @@ describe('land --pin: refusals (nothing merged)', () => {
     refused(fx, missing, 'QUEUE_LAND_CHECKS');
     expect(missing.err).toContain('Check VERSION is not stale vs queue');
     expect(missing.out + missing.err).toContain('cannot be dispatched, so edit the PR title to rerun it');
+  }, 90_000);
+
+  test('QUEUE_LAND_CHECKS: every check skipped is refused even when the policy requires none by name; one pass beside skips still lands', () => {
+    const fx = setup({ ...POLICY, changelog_fragments: { dir: 'changelog.d', required_checks: [] } });
+    const pin = openPr(fx, '28');
+    fx.write(d => { d.checks[pin] = { 'free-tests': 'skipped', lint: 'neutral' }; });
+    const r = land(fx, '28', pin);
+    refused(fx, r, 'QUEUE_LAND_CHECKS');
+    expect(r.err).toContain(`the latest run of every check on ${pin.slice(0, 12)} was skipped, so nothing shows a test passed there`);
+    expect(r.out + r.err).toContain('/land-and-deploy');
+    expect(fx.read().prs['28'].state).toBe('OPEN');
+    fx.write(d => { d.checks[pin] = { 'free-tests': 'success', lint: 'skipped' }; });
+    expect(land(fx, '28', pin).status).toBe(EXIT.ok);
+    expect(fx.read().prs['28'].state).toBe('MERGED');
+  }, 90_000);
+
+  test('a documentation-only PR whose checks were all skipped, or never ran, is refused with the one command that lands it, and that command lands it; code and required checks stay refused', () => {
+    const fx = setup({ ...POLICY, changelog_fragments: { dir: 'changelog.d', required_checks: [] } });
+    const docs = (pr: string) => openPr(fx, pr, { edit: work => {
+      fs.rmSync(path.join(work, 'pr-' + pr + '.txt'));
+      fs.mkdirSync(path.join(work, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(work, 'docs', 'guide-' + pr + '.md'), '# Guide\n');
+    } });
+    for (const [pr, checks] of [['31', { 'free-tests': 'skipped' }], ['32', {}]] as const) {
+      const pin = docs(pr);
+      fx.write(d => { d.checks[pin] = checks; });
+      const r = land(fx, pr, pin);
+      expect(r.status).toBe(EXIT.refused);
+      expect(r.err).toContain('(QUEUE_LAND_CHECKS)');
+      expect(fx.read().prs[pr].state).toBe('OPEN');
+      expect(r.err).toContain('changes only documentation, and a path filter');
+      const command = /gstack-ship-queue (land --pr \d+ --pin [0-9a-f]+ --docs-only)/.exec(r.err)![1]!;
+      const landed = runBin(fx.repo, 'gstack-ship-queue', [...command.split(' '), '--base', 'main'], fx.env);
+      expect(landed.out).toContain('DOCS_ONLY: ');
+      expect(landed.status).toBe(EXIT.ok);
+      expect(fx.read().prs[pr].state).toBe('MERGED');
+    }
+    const code = openPr(fx, '33');
+    fx.write(d => { d.checks[code] = { 'free-tests': 'skipped' }; });
+    const r = land(fx, '33', code, ['--docs-only']);
+    expect(r.status).toBe(EXIT.refused);
+    expect(r.err).toContain("--docs-only doesn't cover it: pr-33.txt");
+    expect(r.err).toContain('/land-and-deploy');
+    fx.write(d => { d.checks[code] = { 'free-tests': 'failure' }; });
+    expect(land(fx, '33', code, ['--docs-only']).status).not.toBe(EXIT.ok);
+    expect(fx.read().prs['33'].state).toBe('OPEN');
+  }, 120_000);
+
+  test('--docs-only refuses a page that code on the base has come to read, and one the policy names a test for', () => {
+    const fx = setup({ ...POLICY, changelog_fragments: { dir: 'changelog.d', required_checks: [] }, docs_only: { allow: ['wiki/board/**.md'], tests: ['wiki.test.ts'] }, min_gstack_version: DOCS_ONLY_KEY_VERSION });
+    moveMain(fx, 'wiki.test.ts', '// reads wiki/board/\n');
+    const page = (pr: string, file: string) => openPr(fx, pr, { edit: work => {
+      fs.rmSync(path.join(work, 'pr-' + pr + '.txt'));
+      fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
+      fs.writeFileSync(path.join(work, file), '# Page\n');
+    } });
+    const read = page('35', 'docs/read.md'), tested = page('36', 'wiki/board/post.md');
+    moveMain(fx, 'reader.ts', "readFileSync('docs/read.md');\n");
+    fx.write(d => { for (const pin of [read, tested]) d.checks[pin] = { 'free-tests': 'skipped' }; });
+    const r = land(fx, '35', read, ['--docs-only']);
+    refused(fx, r, 'QUEUE_LAND_CHECKS');
+    expect(r.err).toContain('docs/read.md: a file at origin/main reads it');
+    const t = land(fx, '36', tested, ['--docs-only']);
+    refused(fx, t, 'QUEUE_LAND_CHECKS');
+    expect(t.err).toContain('docs_only.tests names wiki.test.ts');
+  }, 90_000);
+
+  test('--docs-only does not stand in for a check the policy requires by name', () => {
+    const fx = setup();
+    const pin = openPr(fx, '34', { edit: work => fs.rmSync(path.join(work, 'pr-34.txt')) });
+    fx.write(d => { d.checks[pin] = Object.fromEntries(REQUIRED.map(n => [n, 'skipped'])); });
+    const r = land(fx, '34', pin, ['--docs-only']);
+    refused(fx, r, 'QUEUE_LAND_CHECKS');
+    expect(r.err).toContain(`the base policy requires ${REQUIRED.join(', ')}`);
+    expect(fx.read().prs['34'].state).toBe('OPEN');
   }, 90_000);
 
   // Value: protects=land never merges a pin whose failed check run sits in an earlier workflow-run attempt that GitHub's default filter=latest hides
