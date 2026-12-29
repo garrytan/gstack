@@ -63,10 +63,8 @@ export const CASE_SHARDED_FILES: readonly string[] = [
 
 /** Bun test names that differ from their E2E id. */
 export const CASE_TEST_NAMES: Record<string, string> = {
-  'plan-review-report': '/plan-eng-review writes GSTACK REVIEW REPORT to plan file',
   'auq-format-gate': "/plan-ceo-review's first AskUserQuestion is a compliant decision brief (7/7 + substance)",
   'plan-ceo-review-plan-mode': 'first terminal outcome is asked (Step 0 fires before any plan write)',
-  'plan-eng-review-artifact': 'an interactive review writes one QA test plan about the reviewed change',
 };
 
 export const CASE_KEY_SEPARATOR = '#';

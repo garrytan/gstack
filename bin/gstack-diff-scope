@@ -109,9 +109,8 @@ MIGRATIONS=false
 API=false
 AUTH=false
 
-# Test-file paths, the same rule the test-bootstrap resolver counts as
-# TESTFILES (scripts/resolvers/testing.ts; test/diff-scope.test.ts keeps the two
-# identical). Nested test dirs and Python's test_*.py / tests.py were missed by
+# Test-file paths, the same rule as TEST_PATH_ERE in lib/frontend-scope.ts
+# (test/frontend-scope.test.ts keeps the two identical). Nested test dirs and Python's test_*.py / tests.py were missed by
 # the root-anchored globs alone (#3335).
 TEST_PATH_RE='(^|/)(tests?|spec|__tests__)/|(^|/)tests?\.py$|(^|/)test_[^/]+\.py$|_test\.(go|py|rb|ts|js|exs|dart)$|\.(test|spec)\.[jt]sx?$|_spec\.rb$|Test\.(java|kt)$'
 # Template UI tag regex pinned beside lib/frontend-scope.ts (GST-1718).

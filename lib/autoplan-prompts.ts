@@ -190,7 +190,9 @@ export function sectionScopeOff(sectionScope: SectionScope, scope: Scope): boole
 }
 export function sectionLoadFor(phase: ReviewPhase, scope: Scope, mode: 'full' | 'light'): SectionLoad {
   const dir = path.join(ROOT, REVIEW_SKILL[phase], 'sections');
-  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as { sections: Array<{ id: string; file: string; scope?: string; runner_only?: boolean }> };
+  const manifestFile = path.join(dir, 'manifest.json');
+  // A one-page review skill has no manifest: its methodology is the whole SKILL.md.
+  const manifest = (fs.existsSync(manifestFile) ? JSON.parse(fs.readFileSync(manifestFile, 'utf8')) : { sections: [] }) as { sections: Array<{ id: string; file: string; scope?: string; runner_only?: boolean }> };
   const detected = `ui=${scope.ui ? 'yes' : 'no'},dx=${scope.dx ? 'yes' : 'no'},source=${scopeSourceLabel(scope)}`;
   const loaded: string[] = [], skipped: string[] = [];
   let checklist: string | null = null;

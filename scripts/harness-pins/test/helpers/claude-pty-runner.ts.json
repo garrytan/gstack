@@ -1,1 +1,1 @@
-{"blob":"9f5990da89e6e5a824cc2119152bfba544fad4ce","since":11,"nonBehavioral":"Only plan-devex-finding-floor uses this path, and only where the driver used to stop typing on a damaged screen and time out after 600 s without a verdict; prompts, assessments and verdict rules are unchanged"}
+{"blob":"1216a5e069a3bc63c3f70070b99de25e5716c738","since":11,"nonBehavioral":"Removes the /plan-eng-review cases that no longer have a product behaviour behind them, and the question detectors only they used; no remaining case's detector, budget or verdict changes"}

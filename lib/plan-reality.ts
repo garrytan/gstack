@@ -350,9 +350,3 @@ export const REALITY_LINE_SHAPE = 'REALITY: <row> pass|finding|n/a <summary> <fi
 export function renderRows(rows: readonly RealityRow[], o: { deep: boolean }): string {
   return rows.map(r => `- ${r.id} (tier ${r.tier}${r.scope === 'always' ? '' : `, scope ${r.scope}`}): ${r.check}${o.deep ? `\n  Incident: ${r.incident}` : ''}`).join('\n');
 }
-
-/** The deep-section table: why each row exists. The check itself is what `rows` prints. */
-export function renderIncidentTable(rows: readonly RealityRow[]): string {
-  const head = '| Row | Tier | Scope | Incident that earned it |\n|---|---|---|---|';
-  return [head, ...rows.map(r => `| \`${r.id}\` | ${r.tier} | ${r.scope} | ${r.incident.replace(/\|/g, '\\|')} |`)].join('\n');
-}

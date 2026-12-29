@@ -1,1 +1,1 @@
-{"blob":"679fff36eed37beea46c7c773ae5babfd1d80de0","since":11,"nonBehavioral":"scripts/test-pr-profile.ts only lists one more free-only file, careful/bin/shell-words.awk; no paid case selects, runs or judges by it"}
+{"blob":"e55a58051af71974caabfa20e6f05bd83c38dd18","since":11,"nonBehavioral":"Removes the /plan-eng-review cases that no longer have a product behaviour behind them, and the question detectors only they used; no remaining case's detector, budget or verdict changes"}
