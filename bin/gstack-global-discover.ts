@@ -371,6 +371,29 @@ function formatCodexOriginators(o: CodexOriginatorCounts): string {
   return `cli=${o.cli}, desktop=${o.desktop}, exec=${o.exec}, claude_code=${o.claude_code}, other=${o.other}`;
 }
 
+/**
+ * A Codex session's first line, whole: its session_meta record carries the full
+ * system prompt, which has no fixed size. The buffer doubles until the line ends,
+ * up to MAX_CWD_SCAN_BYTES; a longer line comes back cut and fails to parse.
+ */
+function readFirstLine(filePath: string): string {
+  const fd = openSync(filePath, "r");
+  try {
+    let buf = Buffer.alloc(64 * 1024);
+    let length = 0;
+    for (;;) {
+      const n = readSync(fd, buf, length, buf.length - length, length);
+      const end = buf.subarray(length, length + n).indexOf(10);
+      if (end !== -1) return buf.toString("utf-8", 0, length + end);
+      length += n;
+      if (n === 0 || length >= MAX_CWD_SCAN_BYTES) return buf.toString("utf-8", 0, length);
+      if (length === buf.length) buf = Buffer.concat([buf], buf.length * 2);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function scanCodex(since: Date): Session[] {
   const sessionsDir = process.env.CODEX_SESSIONS_DIR || join(homedir(), ".codex", "sessions");
   if (!existsSync(sessionsDir)) return [];
@@ -407,16 +430,8 @@ function scanCodex(since: Date): Session[] {
               continue;
             }
 
-            // Codex session_meta lines embed the full system prompt in
-            // base_instructions (~15KB as of CLI v0.117+). A 4KB buffer
-            // truncates the line and JSON.parse fails. 128KB covers current
-            // sizes with room for growth.
             try {
-              const fd = openSync(filePath, "r");
-              const buf = Buffer.alloc(131072);
-              const bytesRead = readSync(fd, buf, 0, 131072, 0);
-              closeSync(fd);
-              const firstLine = buf.toString("utf-8", 0, bytesRead).split("\n")[0];
+              const firstLine = readFirstLine(filePath);
               if (!firstLine) continue;
               const meta = JSON.parse(firstLine);
               if (meta.type === "session_meta" && meta.payload?.cwd) {
