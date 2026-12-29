@@ -1673,7 +1673,8 @@ automatically, opt in with `BROWSE_PERSIST_STATE=1` in the daemon's
 environment: the headless daemon snapshots cookies + per-tab
 URL/localStorage/sessionStorage to `<stateDir>/session-state.json` (0600,
 atomic writes) every 30 seconds and at clean shutdown, then restores it off
-the boot path on the next launch. Default OFF — cookies on disk are a real
+the boot path on the next launch. Commands that arrive meanwhile wait for the
+saved tabs, for up to 20 seconds. Default OFF — cookies on disk are a real
 cost, so the user opts in. Headless only (headed mode's persistent Chromium
 profile already owns its state). Loaded HTML and tab ownership are never
 persisted, cookies for localhost, `.internal`, loopback IP literals
