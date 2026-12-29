@@ -463,6 +463,25 @@ describe('gstack-retro-metrics edges', () => {
     }
   });
 
+  test('a cherry-picked older commit takes no time off the sessions and no week off the trend', () => {
+    const dir = makeRebasedRepo('gstack-rm-rebased-sessions-', [
+      { authored: '2026-03-12T09:00:00', committed: '2026-03-12T09:00:00' },
+      { authored: '2026-03-01T09:00:00', committed: '2026-03-12T09:10:00' },
+      { authored: '2026-03-12T09:30:00', committed: '2026-03-12T09:30:00' },
+      { authored: '2026-02-20T09:00:00', committed: '2026-03-13T09:00:00' },
+    ]);
+    try {
+      const out = runMetrics(['--base', 'main', '--since', '2026-02-10T00:00:00'], dir);
+      expect(out).toMatch(/^SESSIONS: 3$/m);
+      expect(out).toMatch(/^MEDIUM_SESSIONS: 1$/m);
+      expect(out).toMatch(/^TOTAL_ACTIVE_MINUTES: 30$/m);
+      const weeks = [...out.matchAll(/^WEEK: .*?commits=(\d+)/gm)].map((m) => Number(m[1]));
+      expect(weeks.reduce((a, b) => a + b, 0)).toBe(4);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('cherry-picked commit with an older author date on top does not break the streak', () => {
     const dir = makeRebasedRepo('gstack-rm-rebased-gap-', [
       { authored: '2026-03-12T09:00:00', committed: '2026-03-12T09:00:00' },
