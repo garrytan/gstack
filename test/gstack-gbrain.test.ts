@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { runScriptSync } from '../lib/script-invocation';
 
 const BIN = path.join(import.meta.dir, '..', 'bin', 'gstack-gbrain');
@@ -26,9 +27,9 @@ case "$1" in
 esac
 echo "$@" >> "${root}/calls"\ncat > "${root}/page"\nexit ${code}\n`, { mode: 0o755 });
 }
-function save(args: string[], input = PAGE) {
+function save(args: string[], input = PAGE, cwd?: string) {
   const PATH = `${path.join(root, 'bin')}:${path.dirname(process.execPath)}:/usr/bin:/bin`;
-  return runScriptSync(BIN, args, { input, encoding: 'utf-8', env: { PATH, HOME: root, GSTACK_HOME: path.join(root, '.gstack') } });
+  return runScriptSync(BIN, args, { input, cwd, encoding: 'utf-8', env: { PATH, HOME: root, GSTACK_HOME: path.join(root, '.gstack') } });
 }
 const calls = () => (fs.existsSync(path.join(root, 'calls')) ? fs.readFileSync(path.join(root, 'calls'), 'utf-8') : '');
 
@@ -69,6 +70,19 @@ describe.skipIf(process.platform === 'win32')('gstack-gbrain put', () => {
     const result = save(['put', 'retros/week-12']);
     expect(result.status).toBe(4);
     expect(result.stderr).toContain(path.join(project, 'retros', 'week-12.md'));
+  });
+
+  test('a draft that stays in the project because it could not be saved is not picked up by Git', () => {
+    const project = path.join(root, 'app');
+    fs.mkdirSync(path.join(project, '.gstack', 'tmp'), { recursive: true });
+    spawnSync('git', ['init', '-q', project], { timeout: 10_000 });
+    fs.writeFileSync(path.join(project, '.gstack', 'tmp', 'page.x'), 'We charge more in March.');
+    const exclude = path.join(project, '.git', 'info', 'exclude');
+    fs.mkdirSync(path.dirname(exclude), { recursive: true });
+    fs.writeFileSync(exclude, 'mine');
+    for (let i = 0; i < 2; i++) expect(save(['put', 'retros/week-12'], 'text', project).status).toBe(127);
+    expect(fs.readFileSync(exclude, 'utf-8')).toBe('mine\n/.gstack/tmp/\n');
+    expect(spawnSync('git', ['-C', project, 'status', '--porcelain', '-uall'], { encoding: 'utf-8', timeout: 10_000 }).stdout).toBe('');
   });
 
   test('refuses anything else without calling gbrain', () => {

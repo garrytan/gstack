@@ -10,10 +10,10 @@
  */
 
 import { spawnSync } from "child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "fs";
-import { extname, join } from "path";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "fs";
+import { dirname, extname, join, resolve } from "path";
 import { gbrainConfigDir, spawnGbrain } from "./gbrain-exec";
-import { parseSourcesList, readSourceStrategy, type GbrainSourceRow } from "./gbrain-sources";
+import { coversPath, parseSourcesList, readSourceStrategy, type GbrainSourceRow } from "./gbrain-sources";
 import { gbrainSlug } from "./memory-ingest-landing";
 import { resolveStateRoot } from "./state-root";
 
@@ -34,12 +34,19 @@ export function noteSource(env: NodeJS.ProcessEnv = process.env): string {
 export const NOTE_FOLDERS = [
   "transcripts", "eurekas", "learnings", "decisions", "checkpoints", "timelines", "ceo-plans", "design-docs", "retros", "builder-profile-entrys",
 ];
+/** First folder of the pages gstack's skills save, now or before (skillSaveMap in scripts/resolvers/gbrain.ts, bin/gstack-distill-apply). */
+export const SKILL_FOLDERS = [
+  "office-hours", "ceo-plans", "eng-reviews", "design-reviews", "devex-reviews", "retros", "design-systems", "releases", "entities", "nuggets", "security-audits", "investigations",
+];
+/** Every folder gstack's notes can be in. */
+export const PAGE_FOLDERS = [...new Set([...NOTE_FOLDERS, ...SKILL_FOLDERS])];
 
 /**
  * A Git folder that holds at least as much code as text, or a tenth of it when
  * a project file is at its top. A folder of notes with a few scripts is not
- * one: gbrain itself puts a package.json into those. Notes that were saved in a
- * project don't count as text, so they can't make it look like a notes folder.
+ * one: gbrain itself puts a package.json into those, so that file alone says
+ * nothing. Notes that were saved in a project don't count as text, so they can't
+ * make it look like a notes folder.
  */
 export function isCodeProject(folder: string): boolean {
   if (!existsSync(folder)) return false;
@@ -49,8 +56,12 @@ export function isCodeProject(folder: string): boolean {
   let textPerCode = 1;
   let notes = 0;
   for (const file of r.stdout.split("\0")) {
-    if (PROJECT_FILES.test(file)) textPerCode = 10;
-    if (/(^|\/)\./.test(file) || NOTE_FOLDERS.includes(file.split("/")[0])) continue;
+    if (PROJECT_FILES.test(file)) {
+      textPerCode = 10;
+      if (file.toLowerCase() !== "package.json") code++;
+      continue;
+    }
+    if (/(^|\/)\./.test(file) || PAGE_FOLDERS.includes(file.split("/")[0])) continue;
     const ext = extname(file).toLowerCase();
     if (CODE_FILES.has(ext)) code++;
     else if (NOTE_FILES.has(ext)) notes++;
@@ -95,18 +106,26 @@ export function sharedPageFolder(env?: NodeJS.ProcessEnv): string | null {
   return folder && existsSync(folder) ? folder : null;
 }
 
-/** What is wrong with a source that has no folder of its own when its files go to a code project through gbrain's older `sync.repo_path` setting. */
-export function sharedFolderProblem(id: string, sources: GbrainSourceRow[], env?: NodeJS.ProcessEnv): string | null {
+/**
+ * What is wrong with a source that has no folder of its own when its files go
+ * to a code project through gbrain's older `sync.repo_path` setting. An import
+ * writes no files, and gbrain later writes none into a folder that is another
+ * source's; without one, a full `gbrain sync` could still put them there.
+ */
+export function sharedFolderProblem(id: string, sources: GbrainSourceRow[], opts: { env?: NodeJS.ProcessEnv; writesFile: boolean }): string | null {
   if (sources.find((row) => row.id === id)?.local_path) return null;
-  const folder = sharedPageFolder(env);
-  if (!folder || !(isCodeProject(folder) || sources.some((row) => row.local_path === folder && isCodeSource(row)))) return null;
+  const folder = sharedPageFolder(opts.env);
+  if (!folder) return null;
+  const owners = sources.filter((row) => row.id !== id && coversPath(row.local_path, folder));
+  if (!opts.writesFile && owners.length > 0) return null;
+  if (!isCodeProject(folder) && !owners.some(isCodeSource)) return null;
   return `gbrain saves the files of your notes in the code project ${folder} (its setting sync.repo_path). To keep notes out of it, run: gbrain config unset sync.repo_path (if it comes back, update gbrain: older versions set it at every sync)`;
 }
 
 /** Why notes must not go to source `id`, given gbrain's sources, or null. */
 export function placeProblem(id: string, sources: GbrainSourceRow[], opts: { env?: NodeJS.ProcessEnv; writesFile: boolean }): string | null {
   const row = sources.find((r) => r.id === id);
-  if (!row || !isCodeSource(row)) return opts.writesFile ? sharedFolderProblem(id, sources, opts.env) : null;
+  if (!row || !isCodeSource(row)) return sharedFolderProblem(id, sources, opts);
   return (
     `gbrain source ${id} is ${row.local_path ? `the code project ${row.local_path}` : "a code project"}, so your private notes would be saved inside it. ` +
     (id === "default"
@@ -128,7 +147,9 @@ function lastSync(env?: NodeJS.ProcessEnv): { code_sources?: Record<string, { pa
 
 /** gbrain 0.60 keeps the files of a new brain's `default` in a folder of its own. */
 function hasOwnContentFolder(env: NodeJS.ProcessEnv): boolean {
-  const content = join(gbrainConfigDir(env) ?? "", "content");
+  const dir = gbrainConfigDir(env);
+  if (!dir) return false;
+  const content = join(dir, "content");
   try {
     return readdirSync(content).some((name) => existsSync(join(content, name, "default")));
   } catch {
@@ -156,11 +177,32 @@ export function savedInProject(slug: string, source: string, since: number, env?
 }
 
 /**
+ * Skills write a page's draft to .gstack/tmp in the project and keep it when it
+ * can't be saved. Where Git would pick that folder up, a line in the
+ * repository's own exclude file keeps it out.
+ */
+export function keepDraftsOutOfGit(): void {
+  const git = (...args: string[]) => spawnSync("git", args, { encoding: "utf-8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
+  const top = git("rev-parse", "--show-toplevel").stdout?.trim();
+  if (!top || !existsSync(join(top, ".gstack", "tmp")) || git("-C", top, "check-ignore", "-q", ".gstack/tmp/page").status !== 1) return;
+  const exclude = git("rev-parse", "--git-path", "info/exclude").stdout?.trim();
+  if (!exclude) return;
+  try {
+    const file = resolve(exclude);
+    mkdirSync(dirname(file), { recursive: true });
+    const text = existsSync(file) ? readFileSync(file, "utf-8") : "";
+    appendFileSync(file, `${text && !text.endsWith("\n") ? "\n" : ""}/.gstack/tmp/\n`);
+  } catch {
+    console.error(`gstack-gbrain: Git still sees ${join(top, ".gstack", "tmp")}, where the draft of this page is. Do not commit it.`);
+  }
+}
+
+/**
  * Why a note must not go to `id` now, or null. `writesFile` is for `put`, which
- * also writes the page's file through sync.repo_path (an import does not), and
- * which works while gbrain can't list its sources, for example because an open
- * agent session holds the database. Then only a place the last sync found to be
- * fine will do, and the caller looks afterwards with savedInProject.
+ * also writes the page's file (an import does not), and which works while
+ * gbrain can't list its sources, for example because an open agent session holds
+ * the database. Then only a place the last sync found to be fine will do, and
+ * the caller looks afterwards with savedInProject.
  */
 export function refuseNoteSource(id: string, opts: { env?: NodeJS.ProcessEnv; writesFile: boolean }): string | null {
   const env = opts.env ?? process.env;
@@ -168,10 +210,10 @@ export function refuseNoteSource(id: string, opts: { env?: NodeJS.ProcessEnv; wr
   if (id.startsWith("gstack-code-")) return placeProblem(id, [{ id }], opts);
   if (isThinClient(env)) return null;
   const sources = readSources(env);
-  if (sources === "none") return opts.writesFile ? sharedFolderProblem(id, [], env) : null;
+  if (sources === "none") return sharedFolderProblem(id, [], opts);
   if (sources === null && opts.writesFile) {
     const last = lastSync(env).notes_check;
-    if (last?.places?.includes(id) || (!last?.places && id === "default" && hasOwnContentFolder(env))) return null;
+    if (last?.places?.includes(id) || (!last?.places && !last?.settings?.length && id === "default" && hasOwnContentFolder(env))) return null;
     const known = last?.settings?.[0];
     return known
       ? `${known}. That is what the last sync found; if you changed it since, run /sync-gbrain`

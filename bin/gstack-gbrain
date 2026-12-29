@@ -19,7 +19,7 @@ import { join } from 'path';
 import { sha256Hex, writeReceipt } from '../lib/egress-receipt';
 import { PAGE_SLUG, spawnGbrain } from '../lib/gbrain-exec';
 import { leaveOutSecrets } from '../lib/memory-page-secrets';
-import { refuseNoteSource, savedInProject } from '../lib/note-source';
+import { keepDraftsOutOfGit, refuseNoteSource, savedInProject } from '../lib/note-source';
 
 const USAGE = 'Usage: gstack-gbrain put <slug> [--source <id>] [--expected-revision <id>] < page.md';
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
@@ -43,6 +43,7 @@ if (command !== 'put' || !slug) stop(2, USAGE);
 if (!PAGE_SLUG.test(slug) || ![...options.values()].every((id) => ID.test(id))) {
   stop(2, `a slug holds letters, digits and _ . / -, and an id letters, digits and _ . -\n${USAGE}`);
 }
+keepDraftsOutOfGit();
 if (process.stdin.isTTY) stop(2, `the page is read from standard input\n${USAGE}`);
 
 const page = readFileSync(0, 'utf-8');

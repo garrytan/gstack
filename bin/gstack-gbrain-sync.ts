@@ -64,6 +64,7 @@ import { repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { checkOwnedStagingDir } from "../lib/staging-guard";
 import { describeNotes, findNotesInProjects, noteLevel, noteSummary, type NoteCheck } from "../lib/note-leaks";
 import { loadStateFile } from "../lib/memory-ingest-landing";
+import { isCodeProject } from "../lib/note-source";
 import { resolveStateRoot } from "../lib/state-root";
 import { isKeptOut, originLimit } from "../lib/code-intelligence/selection";
 import type { TranscriptConsent } from "./gstack-memory-ingest";
@@ -3208,7 +3209,10 @@ function checkNotes(state: SyncState, skipPages: string[] = [], skipHistory: str
     env: buildGbrainEnv({ announce: false }),
     brain: engine === "ok" || engine === "timeout" ? "ask" : engine === "no-cli" || engine === "missing-config" || engine === "thin-client" ? "none" : "unavailable",
     saved: loadStateFile(join(GSTACK_HOME, ".transcript-ingest-state.json")).state,
-    folders: [...Object.values(state.code_sources ?? {}).map((r) => r.path), ...(root ? [root] : [])],
+    folders: [
+      ...Object.entries(state.code_sources ?? {}).filter(([id, r]) => id.startsWith("gstack-code-") || isCodeProject(r.path)).map(([, r]) => r.path),
+      ...(root && isCodeProject(root) ? [root] : []),
+    ],
     skipPages,
     skipHistory,
   });

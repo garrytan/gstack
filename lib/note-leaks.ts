@@ -9,7 +9,9 @@
  *     gstack-memory-ingest saved;
  *   - `source_kind: put_page` (or `mcp:put_page`): a page somebody saved with `gbrain put`, which
  *     gstack's skills once ran inside the project.
- * Taking that line out of a file is how a person keeps it.
+ * Taking that line out of a file is how a person keeps it. A page without a
+ * file has no name to go by either, so one in a note folder of a code source is
+ * named as one to read: older gbrains marked no page saved with put.
  */
 
 import { spawnSync } from "child_process";
@@ -18,13 +20,8 @@ import { join, relative, resolve, sep } from "path";
 import { spawnGbrain } from "./gbrain-exec";
 import type { GbrainSourceRow } from "./gbrain-sources";
 import { gbrainLookups, gbrainSlug, type GbrainRun, type LandingLookups } from "./memory-ingest-landing";
-import { isCodeProject, isCodeSource, isThinClient, NOTE_FOLDERS, noteSource, placeProblem, readSources, sharedFolderProblem, sharedPageFolder } from "./note-source";
+import { isCodeSource, isThinClient, noteSource, PAGE_FOLDERS, placeProblem, readSources, sharedFolderProblem, sharedPageFolder, SKILL_FOLDERS } from "./note-source";
 
-/** First folder of the pages gstack's skills save, now or before (skillSaveMap in scripts/resolvers/gbrain.ts, bin/gstack-distill-apply). */
-export const SKILL_FOLDERS = [
-  "office-hours", "ceo-plans", "eng-reviews", "design-reviews", "devex-reviews", "retros", "design-systems", "releases", "entities", "nuggets", "security-audits", "investigations",
-];
-const FOLDERS = [...new Set([...NOTE_FOLDERS, ...SKILL_FOLDERS])];
 const NOTE_MARK = /^gstack_content_sha256: ['"]?([0-9a-f]{64})['"]?\s*$/m;
 const PUT_KIND = /^(mcp:)?put_page$/;
 const PUT_MARK = /^source_kind: ['"]?(mcp:)?put_page['"]?\s*$/m;
@@ -38,7 +35,7 @@ export interface SavedNotes {
   sessions: Record<string, { page_slug?: string; source_id?: string; content_sha256?: string }>;
 }
 
-/** A note gstack-memory-ingest saved; a `gbrain put` page in a folder of gstack's skills; one anywhere else. */
+/** A note gstack-memory-ingest saved; a `gbrain put` page in a folder of gstack's skills; one anywhere else, or that only may be one. */
 type NoteKind = "note" | "skill" | "put";
 
 export interface FoundNote {
@@ -83,7 +80,7 @@ export interface NoteCheck {
 export interface CheckOptions {
   env?: NodeJS.ProcessEnv;
   saved: SavedNotes;
-  /** Project folders known besides gbrain's sources (earlier syncs, the current one). */
+  /** Code projects known besides gbrain's sources (earlier syncs, the current one). */
   folders: string[];
   /** Without a local brain, or while it can't answer, only files and Git history are looked at. */
   brain: "ask" | "none" | "unavailable";
@@ -150,6 +147,9 @@ function grepFiles(folder: string, pattern: string): string[] | null {
   return r.status === 0 || r.status === 1 ? r.stdout.split("\0").filter(Boolean) : null;
 }
 
+/** Hebrew points and emoji variation marks: newer gbrains leave them out of a page's name. */
+const NOT_IN_PAGE_NAMES = /[\u0591-\u05c7\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+
 interface MarkedFile {
   file: string;
   slug: string;
@@ -171,7 +171,7 @@ function markedFiles(folder: string, inGit: boolean): { found: MarkedFile[]; com
     if (kind) found.push({ file, slug, owner, ...kind });
   };
   for (const { root, owner } of pageRoots(folder)) {
-    const pending = FOLDERS.map((name) => join(root, name)).filter((dir) => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
+    const pending = PAGE_FOLDERS.map((name) => join(root, name)).filter((dir) => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
     while (pending.length > 0) {
       const dir = pending.pop()!;
       let entries;
@@ -207,18 +207,22 @@ function filesByPage(folder: string): Map<string, string[]> | null {
   const named = grepFiles(folder, "^slug:");
   if (files === null || named === null) return null;
   const pages = new Map<string, string[]>();
-  const add = (slug: string, path: string) => pages.set(slug, [...(pages.get(slug) ?? []), path]);
-  for (const path of files.split("\0").filter(Boolean)) add(gbrainSlug(path), path);
+  const add = (name: string, path: string) => {
+    for (const slug of new Set([gbrainSlug(name), gbrainSlug(name.normalize("NFD").replace(NOT_IN_PAGE_NAMES, ""))])) {
+      if (!pages.get(slug)?.includes(path)) pages.set(slug, [...(pages.get(slug) ?? []), path]);
+    }
+  };
+  for (const path of files.split("\0").filter(Boolean)) add(path, path);
   for (const path of named) {
-    const slug = /^slug:\s*(.+?)\s*$/m.exec(frontMatter(join(folder, path)))?.[1].replace(/^['"]|['"]$/g, "");
-    if (slug && gbrainSlug(slug) !== gbrainSlug(path)) add(gbrainSlug(slug), path);
+    const slug = /^slug:\s*("[^"]*"|'[^']*'|.*?)\s*(\s#.*)?$/m.exec(frontMatter(join(folder, path)))?.[1].replace(/^['"]|['"]$/g, "");
+    if (slug) add(slug, path);
   }
   return pages;
 }
 
 /** Every commit that touched a note folder or one of the found files, and which of them a remote has. Null when Git did not answer. */
 function noteCommits(folder: string, found: string[]): { byPath: Map<string, string[]>; pushed: Set<string> } | null {
-  const paths = [...new Set([...FOLDERS, ".sources", ...found.map((path) => path.split("/")[0])])].map((path) => `:(literal)${path}`);
+  const paths = [...PAGE_FOLDERS, ".sources", ...found.filter((path) => path !== ".sources" && !PAGE_FOLDERS.includes(path.split("/")[0]))].map((path) => `:(literal)${path}`);
   const log = git(folder, ["log", "--all", "--full-history", "--no-renames", "--diff-filter=AM", "--relative", "-z", "--format=%x01%H", "--name-only", "--", ...paths]);
   const pushed = git(folder, ["rev-list", "--remotes", "--full-history", "--", ...paths]);
   if (log === null || pushed === null) return null;
@@ -263,7 +267,7 @@ function pastNotes(folder: string, commits: NonNullable<ReturnType<typeof noteCo
   for (const [path, list] of commits.byPath) {
     if (!path.endsWith(".md") || existsSync(join(folder, path))) continue;
     const slug = path.replace(/^\.sources\/[^/]+\//, "");
-    if (!FOLDERS.includes(slug.split("/")[0])) continue;
+    if (!PAGE_FOLDERS.includes(slug.split("/")[0])) continue;
     byCommit.set(list[0], [...(byCommit.get(list[0]) ?? []), path]);
   }
   const past: PastNote[] = [];
@@ -330,13 +334,13 @@ export function findNotesInProjects(opts: CheckOptions): NoteCheck {
     folders.set(real(folder), id && !ids.includes(id) ? [...ids, id] : ids);
   };
   for (const row of code) if (row.local_path) addFolder(row.local_path, row.id);
-  for (const folder of opts.folders) if (code.some((row) => row.local_path && real(row.local_path) === real(folder)) || isCodeProject(folder)) addFolder(folder);
+  for (const folder of opts.folders) addFolder(folder);
   if (check.asked) {
     for (const id of new Set(["default", target])) {
       const problem = placeProblem(id, sources, { env, writesFile: true });
       if (problem && !check.settings.includes(problem)) check.settings.push(problem);
     }
-    const shared = sources.some((row) => !row.local_path && sharedFolderProblem(row.id!, sources, env)) ? sharedPageFolder(env) : null;
+    const shared = sources.some((row) => !row.local_path && sharedFolderProblem(row.id!, sources, { env, writesFile: true })) ? sharedPageFolder(env) : null;
     if (shared) addFolder(shared);
     check.places = sources.filter((row) => !codeIds.has(row.id) && (row.local_path || !shared)).map((row) => row.id!);
   }
@@ -348,6 +352,7 @@ export function findNotesInProjects(opts: CheckOptions): NoteCheck {
   };
   const seenHistory = new Set(opts.skipHistory ?? []);
   const byPage = new Set<string>();
+  const holders = new Set<string>();
   for (const [folder, ids] of folders) {
     const gitDir = git(folder, ["rev-parse", "--git-common-dir"])?.trim();
     const common = gitDir && real(resolve(folder, gitDir));
@@ -363,7 +368,10 @@ export function findNotesInProjects(opts: CheckOptions): NoteCheck {
       const candidates = f.owner === null ? ids : ids.filter((id) => id === f.owner);
       const holder = candidates.find((id) => lookups.list(id)?.has(slug)) ?? null;
       const own = holder && (filesOfPage(folder)?.get(slug) ?? [""]).every((other) => other === path);
-      if (holder) byPage.add(`${holder}\n${slug}`);
+      if (holder) {
+        byPage.add(`${holder}\n${slug}`);
+        holders.add(holder);
+      }
       const state = at ? (at.some((c) => commits!.pushed.has(c)) ? "pushed" : "committed") : "not committed";
       check.notes.push({
         kind: f.kind, file: f.file, slug, source: own ? holder : null, folder, git: state,
@@ -371,13 +379,12 @@ export function findNotesInProjects(opts: CheckOptions): NoteCheck {
         safe: isSafe(f.kind, f.slug),
       });
     }
-    if (commits === null) unanswered(`Git did not answer for ${folder}, so its history was not looked through`, true);
-    if (lookBack) {
+    const past = lookBack && commits ? pastNotes(folder, commits) : [];
+    if (commits === null || !past) unanswered(`Git did not answer for ${folder}, so its history was not looked through`);
+    else if (lookBack) {
       seenHistory.add(common);
       check.historyDone.push(common);
-      const past = commits ? pastNotes(folder, commits) : [];
-      if (past) check.past.push(...past);
-      else unanswered(`Git did not answer for ${folder}, so its history was not looked through`, true);
+      check.past.push(...past);
     }
   }
 
@@ -387,18 +394,23 @@ export function findNotesInProjects(opts: CheckOptions): NoteCheck {
     if (opts.skipPages?.includes(source)) continue;
     const slugs = lookups.list(source);
     if (!slugs) {
-      unanswered(`gbrain did not list the pages of source ${source} (it can't before version 0.46.25)`, true);
+      const cannot = run(["list", "--source-id", "gstack-capability-probe-0", "--limit", "1"]).status === 0;
+      unanswered(`gbrain did not list the pages of source ${source}${cannot ? " (it can't before version 0.46.25)" : ""}`, cannot);
       continue;
     }
     const before = check.unchecked.length + check.notes.length;
-    const left = [...slugs].filter((slug) => FOLDERS.includes(slug.split("/")[0]) && !byPage.has(`${source}\n${slug}`));
-    const files = left.length > 0 && row.local_path && existsSync(row.local_path) ? filesOfPage(real(row.local_path)) : null;
+    const left = [...slugs].filter((slug) => PAGE_FOLDERS.includes(slug.split("/")[0]) && !byPage.has(`${source}\n${slug}`));
+    const files = left.length > 0 && row.local_path && existsSync(row.local_path) ? filesOfPage(real(row.local_path)) : new Map<string, string[]>();
+    if (!files) {
+      unanswered(`Git did not answer for ${row.local_path}, so the pages of source ${source} were not looked at`);
+      continue;
+    }
     for (const slug of left) {
-      if (files?.has(slug) || (row.local_path && existsSync(join(row.local_path, `${slug}.md`)))) continue;
+      if (files.has(slug)) continue;
       let kind: NoteKind | null = slugsSaved.has(slug) ? "note" : null;
       if (!kind) {
         if (reads++ >= MAX_PAGE_READS) {
-          unanswered(`more pages of source ${source} than this check reads at once`, true);
+          unanswered(`more pages of source ${source} than this check reads at once`);
           break;
         }
         const r = run(["get", slug, "--source-id", source, "--json"]);
@@ -411,12 +423,11 @@ export function findNotesInProjects(opts: CheckOptions): NoteCheck {
         }
         const sha = page.frontmatter?.gstack_content_sha256;
         if (typeof sha === "string" && /^[0-9a-f]{64}$/.test(sha)) kind = "note";
-        else if (PUT_KIND.test(String(page.source_kind ?? page.frontmatter?.source_kind ?? ""))) kind = putKind(slug);
-        else continue;
+        else kind = PUT_KIND.test(String(page.source_kind ?? page.frontmatter?.source_kind ?? "")) ? putKind(slug) : "put";
       }
       check.notes.push({ kind, file: null, slug, source, folder: row.local_path ?? "", git: "no file", mine: true, safe: isSafe(kind, slug) });
     }
-    if (check.unchecked.length + check.notes.length === before) check.pagesDone.push(source);
+    if (check.unchecked.length + check.notes.length === before && !holders.has(source)) check.pagesDone.push(source);
   }
   return check;
 }
@@ -447,8 +458,8 @@ export function noteSummary(check: NoteCheck): string {
 const shown = (text: string): string =>
   text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
-/** One word a shell reads as it stands. */
-const q = (text: string): string => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(text) ? text : `'${text.replace(/'/g, "'\\''")}'`);
+/** One word for any shell, PowerShell too, or null when a name holds more than letters, digits, spaces and plain signs. */
+const q = (text: string): string | null => (/^[A-Za-z0-9_./:@+=,-]+$/.test(text) ? text : /^[\p{L}\p{M}\p{N} _./:@+=,()\\-]+$/u.test(text) ? `'${text}'` : null);
 
 function capped(lines: string[], limit: number): string[] {
   return lines.length <= limit ? lines : [...lines.slice(0, limit), `  and ${lines.length - limit} more: gstack-gbrain-sync --check-notes`];
@@ -459,10 +470,11 @@ export function describeNotes(check: NoteCheck, limit = Infinity): string[] {
   const out: string[] = [];
   const line = (n: FoundNote): string[] => {
     const name = n.file ?? `page ${n.slug}, source ${n.source}`;
-    const command = n.source ? `gbrain delete ${q(n.slug)} --source-id ${q(n.source)} ${n.file ? "--force" : "--purge --dry-run"}` : `rm ${q(n.file!)}`;
+    const words = n.source ? [q(n.slug), q(n.source)] : [q(n.file!)];
+    const command = words.includes(null) ? null : n.source ? `gbrain delete ${words[0]} --source-id ${words[1]} ${n.file ? "--force" : "--purge --dry-run"}` : `rm ${words[0]}`;
     return [
       `  ${shown(name)}  (${n.git === "no file" ? "only in the brain" : n.git}${n.safe ? "" : "; no other copy found"})`,
-      shown(command) === command ? `      remove: ${command}` : "      remove it by hand: its name holds characters that don't show, so there is no command to copy",
+      command ? `      remove: ${command}` : "      remove it by hand: its name holds signs that a shell may read as a command, so there is none to copy",
     ];
   };
   const section = (title: string, notes: FoundNote[]) => {
@@ -473,7 +485,7 @@ export function describeNotes(check: NoteCheck, limit = Infinity): string[] {
   };
   section("Private notes of yours that gstack saved in a code project:", check.notes.filter((n) => n.kind === "note" && n.mine));
   section("Notes that gstack saved, committed in a code project. This machine has no record of them, so they may be a teammate's. Ask before you remove one:", check.notes.filter((n) => n.kind === "note" && !n.mine));
-  section("Pages saved in a code project with gbrain put, as gstack's skills did. Read each one first; you may have wanted it there:", check.notes.filter((n) => n.kind !== "note"));
+  section("Pages in a code project that look like notes saved with gbrain put, as gstack's skills did. Read each one first; you may have wanted it there:", check.notes.filter((n) => n.kind !== "note"));
   if (check.past.length > 0) {
     out.push("Notes that are gone from the folder but still in the project's Git history or on another branch:");
     out.push(...capped(check.past.map((p) => `  ${shown(p.path)}  (${p.pushed ? "pushed" : "not pushed"}, commit ${p.commit.slice(0, 10)}, ${shown(p.folder)})`), limit), "");
