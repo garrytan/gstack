@@ -3979,7 +3979,7 @@ elif ! ensure_playwright_browser; then
       # without it. Its binary needs Microsoft's C++ runtime, which a new Windows
       # lacks and npm can't add.
       elif ! (cd "$SOURCE_GSTACK_DIR" && node -e "require('@ngrok/ngrok')") 2>/dev/null; then
-        echo "  note: ngrok can't start here, most likely because Microsoft's C++ runtime is missing. Only sharing your browser over the internet (/pair-agent) needs it. To add it: winget install Microsoft.VCRedist.2015+.x64"
+        echo "  note: ngrok can't start here, most likely because Microsoft's C++ runtime is missing. Only sharing your browser over the internet (/pair-agent) needs it. To add it: winget install --source winget Microsoft.VCRedist.2015+.x64"
       fi
     fi
   fi

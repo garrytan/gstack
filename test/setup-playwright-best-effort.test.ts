@@ -489,7 +489,7 @@ describe('setup: Chromium bootstrap block — fresh install, lock hygiene, overr
     });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('REASON=\n');
-    expect(r.stdout).toContain('Microsoft.VCRedist.2015+.x64');
+    expect(r.stdout).toContain('winget install --source winget Microsoft.VCRedist.2015+.x64');
     expect(fs.readFileSync(path.join(r.tmp, 'mark'), 'utf-8')).not.toContain('npm');
   });
 
