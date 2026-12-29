@@ -50,7 +50,7 @@ Your call
 
 Checked on v1.116.1.0, December 28, 2026:
 
-- **It's small until you use it.** The default install adds ten skills and an updater. Together they add 701 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
+- **It's small until you use it.** The default install adds ten skills and an updater. Together they add 753 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
 - **The command guard catches most destructive commands, if you're there to answer.** On v1.115.0.0, in [a replay of 254,322 agent commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) it caught 931 of 948 destructive ones and wrongly questioned or blocked 0.39% of the harmless ones. With nobody there to answer (`claude -p`, the Agent SDK), it mostly just warns: it blocked 5 of the 948. The guard was improved on this same set, so that's no forecast for new commands. Since then it asks about more deletes outside your project. We haven't repeated the replay.
 - **The skills did what their instructions say** in all 58 release checks on Claude Opus 5.6 ([57 in the full run](https://github.com/garrytan/gstack/actions/runs/52369972654), [the last one](https://github.com/garrytan/gstack/actions/runs/52374139790) after we repaired the check itself). That doesn't tell you whether they make your agent's work better.
 
