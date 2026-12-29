@@ -315,7 +315,7 @@ function collectGitHistory(repoRoot: string, gitDays: number, today: string): Gi
   const inside = runGit(repoRoot, ['rev-parse', '--is-inside-work-tree']);
   if (!inside.ok || inside.stdout !== 'true') return empty('not_a_git_repo');
   const head = runGit(repoRoot, ['rev-parse', 'HEAD']);
-  const auditedSha = head.ok && /^[0-9a-f]{7,40}$/i.test(head.stdout) ? head.stdout : null;
+  const auditedSha = head.ok && /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/i.test(head.stdout) ? head.stdout : null;
   const shallowRes = runGit(repoRoot, ['rev-parse', '--is-shallow-repository']);
   if (shallowRes.ok && shallowRes.stdout === 'true') return empty('shallow_clone', true, true, auditedSha);
 

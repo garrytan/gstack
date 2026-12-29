@@ -59,7 +59,7 @@ export function gateInputsChanged(root: string, base: string, p: RunProfile, rev
   return null;
 }
 
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const refreshedBases = new Set<string>();
 
 /**

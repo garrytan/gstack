@@ -72,7 +72,7 @@ function repoState(cwd: string, ignoreDir?: string): { repoRoot: string; treeSha
     : ['dirty'];
   return {
     repoRoot,
-    treeSha: tree.ok && tree.out ? tree.out : '0'.repeat(40),
+    treeSha: tree.ok && tree.out ? tree.out : '0'.repeat(git(repoRoot, ['rev-parse', '--show-object-format']).out === 'sha256' ? 64 : 40),
     ...(head.ok && head.out ? { headSha: head.out } : {}),
     treeDirty: dirtyLines.length > 0,
   };

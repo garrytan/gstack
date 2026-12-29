@@ -25,7 +25,7 @@ const CONTROL_OR_BACKSLASH = /[\x00-\x1f\x7f\\]/;
 const ENCODED_FORBIDDEN = /%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i;
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,98}[A-Za-z0-9])?$/;
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
-const SHA_RE = /^[0-9a-fA-F]{4,40}$/;
+const SHA_RE = /^(?:[0-9a-fA-F]{4,40}|[0-9a-fA-F]{64})$/;
 const POSITIVE_INT_RE = /^[1-9]\d{0,9}$/;
 const GITHUB_AUTHORITY_RE = /^https:\/\/github\.com(?::443)?(\/[^?#]*)?(?:[?#].*)?$/i;
 
