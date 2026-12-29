@@ -137,8 +137,8 @@ git diff --name-only "$BASE_SHA...$PR_HEAD" -- README.md CHANGELOG.md ARCHITECTU
 ```
 
 If CHANGELOG.md and VERSION were NOT modified on this branch and the diff includes
-new features (new files, new commands, new skills): **WARNING — /document-release
-likely not run. CHANGELOG and VERSION not updated despite new features.** Skip the
+new features (new files, new commands, new skills): **WARNING — CHANGELOG
+and VERSION not updated despite new features.** Skip the
 VERSION half when Step 3.4 reported NO_VERSION: an unversioned project ships with no
 version change by design.
 
@@ -229,7 +229,7 @@ Use AskUserQuestion:
 If the user chooses B: **STOP.** Give specific next steps:
 - If a finding is open or a second look is missing: the `fix:` line of 3.5a, then `/land-and-deploy` again.
 - If E2E not run: "Run your E2E tests to make sure nothing is broken, then come back."
-- If docs not updated: "Run `/document-release` to update CHANGELOG and docs."
+- If docs not updated: "Run `/document-release` to correct the docs, and `/gstack-ship` for the CHANGELOG and VERSION."
 - If PR body stale: "The PR description doesn't match what's actually in the diff — update it on GitHub."
 
 If the user chooses A or C with no blockers: record approval for `REPO`, `PR_NUMBER`,

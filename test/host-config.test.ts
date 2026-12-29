@@ -620,7 +620,7 @@ describe('host config correctness', () => {
   });
 
   test('codex renders both code reviewers', () => {
-    for (const resolver of ['REVIEW_ARMY', 'CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'CODEX_DOC_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
+    for (const resolver of ['REVIEW_ARMY', 'CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
       expect(codex.suppressedResolvers).not.toContain(resolver);
     }
   });

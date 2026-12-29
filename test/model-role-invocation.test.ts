@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { outsideVoiceCommand, outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
 import { RESOLVERS } from '../scripts/resolvers/index';
-import { generateAdversarialStep, generateCodexDocReview, generateCodexPlanReview, generateCodexSecondOpinion } from '../scripts/resolvers/outside-voice-steps';
+import { generateAdversarialStep, generateCodexPlanReview, generateCodexSecondOpinion } from '../scripts/resolvers/outside-voice-steps';
 import { generateDesignOutsideVoices } from '../scripts/resolvers/design';
 import { generateImplementationModelHandoff } from '../scripts/resolvers/plan-review';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
@@ -157,7 +157,6 @@ describe('plan-review role membership in shared generators', () => {
     ['office-hours', ctx => RESOLVERS.DESIGN_SKETCH(ctx)],
     ['review', generateAdversarialStep],
     ['ship', generateAdversarialStep],
-    ['document-release', generateCodexDocReview],
   ];
   for (const host of ['claude', 'codex'] as const) {
     const roleMarker = host === 'claude' ? '_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?' : '--role plan-review';
@@ -203,7 +202,6 @@ describe('plan-review role membership in shared generators', () => {
     expect(noRoleSpec).not.toContain('probe-model');
     expect(noRoleSpec).not.toContain('model-policy.md');
     const probeLoop = '_CODEX_PO=$("$_CODEX_PROBE" probe-model $_CODEX_KIND); _CODEX_MP=$?';
-    expect(generateCodexDocReview(ctxFor('document-release', 'claude', HOST_PATHS.claude))).toContain(probeLoop);
     const adversarial = generateAdversarialStep(ctxFor('review', 'claude', HOST_PATHS.claude));
     expect(adversarial).toContain('for _CODEX_KIND in exec; do');
     expect(adversarial).toContain(probeLoop);

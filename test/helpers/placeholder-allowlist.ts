@@ -40,7 +40,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<pref>': { grammar: oneOf('never-ask', 'always-ask', 'ask-only-for-one-way'), what: 'question preference' },
   '<clean|flagged>': { grammar: oneOf('clean', 'flagged'), what: 'semantic review outcome' },
   '<N|null>': { grammar: /^(?:[0-9]+(?:\.[0-9]+)?|null)$/, what: 'health score or null' },
-  '<platform>': { grammar: oneOf('github', 'gitlab', 'unknown'), what: 'detected git platform' },
   '<fix|fp|already-fixed>': { grammar: oneOf('fix', 'fp', 'already-fixed'), what: 'review-bot triage outcome' },
   '<category>': { grammar: oneOf('race-condition', 'null-check', 'error-handling', 'style', 'type-safety', 'security', 'performance', 'correctness', 'other'), what: 'review-bot finding category (CATEGORIES in lib/review-bots.ts)' },
   '<effort-level>': { grammar: /^[a-z]*$/, what: "the request's /codex --effort level, or empty for none (the probe validates the level)", quoted: true },
@@ -88,7 +87,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   // Git refs. Branch names from remote data travel as data (ENG-8), never through this list.
   '<base>': { grammar: REF, what: 'base branch detected by the skill' },
   '<default>': { grammar: REF, what: 'default branch detected by the skill' },
-  '<diff-base>': { grammar: REF, what: 'diff base ref detected by the skill' },
   '<tested-sha>': { grammar: /^[0-9a-f]{40}$/, what: 'the full commit the tests ran on' },
   '<detected-base-branch>': { grammar: REF, what: 'base branch detected by the skill' },
 
@@ -103,7 +101,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<RUN>': { grammar: QUOTED, what: 'autoplan run directory printed by its first command', quoted: true },
   '<YOUR_MODEL>': { grammar: QUOTED, what: 'model id of the agent that wrote the plan', quoted: true },
   '<prepared-prompt-file>': { grammar: QUOTED, what: 'prompt file path printed by the prepare step', quoted: true },
-  '<run-dir>': { grammar: QUOTED, what: 'run directory printed by an earlier block', quoted: true },
   '<the FILE path printed above>': { grammar: QUOTED, what: 'file path printed by the previous block', quoted: true },
   '<install dir from Step 2>': { grammar: QUOTED, what: 'install directory printed by Step 2', quoted: true },
   '<first path from the printed saved list>': { grammar: QUOTED, what: 'image path printed by the design tool', quoted: true },

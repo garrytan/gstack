@@ -130,14 +130,10 @@ dispatching skill marks its subagent by prefixing the preamble invocation on
 the same command line:
 
 ```bash
-GSTACK_SESSION_KIND=spawned "$_SS" --skill "document-release" ...
+GSTACK_SESSION_KIND=spawned "$_SS" --skill "review" ...
 ```
 
-gstack itself uses this: `/gstack-ship` Step 14.5 dispatches the `/document-release`
-subagent with this prefix before final commit, verification and publication.
-Its ship-owned scope overrides generic spawned auto-choice: risky or uncertain
-documentation changes return as blockers for the parent, without interactive
-questions or automatic approval. Deliberately narrow: only `spawned` and `unattended` are honored
+Deliberately narrow: only `spawned` and `unattended` are honored
 (`unattended` is a separate, explicitly selected contract for a parent that
 reads a run's artifacts; see [unattended.md](unattended.md)) — `headless`
 already has `GSTACK_HEADLESS`, and letting an env var force `interactive`

@@ -295,7 +295,7 @@
       "name": "document-release",
       "dir": "document-release",
       "pack": "release",
-      "description": "Release documentation audit. Use for: update docs after ship, document what changed. (gstack)",
+      "description": "Makes a project's docs true again after a change or a whole release: goes commit by commit, finds each sentence the code made false, and corrects it. (gstack)",
       "path": "document-release/SKILL.md",
       "template_path": "document-release/SKILL.md.tmpl"
     },
