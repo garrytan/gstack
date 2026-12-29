@@ -70,3 +70,17 @@ for (const [name, script] of Object.entries(PROBES)) describe(`${name} on Window
     expect(r.err).toContain('Target crashed (first)');
   });
 });
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0 || fs.existsSync('/.dockerenv'))('gstack-browser-ensure says how to check a sandbox that hangs, and installs nothing', () => {
+  const root = path.join(base, 'gstack');
+  for (const f of ['gstack-browser-ensure', 'gstack-lock.sh']) {
+    fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
+    fs.copyFileSync(path.join(REPO, 'bin', f), path.join(root, 'bin', f));
+  }
+  fs.cpSync(path.join(base, 'node_modules'), path.join(root, 'node_modules'), { recursive: true });
+  const r = spawnSync('bash', [path.join(root, 'bin/gstack-browser-ensure')], { encoding: 'utf8', timeout: 60_000,
+    env: { ...process.env, HOME: base, CI: '', CONTAINER: '', GSTACK_CHROMIUM_NO_SANDBOX: '', GSTACK_CHROMIUM_PATH: '', NODE_OPTIONS: `-r ${preload}`, MODE: 'hangs' } });
+  expect(r.status).toBe(1);
+  expect(r.stdout + r.stderr).toMatch(/fix: .*security software.*GSTACK_CHROMIUM_NO_SANDBOX=1/);
+  expect(r.stdout + r.stderr).not.toContain('installing');
+});
