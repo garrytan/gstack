@@ -16,27 +16,27 @@ const START: Partial<Record<TemplateContext['host'], string>> = {
   codex: `use ${CODEX_SUBAGENT_DISPATCH}. Give each ${FRESH}`,
 };
 
-/** The command that has another company's model read `diff`, everything since that commit; the runner puts the diff into the prompt, so the reader needs few steps. */
-function outsideRead(ctx: TemplateContext, pass: string, prompt: string, diff: string): string {
+/** The command that has another company's model read everything since `<DIFF_BASE>`; the diff goes into the prompt, so the reader needs few steps. */
+function outsideRead(ctx: TemplateContext): string {
   return ctx.host === 'codex'
-    ? `(cat ${prompt}; git diff -U15 ${diff}) | ${ctx.paths.binDir}/gstack-claude-code --cwd . --access read-only --timeout-ms 540000`
-    : `${ctx.paths.binDir}/gstack-outside-voice run --runner codex-cli --pass ${pass} --effort high --no-project-docs --timeout-ms 540000 --show --diff-from ${diff} --prompt ${prompt}`;
+    ? `(cat <prompt>; git diff -U15 <DIFF_BASE>; git status --short) | ${ctx.paths.binDir}/gstack-claude-code --cwd . --access read-only --timeout-ms 540000`
+    : `${ctx.paths.binDir}/gstack-outside-voice run --runner codex-cli --pass change --effort high --no-project-docs --timeout-ms 540000 --show --diff-from <DIFF_BASE> --prompt ${ctx.host === 'claude' ? sectionPath(ctx, 'review', 'change-check').replaceAll('`', '') : '<prompt>'}`;
 }
 
 export function generateReviewReads(ctx: TemplateContext): string {
   const start = START[ctx.host] ?? `use your host's subagents and give each ${FRESH}`;
   const noAnswer = ctx.host === 'codex' ? 'If the command gives no answer' : "If the command's last line isn't `OUTSIDE_STATUS: completed`";
-  return `In one message start 3 readers, or 1 when fewer than about 50 lines of code changed, and beside them the command below, which has a model from another company read the change (10-minute timeout). For the readers ${start}. Their prompt, word for word:
+  return `In one message start 3 readers, or 1 when fewer than about 50 lines of code changed, and beside them the command below, with which another company's model reads it (10-minute timeout). For the readers ${start}. Their prompt, word for word:
 
 ${PROMPT}
 
 \`\`\`bash
-${outsideRead(ctx, 'change', sectionPath(ctx, 'review', 'change-check').replaceAll('`', ''), '<DIFF_BASE>')}
+${outsideRead(ctx)}
 \`\`\`
 
-Write nothing until all of them are back. One that fails or returns nothing is started once more. ${noAnswer}, one more reader takes its place; don't ask to install anything. The report says how many read the change, and whether another company's model did.
+${ctx.host === 'claude' ? '' : `\`<prompt>\` is ${sectionPath(ctx, 'review', 'change-check')}. `}Write nothing until all of them are back. One that returns nothing is started once more. ${noAnswer}, one more reader takes its place; don't ask to install anything.
 
-If the change touches private data, access or keys and the other model leaves the question of security out (\`SECURITY_QUESTION: not_answered\`), its reading isn't finished: one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?", and the report says so.`;
+If the change touches private data, access or keys and the other model left security out (\`SECURITY_QUESTION: not_answered\`), one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?"`;
 }
 
 /**
@@ -46,10 +46,10 @@ If the change touches private data, access or keys and the other model leaves th
 export function generateRepairCheck(ctx: TemplateContext): string {
   const codex = ctx.host === 'codex';
   const fresh = ctx.host === 'claude' ? '`subagent_type: "general-purpose"`, never `fork`' : codex ? CODEX_SUBAGENT_DISPATCH : "with your host's subagents";
-  return `If you changed code, another company's model reads the repair: put ${sectionPath(ctx, 'review', 'repair-check')} and \`bugs.md\` into one file, \`<file>\`, and run \`${outsideRead(ctx, 'repair', '<file>', '<before>')}\` (10-minute timeout). ${codex ? 'If that gives no answer' : "If its last line isn't `OUTSIDE_STATUS: completed`"}, a fresh reader follows the same file (${fresh}).
+  return `If you changed code, another company's model reads the repair: put ${sectionPath(ctx, 'review', 'repair-check')} and \`bugs.md\` into one file, \`<file>\`, and run the command from step 2 with ${codex ? '\`<file>\` as \`<prompt>\` and \`<before>\` as \`<DIFF_BASE>\`' : '\`--pass repair --diff-from <before> --prompt <file>\`'}. ${codex ? 'If that gives no answer' : "If it doesn't complete"}, a fresh reader follows the same file (${fresh}).
 
-1. \`git stash create\` now gives \`<repaired>\`. Write a test for each finding, all in one go. Drop only what its test shows doesn't happen. The repair broke it if the test passes at \`<before>\`.
-2. Repair what's serious and what the repair broke, if people can really run into it; the rest is minor. Damage by the repair: make that edit smaller or take it back, never add to it. If a place comes up a second time, its repair is too clever: put the simplest version there and say what that doesn't cover.
-3. If this added code, have just that read again, with \`<repaired>\` in place of \`<before>\`. You're done when a reading leads to no new code. If the finished repair changes who can see, use or change something and the other model left that out, one fresh reader answers the question from step 2 about it, once.
+1. \`git stash create\` now gives \`<repaired>\`. Write a test for each finding, and drop only what its test shows doesn't happen.
+2. Repair what's serious, like step 4. What passes at \`<before>\` and fails now, the repair broke: make that edit smaller or take it back, never add to it. If a place comes up a second time, put the simplest version there.
+3. If this added code, have just that read again, with \`<repaired>\` in place of \`<before>\`. You're done when a reading leads to no new code. If the finished repair changes who can see, use or change something and the other model left that out, one fresh reader answers step 2's question about it.
 4. Try what triggered each bug in \`bugs.md\` once more, at every place, and run the tests of all repairs. What still happens is \`open\`, with what its test printed. Leave no failing test in the code.`;
 }
