@@ -493,7 +493,7 @@ function verifyBaseConsistency(
   const cfgSha = revParseOptional(repoRoot, configBase) ?? revParseOptional(repoRoot, `origin/${configBase}`);
   if (explicitSha && cfgSha) {
     if (explicitSha === cfgSha) return;
-    if (/^[0-9a-f]{40}$/i.test(explicitBase) && isAncestor(repoRoot, explicitSha, cfgSha)) return;
+    if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(explicitBase) && isAncestor(repoRoot, explicitSha, cfgSha)) return;
   }
   throw new PortError(
     'PORT_USAGE',

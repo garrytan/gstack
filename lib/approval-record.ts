@@ -245,9 +245,9 @@ const RUN_ID_STAMP = /(?:(?<!\d)\d{1,6}-)?(?:\d{14}|\d{8}-\d{6})$/;
  * (harness-evals #507). Only a phone finding that starts inside that token of the scope field is skipped; the reason, the words
  * and every other field, a grant-shaped excerpt pasted into them included, are scanned as usual.
  */
-const GRANT_STOP_SCOPE = /^review_round_grant [0-9a-f]{40} pr=[1-9]\d* kind=fix-check stop=([\w.:-]{1,120}) findings=\S+$/;
+const GRANT_STOP_SCOPE = /^review_round_grant [0-9a-f]{40}(?:[0-9a-f]{24})? pr=[1-9]\d* kind=fix-check stop=([\w.:-]{1,120}) findings=\S+$/;
 /** A rendered table row whose Covers cell, the one before Still pending, is a whole GRANT_STOP_SCOPE. */
-const GRANT_STOP_ROW = /^\| .* \| (review_round_grant [0-9a-f]{40} pr=[1-9]\d* kind=fix-check stop=)([\w.:-]{1,120}) findings=[^\s|]+ \| (?:[^|\\]|\\.)* \|$/d;
+const GRANT_STOP_ROW = /^\| .* \| (review_round_grant [0-9a-f]{40}(?:[0-9a-f]{24})? pr=[1-9]\d* kind=fix-check stop=)([\w.:-]{1,120}) findings=[^\s|]+ \| (?:[^|\\]|\\.)* \|$/d;
 
 /**
  * A relayed approval's channel provenance token in `--source` (`<channel>:<chat id>:<message id>`, e.g.
