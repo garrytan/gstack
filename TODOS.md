@@ -13,10 +13,6 @@ Deferred until P7 adoption:
 - Power tables: cite committed power output + rule-alternative sensitivity table.
 - QA soak: multi-hour mixed ingest with `CPU pinned, no progress` watchdog.
 
-### P3: `/plan-eng-review` return follow-up (filed 2026-11-15, GST-2726)
-
-- **Decide whether `plan-eng-multi-finding-batching` rejoins the weekly lane.** The cut of the standalone skill (GST-1698) took it out through `PERIODIC_CI_EXCLUDE`, because /autoplan Phase 3 auto-decides findings. The standalone `/plan-eng-review` is back (GST-2726) and asks one question per eng finding again, so the case reaches a shipped entry. Running it weekly is paid spend, so the call belongs to the measurement plan in GST-1966. The standalone paid cases deleted with the cut (`plan-eng-plan-mode`, `plan-eng-finding-floor`, `plan-eng-review-artifact-full`) are not restored either. **Effort:** S. **Priority:** P3.
-
 ### P3: clarity-judge removal follow-ups (filed 2026-11-04, GST-1371)
 
 - **Delete the four orphaned judge-calibration corpora.** `test/fixtures/judge-calibration/{qa-workflow,qa-health-rubric,workflow-default,cookie-workflow}/` serve no configuration since the skill-prose clarity judges were removed; deleting them in the removal PR put its diff over the /ship review ceiling. Delete them alone once main is unfrozen (or after `review_exclude_paths` lands), and drop their rows from the README's results tables if the record is no longer wanted. **Effort:** S. **Priority:** P3.
@@ -66,10 +62,8 @@ Deferred until P7 adoption:
 The 158 older open issues were re-checked against main 5cb5e1c (v1.91.83.0). Of the 30 still-valid bugs, Wave 9 lanes take #915, #1080, #1081, #1150, #1315 and #1675 and park #2118 and #2623 (next section). The rest stay open here: issue, root-cause file, size. Bugs already tracked elsewhere in this file point there instead of repeating it.
 
 - **Plan reviews and planning artifacts**
-  - #280: plan-eng-review never reads the CEO plan. Its Step 0 discovery has no `ceo-plans/` lookup (only `design-html/SKILL.md.tmpl` and `bin/gstack-context-recovery` read it). Add a `gstack-ceo-plan-find` sibling of `bin/gstack-design-doc-find`; leave the per-branch review log alone. **Effort:** S. **Priority:** P3.
   - #542: an office-hours design doc written in host plan mode lands in `~/.claude/plans/`, which `bin/gstack-design-doc-find` never reads, so the two copies drift. Pick one authority and warn on a stale copy. **Effort:** M. **Priority:** P2.
-  - #1048: "smallest clear diff" in `plan-eng-review/SKILL.md.tmpl` and `plan-ceo-review/SKILL.md.tmpl` has no schema-design carve-out, so it biases reviews toward JSON blobs. Add one tradeoff bullet, with a paid before/after case. **Effort:** S. **Priority:** P3.
-  - #1791: every plan-eng-review run writes a fresh `tasks-eng-review-<ts>.jsonl` with no branch in the name and no reconciliation (`scripts/resolvers/tasks-section.ts`). Put the branch in the name and supersede earlier sets. **Effort:** M. **Priority:** P3.
+  - #1048: "smallest clear diff" in `plan-ceo-review/SKILL.md.tmpl` has no schema-design carve-out, so it biases reviews toward JSON blobs. Add one tradeoff bullet, with a paid before/after case. **Effort:** S. **Priority:** P3.
   - #1957: /autoplan Phase 0 prints no matched-terms line for UI scope and keeps UI and DX terms in two places (`bin/gstack-autoplan-snapshot.ts`, `lib/autoplan-prompts.ts`). One shared terms module, and a `borderline` flag in the printed line. **Effort:** M. **Priority:** P3.
 - **Office hours and design**
   - #340: the approved sketch stays in a purgeable `mktemp` dir and no downstream design skill reads it (`scripts/resolvers/design.ts`). Copy it next to the design doc and have plan-design-review and design-review read it. **Effort:** S. **Priority:** P3.
@@ -734,7 +728,7 @@ Deferred from the approved severe fix wave (docs/designs/SEVERE_FIX_WAVE_2026_10
   by re-running `./setup` from it. Iterate the registry's render column
   instead. **Effort:** S. **Priority:** P3.
 
-- **`--case` cannot select loop-registered paid cases** (P3) — coverage audits, TPA and
+- **`--case` cannot select loop-registered paid cases** (P3) — TPA and
   plan-mode-no-op register their cases in a loop, so `test-paid-shards.ts --case <id>` runs
   nothing; teach `fileCaseRegistration` the loop pattern. Effort S.
 - **Mid-response `API Error:` in PTY sessions waits out the whole budget** (P3, policy call) —
@@ -2033,32 +2027,6 @@ Test infrastructure) — solve it there or here, once.
 
 **Depends on / blocked by:** none; sibling of the periodic-orphans TODO above.
 
-### P3: Extract the whole scope gate to a shared `{{SCOPE_GATE}}` resolver
-
-**What:** Move the duplicated scope-gate prose (heading, intro sentence, the
-plan-mode/named-target exceptions block, numbered items, the A/B/C menu, and the
-Recommendation line) from `plan-eng-review/SKILL.md.tmpl` and
-`plan-design-review/SKILL.md.tmpl` into a `scripts/resolvers/` module with 4-5
-injected variant slots (preceded-by list, item-2 phrasing, option-C vocabulary,
-recommendation tail, exceptions action tail).
-
-**Why:** The two copies are hand-synced today. The drift-guard test in
-`test/gen-skill-docs.test.ts` ("scope-gate exceptions drift-guard") makes the
-duplication safe but is a stopgap — one source of truth is the real fix. Filed
-as D5 of the eng review on the plan-mode auto-select-B change (2026-08-11).
-
-**Pros:** Single source for a load-bearing gate; future gate changes (new
-exceptions, wording tuning) land once.
-**Cons:** Touches the resolver registry and its tests; must preserve the exact
-generated bytes or re-baseline the carve/parity ceilings.
-
-**Context / where to start:** structural-only diff, sequenced AFTER the
-behavior change (refactor and behavior never together). The drift-guard test
-becomes the migration's acceptance check: extract, regen, confirm byte-identical
-output, then retire or simplify the guard. Effort: human ~half day / CC ~20 min.
-
-**Depends on / blocked by:** the plan-mode auto-select-B PR landing on main.
-
 ## Token-reduction follow-ups (Phase B, filed via /plan-eng-review on the plan-ceo-review carve)
 
 ### P2: v1.70 ship-review deferrals (specialist + adversarial findings, each verified)
@@ -2805,13 +2773,13 @@ qid-keyed per-finding count on a multi-finding fixture with `QUESTION_TUNING: tr
 
 **What:** Let users save and restore per-workstream (lane) context independently. On save: `/context-save --lane A "backend refactor"` writes a lane-tagged file. Or `/context-save lanes` reads the "Parallelization Strategy" section of the most recent plan file and auto-generates one saved context per lane. On restore: `/context-restore --lane A` loads just that lane's context. Useful when a plan has 3 independent workstreams and the user wants to pick one up in each of 3 Conductor windows.
 
-**Why:** Plans produced by `/plan-eng-review` already emit a lane table (Lane A: touches `models/` and `controllers/` sequentially; Lane B: touches `api/` independently; etc.). Right now there's no way to transfer that structure into resumable saved state. Users manually re-describe the scope in each window. Lane-tagged save/restore would be the bridge between "here's the plan" and "three people (or three AIs) are now working in parallel on it."
+**Why:** Plans from the old `/plan-eng-review` carried a lane table; the one-page version writes none, so this first needs another source of lanes (Lane A: touches `models/` and `controllers/` sequentially; Lane B: touches `api/` independently; etc.). Right now there's no way to transfer that structure into resumable saved state. Users manually re-describe the scope in each window. Lane-tagged save/restore would be the bridge between "here's the plan" and "three people (or three AIs) are now working in parallel on it."
 
-**Pros:** Turns `/plan-eng-review`'s parallelization output into actionable resume state. Reduces context-loss across Conductor workspace handoffs for multi-workstream plans.
+**Pros:** Reduces context-loss across Conductor workspace handoffs for multi-workstream plans.
 
 **Cons:** Net-new functionality (not a port from the old `/checkpoint` skill). The "spawn new Conductor windows" part needs research into whether Conductor has a spawn CLI. Also requires lane-tagging discipline in the save step (manual or extracted).
 
-**Context:** Source of the lane data model is `plan-eng-review/SKILL.md.tmpl:240-249` (the "Parallelization Strategy" output with Lane A/B/C dependency tables and conflict flags). Deferred from the v0.18.5.0 rename PR so the rename could land as a tight, low-risk fix. Saved files currently live at `~/.gstack/projects/$SLUG/checkpoints/YYYYMMDD-HHMMSS-<title>.md` with YAML frontmatter (branch, timestamp, etc.). The lane feature would add a `lane:` field to frontmatter and a `--lane` filter to both skills.
+**Context:** Deferred from the v0.18.5.0 rename PR so the rename could land as a tight, low-risk fix. Saved files currently live at `~/.gstack/projects/$SLUG/checkpoints/YYYYMMDD-HHMMSS-<title>.md` with YAML frontmatter (branch, timestamp, etc.). The lane feature would add a `lane:` field to frontmatter and a `--lane` filter to both skills.
 
 **Effort:** M (human: ~1-2 days / CC: ~45-60 min)
 **Priority:** P3 (nice-to-have, not blocking anyone yet)
@@ -3619,18 +3587,6 @@ Shipped: Default model changed to Sonnet for structure tests (~30), Opus retaine
 
 Shipped as v0.5.0 on main. Includes `/plan-design-review` (report-only design audit), `/qa-design-review` (audit + fix loop), and `/design-consultation` (interactive DESIGN.md creation). `{{DESIGN_METHODOLOGY}}` resolver provides shared 80-item design audit checklist.
 
-### Design outside voices in /plan-eng-review
-
-**What:** Extend the parallel dual-voice pattern (Codex + Claude subagent) to /plan-eng-review's architecture review section.
-
-**Why:** The design beachhead (v0.11.3.0) proves cross-model consensus works for subjective reviews. Architecture reviews have similar subjectivity in tradeoff decisions.
-
-**Context:** Depends on learnings from the design beachhead. If the litmus scorecard format proves useful, adapt it for architecture dimensions (coupling, scaling, reversibility).
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** Design outside voices shipped (v0.11.3.0)
-
 ### Outside voices in /qa visual regression detection
 
 **What:** Add Codex design voice to /qa for detecting visual regressions during bug-fix verification.
@@ -4148,15 +4104,6 @@ keep the exclusion. Consumers (catalog budget, coverage matrix) currently
 have no Windows signal.
 **Where:** test/helpers/skill-census.ts; test/skill-census.test.ts.
 **Effort:** S (human ~3h, CC ~20min + CI rounds).
-
-### P3: Tighten revived coverage-audit E2E assertions
-
-**What:** The revived skill-e2e-coverage-audit tests assert hasGap OR hasTested
-(near-vacuous) and reference skill sections their own DRIFT WARNING says moved.
-Tighten to conjunctive assertions and retarget the prompts at live sections;
-needs one paid run to validate, so it didn't ride the ship.
-**Where:** test/skill-e2e-coverage-audit.test.ts.
-**Effort:** S (human ~2h, CC ~15min + one paid run).
 
 ## Completed
 

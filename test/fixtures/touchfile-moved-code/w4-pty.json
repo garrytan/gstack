@@ -29,7 +29,6 @@
         "plan-design-with-ui-scope",
         "plan-devex-finding-floor",
         "plan-devex-review-plan-mode",
-        "plan-eng-multi-finding-batching",
         "plan-mode-no-op"
       ],
       "llmJudge": []
@@ -61,7 +60,6 @@
         "plan-design-with-ui-scope",
         "plan-devex-finding-floor",
         "plan-devex-review-plan-mode",
-        "plan-eng-multi-finding-batching",
         "plan-mode-no-op"
       ],
       "llmJudge": []

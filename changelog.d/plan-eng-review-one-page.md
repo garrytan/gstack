@@ -1,0 +1,5 @@
+`/plan-eng-review` now has one job: finding what your plan forgot and fixing the plan. It reads the code the plan touches, works out what happens to data people already have, when two processes run at once, in the other features that use the same code, and when a step fails halfway, and writes each fix into the plan with a test for it. It asks you only what people will notice.
+
+We had Opus 5.6 plan and build three real features with the old and the new version. The code passed as many hidden checks or more, for a little over half the money. Asking Claude to look for these gaps in one sentence did as well, so the skill's worth is that you don't have to remember it. Nine other features came out complete without any help, so harder cases are still needed to show more.
+
+You no longer get a separate review report, diagrams, confidence scores, a task list or a test-plan file: the plan itself is the result. It also no longer looks up a saved CEO plan or design doc on its own (name the file to include it), asks a second model, or reads what gstack learned in earlier sessions. For the product side of a plan, use `/plan-ceo-review`.

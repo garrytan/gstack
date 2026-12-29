@@ -61,7 +61,7 @@ describe.skipIf(process.platform === 'win32')('/codex prompt cleanup passes care
 });
 
 describe.skipIf(process.platform === 'win32')('plan-review prompt file lives in the project (#4842)', () => {
-  for (const skill of ['plan-ceo-review', 'plan-eng-review']) {
+  for (const skill of ['plan-ceo-review']) {
     test(skill, () => {
       const text = fs.readFileSync(path.join(ROOT, skill, 'sections', 'review-sections.md'), 'utf8');
       const spans = [...text.matchAll(/`([^`\n]+)`/g)].map(m => m[1]);
@@ -126,7 +126,7 @@ describe.skipIf(process.platform === 'win32')('plan-review prompt file is git-ex
     fs.writeFileSync(prompt, 'review this plan');
     spawnSync(path.join(ROOT, 'bin', 'gstack-codex-probe'), ['role-ready', 'exec'], { cwd, env, encoding: 'utf8', timeout: 30_000 });
   };
-  for (const skill of ['plan-ceo-review', 'plan-eng-review']) {
+  for (const skill of ['plan-ceo-review']) {
     test(skill, () => {
       const text = fs.readFileSync(path.join(ROOT, skill, 'sections', 'review-sections.md'), 'utf8');
       const at = text.indexOf('gstack-plan-prompt');

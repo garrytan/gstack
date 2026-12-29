@@ -397,8 +397,6 @@ test('every host renders /plan-eng-review as its own skill', async () => {
       expect(standalone, host).toBeDefined();
       const body = fs.readFileSync(path.join(out, standalone!.relativePath), 'utf8');
       expect(body).toMatch(/^---\nname: (gstack-)?plan-eng-review\n/);
-      expect(body).toContain('sections/review-sections.md');
-      expect(fs.existsSync(path.join(path.dirname(path.join(out, standalone!.relativePath)), 'sections', 'review-sections.md')), host).toBe(true);
     }
     const router = fs.readFileSync(path.join(out, 'SKILL.md'), 'utf8');
     expect(router).toContain('→ invoke `/plan-eng-review`');

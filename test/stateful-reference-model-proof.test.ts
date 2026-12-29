@@ -1,9 +1,9 @@
 /**
- * Value: protects=rendered stateful-testing guidance across plan-eng-review, test-audit, and QM edition, plus executable red/green proof of the four fault classes; fails_when=a rendered consumer skill drops/weakens a clause or any named fault class fails to reproduce RED on broken and GREEN on fixed; why_new=first deterministic consumer-path and virtual-time reference-model proof suite; seam=none; no_claim=Part 2 exercises a self-contained keyless virtual-time lease model (no production library callers) as an executable worked proof of the four fault classes, trace minimization, and repeat-switch rule
+ * Value: protects=rendered stateful-testing guidance in test-audit, plus executable red/green proof of the four fault classes; fails_when=a rendered consumer skill drops/weakens a clause or any named fault class fails to reproduce RED on broken and GREEN on fixed; why_new=first deterministic consumer-path and virtual-time reference-model proof suite; seam=none; no_claim=Part 2 exercises a self-contained keyless virtual-time lease model (no production library callers) as an executable worked proof of the four fault classes, trace minimization, and repeat-switch rule
  *
  * Executable keyless proof for shared stateful engineering/testing skill guidance:
  *   1. Rendered consumer-path verification scoped strictly to the stateful guidance
- *      section across Claude, Codex (.agents/skills), and QM edition outputs.
+ *      section across Claude and Codex (.agents/skills) outputs.
  *   2. Lightweight code-level independent reference model + deterministic virtual-time
  *      interleaving generator + trace minimizer proving minimized permanent regression
  *      traces reproduce the exact named observable failure (RED) on deliberately broken
@@ -86,13 +86,8 @@ describe('rendered consumer-path stateful testing guidance', () => {
     if (renderedCodexDir) fs.rmSync(renderedCodexDir, { recursive: true, force: true });
   });
 
-  test('plan-eng-review, test-audit, and QM edition render all clauses inside the stateful section itself', () => {
+  test('test-audit renders all clauses inside the stateful section itself', () => {
     const templateRefs: Array<{ label: string; file: string; placeholder: string }> = [
-      {
-        label: 'plan-eng-review template',
-        file: path.join(ROOT, 'plan-eng-review/sections/review-sections.md.tmpl'),
-        placeholder: '{{FLOW_AUDIT:plan}}',
-      },
       {
         label: 'test-audit template',
         file: path.join(ROOT, 'test-audit/SKILL.md.tmpl'),
@@ -104,21 +99,6 @@ describe('rendered consumer-path stateful testing guidance', () => {
     }
 
     const consumerPaths: Array<{ label: string; file: string; marker: string }> = [
-      {
-        label: 'plan-eng-review Claude',
-        file: path.join(ROOT, 'plan-eng-review/sections/review-sections.md'),
-        marker: '**Stateful systems (advisory — no new gate):**',
-      },
-      {
-        label: 'plan-eng-review Codex',
-        file: path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'),
-        marker: '**Stateful systems (advisory — no new gate):**',
-      },
-      {
-        label: 'plan-eng-review QM',
-        file: path.join(ROOT, 'qm/sandbox/skills/gstack-plan/SKILL.md'),
-        marker: '**Stateful systems (advisory — no new gate):**',
-      },
       {
         label: 'test-audit Claude',
         file: path.join(ROOT, 'test-audit/SKILL.md'),

@@ -11,7 +11,7 @@
  *
  * Value: protects=the "Shared preamble (load first)" pointer opens a tier 2+ preamble, before the start-command section, and names the shared file's id;
  *   fails_when=the pointer moves after the start command, or its id stops matching the shared file's heading;
- *   why_new=skill-fixture.test.ts pins only that the pointer follows plan-eng-review's scope gate;
+ *   why_new=skill-fixture.test.ts pins only that the pointer follows plan-design-review's scope gate;
  *   seam=none; no_claim=that a model honors the pointer (an eval question; resolver output only)
  */
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -217,7 +217,7 @@ describe('shared-preamble hoist', () => {
     }
   });
 
-  test('full opt-in: standard tier 2+ skills do not duplicate ### Format inline while plan-eng-review and preamble-full.md keep their rules', () => {
+  test('full opt-in: standard tier 2+ skills do not duplicate ### Format inline while preamble-full.md keeps the rules', () => {
     for (const host of ['claude', 'codex'] as const) {
       for (const skillName of ['review', 'ship', 'autoplan', 'office-hours', 'qa']) {
         const ctx = withFullPreamble({
@@ -232,18 +232,15 @@ describe('shared-preamble hoist', () => {
         expect(shared.match(/^### Format$/gm) ?? [], `${host}/${skillName} shared`).toHaveLength(1);
         expect(own.match(/^### Format$/gm) ?? [], `${host}/${skillName} inline`).toHaveLength(0);
       }
-      const engCtx = withFullPreamble({
-        skillName: 'plan-eng-review',
-        tmplPath: 'plan-eng-review/SKILL.md.tmpl',
+      const refDoc = generateFullPreambleReference(withFullPreamble({
+        skillName: 'review',
+        tmplPath: 'review/SKILL.md.tmpl',
         host,
         paths: HOST_PATHS[host],
         preambleTier: 3,
-      });
-      expect(generateSkillPreamble(engCtx).match(/^### Format$/gm) ?? [], `${host}/plan-eng-review inline`).toHaveLength(1);
-      const refDoc = generateFullPreambleReference(engCtx);
+      }));
       expect(refDoc.match(/^### Format$/gm) ?? [], `${host}/preamble-full.md`).toHaveLength(1);
       expect(refDoc).toContain('first question in a skill invocation is `D1`');
-      expect(refDoc).toContain('D-numbering: exclude the initial target menu');
     }
   });
 });

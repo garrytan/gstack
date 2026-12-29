@@ -33,8 +33,8 @@ function assertScopedEntry(preamble: string, planMode = true) {
   expect(preamble).toContain('starting from the Scope gate');
 }
 
-test('Design and Eng resolve the existing gate at the first executable preamble in every host', () => {
-  for (const host of ALL_HOST_CONFIGS) for (const skill of ['plan-design-review', 'plan-eng-review']) {
+test('Design resolves the existing gate at the first executable preamble in every host', () => {
+  for (const host of ALL_HOST_CONFIGS) for (const skill of ['plan-design-review']) {
     const ctx = context(skill, host);
     assertScopedEntry(generatePreamble(ctx), host.capabilities.planMode);
     const tmpl = fs.readFileSync(path.join(root, `${skill}/SKILL.md.tmpl`), 'utf8');

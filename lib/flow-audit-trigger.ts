@@ -1,6 +1,6 @@
 /**
  * Shared advisory selective handoff-disagreement trigger wording for
- * engineering review, unattended AutoPlan, /test-audit, and QM plan skills.
+ * AutoPlan's eng reviewer and /test-audit.
  *
  * Advisory guidance (no new stage, no mandatory report, no new command):
  *   1. Before drawing a handoff trace, name all three from source:

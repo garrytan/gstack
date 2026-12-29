@@ -16,8 +16,8 @@ describe('hermetic seeded PTY runtime', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-runtime-probe-'));
     const operatorHome = path.join(dir, 'operator-home');
     const oldRoot = path.join(operatorHome, '.claude', 'skills', 'gstack');
-    const section = 'plan-eng-review/sections/review-sections.md';
-    fs.mkdirSync(path.join(oldRoot, 'plan-eng-review', 'sections'), { recursive:true });
+    const section = 'plan-ceo-review/sections/review-sections.md';
+    fs.mkdirSync(path.join(oldRoot, 'plan-ceo-review', 'sections'), { recursive:true });
     fs.mkdirSync(path.join(oldRoot, 'bin'));
     fs.writeFileSync(path.join(oldRoot, section), 'STALE OPERATOR PHASE\n');
     fs.writeFileSync(path.join(oldRoot, 'bin/gstack-config'), '#!/bin/sh\necho stale-runtime\n', { mode:0o755 });
@@ -50,7 +50,7 @@ const stateDirectory = path.join(process.env.HOME,'.gstack');
 const methodologyPath = path.join(stateDirectory,'projects','probe','autoplan-design-methodology-owned','methodology.md');
 const inside = (file,directory) => { const relative=path.relative(directory,file); return relative==='' || (!relative.startsWith('..'+path.sep) && relative!=='..' && !path.isAbsolute(relative)); };
 
-const phase = spawnSync('bash',['-c','cat ~/.claude/skills/gstack/plan-eng-review/sections/review-sections.md'],{timeout:5000});
+const phase = spawnSync('bash',['-c','cat ~/.claude/skills/gstack/plan-ceo-review/sections/review-sections.md'],{timeout:5000});
 const config = spawnSync('bash',['-c','"$HOME/.claude/skills/gstack/bin/gstack-config" get codex_reviews'],{timeout:5000});
 const canonicalConfig = process.env.CLAUDE_CONFIG_DIR && spawnSync('bash',['-c','"$CLAUDE_CONFIG_DIR/skills/gstack/bin/gstack-config" get codex_reviews'],{timeout:5000});
 const codexHome = process.env.CODEX_HOME || path.join(process.env.HOME,'.codex');

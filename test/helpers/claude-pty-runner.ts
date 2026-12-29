@@ -21,10 +21,10 @@ export { nativePlanCallFingerprint, planCountQuestionPhase, parseQuestionPrompt,
 export type { AskUserQuestionFingerprint, Step0BoundaryPredicate } from './pty/auq';
 export { assertReviewReportAtBottom, hasCompletePlanReport, hasNativePlanCompletion, isQuestionlessNativePlanExit, evaluateOwnedNativePlanTerminal, hasNativePlanTerminal, assertReportAtBottomIfPlanWritten } from './pty/plan-native';
 export type { ReviewReportAtBottomResult, NativePlanTerminalReview, NativePlanTerminalAssessment, NativePlanTerminalEvaluator } from './pty/plan-native';
-export { ceoStep0Boundary, engSetupAUQ, engFirstReviewAUQ, engStep0Boundary } from './pty/boundaries';
+export { ceoStep0Boundary } from './pty/boundaries';
 export { runPlanSkillObservation } from './pty/runners/observation';
 export type { PlanSkillObservation, PlanSkillObservationOptions } from './pty/runners/observation';
-export { runPlanSkillCounting, countingCapture, isNativeCompletionSummary, readEngTestPlans } from './pty/runners/counting';
-export type { EngTestPlan, PlanSkillCountObservation, PlanSkillCountingOptions, CountingRun } from './pty/runners/counting';
+export { runPlanSkillCounting, countingCapture, isNativeCompletionSummary } from './pty/runners/counting';
+export type { PlanSkillCountObservation, PlanSkillCountingOptions, CountingRun } from './pty/runners/counting';
 export { planFloorDXPane, planFloorDXReplyInput, planFloorDXRedrawnReplyInput, runPlanSkillFloorCheck } from './pty/runners/floor';
 export type { PlanSkillFloorObservation, PlanFloorDXReply } from './pty/runners/floor';

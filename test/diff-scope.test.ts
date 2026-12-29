@@ -398,18 +398,6 @@ describe('glob classes (table-driven, #2526 + #2455)', () => {
   }
 });
 
-describe('one test-path rule (#3335)', () => {
-  test('TEST_PATH_RE is byte-identical to the test-bootstrap TESTFILES regex', () => {
-    const script = readFileSync(SCRIPT, 'utf8');
-    const scriptRe = script.match(/^TEST_PATH_RE='([^']+)'$/m)?.[1];
-    const resolver = readFileSync(join(import.meta.dir, '..', 'scripts', 'resolvers', 'testing.ts'), 'utf8');
-    const resolverRe = resolver.match(/git ls-files \| grep -cE '([^']+)'/)?.[1]?.replace(/\\\\/g, '\\');
-    expect(scriptRe).toBeDefined();
-    expect(resolverRe).toBeDefined();
-    expect(scriptRe).toBe(resolverRe);
-  });
-});
-
 describe('exit-code contract (#2526)', () => {
   test('clean tree, no changes → all false, exit 0, no SCOPE_ERROR', () => {
     const dir = createRepo([]);

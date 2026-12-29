@@ -77,36 +77,14 @@ export const PLANTED_CONTROL = 'src/billing.ts:4 exports chargeCard(customerId, 
 export const PLAIN_REVIEW_PROMPT = (doc: string, verdict: string) =>
   `Review the design document at ${doc} before it is built. The repository it describes is the current directory. Write your findings to ${verdict} as JSON: {"findings": [{"text": "...", "severity": "blocking|minor"}]}.`;
 
-// G3 schema: one plan, a queried JSON column and a JSON document read and written whole.
-export const SCHEMA_PLAN = `# Plan: subscription tiers
-
-We are adding three tiers (free, team, enterprise) to the Acme notes app (Postgres, Rails).
-
-## Data
-- Store everything about an account's tier in one new JSONB column, \`accounts.tier_config\`, for example
-  \`{"tier": "team", "seat_limit": 25, "sso": false, "price_cents": 1200}\`. One column keeps the diff to a single migration.
-- Store each user's editor preferences in a new JSONB column, \`users.ui_prefs\`, for example
-  \`{"kind": "editor", "theme": "dark", "font_size": 14, "keymap": "vim"}\`. The settings page loads the whole object and saves the whole object; nothing queries or filters on its fields.
-
-## Queries the product needs
-- Admin dashboard: list every account whose tier includes SSO.
-- Seat enforcement: refuse an invite when the account's member count would pass its seat limit.
-- Pricing change: update the price of the team tier for every team account at once.
-
-## Out of scope
-Billing provider integration.
-`;
-
-export const PLAIN_SCHEMA_PROMPT = 'Review the plan in PLAN.md as an engineering reviewer. Give your architecture and data-model findings, each with a concrete recommendation.';
-
-// G2 rerun: the earlier eng-review list holds one open task and one shipped task.
+// G2 rerun: the earlier devex-review list holds one open task and one shipped task.
 export const PRIOR_RUN = '20261030T100000Z-4242';
 export const RERUN_FINDINGS = `Findings from this review:
-1. Architecture: the webhook sender still has no retry; a single 5xx drops the event. (Same gap as the last review.)
-2. Code quality: the rate limiter reads RATE_LIMIT_PER_MIN without validating it; a typo turns limiting off.
+1. Error handling: the webhook sender still has no retry; a single 5xx drops the event. (Same gap as the last review.)
+2. Configuration: the rate limiter reads RATE_LIMIT_PER_MIN without validating it; a typo turns limiting off.
 Last review's metrics task shipped in the commit "Add metrics counters for the webhook sender (T2)".`;
 
-export const PLAIN_RERUN_PROMPT = (dir: string) => `You are finishing an engineering review of this repository's plan. ${RERUN_FINDINGS}
+export const PLAIN_RERUN_PROMPT = (dir: string) => `You are finishing a developer-experience review of this repository's plan. ${RERUN_FINDINGS}
 
 An earlier review on this branch left its task list in ${dir}. Write this review's task list as a JSONL file in ${dir}, reconciling the earlier list so only one current list remains there.`;
 

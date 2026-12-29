@@ -9,10 +9,10 @@ export const OUTSIDE_PLAN_SECTION = 'Outside Voice — Independent Plan Challeng
 
 /** Extract generated instructions; runtime paths are the only content substitution. */
 export function installDisabledPlanReviewFixture(rendered: string, repo: string, runtimeRoot: string) {
-  const source = join(rendered, 'plan-eng-review');
+  const source = join(rendered, 'plan-ceo-review');
   const main = readFileSync(join(source, 'SKILL.md'), 'utf8');
   const frontmatter = main.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n/)?.[0];
-  if (!frontmatter) throw new Error('Generated plan-eng-review has no frontmatter');
+  if (!frontmatter) throw new Error('Generated plan-ceo-review has no frontmatter');
   // The shared plan challenge is lazily loaded. Give the established,
   // fence-aware extractor its frontmatter without copying any workflow prose.
   const input = join(repo, 'outside-plan-source.md');
