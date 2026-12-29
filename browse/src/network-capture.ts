@@ -14,7 +14,8 @@
  */
 
 import * as fs from 'fs';
-import type { Response as PlaywrightResponse } from 'playwright';
+import type { Page, Response as PlaywrightResponse } from 'playwright';
+import { sitesOn } from './agent-sites';
 
 export interface CapturedResponse {
   url: string;
@@ -25,6 +26,9 @@ export interface CapturedResponse {
   timestamp: number;
   size: number;
   bodyTruncated: boolean;
+  /** Where it was captured: the sites on the page, and the tab. */
+  sites?: string[];
+  tabId?: number;
 }
 
 const MAX_BUFFER_SIZE = 50 * 1024 * 1024; // 50MB total
@@ -67,19 +71,20 @@ export class SizeCappedBuffer {
   }
 
   /** Export to JSONL file. */
-  exportToFile(filePath: string): number {
-    const lines = this.entries.map(e => JSON.stringify(e));
-    fs.writeFileSync(filePath, lines.join('\n') + '\n');
-    return this.entries.length;
+  exportToFile(filePath: string, show: (entry: CapturedResponse) => boolean = () => true): number {
+    const shown = this.entries.filter(show);
+    fs.writeFileSync(filePath, shown.map(e => JSON.stringify(e)).join('\n') + '\n');
+    return shown.length;
   }
 
   /** Summary of captured responses (URL, status, size). */
-  summary(): string {
-    if (this.entries.length === 0) return 'No captured responses.';
-    const lines = this.entries.map((e, i) =>
+  summary(show: (entry: CapturedResponse) => boolean = () => true): string {
+    const shown = this.entries.filter(show);
+    if (shown.length === 0) return 'No captured responses.';
+    const lines = shown.map((e, i) =>
       `  [${i + 1}] ${e.status} ${e.url.slice(0, 100)} (${Math.round(e.size / 1024)}KB${e.bodyTruncated ? ', truncated' : ''})`
     );
-    return `${this.entries.length} responses (${Math.round(this.totalSize / 1024)}KB total):\n${lines.join('\n')}`;
+    return `${shown.length} responses (${Math.round(shown.reduce((sum, e) => sum + e.size, 0) / 1024)}KB total):\n${lines.join('\n')}`;
   }
 }
 
@@ -98,10 +103,11 @@ export function getCaptureBuffer(): SizeCappedBuffer {
 }
 
 /** Create the response listener function. */
-function createResponseListener(filter: RegExp | null): (response: PlaywrightResponse) => Promise<void> {
+function createResponseListener(filter: RegExp | null, page?: Page, tabId?: number): (response: PlaywrightResponse) => Promise<void> {
   return async (response: PlaywrightResponse) => {
     const url = response.url();
     if (filter && !filter.test(url)) return;
+    const sites = page && sitesOn(page);
 
     // Skip non-content responses (redirects, 204, etc.)
     const status = response.status();
@@ -139,6 +145,8 @@ function createResponseListener(filter: RegExp | null): (response: PlaywrightRes
       timestamp: Date.now(),
       size: bodySize,
       bodyTruncated: truncated,
+      ...(sites && { sites }),
+      ...(tabId !== undefined && { tabId }),
     };
 
     captureBuffer.push(entry);
@@ -146,10 +154,10 @@ function createResponseListener(filter: RegExp | null): (response: PlaywrightRes
 }
 
 /** Start capturing response bodies. */
-export function startCapture(filterPattern?: string): { filter: string | null } {
+export function startCapture(filterPattern?: string, page?: Page, tabId?: number): { filter: string | null } {
   captureFilter = filterPattern ? new RegExp(filterPattern) : null;
   captureActive = true;
-  captureListener = createResponseListener(captureFilter);
+  captureListener = createResponseListener(captureFilter, page, tabId);
   return { filter: filterPattern || null };
 }
 
@@ -174,6 +182,6 @@ export function clearCapture(): void {
 }
 
 /** Export captured responses to JSONL file. */
-export function exportCapture(filePath: string): number {
-  return captureBuffer.exportToFile(filePath);
+export function exportCapture(filePath: string, show?: (entry: CapturedResponse) => boolean): number {
+  return captureBuffer.exportToFile(filePath, show);
 }

@@ -17,7 +17,7 @@
  *   - Every lock-holder uses try { ... } finally { release() } so errors don't leak locks.
  */
 
-import type { Page } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import type { BrowserManager } from './browser-manager';
 import { lookupCdpMethod, type CdpAllowEntry } from './cdp-allowlist';
 import { logTelemetry } from './telemetry';
@@ -120,6 +120,11 @@ export async function getOrCreateCdpSession(
     });
   });
   return session;
+}
+
+/** Browser-wide session, for what happens before a page is known. It ends with the browser's connection. */
+export async function openBrowserCdpSession(browser: Browser): Promise<any> {
+  return browser.newBrowserCDPSession();
 }
 
 // ─── $B cdp bridge ─────────────────────────────────────────────

@@ -12,6 +12,8 @@ import { generatePickerCode } from './cookie-picker-routes';
 import { formatCookieImportResult, parseCookieImportArgs, runCookieImport, validateCookieTarget } from './cookie-import-operation';
 import { validateCookieAuthOptions, validateCookieStorageSupport } from './cookie-auth-verification';
 import { validateNavigationUrl } from './url-validation';
+import { assertSite } from './agent-sites';
+import { untilStopped } from './site-guard';
 import { downloadChecked, followRedirects } from './checked-redirects';
 import { validateOutputPath, validateReadPath } from './path-security';
 import { guardScreenshotPath } from './screenshot-size-guard';
@@ -158,7 +160,7 @@ export async function handleWriteCommand(
       // must not leave stale content that could resurrect on a later context recreation.
       session.clearLoadedHtml();
       const normalizedUrl = await validateNavigationUrl(url);
-      const response = await page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      const response = await untilStopped(page, page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }));
       const status = response?.status() || 'unknown';
       return `Navigated to ${normalizedUrl} (${status})`;
     }
@@ -166,21 +168,21 @@ export async function handleWriteCommand(
     case 'back': {
       if (inFrame) throw new Error('Cannot use back inside a frame. Run \'frame main\' first.');
       session.clearLoadedHtml();
-      await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 });
+      await untilStopped(page, page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }));
       return `Back → ${page.url()}`;
     }
 
     case 'forward': {
       if (inFrame) throw new Error('Cannot use forward inside a frame. Run \'frame main\' first.');
       session.clearLoadedHtml();
-      await page.goForward({ waitUntil: 'domcontentloaded', timeout: 15000 });
+      await untilStopped(page, page.goForward({ waitUntil: 'domcontentloaded', timeout: 15000 }));
       return `Forward → ${page.url()}`;
     }
 
     case 'reload': {
       if (inFrame) throw new Error('Cannot use reload inside a frame. Run \'frame main\' first.');
       session.clearLoadedHtml();
-      await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 });
+      await untilStopped(page, page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 }));
       return `Reloaded ${page.url()}`;
     }
 
@@ -727,6 +729,7 @@ export async function handleWriteCommand(
       };
       if (options.domains || options.all) {
         if (options.domains) {
+          options.domains.forEach(domain => assertSite(`https://${domain}/`));
           const targetUrl = validateCookieTarget(target, options.domains[0]);
           if (!options.domains.every(domain => cookieDomainMatches(targetUrl.hostname, '.' + domain))) {
             throw new CookieImportError('The requested cookie domain does not match the current page. Navigate to the target site first.', 'target_mismatch');
@@ -1267,6 +1270,7 @@ export async function handleWriteCommand(
             ? mimeToExt(contentType.split(';')[0].trim())
             : '.bin';
           const finalPath = path.join(TEMP_DIR, `browse-download-${Date.now()}${ext}`);
+          validateOutputPath(finalPath);
           fs.renameSync(tempPath, finalPath);
           const sizeKB = Math.round(buffer.length / 1024);
           return `Downloaded: ${finalPath} (${sizeKB}KB, ${contentType.split(';')[0].trim()})${suggested ? ` [${suggested}]` : ''}`;

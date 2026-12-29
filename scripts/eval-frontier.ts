@@ -17,6 +17,24 @@ const patterns: Record<EvalSeat, RegExp> = {
   'google/judge': /^gemini-(\d{1,2})(?:\.(\d{1,2}))?-carbon$/,
 };
 
+// Every other name of the form provider-version-family is a family nobody has looked at yet.
+// A bare OpenAI name such as gpt-7 counts only above the Astra pin.
+const known: Record<Provider, { id: RegExp; names: string[] }> = {
+  anthropic: { id: /^claude-([a-z]{1,24})-\d{1,2}(?:-\d{1,2})?(?:-20\d{6})?$/, names: ['opus', 'sonnet', 'haiku', 'fable'] },
+  openai: { id: /^gpt-\d{1,2}(?:\.\d{1,2})?-([a-z]{1,24})$/, names: ['astra', 'sol', 'luna', 'terra', 'pro', 'mini', 'nano', 'codex'] },
+  google: { id: /^gemini-(?:\d{1,2}(?:\.\d{1,2})?-)?([a-z]{1,24})(?:-preview)?$/, names: ['neon', 'carbon', 'argon', 'hydrogen', 'helium', 'flash', 'pro', 'live', 'transcribe'] },
+};
+
+export function newFamilies(catalogs: Catalog[]): string[] {
+  const astra = version(patterns['openai/frontier'].exec(roster.models['openai/frontier'])!);
+  return catalogs.flatMap(({ provider, ids }) => ids.filter(id => {
+    const name = known[provider].id.exec(id)?.[1];
+    if (name) return !known[provider].names.includes(name);
+    const bare = provider === 'openai' && /^gpt-(\d{1,2})(?:\.(\d{1,2}))?$/.exec(id);
+    return bare && version(bare) > astra;
+  })).sort();
+}
+
 function version(match: RegExpExecArray): number {
   return Number(match[1]) * 100 + Number(match[2] ?? 0);
 }
@@ -47,7 +65,10 @@ export function propose(catalogs: Catalog[]) {
       warnings.push(`Review new OpenAI family manually: ${id}`);
     }
   }
-  return { models, warnings, changed: seats.some(seat => models[seat] !== roster.models[seat]) };
+  const seen: string[] = roster.unplaced;
+  const added = newFamilies(catalogs).filter(id => !seen.includes(id));
+  for (const id of added) warnings.push(`New model family without an eval seat: ${id}`);
+  return { models, unplaced: [...seen, ...added], warnings, changed: added.length > 0 || seats.some(seat => models[seat] !== roster.models[seat]) };
 }
 
 export async function listModels(provider: Provider, env: NodeJS.ProcessEnv, get: Fetcher): Promise<Catalog> {
@@ -97,7 +118,7 @@ if (import.meta.main) {
   if (process.env.MODEL_FRONTIER_REPORT) writeFileSync(process.env.MODEL_FRONTIER_REPORT, report + '\n');
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Eval model lists\n\`\`\`json\n${report}\n\`\`\`\n`);
   if (result.changed && process.env.GITHUB_OUTPUT) {
-    const proposal = { checked: new Date().toISOString().slice(0, 10), models: result.models };
+    const proposal = { checked: new Date().toISOString().slice(0, 10), models: result.models, unplaced: result.unplaced };
     appendFileSync(process.env.GITHUB_OUTPUT, `proposal=${JSON.stringify(proposal)}\n`);
   }
 }

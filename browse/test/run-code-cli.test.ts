@@ -274,7 +274,6 @@ describe('run-code strict non-replay HTTP transport & Bun idle timeout', () => {
             resetIdleTimer: () => {},
             getTokenInfo: () => ({ clientId: 'root', scopes: ['read', 'write', 'admin', 'meta'], token: 'root-tok' }),
             isRootRequest: () => true,
-            isPinnedExtensionRequest: () => false,
             commands: {
               handle: async (body: any) => {
                 expect(body.command).toBe('run-code');

@@ -8,11 +8,13 @@
  *     blocking merge bypasses, host file writes/reads via git flags and escapes,
  *     `dontAsk` permission mode, disabled MCP/hooks, and `--max-budget-usd`.
  *   - `codex exec` always runs with `--sandbox workspace-write`, `-C <worktree>`,
- *     network access off, `approval_policy="never"`, and `--json`.
+ *     network access off, `approval_policy="never"`, `--json`, and without the
+ *     user's MCP servers, apps and plugins.
  */
 import * as path from 'node:path';
 import { resolveClaudeCommand, type ClaudeCommand } from '../../lib/claude-bin';
 import { codexCatalogOverrideArgs } from '../../lib/codex-model-catalog';
+import { codexServiceArgs, hasCodexServiceArgs } from '../../lib/codex-services';
 import { CODEX_EFFORT_LEVELS, type CodexEffort } from '../../lib/model-catalog';
 
 export const DEFAULT_CODEX_LANE_EFFORT: CodexEffort = 'high';
@@ -390,8 +392,8 @@ export function assertSafeLaunchArgs(harness: LocalHarness, args: readonly strin
   if (!configs.includes('sandbox_workspace_write.network_access=false')) {
     throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must disable sandbox network access');
   }
-  if (!configs.includes('mcp_servers={}')) {
-    throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must clear inherited mcp_servers={}');
+  if (!hasCodexServiceArgs(args)) {
+    throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', "refused: codex lane must switch off the user's mcp_servers, apps and plugins (lib/codex-services.ts)");
   }
   const effortConfigs = configs
     .map((c) => /^model_reasoning_effort\s*=\s*(.+)$/.exec(c)?.[1]?.trim())
@@ -474,7 +476,7 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
     '--json',
     '-c', 'approval_policy="never"',
     '-c', 'sandbox_workspace_write.network_access=false',
-    '-c', 'mcp_servers={}',
+    ...codexServiceArgs({ codexBin: cmd.command, codexArgsPrefix: cmd.argsPrefix, cwd: resolvedWorktree, env }),
     '-c', `model_reasoning_effort="${effort}"`,
     ...(model ? [`--model=${model}`] : []),
   ];

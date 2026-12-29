@@ -138,15 +138,14 @@ When a user runs `pair-agent --client`, the daemon starts an ngrok tunnel so a r
 
 The fix is **two HTTP listeners**, not one:
 
-- **Local listener** (`127.0.0.1:LOCAL_PORT`) — always bound. Serves token bootstrap (`POST /extension-token`, released only to the pinned extension identity), `/health` (liveness/status only — never a token), `/cookie-picker`, `/inspector/*`, `/welcome`, `/refs`, the side panel's terminal sessions (`/pty-session`), and the full command surface. Never forwarded.
+- **Local listener** (`127.0.0.1:LOCAL_PORT`) — always bound. Serves `/health` (liveness/status only — never a token), `/cookie-picker`, `/inspector/*`, `/welcome`, `/refs`, the side panel's terminal sessions (`/pty-session`), and the full command surface. Never forwarded.
 - **Tunnel listener** (`127.0.0.1:TUNNEL_PORT`) — bound lazily on `/tunnel/start`, torn down on `/tunnel/stop`. Serves a locked allowlist: `/connect` (pairing ceremony, unauth + rate-limited) and `/command` (scoped tokens only, further restricted to a browser-driving command allowlist). Everything else 404s.
 
 ngrok forwards only the tunnel port. The security property comes from **physical port separation**: a tunnel caller cannot reach `/health` or `/cookie-picker` because those paths don't exist on that TCP socket. Header inference (check `x-forwarded-for`, check origin) is unreliable (ngrok header behavior changes; local proxies can add these headers); socket separation isn't.
 
 | Endpoint | Local listener | Tunnel listener | Notes |
 |---|---|---|---|
-| `GET /health` | public (liveness/status only — never a token) | 404 | Token bootstrap moved to `POST /extension-token` (v1.63) |
-| `POST /extension-token` | pinned Origin (`chrome-extension://<GSTACK_EXTENSION_ID>`) + loopback Host | 404 | The only endpoint that hands out the root token |
+| `GET /health` | public (liveness/status only — never a token) | 404 | No route hands out a token, see below |
 | `GET /connect` | public (`{alive:true}`) | public (`{alive:true}`) | Probe path for tunnel liveness |
 | `POST /connect` | public (rate-limited 300/min) | public (rate-limited) | Setup-key exchange for pair-agent |
 | `POST /command` | auth (Bearer root OR scoped) | auth (scoped only, allowlisted commands) | Root token on tunnel = 403 |
@@ -160,8 +159,13 @@ ngrok forwards only the tunnel port. The security property comes from **physical
 | `GET /activity/stream` | Bearer OR HttpOnly `gstack_sse` cookie | 404 | SSE. ?token= query param no longer accepted |
 | `GET /inspector/events` | Bearer OR HttpOnly `gstack_sse` cookie | 404 | SSE. Same cookie as /activity/stream |
 | `POST /sse-session` | auth (Bearer) | 404 | Mints the view-only 30-min SSE session cookie |
+| `POST /panel-connect` | extension's Origin and proof of the panel key | 404 | Gives the side panel in a person's own Chrome the root token |
 
-**Extension token bootstrap (v1.63.0.0).** `GET /health` never carries a token in any mode — it is liveness/status only. The sidebar extension obtains the root token via `POST /extension-token`, which releases it only when the caller's Origin is exactly `chrome-extension://<GSTACK_EXTENSION_ID>` (pinned by the `key` field in `extension/manifest.json`; reproduce the derivation with `bun browse/scripts/extension-id.ts`) and the Host header parses to a loopback hostname — parsed with `new URL()`, never compared raw, because Host carries the port. Web pages cannot forge a `chrome-extension://` Origin, and the endpoint is never added to the tunnel allowlist, so the tunnel surface 404s it by default-deny.
+**How the side panel gets the root token.** The daemon tells the extension its port and token through the browser it started itself (`BrowserManager.connectExtension`): it writes them into the session storage of the extension's service worker, again for each new worker. Only an extension with the pinned id is told (`GSTACK_EXTENSION_ID` in `browse/src/extension-id.ts`, from the `key` field in `extension/manifest.json`; reproduce it with `bun browse/scripts/extension-id.ts`). Web pages and content scripts can't read that storage, it is gone when the browser closes, and the extension sends the token only to the port it came with.
+
+**The side panel in a person's own Chrome** has a key of its own, `panel-key` in the gstack home (0600; `browse/src/panel-key.ts`). `bin/gstack-extension key` puts `PORT:KEY` on the clipboard, the person pastes it into the side panel's port field once, and the extension keeps it in local storage closed to content scripts. The key never travels: over `POST /panel-connect` the daemon shows with an HMAC over the port and two nonces that it has the key, then the extension does, and gets the root token of that daemon. A program that took the port learns nothing, and can't pass a proof on to a daemon on another port. Browsers don't let a page send the extension's Origin, so the key is no use to a page either. The daemon notes the port in `panel-port` in its state directory and the next one starts there, so the panel connects again by itself after a restart. `gstack-extension key --new` replaces the key; the token somebody got with the old one ends with that daemon.
+
+**What a paired agent can't read.** The daemon's own files (the state file with the root token, logs, saved sessions), by any command, by `GET /file`, or by a page that sends the browser to a `file://` address. While an agent is paired, the browser opens only local files that `goto` would open for it.
 
 **Tunnel surface denial logs.** Every rejection on the tunnel listener (`path_not_on_tunnel`, `root_token_on_tunnel`, `missing_scoped_token`, `disallowed_command:*`) is recorded asynchronously to `~/.gstack/security/attempts.jsonl` with timestamp, source IP (from `x-forwarded-for`), path, and method. Rate-capped at 60 writes/min globally to prevent log-flood DoS.
 

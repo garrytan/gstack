@@ -64,11 +64,19 @@ describe('shouldEnableChromiumSandbox', () => {
     expect(shouldEnableChromiumSandbox(() => false)).toBe(true);
   });
 
-  it('win32 → false (sandbox fails in Bun→Node→Chromium chain)', async () => {
+  it('win32, no CI/CONTAINER → true', async () => {
     setPlatform('win32');
-    process.getuid = (() => 1000) as typeof process.getuid;
+    process.getuid = undefined as unknown as typeof process.getuid;
     const { shouldEnableChromiumSandbox } = await import('../src/browser-manager');
-    expect(shouldEnableChromiumSandbox()).toBe(false);
+    expect(shouldEnableChromiumSandbox(() => false)).toBe(true);
+  });
+
+  it('win32 + GSTACK_CHROMIUM_NO_SANDBOX=1 → false', async () => {
+    setPlatform('win32');
+    process.env.GSTACK_CHROMIUM_NO_SANDBOX = '1';
+    process.getuid = undefined as unknown as typeof process.getuid;
+    const { shouldEnableChromiumSandbox } = await import('../src/browser-manager');
+    expect(shouldEnableChromiumSandbox(() => false)).toBe(false);
   });
 
   it('linux + CI=1 → false', async () => {

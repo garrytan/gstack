@@ -17,24 +17,47 @@
 
 import type { ChildProcess } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page, type Request, type Locator, type Cookie } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page, type Request, type Locator, type Cookie, type Worker } from 'playwright';
 import { writeSecureFile, mkdirSecure } from './file-permissions';
 import { addConsoleEntry, addNetworkEntry, addDialogEntry, type DialogEntry, type NetworkEntry } from './buffers';
 import { emitActivity } from './activity';
 import { validateNavigationUrl, blockedNavigationReason } from './url-validation';
+import { isLimited, limitedClient, mayUse, openedFrom, pageSites, refuseSite, sitesOn, withoutSiteLimit } from './agent-sites';
+import { guardFiles, guardTab, isTakenOver, lastUsersOf, openedByLimited, sameUsers, setLastUsers, stopsIn, untilStopped } from './site-guard';
+import { getClientSession } from './token-registry';
 import { TabSession, type DeviceProfile, type RefEntry, type SnapshotBaseline } from './tab-session';
 import { resolveChromiumProfile, cleanSingletonLocks, resolveConfig } from './config';
 import { claimProfile, ensureProjectProfile } from './chromium-profiles';
 import { launchWithXProtectHeal } from './xprotect-heal';
-import { explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbox } from './chromium-sandbox';
+import { checkWindowsSandbox, explainSandboxFailure, sandboxBlockedByHost, shouldEnableChromiumSandbox } from './chromium-sandbox';
 import { DIRECT_PROXY_ARG, forcesDirect } from './proxy-config';
 import { assertPublicOnlyLaunch, WEBRTC_PROXIED_ONLY_ARG } from './public-only';
 import { readPidStartTime, shouldSpawnXvfb, spawnFreeXvfb, xvfbInstallHint, type XvfbHandle } from './xvfb';
-import { withCdpSession } from './cdp-bridge';
+import { withBoundedCdpSession, withCdpSession } from './cdp-bridge';
+import { allowedExtensionOrigin } from './extension-id';
 import { applyDevice } from './device-emulation';
 import { resultLine } from '../../lib/result-codes';
 import { sanitizeEcho } from '../../lib/sanitize-echo';
 import type { MemorySnapshot, MemoryStructureStats, MemoryTabSnapshot, MemoryProcess } from './memory-snapshot';
+
+declare const chrome: any;
+declare let serverPort: number;
+declare let authToken: string;
+
+/**
+ * Runs inside the extension's service worker. extension/background.js picks the
+ * connection up from session storage, which web pages and content scripts can't
+ * read; the variables are for a copy that is older than this daemon.
+ */
+const TELL_EXTENSION = async (connection: { port: number; token: string } | null): Promise<void> => {
+  if (!connection) return;
+  await chrome.storage.session.set({ connection });
+  // A worker that is just starting may not have run its script yet.
+  for (let i = 0; i < 20 && typeof authToken === 'undefined'; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  if (typeof serverPort === 'undefined' || typeof authToken === 'undefined') return;
+  serverPort = connection.port;
+  authToken = connection.token;
+};
 
 /**
  * Headless GPU flags (#2709): on macOS 26 / Apple Silicon the headless-shell
@@ -303,10 +326,20 @@ export const TAB_PROBE_TIMEOUT_MS = 1_000;
 const TAB_STORAGE_READ_TIMEOUT_MS = 5_000;
 
 type TabStorage = { localStorage: Record<string, string>; sessionStorage: Record<string, string> };
-type TabReadKind = 'probe' | 'title' | 'storage';
+type TabReadKind = 'probe' | 'title' | `storage ${string}`;
 
 function urlOrigin(url: string): string {
   return URL.canParse(url) ? new URL(url).origin : '';
+}
+
+/**
+ * DevTools ids of the two storage areas of `url`'s site. Chromium refuses a read
+ * or write when the tab shows no document of that site at that moment, and the
+ * page's own scripts never see the call.
+ */
+function storageIds(url: string) {
+  const storageKey = url.startsWith('file:') ? 'file:///' : `${urlOrigin(url)}/`;
+  return { local: { storageKey, isLocalStorage: true }, session: { storageKey, isLocalStorage: false } };
 }
 
 /**
@@ -346,6 +379,10 @@ export interface BrowserState {
      * In-memory only.
      */
     owner?: string;
+    /** The limited agents that used the page. In-memory only. */
+    usedBy?: string[];
+    /** The owner ran a command in it since then. In-memory only. */
+    takenOver?: boolean;
     /** `$B device` profile, re-applied before the restored tab's first request. */
     device?: DeviceProfile;
     /** The tab's id before the save, so scopes on it follow it to its restored id. In-memory only. */
@@ -666,6 +703,41 @@ export class BrowserManager {
     }
   }
 
+  private extensionConnection: { port: number; token: string } | null = null;
+  private readonly connectedContexts = new WeakSet<BrowserContext>();
+
+  /**
+   * Tell the side panel's extension where this daemon listens and give it the
+   * key, through the browser we started ourselves. No HTTP route hands the key
+   * out. The extension's service worker comes and goes, so each new one is told
+   * again; an extension with another id is never told.
+   */
+  connectExtension(connection = this.extensionConnection): void {
+    this.extensionConnection = connection;
+    const context = this.context;
+    if (!connection || !context || this.connectedContexts.has(context)) return;
+    this.connectedContexts.add(context);
+    const tell = (worker: Worker) => {
+      if (!worker.url().startsWith(`${allowedExtensionOrigin()}/`)) return;
+      worker.evaluate(TELL_EXTENSION, this.extensionConnection).catch((err: any) => {
+        console.warn(`[browse] Could not connect the side panel: ${err.message}`);
+      });
+    };
+    context.on('serviceworker', tell);
+    context.serviceWorkers().forEach(tell);
+  }
+
+  /** The handle is on the `browser` field when launched, and on the context with a persistent profile. */
+  getBrowser(): Browser | null {
+    return this.browser ?? this.context?.browser() ?? null;
+  }
+
+  /** Ask before this browser opens a file:// address (site-guard.ts). A paired agent's command asks for it again. */
+  private async guardFileLoads(browser: Browser | null): Promise<void> {
+    if (!browser) return;
+    await guardFiles(browser).catch((err: any) => console.warn(`[browse] Could not watch file loads: ${err.message}`));
+  }
+
   async launch() {
     this.closing = false;
     // ─── Extension Support ────────────────────────────────────
@@ -686,6 +758,8 @@ export class BrowserManager {
       const message = err instanceof Error ? err.message : String(err);
       throw new Error(`Chromium at GSTACK_CHROMIUM_PATH=${executablePath} failed to launch: ${message}\nFix: point GSTACK_CHROMIUM_PATH at a working Chromium or Chrome binary, or unset it to use Playwright's bundled Chromium.`, { cause: err });
     };
+
+    await checkWindowsSandbox(executablePath ?? (extensionsDir ? chromium.executablePath() : undefined));
 
     // Docker/CI/root: Chromium sandbox requires unprivileged user namespaces which
     // are typically disabled in containers and are never available for the root
@@ -744,6 +818,8 @@ export class BrowserManager {
       this.onBrowserDisconnected(this.browser, () => {
         void handleChromiumDisconnect(this.browser);
       });
+      await this.guardFileLoads(this.browser);
+      this.connectExtension();
       for (const page of this.context.pages()) await page.close().catch(() => {});
       this.trackOpenedPages(this.context);
       if (Object.keys(this.extraHeaders).length > 0) {
@@ -772,11 +848,8 @@ export class BrowserManager {
       handleSIGINT: false,
       handleSIGTERM: false,
       handleSIGHUP: false,
-      // On Windows, Chromium's sandbox fails when the server is spawned through
-      // the Bun→Node process chain (GitHub #276). Disable it — local daemon
-      // browsing user-specified URLs has marginal sandbox benefit. Also disabled
-      // on Linux root/CI/container, where the sandbox requires unprivileged user
-      // namespaces that aren't available.
+      // Off on Linux root/CI/container, where the sandbox requires unprivileged
+      // user namespaces that aren't available.
       chromiumSandbox: shouldEnableChromiumSandbox(),
       ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
       // Playwright injects --mute-audio into its headless defaults, so opt-in
@@ -806,6 +879,7 @@ export class BrowserManager {
       this.chromiumProcInfo = pid ? { pid, startTime: readPidStartTime(pid) } : null;
     }
 
+    await this.guardFileLoads(this.browser);
     this.context = await this.browser.newContext(contextOptions);
     this.trackOpenedPages(this.context);
 
@@ -910,6 +984,8 @@ export class BrowserManager {
     // Used by GStack Browser.app to point at the bundled Chromium.
     const executablePath = process.env.GSTACK_CHROMIUM_PATH || undefined;
 
+    await checkWindowsSandbox(executablePath ?? chromium.executablePath());
+
     // NOTE (#2242): the in-place "rebrand" that patched the Chromium .app's
     // Info.plist (global "Google Chrome for Testing" → "GStack Browser"
     // replace) and overwrote its Resources/*.icns is deliberately GONE.
@@ -997,6 +1073,8 @@ export class BrowserManager {
     this.browser = this.context.browser();
     this.connectionMode = 'headed';
     this.intentionalDisconnect = false;
+    await this.guardFileLoads(this.browser);
+    this.connectExtension();
 
     // ─── Anti-bot-detection patches ───────────────────────────────
     // Apply Layer C stealth (applyStealth): masks navigator.webdriver,
@@ -1055,7 +1133,9 @@ export class BrowserManager {
       this.pages.set(id, page);
       this.tabSessions.set(id, new TabSession(page));
       this.activeTabId = id;
+      openedFrom(page, ['unknown:']);
       this.wirePageEvents(page);
+      void this.limitOpenedWindow(page, id);
       // Inject indicator on the new tab
       page.evaluate(indicatorScript).catch(() => {});
       console.log(`[browse] New tab detected (id=${id}, total=${this.pages.size})`);
@@ -1257,14 +1337,28 @@ export class BrowserManager {
       this.tabOwnership.set(id, owner);
     }
 
+    openedFrom(page, null);
     // Wire up console/network/dialog capture
     if (!adopted) this.wirePageEvents(page);
 
-    if (normalizedUrl) {
-      await page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    let refused = false;
+    try {
+      await guardTab(this, page);
+    } catch (err) {
+      await page.close().catch(() => {});
+      if (!scope && this.pages.has(activeBefore)) this.activeTabId = activeBefore;
+      throw err;
     }
-
-    return id;
+    try {
+      if (normalizedUrl) await untilStopped(page, page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }));
+    } catch (err) {
+      refused = limitedClient() !== null && stopsIn(page) > 0;
+      if (!refused && mayUse(limitedClient(), page.url())) throw err;
+    }
+    if (!refused && mayUse(limitedClient(), page.url())) return id;
+    await page.close().catch(() => {});
+    if (!scope && this.pages.has(activeBefore)) this.activeTabId = activeBefore;
+    return refuseSite();
   }
 
   async closeTab(id?: number): Promise<void> {
@@ -1483,17 +1577,21 @@ export class BrowserManager {
    * TAB_PROBE_TIMEOUT_MS: a tab whose renderer is stuck comes back with
    * `busy: true` and an empty title instead of hanging the list (#3247).
    */
-  async getTabListWithTitles(): Promise<Array<{ id: number; url: string; title: string; active: boolean; busy: boolean; owner: string | null }>> {
+  async getTabListWithTitles(): Promise<Array<{ id: number; url: string; title: string; active: boolean; busy: boolean; owner: string | null; sites?: string[] }>> {
     const activeId = this.getActiveTabId();
     return Promise.all([...this.pages].map(async ([id, page]) => {
-      const title = await withinTabBudget(
-        this.sharedTabRead(page, 'title', () => page.title().catch(() => '')), TAB_PROBE_TIMEOUT_MS);
+      const read = await withinTabBudget(this.sharedTabRead(page, 'title', async () => {
+        const before = pageSites(page);
+        const title = await page.title().catch(() => '');
+        return { title, sites: [...before, ...pageSites(page)] };
+      }), TAB_PROBE_TIMEOUT_MS);
       return {
         id,
         url: page.url(),
-        title: title ?? '',
+        title: read?.title ?? '',
+        sites: [...(read?.sites ?? []), ...pageSites(page)],
         active: id === activeId,
-        busy: title === undefined,
+        busy: read === undefined,
         owner: this.tabOwnership.get(id) ?? null,
       };
     }));
@@ -1759,11 +1857,9 @@ export class BrowserManager {
       }
     }
 
-    // Chromium process tree. Browser handle may be on the `browser` field
-    // (launched mode) or accessible via `context.browser()` (persistent
-    // context / headed mode); try both.
+    // Chromium process tree.
     let processes: MemoryProcess[] | null = null;
-    const browser: Browser | null = this.browser ?? (this.context ? this.context.browser() : null);
+    const browser = this.getBrowser();
     if (browser) {
       try {
         // `newBrowserCDPSession` is browser-wide. Not exposed on every
@@ -1914,9 +2010,12 @@ export class BrowserManager {
     const session = new TabSession(page);
     if (listenerId === undefined) this.wirePageEvents(page);
     this.pendingPageTabIds.set(page, tabId);
+    openedFrom(page, null);
+    sameUsers(pinned, page);
     try {
+      await guardTab(this, page);
       if (loaded) await session.setTabContent(loaded.html, { waitUntil: loaded.waitUntil });
-      else if (url !== 'about:blank') await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      else if (url !== 'about:blank') await untilStopped(page, page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 }));
     } catch (err) {
       this.pendingPageTabIds.delete(page);
       await page.close().catch(() => {});
@@ -2008,6 +2107,8 @@ export class BrowserManager {
         loadedHtml: loaded?.html,
         loadedHtmlWaitUntil: loaded?.waitUntil,
         owner,
+        usedBy: lastUsersOf(page),
+        takenOver: isTakenOver(page),
         device: session?.getDevice() ?? undefined,
         tabId: id,
       });
@@ -2018,17 +2119,18 @@ export class BrowserManager {
 
   /**
    * One tab's localStorage/sessionStorage for saveState(). A failed read
-   * (closed page, opaque origin) is null. A read that times out returns the
-   * last storage this page gave for the same origin: a periodic
-   * BROWSE_PERSIST_STATE snapshot must not replace good storage on disk with
-   * null just because the page is busy.
+   * (closed page, opaque origin, a tab that has left `url`'s site) is null. A
+   * read that times out returns the last storage this page gave for the same
+   * site: a periodic BROWSE_PERSIST_STATE snapshot must not replace good
+   * storage on disk with null just because the page is busy.
    */
   private async readTabStorage(page: Page, url: string): Promise<TabStorage | null> {
-    const origin = urlOrigin(url);
-    const read = await withinTabBudget(this.sharedTabRead(page, 'storage', () => page.evaluate(() => ({
-      localStorage: { ...localStorage },
-      sessionStorage: { ...sessionStorage },
-    })).catch(() => null)), TAB_STORAGE_READ_TIMEOUT_MS);
+    const ids = storageIds(url);
+    const origin = ids.local.storageKey;
+    const read = await withinTabBudget(this.sharedTabRead(page, `storage ${origin}`, () => withBoundedCdpSession(page, async (cdp): Promise<TabStorage> => {
+      const items = async (storageId: object) => Object.fromEntries((await cdp.send('DOMStorage.getDOMStorageItems', { storageId })).entries);
+      return { localStorage: await items(ids.local), sessionStorage: await items(ids.session) };
+    }).catch(() => null)), TAB_STORAGE_READ_TIMEOUT_MS);
     if (read === undefined) {
       const last = this.lastTabStorage.get(page);
       return last?.origin === origin ? last.storage : null;
@@ -2074,6 +2176,13 @@ export class BrowserManager {
       if (saved.owner) {
         this.tabOwnership.set(id, saved.owner);
       }
+      setLastUsers(page, saved.usedBy, saved.takenOver);
+      try {
+        await guardTab(this, page);
+      } catch (err: any) {
+        console.warn(`[browse] Left tab ${id} empty: could not watch where it goes (${err.message})`);
+        continue;
+      }
       if (saved.device) {
         await applyDevice(newSession, saved.device).catch((err: any) => console.warn(`[browse] Failed to re-apply device for tab ${id}: ${err.message}`));
       }
@@ -2093,28 +2202,21 @@ export class BrowserManager {
         // return value so file:// forms get consistent treatment with live goto.
         let normalizedUrl: string;
         try {
-          normalizedUrl = await validateNavigationUrl(saved.url);
+          // Everybody's tabs come back, whoever asked for the rebuild.
+          normalizedUrl = await withoutSiteLimit(() => validateNavigationUrl(saved.url));
         } catch (err: any) {
           console.warn(`[browse] Skipping invalid URL in state file: ${saved.url} — ${err.message}`);
           continue;
         }
-        await page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        await untilStopped(page, page.goto(normalizedUrl, { waitUntil: 'domcontentloaded', timeout: 15000 })).catch(() => {});
       }
 
       if (saved.storage) {
         try {
-          await page.evaluate((s: { localStorage: Record<string, string>; sessionStorage: Record<string, string> }) => {
-            if (s.localStorage) {
-              for (const [k, v] of Object.entries(s.localStorage)) {
-                localStorage.setItem(k, v);
-              }
-            }
-            if (s.sessionStorage) {
-              for (const [k, v] of Object.entries(s.sessionStorage)) {
-                sessionStorage.setItem(k, v);
-              }
-            }
-          }, saved.storage);
+          const ids = storageIds(saved.url);
+          await withBoundedCdpSession(page, (cdp) => Promise.allSettled(([[ids.local, saved.storage?.localStorage], [ids.session, saved.storage?.sessionStorage]] as const).flatMap(
+            ([storageId, items]) => Object.entries(items ?? {}).map(([key, value]) => cdp.send('DOMStorage.setDOMStorageItem', { storageId, key, value })),
+          )));
         } catch {}
       }
 
@@ -2333,8 +2435,6 @@ export class BrowserManager {
       } else if (extensionPath) {
         launchArgs.push(`--disable-extensions-except=${extensionPath}`);
         launchArgs.push(`--load-extension=${extensionPath}`);
-        // Auth token is served via POST /extension-token (pinned-origin
-        // bootstrap, no file write needed). /health is liveness-only.
         console.log(`[browse] Handoff: loading extension from ${extensionPath}`);
       } else {
         console.log('[browse] Handoff: extension not found — headed mode without side panel');
@@ -2419,6 +2519,8 @@ export class BrowserManager {
       this.pages = new Map();
       this.tabSessions = new Map();
       this.tabOwnership = new Map();
+      await this.guardFileLoads(this.browser);
+      this.connectExtension();
       this.trackOpenedPages(newContext);
 
       // Same Layer C stealth as launch()/launchHeaded(). Must run BEFORE
@@ -2432,7 +2534,7 @@ export class BrowserManager {
         await newContext.setExtraHTTPHeaders(this.extraHeaders);
       }
 
-      await this.restoreState(state);
+      await this.restoreState(state).catch(explainSandboxFailure);
       if (this.closing) throw new Error('Browser is shutting down');
 
       if (this.browser) {
@@ -2565,24 +2667,28 @@ export class BrowserManager {
   /**
    * Track every window a page opens (target=_blank, window.open) as a tab of its
    * opener's owner, without moving the active tab (#5848). A page with no opener
-   * that is still blank is one gstack made with newPage() and registers itself.
+   * that is still blank is one gstack made with newPage() and registers itself,
+   * unless a limited agent's tab opened it and is gone.
    * launchHeaded() has its own listener.
    */
   private trackOpenedPages(context: BrowserContext): void {
     context.on('page', async (page) => {
       const blank = page.url() === 'about:blank';
       const opener = await page.opener();
-      if ((!opener && blank) || this.context !== context) return;
+      if ((!opener && blank && !await openedByLimited(page)) || this.context !== context) return;
       const id = this.nextTabId++;
       this.pendingPageTabIds.set(page, id);
       const openerId = opener ? this.getTabIdForPage(opener) : undefined;
       const owner = openerId === undefined ? undefined : this.tabOwnership.get(openerId);
       // Set before the check below, so revoking the owner during it releases this tab too.
       if (owner) this.tabOwnership.set(id, owner);
+      openedFrom(page, opener ? sitesOn(opener) : ['unknown:']);
+      if (opener) sameUsers(opener, page);
       this.wirePageEvents(page);
       // Playwright reports the page after its first response, too late for
       // guardNavigations to see that request, so check where it landed before listing it.
-      const reason = await blockedNavigationReason(page.url());
+      const reason = await blockedNavigationReason(page.url())
+        ?? await guardTab(this, page).then(() => null, () => 'Blocked: could not watch where the pop-up goes');
       if (reason) {
         console.warn(`[browse] ${reason} (pop-up closed)`);
         await page.close().catch(() => {});
@@ -2597,6 +2703,17 @@ export class BrowserManager {
       console.log(`[browse] New tab detected (id=${id}, total=${this.pages.size})`);
       this.checkTabGuardrails();
     });
+  }
+
+  /** In a headed browser: a window that a tab of a limited agent opened keeps to the same sites. */
+  private async limitOpenedWindow(page: Page, id: number): Promise<void> {
+    const opener = await page.opener().catch(() => null);
+    if (opener) openedFrom(page, sitesOn(opener));
+    const openerId = opener ? this.getTabIdForPage(opener) : undefined;
+    const owner = openerId === undefined ? undefined : this.tabOwnership.get(openerId);
+    if (owner && isLimited(getClientSession(owner)) && this.pages.has(id)) this.tabOwnership.set(id, owner);
+    if (opener) sameUsers(opener, page);
+    await guardTab(this, page).catch(() => { if (opener) return page.close().catch(() => {}); });
   }
 
   // ─── Console/Network/Dialog/Ref Wiring ────────────────────
@@ -2686,6 +2803,7 @@ export class BrowserManager {
         type: dialog.type(),
         message: dialog.message(),
         defaultValue: dialog.defaultValue() || undefined,
+        sites: sitesOn(page),
         action: this.dialogAutoAccept ? 'accepted' : 'dismissed',
         response: this.dialogAutoAccept ? (this.dialogPromptText ?? undefined) : undefined,
         tabId: getPageTabId(),
@@ -2709,6 +2827,7 @@ export class BrowserManager {
         level: msg.type(),
         text: msg.text(),
         tabId: getPageTabId(),
+        sites: sitesOn(page),
       });
     });
 
@@ -2718,6 +2837,7 @@ export class BrowserManager {
         level: 'error',
         text: `[pageerror] ${formatPageError(err)}`,
         tabId: getPageTabId(),
+        sites: sitesOn(page),
       });
     });
 
@@ -2727,6 +2847,7 @@ export class BrowserManager {
         method: req.method(),
         url: req.url(),
         tabId: getPageTabId(),
+        sites: sitesOn(page),
       };
       pendingRequests.set(req, entry);
       if (pendingRequests.size > 50_000) {

@@ -13,6 +13,7 @@ import { activityRoutes } from './activity';
 import { commandRoutes } from './commands';
 import { fileRoutes } from './files';
 import { inspectorRoutes } from './inspector';
+import { panelRoutes } from './panel';
 
 export const ROUTES: readonly RouteEntry[] = [
   ...pairingRoutes,
@@ -24,4 +25,5 @@ export const ROUTES: readonly RouteEntry[] = [
   ...commandRoutes,
   ...fileRoutes,
   ...inspectorRoutes,
+  ...panelRoutes,
 ];

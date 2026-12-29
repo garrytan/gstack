@@ -1,0 +1,84 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+/**
+ * gstack-gbrain — save one page to the brain.
+ *
+ *   gstack-gbrain put <slug> [--source <id>] [--expected-revision <id>] < page.md
+ *
+ * The one way gstack's skills and programs save a page they wrote themselves.
+ * The page passes lib/memory-page-secrets first, as the pages
+ * gstack-memory-ingest stores do. The file it is read from is never changed.
+ *
+ * Exit: gbrain's own code once it ran · 2 usage · 3 the page was not sent
+ * (it could not be checked or recorded) · 127 gbrain is not on PATH.
+ */
+
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { sha256Hex, writeReceipt } from '../lib/egress-receipt';
+import { PAGE_SLUG, spawnGbrain } from '../lib/gbrain-exec';
+import { leaveOutSecrets } from '../lib/memory-page-secrets';
+
+const USAGE = 'Usage: gstack-gbrain put <slug> [--source <id>] [--expected-revision <id>] < page.md';
+const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+
+function stop(code: number, message: string): never {
+  process.stderr.write(`gstack-gbrain: ${message}\n`);
+  process.exit(code);
+}
+
+const [command, slug, ...rest] = process.argv.slice(2);
+if (command === '--help' || command === '-h') {
+  console.log(USAGE);
+  process.exit(0);
+}
+const options = new Map([['--source', 'default']]);
+for (let at = 0; at < rest.length; at += 2) {
+  if (rest[at] !== '--source' && rest[at] !== '--expected-revision') stop(2, USAGE);
+  options.set(rest[at], rest[at + 1] ?? '');
+}
+if (command !== 'put' || !slug) stop(2, USAGE);
+if (!PAGE_SLUG.test(slug) || ![...options.values()].every((id) => ID.test(id))) {
+  stop(2, `a slug holds letters, digits and _ . / -, and an id letters, digits and _ . -\n${USAGE}`);
+}
+if (process.stdin.isTTY) stop(2, `the page is read from standard input\n${USAGE}`);
+
+const page = readFileSync(0, 'utf-8');
+if (!page.trim()) stop(2, 'the page is empty, so nothing was saved');
+const checked = leaveOutSecrets(page);
+if (!checked || leaveOutSecrets([slug, ...options.values()].join('\n'))?.leftOut !== 0) {
+  stop(3, checked ? 'the slug or an id may hold a password or key, so nothing was saved. Choose another one.' : 'the page could not be checked, so nothing was saved. Your file is unchanged. Do not save it another way.');
+}
+try {
+  writeReceipt({
+    sink: 'gbrain',
+    host: 'gbrain-db (user-configured DATABASE_URL)',
+    payloadClass: 'skill-page (sent by gbrain subprocess)',
+    bytes: Buffer.byteLength(checked.text),
+    sha256: sha256Hex(checked.text),
+    consent: 'gbrain setup consent (/setup-gbrain)',
+  });
+} catch (err) {
+  stop(3, `EGRESS_RECEIPT_FAILED: ${(err as Error).message}. Nothing was saved. Do not save it another way.`);
+}
+
+// gbrain reads the page from a file, not a pipe: on Windows it failed to read a piped page.
+const dir = mkdtempSync(join(tmpdir(), 'gstack-page-'));
+let result: ReturnType<typeof spawnGbrain>;
+try {
+  const file = join(dir, 'page.md');
+  writeFileSync(file, checked.text, { mode: 0o600 });
+  const input = openSync(file, 'r');
+  try {
+    result = spawnGbrain(['put', slug, ...[...options].flat()], { stdio: [input, 'inherit', 'inherit'], timeout: 0 });
+  } finally {
+    closeSync(input);
+  }
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') stop(127, 'gbrain is not on PATH, so nothing was saved');
+if (result.status !== 0) stop(result.status ?? 1, 'gbrain did not save the page. Your file is unchanged. Do not save it another way. If gbrain asks for a revision, run this command again with --expected-revision <id>.');
+if (checked.leftOut > 0) {
+  console.error(`gstack-gbrain: left ${checked.leftOut} line(s) out of the saved page that may hold a password or key. Your file is unchanged.`);
+}

@@ -1380,14 +1380,22 @@ Four skills that add safety rails to any Claude Code session. They work via Clau
 Say "careful mode" or run `/careful` when you're working near production, running destructive commands, or just want a safety net. Every Bash and PowerShell command gets checked against known-dangerous patterns:
 
 - `rm -rf` / `rm -r` of anything that isn't scratch — recursive delete
-- `rm`, `find -delete`, `rsync --delete`, `shred` or `unlink` outside the session folder, or through a variable that may be unset — files git can't bring back (a plain `rm` or `unlink` of a file inside another `git worktree` of the same repository doesn't ask)
+- `rm`, `find -delete`, `rsync --delete`, `shred` or `unlink` outside the session folder, or through a variable that may be unset, and emptying a file there (`truncate -s 0`, `: >`, `cp /dev/null`) — files git can't bring back (a plain `rm` or `unlink` of a file inside another `git worktree` of the same repository doesn't ask)
 - SQL `DELETE` with or without a `WHERE`, `TRUNCATE`, and `DROP TABLE` / `DROP DATABASE` run by a database client — data loss. Matching is best effort. Some searches that contain delete text ask too. Codex can't ask, so an interactive session blocks the command. With nobody there to answer (`claude -p`, `codex exec`), the every-session hook warns and lets it run. The hook reads shell commands only. It doesn't see a delete sent through an MCP or other database tool, or SQL inside a file (`psql -f cleanup.sql`). There, the skill's instructions tell the agent to ask, and nothing enforces it
 - `git push --force` / `-f` / `+ref` / `--force-with-lease` and remote branch deletes — history rewrite
-- `git reset --hard`, `checkout -- paths`, `checkout -f`, `switch -f`, `restore`, `clean -f` — only when the tree really has uncommitted work they would discard; `stash drop` and `worktree remove --force` always
+- `git reset --hard`, `checkout -- paths`, `checkout -f`, `switch -f`, `restore`, `clean -f`, `clean -i` — only when the tree really has uncommitted work they would discard; `stash drop` and `worktree remove --force` always
 - `filter-branch`, `filter-repo`, BFG, `reflog expire --expire=now`, `gc --prune=now` — history you can't get back
 - database resets (`prisma migrate reset`, `supabase db reset`, `rails db:drop`, `dropdb`, `FLUSHALL`) and cloud deletes (`terraform destroy`, `aws` delete calls, `helm uninstall`, `gh repo delete`, `docker volume rm`)
 - `kubectl delete` — production resource deletion
 - `docker rm -f` / `docker system prune` — container/image loss
+
+What the check reads is the command, not what a program does when it runs. It fills in variables the command itself sets, follows `cd`, and looks into `bash -c`, `xargs`, Git aliases given with `-c` and short `python -c` / `node -e` code. These it doesn't see, or lets pass on purpose:
+
+- a delete inside a script file, a Makefile target or an npm script, or in program code that works out the path itself
+- a program or path that comes from another program's output, a file or your shell's own settings (an alias in `.gitconfig`, a function in `.bashrc`)
+- new content written over a file (`>`, `cp`, `mv`), inside or outside the session folder
+- changing branches in another repository without a push (`fetch` with `+`, `update-ref`, `fast-import`), or undoing an uncommitted edit by patching it back or writing the old version over it
+- a plain `rm` of files inside the session folder, including files Git has never seen
 
 On Windows the same hook checks Claude Code's PowerShell tool and any `pwsh`/`powershell`/`cmd` launched from Bash: `Remove-Item` and its aliases with `-Recurse`/`-Force` (any parameter prefix), cmd `rd /s` and `del /s`, `Format-Volume`, `Clear-Disk`, `Clear-Content` and .NET deletes ask, and encoded or dynamic PowerShell (`-EncodedCommand`, `iex`, `Start-Process` of a shell, `& $cmd`) asks because it can't be inspected. PowerShell coverage is best-effort; Claude Code permission deny rules such as `"PowerShell(Remove-Item *)"` are the hard stop.
 

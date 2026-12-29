@@ -1,6 +1,7 @@
 /**
- * The one extension origin allowed to reach browse's local control surfaces:
- * POST /extension-token on the server and the terminal agent's /ws.
+ * The one extension browse works with: the side panel in the browser it starts
+ * gets the key (BrowserManager.connectExtension), and the terminal agent's /ws
+ * accepts only its origin.
  *
  * GSTACK_EXTENSION_ID is derived from the "key" field in
  * extension/manifest.json (first 16 bytes of SHA-256 of the DER public key,

@@ -558,7 +558,7 @@ describe('check-careful.sh', () => {
     test('a partial install without the masking program still asks on the message text', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-careful-nomask-'));
       try {
-        for (const file of ['check-careful.sh', 'hook-extract.sh']) {
+        for (const file of ['check-careful.sh', 'hook-extract.sh', 'shell-words.awk']) {
           fs.copyFileSync(path.join(path.dirname(CAREFUL_SCRIPT), file), path.join(dir, file));
         }
         const { exitCode, output } = runHook(path.join(dir, 'check-careful.sh'), carefulInput('git commit -m "rm -rf src"'));
@@ -1004,6 +1004,7 @@ describe('check-careful.sh', () => {
       const carefulBin = path.join(base, 'careful', 'bin');
       fs.mkdirSync(carefulBin, { recursive: true });
       fs.copyFileSync(CAREFUL_SCRIPT, path.join(carefulBin, 'check-careful.sh'));
+      fs.copyFileSync(path.join(path.dirname(CAREFUL_SCRIPT), 'shell-words.awk'), path.join(carefulBin, 'shell-words.awk'));
       const helper = fs.readFileSync(HOOK_EXTRACT, 'utf-8');
       const start = helper.indexOf('gstack_hook_state_root() {');
       const end = helper.indexOf('\n}\n', start) + 3;
@@ -1254,6 +1255,7 @@ describe('check-careful.sh PowerShell and cmd coverage (#3067)', () => {
     const carefulBin = path.join(base, 'careful', 'bin');
     fs.mkdirSync(carefulBin, { recursive: true });
     fs.copyFileSync(CAREFUL_SCRIPT, path.join(carefulBin, 'check-careful.sh'));
+    fs.copyFileSync(path.join(path.dirname(CAREFUL_SCRIPT), 'shell-words.awk'), path.join(carefulBin, 'shell-words.awk'));
     const helper = fs.readFileSync(HOOK_EXTRACT, 'utf-8');
     const start = helper.indexOf('gstack_hook_extract_tool() {');
     const end = helper.indexOf('\n}\n', start) + 3;

@@ -253,6 +253,7 @@ Gbrain itself ships with these that gstack wraps:
 | `gbrain migrate --to pglite` | Reverse migration |
 | `gbrain search "query"` | Search the brain |
 | `gbrain put "<slug>" --content "<markdown-with-frontmatter>"` | Write a page (title/tags go in YAML frontmatter inside `--content`) |
+| `gstack-gbrain put "<slug>" < page.md` | How gstack's skills save a page: checked first, then `gbrain put` |
 | `gbrain get "<slug>"` | Fetch a page |
 | `gbrain serve` | Start the MCP stdio server (what the Claude Code and Codex MCP entries run) |
 

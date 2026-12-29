@@ -342,7 +342,6 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
         resetIdleTimer: () => {},
         getTokenInfo: () => PAIRED_TOKEN,
         isRootRequest: () => false,
-        isPinnedExtensionRequest: () => false,
         commands: { handle: async () => new Response('should not reach', { status: 200 }) },
       } as any);
       expect(tunnelRes.status).toBe(403);
@@ -411,7 +410,6 @@ describe('sandboxed headless $B run-code (end-to-end integration)', () => {
         resetIdleTimer: () => {},
         getTokenInfo: () => ROOT_TOKEN,
         isRootRequest: () => true,
-        isPinnedExtensionRequest: () => false,
         commands: { handleInternal: subExec },
       } as any);
       expect(batchRes.status).toBe(400);

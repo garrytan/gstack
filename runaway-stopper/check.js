@@ -13,7 +13,7 @@ const ORDER = /\bplease\b|^[-*\d.\s]*(?:do|don't|stop|start|send|tell|use|put|ru
 const WAY_OUT = 'start nothing new, test the waiting changes together in one run, and land each on the run it has when nothing new touches its files.';
 
 const FILE = `${args.dir}/daily-limit.json`;
-const t = await now(), iso = new Date(t).toISOString(), day = iso.slice(0, 10);
+const t = await now(), iso = new Date(t).toISOString();
 const usd = n => '$' + (Math.abs(n) < 100 ? n.toFixed(2) : String(Math.round(n)));
 const quiet = async f => { try { return await f(); } catch { return null; } };
 const refuse = why => { if (args.worker) throw new Error('NOT STARTED: ' + why); return { stopped: why, wait: 3600 }; };
@@ -21,6 +21,9 @@ const refuse = why => { if (args.worker) throw new Error('NOT STARTED: ' + why);
 const s = JSON.parse((await tools.capy.bash({ command: `cat '${FILE}' 2>/dev/null || echo '{}'` })).output);
 if (!(s.limit_usd > 0 && s.worker_usd > 0)) return refuse('no daily limit. Ask the owner for one.');
 const { captain, spend, crew } = await tools.captain.status({});
+// The owner's day starts at `day_starts` UTC, midnight without one. Changing the hour never starts a day twice.
+const starts = s.day_starts ?? 0, dawn = starts ? `${String(starts).padStart(2, '0')}:00 UTC` : 'midnight UTC';
+const day = [new Date(t - starts * HOUR).toISOString().slice(0, 10), s.day ?? ''].sort()[1];
 // The crew's threads. Left out when it can't be read: a gap never stops a start.
 let owner;
 const threads = await quiet(async () => {
@@ -42,7 +45,13 @@ const running = Math.max(0, b.working + b.waiting + b.queued_claude + b.queued_w
 if (!(total >= 0 && running >= 0)) return refuse("today's spending can't be read.");
 
 // Money
-s.spent = (s.day === day ? s.spent : 0) + Math.max(0, total - (s.total ?? 0));
+// A new day counts from the last reading before it began: this check's own, or a later one in the file `meter` names, { base_at, base: { <crew's code>: <its total then> } }. What no reading shows to be older counts as today's.
+const began = Date.parse(day) + starts * HOUR, known = s.total ?? 0;
+const meter = s.meter && s.day !== day ? await quiet(async () => {
+  const m = JSON.parse((await tools.capy.bash({ command: `cat '${s.meter}'` })).output), had = m.base[captain.code];
+  return Date.parse(m.base_at) <= began && had >= known && had <= total ? had : null;
+}) : null;
+s.spent = (s.day === day ? s.spent : 0) + Math.max(0, total - (meter ?? known));
 s.day = day; s.total = total;
 const left = s.limit_usd - s.spent;
 
@@ -191,7 +200,7 @@ if (args.hourly) {
       tell = `${hi} may be wasting money. ${stopping.map(k => signals[k].plain).join(' ')}\n\nI've stopped new workers until that's better. Running work goes on.\n\nMy advice: leave it stopped. If you want it to go on anyway, tell the Captain.`;
       s.told = iso;
     } else if (left <= 0 && running > 0 && s.told_limit !== day) {
-      tell = `${hi} has used up today's limit: $${Math.round(s.spent)} of $${s.limit_usd}, with ${running} worker${running === 1 ? '' : 's'} still running.\n\nNo new worker starts until midnight UTC. Running work goes on.\n\nMy advice: leave it. If you want more today, tell the Captain a higher limit.`;
+      tell = `${hi} has used up today's limit: $${Math.round(s.spent)} of $${s.limit_usd}, with ${running} worker${running === 1 ? '' : 's'} still running.\n\nNo new worker starts until ${dawn}. Running work goes on.\n\nMy advice: leave it. If you want more today, tell the Captain a higher limit.`;
       s.told_limit = day;
     }
     s.stopped = stopping.length > 0;
@@ -212,14 +221,28 @@ if (args.hourly) {
     await quiet(() => tools.thread.archive({ threads: [old] }));
   }
   await save();
-  return { wait: awake ? 3600 : 86400, ...(tell ? { tell } : {}) };
+  // One look falls five minutes before the day starts, so yesterday's money isn't counted again today.
+  const eve = began + 24 * HOUR - HOUR / 12 - t;
+  return { wait: Math.min(awake ? 3600 : 86400, Math.ceil((eve > 0 ? eve : eve + 24 * HOUR) / 1000)), ...(tell ? { tell } : {}) };
 }
 
-const need = (running + 1) * s.worker_usd;
+// An unfinished worker holds back what its usual cost still leaves, at least a fifth of it; what it spent is in `spent` already. One whose cost can't be read holds back all of it.
+const holds = (threads ?? []).filter(i => i.code !== s.watch && i.code !== captain.code && ['working', 'waiting'].includes(i.status))
+  .map(i => Math.max(s.worker_usd / 5, s.worker_usd - (parseFloat(String(i.cost?.dollars).replace(/[$,]/g, '')) || 0))).sort((a, b) => b - a).slice(0, running);
+// Every start writes a line before it counts, so of two at once the second sees the first. A line counts until its thread is in the list or its creation failed, ten minutes at most.
+const STARTS = `${args.dir}/money-starts.txt`, me = crypto.randomUUID();
+const note = async word => (await tools.capy.bash({ command: `echo '${t} ${me} ${word}' >> '${STARTS}' && tail -n 60 '${STARTS}'` })).output.trim().split('\n').map(l => l.split(' '));
+const lines = await note('asks'), ended = new Map(lines.filter(l => l[2] !== 'asks').map(l => [l[1], l[2]]));
+const before = lines.slice(0, lines.findIndex(l => l[1] === me)).filter(l => l[2] === 'asks' && t - l[0] < HOUR / 6 && ended.get(l[1]) !== 'none' && !threads?.some(i => i.code === ended.get(l[1]))).length;
+const need = Math.round(holds.reduce((n, x) => n + x, 0) + (running - holds.length + before + 1) * s.worker_usd);
 await save();
-if (!(need <= left)) refuse(`$${s.spent.toFixed(2)} of $${s.limit_usd} spent today (UTC), and ${running} unfinished plus this one need $${need}.` + news.map(n => ' ' + n).join(''));
-if (stopping.length && !args.exception) refuse(stopping.map(k => signals[k].text).join(' ') + ' Only the owner\'s own systems, a stuck release, data at risk or the owner\'s word may start one now: pass `exception` with the reason.');
-const { threads: started } = await tools.thread.create({ threads: [args.worker] });
+const unless = async (ok, why) => { if (!ok) { await note('none'); refuse(why); } };
+await unless(need <= left, `$${s.spent.toFixed(2)} of $${s.limit_usd} spent ${starts ? 'since ' + dawn : 'today (UTC)'}, and ${running + before} unfinished plus this one need $${need}.` + news.map(n => ' ' + n).join(''));
+await unless(!stopping.length || args.exception, stopping.map(k => signals[k].text).join(' ') + ' Only the owner\'s own systems, a stuck release, data at risk or the owner\'s word may start one now: pass `exception` with the reason.');
+let started;
+try { ({ threads: started } = await tools.thread.create({ threads: [args.worker] })); }
+catch (e) { throw new Error(`MAYBE STARTED: look for "${args.worker.title}" in your crew before you try again. ` + String(e?.message ?? e).slice(0, 200)); }
+await note(started[0]?.code ?? 'none');
 
 if (s.watch !== 'off' && (!watching || s.asleep || !s.born)) try {
   if (s.asleep && s.born && await quiet(() => tools.message.agent({ to: s.watch, no_reply: true, text: 'Workers are running again. Run your program.' }))) Object.assign(s, { beat: iso, asleep: false });

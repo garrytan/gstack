@@ -38,7 +38,7 @@ const IS_WINDOWS = process.platform === 'win32';
  * before reporting failure.
  *
  * Overridable via `BROWSE_START_TIMEOUT` (ms) for hosts where even the platform
- * ceiling isn't enough — e.g. Windows under heavy load (#1846), where the 15s
+ * ceiling isn't enough — e.g. Windows under heavy load (#1846), where the
  * budget can still elapse before a busy box finishes booting Node+Chromium.
  * Mirrors the `BROWSE_*` tunable convention used throughout server.ts
  * (BROWSE_PORT, BROWSE_IDLE_TIMEOUT, ...). A non-positive or unparseable value
@@ -48,10 +48,11 @@ export function resolveStartTimeout(env: NodeJS.ProcessEnv = process.env): numbe
   // Cold Chromium launch measured ~5.7s at load avg 10 on a dev machine running
   // many servers; at load 12+ it exceeds the old 8s budget, so the CLI gave up
   // while the (detached) daemon was still booting → "Server failed to start
-  // within 8s". 15s matches the Windows budget and gives real headroom; the poll
+  // within 8s". 15s gives real headroom; the poll
   // loop returns the instant the daemon is healthy, so this only costs time in a
   // genuine-failure case.
-  const platformDefault = IS_WINDOWS ? 15000 : (env.CI ? 30000 : 15000); // Node+Chromium takes longer on Windows
+  // Windows gets 30s: checkWindowsSandbox() can use 10s of it on a slow computer.
+  const platformDefault = IS_WINDOWS || env.CI ? 30000 : 15000;
   const override = parseInt(env.BROWSE_START_TIMEOUT || '', 10);
   return Number.isFinite(override) && override > 0 ? override : platformDefault;
 }
@@ -203,6 +204,8 @@ interface ServerState {
   proxyDirect?: boolean;
   /** #4812: started in public-only mode. */
   publicOnly?: boolean;
+  /** Windows: this daemon had to turn Chromium's sandbox off; one line saying so. */
+  sandboxNotice?: string;
   /** Xvfb child PID for cleanup on disconnect. */
   xvfbPid?: number;
   xvfbStartTime?: string;
@@ -932,6 +935,7 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
   while (Date.now() - start < MAX_START_WAIT) {
     const state = readState();
     if (state && await isServerHealthy(state.port)) {
+      if (state.sandboxNotice) console.error(`[browse] ${state.sandboxNotice}`);
       return state;
     }
     await Bun.sleep(100);
@@ -944,6 +948,7 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
   // mirrors the post-loop recovery already done in ensureServer(). A genuinely
   // failed server is still unhealthy, so this falls through to the error report.
   const lateState = readState();
+  if (lateState?.sandboxNotice) console.error(`[browse] ${lateState.sandboxNotice}`);
   if (lateState && await isServerHealthy(lateState.port)) {
     return lateState;
   }
@@ -971,7 +976,10 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
   } catch (e: any) {
     if (e.code !== 'ENOENT') throw e;
   }
-  throw new Error(`Server failed to start within ${MAX_START_WAIT / 1000}s`);
+  const sandboxHint = IS_WINDOWS && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== '1'
+    ? ". If this keeps happening, something such as security software may be blocking Chromium's sandbox. To check, run `browse stop`, set GSTACK_CHROMIUM_NO_SANDBOX=1 and run it again. Keep that only for pages you trust: without the sandbox, a page that exploits a Chromium bug can reach your files and accounts."
+    : '';
+  throw new Error(`Server failed to start within ${MAX_START_WAIT / 1000}s${sandboxHint}`);
 }
 
 export class ServerLockError extends Error {

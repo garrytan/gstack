@@ -6,8 +6,7 @@
  * Chrome computes an extension's ID as the first 16 bytes of the SHA-256
  * hash of the DER-encoded public key, with each hex nibble mapped from
  * 0-9a-f to a-p (the "mpdecimal" alphabet). Pinning the public key in the
- * manifest pins the ID, which lets the browse server verify the Origin
- * header on POST /extension-token against a single known extension
+ * manifest pins the ID, which lets browse connect to a single known extension
  * identity (GSTACK_EXTENSION_ID in browse/src/extension-id.ts).
  *
  * The private half of the keypair is intentionally NOT in the repo — the

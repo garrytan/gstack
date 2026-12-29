@@ -64,8 +64,7 @@ see \`docs/gbrain-write-surfaces.md\` §Context Load.`;
 }
 
 export function generateGBrainSaveResults(ctx: TemplateContext): string {
-  // gbrain v0.18+ uses `gbrain put <slug>` (NOT the deprecated `put_page`
-  // MCP op). Compressed in v1.50.0.0: the inline heredoc + entity-stub +
+  // Pages are saved with bin/gstack-gbrain, never with gbrain directly. Compressed in v1.50.0.0: the inline heredoc + entity-stub +
   // throttle + backlink prose moved to docs/gbrain-write-surfaces.md
   // §Save Template, which the agent reads on demand when it actually
   // saves. The compact pointer keeps non-gbrain users' token overhead
@@ -80,7 +79,8 @@ export function generateGBrainSaveResults(ctx: TemplateContext): string {
 
 If the skill output is worth preserving, write the page (frontmatter + markdown)
 into a private file with your file-write tool and run
-\`gbrain put "<slug>" --source default < "<page-file>"\`. Full template (frontmatter
+\`${ctx.paths.binDir}/gstack-gbrain put "<slug>" --source default < "<page-file>"\`. On failure keep the
+file and go on: no retry, no other way to save. Full template (frontmatter
 shape, entity stubs, throttle handling): see \`docs/gbrain-write-surfaces.md\` §Save Template.`;
   }
 
@@ -94,12 +94,12 @@ repo root, write the page into the printed file with your file-write tool
 then markdown body), then:
 
 \`\`\`bash
-gbrain put "${meta.slugPrefix}/<feature-slug>" --source default < "<page-file>" && rm "<page-file>"
+${ctx.paths.binDir}/gstack-gbrain put "${meta.slugPrefix}/<feature-slug>" --source default < "<page-file>" && rm "<page-file>"
 \`\`\`
 
-Read the saved page back before claiming persistence. Then create stub pages for
-person/org entities. Non-zero exit (throttle included) is transient: don't retry
-inline. Full template + read-back: \`docs/gbrain-write-surfaces.md\` §Save Template.`;
+Read the saved page back before claiming persistence. Save person/org stub pages
+the same way. On failure keep the file and go on: no retry, no other way to save.
+Template: \`docs/gbrain-write-surfaces.md\` §Save Template.`;
 }
 
 // ────────────────────────────────────────────────────────────────────

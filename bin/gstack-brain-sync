@@ -391,6 +391,13 @@ secret_scan() {
   python3 -I "$SCRIPT_DIR/gstack-brain-secret-scan.py" "$@"
 }
 
+# The check brain pages pass (lib/brain-sync-lines.ts), over the staged files:
+# adds "password-or-key\t<path>" to the hits for each path not named there yet.
+# Any failure, bun missing included, is a scanner failure (fail closed).
+page_line_scan() {
+  bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" run "$SCRIPT_DIR/../lib/brain-sync-lines.ts" "$@"
+}
+
 # True (0) if the spool holds at least one record file.
 spool_has_records() {
   local f
@@ -1953,6 +1960,7 @@ hold_flagged_paths() {
   git -C "$GSTACK_HOME" diff --cached --no-renames --no-color --no-ext-diff --text --no-textconv -U3 > "$scan.text" 2>/dev/null || rc=1
   git -C "$GSTACK_HOME" diff --cached --no-renames -z --name-only > "$scan.names" 2>/dev/null || rc=1
   [ "$rc" -eq 0 ] && { secret_scan attribute "$scan.diff" "$scan.names" "$scan.hits" "$scan.text" || rc=1; }
+  [ "$rc" -eq 0 ] && [ -s "$scan.names" ] && { page_line_scan "$scan.text" "$scan.names" "$scan.hits" || rc=1; }
   # Plus the queued paths: a file committed broken before has no staged diff.
   { cat "$scan.names"; tr -d '\r' < "$paths_file" | tr '\n' '\0'; } > "$scan.json"
   [ "$rc" -eq 0 ] && { append_invalid_json_hits "$scan.json" "$scan.hits" || rc=1; }
@@ -1996,7 +2004,7 @@ hold_flagged_paths() {
     return 1
   fi
   if [ -s "$scan.unstage" ]; then
-    if ! tr -d '\r' < "$scan.unstage" | git --literal-pathspecs -C "$GSTACK_HOME" reset -q HEAD --pathspec-from-file=- >/dev/null 2>&1; then
+    if ! tr -d '\r' < "$scan.unstage" | tr '\n' '\0' | git --literal-pathspecs -C "$GSTACK_HOME" reset -q HEAD --pathspec-from-file=- --pathspec-file-nul >/dev/null 2>&1; then
       block_drain "git could not unstage the held files"
       return 1
     fi
@@ -2006,6 +2014,13 @@ hold_flagged_paths() {
   if ! git -C "$GSTACK_HOME" diff --cached --no-renames --no-color --no-ext-diff > "$scan.diff" 2>/dev/null \
     || ! git -C "$GSTACK_HOME" diff --cached --no-renames --no-color --no-ext-diff --text --no-textconv -U3 > "$scan.text" 2>/dev/null; then
     block_drain "git could not read the staged diff for the re-scan"
+    return 1
+  fi
+  # The names that should be left: a held file that is still staged makes the counts differ, and the scan fails.
+  { tr '\0' '\n' < "$scan.names" | LC_ALL=C grep -vxF -f <(tr -d '\r' < "$scan.unstage") || true; } | tr '\n' '\0' > "$scan.left"
+  : > "$scan.hits"
+  if [ -s "$scan.text" ] && { ! page_line_scan "$scan.text" "$scan.left" "$scan.hits" || [ -s "$scan.hits" ]; }; then
+    block_drain "a re-scan after holding back the flagged files failed or still matched"
     return 1
   fi
   gate_out=$(secret_scan gate "$scan.diff" "$scan.text") || gate_rc=$?

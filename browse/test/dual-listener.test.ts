@@ -89,7 +89,7 @@ describe('Tunnel path allowlist', () => {
     const paths = extractSetContents(SERVER_SRC, 'TUNNEL_PATHS');
     // These must never be on the tunnel surface
     const forbidden = [
-      '/health', '/extension-token', '/welcome', '/cookie-picker',
+      '/health', '/welcome', '/cookie-picker',
       '/inspector', '/inspector/pick', '/inspector/events', '/inspector/style',
       '/tunnel/start', '/tunnel/stop',
       '/pair', '/token', '/refs',
@@ -200,7 +200,7 @@ describe('Tunnel surface filter', () => {
   });
 
   test('tunnel surface 404s paths not on allowlist', async () => {
-    for (const p of ['/health', '/pty-session', '/extension-token', '/inspector', '/token', '/no-such-route']) {
+    for (const p of ['/health', '/pty-session', '/inspector', '/token', '/no-such-route']) {
       for (const headers of [{}, bearer(scoped)]) {
         expect(await statusAndJson(await server.tunnel(p, { method: 'POST', headers }))).toEqual(NOT_FOUND);
       }
