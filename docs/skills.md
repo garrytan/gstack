@@ -29,7 +29,7 @@ The README introduces the Core tier and names a few of the others. Removed skill
 | **Browser** | The browser every other browser skill stands on | `/browse`, `/open-gstack-browser`, `/setup-browser-cookies`, `/scrape`, `/skillify`, `/pair-agent` |
 | **iOS** | QA and fixes on a real iPhone or iPad | `/ios-qa`, `/ios-fix`, `/ios-design-review`, `/ios-clean`, `/ios-sync` |
 | **Docs and memory** | Documents, diagrams, saved context and GBrain | `/document-generate`, `/make-pdf`, `/diagram`, `/learn`, `/context-save`, `/context-restore`, `/setup-gbrain`, `/sync-gbrain` |
-| **Factory (Capy)** | Running many agent threads on Capy | `/captain`, `/runaway-stopper`, `/ubicloud`, `/landing-report` |
+| **Factory** | Running many agents at once, on your own machine (`/captain`) or on Capy | `/captain`, `/runaway-stopper`, `/ubicloud`, `/landing-report` |
 | **Maintainer** | Evals, skill editing, test hygiene and upkeep | `/eval-plan`, `/benchmark-models`, `/write-skill`, `/test-audit`, `/deslop-shared-libs`, `/port`, `/modernize`, `/health`, `/ci-audit`, `/merge-queue`, `/plan-tune`, `/gstack-upgrade` |
 
 ## Which review should I use?
@@ -90,7 +90,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/digital-twin`](#digital-twin) | untested | **Digital Twin E2E** | Headless end-to-end tests for external APIs, webhooks, OAuth, billing, email, and workers using local contract-checked fakes, loopback-only `BASE_URL` guards, and mandatory `bin/gstack-e2e-receipt` verification. |
 | [`/landing-report`](../landing-report/SKILL.md) | untested | **Ship Queue Dashboard** | Read-only snapshot of the workspace-aware ship queue. Which version slots are claimed, which sibling workspaces have WIP. |
 | [`/merge-queue`](merge-queue.md) | untested | **Merge readiness** | See what can land, who can unblock the rest, and where finished work waited. Read-only inventory, dry-run drain preview, and retro. Install with `./setup --add-include merge-queue` (or `./setup --pack release`). |
-| [`/captain`](#captain) | untested | **Crew Controller** (Capy only: [crew/](../crew/README.md)) | Run a crew of coding agents on one page of rules. A daily spending limit decides how many workers run, and each worker lands its own change. Also answers to `/crew`. |
+| [`/captain`](#captain) | untested | **Crew Controller** ([without Capy](captain-without-capy.md), [on Capy](../crew/README.md)) | Run a crew of coding agents on one page of rules. A daily spending limit decides how many workers run, and each worker lands its own change. Also answers to `/crew`. |
 | [`/benchmark-models`](../benchmark-models/SKILL.md) | untested | **Model Benchmark** | Side-by-side cross-model benchmark for skills (Claude vs GPT vs Gemini, plus particle-1 and DeepSeek V4.1 Flash through OpenRouter). Latency, tokens, cost, optional LLM-judged quality. |
 | [`/eval-plan`](#eval-plan) | untested | **Eval Planner** | Try a private experiment within the approved budget or check an eval before publishing numbers. |
 | | | | |
@@ -1439,8 +1439,10 @@ a daily limit first, and the number of workers follows from it; fix what hits a 
 review only what can't be undone; long conversations don't wait; rules fit on one page; one
 coordinator, few managers. It asks for your daily limit before the first worker starts, and a
 short program refuses to start one that the day's money no longer covers. Workers already
-running may finish. `./setup` installs it only on a Capy machine; see
-[crew/README.md](../crew/README.md).
+running may finish. Install it with `./setup --add-include captain`. On your own machine its
+workers are Claude Code or Codex sessions in git worktrees, and a second Captain in the same
+project is stopped before it starts anything ([how](captain-without-capy.md)); on Capy they are
+cloud threads ([crew/README.md](../crew/README.md)).
 
 ```text
 You: /captain

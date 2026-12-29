@@ -73,9 +73,14 @@ export function isProcessAlive(pid: number | null | undefined): boolean {
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (e: any) {
     return e?.code === 'EPERM';
+  }
+  try {
+    // A container without an init keeps an ended process as a zombie, which still answers signal 0.
+    return process.platform !== 'linux' || !/\) Z [^)]*$/.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+  } catch {
+    return true;
   }
 }
 

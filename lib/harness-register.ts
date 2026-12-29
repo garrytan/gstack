@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { RENAMED_SKILLS, unregisteredSkills } from '../scripts/discover-skills';
+import { RENAMED_SKILLS, RETIRED_SKILLS } from '../scripts/discover-skills';
 import { listAllPackSkills, loadSkillPacks, normalizeSkillName, resolveSkillPacks } from './skill-packs';
 import { bunIsolationArgs } from './bun-isolation';
 import { runBashSync } from './script-invocation';
@@ -238,7 +238,7 @@ function skillDirs(root: string, triggersByName = new Map<string, string[]>()): 
 export function sourceSkills(target: Target, checkout: string, scratch: string, env: Env = process.env): SkillEntry[] {
   const disabled = (readConfigKey('disabled_skills', env) ?? '').replace(/["']/g, '').split(/[\s,]+/)
     .map(n => n.replace(/^\//, '')).filter(n => n && n !== 'gstack' && n !== 'gstack-upgrade').map(n => n.replace(/^gstack-/, '')).map(n => RENAMED_SKILLS[n] ?? n);
-  const off = [...unregisteredSkills(), ...disabled];
+  const off = [...RETIRED_SKILLS, ...disabled];
   const packsRaw = env.GSTACK_SKILL_PACKS !== undefined ? env.GSTACK_SKILL_PACKS : readConfigKey('skill_packs', env);
   const includesRaw = env.GSTACK_SKILL_INCLUDES !== undefined ? env.GSTACK_SKILL_INCLUDES : readConfigKey('skill_includes', env);
   let allowedPackSkills: Set<string> | null = null;

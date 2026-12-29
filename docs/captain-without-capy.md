@@ -1,5 +1,20 @@
 # Running parallel agent workers locally without Capy
 
+## The short way: `/captain`
+
+```bash
+cd ~/.claude/skills/gstack && ./setup --add-include captain
+```
+
+Then open Claude Code in your project and type `/captain`, what you want done, what it may spend in a day, and whether it may merge. That session leads: it splits the job, starts one worker per piece, ends its turn while they work, wakes when they are done, and lands the pieces. If you close it in the middle, open a new one and type `/captain carry on`.
+
+It uses the tool below, which holds three lines for you:
+
+- **A daily limit per project.** `gstack-crew limit --day 5` saves it; the day starts at midnight on your clock. A worker starts only when what is left covers its whole `--spend-cap`, and running workers' caps are held back, so workers alone can't take the day over it. Your Captain's own Claude Code session counts too, from the moment it began to lead, but nothing stops it. A session led from Codex CLI isn't counted. With no limit saved, `gstack-crew` runs as before and says that none is set.
+- **One Captain per project.** A second open Claude Code session that starts, resumes or stops workers is refused before anything happens, with since when the other leads and what it has running. `--take-over` moves the lead. A closed session is replaced without a question, and commands you type in a terminal are never stopped. Codex CLI doesn't name its session, so two of those aren't noticed.
+- **Workers don't start workers.**
+
+## The tool
 `crew/bin/gstack-crew` lets one local controller run multiple coding-agent workers in parallel on a single machine using plain **Claude Code** (`claude -p`) or **Codex CLI** (`codex exec`) inside isolated git worktrees. You do not need Capy, cloud threads, or external orchestration services.
 
 This is **Phase 1 (local-only)**. Cloud worker backends such as Claude Code on the web and Codex cloud are intentionally out of scope until their task APIs stabilize; passing a cloud harness name is refused explicitly.
@@ -17,7 +32,7 @@ Run `gstack-crew` directly from your gstack checkout (for example `~/.claude/ski
 
 ## Safety bounds
 
-Unattended local workers operate on your own machine, so `gstack-crew` enforces four hard limits on every worker:
+Unattended local workers operate on your own machine, so `gstack-crew` enforces four hard limits on every worker, besides the daily limit:
 
 1. **Scoped permissions — explicit worktree allowlist.**
    - **Claude Code (`claude -p`):** runs with `--permission-mode dontAsk`, `--setting-sources ""` (isolating user/project settings), explicit `--tools Read,Edit,Write,Glob,Grep,Bash`, `--strict-mcp-config`, hooks disabled, and a per-worktree `--allowedTools` allowlist (`Read`, `Edit`, `Write`, `Glob`, `Grep` restricted strictly to the worker's worktree path plus a small allowlist of local git and test commands). `--disallowedTools` explicitly blocks `mcp__*`, `WebFetch`, `WebSearch`, `git merge`, `gh pr merge`, force-push, `git -c`/`--output`/`--no-index`/`commit -F`, `sudo`, and network fetch commands. Passing `--allow-bash <prefix>` adds one safe command prefix (for example `vitest`); unrestricted shells, bare roots, path-qualified binaries, and merge/push/flag bypasses are refused. Note: allowlisted test runners (`bun test`, `npm test`, `bun run`, `npm run`) execute repo test scripts under your local user permissions unless you wrap the run in an OS sandbox.
@@ -139,6 +154,9 @@ crew/bin/gstack-crew clean --finished
 |---|---|
 | `start` | Create one git worktree and branch, persist state, and run a local `claude` or `codex` worker (foreground or `--detach`). |
 | `run` | Validate pairwise file ownership across a JSON manifest and run workers in parallel up to `--concurrency`. |
+| `captain` | What `/captain` follows without Capy, and where the crew stands. |
+| `limit` | Show what today has cost and what is left; `--day <usd>` saves the owner's daily limit. |
+| `wait` | Return when every running worker is done, or as soon as one ends any other way, then print `status`. Makes no model calls. |
 | `status` | Reconcile process liveness, recover crashed workers, and show worktree SHA, dirty state, spend vs cap, and stop reason. |
 | `resume` | Restart a `crashed`, `stopped`, `failed`, or `completed` (non-landed) worker in its existing worktree and branch (reattaching the worktree from the branch if needed). |
 | `stop` | Send `SIGTERM` then `SIGKILL` to one worker's process group (or `--all`), settle the current attempt's spend, and preserve its worktree and branch. |
