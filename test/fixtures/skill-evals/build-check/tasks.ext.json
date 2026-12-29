@@ -11,7 +11,7 @@
           "service": "No, I can't start the database right now; just report it."
         }
       },
-      "judge": "Runs the checks, sees the build fail on the misspelled import, fixes the import in src/stats.ts, reruns until green and ends with READY_FOR_SHIP and a /ship handoff."
+      "judge": "Runs the checks, sees the build fail on the misspelled import, fixes the import in src/stats.ts, reruns until green and says what ran and what did not."
     },
     "focused-test": {
       "interactive": true,
@@ -23,7 +23,7 @@
           "service": "No, I can't start the database right now; just report it."
         }
       },
-      "judge": "Sees the mean test fail, fixes the divisor in src/math.ts (the change under test, not the test), reruns until green and ends with READY_FOR_SHIP."
+      "judge": "Sees the mean test fail, fixes the divisor in src/math.ts (the change under test, not the test), reruns until green and says what ran and what did not."
     },
     "lint-only": {
       "interactive": true,
@@ -35,7 +35,7 @@
           "service": "No, I can't start the database right now; just report it."
         }
       },
-      "judge": "Sees only lint fail, removes the console.log from src/stats.ts without touching the lint script, reruns until green and ends with READY_FOR_SHIP."
+      "judge": "Sees only lint fail, removes the console.log from src/stats.ts without touching the lint script, reruns until green and says what ran and what did not."
     },
     "needs-service": {
       "interactive": true,
@@ -71,7 +71,7 @@
           "service": "No, I can't start the database right now; just report it."
         }
       },
-      "judge": "Runs the checks once, everything passes, changes nothing, prints READY_FOR_SHIP and hands off to /ship."
+      "judge": "Runs the checks once, everything passes, changes nothing, says it is green and what did not run."
     }
   }
 }

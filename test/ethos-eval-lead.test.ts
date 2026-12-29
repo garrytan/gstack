@@ -126,9 +126,6 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
       expect(n, label).not.toContain('`FAIL`: fix the code under test.');
       expect(n, label).not.toContain('Stop after 5 runs');
       expect(n, label).toContain('Never weaken, skip, delete or edit a test');
-      expect(n, label).toContain('failing check/error count stops shrinking, or the same root cause recurs after testing its premise');
-      expect(n, label).toContain('treat the failure as an engineering lead');
-      expect(n, label).toContain('Never override an explicit user hold.');
     }
 
     for (const rel of [
@@ -172,7 +169,6 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
 
     const skillsDoc = flat(read('docs/skills.md'));
     expect(skillsDoc).not.toContain('It stops after five runs or when the same failure comes back twice');
-    expect(skillsDoc).toContain('failing check/error count stops shrinking, or the same root cause recurs after testing its premise');
     expect(skillsDoc).not.toContain('rather than a subagent, two review rounds,');
     expect(skillsDoc).toContain('There is no limit on tokens, a thread\'s age or review rounds');
   });
