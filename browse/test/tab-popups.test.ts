@@ -23,10 +23,12 @@ beforeAll(async () => {
       const { pathname } = new URL(req.url);
       const html = (body: string) => new Response(`<!doctype html><html><body>${body}</body></html>`, { headers: { 'Content-Type': 'text/html' } });
       if (pathname === '/popup') return html(`<button id="approve" onclick="opener.postMessage('approved', '*'); window.close()">Approve</button><button id="nested" onclick="window.open('/plain')">More</button>`);
+      if (pathname === '/leaving') return html(`<button id="late" disabled>Late</button><script>setTimeout(() => window.close(), 400)</script>`);
       if (pathname === '/plain') return html('<p>plain</p>');
       if (pathname === '/relay') return html(`<script>window.open('/plain'); window.close();</script>`);
       return html(`<a id="blank" href="/plain" target="_blank">new window</a>
         <button id="open" onclick="window.open('/popup')">open</button>
+        <button id="leave" onclick="window.open('/leaving')">leave</button>
         <button id="relay" onclick="window.open('/relay')">relay</button>
         <button id="blocked" onclick="window.open('${LINK_LOCAL}')">blocked</button>
         <p id="got"></p><script>onmessage = (e) => { document.querySelector('#got').textContent = e.data; }</script>`);
@@ -82,6 +84,30 @@ describe('windows a page opens (headless)', () => {
     await until('the pop-up to leave the tab list', () => bm.getTabCount() === 1);
     expect(bm.getActiveTabId()).toBe(opener);
     await until('the opener to get the message', async () => (await bm.getPage().textContent('#got')) === 'approved');
+  }, 30_000);
+
+  // Playwright can lose the reply to a click that closes the window, about 1 time in 100.
+  test('a click that closes its own window is a click, also when the reply gets lost', async () => {
+    await click('#open');
+    bm.switchTab((await tabAt('/popup')).id);
+    const popup = bm.getPage();
+    const locate = popup.locator.bind(popup);
+    popup.locator = ((selector: string) => Object.assign(locate(selector), {
+      click: async () => {
+        const closed = popup.waitForEvent('close');
+        await popup.evaluate(() => { setTimeout(() => document.querySelector<HTMLElement>('#approve')!.click(), 0); });
+        await closed;
+        throw new Error("click: Target page, context or browser has been closed\nCall log:\n  - waiting for locator('#approve')\n  - attempting click action\n    - performing click action\n");
+      },
+    })) as typeof popup.locator;
+    expect(await click('#approve')).toBe('Clicked #approve → its window closed');
+    await until('the opener to get the message', async () => (await bm.getPage().textContent('#got')) === 'approved');
+  }, 30_000);
+
+  test('a window that closes before the click gets there is an error', async () => {
+    await click('#leave');
+    bm.switchTab((await tabAt('/leaving')).id);
+    await expect(click('#late')).rejects.toThrow('has been closed');
   }, 30_000);
 
   test('a pop-up opened by a pop-up is a tab', async () => {
