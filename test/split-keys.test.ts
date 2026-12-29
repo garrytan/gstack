@@ -384,6 +384,14 @@ describe('the whole file is read the way the scanner reads it', () => {
     }
   });
 
+  test('a mark behind a line of invisible characters, before or after the value', () => {
+    const unseen = '\u200b'.repeat(2_000);
+    for (const file of [(v: string) => `${NAME} =\n${unseen}\n${v}\n`, (v: string) => `${v}\n${unseen}\n${NAME}\n`]) {
+      const r = repo({ 'x.txt': file(SAMPLE) });
+      refuses(r, r.commit({ 'x.txt': file(AWS) }), 'x.txt');
+    }
+  });
+
   test('a control character beside the value, in a file with a NUL', () => {
     const r = repo({ 'x.txt': `bin\0ary\n\n\n${NAME} =\n` });
     refuses(r, r.commit({ 'x.txt': `bin\0ary\n\n\n${NAME} =\n\x01 ${AWS}\n` }), 'x.txt');

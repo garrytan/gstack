@@ -113,6 +113,7 @@ function* marked(text: string, rules: ReadonlySet<typeof PEM>, wants: (line: str
   const wanted = lines.map(wants);
   if (!wanted.includes(true)) return;
   const plain = matchable(text);
+  const lengths = plain.split('\n').map(line => line.length + 1);
   for (const rule of rules) {
     const window = ENTITY * (rule.nearWindow ?? 0);
     const spans: Array<{ mark: string; first: number; last: number }> = [];
@@ -138,7 +139,7 @@ function* marked(text: string, rules: ReadonlySet<typeof PEM>, wants: (line: str
     for (const { mark, first, last } of spans) {
       if (!wanted.slice(first, last + 1).includes(true)) continue;
       const hits = new Map<number, number[]>();
-      for (const part of around(lines, wanted, first, last, window)) {
+      for (const part of around(lengths, wanted, first, last, window)) {
         for (const f of scan(lines.slice(part.first, part.last + 1).join('\n'), { processEnv: {}, maxBytes: MAX_BLOB_BYTES, only: rule.id }).findings) {
           const line = part.first + f.line - 1;
           if (f.id !== rule.id || !wanted[line]) continue;
@@ -151,15 +152,15 @@ function* marked(text: string, rules: ReadonlySet<typeof PEM>, wants: (line: str
   }
 }
 
-/** The wanted lines from `first` to `last`, each with at least `window` characters on both sides; stretches that touch are one. */
-function around(lines: readonly string[], wanted: readonly boolean[], first: number, last: number, window: number): Array<{ first: number; last: number }> {
+/** The wanted lines from `first` to `last`, each with at least `window` characters on both sides, counted as the scanner reads them; stretches that touch are one. */
+function around(lengths: readonly number[], wanted: readonly boolean[], first: number, last: number, window: number): Array<{ first: number; last: number }> {
   const parts: Array<{ first: number; last: number }> = [];
   for (let line = first; line <= last; line++) {
     if (!wanted[line]) continue;
     let [from, to] = [line, line];
     const before = parts.at(-1);
-    for (let left = window; from > first && left > 0 && !(before && from <= before.last); ) left -= lines[--from]!.length + 1;
-    for (let left = window; to < last && left > 0; ) left -= lines[++to]!.length + 1;
+    for (let left = window; from > first && left > 0 && !(before && from <= before.last); ) left -= lengths[--from]!;
+    for (let left = window; to < last && left > 0; ) left -= lengths[++to]!;
     if (before && from <= before.last + 1) before.last = Math.max(before.last, to);
     else parts.push({ first: from, last: to });
   }
