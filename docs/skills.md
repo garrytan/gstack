@@ -61,7 +61,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/design-motion`](#design-motion) | untested | **Motion Designer** | Turns an approved design into a showcase loop: rebuilds the exact frame, loads it from empty, one story per visual, then an MP4 for X, a website GIF and an 800×500 GIF after seam, rest and overflow checks. |
 | [`/scrape`](#browse) | untested | **Browser Data Extractor** | Pull structured data off a web page — tables, lists, prices — in your Aside browser with the page's real logged-in state. Same driver contract as `/browse`. On the fallback browser, a codified browser-skill answers a repeat intent in ~200ms. |
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
-| [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Merge the base, run the tests, look twice at a change that can't be undone, scan for keys, then push and open or update the PR. |
+| [`/gstack-ship`](#gstack-ship) | untested | **Release Engineer** | Run the tests, scan for keys, open or update the PR. When you ask it to ship or release: merge, go live and look at the live site again ten minutes later. |
 | [`/land-and-deploy`](#land-and-deploy) | untested | **Release Engineer** | Merges an open pull request once its checks pass, gets it live the way your project does it, then uses what changed on the live site, and again ten minutes later. |
 | [`/modernize`](#modernize) | untested | **Stale-PR Maintainer** | Bring an aging PR onto its current base and decide whether it should still exist: MODERNIZE, REWORK or CLOSE. Reads what moved under the PR for conflicts in meaning, proves the rebase with `git range-diff`, pushes with a lease pinned to the observed head, and never closes a PR on its own. |
 | [`/canary`](#canary) | untested | **SRE** | Post-deploy monitoring loop. Watches for console errors, performance regressions, and page failures in your Aside browser. |
@@ -654,18 +654,19 @@ Once I have decided what to build, nailed the technical plan, and run a serious 
 
 `/gstack-ship` is for the final mile. It is for a ready branch, not for deciding what to build.
 
-This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer: sync with main, run the right tests, make sure the branch state is sane, update changelog or versioning if the repo expects it, push, and create or update the PR.
+This is where the model should stop behaving like a brainstorm partner and start behaving like a disciplined release engineer. The heart of the page is two sentences:
 
-One short page does it, in six steps:
+> Right before you merge, read any new comments on the pull request and check that it still works together with what has landed on main since. After the release, wait ten minutes, look at the live site and its logs once more, put right whatever is broken, and tell me how it stands only after that.
 
-1. **Get ready.** Commit what belongs to the change, merge the base branch, correct the docs the change makes wrong, and write the version and changelog entry if the project keeps them.
-2. **Test.** Run the project's own tests on that commit. It fixes the cause of a failure and never loosens a test. A failure the base branch has too is named in the pull request.
-3. **Can a revert undo it?** For most changes it can, and no reviewer starts. Data lost, private data or access exposed, money or messages sent, a permanent release, people hurt or outside code trusted gets [a second look](../review/second-look.md) by two readers. A serious problem that can't be fixed makes the pull request a draft, with that problem in its first line.
-4. **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
-5. **Pull request.** At most three plain lines on what changes for the person using it, then how to undo it and how it was tested. [writing-prs.md](writing-prs.md) has the full shape.
-6. **Finish.** It merges only if you asked, and only the exact commit it tested. Right before that it reads the new comments on the pull request; if someone asks to wait, it doesn't merge.
+If you ask it to ship, release or go live, that's your yes to merging and releasing, and it doesn't ask again. Typed on its own, `/gstack-ship` stops once the pull request is open. The rest of the page is what gstack adds:
 
-It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework: if the project has no tests, the pull request says so.
+- **Get ready.** It never works on the base branch itself, corrects the docs the change makes wrong, and writes the version and changelog entry if the project keeps them.
+- **Test.** It runs the project's own tests on the commit it pushes.
+- **Push.** Every commit about to leave your machine is scanned for keys first, and it never force-pushes.
+- **Pull request.** It says how the change can be undone, and no reviewer starts. Data lost, private data or access exposed, money or messages sent, a permanent release, people hurt or outside code trusted can't be undone, and gets [a second look](../review/second-look.md) by two readers before the merge. [writing-prs.md](writing-prs.md) has the full shape.
+- **Merge.** Only the exact commit it tested, and not while someone asks to wait or a serious finding is open.
+
+It runs no coverage audit, plan audit or docs audit of its own, sets no limits on tokens or time, and doesn't set up a test framework.
 
 A lot of branches die when the interesting work is done and only the boring release work is left. Humans procrastinate that part. AI should not.
 
