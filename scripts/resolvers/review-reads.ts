@@ -19,8 +19,8 @@ const START: Partial<Record<TemplateContext['host'], string>> = {
 /** The command that has another company's model read everything since `<DIFF_BASE>`; the diff goes into the prompt, so the reader needs few steps. */
 function outsideRead(ctx: TemplateContext): string {
   return ctx.host === 'codex'
-    ? `(cat <prompt>; git diff -U15 <DIFF_BASE>; git status --short) | ${ctx.paths.binDir}/gstack-claude-code --cwd . --access read-only --timeout-ms 540000`
-    : `${ctx.paths.binDir}/gstack-outside-voice run --runner codex-cli --pass change --effort high --no-project-docs --timeout-ms 540000 --show --diff-from <DIFF_BASE> --prompt ${ctx.host === 'claude' ? sectionPath(ctx, 'review', 'change-check').replaceAll('`', '') : '<prompt>'}`;
+    ? `(cat <prompt-file>; git diff -U15 <DIFF_BASE>; git status --short) | ${ctx.paths.binDir}/gstack-claude-code --cwd . --access read-only --timeout-ms 540000`
+    : `${ctx.paths.binDir}/gstack-outside-voice run --runner codex-cli --pass change --effort high --no-project-docs --timeout-ms 540000 --show --diff-from <DIFF_BASE> --prompt ${ctx.host === 'claude' ? sectionPath(ctx, 'review', 'change-check').replaceAll('`', '') : '<prompt-file>'}`;
 }
 
 export function generateReviewReads(ctx: TemplateContext): string {
@@ -34,7 +34,7 @@ ${PROMPT}
 ${outsideRead(ctx)}
 \`\`\`
 
-${ctx.host === 'claude' ? '' : `\`<prompt>\` is ${sectionPath(ctx, 'review', 'change-check')}. `}Write nothing until all are back. One that returns nothing is started once more. ${noAnswer}, one more reader takes its place.
+${ctx.host === 'claude' ? '' : `\`<prompt-file>\` is ${sectionPath(ctx, 'review', 'change-check')}. `}Write nothing until all are back. One that returns nothing is started once more. ${noAnswer}, one more reader takes its place.
 
 If the change touches private data, access or keys and the other model left security out (\`SECURITY_QUESTION: not_answered\`), one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?"`;
 }
@@ -48,7 +48,7 @@ export function generateRepairCheck(ctx: TemplateContext): string {
   const fresh = ctx.host === 'claude' ? '`subagent_type: "general-purpose"`, never `fork`' : codex ? CODEX_SUBAGENT_DISPATCH : "with your host's subagents";
   return `If you changed code, two readers read the repair side by side:
 
-- Another company's model: put ${sectionPath(ctx, 'review', 'repair-check')} and \`bugs.md\` into one \`<file>\` and run the command from step 2 with ${codex ? '\`<file>\` as \`<prompt>\` and \`<before>\` as \`<DIFF_BASE>\`' : '\`--pass repair --diff-from <before> --prompt <file>\`'}. ${codex ? 'If that gives no answer' : "If it doesn't complete"}, a fresh reader follows \`<file>\`.
+- Another company's model: put ${sectionPath(ctx, 'review', 'repair-check')} and \`bugs.md\` into one \`<file>\` and run the command from step 2 with ${codex ? '\`<file>\` as \`<prompt-file>\` and \`<before>\` as \`<DIFF_BASE>\`' : '\`--pass repair --diff-from <before> --prompt <file>\`'}. ${codex ? 'If that gives no answer' : "If it doesn't complete"}, a fresh reader follows \`<file>\`.
 - A fresh reader (${fresh}) gets \`<before>\` and: "Read \`git diff <before>\` and what calls the changed code. Which input, option, setup, permission or stored data worked at \`<before>\` and doesn't now? Who can now see, use or change something they couldn't, or keeps access that was taken away? Change nothing."
 
 1. \`git stash create\` now gives \`<repaired>\`. Write a test for each finding, and drop only what its test shows doesn't happen.
