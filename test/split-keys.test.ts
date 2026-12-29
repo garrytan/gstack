@@ -347,6 +347,23 @@ test('a line with a great many marks is read once', () => {
   expect(performance.now() - started).toBeLessThan(10_000);
 });
 
+test('a long file with a mark on every line takes about as long as one without, however many commits change it', () => {
+  const time = (word: string) => {
+    const lines = Array.from({ length: 20_000 }, (_, i) => `route ${i}: the ${word} header is needed for this one`);
+    const r = repo({ 'api.md': `${lines.join('\n')}\n` });
+    for (let i = 0; i < 40; i++) {
+      lines.splice(i * 397, 0, `curl -H "x: Bearer ${HEX.slice(i % 16)}${HEX.slice(0, i % 16)}${i}"`);
+      r.commit({ 'api.md': `${lines.join('\n')}\n` });
+    }
+    return Math.min(...[1, 2].map(() => {
+      const started = performance.now();
+      expect(r.hook()).toMatchObject({ refused: false });
+      return performance.now() - started;
+    }));
+  };
+  expect(time('authorization') / time('something')).toBeLessThan(5);
+});
+
 describe('the whole file is read the way the scanner reads it', () => {
   test('a merge that joins the lines under a new file name', () => {
     const middle = Array.from({ length: 12 }, (_, i) => `line ${i}\n`).join('');
