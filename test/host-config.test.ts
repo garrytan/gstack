@@ -620,7 +620,7 @@ describe('host config correctness', () => {
   });
 
   test('codex renders both code reviewers', () => {
-    for (const resolver of ['REVIEW_READS', 'CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
+    for (const resolver of ['REVIEW_READS', 'CODEX_SECOND_OPINION', 'CODEX_PLAN_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
       expect(codex.suppressedResolvers).not.toContain(resolver);
     }
   });
@@ -892,7 +892,7 @@ describe('Antigravity CLI host render', () => {
       expect(md).not.toMatch(/\.gemini\/(?:config\/)?skills/);
     }
     expect(read('gstack-ship')).toContain('GSTACK_ROOT=~/.gemini/antigravity-cli/skills/gstack');
-    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_r=~/.gemini/antigravity-cli/skills/gstack');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'SKILL.md'), 'utf8')).toContain('_r=~/.gemini/antigravity-cli/skills/gstack');
     expect(read('gstack-upgrade')).toContain('$HOME/.gemini/antigravity-cli/skills/gstack/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host agy --refresh-registered');
   });
@@ -936,8 +936,8 @@ describe('Gemini CLI host render', () => {
       expect(md).not.toContain('.codex/skills');
       expect(md).not.toContain('antigravity-cli/skills');
     }
-    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_d=.gemini/skills/gstack');
-    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_r=~/$_d');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'SKILL.md'), 'utf8')).toContain('_d=.gemini/skills/gstack');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'SKILL.md'), 'utf8')).toContain('_r=~/$_d');
     expect(read('gstack-upgrade')).toContain('$HOME/.gemini/skills/gstack/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host gemini --refresh-registered');
   });

@@ -166,7 +166,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     const reviewFiles = listMarkdownFiles(path.join(ROOT, 'review')).map((rel) => `review/${rel}`);
     expect(reviewFiles).toContain('review/SKILL.md');
     expect(reviewFiles).toContain('review/gate-integrity.md');
-    expect(reviewFiles).toContain('review/sections/edge-case-audit.md');
+    expect(reviewFiles).toContain('review/sections/change-check.md');
     expect(fs.existsSync(path.join(ROOT, 'review/specialists/red-team.md'))).toBe(false);
 
     for (const rel of reviewFiles) {
@@ -174,19 +174,13 @@ describe('defensive engineering framing across Claude and Codex review prompts',
       expect(findResidualTriggerViolations(text), rel).toEqual([]);
       expect(text, `zero banned triggers in ${rel}`).not.toMatch(/\b(?:adversarial|red[-_ ]team|bypass(?:es|ed|ing)?|circumvent(?:s|ed|ing)?)\b/i);
     }
-
-    const audit = read('review/sections/edge-case-audit.md');
-    expect(audit).toContain('--start edge-case-audit');
-    expect(audit).toContain('--pass edge-case');
-    expect(audit).toContain('"skill":"edge-case-audit"');
-    expect(audit).toContain('"phase":"edge-case"');
   });
 
   test('generated Codex gstack-review files stay completely free of offensive and residual triggers', () => {
     const codexMdFiles = listMarkdownFiles(codexReviewDir);
     const files = [...codexMdFiles, 'agents/openai.yaml'];
     expect(codexMdFiles).toContain('SKILL.md');
-    expect(codexMdFiles).toContain('sections/edge-case-audit.md');
+    expect(codexMdFiles).toContain('sections/change-check.md');
 
     for (const rel of files) {
       const full = path.join(codexReviewDir, rel);
@@ -197,10 +191,6 @@ describe('defensive engineering framing across Claude and Codex review prompts',
       expect(text, `zero banned triggers in codex ${rel}`).not.toMatch(/\b(?:adversarial|red[-_ ]team|bypass(?:es|ed|ing)?|circumvent(?:s|ed|ing)?)\b/i);
     }
 
-    const codexAudit = fs.readFileSync(path.join(codexReviewDir, 'sections/edge-case-audit.md'), 'utf8');
-    expect(codexAudit).toContain('--start edge-case-audit');
-    expect(codexAudit).toContain('"skill":"edge-case-audit"');
-    expect(codexAudit).toContain('"phase":"edge-case"');
     expect(fs.existsSync(path.join(codexReviewDir, 'sections/adversarial.md'))).toBe(false);
   });
 

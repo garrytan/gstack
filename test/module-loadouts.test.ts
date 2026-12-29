@@ -14,7 +14,7 @@ import * as path from 'path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { MODEL_CATALOG } from '../lib/model-catalog';
 import { runGeneration } from '../scripts/gen-skill-docs';
-import { ModuleError, excludedSkillDirs, loadLoadouts, moduleCatalog, normalizeModelId, rungFor, selectModules, validateLoadouts, type ModuleErrorCode } from '../scripts/modules';
+import { ModuleError, RETIRED_MODULES, excludedSkillDirs, loadLoadouts, moduleCatalog, normalizeModelId, rungFor, selectModules, validateLoadouts, type ModuleErrorCode } from '../scripts/modules';
 import { LOCK_FILE, renderLoadout, type LoadoutLock } from '../scripts/modules-render';
 import { applySectionGuards } from '../scripts/resolvers/sections';
 import { PREAMBLE_MODULE_IDS, preambleSections } from '../scripts/resolvers/preamble';
@@ -140,22 +140,22 @@ describe('selectModules', () => {
     expect(excludedSkillDirs(s)).toEqual(['design-shotgun']);
   });
 
-  test('legacy section:review/adversarial module id resolves to section:review/edge-case-audit', () => {
-    const legacy = selectModules({ modules: 'full,-section:review/adversarial' })!;
-    const current = selectModules({ modules: 'full,-section:review/edge-case-audit' })!;
-    expect(legacy.spec).toBe('full,-section:review/edge-case-audit');
-    expect(legacy.specSha256).toBe(current.specSha256);
-    expect([...legacy.excluded]).toEqual(['section:review/edge-case-audit']);
-    const custom = structuredClone(manifest);
-    custom.loadouts.custom = { base: 'full', exclude: ['section:review/adversarial'] };
-    expect(validateLoadouts(custom, catalog, CORPUS)).toEqual([]);
-    const legacyPinned = structuredClone(manifest);
-    legacyPinned.pinned = [...legacyPinned.pinned, 'section:review/adversarial'];
-    const pinnedCatalog = moduleCatalog(legacyPinned);
-    expect(validateLoadouts(legacyPinned, pinnedCatalog, CORPUS)).toEqual([]);
-    expect(pinnedCatalog.find(e => e.id === 'section:review/edge-case-audit')?.pinned).toBe(true);
-    legacyPinned.loadouts.drop = { base: 'full', exclude: ['section:review/edge-case-audit'] };
-    expect(validateLoadouts(legacyPinned, pinnedCatalog, CORPUS).join('\n')).toContain('excludes pinned section:review/edge-case-audit');
+  test('a saved spec or loadout that names a module gstack no longer ships keeps working', () => {
+    const plain = selectModules({ modules: 'full,-skill:design-shotgun' })!;
+    for (const id of RETIRED_MODULES) {
+      expect(catalog.some(e => e.id === id), id).toBe(false);
+      const saved = selectModules({ modules: `full,-${id},-skill:design-shotgun` })!;
+      expect(saved.spec).toBe(plain.spec);
+      expect([...saved.excluded]).toEqual([...plain.excluded]);
+      expect(selectModules({ modules: `full,-${id}` })).toEqual(selectModules({ loadout: 'full' }));
+      const custom = structuredClone(manifest);
+      custom.loadouts.custom = { base: 'full', exclude: [id] };
+      custom.pinned = [...custom.pinned, id];
+      expect(validateLoadouts(custom, catalog, CORPUS)).toEqual([]);
+    }
+  });
+
+  test('a name every object has is not a module', () => {
     const protoBad = structuredClone(manifest);
     protoBad.loadouts.bad = { base: 'full', exclude: ['constructor'] };
     protoBad.pinned = [...protoBad.pinned, 'constructor'];

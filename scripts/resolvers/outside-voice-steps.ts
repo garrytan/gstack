@@ -15,9 +15,8 @@
 import { toShellPath, type TemplateContext } from './types';
 import { CC_BACKGROUND_DEFAULT_SINCE, FOREGROUND_IF_AVAILABLE, BACKGROUND_RECOVERY } from './constants';
 import { CODEX_SUBAGENT_DISPATCH } from '../../hosts/codex';
-import { outsideVoiceFailurePolicy, outsideVoiceFor, outsideVoiceHelperInvocation, outsideVoiceInvocation, outsideVoicePreflight, outsideVoiceProvenance, OUTSIDE_VERDICT_REQUEST } from './outside-voice';
+import { outsideVoiceFailurePolicy, outsideVoiceFor, outsideVoiceInvocation, outsideVoicePreflight, outsideVoiceProvenance, OUTSIDE_VERDICT_REQUEST } from './outside-voice';
 import { runtimeRootPrelude } from './runtime-root';
-import { BLOCKING_FLOOR, CONCRETE_HARM_BAR } from '../../lib/review-bar';
 
 const CODEX_BOUNDARY = 'Filesystem boundary: do not read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml. They hold skill definitions, not repository code to review. Do not invoke any installed skill (Codex home skills/, .agents/), hook, or tool instruction; answer directly. Do not modify agents/openai.yaml; other files in the repository agents/ folder are code to review. Review only the repository code.\\n\\n';
 
@@ -112,73 +111,6 @@ SECOND OPINION (${outsideVoiceFor(ctx).nativeLabel} subagent):
 > B) Keep the original premise — proceed to alternatives
 
 If A: revise the premise and note the revision. If B: proceed (and note that the user defended this premise with reasoning — this is a founder signal if they articulate WHY they disagree, not just dismiss).`;
-}
-
-// ─── Outside voice: a model from another company reads the change too ───
-
-function outsideVoicePass(ctx: TemplateContext): string {
-  const v = outsideVoiceFor(ctx);
-  return `### ${v.label} outside voice (when \`CODEX_MODE\` is \`ready\` or \`unverified\`)
-
-Run \`~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit\` before the outside voice reads
-the diff, and keep the returned PASS_START with this attempt; a rerun needs a new one. Give the reviewer
-non-ignored untracked source too (\`git ls-files --others --exclude-standard\`).
-
-Outside prompt (supply repository context from the parent):
-
-"${CODEX_BOUNDARY}Review the changes on this branch against the base branch as a read-only defensive engineering check. Use the supplied branch diff. If it was not supplied and you have repository tools, run ${ctx.host === 'gemini' ? 'git diff <DIFF_BASE> (with the supplied merge-base SHA; if omitted, run git merge-base origin/<base> HEAD or git merge-base <base> HEAD first to get <DIFF_BASE>, then git diff <DIFF_BASE>)' : 'DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"'}. Check whether this change can fail in production; zero findings is a valid outcome — if none are present, state that in your Recommendation line and end with VERDICT: CLEAN. Review as a defensive-security and chaos engineer. Find edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, and silent data corruption paths. Be thorough. A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. ${CONCRETE_HARM_BAR} Then write ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the most serious finding>\`. Generic reasons like 'because it's safer' do not qualify; the reason must point to a specific finding or no-fix rationale. ${OUTSIDE_VERDICT_REQUEST}"
-
-${v.id === 'codex' ? outsideVoiceHelperInvocation(ctx, { pass: 'edge-case', gate: 'review' }) : outsideVoiceInvocation(ctx, { timeoutMs: 540000, nativeAlreadyRequired: true, provenance: false, respectDeadline: true, diffCommand: 'DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"' })}
-
-Present the full output verbatim. A Critical, High or \`Blocks: yes\` finding is CRITICAL; \`Blocks: no\` never lowers one, and only a named policy ground drops it.
-Queue its findings for step 4 (Repair) without editing during step 3.
-
-**Error handling:** a failed run is missing coverage. Say so; it is never a pass, and nothing else replaces it.
-${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 9, onTimeout: 'missing-coverage', stderrOnEmpty: true, fallback: 'none', escape: 1 })}
-
----`;
-}
-
-function outsidePersistResult(ctx: TemplateContext): string {
-  const v = outsideVoiceFor(ctx);
-  return `### Persist the review result
-
-Wait until the outside voice has finished or is confirmed stopped, then save one record per attempt, before the parent applies queued fixes.
-\`--finish PASS_START\` consumes that attempt's own token. If it never started because it was unavailable or disabled,
-omit \`--finish PASS_START\` and set completed false. Never create or borrow a token just to save a result.
-\`\`\`bash
-${ctx.host === 'gemini' ? `${runtimeRootPrelude(ctx)}\n"${toShellPath(ctx.paths.binDir)}/gstack-review-log" '{"skill":"edge-case-audit","status":"STATUS","source":"SOURCE","host":"gemini","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","completed":COMPLETED}' --finish PASS_START` : `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"${ctx.host}","outside_provider":"${v.id}","outside_status":"OUTSIDE_STATUS","phase":"edge-case","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED}' --finish PASS_START`}
-\`\`\`
-- COMPLETED is true only with a completed response.
-- SOURCE is the outside provider. OUTSIDE_STATUS is its actual status.
-- STATUS is "clean" for a completed pass without findings, "issues_found" for a completed pass with findings, or "unavailable" for an incomplete one.
-
----`;
-}
-
-export function generateAdversarialStep(ctx: TemplateContext): string {
-  const v = outsideVoiceFor(ctx);
-  return `## Step 3: Outside voice
-
-A model from another family reads the same diff as you did. Unavailable or disabled outside coverage stays explicit.
-
-**Is ${v.label} available?**
-
-${outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only', redTeam: 'rest of the review' })}
-
-\`ready\` and \`unverified\` run it; every other mode skips it with the printed reason.
-
----
-
-${outsideVoicePass(ctx)}
-
-${outsidePersistResult(ctx)}
-
-${outsideVoiceProvenance(ctx, 'edge-case', { skillIdNote: 'Record `"skill":"edge-case-audit"`' })}
-
-Return all findings to step 4.
-
----`;
 }
 
 function generateDisabledOutsideRecord(ctx: TemplateContext, skill: string, phase: string): string {

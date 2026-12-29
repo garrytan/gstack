@@ -93,8 +93,8 @@ describe('optional nits and advisory suggestions stay note-only while real defec
     expect(optDecision.reasons).toContain('advisory_finding');
   });
 
-  test('the outside reader and the policy carry the concrete-harm bar', () => {
+  test('the policy carries the concrete-harm bar', () => {
     const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
-    for (const rel of ['docs/review-policy.md', 'review/sections/edge-case-audit.md']) expect(read(rel), rel).toContain(CONCRETE_HARM_BAR);
+    expect(read('docs/review-policy.md')).toContain(CONCRETE_HARM_BAR);
   });
 });

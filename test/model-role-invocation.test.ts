@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { outsideVoiceCommand, outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
 import { RESOLVERS } from '../scripts/resolvers/index';
-import { generateAdversarialStep, generateCodexPlanReview, generateCodexSecondOpinion } from '../scripts/resolvers/outside-voice-steps';
+import { generateCodexPlanReview, generateCodexSecondOpinion } from '../scripts/resolvers/outside-voice-steps';
 import { generateDesignOutsideVoices } from '../scripts/resolvers/design';
 import { generateImplementationModelHandoff } from '../scripts/resolvers/plan-review';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
@@ -155,8 +155,7 @@ describe('plan-review role membership in shared generators', () => {
     ['design-consultation', generateDesignOutsideVoices],
     ['office-hours', generateCodexSecondOpinion],
     ['office-hours', ctx => RESOLVERS.DESIGN_SKETCH(ctx)],
-    ['review', generateAdversarialStep],
-    ['ship', generateAdversarialStep],
+    ['review', ctx => RESOLVERS.REVIEW_READS(ctx)],
   ];
   for (const host of ['claude', 'codex'] as const) {
     const roleMarker = host === 'claude' ? '_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?' : '--role plan-review';
@@ -202,9 +201,9 @@ describe('plan-review role membership in shared generators', () => {
     expect(noRoleSpec).not.toContain('probe-model');
     expect(noRoleSpec).not.toContain('model-policy.md');
     const probeLoop = '_CODEX_PO=$("$_CODEX_PROBE" probe-model $_CODEX_KIND); _CODEX_MP=$?';
-    const adversarial = generateAdversarialStep(ctxFor('review', 'claude', HOST_PATHS.claude));
-    expect(adversarial).toContain('for _CODEX_KIND in exec; do');
-    expect(adversarial).toContain(probeLoop);
+    const noRole = outsideVoicePreflight(ctxFor('spec', 'claude', HOST_PATHS.claude), { disabledBehavior: 'codex-only' });
+    expect(noRole).toContain('for _CODEX_KIND in exec; do');
+    expect(noRole).toContain(probeLoop);
   });
 });
 

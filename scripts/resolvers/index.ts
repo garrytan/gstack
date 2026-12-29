@@ -26,7 +26,7 @@ import { generateTestCoverageAuditPlan } from './testing';
 import { generateReviewDashboard, generatePlanFileReviewReport } from './review-dashboard';
 import { generatePlanReviewApprovalCheck, generateExitPlanModeGate } from './plan-gates';
 import { generateAntiShortcutClause, generateSpecReviewLoop, generateBenefitsFrom } from './spec-review';
-import { generateCodexSecondOpinion, generateAdversarialStep, generateCodexPlanReview } from './outside-voice-steps';
+import { generateCodexSecondOpinion, generateCodexPlanReview } from './outside-voice-steps';
 import { generateImplementationModelHandoff } from './plan-review';
 import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateBaseBranchDetectCompact, generateDeployBootstrap, generateCoAuthorTrailer, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
@@ -128,7 +128,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   DESIGN_SHOTGUN_LOOP: generateDesignShotgunLoop,
   BENEFITS_FROM: generateBenefitsFrom,
   CODEX_SECOND_OPINION: generateCodexSecondOpinion,
-  ADVERSARIAL_STEP: generateAdversarialStep,
   DEPLOY_BOOTSTRAP: generateDeployBootstrap,
   CODEX_PLAN_REVIEW: generateCodexPlanReview,
   IMPLEMENTATION_MODEL_HANDOFF: generateImplementationModelHandoff,

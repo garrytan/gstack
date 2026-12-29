@@ -501,7 +501,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     expect(claude).toContain(`\n${src}/bin/gstack-skill-start --skill "plan-ceo-review" --model "claude"\n`);
     const codex = readFileSync(join(codexHome, 'skills/gstack-plan-ceo-review/SKILL.md'), 'utf8');
     expect(codex).toContain(`"${codexHome}/skills/gstack/bin/gstack-skill-start" --skill "plan-ceo-review"`);
-    expect(readFileSync(join(codexHome, 'skills/gstack-review/sections/edge-case-audit.md'), 'utf8')).toContain(`GSTACK_ROOT="${codexHome}/skills/gstack"`);
+    expect(readFileSync(join(codexHome, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain(`GSTACK_ROOT="${codexHome}/skills/gstack"`);
     expect(realpathSync(join(codexHome, 'skills/gstack/bin'))).toBe(realpathSync(join(src, 'bin')));
     const rows = registryRows(f);
     expect(rows.map(r => [r[0], r[8].startsWith(join(f.home, '.gstack/render/installs/'))]).sort()).toEqual([['claude', true], ['codex', true]]);

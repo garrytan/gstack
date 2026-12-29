@@ -35,10 +35,10 @@ describe('skill text fixes from user reports', () => {
     }
   });
 
-  test('the second-model review in /review and every other skill that sends it reads the repo agents/ folder as code (#3924)', () => {
+  test('every skill that sends a second-model review tells it to read the repo agents/ folder as code (#3924)', () => {
     const ls = spawnSync('git', ['grep', '-l', 'Filesystem boundary: do not read or execute'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
     const files = ls.stdout.split('\n').filter(f => f.endsWith('.md'));
-    expect(files).toEqual(expect.arrayContaining(['review/sections/edge-case-audit.md']));
+    expect(files).toEqual(expect.arrayContaining(['office-hours/sections/second-opinion.md']));
     for (const file of files) {
       const text = read(file);
       expect(text).toContain('Filesystem boundary: do not read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml.');

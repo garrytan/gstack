@@ -100,7 +100,6 @@ type Pins = ReturnType<typeof readPins>;
 /** Every source a reviewer brief, checklist or depth rule comes from: deleting one of these pins fails, never drops the check. */
 const MUST_PIN = [
   'review/gate-integrity.md',
-  'review/sections/edge-case-audit.md',
 ];
 
 /** MUST_PIN entries with no pin. */
@@ -153,15 +152,15 @@ describe('reviewer briefs stay at their no-loss-tested bytes (GSTA-167)', () => 
 
       const pin = (file: string, value: unknown) => fs.writeFileSync(path.join(pins, 'files', `${file}.json`), `${JSON.stringify(value)}\n`);
       pin('review/gate-integrity.md', { sha: PINNED.files['review/gate-integrity.md']!.sha, replay: 'GST-0000' });
-      pin('review/sections/edge-case-audit.md', { sha: PINNED.files['review/sections/edge-case-audit.md']!.sha, replay: 'toString' });
+      fs.mkdirSync(path.join(pins, 'files', 'review/sections'));
+      pin('review/sections/change-check.md', { sha: 'a'.repeat(64), replay: 'toString' });
       fs.writeFileSync(path.join(pins, 'replays', 'GST-0001.json'), `${JSON.stringify({ replay: 'GST-0001', justification: 'reviewed by hand' })}\n`);
-      expect(unadmitted(readPins(pins))).toEqual(['review/gate-integrity.md names unknown replay GST-0000', 'review/sections/edge-case-audit.md names unknown replay toString',
+      expect(unadmitted(readPins(pins))).toEqual(['review/gate-integrity.md names unknown replay GST-0000', 'review/sections/change-check.md names unknown replay toString',
         'replay GST-0001 is not a no-loss replay or re-score']);
 
       expect(unpinned(readPins(pins), ROOT)).toEqual([]);
-      fs.rmSync(path.join(pins, 'files', 'review/sections/edge-case-audit.md.json'));
       fs.rmSync(path.join(pins, 'files', 'review/gate-integrity.md.json'));
-      expect(unpinned(readPins(pins), ROOT)).toEqual(['review/gate-integrity.md', 'review/sections/edge-case-audit.md']);
+      expect(unpinned(readPins(pins), ROOT)).toEqual(['review/gate-integrity.md']);
 
       pin('review/gate-integrity.md', { ...PINNED.files['review/gate-integrity.md'], note: 'extra' });
       fs.writeFileSync(path.join(pins, 'replays', 'GST-0002.json'), `${JSON.stringify({ replay: 'GST-0003', justification: 'a no-loss replay' })}\n`);
@@ -185,18 +184,22 @@ describe('reviewer briefs stay at their no-loss-tested bytes (GSTA-167)', () => 
       fs.writeFileSync(path.join(root, 'files', `${file}.json`), `${JSON.stringify({ sha, replay })}\n`);
       fs.writeFileSync(path.join(root, 'replays', `${replaySlug(replay)}.json`), `${JSON.stringify({ replay, justification: `${replay} no-loss replay` })}\n`);
     };
-    const seed = (root: string) => fs.cpSync(PINS, root, { recursive: true });
-    const army = 'review/gate-integrity.md', adversarial = 'review/sections/edge-case-audit.md';
+    const army = 'review/gate-integrity.md', reader = 'review/sections/change-check.md';
+    const seed = (root: string) => {
+      fs.cpSync(PINS, root, { recursive: true });
+      fs.mkdirSync(path.join(root, 'files', 'review/sections'));
+      fs.writeFileSync(path.join(root, 'files', `${reader}.json`), `${JSON.stringify({ sha: 'd'.repeat(64), replay: 'GST-9000' })}\n`);
+    };
     const merges: PinMerge[] = [];
     try {
-      const clean = mergePinEdits(seed, repin(army, 'a'.repeat(64), 'GST-9001+GST-967'), repin(adversarial, 'b'.repeat(64), 'GST-9002'));
+      const clean = mergePinEdits(seed, repin(army, 'a'.repeat(64), 'GST-9001+GST-967'), repin(reader, 'b'.repeat(64), 'GST-9002'));
       merges.push(clean);
       const conflict = mergePinEdits(seed, repin(army, 'a'.repeat(64), 'GST-9001'), repin(army, 'c'.repeat(64), 'GST-9003'));
       merges.push(conflict);
       expect(clean.output).not.toContain('CONFLICT');
       expect(clean.clean).toBe(true);
       expect(JSON.parse(clean.read(`files/${army}.json`))).toEqual({ sha: 'a'.repeat(64), replay: 'GST-9001+GST-967' });
-      expect(JSON.parse(clean.read(`files/${adversarial}.json`))).toEqual({ sha: 'b'.repeat(64), replay: 'GST-9002' });
+      expect(JSON.parse(clean.read(`files/${reader}.json`))).toEqual({ sha: 'b'.repeat(64), replay: 'GST-9002' });
       expect(JSON.parse(clean.read('replays/GST-9001+GST-967.json')).replay).toBe('GST-9001+GST-967');
       expect(JSON.parse(clean.read('replays/GST-9002.json')).replay).toBe('GST-9002');
       expect(conflict.clean).toBe(false);

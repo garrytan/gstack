@@ -16,12 +16,6 @@ test('a reader that never answers is named in the report, on every host', () => 
   expect(readFileSync(join(root, 'review/SKILL.md'), 'utf8')).toContain('who read the change, and whether another company');
 });
 
-test('a failed outside voice is missing coverage, never a pass', () => {
-  const section = readFileSync(join(root, 'review/sections/edge-case-audit.md'), 'utf8');
-  expect(section.replace(/\s+/g, ' ')).toContain('a failed run is missing coverage. Say so; it is never a pass, and nothing else replaces it.');
-  expect(section).not.toContain('All errors are non-blocking');
-});
-
 test('plan-eng-review confidence uses its severity labels without an undefined P0 exception', () => {
   const ctx: TemplateContext = { skillName: 'plan-eng-review', tmplPath: 'plan-eng-review/SKILL.md.tmpl',
     host: 'claude', paths: HOST_PATHS.claude };

@@ -12,7 +12,6 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import codex from '../hosts/codex';
-import { BACKED_BY } from '../scripts/resolvers/contract-done-means';
 import {
   CODEX_SKIPPED_KINDS, ITEM_KINDS, UnknownShape, checkContract, parseTranscript, lookupContract, skillLoads, transcriptContract,
   type Contract, type Transcript,
@@ -315,9 +314,7 @@ describe('checkContract on Codex with the real /review contract', () => {
     });
   });
 
-  test('Codex renders every step /review checks now, and skips only the specialist item of older installed copies', () => {
-    const suppressed = new Set(codex.suppressedResolvers ?? []);
-    expect(ITEM_KINDS.filter(k => { const b = BACKED_BY[k]; return !!b && suppressed.has(b.resolver); })).toEqual([]);
+  test('Codex skips only the specialist item of older installed copies', () => {
     expect([...CODEX_SKIPPED_KINDS]).toEqual(['selected_specialists_dispatched']);
   });
 });

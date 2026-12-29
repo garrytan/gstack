@@ -2097,8 +2097,6 @@ describe('Codex generation (--host codex)', () => {
     const content = readExternalSkillUnion(EXTERNAL_OUT, '.agents', 'review');
     expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
     expect(content).toContain('gstack-claude-code');
-    expect(content).toContain('codex_reviews');
-    expect(content).toContain('edge-case-audit');
   });
 
   test('--host codex --dry-run freshness', () => {
@@ -2174,7 +2172,7 @@ describe('Codex generation (--host codex)', () => {
 
   test('Codex preamble resolves runtime assets from repo-local or global gstack roots', () => {
     const content = fs.readFileSync(path.join(AGENTS_DIR, 'gstack-ship', 'SKILL.md'), 'utf-8');
-    const workflow = fs.readFileSync(path.join(AGENTS_DIR, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf-8');
+    const workflow = fs.readFileSync(path.join(AGENTS_DIR, 'gstack-review', 'SKILL.md'), 'utf-8');
     expect(content).toContain('GSTACK_ROOT');
     expect(content).toContain('GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/gstack');
     // C1: one shared root resolution — repo-local first, then CODEX_HOME's global root.

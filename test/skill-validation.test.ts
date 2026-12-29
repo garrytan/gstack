@@ -878,8 +878,6 @@ describe('Codex skill', () => {
     const content = readCodexSkillUnion('review');
     expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
     expect(content).toContain('gstack-claude-code');
-    expect(content).toContain('codex_reviews');
-    expect(content).toContain('edge-case-audit');
     expect(readCodexSkillUnion('ship')).not.toMatch(/codex\s+(?:exec|review)\s|gstack-review-log --start/);
   });
 

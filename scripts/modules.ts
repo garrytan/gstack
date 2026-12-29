@@ -29,11 +29,11 @@ export const FULL = 'full';
 export const DEFAULT_LOADOUT = 'lean';
 /** The router and the way back can never be left out (same rule as --disabled-skills). */
 export const IMPLICIT_PINS = ['skill:gstack', 'skill:gstack-upgrade', 'preamble:bash'];
-/** Legacy module IDs renamed in manifests, normalized to their current IDs. */
-export const LEGACY_MODULE_ALIASES: Readonly<Record<string, string>> = {
-  'section:review/adversarial': 'section:review/edge-case-audit',
-};
-const resolveModuleId = (id: string) => (Object.hasOwn(LEGACY_MODULE_ALIASES, id) ? LEGACY_MODULE_ALIASES[id]! : id);
+/** Modules gstack no longer ships. A saved spec or loadout that still names one keeps working: the name has no effect. */
+export const RETIRED_MODULES: ReadonlySet<string> = new Set([
+  'section:review/adversarial', 'section:review/edge-case-audit', 'section:review/review-army',
+]);
+const withoutRetired = (ids: string[]) => ids.filter(id => !RETIRED_MODULES.has(id));
 const NAME_RE = /^[a-z0-9-]+$/;
 
 export type ModuleKind = 'skill' | 'section' | 'overlay' | 'preamble';
@@ -94,7 +94,7 @@ export function loadLoadouts(root = ROOT): LoadoutsManifest {
 
 /** Every module id with its kind and source, derived from the files that define them. */
 export function moduleCatalog(manifest: LoadoutsManifest, root = ROOT): ModuleEntry[] {
-  const pinned = new Set([...(manifest.pinned ?? []).map(resolveModuleId), ...IMPLICIT_PINS]);
+  const pinned = new Set([...withoutRetired(manifest.pinned ?? []), ...IMPLICIT_PINS]);
   const entries: Omit<ModuleEntry, 'pinned'>[] = [];
   for (const { tmpl } of discoverTemplates(root)) {
     const dir = path.dirname(tmpl);
@@ -141,25 +141,23 @@ export function rungFor(manifest: LoadoutsManifest, raw: string): Rung {
 export function validateLoadouts(manifest: LoadoutsManifest, catalog: ModuleEntry[], corpus: string[] = []): string[] {
   const problems: string[] = [];
   const ids = new Set(catalog.map(e => e.id));
-  const pinned = new Set([...(manifest.pinned ?? []).map(resolveModuleId), ...IMPLICIT_PINS]);
+  const pinned = new Set([...withoutRetired(manifest.pinned ?? []), ...IMPLICIT_PINS]);
   if (manifest.version !== 1) problems.push(`version must be 1 (got ${clamp(String(manifest.version))})`);
   for (const rung of RUNGS) if (!Array.isArray(manifest.rungs?.[rung])) problems.push(`rungs.${rung} must be a list of model-id patterns`);
   for (const [alias, rung] of Object.entries(manifest.aliases ?? {})) {
     if (!(RUNGS as readonly string[]).includes(rung)) problems.push(`aliases.${alias} names no rung (${clamp(rung)})`);
   }
-  for (const rawId of manifest.pinned ?? []) if (!ids.has(resolveModuleId(rawId))) problems.push(`pinned id ${clamp(rawId)} is not a module`);
+  for (const id of withoutRetired(manifest.pinned ?? [])) if (!ids.has(id)) problems.push(`pinned id ${clamp(id)} is not a module`);
   const loadouts = manifest.loadouts ?? {};
   const has = (name: string | undefined) => name !== undefined && Object.hasOwn(loadouts, name);
   if (!has(FULL) || loadouts[FULL].include !== '*') problems.push('loadouts.full must exist with include "*"');
   for (const [name, def] of Object.entries(loadouts)) {
     if (!NAME_RE.test(name)) problems.push(`loadout name ${clamp(name)} must match ^[a-z0-9-]+$`);
     if (def.base !== undefined && !has(def.base)) problems.push(`loadouts.${name}.base names no loadout (${clamp(def.base)})`);
-    for (const rawId of [...(def.exclude ?? []), ...(Array.isArray(def.include) ? def.include : [])]) {
-      const id = resolveModuleId(rawId);
-      if (!ids.has(id)) problems.push(`loadouts.${name} names ${clamp(rawId)}, which is not a module`);
+    for (const id of withoutRetired([...(def.exclude ?? []), ...(Array.isArray(def.include) ? def.include : [])])) {
+      if (!ids.has(id)) problems.push(`loadouts.${name} names ${clamp(id)}, which is not a module`);
     }
-    for (const rawId of def.exclude ?? []) {
-      const id = resolveModuleId(rawId);
+    for (const id of def.exclude ?? []) {
       if (pinned.has(id)) problems.push(`loadouts.${name} excludes pinned ${id}`);
       const child = id.startsWith('skill:') ? [...pinned].find(p => p.startsWith(`section:${id.slice('skill:'.length)}/`)) : undefined;
       if (child) problems.push(`loadouts.${name} excludes ${id}, which holds pinned ${child}`);
@@ -198,8 +196,8 @@ function assertValid(manifest: LoadoutsManifest, catalog: ModuleEntry[]): void {
 function excludedBy(manifest: LoadoutsManifest, name: string): { excluded: Set<string>; tierMax?: number; preambleMode: 'lean' | 'full' } {
   const def = manifest.loadouts[name];
   const inherited = def.base ? excludedBy(manifest, def.base) : { excluded: new Set<string>(), preambleMode: 'full' as const };
-  const excluded = new Set([...inherited.excluded, ...(def.exclude ?? []).map(resolveModuleId)]);
-  if (Array.isArray(def.include)) for (const id of def.include) excluded.delete(resolveModuleId(id));
+  const excluded = new Set([...inherited.excluded, ...withoutRetired(def.exclude ?? [])]);
+  if (Array.isArray(def.include)) for (const id of def.include) excluded.delete(id);
   const preambleMode = def.preamble_mode ?? inherited.preambleMode;
   return { excluded, tierMax: def.preamble_tier_max ?? inherited.tierMax, preambleMode };
 }
@@ -236,13 +234,13 @@ export function selectModules(input: { loadout?: string; modules?: string }, roo
   const normalizedEdits: string[] = [];
   for (const edit of edits) {
     const op = edit[0];
-    const rawId = edit.slice(1);
-    if ((op !== '-' && op !== '+') || !rawId) {
+    const id = edit.slice(1);
+    if ((op !== '-' && op !== '+') || !id) {
       throw new ModuleError('MODULE_SPEC_INVALID', `${clamp(edit)} is not -<module id> or +<module id>`, 'write the spec as <loadout>,-<id>,+<id>; list ids with gstack-modules list');
     }
-    const id = resolveModuleId(rawId);
+    if (RETIRED_MODULES.has(id)) continue;
     const entry = ids.get(id);
-    if (!entry) throw new ModuleError('MODULE_UNKNOWN', `${clamp(rawId)} is not a module`, 'gstack-modules list');
+    if (!entry) throw new ModuleError('MODULE_UNKNOWN', `${clamp(id)} is not a module`, 'gstack-modules list');
     if (op === '-' && entry.pinned) {
       throw new ModuleError('MODULE_PINNED', `${id} is pinned and can never be excluded`, `drop -${id} from the spec (pinned ids: gstack-modules list --pinned)`);
     }
@@ -256,7 +254,7 @@ export function selectModules(input: { loadout?: string; modules?: string }, roo
   if (excluded.size === 0 && tierMax === undefined && preambleMode === 'lean') return null;
   const spec = normalizedEdits.length ? [base, ...normalizedEdits].join(',') : base;
   return {
-    name: edits.length ? 'adhoc' : base,
+    name: normalizedEdits.length ? 'adhoc' : base,
     excluded,
     pinned: new Set(catalog.filter(e => e.pinned).map(e => e.id)),
     preambleTierMax: tierMax,

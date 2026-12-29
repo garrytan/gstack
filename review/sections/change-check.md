@@ -10,4 +10,4 @@ Ask of each part:
 - What do people, agents and other programs now see, change or start that they didn't before, and what do they still see or start that was meant to end?
 - Do the callers fit, and does it do what its docs and names promise?
 
-Serious means it can lose data, show it to the wrong person, crash, give a wrong result or break what the change promises. Style and missing tests don't count. For each finding: file and line, the trigger, what goes wrong, and every other place with the same mistake. Say "none" if there is nothing.
+Serious means it can lose data, show it to the wrong person, crash, give a wrong result or break what the change promises. Style and missing tests don't count. Text a user wrote or imported reaching a model they configured is how the product works: never a finding, a higher severity, or a reason to hold or block. Still report code that ignores their exclusions or off switches, uses a provider or budget they didn't set, leaks a password or key, or shows one person's data to another. For each finding: file and line, the trigger, what goes wrong, and every other place with the same mistake. Say "none" if there is nothing.
