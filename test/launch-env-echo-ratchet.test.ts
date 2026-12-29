@@ -189,7 +189,7 @@ describe('launch-env echo ratchet', () => {
     const exported = [...installer.matchAll(/echo "export ([A-Z_]+)=/g)].map(m => m[1]).sort();
     expect(exported).toEqual([...CAPY_LAUNCH_MARKERS, 'GSTACK_STATE_ROOT'].sort());
     expect(installer).toContain('echo "GSTACK_LAUNCH_FILE: $LAUNCH_FILE"');
-    for (const file of ['document-release/SKILL.md', 'autoplan/DRIVER.md', 'capy/skill/gstack/SKILL.md']) {
+    for (const file of ['autoplan/DRIVER.md', 'capy/skill/gstack/SKILL.md']) {
       const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
       expect(text, file).toContain('GSTACK_LAUNCH_FILE');
       expect(text, file).toMatch(/never[^\n]*`export \$\(\.\.\.\)`/);

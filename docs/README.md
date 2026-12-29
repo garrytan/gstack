@@ -39,7 +39,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [design-lint](design-lint.md) | reference | Free, deterministic static and rendered design lint (`gstack-design-lint`), CLI flags, tiers, rules, and waivers. |
 | [Build something new (UI loop)](howto-build-something-new.md) | how-to | Five-step UI workflow: explore live variants, add motion, stress-test worst-case data, check motion, and save taste rules. |
 | [Diagrams and document formats](howto-diagrams-and-formats.md) | how-to | Embed offline Mermaid and Excalidraw diagrams in `/make-pdf` and `/diagram`, and export to PDF, HTML, or DOCX. |
-| [Document a feature before it ships](howto-document-a-shipped-feature.md) | how-to | Audit doc coverage with `/document-release` and fill Diataxis gaps with `/document-generate` before merging. |
+| [Document a feature before it ships](howto-document-a-shipped-feature.md) | how-to | Correct the pages a branch made wrong with `/document-release` and write the missing ones with `/document-generate`. |
 | [Bring up your first production deploy](howto-bring-up-a-first-deploy.md) | how-to | Walk through a first production deployment when `/setup-deploy` finds nothing deployed yet. |
 | [Test iOS apps with GStack iOS](howto-ios-testing-with-gstack.md) | how-to | Install the Swift debug bridge, connect an iPhone over USB, and run `/ios-qa` and the iOS companion CLIs. |
 | [Land a fix in someone else's repository](howto-land-a-fix-in-someone-elses-repo.md) | how-to | Follow a maintainer's rules, run their CI checks locally, keep diffs small, and respond cleanly to review comments. |
@@ -113,7 +113,7 @@ Contribute to gstack itself: repository layout, host configs, browser internals,
 | [Agent-ready error messages](agent-ready-errors.md) | reference | Error-message rubric (`agent-ready-v1`) scored by DX reviews so unattended agents can act on failures directly. |
 | [AskUserQuestion split rule](askuserquestion-split.md) | reference | Full specification and worked examples for splitting questions with more than four options cleanly. |
 | [AskUserQuestion non-ASCII / CJK characters](askuserquestion-cjk.md) | explanation | Why non-ASCII and CJK text in question JSON must stay literal UTF-8 instead of `\uXXXX` escapes. |
-| [Why gstack uses Diataxis (and docs site assessment)](explanation-diataxis-in-gstack.md) | explanation | Why `/document-release` and `/document-generate` use Diataxis, plus the assessment of a hosted docs site vs indexed GitHub docs. |
+| [Why gstack uses Diataxis (and docs site assessment)](explanation-diataxis-in-gstack.md) | explanation | Why `/document-generate` uses Diataxis, plus the assessment of a hosted docs site vs indexed GitHub docs. |
 
 Also at the repository root: [Architecture](../ARCHITECTURE.md) · [Contributing](../CONTRIBUTING.md).
 

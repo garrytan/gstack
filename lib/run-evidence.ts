@@ -111,7 +111,7 @@ export type RunVerdict = { ok: true; evidence: RunEvidence } | { ok: false; reas
 /** What lib/pregate/run-check.ts onlyBaseMoved decides about a pull_request run's merge commit (GST-3567): the base it merged onto, or why it does not count for the head. */
 export type BaseMove = { ok: true; base: string } | { ok: false; why: string };
 
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const RUN_EVENTS = ['push', 'workflow_dispatch', 'pull_request'];
 /** True only for GitHub Actions events whose head_sha tests the branch/commit tree directly or via PR merge. */
 export const isAllowedReuseEvent = (event: string | undefined): boolean => typeof event === 'string' && RUN_EVENTS.includes(event);

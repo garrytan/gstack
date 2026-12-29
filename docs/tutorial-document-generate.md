@@ -4,7 +4,7 @@ You'll run `/document-generate` against a project you already have, watch it wri
 
 ## What you'll need
 
-- gstack installed with the opt-in `dev-tools` pack (`/document-generate` is outside the default core install; `/document-release` mentioned at the end lives in `release`): `git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup --pack dev-tools` (or `~/.claude/skills/gstack/setup --add-include document-generate` on an existing install)
+- gstack installed with the opt-in `dev-tools` pack (`/document-generate` is outside the default core install): `git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup --pack dev-tools` (or `~/.claude/skills/gstack/setup --add-include document-generate` on an existing install)
 - Claude Code running in any project that has at least one piece of public surface (a CLI command, an exported function, a config option, a skill, an API endpoint)
 - About 90 seconds
 
@@ -132,11 +132,11 @@ You now have four documents that serve four different readers:
 - An API caller can read `reference-*.md` for exact signatures
 - A code reviewer can read `explanation-*.md` to understand the design
 
-Each one is short enough to maintain. Each one has a single job. The PR body shows which quadrants were covered. If you run `/document-release` later, the Diataxis coverage map will report this entity as fully covered (4/4 quadrants).
+Each one is short enough to maintain. Each one has a single job. The PR body shows which quadrants were covered.
 
 ## What to do next
 
-- **If you have gaps** /document-release flagged but didn't fill: run `/document-generate` again, scoped to those entities specifically.
+- **If a page is still missing:** run `/document-generate` again and name just that feature.
 - **If you want to understand why the four quadrants exist:** read [explanation-diataxis-in-gstack.md](./explanation-diataxis-in-gstack.md).
 - **If you want to document one specific feature before shipping** (not the whole project): read [howto-document-a-shipped-feature.md](./howto-document-a-shipped-feature.md).
 - **Reference for the skill itself:** [`document-generate/SKILL.md`](../document-generate/SKILL.md).

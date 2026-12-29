@@ -234,6 +234,8 @@ test('a --deploy that names this machine is not a delivered build (R140)', () =>
 
   test('a build needs a full commit and exactly one of TestFlight build or deploy version; Mac and server builds count', () => {
     expect(buildFingerprint({ ...BUILD, commit: 'abc123' })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
+    expect('fingerprint' in buildFingerprint({ ...BUILD, commit: 'c'.repeat(64) })).toBe(true);
+    expect(buildFingerprint({ ...BUILD, commit: 'c'.repeat(50) })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
     expect(buildFingerprint({ ...BUILD, deploy: 'v1' })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
     expect(buildFingerprint({ platform: 'web', commit: COMMIT })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID' } });
     expect(buildFingerprint({ platform: 'watch' as any, commit: COMMIT, deploy: 'v1' })).toMatchObject({ error: { detail: '--platform must be ios, android, web, macos, server' } });

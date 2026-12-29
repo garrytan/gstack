@@ -77,10 +77,9 @@ describe('under-codex wiring renders (#2519)', () => {
     expect(rendered).toContain('setup --host codex');
   });
 
-  test('both codexPreflight consumers render the probe', () => {
+  test('the codexPreflight consumer renders the probe', () => {
     for (const file of [
       path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'),
-      path.join(ROOT, 'document-release', 'sections', 'release-body.md'),
     ]) {
       const rendered = fs.readFileSync(file, 'utf-8');
       expect(rendered).toContain('under_codex');

@@ -293,6 +293,18 @@ describe('gstack-evidence check', () => {
     expect(chk.stdout).toContain('STALE');
   });
 
+  test('a stored fingerprint must be 40 or 64 hex: 64 reaches the comparison, 50 is malformed', () => {
+    expect(run(['run', '--label', 'tests', '--', 'echo green']).status).toBe(0);
+    const file = ledgerFile();
+    const rec = JSON.parse(fs.readFileSync(file, 'utf-8').trim());
+    for (const [wtree, malformed] of [['d'.repeat(64), false], ['d'.repeat(50), true]] as const) {
+      fs.writeFileSync(file, JSON.stringify({ ...rec, wtree }) + '\n');
+      const chk = run(['check', '--label', 'tests']);
+      expect(chk.status).toBe(1);
+      expect(chk.stdout.includes('record has malformed fingerprint')).toBe(malformed);
+    }
+  });
+
   test('a green lane never masks a red sibling: every named label must be FRESH', () => {
     expect(run(['run', '--label', 'tests', '--', 'echo green']).status).toBe(0);
     run(['run', '--label', 'vitest', '--', 'exit 1']);
@@ -520,6 +532,40 @@ describe('gstack-evidence tests_ran — zero-run green is a third state, never m
     expect(chk.status).toBe(0);
     expect(chk.stdout).toContain('EVIDENCE: FRESH label=tests exit=0 tests_ran=unknown');
   });
+
+  // The evidence command also runs package scripts. Only a complete Playwright report should make a guard reusable.
+  test('Playwright list output retains its count past the tail and can be reused at the same tree', () => {
+    const cmd = "printf 'Running 324 tests using 4 workers\\n'; head -c 150000 /dev/zero | tr '\\0' a; printf '\\n  18 skipped\\n  306 passed (3.8m)\\n'";
+    expect(run(['run', '--label', 'e2e', '--', cmd]).status).toBe(0);
+    expect(records().pop().tests_ran).toBe(306);
+    expect(run(['passed', '--', cmd]).status).toBe(0);
+    fs.writeFileSync(path.join(repoDir, 'src.txt'), 'v2\n');
+    expect(run(['passed', '--', cmd]).status).not.toBe(0);
+  });
+
+  test('Playwright counts only the last complete run and keeps skipped, failed and ambiguous results out of reuse', () => {
+    const start = 'Running 1 test using 1 worker\\n';
+    const cases: [string, number | 'unknown', number][] = [
+      ['Running 2 tests using 1 worker, shard 2 of 3, shuffle seed 42\\n  1 skipped\\n  1 passed (12ms)\\n', 1, 0],
+      ['Running 2 tests using 1 worker\\n  1 flaky\\n  1 passed (1.1s)\\n', 'unknown', 0],
+      [start + '  1 failed\\n', 'unknown', 0],
+      [start + '  1 passed (1s)\\n  1 error was not a part of any test, see above for details\\n', 'unknown', 0],
+      [start + '  1 passed (1s)\\n  1 passed (2s)\\n', 'unknown', 0],
+      [start + '\\033[32m  1 passed\\033[0m (532ms)\\r\\n', 1, 0],
+      [start + '  1 passed (1.1s)\\n' + start + '  1 skipped\\n', 0, 0],
+      ['  306 passed (3.8m)\\n', 'unknown', 0],
+      [start + '  1 passed (1.1s)\\n' + start, 'unknown', 0],
+      ['Running 2 tests using 1 worker\\n  1 passed (1.2s)\\n', 'unknown', 0],
+      [start + '  1 failed\\n    [desktop] › sample.spec.ts:1:1 › edit\\n', 1, 1],
+      ['Running 3 tests using 1 worker\\n  1 interrupted\\n  1 did not run\\n  1 passed (1.5s)\\n', 'unknown', 130],
+    ];
+    for (const [output, want, code] of cases) {
+      const cmd = "printf '" + output + "'; exit " + code;
+      expect(run(['run', '--label', 'e2e', '--', cmd]).status).toBe(code);
+      expect([output, records().pop().tests_ran]).toEqual([output, want]);
+      expect(run(['passed', '--', cmd]).status === 0).toBe(code === 0 && want === 1);
+    }
+  }, 30000);
 
   test('jest, vitest, pytest, rspec and go zero-only summaries', () => {
     const cases: [string, number | 'unknown'][] = [
