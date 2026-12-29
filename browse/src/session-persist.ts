@@ -52,6 +52,8 @@ export function sessionPersistIntervalMs(env: NodeJS.ProcessEnv = process.env): 
 /** How long a command waits for the saved tabs. One page that never answers takes 15s; the CLI gives up at 30s. */
 export const SESSION_RESTORE_WAIT_MS = 20_000;
 export const SESSION_RESTORE_BUSY = 'Your saved tabs are still loading after the browser restart, so this command did not run. Run it again in a few seconds.';
+/** These answer without a tab, so a slow saved page can't hold them up. */
+export const WITHOUT_SAVED_TABS = new Set(['status', 'stop', 'restart']);
 
 /** Whether `work` settled within `ms`. */
 export async function settledWithin(work: Promise<unknown>, ms: number): Promise<boolean> {

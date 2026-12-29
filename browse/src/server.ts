@@ -37,7 +37,7 @@ import {
 import { resolveConfig, resolveGstackHome, ensureStateDir, readVersionHash, resolveChromiumProfile, cleanSingletonLocks, isPairAgentEnabled } from './config';
 import {
   isSessionPersistEnabled, persistSessionState, restoreSessionState,
-  sessionPersistIntervalMs, SESSION_STATE_FILE, SESSION_RESTORE_BUSY, SESSION_RESTORE_WAIT_MS, settledWithin,
+  sessionPersistIntervalMs, SESSION_STATE_FILE, SESSION_RESTORE_BUSY, SESSION_RESTORE_WAIT_MS, settledWithin, WITHOUT_SAVED_TABS,
 } from './session-persist';
 import { emitActivity } from './activity';
 import { initAuditLog, writeAuditEntry } from './audit';
@@ -1308,9 +1308,6 @@ async function handleCommandInternalImpl(
     return { status: /^RUN_CODE_NESTED:/.test(err?.message || '') ? 400 : 500, result: JSON.stringify({ error: errorMsg, ...(/^RUN_CODE_NESTED:/.test(err?.message || '') ? { code: 'RUN_CODE_NESTED', safe_to_retry: true } : {}) }), json: true, didNotReachPage };
   } finally { if (tracksTabMutation) browserManager.endTabMutation(preTabId!); if (replacesContext) browserManager.endContextReplacement(); }
 }
-
-/** These answer without a tab, so a slow saved page can't hold them up. */
-const WITHOUT_SAVED_TABS = new Set(['status', 'stop', 'restart']);
 
 /**
  * Sanitizing wrapper around handleCommandInternalImpl. ALL callers (single-command
