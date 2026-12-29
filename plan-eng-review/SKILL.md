@@ -2,7 +2,7 @@
 name: plan-eng-review
 preamble-tier: 2
 version: 2.0.0
-description: "Makes a plan ready to build: checks it against the code, finds what it forgot (existing data, two processes at once, other callers, a step that fails halfway) and puts the fixes in. (gstack)"
+description: "Makes a plan ready to build: checks it against the code, finds what it forgot (existing data, parallel runs, half-failed steps) and fixes the plan. (gstack)"
 allowed-tools:
   - Read
   - Write

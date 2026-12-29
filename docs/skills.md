@@ -236,36 +236,58 @@ This is my **eng manager mode**.
 
 Once the product direction is right, I want a different kind of intelligence entirely. I do not want more sprawling ideation. I do not want more "wouldn't it be cool if." I want the model to become my best technical lead.
 
-A plan usually fails on what it doesn't mention, so that's what the skill looks for. It reads the code the plan touches and what calls it, checks each thing the plan says about today's behaviour, and then goes through four questions:
+This mode should nail:
 
-* What about data and files people already have?
-* What if two processes do this at once?
-* Which other features and callers touch the same thing?
-* What if a step fails halfway, and what does the next run find?
+* architecture
+* system boundaries
+* data flow
+* state transitions
+* failure modes
+* edge cases
+* trust boundaries
+* test coverage
 
-Where reading doesn't settle it, it tries the case in a throwaway script outside your repository.
+And one surprisingly big unlock for me: **diagrams**.
 
-What it finds goes straight into the plan. You don't get a separate report: afterwards the plan itself lists the steps with their files, a test for every case it found, and what isn't included. If you only have a request and no plan yet, it writes the plan first. It asks you only what people will notice, such as what gets deleted or refused, and decides engineering details itself.
+LLMs get way more complete when you force them to draw the system. Sequence diagrams, state diagrams, component diagrams, data-flow diagrams, even test matrices. Diagrams force hidden assumptions into the open. They make hand-wavy planning much harder.
+
+So `/plan-eng-review` is where I want the model to build the technical spine that can carry the product vision.
 
 ### Example
 
 Take the same listing app example.
 
-Let's say `/plan-ceo-review` already did its job. We decided the real feature is not just photo upload. It is a smart listing flow that uploads photos, identifies the product, enriches the listing from the web and drafts a title and description.
+Let's say `/plan-ceo-review` already did its job. We decided the real feature is not just photo upload. It is a smart listing flow that:
 
-Now `/plan-eng-review` takes over, and the plan has to answer questions like:
+* uploads photos
+* identifies the product
+* enriches the listing from the web
+* drafts a strong title and description
+* suggests the best hero image
 
+Now `/plan-eng-review` takes over.
+
+Now I want the model to answer questions like:
+
+* What is the architecture for upload, classification, enrichment, and draft generation?
+* Which steps happen synchronously, and which go to background jobs?
+* Where are the boundaries between app server, object storage, vision model, search/enrichment APIs, and the listing database?
 * What happens if upload succeeds but enrichment fails?
 * What happens if product identification is low-confidence?
-* How do retries work, and how do we prevent duplicate jobs?
-* What happens to the listings people already have?
+* How do retries work?
+* How do we prevent duplicate jobs?
+* What gets persisted when, and what can be safely recomputed?
+
+And this is where I want diagrams — architecture diagrams, state models, data-flow diagrams, test matrices. Diagrams force hidden assumptions into the open. They make hand-wavy planning much harder.
 
 That is `/plan-eng-review`.
 
 Not "make the idea smaller."
 **Make the idea buildable.**
 
-Name what to review ("review PLAN.md"), or it takes the active plan-mode file or the plan just written in the conversation. If it can't tell, it asks.
+What the skill does today: it reads the code the plan touches and what calls it, and looks for what the plan doesn't mention: data people already have, two processes at once, other features that use the same code, a step that fails halfway. What it finds goes straight into the plan, with a test for every case. There is no separate report, and it draws diagrams only if you ask for them. It asks you only what people will notice, such as what gets deleted or refused.
+
+Name what to review ("review PLAN.md"), or it takes the active plan-mode file or the plan just written in the conversation. If you only have a request, it writes the plan first. If it can't tell, it asks.
 
 ### Review Readiness Dashboard
 
