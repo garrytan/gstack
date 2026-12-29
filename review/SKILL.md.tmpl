@@ -31,7 +31,7 @@ triggers:
 
 # Review
 
-Several readers read this change; then you repair every serious bug, completely and without asking. `gstack-*` commands are in `~/.claude/skills/gstack/bin/`.
+Several readers read this change, then you repair every serious bug completely, without asking. `gstack-*` commands are in `~/.claude/skills/gstack/bin/`.
 
 A review-only request: edit nothing, skip steps 4 and 5. Someone who just types `/review` wants the repairs too.
 
@@ -52,7 +52,7 @@ git status --short
 
 It prints `DIFF_BASE`, a token for step 6, and the tests and checks this change edits. No change: say "Nothing to review" and stop. `BASE_REFRESH: stale` goes into the report.
 
-Then read in few calls: `git diff <DIFF_BASE>` and the untracked files, without lockfiles and generated files; the changed functions whole, what they call and what calls them. Read the repository's page about its principles or real threats too, if it has one (`docs/SECURITY.md`, or one that `CLAUDE.md` or `AGENTS.md` names). Don't look for bugs yet.
+Then read in few calls: `git diff <DIFF_BASE>` and the untracked files, without lockfiles and generated files; the changed functions whole, what they call and what calls them. Read the project's page about principles or real threats too, if it has one (`docs/SECURITY.md`, or one that `CLAUDE.md` or `AGENTS.md` names). Don't look for bugs yet.
 
 ## 2. Independent readers
 
