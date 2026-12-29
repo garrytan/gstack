@@ -81,11 +81,17 @@ describe.skipIf(process.platform === 'win32')('gstack-gbrain put', () => {
     fs.mkdirSync(path.dirname(exclude), { recursive: true });
     fs.writeFileSync(exclude, 'mine');
     for (let i = 0; i < 2; i++) expect(save(['put', 'retros/week-12'], 'text', project).status).toBe(127);
-    expect(fs.readFileSync(exclude, 'utf-8')).toBe('mine\n/.gstack/tmp/\n');
+    expect(fs.readFileSync(exclude, 'utf-8')).toBe('mine\n**/.gstack/tmp/\n');
+    expect(spawnSync('git', ['-C', project, 'status', '--porcelain', '-uall'], { encoding: 'utf-8', timeout: 10_000 }).stdout).toBe('');
+    const part = path.join(project, 'packages', 'web');
+    fs.mkdirSync(path.join(part, '.gstack', 'tmp'), { recursive: true });
+    fs.writeFileSync(path.join(part, '.gstack', 'tmp', 'entity.x'), 'We charge more in March.');
+    fs.writeFileSync(exclude, 'mine');
+    expect(save(['put', 'entities/acme'], 'text', part).status).toBe(127);
     expect(spawnSync('git', ['-C', project, 'status', '--porcelain', '-uall'], { encoding: 'utf-8', timeout: 10_000 }).stdout).toBe('');
     fs.writeFileSync(path.join(project, '.gitignore'), '!.gstack/tmp/\n');
     expect(save(['put', 'retros/week-12'], 'text', project).stderr).toContain('Do not commit it');
-    expect(fs.readFileSync(exclude, 'utf-8')).toBe('mine\n/.gstack/tmp/\n');
+    expect(fs.readFileSync(exclude, 'utf-8')).toBe('mine\n**/.gstack/tmp/\n');
   });
 
   test('refuses anything else without calling gbrain', () => {

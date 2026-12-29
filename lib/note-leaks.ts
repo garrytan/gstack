@@ -14,12 +14,12 @@
  * named as one to read: older gbrains marked no page saved with put.
  */
 
-import { spawnSync } from "child_process";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "fs";
 import { join, relative, resolve, sep } from "path";
 import { spawnGbrain } from "./gbrain-exec";
 import type { GbrainSourceRow } from "./gbrain-sources";
 import { gbrainLookups, gbrainSlug, type GbrainRun, type LandingLookups } from "./memory-ingest-landing";
+import { spawnSync } from "./spawn-sync";
 import { CHECK_NOTES, isCodeSource, isThinClient, noteSource, PAGE_FOLDERS, placeProblem, readSources, sharedFolderProblem, sharedPageFolder, SKILL_FOLDERS } from "./note-source";
 
 const NOTE_MARK = /^gstack_content_sha256: ['"]?([0-9a-f]{64})['"]?\s*$/m;

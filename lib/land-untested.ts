@@ -17,6 +17,9 @@ export interface UntestedQuestion {
   repair?: boolean; docsOnly?: boolean; code: QueueFailure['code'];
 }
 
+/** One word for a POSIX shell: a branch or file name may hold signs a shell reads as a command. */
+export const shArg = (p: string) => (/^[A-Za-z0-9._/@+][A-Za-z0-9._/@+-]*$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
+
 /** The land command that takes --docs-only under this policy, or null where only a train or a full test run lands. */
 export function landCommand(q: Pick<UntestedQuestion, 'root' | 'pr' | 'base' | 'policy' | 'pin' | 'repair'>): string | null {
   const p = q.policy;
@@ -24,7 +27,7 @@ export function landCommand(q: Pick<UntestedQuestion, 'root' | 'pr' | 'base' | '
   if (p.full_e2e || !p.changelog_fragments || (!direct && p.train)) return null;
   const commands = direct ? p.land?.merged_checks?.length : declaredCommands(p).length;
   return ['gstack-ship-queue land --pr', q.pr, ...(direct ? ['--pin', q.pin] : []), ...(q.repair ? ['--repair'] : []), ...(commands ? ['--allow-repo-commands'] : []),
-    ...(q.base === (defaultBaseBranch(q.root).branch ?? 'main') ? [] : ['--base', q.base]), '--docs-only'].join(' ');
+    ...(q.base === (defaultBaseBranch(q.root).branch ?? 'main') ? [] : ['--base', shArg(q.base)]), '--docs-only'].join(' ');
 }
 
 /** Null when a check ran at the commit; else a line to print and go on with, or the refusal. */

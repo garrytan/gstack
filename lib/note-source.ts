@@ -9,7 +9,7 @@
  * source, and one that would land in a code project is refused.
  */
 
-import { spawnSync } from "child_process";
+import { spawnSync } from "./spawn-sync";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "fs";
 import { dirname, extname, join, resolve } from "path";
 import { gbrainConfigDir, spawnGbrain } from "./gbrain-exec";
@@ -159,7 +159,7 @@ function hasOwnContentFolder(env: NodeJS.ProcessEnv): boolean {
 
 /** The command that lists notes in code projects, as it works in any folder: a normal install puts gstack's bin on no PATH. */
 const SYNC_BIN = join(import.meta.dir, "..", "bin", "gstack-gbrain-sync.ts").replaceAll("\\", "/");
-export const CHECK_NOTES = `${/^[A-Za-z0-9_./:@+=-]+$/.test(SYNC_BIN) ? SYNC_BIN : `'${SYNC_BIN.replaceAll("'", "'\\''")}'`} --check-notes`;
+export const CHECK_NOTES = `${/^[A-Za-z0-9_./:@+=-]+$/.test(SYNC_BIN) ? SYNC_BIN : process.platform === "win32" ? `"${SYNC_BIN}"` : `'${SYNC_BIN.replaceAll("'", "'\\''")}'`} --check-notes`;
 
 /**
  * The file of a page just saved with `put`, when gbrain wrote it into a code
@@ -188,20 +188,22 @@ export function savedInProject(slug: string, source: string, since: number, env?
 export function keepDraftsOutOfGit(): void {
   const git = (...args: string[]) => spawnSync("git", args, { encoding: "utf-8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
   const top = git("rev-parse", "--show-toplevel").stdout?.trim();
-  if (!top || !existsSync(join(top, ".gstack", "tmp"))) return;
-  const seen = () => git("-C", top, "check-ignore", "-q", ".gstack/tmp/page.XXXXXX").status === 1;
+  if (!top) return;
+  const drafts = [...new Set([top, process.cwd()])].map((dir) => join(dir, ".gstack", "tmp")).filter((dir) => existsSync(dir));
+  const seen = () => drafts.find((dir) => ["page.XXXXXX", "entity.XXXXXX"].some((name) => git("-C", dir, "check-ignore", "-q", name).status === 1));
   if (!seen()) return;
   const exclude = git("rev-parse", "--git-path", "info/exclude").stdout?.trim();
   try {
     const file = resolve(exclude);
     const text = existsSync(file) ? readFileSync(file, "utf-8") : "";
-    if (exclude && !text.split(/\r?\n/).includes("/.gstack/tmp/")) {
+    if (exclude && !text.split(/\r?\n/).includes("**/.gstack/tmp/")) {
       mkdirSync(dirname(file), { recursive: true });
-      appendFileSync(file, `${text && !text.endsWith("\n") ? "\n" : ""}/.gstack/tmp/\n`);
+      appendFileSync(file, `${text && !text.endsWith("\n") ? "\n" : ""}**/.gstack/tmp/\n`);
     }
   } catch {}
-  if (seen()) {
-    console.error(`gstack-gbrain: Git still sees ${join(top, ".gstack", "tmp")}, where the draft of this page is. Do not commit it.`);
+  const still = seen();
+  if (still) {
+    console.error(`gstack-gbrain: Git still sees ${still}, where the draft of this page is. Do not commit it.`);
   }
 }
 

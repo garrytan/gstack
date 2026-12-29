@@ -24,7 +24,7 @@ import { landPlan } from './plan-record';
 import { classifyRelease, RELEASE_BRANCH } from './release-stamp';
 import { versionAtRef } from './restamp';
 import type { ShipPolicy } from './ship-policy';
-import { untested } from './land-untested';
+import { shArg, untested } from './land-untested';
 import { ciAtHead, loadBasePolicy, type QueueContext, type StepOutput } from './ship-queue';
 import { git, queueHooksOff, type QueueFailure } from '../crew/lib/ship-queue-gate';
 import { acquireLandLock, DIRECT_LOCK_TTL_MS, lockLabel, ownsLock, readLock, type HeldLandLock, type LandLock } from '../crew/lib/ship-queue-land-lock';
@@ -113,8 +113,6 @@ function packageVersionAt(root: string, ref: string): { version: unknown } | { e
     return { error: `package.json at ${ref} is not valid JSON` };
   }
 }
-
-const shArg = (p: string) => (/^[A-Za-z0-9._/@+][A-Za-z0-9._/@+-]*$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
 
 /** Release files the pin changed since its merge base: the version file, the manifest version and the CHANGELOG; an unreadable version is an error, never a pass. When neither ref has `.gstack/version-path` or `VERSION`, the version file is cleanly absent. */
 export function stampedFiles(root: string, policy: ShipPolicy, mergeBase: string, pin: string): string[] | { error: string } {

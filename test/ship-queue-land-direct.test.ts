@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { DEFAULT_POLICY, LAND_KEY_VERSION, MERGE_KEY_VERSION, RELEASE_GATE_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
 import { stampedFiles } from '../lib/ship-queue-land-direct';
+import { landCommand } from '../lib/land-untested';
 import { LAND_MERGE_COMMIT_PATHS_KEY_VERSION } from '../lib/ship-policy-keys';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
@@ -949,6 +950,13 @@ describe('land --pin: refusals (nothing merged)', () => {
     const t = land(fx, '36', tested, ['--docs-only']);
     refused(fx, t, 'QUEUE_LAND_CHECKS');
     expect(t.err).toContain('docs_only.tests names wiki.test.ts');
+  }, 90_000);
+
+  test('the printed land command keeps the base branch one word in a shell', () => {
+    const base = "release/$(echo x)'&1";
+    const command = landCommand({ root: setup().repo.work, pr: '35', base, policy: POLICY as never, pin: 'a'.repeat(40) })!;
+    const words = spawnSync('bash', ['-c', `gstack-ship-queue() { printf '%s\\n' "$@"; }; ${command}`], { encoding: 'utf-8', timeout: 10_000 }).stdout.split('\n');
+    expect(words).toContain(base);
   }, 90_000);
 
   test('--docs-only does not stand in for a check the policy requires by name', () => {
