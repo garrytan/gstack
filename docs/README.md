@@ -70,7 +70,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | Page | Type | What it covers |
 |---|---|---|
 | [Running a Captain crew](captain.md) | reference | Pointer to the one-page [`/captain`](../captain/SKILL.md) skill and its tool lookup, [`crew/docs/captain.md`](../crew/docs/captain.md). |
-| [Running parallel agent workers locally without Capy](captain-without-capy.md) | how-to | Install and run `crew/bin/gstack-crew` locally with Claude Code or Codex CLI in git worktrees, with permission, spend, timeout, crash-recovery, and merge-queue bounds. |
+| [Running parallel agent workers locally without Capy](captain-without-capy.md) | how-to | `/captain` on your own machine, and the `crew/bin/gstack-crew` commands behind it: Claude Code or Codex CLI workers in git worktrees, with a daily limit, one Captain per project, and permission, spend, timeout and crash-recovery bounds. |
 | [The recommended harness](recommended-harness.md) | reference | Pointer to the zero-to-merge-train Capy harness guide in [`crew/docs/recommended-harness.md`](../crew/docs/recommended-harness.md). |
 | [Installing gstack on a Capy cloud machine](capy-install.md) | reference | Three-layer bootstrapper, wrapper, and installer architecture for cloud worker machines. |
 | [Repo ship policy (`.gstack/ship-policy.json`)](ship-policy.md) | reference | Schema and operations for merge queues, merge trains, changelog fragments, and release stamps. |
@@ -219,4 +219,4 @@ Five subdirectories under `docs/` hold public AI research ([`docs/research/`](re
 
 ## gstack on Capy
 
-On a [Capy](https://capy.ai) machine, `./setup` also loads gstack's crew tools: `/captain` to run multiple agent threads from one controller, a merge queue that lands verified pull requests, receipts tied to the reviewed and tested head commit, and spend caps for `/gstack-ship` and `/autoplan`. They live in [crew/](../crew/README.md) and load only on Capy, leaving every other install unchanged.
+On a [Capy](https://capy.ai) machine, `./setup` also loads gstack's crew tools: `/captain` with cloud threads as its workers, a merge queue that lands verified pull requests, receipts tied to the reviewed and tested head commit, and spend caps for `/gstack-ship` and `/autoplan`. They live in [crew/](../crew/README.md) and load only on Capy, leaving every other install unchanged.
