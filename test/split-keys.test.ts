@@ -347,6 +347,23 @@ test('a line with a great many marks is read once', () => {
   expect(performance.now() - started).toBeLessThan(10_000);
 });
 
+test('a long file with a mark on every line takes about as long as one without, however many commits change it', () => {
+  const time = (word: string) => {
+    const lines = Array.from({ length: 20_000 }, (_, i) => `route ${i}: the ${word} header is needed for this one`);
+    const r = repo({ 'api.md': `${lines.join('\n')}\n` });
+    for (let i = 0; i < 40; i++) {
+      lines.splice(i * 397, 0, `curl -H "x: Bearer ${HEX.slice(i % 16)}${HEX.slice(0, i % 16)}${i}"`);
+      r.commit({ 'api.md': `${lines.join('\n')}\n` });
+    }
+    return Math.min(...[1, 2].map(() => {
+      const started = performance.now();
+      expect(r.hook()).toMatchObject({ refused: false });
+      return performance.now() - started;
+    }));
+  };
+  expect(time('authorization') / time('something')).toBeLessThan(5);
+});
+
 describe('the whole file is read the way the scanner reads it', () => {
   test('a merge that joins the lines under a new file name', () => {
     const middle = Array.from({ length: 12 }, (_, i) => `line ${i}\n`).join('');
@@ -364,6 +381,14 @@ describe('the whole file is read the way the scanner reads it', () => {
     for (const shape of [(l: string) => `${l.slice(0, 9)}\u200b${l.slice(9)}`, (l: string) => `// ${l}`, (l: string) => `  + "${l}\\n"`]) {
       const r = repo({ 'server.txt': `${edge('BEGIN')}\n` });
       refuses(r, r.commit({ 'server.txt': `${edge('BEGIN')}\n${BODY.map(shape).join('\n')}\n` }), 'server.txt');
+    }
+  });
+
+  test('a mark behind a line of invisible characters, before or after the value', () => {
+    const unseen = '\u200b'.repeat(2_000);
+    for (const file of [(v: string) => `${NAME} =\n${unseen}\n${v}\n`, (v: string) => `${v}\n${unseen}\n${NAME}\n`]) {
+      const r = repo({ 'x.txt': file(SAMPLE) });
+      refuses(r, r.commit({ 'x.txt': file(AWS) }), 'x.txt');
     }
   });
 

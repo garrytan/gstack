@@ -1,0 +1,1 @@
+- When you edit a `package.json` script, a Makefile or a workflow step that names a test, `gstack-pregate` now runs that test too. Before, only the tests that read the config file itself ran. The test runs the way your other tests do, not through the edited command, so a typo in the command itself still shows up only when you run it. First version by @RagavRida (#3537).

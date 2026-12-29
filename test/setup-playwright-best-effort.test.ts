@@ -1147,3 +1147,75 @@ function makeElfWithInterp(filePath: string, interp: string) {
     }
   }, 15_000);
 });
+
+describe('setup: probe close timeout (issue #5629)', () => {
+  const probeJs = (() => {
+    const m = /^\s*probe_js='([^']*)'$/m.exec(SETUP_SRC);
+    if (!m) throw new Error('probe_js not found in setup');
+    return m[1]!;
+  })();
+
+  function runSetupProbe(kind: 'ok' | 'close-hang' | 'close-reject' | 'launch-hang', extraEnv: Record<string, string> = {}, timeoutMs = 3_000) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-pw-close-'));
+    const killFile = path.join(dir, 'killed');
+    fs.mkdirSync(path.join(dir, 'node_modules/playwright'), { recursive: true });
+    const closeExpr = kind === 'close-hang' ? 'new Promise(() => {})'
+      : kind === 'close-reject' ? 'Promise.reject(new Error("mock close boom"))'
+      : 'Promise.resolve()';
+    fs.writeFileSync(path.join(dir, 'node_modules/playwright/index.js'), [
+      'const fs = require("fs");',
+      'module.exports = { chromium: { launch: async () => {',
+      `  if (${JSON.stringify(kind)} === "launch-hang") return new Promise(() => {});`,
+      '  return {',
+      '    version: () => "141.0.0",',
+      '    newPage: async () => ({ setContent: async () => {}, textContent: async () => "ok", title: async () => "gstack smoke test" }),',
+      `    process: () => ({ kill: (sig) => fs.writeFileSync(${JSON.stringify(killFile)}, String(sig)) }),`,
+      `    close: () => ${closeExpr},`,
+      '  };',
+      '} } };',
+    ].join('\n'));
+    const stageFile = path.join(dir, 'stage');
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, ['-e', probeJs], {
+      cwd: dir,
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      env: { PATH: process.env.PATH ?? '', HOME: dir, TMPDIR: dir, _GSTACK_PW_STAGE_FILE: stageFile, ...extraEnv },
+    });
+    const elapsedMs = Date.now() - t0;
+    const stage = fs.existsSync(stageFile) ? fs.readFileSync(stageFile, 'utf8') : '';
+    const killed = fs.existsSync(killFile) ? fs.readFileSync(killFile, 'utf8') : '';
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', stage, killed, elapsedMs };
+  }
+
+  test('a close() that never resolves is killed at the limit and counted as passed', () => {
+    const r = runSetupProbe('close-hang', { GSTACK_PW_CLOSE_TIMEOUT_MS: '100' });
+    expect(r.status).toBe(0);
+    expect(r.stage).toBe('ok');
+    expect(r.killed).toBe('SIGKILL');
+    expect(r.elapsedMs).toBeLessThan(3000);
+  }, 10_000);
+
+  test('a close() that rejects still fails at the close stage', () => {
+    const r = runSetupProbe('close-reject', { GSTACK_PW_CLOSE_TIMEOUT_MS: '100' });
+    expect(r.status).toBe(1);
+    expect(r.stage).toBe('close');
+    expect(r.stderr).toContain('mock close boom');
+  }, 10_000);
+
+  test('a launch that never resolves is still a failure', () => {
+    const r = runSetupProbe('launch-hang', { GSTACK_PW_CLOSE_TIMEOUT_MS: '100' }, 800);
+    expect(r.status).not.toBe(0);
+    expect(r.stage).toBe('launch');
+    expect(r.elapsedMs).toBeLessThan(3000);
+  }, 10_000);
+
+  test('GSTACK_PW_CLOSE_TIMEOUT_MS values that are not a positive number are ignored', () => {
+    for (const bad of ['soon', '0', '-5']) {
+      const r = runSetupProbe('close-hang', { GSTACK_PW_CLOSE_TIMEOUT_MS: bad }, 300);
+      expect(r.status).not.toBe(0);
+      expect(r.stage).toBe('close');
+    }
+  }, 10_000);
+});
