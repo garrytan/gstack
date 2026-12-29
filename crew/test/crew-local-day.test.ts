@@ -45,6 +45,7 @@ if (prompt.includes('START HELPERS')) {
   done(0.01);
 }
 if (prompt.includes('FAIL')) process.exit(3);
+if (prompt.includes('SHOW ORDERS')) fs.writeFileSync(${JSON.stringify(path.join(dir, 'orders.txt'))}, process.argv[process.argv.indexOf('--append-system-prompt') + 1]!);
 const free = ${JSON.stringify(path.join(dir, 'free'))};
 if (prompt.includes('HOLD')) setInterval(() => { if (fs.existsSync(free)) done(0.5); }, 50);
 else done(0.5);
@@ -156,6 +157,22 @@ describe('one Captain per project', () => {
     const on = crew(['captain'], next.env);
     expect(on.status, on.stderr).toBe(0);
     for (const words of ['The owner lets workers merge.', 'completed', '$9.00']) expect(on.stdout).toContain(words);
+  }, 60_000);
+
+  test.skipIf(process.platform !== 'linux')('a closed session that a container without an init keeps as a zombie is closed all the same', async () => {
+    const parent = spawn('bash', ['-c', 'sleep 0.5 & echo $!; exec sleep 300'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    holders.push(parent);
+    const pid = await new Promise<string>((ok) => parent.stdout!.once('data', (d) => ok(String(d).trim())));
+    expect(crew(['limit', '--day', '5'], { CLAUDE_PID: pid, CLAUDE_CODE_SESSION_ID: 's-1' }).status).toBe(0);
+    while (!/\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'))) await Bun.sleep(50);
+    expect(crew(['captain'], session('s-2').env).status).toBe(0);
+  }, 60_000);
+
+  test('a worker is told what its shell runs and how to commit, so it does not give up at the first refusal', () => {
+    start('one', 2, 'SHOW ORDERS', {}, ['--allow-bash', 'make check']);
+    crew(['wait']);
+    const orders = fs.readFileSync(path.join(path.dirname(home), 'orders.txt'), 'utf8');
+    for (const words of ['npm test', 'make check', 'git commit -m']) expect(orders).toContain(words);
   }, 60_000);
 
   test('a worker cannot start workers', () => {
