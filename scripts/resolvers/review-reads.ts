@@ -16,25 +16,40 @@ const START: Partial<Record<TemplateContext['host'], string>> = {
   codex: `use ${CODEX_SUBAGENT_DISPATCH}. Give each ${FRESH}`,
 };
 
+/** The command that has another company's model read `diff`, everything since that commit; the runner puts the diff into the prompt, so the reader needs few steps. */
+function outsideRead(ctx: TemplateContext, pass: string, prompt: string, diff: string): string {
+  return ctx.host === 'codex'
+    ? `(cat ${prompt}; git diff -U15 ${diff}) | ${ctx.paths.binDir}/gstack-claude-code --cwd . --access read-only --timeout-ms 540000`
+    : `${ctx.paths.binDir}/gstack-outside-voice run --runner codex-cli --pass ${pass} --effort high --no-project-docs --timeout-ms 540000 --show --diff-from ${diff} --prompt ${prompt}`;
+}
+
 export function generateReviewReads(ctx: TemplateContext): string {
   const start = START[ctx.host] ?? `use your host's subagents and give each ${FRESH}`;
-  return `Start 4 readers in one message, or 2 when fewer than about 50 lines of code changed: ${start}. The prompt, word for word:
+  const noAnswer = ctx.host === 'codex' ? 'If the command gives no answer' : "If the command's last line isn't `OUTSIDE_STATUS: completed`";
+  return `In one message start 3 readers, or 1 when fewer than about 50 lines of code changed, and beside them the command below, which has a model from another company read the change (10-minute timeout). For the readers ${start}. Their prompt, word for word:
 
 ${PROMPT}
 
-Write nothing until all of them are back. One that fails or returns nothing is started once more; if it fails again, or this host has no subagents, the report says how many read the change.`;
+\`\`\`bash
+${outsideRead(ctx, 'change', sectionPath(ctx, 'review', 'change-check').replaceAll('`', ''), '<DIFF_BASE>')}
+\`\`\`
+
+Write nothing until all of them are back. One that fails or returns nothing is started once more. ${noAnswer}, one more reader takes its place; don't ask to install anything. The report says how many read the change, and whether another company's model did.
+
+If the change touches private data, access or keys and the other model leaves the question of security out (\`SECURITY_QUESTION: not_answered\`), its reading isn't finished: one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?", and the report says so. This holds for step 5 too.`;
 }
 
 /**
- * How /review has the change and its finished repair read, once, at the end: the diffs are in the prompt, so the reader needs few steps. The prompt is sections/repair-check.md, which also works on its own, on code that somebody
- * else repaired: put a commit in place of `<before>`. The reader comes from another company than the writer where one is installed; the
- * runner says so itself when it can't, and never fails the review.
+ * How /review has its finished repair read. The prompt is sections/repair-check.md plus the list of repaired bugs; the reader comes from
+ * another company than the writer where one is installed. It ends when a reading brings no more repairs, never after a number of rounds.
  */
 export function generateRepairCheck(ctx: TemplateContext): string {
   const codex = ctx.host === 'codex';
-  const run = codex
-    ? `cat <file> | ${ctx.paths.binDir}/gstack-claude-code --cwd . --access read-only --timeout-ms 540000`
-    : `${ctx.paths.binDir}/gstack-outside-voice run --runner codex-cli --pass repair --effort high --no-project-docs --timeout-ms 540000 --show --prompt <file>`;
   const fresh = ctx.host === 'claude' ? '`subagent_type: "general-purpose"`, never `fork`' : codex ? CODEX_SUBAGENT_DISPATCH : "with your host's subagents";
-  return `If you changed code or step 3 sends you here, another company's model reads the change and its repair once. Copy ${sectionPath(ctx, 'review', 'repair-check')} to a private file with the commit for \`<before>\`, then append \`git diff -U15 <DIFF_BASE>\` and, if there is a repair, \`git diff <before>\`, with new files but without tests, lockfiles and generated files. Run \`${run}\` (10-minute timeout). ${codex ? 'If that gives no answer' : "If its last line isn't `OUTSIDE_STATUS: completed`"}, a fresh reader follows that file instead (${fresh}) and the report says so in half a sentence; don't ask to install one. If it declined a question, even in part, a fresh reader answers just that one from the same file, and the report says so.`;
+  return `If you changed code, another company's model reads the repair: put ${sectionPath(ctx, 'review', 'repair-check')} and \`bugs.md\` into one file, \`<file>\`, and run \`${outsideRead(ctx, 'repair', '<file>', '<before>')}\` (10-minute timeout). ${codex ? 'If that gives no answer' : "If its last line isn't `OUTSIDE_STATUS: completed`"}, a fresh reader follows the same file (${fresh}).
+
+1. \`git stash create\` now gives \`<repaired>\`. Write a test for each finding, all in one go. Drop only what its test shows doesn't happen. The repair broke it if the test passes at \`<before>\`.
+2. Repair the rest like step 4. What the repair broke: narrow that edit or take it back rather than add to it.
+3. If this added code, have just that read again, with \`<repaired>\` in place of \`<before>\`. You're done when a reading leads to no new code. What you can't get right is taken back and \`open\`, with what its test printed.
+4. Try what triggered each bug in \`bugs.md\` once more, at every place, and run the tests of all repairs. Leave no failing test in the code.`;
 }

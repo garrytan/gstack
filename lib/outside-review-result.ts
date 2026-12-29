@@ -83,6 +83,13 @@ export const RATE_LIMIT_FAILURE = /rate.?limit|too many requests|(?:^|[^0-9])429
 /** `codex review` transcript on stderr: a command that ran prints " succeeded in Nms:". */
 const TRANSCRIPT_SUCCESS = /^\s*succeeded in \d+(?:\.\d+)?m?s:?\s*$/m;
 
+/** What a failed command prints about itself: `ls: ...: No such file or directory`, `fatal: ...`, `bash: line 1: ...`, `(exit 2)`. */
+const COMMAND_ERROR_LINE = /^\s*(?:$|\(?exit\b|(?:fatal|error|warning)\b|[\w./\\+-]+: )|no such file|not found|permission denied|not permitted|command failed/i;
+
+/**
+ * How many of the reader's commands ran and showed it something. Codex sends several lines as one command, so its exit code is only the
+ * last line's: a command that printed the code and then missed one path still counts, and one that printed nothing but errors doesn't.
+ */
 function commandEvidence(events: string): { attempted: number; succeeded: number; failedOutput: string } {
   let attempted = 0, succeeded = 0, failedOutput = '';
   for (const line of events.split(/\r?\n/)) {
@@ -92,8 +99,12 @@ function commandEvidence(events: string): { attempted: number; succeeded: number
     const item = event?.item;
     if (event?.type !== 'item.completed' || item?.type !== 'command_execution') continue;
     attempted++;
+    const output = typeof item.aggregated_output === 'string' ? item.aggregated_output : '';
     if (item.status === 'completed' && item.exit_code === 0) succeeded++;
-    else failedOutput += `${typeof item.aggregated_output === 'string' ? item.aggregated_output : ''}\n`;
+    else {
+      failedOutput += `${output}\n`;
+      if (!SANDBOX_FAILURE.test(output) && output.split(/\r?\n/).some((shown: string) => !COMMAND_ERROR_LINE.test(shown))) succeeded++;
+    }
   }
   return { attempted, succeeded, failedOutput };
 }
@@ -582,6 +593,12 @@ export function usageFromEvents(events: string): TokenUsage {
 export function formatUsageLine(usage: TokenUsage): string {
   const parts = USAGE_COUNTERS.filter(key => usage[key] !== undefined).map(key => `${key.replace(/_tokens$/, '')}=${usage[key]}`);
   return `OUTSIDE_USAGE: ${parts.length ? parts.join(' ') : 'unknown'}`;
+}
+
+/** The reader's own word on the question about access, private data and keys; anything but a plain `answered` is `not_answered`. */
+export function securityAnswer(text: string): 'answered' | 'not_answered' {
+  const said = [...plainReview(text).matchAll(/^\s*SECURITY_?QUESTION: *([^\n]*)$/gim)].at(-1)?.[1] ?? '';
+  return /^answered\W*$/i.test(said) ? 'answered' : 'not_answered';
 }
 
 /** Text-only compatibility shape for direct importers (claude-code/SKILL.md.tmpl) and the two-argument CLI. */
