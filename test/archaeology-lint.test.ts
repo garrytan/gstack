@@ -25,6 +25,7 @@ interface AllowEntry { skills: string[]; anchor: string; reason: string; source?
 const ALLOWLIST: AllowEntry[] = [
   { skills: ['landing-report'], anchor: 'alpha-branch', reason: 'sample landing-report output (PR numbers in the queue table)' },
   { skills: ['landing-report'], anchor: 'feat/payments', reason: 'sample landing-report output (PR number of a sibling workspace)' },
+  { skills: ['landing-report'], anchor: 'contributor:fix', reason: 'sample landing-report output (PR number of a fork)' },
   { skills: ['retro'], anchor: 'Biggest ship: PR #605', reason: 'sample retro output' },
   { skills: ['codex'], anchor: 'OpenAI issues #8545', reason: 'upstream OpenAI Codex issue IDs behind the reasoning-effort default' },
 ];

@@ -10,6 +10,11 @@
 // open PRs whose VERSION could not be read (a 15 s timeout or a non-404
 // failure): their claims are unknown, so the picked slot may collide, and
 // `complete` is false (a provisional pick, also said on stderr and in warnings).
+// `claimed` includes stacked PRs (`stacked_on`: the PR below) whose VERSION
+// differs from that PR's. `fork_claims` are PRs from forks, and `tags_read` says
+// whether published tags came from origin or only from this checkout. A fork's
+// number or a tag is never picked, but it never moves the pick further than
+// past itself: anyone can open a PR that says 99.0.0.0.
 //
 // Usage:
 //   gstack-next-version --base <branch> --bump <major|minor|patch|micro> \
@@ -62,6 +67,17 @@ type ClaimedPR = {
   branch: string;
   version: string;
   url?: string;
+  stacked_on?: number;
+};
+
+type OpenPR = {
+  number: number;
+  headRefName: string;
+  headRefOid: string;
+  baseRefName: string;
+  headRepositoryOwner?: { login: string };
+  url: string;
+  isDraft: boolean;
 };
 
 type Sibling = {
@@ -83,6 +99,8 @@ type Output = {
   offline: boolean;
   fallback: "git" | null;
   claimed: ClaimedPR[];
+  fork_claims: ClaimedPR[];
+  tags_read: "origin" | "local";
   siblings: Sibling[];
   active_siblings: Sibling[];
   reason: string;
@@ -112,6 +130,8 @@ type ShipSummaryOutput = {
 const ACTIVE_SIBLING_MAX_AGE_S = 24 * 60 * 60;
 const GH_API_CONCURRENCY = 10;
 const VERSION_FETCH_TIMEOUT_MS = 15000;
+const OPEN_PR_LIMIT = 1000;
+const FORK_READ_BATCH = 100;
 
 // Collision resolution: bump past the highest claimed within the same level.
 // Semantics: if my bump is MINOR and the queue claims 1.7.0.0, I advance to
@@ -130,6 +150,37 @@ function pickNextSlot(base: Version, claimed: Version[], level: Bump, width: Ver
     }
   }
   return { version: candidate, reason: "no collision; clean bump from base" };
+}
+
+// Bumps on until the slot is neither a published tag nor a fork PR's number.
+function skipTaken(version: Version, taken: Map<string, string>, level: Bump, width: VersionWidth): { version: Version; reason: string | null } {
+  let reason: string | null = null;
+  let by: string | undefined;
+  while ((by = taken.get(fmtVersion(version, 4)))) {
+    reason = `bumped past ${fmtVersion(version, width)}, ${by}`;
+    version = bumpVersion(version, level, width);
+  }
+  return { version, reason };
+}
+
+// Versions published as `v1.2.3` or `1.2.3` tags: origin's live list plus this
+// checkout's own. A checkout that has not fetched lately knows too few.
+function readTaggedVersions(): { versions: Version[]; read: "origin" | "local" } {
+  const live = runCommand("git", ["remote", "get-url", "origin"]).ok
+    ? spawnSync("git", ["ls-remote", "--tags", "--refs", "origin"], {
+        encoding: "utf8",
+        timeout: 5000,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      })
+    : null;
+  const ok = live !== null && live.status === 0 && !live.error;
+  const names = `${ok ? live.stdout.replace(/^.*\trefs\/tags\//gm, "") : ""}\n${runCommand("git", ["tag", "--list"]).stdout}`;
+  const versions = names
+    .split("\n")
+    .filter((name) => /^v?\d+\.\d+\.\d+(\.\d+)?$/.test(name))
+    .map((name) => parseVersion(name.replace(/^v/, "")))
+    .filter((v): v is Version => v !== null);
+  return { versions, read: ok ? "origin" : "local" };
 }
 
 function runCommand(cmd: string, args: string[], timeoutMs = 15000): { ok: boolean; stdout: string; stderr: string } {
@@ -232,51 +283,95 @@ function readBaseVersion(base: string, versionPath: string, repoRoot: string, wa
   return v;
 }
 
+// The open PRs that end up on `base`: those that target it, and those stacked on
+// the branch of one that does. A fork's branch name says nothing about ours.
+function prsTowards(base: string, prs: OpenPR[], isFork: (p: OpenPR) => boolean): OpenPR[] {
+  const branches = new Set([base]);
+  const found = new Set<OpenPR>();
+  for (let before = -1; before !== found.size; ) {
+    before = found.size;
+    for (const p of prs) {
+      if (!branches.has(p.baseRefName)) continue;
+      found.add(p);
+      if (!isFork(p)) branches.add(p.headRefName);
+    }
+  }
+  return prs.filter((p) => found.has(p));
+}
+
+// A fork's branch is not in our repository, but its PR's head commit is. One
+// query reads up to 100 of them, so a repository full of fork PRs stays cheap.
+async function fetchForkClaims(forks: OpenPR[], versionPath: string, warnings: string[]): Promise<ClaimedPR[]> {
+  const claims: ClaimedPR[] = [];
+  for (let i = 0; i < forks.length; i += FORK_READ_BATCH) {
+    const batch = forks.slice(i, i + FORK_READ_BATCH);
+    const fields = batch.map((p) => `p${p.number}: object(expression: ${JSON.stringify(`${p.headRefOid}:${versionPath}`)}) { ... on Blob { text } }`);
+    const r = await runCommandAsync("gh", [
+      "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
+      "-f", `query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`,
+    ], VERSION_FETCH_TIMEOUT_MS);
+    let texts: Record<string, { text?: string | null } | null>;
+    try {
+      if (!r.ok) throw new Error();
+      texts = JSON.parse(r.stdout).data.repository;
+    } catch {
+      warnings.push(`the versions of ${batch.length} PRs from forks could not be read (${batch.map((p) => `#${p.number}`).join(", ")}); the slot may equal one of theirs`);
+      continue;
+    }
+    for (const p of batch) {
+      const version = extractVersion(texts[`p${p.number}`]?.text ?? "", versionPath);
+      if (parseVersion(version)) claims.push({ pr: p.number, branch: `${p.headRepositoryOwner?.login ?? "fork"}:${p.headRefName}`, version, url: p.url });
+    }
+  }
+  return claims.sort((a, b) => a.pr - b.pr);
+}
+
 async function fetchGithubClaimed(
   base: string,
   versionPath: string,
   excludePR: number | null,
   warnings: string[],
   fetchTimeoutMs = VERSION_FETCH_TIMEOUT_MS,
-): Promise<{ claimed: ClaimedPR[]; offline: boolean; unknownClaims: number[] }> {
+): Promise<{ claimed: ClaimedPR[]; forkClaims: ClaimedPR[]; offline: boolean; unknownClaims: number[] }> {
+  const baseShort = base.replace(/^origin\//, "");
   const list = runCommand("gh", [
     "pr",
     "list",
     "--state",
     "open",
-    "--base",
-    base,
     "--limit",
-    "200",
+    String(OPEN_PR_LIMIT),
     "--json",
-    "number,headRefName,headRepositoryOwner,url,isDraft",
-  ]);
+    "number,headRefName,headRefOid,baseRefName,headRepositoryOwner,url,isDraft",
+  ], 30_000);
   if (!list.ok) {
     warnings.push(`gh pr list failed: ${list.stderr.trim().slice(0, 200)}`);
-    return { claimed: [], offline: true, unknownClaims: [] };
+    return { claimed: [], forkClaims: [], offline: true, unknownClaims: [] };
   }
-  let prs: {
-    number: number;
-    headRefName: string;
-    headRepositoryOwner?: { login: string };
-    url: string;
-    isDraft: boolean;
-  }[];
+  let prs: OpenPR[];
   try {
     prs = JSON.parse(list.stdout);
   } catch (e) {
     warnings.push(`gh pr list returned invalid JSON`);
-    return { claimed: [], offline: true, unknownClaims: [] };
+    return { claimed: [], forkClaims: [], offline: true, unknownClaims: [] };
   }
-  // Determine our repo owner to filter out fork PRs. `gh api contents?ref=<branch>`
-  // resolves to OUR repo regardless of where the PR originated, so fork PRs would
-  // otherwise return our main's VERSION as a phantom claim.
+  if (prs.length >= OPEN_PR_LIMIT) warnings.push(`only the newest ${OPEN_PR_LIMIT} open PRs were read; an older one may hold a version`);
+  // `gh api contents?ref=<branch>` resolves to OUR repo wherever the PR came
+  // from, so a fork PR read that way would return our own VERSION as a phantom
+  // claim. Tell them apart by owner and read forks by commit.
   const viewer = runCommand("gh", ["repo", "view", "--json", "owner", "-q", ".owner.login"]);
   const myOwner = viewer.ok ? viewer.stdout.trim() : "";
-  const sameRepoPRs = (myOwner
-    ? prs.filter((p) => (p.headRepositoryOwner?.login ?? "") === myOwner)
-    : prs
-  ).filter((p) => excludePR === null || p.number !== excludePR);
+  const isFork = (p: OpenPR) => myOwner !== "" && (p.headRepositoryOwner?.login ?? "") !== myOwner;
+  const queued = prsTowards(baseShort, prs, isFork);
+  const forkClaims = await fetchForkClaims(queued.filter((p) => isFork(p) && p.number !== excludePR), versionPath, warnings);
+  const ownPRs = queued.filter((p) => !isFork(p));
+  const below = new Map<number, number>();
+  for (const p of ownPRs) {
+    const parent = p.baseRefName === baseShort ? undefined : ownPRs.find((q) => q.headRefName === p.baseRefName);
+    if (parent) below.set(p.number, parent.number);
+  }
+  // The excluded PR is read only when another stands on it, to tell what that one inherits.
+  const sameRepoPRs = ownPRs.filter((p) => p.number !== excludePR || [...below.values()].includes(p.number));
   // Fetch each PR's VERSION at its head in parallel (bounded concurrency).
   // Workers finish in any order, so claims and warnings are sorted by PR number.
   const results: ClaimedPR[] = [];
@@ -327,7 +422,18 @@ async function fetchGithubClaimed(
   });
   await Promise.all(workers);
   warnings.push(...prWarnings.sort((a, b) => a.pr - b.pr).map((w) => w.text));
-  return { claimed: results.sort((a, b) => a.pr - b.pr), offline: false, unknownClaims: unknownClaims.sort((a, b) => a - b) };
+  // A stacked PR carries the VERSION of the PR below it until it raises its own:
+  // the same number is no second claim, and with that PR unread nobody can say.
+  const versionOf = new Map(results.map((c) => [c.pr, c.version]));
+  const unread = new Set(unknownClaims);
+  const claimed: ClaimedPR[] = [];
+  for (const c of results.sort((a, b) => a.pr - b.pr)) {
+    const parent = below.get(c.pr);
+    if (c.pr === excludePR || (parent !== undefined && versionOf.get(parent) === c.version)) continue;
+    if (parent !== undefined && unread.has(parent)) unknownClaims.push(c.pr);
+    else claimed.push(parent === undefined ? c : { ...c, stacked_on: parent });
+  }
+  return { claimed, forkClaims, offline: false, unknownClaims: unknownClaims.filter((n) => n !== excludePR).sort((a, b) => a - b) };
 }
 
 async function fetchGitlabClaimed(base: string, versionPath: string, excludePR: number | null, warnings: string[]): Promise<{ claimed: ClaimedPR[]; offline: boolean }> {
@@ -984,10 +1090,11 @@ async function main() {
   }
 
   let claimed: ClaimedPR[] = [];
+  let forkClaims: ClaimedPR[] = [];
   let offline = false;
   let unknownClaims: number[] = [];
   if (host === "github") {
-    ({ claimed, offline, unknownClaims } = await fetchGithubClaimed(args.base, versionPath, excludePR, warnings));
+    ({ claimed, forkClaims, offline, unknownClaims } = await fetchGithubClaimed(args.base, versionPath, excludePR, warnings));
   } else if (host === "gitlab") {
     ({ claimed, offline } = await fetchGitlabClaimed(args.base, versionPath, excludePR, warnings));
   } else {
@@ -1018,10 +1125,12 @@ async function main() {
 
   // Only count PRs that actually bumped VERSION past base as real "claims".
   // A PR whose VERSION equals base's VERSION hasn't claimed anything.
-  const realClaims = claimed.filter((c) => {
+  const isAheadOfBase = (c: ClaimedPR) => {
     const v = parseVersion(c.version);
     return v !== null && cmpVersion(v, baseParsed) > 0;
-  });
+  };
+  const realClaims = claimed.filter(isAheadOfBase);
+  const realForkClaims = forkClaims.filter(isAheadOfBase);
   const claimedVersions = realClaims
     .map((c) => parseVersion(c.version))
     .filter((v): v is Version => v !== null);
@@ -1045,6 +1154,14 @@ async function main() {
     finalReason = `bumped past active sibling ${fmtVersion(highest, width)}`;
   }
 
+  const tags = readTaggedVersions();
+  const taken = new Map<string, string>();
+  for (const c of realForkClaims) taken.set(fmtVersion(parseVersion(c.version)!, 4), `claimed by fork PR #${c.pr}`);
+  for (const v of tags.versions) taken.set(fmtVersion(v, 4), "already published as a tag");
+  const free = skipTaken(finalVersion, taken, args.bump, width);
+  finalVersion = free.version;
+  finalReason = free.reason ?? finalReason;
+
   const complete = unknownClaims.length === 0;
   if (!complete) {
     const provisional = `provisional pick: the VERSION claims of PR ${unknownClaims.map((n) => `#${n}`).join(", ")} are unknown, so ${fmtVersion(finalVersion, width)} is not a verified slot and may collide; rerun, then ask the coordinator before stamping`;
@@ -1061,6 +1178,8 @@ async function main() {
     offline,
     fallback,
     claimed: realClaims,
+    fork_claims: realForkClaims,
+    tags_read: tags.read,
     siblings,
     active_siblings: activeSiblings,
     reason: finalReason,

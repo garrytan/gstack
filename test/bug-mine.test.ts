@@ -1268,7 +1268,7 @@ describe('gstack-bug-mine concentrate: dedup, normalization, generated-file excl
     expect(opaque.fixRatioClassifiedDisplay).toBe('unknown (0/0 classified non-merge; coverage=0%, 0/4 non-merge)');
     expect(opaque.fixRatioDisplay).not.toMatch(/^0%/);
 
-    // Reconciliation invariant: classified + unclassifiable + merges === total, with dual all-commits + classified denominators.
+    // Reconciliation invariant: classified + unclassifiable + merges === total; ratios are shares of the non-merge commits, with dual all-commits + classified denominators.
     const mixed = summarizeCommitIntents([
       mkCommit(1, 'Fix cache eviction crash', ['src/a.ts']),
       mkCommit(2, 'Add export flag', ['src/b.ts']),
@@ -1282,16 +1282,16 @@ describe('gstack-bug-mine concentrate: dedup, normalization, generated-file excl
     expect(mixed.classifiedCommits).toBe(2);
     expect(mixed.unclassifiableCommits).toBe(1);
     expect(mixed.classificationCoveragePercent).toBe(67);
-    expect(mixed.fixRatioPercent).toBe(20);
+    expect(mixed.fixRatioPercent).toBe(33);
     expect(mixed.fixRatioClassifiedPercent).toBe(50);
-    expect(mixed.fixRatioDisplay).toBe('20% (1/5 all commits; classified=2, unclassifiable=1, merges=2)');
+    expect(mixed.fixRatioDisplay).toBe('33% (1/3 all commits; classified=2, unclassifiable=1, merges=2)');
     expect(mixed.fixRatioClassifiedDisplay).toBe('50% (1/2 classified non-merge; coverage=67%, 2/3 non-merge)');
 
     const mergesOnly = summarizeCommitIntents([
       mkCommit(1, 'Merge branch release into main', ['src/a.ts'], { isMerge: true }),
     ]);
     expect(mergesOnly.fixRatioStatus).toBe('zero');
-    expect(mergesOnly.fixRatioDisplay).toBe('0% (0/1 all commits; classified=0, unclassifiable=0, merges=1)');
+    expect(mergesOnly.fixRatioDisplay).toBe('0% (0/0 all commits; classified=0, unclassifiable=0, merges=1)');
     expect(mergesOnly.fixRatioClassifiedDisplay).toBe('n/a (0 non-merge commits; merges=1)');
   });
 
