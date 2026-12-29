@@ -427,7 +427,12 @@ Two stages with separate clocks, both printed:
   the removed test path when no remaining test maps it (`package.json` mentions
   only in non-script fields such as `files`, `exports`, or `description`,
   Makefile comments, and workflow comments or `on:` trigger filters keep the
-  ordinary namer rule; #3537). A
+  ordinary namer rule; #3537). An edited runner config also runs the tests its
+  new or changed commands name (`<test> (named by an edited command in
+  <config>)` under `--explain`): a changed `package.json` script, a changed
+  workflow step, or anything a changed Makefile or `*.mk` names. The test runs
+  the way your other tests do, not through the edited command, and a script
+  that reaches a test through another script or a variable is not followed. A
   Markdown file counts only when a rendered link points to the test (`[alpha](../test/alpha.test.js)`,
   a `[label]: …` definition, or an HTML `href`/`src`, ignoring code spans and fences), resolved against
   its own directory (or the repository root for a leading `/`, stripping trailing `:line` ranges and
