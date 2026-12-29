@@ -38,8 +38,8 @@ export interface CiDeps {
   url(id: number): string;
 }
 /** `run`: the run the refusal is about: a red run, or one still going that the next land on the same merged tree waits on. `unproved`: the run finished green but does not prove the merged tree. */
-export type CiResult = { ok: true; line: string } | { ok: false; red: boolean; detail: string; run?: number; unproved?: true };
-type CiInput = { pr: string; commit: string; tree: string; ci: MergedCi; timeoutMs?: number };
+export type CiResult = { ok: true; line: string } | { ok: false; red: boolean; detail: string; run?: number; unproved?: true; lost?: QueueFailure };
+type CiInput = { pr: string; commit: string; tree: string; ci: MergedCi; timeoutMs?: number; /** Called at each poll, so the land lock shows a sign of life; a failure (another land took the lock) stops the wait. */ alive?: () => QueueFailure | null };
 
 /** The newest workflow_dispatch run of `ci.workflow` on the scratch branch or at the merged commit whose head commit has the merged tree, unless it was cancelled. */
 function earlierRun(deps: CiDeps, o: CiInput, branch: string): ApiRun | undefined {
@@ -57,6 +57,8 @@ function settle(deps: CiDeps, o: CiInput, branch: string, first: ApiRun | undefi
       if (!run) return { ok: false, red: false, detail: `no ${o.ci.workflow} run appeared on ${branch} at ${o.commit.slice(0, 12)}` };
       return { ok: false, red: false, run: run.id, detail: `${o.ci.workflow} run ${deps.url(run.id)} is still ${run.status} after ${Math.round((deps.now() - started) / 60_000)} minutes; it tests the merged tree ${o.tree.slice(0, 12)}, so the next land onto the same base waits on this run instead of dispatching another` };
     }
+    const lost = o.alive?.();
+    if (lost) return { ok: false, red: false, detail: lost.message, lost };
     deps.sleep(pollDelayMs(MIN_POLL_MS));
   }
   const at = `${o.ci.workflow} run ${deps.url(run.id)} on the merged tree ${o.tree.slice(0, 12)}`;
@@ -116,11 +118,12 @@ export function ghCiDeps(ctx: QueueContext, remote: string, tip: string, ci: Mer
 }
 
 /** The land step: the dispatch, its verdict and the failure land refuses with. */
-export function landMergedCi(ctx: QueueContext, o: { remote: string; tip: string; pr: string; pin: string; commit: string; tree: string; ci: MergedCi; moved: string }): { line: string } | { failure: QueueFailure } {
+export function landMergedCi(ctx: QueueContext, o: { remote: string; tip: string; pr: string; pin: string; commit: string; tree: string; ci: MergedCi; moved: string; alive?: () => QueueFailure | null }): { line: string } | { failure: QueueFailure } {
   const deps = ghCiDeps(ctx, o.remote, o.tip, o.ci);
   if ('error' in deps) return { failure: { code: 'QUEUE_NOT_READY', message: `${o.moved}, and land cannot run land.merged_ci: ${deps.error}; nothing merged`, fix: 'fix what the message names, then rerun land' } };
   const r = runMergedCi(deps, o);
   if (r.ok) return { line: r.line };
+  if (r.lost) return { failure: r.lost };
   const rerun = `gstack-ship-queue land --pr ${o.pr} --pin ${o.pin}`;
   if (r.red) return { failure: { code: 'QUEUE_LAND_MERGED_CHECKS', message: `${o.moved}; on the pin merged onto it, ${r.detail}`, fix: `read the failed job in that run; for a flaky case rerun the run once (gh run rerun ${r.run}), then rerun ${rerun}, which waits on its new attempt (a rerun of land alone finds the same red run and refuses again); a real failure goes back to the lane, which merges the base into the branch, fixes it, runs /gstack-ship and gstack-ship-queue ready --pr ${o.pr} at the new head` } };
   if (r.run !== undefined) return { failure: { code: 'QUEUE_NOT_READY', message: `${o.moved}, and land.merged_ci timed out waiting for CI on the pin merged onto it: ${r.detail}; nothing merged`, fix: `rerun ${rerun} at any time: while origin/main stays at ${o.tip.slice(0, 12)} it waits up to 45 more minutes on run ${deps.url(r.run)} (or lands at once when it already passed) instead of dispatching a new one` } };

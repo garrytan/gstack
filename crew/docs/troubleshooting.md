@@ -2432,18 +2432,16 @@ released by the verify that clears the freeze
 next `land` or `train land` takes the lock over once the freeze record it fetches
 shows the freeze cleared after the lock was written; `--break-lock` never does.
 
-Under `merge: direct`, `land --pin` takes over by itself a lock whose land has
-exited or whose 90-minute expiry has passed, and prints `LOCK_TAKEOVER:`. When it
-still refuses, the message says why: a land that is still running (wait, or stop
-the process it names if it is stuck; `--break-lock` is refused), another
-machine's land that has not expired yet (rerun after the expiry it prints, or pass
-`--break-lock` once you know that land stopped), or a deliberate hold (release it
-as the `LOCK:` line says). See
+Under `merge: direct`, a running `land --pin` renews its lock, and the next land takes
+over by itself one that was not renewed for 5 minutes (20 while `land.merged_checks` ran),
+printing `LOCK_TAKEOVER:`. When it still refuses, the message says why: a land that is
+still running (rerun later, at the latest at the time it prints; `--break-lock` is refused), a lock an
+older gstack wrote (rerun after the expiry it prints, or pass `--break-lock` once you know that
+land stopped), or a lock held on purpose by `land.merged_checks` that were running or
+changed the checkout (release it with the command it prints). `the land lock moved under this
+run` means this land lost its lock, usually because its machine slept: it merged
+nothing, so rerun it. The states are in
 [the land lock can't go stale](../../docs/ship-policy.md#land-lock).
-
-A lock push that GitHub applied but answered with an error (an HTTP 502) is
-checked against origin's ref and counts as written, so a rerun resumes this
-run's own lock without `--break-lock`.
 
 <a id="queue-train-unstamped"></a>
 ### `QUEUE_TRAIN_UNSTAMPED`
