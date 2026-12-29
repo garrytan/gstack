@@ -4,6 +4,7 @@
   "routing": "explicit-opt-in",
   "default_pack": "core",
   "core_skills": [
+    "founder-mode",
     "office-hours",
     "autoplan",
     "plan-ceo-review",

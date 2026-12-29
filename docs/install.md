@@ -33,13 +33,13 @@ Your agent reads the setup recipe from `README.md` and runs the matching install
 
 ## Skill packs (core default and opt-in packs)
 
-Bare `./setup` installs the **core** pack plus the always-enabled `/gstack-upgrade` updater (10 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship` (`/gstack-ship`), `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
+Bare `./setup` installs the **core** pack plus the always-enabled `/gstack-upgrade` updater (11 skills total), keeping startup context small and focused: `founder-mode`, `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship` (`/gstack-ship`), `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
 
 Every other skill stays in the repository, listed in [`packs/skill-packs.json`](../packs/skill-packs.json), and is installed only when you opt in:
 
 | Pack | Skills | What it adds |
 |------|--------|--------------|
-| `core` (default) | 9 (+ `gstack-upgrade`) | Core engineering loop: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship`, `careful`, `freeze`, `unfreeze` |
+| `core` (default) | 10 (+ `gstack-upgrade`) | Core engineering loop: `founder-mode`, `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `ship`, `careful`, `freeze`, `unfreeze` |
 | `design` | 6 | `design-consultation`, `design-html`, `design-motion`, `design-shotgun`, `design-taste`, `plan-design-review` |
 | `ios` | 5 | `ios-clean`, `ios-design-review`, `ios-fix`, `ios-qa`, `ios-sync` |
 | `browser` | 6 | `browse`, `open-gstack-browser`, `pair-agent`, `scrape`, `setup-browser-cookies`, `skillify` |
@@ -73,7 +73,7 @@ The core default is for new installs. An upgrade never takes skills away on its 
   cd ~/.claude/skills/gstack && ./setup --refresh-registered --pack full
   ```
 
-To go down to the ten, run `./setup --refresh-registered --pack core --include ""`. Skills of your own, including ones with the same name as a gstack skill, are never touched.
+To go down to the default set, run `./setup --refresh-registered --pack core --include ""`. Skills of your own, including ones with the same name as a gstack skill, are never touched.
 
 ## Which updates you get
 

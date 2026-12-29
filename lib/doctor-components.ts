@@ -172,6 +172,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'document-generate': CLAUDE_ONLY,
   'document-release': CLAUDE_ONLY,
   'eval-plan': CLAUDE_ONLY,
+  'founder-mode': CLAUDE_ONLY,
   freeze: CLAUDE_ONLY,
   'gstack-upgrade': CLAUDE_ONLY,
   guard: CLAUDE_ONLY,

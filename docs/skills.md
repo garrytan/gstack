@@ -1,11 +1,11 @@
 # Skill Deep Dives
 
-Overview of all 63 gstack skills — install packs, tiers, and evidence status — plus deep-dive guides for most of them below. `/scrape`, `/skillify` and `/pair-agent` are covered under [`/browse`](#browse), and skills without a guide link to their `SKILL.md`.
+Overview of all 65 gstack skills — install packs, tiers, and evidence status — plus deep-dive guides for most of them below. `/scrape`, `/skillify` and `/pair-agent` are covered under [`/browse`](#browse), and skills without a guide link to their `SKILL.md`.
 
 ## Default install (core) and opt-in packs
 
 Running `./setup` installs the **core** workflow pack plus the always-enabled `/gstack-upgrade` updater by default so your agent's skill catalog stays fast and focused:
-`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
+`/founder-mode`, `/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
 
 The other skills stay in the repository and are grouped into opt-in packs in [`packs/skill-packs.json`](../packs/skill-packs.json) (with a machine-readable catalog at [`packs/opt-in-manifest.json`](../packs/opt-in-manifest.json)):
 
@@ -23,7 +23,7 @@ The README introduces the Core tier and names a few of the others. Removed skill
 | Tier | What it covers | Skills |
 |------|----------------|--------|
 | **Core** | Start here; enough to know if gstack is for you | `/office-hours`, `/review`, `/gstack-ship` |
-| **Sprint** | The rest of a plan-build-ship sprint | `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review`, `/build-check`, `/careful`, `/land-and-deploy`, `/retro` |
+| **Sprint** | The rest of a plan-build-ship sprint | `/founder-mode`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review`, `/build-check`, `/careful`, `/land-and-deploy`, `/retro` |
 | **Review, test and safety** | Deeper reviews, second opinions, guards and post-ship checks | `/plan-devex-review`, `/devex-review`, `/digital-twin`, `/codex`, `/claude-code`, `/guard`, `/freeze`, `/unfreeze`, `/canary`, `/benchmark`, `/setup-deploy`, `/document-release`, `/spec` |
 | **Design** | Design systems, mockups, HTML, taste specimens and motion | `/design-consultation`, `/design-shotgun`, `/design-taste`, `/design-html`, `/design-motion` |
 | **Browser** | The browser every other browser skill stands on | `/browse`, `/open-gstack-browser`, `/setup-browser-cookies`, `/scrape`, `/skillify`, `/pair-agent` |
@@ -73,6 +73,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/retro`](#retro) | untested | **Eng Manager** | Team-aware weekly retro. Per-person breakdowns, shipping streaks, test health trends, growth opportunities. |
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
 | [`/setup-browser-cookies`](#setup-browser-cookies) | untested | **Session Manager** | Copy selected cookies from Chrome, Chromium, Brave, Edge, Windows-only Opera and Opera GX, or macOS-only Comet and Arc into the fallback browser. Choose your profile and domains; check sign-in separately. Unnecessary on Aside, which already has your sessions. |
+| [`/founder-mode`](../founder-mode/SKILL.md) | untested | **Planner** | Keep the project's goals, principles, decisions and open bets in one short section of PROJECT.md, which `/autoplan` and `/plan-ceo-review` use when it's there. It never counts as permission. |
 | [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. The agent that writes the plan thinks it through once and brings you one plain-English step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. One top model from another family reads the plan once first; `--full` asks for more reviewers. |
 | [`/plan-devex-review`](../plan-devex-review/SKILL.md) | untested | **DX Reviewer** | Plan-stage DX review. TTHW (time-to-hello-world), magical moments, friction points, persona traces, and error messages scored for the agents that read them ([agent-ready errors](agent-ready-errors.md)). Three modes: Expansion, Polish, Triage. |
 | [`/devex-review`](../devex-review/SKILL.md) | untested | **DX Reviewer (live)** | Live developer experience audit. Walks the actual onboarding flow, measures TTHW, catches the docs lies, and triggers CLI errors the way an agent meets them (no terminal, contained, redacted) through `gstack-error-capture`. |

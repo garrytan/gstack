@@ -49,6 +49,7 @@ import {
 } from './helpers/install-fixture';
 
 const EXPECTED_CORE = [
+  'founder-mode',
   'office-hours',
   'autoplan',
   'plan-ceo-review',

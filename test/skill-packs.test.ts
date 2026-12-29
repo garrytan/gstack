@@ -34,6 +34,7 @@ import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 const ROOT = path.resolve(import.meta.dir, '..');
 
 const EXPECTED_CORE = [
+  'founder-mode',
   'office-hours',
   'autoplan',
   'plan-ceo-review',
@@ -105,7 +106,7 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(withInclude.enabledSkills.has('codex')).toBe(true);
     expect(withInclude.enabledSkills.has('gstack-upgrade')).toBe(true);
     expect(withInclude.enabledSkills.has('retro')).toBe(true);
-    expect(withInclude.enabledSkills.size).toBe(12);
+    expect(withInclude.enabledSkills.size).toBe(EXPECTED_CORE.length + 3);
 
     const withDisabled = resolveSkillPacks({
       packs: 'core',
@@ -114,7 +115,7 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     });
     expect(withDisabled.enabledSkills.has('autoplan')).toBe(false);
     expect(withDisabled.enabledSkills.has('ship')).toBe(false);
-    expect(withDisabled.enabledSkills.size).toBe(7);
+    expect(withDisabled.enabledSkills.size).toBe(EXPECTED_CORE.length - 2);
 
     expect(isSkillEnabled('gstack', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('_gstack-command', withDisabled.enabledSkills)).toBe(true);
