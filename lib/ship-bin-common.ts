@@ -138,7 +138,7 @@ const SHIP_SIG_HANDLERS: Array<['SIGINT' | 'SIGTERM' | 'SIGHUP', () => void]> = 
 ];
 const onShipExit = () => { cancelActiveShipChildren(); };
 
-/** Attach signal cleanup handlers ONLY while async children are live, so synchronous git/push steps keep default OS termination. */
+/** Attach signal cleanup handlers ONLY while async children are live, so synchronous git steps keep default OS termination. */
 function trackShipChild(pid: number, detached: boolean): void {
   ACTIVE_SHIP_PIDS.set(pid, detached);
   if (!SHIP_HANDLERS_ATTACHED) {
@@ -183,20 +183,31 @@ export interface BinAsyncOptions {
   parentGuard?: boolean;
   maxBytes?: number;
   graceMs?: number;
+  /** Settle graceMs after the command exits, even while something it left running still holds its output open. */
+  settleOnExit?: boolean;
 }
 
 /** A sibling bin run without blocking, detached under parentGuard and PID-tree reaped otherwise so timeouts and cancellation leave no orphans. */
 export function binAsync(cwd: string, name: string, args: string[], timeout = 3_600_000, opts: BinAsyncOptions = {}): Promise<Run> {
   const inv = scriptInvocation(path.join(BIN_DIR, name), args);
   if (!inv.ok) return Promise.resolve({ status: null, stdout: '', stderr: inv.error });
+  return runAsync(cwd, inv.cmd, inv.argv, process.env, timeout, opts);
+}
+
+/** git() for a command that runs the repository's own hooks: at the limit the hook and what it started stop with git. */
+export function gitAsync(cwd: string, args: string[], timeout: number): Promise<Run> {
+  return runAsync(cwd, 'git', args, { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout, { maxBytes: 8 * 1024 * 1024, settleOnExit: true });
+}
+
+function runAsync(cwd: string, cmd: string, argv: string[], env: NodeJS.ProcessEnv, timeout: number, opts: BinAsyncOptions): Promise<Run> {
   if (SHIP_SHUTTING_DOWN) return new Promise(() => {});
   const maxBytes = opts.maxBytes ?? 200_000;
   const graceMs = opts.graceMs ?? 2500;
   const detached = !!opts.parentGuard && process.platform !== 'win32';
   return new Promise(resolve => {
-    const child = spawn(inv.cmd, inv.argv, {
+    const child = spawn(cmd, argv, {
       cwd,
-      env: opts.parentGuard ? { ...process.env, GSTACK_PARENT_GUARD: String(process.pid) } : process.env,
+      env: opts.parentGuard ? { ...env, GSTACK_PARENT_GUARD: String(process.pid) } : env,
       stdio: [opts.parentGuard ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       detached,
       windowsHide: true,
@@ -211,11 +222,13 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
     let timedOut = false;
     let killed: KilledTargets = { pids: new Set(), groups: new Set() };
     let escalate: ReturnType<typeof setTimeout> | null = null;
+    let left: ReturnType<typeof setTimeout> | null = null;
     const finish = (status: number | null, errorMsg?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (escalate) clearTimeout(escalate);
+      if (left) clearTimeout(left);
       child.stdin?.destroy();
       if (child.pid) untrackShipChild(child.pid);
       if (SHIP_SHUTTING_DOWN) return;
@@ -224,6 +237,7 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
       resolve({ status, stdout: out.text(), stderr: stderrText, ...(timedOut ? { timedOut: true } : {}) });
     };
     const timer = setTimeout(() => {
+      if (left) return;
       timedOut = true;
       if (!child.pid) return;
       killed = signalShipChild(child.pid, detached, 'SIGTERM');
@@ -232,6 +246,9 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
       }, graceMs);
     }, timeout);
     child.on('error', e => finish(null, e.message));
+    if (opts.settleOnExit) child.on('exit', status => {
+      left = setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); finish(status); }, graceMs);
+    });
     child.on('close', status => finish(status));
   });
 }
@@ -315,6 +332,14 @@ export function stepBudget(cwd: string, base: string | undefined, flagValue: str
   if (loaded && (isConfigUnavailable(loaded) || loaded.errors.length)) return { seconds: 3600, source: `the default, because origin/${base!.replace(/^origin\//, '')}'s .gstack/pregate.json is unreadable or invalid` };
   if (loaded?.config.step_timeout_s) return { seconds: loaded.config.step_timeout_s, source: `step_timeout_s from ${loaded.label}` };
   return { seconds: 3600, source: 'the default; set --step-timeout or step_timeout_s' };
+}
+
+const PUSH_LEAST_S = 600;
+
+/** The budget for `git push` itself, which runs the repository's pre-push hook. A repo sizes step_timeout_s for its pregate, so a short one still leaves the push 600 s. */
+export function pushBudget(cwd: string, base: string | undefined, flagValue: string | undefined): StepBudget {
+  const step = stepBudget(cwd, base, flagValue);
+  return flagValue || step.seconds >= PUSH_LEAST_S ? step : { seconds: PUSH_LEAST_S, source: `the least a push gets; ${step.source} is ${step.seconds} s` };
 }
 
 /** Forward --timeout or a larger explicit --step-timeout to gstack-pregate so runners are not cut off by a shorter base or user-policy timeout. */

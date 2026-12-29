@@ -15,7 +15,7 @@ import { checkBranch, loadPlainTitlePolicy, type PlainFinding } from './plain-ti
 import { gitPath } from './git-path';
 import { pushDestination } from './push-destination';
 import { firstPushSecrets, pushSecrets } from './ship-push-secrets';
-import { bin, binAsync, firstLine, flagReader, fragmentPath, git, pregateStepTimeoutArgs, pregateTimeLimit, Report, shipPolicy, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
+import { bin, binAsync, firstLine, flagReader, fragmentPath, git, gitAsync, pregateStepTimeoutArgs, pregateTimeLimit, pushBudget, Report, shipPolicy, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
 
 export const RELEASE_HELP = `gstack-ship-release — the version and the push of /gstack-ship (ship/SKILL.md)
 
@@ -28,7 +28,8 @@ export const RELEASE_HELP = `gstack-ship-release — the version and the push of
       remote.pushDefault, else origin
 
 --step-timeout <s>: the whole gstack-pregate run's budget, 1 to 86400; unset, the base .gstack/pregate.json step_timeout_s
-  applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out
+  applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out. git push and the
+  repository's own pre-push hook get the same budget again, but a step_timeout_s under 600 counts as 600 there
 
 At most 30 lines each; STOP: names what the agent must decide or repair, and nothing after it ran.
 Exit codes: 0 ok · 2 usage · 3 STOP`;
@@ -240,10 +241,12 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (keys.stop) return refuse(keys.stop);
   const hook = prepushHook(cwd);
   if (hook) r.add(hook);
-  const remotes = (dest === 'origin' ? ['origin'] : pushUrls(cwd, dest)).map(at => git(cwd, ['ls-remote', '--heads', '--', at, `refs/heads/${branch}`], 120_000));
+  const askRemotes = () => (dest === 'origin' ? ['origin'] : pushUrls(cwd, dest)).map(at => git(cwd, ['ls-remote', '--heads', '--', at, `refs/heads/${branch}`], 120_000));
+  const holdHead = (answers: ReturnType<typeof askRemotes>) => answers.length > 0 && answers.every(x => x.status === 0 && x.stdout.split(/\s/)[0] === local);
+  const remotes = askRemotes();
   const unread = remotes.find(remote => remote.status !== 0);
   if (unread) return refuse(`cannot verify the remote branch (${firstLine(unread.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
-  if (remotes.length && remotes.every(remote => remote.stdout.split(/\s/)[0] === local)) { r.next('open or update the pull request'); return `PUSH: already_pushed remote=${dest} ref=${branch} head=${local}`; }
+  if (holdHead(remotes)) { r.next('open or update the pull request'); return `PUSH: already_pushed remote=${dest} ref=${branch} head=${local}`; }
   let plain: PlainFinding[] = [];
   try { if (remotes.some(remote => !remote.stdout.trim())) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
@@ -252,8 +255,12 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if ('error' in messages) return refuse(`the commit messages could not be scanned for secrets (${messages.error}): repair it, then rerun push`);
   if (messages.secrets.length) return refuse(`a commit message holds a secret, and a pushed message is public: ${describeMessages(messages.secrets)}; ${messages.fix}, then rerun push`);
   if (messages.other.length) r.add(`COMMITS: warning a message may hold private data, and a pushed message is public: ${describeMessages(messages.other)}`);
-  const p = git(cwd, ['push', dest, `${local}:refs/heads/${branch}`], 600_000);
-  if (p.status !== 0) {
+  const budget = pushBudget(cwd, resolveBaseBranch(cwd, flag('--base')), flag('--step-timeout'));
+  const p = await gitAsync(cwd, ['push', dest, `${local}:refs/heads/${branch}`], budget.seconds * 1000);
+  // The remote can have taken the commit before the limit stopped git, so it says whether the push is done.
+  const landed = p.timedOut && holdHead(askRemotes());
+  if (p.timedOut && !landed) return refuse(`git push ran past its ${budget.seconds} s budget (${budget.source}) and was stopped with the pre-push hook it ran; ${dest} doesn't show this commit: rerun push with --step-timeout <s> above ${budget.seconds} (a repo sets its own with step_timeout_s; docs/pregate.md#step-timeout)`, 'PUSH_GIT_FAILED');
+  if (p.status !== 0 && !landed) {
     if (/^remote: error: GH007:|\[remote rejected\][^\n]*\(push declined due to email privacy restrictions\)/m.test(p.stderr)) return refuse(`GitHub refused the push (GH007): a commit carries the private email address your account blocks from command-line pushes. Set git config user.email to your GitHub noreply address (github.com/settings/emails), rewrite every commit that carries the private one (git rebase origin/${flag('--base') ?? '<base>'} --exec 'git commit --amend --reset-author --no-edit'), run the tests again, then push; a fetch and merge will not fix it`, 'PUSH_REJECTED');
     if (/^ ! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)$/m.test(p.stderr)) return refuse('non-fast-forward: fetch and merge the remote branch, run the tests again, then push; never force-push', 'PUSH_REJECTED');
     const declined = (/^remote: error: (GH\d{3}:.+)$/m.exec(p.stderr) ?? /^remote: error: (.+)$/m.exec(p.stderr) ?? /^ ! \[remote rejected\][^(\n]*\(([^)\n]+)\)$/m.exec(p.stderr))?.[1];
