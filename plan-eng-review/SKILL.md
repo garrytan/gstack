@@ -73,10 +73,12 @@ Read the code the plan touches and what calls it. Confirm each thing the plan sa
 
 Go through these one by one, against the code, and write down what would really happen:
 
-- **Data and files people already have:** older formats, edited by hand, every spelling the current code accepts, another encoding or system, a half-finished upgrade.
+- **Data and files people already have:** older formats, edited by hand, every spelling the current code accepts, a half-finished upgrade, and the same input on another system: other paths, encoding, settings.
 - **Two processes doing this at once,** or one doing it while another reads.
 - **Other features and callers** that touch the same thing, and a value that changes between the moment it's checked and the moment it's used.
 - **A step that fails halfway,** and what the next run finds.
+- **What it should be like.** If the request says "like X" or the project has a sibling of it, compare the two piece by piece: every value X hands on and where it comes from, every check X makes, everything it returns.
+- **Bugs it would take over.** Where the code you build on already gets one of these cases wrong, the new part has to get it right.
 
 Where reading doesn't settle it, try it in a throwaway script outside the repository.
 
