@@ -49,7 +49,7 @@ describe('/review', () => {
   test('/review alone asks for the repairs, and a repair never waits for a "shall I go on"', () => {
     at('Someone who just types `/review` wants the repairs too.');
     at('completely and without asking');
-    at('It stays `open` with a question only if every repair takes away something the person asked for.');
+    at("It stays `open` with a question only if every repair takes away something the person asked for or people rely on more than they'd hit the bug.");
   });
 
   test('another company reads the change beside the readers, and one more reader stands in without it', () => {
