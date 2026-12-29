@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { atomicWriteSync } from '../../lib/fs-atomic';
+import { newestModel } from '../../lib/model-families';
 import { readLedger } from '../../lib/spend-ledger';
 import { priceCodexUsage, SpendTracker } from './crew-local-spend';
 import { captureProcessIdentity, isTrackedProcessAlive, reconcileCrewState } from './crew-local-state';
@@ -240,7 +241,7 @@ Call it by its full path: ${opts.bin}
 ${unseen}
 1. Save the owner's daily limit first: gstack-crew limit --day <usd>. Only the owner sets or raises it. Your CREW.md is ${notes}, outside the project; write down there what the owner said and which worker has which piece.
 2. Start one worker per piece; no file belongs to two pieces:
-   gstack-crew start --detach --lane <short-name> --harness ${codex ? 'codex --model <the cheapest that does it>' : 'claude --model <smallest that does it: haiku, sonnet or opus>'} --planned "<its files>" --spend-cap <usd it may cost at most> --prompt "<goal, its files, how to test, what done means>"
+   gstack-crew start --detach --lane <short-name> --harness ${codex ? `codex --model <smallest that does it: ${newestModel('luna')} or ${newestModel('astra')}>` : 'claude --model <smallest that does it: haiku, sonnet or opus>'} --planned "<its files>" --spend-cap <usd it may cost at most> --prompt "<goal, its files, how to test, what done means>"
    A worker starts only when what is left of the day covers its whole cap. The cap is a ceiling, not the price: a small piece usually costs far less.
 ${codex ? `3. When all have started, run gstack-crew wait and stay with that one command until it ends: every worker is done or one stopped early. Codex isn't woken by a finished command, so don't end your turn, and don't look in between.
 4. A worker can't commit, push, open a pull request or merge. So for each finished piece you read the change in its worktree, test it, commit it there,` : `3. When all have started, run gstack-crew wait in the background and end your turn. It ends when every worker is done or one stopped early, and that wakes you. Looking in between costs money and changes nothing. If ending your turn would lose that wake-up, run it in the foreground.
