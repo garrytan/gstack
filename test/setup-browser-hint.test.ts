@@ -58,7 +58,7 @@ function runBash(lines: string[], env: Record<string, string> = {}): string {
 
 /** `skipAside` is the value GSTACK_SKIP_ASIDE carries in the environment;
  *  omitted means unset. Only the literal "1" is the opt-out. */
-type SiteOpts = { aside: boolean; reason: string; skipAside?: string };
+type SiteOpts = { aside: boolean; reason: string; skipAside?: string; platform?: string };
 
 function siteEnv(opts: SiteOpts): Record<string, string> {
   return opts.skipAside === undefined ? {} : { GSTACK_SKIP_ASIDE: opts.skipAside };
@@ -70,6 +70,8 @@ function runHint(opts: SiteOpts): string {
     'log() { echo "$@"; }',
     `ASIDE_PRESENT=${opts.aside ? 1 : 0}`,
     COMMAND_SHADOW,
+    `PLATFORM=${JSON.stringify(opts.platform ?? 'Darwin')}`,
+    'uname() { echo "$PLATFORM"; }',
     `_PW_FAIL_REASON=${JSON.stringify(opts.reason)}`,
     extractFn('_browser_hint'),
     '_browser_hint',
@@ -174,6 +176,28 @@ describe('setup: _browser_hint treats GSTACK_SKIP_PLAYWRIGHT as a request, not a
     expect(out).toContain('re-run ./setup without the flag');
     expect(out).not.toContain('fix the bootstrap');
   });
+});
+
+describe('setup: _browser_hint suggests Aside only on macOS', () => {
+  for (const platform of ['Linux', 'MINGW64_NT-10.0']) {
+    test(`${platform}, bootstrap fine → gstack browser, no Aside`, () => {
+      const out = runHint({ aside: false, reason: '', platform });
+      expect(out.trim()).toBe('browser: gstack browser');
+      expect(out).not.toMatch(/aside/i);
+    });
+
+    test(`${platform}, bootstrap skipped → Chromium remedy only, no Aside`, () => {
+      const out = runHint({ aside: false, reason: 'skipped', platform });
+      expect(out).toContain('Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); re-run ./setup without the flag');
+      expect(out).not.toMatch(/aside/i);
+    });
+
+    test(`${platform}, bootstrap failed → Chromium remedy only, no Aside`, () => {
+      const out = runHint({ aside: false, reason: 'chromium-install', platform });
+      expect(out).toContain('Chromium bootstrap: chromium-install; fix the bootstrap and re-run ./setup');
+      expect(out).not.toMatch(/aside/i);
+    });
+  }
 });
 
 describe('setup: Chromium bootstrap summary is Aside-aware', () => {
