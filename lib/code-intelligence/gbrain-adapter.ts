@@ -221,7 +221,7 @@ export class GbrainProvider implements CodeProvider {
     this.#receipt("document-body (sent by gbrain subprocess)", opts, checked.text);
     // `gbrain put <slug>` reads the document body from stdin.
     this.#assertOk(this.#runInput(["put", doc.slug, "--source", source], checked.text, opts));
-    const leaked = savedInProject(doc.slug, started, opts.env);
+    const leaked = savedInProject(doc.slug, source, started, opts.env);
     if (leaked) throw new CodeProviderError("PROVIDER_ERROR", `the document was saved, but gbrain put its file in a code project: ${leaked}. See how to remove it with: gstack-gbrain-sync --check-notes`, this.id);
     return { id: doc.slug, state: "ready" };
   }

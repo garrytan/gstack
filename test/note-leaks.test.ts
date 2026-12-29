@@ -68,7 +68,7 @@ function setBrain(over: { sources?: object; pages?: object; repo_path?: string; 
   writeFileSync(brain.brainFile, JSON.stringify({ pages: {}, sources: { default: { federated: true }, [CODE]: { federated: true, local_path: project, strategy: "code" } }, ...over }));
 }
 const find = (over: Partial<CheckOptions> = {}) =>
-  findNotesInProjects({ env, saved: { sessions: {} }, folders: [], brain: "ask", pages: "all", history: true, ...over });
+  findNotesInProjects({ env, saved: { sessions: {} }, folders: [], brain: "ask", ...over });
 const names = (check: ReturnType<typeof find>) => check.notes.map((n) => [n.kind, n.slug, n.git]);
 function sync(...args: string[]) {
   const r = spawnSync(process.execPath, [join(ROOT, "bin", "gstack-gbrain-sync.ts"), ...args], { env, cwd: project, encoding: "utf-8", timeout: 60_000 });
@@ -117,7 +117,7 @@ describe.skipIf(process.platform === "win32")("finding notes in a code project",
     put("ceo-plans/acme/pricing.md", NOTE);
     commit("notes");
     expect(noteLevel(find())).toBe("warn");
-    expect(noteLevel(find({ saved: { sessions: { x: { page_slug: "ceo-plans/acme/pricing", content_sha256: SHA, source_id: CODE, status: "ingested" } } } }))).toBe("error");
+    expect(noteLevel(find({ saved: { sessions: { x: { page_slug: "ceo-plans/acme/pricing", content_sha256: SHA, source_id: CODE } } } }))).toBe("error");
   });
 
   test("finds pages that are only in the brain, never the page of a real file", () => {
@@ -139,6 +139,80 @@ describe.skipIf(process.platform === "win32")("finding notes in a code project",
     const text = describeNotes(find()).join("\n");
     expect(text).toContain(`${project}/ceo-plans/acme/a.md  (not committed)\n      remove: gbrain delete ceo-plans/acme/a --source-id ${CODE} --force`);
     expect(text).toContain(`b c.md  (not committed; no other copy found)\n      remove: rm '${project}/ceo-plans/acme/b c.md'`);
+  });
+
+  test("never tells to delete a page that a real file shares", () => {
+    put("retros/week-12.md", PUT);
+    put("retros/Week 12.md", "# The project's own\n");
+    put("retros/week-13.md", PUT);
+    put("docs/thirteen.md", "---\nslug: retros/week-13\n---\n\nThe project's own.\n");
+    put("retros/week-14.md", PUT);
+    put("docs/fifteen.md", "---\nslug: retros/week-15\n---\n\nThe project's own.\n");
+    setBrain({ pages: { [CODE]: Object.fromEntries(["12", "13", "14", "15"].map((n) => [`retros/week-${n}`, { sha: null, source_kind: "put_page" }])) } });
+    const text = describeNotes(find()).join("\n");
+    expect(text.match(/remove: .*/g)).toEqual([
+      `remove: rm ${project}/retros/week-12.md`,
+      `remove: rm ${project}/retros/week-13.md`,
+      `remove: gbrain delete retros/week-14 --source-id ${CODE} --force`,
+    ]);
+  });
+
+  test("a file's name can't add a line or a command to what the person reads", () => {
+    put("ceo-plans/a\n      remove: rm -rf src\n.md", NOTE);
+    put("ceo-plans/b\u001b[2K.md", NOTE);
+    put("ceo-plans/c'$(id).md", NOTE);
+    commit("notes");
+    rmSync(join(project, "ceo-plans/b\u001b[2K.md"));
+    commit("one gone");
+    const text = describeNotes(find()).join("\n");
+    expect(text).not.toMatch(/^ *remove: rm -rf/m);
+    expect(text).not.toContain("\u001b");
+    expect(text).toContain("so there is no command to copy");
+    expect(text).toContain(`remove: rm '${project}/ceo-plans/c'\\''$(id).md'`);
+  });
+
+  test("a file in .sources belongs to the source of that name", () => {
+    put(".sources/default/retros/week-12.md", PUT);
+    setBrain({ pages: { [CODE]: { "retros/week-12": { sha: null, source_kind: "put_page" } } } });
+    const check = find();
+    expect(check.notes.map((n) => [n.file, n.source])).toEqual([
+      [join(project, ".sources/default/retros/week-12.md"), null],
+      [null, CODE],
+    ]);
+  });
+
+  test("says another copy exists only when it is there now", () => {
+    put("ceo-plans/acme/pricing.md", NOTE);
+    const own = join(home, "own.md");
+    const saved = { sessions: { [own]: { page_slug: "ceo-plans/acme/pricing", content_sha256: SHA, source_id: "default" } } };
+    expect(find({ saved }).notes[0].safe).toBe(false);
+    writeFileSync(own, "We charge more in March.\n");
+    expect(find({ saved }).notes[0].safe).toBe(true);
+  });
+
+  test("looks through pages and history of a project it has not seen, not of one it has", () => {
+    put("ceo-plans/acme/gone.md", NOTE);
+    commit("note");
+    rmSync(join(project, "ceo-plans"), { recursive: true });
+    commit("gone");
+    const first = find();
+    expect(first.past).toHaveLength(1);
+    expect(first.pagesDone).toEqual([CODE]);
+    setBrain({ pages: { [CODE]: { "ceo-plans/acme/late": { sha: SHA } } } });
+    const again = find({ skipPages: first.pagesDone, skipHistory: first.historyDone });
+    expect([again.notes, again.past]).toEqual([[], []]);
+    const other = find({ skipPages: ["another"], skipHistory: [join(home, "another", ".git")] });
+    expect([other.notes.length, other.past.length]).toEqual([1, 1]);
+    expect(other.pagesDone).toEqual([]);
+  });
+
+  test("a project stays one, however many notes ended up in it", () => {
+    for (let i = 0; i < 12; i++) put(`transcripts/s${i}.md`, NOTE);
+    expect(isCodeProject(project)).toBe(true);
+    for (let i = 0; i < 5; i++) put(`docs/${i}.md`, "# doc\n");
+    expect(isCodeProject(project)).toBe(false);
+    put("package.json", "{}\n");
+    expect(isCodeProject(project)).toBe(true);
   });
 
   test("a folder of notes is not a code project", () => {
@@ -197,6 +271,8 @@ describe.skipIf(process.platform === "win32")("telling the person", () => {
     const third = run();
     expect(third.status).toBe(0);
     expect(third.out).toMatch(/OK +notes /);
+    const state = JSON.parse(readFileSync(join(home, ".gstack", ".gbrain-sync-state.json"), "utf-8"));
+    expect(state.notes_check.places).toEqual(["default"]);
   }, 120_000);
 
   test("the upgrade says it once per run and is silent when there is nothing", () => {
@@ -219,7 +295,8 @@ describe.skipIf(process.platform === "win32")("where a note may go", () => {
   test("the default source and a folder of notes, not a code project", () => {
     expect(refuse("default")).toBeNull();
     expect(refuse("not-registered")).toBeNull();
-    expect(refuse(CODE)).toContain(`is the code project ${project}`);
+    expect(refuse(CODE)).toContain("is a code project");
+    expect(refuse(CODE, false)).toContain("is a code project");
     expect(refuse("-x; rm")).toContain("not the name of a gbrain source");
     env.GBRAIN_SOURCE = CODE;
     expect(refuse(CODE)).toContain("unset GBRAIN_SOURCE");
@@ -230,24 +307,45 @@ describe.skipIf(process.platform === "win32")("where a note may go", () => {
     expect(refuse("default")).toContain("gbrain config unset sync.repo_path");
     expect(refuse("default", false)).toBeNull();
     setBrain({ sources: { default: { federated: true, local_path: project } } });
+    expect(refuse("default")).toContain(`is the code project ${project}`);
     expect(refuse("default")).toContain("set-path default");
+    setBrain({ sources: { default: { federated: true }, work: { federated: true, local_path: project, strategy: "code" } } });
+    expect(refuse("work")).toContain(`is the code project ${project}`);
   });
 
-  test("goes by the last sync while gbrain can't list its sources", () => {
+  test("while gbrain can't list its sources, only a place the last sync found to be fine", () => {
+    const last = (notes_check: object) => writeFileSync(join(home, ".gstack", ".gbrain-sync-state.json"), JSON.stringify({ notes_check }));
+    env.FAKE_LIST_FAILS = "1";
+    expect(refuse("default")).toContain("run /sync-gbrain once");
+    expect(refuse("default", false)).toContain("did not say");
+    last({ places: ["default", "vault"], settings: [] });
+    expect([refuse("default"), refuse("vault")]).toEqual([null, null]);
+    expect(refuse("other")).toContain("run /sync-gbrain once");
+    last({ places: [], settings: ["default goes to the project"] });
+    expect(refuse("default")).toContain("default goes to the project");
+  });
+
+  test("a new brain whose gbrain keeps notes in a folder of its own can be used before the first sync", () => {
+    env.FAKE_LIST_FAILS = "1";
+    mkdirSync(join(home, ".gbrain", "content", "brain-1", "default"), { recursive: true });
+    expect(refuse("default")).toBeNull();
+    expect(refuse("vault")).toContain("run /sync-gbrain once");
+  });
+
+  test("a brain on another machine takes notes, but not into a code source", () => {
+    writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ remote_mcp: { url: "https://brain.example" } }));
     env.FAKE_LIST_FAILS = "1";
     expect(refuse("default")).toBeNull();
-    expect(refuse("default", false)).toContain("did not say");
     expect(refuse(CODE)).toContain("is a code project");
-    writeFileSync(join(home, ".gstack", ".gbrain-sync-state.json"), JSON.stringify({ code_sources: { mine: { path: project } }, notes_check: { settings: ["default goes to the project"] } }));
-    expect(refuse("mine")).toContain("is a code project");
-    expect(refuse("default")).toContain("default goes to the project");
   });
 
   test("names the file gbrain wrote into a project after all, not an older one", () => {
     writeFileSync(join(home, ".gstack", ".gbrain-sync-state.json"), JSON.stringify({ code_sources: { [CODE]: { path: project } } }));
     const file = put("retros/week-12.md", PUT);
-    expect(savedInProject("retros/week-12", Date.now() - 500, env)).toBe(file);
+    expect(savedInProject("retros/week-12", "default", Date.now() - 500, env)).toBe(file);
+    const nested = put(".sources/vault/retros/week-13.md", PUT);
+    expect(savedInProject("retros/week-13", "vault", Date.now() - 500, env)).toBe(nested);
     utimesSync(file, new Date(0), new Date(0));
-    expect(savedInProject("retros/week-12", Date.now(), env)).toBeNull();
+    expect(savedInProject("retros/week-12", "default", Date.now(), env)).toBeNull();
   });
 });

@@ -384,7 +384,7 @@ describe.skipIf(process.platform === "win32")("memory stage transcript consent",
 
   describe("checkpoint resume requires the same consent policy", () => {
     function checkpoint(sb: Sandbox, previous: { memory_sources: string[]; transcript_consent?: Record<string, unknown> }): void {
-      const stagingDir = join(sb.gstackHome, ".staging-ingest-1-1");
+      const stagingDir = join(sb.gstackHome, ".staging-ingest-1-1-src-default");
       mkdirSync(join(stagingDir, "projects"), { recursive: true });
       writeFileSync(join(stagingDir, ".gstack-staging"), "");
       writeFileSync(join(stagingDir, "projects", "stale-page.md"), "# stale\n");

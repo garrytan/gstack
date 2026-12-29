@@ -96,6 +96,7 @@ function fakeGbrainEnv(home: string, gstackHome: string): Record<string, string>
   writeFileSync(join(bin, "gbrain"), `#!/usr/bin/env bash
 case "\${1:-}" in
   --help) echo "  import <dir>" ;;
+  sources) echo '{"sources":[{"id":"default"}]}' ;;
   import) n=$(find "$2" -name '*.md' | wc -l | tr -d ' '); echo "{\\"status\\":\\"success\\",\\"imported\\":$n,\\"skipped\\":0,\\"errors\\":0,\\"total_files\\":$n}" ;;
   *) exit 1 ;;
 esac
@@ -253,9 +254,8 @@ describe("V1 /gbrain-sync orchestrator E2E", () => {
     expect(state.schema_version).toBe(1);
     expect(state.last_writer).toBe("gstack-gbrain-sync");
     expect(Array.isArray(state.last_stages)).toBe(true);
-    // Should have exactly 1 stage entry (memory) since code + brain-sync were disabled
-    expect(state.last_stages.length).toBe(1);
-    expect(state.last_stages[0].name).toBe("memory");
+    // Only memory ran, since code + brain-sync were disabled; every sync then checks where the notes went.
+    expect(state.last_stages.map((s: { name: string }) => s.name)).toEqual(["memory", "notes"]);
 
     rmSync(home, { recursive: true, force: true });
   });

@@ -84,7 +84,7 @@ try {
 }
 if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') stop(127, 'gbrain is not on PATH, so nothing was saved');
 if (result.status !== 0) stop(result.status ?? 1, 'gbrain did not save the page. Your file is unchanged. Do not save it another way. If gbrain asks for a revision, run this command again with --expected-revision <id>.');
-const leaked = savedInProject(slug, started);
+const leaked = savedInProject(slug, options.get('--source')!, started);
 if (leaked) stop(4, `the page was saved, but gbrain put its file in a code project: ${leaked}. Do not commit it. Tell the user, and see how to remove it with: gstack-gbrain-sync --check-notes`);
 if (checked.leftOut > 0) {
   console.error(`gstack-gbrain: left ${checked.leftOut} line(s) out of the saved page that may hold a password or key. Your file is unchanged.`);

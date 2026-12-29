@@ -10,7 +10,7 @@
  */
 
 import { spawnSync } from "child_process";
-import { existsSync, readFileSync, statSync } from "fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { extname, join } from "path";
 import { gbrainConfigDir, spawnGbrain } from "./gbrain-exec";
 import { parseSourcesList, readSourceStrategy, type GbrainSourceRow } from "./gbrain-sources";
@@ -19,8 +19,10 @@ import { resolveStateRoot } from "./state-root";
 
 const CODE_FILES = new Set(
   (".ts .tsx .js .jsx .mjs .cjs .py .rb .go .rs .java .kt .kts .swift .m .mm .c .h .cc .cpp .hpp .cs .php .pl .lua .r .jl .scala .clj .ex .exs .erl .hs .ml .fs .dart .vue .svelte .astro " +
-    ".html .css .scss .less .sql .sh .bash .zsh .ps1 .bat .gradle .tf .proto .graphql .sol .zig .nim .ipynb").split(" "),
+    ".html .css .scss .less .sql .sh .bash .zsh .ps1 .bat .gradle .tf .hcl .nix .proto .graphql .sol .zig .nim .ipynb .yaml .yml").split(" "),
 );
+/** With one of these at its top, a repository is a code project even when it holds much more text than code. */
+const PROJECT_FILES = /^(package\.json|deno\.jsonc?|cargo\.toml|go\.mod|pyproject\.toml|setup\.py|requirements\.txt|gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?|cmakelists\.txt|makefile|dockerfile|package\.swift|mix\.exs|flake\.nix|.+\.(sln|csproj|cabal|gemspec))$/i;
 const NOTE_FILES = new Set([".md", ".mdx", ".markdown", ".txt", ".org"]);
 
 /** The source gstack's notes go to: the one the person set for gbrain, else gbrain's own `default`. */
@@ -28,20 +30,32 @@ export function noteSource(env: NodeJS.ProcessEnv = process.env): string {
   return env.GBRAIN_SOURCE?.trim() || "default";
 }
 
-/** A Git folder that holds at least as much code as text. A folder of notes with a few scripts is not one. */
+/** First folder of the pages gstack-memory-ingest saves (each memory type with an "s"). */
+export const NOTE_FOLDERS = [
+  "transcripts", "eurekas", "learnings", "decisions", "checkpoints", "timelines", "ceo-plans", "design-docs", "retros", "builder-profile-entrys",
+];
+
+/**
+ * A Git folder that holds at least as much code as text, or a tenth of it when
+ * a project file is at its top. A folder of notes with a few scripts is not
+ * one: gbrain itself puts a package.json into those. Notes that were saved in a
+ * project don't count as text, so they can't make it look like a notes folder.
+ */
 export function isCodeProject(folder: string): boolean {
   if (!existsSync(folder)) return false;
-  const r = spawnSync("git", ["-C", folder, "ls-files", "-z"], { encoding: "utf-8", timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
+  const r = spawnSync("git", ["-C", folder, "ls-files", "-co", "--exclude-standard", "-z"], { encoding: "utf-8", timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) return false;
   let code = 0;
+  let textPerCode = 1;
   let notes = 0;
   for (const file of r.stdout.split("\0")) {
-    if (/(^|\/)\./.test(file)) continue;
+    if (PROJECT_FILES.test(file)) textPerCode = 10;
+    if (/(^|\/)\./.test(file) || NOTE_FOLDERS.includes(file.split("/")[0])) continue;
     const ext = extname(file).toLowerCase();
     if (CODE_FILES.has(ext)) code++;
     else if (NOTE_FILES.has(ext)) notes++;
   }
-  return code > 0 && code >= notes;
+  return code > 0 && notes <= code * textPerCode;
 }
 
 /** True when a source is a code project: registered as one by gstack, synced as code, or bound to a folder of code. */
@@ -81,20 +95,44 @@ export function sharedPageFolder(env?: NodeJS.ProcessEnv): string | null {
   return folder && existsSync(folder) ? folder : null;
 }
 
-/** What is wrong with `default` when its files go to a code project through gbrain's older `sync.repo_path` setting. */
-export function sharedFolderProblem(sources: GbrainSourceRow[], env?: NodeJS.ProcessEnv): string | null {
-  if (sources.find((row) => row.id === "default")?.local_path) return null;
+/** What is wrong with a source that has no folder of its own when its files go to a code project through gbrain's older `sync.repo_path` setting. */
+export function sharedFolderProblem(id: string, sources: GbrainSourceRow[], env?: NodeJS.ProcessEnv): string | null {
+  if (sources.find((row) => row.id === id)?.local_path) return null;
   const folder = sharedPageFolder(env);
   if (!folder || !(isCodeProject(folder) || sources.some((row) => row.local_path === folder && isCodeSource(row)))) return null;
   return `gbrain saves the files of your notes in the code project ${folder} (its setting sync.repo_path). To keep notes out of it, run: gbrain config unset sync.repo_path (if it comes back, update gbrain: older versions set it at every sync)`;
 }
 
+/** Why notes must not go to source `id`, given gbrain's sources, or null. */
+export function placeProblem(id: string, sources: GbrainSourceRow[], opts: { env?: NodeJS.ProcessEnv; writesFile: boolean }): string | null {
+  const row = sources.find((r) => r.id === id);
+  if (!row || !isCodeSource(row)) return opts.writesFile ? sharedFolderProblem(id, sources, opts.env) : null;
+  return (
+    `gbrain source ${id} is ${row.local_path ? `the code project ${row.local_path}` : "a code project"}, so your private notes would be saved inside it. ` +
+    (id === "default"
+      ? "Give default a folder of its own, outside any project: gbrain sources set-path default <folder> (when gbrain asks for it, copy the pages default already has into that folder first)"
+      : (opts.env ?? process.env).GBRAIN_SOURCE?.trim() === id
+        ? "GBRAIN_SOURCE names it: unset GBRAIN_SOURCE, or set it to a source that holds notes"
+        : "Name a source that holds notes")
+  );
+}
+
 /** What the last sync learned (bin/gstack-gbrain-sync.ts writes it), for when gbrain can't be asked. */
-function lastSync(env?: NodeJS.ProcessEnv): { code_sources?: Record<string, { path?: string }>; notes_check?: { settings?: string[] } } {
+function lastSync(env?: NodeJS.ProcessEnv): { code_sources?: Record<string, { path?: string }>; notes_check?: { settings?: string[]; places?: string[] } } {
   try {
     return JSON.parse(readFileSync(join(resolveStateRoot(env), ".gbrain-sync-state.json"), "utf-8")) ?? {};
   } catch {
     return {};
+  }
+}
+
+/** gbrain 0.60 keeps the files of a new brain's `default` in a folder of its own. */
+function hasOwnContentFolder(env: NodeJS.ProcessEnv): boolean {
+  const content = join(gbrainConfigDir(env) ?? "", "content");
+  try {
+    return readdirSync(content).some((name) => existsSync(join(content, name, "default")));
+  } catch {
+    return false;
   }
 }
 
@@ -103,14 +141,16 @@ function lastSync(env?: NodeJS.ProcessEnv): { code_sources?: Record<string, { pa
  * project after all: while `gbrain serve` holds a PGLite brain, gbrain saves
  * pages but does not say which folders its sources use.
  */
-export function savedInProject(slug: string, since: number, env?: NodeJS.ProcessEnv): string | null {
+export function savedInProject(slug: string, source: string, since: number, env?: NodeJS.ProcessEnv): string | null {
   const root = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf-8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
   const folders = Object.values(lastSync(env).code_sources ?? {}).map((s) => s.path ?? "");
   if (root.status === 0 && isCodeProject(root.stdout.trim())) folders.push(root.stdout.trim());
   for (const folder of folders.filter(Boolean)) {
-    const file = join(folder, `${gbrainSlug(slug)}.md`);
-    const at = statSync(file, { throwIfNoEntry: false });
-    if (at && at.mtimeMs >= since - 1000) return file;
+    for (const root of [folder, join(folder, ".sources", source)]) {
+      const file = join(root, `${gbrainSlug(slug)}.md`);
+      const at = statSync(file, { throwIfNoEntry: false });
+      if (at && at.mtimeMs >= since - 1000) return file;
+    }
   }
   return null;
 }
@@ -118,32 +158,25 @@ export function savedInProject(slug: string, since: number, env?: NodeJS.Process
 /**
  * Why a note must not go to `id` now, or null. `writesFile` is for `put`, which
  * also writes the page's file through sync.repo_path (an import does not), and
- * which works while gbrain can't list its sources: then this goes by the last
- * sync, and the caller looks afterwards with savedInProject.
+ * which works while gbrain can't list its sources, for example because an open
+ * agent session holds the database. Then only a place the last sync found to be
+ * fine will do, and the caller looks afterwards with savedInProject.
  */
 export function refuseNoteSource(id: string, opts: { env?: NodeJS.ProcessEnv; writesFile: boolean }): string | null {
   const env = opts.env ?? process.env;
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id)) return "GBRAIN_SOURCE is not the name of a gbrain source. See the names with: gbrain sources list";
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) return "GBRAIN_SOURCE is not the name of a gbrain source. See the names with: gbrain sources list";
+  if (id.startsWith("gstack-code-")) return placeProblem(id, [{ id }], opts);
   if (isThinClient(env)) return null;
   const sources = readSources(env);
-  if (sources === "none") return null;
+  if (sources === "none") return opts.writesFile ? sharedFolderProblem(id, [], env) : null;
   if (sources === null && opts.writesFile) {
-    const last = lastSync(env);
-    if (id.startsWith("gstack-code-") || last.code_sources?.[id]) return `gbrain source ${id} is a code project, so your private notes would be saved inside it. Name a source that holds notes`;
-    const known = id === "default" ? last.notes_check?.settings?.[0] : undefined;
-    return known ? `${known}. That is what the last sync found; if you changed it since, run /sync-gbrain` : null;
+    const last = lastSync(env).notes_check;
+    if (last?.places?.includes(id) || (!last?.places && id === "default" && hasOwnContentFolder(env))) return null;
+    const known = last?.settings?.[0];
+    return known
+      ? `${known}. That is what the last sync found; if you changed it since, run /sync-gbrain`
+      : "gbrain is busy and gstack has not yet checked that it keeps your notes out of your code projects. Close other agent sessions that use gbrain and run /sync-gbrain once";
   }
   if (sources === null) return "gbrain did not say which folders its sources use, so gstack can't tell whether your notes would end up in a code project. Check with: gbrain sources list";
-  const row = sources.find((r) => r.id === id);
-  if (row && isCodeSource(row)) {
-    return (
-      `gbrain source ${id} is the code project ${row.local_path || "(no folder on this machine)"}, so your private notes would be saved inside it. ` +
-      (id === "default"
-        ? "Give default a folder of its own, outside any project: gbrain sources set-path default <folder>"
-        : env.GBRAIN_SOURCE?.trim() === id
-          ? "GBRAIN_SOURCE names it: unset GBRAIN_SOURCE, or set it to a source that holds notes"
-          : "Name a source that holds notes")
-    );
-  }
-  return id === "default" && opts.writesFile ? sharedFolderProblem(sources, env) : null;
+  return placeProblem(id, sources, opts);
 }
