@@ -162,6 +162,8 @@ describe('positive controls: the same blocks do merge when the gate passes', () 
       const result = runJourney({ mode, required: NONE, all: NONE, noCiApprovedHead: HEAD });
       expect(result.stdout).toStartWith(`VERDICT NO_CHECKS ${HEAD}`);
       expect(result.merges).toHaveLength(1);
+      const skipped = runJourney({ mode, required: NONE_REQUIRED, all: checks(['docs', 'skipping']), noCiApprovedHead: HEAD });
+      expect(skipped.merges).toHaveLength(1);
     });
   }
 });

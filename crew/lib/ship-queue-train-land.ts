@@ -29,6 +29,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { landRefusal } from '../../lib/land-check';
 import { checkWaveConstituentHolds } from './ship-queue-wave';
+import { RUN_A_TEST, allSkipped } from '../../lib/ci-verdict';
 import { ciAtHead, type QueueContext } from '../../lib/ship-queue';
 import { git, writeJsonAtomic, type QueueFailure } from './ship-queue-gate';
 import { acquireLandLock, lockLabel, type HeldLandLock, type LandLock, type LandLockPhase } from './ship-queue-land-lock';
@@ -268,6 +269,7 @@ async function landUpdate(ctx: QueueContext, s: Slot, info: PrInfo, base: string
     const fix = `wait for ${missing.join(', ')} to pass on ${j.stamp_commit.slice(0, 12)} (dispatch the workflow on ${head.headRefName} if it never ran), then ${s.rerun}`;
     return outPending({ code: 'QUEUE_NOT_READY', message: `required checks missing or not green on the ${what} commit ${j.stamp_commit.slice(0, 12)}: ${missing.join(', ')}`, fix }, s.lines, fix, s.run);
   }
+  if (ci.skipped) return outPending({ code: 'QUEUE_NOT_READY', message: allSkipped(j.stamp_commit), fix: RUN_A_TEST }, s.lines, `get a test to run on ${j.stamp_commit.slice(0, 12)}, then ${s.rerun}`, s.run);
   if (!ci.green) return outPending({ code: 'QUEUE_NOT_READY', message: `checks on the ${what} commit ${j.stamp_commit.slice(0, 12)} are not green` }, s.lines, `gstack-pr-wait ${pr} --until green && ${s.rerun}`, s.run);
   return mergeAt(ctx, s, j.stamp_commit, j.base);
 }

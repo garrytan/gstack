@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { BASE_POLICY, cleanup, makeFixtureRepo, readFile, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
-import { resolveReleaseConflicts } from '../lib/ship-queue-land';
+import { landJournalRel, resolveReleaseConflicts } from '../lib/ship-queue-land';
 import { mergePolicy, SHIP_QUEUE_KEYS_VERSION } from '../lib/ship-policy';
 import { persist, repoIdentity } from '../crew/lib/ship-queue-train-record';
 
@@ -46,7 +46,7 @@ function setup(policy: Record<string, unknown> = POLICY): Fx {
     "if(a[0]==='api'&&/actions\\/runs\\?head_sha=/.test(a[1])){console.log(JSON.stringify({total_count:0,workflow_runs:[]}));process.exit(0)}",
     "if(a[0]==='api'){const m=/commits\\/([0-9a-f]+)\\/(check-runs|status)/.exec(a[1]);if(!m)process.exit(1);",
     "  if(m[2]==='status'){console.log(JSON.stringify({total_count:0,statuses:[]}));process.exit(0)}",
-    "  const red=d.red.includes(m[1]);console.log(JSON.stringify({total_count:1,check_runs:[{id:1,name:'free-tests',status:'completed',conclusion:red?'failure':'success',completed_at:'2026-10-29T00:00:00Z',app:{id:1}}]}));process.exit(0)}",
+    "  const red=d.red.includes(m[1]),skipped=(d.skipped||[]).includes(m[1]);console.log(JSON.stringify({total_count:1,check_runs:[{id:1,name:'free-tests',status:'completed',conclusion:red?'failure':skipped?'skipped':'success',completed_at:'2026-10-29T00:00:00Z',app:{id:1}}]}));process.exit(0)}",
     "if(a[0]==='pr'&&a[1]==='merge'){const p=d.prs[a[2]];const want=a[a.indexOf('--match-head-commit')+1];const head=g('rev-parse','refs/heads/'+p.headRefName);",
     "  if(head!==want){console.error('Head branch was modified');process.exit(1)}",
     "  if(d.mergeRefuse){console.error('Pull request is not mergeable: the base branch policy prohibits the merge');process.exit(1)}",
@@ -412,6 +412,49 @@ describe('land: failures after the push, repair branches and census rows', () =>
     expect(usage.status).toBe(EXIT.usage);
     expect(usage.err).toContain('land needs --pr <number> (or --census)');
   }, 90_000);
+
+  test('every check skipped refuses at the pin with nothing pushed, and at the stamp commit with nothing merged; a pass there lands', () => {
+    const fx = setup();
+    const pin = openPr(fx, '15');
+    fx.write(d => { d.skipped = [pin]; });
+    const atPin = land(fx, ['--pr', '15']);
+    expect(atPin.status).not.toBe(EXIT.ok);
+    expect(atPin.err).toMatch(/every check on [0-9a-f]{12} was skipped, so nothing shows a test passed there.*\(QUEUE_NOT_READY\)/);
+    expect(remote(fx, 'pr-15')).toBe(pin);
+    fx.write(d => { d.skipped = []; });
+    expect(land(fx, ['--pr', '15']).status).toBe(EXIT.ok);
+    const stamp = remote(fx, 'pr-15');
+    const main = remote(fx, 'main');
+    fx.write(d => { d.skipped = [stamp]; });
+    const atStamp = land(fx, ['--pr', '15']);
+    expect(atStamp.status).not.toBe(EXIT.ok);
+    expect(atStamp.err).toContain(`every check on ${stamp.slice(0, 12)} was skipped`);
+    expect(atStamp.out + atStamp.err).not.toContain('/land-and-deploy');
+    expect(remote(fx, 'main')).toBe(main);
+    fx.write(d => { d.skipped = []; });
+    expect(land(fx, ['--pr', '15']).out).toContain('MERGED: #15');
+  }, 120_000);
+
+  test('a documentation-only PR whose checks were all skipped is refused with the command that lands it, stamp commit included', () => {
+    const fx = setup();
+    const pin = openPr(fx, '16', { edit: work => fs.rmSync(path.join(work, 'pr-16.txt')) });
+    fx.write(d => { d.skipped = [pin]; });
+    const r = land(fx, ['--pr', '16']);
+    expect(r.status).not.toBe(EXIT.ok);
+    expect(r.err).toContain('land it without a test: gstack-ship-queue land --pr 16 --docs-only');
+    expect(land(fx, ['--pr', '16', '--docs-only']).status).toBe(EXIT.ok);
+    const stamp = remote(fx, 'pr-16');
+    fx.write(d => { d.skipped = [stamp]; });
+    const early = land(fx, ['--pr', '16', '--docs-only']);
+    expect(early.out).not.toContain('MERGED: ');
+    expect(early.out).toContain('NEXT: gstack-ship-queue land --pr 16 --docs-only');
+    const journal = path.join(fx.repo.work, landJournalRel('16'));
+    const j = JSON.parse(fs.readFileSync(journal, 'utf8'));
+    fs.writeFileSync(journal, JSON.stringify({ ...j, pushed_at: new Date(Date.parse(j.pushed_at) - 6 * 60_000).toISOString() }));
+    const landed = land(fx, ['--pr', '16', '--docs-only']);
+    expect(landed.out).toContain('DOCS_ONLY: ');
+    expect(landed.out).toContain('MERGED: #16');
+  }, 120_000);
 
   // Value: protects=--repair refuses without a drift record and with fragments off, moves fragments the outside merge left
   // on the base to repair-<n>-<name>.md, and a second --repair reports the open PR instead of opening another; fails_when=repair

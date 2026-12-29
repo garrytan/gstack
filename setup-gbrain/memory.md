@@ -260,14 +260,14 @@ replaceable from disk on each Mac.
 
 - **Delete a page:**
   ```bash
-  gbrain delete_page <slug>
+  gbrain delete <slug> --source-id <id> --force
   ```
   Caveat: with brain-sync enabled, the page is removed from gbrain's
   index but git history retains it. For hard-delete, run `git filter-repo`
   on the brain remote.
 
 - **Bulk-delete by criteria** (V1.0.1 follow-up — `gstack-transcript-prune`
-  helper). For V1.0, use `gbrain delete <slug>` per-page or write
+  helper). For V1.0, use `gbrain delete <slug> --source-id <id> --force` per-page or write
   a small loop over `gbrain list` output.
 
 - **Disable entirely:**
@@ -321,10 +321,12 @@ Common cases:
 - **PGLite engine corrupt (V1.5)** — V1.5 ships
   `gbrain restore-from-sync` for atomic rebuild from the brain remote.
   For V1.0, manual recovery: `cd ~/.gbrain && rm -rf db && gbrain init
-  --pglite && gbrain import <brain-remote-clone-dir>`.
+  --pglite && gbrain import <brain-remote-clone-dir> --source-id default`.
+  Without a source, gbrain may import into the code project you synced and
+  write the pages there as files.
 
-- **A page has stale or wrong content** — `gbrain delete_page <slug>`,
-  then re-run `bun run bin/gstack-gbrain-sync.ts --incremental` to re-ingest from
+- **A page has stale or wrong content** — `gbrain delete <slug>
+  --source-id <id> --force`, then re-run `bun run bin/gstack-gbrain-sync.ts --incremental` to re-ingest from
   source if the source file is still on disk and unchanged.
 
 ## Privacy + audit

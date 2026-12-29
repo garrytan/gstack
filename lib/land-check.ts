@@ -13,6 +13,7 @@ import { oldHolds, type OldHold } from './old-holds';
 import { CannotCheck, listFindings, mayDecide, namesSomeone, readEntries, type Close, type Entry, type Listed, type Look } from './pr-findings';
 import { scan } from './redact-engine';
 import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from './rejected-approvals';
+import { ALL_SKIPPED_FIX } from './ci-verdict';
 import { ciAtHead, loadBasePolicy, type QueueContext } from './ship-queue';
 import { spawnSync } from './spawn-sync';
 
@@ -349,6 +350,6 @@ function testsPassed(ctx: QueueContext, commit: string): Answer {
   if ('message' in loaded) throw new CannotCheck(`cannot read which checks ${ctx.base} requires (${loaded.message})`);
   const passed = new Set([...ci.checks.filter(k => k.conclusion === 'success').map(k => k.name), ...ci.contexts.filter(k => k.state === 'success').map(k => k.name)]);
   const missing = (loaded.policy.changelog_fragments?.required_checks ?? []).filter(n => !passed.has(n));
-  const problem = ci.none ? `no test ran on ${commit.slice(0, 12)} where GitHub shows it` : !ci.green ? `the checks are ${ci.line}` : !passed.size ? `no test passed on ${commit.slice(0, 12)}, every one was skipped` : missing.length ? `required check(s) ${missing.join(', ')} did not pass at ${commit.slice(0, 12)}` : null;
-  return problem ? { ok: false, lines: [`tests: no, ${problem}`], reason: problem, fix: ci.none ? 'run the project\'s tests on this commit in CI' : 'wait for the checks, or fix the red one and push' } : { ok: true, lines: [`tests: ${ci.line}`] };
+  const problem = ci.none ? `no test ran on ${commit.slice(0, 12)} where GitHub shows it` : ci.skipped ? `no test passed on ${commit.slice(0, 12)}, every one was skipped` : !ci.green ? `the checks are ${ci.line}` : missing.length ? `required check(s) ${missing.join(', ')} did not pass at ${commit.slice(0, 12)}` : null;
+  return problem ? { ok: false, lines: [`tests: no, ${problem}`], reason: problem, fix: ci.none ? 'if it was pushed just now, wait a minute and try again; otherwise run the project\'s tests on this commit in CI' : ci.skipped ? ALL_SKIPPED_FIX : 'wait for the checks, or fix the red one and push' } : { ok: true, lines: [`tests: ${ci.line}`] };
 }

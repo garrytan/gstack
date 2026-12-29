@@ -33,7 +33,9 @@ import { mirrorGap, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_O
 import { exceptionConsumerProblem, flakyExceptionLines } from './pregate/flaky-exception';
 import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
 import { findEvalsDispatchSuites, partitionAdvisoryChecks, type AdvisoryCheck } from './ci-advisory';
+import { ciWord, type CheckState } from './ci-verdict';
 import { openQuestions } from './land-check';
+import { untested } from './land-untested';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
 import { readyPlan } from './plan-record';
 import {
@@ -199,8 +201,12 @@ export function joblessRuns(latestSuites: Set<string>, judged: Array<Record<stri
  * failed run before it (gstack-evals#303), and GitHub's own rollup drops it the same way. A suite the latest list names is
  * judged by that list alone, so a rerun whose matrix dropped a failed job retires it; a suite only filter=all names (its
  * latest attempt had no jobs) is judged by its earlier attempts. latestRunPerName then picks the newest run per name.
+ * Green needs a check that passed (lib/ci-verdict.ts). When every newest run was skipped, such as a pull_request run after
+ * the push run that tested the commit, `ranBefore` names the checks whose newest run that did run passed. It reads every
+ * attempt, a skipped rerun's earlier ones too, and counts only when none of those runs failed or is still running; an
+ * advisory check's pass never counts.
  */
-export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green: boolean; none: boolean; checks: Array<{ name: string; status: string; conclusion: string | null }>; advisory: AdvisoryCheck[]; contexts: Array<{ name: string; state: string }>; superseded: string[] } {
+export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green: boolean; none: boolean; skipped?: boolean; ranBefore?: string[]; checks: Array<{ name: string; status: string; conclusion: string | null }>; advisory: AdvisoryCheck[]; contexts: Array<{ name: string; state: string }>; superseded: string[] } {
   const at = sha.slice(0, 12);
   const latest = readAllPages(ctx, `repos/{owner}/{repo}/commits/${sha}/check-runs`, 'check_runs');
   if ('error' in latest) return { line: `unknown at ${at} (${latest.error})`, green: false, none: false, checks: [], advisory: [], contexts: [], superseded: [] };
@@ -221,15 +227,25 @@ export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green:
     ...gating.map(c => ({ name: String(c.name ?? ''), status: String(c.status ?? ''), conclusion: c.conclusion === undefined || c.conclusion === null ? null : String(c.conclusion) })),
     ...joblessRuns(joblessSuites, gating, workflowRuns.items),
   ];
-  const verdicts = [
-    ...checks.map(c => c.status !== 'completed' ? 'pending' : c.conclusion === 'success' ? 'passed' : c.conclusion === 'skipped' || c.conclusion === 'neutral' ? 'skipped' : 'failed'),
-    ...statuses.items.map(s => s.state === 'success' ? 'passed' : s.state === 'pending' ? 'pending' : 'failed'),
+  const stateOf = (c: { status?: unknown; conclusion?: unknown }): CheckState => c.status !== 'completed' ? 'pending' : c.conclusion === 'success' ? 'passed' : c.conclusion === 'skipped' || c.conclusion === 'neutral' ? 'skipped' : 'failed';
+  const verdicts: CheckState[] = [
+    ...checks.map(stateOf),
+    ...statuses.items.map((s): CheckState => s.state === 'success' ? 'passed' : s.state === 'pending' ? 'pending' : 'failed'),
   ];
   const count = (v: string) => verdicts.filter(x => x === v).length;
   const [passed, failed, pending, skipped] = [count('passed'), count('failed'), count('pending'), count('skipped')];
-  const green = verdicts.length > 0 && pending === 0 && failed === 0;
+  let word = ciWord(verdicts);
+  let ranBefore: string[] = [];
+  if (word === 'skipped') {
+    const ran = [...latest.items, ...all.items.filter(r => !latestIds.has(String(r.id ?? '')))].filter(r => stateOf(r) !== 'skipped');
+    const setAside = new Set(advisory.map(a => a.name));
+    const before = partitionAdvisoryChecks(latestRunPerName(ran, evalsDispatchSuites), candidates, workflowRuns.items).gating
+      .filter(r => stateOf(r) !== 'passed' || !setAside.has(String(r.name ?? '')));
+    if (ciWord(before.map(stateOf)) === 'green') [word, ranBefore] = ['green', before.map(r => String(r.name ?? ''))];
+  }
+  const beforeSuffix = ranBefore.length ? ` passed-before-skip=${ranBefore.length}` : '';
   const advSuffix = advisory.length ? ` advisory=${advisory.length}` : '';
-  return { line: `${green ? 'green' : pending ? 'pending' : verdicts.length ? 'red' : 'none'} at ${at} (passed=${passed} failed=${failed} pending=${pending} skipped=${skipped}${advSuffix})`, green, none: verdicts.length === 0, checks, advisory, contexts: statuses.items.map(s => ({ name: String(s.context ?? ''), state: String(s.state ?? '') })), superseded: supersededLines(candidates, gating, evalsDispatchSuites) };
+  return { line: `${word} at ${at} (passed=${passed} failed=${failed} pending=${pending} skipped=${skipped}${beforeSuffix}${advSuffix})`, green: word === 'green', none: word === 'none', skipped: word === 'skipped', ranBefore, checks, advisory, contexts: statuses.items.map(s => ({ name: String(s.context ?? ''), state: String(s.state ?? '') })), superseded: supersededLines(candidates, gating, evalsDispatchSuites) };
 }
 
 /**
@@ -399,6 +415,8 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   ];
   const gate = policy.policy.full_e2e ? gateEvidence(ctx, o.pr, head, attempt, o.gateExit, o.gateLog) : null;
   if (gate) lines.push(gate.line);
+  const noTest = info.mergeable === 'CONFLICTING' && ci.none ? null : untested(ci, { root: ctx.repoRoot, pr: o.pr, base: ctx.base, policy: policy.policy, pin: head, commit: head, code: 'QUEUE_NOT_READY' });
+  if (noTest && 'code' in noTest) return fail(noTest, lines, run);
   if (!ci.green) return fail({ code: 'QUEUE_NOT_READY', message: `CI is not green at ${head.slice(0, 12)}: ${ci.line}` }, lines, run);
   if (!pregateOk) return fail({ code: 'QUEUE_NOT_READY', message: `the pregate result is not a current pass: ${pregateLine}` }, lines, run);
   if (gate && !gate.ok) return fail({ code: 'QUEUE_GATE_MISSING', message: `full_e2e is set and no passing gate is bound to ${head.slice(0, 12)}: ${gate.line}` }, lines, run);

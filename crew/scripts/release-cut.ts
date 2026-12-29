@@ -136,7 +136,7 @@ function parseJson<T>(r: { status: number | null; stdout: string }): T | null {
 
 /** Green names what gated the commit: the backstop check's name, or `train <nonce>`. Pending means a check run on it is still going. */
 export type Verdict = { green: true; via: string } | { green: false; why: string; pending: boolean };
-interface CheckRun { id?: number; name: string; status: string; conclusion: string | null }
+interface CheckRun { id?: number; name: string; status: string; conclusion: string | null; check_suite?: { id?: number } }
 
 /** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` and `red` map a commit the release gate passed or failed to its run, `attempts` a passed one to the attempt of that run it read, and `existing` a passed one to the cases that also fail on the stable commit it was compared with, and to failed ones since removed (crew/lib/release-gate.ts). */
 export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string>; attempts?: Map<string, number>; red?: Map<string, string>; existing?: Map<string, KnownProblems> }
@@ -196,12 +196,20 @@ export function gateVerdict(gh: Gh, repo: string, sha: string, o: GateOptions = 
     return { green: false, why: `${name} concluded ${named.map(c => c.conclusion).join(',')}`, pending: false };
   }
   let head = headCheckRows(gh, repo, sha, aside);
-  if (!aside && 'rows' in head && head.rows.some(r => bucketClass(r.bucket) !== 'pass')) head = headCheckRows(gh, repo, sha, aside = setAside());
+  if (!aside && 'rows' in head && (head.rows.some(r => bucketClass(r.bucket) !== 'pass') || !head.rows.some(r => r.name === required && r.bucket === 'pass'))) head = headCheckRows(gh, repo, sha, aside = setAside());
   if ('error' in head) return { green: false, why: 'cannot read its check runs', pending: false };
   const red = [...runs.filter(c => c.status === 'completed' && RED.has(c.conclusion ?? '')).map(c => c.name), ...head.rows.filter(r => bucketClass(r.bucket) === 'fail').map(r => r.name)];
   if (red.length > 0) return { green: false, why: `red check runs: ${[...new Set(red)].join(', ')}`, pending: false };
   const running = [...runs.filter(c => c.status !== 'completed').map(c => c.name), ...head.rows.filter(r => r.bucket === 'pending').map(r => r.name)];
   if (running.length > 0) return { green: false, why: `check runs still going: ${[...new Set(running)].join(', ')}`, pending: true };
+  for (const name of via === backstop ? [required, backstop] : [required]) {
+    if (head.rows.some(r => r.name === name && r.bucket === 'pass')) continue;
+    const every = parseJson<Array<{ check_runs?: CheckRun[] }>>(gh(['api', '--paginate', '--slurp', `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`]));
+    if (!Array.isArray(every)) return { green: false, why: `cannot read the earlier runs of ${name}`, pending: false };
+    const lastRan = new Map<number | undefined, CheckRun>();
+    for (const c of every.flatMap(p => p.check_runs ?? []).filter(c => c.name === name && !['skipped', 'neutral'].includes(c.conclusion ?? '') && !aside?.checkRunIds.has(Number(c.id))).sort((a, b) => Number(a.id) - Number(b.id))) lastRan.set(c.check_suite?.id, c);
+    if (![...lastRan.values()].length || [...lastRan.values()].some(c => c.conclusion !== 'success')) return { green: false, why: `${name} did not pass before its latest run was skipped`, pending: false };
+  }
   return { green: true, via };
 }
 

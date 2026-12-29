@@ -54,6 +54,7 @@ const { readdirSync } = require("fs");
 const { join, relative } = require("path");
 const args = process.argv.slice(2);
 if (args[0] === "--help") { console.log("  import <dir>"); process.exit(0); }
+if (args[0] === "sources") { console.log(JSON.stringify({ sources: [{ id: "default" }] })); process.exit(0); }
 if (args[0] !== "import") process.exit(1);
 const files = [];
 (function walk(dir) {

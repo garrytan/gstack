@@ -75,6 +75,7 @@ import {
 import { buildGbrainEnv, execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
 import { brainTrust, isRemoteHttpBrain, type BrainTrust } from "../lib/brain-trust";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
+import { CHECK_NOTES, isCodeSource, noteSource, refuseNoteSource } from "../lib/note-source";
 import {
   BISECT_AFTER_REFUSALS,
   DEFAULT_GET_CAP,
@@ -1935,8 +1936,8 @@ function storedUnchecked(entry: StateEntry | undefined): entry is StateEntry {
   return !!entry && STORED.has(entry.status) && entry.key_check !== KEY_CHECK_VERSION;
 }
 
-function reportOlderPage(slug: string): void {
-  reportPage(`the older page ${slug} is still in the brain and may hold a password or key: change it, and delete the page with gbrain delete ${slug}`);
+function reportOlderPage(slug: string, sourceId: string): void {
+  reportPage(`the older page ${slug} is still in the brain and may hold a password or key: change it, and delete the page with gbrain delete ${slug} --source-id ${sourceId}`);
 }
 
 function reportSecretsLeftOut(pages: PreparedPage[], state: IngestState, stored: { excluded: number; unread: number }): void {
@@ -2014,7 +2015,7 @@ function preparePages(
     // only once its source changes, in every mode.
     const known = state.sessions[path];
     let recheck: StateEntry | undefined;
-    if ((args.mode === "incremental" || known?.status === "quarantined") && !fileChangedSinceState(path, state, args.scanSecrets)) {
+    if ((args.mode === "incremental" || known?.status === "quarantined") && !savedInCode(known) && !fileChangedSinceState(path, state, args.scanSecrets)) {
       const due = storedUnchecked(known) && !(Date.now() - Date.parse(known.key_check_tried ?? "") < KEY_RECHECK_AGAIN_MS);
       if (due) recheckUntil ??= Date.now() + KEY_RECHECK_MS;
       if (!due || Date.now() >= recheckUntil!) {
@@ -2099,7 +2100,7 @@ function preparePages(
     if (!header || leaveOutSecrets(`${page.slug}\n${header}`)?.leftOut !== 0) {
       skippedSecret++;
       reportPage(`kept ${path} out of the brain: ${header ? "its name, its folder or its header may hold a password or key" : "its text could not be checked for passwords and keys"}`);
-      if (storedUnchecked(known)) reportOlderPage(known.page_slug);
+      if (storedUnchecked(known)) reportOlderPage(known.page_slug, known.source_id);
       continue;
     }
     if (recheck && checked.leftOut === 0 && !page.cut && sourceFingerprint.sha256 === recheck.sha256) {
@@ -2503,7 +2504,7 @@ function failedOnUnknownIncludeGitignored(status: number | null, stderr: string)
 async function runGbrainImport(
   stagingDir: string,
   timeoutMs: number,
-  sourceId: string | null = null,
+  sourceId: string,
 ): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean; notSent?: boolean }> {
   const first = await runGbrainImportOnce(stagingDir, timeoutMs, true, sourceId);
   if (failedOnUnknownIncludeGitignored(first.status, first.stderr)) {
@@ -2531,7 +2532,7 @@ function runGbrainImportOnce(
   stagingDir: string,
   timeoutMs: number,
   includeGitignored: boolean,
-  sourceId: string | null,
+  sourceId: string,
 ): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean; notSent?: boolean }> {
   installSignalForwarder();
   return new Promise((resolve) => {
@@ -2579,7 +2580,7 @@ function runGbrainImportOnce(
     }
     // The brain comes last, so nothing slow runs between this answer and the import.
     if (stagedPages(stagingDir, noRepository)) {
-      const shared = runBrain?.id !== "local" && sharedSource(sourceId ?? LEGACY_SOURCE_ID);
+      const shared = runBrain?.id !== "local" && sharedSource(sourceId);
       if (shared) {
         resolve({ status: 1, stdout: "", stderr: `nothing was sent: ${shared}`, timedOut: false, notSent: true });
         return;
@@ -2600,7 +2601,8 @@ function runGbrainImportOnce(
         stagingDir,
         "--no-embed",
         ...(includeGitignored ? ["--include-gitignored"] : []),
-        ...(sourceId ? ["--source-id", sourceId] : []),
+        "--source-id",
+        sourceId,
         "--json",
       ],
       { baseEnv },
@@ -2664,7 +2666,9 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     && checkOwnedStagingDir(resumeDir, GSTACK_HOME).ok;
   // Pages staged while the brain was the user's own are not resumed into one that is not.
   // Neither are pages staged before the key check existed that hold a password or key, or end where the limit cut them.
-  const wrongBrain = resumable && stagedPages(resumeDir, (text, name) => leaveOutSecrets(`${name}\n${text}`)?.leftOut !== 0 || (text.length >= ARTIFACT_BODY_MAX_CHARS && !/\s$/.test(text)) || keptFromBrain(text, trust) || (noRepository(text) && !isolated(trust, stagedSource(resumeDir))));
+  // Nor are pages staged for no named source, or for a code project: gbrain may already have put some there.
+  const stagedFor = resumable ? stagedSource(resumeDir) : null;
+  const wrongBrain = resumable && (stagedFor === null || recordedInCode(stagedFor) || stagedPages(resumeDir, (text, name) => leaveOutSecrets(`${name}\n${text}`)?.leftOut !== 0 || (text.length >= ARTIFACT_BODY_MAX_CHARS && !/\s$/.test(text)) || keptFromBrain(text, trust) || (noRepository(text) && !isolated(trust, stagedFor))));
   if (wrongBrain) setAsideStage(resumeDir);
   const resuming = resumable && !wrongBrain;
 
@@ -2873,11 +2877,20 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   const catalog: { value: SourceCatalog | null } = { value: null };
   for (const batch of resumed ? [{ sourceId: resumed.sourceId, pages: [...resumed.staged.values()] }] : planBatches(toImport, state)) {
     let checkout: string | null = null;
+    if (!batch.sourceId.startsWith("gstack-transcripts")) {
+      const wrongPlace = refuseNoteSource(batch.sourceId, { writesFile: false });
+      if (wrongPlace) {
+        run.systemError ??= `${batch.pages.length} note(s) were not sent: ${wrongPlace}`;
+        run.failed += batch.pages.length;
+        console.error(`[memory-ingest] ERR: ${run.systemError}`);
+        continue;
+      }
+    }
     // A resumed partition (a timeout checkpoint, possibly staged before the
     // source had a checkout) is admitted the same way before it imports.
     // A saved stage is sent whole, so its files count, not only the pages this run still knows.
     const isolatedOnly = trust.id !== "local" && (resumed ? stagedPages(resumed.stagingDir, noRepository) : batch.pages.some(isUnattributed));
-    if (batch.sourceId?.startsWith("gstack-transcripts") && (batch.pages.length > 0 || isolatedOnly)) {
+    if (batch.sourceId.startsWith("gstack-transcripts") && (batch.pages.length > 0 || isolatedOnly)) {
       const repo = !batch.pages[0] || isUnattributed(batch.pages[0]) ? "(no repository)" : batch.pages[0].git_remote!;
       const admitted = admitTranscriptSource(state, batch.sourceId, repo, catalog, isolatedOnly);
       if ("why" in admitted) {
@@ -2891,7 +2904,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
       checkout = admitted.checkout;
     }
     await importPartition(run, batch.pages, batch.sourceId, resumed);
-    if (checkout) snapshotTranscriptCheckout(batch.sourceId!, checkout);
+    if (checkout) snapshotTranscriptCheckout(batch.sourceId, checkout);
     // Other sources still import after one source's import fails; only a
     // timeout (whose checkpoint a later import would overwrite) stops the run.
     if (run.stopImports) break;
@@ -2923,7 +2936,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
 
 interface PreStaged {
   stagingDir: string;
-  sourceId: string | null;
+  sourceId: string;
   /** Staged rel path → the prepared page whose rendered body it holds. */
   staged: Map<string, PreparedPage>;
   /** Keep the dir when anything in it did not land (scanned or policy-checked resume). */
@@ -2970,17 +2983,39 @@ interface RunContext {
   stopImports?: boolean;
 }
 
+let codeSourceIds: Map<string, boolean> | undefined;
+
+/** A recorded source that is a code project: gbrain chose it, back when gstack named none. */
+function recordedInCode(id: string): boolean {
+  if (id.startsWith("gstack-transcripts") || id === "remote-http") return false;
+  if (id.startsWith("gstack-code-")) return true;
+  codeSourceIds ??= new Map([...listSources()].map(([row, value]) => [row, isCodeSource({ ...value, id: row })]));
+  return codeSourceIds.get(id) ?? false;
+}
+
 /**
- * The gbrain source a page imports into (A4); null = gbrain's own default
- * routing, which curated artifacts keep. A page's recorded source is sticky:
- * pages stamped before per-repo sources existed ("default") keep going where
- * they went, so a source never gains a duplicate of an older page. New
+ * A note that was saved in a code project is sent again, to the place notes go
+ * now. Its page and file there stay: only the person deletes those, after
+ * reading what lib/note-leaks says.
+ */
+function savedInCode(entry: StateEntry | undefined): boolean {
+  return !!entry && STORED.has(entry.status) && entry.source_id !== noteSource() && !isRemoteHttpMcpMode() && recordedInCode(entry.source_id);
+}
+
+/**
+ * The gbrain source a page imports into (A4), always named. A page's recorded
+ * source is sticky, so a source never gains a duplicate of an older page,
+ * unless it is a code project. Pages stamped before per-repo sources existed
+ * ("default") and curated artifacts go where notes go (lib/note-source). New
  * transcripts go to their originating repository's own transcript source;
  * transcripts with no repository go to the machine-local unattributed source.
  */
-function targetSource(p: PreparedPage, entry: StateEntry | undefined): string | null {
-  if (entry && entry.source_id !== "remote-http") return entry.source_id === LEGACY_SOURCE_ID ? null : entry.source_id;
-  if (p.type !== "transcript") return null;
+function targetSource(p: PreparedPage, entry: StateEntry | undefined): string {
+  if (entry && entry.source_id !== "remote-http") {
+    if (entry.source_id === LEGACY_SOURCE_ID) return noteSource();
+    if (!recordedInCode(entry.source_id)) return entry.source_id;
+  }
+  if (p.type !== "transcript") return noteSource();
   return isUnattributed(p) ? UNATTRIBUTED_SOURCE_ID : transcriptSourceId(p.git_remote!);
 }
 
@@ -2993,7 +3028,7 @@ function isolated(trust: BrainTrust, sourceId: string | null): boolean {
   return trust.id === "local" || sourceId === UNATTRIBUTED_SOURCE_ID;
 }
 
-/** The gbrain source a staging directory was made for; null = gbrain's default routing. */
+/** The gbrain source a staging directory was made for; null = made before every import named one. */
 function stagedSource(stagingDir: string): string | null {
   return basename(stagingDir).match(/-src-([a-z0-9-]+)$/)?.[1] ?? null;
 }
@@ -3009,8 +3044,8 @@ export function transcriptSourceId(remote: string): string {
 }
 
 /** Pages grouped by the gbrain source they import into, in first-seen order. */
-function planBatches(pages: PreparedPage[], state: IngestState): Array<{ sourceId: string | null; pages: PreparedPage[] }> {
-  const groups = new Map<string | null, PreparedPage[]>();
+function planBatches(pages: PreparedPage[], state: IngestState): Array<{ sourceId: string; pages: PreparedPage[] }> {
+  const groups = new Map<string, PreparedPage[]>();
   for (const p of pages) {
     const id = targetSource(p, state.sessions[p.source_path]);
     if (!groups.has(id)) groups.set(id, []);
@@ -3338,7 +3373,7 @@ type BatchOutcome = { kind: "ok" } | { kind: "error" } | { kind: "refused"; page
  * attribute to a page) is retried by later runs; after BISECT_AFTER_REFUSALS
  * refusals it is split in halves to isolate the page that poisons it.
  */
-async function importPartition(run: RunContext, pages: PreparedPage[], sourceId: string | null, pre?: PreStaged): Promise<void> {
+async function importPartition(run: RunContext, pages: PreparedPage[], sourceId: string, pre?: PreStaged): Promise<void> {
   const outcome = await importAndApply(run, pages, sourceId, pre);
   if (outcome.kind !== "refused") return;
   const refusals = 1 + Math.max(0, ...outcome.pages.map((p) => run.state.batch_refusals?.[p.source_path] ?? 0));
@@ -3355,13 +3390,14 @@ async function importPartition(run: RunContext, pages: PreparedPage[], sourceId:
   console.error(`[memory-ingest] ERR: ${run.systemError}`);
 }
 
-async function isolatePoisonPage(run: RunContext, group: PreparedPage[], sourceId: string | null, reason: string): Promise<void> {
+async function isolatePoisonPage(run: RunContext, group: PreparedPage[], sourceId: string, reason: string): Promise<void> {
   if (group.length === 1) {
     const p = group[0];
-    const olderPage = p.left_out > 0 && storedUnchecked(run.state.sessions[p.source_path]);
-    if (stampEntry(run, p, { status: "quarantined", source_id: sourceId ?? LEGACY_SOURCE_ID, reason: `refused alone: ${reason}` })) run.quarantined++;
+    const before = run.state.sessions[p.source_path];
+    const olderPage = p.left_out > 0 && storedUnchecked(before) ? before.source_id : null;
+    if (stampEntry(run, p, { status: "quarantined", source_id: sourceId, reason: `refused alone: ${reason}` })) run.quarantined++;
     reportPage(`quarantined ${p.page_slug} (${p.source_path}): gbrain refuses every batch that contains it (${reason}). It is retried when the source file changes.`);
-    if (olderPage) reportOlderPage(p.page_slug);
+    if (olderPage) reportOlderPage(p.page_slug, olderPage);
     return;
   }
   const mid = Math.ceil(group.length / 2);
@@ -3381,14 +3417,14 @@ async function isolatePoisonPage(run: RunContext, group: PreparedPage[], sourceI
 }
 
 /** Stage, import and apply named failures and landings; a whole-batch refusal is returned to the caller. */
-async function importAndApply(run: RunContext, pages: PreparedPage[], sourceId: string | null, pre?: PreStaged): Promise<BatchOutcome> {
+async function importAndApply(run: RunContext, pages: PreparedPage[], sourceId: string, pre?: PreStaged): Promise<BatchOutcome> {
   const { args } = run;
   const r = await importBatch(args, pages, sourceId, pre);
   run.failed += r.stageErrors;
   if (r.systemError) {
     // A source removed outside gstack: forget the cached registration so the
     // next run registers it again.
-    if (sourceId && run.state.sources?.[sourceId] && /source/i.test(r.systemError) && /not found|unknown|does not exist/i.test(r.systemError)) {
+    if (run.state.sources?.[sourceId] && /source/i.test(r.systemError) && /not found|unknown|does not exist/i.test(r.systemError)) {
       delete run.state.sources[sourceId];
     }
     run.systemError ??= r.systemError;
@@ -3398,7 +3434,13 @@ async function importAndApply(run: RunContext, pages: PreparedPage[], sourceId: 
   }
   const report = r.report!;
   const verdict = r.verdict!;
-  const recordedSource = report.source_id ?? sourceId ?? LEGACY_SOURCE_ID;
+  const recordedSource = report.source_id ?? sourceId;
+  if (recordedSource !== sourceId) {
+    run.systemError ??= `gbrain put ${r.staged.size} note(s) in source ${recordedSource}, although gstack asked for ${sourceId}. Check with: ${CHECK_NOTES}`;
+    run.failed += r.staged.size;
+    console.error(`[memory-ingest] ERR: ${run.systemError}`);
+    return { kind: "error" };
+  }
   if (verdict.refuseAll) return { kind: "refused", pages: [...r.staged.values()], reason: verdict.refuseAll, stagingDir: r.stagingDir };
 
   for (const [rel, error] of verdict.named) {
@@ -3458,8 +3500,8 @@ interface BatchRun {
   systemError?: string;
 }
 
-async function importBatch(args: CliArgs, pages: PreparedPage[], sourceId: string | null, pre?: PreStaged): Promise<BatchRun> {
-  const stagingDir = pre?.stagingDir ?? makeStagingDir(sourceId ? `-src-${sourceId}` : "");
+async function importBatch(args: CliArgs, pages: PreparedPage[], sourceId: string, pre?: PreStaged): Promise<BatchRun> {
+  const stagingDir = pre?.stagingDir ?? makeStagingDir(`-src-${sourceId}`);
   // Register staging dir with the signal forwarder so SIGTERM/SIGINT can
   // either preserve (when gbrain checkpointed it) or synchronously clean up.
   _activeStagingDir = stagingDir;
@@ -3662,7 +3704,7 @@ function verifyResumeDir(
   }
   return {
     stagingDir,
-    sourceId: stagedSource(stagingDir),
+    sourceId: stagedSource(stagingDir)!,
     staged,
     preserveOnShortfall: strict,
     // gbrain's count covers every saved page, not only the ones still mapped.

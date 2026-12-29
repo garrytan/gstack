@@ -151,7 +151,7 @@ Storage: `~/.gstack/gbrain-repo-policy.json`, mode 0600, schema-versioned so fut
 /sync-gbrain --embed        # after sync, embed stale pages (corpus-wide) when >0 changed; off by default
 ```
 
-The skill runs three stages — code, memory, brain-sync — independently. A failure in one doesn't block the others. State persists to `~/.gstack/.gbrain-sync-state.json` so re-running picks up cleanly.
+The skill runs three stages — code, memory, brain-sync — independently, then checks where your notes are. A failure in one doesn't block the others. State persists to `~/.gstack/.gbrain-sync-state.json` so re-running picks up cleanly.
 
 Stages that can send data off-machine (code sync into a possibly-remote gbrain DB, memory ingest, the brain-sync push) each write a tamper-evident receipt to the egress ledger (`~/.gstack/security/egress.jsonl`) before sending, fail-closed: if the receipt can't be written, the stage refuses with `EGRESS_RECEIPT_FAILED` instead of syncing unrecorded. Fix is usually `mkdir -p ~/.gstack/security && chmod -R u+w ~/.gstack/security`, then re-run. Inspect receipts with `gstack-egress list`.
 
@@ -161,7 +161,8 @@ Stages that can send data off-machine (code sync into a possibly-remote gbrain D
 2. **Code stage.** Registers the cwd as a federated source via `gbrain sources add`, writes a `.gbrain-source` pin file in the repo root (kubectl-style context — every worktree gets its own pin, so Conductor sibling worktrees don't collide), records the source's strategy with `gbrain sources set-strategy <id> code` when the installed gbrain supports it (so a later managed `gbrain sync --all` does not duplicate the repo's Markdown pages), and runs `gbrain sync --strategy code`. If this checkout already sits inside a registered source, that source is reused instead of adding an overlapping one.
 3. **Memory stage.** Stages your `~/.gstack/` transcripts + curated memory. In local-stdio MCP mode, ingests into the local engine. In remote-http MCP mode, persists staged markdown to `~/.gstack/transcripts/run-<pid>-<ts>/` for the remote brain admin's pull pipeline. The ingest timeout is 30 minutes by default; raise it for a big brain with `GSTACK_INGEST_TIMEOUT_MS` (accepts 1 min–24h). On timeout the gbrain import checkpoint is preserved, so the next `/sync-gbrain` resumes instead of starting over.
 4. **Brain-sync stage.** Pushes curated artifacts (plans, designs, retros) to your private artifacts repo if you have one configured.
-5. **CLAUDE.md guidance.** Checks that this repo's index answers a read. If it does, adds one line about `gbrain search`, `code-def` and `code-callers` to your project's CLAUDE.md, and to AGENTS.md when it exists or you run in Codex, and shortens the long sections older versions wrote. If the check fails, it changes neither file.
+5. **Notes check.** Looks for your private notes in the code projects gbrain knows. Notes go to gbrain's `default` source, or to the one `GBRAIN_SOURCE` names, never into a code project. If some are there, the sync ends with an error and says how to remove each. `~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts --check-notes` lists them all and changes nothing.
+6. **CLAUDE.md guidance.** Checks that this repo's index answers a read. If it does, adds one line about `gbrain search`, `code-def` and `code-callers` to your project's CLAUDE.md, and to AGENTS.md when it exists or you run in Codex, and shortens the long sections older versions wrote. If the check fails, it changes neither file.
 
 **The watermark.** Sync state advances by commit hash. If gbrain hits a file it can't index (5 MB hard limit per file, or a file vanished mid-sync), the watermark stays put and subsequent syncs retry. To acknowledge an unfixable failure and move past it:
 
@@ -252,8 +253,8 @@ Gbrain itself ships with these that gstack wraps:
 | `gbrain migrate --to supabase --url ...` | Move a PGLite brain to Supabase (lossless, preserves source as backup) |
 | `gbrain migrate --to pglite` | Reverse migration |
 | `gbrain search "query"` | Search the brain |
-| `gbrain put "<slug>" --content "<markdown-with-frontmatter>"` | Write a page (title/tags go in YAML frontmatter inside `--content`) |
-| `gstack-gbrain put "<slug>" < page.md` | How gstack's skills save a page: checked first, then `gbrain put` |
+| `gbrain put "<slug>" --source <id> --content "<markdown-with-frontmatter>"` | Write a page (title/tags go in YAML frontmatter inside `--content`). Name the source: without one gbrain may pick the code project you synced and write the page there as a file |
+| `gstack-gbrain put "<slug>" < page.md` | How gstack's skills save a page: checked first, then `gbrain put` into `default`. It saves nothing in a code project |
 | `gbrain get "<slug>"` | Fetch a page |
 | `gbrain serve` | Start the MCP stdio server (what the Claude Code and Codex MCP entries run) |
 

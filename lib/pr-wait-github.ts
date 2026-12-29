@@ -14,6 +14,7 @@
  */
 import type { GhResult, GhRunner } from './ci-gate';
 import { headCheckRows } from './ci-head-checks';
+import { bucketState, listedBucket, outranks } from './ci-verdict';
 import { parseHeadChecks, parsePullState, rateLimitKind, type PullState } from './gh-poll';
 import { replacedCancels } from './ship-queue';
 
@@ -43,9 +44,6 @@ export interface Check { name: string; bucket: string; link: string; description
 
 const TRANSIENT = /HTTP 5\d\d|timed? ?out|connection (reset|refused)|EOF|temporar|could not resolve host|TLS handshake|Something went wrong/i;
 const RETRIES = 5;
-const PASS_BUCKETS = new Set(['pass', 'skipping', 'neutral']);
-/** Worst bucket first, for collapsing duplicate check names (push and pull_request runs of one job). */
-const RANK: Record<BucketClass, number> = { fail: 2, pending: 1, pass: 0 };
 
 export const PR_QUERY = `
 query($owner: String!, $name: String!, $number: Int!) {
@@ -68,8 +66,8 @@ query($owner: String!, $name: String!, $number: Int!) {
 `;
 
 export function bucketClass(bucket: string): BucketClass {
-  if (PASS_BUCKETS.has(bucket)) return 'pass';
-  return bucket === 'pending' ? 'pending' : 'fail';
+  const state = bucketState(bucket);
+  return state === 'failed' ? 'fail' : state === 'pending' ? 'pending' : 'pass';
 }
 
 function lastLine(text: string): string {
@@ -186,7 +184,8 @@ function restList(env: GhEnv, path: string, key: string): unknown[] {
  * check whose rerun attempt created no jobs, a workflow run that failed with
  * no jobs), duplicates collapsed to the worst bucket. A cancelled run that a
  * newer passing or still-running run of the same app and check name replaced is left out first,
- * as that reader leaves it out (replacedCancels, #4807). An unknown read is a
+ * as that reader leaves it out (replacedCancels, #4807), and a listed pass counts
+ * as skipped when that reader finds every check skipped. An unknown read is a
  * transient GhError, so the poll loop tries again.
  */
 export function fetchChecks(env: GhEnv, repo: string, head: string): Map<string, Check> {
@@ -198,11 +197,11 @@ export function fetchChecks(env: GhEnv, repo: string, head: string): Map<string,
   );
   const ci = headCheckRows(args => runGh(env, args), repo, head);
   if ('error' in ci) throw new GhError(ci.error, true);
-  const rows = [...listed, ...ci.rows.map(row => ({ ...row, link: '', description: '' }))];
+  const rows = [...listed.map(row => ({ ...row, bucket: listedBucket(row.bucket, ci.skipped) })), ...ci.rows.map(row => ({ ...row, link: '', description: '' }))];
   const checks = new Map<string, Check>();
   for (const row of rows) {
     const current = checks.get(row.name);
-    if (!current || RANK[bucketClass(row.bucket)] > RANK[bucketClass(current.bucket)]) checks.set(row.name, row);
+    if (!current || outranks(row.bucket, current.bucket)) checks.set(row.name, row);
   }
   return checks;
 }

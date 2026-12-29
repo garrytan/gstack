@@ -428,8 +428,8 @@ export const RELEASE_RESULT_CODES = {
   },
   QUEUE_LAND_CHECKS: {
     anchor: 'queue-land-checks', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a check at the pin is red or pending, or a required check never ran there',
-    fix: 'wait for pending checks (gstack-pr-wait <n> --until green), fix a red one at a new head, or dispatch a missing required workflow on the branch; then rerun land',
+    summary: 'a check at the pin is red or pending, a required check never ran there, or every check there was skipped',
+    fix: 'wait for pending checks (gstack-pr-wait <n> --until green), fix a red one at a new head, dispatch a missing required workflow on the branch, or get a test to run where every check was skipped (for documentation alone, run the --docs-only command land prints); then rerun land',
   },
   QUEUE_LAND_MERGED_CHECKS: {
     anchor: 'queue-land-merged-checks', doc: 'crew/docs/troubleshooting.md',
@@ -460,7 +460,7 @@ export const RELEASE_RESULT_CODES = {
   // gstack-pr-wait (lib/pr-wait.ts): the landing-path PR watcher's two terminal codes.
   PR_WAIT_BLOCKED: {
     anchor: 'pr-wait-blocked',
-    summary: 'the --until condition cannot be met without action: a check failed, the branch conflicts with its base, the PR closed, ready is blocked by unresolved threads or a BEHIND branch, GitHub stayed unreachable, or --timeout passed',
+    summary: 'the --until condition cannot be met without action: a check failed, every check was skipped, the branch conflicts with its base, the PR closed, ready is blocked by unresolved threads or a BEHIND branch, GitHub stayed unreachable, or --timeout passed',
     fix: 'act on the event lines above it (fix the check, update or rebase the branch, resolve the threads), push, and start gstack-pr-wait again; after a timeout, start again with a larger --timeout or --timeout 0',
   },
   PR_WAIT_REFUSED: {

@@ -125,10 +125,38 @@ describe('verdicts on synthetic gh output', () => {
       for (const required of [NONE_REQUIRED, rows, err('GraphQL: Resource not accessible by integration (HTTP 403)')]) {
         const result = await gate({ required: [required], all: [rows], api: ok(2) });
         expect(result.verdict).toBe('NO_CHECKS');
-        expect(result.lines).toContain('NOTE every check was skipped: build, test');
+        expect(result.lines).toContain('NOTE the latest run of every check was skipped: build, test');
         expect(result.lines.some(line => line.includes(`no CI ran on ${HEAD}`))).toBe(true);
       }
     }
+  });
+
+  test('a check that passed in one run and was skipped in another → PASS in either order', async () => {
+    for (const buckets of [['skipping', 'pass'], ['pass', 'skipping']]) {
+      expect((await gate({ required: [NONE_REQUIRED], all: [ok(buckets.map(b => row('build', b)))] })).verdict).toBe('PASS');
+    }
+  });
+
+  test('an approved exclusion that leaves only skipped checks is NO_CHECKS, and the FAIL before it says so; excluding every check stays the PASS it was approved as', async () => {
+    const all = ok([row('build', 'skipping'), row('flaky', 'fail')]);
+    const before = await gate({ required: [NONE_REQUIRED], all: [all] });
+    expect(before.verdict).toBe('FAIL');
+    expect(before.lines).toContain('NOTE every check that did not fail was skipped: excluding the failed ones also needs approval to merge without CI');
+    const result = await gate({ required: [NONE_REQUIRED], all: [all] }, { excludes: ['flaky'], overrideHead: HEAD });
+    expect(result.verdict).toBe('NO_CHECKS');
+    expect(result.lines).toContain('NOTE the latest run of every check that is not excluded was skipped: build');
+    expect(result.lines.some(l => l.startsWith(`NOTE no other CI ran on ${HEAD}`))).toBe(true);
+    expect((await gate({ required: [NONE_REQUIRED], all: [ok([row('flaky', 'fail')])] }, { excludes: ['flaky'], overrideHead: HEAD })).verdict).toBe('PASS');
+    const mixed = await gate({ required: [NONE_REQUIRED], all: [ok([row('build', 'pass'), row('flaky', 'fail')])] }, { excludes: ['flaky'], overrideHead: HEAD });
+    expect(mixed.verdict).toBe('PASS');
+  });
+
+  test('a pass that gh lists does not count once its run was cancelled and then skipped, as gstack-ship-queue reads it', async () => {
+    const run = (id: number, conclusion: string) => ({ id, name: 'ci', status: 'completed', conclusion, completed_at: `2026-12-01T10:0${id}:00Z`, app: { id: 1 }, check_suite: { id } });
+    const at = (...conclusions: string[]): CiAtCommit => ({ check_runs: conclusions.map((c, i) => run(i + 1, c)) });
+    const all = [ok([row('ci', 'pass'), row('ci', 'skipping')])];
+    expect((await gate({ required: [NONE_REQUIRED], all, rest: at('success', 'cancelled', 'skipped') })).verdict).toBe('NO_CHECKS');
+    expect((await gate({ required: [NONE_REQUIRED], all, rest: at('success', 'skipped') })).verdict).toBe('PASS');
   });
 
   test('every check skipped at first → re-polled within the registration wait', async () => {

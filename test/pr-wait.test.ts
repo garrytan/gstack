@@ -463,6 +463,29 @@ describe('pass-1 review fixes: gates agree, bounded waits, bot identity, local f
     expect(lines()).toEqual(['#42 check failed: quality-gate https://ci.example/quality-gate', expect.stringContaining('(PR_WAIT_BLOCKED;')]);
   });
 
+  test('every check skipped ends the watch as blocked and says no test ran, also when --exclude leaves only skipped ones; one pass beside a skip is green', () => {
+    const skipped = watcher({ checks: ok(checksJson(['build', 'skipping'], ['lint', 'neutral'])) }, 'green');
+    expect(pollUntilDone(skipped, 4)).toBe(PR_WAIT_EXIT.blocked);
+    expect(lines().find(l => l.includes('was skipped, so nothing shows a test passed there'))).toBeDefined();
+    expect(lines().join('\n')).not.toContain('green on');
+    stdout = [];
+    const e = env(fakeGh({ checks: ok(checksJson(['build', 'skipping'], ['flaky', 'fail'])) }));
+    expect(pollUntilDone(new Watcher(e, REPO, 42, 'green', 20, botLists(e.vars), 60, ['flaky']), 4)).toBe(PR_WAIT_EXIT.blocked);
+    expect(lines().join('\n')).toContain('was skipped, so nothing shows a test passed there');
+    stdout = [];
+    expect(pollUntilDone(watcher({ checks: ok(checksJson(['build', 'pass'], ['lint', 'skipping'])) }, 'green'), 4)).toBe(PR_WAIT_EXIT.met);
+    stdout = [];
+    expect(pollUntilDone(watcher({ checks: ok(checksJson(['build', 'skipping'], ['build', 'pass'])) }, 'green'), 4)).toBe(PR_WAIT_EXIT.met);
+  });
+
+  test('a check that passed, was cancelled and then skipped is not green, as gstack-ship-queue reads it; one that passed and was only skipped later is', () => {
+    const at = (...conclusions: string[]) => ({ check_runs: conclusions.map((conclusion, i) => ({ id: i + 1, name: 'ci', status: 'completed', conclusion, completed_at: `2026-12-01T10:0${i}:00Z`, app: { id: 1 }, check_suite: { id: i + 1 } })) });
+    expect(pollUntilDone(watcher({ rest: at('success', 'cancelled', 'skipped') }, 'green'), 4)).toBe(PR_WAIT_EXIT.blocked);
+    expect(lines().join('\n')).not.toContain('green on');
+    stdout = [];
+    expect(pollUntilDone(watcher({ rest: at('success', 'skipped') }, 'green'), 4)).toBe(PR_WAIT_EXIT.met);
+  });
+
   // Value: protects=green counts a failed check whose rerun attempt created no jobs and a workflow run that failed before any job, as gstack-ship-queue
   // ready does, while a rerun that passed stays green; fails_when=pr-wait reads only GitHub's default (latest-attempt) check-runs list and calls
   // gstack-evals#303 green; seam=lib/ci-head-checks.ts (ciAtHead) behind fetchChecks, through the fake gh's filter=latest/all split;

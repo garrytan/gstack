@@ -215,7 +215,7 @@ export function parsePdfFromFile(payloadPath: string): ParsedPdfArgs {
   // must pass validateReadPath so the safe-dirs policy can't be skirted
   // by routing reads through the --from-file shortcut.
   try {
-    validateReadPath(path.resolve(payloadPath));
+    validateReadPath(payloadPath);
   } catch {
     throw new Error(
       `pdf: --from-file ${payloadPath} must be under ${SAFE_DIRECTORIES.join(' or ')} (security policy). Copy the payload into the project tree or /tmp first.`
