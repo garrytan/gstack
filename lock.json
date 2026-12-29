@@ -1,17 +1,24 @@
 {
-  "pr": "5963",
-  "holder": "cox.local:661056",
-  "started_at": "2026-12-29T02:31:49.155Z",
+  "pr": "5964",
+  "holder": "cox.local:2231730",
+  "started_at": "2026-12-29T02:35:29.250Z",
   "phase": "merging",
-  "journal": "land-pin:beb81501baf23a0c469394f542490a787dc5bfea",
-  "phase_at": "2026-12-29T02:31:49.155Z",
+  "journal": "land-pin:06f8bdc4acc2dd6b7ea077be0ec244d588cb866b",
+  "phase_at": "2026-12-29T02:35:29.251Z",
   "proc": {
     "boot": "c443efe3-4c48-4a59-bf4c-b83011478280",
     "pidns": "pid:[4026531836]",
-    "pid": 661056,
-    "pgid": 660444,
-    "start": 442166,
-    "mark": "cc9eb843-aea3-4111-8074-6db56c0bb1bd"
+    "pid": 2231730,
+    "pgid": 2218432,
+    "start": 463971,
+    "mark": "d3da8180-d3a4-4478-8470-f7cd013219ca"
   },
-  "expires_at": "2026-12-29T04:01:49.155Z"
+  "expires_at": "2026-12-29T04:05:29.251Z",
+  "took_over": {
+    "pr": "5963",
+    "holder": "cox.local:661056",
+    "sha": "dce9c3a4c34da759c22d7af5aed0a518c672017f",
+    "why": "its land (process 661056) and every process it started have exited",
+    "at": "2026-12-29T02:35:29.250Z"
+  }
 }
