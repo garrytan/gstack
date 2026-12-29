@@ -73,6 +73,8 @@ export interface LaneRecord {
   starting_owner_identity: ProcessIdentity | null;
   session_id: string | null;
   attempts: number;
+  /** The attempt whose early end `gstack-crew wait` has already reported. */
+  told_attempt?: number;
   attempt_prior_spent_usd: number;
   attempt_log_offset: number;
   log_file: string;
@@ -93,8 +95,8 @@ export interface CrewStateFile {
   created_at: string;
   updated_at: string;
   cancelled_batches?: string[];
-  captain?: { pid: number; identity: ProcessIdentity | null; since: string; last_at: string };
-  captain_sessions?: Array<{ id: string; since: string; last_at: string }>;
+  captain?: { pid: number; identity: ProcessIdentity | null; harness?: LocalHarness; since: string; last_at: string };
+  captain_sessions?: Array<{ id: string; harness?: LocalHarness; since: string; last_at: string }>;
   lanes: Record<string, LaneRecord>;
 }
 

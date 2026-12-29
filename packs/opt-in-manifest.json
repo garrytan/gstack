@@ -10,6 +10,7 @@
     "plan-eng-review",
     "review",
     "ship",
+    "captain",
     "careful",
     "freeze",
     "unfreeze"
@@ -66,12 +67,11 @@
       ]
     },
     "ops": {
-      "description": "Operational telemetry, retros, benchmarks, context save/restore, crew coordination, and cloud runners.",
-      "count": 13,
+      "description": "Operational telemetry, retros, benchmarks, context save/restore, and cloud runners.",
+      "count": 12,
       "skills": [
         "benchmark",
         "benchmark-models",
-        "captain",
         "ci-audit",
         "complexity-killer",
         "context-restore",
@@ -143,7 +143,7 @@
       "name": "build-check",
       "dir": "build-check",
       "pack": "release",
-      "description": "Use when coding: run the checks and tests /gstack-ship picks until green. Use for: run the checks, make the tests pass, make it green. (gstack)",
+      "description": "Use when coding: run every check CI runs on a pull request, here, until green. Use for: run the checks, make the tests pass, make it green. (gstack)",
       "path": "build-check/SKILL.md",
       "template_path": "build-check/SKILL.md.tmpl"
     },
@@ -154,14 +154,6 @@
       "description": "Post-deploy canary monitoring. Use for: monitor after deploy, canary check. (gstack)",
       "path": "canary/SKILL.md",
       "template_path": "canary/SKILL.md.tmpl"
-    },
-    {
-      "name": "captain",
-      "dir": "captain",
-      "pack": "ops",
-      "description": "Run a crew of coding agents (/crew): one Captain starts workers under a daily spending limit, and each worker lands its own change. (gstack)",
-      "path": "captain/SKILL.md",
-      "template_path": "captain/SKILL.md.tmpl"
     },
     {
       "name": "ci-audit",

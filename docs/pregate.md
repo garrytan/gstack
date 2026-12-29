@@ -91,7 +91,7 @@ the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 | `price_file` | repo-relative path of the paid gate's call-plan data file (`GSTACK_EVAL_CALLS v1`); `gstack-eval-plan price-gate` prices from it and never executes anything ([docs/eval-calls.md](eval-calls.md)) |
 | `stall_timeout_s` | seconds a test command may print nothing while using under a tenth of one CPU before its process group is killed and the check is `incomplete` (`PREGATE_STALLED`); default 300, `0` disables; `--stall-timeout` overrides; the `--remote` gate is exempt (see [supervision](#supervision)) |
 | `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600 (`--step-timeout`, or a trusted base `step_timeout_s` above it, replaces the default; see [supervision](#supervision)). In the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate run under a /gstack-ship step has a separate budget, `step_timeout_s` below |
-| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (the guards `gstack-ship-release push` runs), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself uses it only as the per-runner timeout of a local run when the base policy sets no `timeout_s`, `--timeout` and `--step-timeout` are not passed, and it exceeds 600 s. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
+| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (the guards `gstack-ship-release push` runs), and then `git push` with the repository's pre-push hook again (at least 600 there), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself uses it only as the per-runner timeout of a local run when the base policy sets no `timeout_s`, `--timeout` and `--step-timeout` are not passed, and it exceeds 600 s. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
 | `remote_gate` | the repo's remote test gate command; under 8 cores the local test tier becomes a `requires-remote` obligation naming it, and `--remote` runs it (see [remote gate](#remote-gate)) |
 | `run_profiles` | a map from each profile name to `{ workflow, events, jobs, artifact, max_age_hours?, os?, skippable?, tree_log_step? }`: the GitHub Actions runs `clear --run` verifies as evidence on the identical tree; a profile named after a lane (`free-tests.yml/macos-named-regressions`) clears that lane (see [run evidence](#run-evidence)). `--from-run` and the reuse job verify runs against them too ([from-run](#from-run), [CI reuse](#ci-reuse)) |
 | `remote_gate_runs` | `{ profiles, inventory, skipped? }`: the run profiles that together clear `pregate.json/remote_gate`, the command that prints the remote gate's test files, one per line, which their runs must cover, and an optional command that prints which selected files the gate itself never runs (see [run evidence](#run-evidence)) |
@@ -427,7 +427,12 @@ Two stages with separate clocks, both printed:
   the removed test path when no remaining test maps it (`package.json` mentions
   only in non-script fields such as `files`, `exports`, or `description`,
   Makefile comments, and workflow comments or `on:` trigger filters keep the
-  ordinary namer rule; #3537). A
+  ordinary namer rule; #3537). An edited runner config also runs the tests its
+  new or changed commands name (`<test> (named by an edited command in
+  <config>)` under `--explain`): a changed `package.json` script, a changed
+  workflow step, or anything a changed Makefile or `*.mk` names. The test runs
+  the way your other tests do, not through the edited command, and a script
+  that reaches a test through another script or a variable is not followed. A
   Markdown file counts only when a rendered link points to the test (`[alpha](../test/alpha.test.js)`,
   a `[label]: …` definition, or an HTML `href`/`src`, ignoring code spans and fences), resolved against
   its own directory (or the repository root for a leading `/`, stripping trailing `:line` ranges and
@@ -703,6 +708,13 @@ PREGATE: time limit hit (the pre-push guards' pregate ran past its 3600 s budget
 
 The STOP after it names the way out: `--step-timeout <s>` for one run, or
 `step_timeout_s` for every run in the repo.
+
+`git push` comes after the guards and runs the repository's own pre-push hook.
+It gets the same budget again, on its own clock; a `step_timeout_s` under 600
+counts as 600 s there, and an explicit `--step-timeout` counts as given. When it
+runs out, git, the hook and what the hook started are stopped, and the remote is
+asked whether it already has the commit: if so the push counts as done, if not
+it ends with `PUSH_GIT_FAILED`.
 
 <a id="remote-gate"></a>
 ## Small machines and the remote gate

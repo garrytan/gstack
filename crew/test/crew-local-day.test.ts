@@ -28,7 +28,7 @@ beforeEach(() => {
   repo = path.join(dir, 'repo');
   state = path.join(dir, 'state');
   for (const d of [home, path.join(repo, 'src'), state]) fs.mkdirSync(d, { recursive: true });
-  const { CLAUDE_PID: _p, CLAUDE_CODE_SESSION_ID: _s, CLAUDE_CONFIG_DIR: _c, GSTACK_CREW_WORKER: _w, ...clean } = process.env;
+  const { CLAUDE_PID: _p, CLAUDE_CODE_SESSION_ID: _s, CLAUDE_CONFIG_DIR: _c, GSTACK_CREW_WORKER: _w, CODEX_SESSION_ID: _x, CODEX_THREAD_ID: _t, CODEX_HOME: _h, ...clean } = process.env;
   env = { ...clean, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   fs.writeFileSync(path.join(repo, 'src', 'a.txt'), 'a\n');
   for (const args of [['init', '-q', '-b', 'main'], ['add', '.'], ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'one']]) {
@@ -118,6 +118,23 @@ describe('the daily limit', () => {
     expect(no.stderr).toContain(`the Captain's own session $${day.captain.toFixed(2)}`);
   }, 60_000);
 
+  test('the Captain hears STOP before its own next answers take the day over, and no worker takes that money', () => {
+    const cap = session('s-1');
+    crew(['limit', '--day', '100'], cap.env);
+    answered('s-1', new Date(Date.now() + 1_000).toISOString(), 'first');
+    const { captain, captain_next } = JSON.parse(crew(['status', '--json'], cap.env).stdout).today;
+    expect(captain_next).toBeGreaterThan(captain);
+    expect(crew(['limit', '--day', String(captain + captain_next + 1)], cap.env).stdout).not.toContain('STOP: ');
+    const no = start('one', 2, 'go', cap.env);
+    expect(no.status).toBe(2);
+    for (const words of ['only $1.00 is left', `Kept back for your own next answers: $${captain_next.toFixed(2)}`]) expect(no.stderr).toContain(words);
+    expect(start('one', 0.9, 'go', cap.env).status).toBe(0);
+    expect(crew(['wait'], cap.env).stdout).not.toContain('STOP: ');
+    const near = crew(['limit', '--day', String(captain + captain_next)], cap.env).stdout;
+    expect(near).toContain('Left of the');
+    expect(near).toContain('STOP: ');
+  }, 60_000);
+
   test('a limit file nobody can read stops the start, and no limit at all is said, not enforced', () => {
     const go = start('one', 2, 'go');
     expect(go.status, go.stderr).toBe(0);
@@ -136,7 +153,8 @@ describe('one Captain per project', () => {
     for (const args of [['captain'], ['limit', '--day', '99'], ['stop', '--all']]) {
       const no = crew(args, second.env);
       expect(no.status).toBe(2);
-      for (const words of ['Another open Claude Code session already leads', 'its workers now running: one', 'Nothing was started or changed', '--take-over']) expect(no.stderr).toContain(words);
+      for (const words of ['Another open Claude Code session has led', 'its workers now running: one', 'Nothing was started or changed', '--take-over']) expect(no.stderr).toContain(words);
+      expect(no.stderr).toMatch(/Tell the owner that another session leads since \w{3} \d\d:\d\d \(1 min ago\)/);
     }
     expect(start('two', 2, 'go', second.env).status).toBe(2);
     expect(crew(['status'], second.env).status).toBe(0);
@@ -185,22 +203,113 @@ describe('one Captain per project', () => {
   }, 60_000);
 });
 
-test('wait ends when the last worker is done, or at once when one fails', async () => {
-  start('one', 2, 'HOLD');
-  let ended = false;
+describe.skipIf(process.platform === 'win32')('a Captain in Codex', () => {
+  /** The command as Codex runs it: below a process named codex, with the thread's name in the environment. */
+  const inCodex = (args: string[], thread: string, more: NodeJS.ProcessEnv = {}) => {
+    const codex = path.join(path.dirname(home), 'codex');
+    if (!fs.existsSync(codex)) fs.symlinkSync(Bun.which('bash')!, codex);
+    return spawnSync(codex, ['-c', '"$@"; exit $?', 'codex', CREW_BIN, ...args, '--repo', repo, '--state-dir', state], { cwd: repo, env: { ...env, CODEX_THREAD_ID: thread, CODEX_SESSION_ID: thread, ...more }, encoding: 'utf8', timeout: 60_000 });
+  };
+  const usage = (input: number) => ({ total_token_usage: { input_tokens: input, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0 } });
+  function rollout(thread: string, root: string, totals: Array<[string, number]>) {
+    const dir = path.join(home, '.codex', 'sessions', '2026', '01', '02');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `rollout-2026-01-02T03-04-05-${thread}.jsonl`), [
+      { type: 'session_meta', payload: { id: thread, session_id: root } },
+      { type: 'turn_context', payload: { model: 'gpt-6.3-astra' } },
+      ...totals.map(([timestamp, input]) => ({ timestamp, type: 'event_msg', payload: { type: 'token_count', info: usage(input) } })),
+    ].map((row) => JSON.stringify(row)).join('\n') + '\n');
+  }
+
+  test('its own session counts from when it began to lead, its helpers included and other threads not', () => {
+    const today = () => JSON.parse(inCodex(['limit', '--json'], 'c-1').stdout);
+    expect(inCodex(['limit', '--day', '50'], 'c-1').status).toBe(0);
+    const before = new Date(Date.now() - 60_000).toISOString(), after = new Date(Date.now() + 1_000).toISOString();
+    rollout('c-1', 'c-1', [[before, 100_000]]);
+    expect(today().captain).toBe(0);
+    rollout('c-1', 'c-1', [[before, 100_000], [after, 200_000]]);
+    const one = today().captain;
+    expect(one).toBeGreaterThan(0);
+    rollout('c-1', 'c-1', [[before, 100_000], [after, 200_000], [after, 200_000]]);
+    rollout('c-9', 'c-9', [[after, 900_000]]);
+    expect(today().captain).toBeCloseTo(one, 6);
+    rollout('c-2', 'c-1', [[after, 100_000]]);
+    expect(today().captain).toBeCloseTo(2 * one, 6);
+  }, 60_000);
+
+  test('it and a Claude Code session are two Captains', () => {
+    const first = session('s-1');
+    expect(crew(['captain'], first.env).status).toBe(0);
+    const no = inCodex(['captain'], 'c-1', first.env);
+    expect(no.status).toBe(2);
+    expect(no.stderr).toContain('Another open Claude Code session has led');
+    const on = inCodex(['captain', '--take-over'], 'c-1');
+    expect(on.status, on.stderr).toBe(0);
+    expect(on.stdout).toContain('--harness codex');
+  }, 60_000);
+
+  test('where its process cannot be found, or no session is named, the owner hears what is not watched', () => {
+    const lost = crew(['captain'], { CODEX_THREAD_ID: 'c-1' });
+    expect(lost.stdout).toContain("a second Captain in this project isn't noticed");
+    expect(crew(['captain']).stdout).toContain('your own session comes on top uncounted');
+  }, 60_000);
+});
+
+/** gstack-crew wait in a process of its own; `looked` resolves once it has seen which workers run (it saves the state then, and nothing else does while they hold). */
+async function startWait() {
+  const saved = () => JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).updated_at;
+  const before = saved();
   const cmd = scriptInvocation(CREW_BIN, ['wait', '--repo', repo, '--state-dir', state]);
   if (!cmd.ok) throw new Error(cmd.error);
-  const waiting = new Promise<string>((ok) => {
+  const w = { ended: false, out: Promise.resolve('') };
+  w.out = new Promise<string>((ok) => {
     const p = spawn(cmd.cmd, cmd.argv, { env, cwd: repo });
     let out = '';
     p.stdout.on('data', (d) => { out += d; });
-    p.on('close', () => { ended = true; ok(out); });
+    p.on('close', () => { w.ended = true; ok(out); });
   });
-  await Bun.sleep(1_500);
-  expect(ended).toBe(false);
+  while (saved() === before) await Bun.sleep(20);
+  return w;
+}
+const until = async (lane: string) => { while (!lanes().includes(lane)) await Bun.sleep(50); };
+
+test('wait ends when the last worker is done, or at once when one fails', async () => {
+  start('one', 2, 'HOLD');
+  await until('one:running');
+  const waiting = await startWait();
   start('two', 2, 'FAIL');
   expect(crew(['wait']).stdout).toMatch(/two .*failed/);
-  expect(ended).toBe(false);
+  expect(waiting.ended).toBe(false);
   letGo();
-  expect(await waiting).toMatch(/one .*completed/);
+  expect(await waiting.out).toMatch(/one .*completed/);
+}, 60_000);
+
+test('a worker that failed before the wait began ends that wait, and only that one; after a resume it counts again', async () => {
+  start('one', 2, 'HOLD');
+  await until('one:running');
+  start('two', 2, 'FAIL');
+  await until('two:failed');
+  expect(crew(['wait']).stdout).toMatch(/two .*failed/);
+
+  const waiting = await startWait();
+  await Bun.sleep(500);
+  expect(waiting.ended).toBe(false);
+  expect(crew(['resume', '--detach', '--lane', 'two', '--spend-cap', '4']).status).toBe(0);
+  await until('two:failed');
+  expect(crew(['wait']).stdout).toMatch(/two .*failed/);
+  letGo();
+  expect(await waiting.out).toMatch(/one .*completed/);
+}, 60_000);
+
+test('a worker the Captain stopped before the wait does not end it', async () => {
+  start('one', 2, 'HOLD');
+  start('two', 2, 'HOLD');
+  await until('two:running');
+  crew(['stop', '--lane', 'two']);
+  await until('one:running');
+  const waiting = await startWait();
+  await Bun.sleep(500);
+  expect(waiting.ended).toBe(false);
+  letGo();
+  expect(await waiting.out).toMatch(/one .*completed/);
 }, 60_000);

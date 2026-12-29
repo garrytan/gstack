@@ -262,7 +262,7 @@ export function sourceSkills(target: Target, checkout: string, scratch: string, 
       }
     } catch (err) {
       process.stderr.write(`gstack-harness: unreadable packs/skill-packs.json (${(err as Error).message}); falling back to core.\n`);
-      allowedPackSkills = new Set(['office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'review', 'ship', 'careful', 'freeze', 'unfreeze']);
+      allowedPackSkills = new Set(['office-hours', 'autoplan', 'plan-ceo-review', 'plan-eng-review', 'review', 'ship', 'captain', 'careful', 'freeze', 'unfreeze']);
     }
   }
   const registered = (s: SkillEntry) => {

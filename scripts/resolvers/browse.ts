@@ -127,7 +127,7 @@ else
 fi
 \`\`\`
 
-\`gstack-browser-ensure\` installs Chromium on first use when the install skipped it (lazy browser); it prints \`BROWSER_OK\` or \`BROWSER_UNAVAILABLE <reason>\` first.
+\`gstack-browser-ensure\` downloads Chromium once (~115 MiB) if it is missing: tell the user when it does. It prints \`BROWSER_OK\` or \`BROWSER_UNAVAILABLE <reason>\` first.
 
 If \`NEEDS_SETUP\`:
 1. Tell the user: "gstack browse needs a one-time build (~10 seconds). OK to proceed?" Then STOP and wait.
@@ -174,17 +174,18 @@ export function generateBrowseFallback(ctx: TemplateContext): string {
   // Compact: the detection lines only. The one-time build (and bun install)
   // is ./setup's job — the full block lives in generateBrowseSetup for the
   // skills that render through $B directly.
+  const optional = ctx.skillName === 'design-consultation';
   const setup = `### Find the \`$B\` binary
 
 \`\`\`bash
 ${binaryAssignment(ctx, 'browse')}
-[ -x "$B" ] && "\${B%/browse/*}/bin/gstack-browser-ensure" && echo "READY: $B" || echo "NEEDS_SETUP"
+[ -x "$B" ] && "\${B%/browse/*}/bin/gstack-browser-ensure"${optional ? ' --check' : ''} && echo "READY: $B" || echo "NEEDS_SETUP"
 \`\`\`
 
-${ctx.skillName === 'design-consultation'
+${optional
     ? 'If `NEEDS_SETUP`: the browser is optional for this consultation. Do not offer or run a build. Say once that visual research is unavailable and skip Phase 2 Step 2; Step 1 still uses WebSearch when available. Continue with design knowledge for missing evidence; never substitute unit tests or curl for visual research.'
-    : 'If `NEEDS_SETUP`: tell the user "gstack\'s own browser needs a one-time build (~10 seconds). OK to proceed?", STOP for the answer, then run `cd <SKILL_DIR> && ./setup` (it installs bun when missing). If neither Aside nor `$B` is available after that, stop and say so — never substitute unit tests or curl for the browser step.'}`;
-  if (ctx.skillName === 'design-consultation') return `## Browser fallback: gstack's own headless browser
+    : 'If Chromium is missing, this check downloads it once (~115 MiB): tell the user when it does. If `NEEDS_SETUP`: tell the user "gstack\'s own browser needs a one-time build (~10 seconds). OK to proceed?", STOP for the answer, then run `cd <SKILL_DIR> && ./setup` (it installs bun when missing). If neither Aside nor `$B` is available after that, stop and say so — never substitute unit tests or curl for the browser step.'}`;
+  if (optional) return `## Browser fallback: gstack's own headless browser
 
 For any non-READY BROWSER SETUP result or an explicit gstack-browser choice, use $B for approved, read-only visual research; otherwise skip this section. Say once which browser you use.
 
