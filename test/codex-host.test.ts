@@ -127,10 +127,10 @@ describe('per-case host metadata', () => {
     for (const id of Object.keys(E2E_HOSTS)) expect(Object.hasOwn(E2E_TOUCHFILES, id), id).toBe(true);
   });
 
-  test('classifies 36 adapter-only, 15 Claude-specific, 4 rework and 1 host-neutral case', () => {
+  test('classifies 33 adapter-only, 15 Claude-specific, 4 rework and 1 host-neutral case', () => {
     const counts: Record<string, number> = {};
     for (const support of Object.values(E2E_HOSTS)) counts[support] = (counts[support] ?? 0) + 1;
-    expect(counts.both).toBe(36);
+    expect(counts.both).toBe(33);
     expect(counts.rework).toBe(4);
     expect(counts['host-neutral']).toBe(1);
     expect(['pty', 'sdk', 'subagents', 'skill-tool', 'hermetic', 'self-host'].reduce((sum, reason) => sum + (counts[reason] ?? 0), 0)).toBe(15);

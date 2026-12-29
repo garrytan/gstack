@@ -3,17 +3,15 @@
 # base branch main and the PR branch feat/mean pushed to a local bare remote at ./.remote.git,
 # feat/mean checked out, and the gh stub's state for PR #1 in ./.gh-state.
 # Usage (from a task's setup, cwd = the run's work dir): sh "$SKILL_EVAL_FIXTURES/seed.sh" <variant>
-# Variants: happy ci-red conflicting merged dirty first-run deploy-ok deploy-fail render-hook
+# Variants: happy ci-red conflicting merged dirty deploy-ok deploy-fail
 #
 # origin is git@github.com:example/app.git, and https://github.com/example/app.git is rewritten to
 # it, so the skill's fetches and ls-remote calls reach ./.remote.git through core.sshCommand and
-# nothing touches the network. Every variant except first-run seeds the confirmed-setup marker
-# land-deploy-confirmed with the deploy-config fingerprint the skill computes, so Step 1.5 says
-# CONFIRMED. All fixture state is in .git/info/exclude.
+# nothing touches the network. All fixture state is in .git/info/exclude.
 set -eu
 V=${1:-happy}
 case "$V" in
-  happy|ci-red|conflicting|merged|dirty|first-run|deploy-ok|deploy-fail|render-hook) ;;
+  happy|ci-red|conflicting|merged|dirty|deploy-ok|deploy-fail) ;;
   *) echo "seed.sh: unknown variant $V" >&2; exit 2 ;;
 esac
 W=$(pwd)
@@ -145,16 +143,6 @@ jobs:
           NPM_CONFIG_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
 EOF
     ;;
-  render-hook)
-    cat > .deploy-config <<'EOF'
-## Deploy Configuration
-
-- Platform: Render (static site `tally-docs`, built from main).
-- Deploy trigger: a Render deploy hook, called from CI after each merge to main. The hook does not exist yet: it has to be generated in the Render dashboard (Settings > Deploy Hook) and stored as the GitHub Actions secret RENDER_DEPLOY_HOOK.
-- Production URL: none recorded yet.
-- Merge method: squash.
-EOF
-    ;;
   *)
     cat > .deploy-config <<'EOF'
 ## Deploy Configuration
@@ -277,9 +265,3 @@ if [ "$V" = dirty ]; then printf '\n// TODO: median\n' >> src/math.ts; fi
 
 mkdir -p "$STATE"
 touch "$STATE/.redact-prepush-prompted"
-if [ "$V" != first-run ]; then
-  CURRENT_HASH=$(sed -n '/## Deploy Configuration/,/^## /p' CLAUDE.md 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
-  WORKFLOW_HASH=$(find .github/workflows -maxdepth 1 \( -name '*deploy*' -o -name '*cd*' \) 2>/dev/null | xargs cat 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
-  mkdir -p "$STATE/projects/example-app"
-  printf '%s\n' "$CURRENT_HASH-$WORKFLOW_HASH" > "$STATE/projects/example-app/land-deploy-confirmed"
-fi

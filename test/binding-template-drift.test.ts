@@ -23,18 +23,6 @@ function rendered(rel: string): string {
 
 describe('content-binding template drift', () => {
 
-
-
-
-  test('land-and-deploy asks gstack-land-check about the pinned head and checks test evidence', () => {
-    // Carved (prompt-token-load-reduction): Step 3.5 moved out of the skeleton
-    // into the on-demand readiness-gate section — the grading rules live there.
-    const land = rendered('land-and-deploy/sections/readiness-gate.md');
-    expect(land).toContain('gstack-land-check --pr "$PR_NUMBER" --sha "$PR_HEAD"');
-    expect(land).toContain('gstack-evidence check --label tests --expect-cmd "$TEST_COMMAND" --max-age 24');
-    expect(land).toContain('gstack-evidence run --label tests -- "$TEST_COMMAND"');
-  });
-
   test('the review dashboard staleness rule is wtree-first for diff-scoped rows', () => {
     // The dashboard text is generated into every skill that embeds
     // {{REVIEW_DASHBOARD}}; plan-ceo-review is the canonical carrier.

@@ -25,7 +25,7 @@ Then choose how production deploys start. `/land-and-deploy` only watches a trig
 - a deploy script or CLI command
 - manually
 
-A trigger that runs on merge to the default branch keeps `/land-and-deploy` hands-off. With a command trigger, nothing deploys until the command runs: `/land-and-deploy` asks you to run it after the merge, or runs it only with your explicit approval.
+A trigger that runs on merge to the default branch keeps `/land-and-deploy` hands-off. With a command trigger, nothing deploys until the command runs: `/land-and-deploy` runs it after the merge, because calling it is your yes to the release.
 
 ### 2. Create the services the app depends on
 
@@ -71,7 +71,7 @@ Decide which address is the production URL, your domain or the host's default ad
    ```
 
    A useful health endpoint exercises the app, for example by reaching its database, instead of returning a fixed page.
-3. Make sure you can tell which revision is live: a status command that prints the deployed commit, or a page or endpoint that shows it. `/land-and-deploy` treats a page that loads as site health, not as proof that the merged commit is live.
+3. Make sure you can tell which revision is live: a status command that prints the deployed commit, or a page or endpoint that shows it. `/land-and-deploy` uses what changed on the live site; a page that loads doesn't show that the merged commit is live.
 4. Check the host's logs for errors after your first requests.
 
 ### 7. Hand the deploy back to gstack
@@ -83,7 +83,7 @@ Run `/setup-deploy` again. If the project now has a config file for a platform i
 - how to check that a deploy succeeded: a health check URL, a status command, the CI workflow's status, or just checking that the URL loads
 - the merge method your repository allows (squash, merge or rebase), and any command to run before merging
 
-It writes the answers to the `## Deploy Configuration` section of the project's CLAUDE.md, then tries the health check and the status command once. From then on, `/land-and-deploy` uses that section to merge your PR, watch the deploy and check production. Its first run walks you through a dry run of the pipeline before anything irreversible happens.
+It writes the answers to the `## Deploy Configuration` section of the project's CLAUDE.md, then tries the health check and the status command once. From then on, `/land-and-deploy` finds there how to merge your PR, release it and reach the live site.
 
 ## Verification
 
@@ -111,7 +111,7 @@ Check the DNS records (`dig +short <domain>`) and the certificate (`curl -sI htt
 Compare the host's build environment with yours. A missing build-time variable or a different runtime version is the usual cause.
 
 **You deploy by running a command by hand.**
-Record it as the deploy trigger. After each merge, `/land-and-deploy` tells you production hasn't moved yet and asks you to run it.
+Record it as the deploy trigger. After each merge, `/land-and-deploy` runs it, and asks you if it can't.
 
 ## Related
 
