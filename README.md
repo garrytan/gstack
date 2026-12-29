@@ -20,7 +20,7 @@ These commands are called skills. gstack has more, but these three are enough to
 
 - **`/office-hours`: before you build.** It asks about your idea one question at a time, offers two or three ways to do it, and writes a design doc. It doesn't write code.
 - **`/review`: when you have changes.** It reads everything on your branch, uncommitted work included. It fixes the bugs it can prove and asks you when a fix is a design choice. It doesn't commit or push.
-- **`/gstack-ship`: when you're ready.** It merges the base branch into yours, runs your tests, checks the docs, pushes and opens the pull request, which says what was tested and how to undo the change. Merging is up to you.
+- **`/gstack-ship`: when you're ready.** It runs your tests, corrects the docs, scans for keys, pushes and opens the pull request, which says how to undo the change. If you ask it to ship or release, it also merges, gets it live and looks at the live site again ten minutes later.
 
 ![The gstack loop: /office-hours writes a design doc, /autoplan writes the plan and asks for your approval, your agent builds, /review looks for serious bugs and fixes what it can prove, your agent tests the app and fixes what breaks, and /gstack-ship opens a PR that shows what was checked. In Claude Code, a guard checks shell commands along the way.](docs/images/gstack-loop.svg)
 
@@ -51,7 +51,7 @@ Your call
 Checked on v1.116.1.0, December 28, 2026:
 
 - **It's small until you use it.** The default install adds ten skills and an updater. Together they add 753 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
-- **The command guard catches most destructive commands, if you're there to answer.** On v1.115.0.0, in [a replay of 254,322 agent commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) it caught 931 of 948 destructive ones and wrongly questioned or blocked 0.39% of the harmless ones. With nobody there to answer (`claude -p`, the Agent SDK), it mostly just warns: it blocked 5 of the 948. The guard was improved on this same set, so that's no forecast for new commands. Since then it asks about more deletes outside your project. We haven't repeated the replay.
+- **It doesn't stop your agent to ask about commands.** By default the command check only refuses a wipe of a disk, the home folder, or a system or personal folder. `/careful` turns on every check for one session and asks before things like `rm -rf`, a force-push or `DROP TABLE`. On v1.115.0.0, in [a replay of 254,322 agent commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) all of those checks together caught 931 of 948 destructive ones and wrongly questioned or blocked 0.39% of the harmless ones. With nobody there to answer (`claude -p`, the Agent SDK), it mostly just warns: it blocked 5 of the 948. The checks were improved on this same set, so that's no forecast for new commands. Since then they ask about more deletes outside your project. We haven't repeated the replay.
 - **The skills did what their instructions say** in all 58 release checks on Claude Opus 5.6 ([57 in the full run](https://github.com/garrytan/gstack/actions/runs/52369972654), [the last one](https://github.com/garrytan/gstack/actions/runs/52374139790) after we repaired the check itself). That doesn't tell you whether they make your agent's work better.
 
 To find out, we compare gstack with the same model working without it, publish the losses too, and delete what loses. No skill has shown a clear benefit on Opus 5.6 yet, and no new test is running right now.
@@ -75,7 +75,7 @@ To find out, we compare gstack with the same model working without it, publish t
 ## What else you get
 
 - **A check on shell commands.** In Claude Code, gstack asks before commands such as `rm -rf src` or `DROP TABLE` and refuses a force-push to `main`. It can miss some, so keep your backups. `/freeze` also keeps edits inside one folder.
-- **Planning.** `/autoplan` turns a request into one plan for you to approve. `/plan-ceo-review` questions the product, `/plan-eng-review` the architecture and tests.
+- **Planning.** `/autoplan` turns a request into one plan for you to approve. `/plan-ceo-review` questions the product, `/plan-eng-review` finds in the code what the plan forgot.
 - **Optional skills** for design, browsers, iOS, deploys and more. See [all skills](docs/skills.md) and [how to add them](docs/install.md#skill-packs-core-default-and-opt-in-packs).
 - **Several agents at once,** with `/captain`, on [your own machine](docs/captain-without-capy.md) or on [Capy](capy/README.md). Our own numbers, from older versions, are in the [four-week audit](docs/research/2026-12-four-week-factory-audit.md).
 
@@ -101,7 +101,7 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/
 
 **In Claude Code, setup:**
 - links the ten core skills and `/gstack-upgrade` into `~/.claude/skills/`. Updates come from [tested releases](docs/install.md#which-updates-you-get);
-- adds two hooks to `~/.claude/settings.json`: the command check, and one that closes gstack's session log when you stop. `--no-destructive-guard` and `--no-timeline-stop-hook` turn them off ([all hooks](docs/install.md#hooks-that-setup-registers)).
+- adds two hooks to `~/.claude/settings.json`: the command check, which only refuses a wipe of a disk, the home folder, or a system or personal folder, and one that closes gstack's session log when you stop. `--no-destructive-guard` and `--no-timeline-stop-hook` turn them off ([all hooks](docs/install.md#hooks-that-setup-registers)).
 
 **If you add the browser skills** (`~/.claude/skills/gstack/setup --add-include browse`), put this in your project's `CLAUDE.md`:
 

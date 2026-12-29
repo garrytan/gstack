@@ -168,7 +168,7 @@ describe('methodology preparation is a required snapshot input', () => {
       const skill = join(ROOT, `plan-${phase === 'dx' ? 'devex' : phase}-review`, 'SKILL.md');
       const method = prepareMethodology(phase, skill, f.restore);
       const lines = readFileSync(method.methodologyPath, 'utf8').split('\n');
-      expect(method.readRanges.length).toBeGreaterThan(1);
+      expect(method.readRanges.length).toBe(Math.ceil(method.lines / 600));
       let next = 1;
       const delivered: string[] = [];
       for (const range of method.readRanges) {

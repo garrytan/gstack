@@ -49,7 +49,7 @@ describe('census attribution from the 2026-10-03 artifacts', () => {
   test('periodic: deselections and hook placeholders are zero-credit, every executed testcase maps to one case', () => {
     const r = report('periodic');
     expect(r.status, r.out).toBe(0);
-    expect(r.out).toContain('  rule 7/7 · behavior 0/0 · judge 0/0 · quarantined 0 (0 failing the lane)');
+    expect(r.out).toContain('  rule 6/6 · behavior 1/1 · judge 0/0 · quarantined 0 (0 failing the lane)');
     expect(r.out).toContain('  SKIPPED 0 · INFRA 0 · INCOMPLETE 0 · unattributed 0 · ACTION REQUIRED 0');
     expect(r.out).toContain(`deselected testcases, zero credit (22):`);
     expect(r.out).toContain(`    20  ${DESELECTION_REASONS.sibling}`);
@@ -58,7 +58,7 @@ describe('census attribution from the 2026-10-03 artifacts', () => {
     expect(r.out).not.toContain('UNATTRIBUTED');
     expect(r.history.map(record => `${record.case}:${record.outcome}`).sort()).toEqual([
       'benchmark-providers-live:passed', 'carve-section-loading-review:passed', 'codex-recommendation-substance:passed',
-      'design-consultation-core:passed', 'design-consultation-existing:passed', 'shared-libs-plan-callers:passed', 'shared-libs-pr-coverage:passed',
+      'design-consultation-core:passed', 'design-consultation-existing:passed', 'shared-libs-opportunity-judgment:passed', 'shared-libs-pr-coverage:passed',
     ]);
     expect(r.history.find(record => record.case === 'benchmark-providers-live')).toMatchObject({ file: 'test/skill-e2e-benchmark-providers.test.ts', source: 'junit' });
     expect(r.history.filter(record => record.file === 'test/skill-e2e-design.test.ts').sort((a, b) => a.case.localeCompare(b.case)))
@@ -118,10 +118,10 @@ describe('a case shard\'s result records are its one case\'s cost (2026-10-26 tr
   test('a multi-case shard whose records carry display labels keeps those trials cost-unknown instead of guessing', () => {
     const r = report('periodic', dir => results(dir, 'skill-e2e-shared-libs-periodic',
       [{ name: '/deslop-shared-libs pr coverage', suite: 'shared-libs', tier: 'e2e', passed: true, duration_ms: 1000, cost_usd: 0.5 },
-        { name: 'shared-libs-plan-callers', suite: 'shared-libs', tier: 'e2e', passed: true, duration_ms: 1000, cost_usd: 0.25 }]));
+        { name: 'shared-libs-opportunity-judgment', suite: 'shared-libs', tier: 'e2e', passed: true, duration_ms: 1000, cost_usd: 0.25 }]));
     expect(r.history.find(record => record.case === 'shared-libs-pr-coverage')).toMatchObject({ cost_usd: 0, cost_known: false });
-    expect(r.history.find(record => record.case === 'shared-libs-plan-callers')).toMatchObject({ cost_usd: 0.25 });
-    expect(r.history.find(record => record.case === 'shared-libs-plan-callers').cost_known).toBeUndefined();
+    expect(r.history.find(record => record.case === 'shared-libs-opportunity-judgment')).toMatchObject({ cost_usd: 0.25 });
+    expect(r.history.find(record => record.case === 'shared-libs-opportunity-judgment').cost_known).toBeUndefined();
     expect(collector(r.dir).verdict.costUsd).toBe(0.75);
   });
 

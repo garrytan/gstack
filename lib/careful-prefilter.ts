@@ -54,7 +54,7 @@ export const PREFILTER_RULES: PrefilterRules = {
  * changing that script, re-check the rules above against it, extend test/helpers/hook-fuzz.ts with the new rule's
  * words, and update this value; test/hook-fast-paths.test.ts fails until they agree.
  */
-export const CHECK_CAREFUL_SHA256 = '3170df23655344a4d25065b068c538dd6fa4ca0a5985e06cf69be2c5a85b1723';
+export const CHECK_CAREFUL_SHA256 = 'd40145ef439064da00684dcaaa2606779ca704b54c5ffe3f7123abf8d1bf1d05';
 
 /**
  * sha256 of the careful/bin/hook-extract.sh that check-careful.sh sources. The script asks about every command when it
@@ -68,7 +68,7 @@ export const HOOK_EXTRACT_SHA256 = 'e34b79be021489d48158f1080555ee826ac1b0dc6e74
  * command when it is missing, and a later version may find more, so any other content passes nothing here. After
  * changing shell-words.awk, re-check the rules above and update this value.
  */
-export const SHELL_WORDS_SHA256 = '47b7595d99243f1663cf58015dd83f6e832c7c3bd4f9644cc2f926f80f8ea4a6';
+export const SHELL_WORDS_SHA256 = '8a30cda76cde4e9353b15cc052b6f47145bbbf698ac702f81ca0339dc0395007';
 
 const MAX_COMMAND_LENGTH = 1024;
 const MAX_SCRIPT_BYTES = 1048576;

@@ -1,0 +1,1 @@
+`gstack-crew wait`, which `/captain` uses to wake up when a worker needs it, now also returns at once for a worker that failed before the wait began. It used to miss that worker and keep waiting until the others were done. Each failure wakes you once: a later wait goes on waiting for the rest, until you resume that worker and it fails again.

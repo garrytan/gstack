@@ -8,6 +8,5 @@
   { "path": "bin/gstack-state-root.sh", "match": "*", "reason": "the bash owner of the chain" },
   { "path": "careful/bin/check-careful.sh", "match": "_GSTACK_HOME_DIR=\"${GSTACK_HOME:-$HOME/.gstack}\"", "reason": "partial-upgrade fallback, reached only when an older hook-extract.sh lacks gstack_hook_state_root (legacy order kept on purpose)" },
   { "path": "gstack-upgrade/SKILL.md.tmpl", "match": "elif [ -d \"$HOME/.gstack/repos/gstack/.git\" ]; then", "reason": "the relocated gstack checkout is an install location, not state" },
-  { "path": "gstack-upgrade/SKILL.md.tmpl", "match": "INSTALL_DIR=\"$HOME/.gstack/repos/gstack\"", "reason": "the relocated gstack checkout is an install location, not state" },
-  { "path": "land-and-deploy/sections/readiness-gate.md.tmpl", "match": "EVAL_DIR=~/.gstack/projects/$SLUG/evals", "reason": "reads gstack's own eval store, which test/helpers/eval-store.ts getProjectEvalDir writes under os.homedir()/.gstack/projects/<slug>/evals regardless of GSTACK_HOME; the reader must match the writer" }
+  { "path": "gstack-upgrade/SKILL.md.tmpl", "match": "INSTALL_DIR=\"$HOME/.gstack/repos/gstack\"", "reason": "the relocated gstack checkout is an install location, not state" }
 ]

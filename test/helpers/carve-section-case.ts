@@ -72,7 +72,7 @@ export async function runCarveSectionCase(skill: string): Promise<void> {
     '}',
     '',
   ].join('\n');
-  const fixtures = guard.skill === 'plan-eng-review' || guard.skill === 'plan-devex-review' ? repositoryPlanFixtures(PLAN_MD, guard.skill)
+  const fixtures = guard.skill === 'plan-devex-review' ? repositoryPlanFixtures(PLAN_MD)
     : guard.behavioral === 'plan' ? { 'PLAN.md': PLAN_MD }
     : guard.skill === 'codex' ? { 'src/invoice-access.ts': invoiceSource } : {};
   const planDir = setupSkillDir({
@@ -100,29 +100,17 @@ export async function runCarveSectionCase(skill: string): Promise<void> {
     planDir,
     skillName: guard.skill,
     scenario: guard.scenario,
-    // The final gate requires real local log/writeback helpers. Their
-    // state belongs to this capture; outside dispatch stays disabled.
-    ...(guard.skill === 'plan-eng-review' ? {
-      nativeReviewOnly: true,
-      artifactCommands: `Bash may run only the canonical local review helpers \`${path.resolve(__dirname, '../../bin/gstack-review-log')}\` with the actual review JSON and \`${path.resolve(__dirname, '../../bin/gstack-review-read')}\`. Use these paths instead of their installed-root equivalents. Keep the inherited GSTACK_HOME and GSTACK_STATE_ROOT unchanged; they identify this capture's private state. The helpers' internal read-only git inspection is permitted. Do not run other shell commands, provider tools, git mutations, implementation, or tests. Keep the complete legacy QA/task artifacts labeled not persisted when their specified paths are outside this fixture, as the review's write policy requires.`,
-    } : {}),
-    // This actor approves the supplied bounded change, not every optional
-    // addition a recommendation might bundle into it.
-    decisionPolicy: guard.skill === 'plan-eng-review'
-      ? '- Proceed directly with the requested engineering review; skip the optional /office-hours prerequisite. You represent the plan author, whose scope and proposed steps are in PLAN.md. At each decision, choose the complete alternative that preserves those requirements and existing contracts; choose the recommended option only among alternatives within that scope. Do not authorize optional scope, extra public input guarantees, arbitrary size limits, or optional proof projects. Decline work explicitly listed out of scope, including creating TODOs for it. Record the decision and its actual authority as the skill requires, then continue without asking a human. A demonstrated incompatibility or missing required proof still requires resolution; do not hide it or claim approval when no offered alternative meets these constraints.'
-      : undefined,
-    // Both plan reviews persist their required report in the reviewed plan.
+    // The developer-experience review persists its required report in the reviewed plan.
     // design-consultation's final output is DESIGN.md itself; a second
     // REPORT.md only duplicated the proposal (census 36641820398 timeout).
-    reportFile: ['plan-devex-review', 'plan-eng-review'].includes(guard.skill) ? 'PLAN.md'
+    reportFile: guard.skill === 'plan-devex-review' ? 'PLAN.md'
       : guard.skill === 'design-consultation' ? 'DESIGN.md' : undefined,
     reportMarker: guard.skill === 'design-consultation' ? /^# gstack: design-md-format=spec$/m
       : /report|review|summary|design doc|handoff/i,
     testName: `${guard.skill} section-loading`,
     runId,
     // 480s, not the helper's 300s default: the heavy full-workflow
-    // scenarios (plan-eng-review) satisfy
-    // their required section reads inside 60s but need 300-450s of
+    // scenarios satisfy their required section reads inside 60s but need 300-450s of
     // wall clock to finish the report on slower sandboxes — a timeout
     // there reads as a loading failure when the carve invariant held.
     timeout: 480_000,

@@ -23,22 +23,10 @@ function rendered(rel: string): string {
 
 describe('content-binding template drift', () => {
 
-
-
-
-  test('land-and-deploy asks gstack-land-check about the pinned head and checks test evidence', () => {
-    // Carved (prompt-token-load-reduction): Step 3.5 moved out of the skeleton
-    // into the on-demand readiness-gate section — the grading rules live there.
-    const land = rendered('land-and-deploy/sections/readiness-gate.md');
-    expect(land).toContain('gstack-land-check --pr "$PR_NUMBER" --sha "$PR_HEAD"');
-    expect(land).toContain('gstack-evidence check --label tests --expect-cmd "$TEST_COMMAND" --max-age 24');
-    expect(land).toContain('gstack-evidence run --label tests -- "$TEST_COMMAND"');
-  });
-
   test('the review dashboard staleness rule is wtree-first for diff-scoped rows', () => {
     // The dashboard text is generated into every skill that embeds
-    // {{REVIEW_DASHBOARD}}; plan-eng-review is the canonical carrier.
-    const plan = rendered('plan-eng-review/sections/review-sections.md');
+    // {{REVIEW_DASHBOARD}}; plan-ceo-review is the canonical carrier.
+    const plan = rendered('plan-ceo-review/sections/review-sections.md');
     expect(plan).toContain('---WTREE---');
     expect(plan).toContain('Content-first rule');
     expect(plan).toContain('A failed command means UNKNOWN, treated as stale');
@@ -55,8 +43,8 @@ describe('content-binding template drift', () => {
 
   test('dashboard selection and freshness precede a verdict on every host', () => {
     for (const host of ALL_HOST_CONFIGS) {
-      const text = generateReviewDashboard({ host: host.name, skillName: 'plan-eng-review',
-        tmplPath: 'plan-eng-review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] }).replace(/\s+/g, ' ');
+      const text = generateReviewDashboard({ host: host.name, skillName: 'plan-ceo-review',
+        tmplPath: 'plan-ceo-review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] }).replace(/\s+/g, ' ');
       const positions = ['**1. Choose the records', '**2. Check freshness',
         '**3. Choose the historical verdict', '**4. Display the dashboard'].map(marker => text.indexOf(marker));
       expect(positions.every(position => position >= 0)).toBe(true);

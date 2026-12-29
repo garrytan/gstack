@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readPlanCountTranscript, unresolvedPlanQuestionCalls, readOwnedClaudePublicTranscript, nativePathSpelling,
   ownedNativePath, sameNativePath } from './helpers/plan-count-transcript';
-import { nativePlanCallFingerprint, planCountQuestionPhase, engStep0Boundary } from './helpers/claude-pty-runner';
+import { nativePlanCallFingerprint, planCountQuestionPhase } from './helpers/claude-pty-runner';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -53,7 +53,7 @@ describe('native plan-count transcripts', () => {
     const fp = nativePlanCallFingerprint(observed.calls[0], 1, true);
     expect(fp.promptSnippet.length).toBeGreaterThan(240);
     expect(fp.promptSnippet).toContain('<gstack-qid:learnings-cross-project>');
-    expect(planCountQuestionPhase(fp, false, engStep0Boundary)).toEqual({ preReview: true, reviewStarted: true });
+    expect(planCountQuestionPhase(fp, false, q => q.promptSnippet.includes('Cross-project learnings'))).toEqual({ preReview: true, reviewStarted: true });
     expect(fs.readFileSync(f.file, 'utf8')).toBe(before);
   });
 

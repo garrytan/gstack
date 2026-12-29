@@ -37,7 +37,7 @@ const setupProbe = setup.match(/```bash\n([\s\S]*?)```/)![1];
 const BARE_ASIDE_EXEC = /^\s*aside exec "/m;
 
 /** Skills whose generated docs must drive the browser through Aside, with the `$B` fallback. */
-const BROWSING_SKILLS = ['browse', 'scrape', 'benchmark', 'canary', 'land-and-deploy', 'devex-review', 'design-consultation'];
+const BROWSING_SKILLS = ['browse', 'scrape', 'benchmark', 'canary', 'devex-review', 'design-consultation'];
 
 /** Skills that inline no scripts of their own and therefore carry the cookbook too. */
 const COOKBOOK_SKILLS = ['browse', 'devex-review'];
@@ -481,7 +481,7 @@ describe('web research ({{ASIDE_RESEARCH}})', () => {
   });
 
   test('every template carrying {{ASIDE_RESEARCH}} renders the section exactly once', () => {
-    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-devex-review', 'plan-eng-review']));
+    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-devex-review']));
     for (const { skill, renderedRel } of carrierEntries) {
       const md = fs.readFileSync(path.join(ROOT, renderedRel), 'utf-8');
       expect({ skill, count: md.split('## Web research runs in Aside').length - 1 }).toEqual({ skill, count: 1 });
@@ -503,13 +503,7 @@ describe('web research ({{ASIDE_RESEARCH}})', () => {
 describe('browser consolidation tripwires', () => {
   test('every browsing skill carries the Aside contract followed by the $B fallback', () => {
     for (const skill of BROWSING_SKILLS) {
-      let md = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
-      if (skill === 'land-and-deploy') {
-        expect(md).toContain('sections/canary.md');
-        expect(md).not.toContain('## BROWSER SETUP (Aside');
-        expect(md).not.toContain('## Third-Party Web Actions');
-        md += fs.readFileSync(path.join(ROOT, 'land-and-deploy/sections/canary.md'), 'utf8');
-      }
+      const md = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8');
       const aside = md.indexOf('## BROWSER SETUP (Aside');
       const fb = md.indexOf("## Browser fallback: gstack's own headless browser");
       expect({ skill, hasAside: aside >= 0, hasFallback: fb >= 0, fallbackAfterAside: fb > aside }).toEqual({ skill, hasAside: true, hasFallback: true, fallbackAfterAside: true });
@@ -526,7 +520,6 @@ describe('browser consolidation tripwires', () => {
       'browse/SKILL.md',
       'canary/SKILL.md',
       'devex-review/SKILL.md',
-      'land-and-deploy/sections/canary.md',
       'scrape/SKILL.md',
     ];
     for (const rel of generated) {
@@ -536,11 +529,10 @@ describe('browser consolidation tripwires', () => {
     }
   });
 
-  test('all 6 Aside HOOK recipes use a CSP-safe idempotent arrow function, catch commit-time redirects, and re-install after load', async () => {
+  test('all 5 Aside HOOK recipes use a CSP-safe idempotent arrow function, catch commit-time redirects, and re-install after load', async () => {
     const sources = [
       { rel: 'browse/SKILL.md', expected: 2 },
       { rel: 'canary/SKILL.md', expected: 2 },
-      { rel: 'land-and-deploy/sections/canary.md', expected: 1 },
       { rel: 'scrape/SKILL.md', expected: 1 },
     ];
     const extracted: Array<{ label: string; script: string }> = [];
@@ -552,7 +544,7 @@ describe('browser consolidation tripwires', () => {
       expect({ rel, count: scripts.length }).toEqual({ rel, count: expected });
       scripts.forEach((script, i) => extracted.push({ label: `${rel}#${i + 1}`, script }));
     }
-    expect(extracted).toHaveLength(6);
+    expect(extracted).toHaveLength(5);
 
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const runHookScript = async (script: string, redirectOnCommit: boolean) => {

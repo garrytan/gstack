@@ -82,11 +82,13 @@ Claude Code hooks (docs/skill-routing-and-contracts.md):
                     Block once when a contract skill ends without its
                     required outputs (Stop). Saved as skill_contracts.
   --destructive-guard / --no-destructive-guard
-                    Run /careful's destructive-command check before every
-                    Bash and PowerShell call (PreToolUse). Saved as
-                    destructive_guard.
-                    destructive_guard is on by default; skill_routing and
-                    skill_contracts are off by default (flag, env, or config).
+                    Run every /careful check before every Bash and
+                    PowerShell call (PreToolUse), or none. Saved as
+                    destructive_guard. By default (wipes, or
+                    --destructive-guard=wipes) the check asks nothing and only
+                    refuses a wipe of a disk, the home folder, or a system or
+                    personal folder. skill_routing and skill_contracts are off
+                    by default (flag, env, or config).
   --ceo-review-gate / --no-ceo-review-gate
                     After /plan-ceo-review loads, block its final stop (and a
                     review subagent's) until the output file ranks the top
@@ -334,7 +336,7 @@ PLAN_TUNE_HOOKS_MODE=""   # "" = resolve from env/config/prompt; "yes"/"no" = ex
 TIMELINE_STOP_HOOK_MODE=""  # "" = resolve from env/config; "yes"/"no" = explicit (#2677)
 SKILL_ROUTING_MODE=""       # "" = resolve from env/config; "on"/"off" = explicit (GST-1088)
 SKILL_CONTRACTS_MODE=""     # "" = resolve from env/config; "on"/"off" = explicit (GST-1088)
-DESTRUCTIVE_GUARD_MODE=""   # "" = resolve from env/config; "on"/"off" = explicit (GST-3110)
+DESTRUCTIVE_GUARD_MODE=""   # "" = resolve from env/config; "wipes"/"on"/"off" = explicit (GST-3110)
 CEO_REVIEW_GATE_MODE=""     # "" = resolve from env/config; "on"/"off" = explicit (GST-1461)
 MODEL_OVERRIDE=""
 MODEL_OVERRIDE_SET=0
@@ -2495,6 +2497,16 @@ EOF
 # browser that cannot launch. GSTACK_SKIP_ASIDE=1 (the library's and the
 # skills' opt-out) counts as Aside absent and is never asked to install it. Pinned by test/setup-browser-hint.test.ts.
 _browser_hint() {
+  if [ "$(uname -s)" != "Darwin" ]; then
+    if [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
+      log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); re-run ./setup without the flag"
+    elif [ -n "${_PW_FAIL_REASON:-}" ]; then
+      log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; fix the bootstrap and re-run ./setup"
+    else
+      log "  browser: gstack browser"
+    fi
+    return
+  fi
   local _install="install Aside (aside.com, macOS 15+) or " _primary=" (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
   if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then
     _install="Aside skipped by request (GSTACK_SKIP_ASIDE=1); " _primary="; Aside skipped by request (GSTACK_SKIP_ASIDE=1)"
@@ -2922,7 +2934,7 @@ ensure_playwright_browser() {
   _PW_PROBE_ERR=""
   _PW_PROBE_RC=0
   local probe_js err_file stage_file stage_env rc=0
-  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; let stage = "launch"; const mark = (s) => { stage = s; if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { handleSIGTERM: false, ...(process.platform === "win32" ? { timeout: 60000 } : {}), ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; process.on("SIGTERM", () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); const tryOnce = async (chromiumSandbox) => { mark("launch"); b = await chromium.launch({ ...launchOpts, chromiumSandbox }); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await b.close(); mark("ok"); }; const probe = async () => { try { await tryOnce(chromiumSandbox); } catch (err) { if (process.platform !== "win32" || !chromiumSandbox) throw err; if (err && err.name === "TimeoutError") { err.message += "\nSomething on this computer, such as security software, may block the Chromium sandbox. To check, set GSTACK_CHROMIUM_NO_SANDBOX=1 and run it again. Keep that only for pages you trust."; throw err; } const first = stage; await tryOnce(false).catch(() => { mark(first); throw err; }); } }; probe().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
+  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; let stage = "launch"; const mark = (s) => { stage = s; if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { handleSIGTERM: false, ...(process.platform === "win32" ? { timeout: 60000 } : {}), ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; const killBrowser = () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} }; const closeTimeoutMs = Number(process.env.GSTACK_PW_CLOSE_TIMEOUT_MS) > 0 ? Math.min(Number(process.env.GSTACK_PW_CLOSE_TIMEOUT_MS), 10000) : 10000; const closeBrowser = async () => { let t; const timeout = new Promise((resolve) => { t = setTimeout(() => resolve("timeout"), closeTimeoutMs); }); try { const r = await Promise.race([Promise.resolve().then(() => b.close()), timeout]); if (r === "timeout") killBrowser(); } finally { clearTimeout(t); } }; process.on("SIGTERM", () => { killBrowser(); process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); const tryOnce = async (chromiumSandbox) => { mark("launch"); b = await chromium.launch({ ...launchOpts, chromiumSandbox }); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await closeBrowser(); mark("ok"); }; const probe = async () => { try { await tryOnce(chromiumSandbox); } catch (err) { if (process.platform !== "win32" || !chromiumSandbox) throw err; if (err && err.name === "TimeoutError") { err.message += "\nSomething on this computer, such as security software, may block the Chromium sandbox. To check, set GSTACK_CHROMIUM_NO_SANDBOX=1 and run it again. Keep that only for pages you trust."; throw err; } const first = stage; await tryOnce(false).catch(() => { mark(first); throw err; }); } }; probe().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
   err_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-err.XXXXXX" 2>/dev/null || true)"
   stage_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-stage.XXXXXX" 2>/dev/null || true)"
   stage_env="$stage_file"
@@ -6638,7 +6650,7 @@ _skill_hook_gate() {
   local -a regs=("$event" "$cmd" "$matcher")
   [ "$#" -gt 9 ] && regs+=("${@:10}")
   def="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SKILL_ROUTE_BIN" --default "$key" 2>/dev/null || true)"
-  [ "$def" = "on" ] || def="off"
+  case "$key:$def" in *:on|destructive_guard:wipes) ;; *) def="off" ;; esac
   if [ -n "$mode" ]; then
     decision="$mode"; src="flag"
   elif [ -n "${!env_name:-}" ]; then
@@ -6652,10 +6664,11 @@ _skill_hook_gate() {
     fi
   fi
   decision=$(printf '%s' "$decision" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
-  case "$decision" in
-    on|yes|y|true|1)       decision="on" ;;
-    off|no|n|false|skip|0) decision="off" ;;
-    "")                    decision="$def" ;;
+  case "$key:$decision" in
+    destructive_guard:wipes) ;;
+    *:on|*:yes|*:y|*:true|*:1)       decision="on" ;;
+    *:off|*:no|*:n|*:false|*:skip|*:0) decision="off" ;;
+    *:)                              decision="$def" ;;
     *)
       log "  WARNING: unrecognized $key value '$decision' (from $src) — using default '$def' for this run, not persisting"
       decision="$def"; unrecognized=1 ;;
@@ -6918,12 +6931,13 @@ case "$_BUN_SAVED" in
         || { rm -f "$SOURCE_GSTACK_DIR/.gstack-bun-path.$$" 2>/dev/null || true; log "  note: could not save the path of Bun in $SOURCE_GSTACK_DIR/.gstack-bun-path; hooks look for Bun on PATH and in its usual folders"; }
     fi ;;
 esac
-# /careful's destructive-command check in every session (GST-3110): the same
-# check-careful.sh, its ask and deny unchanged, without the model loading /careful.
+# The destructive-command check in every session (GST-3110): check-careful.sh
+# without the model loading /careful. At wipes, its default, it asks nothing and
+# only refuses a wipe of a disk, the home folder, or a system or personal folder.
 DESTRUCTIVE_GUARD_HOOK="$(_hook_command_path hosts/claude/hooks/destructive-guard-hook || true)"
 _skill_hook_gate destructive_guard "$DESTRUCTIVE_GUARD_MODE" GSTACK_DESTRUCTIVE_GUARD PreToolUse \
   "$DESTRUCTIVE_GUARD_HOOK" gstack-destructive-guard 10 \
-  "destructive commands (rm -rf, DROP TABLE, force-push) ask before they run" 'Bash|PowerShell'
+  "a wipe of a disk, the home folder, or a system or personal folder is refused" 'Bash|PowerShell'
 # /freeze edit-boundary check on Codex apply_patch (active only while /freeze is set).
 if [ -n "${CODEX_HOOKS_FILE:-}" ]; then
   _codex_hook_gate freeze on "/freeze"
@@ -6949,7 +6963,8 @@ _HOOKS_NOTICE_MARKER="$GSTACK_STATE_ROOT/.hooks-on-by-default-notice"
 if [ -n "$_HOOKS_ON_BY_DEFAULT" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_HOOKS_NOTICE_MARKER" ]; then
   log ""
   log "gstack's helper hooks are now on by default. This run turned on:$_HOOKS_ON_BY_DEFAULT"
-  log "  destructive_guard: rm -rf, DROP TABLE, force-push and the like ask before they run"
+  log "  destructive_guard: refuses a wipe of a disk, the home folder, or a system or personal folder; asks nothing"
+  log "  (every /careful check in every session: gstack-config set destructive_guard on)"
   log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-destructive-guard."
   log "  Optional hooks (off by default): ./setup --skill-contracts, ./setup --skill-routing"
   log "  Docs: docs/skill-routing-and-contracts.md"

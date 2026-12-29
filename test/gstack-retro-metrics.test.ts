@@ -402,6 +402,51 @@ describe('gstack-retro-metrics edges', () => {
     return dir;
   }
 
+  test('two names on one address are one person, alike names on two addresses are reported, bots and lock files stay out', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-people-'));
+    try {
+      git(dir, ['init', '-b', 'main']);
+      git(dir, ['config', 'user.email', 'ada@example.com']);
+      git(dir, ['config', 'user.name', 'Ada Moreau']);
+      const lines = (n: number) => 'x = 1\n'.repeat(n);
+      write(dir, 'a.py', lines(2));
+      commit(dir, 'feat: a', '2026-03-10T09:00:00');
+      write(dir, 'b.py', lines(3));
+      commit(dir, 'feat: b', '2026-03-10T10:00:00', { name: 'ada', email: 'Ada@example.com' });
+      write(dir, 'c.py', lines(4));
+      commit(dir, 'feat: c', '2026-03-10T11:00:00', { name: 'Cleo Park', email: 'cleo.park@example.com' });
+      write(dir, 'd.py', lines(5));
+      commit(dir, 'feat: d', '2026-03-10T12:00:00', { name: 'cleopark', email: 'cleo@macbook.local' });
+      for (const lock of ['package-lock.json', 'sub/Cargo.lock', 'go.sum', 'dist/out.js']) {
+        fs.mkdirSync(path.dirname(path.join(dir, lock)), { recursive: true });
+        write(dir, lock, lines(100));
+      }
+      write(dir, 'lock.py', lines(6));
+      commit(dir, 'chore: bump', '2026-03-10T13:00:00', { name: 'dependabot[bot]', email: '49699333+dependabot[bot]@users.noreply.github.com' });
+
+      const out = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
+      expect(out).toMatch(/^COMMITS: 5$/m);
+      expect(out).toMatch(/^BOT_COMMITS: 1$/m);
+      expect(out).toMatch(/^CONTRIBUTORS: 3$/m);
+      expect(out).toMatch(/^SAME_PERSON: Ada Moreau = ada /m);
+      expect(out).toMatch(/^AUTHOR: Ada Moreau\|commits=2\|ins=5\|/m);
+      expect(out.match(/^MAYBE_SAME_PERSON: .*/gm)).toHaveLength(1);
+      expect(out).toMatch(/^MAYBE_SAME_PERSON: (?=.*Cleo Park)(?=.*cleopark)/m);
+      expect(out).toMatch(/^BOT: dependabot\[bot\]\|commits=1\|/m);
+      expect(out).not.toMatch(/^AUTHOR.*: dependabot/m);
+      expect(out).toMatch(/^LOCKFILE_LINES: \+300\/-0 /m);
+      expect(out).toMatch(/^INSERTIONS: 20$/m);
+      expect(out).toMatch(/^LOGICAL_SLOC_ADDED: 20$/m);
+
+      fs.writeFileSync(path.join(dir, '.mailmap'), 'Cleo Park <cleo.park@example.com> <cleo@macbook.local>\n');
+      const mapped = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
+      expect(mapped).toMatch(/^CONTRIBUTORS: 2$/m);
+      expect(mapped).not.toMatch(/^MAYBE_SAME_PERSON/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test('streak anchors at newest author date when a rebased commit sits on top', () => {
     const dir = makeRebasedRepo('gstack-rm-rebased-top-', [
       { authored: '2026-03-10T09:00:00', committed: '2026-03-10T09:00:00' },
@@ -413,6 +458,25 @@ describe('gstack-retro-metrics edges', () => {
       const out = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
       expect(out).toMatch(/^TEAM_STREAK: 3 days \(anchor 2026-03-12\)$/m);
       expect(out).toMatch(/^USER_STREAK: 3 days \(anchor 2026-03-12\)$/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a cherry-picked older commit takes no time off the sessions and no week off the trend', () => {
+    const dir = makeRebasedRepo('gstack-rm-rebased-sessions-', [
+      { authored: '2026-03-12T09:00:00', committed: '2026-03-12T09:00:00' },
+      { authored: '2026-03-01T09:00:00', committed: '2026-03-12T09:10:00' },
+      { authored: '2026-03-12T09:30:00', committed: '2026-03-12T09:30:00' },
+      { authored: '2026-02-20T09:00:00', committed: '2026-03-13T09:00:00' },
+    ]);
+    try {
+      const out = runMetrics(['--base', 'main', '--since', '2026-02-10T00:00:00'], dir);
+      expect(out).toMatch(/^SESSIONS: 3$/m);
+      expect(out).toMatch(/^MEDIUM_SESSIONS: 1$/m);
+      expect(out).toMatch(/^TOTAL_ACTIVE_MINUTES: 30$/m);
+      const weeks = [...out.matchAll(/^WEEK: .*?commits=(\d+)/gm)].map((m) => Number(m[1]));
+      expect(weeks.reduce((a, b) => a + b, 0)).toBe(4);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -621,7 +685,7 @@ describe('gstack-retro-metrics defect concentrations: plain-English FIX_RATIO, u
     }
   });
 
-  test('reconciles 100% of commits (classified + unclassifiable + merges === COMMITS) with dual all/classified FIX_RATIO in normal and fallback modes', () => {
+  test('reconciles 100% of commits (classified + unclassifiable === COMMITS, merges apart) with dual all/classified FIX_RATIO in normal and fallback modes', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-reconcile-'));
     try {
       git(dir, ['init', '-b', 'main']);
@@ -639,23 +703,23 @@ describe('gstack-retro-metrics defect concentrations: plain-English FIX_RATIO, u
       const mr = spawnSync('git', ['merge', '--no-ff', 'topic', '-m', 'Integrate topic branch'], { cwd: dir, stdio: 'pipe', timeout: 10_000, env: mergeEnv });
       if (mr.status !== 0) throw new Error(`merge failed: ${mr.stderr}`);
 
-      // 4 commits total: 2 classified (feat + plain-English Fix), 1 unclassifiable (wip), 1 multi-parent merge without "Merge " prefix.
+      // 3 commits: 2 classified (feat + plain-English Fix), 1 unclassifiable (wip); beside them 1 multi-parent merge without "Merge " prefix.
       const out = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
-      expect(out).toMatch(/^COMMITS: 4$/m);
+      expect(out).toMatch(/^COMMITS: 3$/m);
       expect(out).toMatch(/^MERGE_COMMITS: 1$/m);
-      expect(out).toMatch(/^FIX_RATIO: 25% \(1\/4 all commits; classified=2, unclassifiable=1, merges=1\)$/m);
+      expect(out).toMatch(/^FIX_RATIO: 33% \(1\/3 all commits; classified=2, unclassifiable=1, merges=1\)$/m);
       expect(out).toMatch(/^FIX_RATIO_CLASSIFIED: 50% \(1\/2 classified non-merge; coverage=67%, 2\/3 non-merge\)$/m);
 
-      // No-bun awk fallback reconciles the exact same 4 commits (conventional feat=1, other=2, merges=1; 0 detected fixes -> unknown).
+      // No-bun awk fallback reconciles the exact same 3 commits and 1 merge (conventional feat=1, other=2, merges=1; 0 detected fixes -> unknown).
       const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-fakebun-rec-'));
       fs.writeFileSync(path.join(fakeBin, 'bun'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
       try {
         const degraded = execFileSync(SCRIPT, ['--base', 'main', '--since', '2026-03-09T00:00:00'], {
           encoding: 'utf-8', cwd: dir, env: { ...hermeticEnv(), PATH: `${fakeBin}:${process.env.PATH}` }, timeout: 30_000,
         });
-        expect(degraded).toMatch(/^COMMITS: 4$/m);
+        expect(degraded).toMatch(/^COMMITS: 3$/m);
         expect(degraded).toMatch(/^MERGE_COMMITS: 1$/m);
-        expect(degraded).toMatch(/^FIX_RATIO: unknown \(0 detected fixes of 4 all commits; classified=1, unclassifiable=2, merges=1\)$/m);
+        expect(degraded).toMatch(/^FIX_RATIO: unknown \(0 detected fixes of 3 all commits; classified=1, unclassifiable=2, merges=1\)$/m);
         expect(degraded).toMatch(/^FIX_RATIO_CLASSIFIED: unknown \(0\/1 classified non-merge; coverage=33%, 1\/3 non-merge\)$/m);
       } finally {
         fs.rmSync(fakeBin, { recursive: true, force: true });

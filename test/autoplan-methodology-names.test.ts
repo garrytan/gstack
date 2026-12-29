@@ -49,7 +49,7 @@ describe('installed methodology identities', () => {
       const f = fixture(phase, layout);
       const bundle = prepareMethodology(phase, f.file, f.restore);
       expect(bundle.sources).toHaveLength(f.carved ? 2 : 1);
-      if (layout !== 'inlineCodex') expect(f.carved).toBe(true);
+      if (layout !== 'inlineCodex') expect(f.carved).toBe(phase !== 'eng');
       const bytes = readFileSync(bundle.methodologyPath);
       for (const source of bundle.sources) expect(bytes.subarray(source.startByte, source.endByte)).toEqual(Buffer.from(adaptMacOsAsideBlocks(readFileSync(source.path, 'utf8')), 'utf8'));
       const darwinBundle = prepareMethodology(phase, f.file, f.restore, 'darwin');

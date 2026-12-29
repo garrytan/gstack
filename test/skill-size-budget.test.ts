@@ -202,7 +202,9 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     //   command tables live in the carved browse/sections/command-list.md.
     // - design-html: rewritten as one page that loads nothing else.
     const INTENTIONAL_SHRINKS = new Set<string>([
+      'land-and-deploy', // one page instead of 87 KB: merge, release, use it live twice
       'document-release', // one page instead of 101 KB: it only corrects docs, commit by commit
+      'plan-eng-review', // one page instead of 117 KB: it finds what the plan forgot and fixes the plan
       'design-html',
       'spec',
       'scrape', 'diagram', 'open-gstack-browser',

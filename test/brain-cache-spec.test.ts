@@ -60,8 +60,8 @@ describe('brain-cache-spec internal consistency', () => {
     }
   });
 
-  test('autoplan total budget covers the 4 plan-* skills (excluding office-hours)', () => {
-    const autoplanSkills = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'];
+  test('autoplan total budget covers the 3 plan-* skills that load digests (excluding office-hours)', () => {
+    const autoplanSkills = ['plan-ceo-review', 'plan-design-review', 'plan-devex-review'];
     const sum = autoplanSkills.reduce((acc, s) => acc + getSkillBudget(s), 0);
     expect(sum).toBeLessThanOrEqual(AUTOPLAN_PREFLIGHT_BUDGET_BYTES);
   });
@@ -109,12 +109,12 @@ describe('brain-cache-spec internal consistency', () => {
 
   test('helpers return correct values for known names', () => {
     expect(getCacheFile('product')).toBe('product.md');
-    expect(getSkillSubset('plan-eng-review')).toEqual(['product', 'recent-decisions']);
+    expect(getSkillSubset('plan-design-review')).toEqual(['product', 'brand', 'recent-decisions']);
     expect(getSkillBudget('office-hours')).toBe(5120);
   });
 
-  test('all 5 preflight skills are real planning-skill names', () => {
-    const expected = ['office-hours', 'plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'];
+  test('all 4 preflight skills are real planning-skill names', () => {
+    const expected = ['office-hours', 'plan-ceo-review', 'plan-design-review', 'plan-devex-review'];
     expect(getPreflightSkills().sort()).toEqual(expected.sort());
   });
 });

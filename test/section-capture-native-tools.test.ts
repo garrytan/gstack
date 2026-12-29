@@ -3,115 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-test('Eng carve executes its required canonical review helpers only in capture-owned state', async () => {
-  const root = path.resolve(import.meta.dir, '..');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-local-review-'));
-  const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
-  const observedFile = path.join(dir, 'observed.jsonl');
-  const source = path.join(root, 'test/helpers/auq-sdk-capture.ts');
-  const operatorState = path.join(dir, 'operator-state'); fs.mkdirSync(operatorState);
-  fs.writeFileSync(path.join(operatorState, 'config.yaml'), 'codex_reviews: enabled\n');
-  fs.writeFileSync(path.join(bin, 'claude'), String.raw`#!${process.execPath}
-const fs = require('node:fs'), path = require('node:path');
-const {spawnSync} = require('node:child_process');
-const prompt = await Bun.stdin.text(), args = process.argv.slice(2);
-const state = process.env.GSTACK_HOME;
-const helpers = [...prompt.matchAll(/\x60([^\x60]+\/bin\/gstack-review-(?:log|read))\x60/g)].map(m => m[1]);
-if (helpers.length !== 2) throw new Error('Missing canonical helpers');
-if (process.env.GSTACK_STATE_ROOT !== state || path.dirname(state) !== process.cwd()) throw new Error('Foreign state');
-if (!/^codex_reviews: disabled$/m.test(fs.readFileSync(path.join(state,'config.yaml'),'utf8'))) throw new Error('Outside dispatch enabled');
-const tools = args[args.indexOf('--tools') + 1].split(',');
-if (!tools.includes('Bash') || tools.includes('Agent')) throw new Error('Wrong local tool capability');
-console.log(JSON.stringify({type:'system',subtype:'init'}));
-const emit = (id, name, input, output, failed=false) => {
- console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id,name,input}]}}));
- console.log(JSON.stringify({type:'user',message:{content:[{type:'tool_result',tool_use_id:id,content:output,is_error:failed}]}}));
-};
-const section=path.join(process.cwd(),'plan-eng-review/sections/review-sections.md');
-emit('section','Read',{file_path:section},fs.readFileSync(section,'utf8'));
-const report=path.join(process.cwd(),'PLAN.md');
-fs.appendFileSync(report,'\n## GSTACK REVIEW REPORT\nSynthetic smoke artifact; no model review credit.\n');
-const record={skill:'plan-eng-review',timestamp:new Date().toISOString(),status:'issues_open',unresolved:1,critical_gaps:0,issues_found:1,mode:'BIG_CHANGE',outside_status:'disabled',plan_sha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(report)).digest('hex')};
-const input=prompt.includes('invalid-json-control') ? '{' : JSON.stringify(record);
-const write=spawnSync(helpers[0],[input],{cwd:process.cwd(),env:process.env,encoding:'utf8',timeout:5000});
-emit('log','Bash',{command:helpers[0]+' '+JSON.stringify(input)},write.stdout+write.stderr,write.status!==0);
-const read=spawnSync(helpers[1],[],{cwd:process.cwd(),env:process.env,encoding:'utf8',timeout:5000});
-emit('dashboard','Bash',{command:helpers[1]},read.stdout+read.stderr,read.status!==0);
-const files = fs.readdirSync(state,{recursive:true}).map(String).filter(f=>f.endsWith('-reviews.jsonl'));
-fs.appendFileSync(${JSON.stringify(observedFile)},JSON.stringify({args,prompt,state,stateRoot:process.env.GSTACK_STATE_ROOT,helpers,record,writeStatus:write.status,readStatus:read.status,readOutput:read.stdout,files,rows:files.flatMap(file=>fs.readFileSync(path.join(state,file),'utf8').trim().split('\n').map(JSON.parse))})+'\n');
-console.log(JSON.stringify({type:'result',subtype:write.status===0&&read.status===0?'success':'error_during_execution',is_error:write.status!==0||read.status!==0,result:'Local executable smoke only.'}));
-`, { mode: 0o755 });
-  const script = path.join(dir, 'capture.fixture.test.ts');
-  fs.writeFileSync(script, `import {mock,describe,expect} from 'bun:test';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-mock.module(${JSON.stringify(path.join(root,'test/helpers/eval-store.ts'))},()=>({getProjectEvalDir:()=>${JSON.stringify(path.join(dir,'evals'))}}));
-const capture=await import(${JSON.stringify(source)});
-const actualCapture=capture.captureSectionReads;
-mock.module(${JSON.stringify(path.join(root,'test/helpers/e2e-gate.ts'))},()=>({describeE2ETier:()=>describe}));
-mock.module(${JSON.stringify(source)},()=>({...capture,captureSectionReads:async opts=>{
-  expect(opts.nativeReviewOnly).toBe(true); expect(opts.timeout).toBe(480000); expect(opts.maxTurns).toBeUndefined();
-  expect(opts.artifactCommands).toContain('Do not run other shell commands, provider tools, git mutations, implementation, or tests');
-  expect(opts.decisionPolicy).toContain('Do not authorize optional scope');
-  const stateDirs=()=>fs.readdirSync(opts.planDir).filter(n=>n.startsWith('.gstack-section-state-'));
-  try {
-    const successful=await actualCapture({...opts,runId:undefined,timeout:5000,model:'fake-model'});
-    expect(successful.exitReason).toBe('success'); expect(successful.reportProduced).toBe(true);
-    expect(successful.toolCalls.map(c=>c.tool)).toEqual(['Read','Bash','Bash']);
-    expect(stateDirs()).toEqual([]);
-    const failed=await actualCapture({...opts,scenario:'invalid-json-control',runId:undefined,timeout:5000,model:'fake-model'});
-    expect(failed.reportWritten).toBe(true); expect(failed.reportProduced).toBe(false);
-    expect(failed.exitReason).not.toBe('success'); expect(stateDirs()).toEqual([]);
-    const outside=path.join(${JSON.stringify(dir)},'foreign-report.md'); fs.writeFileSync(outside,'preserve');
-    const check=async reportFile=>expect(actualCapture({...opts,reportFile,runId:undefined,model:'fake-model'})).rejects.toThrow();
-    await check(path.relative(opts.planDir,outside));
-    fs.symlinkSync(outside,path.join(opts.planDir,'foreign-link.md')); await check('foreign-link.md');
-    fs.symlinkSync(outside+'.missing',path.join(opts.planDir,'dangling.md')); await check('dangling.md');
-    fs.symlinkSync(${JSON.stringify(dir)},path.join(opts.planDir,'foreign-dir')); await check('foreign-dir/new.md');
-    const alias=opts.planDir+'-alias'; fs.symlinkSync(opts.planDir,alias);
-    try { await expect(actualCapture({...opts,planDir:alias,runId:undefined,model:'fake-model'})).rejects.toThrow('root must not be a symlink'); }
-    finally { fs.unlinkSync(alias); }
-    expect(fs.readFileSync(outside,'utf8')).toBe('preserve'); expect(fs.existsSync(outside+'.missing')).toBe(false);
-    expect(stateDirs()).toEqual([]);
-    return successful;
-  } finally { fs.rmSync(opts.planDir,{recursive:true,force:true}); }
-}}));
-const { registerCarveSectionCase } = await import(${JSON.stringify(path.join(root,'test/helpers/carve-section-case.ts'))});
-registerCarveSectionCase('plan-eng-review');
-`);
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, TMPDIR: dir, TMP: dir, TEMP: dir,
-    GSTACK_HOME: operatorState, GSTACK_STATE_ROOT: operatorState, EVALS_HERMETIC: '1', EVALS: '', EVALS_ALL: '' };
-  delete env.CI;
-  const child = Bun.spawn([process.execPath, 'test', script], { env, cwd: dir, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-  const timer = setTimeout(() => child.kill(), 20_000);
-  try {
-    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    expect(code, stdout + stderr).toBe(0);
-    const launches = fs.readFileSync(observedFile,'utf8').trim().split('\n').map(line=>JSON.parse(line));
-    expect(launches).toHaveLength(2); // Rejected foreign roots never start a child.
-    expect(new Set(launches.map(c=>c.state)).size).toBe(2);
-    for (const launch of launches) {
-      expect(launch.state).not.toBe(operatorState); expect(launch.stateRoot).toBe(launch.state);
-      expect(fs.existsSync(launch.state)).toBe(false);
-      expect(launch.helpers).toEqual(['gstack-review-log','gstack-review-read'].map(name=>path.join(root,'bin',name)));
-      expect(launch.args[launch.args.indexOf('--tools')+1]).toBe('Read,Grep,Glob,Write,Edit,Bash');
-      expect(launch.args[launch.args.indexOf('--max-turns')+1]).toBe('25');
-      expect(launch.readStatus).toBe(0);
-    }
-    expect(launches[0].writeStatus).toBe(0); expect(launches[0].rows).toHaveLength(1);
-    expect(launches[0].rows[0]).toMatchObject(launches[0].record);
-    expect(launches[0].readOutput).toContain(JSON.stringify(launches[0].rows[0]));
-    expect(launches[1].writeStatus).not.toBe(0); expect(launches[1].rows).toEqual([]);
-    expect(launches[1].readOutput).toContain('NO_REVIEWS');
-    expect(fs.readdirSync(operatorState)).toEqual(['config.yaml']);
-    expect(fs.readFileSync(path.join(operatorState,'config.yaml'),'utf8')).toBe('codex_reviews: enabled\n');
-  } finally {
-    clearTimeout(timer); if (child.exitCode === null) child.kill(); await child.exited;
-    fs.rmSync(dir,{recursive:true,force:true});
-  }
-}, 25_000);
-
-test('Eng section producer checkpoints complete outcomes and never credits an exhausted draft', async () => {
+test('a plan-review section producer checkpoints complete outcomes and never credits an exhausted draft', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-section-checkpoints-'));
   const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
   const helper = (name: string) => path.resolve(import.meta.dir, 'helpers', name + '.ts');
@@ -134,7 +26,7 @@ const fs = require('node:fs');
 const prompt = await Bun.stdin.text();
 fs.appendFileSync('observed.jsonl',JSON.stringify({prompt,args:process.argv.slice(2)})+'\\n');
 console.log(JSON.stringify({type:'system',subtype:'init'}));
-console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id:'toolu_01WP9DBmwzdGhTYMJ3Tw8xrT',name:'Read',input:{file_path:process.cwd()+'/plan-eng-review/sections/review-sections.md'}}]}}));
+console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id:'toolu_01WP9DBmwzdGhTYMJ3Tw8xrT',name:'Read',input:{file_path:process.cwd()+'/plan-ceo-review/sections/review-sections.md'}}]}}));
 if (prompt.includes('capture-case:timeout')) {
   console.log(JSON.stringify(${JSON.stringify(incompleteWrite)}));
   console.log(JSON.stringify(${JSON.stringify(exhausted)}));
@@ -152,7 +44,7 @@ const fs=await import('node:fs');
 const results=[];
 for(const scenario of ['delivery','timeout','timeout-partial','synthetic-success']) {
   fs.writeFileSync('PLAN.md','# Original accepted requirements\\n');
-  const capture=await captureSectionReads({planDir:${JSON.stringify(dir)},skillName:'plan-eng-review',scenario:'capture-case:'+scenario,decisionPolicy:'- Preserve the supplied author scope; do not approve excluded work.',reportFile:'PLAN.md',reportMarker:/^## GSTACK REVIEW REPORT\\s*$/m,testName:'eng-checkpoints',timeout:scenario.startsWith('timeout')?300:480000,model:'fake-model'});
+  const capture=await captureSectionReads({planDir:${JSON.stringify(dir)},skillName:'plan-ceo-review',scenario:'capture-case:'+scenario,decisionPolicy:'- Preserve the supplied author scope; do not approve excluded work.',reportFile:'PLAN.md',reportMarker:/^## GSTACK REVIEW REPORT\\s*$/m,testName:'eng-checkpoints',timeout:scenario.startsWith('timeout')?300:480000,model:'fake-model'});
   results.push({scenario,reads:[...capture.readSections],report:capture.reportProduced,written:capture.reportWritten,exit:capture.exitReason,executedWrites:capture.toolCalls.filter(t=>t.tool==='Write').length});
 }
 console.log(JSON.stringify(results));
@@ -175,11 +67,8 @@ console.log(JSON.stringify(results));
     const launches = fs.readFileSync(path.join(dir, 'observed.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(launches).toHaveLength(4);
     for (const launch of launches) {
-      expect(launch.prompt).toContain('When Scope Challenge finishes, save its outcome');
-      expect(launch.prompt).toContain('After each completed review section, save');
-      expect(launch.prompt).toContain('Check the Write/Edit result and Read the saved outcome before advancing');
-      expect(launch.prompt).toContain('also apply when no new choice needs approval');
-      expect(launch.prompt).toContain('all four review sections, including an explicit "No issues found" when applicable');
+      expect(launch.prompt).toContain('Follow each workflow save/readback checkpoint as it occurs');
+      expect(launch.prompt).toContain('As sections finish, add each finding once');
       expect(launch.prompt).toContain('Finish missing required outputs with scoped Edits');
       expect(launch.prompt).toContain("perform the skill's full final Read-back gate");
       expect(launch.prompt).not.toContain("When the workflow is complete, write the skill's final output");
@@ -428,42 +317,33 @@ test('full review capture exposes its actual timeout while other skill requests 
 const observed=[];
 mock.module(${JSON.stringify(helper('session-runner'))},()=>({runSkillTest:async opts=>{observed.push(opts);return {exitReason:'success',toolCalls:[],transcript:[],output:''};}}));
 const {captureSectionReads}=await import(${JSON.stringify(helper('auq-sdk-capture'))});
-for(const skillName of ['plan-ceo-review','plan-eng-review','fixture','ship','office-hours'])for(const timeout of [undefined,480000])await captureSectionReads({planDir:${JSON.stringify(dir)},skillName,scenario:'Complete the supplied scenario.',testName:'deadline-routing',model:'fake-model',...(timeout===undefined?{}:{timeout})});
+for(const skillName of ['plan-ceo-review','fixture','ship','office-hours'])for(const timeout of [undefined,480000])await captureSectionReads({planDir:${JSON.stringify(dir)},skillName,scenario:'Complete the supplied scenario.',testName:'deadline-routing',model:'fake-model',...(timeout===undefined?{}:{timeout})});
 console.log(JSON.stringify(observed));`);
   const child=Bun.spawn([process.execPath,script],{cwd:dir,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
   try{
     const [code,out,err]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
     expect(code,err).toBe(0);
     const requests=JSON.parse(out.trim().split('\n').at(-1)!);
-    expect(requests).toHaveLength(10);
+    expect(requests).toHaveLength(8);
     for(const [i,request] of requests.entries()){
       const timeout=i%2===0?300000:480000;
       expect(request.timeout).toBe(timeout);expect(request.model).toBe('fake-model');expect(request.maxTurns).toBe(25);
-      expect(request.tools).toEqual(['Read','Grep','Glob','Write','Edit','Agent',...(i<4?['Bash']:[])]);
+      expect(request.tools).toEqual(['Read','Grep','Glob','Write','Edit','Agent',...(i<2?['Bash']:[])]);
       expect(request.allowedTools).toEqual(request.tools);
-      if(i<4){
+      if(i<2){
         expect(request.completionReserveMs).toBe(timeout/4);
         expect(request.prompt).toContain('runner-bound deadline and the observed clock');
         expect(request.prompt).toContain('Bash may additionally run exactly `date -u +%Y-%m-%dT%H:%M:%SZ`');
         expect(request.prompt).toContain('Native execution window: '+timeout/1000+' seconds');
         expect(request.prompt).toContain('reserve the final '+timeout/4000+' seconds');
         expect(request.prompt).toContain('Every required section, finding, approval and output still has to be completed');
-        if(i<2){
-          expect(request.prompt).toContain('Follow each workflow save/readback checkpoint as it occurs');
-          expect(request.prompt).toContain('As sections finish, add each finding once');
-          expect(request.prompt).not.toContain('When Scope Challenge finishes, save its outcome');
-          expect(request.prompt).not.toContain('After each completed review section, save');
-          expect(request.prompt).not.toContain('Read the saved outcome before advancing');
-        }else{
-          expect(request.prompt).toContain('When Scope Challenge finishes, save its outcome');
-          expect(request.prompt).toContain('After each completed review section, save');
-          expect(request.prompt).toContain('Read the saved outcome before advancing to the next section');
-        }
+        expect(request.prompt).toContain('Follow each workflow save/readback checkpoint as it occurs');
+        expect(request.prompt).toContain('As sections finish, add each finding once');
       }else{
         expect(request.prompt).not.toContain('Native execution window:');
         expect(request).not.toHaveProperty('completionReserveMs');
         expect(request).not.toHaveProperty('appendSystemPrompt');
-        const skill=['fixture','ship','office-hours'][Math.floor((i-4)/2)]!;
+        const skill=['fixture','ship','office-hours'][Math.floor((i-2)/2)]!;
         const skillPath=path.join(dir,skill,'SKILL.md');
         // Harness properties, not its wording: the one allowed skill path, the
         // scenario, AskUserQuestion fallback, section Read rule, no mutation,

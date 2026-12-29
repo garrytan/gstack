@@ -602,6 +602,41 @@ describe('removed paths in lanes (#3529)', () => {
       });
     });
 
+    describe('an edited runner config runs the tests its changed commands name (#3537)', () => {
+      const reader = (rel: string) =>
+        `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads config', () => assert.ok(fs.readFileSync(path.join(__dirname, '..', ${JSON.stringify(rel)}), 'utf8').length > 0));\n`;
+      const passing = "const test = require('node:test');\ntest('passes', () => {});\n";
+      const pkg = (scripts: Record<string, string>) => `${JSON.stringify({ name: 'fixture', scripts })}\n`;
+      const steps = (...runs: string[]) => `name: Smoke\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n${runs.map(r => `      - name: step\n        run: ${r}\n`).join('')}`;
+
+      test.each([
+        ['package.json script', 'package.json', pkg({ smoke: 'node --test test/util.test.js' }), pkg({ smoke: 'node --test --test-reporter=tap test/util.test.js' }), 'test/util.test.js'],
+        ['nested package.json script', 'packages/app/package.json', pkg({ smoke: 'true' }), pkg({ smoke: 'node --test test/alpha.test.js' }), 'packages/app/test/alpha.test.js'],
+        ['Makefile', 'Makefile', 'smoke:\n\ttrue\n', 'smoke:\n\tnode --test test/util.test.js\n', 'test/util.test.js'],
+        ['workflow step', '.github/workflows/smoke.yml', steps('true'), steps('node --test test/util.test.js'), 'test/util.test.js'],
+      ])('an edited %s', (_how, config, before, after, named) => {
+        const repo = fixture({ baseFiles: { [config]: before, 'test/config-format.test.js': reader(config), 'packages/app/test/alpha.test.js': passing } });
+        commit(repo, { [config]: after });
+        const r = lanes(repo, ['--explain']);
+        expect(r.check.status).toBe('pass');
+        expect(r.ran).toContain(named);
+        expect(r.ran).toContain('test/config-format.test.js');
+        expect(r.out).toContain(`${named} (named by an edited command in ${config})`);
+      });
+
+      test.each([
+        ['another package.json script', 'package.json', pkg({ smoke: 'node --test test/util.test.js', build: 'true' }), pkg({ smoke: 'node --test test/util.test.js', build: 'echo built' })],
+        ['another workflow step', '.github/workflows/smoke.yml', steps('node --test test/util.test.js', 'true'), steps('node --test test/util.test.js', 'echo built')],
+      ])('editing %s leaves the test alone', (_how, config, before, after) => {
+        const repo = fixture({ baseFiles: { [config]: before, 'test/config-format.test.js': reader(config) } });
+        commit(repo, { [config]: after });
+        const r = lanes(repo);
+        expect(r.check.status).toBe('pass');
+        expect(r.ran).toContain('test/config-format.test.js');
+        expect(r.ran).not.toContain('test/util.test.js');
+      });
+    });
+
     function linkOnMain(repo: FixtureRepo, links: Record<string, string>) {
       repo.git('checkout', '-q', 'main');
       for (const [link, target] of Object.entries(links)) {

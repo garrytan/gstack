@@ -20,9 +20,9 @@ describe('skill text fixes from user reports', () => {
     expect(shotgun).toContain('`fonts: <a>; colors: <b>; layouts: <c>; aesthetics: <d>`');
   });
 
-  test('/build-check says what CHECKS: none means and how to declare a check (#4346)', () => {
+  test('/build-check says so when a repo declares no checks, and how to declare one (#4346)', () => {
     const verify = read('build-check/SKILL.md');
-    expect(verify).toContain('this never reaches `READY_FOR_SHIP`');
+    expect(verify).toContain('No checks declared; /build-check ran nothing');
     expect(verify).toContain('`gstack:verify: <command>`');
   });
 

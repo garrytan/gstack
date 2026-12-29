@@ -230,6 +230,48 @@ else
   esac
 fi
 
+# ── Who is who: one person may commit under two names ───────────────────────
+# %aN already applies .mailmap. Beyond that, the same address under two names is
+# one person (SAME_PERSON says which names were joined). Names that only look
+# alike stay apart and are reported: git cannot know. The joined person keeps
+# the reader's own user.name, else the name with the most commits.
+_PEOPLE=$(git log "$REF" "$_S" ${_U:+"$_U"} --no-merges --format='%aN%x09%aE' 2>/dev/null | awk -F '\t' -v me="$_USER_NAME" '
+  function find(x) { while (up[x] != x) x = up[x]; return x }
+  function plain(s) { s = tolower(s); gsub(/[^a-z0-9]/, "", s); return s }
+  $1 == "" { next }
+  {
+    n[$1]++; mail = tolower($2)
+    if (!($1 in up)) { up[$1] = $1; order[++count] = $1 }
+    login = mail; sub(/@.*/, "", login); sub(/^[0-9]+\+/, "", login)
+    logins[$1] = logins[$1] " " plain(login) " "
+    if (mail == "") next
+    if (mail in owner) up[find($1)] = find(owner[mail]); else owner[mail] = $1
+  }
+  END {
+    for (i = 1; i <= count; i++) {
+      x = order[i]; g = find(x)
+      if (!(g in best) || x == me || (best[g] != me && n[x] > n[best[g]])) best[g] = x
+    }
+    for (i = 1; i <= count; i++) if (best[find(order[i])] != order[i]) printf "J\t%s\t%s\n", order[i], best[find(order[i])]
+    for (i = 1; i <= count; i++) for (j = i + 1; j <= count; j++) {
+      a = order[i]; b = order[j]; if (find(a) == find(b)) continue
+      pa = plain(a); pb = plain(b)
+      if (length(pa) > 4 && (pa == pb || index(logins[b], " " pa " ")) || length(pb) > 4 && index(logins[a], " " pb " ")) printf "M\t%s\t%s\n", a, b
+    }
+  }
+' || true)
+
+# Files a tool writes, not a person: build output, and lock files (every
+# *.lock plus the ones named otherwise). Shared by the two passes that count lines.
+_NOT_WRITTEN_BY_HAND='
+  function is_generated(p) {
+    return (p ~ /(^|\/)(\.build|build|dist|out|target|vendor|node_modules|DerivedData|\.next|\.nuxt|__pycache__|coverage)\//)
+  }
+  function is_lock(p) {
+    return (p ~ /(^|\/)([^\/]+\.lock|bun\.lockb|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|packages\.lock\.json|go\.sum|(Package|Cartfile)\.resolved|gradle\.lockfile|\.terraform\.lock\.hcl)"?$/)
+  }
+'
+
 # ── Main pass: one numstat walk computes the whole per-commit metric family ──
 # Emits COMMIT: lines (newest first, capped) plus every aggregate. Subjects may
 # contain '|', so fields are re-joined from index 7 on. Test-file detection is
@@ -237,18 +279,21 @@ fi
 # suffix-based .test./.spec./_test./_spec.) plus the conventions other
 # languages name tests by: SwiftPM/XCTest Tests/ dirs and FooTests.swift,
 # pytest/minitest test_*.py|rb, Terraform *.tftest.hcl and Bats *.bats.
-# Generated output is skipped entirely and prose is never a test (#2812,
-# #2809, #2037).
+# Generated output and lock files are skipped entirely and prose is never a test
+# (#2812, #2809, #2037). Merge commits are listed and counted apart: they are not
+# commits of anyone's work. Bots are not contributors.
 git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
-    --format='C|%h|%aN|%at|%ad|%P|%s' --numstat 2>/dev/null | awk \
+    --format='C|%h|%aN|%aE|%at|%ad|%P|%s' --numstat 2>/dev/null | PEOPLE="$_PEOPLE" awk \
     -v ext_scanned="$_BM_SCANNED" \
     -v ext_commit_types="$_BM_COMMIT_TYPES" \
     -v ext_fix_ratio="$_BM_FIX_RATIO" \
-    -v ext_fix_ratio_cls="$_BM_FIX_RATIO_CLASSIFIED" '
-  # Generated output is not authored code: a committed build directory would
-  # dominate FOCUS_SCORE and count its Test/ subdirs as test LOC.
-  function is_generated(p) {
-    return (p ~ /(^|\/)(\.build|build|dist|out|target|vendor|node_modules|DerivedData|\.next|\.nuxt|__pycache__|coverage)\//)
+    -v ext_fix_ratio_cls="$_BM_FIX_RATIO_CLASSIFIED" "$_NOT_WRITTEN_BY_HAND"'
+  BEGIN {
+    np = split(ENVIRON["PEOPLE"], people, "\n")
+    for (i = 1; i <= np; i++) { split(people[i], pp, "\t"); if (pp[1] == "J") joined[pp[2]] = pp[3] }
+  }
+  function is_bot(name, mail) {
+    return (name ~ /\[bot\]$/ || mail ~ /\[bot\]@/ || tolower(name) ~ /[ _-]bot$/ || name == "github-actions")
   }
   # "spec" is overloaded: spec/ is RSpec, docs/.../specs/*.md are written specifications.
   function is_prose(p) {
@@ -275,27 +320,23 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
   }
   function flush() {
     if (h == "") return
+    if (cmerge) {
+      merges++; types["merge"]++
+      if (merges <= 300) printf "MERGE_COMMIT: %s|%s|%s|%s\n", h, author, dt, subj
+      h = ""; return
+    }
     commits++
+    if (bot) { botcommits++; bots[author] = 1 }
     ins += cins; del += cdel; tins += ctins
     files_sum = (cfiles > 20 ? 20 : cfiles); weighted += files_sum
-    t = type_of(subj, cmerge); types[t]++; atypes[author "|" t]++
-    if (t == "merge") merges++
+    t = type_of(subj, 0); types[t]++; atypes[author "|" t]++
     hour = substr(dt, 12, 2); hours[hour]++; ahours[author "|" hour]++
     day = substr(dt, 1, 10); days[day] = 1
-    wk = int((anchor - at) / 604800)
-    wcommits[wk]++; wins[wk] += cins; wdel[wk] += cdel; wtins[wk] += ctins
-    if (wk > maxwk) maxwk = wk
+    when[commits] = at; whenins[commits] = cins; whendel[commits] = cdel; whentins[commits] = ctins
     acommits[author]++; ains[author] += cins; adel[author] += cdel; atins[author] += ctins
     loc = cins + cdel; sizes[bucket_of(loc)]++
     if (loc > bigloc) { bigloc = loc; bigline = h "|" loc "|" author "|" subj }
     if (loc > abigloc[author]) { abigloc[author] = loc; abig[author] = h "|" loc "|" subj }
-    # 45-minute session gaps (walked newest→oldest; equivalent to ascending).
-    if (prev_at == 0) { sess = 1; sess_end = at; }
-    else if (prev_at - at > 2700) {
-      sess_dur = (sess_end - sess_start_at) / 60; classify(sess_dur)
-      sess++; sess_end = at
-    }
-    sess_start_at = at; prev_at = at
     if (commits <= 300) printf "COMMIT: %s|%s|%s|+%d/-%d|%s\n", h, author, dt, cins, cdel, subj
     h = ""
   }
@@ -306,14 +347,16 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
   /^C\|/ {
     flush()
     n = split($0, a, "|")
-    h = a[2]; author = a[3]; at = a[4] + 0; dt = a[5]
-    cmerge = (split(a[6], _mp, " ") > 1 ? 1 : 0)
-    subj = a[7]; for (i = 8; i <= n; i++) subj = subj "|" a[i]
-    if (anchor == 0) anchor = at
+    h = a[2]; author = a[3]; bot = is_bot(a[3], a[4]); at = a[5] + 0; dt = a[6]
+    if (!bot && author in joined) author = joined[author]
+    cmerge = (split(a[7], _mp, " ") > 1 ? 1 : 0)
+    subj = a[8]; for (i = 9; i <= n; i++) subj = subj "|" a[i]
+    if (at > anchor) anchor = at
     cins = 0; cdel = 0; ctins = 0; cfiles = 0
     next
   }
   /^[0-9-]+\t/ {
+    if (is_lock($3)) { lockins += $1; lockdel += $2; next }
     if (is_generated($3)) next
     if ($1 != "-") cins += $1; if ($2 != "-") cdel += $2
     if ($1 != "-" && is_test($3)) ctins += $1
@@ -325,12 +368,34 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
   }
   END {
     flush()
-    if (commits > 0 && prev_at != 0) { sess_dur = (sess_end - sess_start_at) / 60; classify(sess_dur) }
+    for (i = 1; i <= commits; i++) {
+      wk = int((anchor - when[i]) / 604800)
+      wcommits[wk]++; wins[wk] += whenins[i]; wdel[wk] += whendel[i]; wtins[wk] += whentins[i]
+      if (wk > maxwk) maxwk = wk
+    }
+    # git lists commits by when they landed; a rebased or cherry-picked one was
+    # written earlier than its neighbours. Newest first, by when it was written.
+    for (i = 2; i <= commits; i++) {
+      t = when[i]; for (j = i - 1; j > 0 && when[j] < t; j--) when[j + 1] = when[j]
+      when[j + 1] = t
+    }
+    # A pause of more than 45 minutes ends a session.
+    for (i = 1; i <= commits; i++) {
+      if (i == 1 || when[i - 1] - when[i] > 2700) { sess++; sess_end = when[i] }
+      if (i == commits || when[i] - when[i + 1] > 2700) classify((sess_end - when[i]) / 60)
+    }
     if (commits > 300) printf "COMMIT_LIST_TRUNCATED: showing 300 of %d (newest first; git log for the rest)\n", commits
     printf "COMMITS: %d\n", commits
     printf "MERGE_COMMITS: %d\n", merges
-    nauth = 0; for (au in acommits) nauth++
+    printf "BOT_COMMITS: %d\n", botcommits
+    nauth = 0; for (au in acommits) if (!(au in bots)) nauth++
     printf "CONTRIBUTORS: %d\n", nauth
+    for (i = 1; i <= np; i++) {
+      split(people[i], pp, "\t")
+      if (pp[1] == "J") printf "SAME_PERSON: %s = %s (same address)\n", pp[3], pp[2]
+      if (pp[1] == "M") printf "MAYBE_SAME_PERSON: %s / %s (counted as two: different addresses, git cannot tell)\n", pp[2], pp[3]
+    }
+    printf "LOCKFILE_LINES: +%d/-%d (not counted below)\n", lockins, lockdel
     printf "INSERTIONS: %d\n", ins
     printf "DELETIONS: %d\n", del
     printf "NET_LOC: %d\n", ins - del
@@ -349,7 +414,8 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
     printf "AVG_SESSION_MINUTES: %d\n", (sess > 0 ? total_mins / sess : 0)
     if (total_mins >= 5) printf "LOC_PER_SESSION_HOUR: %d\n", int(ins / (total_mins / 60) / 50 + 0.5) * 50
     else printf "LOC_PER_SESSION_HOUR: n/a (too little session time)\n"
-    ext_matches_window = (ext_scanned ~ /^[0-9]+$/ && (ext_scanned + 0) == commits)
+    all = commits + merges
+    ext_matches_window = (ext_scanned ~ /^[0-9]+$/ && (ext_scanned + 0) == all)
     if (ext_matches_window && ext_commit_types != "") {
       printf "COMMIT_TYPES: %s\n", ext_commit_types
     } else {
@@ -361,25 +427,26 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
       printf "FIX_RATIO: %s\n", ext_fix_ratio
       if (ext_fix_ratio_cls != "") printf "FIX_RATIO_CLASSIFIED: %s\n", ext_fix_ratio_cls
     } else {
-      non_merge = commits - merges
+      mg = types["merge"] + 0
+      non_merge = all - mg
       unclass = types["other"] + 0
       cls = non_merge - unclass
       fixes = types["fix"] + types["revert"] + 0
-      if (commits <= 0) {
+      if (all <= 0) {
         printf "FIX_RATIO: n/a\n"
         printf "FIX_RATIO_CLASSIFIED: n/a\n"
       } else if (non_merge <= 0) {
-        printf "FIX_RATIO: 0%% (0/%d all commits; classified=0, unclassifiable=0, merges=%d)\n", commits, merges
-        printf "FIX_RATIO_CLASSIFIED: n/a (0 non-merge commits; merges=%d)\n", merges
+        printf "FIX_RATIO: 0%% (0/%d all commits; classified=0, unclassifiable=0, merges=%d)\n", non_merge, mg
+        printf "FIX_RATIO_CLASSIFIED: n/a (0 non-merge commits; merges=%d)\n", mg
       } else if (fixes == 0 && (cls == 0 || unclass * 4 >= non_merge)) {
         cov = int(cls * 100 / non_merge + 0.5)
-        printf "FIX_RATIO: unknown (0 detected fixes of %d all commits; classified=%d, unclassifiable=%d, merges=%d)\n", commits, cls, unclass, merges
+        printf "FIX_RATIO: unknown (0 detected fixes of %d all commits; classified=%d, unclassifiable=%d, merges=%d)\n", non_merge, cls, unclass, mg
         printf "FIX_RATIO_CLASSIFIED: unknown (0/%d classified non-merge; coverage=%d%%, %d/%d non-merge)\n", cls, cov, cls, non_merge
       } else {
-        all_pct = int(fixes * 100 / commits + 0.5)
+        all_pct = int(fixes * 100 / non_merge + 0.5)
         cls_pct = (cls > 0 ? int(fixes * 100 / cls + 0.5) : 0)
         cov = int(cls * 100 / non_merge + 0.5)
-        printf "FIX_RATIO: %d%% (%d/%d all commits; classified=%d, unclassifiable=%d, merges=%d)\n", all_pct, fixes, commits, cls, unclass, merges
+        printf "FIX_RATIO: %d%% (%d/%d all commits; classified=%d, unclassifiable=%d, merges=%d)\n", all_pct, fixes, non_merge, cls, unclass, mg
         printf "FIX_RATIO_CLASSIFIED: %d%% (%d/%d classified non-merge; coverage=%d%%, %d/%d non-merge)\n", cls_pct, fixes, cls, cov, cls, non_merge
       }
     }
@@ -430,8 +497,8 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
       for (key in atypes) { split(key, kk, "|"); if (kk[1] == ba) tl = tl (tl == "" ? "" : ",") kk[2] ":" atypes[key] }
       ph = ""; phc = -1
       for (key in ahours) { split(key, kk, "|"); if (kk[1] == ba && ahours[key] > phc) { phc = ahours[key]; ph = kk[2] } }
-      printf "AUTHOR: %s|commits=%d|ins=%d|del=%d|test_ratio=%s|top_areas=%s|types=%s|peak_hour=%s\n", ba, acommits[ba], ains[ba], adel[ba], tr, areas, tl, ph
-      if (abig[ba] != "") printf "AUTHOR_BIGGEST: %s|%s\n", ba, abig[ba]
+      printf "%s: %s|commits=%d|ins=%d|del=%d|test_ratio=%s|top_areas=%s|types=%s|peak_hour=%s\n", (ba in bots ? "BOT" : "AUTHOR"), ba, acommits[ba], ains[ba], adel[ba], tr, areas, tl, ph
+      if (abig[ba] != "" && !(ba in bots)) printf "AUTHOR_BIGGEST: %s|%s\n", ba, abig[ba]
     }
     # Weekly buckets, newest week first (w0 = week containing the newest commit).
     for (w = 0; w <= maxwk; w++) {
@@ -443,7 +510,7 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
 ' || true
 
 # ── Co-author trailers: AI-assist count + human co-author credit lines ──────
-git log "$REF" "$_S" ${_U:+"$_U"} \
+git log "$REF" "$_S" ${_U:+"$_U"} --no-merges \
     --format='%h %(trailers:key=Co-Authored-By,valueonly,separator=;)' 2>/dev/null | awk '
   {
     if (NF < 2) next
@@ -464,8 +531,10 @@ git log "$REF" "$_S" ${_U:+"$_U"} \
 ' || true
 
 # ── Logical SLOC added: non-blank, non-comment added lines in the window ────
-_LSLOC=$(git log "$REF" "$_S" ${_U:+"$_U"} -p --format= 2>/dev/null | awk '
-  /^\+/ && !/^\+\+\+/ {
+# Generated output and lock files are left out here too.
+_LSLOC=$(git log "$REF" "$_S" ${_U:+"$_U"} -p --format= 2>/dev/null | awk "$_NOT_WRITTEN_BY_HAND"'
+  /^diff --git / { skip = is_generated($0) || is_lock($0); next }
+  /^\+/ && !/^\+\+\+/ && !skip {
     l = substr($0, 2); gsub(/^[ \t]+|[ \t]+$/, "", l)
     if (l == "") next
     if (l ~ /^(\/\/|#|\*|\/\*|<!--|--)/) next

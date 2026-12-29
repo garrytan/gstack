@@ -46,54 +46,40 @@ test('ship design-lite honors codex_reviews like every other opt-in caller (#310
   }
 });
 
-test('CEO and Eng describe the actual disabled route and completion validator', () => {
+test('the CEO review describes the actual disabled route and completion validator', () => {
   for (const host of ALL_HOST_CONFIGS) {
-    for (const skillName of ['plan-ceo-review', 'plan-eng-review']) {
-      const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
-      const output = generateCodexPlanReview(ctx);
-      expect(output).not.toContain('Skip this section entirely');
-      if (skillName === 'plan-ceo-review') {
-        expectTokens(output.replace(/\s+/g, ' '), ['`disabled`'], 'output.replace(/\s+/g,  )');
-        expect(output).toContain('"outside_status":"disabled"');
-      } else expect(output).toContain('persist `outside_status: disabled` with the guarded');
-      const promptEnd = output.indexOf('\n<plan content>"');
-      const prompt = output.slice(output.lastIndexOf('\n"', promptEnd) + 1, promptEnd);
-      expect(prompt.startsWith('"')).toBe(true);
-      expect(prompt.split('\n')[0]).toContain('.claude/skills/');
-      expect(prompt).toContain('Write Recommendation: <action> because <specific reason> on its own line directly above `VERDICT:`');
-      expect(prompt).toContain(OUTSIDE_VERDICT_REQUEST);
-      expectMentions(prompt, [['no', 'findings', 'explain']], 'prompt');
-      const invocation = outsideVoiceInvocation(ctx);
-      expect(invocation).toContain('standalone Recommendation line directly above `VERDICT:`');
-      expect(invocation).toContain('missing Recommendation: <action> because <reason> markers');
-      expect(invocation).not.toContain('score/severity/completion');
-      if (skillName === 'plan-eng-review') {
-        const routing = output.slice(output.indexOf('**Outcome routing:**'), output.indexOf('**Disabled is a terminal branch'));
-        expect(routing).toMatch(/\| Disabled \|[^\n]*No prompt, outside process or native replacement\./);
-        expect(routing).toMatch(/\| Any other mode \(`not_installed`, `offline`, `under_current_harness`\) \|[^\n]*Native fallback\./);
-        expect(routing).toMatch(/\| Outside execution or output validation fails \|[^\n]*finish termination, then use Native fallback\./);
-        expect(routing).toMatch(/\| Native fallback unavailable or fails \|[^\n]*No clean-review credit\./);
-        const fallback = output.slice(output.indexOf('**Native fallback'), output.indexOf('Dispatch via the Agent tool'));
-        expectMentions(fallback.replace(/\s+/g, ' '), [['no', 'immediately', 'replacement']], 'fallback.replace(/\s+/g,  )');
-        const bounded = output.slice(output.indexOf('**Bounded outside-voice wait'), output.indexOf('**Cross-model tension:**'));
-        expectMentions(bounded, [['never', 'supplies', 'coverage']], 'bounded');
-        expect(output).toContain('A completed native fallback uses SOURCE=in-host, OUTSIDE_STATUS=unavailable, and STATUS=clean or issues_found from its findings');
-        expect(output).toContain('"unavailable" if neither reviewer completed');
-        expectMentions(output, [['never', 'coverage', 'missing']], 'output');
-        // Compact prose must retain the actual wrong-harness execution guard.
-        expect(invocation).toContain('exit 78');
-        expect(invocation.indexOf('exit 78')).toBeLessThan(invocation.indexOf('_OUTSIDE_TMP=$(mktemp'));
-      } else {
-        const prose = output.replace(/\s+/g, ' ');
-        const fallback = prose.slice(prose.indexOf('**Native fallback —'), prose.indexOf('Dispatch via the Agent tool'));
-        expectMentions(fallback, [['before', 'immediately', 'dispatch']], 'fallback');
-        expect(fallback).toContain('`CODEX_MODE: disabled`, return to **Record the disabled outcome** without dispatching');
-        expectMentions(prose, [['never', 'replacement', 'rechecks']], 'prose');
-        expectMentions(prose, [['never', 'supplies', 'coverage']], 'prose');
-        expect(invocation).toContain('exit 78');
-        expect(invocation.indexOf('exit 78')).toBeLessThan(invocation.indexOf('_OUTSIDE_TMP=$(mktemp'));
-      }
-    }
+    const skillName = 'plan-ceo-review';
+    const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
+    const output = generateCodexPlanReview(ctx);
+    expect(output).not.toContain('Skip this section entirely');
+    expect(output).toContain('`disabled`');
+    expect(output).toContain('"outside_status":"disabled"');
+    const promptEnd = output.indexOf('\n<plan content>"');
+    const prompt = output.slice(output.lastIndexOf('\n"', promptEnd) + 1, promptEnd);
+    expect(prompt.startsWith('"')).toBe(true);
+    expect(prompt.split('\n')[0]).toContain('.claude/skills/');
+    expect(prompt).toContain('Write Recommendation: <action> because <specific reason> on its own line directly above `VERDICT:`');
+    expect(prompt).toContain(OUTSIDE_VERDICT_REQUEST);
+    expectMentions(prompt, [['no', 'findings', 'explain']], 'prompt');
+    const invocation = outsideVoiceInvocation(ctx);
+    expect(invocation).toContain('standalone Recommendation line directly above `VERDICT:`');
+    expect(invocation).toContain('missing Recommendation: <action> because <reason> markers');
+    expect(invocation).not.toContain('score/severity/completion');
+    const routing = output.slice(output.indexOf('**Outcome routing:**'), output.indexOf('**Record the disabled outcome:**'));
+    expect(routing).toMatch(/\| Any other mode \(`not_installed`, `offline`, `under_current_harness`\) \|[^\n]*Native fallback\./);
+    expect(routing).toMatch(/\| Outside execution or output validation fails \|[^\n]*finish termination, then use Native fallback\./);
+    expect(routing).toMatch(/\| Native fallback unavailable or fails \|[^\n]*No clean-review credit\./);
+    expect(output).toContain('A completed native fallback uses SOURCE=in-host, OUTSIDE_STATUS=unavailable, and STATUS=clean or issues_found from its findings');
+    expect(output).toContain('"unavailable" if neither reviewer completed');
+    const prose = output.replace(/\s+/g, ' ');
+    const fallback = prose.slice(prose.indexOf('**Native fallback —'), prose.indexOf('Dispatch via the Agent tool'));
+    expectMentions(fallback, [['before', 'immediately', 'dispatch']], 'fallback');
+    expect(fallback).toContain('`CODEX_MODE: disabled`, return to **Record the disabled outcome** without dispatching');
+    expectMentions(prose, [['never', 'replacement', 'rechecks']], 'prose');
+    expectMentions(prose, [['never', 'supplies', 'coverage']], 'prose');
+    // Compact prose must retain the actual wrong-harness execution guard.
+    expect(invocation).toContain('exit 78');
+    expect(invocation.indexOf('exit 78')).toBeLessThan(invocation.indexOf('_OUTSIDE_TMP=$(mktemp'));
   }
   expect(validateOutsideReview('Recommendation: proceed because no findings remain.\nVERDICT: CLEAN', 'review').completed).toBe(true);
   expect(validateOutsideReview('Recommendation: proceed because no findings remain.', 'review').completed).toBe(false);
@@ -111,7 +97,7 @@ test('plan-review run headers admit only the CODEX_MODE values their preflight p
     .flatMap(fence => [...fence[1].matchAll(/(?:echo 'CODEX_MODE: |_CODEX_MODE=")([a-z_]+)/g)].map(match => match[1])))].sort();
   const headers = (output: string) => [...output.matchAll(/^\*\*If \`CODEX_MODE:[^\n]*$/gm)].map(match => match[0]);
   for (const host of ALL_HOST_CONFIGS) {
-    for (const skillName of ['plan-ceo-review', 'plan-eng-review', 'plan-devex-review']) {
+    for (const skillName of ['plan-ceo-review', 'plan-devex-review']) {
       const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
       const output = generateCodexPlanReview(ctx);
       const where = `${host.name} ${skillName}`;

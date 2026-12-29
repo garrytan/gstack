@@ -50,7 +50,7 @@ Implement the change in your normal Claude Code session using the design summary
 
 If you want extra guardrails while editing — for example, when touching migrations, scripts, or a shared module — the core pack includes two optional safety toggles:
 
-- `/careful` warns before destructive commands like `rm -rf`, `git push --force`, or `DROP TABLE`.
+- `/careful` warns before destructive commands like `rm -rf`, `git push --force`, or `DROP TABLE`. Without it, gstack only refuses a wipe of a disk, the home folder, or a system or personal folder.
 - `/freeze src/invoices/` restricts edits to one directory until you run `/unfreeze`.
 
 Commit your working changes on the feature branch (or leave them staged/unstaged in the branch) when the implementation looks solid.
@@ -87,14 +87,13 @@ When your tests are green and the app works, hand off the release mechanics to `
 /gstack-ship
 ```
 
-`/gstack-ship` walks through the final checklist in order:
+Typed on its own, `/gstack-ship` stops at the pull request:
 
-1. Syncs your branch with the base branch so you catch merge conflicts before opening the PR.
-2. Runs your test suite and audits test coverage for the code paths your diff changed.
-3. Runs its pre-landing review gate so nothing unreviewed sneaks into the final commit.
-4. Pushes your branch and opens a pull request with a concise, plain-English summary of what changed, why, and how it was verified.
+1. It corrects the docs your change makes wrong, and writes the version and changelog entry if your project keeps them.
+2. It runs your tests on the commit it's about to push.
+3. It scans every commit for keys, pushes your branch and opens a pull request that says how to undo the change.
 
-You end the sprint with a clean, tested, reviewed PR ready for your teammates to merge.
+You end the sprint with a tested PR ready for your teammates to merge. If you'd rather have it live, say so: `/gstack-ship and release it`.
 
 ## What you built
 
@@ -104,7 +103,7 @@ In one cycle using only the default core install, you:
 - Turned a rough idea into a concrete design summary with `/office-hours`
 - Caught structural and edge-case bugs before PR review with `/review`
 - Verified the running feature end to end
-- Synced, tested, and opened a clean pull request with `/gstack-ship`
+- Tested your change and opened a clean pull request with `/gstack-ship`
 
 ## What to do next
 

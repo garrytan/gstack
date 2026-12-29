@@ -19,7 +19,7 @@
 import { MIN_POLL_MS, pollDelayMs } from './gh-poll';
 import { mergedChecksFor } from './land-docs-only';
 import { landMergedCi } from './land-merged-ci';
-import { changedCheckouts, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
+import { changedCheckouts, CHECK_TIMEOUT_MS, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
 import { landPlan } from './plan-record';
 import { classifyRelease, RELEASE_BRANCH } from './release-stamp';
 import { versionAtRef } from './restamp';
@@ -27,7 +27,7 @@ import type { ShipPolicy } from './ship-policy';
 import { shArg, untested } from './land-untested';
 import { ciAtHead, loadBasePolicy, type QueueContext, type StepOutput } from './ship-queue';
 import { git, queueHooksOff, type QueueFailure } from '../crew/lib/ship-queue-gate';
-import { acquireLandLock, DIRECT_LOCK_TTL_MS, lockLabel, ownsLock, readLock, type HeldLandLock, type LandLock } from '../crew/lib/ship-queue-land-lock';
+import { acquireLandLock, LAND_LEASE_MS, lockExpiry, lockLabel, ownsLock, readLock, type HeldLandLock, type LandLock } from '../crew/lib/ship-queue-land-lock';
 import { isLabSession } from './lab-provenance';
 import * as os from 'node:os';
 import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
@@ -59,6 +59,8 @@ export function verifyPin(ctx: QueueContext, o: { pr: string; pin: string }): St
 }
 
 const isSha = (s: string | undefined) => /^[0-9a-f]{40,64}$/.test(s ?? '');
+/** The lease while one of land.merged_checks runs: land makes no git call until it ends. */
+const CHECK_LEASE_MS = CHECK_TIMEOUT_MS + LAND_LEASE_MS;
 /** The hold a direct land sets while land.merged_checks run detached, outside its process group: a land that stops there needs a person. */
 const CHECKS_HOLD = 'land.merged_checks were running when it stopped, so a check may still run and the checkout\'s git directory was never compared';
 
@@ -145,7 +147,7 @@ function havePin(root: string, pr: string, pin: string, branch?: string): boolea
 }
 
 /** The merge commit's tree is the pin merged onto the merge commit's first parent: GitHub merged exactly the pin. A read that fails is "cannot verify", never a mismatch. */
-function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, merge: string, lines: string[], run: string, now: Date, stamped?: string | 'pin-parent', merged: { checks: string[]; on?: string; allow?: boolean; hold?: (reason: string | null) => boolean } = { checks: [] }): StepOutput {
+function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, merge: string, lines: string[], run: string, now: Date, stamped?: string | 'pin-parent', merged: { checks: string[]; on?: string; allow?: boolean; held?: HeldLandLock } = { checks: [] }): StepOutput {
   const cannot = (why: string): StepOutput => ({ ok: false, run, lines, failure: { code: 'QUEUE_NOT_READY', message: `#${pr} merged as ${merge.slice(0, 12)}, but land cannot verify it: ${why}`, fix: `fix the read named, then rerun gstack-ship-queue land --pr ${pr} --pin ${pin}; it goes straight to the tree check` } });
   if (!git(root, ['fetch', '-q', 'origin', ctx.base]).ok) return cannot(`git fetch origin ${ctx.base} failed`);
   if (!havePin(root, pr, pin)) return cannot(`the pin ${pin.slice(0, 12)} is not in this clone and refs/pull/${pr}/head did not fetch it`);
@@ -160,9 +162,9 @@ function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, m
     else if (!merged.checks.length) return unverified('the base policy lists no land.merged_checks to run on it');
     else if (!merged.allow) return { ok: false, run, lines, failure: { code: 'REPO_COMMANDS_NOT_ALLOWED', message: `${onto}, so land must run land.merged_checks on the tree that landed; they are repo commands, so nothing ran`, fix: `rerun gstack-ship-queue land --pr ${pr} --pin ${pin} --allow-repo-commands` } };
     else {
-      if (merged.hold && !merged.hold(CHECKS_HOLD)) return cannot('it could not record under the state root that land.merged_checks are about to run (make $GSTACK_STATE_ROOT/ship-queue/land-owners writable)');
-      const mc = runMergedChecks(root, parent, pin, merged.checks);
-      if (!changedCheckouts.has(root)) merged.hold?.(null);
+      if (merged.held && !merged.held.hold(CHECKS_HOLD)) return cannot('it could not record under the state root that land.merged_checks are about to run (make $GSTACK_STATE_ROOT/ship-queue/land-owners writable)');
+      const mc = runMergedChecks(root, parent, pin, merged.checks, undefined, () => { merged.held?.beat(CHECK_LEASE_MS); return null; });
+      if (!changedCheckouts.has(root)) { merged.held?.hold(null); merged.held?.beat(); }
       if (!mc.ok) return mc.setup ? cannot(mc.detail) : unverified(`land.merged_checks did not pass on it: ${mc.detail}`);
       lines.push(`MERGED_CHECKS: pass tree=${mc.tree} base=${parent} (after the merge, on the base GitHub merged onto)`);
     }
@@ -204,7 +206,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   const journal = `land-pin:${o.pin}`;
   const unlock = `LOCK: warn land.merged_checks changed the checkout's git directory, so land pushed no lock release and the land lock stays held; once every path it names is restored from a trusted copy, release the lock without running the checks: gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} (without --allow-repo-commands)`;
   const takeLock = () => acquireLandLock({
-    root, remote, holder: `${os.hostname()}:${process.pid}`, owner: { pr: o.pr }, journal, now, phase: () => 'merging', breakLock: o.breakLock, processScoped: { ttlMs: DIRECT_LOCK_TTL_MS }, releasesHold: !o.allowRepoCommands,
+    root, remote, holder: `${os.hostname()}:${process.pid}`, owner: { pr: o.pr }, journal, now, phase: () => 'merging', breakLock: o.breakLock, lease: { ms: LAND_LEASE_MS }, releasesHold: !o.allowRepoCommands,
     takeover: (held: LandLock) => !held.train && held.pr === o.pr && held.journal.startsWith('land-pin:') ? `LOCK: taking over #${o.pr}'s land lock that an earlier land --pin run left (${held.journal}, since ${held.started_at})` : null,
   });
   if (info.state === 'MERGED' && info.headRefOid === o.pin && isSha(info.mergeCommit?.oid)) {
@@ -216,7 +218,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     if (left.state !== 'held' || !ownsLock(left.lock, { pr: o.pr }, journal)) return out;
     const got = takeLock();
     const freed = 'held' in got && got.held.release();
-    return { ...out, lines: [...out.lines, freed ? `LOCK: released the land lock an earlier run of this land left` : `LOCK: warn the land lock an earlier run of this land left is still held; rerun this land to release it`] };
+    return { ...out, lines: [...out.lines, freed ? `LOCK: released the land lock an earlier run of this land left` : `LOCK: warn the land lock an earlier run of this land took is still held (${'failure' in got ? got.failure.message : 'its release push failed'})`] };
   }
   if (info.state !== 'OPEN') return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} is ${info.state}` });
   if (info.headRefOid !== o.pin) return fail(lines, { code: 'QUEUE_LAND_PIN_MOVED', message: `#${o.pr}'s head is ${info.headRefOid.slice(0, 12)}, not the pin ${o.pin.slice(0, 12)}`, fix: `the lane runs /gstack-ship and gstack-ship-queue ready --pr ${o.pr} at the new head and reports READY with it` });
@@ -287,6 +289,10 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     if ('failure' in got) return fail(lines, got.failure);
     held = got.held;
   }
+  const overtaken = (f: QueueFailure): QueueFailure => {
+    const by = readLock(root, remote);
+    return { ...f, message: `${f.message}${by.state === 'held' ? `: ${lockLabel(by.lock)} holds it now (${by.lock.holder})` : ''}; this land stopped and merged nothing`, fix: 'rerun land once that land finished' };
+  };
   const locked = (): StepOutput => {
     if (held && !git(root, ['fetch', '-q', 'origin', ctx.base]).ok) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot re-fetch origin/${ctx.base} under the land lock`, fix: 'fix the fetch, then rerun land' });
     const tip = git(root, ['rev-parse', `origin/${ctx.base}`]).out;
@@ -314,13 +320,15 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       } else if (checks.length && !o.allowRepoCommands) return fail(lines, { code: 'REPO_COMMANDS_NOT_ALLOWED', message: `${moved}, so land must run land.merged_checks on the pin merged onto it; they are repo commands (the merged tree's package.json decides what they run), so nothing ran and nothing merged`, fix: `rerun gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} --allow-repo-commands${noTest ? ' --docs-only' : ''}` });
       else {
         if (checks.length && held && !held.hold(CHECKS_HOLD)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `${moved}, and land could not record under the state root that land.merged_checks are about to run, so a land that stopped during them would look gone; nothing ran and nothing merged`, fix: 'make $GSTACK_STATE_ROOT/ship-queue/land-owners writable (or free disk space), then rerun land' });
-        const built = checks.length ? runMergedChecks(root, tip, o.pin, checks) : mergedCommit(root, tip, o.pin);
+        const built = checks.length ? runMergedChecks(root, tip, o.pin, checks, undefined, () => held?.beat(CHECK_LEASE_MS)?.message ?? null) : mergedCommit(root, tip, o.pin);
         if (checks.length && !changedCheckouts.has(root)) held?.hold(null);
+        const gone = changedCheckouts.has(root) ? null : held?.beat();
+        if (gone) return fail(lines, overtaken(gone));
         if (!built.ok) return refuse(built);
         if (checks.length) lines.push(`MERGED_CHECKS: pass tree=${built.tree} base=${tip} pin=${o.pin.slice(0, 12)} checks: ${checks.join('; ')}`);
         if (ci) {
-          const r = landMergedCi(ctx, { remote, tip, pr: o.pr, pin: o.pin, commit: built.commit, tree: built.tree, ci, moved });
-          if ('failure' in r) return fail(lines, r.failure);
+          const r = landMergedCi(ctx, { remote, tip, pr: o.pr, pin: o.pin, commit: built.commit, tree: built.tree, ci, moved, alive: () => held?.beat() ?? null });
+          if ('failure' in r) return fail(lines, held?.lost ? overtaken(r.failure) : r.failure);
           lines.push(r.line);
         }
       }
@@ -339,6 +347,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const preMergeWaveHold = checkWaveConstituentHoldsForContext(ctx, liveInfo.headRefName, remote, keys);
     if (preMergeWaveHold) return fail(lines, preMergeWaveHold);
     if (o.repair) {
+      const gone = held!.set('merging');
+      if (gone) return fail(lines, held!.lost ? overtaken(gone) : gone);
       if (!rebuildFromNotes(root, remote).fetched) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch refs/notes/gstack-trains under the land lock, so the freeze's repair slot cannot be read; nothing merged`, fix: 'fix the fetch, then rerun land' });
       const frozen = activeFreeze(keys);
       const taken = repairRefusal(ctx, frozen, o.pr, o.pin);
@@ -352,7 +362,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       lines.push(`REPAIR: #${o.pr}@${o.pin.slice(0, 12)} admitted under the land lock; the freeze stays active until the main backstop is green on a main that contains this merge`);
     }
     const lost = held!.set('merging');
-    if (lost) return fail(lines, lost);
+    if (lost) return fail(lines, held!.lost ? overtaken(lost) : lost);
+    if (now().getTime() - Date.parse(held!.lock.phase_at!) > LAND_LEASE_MS / 2) return fail(lines, { code: 'QUEUE_LAND_LOCKED', message: 'this machine paused right before the merge, so the land lock may be another land\'s by now; nothing merged', fix: 'rerun land' });
     const m = ctx.gh(mergeArgs(o.pr, o.pin, msg));
     let merge: string | undefined;
     for (let i = 0; i < (m.ok ? 3 : 1) && !isSha(merge); i++) {
@@ -362,14 +373,14 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     }
     if (!isSha(merge) && m.ok) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge accepted #${o.pr}, but GitHub does not show it merged yet; nothing is verified`, fix: `rerun gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} in a minute; once GitHub shows the merge it goes straight to the tree check` });
     if (!isSha(merge)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge refused: ${(m.err ?? m.out).trim().slice(0, 200) || 'the PR is not merged'}`, fix: `read the refusal; rerun land --pr ${o.pr} --pin ${o.pin} once it is fixed` });
-    return verifyMerge(ctx, root, o.pr, o.pin, merge!, lines, run, now(), release ? mergeBase : undefined, { checks, on: tip, allow: o.allowRepoCommands, hold: held && (reason => held!.hold(reason)) });
+    return verifyMerge(ctx, root, o.pr, o.pin, merge!, lines, run, now(), release ? mergeBase : undefined, { checks, on: tip, allow: o.allowRepoCommands, held });
   };
   let out: StepOutput;
   let released = true;
   try { out = locked(); } finally {
-    if (held && changedCheckouts.has(root)) held.hold(`land.merged_checks changed this checkout's git directory while landing #${o.pr}`);
-    if (held) released = !changedCheckouts.has(root) && held.release();
+    if (held && changedCheckouts.has(root)) held.hold(`land.merged_checks changed this checkout's git directory while landing #${o.pr}`, true);
+    if (held) released = !changedCheckouts.has(root) && (held.release() || held.lost);
   }
   if (changedCheckouts.has(root)) return { ...out, lines: [...out.lines, unlock] };
-  return released ? out : { ...out, lines: [...out.lines, `LOCK: warn the land lock release push failed, so the lock stays held; rerun gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} to resume and release it`] };
+  return released ? out : { ...out, lines: [...out.lines, `LOCK: warn the land lock release push failed, so other lands wait for it until ${new Date(lockExpiry(held!.lock)).toISOString()}`] };
 }

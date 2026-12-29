@@ -383,10 +383,10 @@ describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
   );
 
   // scrape/skillify/context-*: skill-e2e-skillify + skill-e2e-context-skills.
-  // review/plan-eng-review/ship: skill-e2e-coverage-audit + skill-e2e-triage.
+  // review/ship: skill-e2e-triage.
   const BODY_EXTRACTED_SKILLS = [
     'scrape', 'skillify', 'context-save', 'context-restore',
-    'review', 'plan-eng-review', 'ship',
+    'review', 'ship',
   ];
 
   for (const skill of BODY_EXTRACTED_SKILLS) {
@@ -416,8 +416,8 @@ describe('real-skill pins: body/head extraction used by E2E fixtures', () => {
     expect(extractSkillBody(path.join(ROOT, 'context-restore'))).toContain('## If no saved contexts exist');
   });
 
-  test('the scoped Eng render retains its original scope gate before the workflow', () => {
-    const file = path.join(ROOT, 'plan-eng-review', 'SKILL.md');
+  test('the scoped Design render retains its original scope gate before the workflow', () => {
+    const file = path.join(ROOT, 'plan-design-review', 'SKILL.md');
     const full = fs.readFileSync(file, 'utf-8');
     const scopeStart = full.indexOf('## Scope gate');
     const preamble = full.indexOf(SHARED_POINTER_HEADING);

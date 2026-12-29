@@ -382,7 +382,7 @@ export const RELEASE_RESULT_CODES = {
   QUEUE_LAND_LOCKED: {
     anchor: 'queue-land-locked', doc: 'crew/docs/troubleshooting.md',
     summary: 'another gstack-ship-queue land or train land slot holds the repository land lock (refs/notes/gstack-land), so this one would race it onto main',
-    fix: 'wait for the holder named in the line to finish; if it crashed, rerun with --break-lock (refused while it is mid-push or mid-merge, between train slots less than 10 minutes, and for a live train run without --break-train-lock)',
+    fix: 'wait for the holder named in the line to finish, then rerun; a land --pin that died frees its lock by itself at the time the line prints; for a crashed land without --pin or train land, rerun with --break-lock (refused while it is mid-push or mid-merge, between train slots less than 10 minutes, and for a live train run without --break-train-lock)',
   },
   // #3531: verify --train's slot stamp proof and gstack-restamp's staging of what it writes.
   QUEUE_TRAIN_UNSTAMPED: {

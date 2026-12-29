@@ -89,6 +89,8 @@ export interface ScanOptions {
    * Defaults to `process.env`; pass `{}` to scan without one.
    */
   processEnv?: Record<string, string | undefined>;
+  /** Look for this one rule (its id in PATTERNS) instead of all of them. */
+  only?: string;
 }
 
 export interface ScanResult {
@@ -412,6 +414,7 @@ function scanInternal(input: string, opts: ScanOptions, spans?: Map<Finding, Ori
   const covered = new Set<string>();
 
   for (const pat of PATTERNS) {
+    if (opts.only !== undefined && pat.id !== opts.only) continue;
     const re = new RegExp(pat.regex.source, withFlags(pat.regex.flags));
     let m: RegExpExecArray | null;
     while ((m = re.exec(normalized)) !== null) {

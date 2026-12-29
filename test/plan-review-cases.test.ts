@@ -1,17 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { pickDevexCheckpointQuestion, pickPlanReviewQuestion } from './helpers/plan-review-cases';
 import type { NativeQuestion } from './helpers/plan-skill-questions';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGeneration } from '../scripts/gen-skill-docs';
-import { generateAntiShortcutClause } from '../scripts/resolvers/spec-review';
 import { generateCodexPlanReview } from '../scripts/resolvers/outside-voice-steps';
 import { generatePlanFileReviewReport } from '../scripts/resolvers/review-dashboard';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
-import { generateTestCoverageAuditPlan } from '../scripts/resolvers/testing';
 import { ALL_HOST_CONFIGS } from '../hosts';
-import { runCapturedCommand } from './helpers/sync-command-capture';
 import { expectMentions } from './helpers/prompt-structure';
 
 const compactProse = (value: string) => value.replace(/\s+/g, ' ').trim();
@@ -33,108 +30,6 @@ describe('CI workflow clarity regressions', () => {
     ordered(source, ["**Choose the question's route first:**", '**1. Check sources', '**Pre-question checkpoint:**', '**Post-answer checkpoint:**']);
   });
 
-  test('Eng defines evidence paths and gives its setup selector short labels with complete descriptions', () => {
-    const source = compactProse(readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8'));
-    for (const field of ['Plan: named existing paths', 'Branch diff: changed files', 'File/directory: selected path']) expect(source).toContain(field);
-    expectAll(source, [/named future paths `not available`/i, /never invent paths/i, /both retain the same approved feature list/i]);
-    for (const token of ['`Original arrangement`', '`Smaller arrangement`', '`Pending remedies not decided here: <ids>`']) expect(source).toContain(token);
-    expect(source).not.toContain('`A) Original arrangement: <files/classes>; fixed features: <approved list>`');
-  });
-
-  test('Eng initializes a report before its first record without findings or a premature terminal report', () => {
-    const source = readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8');
-    const requirements = [
-      /name the fixed target in the report header/i,
-      /read an existing destination and preserve its content/i,
-      /findings and fixes first enter through Scope Challenge C's ledger saves, never earlier/i,
-      /before an existing `## GSTACK REVIEW REPORT`, or at EOF/i,
-      /create that terminal report only at Plan File Review Report/i,
-    ];
-    const check = (text: string) => {
-      const policy = compactProse(text.split('## Review record and write policy')[1]!.split('{{LEARNINGS_SEARCH}}')[0]!);
-      const initialization = policy.split('**First report save:**')[1]?.split('**Read-only review:**')[0] ?? '';
-      expect(initialization.length).toBeGreaterThan(0);
-      const permission = at(policy, /check each artifact and parent directory's permission before writing/i);
-      expect(permission).toBeGreaterThanOrEqual(0);
-      expect(permission).toBeLessThan(policy.indexOf('**First report save:**'));
-      expectAll(initialization, requirements);
-      const save = compactProse(text.split('**Pending-record checkpoint.**')[1]!.split('### Send once and wait')[0]!);
-      expectAll(save, [/report placement above/i, /use Read to fetch the entire saved record/i]);
-    };
-    check(source);
-    const compact = compactProse(source);
-    for (const requirement of requirements) expect(() => check(compact.replace(requirement, ''))).toThrow();
-    expect(() => check(source.replace(/\*\*First report save:\*\*[\s\S]*?(?=\*\*Read-only review:\*\*)/, ''))).toThrow();
-  });
-
-  test('Eng separates setup selectors from remedy execution and names the exact resume points', () => {
-    const source = readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8');
-    const setup = compactProse(source.split('## Decision procedure')[1]!.split('### Prepare an unanswered choice')[0]!);
-    expectAll(setup, [/without a pre-answer ledger/i, /Scope Challenge B also uses its own selectors/i, /these selections approve no engineering remedy/i]);
-    const procedure = compactProse(source.split('## Decision procedure')[1]!.split('## Scope Challenge')[0]!);
-    expect(procedure.slice(procedure.indexOf('### Prepare an unanswered choice'))).not.toContain('Context Recovery/prerequisites');
-    expect(source).not.toContain('**Setup selectors stop at B.**');
-    const entry = compactProse(readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8'));
-    expectAll(entry, [/handle a remedy answer under \*\*Record the answer\*\*/i, /may have seen is still pending; do not resend it/i]);
-  });
-
-  test('Eng exposes each existing performance concern without a second approval procedure', () => {
-    const source = readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8');
-    const performance = source.split('### 4. Performance review')[1]!.split('{{CODEX_PLAN_REVIEW}}')[0]!;
-    const concerns = performance.match(/^\* .+$/gm)!.join('\n');
-    expectAll(concerns, [/N\+1 queries/i, /memory/i, /caching/i, /slow or complex paths/i]);
-    expect(performance).not.toContain('AskUserQuestion');
-  });
-
-  test('Eng binds unchanged complexity thresholds and MODE to selected work and actual scope changes', () => {
-    const source = compactProse(readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8'));
-    const scope = source.split('## Scope Challenge')[1]!.split('## Review Sections')[0]!;
-    expectMentions(scope, [['not', 'selected', 'evidence']], 'scope');
-    expectMentions(scope, [['stop', 'classes/services', 'section']], 'scope');
-    const result = scope.slice(scope.indexOf('Record the Scope Challenge result'));
-    for (const token of ['`scope reduced per recommendation`', '`scope accepted as-is`']) expect(result).toContain(token);
-    expectAll(result, [/smaller arrangement that preserves scope is not a scope reduction/i, /approves no pending remedy/i]);
-    expect(source).toContain('FULL_REVIEW for the Scope Challenge result "scope accepted as-is"; SCOPE_REDUCED for "scope reduced per recommendation"');
-    expect(source).toContain('**issues_found**: four-section count only');
-  });
-
-  test('Eng three-stage transaction rejects missing save, comparison, wait or answer checkpoints', () => {
-    const source = readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8');
-    const markers: Array<string | RegExp> = ['### Prepare an unanswered choice', '**Pending-record checkpoint.**',
-      /use Read to fetch the entire saved record/i, /compare every native field with `currentDecision`/i,
-      '### Send once and wait', /copy the verified question, header, labels and descriptions literally/i,
-      /stop until the actual answer arrives/i, '### Record the answer',
-      /read the selected saved label, full description and grid column/i, /use a scoped Edit to save this record/i,
-      /read the entire resolution block/i, /accepted scope match the complete selected option/i, 'For the next choice'];
-    const check = (text: string) => ordered(compactProse(text.split('## Decision procedure')[1]!.split('## Scope Challenge')[0]!), markers);
-    check(source);
-    for (const marker of markers) expect(() => check(compactProse(source).replace(marker, ''))).toThrow();
-    expect(source).not.toMatch(/return to step|repeat steps|after step [1-6]/i);
-    expectMentions(compactProse(source), [['no', 'continue', 'calling']], 'compactProse(source)');
-  });
-
-  test('Eng finalization refreshes the existing Test Plan without repeating its producer', () => {
-    const source = readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8');
-    const closing = source.split('## Required outputs')[1]!;
-    expect(source.match(/\{\{TEST_COVERAGE_AUDIT_PLAN\}\}/g)).toHaveLength(1);
-    expect(source.indexOf('{{TEST_COVERAGE_AUDIT_PLAN}}')).toBeLessThan(source.indexOf('### 4. Performance review'));
-    expect(closing.match(/1\. \*\*Prepare the review body\.\*\*/g)).toHaveLength(1);
-    const prepare = compactProse(closing.slice(closing.indexOf('1. **Prepare the review body.**'), closing.indexOf('2. **Save and Read back.**')));
-    expectMentions(closing, [['do not', 'unchanged', 'recreate']], 'closing');
-  });
-
-  test('plan coverage definitions precede the uninterrupted trace sequence', () => {
-    const source = generateTestCoverageAuditPlan({ skillName: 'plan-eng-review', host: 'claude', paths: HOST_PATHS.claude } as TemplateContext);
-    ordered(source, ['Definition: a **targeted audit**', '**Step 1. Trace every codepath in the plan:**']);
-    const trace = source.indexOf('**Step 1. Trace every codepath in the plan:**');
-    const first = source.slice(source.indexOf('1. **Read the plan.**', trace), source.indexOf('2. **Trace data flow.**', trace));
-    expectMentions(first, [['before', 'dedicated', 'drawing']], 'first');
-    expect(first).not.toContain('Definition:');
-    expect(first).not.toContain('before Step 2');
-    expectAll(compactProse(source), [/five Test steps inside Section 3, after Scope Challenge/i,
-      /read concrete source\/tests before tracing or diagramming/i, /future paths remain proposals/i]);
-  });
-
   test('CEO fallback names the current host mode and needs completed findings before the later report exists', () => {
     for (const host of ALL_HOST_CONFIGS) {
       const source = generateCodexPlanReview({ skillName: 'plan-ceo-review', host: host.name, paths: HOST_PATHS[host.name] } as TemplateContext);
@@ -151,38 +46,7 @@ const menu = (labels: string[], header = 'Next review', question = "D12 — What
 
 // Generated instruction ordering only; native completion remains a paid check.
 describe('plan report persistence precedes completion logging', () => {
-  test('Eng required Review Log failure stops before best-effort decision logging', () => {
-    const template = readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8');
-    const logSection = template.split('## Review Log')[1]!.split('{{REVIEW_DASHBOARD}}')[0]!;
-    const block = logSection.match(/```bash\n([\s\S]*?)\n```/)?.[1];
-    expect(block).toBeDefined();
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'eng-required-log-')));
-    try {
-      const bin = join(root, 'bin'); mkdirSync(bin);
-      // These are freshly created ordinary files inside this isolated root;
-      // never write through a host skill-registration symlink.
-      expect(realpathSync(bin)).toBe(join(root, 'bin'));
-      for (const [name, label, exitVar] of [
-        ['gstack-review-log', 'required', 'FIXTURE_REVIEW_EXIT'],
-        ['gstack-decision-log', 'decision', 'FIXTURE_DECISION_EXIT'],
-      ]) writeFileSync(join(bin, name!), `#!/bin/sh\nprintf '%s\\n' '${label}' >> "$FIXTURE_CALL_LOG"\nexit "$${exitVar}"\n`, {mode: 0o755, flag: 'wx'});
-      const command = block!.replaceAll('~/.claude/skills/gstack/bin/', `'${bin}/'`);
-      expect(command).not.toContain('~/.claude/skills');
-      for (const [reviewExit, decisionExit, expectedExit, calls] of [
-        [23, 0, 23, ['required']],
-        [0, 0, 0, ['required', 'decision']],
-        [0, 17, 0, ['required', 'decision']],
-      ] as const) {
-        const file = join(root, `calls-${reviewExit}-${decisionExit}`);
-        const result = runCapturedCommand('bash', ['-c', command], {cwd: root,
-          env: {...process.env, FIXTURE_CALL_LOG: file, FIXTURE_REVIEW_EXIT: String(reviewExit), FIXTURE_DECISION_EXIT: String(decisionExit)},
-          timeout: 5000, captureStdout: true});
-        expect(result.status, result.stderr).toBe(expectedExit);
-        expect(readFileSync(file, 'utf8').trim().split('\n')).toEqual([...calls]);
-      }
-    } finally { rmSync(root, {recursive: true, force: true}); }
-  });
-  const plans = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'];
+  const plans = ['plan-ceo-review', 'plan-design-review', 'plan-devex-review'];
   for (const skill of plans) {
     test(`${skill}: save/readback gate precedes its log and dashboard`, () => {
       const template = readFileSync(`${skill}/sections/review-sections.md.tmpl`, 'utf8');
@@ -194,10 +58,7 @@ describe('plan report persistence precedes completion logging', () => {
       expect(log).toBeLessThan(dashboard);
       expect(template.match(/\{\{PLAN_FILE_REVIEW_REPORT\}\}/g)).toHaveLength(1);
       const logPolicy = compactProse(template.slice(log, dashboard));
-      if (skill === 'plan-eng-review') {
-        expectAll(compactProse(template), [/at Review Log, use \*\*Report-back outcome\*\* instead of publishing a saved review/i,
-          /only a successful required log permits publication as a saved review/i]);
-      } else if (skill === 'plan-ceo-review') {
+      if (skill === 'plan-ceo-review') {
         expectAll(logPolicy, [/successful write and Read-back/i, /failed plan\/report save or verification stops before this block/i,
           /both history commands below are best-effort/i, /do not claim that entry was recorded/i]);
       } else {
@@ -210,27 +71,17 @@ describe('plan report persistence precedes completion logging', () => {
       for (const skillName of plans) {
         const report = generatePlanFileReviewReport({ skillName, host: host.name, paths: HOST_PATHS[host.name]! } as TemplateContext);
         // PLAN.md may be the review input while REPORT.md is the requested output.
-        const target = report.slice(report.indexOf(skillName === 'plan-eng-review'
-          ? '### Use the selected report file' : '### Detect the plan file'), report.indexOf('### Generate the report'));
-        if (skillName === 'plan-eng-review') {
-          expectAll(target, [/use the report file already selected under \*\*Review record and write policy\*\*/i, /do not choose another destination here/i]);
-          expect(target).not.toContain('host active plan');
-          const writer = report.slice(report.indexOf('### Write to the report file'));
-          expect(writer).not.toContain('PLAN MODE EXCEPTION — ALWAYS RUN');
-          expectAll(writer, [/destination is absent or writing is forbidden/i, /not persisted/i, /do not run the file-writing steps below/i,
-            /re-read the report file and retry once/i, /do not replace the section in place/i, /append the new report at EOF/i]);
-        } else {
-          ordered(target, [/explicitly requested output\/report file/i, /reviewed plan named by the user/i, /host active plan/i]);
-        }
+        const target = report.slice(report.indexOf('### Detect the plan file'), report.indexOf('### Generate the report'));
+        ordered(target, [/explicitly requested output\/report file/i, /reviewed plan named by the user/i, /host active plan/i]);
         if (skillName === 'plan-ceo-review') {
           expectMentions(target, [['without', 'permitted', 'complete']], 'target');
           expect(target).not.toContain('skip this section');
-        } else if (skillName !== 'plan-eng-review') {
+        } else {
           expectMentions(target, [['no', 'section', 'scope']], 'target');
         }
         expect(report).toMatch(/prior review entries/i);
         expect(report).toContain('current Completion Summary');
-        if (['plan-ceo-review', 'plan-eng-review'].includes(skillName)) {
+        if (skillName === 'plan-ceo-review') {
           expect(report).not.toContain('DX Scorecard');
           expect(report).toContain('`clean` as CLEAR and `issues_open` as ISSUES OPEN');
           expect(report).toMatch(/not-persisted labels/i);
@@ -242,10 +93,8 @@ describe('plan report persistence precedes completion logging', () => {
           ordered(writer, [/if no destination is selected or writing is forbidden/i, 'new `## GSTACK REVIEW REPORT` at EOF',
             /if the destination file exists, Read it now/i, /if the destination file does not exist, use Write/i, /keep the report last/i, '4. **Read-back gate:**']);
         } else expectMentions(report, [['not', 'whether', 'existed']], 'report');
-        expect(report).toMatch(skillName === 'plan-eng-review'
-          ? /follow \*\*Blocked outcome\*\* before Review Log or decision logging/i
-          : /stop before Review Log or decision logging/i);
-        expect(report.indexOf('Read-back gate')).toBeGreaterThan(report.indexOf(skillName === 'plan-eng-review' ? '### Write to the report file' : '### Write to the plan file'));
+        expect(report).toMatch(/stop before Review Log or decision logging/i);
+        expect(report.indexOf('Read-back gate')).toBeGreaterThan(report.indexOf('### Write to the plan file'));
         expect(report).not.toContain('review log output you already have');
       }
       for (const skillName of ['codex', 'devex-review']) {
@@ -270,409 +119,21 @@ describe('plan report persistence precedes completion logging', () => {
       expect(carriers).toHaveLength(plans.length * ALL_HOST_CONFIGS.length);
       for (const carrier of carriers) {
         const content = readFileSync(join(outputRoot, carrier.relativePath), 'utf8');
-        if (carrier.relativePath.includes('plan-eng-review/')) {
-          const dispatch = compactProse(content.slice(content.indexOf('**Pending-record checkpoint.**'), content.indexOf('## Scope Challenge')));
-          ordered(dispatch, ['AskUserQuestion({ questions: [currentDecision] })', /stop until the actual answer arrives/i, '### Record the answer', 'For the next choice']);
-        }
         const report = content.indexOf('\n## Plan File Review Report\n');
         const readback = content.indexOf('**Read-back gate:**', report);
         const log = content.indexOf('\n## Review Log\n');
         const dashboard = content.indexOf('\n## Review Readiness Dashboard\n');
         expect({ carrier: carrier.relativePath, ordered: 0 < report && report < readback && readback < log && log < dashboard }).toMatchObject({ ordered: true });
         expect(content.slice(report, readback)).toContain('current Completion Summary');
-        expect(content.slice(readback, log)).toMatch(carrier.relativePath.includes('plan-eng-review/')
-          ? /follow \*\*Blocked outcome\*\* before Review Log or decision logging/i
-          : /stop before Review Log or decision logging/i);
+        expect(content.slice(readback, log)).toMatch(/stop before Review Log or decision logging/i);
       }
     } finally { rmSync(outputRoot, { recursive: true, force: true }); }
   }, 30_000);
 });
 
-test('Eng loads its one remedy procedure before Scope Challenge findings and retains consent', async () => {
-  const outputRoot = mkdtempSync(join(tmpdir(), 'eng-decision-order-'));
-  let rendered: { skeleton: string; sections: string };
-  try {
-    const generated = await runGeneration({ host: 'claude', outputRoot, contentLinkRoot: null });
-    expect(generated.exitCode, JSON.stringify(generated.diagnostics)).toBe(0);
-    rendered = {
-      skeleton: readFileSync(join(outputRoot, 'plan-eng-review/SKILL.md'), 'utf8'),
-      sections: readFileSync(join(outputRoot, 'plan-eng-review/sections/review-sections.md'), 'utf8'),
-    };
-  } finally { rmSync(outputRoot, { recursive: true, force: true }); }
-  for (const suffix of ['.tmpl', '']) {
-    const skeleton = suffix ? readFileSync(`plan-eng-review/SKILL.md${suffix}`, 'utf8') : rendered.skeleton;
-    const sections = suffix ? readFileSync(`plan-eng-review/sections/review-sections.md${suffix}`, 'utf8') : rendered.sections;
-    ordered(skeleton, ['# Plan Review Mode', /do not build features, acceptance suites or benchmarks unless explicitly authorized/i, '## Scope gate']);
-    const rule = sections.indexOf('## Decision procedure');
-    expect(rule).toBeGreaterThan(0);
-    expect(sections.match(/^## Decision procedure$/gm)).toHaveLength(1);
-    const procedureBody = compactProse(sections.slice(rule, sections.indexOf('## Scope Challenge')));
-    const dispatch = procedureBody.slice(procedureBody.indexOf('**Pending-record checkpoint.**'));
-    ordered(dispatch, ['### Send once and wait', 'AskUserQuestion({ questions: [currentDecision] })',
-      /stop until the actual answer arrives/i, '### Record the answer', 'For the next choice']);
-    expectAll(dispatch, [/one question object for one choice; other IDs wait/i,
-      /do not apply a remedy, make another call, start the next section or call ExitPlanMode/i,
-      /\/autoplan uses its authorized decisions/i]);
-    expect(procedureBody).not.toContain('Setup gates');
-    expect(skeleton).not.toContain('**Decisions (including Step 0):**');
-    expect(skeleton).not.toContain('For every issue or recommendation');
-    const scope = compactProse(sections.slice(sections.indexOf('## Scope Challenge'), sections.indexOf('## Review Sections')));
-    expectAll(scope, [/decision-brief format for this complexity gate/i,
-      /ask each proposed feature cut\/deferral separately; wait before changing scope/i,
-      /unapproved fixes stay pending/i, /always resolve the structure question when this gate trips/i,
-      /offer confirmation of the original arrangement or a pause to investigate a smaller one\. wait for the answer/i,
-      /apply only accepted scope changes/i, /"No issues found" for an empty list/i, /findings and scope answers approve no remedies/i]);
-    const complexityRule = at(scope, /initial scope selectors need no grid or \*\*pre-answer\*\* ledger write/i);
-    expect(complexityRule).toBeGreaterThan(0);
-    expect(complexityRule).toBeLessThan(scope.indexOf('1. Explain the complexity'));
-    expectAll(scope.slice(complexityRule), [/ask and wait before changes/i, /one scope record/i,
-      /read it back against the actual answers/i, /do not invent a pre-answer record afterward/i]);
-    expect(scope).not.toContain('proceed as-is');
-    const stop = skeleton.indexOf('**Complexity gate:**');
-    const sectionMarker = suffix ? /\{\{SECTION:review-sections\}\}/g : /> \*\*STOP\.\*\* Before starting the Scope Challenge/gi;
-    const sectionRead = at(skeleton, new RegExp(sectionMarker.source, sectionMarker.flags.replace('g', '')));
-    expect(stop).toBeGreaterThan(0);
-    expect(sectionRead).toBeGreaterThan(stop);
-    expect(skeleton.slice(skeleton.indexOf('### Step 0: Scope Challenge'), sectionRead)).not.toContain('**STOP');
-    expectMentions(compactProse(skeleton.slice(stop, sectionRead)), [['do not', 'exitplanmode', 'findings']], 'section');
-    expectMentions(skeleton, [['before', 'challenge', 'mandatory']], 'skeleton');
-    expect(skeleton.match(sectionMarker)).toHaveLength(1);
-    expectAll(compactProse(sections), [/follow the blocks below in order after startup/i, /reference rules, not additional review passes/i]);
-    expect(sections).not.toContain('After startup, prepare in this order:');
-    ordered(sections, ['## Review record and write policy',
-      suffix ? '{{LEARNINGS_SEARCH}}' : '## Prior Learnings', '## Retrospective learning',
-      suffix ? '{{CONFIDENCE_CALIBRATION}}' : '## Confidence Calibration',
-      '## Decision procedure', '## Scope Challenge', '### 1. Architecture review']);
-    expect(sections).not.toContain('{{ANTI_SHORTCUT_CLAUSE}}');
-    expect(sections).not.toContain('**Anti-shortcut clause:**');
-    expect(skeleton).not.toContain('STOP while a Step 0 question');
-    expect(sections.match(/^## Scope Challenge$/gm)).toHaveLength(1);
-    expect(sections).not.toContain('## Step 0 findings');
-    ordered(scope, [/fewer than 8 files AND fewer than 2 new classes\/services, skip B's questions/i, '### C. Resolve findings',
-      '1. Present numbered Scope Challenge findings', '2. Resolve each remedy through Decision procedure',
-      '3. Report accepted/rejected/deferred/pending', /continue to Section 1 only when no answer is pending/i]);
-    const selfCheck = compactProse(skeleton.slice(skeleton.indexOf('## Section self-check')));
-    expect(selfCheck).toContain('`~/.claude/skills/gstack/plan-eng-review/sections/review-sections.md`');
-    expect(selfCheck).not.toContain('Redo memory-only work');
-    const prerequisite = sections.indexOf(suffix ? '{{BENEFITS_FROM}}' : '## Prerequisite Skill Offer');
-    expect(prerequisite).toBeGreaterThan(-1);
-    expect(prerequisite).toBeLessThan(sections.indexOf('## Scope Challenge'));
-    expect(skeleton).toMatch(/after target selection/i);
-    expect(skeleton).not.toContain('**Later question stages:**');
-    if (!suffix) expect(sections.slice(prerequisite)).toMatch(/build the next full decision brief from these facts and options/i);
-    const boundary = compactProse(sections.slice(rule, sections.indexOf('### 1. Architecture review')));
-    expectAll(boundary, [/read the request, source and actual answers/i, /finish one choice before the next/i,
-      /they are separate choices even in the same finding, function or patch/i, /give each bound a measure and unit/i,
-      /every column repeats each other approved value unchanged/i, /keep one behavior with its necessary code, tests and documentation/i,
-      /coverage choices vary implementation or proof depth/i, /never cut an established contract or its required proof/i,
-      /if an exact prior approval covers the work, cite its answer and disposition/i,
-      /later-discovered required proof forward without asking again/i,
-      /separate it and rebuild this comparison before saving or sending the question/i, /their tests wait for approval/i,
-      /for a factual correction that changes no behavior, record the correction and evidence/i]);
-  }
-}, 30_000);
-
-// Source/renderer contract controls only: native review behavior remains a paid
-// regression. Resolve the actual Eng clause on every host without trusting an
-// old generated carrier to hide a contradictory unconditional approval gate.
-describe('Eng approved-work decision gate', () => {
-  const template = readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8');
-  const rawGate = template.split("## Decision procedure")[1]?.split('### 1. Architecture review')[0] ?? '';
-  const gate = compactProse(rawGate);
-  const ledger = rawGate.match(/```markdown\n([\s\S]*?)\n```/)?.[1] ?? '';
-  const prepare = gate.indexOf('### Prepare an unanswered choice');
-  const identify = at(gate, /before drafting options/i);
-  const compare = gate.indexOf('**Compare one choice.**');
-  const save = gate.indexOf('**Pending-record checkpoint.**');
-  const send = gate.indexOf('### Send once and wait');
-  const record = gate.indexOf('### Record the answer');
-
-  test('the ledger template keeps one record with its fields, selectors and single State block', () => {
-    const lines = ledger.split('\n');
-    expect(lines).toContain('### R1: <one independently selectable choice>');
-    expect(lines.filter(line => /^[A-Z][A-Za-z ]*(?: D2)?:/.test(line)).map(line => line.split(':')[0])).toEqual([
-      'Finding', 'Plan baseline', 'Runtime evidence', 'Comparison grid', 'Question D2', 'Header', 'Options',
-      'State', 'Actual answer', 'Accepted scope', 'History',
-    ]);
-    expect(ledger).toContain('State: <pending, or approved>');
-    expect(lines.filter(line => line.startsWith('State:'))).toHaveLength(1);
-    expect(ledger).toContain('Question D2:\n<currentDecision.question in full');
-    expect(ledger).toContain('Header: <currentDecision.header>');
-    for (const selector of ['A', 'B']) expect(ledger).toContain(`with one ${selector}) record selector>`);
-    expect(rawGate.indexOf(ledger)).toBeGreaterThan(rawGate.indexOf('**Pending-record checkpoint.**'));
-    expect(rawGate.indexOf(ledger)).toBeLessThan(rawGate.indexOf('### Send once and wait'));
-  });
-
-  test('preserves the full selected scope and reopens contradictory options before applying them', () => {
-    const options = gate.slice(compare, save);
-    expectAll(options, [/full label and description with every row in its grid column/i,
-      /same commitments and retain the same conditions/i, /approves no implementation, including a conditional fix/i]);
-    const apply = gate.slice(record, gate.indexOf('## Scope Challenge'));
-    ordered(apply, [/read the selected saved label, full description and grid column together/i,
-      /preserve the actual answer, explain the conflict and return to \*\*Prepare an unanswered choice\*\*/i, /replace the whole adjacent/i]);
-    expectMentions(apply, [['do not', 'reinterpret', 'conflicting']], 'apply');
-    // a689 D3's conditional fix was selected, then silently replaced with a
-    // probe-only scope. Native behavior remains a paid gate; this guards the
-    // producer's prepare/apply/recovery instructions, not that run's outcome.
-  });
-
-  test('reconciles operative decision State before approval readiness and unresolved counts', () => {
-    const apply = gate.slice(record, gate.indexOf('## Scope Challenge'));
-    expect(apply).toMatch(/set State to `approved` for accepted scope/i);
-    expect(apply).toContain('`pending` for an unresolved remedy');
-    expectAll(apply, [/move superseded states to History/i, /each field must occur once outside History/i,
-      /never update only the answer\/scope tail/i, /cannot replace Read/i, /preserve the options/i]);
-    // c6fc retained both pending and approved fields after an acknowledged answer.
-    ordered(apply, [/replace the whole adjacent `State` \/ `Actual answer` \/ `Accepted scope` block/i,
-      /use a scoped Edit to save this record/i, /its unique state, actual answer and accepted scope match/i, /correct any discrepancy before advancing/i]);
-    expect(apply.indexOf('For the next choice')).toBeGreaterThan(at(apply, /its unique state, actual answer and accepted scope match/i));
-    const outputs = compactProse(template.split('## Required outputs')[1]!.split('### "NOT in scope"')[0]!);
-    expectAll(outputs, [/leave choices pending according to each record's current State/i,
-      /use the entrypoint's \*\*Recovery routing\*\*/i, /changed outputs must pass steps 1–4 again/i]);
-  });
-
-  test('current contracts and completed comparisons precede saved questions without approving a fix', () => {
-    expect(0 <= prepare && prepare < identify && identify < compare && compare < save && save < send && send < record).toBe(true);
-    const headings = [...rawGate.split('## Scope Challenge')[0]!.replace(/```markdown[\s\S]*?```/g, '').matchAll(/^### ([^\n]+)$/gm)].map(match => match[1]);
-    expect(headings).toEqual(['Prepare an unanswered choice', 'Send once and wait', 'Record the answer']);
-    // A reopened row must use its latest accepted plan, not the seed/runtime
-    // value, and rebuild all option states before the existing save/ask gate.
-    expectAll(gate.slice(prepare, identify), [/observed behavior does not grant approval/i, /mark unverified behavior unknown/i,
-      /retain earlier values, complete briefs and answers in History/i]);
-    expectAll(gate.slice(identify, compare), [/optional depths of one verification form one choice/i,
-      /alternative mechanisms for that fixed behavior belong in one question/i, /a reopened choice keeps its ID/i,
-      /receives the next continuous `D<N>`/i]);
-    expectMentions(gate.slice(prepare, save), [['not', 'existing/proposed', 'scores']], 'gate.slice(prepare, save)');
-    const options = gate.slice(compare, save);
-    expectAll(options, [/concrete current value, each option's value and work, and any approval citation/i,
-      /include shared, fixed and pending choices/i, /an Investigate\/Defer option must bound the investigation/i,
-      /treat necessary implementation and proof of an approved contract as common work/i,
-      /still needs approval if it is new/i, /give every selectable behavior, approach, guarantee or bound a row/i]);
-    expectMentions(gate.slice(save, send), [['cannot', 'verification', 'substitute']], 'gate.slice(save, send)');
-    expectMentions(gate, [['only', 'contradictory', 'assumption']], 'gate');
-  });
-
-  test('assigns independent row IDs before constructing the final question', () => {
-    ordered(gate.slice(identify, compare), [/list each current value and proposed change/i,
-      /give independently selectable changes separate IDs/i, /if the user can accept one/i]);
-  });
-
-  test('finishes native fields before save and dispatches the literal final read-back', () => {
-    const options = gate.slice(compare, save);
-    ordered(options, [/select one pending ID/i, /build a separate \*\*comparison grid\*\*/i, '**Reconcile before saving.**']);
-    expect(options).toContain('build `currentDecision`');
-    expect(options).toContain('`options`: every exact label and full description');
-    expect(options).toMatch(/`question`: the complete D-numbered preamble brief, including Project, ELI10, Stakes, Recommendation/);
-    expectAll(options, [/file:line in the native fields/i, /human\/CC effort, risk and maintenance/i,
-      /make the header and every label final before saving/i, /under 5 words each/i,
-      /saved-only Pros\/cons block cannot supply missing decision context/i]);
-    const checkpoint = gate.slice(save, send);
-    expect(checkpoint).toMatch(/save the record, complete grid and exact `currentDecision`/i);
-    expectAll(checkpoint, [/a failed save blocks the question/i, /include every native field, the recommendation and all options/i,
-      /A–D record selectors are ledger notation only/i, /read after the final edit/i, /do not verify the record/i,
-      /repeat the complete Read before asking/i, /do not leave duplicate Question, Header or Options fields/i,
-      /unreadable or unverifiable records use \*\*Recovery routing\*\*/i, /if any payload field changes[^.]*Read it again/i]);
-    const readOnly = compactProse(template.split('**Read-only review:**')[1]!.split('{{LEARNINGS_SEARCH}}')[0]!);
-    expectAll(readOnly, [/authorized amendments as \*\*not persisted\*\*/i, /perform the same comparisons on that presentation/i]);
-    const recovery = compactProse(readFileSync('plan-eng-review/sections/review-sections.md.tmpl', 'utf8'));
-    expectAll(recovery, [/repeat its full Read-back verification/i, /if no recovery is specified or it fails, follow \*\*Blocked outcome\*\*/i]);
-    const dispatch = gate.slice(send, record);
-    expect(dispatch).toContain('`AskUserQuestion({ questions: [currentDecision] })`');
-    expectAll(dispatch, [/only after the pending-record checkpoint passes/i, /do not add or strip brief paragraphs or rebuild options/i,
-      /authorized prose and auto-decisions use this same verified brief/i]);
-  });
-
-  test('all four section gates and outside voice distinguish pending choices from findings', () => {
-    const reviewSections = template.split('## Review Sections (after scope is agreed)')[1]!;
-    const sectionRule = compactProse(reviewSections.split('### 1. Architecture review')[0]!);
-    expect(sectionRule).toContain('Architecture → Code Quality → Tests → Performance');
-    const sections = [...reviewSections.matchAll(/^### ([1-4])\.([^]*?)(?=^### [1-4]\.|^\{\{CODEX_PLAN_REVIEW\}\})/gm)];
-    expect(sections.map(section => Number(section[1]))).toEqual([1, 2, 3, 4]);
-    const tests = sections[2]![2]!.replace('{{TEST_COVERAGE_AUDIT_PLAN}}', () => generateTestCoverageAuditPlan({} as TemplateContext));
-    const stop = at(tests, /stop for each pending decision/i);
-    const artifact = tests.indexOf('\n#### Test Plan Artifact\n');
-    const report = at(tests, /after \*\*Add missing tests to the plan\*\* resolves/i);
-    expect(0 <= stop && stop < artifact && artifact < report).toBe(true);
-    expect(tests.slice(report)).toMatch(/continue to Performance review/i);
-    expect(tests.slice(stop, artifact)).not.toContain('and continue');
-    expectMentions(gate.slice(send), [['before', 'readiness', 'resolve']], 'gate.slice(send)');
-    expectAll(gate, [/record remaining unknowns and uncertain risks/i, /keep unresolved risks and verification visible/i,
-      /drafts, recommendations and reviewer agreement grant neither/i]);
-    expect(template).toContain('{{CODEX_PLAN_REVIEW}}');
-    expect(template).toContain('{{PLAN_FILE_REVIEW_REPORT}}');
-    expectMentions(compactProse(template), [['never', 'abbreviate', 'condense']], 'compactProse(template)');
-    for (const stale of ['For each issue found in this section',
-      'Otherwise, use AskUserQuestion for each finding',
-      'Outside voice findings are INFORMATIONAL until the user explicitly approves each one']) {
-      expect(template).not.toContain(stale);
-    }
-  });
-
-  test('every option is recorded against one decision before sending or scoring coverage', () => {
-    expect(gate).not.toContain('`label: changes; preserves; pending`');
-    const format = gate.split('**Compare one choice.**')[1]!.split('**Pending-record checkpoint.**')[0]!;
-    expect(format).not.toContain('per-issue AskUserQuestion');
-    expect(template).not.toContain('## CRITICAL RULE — How to ask questions');
-    expect(template).not.toContain('issue NUMBER + option LETTER');
-    expect(template).not.toContain('Label with NUMBER + LETTER');
-  });
-
-  test('scope bootstrap resolves a target without depending on later session routing or decision briefs', () => {
-    const skeleton = readFileSync('plan-eng-review/SKILL.md.tmpl', 'utf8');
-    const bootstrap = compactProse(skeleton.split('## Scope gate')[1]!.split('{{PREAMBLE}}')[0]!);
-    expectAll(bootstrap, [/before discovery tools or preamble/i, /do not probe for session state/i, /no decision brief, D-number/i,
-      /enabled MCP AskUserQuestion, otherwise listed native/i, /first tool call = AskUserQuestion \(tool_use\)\. send this exact menu and wait/i,
-      /may have seen it, wait; do not resend it/i, /send the menu as plain prose and stop/i, /options start at column 0/i,
-      /never guess a target/i, /keep the reviewed target fixed/i]);
-    for (const token of ['`--disallowedTools`', 'Startup sequence', 'Context Recovery']) expect(bootstrap).toContain(token);
-    ordered(bootstrap, ['**User-named target (outside plan mode):**', '**Initial selector algorithm']);
-    // A missing or disallowed tool led models to infer a headless session and
-    // end the turn with a separate pending report instead of the menu
-    // (988e985 slice 5 and three earlier captures). The menu is the one
-    // no-transport outcome, whatever the session type.
-    expectMentions(bootstrap, [['never', 'whatever', 'approves']], 'bootstrap');
-    expect(bootstrap).not.toContain('Headless or spawned session');
-    expect(bootstrap).not.toContain('Scope pending');
-  });
-
-  test('the review record covers code inputs and per-artifact write limits before any decision is saved', () => {
-    const policyStart = template.indexOf('## Review record and write policy');
-    const policyEnd = template.indexOf('{{LEARNINGS_SEARCH}}', policyStart);
-    expect(policyStart).toBeGreaterThan(0);
-    expect(policyEnd).toBeGreaterThan(policyStart);
-    const policy = template.slice(policyStart, policyEnd);
-    const prose = compactProse(policy);
-    expect(policyStart).toBeLessThan(template.indexOf('## Decision procedure'));
-    for (const target of ['| Plan or design document |', '| Branch diff |', '| Specific file or directory |']) expect(policy).toContain(target);
-    expect(prose).toContain('**Report file:**');
-    expectAll(prose, [/not permission to edit implementation or create another file/i,
-      /use the current working plan and this target evidence/i,
-      /one destination for the working plan, findings, decision ledger and final structured report/i,
-      /choose the \*\*report file\*\* before any ledger write/i, /suffix on collision/i,
-      /never substitute an unrelated active plan or silently replace a requested destination/i, /active-plan-only/i,
-      /permission for one path authorizes no other/i, /implementation edits require explicit authority/i,
-      /ask for a permitted destination/i, /an unrecovered failed write blocks the review/i]);
-    for (const command of ['$GSTACK_STATE_ROOT/projects/$SLUG/$BRANCH-eng-review-{YYYYMMDD-HHMMSS}.md', 'gstack-paths', 'gstack-slug']) expect(prose).toContain(command);
-    // Discovery paths follow the writers' state root (testing.ts, tasks-section.ts), never a hardcoded home.
-    expect(prose).toMatch(/discovery paths `\$GSTACK_STATE_ROOT\/projects\/\{slug\}\/`/);
-    expect(prose).not.toContain('~/.gstack/projects/{slug}/');
-    expect(prose).toContain('**Failed permitted save** (error or failed Read-back): use **Recovery routing → Repairable write/read failure**');
-    const routes = Object.fromEntries(policy.split('\n').filter(line => line.startsWith('| '))
-      .map(line => line.split('|').slice(1, -1).map(cell => cell.trim())).map(cells => [cells[0], cells[2]]));
-    expect(routes["Working plan, ledger and complete review report"]).toContain('wait without completion telemetry');
-    expect(routes["Working plan, ledger and complete review report"]).toContain('then **Report-back outcome**');
-    for (const auxiliary of ['QA Test Plan and task JSONL', 'TODOS.md']) {
-      expect(routes[auxiliary]).toContain('**not persisted**');
-      expect(routes[auxiliary]).toContain('continue');
-    }
-    expect(routes['Required Review Log']).toContain('The final gate cannot pass without this log');
-    expect(routes['Required Review Log']).toContain('Present its fields as **not persisted**');
-    expect(routes['Required Review Log']).toContain('at Review Log, use **Report-back outcome** instead of publishing a saved review');
-    const log = template.split('## Review Log')[1]!.split('{{REVIEW_DASHBOARD}}')[0]!;
-    expect(log).toMatch(/finish step 3, after successful Read-back/i);
-    expect(log).not.toContain('PLAN MODE EXCEPTION — ALWAYS RUN');
-  });
-
-  test('approval readiness follows TODO decisions and finalization returns forward exactly once', () => {
-    const closing = template.split('## Required outputs')[1]!.split('### "NOT in scope" section')[0]!;
-    const finish = [...closing.matchAll(/^([1-6])\. \*\*([^*]+)\*\*/gm)].map(match => [match[1], match[2]]);
-    expect(finish).toEqual([['1', 'Prepare the review body.'], ['2', 'Save and Read back.'], ['3', 'Log the saved review.'],
-      ['4', 'Publish.'], ['5', 'Choose navigation.'], ['6', 'Finish.']]);
-    expectAll(compactProse(closing), [/display the Review Readiness Dashboard, then present the saved Completion summary/i,
-      /read-only EXIT PLAN MODE GATE in every host mode/i, /ExitPlanMode only in host plan mode/i,
-      /\*\*Recovery routing → Late change or missing work\*\* before navigation resumes/i,
-      /only after both pass, run success telemetry/i, /an unrecovered save requires \*\*Blocked outcome\*\*, not logging/i,
-      /forbidden persistence uses \*\*Report-back outcome\*\*/i]);
-    const publication = compactProse(closing.slice(closing.indexOf('3. **Log the saved review.**'), closing.indexOf('5. **Choose navigation.**')));
-    expectAll(publication, [/if the required log is forbidden, show fields as not persisted and take \*\*Report-back outcome\*\*/i,
-      /failures use the write policy's recovery/i]);
-    ordered(template, ['### TODOS.md updates', '{{PLAN_REVIEW_APPROVAL_CHECK}}', '## Required outputs',
-      '{{PLAN_FILE_REVIEW_REPORT}}', '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining',
-      '## Learning hooks']);
-    expect(template.split('{{PLAN_REVIEW_APPROVAL_CHECK}}')).toHaveLength(2);
-    expect(template.split('{{BRAIN_CACHE_REFRESH}}')).toHaveLength(2);
-    expect(closing).not.toMatch(/return to the entrypoint/i);
-    const navigation = compactProse(template.slice(template.indexOf('{{REVIEW_DASHBOARD}}')).split('## Learning hooks')[0]!);
-    expectAll(navigation, [/a next-step answer approves no implementation change/i, /without adding or strengthening them/i,
-      /does not make every independent lane wait/i]);
-    const skeleton = readFileSync('plan-eng-review/SKILL.md.tmpl', 'utf8');
-    ordered(skeleton, ['{{SECTION:review-sections}}', '## Recovery routing', '## Section self-check']);
-    expect(skeleton).not.toContain('{{BRAIN_CACHE_REFRESH}}');
-    expect(skeleton).not.toContain('run approval check 0 below');
-    expect(template).not.toContain("Run the preamble's **Telemetry");
-    expect(skeleton).not.toContain("Run the preamble's **Telemetry");
-    ordered(template, ['## Recovery routing', '**Paused question:**', '**Blocked outcome:**', '{{EXIT_PLAN_MODE_GATE}}',
-      /after the gate passes: \*\*Telemetry/i, '{{BRAIN_CACHE_REFRESH}}', /call ExitPlanMode for the selected next step only when the host is in plan mode/i]);
-    const pause = compactProse(template.split('**Paused question:**')[1]!.split('**Blocked outcome:**')[0]!);
-    expectMentions(pause, [['without', 'exitplanmode', 'completion']], 'pause');
-    const blocked = compactProse(template.split('**Blocked outcome:**')[1]!.split('{{EXIT_PLAN_MODE_GATE}}')[0]!);
-    expect(blocked).toContain('`OUTCOME=error`');
-    expectAll(blocked, [/report `BLOCKED`, the missing path\/work/i, /supplies no saved-review or completion credit/i,
-      /stop the review/i, /do not call ExitPlanMode/i, /resume at the failed step using Recovery routing/i]);
-    const lateChange = compactProse(template.split('**Late change or missing work:**')[1]!.split('**Blocked outcome:**')[0]!);
-    expectAll(lateChange, [/new or reopened choices use Decision procedure/i, /repeat Approval readiness, then Required outputs steps 1–4/i,
-      /unchanged saved outputs may reuse their successful Review Log/i]);
-    expect(template.slice(template.indexOf('After the gate passes:'))).toContain('once with `OUTCOME=success`, then cache refresh');
-    expectMentions(template, [['no', 'working-plan', 'verification']], 'template');
-  });
-
-  // This parses the actual worked example, not model output or a test-only
-  // decision oracle. It proves the instructions expose the observed two-axis
-  // option pattern; only native evaluation can prove the model follows them.
-  test('worked comparison exposes two independently selectable option values', () => {
-    const example = rawGate.split('**Compare one choice.**')[1]?.split('**Pending-record checkpoint.**')[0] ?? '';
-    expectMentions(example, [['only', 'omitting', 'bundles']], 'example');
-    const split = example.split('Ask about jitter first:')[1] ?? '';
-    const separated = [...split.matchAll(/^\| (R[12] [^|]+) \| ([^|]+) \| ([^|]+) \| ([^|]+) \|$/gm)]
-      .map(([, commitment, current, A, B]) => ({ commitment, current, A, B }));
-    expect(separated).toEqual([
-      { commitment: 'R1 jitter', current: 'unspecified, pending', A: 'on', B: 'off' },
-      { commitment: 'R2 delay cap', current: 'unspecified, pending', A: 'unspecified, pending', B: 'unspecified, pending' },
-    ]);
-    expectAll(gate.slice(record), [/keep chosen values fixed in later questions/i, /rather than asking it again/i]);
-  });
-
-  test('every host resolves the Eng gate without the conflicting generic shortcut clause', () => {
-    for (const host of ALL_HOST_CONFIGS) {
-      const clause = generateAntiShortcutClause({ skillName: 'plan-eng-review', host: host.name } as TemplateContext);
-      expectAll(clause, [/decision gate for all four sections and outside voice/i, /retain findings and evidence/i,
-        /ask only for new or reopened choices/i, /never prewrite unapproved remedies or skip sections or the terminal report/i]);
-      expect(clause).not.toContain('ANY non-trivial finding');
-    }
-  });
-});
-
 // These checks cover generated instructions, not native model compliance.
 describe('outside-voice commitment queue', () => {
-  test('Eng selects the other provider and preserves explicit native fallback on every host', () => {
-    for (const host of ALL_HOST_CONFIGS) {
-      const eng = generateCodexPlanReview({ host: host.name, paths: HOST_PATHS[host.name]!, skillName: 'plan-eng-review' } as TemplateContext);
-      const provider = host.name === 'codex' ? 'Claude Code' : 'Codex';
-      const mismatch = 'under_current_harness';
-      // B1: the heading also admits `unverified`.
-      expect(eng).toContain('**If `CODEX_MODE: ready`');
-      expect(eng).toContain(`— run ${provider}:**`);
-      const fallback = compactProse(eng.slice(eng.indexOf('**Native fallback —'), eng.indexOf('**Bounded outside-voice wait')));
-      const routing = eng.slice(eng.indexOf('**Outcome routing:**'), eng.indexOf('**Disabled is a terminal branch'));
-      const preflight = eng.match(/```bash\n([\s\S]*?)\n```/)![1];
-      expect(preflight).toContain(mismatch);
-      expectAll(routing, [/any other mode \(`not_installed`, `offline`, `under_current_harness`\)/i, /outside execution or output validation fails/i, /then use Native fallback/i]);
-      const bounded = eng.slice(eng.indexOf('**Bounded outside-voice wait'), eng.indexOf('**Cross-model tension:**'));
-      expectMentions(bounded, [['never', 'supplies', 'coverage']], 'bounded');
-      expect(eng).toMatch(/SOURCE=in-host, OUTSIDE_STATUS=unavailable, and STATUS=clean or issues_found/);
-      expect(eng).toMatch(/findings are the reviewer's/i);
-      expect(fallback).toMatch(/disabled means no replacement/i);
-      if (host.name === 'codex') {
-        expect(eng).toContain('gstack-claude-code');
-        expect(eng).not.toContain('codex exec');
-      } else {
-        expect(eng).toContain('codex exec');
-        expect(eng).toContain('_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?');
-      }
-    }
-  });
-
-  const skills = ['plan-ceo-review', 'plan-eng-review', 'plan-devex-review'];
+  const skills = ['plan-ceo-review', 'plan-devex-review'];
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name}: separates changed commitments and preserves scope revision choices`, () => {
       for (const skillName of skills) {
@@ -691,11 +152,9 @@ describe('outside-voice commitment queue', () => {
         expectAll(compactProse(queue), [/revising two candidates takes two rows/i, /hold stops for discussion without changing the prior disposition/i,
           /assembled set's capacity and dependencies/i, /returns? to the affected candidate's Include\/Defer\/Cut\/Hold row/i,
           /report unresolved conflicts/i, /never silently trim or replace another candidate/i]);
-        if (skillName !== 'plan-devex-review') {
+        if (skillName === 'plan-ceo-review') {
           expect(queue).toContain("A) Apply this change; B) Keep this row's current value; C) Investigate before choosing; D) Defer this proposed change only");
           expectAll(queue, [/D leaves this proposal row unresolved/i, /ask separately before changing them/i]);
-        }
-        if (skillName === 'plan-ceo-review') {
           expectAll(queue, [/same six-column ledger/i, /use 0D for new or reopened choices/i, /do not start a second procedure/i,
             /original input, inspected source and exact approvals/i, /correct false premises without changing accepted behavior/i,
             /keep uncertainty with its owner/i, /credible material risk can require action before confirmation/i,
@@ -711,15 +170,6 @@ describe('outside-voice commitment queue', () => {
           expect(skeleton).toContain('`D<N> — <ROW-ID>: <one-line question>`');
           expectAll(skeleton, [/ask one row per call/i, /literally with the verified fields/i, /ROW-ID identifies the pending choice/i,
             /save the answer reference and scope/i, /amend only authorized work/i]);
-          continue;
-        }
-        if (skillName === 'plan-eng-review') {
-          expectAll(queue, [/run every outside finding through the same Decision procedure/i, /record the reviewer and evidence/i,
-            /agreement between reviewers is evidence, not approval/i, /new or reopened choices still need their own answers/i,
-            /four-option menus instead of the ordinary 2-3 options/i,
-            /identify one independently answerable change before building its alternatives/i,
-            /keep necessary code, tests and docs for one approved behavior together/i,
-            /does not resolve the finding's other pending rows/i, /challenges wait for its final gate/i]);
           continue;
         }
         ordered(queue, ['1. **Ground the evidence.**', '2. **Classify the finding.**',
@@ -826,7 +276,7 @@ describe('plan-review manual handoff selection', () => {
       'Handoff', "D24 — What's next?\nProject: payment review\nRecommendation: A"))).toBe(2);
   });
   test.each([
-    ['ceo', 3], ['design', 5], ['devex', 4], ['eng', 3],
+    ['ceo', 3], ['design', 5], ['devex', 4],
   ] as const)('supports every current %s review source handoff option', (skill, selected) => {
     const source = readFileSync(`plan-${skill}-review/sections/review-sections.md.tmpl`, 'utf8');
     const handoff = source.split('## Next Steps — Review Chaining')[1]?.split('\n## ')[0] ?? '';

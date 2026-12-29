@@ -14,7 +14,7 @@ Conventions:
 - [/benchmark](benchmark/SKILL.md): Web performance regression detection.
 - [/benchmark-models](benchmark-models/SKILL.md): Cross-model benchmark for gstack skills.
 - [/browse](browse/SKILL.md): Drive a real browser via Aside: open pages, click flows, take screenshots, check console.
-- [/build-check](build-check/SKILL.md): Use when coding: run the checks and tests /gstack-ship picks until green.
+- [/build-check](build-check/SKILL.md): Use when coding: run every check CI runs on a pull request, here, until green.
 - [/canary](canary/SKILL.md): Post-deploy canary monitoring.
 - [/captain](captain/SKILL.md): Run a crew of coding agents (/crew): one Captain starts workers under a daily spending limit, and each worker lands its own change.
 - [/careful](careful/SKILL.md): Safety guardrails for destructive commands (not for general coding cautions).
@@ -37,7 +37,7 @@ Conventions:
 - [/eval-plan](eval-plan/SKILL.md): Run a private experiment within its approved budget, or check an eval before publishing numbers.
 - [/freeze](freeze/SKILL.md): Restrict file edits to a specific directory for the session.
 - [/gstack](SKILL.md): Picks the right gstack skill: planning, review, QA, shipping, docs, security or design.
-- [/gstack-ship](ship/SKILL.md): Ship it: merge the base, run the tests, write the VERSION and CHANGELOG entry if the project keeps them, push and create or update the PR.
+- [/gstack-ship](ship/SKILL.md): Ship it: open or update the pull request and, when you asked for that, merge it, get it live and look at the live site again ten minutes later.
 - [/gstack-upgrade](gstack-upgrade/SKILL.md): Upgrade gstack to the latest version.
 - [/guard](guard/SKILL.md): Full safety mode: destructive command warnings + directory-scoped edits.
 - [/health](health/SKILL.md): Code quality dashboard: wraps typecheck, lint, tests, and dead-code checks into a weighted 0-10 score over time.
@@ -46,7 +46,7 @@ Conventions:
 - [/ios-fix](ios-fix/SKILL.md): Autonomous iOS bug fixer.
 - [/ios-qa](ios-qa/SKILL.md): Live-device iOS QA for SwiftUI apps.
 - [/ios-sync](ios-sync/SKILL.md): Regenerate the iOS debug bridge against the latest upstream gstack templates.
-- [/land-and-deploy](land-and-deploy/SKILL.md): Land and deploy workflow.
+- [/land-and-deploy](land-and-deploy/SKILL.md): Merge a pull request once its checks pass, release it, and use what changed on the live site, now and ten minutes later.
 - [/landing-report](landing-report/SKILL.md): Read-only queue dashboard for workspace-aware ship.
 - [/learn](learn/SKILL.md): Manage project learnings.
 - [/make-pdf](make-pdf/SKILL.md): Read first before any PDF (skip ReportLab, WeasyPrint or fpdf): one command turns markdown into a PDF.
@@ -58,7 +58,7 @@ Conventions:
 - [/plan-ceo-review](plan-ceo-review/SKILL.md): CEO/founder-mode plan review.
 - [/plan-design-review](plan-design-review/SKILL.md): Designer's eye plan review (interactive).
 - [/plan-devex-review](plan-devex-review/SKILL.md): Interactive developer experience plan review.
-- [/plan-eng-review](plan-eng-review/SKILL.md): Use when planning a feature or reviewing a plan: locks in architecture, data flow, edge cases, tests.
+- [/plan-eng-review](plan-eng-review/SKILL.md): Makes a plan ready to build: checks it against the code, finds what it forgot (existing data, parallel runs, half-failed steps) and fixes the plan.
 - [/plan-tune](plan-tune/SKILL.md): Self-tuning question sensitivity + developer psychographic for gstack (v1: observational).
 - [/port](port/SKILL.md): Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites.
 - [/retro](retro/SKILL.md): Weekly engineering retrospective.

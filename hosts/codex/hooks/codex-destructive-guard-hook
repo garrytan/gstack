@@ -5,9 +5,11 @@
 # whose hosts/codex/hooks links here), so pwd -P finds the checkout.
 #
 # NO BUN ON PATH: bin/gstack-guard-fallback.sh looks for another Bun, then runs
-# check-careful.sh from the shell when nobody is there to answer.
+# check-careful.sh from the shell: always with destructive_guard at wipes, its
+# default, and when nobody is there to answer with destructive_guard on.
 #
-# FAIL-CLOSED WHEN UNAVAILABLE: exits 0, and if neither can run, or the hook
+# WHEN THE CHECK CANNOT RUN: at wipes the command runs.
+# FAIL-CLOSED WITH EVERY CHECK ON: exits 0, and if neither can run, or the hook
 # script is missing, crashes, or prints invalid output while destructive_guard is on,
 # emits Codex's ask-equivalent deny interactively or a hard fail-closed deny
 # in unattended, headless, or spawned sessions.
@@ -47,6 +49,17 @@ _gstack_guard_is_off() {
   fi
   return 1
 }
+# With destructive_guard at wipes (its default, an unset or unrecognized value
+# included) only a wipe is refused, so a command that cannot be checked runs.
+_gstack_guard_wipes_only() {
+  local _v="${GSTACK_DESTRUCTIVE_GUARD:-${_gstack_cfg_value:-}}"
+  _v="${_v#"${_v%%[![:space:]]*}"}"
+  _v="${_v%"${_v##*[![:space:]]}"}"
+  case "$_v" in
+    [oO][nN]|[yY][eE][sS]|[yY]|[tT][rR][uU][eE]|1) return 1 ;;
+    *) return 0 ;;
+  esac
+}
 _gstack_env_session_kind() {
   case "${GSTACK_SESSION_KIND:-}" in
     spawned|unattended) printf '%s' "$GSTACK_SESSION_KIND"; return 0 ;;
@@ -62,6 +75,7 @@ _gstack_env_session_kind() {
 }
 _gstack_codex_guard_fail_closed() {
   _gstack_guard_is_off && exit 0
+  if [ "$_gstack_guard_no_bun" -eq 0 ] && _gstack_guard_wipes_only; then exit 0; fi
   _kind=""
   case "${GSTACK_SESSION_KIND:-}" in
     unattended|spawned|interactive) _kind="$GSTACK_SESSION_KIND" ;;
@@ -74,6 +88,10 @@ _gstack_codex_guard_fail_closed() {
     esac
   fi
   [ -n "$_kind" ] || _kind="$(_gstack_env_session_kind)"
+  if _gstack_guard_wipes_only; then
+    gstack_guard_shell_check "$HERE_POSIX/../../.." "$_kind" codex --wipes-only
+    exit 0
+  fi
   case "$_kind" in
     headless|unattended|spawned)
       if [ "$_gstack_guard_no_bun" -eq 1 ] && gstack_guard_shell_check "$HERE_POSIX/../../.." "$_kind" codex; then

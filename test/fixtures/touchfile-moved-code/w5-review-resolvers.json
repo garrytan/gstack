@@ -8,7 +8,6 @@
         "carve-section-loading-codex",
         "carve-section-loading-design-consultation",
         "carve-section-loading-design-shotgun",
-        "carve-section-loading-land-and-deploy",
         "carve-section-loading-plan-design-review",
         "carve-section-loading-plan-devex-review",
         "carve-section-loading-retro",
@@ -29,13 +28,8 @@
         "plan-design-review-plan-mode",
         "plan-devex-finding-floor",
         "plan-devex-review-plan-mode",
-        "plan-eng-coverage-audit",
-        "plan-eng-multi-finding-batching",
-        "plan-eng-review",
-        "plan-eng-review-artifact",
         "plan-mode-no-op",
         "plan-review-prosons-format",
-        "plan-review-report",
         "review-dashboard-via"
       ],
       "llmJudge": []

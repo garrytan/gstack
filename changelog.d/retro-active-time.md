@@ -1,0 +1,1 @@
+**`/retro` no longer reports a negative working time.** When a commit was rebased or cherry-picked days after it was written, the total active time could come out below zero, and such a commit on top could drop out weeks from the weekly trend. Sessions and weeks now go by when each commit was written.

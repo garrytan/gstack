@@ -68,24 +68,14 @@ const BASELINE = [
   'test/detector-corpus-auto-decide-preserved.test.ts', // B1 replay corpus: census captures through the paid case's detectors (approved plan item)
   'test/detector-corpus-plan-ceo-section-loading.test.ts', // B1 replay corpus: census captures through the paid case's detectors (approved plan item)
   'test/detector-corpus-plan-design-review-plan-mode.test.ts', // B1 replay corpus: census captures through the paid case's checker; slices test/skill-e2e-design.test.ts source (flagged once the ratchet learned paid-source slicing)
-  'test/detector-corpus-plan-eng-multi-finding-batching.test.ts', // B1 replay corpus (GSTA-23 red 37228573062): census captures through the paid case's review-question counter
-  'test/detector-corpus-shared-libs-plan-callers.test.ts', // B1 replay corpus: census captures through the paid case's actor (approved plan item)
   'test/devex-peer-comparison-calibration.test.ts',
   'test/diagram-render-drift.test.ts',
   'test/disabled-dated-record-at.test.ts',
   'test/dx-selected-navigation-ap.test.ts',
-  'test/eng-batching-current-ledger.test.ts',
-  'test/eng-batching-native-replay.test.ts',
-  'test/eng-batching-saved-ledger.test.ts',
   'test/eng-count-question-policy.test.ts',
-  'test/eng-devex-s-count.test.ts',
-  'test/eng-first-review.test.ts',
   'test/eng-published-navigation.test.ts',
-  'test/eng-resolution-block-position.test.ts',
   'test/eng-seeded-completion-ai.test.ts',
-  'test/eng-seeded-coverage.test.ts',
   'test/eng-semantic-terminal.test.ts',
-  'test/eng-test-plan-edit-approval.test.ts',
   'test/eval-list-cli.test.ts',
   'test/extension-pty-inject-invariant.test.ts',
   'test/gbrain-source-worktree-advance.test.ts',
@@ -101,6 +91,7 @@ const BASELINE = [
   'test/helpers/budget-override.test.ts',
   'test/helpers/capture-parity-baseline.test.ts',
   'test/helpers/claude-pty-runner.auq.unit.test.ts', // W4: moved from claude-pty-runner.unit.test.ts (exempt via its design SKILL.md.tmpl read), split along the pty/ module seams
+  'test/helpers/claude-pty-runner.boundaries.unit.test.ts', // W4: moved from claude-pty-runner.unit.test.ts (exempt until its last design SKILL.md.tmpl read went); it owns ceoStep0Boundary
   'test/helpers/claude-pty-runner.launch.unit.test.ts', // W4: moved from claude-pty-runner.unit.test.ts (exempt via its design SKILL.md.tmpl read), split along the pty/ module seams
   'test/helpers/claude-pty-runner.plan-native.unit.test.ts', // W4: moved from claude-pty-runner.unit.test.ts (exempt via its design SKILL.md.tmpl read), split along the pty/ module seams
   'test/helpers/claude-pty-runner.runners.unit.test.ts', // W4 fake-driver regressions: the PTY harness is itself the subject (plan-mode paid evals stand on it)
@@ -161,7 +152,6 @@ const BASELINE = [
   'test/plan-create-prepublication.test.ts',
   'test/plan-design-sdk-fixture.test.ts', // slices test/skill-e2e-design.test.ts source (recorded 2026-10 when the ratchet learned paid-source slicing)
   'test/plan-edit-cropped-permission.test.ts',
-  'test/plan-eng-resume.test.ts', // harness owner for the plan-eng-review-artifact checkpoint: proves its resume point before paid spend
   'test/plan-floor-dx-actor.test.ts',
   'test/plan-floor-edit-wrap.test.ts', // B3: replays PR run 37176835584's viewport through the floor runner's edit-preview parser
   'test/plan-floor-review.test.ts',
@@ -187,7 +177,6 @@ const BASELINE = [
   'test/question-log-hook.test.ts',
   'test/review-army-budget.test.ts',
   'test/review-consensus-lifecycle.test.ts',
-  'test/review-count-markdown.test.ts',
   'test/review-enum-lifecycle.test.ts',
   'test/review-n-plus-one-contract.test.ts',
   'test/review-quality-provenance.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
@@ -203,7 +192,6 @@ const BASELINE = [
   'test/setup-sections-linking.test.ts',
   'test/shared-libs-cancellation.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
   'test/shared-libs-fixture.test.ts', // slices test/skill-e2e-shared-libs-periodic.test.ts source (recorded 2026-10 when the ratchet learned paid-source slicing)
-  'test/shared-libs-plan-actor.test.ts',
   'test/ship-release.test.ts', // GSTA-167 PR 4: runs bin/gstack-ship-release through test/helpers/ship-bin-fixture.ts's RELEASE path, so it names no bin/ literal itself
   'test/skill-budget-regression.test.ts',
   'test/skill-eval-checks.test.ts', // GST-377: runs the committed skill-eval check commands, which gstack ships as data for gstack-evals' graders; no gstack module executes them

@@ -59,7 +59,7 @@ describe('setup: Codex hook registration', () => {
     const payloads = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'codex-hooks', 'codex-0.170-payloads.json'), 'utf8'));
     const shim = (name: string, payload: unknown) => spawnSync('bash', [path.join(root, 'hosts', 'codex', 'hooks', name)], {
       input: JSON.stringify(payload), encoding: 'utf8', timeout: 30_000,
-      env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: path.join(dir, 'state') },
+      env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: path.join(dir, 'state'), GSTACK_DESTRUCTIVE_GUARD: 'on' },
     });
     const guard = shim('codex-destructive-guard-hook', payloads.PreToolUse);
     expect(guard.status).toBe(0);

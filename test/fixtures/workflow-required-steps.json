@@ -19,12 +19,11 @@
     },
     "ship": {
       "SKILL.md": [
-        "## 1. Get ready",
-        "## 2. Test",
-        "## 3. Can a revert undo it?",
-        "## 4. Push",
-        "## 5. Pull request",
-        "## 6. Finish"
+        "## Get ready",
+        "## Test",
+        "## Push",
+        "## Pull request",
+        "## Merge"
       ]
     },
     "plan-ceo-review": {
@@ -67,13 +66,10 @@
     },
     "plan-eng-review": {
       "SKILL.md": [
-        "### Step 0: Scope Challenge"
-      ],
-      "sections/review-sections.md": [
-        "### 1. Architecture review",
-        "### 2. Code quality review",
-        "### 3. Test review",
-        "### 4. Performance review"
+        "### 1. Check it against the code",
+        "### 2. Work out what it forgot",
+        "### 3. Fix it in the plan",
+        "### 4. Ask what only the user can decide"
       ]
     },
     "setup-deploy": {

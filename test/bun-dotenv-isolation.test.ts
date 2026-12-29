@@ -279,7 +279,7 @@ describe('hooks and commands start with the same settings in every project', () 
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(path.join(bin, 'bun'), `#!/bin/sh\nfor a in "$@"; do case "$a" in --tsconfig-override=*) echo "error: unknown option" >&2; exit 1 ;; esac; done\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o755 });
     for (const guard of GUARDS) {
-      const r = start('tsconfig.json', path.join(ROOT, guard), [], hookInput(projectDir('tsconfig.json'), 'rm -rf /'), { PATH: [bin, '/usr/bin', '/bin'].join(path.delimiter) });
+      const r = start('tsconfig.json', path.join(ROOT, guard), [], hookInput(projectDir('tsconfig.json'), 'rm -rf /'), { GSTACK_DESTRUCTIVE_GUARD: 'on', PATH: [bin, '/usr/bin', '/bin'].join(path.delimiter) });
       expect([guard, r.status, decision(r.stdout), fs.existsSync(touched)]).toEqual([guard, 0, 'deny', false]);
     }
   });

@@ -21,8 +21,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { generateConfidenceCalibration } from '../scripts/resolvers/confidence';
-import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, runSetup } from './helpers/install-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -44,13 +42,6 @@ function assertNoContradictoryPhrases(text: string, label: string): void {
   }
 }
 
-function assertProtectedHardBlockLanguage(text: string, label: string): void {
-  expect(text, `${label} must protect data-loss blockers`).toMatch(/data(?:\/state)?\s+(?:corruption|loss)|data\s+loss/i);
-  expect(text, `${label} must protect security/privacy/authority blockers`).toMatch(/security\/privacy\/authority|privacy\/authority/i);
-  expect(text, `${label} must protect broken tests\/install\/invariants`).toMatch(/broken\s+tests?\/install/i);
-  expect(text, `${label} must unambiguously hard-block protected classes`).toMatch(/ALWAYS\s+(?:hard-)?blocks?/);
-}
-
 function assertCompactReviewSkillHardBlockFloor(text: string, label: string): void {
   const flat = text.replace(/\s+/g, ' ');
   expect(flat, `${label} must keep boundary 3`).toContain('MUST remain a `CRITICAL` hard blocker and NEVER be downgraded to `INFORMATIONAL`, waived, or self-certified');
@@ -58,15 +49,6 @@ function assertCompactReviewSkillHardBlockFloor(text: string, label: string): vo
     expect(flat, `${label} must hard-block: ${harm}`).toContain(harm);
   }
   expect(flat, `${label} must leave the stop to gstack's code`).toContain("gstack's code, not you, decides whether one left open stops a ship");
-}
-
-function assertReversibleNonVetoLanguage(text: string, label: string): void {
-  expect(text, `${label} must allow bounded reversible non-security bugs to ship noted`).toMatch(
-    /reversible\s+non-security\s+(?:behavior\s+)?bugs?/i,
-  );
-  expect(text, `${label} must preserve ship-with-known-issues / noted disposition`).toMatch(
-    /ship\s+(?:with\s+known\s+issues|noted)/i,
-  );
 }
 
 describe('review blocking prompt-source and installed-rendering alignment', () => {
@@ -92,25 +74,6 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
     cleanupSeed();
   });
 
-  test('confidence resolver aligns plan-eng-review with non-veto reversible bugs and protected hard blockers', () => {
-    for (const skillName of ['plan-eng-review'] as const) {
-      const ctx: TemplateContext = {
-        skillName,
-        tmplPath: `${skillName}/SKILL.md.tmpl`,
-        host: 'claude',
-        paths: HOST_PATHS.claude,
-      };
-      const out = generateConfidenceCalibration(ctx);
-      assertNoContradictoryPhrases(out, `confidence resolver (${skillName})`);
-      assertProtectedHardBlockLanguage(out, `confidence resolver (${skillName})`);
-      assertReversibleNonVetoLanguage(out, `confidence resolver (${skillName})`);
-      expect(out).toContain('confidence score');
-      expect(out).toContain('blocking: false');
-      expect(out).toContain('action: "noted"');
-      expect(out).toMatch(/note-only/i);
-    }
-  });
-
   test('review/SKILL.md keeps permanent harm blocking across Claude and Codex renders', () => {
     const pairs: ReadonlyArray<[string, string]> = [
       ['claude review/SKILL.md', fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8')],
@@ -133,9 +96,7 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
     expect(resumedGen.status, resumedGen.stderr || resumedGen.stdout).toBe(0);
 
     const renderedTargets = [
-      path.join(ROOT, 'plan-eng-review/sections/review-sections.md'),
       path.join(ROOT, 'review/SKILL.md'),
-      path.join(freshOutDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'),
       path.join(freshOutDir, '.agents/skills/gstack-review/SKILL.md'),
     ];
 
@@ -143,12 +104,7 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
       expect(fs.existsSync(filePath), `missing rendered target: ${filePath}`).toBe(true);
       const doc = fs.readFileSync(filePath, 'utf8');
       assertNoContradictoryPhrases(doc, filePath);
-      if (filePath.endsWith('SKILL.md')) {
-        assertCompactReviewSkillHardBlockFloor(doc, filePath);
-      } else {
-        assertProtectedHardBlockLanguage(doc, filePath);
-        assertReversibleNonVetoLanguage(doc, filePath);
-      }
+      assertCompactReviewSkillHardBlockFloor(doc, filePath);
     }
   });
 
@@ -168,9 +124,7 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
 
       const installedPaths = [
         path.join(f.home, '.claude/skills/review/SKILL.md'),
-        path.join(f.home, '.claude/skills/plan-eng-review/sections/review-sections.md'),
         path.join(f.home, '.codex/skills/gstack-review/SKILL.md'),
-        path.join(f.home, '.codex/skills/gstack-plan-eng-review/sections/review-sections.md'),
       ];
 
       const freshSnapshot = new Map<string, string>();
@@ -180,12 +134,7 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
         expect(resolved.startsWith(f.dir + path.sep), `installed path escaped fixture root: ${resolved}`).toBe(true);
         const doc = fs.readFileSync(filePath, 'utf8');
         assertNoContradictoryPhrases(doc, `fresh ${filePath}`);
-        if (filePath.endsWith('SKILL.md')) {
-          assertCompactReviewSkillHardBlockFloor(doc, `fresh ${filePath}`);
-        } else {
-          assertProtectedHardBlockLanguage(doc, `fresh ${filePath}`);
-          assertReversibleNonVetoLanguage(doc, `fresh ${filePath}`);
-        }
+        assertCompactReviewSkillHardBlockFloor(doc, `fresh ${filePath}`);
         freshSnapshot.set(filePath, doc);
       }
 
@@ -200,12 +149,7 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
         const doc = fs.readFileSync(filePath, 'utf8');
         expect(doc, `resumed installed copy drifted: ${filePath}`).toBe(freshSnapshot.get(filePath)!);
         assertNoContradictoryPhrases(doc, `resumed ${filePath}`);
-        if (filePath.endsWith('SKILL.md')) {
-          assertCompactReviewSkillHardBlockFloor(doc, `resumed ${filePath}`);
-        } else {
-          assertProtectedHardBlockLanguage(doc, `resumed ${filePath}`);
-          assertReversibleNonVetoLanguage(doc, `resumed ${filePath}`);
-        }
+        assertCompactReviewSkillHardBlockFloor(doc, `resumed ${filePath}`);
       }
     },
     60_000,
@@ -225,7 +169,7 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
       ),
     ).toThrow();
     expect(() =>
-      assertProtectedHardBlockLanguage(
+      assertCompactReviewSkillHardBlockFloor(
         'Everything is optional and ships with known issues.',
         'missing real blocker protection',
       ),

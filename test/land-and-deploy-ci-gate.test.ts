@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getQuestion } from '../scripts/question-registry';
-import { expectMentions } from './helpers/prompt-structure';
 
 const ROOT = join(import.meta.dir, '..');
 const GATE_BIN = join(ROOT, 'bin', 'gstack-ci-gate');
@@ -45,14 +44,16 @@ const NONE: Reply = { err: "no checks reported on the 'feature' branch", code: 1
 const NONE_REQUIRED: Reply = { err: "no required checks reported on the 'feature' branch", code: 1 };
 const head = (sha: string): Reply => ({ out: `${sha}\n`, code: 0 });
 
-/** The one fenced block in Step 4 that runs `gh pr merge` (#4770: auto-merge is gone). */
+/** The one fenced block that runs `gh pr merge` (#4770: auto-merge is gone), without the line of placeholders the agent fills in. */
 function mergeBlocks(): Record<'direct', string> {
-  const blocks = [...source('sections/merge-and-deploy.md.tmpl').matchAll(/```bash\n([\s\S]*?)\n```/g)]
+  const blocks = [...source('SKILL.md.tmpl').matchAll(/```bash\n([\s\S]*?)\n```/g)]
     .map(match => match[1])
     .filter(block => /\bgh pr merge /.test(block));
   expect(blocks).toHaveLength(1);
   expect(blocks[0]).not.toContain('--auto');
-  return { direct: blocks[0] };
+  const [fill, ...rest] = blocks[0].split('\n');
+  for (const name of ['REPO', 'PR_NUMBER', 'PR_HEAD', 'MERGE_FLAG']) expect(fill).toContain(`${name}=<`);
+  return { direct: rest.join('\n') };
 }
 
 let dir: string;
@@ -80,7 +81,8 @@ function runJourney(j: Journey) {
     });
   }
   const block = mergeBlocks()[j.mode].replaceAll('~/.claude/skills/gstack/bin/gstack-ci-gate', GATE_BIN)
-    .replaceAll('~/.claude/skills/gstack/bin/gstack-land-check', j.landCheck === 'no' ? 'false' : 'true');
+    .replaceAll('~/.claude/skills/gstack/bin/gstack-land-check', j.landCheck === 'no' ? 'false' : 'true')
+    .replace('--registration-wait 60', '--registration-wait 0');
   const script = `${j.override ? `CI_OVERRIDE=(${j.override})\n` : ''}${block}`;
   const result = spawnSync('bash', ['-c', script], {
     encoding: 'utf8', timeout: 30_000,
@@ -141,7 +143,7 @@ describe('positive controls: the same blocks do merge when the gate passes', () 
       expect(result.merges[0]).not.toContain('--delete-branch');
     });
 
-    test(`${mode}: a hold or a serious finding posted since the readiness gate → zero merges`, () => {
+    test(`${mode}: a hold or a serious finding posted since the checks went green → zero merges`, () => {
       const result = runJourney({ mode, required: checks(['ci', 'pass']), all: checks(['ci', 'pass']), landCheck: 'no' });
       expect(result.merges).toEqual([]);
       expect(result.status).not.toBe(0);
@@ -164,50 +166,6 @@ describe('positive controls: the same blocks do merge when the gate passes', () 
       expect(skipped.merges).toHaveLength(1);
     });
   }
-});
-
-describe('template wiring', () => {
-  const main = source('SKILL.md.tmpl');
-  const step = (title: string, next: string) => main.slice(main.indexOf(title), main.indexOf(next));
-
-  test('Step 2 calls the gate helper and Step 3 is one gstack-pr-wait call, not a polling loop or a --required-only query', () => {
-    const step2 = step('## Step 2: Pre-merge checks', '## Step 3: Wait for CI');
-    const step3 = step('## Step 3: Wait for CI', '## Step 3.4');
-    expect(step2).toContain('bin/gstack-ci-gate --repo "$REPO" --pr "$PR_NUMBER" --expect-head "$PR_HEAD"');
-    expect(step3).toContain('bin/gstack-pr-wait "$PR_NUMBER" --repo "$REPO" --until green');
-    expect(step3.match(/```bash/g)).toHaveLength(1);
-    expect(`${step2}${step3}`).not.toMatch(/gh pr checks[^\n]*--required/);
-    expect(step3).not.toMatch(/--watch|--wait \d+|4-minute|sleep/);
-    for (const code of ['Exit 0', 'PR_WAIT_BLOCKED', 'PR_WAIT_REFUSED']) expect(step3).toContain(code);
-    expect(step3).toMatch(/restart at\s+Step 1/);
-    expect(main).not.toContain('4-minute');
-    expect(step2).toContain('never on the exit code');
-  });
-
-  test('the one merge command runs only after the gate', () => {
-    for (const block of Object.values(mergeBlocks())) {
-      const gate = block.indexOf('bin/gstack-ci-gate');
-      expect(gate).toBeGreaterThanOrEqual(0);
-      expect(gate).toBeLessThan(block.indexOf('gh pr merge'));
-      expect(block).toContain('"VERDICT PASS $PR_HEAD"|"VERDICT NO_CHECKS $NO_CI_APPROVED_HEAD") ;;');
-      expect(block).toContain('*) exit 1 ;;');
-    }
-    expectMentions(source('sections/merge-and-deploy.md.tmpl'), [['only', 'check-to-merge', 'protection']], 'section');
-  });
-
-  test('readiness report carries a CI row and one-way override questions', () => {
-    const readiness = source('sections/readiness-gate.md.tmpl');
-    expect(readiness).toContain('CI (head <sha7>)');
-    expect(readiness).toContain('land-and-deploy-ci-override');
-    expect(readiness).toContain('land-and-deploy-no-ci-confirm');
-    expect(readiness).toContain('never stored or reused');
-  });
-
-  test('generated skill files carry the helper calls', () => {
-    expect(source('SKILL.md')).toContain('bin/gstack-ci-gate --repo "$REPO" --pr "$PR_NUMBER" --expect-head "$PR_HEAD"');
-    expect(source('sections/merge-and-deploy.md').match(/bin\/gstack-ci-gate /g)).toHaveLength(1);
-    expect(source('sections/readiness-gate.md')).toContain('CI (head <sha7>)');
-  });
 });
 
 describe('CI override questions are one-way doors', () => {

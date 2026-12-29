@@ -42,10 +42,10 @@ export const SWITCH_ENV: Record<SwitchName, string> = {
 };
 
 /** Each switch's one default. setup, gstack-config and gstack-skill-route read it through `gstack-skill-route --default <switch>`; the hooks read it here. */
-export const SWITCH_DEFAULT: Record<SwitchName, 'on' | 'off'> = {
+export const SWITCH_DEFAULT: Record<Exclude<SwitchName, 'destructive_guard'>, 'on' | 'off'> & { destructive_guard: 'on' | 'off' | 'wipes' } = {
   skill_routing: 'off',
   skill_contracts: 'off',
-  destructive_guard: 'on',
+  destructive_guard: 'wipes',
   ceo_review_gate: 'off',
 };
 
@@ -55,6 +55,8 @@ export function normalizeSwitch(raw: string | null | undefined): 'on' | 'off' | 
   if (['off', 'no', 'n', 'false', '0', 'skip'].includes(v)) return 'off';
   return null;
 }
+
+const isWipes = (raw: string | null | undefined): boolean => String(raw ?? '').trim().toLowerCase() === 'wipes';
 
 export interface SwitchReading { on: boolean; source: string; invalid?: string }
 
@@ -74,9 +76,10 @@ function configUnreadable(env: NodeJS.ProcessEnv): boolean {
  * default, as setup does. An unreadable config is off whatever the default: it may hold an off the person set.
  */
 export function readSkillSwitch(name: SwitchName, env: NodeJS.ProcessEnv = process.env): SwitchReading {
-  const fallback = SWITCH_DEFAULT[name] === 'on';
+  const fallback = SWITCH_DEFAULT[name] !== 'off';
   const envName = SWITCH_ENV[name];
   const raw = env[envName];
+  if (name === 'destructive_guard' && isWipes(raw || readConfigKey(name, env))) return { on: true, source: raw ? `env ${envName}` : `config ${name}` };
   if (raw !== undefined && raw !== '') {
     const v = normalizeSwitch(raw);
     return v ? { on: v === 'on', source: `env ${envName}` } : { on: fallback, source: `env ${envName}`, invalid: raw };
@@ -85,6 +88,18 @@ export function readSkillSwitch(name: SwitchName, env: NodeJS.ProcessEnv = proce
   if (cfg === null) return configUnreadable(env) ? { on: false, source: 'config unreadable' } : { on: fallback, source: 'default' };
   const v = normalizeSwitch(cfg);
   return v ? { on: v === 'on', source: `config ${name}` } : { on: fallback, source: `config ${name}`, invalid: cfg };
+}
+
+/**
+ * What the every-session destructive-command check refuses: every command /careful names ('on'), or only a wipe of a
+ * disk, the home folder, or a system or personal folder ('wipes', the default). An unrecognized value takes the
+ * default; a config.yaml that cannot be read counts as 'off', since the person may have turned it off there.
+ */
+export function readGuardMode(env: NodeJS.ProcessEnv = process.env): 'on' | 'off' | 'wipes' {
+  const sw = readSkillSwitch('destructive_guard', env);
+  if (!sw.on) return 'off';
+  const raw = env[SWITCH_ENV.destructive_guard] || readConfigKey('destructive_guard', env);
+  return normalizeSwitch(raw) === 'on' ? 'on' : 'wipes';
 }
 
 /** The host a skill hook runs under: codex when its Codex wrapper (hosts/codex/hooks) set GSTACK_HOOK_HOST, else Claude Code. */

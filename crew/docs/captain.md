@@ -35,7 +35,7 @@ When `land` refuses (nothing was merged unless the code says so):
 | `QUEUE_LAND_CHECKS` | pending: `gstack-pr-wait <n> --until green` and rerun; red: fix it, or rerun a flaky case once; missing: dispatch the workflow on the branch; every check skipped: get a test to run on that commit, or for documentation alone run the `--docs-only` command land prints |
 | `QUEUE_LAND_MERGED_CHECKS` | the message says the checks changed files land's git or gh calls read: stop; restore each named path from a trusted copy, release the lock with `land --pr <n> --pin <sha>` (no `--allow-repo-commands`), and find out why the checks wrote there. Otherwise a `land.merged_checks` command failed, or the `land.merged_ci` run was red, on the pin merged onto main: one rerun for a flaky case (for a red `land.merged_ci` run that is `gh run rerun <id>` then land, since land reuses that run), else merge main, fix it, /gstack-ship and `ready` again ([troubleshooting](troubleshooting.md#queue-land-merged-checks)) |
 | `QUEUE_LAND_NOT_CLEAN` | `CONFLICTING`, or the pin conflicts with main's tip on a stale base: merge main, /gstack-ship, `ready`; `UNKNOWN`: rerun in a minute |
-| `QUEUE_TRAIN_FROZEN` / `QUEUE_LAND_LOCKED` | finish the repair or the holder first. land takes over a lock whose land exited or expired by itself; a lock it refuses says why: a land still running (wait, or stop the process it names if stuck), another machine's land (rerun after the expiry it prints, or `--break-lock` once you know that land stopped), or a deliberate hold (release it as the `LOCK:` line says) |
+| `QUEUE_TRAIN_FROZEN` / `QUEUE_LAND_LOCKED` | finish the repair or the holder first. a running land renews its lock, and land takes over by itself one whose land stopped (within 5 minutes, 20 while `land.merged_checks` ran); a lock it refuses says why: a land still running (rerun later, at the latest at the time it prints), or a deliberate hold (release it as the `LOCK:` line says) |
 | `QUEUE_TRAIN_UNTRUSTED` | a fork head; rebuild it on a branch of your own |
 | `QUEUE_LAND_UNVERIFIED` | merged, but main isn't the pin on its parent, or main moved after land's check and `land.merged_checks` failed or is absent on the landed tree: revert the stray change or fix forward, report it |
 | `RELEASE_STAMP_INVALID` | the `release/<version>` head is more than its stamp: close it, `gstack-release-stamp open` again |
@@ -47,7 +47,7 @@ When `land` refuses (nothing was merged unless the code says so):
 finished when one of yours opened it (`--authors a,b` names them), it targets the base, it isn't a draft or
 conflicting, and its checks are green. A `DRAIN:` line appears when more than 10 are finished (start nothing new until they
 land) or when one has waited 24 hours (its writer lands it). A PR whose thread is gone
-gets a new owner. `land --pin` takes over a lock left by a land that exited or expired
+gets a new owner. `land --pin` takes over a lock whose land stopped renewing it
 ([the land lock](../../docs/ship-policy.md#land-lock)).
 
 ## Merge trains

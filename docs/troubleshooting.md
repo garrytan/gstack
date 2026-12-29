@@ -2585,7 +2585,7 @@ or `CODEX_MODE: disabled`, and /gstack-ship and /review show the outside review 
 <a id="outside-voice-unavailable"></a>
 ### `Outside voice unavailable: <cause>. Fix: <fix>. Continuing to ... (OUTSIDE_VOICE_UNAVAILABLE)`
 
-**Meaning.** `/plan-ceo-review`, `/plan-eng-review` or `/plan-devex-review` ran
+**Meaning.** `/plan-ceo-review` or `/plan-devex-review` ran
 without a second opinion. The outside provider (Codex, or Claude Code under the
 Codex host) did not run or failed, and the native fallback could not supply a
 bounded review either. That fallback dispatches the built-in Plan subagent in
@@ -2704,31 +2704,6 @@ plan; the audit is `not run`.
 **Fix.** Add `Plan: docs/designs/<file>.md` to the PR body, or run /autoplan.
 
 **Expected result.** The next /gstack-ship or /review prints the audit against that plan.
-
-<a id="plan-eng-review-not-persisted"></a>
-### `PERSISTED: no` / `PERSIST: gstack-review-log '{...}'` / `no saved Eng Review: run the PERSIST: line ...`
-
-**Meaning.** /plan-eng-review ran where the caller forbids writes (for example
-a delegating agent keeps the reviewer read-only, so it cannot edit the plan it
-judges). The review completed: it ends `DONE` with `PERSISTED: no`, records
-telemetry `success`, and returns the full report and decision ledger in its
-reply. Nothing was saved, so gstack's review records hold no Eng Review. A real failure (a
-permitted save that failed, stale evidence) still ends `BLOCKED`.
-
-**What is kept.** The reply holds the complete report; its last line is the
-review-log command with this review's values.
-
-**Fix.** From the reviewed repository, run the reply's last line without the
-`PERSIST: ` prefix:
-
-```bash
-~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"plan-eng-review",...}'
-```
-
-Or rerun /plan-eng-review where it may write its report and log.
-
-**Expected result.** `gstack-review-read` lists the `plan-eng-review` entry and
-/gstack-ship's dashboard shows the Eng Review row (CLEAR when its status is `clean`).
 
 <a id="learnings-bun-missing"></a>
 ### `gstack-learnings-search: bun not found on PATH, so learnings could not be read. Fix: ...`
@@ -3606,7 +3581,7 @@ These codes come from `bin/gstack-clean`, which reclaims old codex scratch in `<
 `gstack-pr-wait <pr> [--repo owner/name] [--until green|ready|any-change]
 [--interval SECONDS] [--timeout MINUTES] [--exclude CHECK,...]` watches one pull request and prints
 one stdout line per real event, prefixed `#<pr>`; progress and recoverable
-errors go to stderr. `/land-and-deploy` Step 3 runs it with `--until green`.
+errors go to stderr. `/land-and-deploy` runs it with `--until green`.
 Exit 0 means the `--until` condition is met or the PR merged; exit 1 and 2
 end with one of the two codes below. `green` gates on every check on the
 head, as `gstack-ci-gate` does, so the two never disagree. Both read every

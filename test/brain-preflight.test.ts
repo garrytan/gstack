@@ -9,6 +9,8 @@
  */
 
 import { describe, test, expect } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import * as path from 'node:path';
 import {
   generateBrainPreflight,
   generateBrainCacheRefresh,
@@ -16,7 +18,6 @@ import {
 import { SKILL_DIGEST_SUBSETS } from '../scripts/brain-cache-spec';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 import type { TemplateContext } from '../scripts/resolvers/types';
-import { expectMentions } from './helpers/prompt-structure';
 
 function buildCtx(skillName: string): TemplateContext {
   return {
@@ -28,11 +29,6 @@ function buildCtx(skillName: string): TemplateContext {
 }
 
 describe('generateBrainPreflight', () => {
-  test('Eng scope selection precedes brain lookup without changing other planning entrypoints', () => {
-    expectMentions(generateBrainPreflight(buildCtx('plan-eng-review')), [['before', 'questions', 'review']], 'section');
-    expect(generateBrainPreflight(buildCtx('plan-eng-review'))).not.toContain('Before asking any clarifying questions');
-    expect(generateBrainPreflight(buildCtx('plan-ceo-review'))).toContain('Before asking any clarifying questions');
-  });
   test('emits content for every registered preflight skill', () => {
     for (const skill of Object.keys(SKILL_DIGEST_SUBSETS)) {
       const out = generateBrainPreflight(buildCtx(skill));
@@ -61,12 +57,12 @@ describe('generateBrainPreflight', () => {
     expect(out).toContain('salience');
   });
 
-  test('plan-eng-review loads minimal subset (2 digests)', () => {
-    const out = generateBrainPreflight(buildCtx('plan-eng-review'));
+  test('plan-design-review loads only its own subset (3 digests)', () => {
+    const out = generateBrainPreflight(buildCtx('plan-design-review'));
     expect(out).toContain('product');
+    expect(out).toContain('gstack-brain-cache get brand');
     expect(out).toContain('recent-decisions');
-    // Should NOT load brand or developer-persona
-    expect(out).not.toContain('gstack-brain-cache get brand');
+    expect(out).not.toContain('gstack-brain-cache get goals');
     expect(out).not.toContain('gstack-brain-cache get developer-persona');
   });
 
@@ -80,7 +76,7 @@ describe('generateBrainPreflight', () => {
   });
 
   test('per-project entities are loaded WITH --project "$SLUG"', () => {
-    const out = generateBrainPreflight(buildCtx('plan-eng-review'));
+    const out = generateBrainPreflight(buildCtx('plan-devex-review'));
     expect(out).toContain('--project "$SLUG"');
   });
 });
@@ -114,4 +110,13 @@ describe('resolver registration in index.ts', () => {
     const { RESOLVERS } = await import('../scripts/resolvers/index');
     expect(RESOLVERS.BRAIN_CACHE_REFRESH).toBeDefined();
   });
+});
+
+test('the removed calibration write-back is only named by its one notice', () => {
+  // Value: protects=no skill tells the agent to write predictions to gbrain behind a switch nothing sets;
+  //   fails_when=a template or script outside the notice names the switch again; seam=none
+  const root = path.join(import.meta.dir, '..');
+  const hits = execFileSync('git', ['grep', '-l', '-E', 'BRAIN_CALIBRATION_WRITEBACK|BRAIN_WRITE_BACK|takes_add', '--', '*.tmpl', 'SKILL.md', '*/SKILL.md', '*/sections/*.md', 'bin', 'lib', 'scripts', 'crew'],
+    {cwd: root, encoding: 'utf8', timeout: 30_000}).split('\n').filter(Boolean);
+  expect(hits).toEqual(['bin/gstack-skill-start']);
 });

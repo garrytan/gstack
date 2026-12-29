@@ -23,10 +23,9 @@ interface AllowEntry { skills: string[]; anchor: string; reason: string; source?
 
 /** Pending entries name an edit another workstream owns; delete them when it lands. */
 const ALLOWLIST: AllowEntry[] = [
-  { skills: ['land-and-deploy'], anchor: 'cli/cli#', reason: 'upstream GitHub CLI bug IDs behind the merge-queue retry guidance' },
-  { skills: ['land-and-deploy'], anchor: '/land-and-deploy #123', reason: 'usage example of the PR-number argument' },
   { skills: ['landing-report'], anchor: 'alpha-branch', reason: 'sample landing-report output (PR numbers in the queue table)' },
   { skills: ['landing-report'], anchor: 'feat/payments', reason: 'sample landing-report output (PR number of a sibling workspace)' },
+  { skills: ['landing-report'], anchor: 'contributor:fix', reason: 'sample landing-report output (PR number of a fork)' },
   { skills: ['retro'], anchor: 'Biggest ship: PR #605', reason: 'sample retro output' },
   { skills: ['codex'], anchor: 'OpenAI issues #8545', reason: 'upstream OpenAI Codex issue IDs behind the reasoning-effort default' },
 ];
@@ -128,7 +127,7 @@ describe('archaeology lint (generated skill text, every host)', () => {
   test('the scan sees every host and real hits', () => {
     const hosts = new Set(hits.map(h => h.file.split(sep)[0].startsWith('.') ? h.file.split(sep)[0] : 'claude'));
     expect(hosts.size).toBeGreaterThan(5);
-    expect(hits.some(h => h.match === '#123')).toBe(true);
+    expect(hits.some(h => h.match === '#605')).toBe(true);
   });
 
   test('no issue/PR numbers or incident stories in model-read skill text', () => {

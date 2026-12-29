@@ -117,8 +117,10 @@ explicit "no" removes a live registration. `GSTACK_TIMELINE_STOP_HOOK=no` and
 removes it too.
 
 One more hook is on by default: the destructive-command check (a `PreToolUse`
-hook that runs /careful's check before every Bash and PowerShell command). Turn
-it off with `./setup --no-destructive-guard` or `gstack-config set destructive_guard off`.
+hook on every Bash and PowerShell command). It asks nothing and only refuses a
+wipe of a disk, the home folder, or a system or personal folder. For every
+/careful check in every session, run `gstack-config set destructive_guard on`;
+turn it off with `./setup --no-destructive-guard` or `gstack-config set destructive_guard off`.
 Skill contracts (a `Stop` hook that blocks once when a contract skill ends
 without its required outputs) and skill routing (a `UserPromptSubmit` hook that
 names the gstack skill a prompt fits) are off by default; turn either on with

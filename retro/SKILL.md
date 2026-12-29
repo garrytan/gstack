@@ -213,8 +213,10 @@ Also check `RETRO_REF`: if it is not `origin/<default>` (local-only repo, missin
 | Line | Meaning |
 |------|---------|
 | `COMMIT: hash\|author\|datetime\|+ins/-del\|subject` | One per commit, newest first (capped at 300) — the raw material for narrative anchoring |
-| `COMMITS` / `MERGE_COMMITS` / `CONTRIBUTORS` | Window totals on the analyzed ref |
-| `INSERTIONS` / `DELETIONS` / `NET_LOC` | Raw LOC |
+| `COMMITS` / `MERGE_COMMITS` / `BOT_COMMITS` / `CONTRIBUTORS` | Window totals on the analyzed ref. `COMMITS` leaves merges out and includes bots; `CONTRIBUTORS` leaves bots out |
+| `SAME_PERSON` / `MAYBE_SAME_PERSON` | Names joined because they share an address / names that look alike but don't. For the second, tell the reader that `CONTRIBUTORS` may count one person twice and that a `.mailmap` line settles it; never merge them silently |
+| `MERGE_COMMIT: hash\|author\|datetime\|subject` / `BOT: name\|commits\|...` | Merges and bots, listed apart from `COMMIT:` and `AUTHOR:` |
+| `INSERTIONS` / `DELETIONS` / `NET_LOC` | Raw LOC, without build output and lock files (`LOCKFILE_LINES` says how much was left out) |
 | `LOGICAL_SLOC_ADDED` | Non-blank, non-comment added lines — the primary code-volume metric |
 | `TEST_INSERTIONS` / `TEST_RATIO` | Test LOC (test/spec paths + .test./.spec. suffixes) and its share of insertions |
 | `WEIGHTED_COMMITS` | Commits × files-touched, capped at 20 per commit |

@@ -1,10 +1,16 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * destructive-guard-hook — PreToolUse hook (Bash, PowerShell) that runs /careful's destructive-command check in every
- * Claude Code session, so the check fires without the model loading /careful. On unless destructive_guard is off (env
- * GSTACK_DESTRUCTIVE_GUARD, then config destructive_guard, then SWITCH_DEFAULT).
+ * Claude Code session, so the check fires without the model loading /careful. destructive_guard (env
+ * GSTACK_DESTRUCTIVE_GUARD, then config destructive_guard, then SWITCH_DEFAULT) says how much it checks:
  *
- *   switch on? -> careful/bin/check-careful.sh with the hook payload on stdin -> its decision, unchanged
+ *   wipes (default) -> careful/bin/check-careful.sh --wipes-only: refuses a wipe of a disk, the home folder, or a
+ *                      system or personal folder; every other command runs, one it could not check included
+ *   on              -> check-careful.sh with the hook payload on stdin -> its decision, unchanged
+ *   off             -> nothing
+ *
+ * A session in which /careful or /guard was started gets every check, as with 'on' (carefulSessionActive): their own
+ * hooks don't run in Codex or in a Claude Code subagent.
  *
  * Two shortcuts keep that answer and skip work. A plain read-only command that no rule in check-careful.sh can match
  * (lib/careful-prefilter.ts) is answered here with the same empty decision, without starting the script. For every
@@ -15,7 +21,8 @@
  *   - The decision is check-careful.sh's: "ask" for the destructive families, "deny" for the catastrophic shapes,
  *     nothing for the rest. An "ask" reason, which the person reads, also names this hook and its off switch; a
  *     "deny" reason, which the model reads, does not.
- *   - Fail-closed on guard/classifier unavailability: if stdin times out, exceeds MAX_STDIN_BYTES, is empty/unreadable,
+ *   - Fail-closed on guard/classifier unavailability, with every check on ('wipes' lets the command run instead):
+ *     if stdin times out, exceeds MAX_STDIN_BYTES, is empty/unreadable,
  *     check-careful.sh fails to start, times out, exits non-zero, prints empty/malformed/schema-invalid output, reports
  *     missing helpers/unparseable payload/internal error, or the hook throws unexpectedly while destructive_guard is on,
  *     the hook degrades to an "ask" interactively and hard-denies ("deny") in unattended, headless, or spawned sessions
@@ -30,18 +37,25 @@
  *   - Always exits 0. With the switch off it prints nothing.
  * Docs: docs/skill-routing-and-contracts.md#destructive-command-check.
  */
+import * as fs from 'fs';
 import * as path from 'path';
 import { carefulFastAllow } from '../../../lib/careful-prefilter';
 import { HOOK_FIELDS_ENV, HOOK_FIELDS_FLAG, hookFields, parseHookPayload } from '../../../lib/hook-payload';
-import { readSkillSwitch } from '../../../lib/skill-route';
+import { readGuardMode, readSkillSwitch } from '../../../lib/skill-route';
 import { resolveStateRoot } from '../../../lib/state-root';
 
-export const ASK_NOTE = "(gstack's destructive-command check, on in every session; off: gstack-config set destructive_guard off)";
+export const ASK_NOTE = "(gstack's destructive-command check; off: gstack-config set destructive_guard off)";
 const FAIL_TO_ASK_REASON = '[careful] Destructive-command check failed to verify this command. Approve only if you know what it does.';
 const GSTACK_ROOT = path.join(import.meta.dir, '..', '..', '..');
 const CHECK = path.join(GSTACK_ROOT, 'careful', 'bin', 'check-careful.sh');
 /** The parsed fields ride in one environment variable set for the script alone; a longer command is left for it to read from the JSON. */
 const MAX_FIELDS_BYTES = 32768;
+/** Windows gives a variable 32767 UTF-16 units and Git Bash decodes them again, so only plain ASCII well under that travels there. */
+const MAX_FIELDS_WINDOWS = 16384;
+export function fieldsFitVariable(frame: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === 'win32') return frame.length <= MAX_FIELDS_WINDOWS && /^[ -~\n\t]*$/.test(frame);
+  return Buffer.byteLength(frame) <= MAX_FIELDS_BYTES;
+}
 /** Host registers destructive-guard hooks with a 10s limit; keep stdin + classifier + session-kind strictly inside it. */
 export const GUARD_HOOK_BUDGET_MS = 9200;
 export const MAX_STDIN_BYTES = 2 * 1024 * 1024;
@@ -103,6 +117,43 @@ export function isDestructiveGuardOff(env: NodeJS.ProcessEnv = process.env): boo
   } catch {
     return false;
   }
+}
+
+/** The same test as gstack_hook_session_id_ok in careful/bin/hook-extract.sh: the id becomes a file name. */
+const SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
+const CAREFUL_SESSION_ON = /careful\/bin\/careful-session\.sh["']? +on\b/;
+
+function payloadOf(input: string | Uint8Array | undefined): { session_id?: unknown; tool_input?: { command?: unknown } } {
+  try {
+    return JSON.parse(typeof input === 'string' ? input : Buffer.from(input ?? '').toString('utf8')) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const carefulSessionFile = (id: string, env: NodeJS.ProcessEnv): string => path.join(resolveStateRoot(env), 'careful-sessions', id);
+
+/**
+ * Whether /careful or /guard was started in this payload's session, or in the session that started it, whose id is in
+ * the environment. careful/bin/careful-session.sh and startCarefulSession write the file.
+ */
+export function carefulSessionActive(sessionId: unknown, env: NodeJS.ProcessEnv = process.env): boolean {
+  return [sessionId, env.CLAUDE_CODE_SESSION_ID, env.CODEX_SESSION_ID]
+    .some((id) => typeof id === 'string' && SESSION_ID.test(id) && fs.existsSync(carefulSessionFile(id, env)));
+}
+
+/**
+ * Marks the session when /careful's own command passes this hook: Codex's sandbox can keep that command from writing
+ * the file itself.
+ */
+function startCarefulSession(payload: ReturnType<typeof payloadOf>, env: NodeJS.ProcessEnv = process.env): void {
+  const { session_id: id, tool_input: tool } = payload;
+  if (typeof id !== 'string' || !SESSION_ID.test(id) || typeof tool?.command !== 'string' || !CAREFUL_SESSION_ON.test(tool.command)) return;
+  try {
+    const file = carefulSessionFile(id, env);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.closeSync(fs.openSync(file, 'a'));
+  } catch { /* careful-session.sh then tries, and says so when it can't either */ }
 }
 
 function remainingSessionKindTimeoutMs(deadlineMs?: number): number {
@@ -234,35 +285,51 @@ function cleanChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv
 }
 
 /**
- * check-careful.sh's answer to the hook payload (input, else this process's stdin): its JSON, a fail-to-ask decision
- * if input is empty or the classifier fails or returns invalid output, or null when the switch is off. Shared with the
- * Codex wrapper (hosts/codex/hooks). The script and the session-kind helper load only when they are needed, so a passed
+ * check-careful.sh's answer to the hook payload (input, else this process's stdin): its JSON, or null when the switch
+ * is off. If input is empty or the classifier fails or returns invalid output: a fail-to-ask decision with every check
+ * on, an empty decision with only wipes refused. Shared with the Codex wrapper (hosts/codex/hooks). The script and the session-kind helper load only when they are needed, so a passed
  * command starts neither.
  */
 export async function carefulDecision(
   input?: string | Uint8Array,
   opts?: { timeoutMs?: number },
 ): Promise<CarefulResult> {
-  if (isDestructiveGuardOff()) return null;
+  const mode = readGuardMode();
+  if (mode === 'off') return null;
+  const payload = payloadOf(input);
+  if (mode === 'on' || carefulSessionActive(payload.session_id)) return checkCommand(input, opts, []);
+  const result = await checkCommand(input, opts, ['--wipes-only']);
+  if (result && 'decision' in result && !result.guardUnavailable) {
+    if (!result.decision.hookSpecificOutput) startCarefulSession(payload);
+    return result;
+  }
+  return { decision: {} };
+}
+
+async function checkCommand(
+  input: string | Uint8Array | undefined,
+  opts: { timeoutMs?: number } | undefined,
+  mode: readonly string[],
+): Promise<CarefulResult> {
   if (input !== undefined) {
     const text = typeof input === 'string' ? input : Buffer.from(input).toString('utf8');
     if (!text.trim()) return failToAskDecision('empty hook input');
     if (text.includes('\0')) return failToAskDecision('invalid hook input');
   }
-  let args: string[] = [];
+  let args: string[] = [...mode];
   let childEnv = cleanChildEnv(process.env);
   try {
     const payload = input === undefined ? null : parseHookPayload(typeof input === 'string' ? new TextEncoder().encode(input) : input);
     if (payload) {
       if (carefulFastAllow(payload, GSTACK_ROOT)) return { decision: {} };
-      const fields = process.platform === 'win32' ? null : hookFields(payload, ['command']);
-      if (fields && Buffer.byteLength(fields.frame) <= MAX_FIELDS_BYTES) {
-        args = [HOOK_FIELDS_FLAG];
+      const fields = hookFields(payload, ['command']);
+      if (fields && fieldsFitVariable(fields.frame)) {
+        args = [HOOK_FIELDS_FLAG, ...mode];
         childEnv = { ...childEnv, [HOOK_FIELDS_ENV]: fields.frame };
       }
     }
   } catch {
-    args = [];
+    args = [...mode];
     childEnv = cleanChildEnv(process.env);
   }
   const classifierTimeoutMs = opts?.timeoutMs ?? CLASSIFIER_TIMEOUT_MS;
@@ -414,6 +481,10 @@ export function writeStdout(text: string): Promise<void> {
 }
 
 async function emitFailToAsk(detail: string, deadlineMs: number): Promise<void> {
+  if (readGuardMode() === 'wipes' && !carefulSessionActive(undefined)) {
+    await writeStdout('{}\n');
+    return;
+  }
   const ask = failToAskDecision(detail);
   try {
     const kind = await resolveClaudeSessionKind(process.env, deadlineMs);
