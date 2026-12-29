@@ -185,7 +185,7 @@ export function keepDraftsOutOfGit(): void {
   const git = (...args: string[]) => spawnSync("git", args, { encoding: "utf-8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
   const top = git("rev-parse", "--show-toplevel").stdout?.trim();
   if (!top || !existsSync(join(top, ".gstack", "tmp"))) return;
-  const seen = () => git("-C", top, "check-ignore", "-q", ".gstack/tmp/page").status === 1;
+  const seen = () => git("-C", top, "check-ignore", "-q", ".gstack/tmp/page.XXXXXX").status === 1;
   if (!seen()) return;
   const exclude = git("rev-parse", "--git-path", "info/exclude").stdout?.trim();
   try {
