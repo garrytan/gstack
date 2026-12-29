@@ -7,8 +7,8 @@
  *
  * The frame is the text hook-extract.sh's python reader prints, behind one header line naming the fields it was built
  * for. It travels beside the JSON, never in place of it and never in an argument (process listings show arguments to
- * every user): check-careful.sh reads it from that variable only with its flag, still gets the JSON on stdin, and
- * reads the JSON whenever the frame does not read as a complete set. Stdin is
+ * every user): check-careful.sh reads it from that variable only with its flag, and reads the JSON on stdin, which it
+ * always gets, whenever the frame does not read as a complete set. Without the flag stdin is
  * always read as JSON, so nothing in the payload or the environment can switch readers. Anything the python reader
  * would treat differently (bytes that are not UTF-8, a BOM, a NUL, a lone surrogate, a non-object, deep nesting, an
  * oversized payload) returns null, and the caller sends no frame.

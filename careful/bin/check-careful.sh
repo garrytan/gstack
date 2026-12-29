@@ -12,12 +12,31 @@
 # top-level permissionDecision, which silently no-ops the warning.
 set -euo pipefail
 
-# Read stdin (JSON with tool_input)
-INPUT=$(cat)
+# Starting a program is what makes this hook slow, most of all on Windows
+# (#5930), so an ordinary command starts one: the awk that reads it.
+
+# The every-session hook wrapper (hosts/claude/hooks/destructive-guard-hook.ts)
+# parses the payload itself and passes --hook-fields-v1 with the parsed fields
+# in GSTACK_HOOK_FIELDS_V1, set for this process alone, beside the JSON on
+# stdin, so this script does not start python3 to read the same JSON again.
+# The command text never goes in an argument, where any user could read it.
+# Only the flag makes the variable count, and it is unset here so nothing this
+# script starts inherits it. Stdin is always the JSON, read only when the fields
+# do not read as a complete set (an older hook-extract.sh, a partial upgrade).
+_HOOK_FIELDS=""
+case "${1:-}" in --hook-fields-v1) _HOOK_FIELDS="${GSTACK_HOOK_FIELDS_V1:-}" ;; esac
+unset GSTACK_HOOK_FIELDS_V1
+INPUT=""
+[ -n "$_HOOK_FIELDS" ] || INPUT=$(cat)
 
 # Shared JSON helpers (extractor + encoder) — one copy for careful AND freeze.
 # See hook-extract.sh for the drift history that motivated the shared file.
-_HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${BASH_SOURCE[0]}" in
+  *\\*) _HOOK_DIR="" ;;
+  /*/*|[A-Za-z]:/*/*) _HOOK_DIR="${BASH_SOURCE[0]%/*}" ;;
+  *) _HOOK_DIR="" ;;
+esac
+[ -n "$_HOOK_DIR" ] || _HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=careful/bin/hook-extract.sh
 # bash treats `.` on a MISSING file as fatal non-interactively; a partial
 # install must degrade to an ASK (this is the ask-tier hook), never silence.
@@ -26,19 +45,6 @@ if [ ! -f "$_HOOK_DIR/shell-words.awk" ] || [ ! -f "$_HOOK_HELPER" ] || ! . "$_H
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[careful] Hook helpers unavailable (broken install?) - cannot safety-check this command. Approve only if you know what it does."}}\n'
   exit 0
 fi
-
-# The every-session hook wrapper (hosts/claude/hooks/destructive-guard-hook.ts)
-# parses the payload itself and passes --hook-fields-v1 with the parsed fields
-# in GSTACK_HOOK_FIELDS_V1, set for this process alone, beside the JSON on
-# stdin, so this script does not start python3 to read the same JSON again.
-# The command text never goes in an argument, where any user could read it.
-# Only the flag makes the variable count, and it is unset here so nothing this
-# script starts inherits it. Stdin is always the JSON: fields that do not read
-# as a complete set (an older hook-extract.sh, a partial upgrade) leave the
-# JSON to be read as before.
-_HOOK_FIELDS=""
-case "${1:-}" in --hook-fields-v1) _HOOK_FIELDS="${GSTACK_HOOK_FIELDS_V1:-}" ;; esac
-unset GSTACK_HOOK_FIELDS_V1
 
 # Extract the "command" field value from tool_input with a real JSON parser.
 #
@@ -72,12 +78,14 @@ if command -v gstack_hook_extract_tool >/dev/null 2>&1; then
     GSTACK_HOOK_FRAMED=0
   fi
   if [ "$EXTRACT_RC" -ne 0 ]; then
+    [ -z "$_HOOK_FIELDS" ] || INPUT=$(cat)
     gstack_hook_extract_tool "$INPUT" command
     EXTRACT_RC=$?
   fi
   TOOL_NAME="$GSTACK_HOOK_TOOL"
   CMD="$GSTACK_HOOK_VALUE"
 else
+  [ -z "$_HOOK_FIELDS" ] || INPUT=$(cat)
   CMD=$(gstack_hook_extract_field "$INPUT" command)
   EXTRACT_RC=$?
 fi
@@ -99,8 +107,28 @@ fi
 # fail toward an ask, never toward silence, which Claude Code reads as allow.
 trap '_careful_rc=$?; if [ "$_careful_rc" -ne 0 ]; then gstack_hook_decision ask "[careful] The destructive-command check failed on this command (exit $_careful_rc), so it could not be checked. Approve only if you know what it does."; exit 0; fi' EXIT
 
+# _careful_lower TEXT — leaves TEXT in lowercase in _LOWER, without the newlines
+# at its end, which $( ) drops too. tr does it where bash cannot: bash 3.2 when
+# there is a capital, and text that is not ASCII on a system whose tr also knows
+# other letters (macOS). A tr that fails stops here, so the trap above asks.
+_careful_bash_lower() {
+  local LC_ALL=C
+  case "$1" in
+    *[![:ascii:]]*) case "${OSTYPE:-}" in linux*|msys*|cygwin*) ;; *) return 1 ;; esac ;;
+  esac
+  case "$1" in
+    *[ABCDEFGHIJKLMNOPQRSTUVWXYZ]*) [ "${BASH_VERSINFO[0]}" -ge 4 ] || return 1; _LOWER="${1,,}" ;;
+    *) _LOWER="$1" ;;
+  esac
+}
+_careful_lower() {
+  _careful_bash_lower "$1" || _LOWER=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]') || return
+  case "$_LOWER" in *$'\n') _LOWER="${_LOWER%"${_LOWER##*[!$'\n']}"}" ;; esac
+}
+
 # Normalize: lowercase for case-insensitive SQL matching
-CMD_LOWER=$(printf '%s' "$CMD" | tr '[:upper:]' '[:lower:]')
+_careful_lower "$CMD"
+CMD_LOWER="$_LOWER"
 
 # --- Shell-obfuscation tripwire ---
 # Every check below inspects the command as a STRING, but bash executes what the
@@ -139,11 +167,16 @@ PATTERN=""
 CMD_MEDIUM="$CMD"
 CMD_MEDIUM_LOWER="$CMD_LOWER"
 _MASK_AWK="$_HOOK_DIR/mask-commit-message.awk"
-case "$CMD" in *git*commit*|*gh*) _MAYBE_COMMIT=1 ;; *) _MAYBE_COMMIT=0 ;; esac
+# Without a quote after one of the flags it reads, it has nothing to mask.
+case "$CMD" in
+  *git*commit*-*m*[\'\"]*|*gh*issue*-*[tb]*[\'\"]*|*gh*pr*-*[tb]*[\'\"]*) _MAYBE_COMMIT=1 ;;
+  *) _MAYBE_COMMIT=0 ;;
+esac
 if [ "$_MAYBE_COMMIT" -eq 1 ] && [ -f "$_MASK_AWK" ]; then
   if _cmd_masked=$(printf '%s' "$CMD" | awk -f "$_MASK_AWK" 2>/dev/null); then
     CMD_MEDIUM="$_cmd_masked"
-    CMD_MEDIUM_LOWER=$(printf '%s' "$CMD_MEDIUM" | tr '[:upper:]' '[:lower:]')
+    _careful_lower "$CMD_MEDIUM"
+    CMD_MEDIUM_LOWER="$_LOWER"
   fi
 fi
 
@@ -155,12 +188,16 @@ fi
 # PowerShell quotes differently, and Codex on Windows runs it as Bash.
 CMD_SEARCHED="$CMD_MEDIUM"
 CMD_SEARCHED_LOWER="$CMD_MEDIUM_LOWER"
-case "$CMD_MEDIUM" in *grep*[\'\"]*|*rg*[\'\"]*) _MAYBE_SEARCH=1 ;; *) _MAYBE_SEARCH=0 ;; esac
+# It needs a search program as a word of its own with a quote after it.
+_RX_SEARCH="(^|[[:space:];|&])([ef]?grep|rg)[[:space:]>&].*[\"']"
+_MAYBE_SEARCH=0
+case "$CMD_MEDIUM" in *grep*[\'\"]*|*rg*[\'\"]*) if [[ $CMD_MEDIUM =~ $_RX_SEARCH ]]; then _MAYBE_SEARCH=1; fi ;; esac
 if [ "$TOOL_NAME" = PowerShell ] || { [ "${GSTACK_HOOK_IS_WINDOWS:-0}" = 1 ] && [ "${GSTACK_HOOK_HOST:-}" = codex ]; }; then _MAYBE_SEARCH=0; fi
 if [ "$_MAYBE_SEARCH" -eq 1 ] && [ -f "$_HOOK_DIR/mask-search-pattern.awk" ]; then
   if _cmd_masked=$(printf '%s' "$CMD_MEDIUM" | LC_ALL=C awk -f "$_HOOK_DIR/mask-search-pattern.awk" 2>/dev/null) && [ -n "$_cmd_masked" ]; then
     CMD_MEDIUM="$_cmd_masked"
-    CMD_MEDIUM_LOWER=$(printf '%s' "$CMD_MEDIUM" | tr '[:upper:]' '[:lower:]')
+    _careful_lower "$CMD_MEDIUM"
+    CMD_MEDIUM_LOWER="$_LOWER"
   fi
 fi
 
@@ -1628,7 +1665,8 @@ _careful_find_tmpvars
 _careful_scan
 if [ -n "$_READ_TEXT" ]; then
   CMD_MEDIUM="$CMD_MEDIUM$_READ_TEXT"
-  CMD_MEDIUM_LOWER=$(printf '%s' "$CMD_MEDIUM" | tr '[:upper:]' '[:lower:]')
+  _careful_lower "$CMD_MEDIUM"
+  CMD_MEDIUM_LOWER="$_LOWER"
 fi
 
 # --- HIGH tier: hard deny (best-effort advisory hard-stop, NOT a policy boundary) ---
@@ -1669,7 +1707,9 @@ case "$CMD_MEDIUM" in
     # Every redirect written into /dev/ is read with no limit; past 64 folders
     # to look up on disk the scan stops and the command asks.
     if [[ $CMD_MEDIUM =~ $_RX_DISK_REDIR_ANY ]]; then
-      _rest=$(printf '%s\n' "$CMD_MEDIUM" | tr -d "\"'" | LC_ALL=C grep -oE "$_RX_DISK_REDIR" | LC_ALL=C sort -u) || _rest=""
+      # A tr that fails is not "no redirect": the trap asks.
+      _rest=$(printf '%s\n' "$CMD_MEDIUM" | tr -d "\"'") || exit 1
+      _rest=$(printf '%s\n' "$_rest" | LC_ALL=C grep -oE "$_RX_DISK_REDIR" | LC_ALL=C sort -u) || _rest=""
     fi
     _RX_DEV_LINE=$'(^|\n)>[|]?[[:space:]]*/dev/'
     if [[ $_rest =~ $_RX_DEV_LINE ]]; then _HI_REDIR=1; fi
@@ -1721,22 +1761,20 @@ fi
 #     ENDS in a whitelisted suffix (`rm -rf $(./wipe-all)/node_modules`)
 #     cannot ride the whitelist. Plain $VAR expansion (no parenthesis) is
 #     still allowed.
-#   - multi-line commands never ride the whitelist: grep matches the anchored
-#     shape against EACH line, so `rm -rf /\nrm -rf node_modules` would be
-#     allowed by its second line. With the JSON-parser extraction the \n in
-#     the payload is a real newline (the old grep extractor kept it as two
-#     literal characters, which broke the anchored match by accident).
+#   - multi-line commands never ride the whitelist, because
+#     `rm -rf /\nrm -rf node_modules` is two commands.
 case "$CMD" in
   *$'\n'*) : ;; # multi-line: fall through to the destructive checks
   *..*) : ;; # a path climbing out with .. is never build output here
   *,*) : ;; # comma-joined args (PowerShell arrays, brace lists) may delete non-build paths
-  *rm*)
+  rm*|[[:space:]]*rm*)
     # A target may also sit in one pair of quotes when nothing inside them
     # differs from its unquoted spelling (#4628: rm -rf "/home/me/app/dist").
     _RX_BUILD_NAMES='(node_modules|\.next|dist|__pycache__|\.cache|build|\.turbo|coverage)'
     _RX_BUILD_Q="([A-Za-z0-9_./@+:%=-]*/)?${_RX_BUILD_NAMES}"
     _RX_BUILD_T="(([^[:space:];&|#(${_BT},\"']*/)?${_RX_BUILD_NAMES}|\"${_RX_BUILD_Q}\"|'${_RX_BUILD_Q}')"
-    if grep -qE "^[[:space:]]*rm[[:space:]]+(-[a-zA-Z]*[rR][a-zA-Z]*[[:space:]]+|--recursive[[:space:]]+)${_RX_BUILD_T}([[:space:]]+${_RX_BUILD_T})*[[:space:]]*\$" <<< "$CMD" 2>/dev/null; then
+    _RX_BUILD_RM="^[[:space:]]*rm[[:space:]]+(-[a-zA-Z]*[rR][a-zA-Z]*[[:space:]]+|--recursive[[:space:]]+)${_RX_BUILD_T}([[:space:]]+${_RX_BUILD_T})*[[:space:]]*\$"
+    if [[ $CMD =~ $_RX_BUILD_RM ]]; then
       echo '{}'
       exit 0
     fi
@@ -2237,7 +2275,10 @@ fi
 if [ -z "$WARN" ]; then
   # Same state root the writer (/careful via gstack-paths) uses — see
   # gstack_hook_state_root in hook-extract.sh (#1459 class).
-  if command -v gstack_hook_state_root >/dev/null 2>&1; then
+  if command -v gstack_state_root_select >/dev/null 2>&1; then
+    gstack_state_root_select
+    _GSTACK_HOME_DIR="$_gstack_sr_root"
+  elif command -v gstack_hook_state_root >/dev/null 2>&1; then
     _GSTACK_HOME_DIR="$(gstack_hook_state_root; printf x)"; _GSTACK_HOME_DIR="${_GSTACK_HOME_DIR%x}"
   else
     # Older hook-extract.sh (partial upgrade): the plain chain beats dying
@@ -2248,7 +2289,16 @@ if [ -z "$WARN" ]; then
   # Short-circuit: resolving the project slug costs a subprocess + git call on
   # EVERY Bash command while /careful is active — only pay it when some
   # per-project pattern file actually exists anywhere.
-  _ANY_PROJ_PAT=$(find "$_GSTACK_HOME_DIR/projects" -maxdepth 2 -name careful-patterns.txt -print -quit 2>/dev/null || true)
+  # A linked folder is skipped, and one whose name starts with a dot is not.
+  _ANY_PROJ_PAT=""
+  _PROJ="$_GSTACK_HOME_DIR/projects"
+  if [ -d "$_PROJ" ] && [ ! -L "$_PROJ" ]; then
+    set +f; shopt -u failglob; unset GLOBIGNORE
+    for _PF in "$_PROJ" "$_PROJ"/* "$_PROJ"/.[!.]* "$_PROJ"/..?*; do
+      [ -L "$_PF" ] && continue
+      if [ -e "$_PF/careful-patterns.txt" ] || [ -L "$_PF/careful-patterns.txt" ]; then _ANY_PROJ_PAT=1; break; fi
+    done
+  fi
   if [ -n "$_ANY_PROJ_PAT" ]; then
     eval "$("$_HOOK_DIR/../../bin/gstack-slug" 2>/dev/null)" 2>/dev/null || true
     if [ -n "${SLUG:-}" ]; then
@@ -2260,9 +2310,7 @@ $_GSTACK_HOME_DIR/projects/$SLUG/careful-patterns.txt"
     [ -f "$_PF" ] || continue
     while IFS= read -r _PAT || [ -n "$_PAT" ]; do
       case "$_PAT" in ''|'#'*) continue ;; esac
-      _PAT_RC=0
-      printf '' | grep -qE -- "$_PAT" 2>/dev/null || _PAT_RC=$?
-      [ "$_PAT_RC" -eq 2 ] && continue # invalid ERE — skip the line
+      # grep fails on an invalid ERE too, which skips the line.
       if grep -qE -- "$_PAT" <<< "$CMD_SEARCHED" 2>/dev/null; then
         WARN="Project rule matched: $_PAT"
         PATTERN="project_rule"
