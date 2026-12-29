@@ -20,7 +20,7 @@ import { join, relative, resolve, sep } from "path";
 import { spawnGbrain } from "./gbrain-exec";
 import type { GbrainSourceRow } from "./gbrain-sources";
 import { gbrainLookups, gbrainSlug, type GbrainRun, type LandingLookups } from "./memory-ingest-landing";
-import { isCodeSource, isThinClient, noteSource, PAGE_FOLDERS, placeProblem, readSources, sharedFolderProblem, sharedPageFolder, SKILL_FOLDERS } from "./note-source";
+import { CHECK_NOTES, isCodeSource, isThinClient, noteSource, PAGE_FOLDERS, placeProblem, readSources, sharedFolderProblem, sharedPageFolder, SKILL_FOLDERS } from "./note-source";
 
 const NOTE_MARK = /^gstack_content_sha256: ['"]?([0-9a-f]{64})['"]?\s*$/m;
 const PUT_KIND = /^(mcp:)?put_page$/;
@@ -463,7 +463,7 @@ const QUOTE = process.platform === "win32" ? '"' : "'";
 const q = (text: string): string | null => (/^[A-Za-z0-9_./:@+=-]+$/.test(text) ? text : /^[\p{L}\p{M}\p{N} _./:@+=,()\\-]+$/u.test(text) ? `${QUOTE}${text}${QUOTE}` : null);
 
 function capped(lines: string[], limit: number): string[] {
-  return lines.length <= limit ? lines : [...lines.slice(0, limit), `  and ${lines.length - limit} more: gstack-gbrain-sync --check-notes`];
+  return lines.length <= limit ? lines : [...lines.slice(0, limit), `  and ${lines.length - limit} more: ${CHECK_NOTES}`];
 }
 
 /** What the person reads: each note, then only the steps that apply to these. */
@@ -513,7 +513,7 @@ export function describeNotes(check: NoteCheck, limit = Infinity): string[] {
   }
   for (const s of check.settings) out.push(shown(s));
   for (const u of check.unchecked) out.push(`Not checked: ${shown(u.what)}.`);
-  if (check.unchecked.length > 0) out.push("Check again with: gstack-gbrain-sync --check-notes");
+  if (check.unchecked.length > 0) out.push(`Check again with: ${CHECK_NOTES}`);
   while (out.at(-1) === "") out.pop();
   return out;
 }

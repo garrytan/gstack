@@ -157,6 +157,10 @@ function hasOwnContentFolder(env: NodeJS.ProcessEnv): boolean {
   }
 }
 
+/** The command that lists notes in code projects, as it works in any folder: a normal install puts gstack's bin on no PATH. */
+const SYNC_BIN = join(import.meta.dir, "..", "bin", "gstack-gbrain-sync.ts").replaceAll("\\", "/");
+export const CHECK_NOTES = `${/^[A-Za-z0-9_./:@+=-]+$/.test(SYNC_BIN) ? SYNC_BIN : `'${SYNC_BIN.replaceAll("'", "'\\''")}'`} --check-notes`;
+
 /**
  * The file of a page just saved with `put`, when gbrain wrote it into a code
  * project after all: while `gbrain serve` holds a PGLite brain, gbrain saves

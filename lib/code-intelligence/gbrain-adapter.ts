@@ -15,7 +15,7 @@ import { spawnSync } from "child_process";
 import { sha256Hex, writeReceipt } from "../egress-receipt.js";
 import { spawnGbrain, buildGbrainEnv, gbrainChildCwd, gbrainInvocation, PAGE_SLUG } from "../gbrain-exec";
 import { leaveOutSecrets } from "../memory-page-secrets";
-import { noteSource, refuseNoteSource, savedInProject } from "../note-source";
+import { CHECK_NOTES, noteSource, refuseNoteSource, savedInProject } from "../note-source";
 import { ensureSourceRegistered, probeSource, sourcePageCount } from "../gbrain-sources";
 import {
   assertCapability,
@@ -222,7 +222,7 @@ export class GbrainProvider implements CodeProvider {
     // `gbrain put <slug>` reads the document body from stdin.
     this.#assertOk(this.#runInput(["put", doc.slug, "--source", source], checked.text, opts));
     const leaked = savedInProject(doc.slug, source, started, opts.env);
-    if (leaked) throw new CodeProviderError("PROVIDER_ERROR", `the document was saved, but gbrain put its file in a code project: ${leaked}. See how to remove it with: gstack-gbrain-sync --check-notes`, this.id);
+    if (leaked) throw new CodeProviderError("PROVIDER_ERROR", `the document was saved, but gbrain put its file in a code project: ${leaked}. See how to remove it with: ${CHECK_NOTES}`, this.id);
     return { id: doc.slug, state: "ready" };
   }
 

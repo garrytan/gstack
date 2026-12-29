@@ -319,9 +319,17 @@ describe.skipIf(process.platform === "win32")("telling the person", () => {
     expect(state.notes_check.places).toEqual(["default"]);
   }, 120_000);
 
+  test("the command a sync prints to look again works as printed, in any folder", () => {
+    const file = put("ceo-plans/acme/pricing.md", NOTE);
+    const printed = /again with: (.* --check-notes)\)/.exec(sync("--incremental", "--no-code", "--no-memory").out)?.[1];
+    const r = spawnSync("bash", ["-c", printed ?? "false"], { env, cwd: home, encoding: "utf-8", timeout: 60_000 });
+    expect(r.stdout).toContain(file);
+    expect(r.status).toBe(1);
+  }, 120_000);
+
   test("the upgrade says it once per run and is silent when there is nothing", () => {
     const upgrade = () => {
-      const r = spawnSync("bash", [join(ROOT, "gstack-upgrade", "migrations", "v1.116.1.1.sh")], { env, cwd: home, encoding: "utf-8", timeout: 60_000 });
+      const r = spawnSync("bash", [join(ROOT, "gstack-upgrade", "migrations", "v1.116.2.0.sh")], { env, cwd: home, encoding: "utf-8", timeout: 60_000 });
       return { status: r.status, out: r.stdout + r.stderr };
     };
     expect(upgrade()).toEqual({ status: 0, out: "" });

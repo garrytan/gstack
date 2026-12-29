@@ -64,7 +64,7 @@ import { repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { checkOwnedStagingDir } from "../lib/staging-guard";
 import { describeNotes, findNotesInProjects, noteLevel, noteSummary, type NoteCheck } from "../lib/note-leaks";
 import { loadStateFile } from "../lib/memory-ingest-landing";
-import { isCodeProject } from "../lib/note-source";
+import { CHECK_NOTES, isCodeProject } from "../lib/note-source";
 import { resolveStateRoot } from "../lib/state-root";
 import { isKeptOut, originLimit } from "../lib/code-intelligence/selection";
 import type { TranscriptConsent } from "./gstack-memory-ingest";
@@ -3251,7 +3251,7 @@ function runNoteCheck(state: SyncState, stages: StageResult[]): StageResult {
     ok: level !== "error",
     ...(level === "warn" ? { warn: true } : {}),
     duration_ms: Date.now() - t0,
-    summary: noteSummary(check) + (level === "clean" ? "" : " (see above; again with: gstack-gbrain-sync --check-notes)"),
+    summary: noteSummary(check) + (level === "clean" ? "" : ` (see above; again with: ${CHECK_NOTES})`),
   };
 }
 

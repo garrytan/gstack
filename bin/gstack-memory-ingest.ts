@@ -75,7 +75,7 @@ import {
 import { buildGbrainEnv, execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
 import { brainTrust, isRemoteHttpBrain, type BrainTrust } from "../lib/brain-trust";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
-import { isCodeSource, noteSource, refuseNoteSource } from "../lib/note-source";
+import { CHECK_NOTES, isCodeSource, noteSource, refuseNoteSource } from "../lib/note-source";
 import {
   BISECT_AFTER_REFUSALS,
   DEFAULT_GET_CAP,
@@ -3436,7 +3436,7 @@ async function importAndApply(run: RunContext, pages: PreparedPage[], sourceId: 
   const verdict = r.verdict!;
   const recordedSource = report.source_id ?? sourceId;
   if (recordedSource !== sourceId) {
-    run.systemError ??= `gbrain put ${r.staged.size} note(s) in source ${recordedSource}, although gstack asked for ${sourceId}. Check with: gstack-gbrain-sync --check-notes`;
+    run.systemError ??= `gbrain put ${r.staged.size} note(s) in source ${recordedSource}, although gstack asked for ${sourceId}. Check with: ${CHECK_NOTES}`;
     run.failed += r.staged.size;
     console.error(`[memory-ingest] ERR: ${run.systemError}`);
     return { kind: "error" };
