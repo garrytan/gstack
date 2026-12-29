@@ -1861,8 +1861,8 @@ body plain: they become main's history.
   your head forked from, so it tested no less than a run of your head's own
   tree would have. And neither run tested the tree that lands: under
   `merge: direct`, [`land --pin`](#land-direct) checks that tree itself with
-  `land.merged_ci` (CI on the pin merged onto the tip) and
-  `land.merged_checks`, and its verification never takes this rule
+  `land.merged_checks` and, where the policy sets it, `land.merged_ci` (CI on the
+  pin merged onto the tip), whose verification never takes this rule
   (`lib/land-merged-ci.ts` calls `verifyRun` without it). A repo whose `land`
   is `null` lands a stale base unchecked (`STALE_BASE: warn`) either way.
   The run still doesn't carry when main also changed a line your pull request
@@ -2007,14 +2007,20 @@ at once when it has already passed, instead of joining the queue again. For a
 flaky red run, rerun the run once (`gh run rerun <id>`) and then land, which
 waits on its new attempt; rerunning land alone finds the same red run.
 The run is on CI runners, so it needs no `--allow-repo-commands`, and
-`--dry-run` dispatches nothing. gstack's own policy dispatches `free-tests.yml`
-under `ci-reuse/free-tests`, so the whole free suite has run on a stale-base tree
-before it lands (about 5 minutes); its `merged_checks` still run first and fail
-fast. A rerun after the merge checks the landed tree with `merged_checks` only,
-and main's own push run tests it in CI. When main didn't move again before
-the merge, the landed tree is the one this run tested, so main's push run of
-`free-tests.yml` reuses it instead of running the suite a second time
+`--dry-run` dispatches nothing. A rerun after the merge checks the landed tree with
+`merged_checks` only, and main's own push run tests it in CI. When main didn't
+move again before the merge, the landed tree is the one this run tested, so main's
+push run can reuse it instead of running the suite a second time
 ([pregate.md](pregate.md#ci-reuse)).
+
+The wait has a price: every other land waits behind this one, and each merge moves
+main, so the next land starts a run of its own. gstack's own policy doesn't set the key
+any more. In 410 finished runs between 2026-11-29 and 2026-12-29 the only red one was a
+test that leaked CI's environment, not a clash with main, and each run took 9 minutes at
+the median. There the pull request's own checks have passed on its commit, its
+`merged_checks` run on the merged tree (under a minute), and main's push run tests the
+whole suite right after the merge. Set the key when a red main costs you more than the
+wait.
 
 Then land runs `gh pr merge
 --squash --match-head-commit <pin>` (`--merge` under `history: merge-only`),
