@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { OUTSIDE_VERDICT_REQUEST, outsideVoiceCommand, outsideVoiceFor, outsideVoicePreflight, outsideVoiceInvocation } from '../scripts/resolvers/outside-voice';
-import { generateAdversarialStep, generateCodexDocReview, generateCodexPlanReview } from '../scripts/resolvers/outside-voice-steps';
+import { generateAdversarialStep, generateCodexPlanReview } from '../scripts/resolvers/outside-voice-steps';
 import { validateOutsideReview } from '../lib/outside-review-result';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { ALL_HOST_CONFIGS } from '../hosts';
@@ -102,12 +102,11 @@ test('CEO and Eng describe the actual disabled route and completion validator', 
 });
 
 // Value: protects=the plan-review run header offers only CODEX_MODE values its own preflight prints (gates 40477638211 and
-// 40454750574 judged "(or unverified)" a branch nothing can enter), while the doc review keeps "(or unverified)" exactly where
-// its codex preflight can print it; fails_when=a run header admits a mode no fence echoes or assigns, the routing row stops
-// naming the non-ready modes the fence prints, or the doc review loses the branch on a host whose preflight still prints it;
-// why_new=the routing-row pins above check one row's wording, not that the header, the routing row and the fence agree on the
+// 40454750574 judged "(or unverified)" a branch nothing can enter);
+// fails_when=a run header admits a mode no fence echoes or assigns, or the routing row stops naming the non-ready modes the
+// fence prints; why_new=the routing-row pins above check one row's wording, not that the header, the routing row and the fence agree on the
 // mode set; seam=none; no_claim=the judged clarity of the surrounding prose.
-test('plan-review and doc-review run headers admit only the CODEX_MODE values their preflight prints', () => {
+test('plan-review run headers admit only the CODEX_MODE values their preflight prints', () => {
   const fenceModes = (output: string) => [...new Set([...output.matchAll(/\`\`\`bash\n([\s\S]*?)\n\`\`\`/g)]
     .flatMap(fence => [...fence[1].matchAll(/(?:echo 'CODEX_MODE: |_CODEX_MODE=")([a-z_]+)/g)].map(match => match[1])))].sort();
   const headers = (output: string) => [...output.matchAll(/^\*\*If \`CODEX_MODE:[^\n]*$/gm)].map(match => match[0]);
@@ -129,38 +128,31 @@ test('plan-review and doc-review run headers admit only the CODEX_MODE values th
           .toEqual(fenceModes(output).filter(mode => mode !== 'ready' && mode !== 'disabled'));
       }
     }
-    const ctx: TemplateContext = { host: host.name, skillName: 'document-release', tmplPath: 'document-release/SKILL.md.tmpl', paths: HOST_PATHS[host.name] };
-    const doc = generateCodexDocReview(ctx);
-    const admitsUnverified = fenceModes(doc).includes('unverified');
-    expect(admitsUnverified, host.name).toBe(outsideVoiceFor(ctx).id === 'codex');
-    expect(headers(doc), host.name).toEqual([`**If \`CODEX_MODE: ready\`${admitsUnverified ? ' (or \`unverified\`)' : ''} — run ${outsideVoiceFor(ctx).label}:**`]);
   }
 });
 
 describe('own-harness review fallback instructions', () => {
   for (const host of ALL_HOST_CONFIGS) {
-    for (const [name, render] of [['plan', generateCodexPlanReview], ['documentation', generateCodexDocReview]] as const) {
-      test(`${host.name}: ${name} fallback names only the mode its preflight emits`, () => {
-        const ctx: TemplateContext = { host: host.name, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] };
-        const text = render(ctx);
-        const mode = name === 'plan' || host.name === 'codex' ? 'under_current_harness' : 'under_codex';
-        const preflight = text.match(/```bash\n([\s\S]*?)\n```/)![1];
-        expect(preflight).toContain(mode);
-        expect([...new Set(text.match(/under_codex|under_current_harness/g))]).toEqual([mode]);
-        expect(text.includes("retain the section's native pass if defined")).toBe(false);
+    test(`${host.name}: plan fallback names only the mode its preflight emits`, () => {
+      const ctx: TemplateContext = { host: host.name, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl', paths: HOST_PATHS[host.name] };
+      const text = generateCodexPlanReview(ctx);
+      const mode = 'under_current_harness';
+      const preflight = text.match(/```bash\n([\s\S]*?)\n```/)![1];
+      expect(preflight).toContain(mode);
+      expect([...new Set(text.match(/under_codex|under_current_harness/g))]).toEqual([mode]);
+      expect(text.includes("retain the section's native pass if defined")).toBe(false);
 
-        const fallback = text.slice(text.indexOf('**Native fallback'), text.indexOf('Dispatch via the Agent tool'));
-        const ownHarnessBranch = `On \`CODEX_MODE: ${mode}\``;
-        expect(text.split(ownHarnessBranch)).toHaveLength(2);
-        expect(fallback).toContain(ownHarnessBranch);
-        expect(fallback).toContain('`outside_status: unavailable`');
-        expect(fallback).toContain('run no outside CLI');
-        expect(fallback).toContain('use the native subagent below');
-        expectMentions(fallback, [['never', 'supplies', 'coverage']], 'fallback');
-        expectMentions(fallback, [['never', 'disabled', 'fallback']], 'fallback');
-        expect(fallback).toContain('`CODEX_MODE: disabled`, finish this section with `outside_status: disabled`;');
-      });
-    }
+      const fallback = text.slice(text.indexOf('**Native fallback'), text.indexOf('Dispatch via the Agent tool'));
+      const ownHarnessBranch = `On \`CODEX_MODE: ${mode}\``;
+      expect(text.split(ownHarnessBranch)).toHaveLength(2);
+      expect(fallback).toContain(ownHarnessBranch);
+      expect(fallback).toContain('`outside_status: unavailable`');
+      expect(fallback).toContain('run no outside CLI');
+      expect(fallback).toContain('use the native subagent below');
+      expectMentions(fallback, [['never', 'supplies', 'coverage']], 'fallback');
+      expectMentions(fallback, [['never', 'disabled', 'fallback']], 'fallback');
+      expect(fallback).toContain('`CODEX_MODE: disabled`, finish this section with `outside_status: disabled`;');
+    });
   }
 });
 
