@@ -39,7 +39,7 @@ const foldMissing = (component: string) => process.platform === 'win32' ? compon
  * resolution errors other than ENOENT.
  */
 export function resolveRealPath(filePath: string): string {
-  const absolute = path.resolve(filePath);
+  const absolute = process.platform === 'win32' ? path.resolve(filePath) : path.isAbsolute(filePath) ? filePath : `${process.cwd()}/${filePath}`;
   try {
     return realpath(absolute);
   } catch (err: any) {
@@ -102,17 +102,18 @@ export function validateOutputPath(filePath: string): void {
 
 /** Validate a file path for reading (eval command). */
 export function validateReadPath(filePath: string): void {
-  let realPath: string;
-  try {
-    realPath = resolveRealPath(filePath);
-  } catch (err: any) {
-    throw new Error(`Cannot resolve real path: ${filePath} (${err.code})`);
+  for (const spelling of new Set([filePath, path.resolve(filePath)])) {
+    let realPath: string;
+    try {
+      realPath = resolveRealPath(spelling);
+    } catch (err: any) {
+      throw new Error(`Cannot resolve real path: ${filePath} (${err.code})`);
+    }
+    if (!SAFE_DIRECTORIES.some(dir => isPathWithin(realPath, dir))) {
+      throw new Error(`Path must be within: ${SAFE_DIRECTORIES.join(', ')}`);
+    }
+    assertReadableOutput(realPath);
   }
-  const isSafe = SAFE_DIRECTORIES.some(dir => isPathWithin(realPath, dir));
-  if (!isSafe) {
-    throw new Error(`Path must be within: ${SAFE_DIRECTORIES.join(', ')}`);
-  }
-  assertReadableOutput(realPath);
 }
 
 /**
@@ -134,7 +135,7 @@ export function mayLoadFile(url: string): boolean {
 export function validateTempPath(filePath: string): void {
   let realPath: string;
   try {
-    realPath = realpath(path.resolve(filePath));
+    realPath = realpath(filePath);
   } catch (err: any) {
     if (err.code === 'ENOENT') {
       throw new Error('File not found');
