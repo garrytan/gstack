@@ -849,7 +849,7 @@ function parseArgs(): CliArgs {
 
 function repoRoot(): string | null {
   try {
-    const out = execSync("git rev-parse --show-toplevel", { encoding: "utf-8", timeout: 2000 });
+    const out = execSync("git rev-parse --show-toplevel", { encoding: "utf-8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
     return out.trim();
   } catch {
     return null;
