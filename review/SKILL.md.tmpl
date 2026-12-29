@@ -60,10 +60,10 @@ Then read in few calls: `git diff <DIFF_BASE>` and the untracked files, without 
 
 ## 3. What's real, and where else
 
-1. Put the findings together and look yourself at the parts no reader mentioned.
+1. Merge the findings and look yourself at what no reader mentioned.
 2. A bug is **serious** when it can lose or expose data, let someone in (weak password hashing, guessable tokens or secrets), crash, give a wrong result or break what the change promises, however small. A rare trigger, a hard fix or old code this change uses doesn't make it minor. Only a test that shows it doesn't happen drops what a reader calls serious. Style, docs, missing tests, speed and wishes are minor.
 3. A test or check that this change loosens without a good reason is a serious finding. Only the person decides whether it's put back or stays (`<gstack-qid:review-gate-disposition>`); with nobody to ask it stays `open`.
-4. Write `bugs.md` in a new `mktemp -d` folder, where all your helper files go. For each serious bug: what triggers it, its cause, and **every place** it shows. Search: other callers and paths, copies of the code, sibling operations on the same data (write, read, change, delete, list), other forms of the input.
+4. Nothing serious: go to step 6. Write `bugs.md` in a new `mktemp -d` folder, where your helper files go. For each serious bug: what triggers it, its cause, and **every place** it shows. Search: other callers and paths, copies of the code, sibling operations on the same data (write, read, change, delete, list), other forms of the input.
 
 ## 4. Repair
 
@@ -71,7 +71,7 @@ Then read in few calls: `git diff <DIFF_BASE>` and the untracked files, without 
 2. In one go, write a test for every place in `bugs.md`, and tests for what works there and has to stay: valid input, options, other callers. See the first kind fail and the second pass.
 3. Repair all of them, also the big and the old ones. A default, a sentence in the docs or a test that this change itself brings is no reason to leave a bug: correct it too and report your choice. Warning about a bug repairs nothing. It stays `open` with a question only if every repair takes away something the person asked for or people rely on more than they'd hit the bug.
 4. Repair the cause, at the one point all its places go through, with the smallest edit that does it, and touch nothing else. What worked before keeps working: refuse no input that was fine, and leave alone what other callers get. No new table, setting or guess where a check, an error or less code does it.
-5. Run only the test files that cover this change, never the whole suite.
+5. Run only test files that cover this change, never the whole suite.
 
 ## 5. Have the repair read
 

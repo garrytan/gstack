@@ -597,7 +597,7 @@ Then the repair itself gets read: another company's model looks for what is only
 
 ### The readers
 
-The agent loads your change, the code around it and your repository's own page about threats or principles, if it has one. Then it starts three readers, or one for a small change, and beside them a model from another company (Codex from Claude Code, Claude Code from Codex). All get the same short, plain request, and none of them sees what another one found. In Claude Code they start from what the agent has already read, so you pay for loading the change once. After that the agent puts the findings together, looks for what everyone missed, drops what a test shows isn't real and repairs the serious bugs.
+The agent loads your change, the code around it and your repository's own page about threats or principles, if it has one. Then it starts three readers and a model from another company (Codex from Claude Code, Claude Code from Codex). For a change under about 50 lines it starts two readers and nothing else, and when nothing serious turns up the review ends there. All get the same short, plain request, and none of them sees what another one found. In Claude Code they start from what the agent has already read, so you pay for loading the change once. After that the agent puts the findings together, looks for what everyone missed, drops what a test shows isn't real and repairs the serious bugs.
 
 When no other company's model is installed, one more reader takes its place and the review says so.
 

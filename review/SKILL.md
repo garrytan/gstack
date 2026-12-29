@@ -52,7 +52,7 @@ Then read in few calls: `git diff <DIFF_BASE>` and the untracked files, without 
 
 ## 2. Independent readers
 
-In one message start 3 readers, or 1 for under about 50 changed lines of code, and beside them the command below, where another company's model reads it (10-minute timeout). For the readers use the Agent tool with `subagent_type: "fork"`, which starts from what you have read (and `run_in_background: false` if the tool offers it). If this conversation already wrote or discussed the change, or there is no `fork`, use `subagent_type: "general-purpose"` instead and give each the prompt, `DIFF_BASE`, the changed files and the page about principles or threats. Their prompt, word for word:
+In one message start 3 readers and the command below, where another company's model reads it (10-minute timeout); under about 50 changed lines of code, 2 readers and no command. For the readers use the Agent tool with `subagent_type: "fork"`, which starts from what you have read (and `run_in_background: false` if the tool offers it). If this conversation already wrote or discussed the change, or there is no `fork`, use `"general-purpose"` instead and give each the prompt, `DIFF_BASE`, the changed files and the page about principles or threats. Their prompt, word for word:
 
 > Review this change on your own and tell me every bug you find in it, the serious ones first. For each: file and line, what triggers it, what goes wrong, and where else the same happens. Read more code if you need it. Run and change nothing: every finding gets tested afterwards.
 
@@ -60,16 +60,16 @@ In one message start 3 readers, or 1 for under about 50 changed lines of code, a
 ~/.claude/skills/gstack/bin/gstack-outside-voice run --runner codex-cli --pass change --effort high --no-project-docs --timeout-ms 540000 --show --diff-from <DIFF_BASE> --prompt ~/.claude/skills/gstack/review/sections/change-check.md
 ```
 
-Write nothing until all are back. One that returns nothing is started once more. If the command's last line isn't `OUTSIDE_STATUS: completed`, one more reader takes its place.
+Write nothing until all are back. Start one that returns nothing once more. If the command's last line isn't `OUTSIDE_STATUS: completed`, one more reader takes its place.
 
-If the change touches private data, access or keys and the other model left security out (`SECURITY_QUESTION: not_answered`), one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?"
+If the change touches private data, access or keys and the other model wasn't asked or left security out (`SECURITY_QUESTION: not_answered`), one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?"
 
 ## 3. What's real, and where else
 
-1. Put the findings together and look yourself at the parts no reader mentioned.
+1. Merge the findings and look yourself at what no reader mentioned.
 2. A bug is **serious** when it can lose or expose data, let someone in (weak password hashing, guessable tokens or secrets), crash, give a wrong result or break what the change promises, however small. A rare trigger, a hard fix or old code this change uses doesn't make it minor. Only a test that shows it doesn't happen drops what a reader calls serious. Style, docs, missing tests, speed and wishes are minor.
 3. A test or check that this change loosens without a good reason is a serious finding. Only the person decides whether it's put back or stays (`<gstack-qid:review-gate-disposition>`); with nobody to ask it stays `open`.
-4. Write `bugs.md` in a new `mktemp -d` folder, where all your helper files go. For each serious bug: what triggers it, its cause, and **every place** it shows. Search: other callers and paths, copies of the code, sibling operations on the same data (write, read, change, delete, list), other forms of the input.
+4. Nothing serious: go to step 6. Write `bugs.md` in a new `mktemp -d` folder, where your helper files go. For each serious bug: what triggers it, its cause, and **every place** it shows. Search: other callers and paths, copies of the code, sibling operations on the same data (write, read, change, delete, list), other forms of the input.
 
 ## 4. Repair
 
@@ -77,11 +77,11 @@ If the change touches private data, access or keys and the other model left secu
 2. In one go, write a test for every place in `bugs.md`, and tests for what works there and has to stay: valid input, options, other callers. See the first kind fail and the second pass.
 3. Repair all of them, also the big and the old ones. A default, a sentence in the docs or a test that this change itself brings is no reason to leave a bug: correct it too and report your choice. Warning about a bug repairs nothing. It stays `open` with a question only if every repair takes away something the person asked for or people rely on more than they'd hit the bug.
 4. Repair the cause, at the one point all its places go through, with the smallest edit that does it, and touch nothing else. What worked before keeps working: refuse no input that was fine, and leave alone what other callers get. No new table, setting or guess where a check, an error or less code does it.
-5. Run only the test files that cover this change, never the whole suite.
+5. Run only test files that cover this change, never the whole suite.
 
 ## 5. Have the repair read
 
-If you changed code, two readers read the repair side by side:
+If you changed code, two read the repair side by side:
 
 - Another company's model: put `~/.claude/skills/gstack/review/sections/repair-check.md` and `bugs.md` into one `<file>` and run the command from step 2 with `--pass repair --diff-from <before> --prompt <file>`. If it doesn't complete, a fresh reader follows `<file>`.
 - A fresh reader (`subagent_type: "general-purpose"`, never `fork`) gets `<before>` and: "Read `git diff <before>` and what calls the changed code. Which input, option, setup, permission or stored data worked at `<before>` and doesn't now? Who can now see, use or change something they couldn't, or keeps access that was taken away? Change nothing."
@@ -89,7 +89,7 @@ If you changed code, two readers read the repair side by side:
 1. `git stash create` now gives `<repaired>`. Write a test for each finding, and drop only what its test shows doesn't happen.
 2. What worked at `<before>` and doesn't now has to work again: make that edit smaller or take it back, even if a rare bug then stays `open`. Never add to it, and never just name the loss. Repair the other serious findings like step 4.
 3. If this added code, the other company's model reads just that, with `<repaired>` in place of `<before>`. From now on change code only for what the repair broke or a bug from `bugs.md` that still happens, where people can really run into it. A place that comes up again gets the simplest version. You're done when a reading leads to no new code.
-4. Try what triggered each bug in `bugs.md` once more, at every place, and run the tests of all repairs. What still happens goes back to step 4; what step 4 leaves `open` is reported with what its test printed. Leave no failing test.
+4. Try what triggered each bug in `bugs.md` once more, at every place, and run the tests of all repairs. What still happens goes back to step 4; what it leaves `open` is reported with what its test printed. Leave no failing test.
 
 ## 6. Record and report
 

@@ -5,7 +5,7 @@ should point here instead of restating it. What stops a merge is on one page: [t
 
 ## Who reviews code
 
-**`/review` has one reader for a change you can undo: the agent you asked.** It reads your diff
+**`/review` is done by the agent you asked.** It reads your diff
 against one page: five boundaries and a short list of what counts as a finding
 (`lib/short-review.ts`). Boundary 3 decides how a finding is marked; the land check
 decides whether an open one stops a merge.
@@ -16,12 +16,12 @@ open, and [the land check](ship-policy.md#land-check) asks for it before the mer
 page describes `/review`. Of the records an older gstack
 wrote (round counts, stages, receipts), only a hold someone typed still stops a merge.
 
-**`/review` starts a few readers that don't see each other's findings** (four, or two for a small change), then the agent
-repairs what's real. **For a change that a revert won't undo, the outside voice** (a model from another company) reads it
-too. You can also ask for that on any change.
+**`/review` starts a few readers that don't see each other's findings:** three and a model from another company, or
+just two for a change under about 50 lines. Then the agent repairs every serious bug that's real.
 
-**A fix is checked by itself.** The agent proves it with a test that failed before and passes now, and runs the tests that
-cover the change. Nobody reads the whole diff again.
+**A repair is read once more** by another company's model and a fresh reader, because repairs break things too. It ends
+when a reading leads to no new code. The agent proves each repair with a test that failed before and passes now. When
+nothing serious was found, there is no repair and nobody reads again.
 
 An open serious finding on the pull request and a hold block a merge, whoever raised them.
 
