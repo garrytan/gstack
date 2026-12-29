@@ -73,6 +73,8 @@ export interface LaneRecord {
   starting_owner_identity: ProcessIdentity | null;
   session_id: string | null;
   attempts: number;
+  /** The attempt whose early end `gstack-crew wait` has already reported. */
+  told_attempt?: number;
   attempt_prior_spent_usd: number;
   attempt_log_offset: number;
   log_file: string;
