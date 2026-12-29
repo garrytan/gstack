@@ -2495,6 +2495,16 @@ EOF
 # browser that cannot launch. GSTACK_SKIP_ASIDE=1 (the library's and the
 # skills' opt-out) counts as Aside absent and is never asked to install it. Pinned by test/setup-browser-hint.test.ts.
 _browser_hint() {
+  if [ "$(uname -s)" != "Darwin" ]; then
+    if [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
+      log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); re-run ./setup without the flag"
+    elif [ -n "${_PW_FAIL_REASON:-}" ]; then
+      log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; fix the bootstrap and re-run ./setup"
+    else
+      log "  browser: gstack browser"
+    fi
+    return
+  fi
   local _install="install Aside (aside.com, macOS 15+) or " _primary=" (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
   if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then
     _install="Aside skipped by request (GSTACK_SKIP_ASIDE=1); " _primary="; Aside skipped by request (GSTACK_SKIP_ASIDE=1)"
