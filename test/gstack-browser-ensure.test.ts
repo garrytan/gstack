@@ -307,6 +307,17 @@ describe('browse preflight wiring (scripts/resolvers/browse.ts)', () => {
     }
   });
 
+  test('/design-consultation, where the browser is optional, only looks for Chromium and never downloads it (#5661)', () => {
+    const f = fixture();
+    const browse = path.join(f.root, 'browse/dist/browse');
+    write(browse, '#!/bin/sh\n', 0o755);
+    const block = /```bash\n([\s\S]*?)```/.exec(generateBrowseFallback(ctxFor('claude', 'design-consultation')))![1]!;
+    const check = block.split('\n').filter(l => l.startsWith('[ -x "$B" ] && ')).join('\n');
+    const r = spawnSync('bash', ['-c', `B='${browse}'\n${check}`], { encoding: 'utf8', env: { ...process.env, PATH: `${path.join(f.base, 'stub')}${path.delimiter}${process.env.PATH}`, HOME: f.base, TMPDIR: f.base }, timeout: 60_000 });
+    expect(r.stdout.trim().split('\n').at(-1)).toBe('NEEDS_SETUP');
+    expect(f.calls()).toBe('');
+  });
+
   test('the suffix strip resolves the install root for every $B shape', () => {
     const r = spawnSync('bash', ['-c', 'for B in /home/u/.claude/skills/gstack/browse/dist/browse /r/.agents/skills/gstack/browse/dist/browse.exe /home/browse/.claude/skills/gstack/browse/dist/browse; do echo "${B%/browse/*}"; done'], { encoding: 'utf8', timeout: 10_000 });
     expect(r.stdout.trim().split('\n')).toEqual(['/home/u/.claude/skills/gstack', '/r/.agents/skills/gstack', '/home/browse/.claude/skills/gstack']);
