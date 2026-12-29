@@ -37,7 +37,7 @@ import {
 import { resolveConfig, resolveGstackHome, ensureStateDir, readVersionHash, resolveChromiumProfile, cleanSingletonLocks, isPairAgentEnabled } from './config';
 import {
   isSessionPersistEnabled, persistSessionState, restoreSessionState,
-  sessionPersistIntervalMs, SESSION_STATE_FILE,
+  sessionPersistIntervalMs, SESSION_STATE_FILE, SESSION_RESTORE_BUSY, SESSION_RESTORE_WAIT_MS, settledWithin,
 } from './session-persist';
 import { emitActivity } from './activity';
 import { initAuditLog, writeAuditEntry } from './audit';
@@ -899,6 +899,10 @@ let isShuttingDown = false;
 // snapshot — a tick landing during browser teardown would otherwise overwrite
 // the good final snapshot with a degraded one (zero tabs).
 let sessionPersistInterval: ReturnType<typeof setInterval> | null = null;
+// The saved tabs coming back after a restart (BROWSE_PERSIST_STATE=1); null once
+// they are. Until then commands wait for them, and nothing is saved: a snapshot
+// of half the tabs would replace the good one on disk.
+let sessionRestore: Promise<void> | null = null;
 
 // Port allocation lives in port-allocator.ts (#2314, decision 8) so the
 // terminal-agent shares the SAME fixed 10000-60000 scan range instead of
@@ -1305,6 +1309,9 @@ async function handleCommandInternalImpl(
   } finally { if (tracksTabMutation) browserManager.endTabMutation(preTabId!); if (replacesContext) browserManager.endContextReplacement(); }
 }
 
+/** These answer without a tab, so a slow saved page can't hold them up. */
+const WITHOUT_SAVED_TABS = new Set(['status', 'stop', 'restart']);
+
 /**
  * Sanitizing wrapper around handleCommandInternalImpl. ALL callers (single-command
  * HTTP, batch loop, scoped-token dispatch) go through this so the lone-surrogate
@@ -1316,6 +1323,10 @@ async function handleCommandInternal(
   tokenInfo?: TokenInfo | null,
   opts?: { skipRateCheck?: boolean; skipActivity?: boolean; chainDepth?: number },
 ): Promise<CommandResult> {
+  if (sessionRestore && !WITHOUT_SAVED_TABS.has(canonicalizeCommand(String(body?.command)))
+    && !(await settledWithin(sessionRestore, SESSION_RESTORE_WAIT_MS))) {
+    return { status: 503, json: true, didNotReachPage: true, result: JSON.stringify({ error: SESSION_RESTORE_BUSY }) };
+  }
   const cr = await runInRequestTab(browserManager, body, tokenInfo, () => runOnSites(browserManager, body, tokenInfo, () => handleCommandInternalImpl(body, tokenInfo, opts)));
   return { ...cr, result: stripLoneSurrogates(cr.result) };
 }
@@ -1694,14 +1705,15 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
     // intact). The .catch is attached to the persist promise itself so a
     // late rejection after losing the race can't become an unhandled
     // rejection.
-    if (isSessionPersistEnabled()) {
-      const finalSnapshot = persistSessionState(cfgBrowserManager, path.join(config.stateDir, SESSION_STATE_FILE))
+    if (isSessionPersistEnabled() && !sessionRestore) {
+      let late = false;
+      const finalSnapshot = persistSessionState(cfgBrowserManager, path.join(config.stateDir, SESSION_STATE_FILE), () => !late)
         .catch((err: any) => {
           console.warn(`[browse] SESSION_PERSIST_FAILED at shutdown: ${err?.message ?? err}`);
         });
       await Promise.race([
         finalSnapshot,
-        new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+        new Promise<void>((resolve) => setTimeout(() => { late = true; resolve(); }, 2_000)),
       ]);
     }
 
@@ -2057,11 +2069,11 @@ export async function start() {
   // restore re-creates tabs sequentially with up-to-15s goto timeouts while
   // the CLI's readiness probe gives up at 8s — one slow/unreachable saved
   // URL must never make every `$B` command report "Server failed to start".
-  // Fire-and-forget: a restore failure is logged and never affects the
-  // daemon.
+  // A restore failure is logged and never affects the daemon. Commands that
+  // arrive meanwhile wait in handleCommandInternal.
   if (!skipBrowser && isSessionPersistEnabled() && browserManager.getConnectionMode() === 'launched') {
     const sessionStatePath = path.join(config.stateDir, SESSION_STATE_FILE);
-    restoreSessionState(browserManager, sessionStatePath)
+    sessionRestore = restoreSessionState(browserManager, sessionStatePath)
       .then((restored) => {
         if (restored) {
           // Counts come from the deserialized snapshot itself — no extra
@@ -2073,7 +2085,8 @@ export async function start() {
       })
       .catch((err: any) => {
         console.warn(`[browse] SESSION_RESTORE_FAILED: ${err?.message ?? err}`);
-      });
+      })
+      .finally(() => { sessionRestore = null; });
     let persistWarned = false;
     // In-flight guard: never start a new snapshot while the previous one is
     // still pending (a slow page.evaluate would otherwise pile up ticks).
@@ -2083,9 +2096,9 @@ export async function start() {
       // a tick that fires during browser teardown snapshots a degraded state
       // (zero tabs) over the good final snapshot.
       if (isShuttingDown) return;
-      if (persistInFlight) return; // skip the tick
+      if (persistInFlight || sessionRestore) return; // skip the tick
       persistInFlight = true;
-      persistSessionState(browserManager, sessionStatePath)
+      persistSessionState(browserManager, sessionStatePath, () => !isShuttingDown)
         .catch((err: any) => {
           // Warn once — a full disk must not spam the log every 30s, and a
           // snapshot failure must never kill the daemon (R3).
