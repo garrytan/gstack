@@ -56,8 +56,8 @@ describe('workflow judge excerpts', () => {
   });
 
   test('expands a body before the end marker in the skeleton', () => {
-    const text = readWorkflowExcerpt('land-and-deploy/SKILL.md', '## Step 3.4:', '## Step 6:');
-    expect(text).toContain('## Step 4: Merge the PR');
+    const text = readWorkflowExcerpt('land-and-deploy/SKILL.md', '## 1. Merge', '## 3. Use it, twice');
+    expect(text).toContain('## 2. Release');
   });
 
   test('Eng preparation and decision procedure precede the four review sections', async () => {
@@ -208,10 +208,7 @@ console.log(JSON.stringify({calls, results}));
     expect(text.match(/today="<today>"/g)).toHaveLength(2);
   });
 
-  test('deploy gates and navigation timing formulas are executable as documented', () => {
-    const land = readFileSync(join(import.meta.dir, '../land-and-deploy/SKILL.md.tmpl'), 'utf8');
-    expect(land).not.toContain('Skip Step 3, go to Step 4');
-    expectMentions(land, [['before', 'continue', 'merging']], 'land');
+  test('navigation timing formulas are executable as documented', () => {
     const benchmark = readFileSync(join(import.meta.dir, '../benchmark/SKILL.md.tmpl'), 'utf8');
     const timings = { startTime: 0, domInteractive: 600, domComplete: 1200, loadEventEnd: 1400 };
     for (const [label, expected] of [['DOM Interactive', 600], ['DOM Complete', 1200], ['Full Load', 1400]] as const) {

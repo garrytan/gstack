@@ -205,7 +205,7 @@ export function runParityChecks(opts: {
  * from the size-budget / static / behavioral guards.
  */
 const MONOLITH_INVARIANTS: ParityInvariant[] = [
-  // review, codex, land-and-deploy (w1), autoplan (w2), qa (w3) carved in token-reduction Phase 4
+  // review, codex (w1), autoplan (w2), qa (w3) carved in token-reduction Phase 4
   // wave 1 (v1.69.x branch) — their invariants generate from CARVE_GUARDS too.
 ];
 

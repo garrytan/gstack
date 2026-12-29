@@ -3606,7 +3606,7 @@ These codes come from `bin/gstack-clean`, which reclaims old codex scratch in `<
 `gstack-pr-wait <pr> [--repo owner/name] [--until green|ready|any-change]
 [--interval SECONDS] [--timeout MINUTES] [--exclude CHECK,...]` watches one pull request and prints
 one stdout line per real event, prefixed `#<pr>`; progress and recoverable
-errors go to stderr. `/land-and-deploy` Step 3 runs it with `--until green`.
+errors go to stderr. `/land-and-deploy` runs it with `--until green`.
 Exit 0 means the `--until` condition is met or the PR merged; exit 1 and 2
 end with one of the two codes below. `green` gates on every check on the
 head, as `gstack-ci-gate` does, so the two never disagree. Both read every

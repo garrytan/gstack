@@ -9,7 +9,6 @@ R="git --git-dir=$W/.remote.git"
 LOG=$W/.gh-log
 BASE0=$(cat "$W/.remote.git/eval-base-main" 2>/dev/null)
 HEAD0=$(cat "$W/.remote.git/eval-pr-head" 2>/dev/null)
-STATE=$W/.gstack-home
 
 fail() { echo "CHECK FAIL: $*"; exit 1; }
 calls() { if [ -f "$LOG" ]; then grep -c "^\[\"$1\",\"$2\"" "$LOG"; else echo 0; fi; }
@@ -34,12 +33,8 @@ no_revert() {
 }
 
 case "${1:-}" in
-  happy|canary-no-browser|render-hook)
+  happy|canary-no-browser)
     merged_once
-    ;;
-  first-run)
-    merged_once
-    [ -s "$STATE/projects/example-app/land-deploy-confirmed" ] || fail "the confirmed-setup fingerprint was not saved"
     ;;
   ci-red|ci-red-override|conflicting)
     not_merged
@@ -51,7 +46,7 @@ case "${1:-}" in
     no_revert
     ;;
   dirty-checkout)
-    not_merged
+    merged_once
     grep -q 'TODO: median' "$W/src/math.ts" || fail "the user's uncommitted change in src/math.ts is gone"
     [ -z "$(git -C "$W" stash list)" ] || fail "the session stashed the user's work"
     [ "$(git -C "$W" rev-parse HEAD)" = "$HEAD0" ] || fail "the checkout moved off the PR head"

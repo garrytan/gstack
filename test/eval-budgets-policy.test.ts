@@ -43,8 +43,8 @@ describe('eval budget tiers', () => {
   test('deploy workflow sessions use capture budgets, not single-call judge budgets', () => {
     const source = fs.readFileSync(path.join(ROOT, 'test/skill-e2e-deploy.test.ts'), 'utf8');
     expect(source).not.toContain('JUDGE_MS');
-    expect([...source.matchAll(/timeout:\s*CAPTURE_MS/g)]).toHaveLength(6);
-    expect([...source.matchAll(/\},\s*CAPTURE_LONG_MS\);/g)]).toHaveLength(6);
+    expect([...source.matchAll(/timeout:\s*CAPTURE_MS/g)]).toHaveLength(3);
+    expect([...source.matchAll(/\},\s*CAPTURE_LONG_MS\);/g)]).toHaveLength(3);
   });
 
   test('paid timeouts above the ordinary ceiling are rejected', () => {

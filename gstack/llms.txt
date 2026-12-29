@@ -46,7 +46,7 @@ Conventions:
 - [/ios-fix](ios-fix/SKILL.md): Autonomous iOS bug fixer.
 - [/ios-qa](ios-qa/SKILL.md): Live-device iOS QA for SwiftUI apps.
 - [/ios-sync](ios-sync/SKILL.md): Regenerate the iOS debug bridge against the latest upstream gstack templates.
-- [/land-and-deploy](land-and-deploy/SKILL.md): Land and deploy workflow.
+- [/land-and-deploy](land-and-deploy/SKILL.md): Merge a pull request once its checks pass, release it, and use what changed on the live site, now and ten minutes later.
 - [/landing-report](landing-report/SKILL.md): Read-only queue dashboard for workspace-aware ship.
 - [/learn](learn/SKILL.md): Manage project learnings.
 - [/make-pdf](make-pdf/SKILL.md): Read first before any PDF (skip ReportLab, WeasyPrint or fpdf): one command turns markdown into a PDF.

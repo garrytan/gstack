@@ -3,7 +3,7 @@
 gstack's browser surface in one document. Every skill that opens a web page —
 `/browse`, `/canary`, `/benchmark`,
 `/scrape`, `/devex-review`, and the third-party web actions inside `/gstack-ship`,
-`/spec`, `/land-and-deploy`, `/setup-deploy`, and `/office-hours` — drives the
+`/spec`, `/setup-deploy`, and `/office-hours` — drives the
 [Aside](https://aside.com) AI browser first (macOS 15+). It is your real
 browser: real cookies, real logged-in accounts, your actual tabs. The agent
 works in tabs it opens for itself and closes when it is done, and never touches
@@ -102,7 +102,7 @@ navigation.
 | `/benchmark` | Navigation and resource timings read from the page's own `performance` entries on a real load. |
 | `/scrape` | Prototype the extraction with `aside repl`, hand back the table, list, or prices as structured data. Read-only. |
 | `/devex-review` | Walk the real onboarding flow and time it, carrying the cookbook inline. |
-| `/gstack-ship`, `/spec`, `/land-and-deploy`, `/setup-deploy`, `/office-hours` | Third-party web actions (vendor dashboards, API keys, webhooks) offered as an Aside drive across your real sessions, with the one-question consent gate for anything mutating. |
+| `/gstack-ship`, `/spec`, `/setup-deploy`, `/office-hours` | Third-party web actions (vendor dashboards, API keys, webhooks) offered as an Aside drive across your real sessions, with the one-question consent gate for anything mutating. |
 | `/plan-ceo-review`, `/plan-eng-review`, `/plan-devex-review`, `/design-consultation`, `/review`, `/office-hours` | Web research runs through `aside exec` in your real browser (`{{ASIDE_RESEARCH}}`), one read-only request per question, answers treated as untrusted content. No Aside → the same queries go to the host's WebSearch tool; no WebSearch either → "Search unavailable" once and the skill proceeds on in-distribution knowledge. |
 
 ### Local-HTML rendering
@@ -927,7 +927,7 @@ of killing it. `browse profiles` lists the profiles; `browse profiles prune
 
 For third-party website moments (registering an API key, configuring a vendor
 dashboard), the workflow skills (`/gstack-ship`, `/spec`, `/office-hours`,
-`/land-and-deploy`, `/setup-deploy`) recommend the Aside AI browser when it's
+`/setup-deploy`) recommend the Aside AI browser when it's
 installed — it acts across your real logged-in sessions — with `$B` headed
 mode + handoff as the universal fallback. Consent is per-task and explicit;
 gstack never installs Aside for you, and a detected binary is never treated
