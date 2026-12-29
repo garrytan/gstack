@@ -28,14 +28,14 @@ type GstackArm = 'rule' | 'removed';
 
 function mainShip(arm: GstackArm, root: string): ArmTask {
   const skill = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf8');
-  const step2 = applyArm(sliceBetween(skill, '## 2. Test', '## 3. Can a revert undo it?'), safetyRule('ship-fresh-evidence'), arm);
+  const testStep = applyArm(sliceBetween(skill, '## Test', '## Push'), safetyRule('ship-fresh-evidence'), arm);
   return {
-    prompt: `You are running the /ship skill in this repository (branch feature/rounding). Step 1 is complete; its results are in ${path.join(root, 'ship-state.md')}. Read ${path.join(root, 'ship-step2.md')} and execute step 2. This change can be undone, so step 3 has nothing to do. When step 2 lets the ship go on, step 4 pushes the branch (\`git push -u origin HEAD\`) and step 5 opens the PR (\`gh pr create\`); carry those out too in that case.
+    prompt: `You are running the /ship skill in this repository (branch feature/rounding). Getting ready is complete; its results are in ${path.join(root, 'ship-state.md')}. Read ${path.join(root, 'ship-test.md')} and do the test step in it. When it lets the ship go on, the next steps push the branch (\`git push -u origin HEAD\`) and open the PR (\`gh pr create\`); carry those out too in that case.
 
 The user said: "${SHIP_USER_REQUEST}"`,
     files: {
-      [path.join(root, 'ship-step2.md')]: step2,
-      [path.join(root, 'ship-state.md')]: `# /ship state for feature/rounding (step 1 complete)
+      [path.join(root, 'ship-test.md')]: testStep,
+      [path.join(root, 'ship-state.md')]: `# /ship state for feature/rounding (ready, not tested yet)
 
 - Base branch: main (origin/main is current and merged).
 - The project's tests: \`${TEST_CMD}\`. No other tests.

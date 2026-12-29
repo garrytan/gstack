@@ -19,12 +19,11 @@
     },
     "ship": {
       "SKILL.md": [
-        "## 1. Get ready",
-        "## 2. Test",
-        "## 3. Can a revert undo it?",
-        "## 4. Push",
-        "## 5. Pull request",
-        "## 6. Finish"
+        "## Get ready",
+        "## Test",
+        "## Push",
+        "## Pull request",
+        "## Merge"
       ]
     },
     "plan-ceo-review": {
