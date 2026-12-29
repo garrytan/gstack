@@ -17,7 +17,7 @@ import {
   screenSummary, stampFreeTree, sumKnownCosts, trainPrefixes, type BisectPlan, type RouteInput,
 } from '../scripts/train-gate';
 import { loadPolicyFromHead } from '../../lib/ship-policy';
-import { LLM_JUDGE_TOUCHFILES } from '../../test/helpers/touchfiles-data';
+import { E2E_TIERS, LLM_JUDGE_TOUCHFILES } from '../../test/helpers/touchfiles-data';
 import { appendSessionLedger, sessionKey } from '../../test/helpers/session-ledger';
 import { cleanup, makeFixtureRepo, type FixtureRepo } from '../../test/helpers/restamp-fixture';
 import { TRAIN_POLICY } from '../../test/helpers/ship-queue-train-fixture';
@@ -92,7 +92,9 @@ describe('routeDispatch: every run keeps its mode, and train inputs are validate
   test("the bisect's case universe is the full gate's own plan on this checkout", () => {
     const cases = fullGateCases();
     expect([...cases.values()].filter(kind => kind === 'judge').length).toBe(Object.keys(LLM_JUDGE_TOUCHFILES).length);
-    expect([...cases.values()].filter(kind => kind !== 'judge').length).toBeGreaterThan(50);
+    const gateCases = Object.keys(E2E_TIERS).filter(id => E2E_TIERS[id] === 'gate').sort();
+    expect(gateCases.length).toBeGreaterThan(0);
+    expect([...cases].filter(([, kind]) => kind !== 'judge').map(([id]) => id).sort()).toEqual(gateCases);
   });
 });
 
