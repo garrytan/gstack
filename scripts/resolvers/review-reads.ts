@@ -36,7 +36,7 @@ ${outsideRead(ctx, 'change', sectionPath(ctx, 'review', 'change-check').replaceA
 
 Write nothing until all of them are back. One that fails or returns nothing is started once more. ${noAnswer}, one more reader takes its place; don't ask to install anything. The report says how many read the change, and whether another company's model did.
 
-If the change touches private data, access or keys and the other model leaves the question of security out (\`SECURITY_QUESTION: not_answered\`), its reading isn't finished: one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?", and the report says so. This holds for step 5 too.`;
+If the change touches private data, access or keys and the other model leaves the question of security out (\`SECURITY_QUESTION: not_answered\`), its reading isn't finished: one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?", and the report says so.`;
 }
 
 /**
@@ -49,7 +49,7 @@ export function generateRepairCheck(ctx: TemplateContext): string {
   return `If you changed code, another company's model reads the repair: put ${sectionPath(ctx, 'review', 'repair-check')} and \`bugs.md\` into one file, \`<file>\`, and run \`${outsideRead(ctx, 'repair', '<file>', '<before>')}\` (10-minute timeout). ${codex ? 'If that gives no answer' : "If its last line isn't `OUTSIDE_STATUS: completed`"}, a fresh reader follows the same file (${fresh}).
 
 1. \`git stash create\` now gives \`<repaired>\`. Write a test for each finding, all in one go. Drop only what its test shows doesn't happen. The repair broke it if the test passes at \`<before>\`.
-2. Repair the rest like step 4. What the repair broke: narrow that edit or take it back rather than add to it.
-3. If this added code, have just that read again, with \`<repaired>\` in place of \`<before>\`. You're done when a reading leads to no new code. What you can't get right is taken back and \`open\`, with what its test printed.
-4. Try what triggered each bug in \`bugs.md\` once more, at every place, and run the tests of all repairs. Leave no failing test in the code.`;
+2. Repair what's serious and what the repair broke, if people can really run into it; the rest is minor. Damage by the repair: make that edit smaller or take it back, never add to it. If a place comes up a second time, its repair is too clever: put the simplest version there and say what that doesn't cover.
+3. If this added code, have just that read again, with \`<repaired>\` in place of \`<before>\`. You're done when a reading leads to no new code. If the finished repair changes who can see, use or change something and the other model left that out, one fresh reader answers the question from step 2 about it, once.
+4. Try what triggered each bug in \`bugs.md\` once more, at every place, and run the tests of all repairs. What still happens is \`open\`, with what its test printed. Leave no failing test in the code.`;
 }

@@ -62,7 +62,7 @@ In one message start 3 readers, or 1 when fewer than about 50 lines of code chan
 
 Write nothing until all of them are back. One that fails or returns nothing is started once more. If the command's last line isn't `OUTSIDE_STATUS: completed`, one more reader takes its place; don't ask to install anything. The report says how many read the change, and whether another company's model did.
 
-If the change touches private data, access or keys and the other model leaves the question of security out (`SECURITY_QUESTION: not_answered`), its reading isn't finished: one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?", and the report says so. This holds for step 5 too.
+If the change touches private data, access or keys and the other model leaves the question of security out (`SECURITY_QUESTION: not_answered`), its reading isn't finished: one more reader answers just "Who can now see, use or change something they couldn't before, or keeps access that was taken away?", and the report says so.
 
 ## 3. What's real, and where else
 
@@ -76,7 +76,7 @@ If the change touches private data, access or keys and the other model leaves th
 1. Run `git stash create` before the first edit: the commit it prints, or else `HEAD`, is `<before>`.
 2. Write a test for every place in `bugs.md`, all in one go, and see each one fail. A place whose test passes is fine.
 3. Repair all of them. That there are many, that one is big or old, or that several repairs would do is no reason to ask or to leave one: take what the docs, the tests and the code around it suggest, and name your choice in the report. A bug stays `open` with a question only if every repair takes away something the person asked for.
-4. Repair the cause, at the one point all its places go through, not the reported line. What worked before still works: refuse no input that was valid, and change nothing the bug doesn't need.
+4. Repair the cause, at the one point all its places go through, not the reported line, with the smallest edit that does it. What worked before still works: valid input, data and files already saved, defaults, names, what a call returns. No new table, setting or guess where a check, an error or less code does it.
 5. A bug is **fixed** when what triggered it, tried again, does no harm at any of its places. Run only the test files that cover this change, never the whole suite.
 
 ## 5. Have the repair read
@@ -84,9 +84,9 @@ If the change touches private data, access or keys and the other model leaves th
 If you changed code, another company's model reads the repair: put `~/.claude/skills/gstack/review/sections/repair-check.md` and `bugs.md` into one file, `<file>`, and run `~/.claude/skills/gstack/bin/gstack-outside-voice run --runner codex-cli --pass repair --effort high --no-project-docs --timeout-ms 540000 --show --diff-from <before> --prompt <file>` (10-minute timeout). If its last line isn't `OUTSIDE_STATUS: completed`, a fresh reader follows the same file (`subagent_type: "general-purpose"`, never `fork`).
 
 1. `git stash create` now gives `<repaired>`. Write a test for each finding, all in one go. Drop only what its test shows doesn't happen. The repair broke it if the test passes at `<before>`.
-2. Repair the rest like step 4. What the repair broke: narrow that edit or take it back rather than add to it.
-3. If this added code, have just that read again, with `<repaired>` in place of `<before>`. You're done when a reading leads to no new code. What you can't get right is taken back and `open`, with what its test printed.
-4. Try what triggered each bug in `bugs.md` once more, at every place, and run the tests of all repairs. Leave no failing test in the code.
+2. Repair what's serious and what the repair broke, if people can really run into it; the rest is minor. Damage by the repair: make that edit smaller or take it back, never add to it. If a place comes up a second time, its repair is too clever: put the simplest version there and say what that doesn't cover.
+3. If this added code, have just that read again, with `<repaired>` in place of `<before>`. You're done when a reading leads to no new code. If the finished repair changes who can see, use or change something and the other model left that out, one fresh reader answers the question from step 2 about it, once.
+4. Try what triggered each bug in `bugs.md` once more, at every place, and run the tests of all repairs. What still happens is `open`, with what its test printed. Leave no failing test in the code.
 
 ## 6. Record and report
 

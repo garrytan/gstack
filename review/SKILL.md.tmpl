@@ -70,7 +70,7 @@ Then read the change and nothing else, in as few calls as you can: `git diff <DI
 1. Run `git stash create` before the first edit: the commit it prints, or else `HEAD`, is `<before>`.
 2. Write a test for every place in `bugs.md`, all in one go, and see each one fail. A place whose test passes is fine.
 3. Repair all of them. That there are many, that one is big or old, or that several repairs would do is no reason to ask or to leave one: take what the docs, the tests and the code around it suggest, and name your choice in the report. A bug stays `open` with a question only if every repair takes away something the person asked for.
-4. Repair the cause, at the one point all its places go through, not the reported line. What worked before still works: refuse no input that was valid, and change nothing the bug doesn't need.
+4. Repair the cause, at the one point all its places go through, not the reported line, with the smallest edit that does it. What worked before still works: valid input, data and files already saved, defaults, names, what a call returns. No new table, setting or guess where a check, an error or less code does it.
 5. A bug is **fixed** when what triggered it, tried again, does no harm at any of its places. Run only the test files that cover this change, never the whole suite.
 
 ## 5. Have the repair read
