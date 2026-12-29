@@ -47,6 +47,14 @@ describe('verifyRun', () => {
     expect(v).toEqual({ ok: true, evidence: { run_id: 100, run_attempt: 1, head_sha: HEAD, tree: TREE, profile: 'test', event: 'workflow_dispatch', finished_at: '2026-10-29T10:20:00Z', files: ['test/a.test.ts', 'test/b.test.ts'], tests: 12 } });
   });
 
+  test('a SHA-256 repository run (64-hex head and tree) is evidence too; a 50-hex head is not', () => {
+    const head = 'a'.repeat(64), tree = 'b'.repeat(64);
+    const w = world();
+    const sha256 = world({ run: { ...w.run, head_sha: head }, artifact: { ...(w.artifact as TreeRecord), sha: head, tree }, trees: { [head]: tree } });
+    expect(reason(sha256)).toBe('ok');
+    expect(reason(world({ run: { ...w.run, head_sha: 'a'.repeat(50) } }))).toBe('api_error');
+  });
+
   test('a run URL on this repository is accepted; another repository, a malformed ref and an unknown host are not', () => {
     expect(reason(world(), { runRef: `https://github.com/${REPO}/actions/runs/100/attempts/1` })).toBe('ok');
     expect(reason(world(), { runRef: 'https://github.com/someone/else/actions/runs/100' })).toBe('run_ref_invalid');

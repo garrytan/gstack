@@ -498,9 +498,8 @@ uses the Codex wrapper; Codex uses the Claude Code wrapper. A model's name does
 not establish which harness is running.
 
 Manual opposing-model wrappers can opt into `--role plan-review`. Ordinary
-code reviews, live design reviews, design consultation, office-hours second
-opinions and documentation reviews retain their existing model-selection
-behavior. Historical no-role defaults, eval actors/judges, cheap helper models
+code reviews, live design reviews, design consultation and office-hours second
+opinions retain their existing model-selection behavior. Historical no-role defaults, eval actors/judges, cheap helper models
 and setup-time behavioral overlays do not follow this catalog.
 
 Before the first affected paid plan review after upgrade, gstack explains the

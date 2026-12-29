@@ -28,7 +28,7 @@ export interface SettleAfterActionOptions {
 const DEFAULT_REQUEST_CAP_MS = 600;
 const DEFAULT_NAV_TIMEOUT_MS = 2000;
 
-function isClosed(page: Page): boolean {
+export function isClosed(page: Page): boolean {
   try {
     return typeof page.isClosed === 'function' && page.isClosed();
   } catch {

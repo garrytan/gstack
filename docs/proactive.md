@@ -27,7 +27,7 @@ gstack-config set proactive core     # back to the default
 ```
 
 A skill you name is always invoked, whatever the setting, and so is a skill that
-a running skill invokes itself (`/gstack-ship` dispatching `/document-release`). The
+a running skill invokes itself (`/autoplan` running `/plan-eng-review`). The
 setting governs unasked suggestions, and an in-skill *offer* to run another skill
 is one: under `off`, `/office-hours` recommends the next review in one line
 instead of offering to launch it, and the one-time first-run

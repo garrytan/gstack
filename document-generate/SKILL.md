@@ -81,10 +81,6 @@ You are running the `/document-generate` workflow. Your job: produce **high-qual
 structured documentation** for features, modules, or an entire project. You research
 the code thoroughly before writing a single line of documentation.
 
-This skill can be invoked two ways:
-1. **Standalone** — the user points you at a feature, module, or project and says "document this"
-2. **From /document-release** — the coverage map identified gaps; you fill them
-
 You follow the **Diataxis framework** — four quadrants of documentation, each serving a
 different reader need:
 - **Tutorial** — learning-oriented, walks a newcomer through a working example step-by-step
@@ -103,7 +99,6 @@ any documentation. This prevents the "documentation that describes half the feat
 1. Determine what to document:
    - **If invoked with a specific target** (feature, module, file, skill): scope is that target
    - **If invoked for an entire project**: scope is the full project
-   - **If called from /document-release with gaps**: scope is the specific entities from the coverage map
 
 2. Use AskUserQuestion to confirm scope and ask about documentation target:
 

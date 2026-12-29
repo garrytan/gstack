@@ -193,11 +193,10 @@ if [ -f "$SCRIPT_DIR/gstack-install-registry.sh" ]; then
 else
   echo "gstack-relink: $SCRIPT_DIR/gstack-install-registry.sh is missing, so disabled_skills is ignored and ship links as /ship, which Claude Code's built-in /ship hides. Fix: reinstall with ./setup" >&2
 fi
-# Retired skills, and the crew skills off a Capy machine
-# (GSTACK_UNREGISTERED_SKILLS), lose their entry the same way; only the user's
+# Retired skills lose their entry the same way; only the user's
 # DISABLED list is reported and passed to the router.
 OFF="$DISABLED"
-[ -z "${GSTACK_UNREGISTERED_SKILLS:-}" ] || OFF="$(gstack_disabled_normalize "$GSTACK_UNREGISTERED_SKILLS $DISABLED")"
+[ -z "${GSTACK_RETIRED_SKILLS:-}" ] || OFF="$(gstack_disabled_normalize "$GSTACK_RETIRED_SKILLS $DISABLED")"
 DISABLED_COUNT=0
 
 # Active skill packs (packs/skill-packs.json): default core (9 skills).

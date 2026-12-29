@@ -81,13 +81,11 @@ skips the crew step and gets a defined result instead.
 ### The switch
 
 - **One signal.** "Crew loaded" means a Capy machine (`CAPY_MACHINE_CONFIG` set
-  or any `~/.capy` entry, which paired devices have too: `gstack_on_capy` in
-  `bin/gstack-install-registry.sh`, `onCapyMachine` in
-  `scripts/discover-skills.ts`, both added by #4143) and a `crew/` folder in
+  or any `~/.capy` entry, which paired devices have too) and a `crew/` folder in
   the checkout. Nothing
   else turns crew steps on: not `GSTACK_CAPY`, not `.gstack/ship-policy.json`.
-  Tests force either answer with a temporary HOME, as
-  `test/crew-skills-on-capy.test.ts` (also from #4143) does.
+  Tests force either answer with a temporary HOME. `/captain` itself no longer
+  depends on it: it installs everywhere.
 - **Prose calls go through one wrapper.** A new `bin/gstack-crew-step <step> --
   <command…>` runs the command when crew is loaded. Otherwise it runs nothing,
   prints `CREW_STEP: <step> skipped (not a Capy machine)` and exits 0. Skill

@@ -29,7 +29,7 @@ The README introduces the Core tier and names a few of the others. Removed skill
 | **Browser** | The browser every other browser skill stands on | `/browse`, `/open-gstack-browser`, `/setup-browser-cookies`, `/scrape`, `/skillify`, `/pair-agent` |
 | **iOS** | QA and fixes on a real iPhone or iPad | `/ios-qa`, `/ios-fix`, `/ios-design-review`, `/ios-clean`, `/ios-sync` |
 | **Docs and memory** | Documents, diagrams, saved context and GBrain | `/document-generate`, `/make-pdf`, `/diagram`, `/learn`, `/context-save`, `/context-restore`, `/setup-gbrain`, `/sync-gbrain` |
-| **Factory (Capy)** | Running many agent threads on Capy | `/captain`, `/runaway-stopper`, `/ubicloud`, `/landing-report` |
+| **Factory** | Running many agents at once, on your own machine (`/captain`) or on Capy | `/captain`, `/runaway-stopper`, `/ubicloud`, `/landing-report` |
 | **Maintainer** | Evals, skill editing, test hygiene and upkeep | `/eval-plan`, `/benchmark-models`, `/write-skill`, `/test-audit`, `/deslop-shared-libs`, `/port`, `/modernize`, `/health`, `/ci-audit`, `/merge-queue`, `/plan-tune`, `/gstack-upgrade` |
 
 ## Which review should I use?
@@ -68,7 +68,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/benchmark`](#benchmark) | untested | **Performance Engineer** | Baseline page load times, Core Web Vitals, and resource sizes. Compare before/after on every PR. Track trends over time. |
 | [`/ubicloud`](#ubicloud) | untested | **Remote Runner** | Run a suite, build or eval on an ephemeral 4-vCPU Ubicloud VM (default `standard-4`): TTL-named VMs with reaper, owner-age sweep, quota preflight, hang watchdog and committed verify. |
 | [`/runaway-stopper`](#runaway-stopper) | untested | **Spend Warden** | Notice when a crew spends money without landing work, tell its Captain the dollars and the fix, and start no new workers until it's better. On by default with `/captain`. |
-| [`/document-release`](#document-release) | untested | **Technical Writer** | Audit and update the docs a change touches, before or after its PR exists. Catches stale READMEs and reports unresolved gaps. |
+| [`/document-release`](#document-release) | untested | **Technical Writer** | Goes through a branch or a whole release commit by commit and corrects every doc sentence the code made false. |
 | [`/document-generate`](../document-generate/SKILL.md) | untested | **Technical Writer** | Generate Diataxis docs (tutorial / how-to / reference / explanation) for a feature from code. |
 | [`/retro`](#retro) | untested | **Eng Manager** | Team-aware weekly retro. Per-person breakdowns, shipping streaks, test health trends, growth opportunities. |
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
@@ -90,7 +90,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/digital-twin`](#digital-twin) | untested | **Digital Twin E2E** | Headless end-to-end tests for external APIs, webhooks, OAuth, billing, email, and workers using local contract-checked fakes, loopback-only `BASE_URL` guards, and mandatory `bin/gstack-e2e-receipt` verification. |
 | [`/landing-report`](../landing-report/SKILL.md) | untested | **Ship Queue Dashboard** | Read-only snapshot of the workspace-aware ship queue. Which version slots are claimed, which sibling workspaces have WIP. |
 | [`/merge-queue`](merge-queue.md) | untested | **Merge readiness** | See what can land, who can unblock the rest, and where finished work waited. Read-only inventory, dry-run drain preview, and retro. Install with `./setup --add-include merge-queue` (or `./setup --pack release`). |
-| [`/captain`](#captain) | untested | **Crew Controller** (Capy only: [crew/](../crew/README.md)) | Run a crew of coding agents on one page of rules. A daily spending limit decides how many workers run, and each worker lands its own change. Also answers to `/crew`. |
+| [`/captain`](#captain) | untested | **Crew Controller** ([without Capy](captain-without-capy.md), [on Capy](../crew/README.md)) | Run a crew of coding agents on one page of rules. A daily spending limit decides how many workers run, and each worker lands its own change. Also answers to `/crew`. |
 | [`/benchmark-models`](../benchmark-models/SKILL.md) | untested | **Model Benchmark** | Side-by-side cross-model benchmark for skills (Claude vs GPT vs Gemini, plus particle-1 and DeepSeek V4.1 Flash through OpenRouter). Latency, tokens, cost, optional LLM-judged quality. |
 | [`/eval-plan`](#eval-plan) | untested | **Eval Planner** | Try a private experiment within the approved budget or check an eval before publishing numbers. |
 | | | | |
@@ -685,7 +685,7 @@ When none of these exist, `/gstack-ship` ships without a version change: no bump
 
 > Shipped without a version change: no version source is configured (no VERSION file, no .gstack/version-path). To version releases, create VERSION or write the version file's path (for example package.json) to .gstack/version-path.
 
-It does the same, with the reason, when release-please, Changesets or semantic-release is configured, when the repo is a workspace monorepo, or when `package.json` holds a placeholder such as `0.0.0-development`; those tools own the version. `/land-and-deploy`, `/landing-report` and `/document-release` read the same signal; `/land-and-deploy` and `/landing-report` read the version committed at a given commit with `gstack-version-bump at <ref>`, which follows `.gstack/version-path` at that commit. A configured version file that is missing, empty, unreadable or malformed stops `/gstack-ship` with the file's path and the problem; gstack never substitutes `0.0.0.0`.
+It does the same, with the reason, when release-please, Changesets or semantic-release is configured, when the repo is a workspace monorepo, or when `package.json` holds a placeholder such as `0.0.0-development`; those tools own the version. `/land-and-deploy` and `/landing-report` read the same signal; `/land-and-deploy` and `/landing-report` read the version committed at a given commit with `gstack-version-bump at <ref>`, which follows `.gstack/version-path` at that commit. A configured version file that is missing, empty, unreadable or malformed stops `/gstack-ship` with the file's path and the problem; gstack never substitutes `0.0.0.0`.
 
 ### Third-party web actions (v1.72.0.0+)
 
@@ -1014,22 +1014,19 @@ Claude: UBICLOUD_API_KEY: set; UBI_OWNER=lane7
 
 This is my **technical writer mode**.
 
-`/gstack-ship` corrects the docs your change makes wrong as part of the same commit. Run `/document-release` when you want the full pass over every project doc; it keeps its own approval, commit and PR-body steps.
+`/gstack-ship` corrects the docs your change makes wrong as part of the same commit. Run `/document-release` for a long branch or a whole release: that's where an agent working on its own reads the commit titles, updates the big features and leaves pages wrong for the smaller commits. This skill writes down what was true before and what is true now for each commit, then finds and corrects the sentences that still say the old thing.
 
 ```
 You:   /document-release
 
-Claude: Analyzing 21 files changed across 3 commits. Found 8 documentation files.
+Claude: I went through all 40 commits and fixed the docs they had left out of date.
 
-        README.md: updated skill count from 9 to 10, added new skill to table
-        CLAUDE.md: added new directory to project structure
-        CONTRIBUTING.md: current — no changes needed
-        TODOS.md: marked 2 items complete, added 1 new item
-
-        All docs updated and committed. PR body updated with doc diff.
+        retries.md: 'unavailable_tool' now also covers an output refused while work is pending
+        AGENTS.md: the plugin guide moved to docs/writing-plugins.md
+        background-tools.md: Hatchet runs them in the foreground too, not only DBOS
 ```
 
-It also polishes CHANGELOG voice (without ever overwriting entries), cleans up completed TODOS, checks cross-doc consistency, and asks about VERSION bumps only when appropriate.
+It leaves your version, released changelog entries and dated posts alone, and it tells you what it couldn't confirm. For pages that don't exist yet, use `/document-generate`.
 
 ---
 
@@ -1442,8 +1439,10 @@ a daily limit first, and the number of workers follows from it; fix what hits a 
 review only what can't be undone; long conversations don't wait; rules fit on one page; one
 coordinator, few managers. It asks for your daily limit before the first worker starts, and a
 short program refuses to start one that the day's money no longer covers. Workers already
-running may finish. `./setup` installs it only on a Capy machine; see
-[crew/README.md](../crew/README.md).
+running may finish. Install it with `./setup --add-include captain`. On your own machine its
+workers are Claude Code or Codex sessions in git worktrees, and a second Captain in the same
+project is stopped before it starts anything ([how](captain-without-capy.md)); on Capy they are
+cloud threads ([crew/README.md](../crew/README.md)).
 
 ```text
 You: /captain

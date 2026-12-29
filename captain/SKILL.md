@@ -23,6 +23,8 @@ allowed-tools:
 
 One agent, the Captain, starts workers and answers to one person, the owner. Each worker has its own thread and branch. `/crew` is the same skill. Read only this page. When two rules pull apart, the earlier one wins.
 
+**Not on Capy** (no `tools.capy`)? Run `~/.claude/skills/gstack/crew/bin/gstack-crew captain` now, and follow what it prints instead of "Start a worker".
+
 **Before the first worker,** ask the owner two things and write the answers, with the date and their words, in `CREW.md`:
 
 - What may the crew spend in a day, in dollars? No answer, no workers.

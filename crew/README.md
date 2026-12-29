@@ -1,11 +1,9 @@
 # gstack on Capy
 
 This folder holds the crew orchestration tools: the Captain skills and release
-automation that load only on Capy machines, plus `crew/bin/gstack-crew`, a
-local git-worktree controller that also runs directly on any developer machine
-without Capy ([docs/captain-without-capy.md](../docs/captain-without-capy.md)).
-`./setup` registers `/captain` only on Capy; elsewhere gstack works as usual and
-`crew/bin/gstack-crew` can be invoked directly.
+automation for Capy machines, plus `crew/bin/gstack-crew`, which runs the
+workers of `/captain` on any developer machine without Capy
+([docs/captain-without-capy.md](../docs/captain-without-capy.md)).
 
 ## What Capy users get on top of gstack
 
@@ -23,14 +21,8 @@ How the whole factory fits together: [capy/README.md](../capy/README.md).
 
 ## How it is loaded
 
-A Capy machine is one where `CAPY_MACHINE_CONFIG` is set (cloud machines) or
-`~/.capy` exists (cloud machines and paired devices, such as a Mac running
-Capy). Any `~/.capy` counts, so when it is unclear the crew skills install
-rather than a Capy user losing `/captain`. `gstack_on_capy` in
-`bin/gstack-install-registry.sh` is that test, and
-`GSTACK_CREW_SKILLS` there lists the crew skills. On a Capy machine setup and
-`gstack-relink` register them like any other skill; elsewhere they get no entry
-on any host, and an entry an earlier install made is removed.
+`/captain` is part of the opt-in `ops` pack on every machine: add it with
+`./setup --add-include captain`. Capy's cloud machines install every pack.
 
 On Capy the session launch file (`bin/gstack-capy-install`) also puts
 `crew/bin/` on PATH, so the crew commands keep their bare names there. Public
@@ -41,7 +33,7 @@ CI runs `crew/test/` with the rest of the free suite.
 | Path | What it holds |
 |---|---|
 | `bin/` | `gstack-crew` (local git-worktree controller for Claude Code and Codex CLI without Capy; see [docs/captain-without-capy.md](../docs/captain-without-capy.md)), `gstack-release-gate` (the paid gate on main every 8 hours), and `gstack-coauthor-trailers` (credit for contributor lines a rewrite carries over) |
-| `lib/` | local worktree controller modules (`crew-local-types`, `crew-local-policy`, `crew-local-spend`, `crew-local-state`, `crew-local-worktree`, `crew-local-supervise`, `crew-local-runner`), merge trains and waves (`ship-queue-train*`, `ship-queue-wave`, the land lock, screens, rechecks), the release gate, version-gate trains and lane ownership |
+| `lib/` | local worktree controller modules (`crew-local-types`, `crew-local-policy`, `crew-local-spend`, `crew-local-state`, `crew-local-worktree`, `crew-local-supervise`, `crew-local-runner`, `crew-local-day` for the daily limit, one Captain and the wait), merge trains and waves (`ship-queue-train*`, `ship-queue-wave`, the land lock, screens, rechecks), the release gate, version-gate trains and lane ownership |
 | `scripts/` | the release cut and its daily check (`release-cut`, `release-cadence`), and the paid-eval CI steps only our crews run (train gate and backstop, gate cost, gate reuse, receipt recovery, census arms, judge calibration configs) |
 | `test/` | their tests |
 | `docs/` | the manuals: [Captain tools](docs/captain.md), [the recommended harness](docs/recommended-harness.md), [crew troubleshooting](docs/troubleshooting.md), and the [release-cut runbook](docs/release-cut.md) |
