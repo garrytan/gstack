@@ -364,6 +364,8 @@ describe('verify --post-merge', () => {
   test('waits for every check run at the sha to complete, prints each, is green only when none failed, red with the failed names, pending or red on a commit status, and resumable after a timeout', () => {
     const fx = make();
     const sha = fx.repo.git('rev-parse', 'HEAD');
+    expect(queue(fx, ['verify', '--post-merge', 'e'.repeat(50), '--timeout', '1']).status).toBe(EXIT.usage);
+    expect(queue(fx, ['verify', '--post-merge', 'e'.repeat(64), '--timeout', '1']).status).not.toBe(EXIT.usage);
     fx.write(d => { d.ci[sha] = [{ name: 'free-tests', status: 'completed', conclusion: 'success' }, { name: 'windows-free-tests', status: 'in_progress', conclusion: null }, { name: 'main-backstop', status: 'completed', conclusion: 'neutral' }]; });
     const pending = queue(fx, ['verify', '--post-merge', sha, '--timeout', '1']);
     expect(pending.status).toBe(EXIT.refused);

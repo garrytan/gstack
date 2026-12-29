@@ -124,9 +124,8 @@ On any error: continue — ${feature} is informational, not a gate.`;
 
 /**
  * Shared Codex preflight bash block — the single source of truth for deciding
- * whether a Codex review pass should run. Used by ADVERSARIAL_STEP,
- * CODEX_PLAN_REVIEW, and CODEX_DOC_REVIEW so install/auth/config detection
- * lives in exactly one place.
+ * whether a Codex review pass should run. Used by ADVERSARIAL_STEP and
+ * CODEX_PLAN_REVIEW so install/auth/config detection lives in exactly one place.
  *
  * Emits ONE self-contained bash block that runs `gstack-codex-probe` as a
  * command (one subcommand per check), so it works from bash, zsh or sh and
@@ -151,7 +150,7 @@ On any error: continue — ${feature} is informational, not a gate.`;
  *
  * `disabledBehavior` controls the `disabled`-mode interpretation, which is the
  * one branch that legitimately differs per caller (D1):
- *   - `skip-all` (plan / doc reviews): disabled means no extra review step at
+ *   - `skip-all` (plan reviews): disabled means no extra review step at
  *     all — skip the section, no Claude fallback.
  *   - `codex-only` (diff adversarial): disabled gates only the Codex passes; the
  *     free Claude adversarial subagent still runs.

@@ -33,7 +33,7 @@ Conventions:
 - [/diagram](diagram/SKILL.md): Turn English or mermaid into a diagram triplet: source, editable .excalidraw file, and rendered SVG + PNG.
 - [/digital-twin](digital-twin/SKILL.md): Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live keys or mocks.
 - [/document-generate](document-generate/SKILL.md): Generate missing documentation from scratch for a feature, module, or entire project.
-- [/document-release](document-release/SKILL.md): Release documentation audit.
+- [/document-release](document-release/SKILL.md): Makes a project's docs true again after a change or a whole release: goes commit by commit, finds each sentence the code made false, and corrects it.
 - [/eval-plan](eval-plan/SKILL.md): Run a private experiment within its approved budget, or check an eval before publishing numbers.
 - [/freeze](freeze/SKILL.md): Restrict file edits to a specific directory for the session.
 - [/gstack](SKILL.md): Picks the right gstack skill: planning, review, QA, shipping, docs, security or design.

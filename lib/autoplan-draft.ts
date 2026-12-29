@@ -16,7 +16,7 @@ export type AutoplanKind = typeof KINDS[number];
 /** An older run's recorded lean mode (one merged eng reviewer); no new run sets it. */
 export interface LeanMode { kind: 'feature'; source: 'flag' | 'capy-default'; base?: string }
 /** The draft code a reader saw: the diff file's hash, or why there is none. */
-export interface DraftInput { base: string; root?: string; merge_base?: string; sha256?: string; bytes?: number; shown_bytes?: number; files?: string[]; none?: string }
+export interface DraftInput { base: string; root?: string; merge_base?: string; sha256?: string; bytes?: number; shown_bytes?: number; files?: string[]; /** The untracked files whose text is in the diff. */ untracked?: string[]; none?: string }
 
 export const FIX_LINES = [
   'AUTOPLAN: not needed (bug fix)',
@@ -30,14 +30,18 @@ const SECRET_NAME = /(^|\/)(\.env[^/]*|[^/]*\.(pem|key|p12|pfx|keystore|jks)|id_
 export const draftLine = (d: DraftInput) =>
   d.sha256 ? `DRAFT: ${d.sha256.slice(0, 12)} root=${d.root} base=${d.base} files=${d.files?.length ?? 0} bytes=${d.bytes}${d.shown_bytes ? ` shown=${d.shown_bytes}` : ''} (the reader sees it beside the plan)` : `DRAFT: none (${d.none})`;
 
+/** The untracked files the reader is about to get, by name, so one that is not part of the draft is seen before it is sent. */
+export const untrackedLines = (d: DraftInput): string[] => d.untracked?.length
+  ? [`DRAFT_UNTRACKED: ${d.untracked.length} untracked file(s) are in what the reader gets: ${d.untracked.map(f => JSON.stringify(f)).join(' ')} (not part of this work? Send nothing, and start again with a new --out and --tracked-only)`] : [];
+
 /**
- * The draft code against the base: tracked changes since the merge base (committed and not) plus untracked files,
- * the run directory excluded, written once to <dir>/draft.diff (read-only) and hashed. No git, no merge base, no
+ * The draft code against the base: tracked changes since the merge base (committed and not) plus untracked files
+ * (none with `trackedOnly`), the run directory excluded, written once to <dir>/draft.diff (read-only) and hashed. No git, no merge base, no
  * change or a git command that failed is an honest none with its reason, never a partial draft. The draft goes to
  * a model provider, so a file whose name looks like a secret is never diffed (tracked or untracked), and every
  * file's patch passes through the redact engine; one it cannot redact is left out with a note (GST-1164, #3914).
  */
-export function captureDraft(cwd: string, dir: string, out: string, base?: string): DraftInput {
+export function captureDraft(cwd: string, dir: string, out: string, base?: string, trackedOnly = false): DraftInput {
   const git = (args: string[], at = cwd) => spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: at, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
   const top = git(['rev-parse', '--show-toplevel']);
   if (top.status !== 0) return { base: base ?? 'origin/HEAD', none: 'not a git checkout' };
@@ -54,8 +58,8 @@ export function captureDraft(cwd: string, dir: string, out: string, base?: strin
     ? `draft capture failed: ${what} ${r.error ? `errored (${r.error.message})` : `exited ${r.status ?? r.signal}`}${r.stderr?.trim() ? `: ${r.stderr.trim().split('\n')[0]}` : ''}` : undefined;
   const raw = ['diff', '--no-color', '--no-ext-diff', '--no-textconv'];
   const names = git(['diff', '--name-status', '-z', '-M', '-C', mergeBase, '--'], root);
-  const others = git(['ls-files', '--others', '--exclude-standard', '-z'], root);
-  const listed = failed(names, 'git diff') ?? failed(others, 'git ls-files');
+  const others = trackedOnly ? undefined : git(['ls-files', '--others', '--exclude-standard', '-z'], root);
+  const listed = failed(names, 'git diff') ?? (others && failed(others, 'git ls-files'));
   if (listed) return { base: ref, none: listed };
   const fields = names.stdout.split('\0');
   const changed: string[] = [];
@@ -68,8 +72,10 @@ export function captureDraft(cwd: string, dir: string, out: string, base?: strin
   const tracked = git([...raw, '-M', mergeBase, '--', '.', ...secretTracked.flat().map(f => `:(exclude,literal)${f}`)], root);
   const broken = failed(tracked, 'git diff');
   if (broken) return { base: ref, none: broken };
-  const redacted = (patch: string, what: string) => redactFindingSpans(patch) ?? `# draft: ${what} left out (it could not be redacted safely)\n`;
-  const untracked = others.stdout.split('\0').filter(f => f && !inRun(f)).sort();
+  const leftOut = (what: string) => `# draft: ${what} left out (it could not be redacted safely)\n`;
+  const redacted = (patch: string, what: string) => redactFindingSpans(patch) ?? leftOut(what);
+  const untracked = (others?.stdout ?? '').split('\0').filter(f => f && !inRun(f)).sort();
+  const shown: string[] = [];
   const parts = [
     ...tracked.stdout.split(/^(?=diff --git )/m).map(p => redacted(p, p.slice(0, p.indexOf('\n')))),
     ...secretTracked.map(e => `# draft: ${e.join(' -> ')} left out (${e.length > 1 ? 'a rename or copy of a file whose name looks like a secret' : 'its name looks like a secret'})\n`),
@@ -79,7 +85,9 @@ export function captureDraft(cwd: string, dir: string, out: string, base?: strin
     const d = git([...raw, '--no-index', '--', '/dev/null', f], root);
     const bad = failed(d, `git diff --no-index ${f}`, [0, 1]);
     if (bad) return { base: ref, none: bad };
-    parts.push(redacted(d.stdout, `untracked ${f}`));
+    const patch = redactFindingSpans(d.stdout);
+    parts.push(patch ?? leftOut(`untracked ${f}`));
+    if (patch !== null) shown.push(f);
   }
   if (untracked.length > UNTRACKED_MAX) parts.push(`# draft: ${untracked.length - UNTRACKED_MAX} more untracked files not shown\n`);
   const text = parts.join('');
@@ -88,7 +96,8 @@ export function captureDraft(cwd: string, dir: string, out: string, base?: strin
   fs.writeFileSync(file, text, process.platform === 'win32' ? { flag: 'wx' } : { flag: 'wx', mode: 0o444 });
   const bytes = fs.readFileSync(file);
   return { base: ref, root, merge_base: mergeBase, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length,
-    ...(bytes.length > INLINE_DRAFT_BYTES ? { shown_bytes: INLINE_DRAFT_BYTES } : {}), files: [...new Set([...changed, ...untracked])].sort() };
+    ...(bytes.length > INLINE_DRAFT_BYTES ? { shown_bytes: INLINE_DRAFT_BYTES } : {}), files: [...new Set([...changed, ...untracked.filter(f => !SECRET_NAME.test(f))])].sort(),
+    ...(shown.length ? { untracked: shown } : {}) };
 }
 
 /** The draft as a prompt block: the diff in a fence, cut at INLINE_DRAFT_BYTES, or why there is none. */

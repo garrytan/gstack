@@ -3,7 +3,7 @@
  * gstack-autoplan — the unattended /autoplan runner as an explicit, durable state machine (plan B2).
  *
  *   gstack-autoplan next    --kind fix                 a bug fix: no plan, status=skipped, nothing written (run --kind fix too)
- *   gstack-autoplan next    --out <dir> [--plan <file>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--docs-only] [--first-version] [--ceo-only]
+ *   gstack-autoplan next    --out <dir> [--plan <file>] [--kind feature|--full] [--base <ref>] [--tracked-only] [--plan-heading <text>] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--docs-only] [--first-version] [--ceo-only]
  *                           [--no-outside] [--light] [--spend-cap <usd>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
  *   gstack-autoplan submit  --out <dir> --phase <p> --voice native|outside --result <file> | --record <file> [--attest <reason>]
  *                           --model <id> [--attempt <id>] [--runner <r>] [--usage-usd <n>] [--reconcile <jsonl>] [--json]
@@ -54,7 +54,7 @@ import { preparePriorArtCommand, researchNeed, runPriorArtCommand } from '../lib
 import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS } from '../lib/autoplan-draft';
-import { asksForReviewers, noReader, pointLines, readerLine } from '../lib/autoplan-direct';
+import { asksForReviewers, checkTrackedOnly, noReader, pointLines, readerLine } from '../lib/autoplan-direct';
 import { READ_MAX_TOKENS, READ_TIMEOUT_MS, chooseReader, readerRunner } from '../lib/autoplan-reader';
 import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
 import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
@@ -75,11 +75,11 @@ DRIVER: ${driverFile()}
 
   next    --kind fix   a bug fix needs no plan: prints AUTOPLAN: not needed and status=skipped, writes nothing (no --out or --plan);
           the PR still needs the bug's proof (a repro on current main or a failing test written first)
-  next    --out <dir> [--plan <file>] [--native-model <id>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--scaffold] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--no-dx] [--docs-only] [--first-version] [--ceo-only]
+  next    --out <dir> [--plan <file>] [--native-model <id>] [--kind feature|--full] [--base <ref>] [--tracked-only] [--plan-heading <text>] [--scaffold] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--no-dx] [--docs-only] [--first-version] [--ceo-only]
           [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--classify-only|--dry-run]
           [--no-outside] [--light] [--spend-cap <usd>] [--max-rounds <n>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
           the default (--kind feature is the same): one top model from another family than --native-model (the model that wrote the plan) reads the
-          whole plan and its draft code (git diff of --base, default origin/HEAD) once: one ATTEMPT line. You answer each POINT, then the owner approves.
+          whole plan and its draft code (git diff of --base, default origin/HEAD, plus untracked files, which DRAFT_UNTRACKED: names; --tracked-only on the first next sends none of them) once: one ATTEMPT line. You answer each POINT, then the owner approves.
           --no-outside, --crossfire off, codex_reviews=disabled or GSTACK_OFFLINE=1 goes straight to approval, which says no other model read it. No edit
           starts a second read. The plan needs Alternatives, Trade-offs, What can't be undone and What's still uncertain (PLAN_DISCLOSURES_MISSING)
           --full (first next): a person asked for more reviewers: every phase and both voices. --crossfire 1|2|3 asks for that many
@@ -107,7 +107,7 @@ DRIVER: ${driverFile()}
           --incorporates discharges the named accepted changes (the plan must change); when every one resolves below High and no phase
           comes into scope, the edit applies without re-review (APPLIED:); --withdraw (alone or with --plan) drops one;
           --settle records a packaging/ordering change that needs no plan edit and reopens nothing (ids: decision id or d4)
-  classify --plan <file> [--base <ref>] [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--json]
+  classify --plan <file> [--base <ref>] [--tracked-only] [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--json]
           preview what a first next with the same flags would start, without creating a run directory: the one read or why there is none, or
           with --full or --crossfire 1|2|3 the Adaptive Crossfire classification (size/risk, ambition, seats, signals)
   run     --out <dir> --plan <file> --native-model <id> [--full --outside-model <id> [--seat2-model <id>]] [--runner codex-cli|claude-code|api] [--native-runner api] ...
@@ -159,11 +159,11 @@ not_run consent_missing outcome and dispatches none. Enable: gstack-config set c
 ${exitTableHelp()}`;
 
 const KNOWN_FLAGS: Record<string, ReadonlySet<string>> = {
-  next: new Set(['--out', '--plan', '--native-model', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--classify-only', '--dry-run', '--json']),
-  classify: new Set(['--plan', '--native-model', '--kind', '--full', '--ceo-only', '--base', '--plan-heading', '--ambition', '--crossfire', '--no-outside', '--docs-only', '--json']),
+  next: new Set(['--out', '--plan', '--native-model', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--tracked-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--classify-only', '--dry-run', '--json']),
+  classify: new Set(['--plan', '--native-model', '--kind', '--full', '--ceo-only', '--base', '--tracked-only', '--plan-heading', '--ambition', '--crossfire', '--no-outside', '--docs-only', '--json']),
   submit: new Set(['--out', '--phase', '--voice', '--seat', '--result', '--record', '--attest', '--model', '--native-model', '--attempt', '--runner', '--usage-usd', '--reconcile', '--unavailable', '--failed', '--json']),
   revise: new Set(['--out', '--plan', '--incorporates', '--withdraw', '--settle', '--json']),
-  run: new Set(['--out', '--plan', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--native-model', '--outside-model', '--seat2-model', '--runner', '--native-runner', '--max-tokens', '--json']),
+  run: new Set(['--out', '--plan', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--tracked-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--native-model', '--outside-model', '--seat2-model', '--runner', '--native-runner', '--max-tokens', '--json']),
   answer: new Set(['--out', '--gate-rev', '--reply', '--by', '--owner-reply', '--owner-reply-file', '--words-by', '--rec-hash', '--json']),
   recommend: new Set(['--out', '--gate-rev', '--item', '--option', '--basis', '--by', '--json']),
   resume: new Set(['--out', '--from', '--json']),
@@ -350,7 +350,7 @@ function doClassify(rest: string[], json: boolean): number {
   try {
     const base = flag(rest, '--base');
     if (base) {
-      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
+      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base, rest.includes('--tracked-only'));
       if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
       else if (draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('AUTOPLAN_INTERNAL', draft.none, EXIT.fail);
     }
@@ -379,7 +379,7 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
   const cfArgs = parseCrossfireArgs(rest);
   if (cfArgs.error) throw new RunError('CROSSFIRE_FLAG_INVALID', cfArgs.error, EXIT.usage);
   const fresh = !fs.existsSync(path.join(out, FILES.run));
-  if (!fresh) checkCeoOnlyFlags(rest, undefined, readState(out));
+  if (!fresh) { const held = readState(out); checkCeoOnlyFlags(rest, undefined, held); checkTrackedOnly(rest.includes('--tracked-only'), held.direct, out); }
   if (fresh) {
     const plan = flag(rest, '--plan');
     if (!plan) throw new RunError('RUN_NOT_INITIALIZED', `${out} has no run.json; pass --plan <file> on the first next`, 3);
@@ -391,7 +391,7 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
     if (carryCheckCapUsd !== undefined && !(carryCheckCapUsd >= 0)) throw new RunError('ARTIFACT_SCHEMA', '--carry-check-cap needs a number >= 0', 1);
     const shadow = shadowSwitch({ outsideEnabled: !rest.includes('--no-outside'), ceoOnly }, process.env);
     if (shadow.line) initLines.push(shadow.line);
-    initRun({ plan, out, cwd, nativeModel: flag(rest, '--native-model'), full: rest.includes('--full'), base: flag(rest, '--base'), planHeading: flag(rest, '--plan-heading'), outsideEnabled: !rest.includes('--no-outside'), spendCap: num(rest, '--spend-cap') ?? null, maxRounds,
+    initRun({ plan, out, cwd, nativeModel: flag(rest, '--native-model'), full: rest.includes('--full'), base: flag(rest, '--base'), trackedOnly: rest.includes('--tracked-only'), planHeading: flag(rest, '--plan-heading'), outsideEnabled: !rest.includes('--no-outside'), spendCap: num(rest, '--spend-cap') ?? null, maxRounds,
       carryForward: !rest.includes('--no-carry-forward'), carryCheckCapUsd, ceoOnly, shadow: shadow.shadow,
       ambition: cfArgs.ambition, crossfire: cfArgs.crossfire, crossfireExplicit: cfArgs.crossfireExplicit,
       deadlineMin: num(rest, '--deadline'), light: rest.includes('--light'), scaffold: rest.includes('--scaffold'), scope: { ui, developerTool: rest.includes('--developer-tool'), agentPrimary: rest.includes('--agent-primary'), dx: rest.includes('--no-dx') ? false : undefined, ...(rest.includes('--docs-only') ? { docsOnly: true } : {}), ...(rest.includes('--first-version') ? { firstVersion: true } : {}), ...(cfArgs.ambition ? { ambition: cfArgs.ambition } : {}), ...(cfArgs.crossfire ? { crossfire: cfArgs.crossfire } : {}) } }, initLines);

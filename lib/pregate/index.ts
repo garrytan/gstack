@@ -448,7 +448,7 @@ const DIRECT_SHADOW_EVENTS = ['push', 'workflow_dispatch'] as const;
 const UNPROFILED_QUIET = ['success', 'skipped', 'neutral'];
 
 function readRunTree(repoRoot: string, sha: string | undefined, deps: RunDeps): string | null {
-  if (!sha || !/^[0-9a-f]{40}$/.test(sha)) return null;
+  if (!sha || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha)) return null;
   const local = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${sha}^{tree}`]);
   if (local) return local;
   try { return deps.commitTree(sha); } catch { return null; }
@@ -478,13 +478,13 @@ function unprofiledStaleOrVeto(
       return (r.stdout ?? '').split('\n').filter(s => /^[0-9a-f]{40,64}$/.test(s));
     },
   };
-  const twinRoots = [...new Set([fileHead, run.head_sha].filter((h): h is string => !!h && /^[0-9a-f]{40}$/.test(h)))];
+  const twinRoots = [...new Set([fileHead, run.head_sha].filter((h): h is string => !!h && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(h)))];
   const twins: string[] = [];
   for (const rootHead of twinRoots) {
     try { twins.push(...treeTwins(strictDeps, rootHead, fileTree, true)); }
     catch (e: any) { return { reason: `api_error — reading same-tree ancestors of ${rootHead.slice(0, 12)} failed: ${String(e?.message ?? e).slice(0, 300)}` }; }
   }
-  const heads = [...new Set([run.head_sha, ...(fileHead ? [fileHead] : []), ...twins].filter(h => /^[0-9a-f]{40}$/.test(h)))];
+  const heads = [...new Set([run.head_sha, ...(fileHead ? [fileHead] : []), ...twins].filter(h => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(h)))];
   const runAt = Date.parse(run.created_at ?? '');
   const isNewerOrUntimed = (r: ApiRun): boolean => {
     const candAt = Date.parse(r.run_started_at || r.created_at || '');
@@ -626,7 +626,7 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
   const verdicts = new Map<string, ReturnType<typeof verifyRun>>();
   const verdict = (name: string, ref: string) => {
     const key = `${name}\0${ref}`;
-    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head && /^[0-9a-f]{40}$/.test(file.head) ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane, allowEventMismatch: true, expandVetoAncestors: true }));
+    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(file.head) ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane, allowEventMismatch: true, expandVetoAncestors: true }));
     return verdicts.get(key)!;
   };
   const missingProfile = names.find(name => !check.profiles[name]);
@@ -744,7 +744,7 @@ export function mergeSameTreeChecks(prev: PregateFile | null, file: PregateFile,
  * that timed out this time), keeps nothing. Returns one PREGATE_CLEAR_KEPT line per lane.
  */
 export function keepSameTreeClears(prev: PregateFile | null, file: PregateFile, env: NodeJS.ProcessEnv = process.env): string[] {
-  const source = (label: string | undefined) => (label ?? '').replace(/^(\S+?)@[0-9a-f]{7,40}(?=:|\s|$)/, '$1');
+  const source = (label: string | undefined) => (label ?? '').replace(/^(\S+?)@[0-9a-f]{7,64}(?=:|\s|$)/, '$1');
   if (!prev || !isAuthoritativeForChannel(prev, env) || prev.head !== file.head || prev.tree !== file.tree || source(prev.policy) !== source(file.policy) || prev.policy_digest !== file.policy_digest || baseBranchOf(prev.base) !== baseBranchOf(file.base)) return [];
   if (file.checks.some(c => c.status === 'fail' || c.status === 'incomplete' || c.status === 'not_installed')) return [];
   const kept: string[] = [];

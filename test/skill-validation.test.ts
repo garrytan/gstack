@@ -925,24 +925,6 @@ describe('Codex skill', () => {
     }
   });
 
-  test('/document-release includes the default-on Codex documentation review', () => {
-    // The doc-review renders into the carved release-body section (kept out of the
-    // always-loaded skeleton to respect the skeleton-byte budget).
-    const content = fs.readFileSync(
-      path.join(ROOT, 'document-release', 'sections', 'release-body.md'), 'utf-8');
-    expect(content).toContain('Codex Documentation Review (default-on)');
-    expect(content).toContain('CODEX_MODE');
-    expect(content).toContain('codex-doc-review');
-  });
-
-  test('codex-host document-release runs Claude Code and keeps the historical log identifier', () => {
-    const content = readCodexSkillUnion('document-release');
-    expect(content).toContain('Claude Code');
-    expect(content).toContain('gstack-claude-code');
-    expect(content).toContain('codex-doc-review');
-    expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
-  });
-
   test('codex review invocations avoid the prompt plus --base argument shape', () => {
     // The real invariant is "never pass a positional [PROMPT] together with a
     // scope flag" — the CLI rejects that combination at argv parse time

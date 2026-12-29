@@ -4,7 +4,6 @@
  */
 
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import type { HostConfig } from './host-config';
 
@@ -39,23 +38,6 @@ export const RENAMED_SKILLS: Readonly<Record<string, string>> = { verify: 'build
  * list as GSTACK_PREFIXED_SKILLS in bin/gstack-install-registry.sh.
  */
 export const PREFIXED_SKILLS = ['ship'];
-
-/**
- * The gstack-on-Capy skills (crew/README.md): registered only on a Capy
- * machine, and kept off every host elsewhere like a retired skill. Same list
- * as GSTACK_CREW_SKILLS in bin/gstack-install-registry.sh, and the same Capy
- * test as its gstack_on_capy.
- */
-export const CREW_SKILLS = ['captain'];
-
-export function onCapyMachine(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): boolean {
-  return Boolean(env.CAPY_MACHINE_CONFIG) || fs.existsSync(path.join(home, '.capy'));
-}
-
-/** What no host registers on this machine: the retired skills, plus the crew skills off Capy. */
-export function unregisteredSkills(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
-  return onCapyMachine(env, home) ? RETIRED_SKILLS : [...RETIRED_SKILLS, ...CREW_SKILLS];
-}
 
 /** The generator and its coverage checks use the same include-minus-skip rule. */
 export function includesSkill(host: HostConfig, skillDir: string): boolean {
