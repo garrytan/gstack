@@ -56,27 +56,8 @@ describe('workflow judge excerpts', () => {
   });
 
   test('expands a body before the end marker in the skeleton', () => {
-    const text = readWorkflowExcerpt('document-release/SKILL.md', '# Document Release:', '## Important Rules');
-    expect(text).toContain('## Step 2:');
-    expect(text).toContain('## Step 9:');
-  });
-
-  test('documentation review precedes publication and keeps changelog protection', () => {
-    const text = readWorkflowExcerpt('document-release/SKILL.md', '# Document Release:', '## Important Rules');
-    expect(text).toContain('DOC_DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) || exit 1');
-    const reviewStart = text.indexOf('## Codex Documentation Review');
-    const commit = text.indexOf('## Step 9:');
-    expect(reviewStart).toBeGreaterThanOrEqual(0);
-    expect(commit).toBeGreaterThan(reviewStart);
-    const review = text.slice(reviewStart, commit);
-    expectOutsideReviewControlFlow(review, '**Construct the doc-review prompt**');
-    for (const token of ['`status: unavailable`', '`outside_status: unavailable`', '`source: none`']) expect(review).toContain(token);
-    expect(review).toMatch(/AskUserQuestion once/i);
-    expect(review).toMatch(/on A or per-finding approvals/i);
-    expect(text).toContain('Step 9 then commits');
-    expect(text).toMatch(/needs?\s+attention,?\s+not\s+replacement/i);
-    expect(text).not.toContain('Flag and rewrite');
-    expect(text).toMatch(/if VERSION is absent, use the completion date only/i);
+    const text = readWorkflowExcerpt('land-and-deploy/SKILL.md', '## Step 3.4:', '## Step 6:');
+    expect(text).toContain('## Step 4: Merge the PR');
   });
 
   test('Eng preparation and decision procedure precede the four review sections', async () => {

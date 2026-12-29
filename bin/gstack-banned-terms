@@ -10,7 +10,7 @@
  * --files) for every term in .gstack/banned-terms.json outside its allowed
  * paths. Each finding names the term, file:line and the allowed locations; the
  * last line is `BANNED_TERMS: ok | found=<n> | none`. Exit 0 ok or none, 1 found,
- * 3 when the file is invalid. Logic: lib/banned-terms.ts. Called from /review and /document-release.
+ * 3 when the file is invalid. Logic: lib/banned-terms.ts.
  */
 import { spawnSync } from '../lib/spawn-sync';
 import * as fs from 'node:fs';
