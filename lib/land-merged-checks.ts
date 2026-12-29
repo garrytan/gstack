@@ -260,7 +260,7 @@ export function runMergedChecks(root: string, base: string, pin: string, checks:
     let touched: string[] = [];
     try {
       for (const [i, cmd] of checks.entries()) {
-        if (beforeEach && i && guarded.guard.changed().length) break;
+        if (beforeEach && i && guarded.guard.changed().length) { failed = 'the checks changed git files'; break; }
         const stop = beforeEach?.();
         if (stop) { setup = true; failed = stop; break; }
         const group = process.platform !== 'win32';

@@ -39,7 +39,7 @@ export const LAND_LEASE_MS = 5 * 60_000;
 export const OLD_LOCK_MS = 90 * 60_000;
 export type LandLockPhase = 'stamping' | 'pushing' | 'waiting' | 'merging' | 'drift' | 'between' | 'freeze';
 export interface LockTakeover { pr: string; holder: string; sha: string; why: string; at: string }
-export interface LandLock { pr: string; holder: string; started_at: string; phase: LandLockPhase; journal: string; phase_at?: string; repair_pr?: string; drift_of?: string; train?: string; slot?: number; run?: string; expires_at?: string; took_over?: LockTakeover }
+export interface LandLock { pr: string; holder: string; started_at: string; phase: LandLockPhase; journal: string; phase_at?: string; repair_pr?: string; drift_of?: string; train?: string; slot?: number; run?: string; /** An older gstack's land. */ proc?: { mark?: string }; expires_at?: string; took_over?: LockTakeover }
 export type LockOwner = { pr: string; train?: undefined; slot?: undefined } | { pr: string; train: string; slot: number };
 export type LockRead = { state: 'absent'; sha: '' } | { state: 'released'; sha: string } | { state: 'held'; sha: string; lock: LandLock } | { state: 'unreadable'; sha: string; detail: string };
 type Released = { released: true; by: string; at: string };
@@ -77,12 +77,13 @@ const dropMark = (dir: string, mark: string) => { try { fs.rmSync(markFile(dir, 
 /** Whether a lock is held only while its land runs: a lease, or a direct land's from before leases. */
 export const leasedLock = (lock: LandLock): boolean => !!lock.expires_at || (!lock.train && lock.journal?.startsWith('land-pin:'));
 const lastSign = (lock: LandLock): string => lock.phase_at ?? lock.started_at;
-export const lockExpiry = (lock: LandLock): number => Date.parse(lock.expires_at ?? '') || Date.parse(lastSign(lock)) + OLD_LOCK_MS;
+export const lockExpiry = (lock: LandLock): number => Date.parse(lock.expires_at ?? '') || Date.parse(lastSign(lock)) + OLD_LOCK_MS || 0;
 
 /** running: the lease has not ended. held: its land left it held on purpose, here. stopped: the lease ended with no newer sign of life. */
 export interface OwnerVerdict { state: 'running' | 'held' | 'stopped'; why: string }
 export function judgeOwner(lock: LandLock, now: number, marks: string): OwnerVerdict {
-  const mark = lock.run ? readMark(marks, lock.run) : null;
+  const id = lock.run ?? lock.proc?.mark;
+  const mark = id ? readMark(marks, id) : null;
   const mine = mark?.machine === thisMachine() ? mark : null;
   const held: OwnerVerdict | null = mine?.hold ? { state: 'held', why: `its land left it held on purpose: ${mine.hold}` } : null;
   if (mine?.ended) return held ?? { state: 'stopped', why: 'its land ended on this machine and could not release it' };
@@ -138,7 +139,7 @@ export interface HeldLandLock {
   /** Move to a phase under the exact lease; a failure is another lander's lock (QUEUE_LAND_LOCKED) or a refused push (QUEUE_NOT_READY). */
   set(phase: LandLockPhase, extra?: Partial<LandLock>): QueueFailure | null;
   release(): boolean;
-  /** A sign of life: renew the lease (leaseMs from now, else the lease's own length). A failure only when another lander holds the lock; a push that did not get through is left to the next one. */
+  /** A sign of life: renew the lease. A failure only when another lander holds the lock; a push that did not get through is left to the next one. With leaseMs, before work that long without another sign of life, a push that fails twice is a failure too. */
   beat(leaseMs?: number): QueueFailure | null;
   /** Another lander holds the lock now, so this run has nothing to release and must not merge. */
   readonly lost: boolean;
@@ -204,12 +205,13 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
   } else if (current) {
     const at = o.now().getTime();
     const verdict = leasedLock(current) ? judgeOwner(current, at, marks) : null;
-    const fix = verdict ? { fix: leaseFix(current, verdict.state, at, /changed this checkout/.test(verdict.why)) } : {};
+    const tampered = verdict?.state === 'held' && /changed this checkout/.test(verdict.why);
+    const fix = verdict ? { fix: leaseFix(current, verdict.state, at, tampered) } : {};
     if (verdict?.state === 'running' && (current.run || !o.breakLock)) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `${lockLabel(current)} holds the land lock (${current.holder}, phase ${current.phase}, since ${current.started_at}): ${verdict.why}${o.breakLock ? '; --break-lock never breaks a running land\'s lock' : ''}`, ...fix }, lines };
-    if (verdict?.state === 'held' && (own || current.pr === o.owner.pr) && !o.releasesHold && !o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `#${current.pr}'s earlier land left the lock held on purpose: ${verdict.why.replace(/^its land left it held on purpose: /, '')}`, ...fix }, lines };
+    if (verdict?.state === 'held' && !(o.releasesHold && current.pr === o.owner.pr) && (tampered || !o.breakLock)) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `#${current.pr}'s earlier land left the lock held on purpose: ${verdict.why.replace(/^its land left it held on purpose: /, '')}`, ...fix }, lines };
     const allowed = own ? null : o.takeover?.(current) ?? null;
     if (own) { /* this owner's own lock: resumed below */ } else if (allowed) lines.push(allowed);
-    else if (verdict?.state === 'stopped' && !o.breakLock) {
+    else if (verdict?.state === 'stopped') {
       tookOver = { pr: current.pr, holder: current.holder, sha: read.sha, why: verdict.why, at: o.now().toISOString() };
       lines.push(`LOCK_TAKEOVER: ${lockLabel(current)}'s land lock (holder ${current.holder}, phase ${current.phase}, since ${current.started_at}): ${verdict.why}`);
     } else {
@@ -232,6 +234,7 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
     return writeLock(o.root, sha, value, remote);
   };
   let lost: QueueFailure | null = null;
+  let unsure = false;
   const set = (phase: LandLockPhase, extra: Partial<LandLock> = {}, leaseMs = lease?.ms): QueueFailure | null => {
     if (lost) return lost;
     const at = o.now();
@@ -241,7 +244,8 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
     };
     const w = write(next);
     if (!w.ok) {
-      if (w.origin === null) return { code: 'QUEUE_NOT_READY', message: `the land lock push to ${remote} failed and ${remote}'s lock could not be read, so this run cannot tell whether the push landed`, fix: 'rerun the same command once origin answers; it resumes this run\'s own lock' };
+      unsure = w.origin === null;
+      if (unsure) return { code: 'QUEUE_NOT_READY', message: `the land lock push to ${remote} failed and ${remote}'s lock could not be read, so this run cannot tell whether the push landed`, fix: 'rerun the same command once origin answers; it resumes this run\'s own lock' };
       if (w.origin === sha) return { code: 'QUEUE_NOT_READY', message: `the land lock push to ${remote} failed and the lock there is unchanged; nothing was pushed` };
       return lost = { code: 'QUEUE_LAND_LOCKED', message: 'the land lock moved under this run (another lander took it)' };
     }
@@ -252,7 +256,7 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
   if (run) writeMark(marks, run, markOf(null));
   const failed = set(o.phase(own), tookOver ? { took_over: tookOver } : {});
   if (failed) {
-    if (run) dropMark(marks, run);
+    if (run) unsure ? writeMark(marks, run, markOf(null, true)) : dropMark(marks, run);
     return { failure: failed, lines };
   }
   if (previousRun) dropMark(marks, previousRun);
@@ -262,8 +266,9 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
     resumed: own,
     set,
     beat: leaseMs => {
-      const failure = set(current!.phase, {}, leaseMs);
-      return failure?.code === 'QUEUE_LAND_LOCKED' ? failure : null;
+      let failure = set(current!.phase, {}, leaseMs);
+      if (failure && !lost && leaseMs) failure = set(current!.phase, {}, leaseMs);
+      return lost || leaseMs ? failure : null;
     },
     release: () => {
       const ok = !lost && write({ released: true, by: o.holder, at: o.now().toISOString() }).ok;

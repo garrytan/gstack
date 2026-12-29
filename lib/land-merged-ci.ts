@@ -76,17 +76,20 @@ export function runMergedCi(deps: CiDeps, o: CiInput): CiResult {
   const earlier = earlierRun(deps, o, branch);
   if (earlier) {
     const r = settle(deps, o, branch, earlier, deps.now());
-    if (r.ok || !r.unproved || earlier.status !== 'completed') { deps.remove(branch); return r; }
+    if (r.ok || !r.unproved || earlier.status !== 'completed') { if (r.ok || !r.lost) deps.remove(branch); return r; }
   }
+  const lost = o.alive?.();
+  if (lost) return { ok: false, red: false, detail: lost.message, lost };
   const pushed = deps.push(o.commit, branch);
   if (pushed) return { ok: false, red: false, detail: `cannot push the merged commit ${o.commit.slice(0, 12)} to ${branch}: ${pushed}` };
+  let r: CiResult | undefined;
   try {
     const started = deps.now();
     const sent = deps.dispatch(o.ci.workflow, branch);
     if (sent) return { ok: false, red: false, detail: `gh workflow run ${o.ci.workflow} --ref ${branch} failed: ${sent}` };
-    return settle(deps, o, branch, undefined, started);
+    return r = settle(deps, o, branch, undefined, started);
   } finally {
-    deps.remove(branch);
+    if (!r || r.ok || !r.lost) deps.remove(branch);
   }
 }
 

@@ -177,14 +177,14 @@ describe('land.merged_ci reuses an earlier run on the merged tree (GST-3634)', (
     expect(calls.some(c => c.startsWith('push ') || c.startsWith('dispatch '))).toBe(false);
   });
 
-  test('each poll of the wait shows a sign of life; once that says another land took the lock, the wait ends, nothing counts as passed and the branch is deleted', () => {
+  test('each poll of the wait shows a sign of life; once that says another land took the lock, the wait ends, nothing counts as passed and the scratch branch is left to the land that has the lock', () => {
     const { deps, calls } = fake({ runs: [[queued]] });
     const lost = { code: 'QUEUE_LAND_LOCKED' as const, message: 'another lander took it' };
     let beats = 0;
-    const r = runMergedCi(deps, { pr: '42', commit: COMMIT, tree: TREE, ci: CI, alive: () => (++beats === 3 ? lost : null) });
+    const r = runMergedCi(deps, { pr: '42', commit: COMMIT, tree: TREE, ci: CI, alive: () => (++beats === 4 ? lost : null) });
     expect(r).toEqual({ ok: false, red: false, detail: lost.message, lost });
     expect(deps.now()).toBeLessThan(LAND_LEASE_MS);
-    expect(calls.at(-1)).toBe('remove gstack-land/42');
+    expect(calls.some(c => c.startsWith('remove'))).toBe(false);
   });
 
   test('an adopted run that times out names that run and does not dispatch', () => {

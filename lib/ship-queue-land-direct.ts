@@ -285,7 +285,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     if ('failure' in got) return fail(lines, got.failure);
     held = got.held;
   }
-  const taken = (f: QueueFailure): QueueFailure => {
+  const overtaken = (f: QueueFailure): QueueFailure => {
     const by = readLock(root, remote);
     return { ...f, message: `${f.message}${by.state === 'held' ? `: ${lockLabel(by.lock)} holds it now (${by.lock.holder})` : ''}; this land stopped and merged nothing`, fix: 'rerun land once that land finished' };
   };
@@ -317,12 +317,12 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
         const built = checks.length ? runMergedChecks(root, tip, o.pin, checks, undefined, () => held?.beat(CHECK_LEASE_MS)?.message ?? null) : mergedCommit(root, tip, o.pin);
         if (checks.length && !changedCheckouts.has(root)) held?.hold(null);
         const gone = changedCheckouts.has(root) ? null : held?.beat();
-        if (gone) return fail(lines, taken(gone));
+        if (gone) return fail(lines, overtaken(gone));
         if (!built.ok) return refuse(built);
         if (checks.length) lines.push(`MERGED_CHECKS: pass tree=${built.tree} base=${tip} pin=${o.pin.slice(0, 12)} checks: ${checks.join('; ')}`);
         if (ci) {
           const r = landMergedCi(ctx, { remote, tip, pr: o.pr, pin: o.pin, commit: built.commit, tree: built.tree, ci, moved, alive: () => held?.beat() ?? null });
-          if ('failure' in r) return fail(lines, held?.lost ? taken(r.failure) : r.failure);
+          if ('failure' in r) return fail(lines, held?.lost ? overtaken(r.failure) : r.failure);
           lines.push(r.line);
         }
       }
@@ -341,6 +341,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const preMergeWaveHold = checkWaveConstituentHoldsForContext(ctx, liveInfo.headRefName, remote, keys);
     if (preMergeWaveHold) return fail(lines, preMergeWaveHold);
     if (o.repair) {
+      const gone = held!.set('merging');
+      if (gone) return fail(lines, held!.lost ? overtaken(gone) : gone);
       if (!rebuildFromNotes(root, remote).fetched) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch refs/notes/gstack-trains under the land lock, so the freeze's repair slot cannot be read; nothing merged`, fix: 'fix the fetch, then rerun land' });
       const frozen = activeFreeze(keys);
       const taken = repairRefusal(ctx, frozen, o.pr, o.pin);
@@ -354,7 +356,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       lines.push(`REPAIR: #${o.pr}@${o.pin.slice(0, 12)} admitted under the land lock; the freeze stays active until the main backstop is green on a main that contains this merge`);
     }
     const lost = held!.set('merging');
-    if (lost) return fail(lines, held!.lost ? taken(lost) : lost);
+    if (lost) return fail(lines, held!.lost ? overtaken(lost) : lost);
     if (now().getTime() - Date.parse(held!.lock.phase_at!) > LAND_LEASE_MS / 2) return fail(lines, { code: 'QUEUE_LAND_LOCKED', message: 'this machine paused right before the merge, so the land lock may be another land\'s by now; nothing merged', fix: 'rerun land' });
     const m = ctx.gh(mergeArgs(o.pr, o.pin, msg));
     let merge: string | undefined;

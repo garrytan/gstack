@@ -283,6 +283,51 @@ describe('a direct land\'s lock is a lease its land renews', () => {
     });
   }, 60_000);
 
+  test('before a long check the longer lease must get through: one failed push is tried again, two stop the land', () => {
+    const repo = bareRepo();
+    const g = flakyGit(repo.root);
+    withRepoEnv({ ...repo, env: { ...repo.env, ...g.env } }, () => {
+      const held = heldBy(takeDirect(repo.work, '4670', { marks: machine() }));
+      g.pushFails(1);
+      expect(held.beat(20 * 60_000)).toBeNull();
+      expect(readLock(repo.work)).toMatchObject({ lock: { expires_at: at(20)().toISOString() } });
+      g.pushFails(2);
+      expect(held.beat(20 * 60_000)).toMatchObject({ code: 'QUEUE_NOT_READY' });
+      expect(held.lost).toBe(false);
+    });
+  }, 60_000);
+
+  test('a first push that landed but was answered with an error, with origin unreadable after it: the rerun on this machine goes on at once', () => {
+    const repo = bareRepo();
+    const g = flakyGit(repo.root);
+    withRepoEnv({ ...repo, env: { ...repo.env, ...g.env } }, () => {
+      const marks = machine();
+      expect(heldBy(takeDirect(repo.work, '4669', { marks })).release()).toBe(true);
+      const tried = acquireLandLock({ root: repo.work, holder: 'cox.local:604', owner: { pr: '4670' }, journal: pin('0'), now: at(0), lease: { ms: LAND_LEASE_MS, marks }, phase: () => { g.pushLandsThenFails(1); g.fetchFails(true); g.lsRemoteFails(9); return 'merging'; } });
+      expect(failureOf(tried)).toMatchObject({ code: 'QUEUE_NOT_READY' });
+      g.reset();
+      expect(readLock(repo.work)).toMatchObject({ state: 'held', lock: { pr: '4670' } });
+      expect(failureOf(takeDirect(repo.work, '4670', { marks }))).toBeNull();
+    });
+  }, 60_000);
+
+  test('--break-lock never breaks a hold after checks changed the git directory, a hold an older gstack left included; that PR\'s own land without repo commands releases it', () => {
+    const repo = bareRepo();
+    withRepoEnv(repo, () => {
+      const marks = machine();
+      const held = heldBy(takeDirect(repo.work, '4670', { marks }));
+      expect(held.hold("land.merged_checks changed this checkout's git directory while landing #4670", true)).toBe(true);
+      const { run, ...old } = held.lock;
+      const mark = path.join(marks, `${run}.json`);
+      for (const lock of [held.lock, { ...old, proc: { mark: 'old' } }]) {
+        writeLock(repo.work, readLock(repo.work).sha, lock);
+        fs.copyFileSync(mark, path.join(marks, 'old.json'));
+        for (const pr of ['4670', '4671']) expect(failureOf(takeDirect(repo.work, pr, { marks, now: at(100), breakLock: true }))!.message).toContain('held on purpose');
+      }
+      expect(failureOf(takeDirect(repo.work, '4670', { marks, now: at(100), releasesHold: true }))).toBeNull();
+    });
+  }, 60_000);
+
   test('a sign of life that did not get through is not a lost lock, and the next one renews it', () => {
     const repo = bareRepo();
     const g = flakyGit(repo.root);
@@ -339,7 +384,7 @@ describe('a direct land\'s lock is a lease its land renews', () => {
       expect(got.hold('land.merged_checks were running when it stopped')).toBe(true);
       expect(failureOf(takeDirect(repo.work, '4671', { marks, now: at(1) }))!.message).toContain('its last sign of life');
       const refused = failureOf(takeDirect(repo.work, '4671', { marks, now: at(500) }));
-      expect(refused!.message).toContain('its land left it held on purpose: land.merged_checks were running when it stopped');
+      expect(refused!.message).toContain('earlier land left the lock held on purpose: land.merged_checks were running when it stopped');
       expect(refused!.fix).toContain('or pass --break-lock');
       const retry = failureOf(takeDirect(repo.work, '4670', { marks, now: at(500) }));
       expect(retry!.message).toBe("#4670's earlier land left the lock held on purpose: land.merged_checks were running when it stopped");
@@ -370,7 +415,7 @@ describe('a direct land\'s lock is a lease its land renews', () => {
     withRepoEnv(repo, () => {
       heldBy(takeDirect(repo.work, '4672', { marks })).hold('land.merged_checks changed this checkout\'s git directory while landing #4672', true);
       const refused = failureOf(takeDirect(repo.work, '4673', { marks, now: at(1) }));
-      expect(refused!.message).toContain('its land left it held on purpose: land.merged_checks changed');
+      expect(refused!.message).toContain('earlier land left the lock held on purpose: land.merged_checks changed');
       expect(refused!.fix).toContain(`gstack-ship-queue land --pr 4672 --pin ${'2'.repeat(40)}`);
       expect(failureOf(takeDirect(repo.work, '4672', { marks, now: at(1), releasesHold: true }))).toBeNull();
     });
