@@ -93,8 +93,8 @@ export interface CrewStateFile {
   created_at: string;
   updated_at: string;
   cancelled_batches?: string[];
-  captain?: { pid: number; identity: ProcessIdentity | null; since: string; last_at: string };
-  captain_sessions?: Array<{ id: string; since: string; last_at: string }>;
+  captain?: { pid: number; identity: ProcessIdentity | null; harness?: LocalHarness; since: string; last_at: string };
+  captain_sessions?: Array<{ id: string; harness?: LocalHarness; since: string; last_at: string }>;
   lanes: Record<string, LaneRecord>;
 }
 

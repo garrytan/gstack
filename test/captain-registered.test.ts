@@ -1,8 +1,8 @@
 /**
- * /captain installs like any other opt-in skill, on Capy and everywhere else: with
- * its pack or --add-include captain it gets an entry on every host, and the
- * default install leaves it out. It used to be registered only on a Capy machine,
- * so everyone else who asked for it got "Unknown command: /captain".
+ * /captain comes with the default install, on Capy and everywhere else, on every
+ * host. It used to be registered only on a Capy machine, so everyone else who
+ * asked for it got "Unknown command: /captain". Someone who turned it off, or has
+ * a captain skill of their own, keeps that.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
@@ -77,12 +77,15 @@ describe('the harness registrar registers /captain', () => {
     return Object.fromEntries(r.stdout.trim().split('\n').map(l => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 1).split(' ')]));
   };
 
-  test('without Capy both renders carry captain under --pack full and leave it out of the default core', () => {
-    const core = sourceNames();
-    expect(core.dots).not.toContain('captain');
-    expect(core.hermes).not.toContain('gstack-captain');
-    const { dots, hermes } = sourceNames({ GSTACK_SKILL_PACKS: 'full' });
+  test('without Capy both renders carry captain by default, and not for someone who turned it off', () => {
+    const { dots, hermes } = sourceNames();
     expect(dots).toContain('captain');
     expect(hermes).toContain('gstack-captain');
+    const state = path.join(tmp, 'state');
+    fs.mkdirSync(state);
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'disabled_skills: captain\n');
+    const off = sourceNames({ GSTACK_STATE_ROOT: state });
+    expect(off.dots).not.toContain('captain');
+    expect(off.dots).toContain('review');
   }, 120_000);
 });

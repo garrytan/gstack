@@ -5,7 +5,7 @@ Overview of all 63 gstack skills â€” install packs, tiers, and evidence status â
 ## Default install (core) and opt-in packs
 
 Running `./setup` installs the **core** workflow pack plus the always-enabled `/gstack-upgrade` updater by default so your agent's skill catalog stays fast and focused:
-`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
+`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/gstack-ship`, `/captain`, `/careful`, `/freeze`, `/unfreeze`, and `/gstack-upgrade`.
 
 The other skills stay in the repository and are grouped into opt-in packs in [`packs/skill-packs.json`](../packs/skill-packs.json) (with a machine-readable catalog at [`packs/opt-in-manifest.json`](../packs/opt-in-manifest.json)):
 
@@ -1439,7 +1439,7 @@ a daily limit first, and the number of workers follows from it; fix what hits a 
 review only what can't be undone; long conversations don't wait; rules fit on one page; one
 coordinator, few managers. It asks for your daily limit before the first worker starts, and a
 short program refuses to start one that the day's money no longer covers. Workers already
-running may finish. Install it with `./setup --add-include captain`. On your own machine its
+running may finish. It comes with the default install. On your own machine its
 workers are Claude Code or Codex sessions in git worktrees, and a second Captain in the same
 project is stopped before it starts anything ([how](captain-without-capy.md)); on Capy they are
 cloud threads ([crew/README.md](../crew/README.md)).

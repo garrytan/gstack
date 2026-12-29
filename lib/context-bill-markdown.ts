@@ -22,6 +22,7 @@ export const DEFAULT_CORE_SKILLS: readonly string[] = [
   "plan-eng-review",
   "review",
   "ship",
+  "captain",
   "careful",
   "freeze",
   "unfreeze",

@@ -429,6 +429,19 @@ describe('SpendTracker pricing, dedup, transient error handling and chunked reco
     expect(tracker.terminalError).toEqual({ kind: 'failed', detail: 'sandbox denied' });
   });
 
+  test('a Codex worker turned away before its first answer cost nothing; one that failed later stays unknown', () => {
+    const failed = JSON.stringify({ type: 'turn.failed', error: { message: 'The model `gpt-5-mini` has been deprecated' } });
+    const refused = new SpendTracker('codex', 'gpt-5-mini', 0);
+    refused.ingestLine(JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'error', message: 'Model metadata not found' } }));
+    refused.ingestLine(failed);
+    expect([refused.hasUsage, refused.attemptUsd()]).toEqual([true, 0]);
+
+    const later = new SpendTracker('codex', 'gpt-6-luna', 0);
+    later.ingestLine(JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Reading the files.' } }));
+    later.ingestLine(failed);
+    expect(later.hasUsage).toBe(false);
+  });
+
   test('prices Codex lanes with unset or unpriced models conservatively at gpt-6.3-astra rates', () => {
     const unset = new SpendTracker('codex', undefined, 0);
     unset.ingestLine(JSON.stringify({

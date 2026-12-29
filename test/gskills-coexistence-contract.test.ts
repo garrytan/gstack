@@ -55,6 +55,7 @@ const EXPECTED_CORE = [
   'plan-eng-review',
   'review',
   'ship',
+  'captain',
   'careful',
   'freeze',
   'unfreeze',
