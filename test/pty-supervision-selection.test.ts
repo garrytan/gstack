@@ -10,7 +10,7 @@ const ptyIds = [
     'plan-design-review', 'plan-devex-review', 'retro', 'review', 'setup-gbrain', 'spec'].map(skill => `carve-section-loading-${skill}`),
   'office-hours-section-loading', 'office-hours-design-draft', 'plan-ceo-section-loading',
   'plan-ceo-finding-floor', 'plan-design-finding-floor', 'plan-devex-finding-floor',
-  'plan-eng-multi-finding-batching', 'plan-ceo-split-overflow', 'plan-eng-review-artifact',
+  'plan-ceo-split-overflow',
   // The /autoplan guard's live cases drive the same PTY runner (Oct 7 wave).
 ].sort();
 

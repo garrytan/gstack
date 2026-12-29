@@ -24,7 +24,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { runGeneration } from '../scripts/gen-skill-docs';
 import { selectModules } from '../scripts/modules';
-import { generateConfidenceCalibration } from '../scripts/resolvers/confidence';
 import { generateLearningsLog } from '../scripts/resolvers/learnings';
 import { generatePreamble } from '../scripts/resolvers/preamble';
 import { generateCompletionStatus } from '../scripts/resolvers/preamble/generate-completion-status';
@@ -76,14 +75,9 @@ describe('operational_learnings resolver unit checks', () => {
     expect(fullPreambleOff).toContain('## Telemetry (run last)');
   });
 
-  test('operationalLearnings=false suppresses {{LEARNINGS_LOG}} and the calibration learning nudge', () => {
+  test('operationalLearnings=false suppresses {{LEARNINGS_LOG}}', () => {
     expect(generateLearningsLog(makeCtx(true))).toContain(CAPTURE_HEADING);
     expect(generateLearningsLog(makeCtx(false))).toBe('');
-
-    expect(generateConfidenceCalibration(makeCtx(true, 'review'))).toContain('Calibration learning');
-    expect(generateConfidenceCalibration(makeCtx(false, 'review'))).not.toContain('Calibration learning');
-    expect(generateConfidenceCalibration(makeCtx(true, 'plan-eng-review'))).toContain('Calibration learning');
-    expect(generateConfidenceCalibration(makeCtx(false, 'plan-eng-review'))).not.toContain('Calibration learning');
   });
 });
 

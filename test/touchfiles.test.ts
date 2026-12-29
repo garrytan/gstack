@@ -19,8 +19,6 @@ import {
 } from './helpers/touchfiles';
 
 import { paidTestClosure, isCovered } from './helpers/touchfile-closure';
-import { sharedLibsPlanExcerpt } from './helpers/shared-libs-plan-excerpt';
-import { readSkillEffective } from './helpers/skill-startup';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -76,22 +74,6 @@ describe('matchGlob', () => {
 // --- selectTests ---
 
 describe('selectTests', () => {
-  test('learnings rendering selects the Eng workflow consumers without unrelated review cases', () => {
-    expect(fs.readFileSync(path.join(ROOT, 'plan-eng-review/sections/review-sections.md.tmpl'), 'utf8'))
-      .toContain('{{LEARNINGS_SEARCH}}');
-    const consumers = selectTests(['plan-eng-review/sections/review-sections.md'], E2E_TOUCHFILES).selected
-      // These cases use an outside-only/Code Quality excerpt or descriptive metadata.
-      .filter(id => !['outside-plan-disabled-no-fallback', 'plan-ceo-review-prosons-cadence',
-        'plan-review-prosons-format', 'shared-libs-plan-callers'].includes(id));
-    const existing = ['learnings-show'];
-    const result = selectTests(['scripts/resolvers/learnings.ts'], E2E_TOUCHFILES);
-    expect(result.reason).toBe('diff');
-    expect(result.selected.sort()).toEqual([...new Set([...consumers, ...existing])].sort());
-    expect(result.selected).toContain('plan-eng-review');
-    expect(result.selected).not.toContain('plan-ceo-review-prosons-cadence');
-    expect(result.selected).not.toContain('outside-plan-disabled-no-fallback');
-  });
-
   test.each(['bin/gstack-paths', 'bin/gstack-slug', 'scripts/resolvers/design.ts'])(
     'Design artifact dependencies select their native consumers: %s', (file) => {
       const result = selectTests([file], E2E_TOUCHFILES);
@@ -108,59 +90,6 @@ describe('selectTests', () => {
       expect(E2E_TIERS['plan-design-with-ui-scope']).toBe('gate');
     },
   );
-
-  test('testing resolver source selects the same E2E consumers as its generated content', () => {
-    const consumers = [
-      ['plan-eng-review/sections/review-sections.md', 'TEST_COVERAGE_AUDIT_PLAN'],
-    ];
-    for (const [output, token] of consumers) {
-      expect(fs.readFileSync(path.join(ROOT, `${output}.tmpl`), 'utf8')).toContain(`{{${token}}}`);
-    }
-    const generated = selectTests(consumers.map(([output]) => output), E2E_TOUCHFILES);
-    // The bounded Code Quality fixture stops before Test review.
-    const expected = [...new Set(generated.selected.filter(id => id !== 'shared-libs-plan-callers'))].sort();
-    const actual = selectTests(['scripts/resolvers/testing.ts'], E2E_TOUCHFILES);
-    expect(actual.reason).toBe('diff');
-    expect(actual.selected.sort()).toEqual(expected);
-    for (const id of ['plan-eng-multi-finding-batching']) {
-      expect(actual.selected).toContain(id);
-      expect(E2E_TIERS[id]).toBe('periodic');
-    }
-    for (const id of ['plan-eng-coverage-audit']) {
-      expect(actual.selected).toContain(id);
-      expect(E2E_TIERS[id]).toBe('gate');
-    }
-    for (const unrelated of ['browse-basic', 'retro', 'office-hours-section-loading', 'qa-fix-loop', 'qa-quick']) {
-      expect(actual.selected).not.toContain(unrelated);
-    }
-  });
-
-  test('bounded shared-code planning selects its consumed resolvers, excluding other Eng sections', () => {
-    const entrypoint = readSkillEffective(path.join(ROOT, 'plan-eng-review/SKILL.md'));
-    const review = fs.readFileSync(path.join(ROOT, 'plan-eng-review/sections/review-sections.md'), 'utf8');
-    const excerpt = sharedLibsPlanExcerpt(entrypoint, review);
-    for (const [start, end] of [
-      ['## Prior Learnings', '## Retrospective learning'],
-      ['### 3. Test review', '### 4. Performance review'],
-    ]) {
-      const begin = review.indexOf(start), finish = review.indexOf(end, begin);
-      expect(begin).toBeGreaterThan(0);
-      expect(finish).toBeGreaterThan(begin);
-      const changed = review.slice(0, begin + start.length) + '\nChanged excluded instructions.\n' + review.slice(finish);
-      expect(sharedLibsPlanExcerpt(entrypoint, changed)).toBe(excerpt);
-    }
-    for (const source of ['scripts/resolvers/learnings.ts', 'scripts/resolvers/testing.ts']) {
-      expect(selectTests([source], E2E_TOUCHFILES).selected).not.toContain('shared-libs-plan-callers');
-    }
-    expect(excerpt).toContain('## Confidence Calibration');
-    expect(excerpt).toContain('## AskUserQuestion Format');
-    expect(excerpt).toContain('### Shared-code evaluation rubric');
-    for (const source of ['scripts/resolvers/confidence.ts',
-      'scripts/resolvers/preamble/generate-ask-user-format.ts', 'scripts/resolvers/shared-libs.ts',
-      'test/helpers/shared-libs-plan-excerpt.ts']) {
-      expect(selectTests([source], E2E_TOUCHFILES).selected).toContain('shared-libs-plan-callers');
-    }
-  });
 
   test('browse/src change selects browse tests', () => {
     const result = selectTests(['browse/src/commands.ts'], E2E_TOUCHFILES);

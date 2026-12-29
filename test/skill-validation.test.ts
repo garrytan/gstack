@@ -463,10 +463,8 @@ describe('TODOS-format.md reference consistency', () => {
 
   test('skills that write TODOs reference TODOS-format.md', () => {
     const ceoPlanContent = readSkillUnion('plan-ceo-review'); // carved: TODOS-format ref moved to section
-    const engPlanContent = readSkillUnion('plan-eng-review');
 
     expect(ceoPlanContent).toContain('TODOS-format.md');
-    expect(engPlanContent).toContain('TODOS-format.md');
   });
 });
 
@@ -900,23 +898,13 @@ describe('Codex skill', () => {
     expect(readCodexSkillUnion('ship')).not.toMatch(/codex\s+(?:exec|review)\s|gstack-review-log --start/);
   });
 
-  test('codex integration in /plan-eng-review offers plan critique', () => {
-    // Carved skill: the Codex outside-voice plan critique lives in
-    // sections/review-sections.md — read the skeleton+sections union. (The
-    // skeleton alone used to match "Codex" only via an inline-bash comment
-    // that the gstack-skill-start consolidation removed.)
-    const content = readSkillUnion('plan-eng-review');
-    expect(content).toContain('Codex');
-    expect(content).toContain('codex exec');
-  });
-
   // D5 regression guard: the Codex outside voice is default-on, not opt-in. A future
   // gen-skill-docs change must not silently reintroduce the "Want an outside voice?"
   // AskUserQuestion. The CODEX_PLAN_REVIEW content renders into each skill's
   // sections/review-sections.md (the skeleton points at it). plan-design-review uses
   // DESIGN_OUTSIDE_VOICES, not CODEX_PLAN_REVIEW, so it is excluded here.
   test('plan reviews run the Codex outside voice default-on (no opt-in question)', () => {
-    for (const skill of ['plan-eng-review', 'plan-ceo-review', 'plan-devex-review']) {
+    for (const skill of ['plan-ceo-review', 'plan-devex-review']) {
       const content = fs.readFileSync(
         path.join(ROOT, skill, 'sections', 'review-sections.md'), 'utf-8');
       expect(content).not.toContain('Want an outside voice');

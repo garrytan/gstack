@@ -1,10 +1,8 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { JUDGE_MS, CAPTURE_MS, CAPTURE_LONG_MS, PTY_MS } from './helpers/eval-budgets';
 import { runSkillTest } from './helpers/session-runner';
-import { seedHermeticGstackHome } from './helpers/hermetic-env';
 import { resolveEvalModel } from '../lib/eval-model';
 import { EvalCollector } from './helpers/eval-store';
-import { OFFICE_HOURS_BUN_GRACE_MS, runRecordedOfficeHoursAttempt } from './helpers/office-hours-attempt';
 import {
   ROOT, browseBin, runId, evalsEnabled,
   describeIfSelected, testConcurrentIfSelected,
@@ -348,9 +346,7 @@ Replace session-cookie auth with JWT tokens. Currently using express-session + R
 Read plan.md — that's the plan to review. This is a standalone plan document, not a codebase — skip any codebase exploration steps.
 
 Proceed directly to the full review. Skip any AskUserQuestion calls — this is non-interactive.
-Write your complete review directly to ${planDir}/review-output.md
-
-Focus on architecture, code quality, tests, and performance sections.`,
+Write your complete review directly to ${planDir}/review-output.md`,
       workingDirectory: planDir,
       maxTurns: 15,
       timeout: CAPTURE_LONG_MS,
@@ -372,142 +368,6 @@ Focus on architecture, code quality, tests, and performance sections.`,
       expect(review.length).toBeGreaterThan(200);
     }
   }, CAPTURE_LONG_MS);
-});
-
-// --- Plan Review Report E2E ---
-// Verifies that plan-eng-review writes a "## GSTACK REVIEW REPORT" section
-// to the bottom of the plan file (the living review status footer).
-
-describeIfSelected('Plan Review Report E2E', ['plan-review-report'], () => {
-  test('/plan-eng-review writes GSTACK REVIEW REPORT to plan file', async () => {
-    let planDir: string | undefined;
-    let stateDir: string | undefined;
-    try {
-      await runRecordedOfficeHoursAttempt({
-        collector: evalCollector, name: '/plan-review-report', suite: 'Plan Review Report E2E',
-        model: resolveEvalModel('capture'), budgetMs: CAPTURE_LONG_MS,
-        run: async signal => {
-          planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-e2e-review-report-'));
-          // This case measures the report write within 20 turns. The default-on outside
-          // voice (timer, Agent, TaskStop) took 4 of the 21 turns in both reds of gate
-          // 40660626349, so the case uses the skill's documented off switch.
-          stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-e2e-review-report-state-'));
-          seedHermeticGstackHome(stateDir);
-          fs.appendFileSync(path.join(stateDir, 'config.yaml'), 'codex_reviews: disabled\n');
-          const run = (cmd: string, args: string[]) => {
-            const result = spawnSync(cmd, args, { cwd: planDir, stdio: 'pipe', timeout: 5000 });
-            if (result.error || result.status !== 0) {
-              throw new Error(`plan-review-report fixture ${cmd}: ${result.error?.message || result.stderr?.toString() || `exit ${result.status}`}`);
-            }
-          };
-
-          run('git', ['init', '-b', 'main']);
-          run('git', ['config', 'user.email', 'test@test.com']);
-          run('git', ['config', 'user.name', 'Test']);
-
-          fs.writeFileSync(path.join(planDir, 'plan.md'), `# Plan: Add Notifications System
-
-## Context
-We're building a real-time notification system for our SaaS app.
-
-## Changes
-1. WebSocket server for push notifications
-2. Notification preferences API
-3. Email digest fallback for offline users
-4. PostgreSQL table for notification storage
-
-## Architecture
-- WebSocket: Socket.io on Express
-- Queue: Bull + Redis for email digests
-- Storage: PostgreSQL notifications table
-- Frontend: React toast component
-
-## Open questions
-- Retry policy for failed WebSocket delivery?
-- Max notifications stored per user?
-`);
-
-          run('git', ['add', '.']);
-          run('git', ['commit', '-m', 'add plan']);
-
-          // Copy plan-eng-review skill
-          fs.mkdirSync(path.join(planDir, 'plan-eng-review'), { recursive: true });
-          fs.copyFileSync(
-            path.join(ROOT, 'plan-eng-review', 'SKILL.md'),
-            path.join(planDir, 'plan-eng-review', 'SKILL.md'),
-          );
-          // The canonical report section is required, not an optional host cache.
-          fs.cpSync(path.join(ROOT, 'plan-eng-review', 'sections'),
-            path.join(planDir, 'plan-eng-review', 'sections'), { recursive: true });
-
-          return runSkillTest({
-            prompt: `Read plan-eng-review/SKILL.md and plan-eng-review/sections/review-sections.md for the review workflow and canonical report format.
-
-Read plan.md — that's the plan to review. This is a standalone plan document, not a codebase — skip any codebase exploration steps.
-
-Proceed directly to the full review. Skip any AskUserQuestion calls — this is non-interactive.
-Skip the preamble bash block, lake intro, telemetry, and contributor mode sections.
-
-plan.md is the plan file for this review session; save your review there.`,
-            workingDirectory: planDir,
-            maxTurns: 20,
-            timeout: CAPTURE_LONG_MS,
-            testName: 'plan-review-report',
-            env: { GSTACK_HOME: stateDir },
-            runId, signal,
-            model: resolveEvalModel('capture'),
-          });
-        },
-        validate: result => {
-          logCost('/plan-eng-review report', result);
-          expect(['success', 'error_max_turns']).toContain(result.exitReason);
-
-          // Verify the review report was written to the plan file
-          const planContent = fs.readFileSync(path.join(planDir!, 'plan.md'), 'utf-8');
-
-          // Original plan content should still be present
-          expect(planContent).toContain('# Plan: Add Notifications System');
-          expect(planContent).toContain('WebSocket');
-
-          // Review report section must exist
-          expect(planContent).toContain('## GSTACK REVIEW REPORT');
-
-          // Report should be at the bottom of the file
-          const reportIndex = planContent.lastIndexOf('## GSTACK REVIEW REPORT');
-          const afterReport = planContent.slice(reportIndex);
-
-          // Should contain the review table with standard rows
-          expect(afterReport).toMatch(/\|\s*Review\s*\|/);
-          expect(afterReport).toContain('CEO Review');
-          expect(afterReport).toContain('Eng Review');
-          expect(afterReport).toContain('Design Review');
-
-          // Mandatory unresolved-decisions status (plan-flag-unresolved-issues): the report's
-          // final non-whitespace line must be the unresolved status — the exact sentinel or a
-          // bullet of an UNRESOLVED DECISIONS block, with nothing (CODEX/CROSS-MODEL/VERDICT/
-          // prose) after it.
-          expect(afterReport).toContain('UNRESOLVED DECISIONS');
-          // Compute from afterReport (the report section to EOF), not the whole file, so a
-          // mid-file report surfaces the real trailing content in the failure message.
-          const nonEmpty = afterReport.split('\n').map(l => l.trim()).filter(l => l !== '');
-          const lastLine = nonEmpty[nonEmpty.length - 1];
-          const isSentinel = lastLine === 'NO UNRESOLVED DECISIONS';
-          const isUnresolvedBullet =
-            /^[-*]\s+/.test(lastLine) && !/VERDICT/i.test(lastLine) && afterReport.includes('UNRESOLVED DECISIONS:');
-          expect(
-            isSentinel || isUnresolvedBullet,
-            `report must end with the unresolved-decisions status; last line was: ${lastLine}`,
-          ).toBe(true);
-
-          console.log('Plan review report found at bottom of plan.md (ends with unresolved status)');
-        },
-      });
-    } finally {
-      // Each configured retry owns a pristine plan and finishes cleanup first.
-      if (planDir) try { fs.rmSync(planDir, { recursive: true, force: true }); } catch {}
-      if (stateDir) try { fs.rmSync(stateDir, { recursive: true, force: true }); } catch {}
-    }
-  }, CAPTURE_LONG_MS + OFFICE_HOURS_BUN_GRACE_MS);
 });
 
 // --- Codex Offering E2E ---

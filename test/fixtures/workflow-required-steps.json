@@ -67,13 +67,10 @@
     },
     "plan-eng-review": {
       "SKILL.md": [
-        "### Step 0: Scope Challenge"
-      ],
-      "sections/review-sections.md": [
-        "### 1. Architecture review",
-        "### 2. Code quality review",
-        "### 3. Test review",
-        "### 4. Performance review"
+        "### 1. Check it against the code",
+        "### 2. Work out what it forgot",
+        "### 3. Fix it in the plan",
+        "### 4. Ask what only the user can decide"
       ]
     },
     "setup-deploy": {

@@ -13,7 +13,7 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import { foldIntoUnreleased, parseFragment } from '../lib/changelog-fragments';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
 import { generateHotPathPreambleStub, HOT_PATH_PREAMBLE_MAX_BYTES } from '../scripts/resolvers/preamble/generate-hot-path-stub';
-import { generateRecoverableSpeed, RECOVERABLE_SPEED_HOT_PATH } from '../scripts/resolvers/reversibility';
+import { RECOVERABLE_SPEED_HOT_PATH } from '../scripts/resolvers/reversibility';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { readSkillStartup } from './helpers/skill-startup';
 
@@ -84,7 +84,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     expect(factory).toContain('[ETHOS.md: 10. Clear Thinking, Fewer Moving Parts]');
   });
 
-  test('Scope Challenge, implementation guidance, and review guidance make Principle 10 actionable across ETHOS, Claude, Codex, and QM', () => {
+  test('ETHOS and /autoplan make Principle 10 actionable', () => {
     const FOUNDING_LENS =
       'Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work';
     const FOUR_EXAMPLES = [
@@ -102,24 +102,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     }
     expect(ethosFlat.toLowerCase()).toContain(DELETION_FIRST);
 
-    const scopeSurfaces = [
-      { label: 'plan-eng-review/sections/review-sections.md.tmpl', text: read('plan-eng-review/sections/review-sections.md.tmpl') },
-      { label: 'plan-eng-review/sections/review-sections.md', text: read('plan-eng-review/sections/review-sections.md') },
-      { label: 'codex plan-eng-review/sections/review-sections.md', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n') },
-      { label: 'qm gstack-plan/SKILL.md', text: read('qm/sandbox/skills/gstack-plan/SKILL.md') },
-    ];
-    for (const { label, text } of scopeSurfaces) {
-      expect(text.replace(/\s+/g, ' '), `${label}: missing founding-engineer Scope Challenge lens`).toContain(FOUNDING_LENS);
-    }
     expect(read('autoplan/SKILL.md')).toContain('For every new moving part, what simpler thing did you reject, and why?');
-
-    const implSurfaces = scopeSurfaces;
-    for (const { label, text } of implSurfaces) {
-      const flat = text.replace(/\s+/g, ' ').toLowerCase();
-      for (const ex of FOUR_EXAMPLES) {
-        expect(flat, `${label}: missing implementation example "${ex}"`).toContain(ex);
-      }
-    }
   });
 
   test('requirement-preservation contract and negative controls reject naive simplifications that drop requirements, safety, tests, or approvals', () => {
@@ -145,21 +128,13 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     ] as const;
     assertRequirementPreservation('ETHOS.md Principle 10', ethosP10, ethosGuards);
 
-    const engScope = read('plan-eng-review/sections/review-sections.md').split('### A. Assess the target')[1]!.split('### B. Resolve complexity selectors')[0]!;
-    const scopeGuards = [
-      /full user outcome/i,
-      /keep ambition, real requirements, safety, tests, approvals/i,
-      /boil the requirement \(full coverage\), not the mechanism/i,
-    ] as const;
-    assertRequirementPreservation('plan-eng-review Scope Challenge', engScope, scopeGuards);
-
     // Negative controls: a naive simplification prompt that strips safety/tests/requirements
     // or adds a deletion quota MUST fail the requirement-preservation contract.
     expect(() =>
       assertRequirementPreservation(
         'naive-drop-safety',
-        engScope.replace(/keep ambition, real requirements, safety, tests, approvals/i, 'cutting as much code as possible'),
-        scopeGuards,
+        ethosP10.replace(/safety, tests, and approvals/i, 'as little code as possible'),
+        ethosGuards,
       ),
     ).toThrow();
     expect(() =>
@@ -175,8 +150,6 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       'ETHOS.md',
       'plan-eng-review/SKILL.md.tmpl',
       'plan-eng-review/SKILL.md',
-      'plan-eng-review/sections/review-sections.md.tmpl',
-      'plan-eng-review/sections/review-sections.md',
       'qm/sandbox/skills/gstack-plan/SKILL.md',
       ...(fs.existsSync(path.join(ROOT, 'changelog.d/feat-ethos-p10-founding-engineer-lens.md'))
         ? ['changelog.d/feat-ethos-p10-founding-engineer-lens.md']
@@ -199,36 +172,6 @@ describe('Principle 11: Move fast where you can recover', () => {
     expect(ethosFlat).toContain('Unknown reversibility is not evidence.');
     expect(ethosFlat).toContain('Unproven is not reversible.');
     expect(ethosFlat).toContain('Move Fast Where You Can Recover says: **ship faster on bounded, detectable, reversible changes; prevent irreversible user harm before shipping, and never treat unknown reversibility as reversible.**');
-  });
-
-  test('shared resolver renders compact and all role modes, and fails closed on omitted, removed, or invalid args', () => {
-    expect(generateRecoverableSpeed(RESOLVER_CTX, ['compact'])).toBe(
-      '**Recoverable speed:** can harm be undone?',
-    );
-    expect(RECOVERABLE_SPEED_HOT_PATH).toBe(
-      'Recoverable:undo harm?,unknown!=reversible,keep controls',
-    );
-
-    const roleExpectations: Array<[string, string]> = [
-      ['plan', '**In engineering review:** Weigh option risk, proof depth, and scope recommendations by user-harm reversibility'],
-    ];
-    for (const [role, expectedLine] of roleExpectations) {
-      const rendered = generateRecoverableSpeed(RESOLVER_CTX, [role]);
-      expect(rendered, role).toContain('Move fast where you can recover (ETHOS.md §11)');
-      expect(rendered, role).toContain('can you undo the harm to the user, not just revert the code?');
-      expect(rendered, role).toContain('Unknown reversibility is not evidence (unproven != reversible)');
-      expect(rendered, role).toContain('no new gate and no skipping required approvals');
-      expect(rendered, role).toContain(expectedLine);
-    }
-
-    expect(() => generateRecoverableSpeed(RESOLVER_CTX)).toThrow(/exactly 1 mode argument/i);
-    expect(() => generateRecoverableSpeed(RESOLVER_CTX, [])).toThrow(/exactly 1 mode argument/i);
-    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['full'])).toThrow(/unknown mode/i);
-    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['typo'])).toThrow(/unknown mode/i);
-    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['toString'])).toThrow(/unknown mode/i);
-    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['constructor'])).toThrow(/unknown mode/i);
-    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['__proto__'])).toThrow(/unknown mode/i);
-    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['plan', 'extra'])).toThrow(/exactly 1 mode argument/i);
   });
 
   test('owner/approval card guidance carries literal Principle 11 clauses in default lean preamble, AskUserQuestion (standard + planReview), and preamble-full', () => {
@@ -262,7 +205,7 @@ describe('Principle 11: Move fast where you can recover', () => {
     }
 
     const auq = generateAskUserFormat(RESOLVER_CTX);
-    const auqPlan = generateAskUserFormat({ ...RESOLVER_CTX, skillName: 'plan-eng-review', tmplPath: 'plan-eng-review/SKILL.md.tmpl' });
+    const auqPlan = generateAskUserFormat({ ...RESOLVER_CTX, skillName: 'plan-ceo-review', tmplPath: 'plan-ceo-review/SKILL.md.tmpl' });
     const preambleFull = read('references/preamble-full.md');
     for (const [label, doc] of [
       ['generateAskUserFormat', auq],
@@ -278,17 +221,7 @@ describe('Principle 11: Move fast where you can recover', () => {
     }
   });
 
-  test('/plan-eng-review and /review carry literal Principle 11 guidance on Claude and Codex without dropping review commands or syntax', () => {
-    const skeletons = [
-      { label: 'plan-eng-review (claude)', text: read('plan-eng-review/SKILL.md') },
-      { label: 'plan-eng-review (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of skeletons) {
-      expect(text, `${label}: missing compact Principle 11 cue`).toContain(
-        '**Recoverable speed:** can harm be undone?',
-      );
-    }
-
+  test('/review carries literal Principle 11 guidance on Claude and Codex without dropping review commands or syntax', () => {
     // Default quick /review (single-pass-inline) loads review/sections/preamble.md at startup
     // while keeping review/SKILL.md verbatim under its 12,000-byte cap with all commands intact.
     const reviewStartup = readSkillStartup(path.join(ROOT, 'review/SKILL.md'));
@@ -303,26 +236,6 @@ describe('Principle 11: Move fast where you can recover', () => {
       expect(doc, label).toContain('silently skip/weaken a safety, upgrade, validation, or policy gate, break a CLI/API contract');
       expect(doc, label).toContain('`No issues found.`');
       expect(doc, label).toContain('`Gate edits: <note|none>`');
-    }
-
-    const sections = [
-      {
-        label: 'plan-eng-review/sections/review-sections.md (claude)',
-        text: read('plan-eng-review/sections/review-sections.md'),
-        role: '**In engineering review:**',
-      },
-      {
-        label: 'plan-eng-review/sections/review-sections.md (codex)',
-        text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n'),
-        role: '**In engineering review:**',
-      },
-    ];
-    for (const { label, text, role } of sections) {
-      expect(text, `${label}: missing Principle 11 heading`).toContain('Move fast where you can recover (ETHOS.md §11)');
-      expect(text, `${label}: missing core question`).toContain('can you undo the harm to the user, not just revert the code?');
-      expect(text, `${label}: missing epistemic clause`).toContain('Unknown reversibility is not evidence (unproven != reversible)');
-      expect(text, `${label}: missing controls-intact clause`).toContain('no new gate and no skipping required approvals');
-      expect(text, `${label}: missing role-specific guidance`).toContain(role);
     }
   });
 
@@ -426,8 +339,6 @@ describe('Principle 11: Move fast where you can recover', () => {
       'hosts/qm.ts',
       'plan-eng-review/SKILL.md.tmpl',
       'plan-eng-review/SKILL.md',
-      'plan-eng-review/sections/review-sections.md.tmpl',
-      'plan-eng-review/sections/review-sections.md',
       'review/SKILL.md.tmpl',
       'review/SKILL.md',
       'ship/SKILL.md.tmpl',

@@ -15,8 +15,7 @@ import * as path from 'node:path';
 import { SECTION_SCOPES, sectionLoadFor, sectionScopeOff, type Scope } from '../lib/autoplan-prompts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SKILLS = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'] as const;
-const PHASE: Record<string, 'ceo' | 'eng' | 'design' | 'dx'> = { 'plan-ceo-review': 'ceo', 'plan-eng-review': 'eng', 'plan-design-review': 'design', 'plan-devex-review': 'dx' };
+const SKILLS = ['plan-ceo-review', 'plan-design-review', 'plan-devex-review'] as const;
 
 const read = (...p: string[]) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
 const headings = (text: string) => text.split('\n').flatMap(l => { const m = /^#{2,3}\s+(.+?)\s*$/.exec(l); return m ? [m[1]!] : []; });
@@ -78,14 +77,21 @@ describe('review checklists (plan B4)', () => {
   }
 
   test('negative controls: a row naming a missing heading fails, and an unmapped required output fails', () => {
-    const deep = read('plan-eng-review', 'sections', 'review-sections.md');
-    const checklist = read('plan-eng-review', 'sections', 'checklist.md');
-    const bogus = checklist.replace('| Diagrams | Diagrams | always |', '| Diagrams | Diagrams of the moon | always |');
-    expect(checkObligationMap(bogus, deep)).toEqual(['row "Diagrams" names a heading that does not exist: Diagrams of the moon', 'required output not in the checklist table: Diagrams']);
-    const dropped = checklist.replace(/\| Failure modes \|.*\n/, '');
-    expect(checkObligationMap(dropped, deep)).toEqual(['required output not in the checklist table: Failure modes']);
-    const badScope = checklist.replace('| Diagrams | Diagrams | always |', '| Diagrams | Diagrams | moon |');
+    const deep = read('plan-ceo-review', 'sections', 'review-sections.md');
+    const checklist = read('plan-ceo-review', 'sections', 'checklist.md');
+    const bogus = checklist.replace('| Dream state delta | "Dream state delta" section | always |', '| Dream state delta | Diagrams of the moon | always |');
+    expect(checkObligationMap(bogus, deep)).toEqual(['row "Dream state delta" names a heading that does not exist: Diagrams of the moon', 'required output not in the checklist table: "Dream state delta" section']);
+    const dropped = checklist.replace(/\| Failure Modes Registry \|.*\n/, '');
+    expect(checkObligationMap(dropped, deep)).toEqual(['required output not in the checklist table: Failure Modes Registry']);
+    const badScope = checklist.replace('| Dream state delta | "Dream state delta" section | always |', '| Dream state delta | "Dream state delta" section | moon |');
     expect(checkObligationMap(badScope, deep)[0]).toContain('outside');
+  });
+
+  test('/autoplan loads a one-page review skill whole, with no sections and no checklist', () => {
+    const scope: Scope = { ui: false, dx: false, ui_matches: 0, dx_matches: 0, developer_tool: false, agent_primary: false, sources: { ui: 'detected', dx: 'detected' } };
+    for (const mode of ['light', 'full'] as const) {
+      expect(sectionLoadFor('eng', scope, mode)).toEqual({ checklist: null, loaded: [], skipped: [], line: 'Skipped sections: none (scope: ui=no,dx=no,source=ui:detected,dx:detected)' });
+    }
   });
 
   test('the runner loads the checklist in light mode, keeps always sections, and falls back to the deep section when scope is uncertain', () => {

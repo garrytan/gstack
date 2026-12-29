@@ -18,14 +18,14 @@ afterAll(cleanupSeed);
 const HELP = '## Brain Context Load';
 const install = (f: Fixture) => join(f.home, '.claude/skills/gstack');
 const state = (f: Fixture, name: string) => join(f.home, '.gstack', name);
-const skill = (f: Fixture) => readFileSync(join(f.home, '.claude/skills/plan-eng-review/SKILL.md'), 'utf8');
+const skill = (f: Fixture) => readFileSync(join(f.home, '.claude/skills/office-hours/SKILL.md'), 'utf8');
 const setup = (f: Fixture) => { const r = runSetup(f, join(install(f), 'setup'), ['--no-prefix']); expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0); };
 const bin = (f: Fixture, name: string, args: string[], env: Record<string, string> = {}) => {
   const r = spawnSync(join(f.home, '.claude/skills/gstack/bin', name), args, { cwd: f.home, env: { ...f.env, ...env }, encoding: 'utf8', timeout: 60_000, input: '' });
   expect(r.status, r.stderr).toBe(0);
   return r.stdout;
 };
-const start = (f: Fixture, env?: Record<string, string>) => bin(f, 'gstack-skill-start', ['--skill', 'plan-eng-review'], env);
+const start = (f: Fixture, env?: Record<string, string>) => bin(f, 'gstack-skill-start', ['--skill', 'office-hours'], env);
 /** What one check starts in the background: empty when nothing changed. */
 const started = (f: Fixture) => {
   const root = install(f);
@@ -68,7 +68,7 @@ describe.skipIf(process.platform === 'win32')('gbrain installed after gstack', (
     expect(checked(f)).toBe(at);
     expect(skill(f)).toContain(HELP);
 
-    const section = /Read `([^`]+\/sections\/review-sections\.md)`/.exec(skill(f))![1]!;
+    const section = /Read `([^`]+\/sections\/preflight\.md)`/.exec(skill(f))![1]!;
     expect(section).toContain('/render/claude/');
     rmSync(join(f.commands, 'gbrain'));
     start(f);
@@ -202,7 +202,7 @@ describe.skipIf(process.platform === 'win32')('gbrain installed after gstack', (
     setup(f);
     addGbrain(f);
     start(f, { GSTACK_LAB_ACTIVE: 'demo' });
-    bin(f, 'gstack-skill-end', ['--skill', 'plan-eng-review', '--outcome', 'success'], { GSTACK_SESSION_KIND: 'unattended' });
+    bin(f, 'gstack-skill-end', ['--skill', 'office-hours', '--outcome', 'success'], { GSTACK_SESSION_KIND: 'unattended' });
     // gstack-timing-ok: gives a wrongly started background refresh time to show; a slow machine can only pass
     Bun.sleepSync(500);
     expect(existsSync(state(f, '.gbrain-refresh'))).toBe(false);

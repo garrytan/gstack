@@ -47,7 +47,7 @@ test('paid evals never retry: every paid file and registered row runs once', () 
 
 test('registration covers exactly the eleven demonstrated full-file retry gaps', () => {
   expect(Object.fromEntries(newBudgets.map(row => [row.file, row.shardMs]))).toEqual(expectedWalls);
-  expect(new Set(FILE_RETRY_BUDGETS.map(row => row.file)).size).toBe(13);
+  expect(new Set(FILE_RETRY_BUDGETS.map(row => row.file)).size).toBe(12);
   expect(STRICT_RETRY_CASE_BUDGETS.map(row => row.file)).toEqual([
     ...FINDING_RETRY_BUDGETS.map(row => row.file), AUQ_CONSISTENCY_RETRY_BUDGET.file,
   ]);
@@ -85,7 +85,6 @@ test('source allowances retain all captures, cases, and finalization grace', () 
   expect(timeoutExpressions('test/skill-e2e-auq-matrix.test.ts')).toEqual(['CAPTURE_MS']);
   expect(timeoutExpressions('test/skill-e2e-plan.test.ts')).toEqual([
     'PTY_MS', 'PTY_MS', 'CAPTURE_LONG_MS', 'CAPTURE_LONG_MS',
-    'CAPTURE_LONG_MS + OFFICE_HOURS_BUN_GRACE_MS',
   ]);
 });
 
@@ -158,7 +157,7 @@ test('fixed AUQ count remains strict while mixed-tier files keep ordinary case h
 test('supervision rows leave the ordinary tiers and finding registrations unchanged', () => {
   expect(ALL_TIERS).toEqual({ JUDGE_MS: 120000, CAPTURE_MS: 300000, CAPTURE_LONG_MS: 600000, PTY_MS: 900000, PTY_LONG_MS: 1200000 });
   expect(FINDING_RETRY_BUDGETS.map(row => [row.cases, row.testMs, row.shardMs])).toEqual([
-    ...Array(2).fill([1, 1500000, 1620000]),
+    [1, 1500000, 1620000],
   ]);
   for (const tier of ['gate', 'periodic'] as const) {
     const m = buildRunManifest({ tier, sliceCount: 1, evalsAll: true, env: { EVALS_ALL: '1' } });
@@ -229,7 +228,7 @@ test('both gate executors plan the complete census and supervise every planned s
     }
     const manifest = buildRunManifest({ tier: 'gate', sliceBudgetMs: planned.sliceBudgetMs!, jobs: planned.jobs, evalsAll: true, env: { EVALS_ALL: '1' }, skipJudges });
     const files = [...new Set(manifest.entries.filter(row => row.status === 'planned').map(row => shardFile(row.file)))];
-    expect(files).toContain('test/skill-e2e-coverage-audit.test.ts');
+    expect(files).toContain('test/skill-e2e-test-value.test.ts');
     expect(files.sort()).toEqual(selectPaidTestFiles(collectPaidTestFiles(), 'gate').selected
       .filter(file => !skipJudges || !file.startsWith('test/skill-llm-eval')).sort());
     // W2c/ENG-2: each slice's job ceiling covers its longest single shard (and the serialized overlay

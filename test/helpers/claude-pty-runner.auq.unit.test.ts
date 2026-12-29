@@ -14,7 +14,6 @@ import {
   matchesNativePlanQuestion,
   createPlanCountPermissionGuard,
   planCountPrerequisitePick,
-  engStep0Boundary,
   planCountQuestionPhase,
 } from './claude-pty-runner';
 
@@ -89,8 +88,7 @@ describe('parseQuestionPrompt', () => {
     const question = capturePlanCountQuestion(visible, new Set(), 0, true)!;
     expect(question.promptSnippet).toStartWith('Learnings D1 — Cross-project learnings scope');
     expect(question.promptSnippet).toContain('<gstack-qid:learnings-cross-project>');
-    expect(engStep0Boundary(question)).toBe(true);
-    const phase = planCountQuestionPhase(question, false, engStep0Boundary);
+    const phase = planCountQuestionPhase(question, false, q => q.promptSnippet.includes('Cross-project learnings'));
     expect(phase).toEqual({ preReview: true, reviewStarted: true });
   });
 

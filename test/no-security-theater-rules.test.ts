@@ -47,19 +47,14 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(resultFmt).toContain(USER_TEXT_RULE);
   });
 
-  test('generated /plan-ceo-review and /plan-eng-review files encode all four rules and keep real security checks', () => {
+  test('generated /plan-ceo-review files encode all four rules and keep real security checks', () => {
     const ceoSkill = flat(read('plan-ceo-review/SKILL.md'));
     const ceoSections = flat(read('plan-ceo-review/sections/review-sections.md'));
-    const engSkill = flat(read('plan-eng-review/SKILL.md'));
-    const engSections = flat(read('plan-eng-review/sections/review-sections.md'));
 
-    // /plan-eng-review keeps the rule in its section file: its SKILL.md is at the size limit.
     expect(ceoSkill).toContain(USER_TEXT_RULE);
-    expect(engSections).toContain(USER_TEXT_RULE);
 
     for (const [name, text] of [
       ['plan-ceo-review/SKILL.md', ceoSkill],
-      ['plan-eng-review/SKILL.md', engSkill],
     ] as const) {
       expect(text, name).toMatch(/concrete (?:named )?harm/i);
       expect(text, name).toMatch(/coverage/i);
@@ -73,10 +68,6 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(ceoSections).toMatch(/input validation/i);
     expect(ceoSections).toMatch(/Authorization/i);
     expect(ceoSections).toMatch(/secrets\/credentials/i);
-
-    expect(engSections).toMatch(/narrows requested scope, drops data sources, or adds an unrequested restriction/i);
-    expect(engSections).toMatch(/never mark it `\(recommended\)` unless a concrete named harm/i);
-    expect(engSections).toMatch(/auth, data access, API boundaries/i);
   });
 
   test('AskUserQuestion Format enforces concrete-harm and narrowing-option guard on plan review skills without bloating non-plan skills', () => {
@@ -87,7 +78,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
       paths: HOST_PATHS.claude,
       preambleTier: 3,
     });
-    for (const skill of ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review']) {
+    for (const skill of ['plan-ceo-review', 'plan-design-review', 'plan-devex-review']) {
       const out = generateAskUserFormat(makeCtx(skill));
       expect(out, skill).toMatch(/No invented scope\/data\/compliance restrictions without concrete named harm/i);
       expect(out, skill).toMatch(/narrowing option states result\/coverage cost and is never \(recommended\) without named harm/i);

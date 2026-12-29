@@ -9,29 +9,16 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
-import { generateTestCoverageAuditPlan } from '../scripts/resolvers/testing';
-import { CALLER_SEARCH_COMMAND, CALLER_SYMBOL_PATTERN, CATALOG, PRAGMA, QUESTIONS, RETENTION_ONE_LINER, RETIREMENT_FIELDS, CARD_FIELD_MAX_BYTES, MESSAGES, TEST_VALUE_BAR_MAX_BYTES, TEST_VALUE_BAR_MODES, NO_CLAIM_EXAMPLES, VALUE_CARD_FIELDS, VALUE_CARD_OPTIONAL_FIELD, clampCardField, generateTestValueBar, renderValueCard, type TestValueBarMode } from '../scripts/resolvers/test-value';
+import { CALLER_SEARCH_COMMAND, CALLER_SYMBOL_PATTERN, CATALOG, PRAGMA, QUESTIONS, RETIREMENT_FIELDS, CARD_FIELD_MAX_BYTES, MESSAGES, TEST_VALUE_BAR_MAX_BYTES, TEST_VALUE_BAR_MODES, NO_CLAIM_EXAMPLES, VALUE_CARD_FIELDS, VALUE_CARD_OPTIONAL_FIELD, clampCardField, generateTestValueBar, renderValueCard, type TestValueBarMode } from '../scripts/resolvers/test-value';
 import { between, expectAbsent, expectMentions, expectTokens } from './helpers/prompt-structure';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const FIX = 'Fix: bun run gen:skill-docs && bun test test/test-value-bar.test.ts';
 const read = (relative: string) => fs.readFileSync(path.join(ROOT, relative), 'utf8');
-const ctx = { skillName: 'plan-eng-review', tmplPath: '', host: 'claude', paths: HOST_PATHS.claude } as TemplateContext;
+const ctx = { skillName: 'test-audit', tmplPath: '', host: 'claude', paths: HOST_PATHS.claude } as TemplateContext;
 const bar = (mode: TestValueBarMode) => generateTestValueBar(ctx, [mode]);
 
 const CONTRACT: Record<TestValueBarMode, { render: string; required: string[]; absent?: string[] }> = {
-  plan: {
-    render: generateTestCoverageAuditPlan(ctx),
-    required: [
-      ...QUESTIONS, `at most ${CARD_FIELD_MAX_BYTES} UTF-8 bytes`, 'A missing upstream card never blocks',
-      'Coverage goal: every changed behavior is protected by a test that would catch a real regression. Test count is not a goal.',
-      'X = paths with a ★★/★★★ test / total paths', 'Y = paths with any test / total paths', RETENTION_ONE_LINER,
-      'unless exact output is the declared contract (goldens, prompt bytes, wire formats)',
-      'Its value card', 'Tests made obsolete by this plan', '## Tests to Retire',
-      'Value: protects={...}; fails_when={...}; why_new={...}; seam=none; no_claim={...}', ...NO_CLAIM_EXAMPLES.map(e => `no_claim=${e}`),
-    ],
-    absent: ['100% coverage is the goal', 'Step 4.75'],
-  },
   audit: {
     render: bar('audit'),
     required: [...QUESTIONS, ...CATALOG, RETIREMENT_FIELDS.map(field => `\`${field}\``).join(', '), CALLER_SEARCH_COMMAND, CALLER_SYMBOL_PATTERN,
@@ -47,12 +34,8 @@ describe('test value bar render contract', () => {
     }
   });
 
-  test('the plan coverage audit renders the bar at its call site', () => {
-    expect(generateTestCoverageAuditPlan(ctx)).toContain(bar('plan'));
-  });
-
   test('an unknown mode and an over-budget render fail generation with actionable text', () => {
-    expect(() => generateTestValueBar(ctx, ['foo'])).toThrow('Unknown TEST_VALUE_BAR mode foo; expected plan|audit');
+    expect(() => generateTestValueBar(ctx, ['foo'])).toThrow('Unknown TEST_VALUE_BAR mode foo; expected audit');
     expect(() => generateTestValueBar(ctx, ['foo'])).toThrow('scripts/resolvers/test-value.ts');
     const saved = TEST_VALUE_BAR_MAX_BYTES.audit;
     try {
@@ -91,13 +74,12 @@ describe('test value bar render contract', () => {
 });
 
 describe('template contracts', () => {
-  test('consumers use their mode placeholder and both plan reviews state one contract', () => {
+  test('/test-audit uses the audit placeholder and the CEO review states one contract', () => {
     expect(read('test-audit/SKILL.md.tmpl')).toContain('{{TEST_VALUE_BAR:audit}}');
     expect(read('test-audit/SKILL.md')).toContain(bar('audit'));
     const templates = spawnSync('git', ['ls-files', '*.tmpl'], { cwd: ROOT, encoding: 'utf8', timeout: 10_000 }).stdout.split('\n').filter(Boolean);
     expect(templates.filter(file => read(file).includes('prefer too many to too few'))).toEqual([]);
     expect(read('plan-ceo-review/SKILL.md.tmpl')).toContain('* Tests are required: every behavior tested; no test without a regression it would catch.');
-    expect(read('plan-eng-review/SKILL.md.tmpl')).toContain('* **Tests:** every behavior tested; no test without a regression it would catch.');
   });
 
   test('/test-audit is hard report-only when spawned', () => {
@@ -115,16 +97,6 @@ describe('template contracts', () => {
       expect(assign, `${file} must set BRANCH with gstack-slug`).toBeGreaterThan(-1);
       expect(lookup, `${file} must look up the seed plan through gstack-test-plan-find`).toBeGreaterThan(assign);
       expect(content).not.toContain('-"$BRANCH"-eng-review-test-plan-');
-    }
-  });
-
-  test('the test-plan writer records raw Branch metadata separately from filename slugs', () => {
-    for (const file of ['plan-eng-review/sections/review-sections.md']) {
-      const content = read(file);
-      expect(content, `${file} must resolve RAW_BRANCH from git`).toContain('RAW_BRANCH=$(git symbolic-ref --short HEAD');
-      expect(content, `${file} must write raw Branch metadata`).toContain('Branch: {RAW_BRANCH}');
-      expect(content, `${file} must resolve raw Branch provenance`).toContain('BRANCH_SOURCE="git-raw"');
-      expect(content, `${file} must mark Branch-Source provenance`).toContain('Branch-Source: {BRANCH_SOURCE}');
     }
   });
 
@@ -157,7 +129,7 @@ describe('template contracts', () => {
     const run = spawnSync('bash', ['-c', command], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
     expect(run.status).toBe(0);
     const files = [...new Set(run.stdout.split('\n').filter(Boolean).map(line => line.split(':')[0]))];
-    expect(files).toContain('scripts/resolvers/testing.ts');
+    expect(files).toContain('scripts/resolvers/index.ts');
     expect(files.filter(file => file!.startsWith('test/'))).toEqual([]);
   });
 });
@@ -186,24 +158,6 @@ describe('docs and registration', () => {
 });
 
 describe('headless E2E routing', () => {
-  test('the plan E2E decision matrix routes multi-service flows to headless E2E + contract-backed twins', () => {
-    for (const [name, text] of [
-      ['plan-eng-review/sections/review-sections.md', read('plan-eng-review/sections/review-sections.md')],
-    ] as const) {
-      const matrix = between(text, 'E2E Test Decision Matrix', 'REGRESSION RULE (mandatory)');
-      expectTokens(matrix, ['[→E2E] (headless)', '[→E2E] (browser)', '--add-include digital-twin'], `${name} matrix`);
-      expectAbsent(matrix, ['./setup --help', './setup --add-include'], `${name} matrix must not tell agents to run project-local ./setup`);
-      expectMentions(matrix, [
-        ['api', 'webhook', 'cli', 'worker'],
-        ['contract-backed local twins'],
-        ['installed', 'otherwise', 'directly'],
-        ['parsers', 'pure functions'],
-        ['auth/privacy', 'state machines', 'concurrency/races', 'storage invariants'],
-        ['mock choreography', 'private helper'],
-      ], `${name} matrix`);
-    }
-  });
-
   test('docs/test-value-bar.md aligns with behavior-first rules, fast invariant unit tests, and external-boundary guards', () => {
     const docs = read('docs/test-value-bar.md');
     expectTokens(docs, ['[→E2E] (headless)', '[→E2E] (browser)', '--add-include digital-twin'], 'docs/test-value-bar.md');

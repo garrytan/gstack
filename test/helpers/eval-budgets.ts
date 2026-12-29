@@ -62,7 +62,6 @@ export const SHARD_RESERVE_MS = 2 * 60_000;
  */
 export const FINDING_RETRY_BUDGETS = [
   { file: 'test/skill-e2e-plan-ceo-split-overflow.test.ts', cases: 1 },
-  { file: 'test/skill-e2e-plan-eng-multi-finding-batching.test.ts', cases: 1 },
 ].map(({ file, cases }) => ({
   file, cases,
   id: `${file.slice('test/skill-e2e-'.length, -'.test.ts'.length)}-existing-retry-v1`,
@@ -105,9 +104,8 @@ export const FILE_RETRY_BUDGETS = [
     { file: 'test/skill-e2e-plan-mode-no-op.test.ts', attemptMs: 4 * CAPTURE_LONG_MS, caseMs: CAPTURE_LONG_MS },
     { file: 'test/skill-e2e-plan-ceo-mode-routing.test.ts', attemptMs: 2 * CAPTURE_LONG_MS, caseMs: CAPTURE_LONG_MS },
     { file: 'test/skill-e2e-plan-prosons.test.ts', attemptMs: 4 * (CAPTURE_MS + 10_000), caseMs: CAPTURE_MS + 10_000 },
-    // Gate: six 300s cases + one 610s case; periodic: two 900s + two 600s
-    // (plan-eng-review-artifact runs from its own PTY file).
-    { file: 'test/skill-e2e-plan.test.ts', attemptMs: Math.max(6 * CAPTURE_MS + CAPTURE_LONG_MS + 10_000, 2 * PTY_MS + 2 * CAPTURE_LONG_MS), caseMs: PTY_MS },
+    // Two 900s cases and two 600s cases.
+    { file: 'test/skill-e2e-plan.test.ts', attemptMs: 2 * PTY_MS + 2 * CAPTURE_LONG_MS, caseMs: PTY_MS },
   ].map(({ file, attemptMs, caseMs }) => ({
     file, attemptMs, caseMs,
     id: `${file.slice('test/'.length, -'.test.ts'.length)}-existing-retry-v1`,
