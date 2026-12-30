@@ -6,7 +6,8 @@
  * --spend-cap, and a running worker holds its cap back, so workers alone can
  * never take the day over the limit. The Captain's own session is counted from
  * its transcript, because it often costs more than its workers, and what its
- * next answers will cost is kept back, so that it hears STOP before the limit.
+ * next answers will cost is kept back, so that it hears STOP before the limit
+ * and can still say no to one more job.
  */
 import { spawnSync } from '../../lib/spawn-sync';
 import * as fs from 'node:fs';
@@ -15,7 +16,7 @@ import * as path from 'node:path';
 import { atomicWriteSync } from '../../lib/fs-atomic';
 import { newestModel } from '../../lib/model-families';
 import { readLedger } from '../../lib/spend-ledger';
-import { priceCodexUsage, SpendTracker } from './crew-local-spend';
+import { priceClaudeUsage, priceCodexUsage, SpendTracker } from './crew-local-spend';
 import { captureProcessIdentity, isTrackedProcessAlive, mutateCrewState, reconcileCrewState } from './crew-local-state';
 import { CrewValidationError, isActiveStatus, spendFilePath, type CrewStateFile, type LaneRecord, type LocalHarness } from './crew-local-types';
 
@@ -47,7 +48,8 @@ export function saveDailyLimit(stateDir: string, usd: number): void {
 }
 
 type CaptainSession = NonNullable<CrewStateFile['captain_sessions']>[number];
-interface Cost { usd: number; answers: number }
+/** What Captains' sessions cost, what to keep back for the last one's next answers, and when it last answered. */
+interface Cost { usd: number; keep: number; at: number }
 
 const under = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).map((name) => path.join(dir, name)) : []);
 const rows = function* (file: string, containing: string) {
@@ -56,32 +58,114 @@ const rows = function* (file: string, containing: string) {
     try { yield JSON.parse(line); } catch { /* a line still being written */ }
   }
 };
+const claudeDir = (env: NodeJS.ProcessEnv) => env.CLAUDE_CONFIG_DIR || path.join(env.HOME || os.homedir(), '.claude');
+const codexFiles = (env: NodeJS.ProcessEnv) =>
+  under(path.join(env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'), 'sessions')).flatMap(under).flatMap(under).flatMap(under).filter((f) => f.endsWith('.jsonl'));
+
+/** What it usually takes to land what the workers finished, tell the owner, and say no to one more job. */
+const ANSWERS_KEPT_BACK = 4;
+const TURNS_KEPT_BACK = 2;
+/** One Captain's answer: the mean of 200 in 24 of its sessions. */
+const USUAL_ANSWER = { fresh: 2_200, output: 675 };
+
+/**
+ * Calls Claude Code makes for itself and leaves out of its session file: a guess at the owner's next message after
+ * each turn, and the summary when it compacts. A guess reads the whole conversation from the cache; the sizes are
+ * what it really sent.
+ */
+const guess = (usage: Record<string, number>) => ({
+  input_tokens: 540, output_tokens: 15, cache_creation_input_tokens: usage.output_tokens ?? 0,
+  cache_read_input_tokens: (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
+});
+
+function guessesNextMessage(env: NodeJS.ProcessEnv): boolean {
+  if (['0', 'false'].includes(env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION ?? '')) return false;
+  try { return JSON.parse(fs.readFileSync(path.join(claudeDir(env), 'settings.json'), 'utf8')).promptSuggestionEnabled !== false; } catch { return true; }
+}
 
 function claudeCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessEnv): Cost {
-  const tracker = new SpendTracker('claude');
-  const answers = new Set<string>();
-  for (const project of under(path.join(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || os.homedir(), '.claude'), 'projects'))) {
+  const cost: Cost = { usd: 0, keep: 0, at: 0 };
+  const guesses = guessesNextMessage(env);
+  for (const project of under(path.join(claudeDir(env), 'projects'))) {
     for (const { id, since } of sessions) {
       const start = Math.max(Date.parse(since), from.getTime());
-      for (const file of [path.join(project, `${id}.jsonl`), ...under(path.join(project, id, 'subagents'))]) {
+      const whole = new SpendTracker('claude'), counted = new SpendTracker('claude');
+      let unseenWhole = 0, unseenCounted = 0;
+      const unseen = (usage: Record<string, number>, model: string | undefined, counts: boolean) => {
+        const usd = priceClaudeUsage(usage, model) ?? 0;
+        unseenWhole += usd;
+        if (counts) unseenCounted += usd;
+      };
+      const main = path.join(project, `${id}.jsonl`);
+      for (const file of [...under(path.join(project, id, 'subagents')), main]) {
         if (!file.endsWith('.jsonl') || !fs.existsSync(file)) continue;
-        for (const row of rows(file, '"usage"')) {
-          if (row.type !== 'assistant' || !(Date.parse(row.timestamp) >= start)) continue;
-          tracker.ingestLine(JSON.stringify({ type: 'assistant', message: row.message }));
-          answers.add(row.message?.id);
+        const seen = new Set<string>();
+        let at = 0;
+        let model: string | undefined;
+        // The answer that ran the Captain's first command is older than that command.
+        let running: string[] = [];
+        const settleRunning = () => { for (const line of running) counted.ingestLine(line); running = []; };
+        for (const row of rows(file, '"type"')) {
+          at = Date.parse(row.timestamp) || at;
+          if (row.type === 'user') {
+            if (at >= start) settleRunning();
+            running = [];
+          }
+          if (file === main && row.type === 'cost-state' && row.totalCostUSD > 0) {
+            // Written when a session closes: its true total so far, so what was only worked out gives way to it.
+            const off = Math.max(0, row.totalCostUSD - whole.attemptUsd()) - unseenWhole;
+            unseenWhole += off;
+            if (at >= start) unseenCounted = Math.max(0, unseenCounted + off);
+          }
+          if (file === main && row.subtype === 'compact_boundary') {
+            unseen({ cache_read_input_tokens: row.compactMetadata?.preTokens ?? 0, output_tokens: row.compactMetadata?.postTokens ?? 0 }, model, at >= start);
+          }
+          const usage = row.type === 'assistant' ? row.message?.usage : undefined;
+          if (!usage) continue;
+          model = row.message.model;
+          const line = JSON.stringify({ type: 'assistant', message: row.message });
+          whole.ingestLine(line);
+          if (at >= start) counted.ingestLine(line);
+          else if (row.message.content?.some?.((block: { type: string }) => block.type === 'tool_use')) running.push(line);
+          if (file !== main) continue;
+          if (guesses && row.message.stop_reason === 'end_turn' && !seen.has(row.message.id)) unseen(guess(usage), model, at >= start);
+          seen.add(row.message.id);
+          if (at < Math.max(start, cost.at)) continue;
+          // The next answers read the whole conversation again, at the cache's price where there is one.
+          const context = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'].reduce((sum, k) => sum + (usage[k] ?? 0), 0);
+          const cached = (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) > 0;
+          const answer = priceClaudeUsage(cached
+            ? { cache_read_input_tokens: context, cache_creation_input_tokens: USUAL_ANSWER.fresh, output_tokens: USUAL_ANSWER.output }
+            : { input_tokens: context + USUAL_ANSWER.fresh, output_tokens: USUAL_ANSWER.output }, model) ?? 0;
+          cost.at = at;
+          cost.keep = ANSWERS_KEPT_BACK * answer + (guesses ? TURNS_KEPT_BACK * (priceClaudeUsage(guess(usage), model) ?? 0) : 0);
         }
+        settleRunning();
       }
+      cost.usd += counted.attemptUsd() + unseenCounted;
     }
   }
-  return { usd: tracker.attemptUsd(), answers: answers.size };
+  return cost;
+}
+
+/** Claude Code writes an answer down a moment after the command in it has begun to run. Wait for it, so that it counts. */
+export function waitForOwnAnswer(env: NodeJS.ProcessEnv = process.env): void {
+  const self = captainSelf(env);
+  if (self?.harness !== 'claude') return;
+  const file = under(path.join(claudeDir(env), 'projects')).map((dir) => path.join(dir, `${self.session}.jsonl`)).find((f) => fs.existsSync(f));
+  for (let tries = 0; file && tries < 20; tries++) {
+    const text = fs.readFileSync(file, 'utf8');
+    if (text.lastIndexOf('"type":"assistant"') >= text.lastIndexOf('"type":"user"')) return;
+    Bun.sleepSync(100);
+  }
 }
 
 /** Codex writes the running total after each answer; one file per thread, helpers' threads under the same session. */
 function codexCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessEnv): Cost {
-  const cost: Cost = { usd: 0, answers: 0 };
+  const cost: Cost = { usd: 0, keep: 0, at: 0 };
   if (sessions.length === 0) return cost;
-  const days = under(path.join(env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'), 'sessions')).flatMap(under).flatMap(under);
-  for (const file of days.flatMap(under).filter((f) => f.endsWith('.jsonl') && fs.statSync(f).mtimeMs >= from.getTime())) {
+  let answers = 0;
+  for (const file of codexFiles(env).filter((f) => fs.statSync(f).mtimeMs >= from.getTime())) {
     let session: CaptainSession | undefined;
     let model: string | undefined;
     let before: Record<string, number> = {};
@@ -93,15 +177,14 @@ function codexCost(sessions: CaptainSession[], from: Date, env: NodeJS.ProcessEn
       if (!total) continue;
       const answer = Object.fromEntries(Object.keys(total).map((k) => [k, total[k] - (before[k] ?? 0)]));
       before = total;
-      const usd = Date.parse(row.timestamp) >= Math.max(Date.parse(session.since), from.getTime()) ? priceCodexUsage(answer, model) : undefined;
-      if (usd !== undefined) { cost.usd += usd; cost.answers += 1; }
+      const at = Date.parse(row.timestamp);
+      const usd = at >= Math.max(Date.parse(session.since), from.getTime()) ? priceCodexUsage(answer, model) : undefined;
+      if (usd !== undefined) { cost.usd += usd; answers += 1; cost.at = Math.max(cost.at, at); }
     }
   }
+  cost.keep = answers > 0 ? ANSWERS_KEPT_BACK * cost.usd / answers : 0;
   return cost;
 }
-
-/** What it usually takes to test and land what the workers finished, and to tell the owner. */
-const ANSWERS_KEPT_BACK = 4;
 
 export interface DayMoney { limit: number | null; workers: number; captain: number; held: number; captain_next: number }
 
@@ -118,8 +201,7 @@ export function readDay(stateDir: string, state: CrewStateFile, opts: { env?: No
   const env = opts.env ?? process.env;
   const own = [claudeCost(sessions.filter((s) => s.harness !== 'codex'), from, env), codexCost(sessions.filter((s) => s.harness === 'codex'), from, env)];
   const captain = own.reduce((sum, cost) => sum + cost.usd, 0);
-  const answers = own.reduce((sum, cost) => sum + cost.answers, 0);
-  return { limit: readDailyLimit(stateDir), workers, held, captain, captain_next: answers > 0 ? ANSWERS_KEPT_BACK * captain / answers : 0 };
+  return { limit: readDailyLimit(stateDir), workers, held, captain, captain_next: own.reduce((a, b) => (b.at > a.at ? b : a)).keep };
 }
 
 const spentText = (day: DayMoney) => `${cents(day.workers + day.captain)} (workers ${cents(day.workers)}, the Captain's own session ${cents(day.captain)})`;
@@ -129,8 +211,11 @@ export function dayLine(day: DayMoney): string {
   if (day.limit === null) return `${spent} No daily limit is set for this project (gstack-crew limit --day <usd>).`;
   const left = day.limit - day.workers - day.captain - day.held;
   const line = `${spent} ${left >= 0 ? `Left of the ${cents(day.limit)} for today: ${cents(left)}.` : `That is ${cents(-left)} over the ${cents(day.limit)} for today.`}`;
-  if (left + day.held > day.captain_next) return line;
-  return `${line}\nSTOP: the Captain's next few answers usually cost about ${cents(day.captain_next)}${left + day.held > 0 ? ', which would take the day over the limit' : ''}. Start nothing and land nothing more. Tell the owner now what is done, what isn't, and how much more would finish it, and go on only when they raise the limit. Finished work stays safe on its branches.`;
+  if (left + day.held > day.captain_next) {
+    const room = left - day.captain_next;
+    return day.captain_next > 0 ? `${line} New workers can have ${room > 0 ? cents(room) : 'nothing'} of that; the rest is kept for the Captain's next answers.` : line;
+  }
+  return `${line}\nSTOP: the Captain's next few answers usually cost about ${cents(day.captain_next)}${left + day.held > 0 ? ', which would take the day over the limit' : ''}. Start nothing and land nothing more. Tell the owner now, in a few short lines, what is done, what isn't, and how much more would finish it, and go on only when they raise the limit. If they ask for more before that, say no in two or three lines and plan nothing: that answer costs money too. Finished work stays safe on its branches.`;
 }
 
 /** Refuse a worker the rest of the day can't cover, before it costs anything. */
@@ -180,6 +265,20 @@ export function captainSelf(env: NodeJS.ProcessEnv = process.env): CaptainSelf |
   return claude ?? { harness: 'codex', session: codex, pid: null };
 }
 
+/** With nothing running and nothing done for this long, the other Captain has gone quiet. */
+const QUIET_MS = 10 * 60_000;
+
+/** When the other Captain last did something, and whether Claude Code says that its session is at work right now. */
+function lastSign(other: NonNullable<CrewStateFile['captain']>, state: CrewStateFile, env: NodeJS.ProcessEnv): { at: number; busy: boolean } {
+  const id = state.captain_sessions?.find((s) => s.last_at === other.last_at)?.id;
+  const files = !id ? [] : other.harness === 'codex'
+    ? codexFiles(env).filter((f) => f.endsWith(`${id}.jsonl`))
+    : under(path.join(claudeDir(env), 'projects')).map((dir) => path.join(dir, `${id}.jsonl`)).filter((f) => fs.existsSync(f));
+  let busy = false;
+  try { busy = JSON.parse(fs.readFileSync(path.join(claudeDir(env), 'sessions', `${other.pid}.json`), 'utf8')).status === 'busy'; } catch { /* Codex, or an older Claude Code */ }
+  return { at: Math.max(Date.parse(other.last_at), ...files.map((f) => fs.statSync(f).mtimeMs)), busy };
+}
+
 /**
  * One Captain per project. A person at a terminal is never stopped, and a
  * Captain whose session is closed is replaced without a question.
@@ -197,13 +296,19 @@ export function claimCaptain(state: CrewStateFile, opts: { takeOver?: boolean; e
   const other = state.captain;
   if (other && other.pid !== pid && !opts.takeOver && isTrackedProcessAlive(other.pid, other.identity)) {
     const running = Object.values(state.lanes).filter((lane) => isActiveStatus(lane.status)).map((lane) => lane.id);
-    const minutes = Math.max(1, Math.round((at.getTime() - Date.parse(other.since)) / 60_000));
-    const since = `since ${clock(other.since)} (${minutes < 120 ? `${minutes} min` : `${Math.round(minutes / 60)} hours`} ago)`;
+    const ago = (then: number) => {
+      const minutes = Math.max(1, Math.round((at.getTime() - then) / 60_000));
+      return `(${minutes < 120 ? `${minutes} min` : `${Math.round(minutes / 60)} hours`} ago)`;
+    };
+    const since = `since ${clock(other.since)} ${ago(Date.parse(other.since))}`;
+    const last = lastSign(other, state, env);
+    const atWork = running.length > 0 || last.busy || at.getTime() - last.at < QUIET_MS;
     throw new CrewValidationError(
       'TWO_CAPTAINS',
-      `Another open ${HARNESS_NAME[other.harness ?? 'claude']} session has led the workers in this project ${since}. It was last active ${clock(other.last_at)}; ${running.length > 0 ? `its workers now running: ${running.join(', ')}` : 'no worker is running now'}. ` +
+      `Another open ${HARNESS_NAME[other.harness ?? 'claude']} session has led the workers in this project ${since}. It ${atWork ? 'is still at work' : 'has gone quiet'}: it was last active ${clock(new Date(last.at).toISOString())} ${ago(last.at)}; ${running.length > 0 ? `its workers now running: ${running.join(', ')}` : 'no worker is running now'}. ` +
       'Two Captains would spend the same daily money and change the same project without knowing of each other. Nothing was started or changed. ' +
-      `Tell the owner that another session leads ${since} and what it has running, then ask which one goes on: the other one, or this one, which takes over its workers when you run the same command again with --take-over.`,
+      `Tell the owner that another session leads ${since}, what it has running and when it was last active, then ask which one goes on: the other one, or this one, which takes over its workers when you run the same command again with --take-over. ` +
+      `Recommend ${atWork ? 'leaving the job to the other one, which is still at work' : 'taking over here, because the other one has gone quiet'}.`,
     );
   }
   if (pid) {
@@ -258,7 +363,7 @@ ${codex ? `3. When all have started, run gstack-crew wait and stay with that one
 4. A worker can't commit, push, open a pull request or merge. So for each finished piece you read the change in its worktree, test it, commit it there,` : `3. When all have started, run gstack-crew wait in the background and end your turn. It ends when every worker is done or one stopped early, and that wakes you. Looking in between costs money and changes nothing. If ending your turn would lose that wake-up, run it in the foreground.
 4. A worker commits on its branch; it can't push, open a pull request or merge. So for each finished piece you read the change, test it,`} push the branch and open the pull request, and you land it as rule 1 says if the owner allows merging. After the last one, run the tests on the base branch. Then gstack-crew clean --finished.
 5. If a worker stopped or crashed, or after a restart of yours: gstack-crew resume --detach --lane <id> goes on where it was. Never start a second worker for the same piece, and never do again what is finished below.
-6. When gstack-crew refuses or prints STOP, tell the owner what it says before you do anything else about it. Your own session counts toward the day too, but gstack-crew sees it only when you run one of its commands: run gstack-crew status before each landing.
+6. When gstack-crew refuses or prints STOP, tell the owner what it says before you do anything else about it. Your own session counts toward the day too, but gstack-crew sees it only when you run one of its commands: run gstack-crew status before each landing. When the owner asks for more work, run gstack-crew status alone first, and plan only if it leaves money for new workers: a plan costs money too.${codex ? '' : " Claude Code leaves some of its own calls out of the file gstack-crew reads; it adds what they usually cost, so the count is close but can be a little low. The owner's /cost shows this session's exact figure."}
 7. Your last message says for each piece: done or not, where it is, and what it cost; then what the day has cost, your own session included.
 
 WHERE THE CREW STANDS
