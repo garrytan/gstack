@@ -57,7 +57,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/build-check`](#build-check) | untested | **Build Loop** | Reads the CI config, runs every pull request job that can run on your machine, fixes what is red, and says what it left to CI. |
 | [`/design-shotgun`](#design-shotgun) | untested | **Design Explorer** | Generate multiple AI design variants, open a comparison board in your browser, and iterate until you approve a direction. Taste memory biases toward your preferences. |
 | [`/design-taste`](../design-taste/SKILL.md) | untested | **Taste Extractor** | Measure a reference URL or screenshot into an interactive specimen canvas (`taste-canvas.js`), verify palette/font/token fidelity with `gstack-design-measure.ts check`, and optionally emit `DESIGN.md`. |
-| [`/design-html`](#design-html) | untested | **Design Engineer** | Builds the finished page from an approved mockup, a plan or a description: a component in a framework project, otherwise one HTML file. Copies the mockup, makes up no facts, and checks the page on phone and desktop screens. |
+| [`/design-html`](#design-html) | untested | **Design Engineer** | Builds the finished page from an approved mockup, a plan or a description: a component in a framework project, otherwise one HTML file. Copies the mockup, makes up no facts, leaves no placeholders, and tries every control on phone and desktop screens. |
 | [`/design-motion`](#design-motion) | untested | **Motion Designer** | Turns an approved design into a showcase loop: rebuilds the exact frame, loads it from empty, one story per visual, then an MP4 for X, a website GIF and an 800×500 GIF after seam, rest and overflow checks. |
 | [`/scrape`](#browse) | untested | **Browser Data Extractor** | Pull structured data off a web page — tables, lists, prices — in your Aside browser with the page's real logged-in state. Same driver contract as `/browse`. On the fallback browser, a codified browser-skill answers a repeat intent in ~200ms. |
 | [`/skillify`](#browse) | untested | **Skill Codifier** | Fallback-browser skill: walks back through your conversation, finds the last `/scrape` prototype, synthesizes script + test + fixture, runs the test, asks before committing. On Aside, durable per-site automation belongs to Aside's own skills. |
@@ -503,10 +503,9 @@ This is my **design-to-code mode**.
 It turns a mockup, a plan or a description into a finished page. The skill is one page of instructions, because the models now know how to write HTML. What is left is what they skip:
 
 - **It finds what the page must match.** An approved mockup from `/design-shotgun`, a plan from `/plan-ceo-review`, your `DESIGN.md`, or the project's own styles. A mockup is copied, not improved on. With no mockup, it decides who the page is for and what it should look like before it writes code.
-- **It doesn't make up facts.** A missing price or quote stays out, or is marked, like `[price]`.
-- **Every control works, or it isn't there.**
-- **It fits where it will live.** A component in a React, Svelte or Vue project, otherwise one HTML file with no build step.
-- **It looks at the result.** Screenshots at 390 and 1440 pixels wide, next to the mockup, and it fixes what it sees.
+- **It doesn't make up facts.** A missing quote stays out, and a missing price says "price coming soon". No placeholders are left on the page; it tells you what is missing.
+- **Every control works, or it isn't there,** and on a phone you can see what opens.
+- **It uses the page before you do.** At 390 and 1440 pixels wide, next to the mockup, by mouse and by keyboard, and it fixes what it finds.
 - **It keeps your files.** It asks before it replaces a file it didn't make, or saves the page beside it if nobody can answer.
 
 To change something, say so in the chat. It edits the page it made.
@@ -518,7 +517,7 @@ You:   /design-html
 
 Claude: Built index.html from the approved mockup, variant A.
         Checked at 390 and 1440 pixels wide.
-        Missing: the price of the Team plan, marked [price].
+        Missing: the price of the Team plan. The page says "price coming soon".
 
 You:    Make the headline bigger and add more spacing below the button
 
