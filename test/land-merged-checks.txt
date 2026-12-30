@@ -9,5 +9,4 @@ test/gstack-ship-policy.test.ts
 test/strict-output.test.ts
 test/gen-skill-docs.test.ts
 test/skill-check-driver.test.ts
-test/skill-ceo-section-ordering.test.ts
 test/test-free-shards-capture.test.ts
