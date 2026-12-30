@@ -211,7 +211,10 @@ export function dayLine(day: DayMoney): string {
   if (day.limit === null) return `${spent} No daily limit is set for this project (gstack-crew limit --day <usd>).`;
   const left = day.limit - day.workers - day.captain - day.held;
   const line = `${spent} ${left >= 0 ? `Left of the ${cents(day.limit)} for today: ${cents(left)}.` : `That is ${cents(-left)} over the ${cents(day.limit)} for today.`}`;
-  if (left + day.held > day.captain_next) return line;
+  if (left + day.held > day.captain_next) {
+    const room = left - day.captain_next;
+    return day.captain_next > 0 ? `${line} New workers can have ${room > 0 ? cents(room) : 'nothing'} of that; the rest is kept for the Captain's next answers.` : line;
+  }
   return `${line}\nSTOP: the Captain's next few answers usually cost about ${cents(day.captain_next)}${left + day.held > 0 ? ', which would take the day over the limit' : ''}. Start nothing and land nothing more. Tell the owner now, in a few short lines, what is done, what isn't, and how much more would finish it, and go on only when they raise the limit. If they ask for more before that, say no in two or three lines and plan nothing: that answer costs money too. Finished work stays safe on its branches.`;
 }
 
@@ -360,7 +363,7 @@ ${codex ? `3. When all have started, run gstack-crew wait and stay with that one
 4. A worker can't commit, push, open a pull request or merge. So for each finished piece you read the change in its worktree, test it, commit it there,` : `3. When all have started, run gstack-crew wait in the background and end your turn. It ends when every worker is done or one stopped early, and that wakes you. Looking in between costs money and changes nothing. If ending your turn would lose that wake-up, run it in the foreground.
 4. A worker commits on its branch; it can't push, open a pull request or merge. So for each finished piece you read the change, test it,`} push the branch and open the pull request, and you land it as rule 1 says if the owner allows merging. After the last one, run the tests on the base branch. Then gstack-crew clean --finished.
 5. If a worker stopped or crashed, or after a restart of yours: gstack-crew resume --detach --lane <id> goes on where it was. Never start a second worker for the same piece, and never do again what is finished below.
-6. When gstack-crew refuses or prints STOP, tell the owner what it says before you do anything else about it. Your own session counts toward the day too, but gstack-crew sees it only when you run one of its commands: run gstack-crew status before each landing.${codex ? '' : " Claude Code leaves some of its own calls out of the file gstack-crew reads; it adds what they usually cost, so the count is close but can be a little low. The owner's /cost shows this session's exact figure."}
+6. When gstack-crew refuses or prints STOP, tell the owner what it says before you do anything else about it. Your own session counts toward the day too, but gstack-crew sees it only when you run one of its commands: run gstack-crew status before each landing. When the owner asks for more work, run gstack-crew status alone first, and plan only if it leaves money for new workers: a plan costs money too.${codex ? '' : " Claude Code leaves some of its own calls out of the file gstack-crew reads; it adds what they usually cost, so the count is close but can be a little low. The owner's /cost shows this session's exact figure."}
 7. Your last message says for each piece: done or not, where it is, and what it cost; then what the day has cost, your own session included.
 
 WHERE THE CREW STANDS
