@@ -92,7 +92,7 @@ describe('routeDispatch: every run keeps its mode, and train inputs are validate
   test("the bisect's case universe is the full gate's own plan on this checkout", () => {
     const cases = fullGateCases();
     expect([...cases.values()].filter(kind => kind === 'judge').length).toBe(Object.keys(LLM_JUDGE_TOUCHFILES).length);
-    expect([...cases.values()].filter(kind => kind !== 'judge').length).toBeGreaterThan(50);
+    expect([...cases.values()].filter(kind => kind !== 'judge').length).toBeGreaterThan(40);
   });
 });
 

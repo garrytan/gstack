@@ -2,7 +2,7 @@
 name: plan-ceo-review
 preamble-tier: 2
 version: 2.0.0
-description: "Asks whether a plan is the right thing to build: what is really behind the request, what already does it, whether something smaller is enough, who would lose something that works today. (gstack)"
+description: "Asks whether a plan is the right thing to build, and changes it if it isn't. Use for: think bigger, expand scope, strategy review. (gstack)"
 allowed-tools:
   - Read
   - Write

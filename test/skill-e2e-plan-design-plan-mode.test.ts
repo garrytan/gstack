@@ -1,8 +1,7 @@
 /**
  * plan-design-review plan-mode smoke (periodic, paid, real-PTY).
  *
- * See test/skill-e2e-plan-ceo-plan-mode.test.ts for the shared assertion
- * contract. Exercises the same contract against /plan-design-review.
+ * /plan-design-review asks before it writes a plan, or reaches plan_ready.
  *
  * Note: on no-UI-scope branches plan-design-review legitimately short-
  * circuits to plan_ready without firing AskUserQuestion. Both 'asked' and

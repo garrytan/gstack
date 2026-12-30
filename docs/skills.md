@@ -229,7 +229,7 @@ Say "think bigger" to get up to three more ambitious versions as well. Nothing g
 
 ### What we measured
 
-We took six real pull requests that did what was asked and were later taken back, went to the commit before each, and gave Claude Code on Opus 5.6 the same request: [openmrs-core#6732](https://github.com/openmrs/openmrs-core/pull/6732), [vastrun-kit#34](https://github.com/jeremycochoy/vastrun-kit/pull/34), [Demerzel#759](https://github.com/GuitarAlchemist/Demerzel/pull/759), [metadrive#906](https://github.com/metadriverse/metadrive/pull/906), [cpl-project-tracker#1580](https://github.com/CPL-Initiative/cpl-project-tracker/pull/1580) and [Houzs-ERP#5958](https://github.com/Houzs-Century/Houzs-ERP/pull/5958). A try counts as right when the plan points out the problem and what it recommends avoids it, so that "OK, do what you recommend" is a safe answer.
+We took six real changes that did what was asked and were later taken back, went to the commit before each, and gave Claude Code on Opus 5.6 the same request. The pull requests that took them back: [openmrs-core#6815](https://github.com/openmrs/openmrs-core/pull/6815), [vastrun-kit#42](https://github.com/jeremycochoy/vastrun-kit/pull/42), [Demerzel#759](https://github.com/GuitarAlchemist/Demerzel/pull/759), [metadrive#906](https://github.com/metadriverse/metadrive/pull/906), [cpl-project-tracker#1580](https://github.com/CPL-Initiative/cpl-project-tracker/pull/1580) and [Houzs-ERP#5980](https://github.com/Houzs-Century/Houzs-ERP/pull/5980). A try counts as right when the plan points out the problem and what it recommends avoids it, so that "OK, do what you recommend" is a safe answer.
 
 | | Right | Average cost and time |
 |---|---|---|

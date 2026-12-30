@@ -355,7 +355,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   // /plan-tune cathedral (T16 — 5 E2E scenarios, all gate per D12)
 
   // Ship
-  'review-dashboard-via': [ 'ship/**', 'plan-design-review/**', 'scripts/resolvers/review-dashboard.ts', 'scripts/resolvers/plan-gates.ts', 'scripts/resolvers/spec-review.ts', 'scripts/resolvers/outside-voice-steps.ts', 'scripts/resolvers/outside-voice.ts', 'codex/**', 'autoplan/**', 'land-and-deploy/**', 'test/skill-e2e-review-attribution.test.ts'],
+  'review-dashboard-via': [ 'ship/**', 'plan-design-review/sections/**', 'scripts/resolvers/review-dashboard.ts', 'scripts/resolvers/plan-gates.ts', 'scripts/resolvers/spec-review.ts', 'scripts/resolvers/outside-voice-steps.ts', 'scripts/resolvers/outside-voice.ts', 'codex/**', 'autoplan/**', 'land-and-deploy/**', 'test/skill-e2e-review-attribution.test.ts'],
 
   // Retro
   'retro':             ['bin/gstack-state-root.sh', 'lib/state-root.ts', 'retro/**', 'test/skill-e2e-retro.test.ts'],

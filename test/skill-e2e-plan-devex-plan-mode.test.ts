@@ -1,8 +1,7 @@
 /**
  * plan-devex-review plan-mode smoke (gate, paid, real-PTY).
  *
- * See test/skill-e2e-plan-ceo-plan-mode.test.ts for the shared assertion
- * contract. Exercises the same contract against /plan-devex-review.
+ * /plan-devex-review asks before it writes a plan, or reaches plan_ready.
  */
 
 import { test, expect } from 'bun:test';
@@ -38,8 +37,7 @@ describeE2E('plan-devex-review plan-mode smoke (gate)', () => {
     assertNoPlanFileDecisions(obs, planFileHasDecisionsSection);
   }, CAPTURE_LONG_MS);
 
-  // v1.21+ regression: see skill-e2e-plan-ceo-plan-mode.test.ts for the
-  // contract. With AskUserQuestion blocked the decision must still be asked
+  // v1.21+ regression. With AskUserQuestion blocked the decision must still be asked
   // (the prose fallback, observed as 'asked'); a plan-file ## Decisions
   // section is not a substitute. Failure signals also include 'auto_decided'
   // (AUTO_DECIDE without opt-in) plus the standard silent_write/exited/timeout.

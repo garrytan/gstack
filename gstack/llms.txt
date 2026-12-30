@@ -55,7 +55,7 @@ Conventions:
 - [/office-hours](office-hours/SKILL.md): YC Office Hours: Startup mode (product/demand validation) and Builder mode (side-project/OSS ideation to design doc); not for narrow code/schema Q&A.
 - [/open-gstack-browser](open-gstack-browser/SKILL.md): Launch GStack Browser: AI-controlled Chromium with the sidebar extension baked in.
 - [/pair-agent](pair-agent/SKILL.md): Pair a remote AI agent with your browser.
-- [/plan-ceo-review](plan-ceo-review/SKILL.md): Asks whether a plan is the right thing to build: what is really behind the request, what already does it, whether something smaller is enough, who would lose something that works today.
+- [/plan-ceo-review](plan-ceo-review/SKILL.md): Asks whether a plan is the right thing to build, and changes it if it isn't.
 - [/plan-design-review](plan-design-review/SKILL.md): Designer's eye plan review (interactive).
 - [/plan-devex-review](plan-devex-review/SKILL.md): Interactive developer experience plan review.
 - [/plan-eng-review](plan-eng-review/SKILL.md): Makes a plan ready to build: checks it against the code, finds what it forgot (existing data, parallel runs, half-failed steps) and fixes the plan.

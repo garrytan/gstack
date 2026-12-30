@@ -89,9 +89,9 @@ One pass, by you, with no subagent. **First find out whether this is the right t
 
 **What you find changes the plan, not only the notes.** People often answer just "do it", so what you recommend has to be right when they do. If the request, taken word for word, would take away something that works, do harm in a rare case or build a second copy, then plan the version that doesn't, and offer the word-for-word version as the other choice, with what it costs. A harm you list as a risk while your own steps still cause it isn't handled. That also goes for a fault in the existing code that your change builds on.
 
-Make that choice the first entry under `## Big decisions`: a change of direction is their choice: ask it, never take it. Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.
+Put it first under `## Big decisions`: a change of direction is their choice: ask it, never take it. Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.
 
-**Then plan the smallest version.** Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test. For every new moving part, what simpler thing did you reject, and why? For any LLM step, what would plain code get? Say what people see first, empty, loading or broken. If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.
+**Then plan the smallest version.** Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test. For every new moving part, what simpler thing did you reject, and why? For any LLM step, what would plain code get? Say what people see first, empty or loading, and does each error say what broke and how to fix it? If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.
 
 Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Optional extras and TODOS.md additions go in the plan as choices, recommended off.
 
@@ -134,12 +134,12 @@ Under "What can't be undone", judge what happens if the plan is wrong, not wheth
 Give this tool call its full ten minutes. `<YOUR_MODEL>` is the model you are, so the reader comes from another family:
 
 ```bash
-RUN="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp"; mkdir -p "$RUN"; echo '*' > "$RUN/.gitignore"
-RUN="$RUN/autoplan/$(date +%Y%m%d-%H%M%S)"; echo "RUN=$RUN"
+RUN="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/autoplan"; mkdir -p "$RUN"; echo '*' > "$RUN/../.gitignore"
+RUN="$RUN/$(date +%Y%m%d-%H%M%S)"; echo "RUN=$RUN"
 GSTACK_SESSION_KIND=interactive ~/.claude/skills/gstack/bin/gstack-autoplan run --out "$RUN" --plan "<ACTIVE_PLAN>" --native-model "<YOUR_MODEL>"
 ```
 
-Each `POINT:` is something that model would change. Fix what you agree with, then answer every point on one line under `## Review record`: `- F1: fixed: <what changed>` or `- F2: kept: <why>`. Run the printed `revise`. A serious point you keep becomes the owner's choice. There is no second read.
+Each `POINT:` is something that model would change. Fix what you agree with, then answer every point on one line under `## Review record`: `- F1: fixed: <what changed>` or `- F2: kept: <why>`. Run the printed `revise`. A serious point you keep becomes the owner's choice.
 
 If no such model is set up or the call fails, the run goes on to approval and says why. Never read it yourself as the second model.
 
