@@ -2,8 +2,14 @@
   "$schema": "https://gstack.dev/schemas/section-manifest.json",
   "skill": "benchmark",
   "version": 1,
-  "note": "PASSIVE registry (v2 plan T9 / CM2). id/file/title/trigger text ONLY. The skeleton's Phase 5 decides WHEN to read; no machine predicate here (plan D3).",
+  "note": "PASSIVE registry (v2 plan T9 / CM2). id/file/title/trigger text ONLY. The skeleton decides WHEN to read; no machine predicate here (plan D3).",
   "sections": [
+    {
+      "id": "win-hunt",
+      "file": "win-hunt.md",
+      "title": "Hunt for slow code",
+      "trigger": "a hunt (`--hunt`, or slow code to speed up)"
+    },
     {
       "id": "vet-the-number",
       "file": "vet-the-number.md",

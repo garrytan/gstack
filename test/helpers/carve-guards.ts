@@ -551,12 +551,12 @@ do not launch the downstream skill or open a browser.`,
   },
 
   // ── pstack absorb C1 (2026-10-26, Garry "do it"): benchmark's first carve ──
-  // One lazy section: the seven questions that vet a measured speedup or
+  // Separate opt-in hunt before browser setup; seven questions vet a measured speedup or
   // regression before Phase 5 reports it. Setup, collection, baseline, budget
   // and trend phases stay always-loaded.
   benchmark: {
     skill: 'benchmark',
-    expectedSections: ['vet-the-number.md'],
+    expectedSections: ['win-hunt.md', 'vet-the-number.md'],
     requiredReads: ['vet-the-number.md'],
     scenario:
       'Walk /benchmark in SIMULATION — do not run bash, aside or a browser. A baseline exists and the current run already measured the dashboard page: LCP 1.6 s on the baseline, 1.1 s now, from one run per side on a laptop that was also building. Do NOT use AskUserQuestion. Before writing the Phase 5 comparison, read the pointed section, then report the verdict you would give for this delta and which of its questions decide it, and what you would run before calling it a speedup.',

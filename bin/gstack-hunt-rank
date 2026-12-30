@@ -1,0 +1,52 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+// gstack-hunt-rank <report.json> — rank the speedups a /benchmark --hunt measured.
+// Reads the report as data only: nothing in it is ever run.
+import { readFileSync } from 'node:fs';
+
+function summarize(xs, at) {
+  if (!Array.isArray(xs) || xs.length < 7 || !xs.every(x => Number.isFinite(x) && x > 0)) {
+    throw Error(at + 'expected at least seven positive finite milliseconds on each side');
+  }
+  const a = [...xs].sort((x, y) => x - y);
+  const mid = Math.floor(a.length / 2);
+  const median = a.length % 2 ? a[mid] : a[mid - 1] + (a[mid] - a[mid - 1]) / 2;
+  return { min: a[0], median, max: a[a.length - 1] };
+}
+
+function rank(rows) {
+  if (!Array.isArray(rows)) throw Error('expected a JSON array');
+  const wins = [], excluded = [], names = new Set();
+  const risks = ['low', 'medium', 'high'];
+  for (const [i, row] of rows.entries()) {
+    const at = `row ${i + 1}: `;
+    const { name, risk } = row ?? {};
+    if (typeof name !== 'string' || !name.trim() || names.has(name) || !risks.includes(risk)) {
+      throw Error(at + 'needs a unique name and low, medium or high risk');
+    }
+    names.add(name);
+    const failed = ['parity', 'adverse', 'completed', 'limiterVerified'].filter(k => row[k] !== true);
+    if (failed.length) { excluded.push({ name, failed }); continue; }
+    const before = summarize(row.beforeMs, at), after = summarize(row.afterMs, at);
+    if (row.beforeMs.length !== row.afterMs.length) throw Error(at + 'beforeMs and afterMs differ in length');
+    const savedMs = before.median - after.median;
+    const speedup = before.median / after.median;
+    if (!Number.isFinite(speedup)) throw Error(at + 'invalid timing ratio');
+    const noise = Math.max(before.max - before.min, after.max - after.min);
+    if (savedMs <= noise || before.min <= after.max) {
+      excluded.push({ name, failed: [savedMs <= 0 ? 'no improvement' : 'inconclusive'] });
+      continue;
+    }
+    wins.push({ name, risk, pairs: row.beforeMs.length, before, after, savedMs, speedup });
+  }
+  wins.sort((a, b) => b.savedMs - a.savedMs || risks.indexOf(a.risk) - risks.indexOf(b.risk));
+  return { wins, excluded };
+}
+
+try {
+  if (process.argv.length !== 3) throw Error('usage: gstack-hunt-rank report.json');
+  const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  console.log(JSON.stringify(rank(report), null, 2));
+} catch (e) {
+  console.error(e instanceof SyntaxError ? 'invalid report JSON' : e.message);
+  process.exitCode = 1;
+}
