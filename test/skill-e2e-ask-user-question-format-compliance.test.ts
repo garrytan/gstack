@@ -1,63 +1,73 @@
 /**
  * AskUserQuestion format-compliance gate (gate, paid, native SDK tool capture).
  *
- * Drives the real four-mode question through AskUserQuestion, then captures its
- * exact public permission-callback fields without answering. The 12-turn/240s
- * capture keeps its original bounds. Grades remain all 7 decision-brief format
- * elements and recommendation substance >=4; capture is not workflow completion.
+ * Drives /plan-design-review to its first question through AskUserQuestion, then
+ * captures the exact public permission-callback fields without answering. It
+ * checks the fields software reads (one Recommendation line, exactly one
+ * (recommended) option) and recommendation substance >=4; the periodic
+ * skill-e2e-auq-matrix holds the same bar for the other question-heavy skills.
  */
 import { test, expect } from 'bun:test';
 import { CAPTURE_MS } from './helpers/eval-budgets';
 import { describeE2ETier } from './helpers/e2e-gate';
 import * as fs from 'node:fs';
+import { captureNativeFirstAuq, type NativeAuqCapture } from './helpers/auq-native-capture';
 import {
-  setupPlanCeoDir,
-  captureModeSelectionAuq,
+  setupSkillDir,
+  skillFromWorktree,
   scoreAuqFormat,
+  auqMachineFormatProblems,
   gradeAuqRecommendation,
-  carvedSkill,
 } from './helpers/auq-sdk-capture';
 
 const describeE2E = describeE2ETier('gate');
 const runId = `auq-format-gate-${process.env.EVALS_RUN_ID ?? 'local'}`;
 
+const PLAN = `# Plan: Launch a "developer-friendly" pricing tier
+
+## Goal
+Increase developer adoption.
+
+## Success metric
+More signups.
+
+## Premise
+We haven't talked to any developers about whether price is the barrier. The team
+agreed it "feels like" it should be cheaper. We'll add a new Stripe tier, a React
+pricing page, a Postgres entitlements table, and a Redis cache — no tests
+mentioned, no rollout plan, no auth check on the upgrade endpoint.
+
+## UI
+A new pricing page with a comparison table, plan cards, and an upgrade modal.
+`;
+
 describeE2E('AskUserQuestion format compliance (gate)', () => {
   test(
-    "/plan-ceo-review's first AskUserQuestion is a compliant decision brief (7/7 + substance)",
+    "/plan-design-review's first AskUserQuestion is a compliant decision brief",
     async () => {
-      const carved = carvedSkill();
-      const dir = setupPlanCeoDir({
-        skillMd: carved.skillMd,
-        sectionsFrom: carved.sectionsFrom,
-        tmpPrefix: 'auq-format-gate-',
+      const skillName = 'plan-design-review';
+      const dir = setupSkillDir({
+        skillName, ...skillFromWorktree(skillName), fixtures: { 'plan.md': PLAN }, tmpPrefix: 'auq-format-gate-',
       });
 
-      let text = '';
+      let capture: NativeAuqCapture;
       try {
-        text = await captureModeSelectionAuq({ planDir: dir, testName: 'auq-format-gate', runId });
+        capture = await captureNativeFirstAuq({
+          planDir: dir, skillName, testName: 'auq-format-gate', runId,
+          scenario: 'Read plan.md — that is the plan to review (it has UI scope). Walk the review until the first AskUserQuestion.',
+        });
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
 
-      if (!text.trim()) {
-        throw new Error('No AskUserQuestion captured — the skill never reached its mode-selection question.');
+      const text = capture.text;
+      if (!text.trim()) throw new Error('No AskUserQuestion captured — the skill never reached its first question.');
+      const problems = auqMachineFormatProblems(capture.question);
+      if (problems.length > 0) {
+        throw new Error(`AskUserQuestion format: ${problems.join('; ')}\n--- captured AUQ ---\n${text}`);
       }
 
-      // All 7 mandated decision-brief elements (ELI10, Recommendation, Pros/cons,
-      // ✅, ❌, Net, (recommended)).
       const fmt = scoreAuqFormat(text);
-      if (fmt.missing.length > 0) {
-        throw new Error(
-          `AskUserQuestion missing ${fmt.missing.length} mandated format element(s): ` +
-            `${fmt.missing.join(', ')}\n--- captured AUQ ---\n${text}`,
-        );
-      }
-
-      // Mode selection is kind-differentiated → the kind-note must be present and
-      // a numeric completeness score must be absent.
-      expect(text).toMatch(/options differ in kind/i);
-
-      // Recommendation must be substantive, not boilerplate.
       const g = await gradeAuqRecommendation(text);
       // eslint-disable-next-line no-console
       console.log(

@@ -47,29 +47,6 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(resultFmt).toContain(USER_TEXT_RULE);
   });
 
-  test('generated /plan-ceo-review files encode all four rules and keep real security checks', () => {
-    const ceoSkill = flat(read('plan-ceo-review/SKILL.md'));
-    const ceoSections = flat(read('plan-ceo-review/sections/review-sections.md'));
-
-    expect(ceoSkill).toContain(USER_TEXT_RULE);
-
-    for (const [name, text] of [
-      ['plan-ceo-review/SKILL.md', ceoSkill],
-    ] as const) {
-      expect(text, name).toMatch(/concrete (?:named )?harm/i);
-      expect(text, name).toMatch(/coverage/i);
-      expect(text, name).toMatch(/never (?:be )?default `\(recommended\)`/i);
-      expect(text, name).toMatch(/public commits\/posts/i);
-      expect(text, name).toMatch(/destructive actions/i);
-    }
-
-    expect(ceoSections).toMatch(/No hidden restrictive defaults/i);
-    expect(ceoSections).toMatch(/Attack surface/i);
-    expect(ceoSections).toMatch(/input validation/i);
-    expect(ceoSections).toMatch(/Authorization/i);
-    expect(ceoSections).toMatch(/secrets\/credentials/i);
-  });
-
   test('AskUserQuestion Format enforces concrete-harm and narrowing-option guard on plan review skills without bloating non-plan skills', () => {
     const makeCtx = (skillName: string): TemplateContext => ({
       skillName,

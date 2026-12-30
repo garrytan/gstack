@@ -23,7 +23,6 @@ const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').repl
 const RESOLVER_CTX: TemplateContext = {
   skillName: 'review',
   tmplPath: 'review/SKILL.md.tmpl',
-  benefitsFrom: [],
   host: 'claude',
   paths: HOST_PATHS.claude,
   preambleTier: 2,

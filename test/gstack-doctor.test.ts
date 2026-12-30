@@ -115,10 +115,10 @@ describe('gstack-doctor', () => {
 
   test('a hook shim that does not parse fails the hooks row', () => {
     const f = makeFixture();
-    write(path.join(f.root, 'plan-ceo-review/bin/mode-handoff-hook'), '#!/bin/sh\nif then\n', 0o755);
+    write(path.join(f.root, 'freeze/bin/check-freeze.sh'), '#!/bin/sh\nif then\n', 0o755);
     const r = doctor(f);
     expect(r.row('hooks').state).toBe('fail');
-    expect(r.row('hooks').detail).toContain('plan-ceo-review/bin/mode-handoff-hook');
+    expect(r.row('hooks').detail).toContain('freeze/bin/check-freeze.sh');
     expect(r.row('hooks').fix).toContain('./setup');
     expect(r.status).toBe(1);
   });

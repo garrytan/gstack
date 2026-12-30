@@ -87,7 +87,6 @@ export type { Model } from '../models';
 export interface TemplateContext {
   skillName: string;
   tmplPath: string;
-  benefitsFrom?: string[];
   host: Host;
   paths: HostPaths;
   preambleTier?: number;  // 1-4, controls which preamble sections are included
@@ -159,7 +158,7 @@ export interface ModuleFilter {
   fullRoot?: string;
 }
 
-/** Resolver function signature. args is populated for parameterized placeholders like {{INVOKE_SKILL:name}}. */
+/** Resolver function signature. args is populated for parameterized placeholders like {{TASKS_SECTION_EMIT:design-review}}. */
 export type ResolverFn = (ctx: TemplateContext, args?: string[]) => string;
 
 // NOTE: a gated-resolver mechanism (ResolverEntry { resolve, appliesTo } +

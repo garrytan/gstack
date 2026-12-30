@@ -11,6 +11,8 @@
 #                                  they would leave this machine, and send nothing
 #   gstack-telemetry-sync --seen   the person saw setup's notice about usage
 #                                  counts: the day before the first send starts
+#   gstack-telemetry-sync --clear  usage counts are off: delete every row that
+#                                  wasn't sent yet (exit 1 when that fails)
 #
 # Env overrides (for testing):
 #   GSTACK_HOME           — relocate the state root (chain: bin/gstack-state-root.sh)
@@ -18,12 +20,13 @@
 #   GSTACK_SUPABASE_URL        — override Supabase project URL
 set -uo pipefail
 
-SHOW=0; SEEN=0
+SHOW=0; SEEN=0; CLEAR=0
 case "${1:-}" in
   '') ;;
   --show) SHOW=1 ;;
   --seen) SEEN=1 ;;
-  *) echo "usage: gstack-telemetry-sync [--show|--seen]" >&2; exit 2 ;;
+  --clear) CLEAR=1 ;;
+  *) echo "usage: gstack-telemetry-sync [--show|--seen|--clear]" >&2; exit 2 ;;
 esac
 GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 _lab_early_active=0
@@ -55,12 +58,66 @@ if [ "$SEEN" -eq 1 ]; then
   exit
 fi
 
-# Egress receipt helpers (_receipted_curl): receipt-before-send, fail-closed.
-. "$GSTACK_DIR/bin/gstack-egress-lib.sh"
 ANALYTICS_DIR="$STATE_DIR/analytics"
 JSONL_FILE="$ANALYTICS_DIR/skill-usage.jsonl"
 CURSOR_FILE="$ANALYTICS_DIR/.last-sync-line"
 RATE_FILE="$ANALYTICS_DIR/.last-sync-time"
+
+# Sets CURSOR (lines already handled) and TOTAL_LINES.
+read_cursor() {
+  CURSOR=0
+  if [ -f "$CURSOR_FILE" ]; then
+    CURSOR="$(cat "$CURSOR_FILE" 2>/dev/null | tr -d ' \n\r\t')"
+    # Validate: must be a non-negative integer
+    case "$CURSOR" in ""|*[!0-9]*) CURSOR=0 ;; esac
+  fi
+
+  # Safety: if cursor exceeds file length, reset
+  TOTAL_LINES="$(wc -l < "$JSONL_FILE" | tr -d ' \n\r\t')"
+  if [ "$CURSOR" -gt "$TOTAL_LINES" ] 2>/dev/null; then
+    CURSOR=0
+  fi
+}
+
+# Empties the lines of rows that would still go out. The lines themselves stay,
+# so the line number a send running right now saves afterwards is still right.
+# Sent rows and the rows only gstack-analytics reads are kept.
+clear_unsent() {
+  local tmp="" pending=""
+  for pending in "$ANALYTICS_DIR"/.pending-*; do
+    [ ! -e "$pending" ] || rm -f "$pending" || return 1
+  done
+  [ -e "$JSONL_FILE" ] || return 0
+  [ -r "$JSONL_FILE" ] || return 1
+  read_cursor
+  tmp="$(mktemp "$ANALYTICS_DIR/.clear-XXXXXX")" || return 1
+  if cp -p "$JSONL_FILE" "$tmp" \
+    && LC_ALL=C awk -v sent="$CURSOR" 'NR > sent && index($0, "{\"v\":1,") == 1 { print ""; next } { print }' "$JSONL_FILE" > "$tmp"; then
+    if cmp -s "$tmp" "$JSONL_FILE"; then rm -f "$tmp"; return 0; fi
+    if [ -L "$JSONL_FILE" ]; then cat "$tmp" > "$JSONL_FILE" && rm -f "$tmp" && return 0
+    else mv -f "$tmp" "$JSONL_FILE" && return 0; fi
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+if [ "$CLEAR" -eq 1 ]; then
+  # The time goes first: it stops a send already running, and rows in another
+  # state root. It is written again last, so it is newer than the log
+  # (gstack-skill-start compares the two).
+  mark() { { mkdir -p "$STATE_DIR" && printf '%s\n' "$1" > "$STATE_DIR/.telemetry-cleared"; } 2>/dev/null; }
+  NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  mark "$NOW" || true
+  if clear_unsent 2>/dev/null; then mark "$NOW" || true; exit 0; fi
+  # Rows left behind from this very second must not go out either.
+  LATER="$(date -u -d '+1 second' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+1S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "$NOW")"
+  if mark "$LATER"; then echo "gstack: couldn't delete the usage counts that weren't sent yet from $ANALYTICS_DIR, but they won't be sent." >&2
+  else echo "gstack: couldn't delete the usage counts that weren't sent yet from $ANALYTICS_DIR, so they could still go out if usage counts are turned on again." >&2; fi
+  exit 1
+fi
+
+# Egress receipt helpers (_receipted_curl): receipt-before-send, fail-closed.
+. "$GSTACK_DIR/bin/gstack-egress-lib.sh"
 
 # Source Supabase config if not overridden by env
 if [ -z "${GSTACK_SUPABASE_URL:-}" ] && [ -f "$GSTACK_DIR/supabase/config.sh" ]; then
@@ -143,18 +200,9 @@ else
 fi
 
 # ─── Read cursor ─────────────────────────────────────────────
-CURSOR=0
-if [ -f "$CURSOR_FILE" ]; then
-  CURSOR="$(cat "$CURSOR_FILE" 2>/dev/null | tr -d ' \n\r\t')"
-  # Validate: must be a non-negative integer
-  case "$CURSOR" in ""|*[!0-9]*) CURSOR=0 ;; esac
-fi
-
-# Safety: if cursor exceeds file length, reset
-TOTAL_LINES="$(wc -l < "$JSONL_FILE" | tr -d ' \n\r\t')"
-if [ "$CURSOR" -gt "$TOTAL_LINES" ] 2>/dev/null; then
-  CURSOR=0
-fi
+read_cursor
+gstack_telemetry_cleared_select
+CLEARED="$_gstack_tel_cleared"
 
 # Nothing new to sync
 if [ "$CURSOR" -ge "$TOTAL_LINES" ] 2>/dev/null; then
@@ -179,6 +227,11 @@ while [ "$READ" -lt "$MAX_LINES" ] && IFS= read -r LINE; do
   # Only gstack-telemetry-log's own rows go out. The other rows in this file
   # are for gstack-analytics on this machine, and ingest never stored them.
   case "$LINE" in '{"v":1,'*) ;; *) continue ;; esac
+  # Usage counts were off after this row was written.
+  if [ -n "$CLEARED" ]; then
+    ROW_TS="${LINE#*\"ts\":\"}"
+    if [[ "${ROW_TS%%\"*}" < "$CLEARED" ]]; then continue; fi
+  fi
 
   # Strip local-only fields (keep v, ts, sessions as-is for edge function).
   # jq del() is structural — a value containing an escaped quote (repo names,
@@ -278,8 +331,15 @@ PAYLOAD_FILE="$(mktemp "${TMPDIR:-/tmp}/gstack-sync-payload-XXXXXX")" || {
 printf '%s' "$BATCH" > "$PAYLOAD_FILE"
 DEST_HOST="${SUPABASE_URL#*://}"
 DEST_HOST="${DEST_HOST%%/*}"
+# The last look before the bytes leave: usage counts may have been turned off
+# (and even on again) since the rows were read.
+if_still_on() {
+  gstack_telemetry_cleared_select
+  [ "$_gstack_tel_cleared" = "$CLEARED" ] && [ "$("$GSTACK_DIR/bin/gstack-telemetry-tier" --send 2>/dev/null || true)" = "$TIER" ] || return 1
+  "$@"
+}
 HTTP_CODE="$(GSTACK_HOME="$STATE_DIR" _receipted_curl closed telemetry-sync "$DEST_HOST" telemetry-events "telemetry=$TIER" "$PAYLOAD_FILE" \
-  curl -s -w '%{http_code}' --max-time 10 \
+  if_still_on curl -s -w '%{http_code}' --max-time 10 \
   -X POST "${SUPABASE_URL}/functions/v1/telemetry-ingest" \
   -H "Content-Type: application/json" \
   -H "apikey: ${ANON_KEY}" \

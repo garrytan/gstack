@@ -826,7 +826,7 @@ describe('pass-rates CLI', () => {
 
   test('--dir prints per-case pass rates; --gate fails only on ACTION REQUIRED', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-cli-'));
-    const id = 'plan-ceo-review-format-mode';
+    const id = 'plan-ceo-review-prosons-cadence';
     const records = Array.from({ length: 12 }, (_, i) => ({ ...trial(id, i < 11 ? 'passed' : 'failed'), kind: 'behavior' as const, tier: 'periodic' }));
     fs.writeFileSync(path.join(dir, 'trial-outcomes.jsonl'), formatTrialOutcomes(records));
     const shown = cli(['--dir', dir, '--case', id]);

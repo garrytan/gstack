@@ -124,11 +124,10 @@ describe('paid/free dependency boundary', () => {
       expect(result.coverage?.unknownFiles, file).toEqual([]);
       expect(result.selection, file).toEqual({ e2e: [], judges: [] });
     }
-    // ETHOS.md is read by the /office-hours and /plan-ceo-review prompts, so it selects their cases, not the whole gate.
+    // ETHOS.md is read by the /office-hours prompt, so it selects their cases, not the whole gate.
     const ethos = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['ETHOS.md', 'NOTICE.md'] });
     expect(ethos.coverage?.mode).toBe('pr');
     expect(ethos.coverage?.unknownFiles).toEqual([]);
-    expect(ethos.selection.e2e).toContain('plan-ceo-review-plan-mode');
     expect(ethos.selection.e2e).toContain('office-hours-auto-mode');
     expect(ethos.selection.judges).toEqual([]);
     expect(ethos.selection.e2e!.length).toBeLessThan(10);
@@ -242,7 +241,7 @@ describe('paid/free dependency boundary', () => {
       expect(result.judges).toEqual(category === 'e2e' ? [] : ['quality']);
     }
     const real = computePaidCaseSelection({ profile: 'pr', env: {},
-      changedFiles: [file, 'plan-ceo-review/SKILL.md.tmpl', 'retro/SKILL.md'] });
+      changedFiles: [file, 'plan-design-review/SKILL.md.tmpl', 'retro/SKILL.md'] });
     expect(real.coverage?.mode).toBe('pr');
     expect(real.selection.e2e).toContain('auq-format-gate');
     expect(real.selection.e2e?.every(id => PR_PROFILE_CASE_IDS.includes(id as typeof PR_PROFILE_CASE_IDS[number]))).toBe(true);

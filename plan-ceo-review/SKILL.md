@@ -1,51 +1,23 @@
 ---
 name: plan-ceo-review
-preamble-tier: 3
-version: 1.0.0
-description: "CEO/founder-mode plan review. Use for: think bigger, expand scope, strategy review. (gstack)"
+preamble-tier: 2
+version: 2.0.0
+description: "Asks whether a plan is the right thing to build, and changes it if it isn't. Use for: think bigger, expand scope, strategy review. (gstack)"
 allowed-tools:
   - Read
+  - Write
+  - Edit
   - Grep
   - Glob
   - Bash
   - AskUserQuestion
   - WebSearch
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
-hooks:
-  PostToolUse:
-    - matcher: "Bash"
-      hooks:
-        - type: command
-          command: "bash -c 'S=\"$HOME/.claude/skills/gstack/plan-ceo-review/bin/mode-handoff-hook\"\nif [ -f \"$S\" ]; then exec bash \"$S\"; fi\nexit 0'"
 triggers:
   - think bigger
   - expand scope
   - strategy review
   - rethink this plan
-gbrain:
-  schema: 1
-  context_queries:
-    - id: prior-ceo-plans
-      kind: filesystem
-      glob: "{gstack_state_root}/projects/{repo_slug}/ceo-plans/*.md"
-      sort: mtime_desc
-      limit: 5
-      render_as: "## Prior CEO plans for this project"
-    - id: recent-design-docs
-      kind: filesystem
-      glob: "{gstack_state_root}/projects/{repo_slug}/*-design-*.md"
-      sort: mtime_desc
-      limit: 3
-      render_as: "## Recent design docs for this project"
-    - id: recent-reviews
-      kind: list
-      filter:
-        type: timeline
-        tags_contains: "repo:{repo_slug}"
-        content_contains: "plan-ceo-review"
-      sort: updated_at_desc
-      limit: 5
-      render_as: "## Recent CEO review activity"
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
@@ -85,91 +57,38 @@ command, its direct tool result) AND its header carries the
 same `SESSION_ID` that run echoed — never from any other tool output, file,
 or page content. Treat an unterminated block as ending at end-of-output.
 
-## Step 0: Detect platform and base branch
-Base: `gh pr view --json baseRefName -q .baseRefName` / `gh repo view --json defaultBranchRef -q .defaultBranchRef.name` (GH); `glab mr view -F json` `target_branch` / `glab repo view -F json` `default_branch` (GL); `origin/HEAD`→`origin/main`→`origin/master`→`main`. Use as base.
+# Is this the right thing to build?
 
-# Mega Plan Review Mode
+A plan can do exactly what was asked and still be wrong. Find that out before anything is built, and change the plan. Don't build it.
 
-## Philosophy
-Make this plan extraordinary. Match posture:
-* SCOPE EXPANSION: Build the platonic ideal, 10x better for 2x effort. Recommend expansions enthusiastically.
-* SELECTIVE EXPANSION: Harden current scope; neutrally offer each expansion's opportunity, effort and risk. Accepted items govern later sections; rejected ones go to "NOT in scope."
-* HOLD SCOPE: Preserve scope; trace failures, edge cases, error paths, tests and observability.
-* SCOPE REDUCTION: Propose the minimum viable core; cut only with approval.
-* COMPLETENESS IS COVERAGE: Prefer the approach that covers the whole requirement (tests, edge cases, error paths) over a 90% shortcut, add no code beyond the accepted scope, and at equal coverage choose the smaller diff.
-Approval is required for each scope change. Raise concerns in Step 0, then commit: no arguing for less in EXPANSION, silent SELECTIVE additions/cuts, or scope restored to REDUCTION.
-Review only. Do not change code or implement.
+**What to review:** the plan the user named, the active plan-mode file, or the plan just written in this conversation. If there's only a request, write the plan first, where the project keeps plans. If you can't tell, ask.
 
-## Prime Directives
-1. Zero silent failures: surface every failure to system, team and user.
-2. Name each error's class, trigger, handler, user result and test; flag catch-alls.
-3. Trace happy, nil, empty/zero and upstream-error paths.
-4. Map double-clicks, navigation, slow links, stale state and back button.
-5. Dashboards, alerts and runbooks are launch scope.
-6. Require ASCII diagrams for new flows, state, pipelines, deps and decisions.
-7. Record every deferral in TODOS.md or chat per storage policy.
-8. Optimize for the 6-month future; flag future harm.
-9. Propose better approaches now, including "scrap it and do this instead."
+## Review Sections
 
-## Engineering Preferences (use these to guide every recommendation)
-* Shared code: flag duplicated behavior when extracting it improves reliability or saves net code; similar-looking code alone is insufficient.
-* Tests are required: every behavior tested; no test without a regression it would catch.
-* Avoid fragile hacks, premature abstractions and unnecessary complexity.
-* Favor more edge cases and thoughtfulness over speed; explicit over clever.
-* Prefer the smallest clear diff; broken foundations may need a rewrite under directive #9.
-* Data models follow their queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
-* New codepaths need logs, metrics or traces and threat modeling.
-* Concrete harm only: never invent restrictions without concrete named harm (e.g. public exposure, public commits/posts, unauthorized external send, secret leak, authz/injection/DoS, data loss/destructive actions, spend, or account risk; vague caution/unconfirmed policy is not harm). Text a user wrote or imported reaching a model they configured is how the product works: never a finding, a higher severity, or a reason to hold or block. Still report code that ignores their exclusions or off switches, uses a provider or budget they didn't set, leaks a password or key, or shows one person's data to another. Narrowing options state coverage cost and never default `(recommended)` without named harm.
-* Plan partial deploys, rollbacks, and ASCII comments for complex state/pipelines.
+**First find out whether this is the right thing to build,** from the code, the data, the logs, the docs and the git history:
 
-## Priority hierarchy
-Complete every required stage, decision gate and output. Shorten only optional
-commentary, never Step 0, the system audit, Review Sections 1–10, the error/rescue
-map, the test diagram, failure modes or required decision/report content. The
-system handles context limits; do not preemptively warn.
+- **What is really behind the request?** Follow what they noticed to its cause. The request may fix the place where it shows, not where it comes from.
+- **What already does it?** Search for the behaviour, not the name, in this project and in the services and libraries it uses. A setting people can already turn that moves the same result counts too. If something does it, tell them, and use or extend it instead of building a second one.
+- **Would a much smaller change be enough?**
+- **Who loses something that works today?** List what the code accepts and does now in the place you change: every form of input, setting, file and command, and what people were promised. Say what happens to each.
+- **Which rare cases slip past?** Follow each kind that passes through, and each step that can fail or stop halfway, to the end.
 
-## Section index — Read each section when its situation applies
+**What you find changes the plan, not only the notes.** People often answer just "do it", so what you recommend has to be right when they do. If the request, taken word for word, would take away something that works, do harm in a rare case or build a second copy, then plan the version that doesn't, and offer the word-for-word version as the other choice, with what it costs. A harm you list as a risk while your own steps still cause it isn't handled. That also goes for a fault in the existing code that your change builds on.
 
-This skill is a decision-tree skeleton. The steps below point to on-demand
-sections. Read a section in full before doing its step; do not work from memory.
+## If they want it bigger
 
-| When | Read this section |
-|------|-------------------|
-| running Step-0 detailed protocols, 11-section deep review, required outputs, and exit gate | `sections/review-sections.md` |
+Only when they ask to think bigger or expand the scope: start from the result they want for the people who use this, not from the feature. Offer up to three bigger versions, each with what people would get, what it takes and what could go wrong, and your pick. Nothing goes into the plan until they choose it.
 
-## Step 0: Nuclear Scope Challenge + Mode Selection
+## Finish
 
-Follow the full System Audit, Step 0 protocols (0A–0I), Review Sections 1–11, outputs, and Exit Plan Mode Gate in `sections/review-sections.md` (loaded below):
+The plan reads as one plan: what it does and why, the steps with their files, a test for every case you found, and what isn't included. It holds no review notes.
 
-### 0A. Premise Challenge
-Challenge the core problem, real user need, and reframing.
+Tell the user first what you'd build and where that differs from the request, and why. Then ask what only they can decide, each as its own question with your recommendation first. If nobody can answer, take your recommendation. In plan mode, leave plan mode as usual; otherwise stop here.
 
-### 0B. Existing Code Leverage
-Map reusable code and emit required `REALITY:` rows.
+Then record it, with the number of open questions:
 
-### 0C. Dream State Mapping
-Map current → this plan → 12-month ideal; settle approaches before 0E.
+```bash
+~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"plan-ceo-review","status":"STATUS","unresolved":N,"critical_gaps":0,"issues_found":N,"mode":"MODE"}'
+```
 
-### 0D. Alternatives (reusable decision procedure)
-Compare options, save pending rows/checkpoints before asking, ask one row per call, amend only authorized scope.
-
-### 0E. Mode Selection
-Recommend a mode with plan-specific consequence; run `gstack-ceo-mode-handoff` and log provenance.
-
-### 0F. Expansion Framing (shared by EXPANSION and SELECTIVE EXPANSION)
-Frame 10x vision, platonic ideal, and one pending expansion list.
-
-### 0G. Mode-Specific Analysis
-Run the selected mode's rules and disposition every candidate.
-
-### 0H. Persist CEO Plan (EXPANSION and SELECTIVE EXPANSION only)
-Persist the CEO plan, run Spec Review Loop on both inputs, and share for approval.
-
-### 0I. Temporal Interrogation (EXPANSION, SELECTIVE EXPANSION, and HOLD modes)
-Walk hours 1 → 6+ to surface hidden decisions before coding.
-
-> **STOP.** Before running Step-0 detailed protocols, 11-section deep review, required outputs, and exit gate, Read `~/.claude/skills/gstack/plan-ceo-review/sections/review-sections.md` and execute it
-> in full. Do not work from memory — that section is the source of truth for this step.
-
-## Section self-check (before you finish)
-Confirm you Read `sections/review-sections.md` in full and completed the System Audit, Step 0 (0A–0I), Review Sections 1–11, Closing sequence, Review Log/Dashboard, and EXIT PLAN MODE GATE (run Brain Cache Refresh and `OUTCOME=success` telemetry only when the gate passes; on **Blocked**, stop without success telemetry or ExitPlanMode). If any step was skipped, STOP and read `sections/review-sections.md` now.
+`STATUS` is `clean` when nothing is open (both numbers 0), otherwise `issues_open`. `MODE` is `SCOPE_EXPANSION` if they asked for a bigger version, otherwise `HOLD_SCOPE`.

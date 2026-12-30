@@ -123,7 +123,7 @@ the chat — dangling references ("as we discussed", "the earlier option"),
 unexplained shorthand or acronyms, or chat-history artifacts.
 
 After writing, tell the user:
-**"Design doc saved to: {repo path if written, else ~/.gstack path}{when both: ' (cross-session copy in ~/.gstack)'}. /plan-ceo-review will find it automatically."**
+**"Design doc saved to: {repo path if written, else ~/.gstack path}{when both: ' (cross-session copy in ~/.gstack)'}. /autoplan will find it automatically."**
 
 ### Startup mode design doc template:
 
@@ -706,7 +706,7 @@ saved packs: `./setup --add-include plan-design-review`.
 
 **If `PROACTIVE` is `false` or `off`, OR `CONDUCTOR_SESSION: true`:** do NOT auto-launch.
 Recommend in one line (installed skills only) and stop; the user invokes:
-- EXPANSION / ambitious → "Next: `/plan-ceo-review` to pressure-test scope and find the 10-star product."
+- EXPANSION / ambitious → "Next: `/plan-ceo-review` to check it's the right thing to build and find the 10-star product."
 - well-scoped → "Next: `/plan-eng-review` to lock architecture, tests, and edge cases."
 - visual/UX-heavy → if `/plan-design-review` is installed: "Next: `/plan-design-review` for a visual/UX pass." Otherwise: "Next: `/plan-eng-review` to lock architecture, tests, and edge cases (or add `/plan-design-review` without replacing saved packs: `./setup --add-include plan-design-review`)."
 

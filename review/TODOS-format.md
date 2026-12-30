@@ -1,6 +1,6 @@
 # TODOS.md Format Reference
 
-Shared reference for the canonical TODOS.md format. Referenced by `/document-release` and `/plan-ceo-review` (TODOS.md updates section) to ensure consistent TODO item structure.
+The canonical TODOS.md format: the same structure for every item.
 
 ---
 

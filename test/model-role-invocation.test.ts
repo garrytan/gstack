@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { outsideVoiceCommand, outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
 import { RESOLVERS } from '../scripts/resolvers/index';
-import { generateCodexPlanReview, generateCodexSecondOpinion } from '../scripts/resolvers/outside-voice-steps';
+import { generateCodexSecondOpinion } from '../scripts/resolvers/outside-voice-steps';
 import { generateDesignOutsideVoices } from '../scripts/resolvers/design';
 import { generateImplementationModelHandoff } from '../scripts/resolvers/plan-review';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
@@ -145,8 +145,6 @@ describe('plan-review role membership in shared generators', () => {
 
   const roleBearing: Array<[string, (ctx: TemplateContext) => string]> = [
     ['spec', ctx => RESOLVERS.OUTSIDE_INVOCATION(ctx, ['spec'])],
-    ['plan-ceo-review', generateCodexPlanReview],
-    ['plan-eng-review', generateCodexPlanReview],
     ['plan-design-review', generateDesignOutsideVoices],
   ];
   const noRole: Array<[string, (ctx: TemplateContext) => string]> = [

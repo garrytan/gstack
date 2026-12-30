@@ -152,16 +152,3 @@ describe('/office-hours writes the plan copy through before telemetry (#542)', (
     expect(fs.existsSync(`${doc}.plan-copy`)).toBe(false);
   }));
 });
-
-describe('plan reviews act on the helper lines (#542)', () => {
-  const targets: Array<[string, string]> = [
-    ['plan-ceo-review', 'plan-ceo-review/sections/review-sections.md'],
-  ];
-  for (const [skill, relPath] of targets) {
-    test(`${skill} follows DESIGN_PLAN_COPY and STALE_DESIGN_DOC`, () => {
-      const text = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
-      expect(text).toContain('DESIGN_PLAN_COPY');
-      expect(text).toContain('STALE_DESIGN_DOC');
-    });
-  }
-});

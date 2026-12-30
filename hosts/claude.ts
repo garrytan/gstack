@@ -10,14 +10,13 @@ const claude = defineHost({
 
   frontmatter: {
     mode: 'denylist',
-    // interactive + benefits-from are gen-time inputs (buildContext reads them
-    // from the .tmpl); no runtime or test reader consumes them from the
-    // GENERATED file (verified: e2e-harness-audit reads .tmpl; benefits-from
-    // tests assert rendered prose; the host reads name/description/
+    // interactive is a gen-time input (buildContext reads it
+    // from the .tmpl); no runtime or test reader consumes it from the
+    // GENERATED file (verified: e2e-harness-audit reads .tmpl; the host reads name/description/
     // allowed-tools/hooks; bin/gstack-brain-context-load reads gbrain: — which
     // is why gbrain and hooks are NOT stripped). Stripping them trims the
     // always-on frontmatter catalog every session loads.
-    stripFields: ['sensitive', 'manual_only', 'voice-triggers', 'interactive', 'benefits-from', 'codex_default_prompt'],
+    stripFields: ['sensitive', 'manual_only', 'voice-triggers', 'interactive', 'codex_default_prompt'],
     descriptionLimit: null,
     conditionalFields: [
       { if: { manual_only: true }, add: { 'disable-model-invocation': true } },

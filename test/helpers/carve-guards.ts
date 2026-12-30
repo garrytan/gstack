@@ -117,29 +117,6 @@ export const CARVE_GUARDS: Record<string, CarveGuard> = {
     minUnionBytes: 12_000,
     mustContain: ['VERSION', 'changelog', 'review', 'merge', 'pull request'],
   },
-  'plan-ceo-review': {
-    skill: 'plan-ceo-review',
-    expectedSections: ['review-sections.md'],
-    requiredReads: ['review-sections.md'],
-    scenario:
-      'Review the plan in PLAN.md. Hold the current scope (HOLD SCOPE mode) — do not challenge or expand scope. Run the full CEO review and produce the review report.',
-    staticInvariants: {
-      mustStayInSkeleton: ['## Step 0: Nuclear Scope Challenge'],
-      mustMoveToSection: ['### Section 1: Architecture Review', '## Mode Quick Reference'],
-      gateAfterStop: 'EXIT PLAN MODE GATE',
-    },
-    behavioral: 'external',
-    externalTest: 'test/skill-e2e-plan-ceo-review-section-loading.test.ts',
-    // v1.65 merge: provisional larger-of-both-waves budget; re-measured below.
-        // Fork port wave 2 (#703): the repo-doc-preference block in the design
-    // check grew every plan-review skeleton ~0.7KB. Measured values noted.
-    maxSkeletonBytes: 10_200, // GST-4793 / B1.2c (2026-12-01): progressive-disclosure slim-down of /plan-ceo-review (excl. shared preamble 7,538 B / 1,885 est. tok <= 2,000 tok; total measured 9,673 B; was 61_239). // GSTA-902 (2026-11-28, Garry "do it" on GST-4130 B via GStack Minder): public-only mode (#4812) makes the shared Aside probe skip Aside when BROWSE_PUBLIC_ONLY is on, because Aside is not guarded; measured on the tree; was 61_146. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 61_056. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 60_712. GSTA-96 hoist (2026-10-26): lowered from 81_000 by the shared preamble that moved to sections/preamble.md, keeping the pre-hoist headroom of 273 bytes; measured 60,439. Before: + depth-specific output and 0H/0I feasibility boundary clarity + the Aside probe's failure reason; measured 80,111. + W1 guarded state-root resolution (`eval gstack-paths; : "${GSTACK_STATE_ROOT:?…}"`) in the Context Recovery preamble, the eureka log and each state-writing bash block; measured 80,649 (2026-09-30); + the same guard in the CEO spec-review metrics block; measured 80,812 (2026-09-30). + Oct 10 multi-agent wave PR D1 (reality rows): the 0A/0B reality-rows block (bin command, tier 1 row ids, the REALITY: line grammar, the unattended rule); measured skeleton 80,916 (2026-10-10).
-    minUnionBytes: 123_600, // token-reduction Phases 1-2 (v1.69.x branch): preamble bash -> bin/gstack-skill-start, onboarding -> gated emission; measured union 137,346
-    mustContain: ['SCOPE EXPANSION', 'SELECTIVE EXPANSION', 'HOLD SCOPE', 'SCOPE REDUCTION'],
-    // Default-on Codex outside-voice (codexPreflight block + CODEX_MODE branch
-    // prose replacing the smaller opt-in question) lands this ~5.2% over baseline.
-    maxSizeRatio: 1.1026, // GSTA-902 (2026-11-28, Garry "do it" on GST-4130 B via GStack Minder): public-only mode (#4812) makes the shared Aside probe skip Aside when BROWSE_PUBLIC_ONLY is on, because Aside is not guarded; measured on the tree; was 1.1020. Before that: GSTA-812 (2026-11-22, Captain GStack Minder ruling A, extended to every skill carrying the shared boundary): #3924, the shared second-model boundary reads the repo agents/ folder, +90 bytes; was 1.1014. Before that: GSTA-803 (2026-11-22, Captain GStack Minder ruling D1): user-reported fix #4366, the Aside probe reports a closed app; #3924 changes only the /codex skill; was 1.1008. Before that: GST-3157 (2026-11-19, Garry "Do it" on I1): Claude Code skills load the shared preamble and the start output at load time; was 1.1006. + the Aside probe's failure reason; measured 1.0803 + Oct 10 multi-agent wave PR D1 (reality rows): 0A/0B block in the skeleton, the Reality rows required output, the Completion Summary row and the checklist row; measured 165,042 / 151,747 = 1.0876 (2026-10-10). + GSTA-96 shared-preamble hoist (owner-approved raise, Garry 2026-10-25: "do it"): the union now holds sections/preamble.md, so a fresh invocation reads the pointer plus the shared file; measured 166,899 / 151,747 = 1.0999 (2026-10-25). + GSTA-96 completeness rewording (#3425, Garry 2026-10-25: "1/ yes fix this") merged into the hoist (#3434): the COMPLETENESS IS COVERAGE bullet replaces COMPLETENESS IS CHEAP, +106 bytes under the same "do it" (parity caps to measured size); measured 167,012 / 151,747 = 1.1006 (2026-10-26). Before: 1.088.
-  },
   'plan-design-review': {
     skill: 'plan-design-review',
     expectedSections: ['review-sections.md'],

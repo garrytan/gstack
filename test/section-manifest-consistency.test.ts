@@ -41,7 +41,7 @@ describe('section manifest ↔ filesystem consistency', () => {
   test('the known carved skills are discovered', () => {
     // Tripwire: if a carve regresses (manifest deleted) this catches it.
     expect(CARVED_SKILLS).toContain('ship');
-    expect(CARVED_SKILLS).toContain('plan-ceo-review');
+    expect(CARVED_SKILLS).toContain('plan-design-review');
   });
 
   for (const skill of CARVED_SKILLS) {

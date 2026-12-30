@@ -39,7 +39,6 @@ const CANONICAL_PRINCIPLE_12 =
 const RESOLVER_CTX: TemplateContext = {
   skillName: 'review',
   tmplPath: 'review/SKILL.md.tmpl',
-  benefitsFrom: [],
   host: 'claude',
   paths: HOST_PATHS.claude,
   preambleTier: 2,

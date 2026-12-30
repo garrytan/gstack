@@ -50,15 +50,8 @@ export type OutsideRole = 'plan-review';
 export function outsideVoicePreflight(ctx: TemplateContext, opts: { disabledBehavior: 'skip-all' | 'codex-only' | 'opt-in'; role?: OutsideRole; nativePassName?: string }): string {
   const v = outsideVoiceFor(ctx);
   if (v.id === 'codex' && (opts.disabledBehavior === 'codex-only' || (opts.disabledBehavior === 'skip-all' && !opts.role))) {
-    let preflight = outsideVoiceLabels(ctx, codexPreflight({ disabledBehavior: opts.disabledBehavior, role: !!opts.role, nativePassName: opts.nativePassName }));
-    preflight = preflight.replace('```bash\n', `\`\`\`bash\n${runtimeRootPrelude(ctx)}\n`);
-    if (ctx.skillName === 'plan-ceo-review') {
-      preflight = preflight.replace("follow the workflow's native-review instructions below",
-        'construct the prompt below, then follow **Native fallback**');
-    }
-    return ctx.skillName === 'plan-ceo-review'
-      ? preflight.replace('Skip this section entirely;', 'Skip the reviewer invocation; record disabled coverage as directed below;')
-      : preflight;
+    const preflight = outsideVoiceLabels(ctx, codexPreflight({ disabledBehavior: opts.disabledBehavior, role: !!opts.role, nativePassName: opts.nativePassName }));
+    return preflight.replace('```bash\n', `\`\`\`bash\n${runtimeRootPrelude(ctx)}\n`);
   }
   const bin = toShellPath(ctx.paths.binDir);
   const probe = v.id === 'codex'
@@ -169,8 +162,6 @@ echo ${status('completed')}`;
 }
 
 /** The reviewer's required last line: lib/outside-review-result.ts reads a review clean only from it. */
-export const OUTSIDE_VERDICT_REQUEST = 'End with exactly `VERDICT: CLEAN` (no findings) or `VERDICT: FINDINGS` as the last line.';
-/** The same line as the host agent is told to request it when it writes the prompt. */
 const VERDICT_LAST_LINE = '`VERDICT: CLEAN` or `VERDICT: FINDINGS` as the last line';
 
 /** Claude Code's Bash tool maximum; every outer gate stays at or under it. */
@@ -182,8 +173,6 @@ export function outsideVoiceInvocation(ctx: TemplateContext, requested: OutsideC
   // The provider deadline, not each caller, sets the outer gate (#2776).
   const opts = { ...requested, timeoutMs: Math.min(requested.timeoutMs, OUTSIDE_GATE_MAX_MS - OUTSIDE_CLEANUP_MS) };
   const gateMs = opts.timeoutMs + OUTSIDE_CLEANUP_MS;
-  const planRecommendation = ctx.skillName === 'plan-ceo-review'
-    && (opts.gate ?? 'review') === 'review';
   // ship and review sections are SHA-pinned by test/review-packets-removed.test.ts and already specify a standalone Recommendation line.
   const pinnedReviewSkill = ctx.skillName === 'review';
   const completion = opts.gate === 'spec'
@@ -192,22 +181,17 @@ export function outsideVoiceInvocation(ctx: TemplateContext, requested: OutsideC
       ? `Put the filesystem boundary first. Request [P0]-[P3] severity tags and ${VERDICT_LAST_LINE}.`
       : opts.purpose === 'design-direction'
         ? 'Request a complete design proposal ending with Recommendation: <direction> because <product-specific reason>.'
-        : planRecommendation
-          ? "Request severity (Critical, High, Medium or Low) per finding, a standalone Recommendation line directly above `VERDICT:`, and the prompt's VERDICT line."
-          : pinnedReviewSkill
-            ? `Request severity (Critical, High, Medium or Low) per finding, a Recommendation: <action> because <reason> line, and ${VERDICT_LAST_LINE}.`
-            : `Request Critical/High/Medium/Low per finding, a Recommendation: <action> because <reason> line above \`VERDICT\`, and ${VERDICT_LAST_LINE}.`;
-  const planPrompt = ctx.skillName === 'plan-ceo-review';
-  const preparation = `${planPrompt
-      ? 'Create a private prompt file: run `[ ! -L .gstack -a ! -L .gstack/tmp ] && mkdir -p -m700 .gstack/tmp && mktemp "$PWD/.gstack/tmp/gstack-plan-prompt.XXXXXX"` and keep the returned path. Use Write to put the **complete prompt and context**, including actual plan/spec/source, in it'
-      : 'Write the **complete prompt and context**, including actual plan/spec/source, to a private file'}${outsideVoiceFor(ctx).id === 'claude-code' ? ' (Claude Code has no tools, git or path access)' : ''}. Substitute its shell-quoted path for \`<prepared-prompt-file>\`; never interpolate user text into shell source. ${completion}`;
+        : pinnedReviewSkill
+          ? `Request severity (Critical, High, Medium or Low) per finding, a Recommendation: <action> because <reason> line, and ${VERDICT_LAST_LINE}.`
+          : `Request Critical/High/Medium/Low per finding, a Recommendation: <action> because <reason> line above \`VERDICT\`, and ${VERDICT_LAST_LINE}.`;
+  const preparation = `Write the **complete prompt and context**, including actual plan/spec/source, to a private file${outsideVoiceFor(ctx).id === 'claude-code' ? ' (Claude Code has no tools, git or path access)' : ''}. Substitute its shell-quoted path for \`<prepared-prompt-file>\`; never interpolate user text into shell source. ${completion}`;
   return `${preparation}
 
 \`\`\`bash
 ${outsideVoiceCommand(ctx, opts)}
 \`\`\`
 
-Use Bash \`timeout: ${gateMs}\`; show the full response in a \`tool-output\` fence. Require successful execution and valid markers. Refusal, empty/malformed output, missing ${planRecommendation ? 'Recommendation: <action> because <reason>' : opts.purpose === 'design-direction' ? 'Recommendation' : 'score/severity/completion'} markers, timeout or CLI failure means \`outside_status: unavailable\`. P0/P1 findings block like native ones; \`OUTSIDE_STATUS: unverified\` is missing coverage. ${opts.purpose === 'design-direction' ? 'Continue completed proposals; native completion does not count as outside coverage.' : "Use the caller's fallback; missing coverage is never clean/PASS."} After either outcome, ${planPrompt ? "run `rm -- '<prepared-prompt-file>'`" : 'delete only your private prompt'}; scratch cleanup is automatic.`;
+Use Bash \`timeout: ${gateMs}\`; show the full response in a \`tool-output\` fence. Require successful execution and valid markers. Refusal, empty/malformed output, missing ${opts.purpose === 'design-direction' ? 'Recommendation' : 'score/severity/completion'} markers, timeout or CLI failure means \`outside_status: unavailable\`. P0/P1 findings block like native ones; \`OUTSIDE_STATUS: unverified\` is missing coverage. ${opts.purpose === 'design-direction' ? 'Continue completed proposals; native completion does not count as outside coverage.' : "Use the caller's fallback; missing coverage is never clean/PASS."} After either outcome, delete only your private prompt; scratch cleanup is automatic.`;
 }
 
 /**

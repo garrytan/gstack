@@ -4,7 +4,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { nextCeoPostureContinuation, hasNativePostAnswerCeoPosture } from './helpers/ceo-mode-option';
 import type { NativePlanQuestionCall, PlanCountTranscript } from './helpers/plan-count-transcript';
 import { createPendingQuestionRecorder, recordPendingQuestion, pendingQuestionRecorderStatus } from './helpers/plan-count-pending-question';
 
@@ -43,41 +42,6 @@ test('bounded content-free status distinguishes incomplete publication from perm
       } finally { bad.dispose(); }
     }
   } finally {recorder.dispose();fs.rmSync(cwd,{recursive:true,force:true});}
-});
-
-test('pending mode continuation does not stand in for a successful mode answer or posture', () => {
-  const question = {header:'Review mode', question:'Which review mode?', options:[
-    {label:'SCOPE EXPANSION'}, {label:'SELECTIVE EXPANSION'}, {label:'HOLD SCOPE'}, {label:'SCOPE REDUCTION'}]};
-  const selected: NativePlanQuestionCall = {sessionId:'owned', toolUseId:'mode', questions:[question], answered:true,
-    failed:false, answers:{[question.question]:'HOLD SCOPE'}, unansweredQuestionIndices:[], answeredAt:new Date(1000).toISOString()};
-  const pending = {sessionId:'owned', toolUseId:'followup', answered:false, failed:false, source:'pre_tool_use' as const,
-    questions:[{header:'Current behavior', question:'Which contract should remain?', options:[{label:'Keep scope'}, {label:'Expand scope'}]}]};
-  const screen = '☐ Current behavior\nWhich contract should remain?\n❯ 1. Keep scope\n  2. Expand scope\nEnter to select · ↑/↓ to navigate · Esc to cancel';
-  const transcript: PlanCountTranscript = {status:'ready', calls:[selected], assistantMessages:[]};
-  expect(nextCeoPostureContinuation(screen, {...transcript, calls:[]}, 'HOLD SCOPE', 999, new Set(), false, screen, pending)).toBeNull();
-  expect(nextCeoPostureContinuation(screen, {...transcript, calls:[{...selected, answered:false}]}, 'HOLD SCOPE', 999, new Set(), false, screen, pending)).toBeNull();
-  expect(hasNativePostAnswerCeoPosture(transcript, 'HOLD SCOPE', /rigor/, 999)).toBe(false);
-  expect(nextCeoPostureContinuation(screen, transcript, 'HOLD SCOPE', 999, new Set(), false, screen, pending)).toBe('question');
-  expect(nextCeoPostureContinuation(screen, transcript, 'HOLD SCOPE', 999, new Set(), false, screen,
-    {...pending, sessionId:'foreign'})).toBeNull();
-  expect(transcript.calls).toEqual([selected]);
-  expect(hasNativePostAnswerCeoPosture(transcript, 'HOLD SCOPE', /rigor/, 999)).toBe(false);
-
-  const batch = {...pending, questions:[pending.questions[0]!,
-    {header:'Validation', question:'Which check should remain?', options:[{label:'Keep tests'}, {label:'Expand tests'}]}]};
-  const pane = (index: number) => {
-    const bar = '← ' + batch.questions.map((q,i)=>(i<index?'☒ ':'☐ ')+q.header).join('  ') + ' ✔ Submit →';
-    const body = index < 2 ? batch.questions[index]!.question + '\n' + batch.questions[index]!.options.map((o,i)=>(i===0?'❯':' ')+' '+(i+1)+'. '+o.label).join('\n')
-      : 'Review your answers\nReady to submit your answers?\n❯ 1. Submit answers\n  2. Cancel';
-    return bar+'\n'+body+'\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel';
-  };
-  const seen = new Set<string>();
-  expect(nextCeoPostureContinuation(pane(0), transcript, 'HOLD SCOPE', 999, seen, false, pane(0), batch)).toBe('question');
-  expect(nextCeoPostureContinuation(pane(1), transcript, 'HOLD SCOPE', 999, seen, true, pane(1))).toBeNull();
-  expect(nextCeoPostureContinuation(pane(1), transcript, 'HOLD SCOPE', 999, seen, true, pane(1), structuredClone(batch))).toBe('question');
-  expect(nextCeoPostureContinuation(pane(2), transcript, 'HOLD SCOPE', 999, seen, true, pane(2), structuredClone(batch))).toBe('submission');
-  expect(nextCeoPostureContinuation(pane(2), transcript, 'HOLD SCOPE', 999, seen, true, pane(2), batch)).toBeNull();
-  expect(transcript.calls).toEqual([selected]);
 });
 
 function identity(pid: number): string | null {

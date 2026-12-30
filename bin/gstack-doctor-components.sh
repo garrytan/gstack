@@ -222,7 +222,6 @@ gstack_result_anchor() {
     BUN_VERSION_UNREADABLE) printf '%s' 'bun-version-unreadable' ;;
     BASH_UNAVAILABLE) printf '%s' 'bash-unavailable' ;;
     IOS_LAUNCH_ENV_INVALID) printf '%s' 'ios-launch-env-invalid' ;;
-    OUTSIDE_VOICE_UNAVAILABLE) printf '%s' 'outside-voice-unavailable' ;;
     ARTIFACT_MACHINE_PATH) printf '%s' 'artifact-machine-path' ;;
     ARTIFACT_PUBLIC_TARGET_EXISTS) printf '%s' 'artifact-public-target-exists' ;;
     EVAL_MODELS_INVALID) printf '%s' 'eval-models-invalid' ;;
@@ -648,7 +647,6 @@ gstack_result_doc() {
     BUN_VERSION_UNREADABLE) printf '%s' 'docs/troubleshooting.md' ;;
     BASH_UNAVAILABLE) printf '%s' 'docs/troubleshooting.md' ;;
     IOS_LAUNCH_ENV_INVALID) printf '%s' 'docs/troubleshooting.md' ;;
-    OUTSIDE_VOICE_UNAVAILABLE) printf '%s' 'docs/troubleshooting.md' ;;
     ARTIFACT_MACHINE_PATH) printf '%s' 'crew/docs/troubleshooting.md' ;;
     ARTIFACT_PUBLIC_TARGET_EXISTS) printf '%s' 'crew/docs/troubleshooting.md' ;;
     EVAL_MODELS_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;

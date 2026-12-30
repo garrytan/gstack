@@ -125,38 +125,13 @@ describe('selectTests', () => {
   test('skill-specific change selects only that skill and related tests', () => {
     const result = selectTests(['plan-ceo-review/SKILL.md'], E2E_TOUCHFILES);
     expect(result.selected).toContain('plan-ceo-review');
-    expect(result.selected).toContain('plan-ceo-review-selective');
     expect(result.selected).toContain('plan-ceo-review-expansion-energy');
-    expect(result.selected).toContain('plan-ceo-review-format-mode');
-    expect(result.selected).toContain('plan-ceo-review-format-approach');
-    // v1.10.2.0 plan-mode handshake entries also depend on plan-ceo-review/**
-    expect(result.selected).toContain('plan-ceo-review-plan-mode');
-    expect(result.selected).toContain('plan-mode-no-op');
     expect(result.selected).toContain('plan-ceo-review-prosons-cadence');
     expect(result.selected).toContain('plan-review-prosons-format');
     expect(result.selected).toContain('plan-review-prosons-hardstop-neg');
     expect(result.selected).toContain('plan-review-prosons-neutral-neg');
-    // v1.13.x real-PTY E2E batch entries that also depend on plan-ceo-review/**
-    expect(result.selected).toContain('auq-format-gate');
-    expect(result.selected).toContain('plan-ceo-mode-routing');
-    // v1.22+ AskUserQuestion-blocked regression: auto-decide-preserved
-    // also depends on plan-ceo-review/** (autoplan-auto-mode test was
-    // removed in v1.28 — see commit message for the rationale).
-    expect(result.selected).toContain('auto-decide-preserved');
-    // v1.27+ gate-tier reviewCount-floor regression for transcript bug
-    expect(result.selected).toContain('plan-ceo-finding-floor');
-    // garrytan/askuserquestion-split-on-overflow: split-overflow periodic
-    // E2E test also depends on plan-ceo-review/** (5-option scope decision
-    // regression for the "drop to fit 4 options" failure mode).
-    expect(result.selected).toContain('plan-ceo-split-overflow');
-    // v2 plan Phase B carve: the section-loading E2E depends on plan-ceo-review/**.
-    expect(result.selected).toContain('plan-ceo-section-loading');
-    expect(result.selected).toContain('outside-plan-disabled-no-fallback');
-    // The formerly keyless periodic AUQ probes drive the CEO skill too.
-    expect(result.selected).toContain('auq-consistency');
-    expect(result.selected).toContain('auq-verbose-vs-carved-ab');
-    expect(result.selected.length).toBe(20);
-    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 20);
+    expect(result.selected.length).toBe(6);
+    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 6);
   });
 
   test('global touchfile triggers ALL tests', () => {
@@ -174,7 +149,7 @@ describe('selectTests', () => {
   ])('live runtime dependency selects PTY consumers: %s', (file) => {
     const result = selectTests([file], E2E_TOUCHFILES);
     expect(result.reason).toBe('diff');
-    expect(result.selected).toContain('plan-ceo-mode-routing');
+    expect(result.selected).toContain('plan-mode-no-op');
     expect(result.selected).not.toContain('retro');
   });
 
@@ -193,9 +168,9 @@ describe('selectTests', () => {
     expect(result.selected).not.toContain('retro');
   });
 
-  test.each(['test/helpers/ceo-finding-fixture.ts'])('mode input dependency selects its periodic eval: %s', file => {
+  test.each(['test/helpers/ceo-finding-fixture.ts'])('finding input dependency selects its periodic eval: %s', file => {
     const result = selectTests([file], E2E_TOUCHFILES);
-    expect(result.selected).toContain('plan-ceo-mode-routing');
+    expect(result.selected).toContain('plan-design-finding-floor');
     expect(result.reason).toBe('diff');
   });
 
@@ -216,7 +191,6 @@ describe('selectTests', () => {
       E2E_TOUCHFILES,
     );
     expect(result.selected).toContain('plan-ceo-review');
-    expect(result.selected).toContain('plan-ceo-review-selective');
     expect(result.selected).toContain('retro');
     expect(result.selected).toContain('retro-base-branch');
     // Also selects journey routing tests (*/SKILL.md.tmpl matches retro/SKILL.md.tmpl)

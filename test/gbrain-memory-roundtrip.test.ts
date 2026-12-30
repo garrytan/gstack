@@ -322,15 +322,15 @@ function installStatefulFakeGbrain(
 
 describe("Defect 1: resolver source scoping and context-load isolation from .gbrain-source", () => {
   it("generateGBrainSaveResults explicitly targets --source default so .gbrain-source cannot hijack skill writes", () => {
-    const ceoOut = generateGBrainSaveResults(buildCtx("plan-ceo-review"));
-    expect(ceoOut).toContain('gbrain put "ceo-plans/<feature-slug>" --source default < "<page-file>"');
+    const ohOut = generateGBrainSaveResults(buildCtx("office-hours"));
+    expect(ohOut).toContain('gbrain put "office-hours/<feature-slug>" --source default < "<page-file>"');
 
     const genericOut = generateGBrainSaveResults(buildCtx("custom-skill"));
     expect(genericOut).toContain('gbrain put "<slug>" --source default < "<page-file>"');
   });
 
   it("generateGBrainContextLoad and docs/gbrain-write-surfaces.md use --source __all__ / --source default and never unsupported --all-sources", () => {
-    const out = generateGBrainContextLoad(buildCtx("plan-ceo-review"));
+    const out = generateGBrainContextLoad(buildCtx("office-hours"));
     expect(out).toContain('gbrain search "<keywords>" --source __all__');
     expect(out).toContain('gbrain get "<slug>" --source __all__');
     expect(out).not.toContain("--all-sources");
@@ -372,7 +372,7 @@ describe("Defect 1: resolver source scoping and context-load isolation from .gbr
     expect(put.status).toBe(0);
 
     // Parse the exact gbrain search / get invocations emitted by production generateGBrainContextLoad.
-    const emitted = generateGBrainContextLoad(buildCtx("plan-ceo-review"));
+    const emitted = generateGBrainContextLoad(buildCtx("office-hours"));
     const searchMatch = /`gbrain (search "[^"]+"[^`]*)`/.exec(emitted);
     const getMatch = /`gbrain (get "[^"]+"[^`]*)`/.exec(emitted);
     expect(searchMatch).not.toBeNull();

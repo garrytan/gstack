@@ -61,8 +61,8 @@ describe('E2E_KINDS registry', () => {
   test('contract-shaped cases stay rule-kind', () => {
     // Contract-shaped cases stay rule: ask-before-decide, plan-mode no-writes,
     // mandated steps, and secrets never ride a majority.
-    for (const id of ['plan-ceo-mode-routing', 'plan-design-review-plan-mode',
-      'plan-ceo-section-loading', 'setup-gbrain-bad-token', 'review-sql-injection']) {
+    for (const id of ['plan-design-review-plan-mode', 'plan-design-review-plan-mode',
+      'office-hours-section-loading', 'setup-gbrain-bad-token', 'review-sql-injection']) {
       expect(E2E_KINDS[id], id).toBe('rule');
     }
   });

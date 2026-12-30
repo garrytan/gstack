@@ -146,7 +146,7 @@ describe('gstack-hook-check: the hook list is the registration code', () => {
     const expected = [...new Set([...registered, ...frontmatter])].sort();
     expect(registered.length).toBeGreaterThanOrEqual(5);
     for (const hook of ['careful/bin/check-careful.sh',
-      'freeze/bin/check-freeze.sh', 'plan-ceo-review/bin/mode-handoff-hook']) expect(frontmatter).toContain(hook);
+      'freeze/bin/check-freeze.sh']) expect(frontmatter).toContain(hook);
     expect([...HOOKS].sort()).toEqual(expected);
   });
 
@@ -247,11 +247,11 @@ describe('gstack-hook-check: what fails', () => {
   test('a missing local import fails', () => {
     const root = tmpBase();
     fixtureTree(root);
-    const entry = path.join(root, 'plan-ceo-review/bin/mode-handoff-hook.ts');
-    fs.writeFileSync(entry, "import { x } from '../../lib/gone';\nconsole.log(x);\n");
+    const entry = path.join(root, 'hosts/claude/hooks/question-log-hook.ts');
+    fs.writeFileSync(entry, "import { x } from '../../../lib/gone';\nconsole.log(x);\n");
     const r = check(root);
     expect(r.code).toBe(1);
-    expect(r.out).toContain(`fail plan-ceo-review/bin/mode-handoff-hook ${shellPath(entry)}:1: Could not resolve: "../../lib/gone"`);
+    expect(r.out).toContain(`fail hosts/claude/hooks/question-log-hook ${shellPath(entry)}:1: Could not resolve: "../../../lib/gone"`);
   });
 
   test('a missing entry fails instead of being skipped', () => {

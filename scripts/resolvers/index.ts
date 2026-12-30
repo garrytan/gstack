@@ -23,13 +23,12 @@ import { outsideVoiceFor, outsideVoiceGuard, outsideVoiceInvocation, outsideVoic
 import { generateSkillPreamble } from './preamble-hoist';
 import { generateDesignHardRules, generateDesignOutsideVoices, generateDesignSketch, generateDesignSetup, generateDesignMockup, generateDesignShotgunGeneration, generateDesignShotgunLoop, generateTasteProfile, generateUXPrinciples, generateOverusedFonts, generateDesignSlopBullets, generateDesignMdCheck } from './design';
 import { generateReviewDashboard, generatePlanFileReviewReport } from './review-dashboard';
-import { generatePlanReviewApprovalCheck, generateExitPlanModeGate } from './plan-gates';
-import { generateAntiShortcutClause, generateSpecReviewLoop, generateBenefitsFrom } from './spec-review';
-import { generateCodexSecondOpinion, generateCodexPlanReview } from './outside-voice-steps';
+import { generateExitPlanModeGate } from './plan-gates';
+import { generateAntiShortcutClause, generateSpecReviewLoop } from './spec-review';
+import { generateCodexSecondOpinion } from './outside-voice-steps';
 import { generateImplementationModelHandoff } from './plan-review';
-import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateBaseBranchDetectCompact, generateDeployBootstrap, generateCoAuthorTrailer, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
+import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateDeployBootstrap, generateCoAuthorTrailer, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
-import { generateInvokeSkill, generateCeoModeHandoffHook } from './composition';
 import { generateRepairCheck, generateReviewReads } from './review-reads';
 import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPreflight, generateBrainCacheRefresh } from './gbrain';
 import { generateTasksSectionEmit } from './tasks-section';
@@ -43,17 +42,16 @@ import { ASIDE_LOCAL_HOST_RULE, generateAsideSetup, generateAsideCookbook, gener
 import { generateCommandReference, generateSnapshotFlags, generateBrowseSetup, generateBrowseFallback } from './browse';
 import { generateDesignDocDiscovery } from './design-doc-discovery';
 import { generateImplementerDispatchRules } from './dispatch-rules';
-import { generatePlanRealityRows } from './plan-reality';
 import { generateCoordinatorContract, generateSpecWorker } from './coordinator-contract';
 import { generateAutoplanDisclosures, generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
 import { generateVoiceTriggerRouting } from './voice-triggers';
 import { generateTranscriptDiscovery, generateTranscriptSources } from './transcripts';
 import { generateContractDoneMeans } from './contract-done-means';
 import { generateShortReview } from './short-review';
+import { generateRightThing } from './right-thing';
 import { USER_TEXT_RULE } from '../../lib/user-text-rule';
 
 export const RESOLVERS: Record<string, ResolverFn> = {
-  CEO_MODE_HANDOFF_HOOK: generateCeoModeHandoffHook,
   OUTSIDE_SELF_GUARD: (ctx, args) => outsideVoiceGuard({ ...ctx, host: args?.[0] === 'claude-code' ? 'codex' : 'claude' }),
   OUTSIDE_VOICE_ROUTING: generateOutsideVoiceRouting,
   VOICE_TRIGGER_ROUTING: generateVoiceTriggerRouting,
@@ -61,6 +59,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   NATIVE_LABEL: (ctx) => outsideVoiceFor(ctx).nativeLabel,
   OUTSIDE_PROVIDER: (ctx) => outsideVoiceFor(ctx).id,
   HOST_ID: (ctx) => ctx.host,
+  RIGHT_THING: generateRightThing,
   USER_TEXT_RULE: () => USER_TEXT_RULE,
   NEWEST_MODEL: (_ctx, args) => {
     const entry = MODEL_FAMILIES.find(f => f.family === args?.[0]);
@@ -94,7 +93,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   ASIDE_EXEC_PRELUDE: asideExecPrelude,
   ASIDE_RESEARCH_SEND: asideResearchSend,
   BASE_BRANCH_DETECT: generateBaseBranchDetect,
-  BASE_BRANCH_DETECT_COMPACT: generateBaseBranchDetectCompact,
   DESIGN_HARD_RULES: generateDesignHardRules,
   OVERUSED_FONTS: generateOverusedFonts,
   DESIGN_MD_CHECK: generateDesignMdCheck,
@@ -106,7 +104,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   REVIEW_DASHBOARD: generateReviewDashboard,
   PLAN_FILE_REVIEW_REPORT: generatePlanFileReviewReport,
   EXIT_PLAN_MODE_GATE: generateExitPlanModeGate,
-  PLAN_REVIEW_APPROVAL_CHECK: generatePlanReviewApprovalCheck,
   ANTI_SHORTCUT_CLAUSE: generateAntiShortcutClause,
   IMPLEMENTER_DISPATCH_RULES: generateImplementerDispatchRules,
   SPEC_REVIEW_LOOP: generateSpecReviewLoop,
@@ -115,17 +112,13 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   DESIGN_MOCKUP: generateDesignMockup,
   DESIGN_SHOTGUN_GENERATION: generateDesignShotgunGeneration,
   DESIGN_SHOTGUN_LOOP: generateDesignShotgunLoop,
-  BENEFITS_FROM: generateBenefitsFrom,
   CODEX_SECOND_OPINION: generateCodexSecondOpinion,
   DEPLOY_BOOTSTRAP: generateDeployBootstrap,
-  CODEX_PLAN_REVIEW: generateCodexPlanReview,
   IMPLEMENTATION_MODEL_HANDOFF: generateImplementationModelHandoff,
-  PLAN_REALITY_ROWS: generatePlanRealityRows,
   CO_AUTHOR_TRAILER: generateCoAuthorTrailer,
   SETUP_COMMAND: generateSetupCommand,
   LEARNINGS_SEARCH: generateLearningsSearch,
   LEARNINGS_LOG: generateLearningsLog,
-  INVOKE_SKILL: generateInvokeSkill,
   REVIEW_READS: generateReviewReads,
   REPAIR_CHECK: generateRepairCheck,
   SHORT_REVIEW: generateShortReview,

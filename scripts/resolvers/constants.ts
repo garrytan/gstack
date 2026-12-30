@@ -111,7 +111,7 @@ _CODEX_SANDBOX_MODE=$(echo "$_CODEX_OUT" | sed -n 's/^CODEX_SANDBOX: //p')`;
 
 /**
  * Shared Codex error handling block for resolver output.
- * Used by CODEX_PLAN_REVIEW, CODEX_SECOND_OPINION,
+ * Used by CODEX_SECOND_OPINION,
  * DESIGN_OUTSIDE_VOICES, DESIGN_SKETCH.
  */
 export function codexErrorHandling(feature: string): string {
@@ -124,8 +124,8 @@ On any error: continue — ${feature} is informational, not a gate.`;
 
 /**
  * Shared Codex preflight bash block — the single source of truth for deciding
- * whether a Codex review pass should run. Used by CODEX_PLAN_REVIEW and
- * OUTSIDE_PREFLIGHT so install/auth/config detection lives in exactly one place.
+ * whether a Codex review pass should run. Used by every
+ * outside review so install/auth/config detection lives in exactly one place.
  *
  * Emits ONE self-contained bash block that runs `gstack-codex-probe` as a
  * command (one subcommand per check), so it works from bash, zsh or sh and

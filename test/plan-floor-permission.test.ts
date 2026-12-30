@@ -539,7 +539,7 @@ test('duplicate declarations and existing fixture files cannot be rewritten into
 test.each(['auq_observed','timeout','throw'])('both actual floor registrations keep the declared actor and %s outcome', outcome => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'floor-registration-free-'));
   const worker = path.join(dir,'registrations.test.ts'), facts = path.join(dir,'calls.jsonl');
-  const files = ['ceo','design'].map(kind => path.join(ROOT,`test/skill-e2e-plan-${kind}-finding-floor.test.ts`));
+  const files = [path.join(ROOT,'test/skill-e2e-plan-design-finding-floor.test.ts')];
   try {
     for (const file of files) expect(fs.statSync(file).isFile()).toBe(true);
     fs.writeFileSync(worker, `
@@ -548,7 +548,7 @@ import fs from 'node:fs';
 import {CAPTURE_LONG_MS} from ${JSON.stringify(path.join(ROOT,'test/helpers/eval-budgets.ts'))};
 mock.module(${JSON.stringify(path.join(ROOT,'test/helpers/e2e-gate.ts'))},()=>({describeE2ETier:()=>describe}));
 mock.module(${JSON.stringify(path.join(ROOT,'test/helpers/claude-pty-runner.ts'))},()=>({runPlanSkillFloorCheck:async opts=>{
-  const kind=/^plan-(ceo|design)-review$/.exec(opts.skillName)?.[1];
+  const kind=/^plan-(design)-review$/.exec(opts.skillName)?.[1];
   expect(kind).toBeDefined();
   expect(opts.requestedPlanPath).toBe('/tmp/gstack-test-plan-'+kind+'-floor.md');
   expect(opts.followUpPrompt.split(opts.requestedPlanPath)).toHaveLength(2);
@@ -568,7 +568,7 @@ ${files.map(file => `await import(${JSON.stringify(file)});`).join('\n')}
     const output = result.stdout.toString()+result.stderr.toString();
     expect(result.exitCode,output).toBe(outcome === 'auq_observed' ? 0 : 1);
     expect(fs.readFileSync(facts,'utf8').trim().split('\n').map(line=>JSON.parse(line).kind).sort())
-      .toEqual(['ceo','design']);
+      .toEqual(['design']);
     if(outcome !== 'auq_observed') expect(output).toContain(outcome === 'throw' ? 'controlled runner failure' : 'floor test FAILED: outcome=timeout');
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 },25_000);

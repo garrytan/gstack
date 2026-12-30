@@ -242,15 +242,15 @@ describe('methodology preparation is a required snapshot input', () => {
   test('source changes after preparation require a new bundle', () => {
     const f = fixture(); const installed = join(f.dir, 'installed'); mkdirSync(join(installed, 'sections'), { recursive: true });
     const entry = join(installed, 'SKILL.md'); const section = join(installed, 'sections/review-sections.md');
-    copyFileSync(join(ROOT, 'plan-ceo-review/SKILL.md'), entry);
-    copyFileSync(join(ROOT, 'plan-ceo-review/sections/review-sections.md'), section);
-    const method = prepareMethodology('ceo', entry, f.restore).methodologyPath;
+    copyFileSync(join(ROOT, 'plan-design-review/SKILL.md'), entry);
+    copyFileSync(join(ROOT, 'plan-design-review/sections/review-sections.md'), section);
+    const method = prepareMethodology('design', entry, f.restore).methodologyPath;
     writeFileSync(section, readFileSync(section, 'utf8') + '\nAdditional methodology.\n');
     const before = readdirSync(f.dir).sort();
-    expect(() => createSnapshot('ceo', f.active, f.restore, method)).toThrow('changed');
+    expect(() => createSnapshot('design', f.active, f.restore, method)).toThrow('changed');
     expect(readdirSync(f.dir).sort()).toEqual(before);
-    const fresh = prepareMethodology('ceo', entry, f.restore);
-    const result = createSnapshot('ceo', f.active, f.restore, fresh.methodologyPath);
+    const fresh = prepareMethodology('design', entry, f.restore);
+    const result = createSnapshot('design', f.active, f.restore, fresh.methodologyPath);
     expect(result.methodology.sha256).toBe(fresh.sha256);
     expect(readFileSync(method, 'utf8')).not.toContain('Additional methodology.');
   });

@@ -101,8 +101,8 @@ describe('trial panels: classifyTrialShard', () => {
 
 // ── The real --report and --rerun-plan CLI paths on a trimmed two-shard capture ──
 const STORE = 'test/skill-e2e-shared-libs.test.ts#shared-libs-read-only';
-const PTY = 'test/skill-e2e-plan-ceo-plan-mode.test.ts';
-const CASES = ['shared-libs-read-only', 'plan-ceo-review-plan-mode'];
+const PTY = 'test/skill-e2e-office-hours-auto-mode.test.ts';
+const CASES = ['shared-libs-read-only', 'office-hours-auto-mode'];
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;');
 const junit = (file: string, suite: string, name: string, message: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="bun test" tests="1" assertions="0" failures="1" skipped="0" time="1.6">
@@ -120,8 +120,8 @@ const storeShard = (message: string, ledger: Record<string, unknown>): Shard => 
   budget: { timeoutMs: 720000, source: 'registered', policyId: 'skill-e2e-shared-libs-existing-retry-v1' },
   junit: junit('test/skill-e2e-shared-libs.test.ts', 'Ship doc-sync lifecycle > Ship doc-sync lifecycle E2E (gate)', 'shared-libs-read-only', message),
   record: { ...CAPTURE.claude_p_record, transcript: CAPTURE.claude_p_events } });
-const ptyShard: Shard = { key: PTY, slug: 'skill-e2e-plan-ceo-plan-mode', ledger: ptyLedgerRow(CAPTURE.pty_screen),
-  junit: junit(PTY, 'plan-ceo-review plan-mode smoke (gate)', 'first terminal outcome is asked (Step 0 fires before any plan write)', CAPTURE.pty_junit_message + CAPTURE.pty_screen) };
+const ptyShard: Shard = { key: PTY, slug: 'skill-e2e-office-hours-auto-mode', ledger: ptyLedgerRow(CAPTURE.pty_screen),
+  junit: junit(PTY, 'office-hours AskUserQuestion-blocked smoke (gate)', 'office-hours-auto-mode', CAPTURE.pty_junit_message + CAPTURE.pty_screen) };
 
 let base: string;
 let counter = 0;

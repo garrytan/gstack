@@ -61,7 +61,7 @@ describe('brain-cache-spec internal consistency', () => {
   });
 
   test('autoplan total budget covers the 2 plan-* skills that load digests (excluding office-hours)', () => {
-    const autoplanSkills = ['plan-ceo-review', 'plan-design-review'];
+    const autoplanSkills = ['plan-design-review'];
     const sum = autoplanSkills.reduce((acc, s) => acc + getSkillBudget(s), 0);
     expect(sum).toBeLessThanOrEqual(AUTOPLAN_PREFLIGHT_BUDGET_BYTES);
   });
@@ -114,7 +114,7 @@ describe('brain-cache-spec internal consistency', () => {
   });
 
   test('all 3 preflight skills are real planning-skill names', () => {
-    const expected = ['office-hours', 'plan-ceo-review', 'plan-design-review'];
+    const expected = ['office-hours', 'plan-design-review'];
     expect(getPreflightSkills().sort()).toEqual(expected.sort());
   });
 });

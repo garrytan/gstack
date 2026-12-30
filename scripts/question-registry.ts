@@ -269,7 +269,8 @@ export const QUESTIONS = {
   },
 
   // -----------------------------------------------------------------------
-  // /plan-ceo-review — scope & strategy
+  // /plan-ceo-review — no longer asked under these ids. They stay because
+  // people's saved answers to them still count in their developer profile.
   // -----------------------------------------------------------------------
   'plan-ceo-review-mode': {
     id: 'plan-ceo-review-mode',
