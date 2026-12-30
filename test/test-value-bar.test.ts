@@ -74,12 +74,11 @@ describe('test value bar render contract', () => {
 });
 
 describe('template contracts', () => {
-  test('/test-audit uses the audit placeholder and the CEO review states one contract', () => {
+  test('/test-audit uses the audit placeholder, and no template asks for too many tests', () => {
     expect(read('test-audit/SKILL.md.tmpl')).toContain('{{TEST_VALUE_BAR:audit}}');
     expect(read('test-audit/SKILL.md')).toContain(bar('audit'));
     const templates = spawnSync('git', ['ls-files', '*.tmpl'], { cwd: ROOT, encoding: 'utf8', timeout: 10_000 }).stdout.split('\n').filter(Boolean);
     expect(templates.filter(file => read(file).includes('prefer too many to too few'))).toEqual([]);
-    expect(read('plan-ceo-review/SKILL.md.tmpl')).toContain('* Tests are required: every behavior tested; no test without a regression it would catch.');
   });
 
   test('/test-audit is hard report-only when spawned', () => {

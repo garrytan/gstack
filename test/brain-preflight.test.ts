@@ -83,7 +83,7 @@ describe('generateBrainPreflight', () => {
 
 describe('generateBrainCacheRefresh', () => {
   test('emits refresh hook for preflight skills', () => {
-    const out = generateBrainCacheRefresh(buildCtx('plan-ceo-review'));
+    const out = generateBrainCacheRefresh(buildCtx('plan-design-review'));
     expect(out).toContain('Background Refresh');
     expect(out).toContain('gstack-brain-cache refresh');
   });
@@ -93,7 +93,7 @@ describe('generateBrainCacheRefresh', () => {
   });
 
   test('uses background backgrounding (does not block user)', () => {
-    const out = generateBrainCacheRefresh(buildCtx('plan-ceo-review'));
+    const out = generateBrainCacheRefresh(buildCtx('plan-design-review'));
     // Background refresh fires the cache refresh in a detached process
     expect(out).toContain('&');
   });

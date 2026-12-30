@@ -27,7 +27,6 @@ function fixture(phase: string, layout: string) {
   const target = join(dir, skill);
   mkdirSync(target);
   cpSync(join(source, fileName), join(target, fileName));
-  // C4: Codex carves plan-ceo-review too, so an install that has sections/ copies it.
   // Every tier 2+ skill ships sections/preamble.md; carving is the review section.
   const carved = existsSync(join(source, 'sections', 'review-sections.md'));
   if (existsSync(join(source, 'sections'))) cpSync(join(source, 'sections'), join(target, 'sections'), { recursive: true });
@@ -49,7 +48,7 @@ describe('installed methodology identities', () => {
       const f = fixture(phase, layout);
       const bundle = prepareMethodology(phase, f.file, f.restore);
       expect(bundle.sources).toHaveLength(f.carved ? 2 : 1);
-      if (layout !== 'inlineCodex') expect(f.carved).toBe(phase !== 'eng');
+      if (layout !== 'inlineCodex') expect(f.carved).toBe(phase === 'design' || phase === 'dx');
       const bytes = readFileSync(bundle.methodologyPath);
       for (const source of bundle.sources) expect(bytes.subarray(source.startByte, source.endByte)).toEqual(Buffer.from(adaptMacOsAsideBlocks(readFileSync(source.path, 'utf8')), 'utf8'));
       const darwinBundle = prepareMethodology(phase, f.file, f.restore, 'darwin');

@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { SECTION_SCOPES, sectionLoadFor, sectionScopeOff, type Scope } from '../lib/autoplan-prompts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SKILLS = ['plan-ceo-review', 'plan-design-review', 'plan-devex-review'] as const;
+const SKILLS = ['plan-design-review', 'plan-devex-review'] as const;
 
 const read = (...p: string[]) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
 const headings = (text: string) => text.split('\n').flatMap(l => { const m = /^#{2,3}\s+(.+?)\s*$/.exec(l); return m ? [m[1]!] : []; });
@@ -77,13 +77,13 @@ describe('review checklists (plan B4)', () => {
   }
 
   test('negative controls: a row naming a missing heading fails, and an unmapped required output fails', () => {
-    const deep = read('plan-ceo-review', 'sections', 'review-sections.md');
-    const checklist = read('plan-ceo-review', 'sections', 'checklist.md');
-    const bogus = checklist.replace('| Dream state delta | "Dream state delta" section | always |', '| Dream state delta | Diagrams of the moon | always |');
-    expect(checkObligationMap(bogus, deep)).toEqual(['row "Dream state delta" names a heading that does not exist: Diagrams of the moon', 'required output not in the checklist table: "Dream state delta" section']);
-    const dropped = checklist.replace(/\| Failure Modes Registry \|.*\n/, '');
-    expect(checkObligationMap(dropped, deep)).toEqual(['required output not in the checklist table: Failure Modes Registry']);
-    const badScope = checklist.replace('| Dream state delta | "Dream state delta" section | always |', '| Dream state delta | "Dream state delta" section | moon |');
+    const deep = read('plan-devex-review', 'sections', 'review-sections.md');
+    const checklist = read('plan-devex-review', 'sections', 'checklist.md');
+    const bogus = checklist.replace('| Magical Moment Specification | Magical Moment Specification | dx |', '| Magical Moment Specification | Diagrams of the moon | dx |');
+    expect(checkObligationMap(bogus, deep)).toEqual(['row "Magical Moment Specification" names a heading that does not exist: Diagrams of the moon', 'required output not in the checklist table: Magical Moment Specification']);
+    const dropped = checklist.replace(/\| Developer Journey Map \|.*\n/, '');
+    expect(checkObligationMap(dropped, deep)).toEqual(['required output not in the checklist table: Developer Journey Map']);
+    const badScope = checklist.replace('| Magical Moment Specification | Magical Moment Specification | dx |', '| Magical Moment Specification | Magical Moment Specification | moon |');
     expect(checkObligationMap(badScope, deep)[0]).toContain('outside');
   });
 
@@ -96,12 +96,12 @@ describe('review checklists (plan B4)', () => {
 
   test('the runner loads the checklist in light mode, keeps always sections, and falls back to the deep section when scope is uncertain', () => {
     const detectedNoUi: Scope = { ui: false, dx: true, ui_matches: 0, dx_matches: 4, developer_tool: false, agent_primary: false, sources: { ui: 'detected', dx: 'detected' } };
-    const light = sectionLoadFor('ceo', detectedNoUi, 'light');
+    const light = sectionLoadFor('dx', detectedNoUi, 'light');
     expect(light.checklist).toContain('## Checklist (runner profile)');
     expect(light.loaded).toEqual(['review-sections']);
     expect(light.skipped).toEqual([]);
     expect(light.line).toBe('Skipped sections: none (scope: ui=no,dx=yes,source=ui:detected,dx:detected)');
-    const full = sectionLoadFor('ceo', detectedNoUi, 'full');
+    const full = sectionLoadFor('dx', detectedNoUi, 'full');
     expect(full.checklist).toBeNull();
     expect(full.loaded).toEqual(['review-sections']);
     // a scoped section is skipped only when its scope is off by flags or detected with zero matches; weak detection keeps it

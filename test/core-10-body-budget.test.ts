@@ -61,15 +61,9 @@ const SLIMMED_CORE_SKILLS: readonly CoreSkillBudgetSpec[] = [
     name: 'plan-ceo-review',
     codexRelPath: '.agents/skills/gstack-plan-ceo-review/SKILL.md',
     mustContainSkeleton: [
-      '## Philosophy',
-      '## Prime Directives',
-      '## Engineering Preferences',
-      '## Step 0: Nuclear Scope Challenge',
-      'sections/review-sections.md',
-      'EXIT PLAN MODE GATE',
-      '## Section self-check',
+      'gstack-review-log',
     ],
-    mustContainSections: ['sections/review-sections.md'],
+    mustContainSections: [],
   },
   {
     name: 'plan-eng-review',

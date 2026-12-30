@@ -27,7 +27,6 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const reviewContext = (host: TemplateContext['host']): TemplateContext => ({
   host, skillName: 'fixture-plan-review', tmplPath: 'fixture-plan-review/SKILL.md.tmpl', paths: HOST_PATHS[host],
 });
-const CEO_FOREGROUND_BRANCH = 'Set `run_in_background: false` if that field is available; omit it otherwise';
 
 describe('generated Codex plan-review shell invocation', () => {
   const rendered = generateCodexPlanReview({ ...reviewContext('claude'),
@@ -175,13 +174,12 @@ exec ${quote(Bun.which('cat')!)} "$@"
 // Only these plan-review carriers use the bounded outside-voice task. Every
 // other synchronous dispatch keeps the existing explicit foreground rule.
 const BOUNDED_OUTSIDE_VOICE_SITES = new Set([
-  'plan-ceo-review/sections/review-sections.md',
   'plan-devex-review/sections/review-sections.md',
 ]);
 function boundedOutsideVoice(content: string): string {
   // Host postprocessing can expand the preceding CODEX_MODE list (for example
   // broken_install/model_unusable). Pin the actual bounded dispatch section.
-  return content.match(/\*\*Bounded outside-voice wait[\s\S]*?(?=\*\*(?:Integrate reviewer findings|Cross-model tension):\*\*)/)?.[0] ?? '';
+  return content.match(/\*\*Bounded outside-voice wait[\s\S]*?(?=\*\*Cross-model tension:\*\*)/)?.[0] ?? '';
 }
 function hasBoundedOutsideVoiceWait(content: string): boolean {
   // #3182: Claude Code 2.1.277 removed TaskOutput. The deadline is a background
@@ -195,22 +193,12 @@ function hasBoundedOutsideVoiceWait(content: string): boolean {
     'call TaskStop with the timer', 'TaskStop with the same ID', 'Ignore partial or late results',
     'STATUS = "unavailable", SOURCE = "none", OUTSIDE_STATUS = "unavailable"'].every(part => fallback.includes(part))
     && !fallback.includes('TaskOutput')
-    && /Skip (?:Integrate reviewer findings and )?Cross-model tension\. Persist an unavailable result/.test(fallback);
+    && /Skip Cross-model tension\. Persist an unavailable result/.test(fallback);
 }
 
 describe('outside-voice dispatch contract', () => {
   const rendered = generateCodexPlanReview(reviewContext('claude'));
   const fallback = boundedOutsideVoice(rendered);
-
-  test('CEO disabled or unavailable reviewers still reach decision readiness', () => {
-    const output = generateCodexPlanReview({ ...reviewContext('claude'), skillName: 'plan-ceo-review' });
-    expectMentions(output, [['approval', 'remaining', 'decisions']], 'output');
-    expectMentions(output, [['approval', 'continuing', 'decisions']], 'output');
-    expect(output).not.toContain('then continue directly to outputs');
-    expect(hasBoundedOutsideVoiceWait(output)).toBe(true);
-    // Reviews without the split gate retain their own output continuation.
-    expect(rendered).toContain('then continue directly to outputs');
-  });
 
   test('the delegated prompt itself requires findings only and forbids plan mutations', () => {
     const promptEnd = rendered.indexOf('\n<plan content>"');
@@ -318,8 +306,6 @@ const GENERATED_WITH_GUIDANCE = [
   'design-consultation/sections/proposal-and-preview.md',
   'office-hours/sections/second-opinion.md',
   'office-hours/sections/design-and-handoff.md',
-  'plan-ceo-review/sections/review-sections.md',
-  'plan-ceo-review/sections/review-sections.md',
   'plan-design-review/SKILL.md',
   'plan-devex-review/sections/review-sections.md',
 ];
@@ -357,16 +343,6 @@ function allGeneratedSkillFiles(): string[] {
 }
 
 describe('run_in_background guidance (#2440)', () => {
-  test('CEO waits for actual reviews when the foreground field is unavailable', () => {
-    const ceo = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/sections/review-sections.md'), 'utf8');
-    const dispatch = ceo.split('**Step 1: Dispatch reviewer subagent**')[1]?.split('**Step 2:')[0] ?? '';
-    expect(dispatch).toContain("Read Agent's tool definition");
-    expect(dispatch).toContain(CEO_FOREGROUND_BRANCH);
-    expectMentions(dispatch, [['wait', 'returns', 'pending']], 'dispatch');
-    expectMentions(dispatch, [['no', 'notification', 'completion']], 'dispatch');
-    expectMentions(dispatch, [['do not', 'reviewer', 'waiting']], 'dispatch');
-  });
-
   test('recognizes prose and actual JSON false without accepting missing, true, or inverted guidance', () => {
     for (const guidance of [
       'Pass `run_in_background: false` on the Agent call.',
@@ -392,8 +368,6 @@ describe('run_in_background guidance (#2440)', () => {
       const content = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
       if (BOUNDED_OUTSIDE_VOICE_SITES.has(rel) && content.includes('Bounded outside-voice wait')) {
         expect(hasBoundedOutsideVoiceWait(content), rel).toBe(true);
-      } else if (rel === 'plan-ceo-review/sections/review-sections.md') {
-        expect(content).toContain(CEO_FOREGROUND_BRANCH);
       } else expect(hasForegroundGuidance(content), rel).toBe(true);
     }
   });
@@ -428,8 +402,7 @@ describe('run_in_background guidance (#2440)', () => {
       const rel = path.relative(ROOT, file).split(path.sep).join('/');
       const content = fs.readFileSync(file, 'utf-8');
       const boundedOutsideVoice = BOUNDED_OUTSIDE_VOICE_SITES.has(rel) && hasBoundedOutsideVoiceWait(content);
-      const ceoForeground = rel === 'plan-ceo-review/sections/review-sections.md' && content.includes(CEO_FOREGROUND_BRANCH);
-      if (DISPATCH_IMPERATIVE.test(content) && !hasForegroundGuidance(content) && !boundedOutsideVoice && !ceoForeground) {
+      if (DISPATCH_IMPERATIVE.test(content) && !hasForegroundGuidance(content) && !boundedOutsideVoice) {
         throw new Error(
           `${rel} contains an Agent-dispatch imperative (or bare "foreground" prose) but never states ` +
           '`run_in_background: false` — pin the flag at the dispatch site ' +

@@ -941,8 +941,7 @@ Bun first.
 
 **On Windows (Git Bash), from 1.91.31: a false positive.** If every
 TypeScript hook fails with `bun could not bundle the TypeScript entry` (the
-question-log, question-preference, auq-error-fallback and timeline-stop hooks,
-`/plan-ceo-review`'s mode-handoff hook),
+question-log, question-preference, auq-error-fallback and timeline-stop hooks),
 your hooks are fine. Git Bash handed Bun its paths as `C:/…` while the checker
 looked them up as `/c/…` (#3088, #3100); the checker on main reads both
 spellings. The same Git Bash spelling made `/gstack-upgrade` stop with
@@ -960,8 +959,8 @@ refusal line, and later auto-updates go through.
 **Meaning, everywhere else.** Claude Code runs gstack's hook shims through
 `/bin/sh`, and a hook that does not parse exits 2, which blocks the tool call
 it guards in every session. Setup parse-checks every hook it registers and
-every hook a skill's frontmatter runs (`/autoplan`, `/careful`, `/freeze`,
-`/guard` and `/plan-ceo-review`): the shim, the gstack shell
+every hook a skill's frontmatter runs (`/autoplan`, `/careful`, `/freeze`
+and `/guard`): the shim, the gstack shell
 helpers it sources (such as `careful/bin/hook-extract.sh` and
 `bin/gstack-state-root.sh`), and the TypeScript it runs with its local imports.
 A merge conflict marker line in any of those files fails as `unresolved merge
@@ -2585,7 +2584,7 @@ or `CODEX_MODE: disabled`, and /gstack-ship and /review show the outside review 
 <a id="outside-voice-unavailable"></a>
 ### `Outside voice unavailable: <cause>. Fix: <fix>. Continuing to ... (OUTSIDE_VOICE_UNAVAILABLE)`
 
-**Meaning.** `/plan-ceo-review` or `/plan-devex-review` ran
+**Meaning.** `/plan-devex-review` ran
 without a second opinion. The outside provider (Codex, or Claude Code under the
 Codex host) did not run or failed, and the native fallback could not supply a
 bounded review either. That fallback dispatches the built-in Plan subagent in

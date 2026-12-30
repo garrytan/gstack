@@ -13,11 +13,11 @@ import { RESULT_CODES } from '../lib/result-codes';
 // instructions, not a model's compliance with them.
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SKILLS = ['plan-ceo-review', 'plan-devex-review'] as const;
+const SKILLS = ['plan-devex-review'] as const;
 const flat = (text: string) => text.replace(/\s+/g, ' ');
 
 function bounded(content: string): string {
-  return content.match(/\*\*Bounded outside-voice wait[\s\S]*?(?=\*\*(?:Integrate reviewer findings|Cross-model tension):\*\*)/)?.[0] ?? '';
+  return content.match(/\*\*Bounded outside-voice wait[\s\S]*?(?=\*\*Cross-model tension:\*\*)/)?.[0] ?? '';
 }
 
 function renders(): Array<[string, string]> {

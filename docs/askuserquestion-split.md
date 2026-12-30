@@ -197,8 +197,7 @@ case of this rule.
 
 ## Worked example: 5 platform integrations
 
-Fixture used by `test/skill-e2e-plan-ceo-split-overflow.test.ts`. A plan
-has 5 independent chat-platform candidates:
+A plan has 5 independent chat-platform candidates:
 
 - E1) Slack DM bot (~2 weeks, ~40% of asks)
 - E2) Discord guild bot (~3 weeks, ~15%)

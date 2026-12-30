@@ -271,7 +271,7 @@ describe('gstack-modules render', () => {
     const unsafe = renderLoadout({ host: 'claude', selection: selectModules({ modules: 'full,-section:plan-design-review/review-sections' }), outDir: out });
     await expect(unsafe).rejects.toMatchObject({ code: 'MODULE_EXCLUSION_UNSAFE' });
     await expect(unsafe).rejects.toThrow('referenced by plan-design-review/sections/checklist.md');
-    await expect(renderLoadout({ host: 'claude', selection: selectModules({ modules: 'full,-skill:office-hours' }), outDir: out })).rejects.toThrow(/skill:office-hours: referenced by plan-ceo-review\//);
+    await expect(renderLoadout({ host: 'claude', selection: selectModules({ modules: 'full,-skill:office-hours' }), outDir: out })).rejects.toThrow(/skill:office-hours: referenced by plan-d\w+-review\//);
     expect(readLock(out)).toEqual(before);
     expect(fs.readdirSync(tmp).filter(n => n.includes('.stage-'))).toEqual([]);
   });

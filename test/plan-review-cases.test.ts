@@ -20,33 +20,13 @@ const ordered = (text: string, anchors: Array<string | RegExp>) => {
 };
 const expectAll = (text: string, rules: RegExp[]) => { for (const rule of rules) expect(text).toMatch(rule); };
 
-describe('CI workflow clarity regressions', () => {
-  test('CEO defines narrow depth and sends settled initial choices directly to mode selection', () => {
-    const source = compactProse(readFileSync('plan-ceo-review/sections/review-sections.md.tmpl', 'utf8'));
-    const route = source.split("**Choose the question's route first:**")[1]!.split('**1. Check sources')[0]!;
-    ordered(route, ['**Admin question:**', '**Plan decision:**']);
-    expectAll(route, [/wait and record the answer/i, /this approves no plan changes/i,
-      /run steps 2–4 only when a new answer is needed/i, /admin answer requests a plan change, use the Plan decision route/i]);
-    ordered(source, ["**Choose the question's route first:**", '**1. Check sources', '**Pre-question checkpoint:**', '**Post-answer checkpoint:**']);
-  });
-
-  test('CEO fallback names the current host mode and needs completed findings before the later report exists', () => {
-    for (const host of ALL_HOST_CONFIGS) {
-      const source = generateCodexPlanReview({ skillName: 'plan-ceo-review', host: host.name, paths: HOST_PATHS[host.name] } as TemplateContext);
-      expect([...new Set(source.match(/under_codex|under_current_harness/g))]).toEqual(['under_current_harness']);
-      expect(source).toMatch(/SOURCE=in-host, OUTSIDE_STATUS=unavailable, and STATUS=clean or issues_found/);
-      expect(source).not.toContain('Sections 1-10/11 and current report');
-    }
-  });
-});
-
 const menu = (labels: string[], header = 'Next review', question = "D12 — What's next?"): NativeQuestion => ({
   header, question, multiSelect: false, options: labels.map(label => ({ label, description: 'Offered choice' })),
 });
 
 // Generated instruction ordering only; native completion remains a paid check.
 describe('plan report persistence precedes completion logging', () => {
-  const plans = ['plan-ceo-review', 'plan-design-review', 'plan-devex-review'];
+  const plans = ['plan-design-review', 'plan-devex-review'];
   for (const skill of plans) {
     test(`${skill}: save/readback gate precedes its log and dashboard`, () => {
       const template = readFileSync(`${skill}/sections/review-sections.md.tmpl`, 'utf8');
@@ -58,12 +38,7 @@ describe('plan report persistence precedes completion logging', () => {
       expect(log).toBeLessThan(dashboard);
       expect(template.match(/\{\{PLAN_FILE_REVIEW_REPORT\}\}/g)).toHaveLength(1);
       const logPolicy = compactProse(template.slice(log, dashboard));
-      if (skill === 'plan-ceo-review') {
-        expectAll(logPolicy, [/successful write and Read-back/i, /failed plan\/report save or verification stops before this block/i,
-          /both history commands below are best-effort/i, /do not claim that entry was recorded/i]);
-      } else {
-        expectAll(logPolicy, [/successful write and Read-back/i, /report the error and stop/i]);
-      }
+      expectAll(logPolicy, [/successful write and Read-back/i, /report the error and stop/i]);
     });
   }
   for (const host of ALL_HOST_CONFIGS) {
@@ -73,26 +48,12 @@ describe('plan report persistence precedes completion logging', () => {
         // PLAN.md may be the review input while REPORT.md is the requested output.
         const target = report.slice(report.indexOf('### Detect the plan file'), report.indexOf('### Generate the report'));
         ordered(target, [/explicitly requested output\/report file/i, /reviewed plan named by the user/i, /host active plan/i]);
-        if (skillName === 'plan-ceo-review') {
-          expectMentions(target, [['without', 'permitted', 'complete']], 'target');
-          expect(target).not.toContain('skip this section');
-        } else {
-          expectMentions(target, [['no', 'section', 'scope']], 'target');
-        }
+        expectMentions(target, [['no', 'section', 'scope']], 'target');
         expect(report).toMatch(/prior review entries/i);
         expect(report).toContain('current Completion Summary');
-        if (skillName === 'plan-ceo-review') {
-          expect(report).not.toContain('DX Scorecard');
-          expect(report).toContain('`clean` as CLEAR and `issues_open` as ISSUES OPEN');
-          expect(report).toMatch(/not-persisted labels/i);
-        } else expect(report).toContain('current Completion Summary or DX Scorecard');
+        expect(report).toContain('current Completion Summary or DX Scorecard');
         expectAll(report, [/add exactly one to its prior run count/i, /do not pre-log this run/i]);
-        if (skillName === 'plan-ceo-review') {
-          const writer = compactProse(report.slice(report.indexOf('### Write to the plan file')));
-          expectMentions(writer, [['no', 'completed-review', 'blocked']], 'writer');
-          ordered(writer, [/if no destination is selected or writing is forbidden/i, 'new `## GSTACK REVIEW REPORT` at EOF',
-            /if the destination file exists, Read it now/i, /if the destination file does not exist, use Write/i, /keep the report last/i, '4. **Read-back gate:**']);
-        } else expectMentions(report, [['not', 'whether', 'existed']], 'report');
+        expectMentions(report, [['not', 'whether', 'existed']], 'report');
         expect(report).toMatch(/stop before Review Log or decision logging/i);
         expect(report.indexOf('Read-back gate')).toBeGreaterThan(report.indexOf('### Write to the plan file'));
         expect(report).not.toContain('review log output you already have');
@@ -107,8 +68,7 @@ describe('plan report persistence precedes completion logging', () => {
     try {
       const generated = await runGeneration({ host: 'all', outputRoot, contentLinkRoot: null, log: () => {} });
       expect(generated.exitCode, JSON.stringify(generated.diagnostics)).toBe(0);
-      // A carved skill carries the report in sections/review-sections.md (every
-      // host since C4 for plan-ceo-review); an inlined one in its SKILL.md.
+      // A carved skill carries the report in sections/review-sections.md ; an inlined one in its SKILL.md.
       const isSection = (artifact: typeof generated.artifacts[number]) => artifact.kind === 'section'
         && plans.some(skill => artifact.relativePath === `${skill}/sections/review-sections.md`
           || artifact.relativePath.endsWith(`/gstack-${skill}/sections/review-sections.md`));
@@ -133,15 +93,14 @@ describe('plan report persistence precedes completion logging', () => {
 
 // These checks cover generated instructions, not native model compliance.
 describe('outside-voice commitment queue', () => {
-  const skills = ['plan-ceo-review', 'plan-devex-review'];
+  const skills = ['plan-devex-review'];
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name}: separates changed commitments and preserves scope revision choices`, () => {
       for (const skillName of skills) {
         const tmplPath = `${skillName}/sections/review-sections.md.tmpl`;
         expect(readFileSync(tmplPath, 'utf8')).toContain('{{CODEX_PLAN_REVIEW}}');
         const generated = generateCodexPlanReview({ skillName, tmplPath, host: host.name, paths: HOST_PATHS[host.name]! });
-        const start = generated.indexOf(skillName === 'plan-ceo-review'
-          ? '**Integrate reviewer findings:**' : '**Cross-model tension:**');
+        const start = generated.indexOf('**Cross-model tension:**');
         const end = generated.indexOf('**Persist the result:**', start);
         expect(start).toBeGreaterThan(0);
         expect(end).toBeGreaterThan(start);
@@ -152,26 +111,6 @@ describe('outside-voice commitment queue', () => {
         expectAll(compactProse(queue), [/revising two candidates takes two rows/i, /hold stops for discussion without changing the prior disposition/i,
           /assembled set's capacity and dependencies/i, /returns? to the affected candidate's Include\/Defer\/Cut\/Hold row/i,
           /report unresolved conflicts/i, /never silently trim or replace another candidate/i]);
-        if (skillName === 'plan-ceo-review') {
-          expect(queue).toContain("A) Apply this change; B) Keep this row's current value; C) Investigate before choosing; D) Defer this proposed change only");
-          expectAll(queue, [/D leaves this proposal row unresolved/i, /ask separately before changing them/i]);
-          expectAll(queue, [/same six-column ledger/i, /use 0D for new or reopened choices/i, /do not start a second procedure/i,
-            /original input, inspected source and exact approvals/i, /correct false premises without changing accepted behavior/i,
-            /keep uncertainty with its owner/i, /credible material risk can require action before confirmation/i,
-            /use 0D's rules for independent choices/i, /investigation and deferral do not authorize implementation/i,
-            /challenges wait for the final gate/i, /one answer does not resolve other pending rows/i,
-            /findings that needed only factual correction/i]);
-          const skeleton = compactProse(readFileSync('plan-ceo-review/sections/review-sections.md.tmpl', 'utf8'));
-          // Delegation must resolve to the complete procedure, including the
-          // saved comparison and separate actual answer, without duplicating it.
-          ordered(skeleton, ['**1. Check sources and prior answers.**', '**2. Record the pending choice.**',
-            /record pending rows before comparisons/i, "**3. Compare and save that row's options.**",
-            '**Pre-question checkpoint:**', '**4. Ask, record the answer, and amend.**']);
-          expect(skeleton).toContain('`D<N> — <ROW-ID>: <one-line question>`');
-          expectAll(skeleton, [/ask one row per call/i, /literally with the verified fields/i, /ROW-ID identifies the pending choice/i,
-            /save the answer reference and scope/i, /amend only authorized work/i]);
-          continue;
-        }
         ordered(queue, ['1. **Ground the evidence.**', '2. **Classify the finding.**',
           '3. **Check the scope.**', '4. **Draft and answer one decision.**',
           'Use AskUserQuestion', /wait for the actual answer/i, /then use a scoped Edit for those amendments before taking the next row/i]);
@@ -276,7 +215,7 @@ describe('plan-review manual handoff selection', () => {
       'Handoff', "D24 — What's next?\nProject: payment review\nRecommendation: A"))).toBe(2);
   });
   test.each([
-    ['ceo', 3], ['design', 5], ['devex', 4],
+    ['design', 5], ['devex', 4],
   ] as const)('supports every current %s review source handoff option', (skill, selected) => {
     const source = readFileSync(`plan-${skill}-review/sections/review-sections.md.tmpl`, 'utf8');
     const handoff = source.split('## Next Steps — Review Chaining')[1]?.split('\n## ')[0] ?? '';
@@ -873,15 +812,15 @@ describe('DX checkpoint optional TODO actor', () => {
   });
 });
 
-// CEO split-overflow call floor: stored call shapes for the scope validator.
+// Five candidates in one scope decision: stored call shapes for the scope validator.
 {
   const { CEO_SCOPE_CANDIDATES } = await import('./helpers/plan-review-cases');
-  const { CEO_SPLIT_CALL_FLOOR } = await import('./helpers/ceo-split-question-policy');
   const { validatePlanReviewDecisionResponse } = await import('./helpers/plan-review-decisions');
   type PlanReviewDecision = import('./helpers/plan-review-decisions').PlanReviewDecision;
   type PlanReviewDecisionInput = import('./helpers/plan-review-decisions').PlanReviewDecisionInput;
   type AskUserQuestionFingerprint = import('./helpers/claude-pty-runner').AskUserQuestionFingerprint;
   const PLATFORMS = ['Slack', 'Discord', 'Microsoft Teams', 'Telegram', 'Mattermost'];
+  const SPLIT_CALL_FLOOR = Math.ceil(PLATFORMS.length / 4);
   const question = (platform: string, n: number): NativeQuestion => ({
     header: platform, multiSelect: false,
     question: `D3.${n} — ${platform} integration\nELI10: Decide this integration independently. Recommendation: Include.`,
@@ -902,14 +841,11 @@ describe('DX checkpoint optional TODO actor', () => {
   function run(groups: number[][]) {
     const fingerprints = groups.map((group, i) => call(`native-${i}`, group.map(p => question(PLATFORMS[p]!, p + 1))));
     const input: PlanReviewDecisionInput = { plan: 'Review the five independent integrations in this plan.', kind: 'scope',
-      targets: CEO_SCOPE_CANDIDATES, fingerprints, floor: CEO_SPLIT_CALL_FLOOR, deadlineAt: Date.now() + 60_000 };
+      targets: CEO_SCOPE_CANDIDATES, fingerprints, floor: SPLIT_CALL_FLOOR, deadlineAt: Date.now() + 60_000 };
     const questions = groups.flatMap((group, i) => group.map((p, tab) => row(fingerprints[i]!, tab + 1, `E${p + 1}`)));
     return () => validatePlanReviewDecisionResponse(input, { questions });
   }
 
-  test('the split floor is the minimum number of calls for five options at four per call', () => {
-    expect(CEO_SPLIT_CALL_FLOOR).toBe(Math.ceil(PLATFORMS.length / 4));
-  });
   test.each([
     ['five sequential calls', [[0], [1], [2], [3], [4]]],
     ['two batched calls', [[0, 1, 2, 3], [4]]],

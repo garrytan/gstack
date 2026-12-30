@@ -8,11 +8,6 @@ import {
   planCountQuestionInput,
 } from './helpers/claude-pty-runner';
 import type { NativePlanQuestionCall } from './helpers/plan-count-transcript';
-import {
-  nextCeoModeNavigation,
-  nextCeoPostureContinuation,
-  hasNativePostAnswerCeoPosture,
-} from './helpers/ceo-mode-option';
 const designOutsideQuestions = [
   {
     "question": "D3 (Step 0D) — I've rated this plan 5/10 on design completeness. The three biggest gaps are: (1) the 5 identified implementation gaps describe the problem but not the solution, (2) no explicit state coverage table, (3) no user journey emotional arc. I'll skip mockups and review all 7 dimensions as you requested. Any specific areas to prioritize, or cover all 7 equally? <gstack-qid:plan-design-focus>",
@@ -77,19 +72,6 @@ const pending = (): NativePlanQuestionCall => ({
 });
 
 describe('native AUQ accepts one action per displayed question', () => {
-  test('mode permission history releases a fresh identical viewport grant', () => {
-    const seen = new Set<string>();
-    const permission = 'Do you want to create PLAN.md?\n❯1.Yes\n2.Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)\n3.No\nEsc to cancel · Tab to amend\n';
-    expect(nextCeoModeNavigation(permission, 'HOLD SCOPE', seen, undefined, '')).toEqual({
-      kind: 'permission', input: '1\r',
-    });
-    expect(nextCeoModeNavigation(permission, 'HOLD SCOPE', seen, undefined, '').kind).toBe('wait');
-    const completed = '⎿ Wrote1line\n';
-    expect(nextCeoModeNavigation(permission, 'HOLD SCOPE', seen, undefined, completed)).toEqual({
-      kind: 'permission', input: '1\r',
-    });
-    expect(nextCeoModeNavigation(permission, 'HOLD SCOPE', seen, undefined, completed).kind).toBe('wait');
-  });
   test('each native tab has separate UI identity, while retaining one call identity', () => {
     const seen = new Set<string>();
     const first = capturePlanCountQuestion(menu(0), seen, 0, true, pending())!;
@@ -163,83 +145,6 @@ describe('native AUQ accepts one action per displayed question', () => {
       expect(fp.nativeCall).toBeUndefined();
       expect(planCountQuestionInput(screen, fp, 1)).toBe('1\r');
     }
-  });
-  test('CEO mode and its next native question accept one digit; permission stays separate', () => {
-    const mode = {
-      header: 'Review mode',
-      question: 'Which review posture? <gstack-qid:plan-ceo-mode>',
-      options: [{ label: 'HOLD SCOPE' }, { label: 'SCOPE EXPANSION' }],
-    };
-    const call = { ...pending(), questions: [mode] };
-    const screen =
-      '☐ Review mode\n' +
-      mode.question +
-      '\n❯1.HOLD SCOPE\n2.SCOPE EXPANSION\nEnter to select · ↑/↓ to navigate · Esc to cancel\n';
-    const seen = new Set<string>();
-    const action = nextCeoModeNavigation(screen, 'SCOPE EXPANSION', seen, call);
-    expect(action.kind).toBe('mode');
-    if (action.kind !== 'mode') throw Error('Expected native mode');
-    expect(planCountQuestionInput(screen, action.question, action.index)).toBe(
-      '2',
-    );
-    expect(
-      nextCeoModeNavigation(screen, 'SCOPE EXPANSION', seen, call).kind,
-    ).toBe('wait');
-    const selected = {
-      ...call,
-      answered: true,
-      answeredAt: '2026-09-08T20:00:01Z',
-      answers: { [mode.question]: 'SCOPE EXPANSION' },
-    };
-    const next = {
-      ...pending(),
-      toolUseId: 'next',
-      questions: [
-        {
-          header: 'Expansion',
-          question: 'Which idea would create 10x delight?',
-          options: [{ label: 'First idea' }, { label: 'Second idea' }],
-        },
-      ],
-    };
-    const transcript = {
-      status: 'ready' as const,
-      calls: [selected, next],
-      assistantMessages: [],
-    };
-    const nextScreen =
-      '☐ Expansion\n' +
-      next.questions[0]!.question +
-      '\n❯1.First idea\n2.Second idea\nEnter to select · ↑/↓ to navigate · Esc to cancel\n';
-    expect(
-      hasNativePostAnswerCeoPosture(
-        transcript,
-        'SCOPE EXPANSION',
-        /delight/,
-        Date.parse('2026-09-08T20:00:00Z'),
-      ),
-    ).toBe(false);
-    expect(
-      nextCeoPostureContinuation(
-        nextScreen,
-        transcript,
-        'SCOPE EXPANSION',
-        Date.parse('2026-09-08T20:00:00Z'),
-        new Set(),
-        false,
-      ),
-    ).toBe('question');
-    const fp = capturePlanCountQuestion(nextScreen, new Set(), 0, false, next)!;
-    expect(planCountQuestionInput(nextScreen, fp, 1)).toBe('1');
-    const permission =
-      'Do you want to create PLAN.md?\n❯1.Yes\n2.Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)\n3.No\nEsc to cancel · Tab to amend\n';
-    const grant = nextCeoModeNavigation(
-      permission,
-      'SCOPE EXPANSION',
-      new Set(),
-      next,
-    );
-    expect(grant).toEqual({ kind: 'permission', input: '1\r' });
   });
   test.skipIf(process.platform === 'win32')(
     'real PTY completes two and four tabs once without skipping, overshooting or queuing Enter',

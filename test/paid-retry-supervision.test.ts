@@ -7,28 +7,21 @@ import {
   shardFile, shardCaseId, shardTrial, sliceExecutionOrder, sliceSupervisedWallMs, CASE_SHARDED_FILES, sliceCiTimeoutMinutes, resolvePaidShardTimeoutMs,
 } from '../scripts/test-paid-shards';
 import {
-  ALL_TIERS, AUQ_CONSISTENCY_RETRY_BUDGET, FILE_RETRY_BUDGETS,
-  FINDING_RETRY_BUDGETS, STRICT_RETRY_CASE_BUDGETS,
+  ALL_TIERS, FILE_RETRY_BUDGETS,
 } from './helpers/eval-budgets';
 
 import { E2E_TOUCHFILES } from './helpers/touchfiles';
 
 const read = (file: string) => readFileSync(join(import.meta.dir, '..', file), 'utf8');
-const newBudgets = FILE_RETRY_BUDGETS.filter(row => !FINDING_RETRY_BUDGETS.some(old => old.file === row.file));
 // Paid evals never retry (approved 2026-09-29): each wall covers one run of
 // every case plus the supervision reserve.
 const expectedWalls = {
-  'test/skill-e2e-auq-consistency.test.ts': 1_080_000,
   'test/skill-e2e-auq-matrix.test.ts': 1_620_000,
-  'test/skill-e2e-plan-format.test.ts': 740_000,
-  'test/skill-e2e-auto-decide-preserved.test.ts': 1_020_000,
-  'test/skill-e2e-plan-ceo-finding-floor.test.ts': 1_020_000,
   'test/skill-e2e-plan-design-finding-floor.test.ts': 1_020_000,
   'test/skill-e2e-plan-devex-finding-floor.test.ts': 1_020_000,
-  'test/skill-e2e-plan-mode-no-op.test.ts': 2_520_000,
-  'test/skill-e2e-plan-ceo-mode-routing.test.ts': 1_320_000,
+  'test/skill-e2e-plan-mode-no-op.test.ts': 1_920_000,
   'test/skill-e2e-plan-prosons.test.ts': 1_360_000,
-  'test/skill-e2e-plan.test.ts': 3_120_000,
+  'test/skill-e2e-plan.test.ts': 2_220_000,
 };
 
 test('paid evals never retry: every paid file and registered row runs once', () => {
@@ -45,12 +38,8 @@ test('paid evals never retry: every paid file and registered row runs once', () 
   }
 });
 
-test('registration covers exactly the eleven demonstrated full-file retry gaps', () => {
-  expect(Object.fromEntries(newBudgets.map(row => [row.file, row.shardMs]))).toEqual(expectedWalls);
-  expect(new Set(FILE_RETRY_BUDGETS.map(row => row.file)).size).toBe(12);
-  expect(STRICT_RETRY_CASE_BUDGETS.map(row => row.file)).toEqual([
-    ...FINDING_RETRY_BUDGETS.map(row => row.file), AUQ_CONSISTENCY_RETRY_BUDGET.file,
-  ]);
+test('registration covers exactly the demonstrated full-file retry gaps', () => {
+  expect(Object.fromEntries(FILE_RETRY_BUDGETS.map(row => [row.file, row.shardMs]))).toEqual(expectedWalls);
 });
 
 // Read the actual registration expressions without importing paid callbacks.
@@ -60,31 +49,22 @@ const timeoutExpressions = (file: string) => [...read(file).matchAll(
 )].map(match => match[1]!.replace(/\s+/g, ' '));
 
 test('source allowances retain all captures, cases, and finalization grace', () => {
-  const auq = read(AUQ_CONSISTENCY_RETRY_BUDGET.file);
-  expect(auq).toContain("const N_RUNS = Number(process.env.AUQ_CONSISTENCY_RUNS ?? '3')");
-  expect(auq).toContain('Promise.allSettled(Array.from({ length: N_RUNS },');
-  expect(auq).toContain('for (const [i, capture] of captures.entries())');
-  expect(auq).toContain('N_RUNS * CAPTURE_MS + 60_000');
-  expect(AUQ_CONSISTENCY_RETRY_BUDGET.testMs).toBe(960_000);
   expect(read('test/helpers/codex-eval.ts')).toContain('CODEX_EVAL_FINALIZE_MS = 2 * CODEX_DRAIN_GRACE_MS');
   expect(read('test/helpers/codex-session-runner.ts')).toMatch(/CODEX_DRAIN_GRACE_MS\s*=\s*5_000/);
   expect(read('test/helpers/office-hours-attempt.ts')).toContain('OFFICE_HOURS_BUN_GRACE_MS = 10_000');
-  for (const file of ['auto-decide-preserved', 'plan-ceo-finding-floor', 'plan-design-finding-floor', 'plan-devex-finding-floor']) {
+  for (const file of ['plan-design-finding-floor', 'plan-devex-finding-floor']) {
     expect(timeoutExpressions(`test/skill-e2e-${file}.test.ts`)).toEqual(['PTY_MS']);
-    if (file.endsWith('-finding-floor')) expect(read(`test/skill-e2e-${file}.test.ts`)).toContain('timeoutMs: CAPTURE_LONG_MS');
+    expect(read(`test/skill-e2e-${file}.test.ts`)).toContain('timeoutMs: CAPTURE_LONG_MS');
   }
   const noop = read('test/skill-e2e-plan-mode-no-op.test.ts');
-  expect(noop).toContain("['plan-ceo-review', 'plan-design-review', 'plan-devex-review'] as const");
+  expect(noop).toContain("['plan-design-review', 'plan-devex-review'] as const");
   expect(noop).toContain("['plan-design-review'] as const");
   expect(timeoutExpressions('test/skill-e2e-plan-mode-no-op.test.ts')).toEqual(Array(2).fill('CAPTURE_LONG_MS'));
-  expect(read('test/skill-e2e-plan-ceo-mode-routing.test.ts').match(/^\s*{ mode: '/gm)).toHaveLength(2);
-  expect(timeoutExpressions('test/skill-e2e-plan-ceo-mode-routing.test.ts')).toEqual(['CAPTURE_LONG_MS']);
   expect(timeoutExpressions('test/skill-e2e-plan-prosons.test.ts')).toEqual(Array(4).fill('CAPTURE_MS + OFFICE_HOURS_BUN_GRACE_MS'));
-  expect(timeoutExpressions('test/skill-e2e-plan-format.test.ts')).toEqual(Array(2).fill('CAPTURE_MS + OFFICE_HOURS_BUN_GRACE_MS'));
   expect(read('test/skill-e2e-auq-matrix.test.ts').match(/^    skill: '/gm)).toHaveLength(5);
   expect(timeoutExpressions('test/skill-e2e-auq-matrix.test.ts')).toEqual(['CAPTURE_MS']);
   expect(timeoutExpressions('test/skill-e2e-plan.test.ts')).toEqual([
-    'PTY_MS', 'PTY_MS', 'CAPTURE_LONG_MS', 'CAPTURE_LONG_MS',
+    'PTY_MS', 'CAPTURE_LONG_MS', 'CAPTURE_LONG_MS',
   ]);
 });
 
@@ -92,7 +72,7 @@ test('source allowances retain all captures, cases, and finalization grace', () 
 const plannedKey = (file: string) => CASE_SHARDED_FILES.includes(file)
   ? `${file}#${Object.keys(E2E_TOUCHFILES).find(id => E2E_TOUCHFILES[id]!.includes(file))}` : file;
 
-for (const row of newBudgets) {
+for (const row of FILE_RETRY_BUDGETS) {
   const key = plannedKey(row.file);
   const manifest = () => ({ version: 1 as const, tier: 'periodic' as const, evalsAll: false,
     sliceCount: 1, entries: [{ file: key, slice: 1, status: 'planned' as const, budget: resolvePaidShardBudget([key]) }] });
@@ -134,13 +114,10 @@ for (const row of newBudgets) {
   });
 }
 
-test('fixed AUQ count remains strict while mixed-tier files keep ordinary case handling', () => {
+test('a case shard runs exactly its case while mixed-tier files keep ordinary case handling', () => {
   for (const [file, count, ok] of [
-    [AUQ_CONSISTENCY_RETRY_BUDGET.file, 0, false],
-    [AUQ_CONSISTENCY_RETRY_BUDGET.file, 1, true],
-    [AUQ_CONSISTENCY_RETRY_BUDGET.file, 2, false],
-    ['test/skill-e2e-plan-format.test.ts', 2, true],
-    ['test/skill-e2e-plan-format.test.ts', 4, true],
+    ['test/skill-e2e-plan-prosons.test.ts', 2, true],
+    ['test/skill-e2e-plan-prosons.test.ts', 4, true],
     // A case shard of a case-sharded registered file executes exactly its case.
     [plannedKey('test/skill-e2e-plan.test.ts'), 1, true],
     [plannedKey('test/skill-e2e-plan.test.ts'), 2, false],
@@ -154,14 +131,11 @@ test('fixed AUQ count remains strict while mixed-tier files keep ordinary case h
   }
 });
 
-test('supervision rows leave the ordinary tiers and finding registrations unchanged', () => {
+test('supervision rows leave the ordinary tiers unchanged', () => {
   expect(ALL_TIERS).toEqual({ JUDGE_MS: 120000, CAPTURE_MS: 300000, CAPTURE_LONG_MS: 600000, PTY_MS: 900000, PTY_LONG_MS: 1200000 });
-  expect(FINDING_RETRY_BUDGETS.map(row => [row.cases, row.testMs, row.shardMs])).toEqual([
-    [1, 1500000, 1620000],
-  ]);
   for (const tier of ['gate', 'periodic'] as const) {
     const m = buildRunManifest({ tier, sliceCount: 1, evalsAll: true, env: { EVALS_ALL: '1' } });
-    for (const row of m.entries.filter(entry => entry.status === 'planned' && newBudgets.some(b => b.file === entry.file))) {
+    for (const row of m.entries.filter(entry => entry.status === 'planned' && FILE_RETRY_BUDGETS.some(b => b.file === entry.file))) {
       expect(row.budget).toEqual(resolvePaidShardBudget([row.file]));
     }
   }
@@ -301,7 +275,7 @@ test('gate census requires all seven distinct slice results and its own reconcil
   const results = Array.from({ length: 7 }, (_, i) => ({ version: 1 as const, tier: 'gate' as const, sliceIndex: i + 1, sliceCount: 7,
     outcomes: manifest.entries.filter(row => row.status === 'planned' && row.slice === i + 1).map(row => ({
       files: [row.file], status: 'passed' as const, exitCode: 0, elapsedMs: 1, skippedTests: 0,
-      executedTests: STRICT_RETRY_CASE_BUDGETS.find(budget => budget.file === row.file)?.cases ?? 1,
+      executedTests: 1,
       ...(row.budget ? { budget: row.budget } : {}),
       ...(row.trial ? { trial: { case: shardCaseId(row.file)!, trial: shardTrial(row.file)!, ...row.trial, outcome: 'passed' as const, cost_usd: 0, duration_ms: 1 } } : {}),
     })),

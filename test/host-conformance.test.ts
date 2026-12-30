@@ -11,7 +11,7 @@
  * namespace (#2879). Instruction-only hosts must change nothing.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
-import { accessSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ALL_HOST_CONFIGS } from '../hosts/index';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, put, registryRows, runSetup, setVersion, tree } from './helpers/install-fixture';
@@ -259,7 +259,7 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const router = join(f.home, '.codex/skills/gstack/SKILL.md');
     rmSync(router);
     symlinkSync(join(src, '.agents/skills/gstack/SKILL.md'), router);
-    rmSync(join(src, '.agents/skills/gstack-plan-ceo-review/sections/review-sections.md'));
+    rmSync(join(src, '.agents/skills/gstack-office-hours/sections/alternatives.md'));
     const status = runSetup(f, join(src, 'setup'), ['--status']);
     // A1: broken section links make --status exit 1 instead of always 0.
     expect(status.status).toBe(1);
@@ -275,15 +275,16 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
   test('--status checks a carved Claude skill\'s bare section pointers through its symlinked sections/', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.dir, 'gstack'));
+    // The skill names this section by full path; add a bare `sections/` pointer to it. Both must count.
+    appendFileSync(join(src, 'office-hours/SKILL.md'), '\nRead `sections/alternatives.md` once more before the approval.\n');
     expect(runSetup(f, join(src, 'setup'), ['--host', 'claude']).status).toBe(0);
-    const sections = join(f.home, '.claude/skills/plan-ceo-review/sections');
+    const sections = join(f.home, '.claude/skills/office-hours/sections');
     expect(lstatSync(sections).isSymbolicLink(), sections).toBe(true);
-    expect(readFileSync(join(f.home, '.claude/skills/plan-ceo-review/SKILL.md'), 'utf8')).toContain('sections/review-sections.md');
-    // The skill names this section twice: once by full path, once as a bare `sections/` pointer. Both must count.
-    rmSync(join(src, 'plan-ceo-review/sections/review-sections.md'));
+    expect(readFileSync(join(f.home, '.claude/skills/office-hours/SKILL.md'), 'utf8')).toContain('sections/alternatives.md');
+    rmSync(join(src, 'office-hours/sections/alternatives.md'));
     const status = runSetup(f, join(src, 'setup'), ['--status']);
     expect(status.status, status.stdout + status.stderr).toBe(1);
-    expect(status.stdout).toMatch(/claude global: [^\n]*section links: 2 of \d+ broken \(first: plan-ceo-review\/SKILL\.md names \S*sections\/review-sections\.md\)/);
+    expect(status.stdout).toMatch(/claude global: [^\n]*section links: 2 of \d+ broken \(first: office-hours\/SKILL\.md names \S*sections\/alternatives\.md\)/);
   }, 60_000);
 
   test('--status resolves relative sibling section pointers in a --prefix Claude install (#4164)', () => {

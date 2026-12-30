@@ -5,7 +5,6 @@
     "test/helpers/claude-pty-runner.ts": {
       "e2e": [
         "auq-format-gate",
-        "auto-decide-preserved",
         "carve-section-loading-browse",
         "carve-section-loading-codex",
         "carve-section-loading-design-consultation",
@@ -18,11 +17,6 @@
         "carve-section-loading-spec",
         "office-hours-auto-mode",
         "office-hours-section-loading",
-        "plan-ceo-finding-floor",
-        "plan-ceo-mode-routing",
-        "plan-ceo-review-plan-mode",
-        "plan-ceo-section-loading",
-        "plan-ceo-split-overflow",
         "plan-design-finding-floor",
         "plan-design-review-plan-mode",
         "plan-design-with-ui-scope",
@@ -35,7 +29,6 @@
     "test/helpers/pty-screen.ts": {
       "e2e": [
         "auq-format-gate",
-        "auto-decide-preserved",
         "carve-section-loading-browse",
         "carve-section-loading-codex",
         "carve-section-loading-design-consultation",
@@ -48,11 +41,6 @@
         "carve-section-loading-spec",
         "office-hours-auto-mode",
         "office-hours-section-loading",
-        "plan-ceo-finding-floor",
-        "plan-ceo-mode-routing",
-        "plan-ceo-review-plan-mode",
-        "plan-ceo-section-loading",
-        "plan-ceo-split-overflow",
         "plan-design-finding-floor",
         "plan-design-review-plan-mode",
         "plan-design-with-ui-scope",

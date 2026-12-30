@@ -136,9 +136,9 @@ describeIfSelected('Review Dashboard Via Attribution', ['review-dashboard-via'],
     ].join('\n'));
     fs.chmodSync(path.join(mockBinDir, 'gstack-review-read'), 0o755);
 
-    // Extract only the Review Readiness Dashboard section from /plan-ceo-review
+    // Extract only the Review Readiness Dashboard section from /plan-design-review
     // (copying the full file causes agent context bloat and timeouts)
-    const fullSkill = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'sections', 'review-sections.md'), 'utf-8');
+    const fullSkill = fs.readFileSync(path.join(ROOT, 'plan-design-review', 'sections', 'review-sections.md'), 'utf-8');
     const dashStart = fullSkill.indexOf('## Review Readiness Dashboard');
     const dashEnd = fullSkill.indexOf('\n## ', dashStart + 1);
     const dashSection = fullSkill.slice(dashStart, dashEnd > dashStart ? dashEnd : undefined);

@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { normalizeRelativePath } from './shard-engine';
 import { CASE_QUARANTINE } from '../../test/helpers/periodic-exclude-data';
-import { FILE_RETRY_BUDGETS, STRICT_RETRY_CASE_BUDGETS } from '../../test/helpers/eval-budgets';
+import { FILE_RETRY_BUDGETS } from '../../test/helpers/eval-budgets';
 import { evalEntryOutcome, type EvalCaseKind } from '../../test/helpers/eval-store';
 import { E2E_KINDS } from '../../test/helpers/touchfiles-data';
 import { prProfileCaseAllowed, prProfileFileMap, type PrProfileSelection } from '../test-pr-profile';
@@ -787,16 +787,6 @@ export function verifySliceResults(
       reported.set(file, { slice: result.sliceIndex, status: outcome.status, ...(outcome.trial ? { trial: outcome.trial } : {}),
         ...(outcome.sliceDeadline ? { sliceDeadline: outcome.sliceDeadline } : {}) });
       const registered = FILE_RETRY_BUDGETS.find(budget => budget.file === shardFile(file));
-      const finding = STRICT_RETRY_CASE_BUDGETS.find(budget => budget.file === file);
-      if (finding) {
-        // Full-census runs must account for every registered case. A manifest
-        // explicitly marked selective may report its executed subset.
-        if (!exitOk(file, outcome.exitCode) || !Number.isInteger(outcome.executedTests) ||
-            outcome.executedTests! < 1 || outcome.executedTests! > finding.cases ||
-            (manifest.evalsAll !== false && outcome.executedTests !== finding.cases) || outcome.skippedTests !== 0) {
-          problems.push(`Finding workflow must execute real unskipped cases with exit zero: ${file}`);
-        }
-      }
       if (registered) {
         try {
           const planned = manifest.entries.find(entry => normalizeRelativePath(entry.file) === file)?.budget;

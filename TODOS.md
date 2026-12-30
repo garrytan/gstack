@@ -262,14 +262,6 @@ Deferred from the approved reliability follow-ups plan (docs/designs/RELIABILITY
   runs (none of 20 without pty-workspace-trust, not significant). Next step:
   move the git calls in shared fixture helpers to async spawn with a hard
   timeout, or take a Bun release that fixes #34069. **Effort:** M. **Priority:** P2.
-- **auto-decide-preserved: the CEO handoff line no longer depends on the model**
-  — periodic run 37272185151 went red because the model led its chat with a
-  paraphrase; a reminder beside the line measured 1/10. The Oct 6 wave shows
-  the line through /plan-ceo-review's PostToolUse hook (system message), which
-  measured 10/10 with the line visible in every trial while no trial's chat led
-  with it. The native detector still credits only a chat that begins with the
-  line; if the screen path ever stops carrying the hook message, make the
-  detector read the hook's record instead. **Effort:** S. **Priority:** P3.
 - **PTY sessions are cost-unknown** — `test/helpers/pricing.ts` excludes
   cache-write charges, so PTY trials stay `cost_known: false`. Price them from
   native transcript usage once pricing covers cache writes. **Effort:** S. **Priority:** P3.
@@ -603,15 +595,6 @@ Deferred from the approved severe fix wave (docs/designs/SEVERE_FIX_WAVE_2026_10
   red in the last five censuses. Decide whether a control-arm error should
   invalidate the comparison (rerun policy) rather than fail the overlay.
   Effort S. **Priority:** P3.
-- **plan-ceo-review-format-approach hit provider refusals** — census
-  37195203538 (4128700,
-  https://github.com/garrytan/gstack/actions/runs/37195203538): t1 and t2
-  ended in `model_refusal_no_fallback` (`reasoning_extraction`) on inputs
-  byte-identical to its 9/9 passes in 37182865432, 37186854666 and
-  37193478719; it passed 3/3 again in 37198445662. Classify a provider refusal
-  as INFRA rather than an assertion, and check whether the capture prompt's
-  "verbatim … exact prose you would have shown" wording trips the classifier.
-  Effort S. **Priority:** P3.
 - **Floor runner cannot grant an owned Edit when the TTY collapses spaces** —
   PR run 37176835584 (7249f01): plan-ceo-finding-floor timed out at 600 s with
   the native "Do you want to make this edit to gstack-test-plan-ceo-floor.md?"
@@ -783,10 +766,6 @@ the shipped detector, catalog, or open DESIGN.md format.
   vision pass once those entries have been exercised in reviews. Open questions:
   a paid GPT-4o call per variant, and vision misjudging cream palettes and nested
   cards. Effort M. Priority P3.
-- **plan-ceo-review Section 11 catalog bullets** — render `{{DESIGN_SLOP_BULLETS}}`
-  into the CEO review's design section. Blocked on the plan-ceo-review doctrine
-  carve (~555 B of skeleton headroom today). Effort S. Priority P3.
-
 
 ### P2: fork-port residual wave deferrals (filed at Wave A, 2026-09-03)
 
@@ -1595,17 +1574,16 @@ separately, so the change alters a paid verdict and needs its own paid run.
   overlay in product.
 - Opus 5.5 refuses (stop category `reasoning_extraction`) capture prompts that ask for the "verbatim text" of a
   question "you would have made" with "Do NOT paraphrase"; that wording stopped 7 of 16 replays of a prosons
-  request and 0 of 24 without it. `skill-e2e-plan-prosons` dropped it; `skill-e2e-plan-format` and
-  `skill-e2e-office-hours-phase4` still use it.
+  request and 0 of 24 without it. `skill-e2e-plan-prosons` dropped it; `skill-e2e-office-hours-phase4` still uses it.
 
 **Re-entry:** retire one dedicated-tools fixture, decide the opus-4-7 overlay's future, and drop the extraction
-wording from the remaining capture prompts with a paid run each.
+wording from the remaining capture prompt with a paid run.
 
 ### P3: Retire the unused CEO payment seeder
 
-**What:** `seedCeoPaymentProject` and `pickSuppliedCeoPlanStart` in `test/helpers/ceo-finding-fixture.ts`
-and `test/fixtures/ceo-existing-payment/` lost their only paid consumer when the CEO finding-count eval
-was retired; the fixture tests in `test/ceo-finding-fixture.test.ts` still exercise them. Delete the
+**What:** `seedCeoPaymentProject`, `pickSuppliedCeoPlanStart` and `pickSuppliedCeoModeStart` in `test/helpers/ceo-finding-fixture.ts`
+and `test/fixtures/ceo-existing-payment/` lost their paid consumers when the CEO finding-count and
+mode evals were retired; the fixture tests in `test/ceo-finding-fixture.test.ts` still exercise them. Delete the
 seeder, its fixture and those tests together.
 
 ### P3: CI-unrunnable paid evals
@@ -2118,33 +2096,6 @@ keys fails silently twice — worth a validation error at the same time.
 **Effort estimate:** S (human team) → S (CC+gstack)
 **Priority:** P3
 **Depends on / blocked by:** none.
-
-### P3: Revisit plan-ceo-review doctrine carve after the preamble program lands
-
-**What:** Re-evaluate carving plan-ceo-review's ~13KB of always-loaded doctrine
-(`## Prerequisite Skill Offer` 7,125B + `## Cognitive Patterns` 3,336B +
-`## Philosophy` 2,535B) into its existing sections/ dir.
-
-**Why:** Deferred from the token-reduction program because the skeleton had only
-~555B of headroom under its carve-guard ceiling and the doctrine is behavior-core.
-The preamble phases shrink the skeleton by ~22KB, which changes the tradeoff: the
-ceiling gets recomputed and the doctrine becomes the dominant remaining always-loaded
-block in the skill.
-
-**Pros:** ~3.2K tokens off every /plan-ceo-review invocation if the doctrine reads
-lazily without behavior loss.
-**Cons:** The Cognitive Patterns section shapes the review voice throughout — a
-requiredReads guard + A/B eval (same design as the design-doctrine carve) is mandatory,
-and the answer may legitimately be "keep it inline."
-
-**Context:** Filed from the token-reduction program's CEO review ("NOT carving" list).
-Measure with `bin/gstack-context-bill --skill plan-ceo-review` after Phase 3 lands;
-use the carve-guards registry + a behavioral loading eval if carved.
-
-**Effort estimate:** S (human team) → S (CC+gstack)
-**Priority:** P3
-**Depends on / blocked by:** Token-reduction program Phase 3 (re-baseline + recomputed
-carve ceilings).
 
 ## gbrowser memory follow-ups (filed via /plan-eng-review + /codex on the v1.49 leak-fix PR)
 
@@ -2694,31 +2645,6 @@ plus a TTL so abandoned PTYs eventually exit.
 ---
 
 ## Testing
-
-## P2: Per-finding AskUserQuestion count assertion for /plan-ceo-review
-
-**What:** PTY E2E test that drives /plan-ceo-review through Step 0 with a stable fixture diff containing N known findings, asserts that exactly N distinct AskUserQuestions fire (one per finding) before plan_ready.
-
-**Why:** The skill template repeats "One issue = one AskUserQuestion call. Never combine multiple issues into one question." at every review checkpoint. No test enforces it. The current `skill-e2e-plan-ceo-plan-mode.test.ts` smoke (post-v1.21.1.0) only catches "agent skipped Step 0 entirely." Batching findings into one question slips through silently.
-
-**Pros:** Locks in the strongest contract the skill mandates. Catches a real failure mode (the original attachment showed 2 findings batched as 0 questions).
-**Cons:** Needs a stable fixture diff to keep finding count deterministic (~1 day human / ~30 min CC). Opus may reasonably consolidate two related findings, so the assertion needs a forgiving lower bound (e.g., `>= ceil(N * 0.6)`) rather than strict equality.
-
-**Context:** The PTY harness (`runPlanSkillObservation`) returns at first terminal outcome — for V2 we need a streaming variant that counts AskUserQuestions across the whole session up to `plan_ready`. Probably a new helper alongside `runPlanSkillObservation`.
-
-**Depends on:** Stable fixture diff (`test/fixtures/plans/multi-finding.diff` or similar) with a small known set of issues that triggers all 4 review sections.
-
-**Priority:** P2.
-**Effort:** S (CC: ~30 min once fixture exists). Captured from v1.21.1.0 plan-eng-review D2.
-
-**Status (2026-09):** The four `skill-e2e-plan-*-finding-count` evals were retired
-after eight red weekly runs whose failures were harness and budget, not skill
-behavior. The `*-finding-floor` evals assert at least one AskUserQuestion, not one
-per finding, so this contract has no paid coverage today. Re-entry test: a
-qid-keyed per-finding count on a multi-finding fixture with `QUESTION_TUNING: true`
-(the `<gstack-qid:…>` markers only appear with tuning on).
-
----
 
 ## P3: Honor env vars in gstack-config (so QUESTION_TUNING/EXPLAIN_LEVEL actually isolate tests)
 
@@ -4529,9 +4455,7 @@ THIS branch's carved section loads. If the fixture's section were broken but the
 global install's weren't, the test would still pass.
 
 **Context:** Codex outside-voice finding on the carve-guard ship (v1.57.0.0).
-Pre-existing in `auq-sdk-capture.ts` — affects `skill-e2e-ship-section-loading`,
-`skill-e2e-plan-ceo-review-section-loading`, and the new
-`carve-section-loading.test.ts`. Fix: match the fixture's ABSOLUTE sections path
+Pre-existing in `auq-sdk-capture.ts` — affects `skill-e2e-ship-section-loading` and `carve-section-loading.test.ts`. Fix: match the fixture's ABSOLUTE sections path
 (the `planDir` copy), not a bare `sections/<file>.md` regex; or rewrite the STOP
 path to the fixture during the run.
 

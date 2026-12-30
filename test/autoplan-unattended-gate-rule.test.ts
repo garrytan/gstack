@@ -41,7 +41,7 @@ describe('unattended /autoplan states one gate rule', () => {
   test('DRIVER.md carries the rule verbatim, and SKILL.md sends an unattended session there', () => {
     expect(flat(read('autoplan/DRIVER.md'))).toContain(rule);
     const skill = flat(read('autoplan/SKILL.md'));
-    expect(skill).toMatch(/\*\*`SESSION_KIND: unattended`:\*\* Read `[^`]*autoplan\/DRIVER\.md` and follow "The default run"/);
+    expect(skill).toMatch(/in `[^`]*autoplan\/DRIVER\.md`\.[^`]*`[^`]*`\. - \*\*`SESSION_KIND: unattended`:\*\* follow "The default run" in that file\./);
     expect(skill).toContain('Do not build, and do not answer for them.');
     expect(skill).not.toContain(GEVA_549_SKILL_SENTENCE);
     expect(flat(read('autoplan/DRIVER.md'))).not.toContain(GEVA_549_PROFILE_SENTENCE);

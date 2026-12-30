@@ -29,7 +29,7 @@ export const QA_ASSET_BLOCKER = 'If missing or unreadable, report a QA setup blo
  * render would exceed SKILL_BYTE_CEILING inlined (C4, #2777), learn, whose
  * on-demand taste section stays out of external skeletons, and benchmark, whose
  * hunt an ordinary page benchmark never needs. */
-const CARVED_ON_EVERY_HOST = ['ship', 'plan-ceo-review', 'office-hours', 'review', 'learn', 'benchmark'];
+const CARVED_ON_EVERY_HOST = ['ship', 'office-hours', 'review', 'learn', 'benchmark'];
 
 /** Hosts read at most this many UTF-8 bytes of one SKILL.md (~40K tokens). */
 export const SKILL_BYTE_CEILING = 160_000;

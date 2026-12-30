@@ -3,10 +3,8 @@ import retained from './fixtures/ceo-split-e5-numbered-description-491.json';
 import {
   capturePlanCountQuestion,
   matchesNativePlanQuestion,
-  nativePlanCallFingerprint,
   parseNumberedOptions,
 } from './helpers/claude-pty-runner';
-import { pickCeoSplitCountQuestion } from './helpers/ceo-split-question-policy';
 import type { NativePlanQuestionCall } from './helpers/plan-count-transcript';
 
 const pending = () => structuredClone(retained.actualPending) as NativePlanQuestionCall;
@@ -27,7 +25,6 @@ describe('native menu rows and wrapped numbered descriptions', () => {
     const active = capturePlanCountQuestion(retained.visible, new Set(), retained.elapsedMs, false, call)!;
     expect(active.nativeCall).toEqual(call);
     expect(active.options).toEqual(nativeOptions);
-    expect(pickCeoSplitCountQuestion(nativePlanCallFingerprint(call, retained.elapsedMs, false), active)).toBe(1);
     expect(call).toEqual(before);
     expect(retained.originalOutcome).toBe('failed');
     expect(call.answered).toBe(false);
@@ -89,21 +86,6 @@ describe('native menu rows and wrapped numbered descriptions', () => {
       if (kind === 'foreign_prefix') screen = 'Foreign pending question\n' + screen;
       if (kind === 'extra_choice') screen = screen.replace('  5. Type something.', '  5. Authorize another feature');
       expect(matchesNativePlanQuestion(screen, call)).toBe(false);
-      const active = capturePlanCountQuestion(screen, new Set(), retained.elapsedMs, false, call)!;
-      expect(() => pickCeoSplitCountQuestion(nativePlanCallFingerprint(call, retained.elapsedMs, false), active))
-        .toThrow('complete matched native question');
-    },
-  );
-
-  test.each(['answered', 'failed', 'foreign_fingerprint'])(
-    'the strict picker still rejects %s', kind => {
-      const call = pending();
-      const active = capturePlanCountQuestion(retained.visible, new Set(), retained.elapsedMs, false, call)!;
-      if (kind === 'answered') call.answered = true;
-      if (kind === 'failed') call.failed = true;
-      if (kind === 'foreign_fingerprint') active.signature = 'foreign-session:foreign-call';
-      expect(() => pickCeoSplitCountQuestion(nativePlanCallFingerprint(call, retained.elapsedMs, false), active))
-        .toThrow('complete matched native question');
     },
   );
 });

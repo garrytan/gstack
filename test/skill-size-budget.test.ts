@@ -204,6 +204,7 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     const INTENTIONAL_SHRINKS = new Set<string>([
       'land-and-deploy', // one page instead of 87 KB: merge, release, use it live twice
       'document-release', // one page instead of 101 KB: it only corrects docs, commit by commit
+      'plan-ceo-review', // one page: is this the right thing to build, and the plan changed to match
       'plan-eng-review', // one page instead of 117 KB: it finds what the plan forgot and fixes the plan
       'health', // one page instead of 18 KB: it runs the checks, then looks at what they leave out
       'design-html',

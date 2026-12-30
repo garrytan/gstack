@@ -18,6 +18,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { RESULT_FORMAT, writePrompts } from '../lib/autoplan-prompts';
 import { parseReply, type GateList } from '../lib/gate-list';
+import { generateRightThing } from '../scripts/resolvers/right-thing';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { autoplan, env as runnerEnv, readRun, resultOf } from './helpers/autoplan-run-fixture';
 
@@ -43,7 +44,7 @@ afterAll(() => {
   if (renderedCodexDir) fs.rmSync(renderedCodexDir, { recursive: true, force: true });
 });
 
-const BIGGER_OUTCOME = 'Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Then plan the smallest version that does everything they asked for.';
+const BIGGER_OUTCOME = 'Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it.';
 
 function variants(tmplRel: string, claudeRel: string, codexRel: string) {
   return [
@@ -86,94 +87,35 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       const text = flat(read(label));
       const run = text.slice(text.indexOf('## The default run'), text.indexOf('## When a person asks for reviewers'));
       expect(run, label).toContain(BIGGER_OUTCOME);
-      expect(run, label).toContain('think it through yourself, with no subagent.');
+      expect(run, label).toContain('Then plan the smallest version that does everything they asked for.');
     }
   });
 
-  test('plan-ceo-review/sections/review-sections.md keeps expansive CEO exploration while removing all >=5 delight quotas, 30-minute padding, and automatic TODOS.md writes', () => {
+  test('all three pages carry the same questions about the right thing to build', () => {
+    for (const rel of ['plan-ceo-review/SKILL.md', 'autoplan/SKILL.md', 'autoplan/DRIVER.md']) {
+      expect(flat(read(rel)), rel).toContain(flat(generateRightThing()));
+    }
+  });
+
+  test('plan-ceo-review offers a bigger version only when asked, with no quotas, padding or automatic TODOS.md writes', () => {
     for (const { label, text } of variants(
-      'plan-ceo-review/sections/review-sections.md.tmpl',
-      'plan-ceo-review/sections/review-sections.md',
-      '.agents/skills/gstack-plan-ceo-review/sections/review-sections.md',
+      'plan-ceo-review/SKILL.md.tmpl',
+      'plan-ceo-review/SKILL.md',
+      '.agents/skills/gstack-plan-ceo-review/SKILL.md',
     )) {
-      // (a) Expansive CEO exploration & guiding principle preserved
-      expect(text, `${label}: missing expansive/precise guiding principle`).toMatch(
-        /Be expansive when deciding what to build\..*Be precise when executing the decision\..*Leave unrelated improvements alone\./,
-      );
-      expect(text, `${label}: missing SCOPE EXPANSION mode`).toContain('**For SCOPE EXPANSION:**');
-      expect(text, `${label}: missing 10x check`).toContain('**10x check:**');
-      expect(text, `${label}: missing Platonic ideal`).toContain('**Platonic ideal:**');
-      expect(text, `${label}: missing expansive CEO exploration clauses`).toMatch(
-        /challenge premises, think years ahead, identify bigger outcomes, set priorities, assign bounded work, supervise, and protect the product through integration/i,
-      );
-      expect(text, `${label}: missing capability preservation guard`).toMatch(
-        /never drop or shrink requested user capabilities in the name of simplicity/i,
-      );
-
-      // (b) ALL >=5 delight quotas (incl. Mode Quick Reference) & 30-minute padding & automatic TODOS.md writes removed
-      expect(text, `${label}: residual "at least 5" quota still present`).not.toMatch(/at least 5/i);
-      expect(text, `${label}: residual "30-minute" touch prompt still present`).not.toMatch(/30-minute/i);
-      expect(text, `${label}: Mode Quick Reference must reflect zero-quota opt-in delight opportunities`).toContain(
-        '| Delight opportunities | High-value only (0+ ok), opt-in | High-value only (0+ ok), opt-in | Skip | Skip |',
-      );
-      expect(text, `${label}: missing quality/value-based zero-quota delight scan rule`).toMatch(
-        /ONLY when genuinely high-value for the user's goal.*zero padding to hit a numeric quota/i,
-      );
-      expect(text, `${label}: missing ban on unsolicited TODOS.md writes`).toMatch(
-        /Never write unsolicited TODOS\.md entries automatically/i,
-      );
-
-      // (c) Workers stay bounded to named outcome + invariants + deep root fixes, smallest sufficient change
-      expect(text, `${label}: missing bounded worker scope rule`).toMatch(
-        /workers accept only the named user outcome, required invariants, and necessary deep root fixes\/safeguards/i,
-      );
-      expect(text, `${label}: missing smallest sufficient change & reuse/repair rule in HOLD SCOPE`).toMatch(
-        /smallest sufficient change for the named user outcome.*test existing behavior first: reuse working paths or repair a broken existing path rather than duplicating it/i,
-      );
+      expect(text, label).toContain('Only when they ask to think bigger or expand the scope');
+      expect(text, label).toContain('Nothing goes into the plan until they choose it.');
+      expect(text, label).not.toMatch(/at least 5|30-minute|TODOS\.md/i);
     }
   });
 
-  test('verified working capabilities treat zero source edits as a complete outcome while preserving required-repair and opt-in CEO exploration across /autoplan and /plan-ceo-review', () => {
+  test('verified working capabilities treat zero source edits as a complete outcome while preserving required repairs across /autoplan', () => {
     for (const { label, text } of variants(
       'autoplan/SKILL.md.tmpl',
       'autoplan/SKILL.md',
       '.agents/skills/gstack-autoplan/SKILL.md',
     )) {
       expect(text, label).toContain('If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.');
-    }
-
-    for (const { label, text } of variants(
-      'plan-ceo-review/sections/review-sections.md.tmpl',
-      'plan-ceo-review/sections/review-sections.md',
-      '.agents/skills/gstack-plan-ceo-review/sections/review-sections.md',
-    )) {
-      expect(text, `${label}: Step 0G missing strict no-op rule on verified working capabilities`).toMatch(
-        /existing working capability needs a rewrite\/refactor and verification confirms it already satisfies its contract and tests with zero demonstrated failure, \*\*zero source edits \(a strict no-op\)\*\* is a complete, first-class outcome/i,
-      );
-      expect(text, `${label}: Step 0G missing ban on speculative defensive hardening`).toMatch(
-        /do not invent speculative defensive hardening \(extra bounds clamping, guard clauses, wrapper validation, or extra tests on untouched working modules\) solely to make a change/i,
-      );
-      expect(text, `${label}: Step 0G missing required-repair path on demonstrated failures`).toMatch(
-        /When verification demonstrates a real bug, failing test, or violated contract, fix the defect, its necessary root cause, and a focused regression test completely/i,
-      );
-      expect(text, `${label}: Step 0G missing opt-in CEO surfacing for strategic opportunities and optional hardening`).toMatch(
-        /surfacing genuine strategic opportunities or optional defensive hardening as opt-in proposals without building, blocking, or writing unsolicited `?TODOS\.md`? entries/i,
-      );
-      expect(text, `${label}: HOLD SCOPE must treat verified no-op as complete and exclude speculative hardening`).toMatch(
-        /zero source edits \(a strict no-op\) is a complete outcome/i,
-      );
-      expect(text, `${label}: HOLD SCOPE must keep demonstrated bug root fixes and regression tests in scope while excluding speculative hardening`).toMatch(
-        /when verification demonstrates a real bug, failing test, or violated contract, necessary deep root fixes, safeguards, and focused regression tests are in scope, while speculative defensive hardening on untouched working modules/i,
-      );
-      expect(text, `${label}: Section 5 must not contain bare missing defensive checks trigger`).not.toContain(
-        'Under-engineering: happy-path fragility or missing defensive checks.',
-      );
-      expect(text, `${label}: Section 5 must bound under-engineering to new/changed/broken paths and ban speculative hardening on verified no-op evaluations`).toMatch(
-        /Under-engineering: demonstrated happy-path fragility or missing checks on new, changed, or broken paths \(never invent speculative defensive hardening on untouched working modules during a verified no-op evaluation; surface optional hardening as opt-in only\)/i,
-      );
-      expect(text, `${label}: Section 6 must forbid speculative tests on untouched working modules for a verified no-op`).toMatch(
-        /On a verified no-op where existing behavior already passes its contract and tests with zero demonstrated failure, do not invent extra tests on untouched working modules/i,
-      );
     }
 
     // Unattended gstack-autoplan reviewer prompts (via RESULT_FORMAT, writePrompts, and autoplan/DRIVER.md)

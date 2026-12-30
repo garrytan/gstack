@@ -460,12 +460,6 @@ describe('TODOS-format.md reference consistency', () => {
     expect(content).toContain('**Effort:**');
     expect(content).toContain('## Completed');
   });
-
-  test('skills that write TODOs reference TODOS-format.md', () => {
-    const ceoPlanContent = readSkillUnion('plan-ceo-review'); // carved: TODOS-format ref moved to section
-
-    expect(ceoPlanContent).toContain('TODOS-format.md');
-  });
 });
 
 // --- v0.4.1 feature coverage: RECOMMENDATION format, session awareness, enum completeness ---
@@ -614,32 +608,6 @@ describe('Planted-bug fixture validation', () => {
     expect(content).toContain('params[:id]');
     expect(content).toContain('update_column');
   });
-});
-
-// --- CEO review mode validation ---
-
-describe('CEO review mode validation', () => {
-  const content = readSkillUnion('plan-ceo-review');
-
-  test('has all four CEO review modes defined', () => {
-    const modes = ['SCOPE EXPANSION', 'SELECTIVE EXPANSION', 'HOLD SCOPE', 'SCOPE REDUCTION'];
-    for (const mode of modes) {
-      expect(content).toContain(mode);
-    }
-  });
-
-  test('has CEO plan persistence step', () => {
-    expect(content).toContain('ceo-plans');
-    expect(content).toContain('status: ACTIVE');
-  });
-
-  test('has docs/designs promotion section', () => {
-    // Carved (v2 plan Phase B): the promotion block moved into the review section.
-    const union = readSkillUnion('plan-ceo-review');
-    expect(union).toContain('docs/designs');
-    expect(union).toContain('PROMOTED');
-  });
-
 });
 
 // --- gstack-slug helper ---
@@ -904,7 +872,7 @@ describe('Codex skill', () => {
   // sections/review-sections.md (the skeleton points at it). plan-design-review uses
   // DESIGN_OUTSIDE_VOICES, not CODEX_PLAN_REVIEW, so it is excluded here.
   test('plan reviews run the Codex outside voice default-on (no opt-in question)', () => {
-    for (const skill of ['plan-ceo-review', 'plan-devex-review']) {
+    for (const skill of ['plan-devex-review']) {
       const content = fs.readFileSync(
         path.join(ROOT, skill, 'sections', 'review-sections.md'), 'utf-8');
       expect(content).not.toContain('Want an outside voice');

@@ -866,40 +866,10 @@
       "costUsd": 0,
       "costRuns": 91
     },
-    "plan-ceo-finding-floor": {
-      "observations": 199,
-      "withCommands": 197,
-      "commands": [
-        "bin/gstack-ceo-mode-handoff",
-        "bin/gstack-config",
-        "bin/gstack-context-recovery",
-        "bin/gstack-learnings-search",
-        "bin/gstack-paths",
-        "bin/gstack-review-log",
-        "bin/gstack-review-read",
-        "bin/gstack-skill-start",
-        "bin/gstack-slug",
-        "browse/bin/remote-slug"
-      ],
-      "costUsd": 0,
-      "costRuns": 92
-    },
     "plan-ceo-review": {
       "observations": 59,
       "withCommands": 59,
       "commands": []
-    },
-    "plan-ceo-review-plan-mode": {
-      "observations": 166,
-      "withCommands": 166,
-      "commands": [
-        "bin/gstack-context-recovery",
-        "bin/gstack-skill-start",
-        "bin/gstack-slug",
-        "browse/bin/remote-slug"
-      ],
-      "costUsd": 0,
-      "costRuns": 109
     },
     "plan-design-review-no-ui-scope": {
       "observations": 166,

@@ -63,8 +63,7 @@ export const CASE_SHARDED_FILES: readonly string[] = [
 
 /** Bun test names that differ from their E2E id. */
 export const CASE_TEST_NAMES: Record<string, string> = {
-  'auq-format-gate': "/plan-ceo-review's first AskUserQuestion is a compliant decision brief (7/7 + substance)",
-  'plan-ceo-review-plan-mode': 'first terminal outcome is asked (Step 0 fires before any plan write)',
+  'auq-format-gate': "/plan-devex-review's first AskUserQuestion is a compliant decision brief",
 };
 
 export const CASE_KEY_SEPARATOR = '#';

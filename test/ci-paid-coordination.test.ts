@@ -4,7 +4,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { buildRunManifest, collectPaidTestFiles, shardCaseId, shardTrial, type PaidRunManifest, type SliceResult } from '../scripts/test-paid-shards';
-import { STRICT_RETRY_CASE_BUDGETS } from './helpers/eval-budgets';
 import { manualReviewFixture } from './helpers/manual-judge-review-fixture';
 import { trustedRunner } from './helpers/trusted-runner';
 
@@ -276,7 +275,7 @@ describe('dependency-free CI planner and report execution', () => {
           version: 1, tier, sliceIndex, sliceCount,
           outcomes: manifest.entries.filter(entry => entry.status === 'planned' && entry.slice === sliceIndex).map(entry => ({
             files: [entry.file], status: 'passed', exitCode: 0, elapsedMs: 1,
-            executedTests: STRICT_RETRY_CASE_BUDGETS.find(budget => budget.file === entry.file)?.cases ?? 1,
+            executedTests: 1,
             skippedTests: 0,
             ...(entry.budget ? { budget: entry.budget } : {}),
             ...trialRecord(entry),
@@ -332,7 +331,7 @@ describe('dependency-free CI planner and report execution', () => {
       version: 1, tier: 'gate', sliceIndex: 1, sliceCount: 1,
       outcomes: manifest.entries.filter(entry => entry.status === 'planned').map(entry => ({
         files: [entry.file], status: 'passed', exitCode: 0, elapsedMs: 1,
-        executedTests: STRICT_RETRY_CASE_BUDGETS.find(budget => budget.file === entry.file)?.cases ?? 1,
+        executedTests: 1,
         skippedTests: 0, ...(entry.budget ? { budget: entry.budget } : {}), ...trialRecord(entry),
       })),
     };

@@ -15,7 +15,6 @@
  * runner, same outcome contract — just `inPlanMode: false`.
  *
  * Coverage grew with the scope-gate bypass (plan-mode auto-select B):
- *  - plan-ceo-review: original preamble-misfire regression.
  *  - plan-design-review: the bypass must NOT fire outside
  *    plan mode (scopeGateAutoSelectObserved stays false), and when the run
  *    ends in 'asked', the question that fired must be the scope gate itself
@@ -27,18 +26,12 @@
  *    pasted developer-facing plan: without one it reviews the checkout's
  *    branch diff, and a tests-only diff legitimately ends at its
  *    applicability gate, which is neither 'asked' nor 'plan_ready'.
- *  - plan-ceo-review reviews a pasted plan too. Without one it reviews the
- *    checkout's branch diff, so its work before the first question (the
- *    pre-review audit and landscape searches) grew with whatever PR the gate
- *    ran on: on a 1,900-line PR it timed out at 300s in 3 of 10 measured
- *    trials while still researching that diff. A fixed small plan keeps the
- *    work the same on every branch.
  *  - named-target case: a pasted draft (initialPlanContent) IS an
  *    explicitly-named target, so the gate must NOT ask — and the review
  *    must actually consume the pasted content.
  *
- * Cost note: 6 sequential PTY runs (~3-5 min each) in the gate lane, up
- * from 1 pre-bypass. Selected only when plan-ceo/eng/design or the runner
+ * Cost note: 3 sequential PTY runs (~3-5 min each) in the gate lane, up
+ * from 1 pre-bypass. Selected only when plan-design/devex or the runner
  * change (see 'plan-mode-no-op' in touchfiles.ts).
  */
 
@@ -69,15 +62,6 @@ weekly export emails. One new component, one route, one test file.
 - test/${SEED_TOKEN}.test.tsx (new)
 `;
 
-const CEO_PLAN = `
-# Plan: weekly digest email
-
-## Scope
-Send each workspace owner a weekly digest email listing the tasks closed
-that week. One scheduled job, one email template, one opt-out toggle in
-settings.
-`;
-
 const DEVEX_PLAN = `
 # Plan: tasks export command
 
@@ -91,7 +75,7 @@ script against the task tracker. Prints to stdout; --out writes a file.
 `;
 
 describeE2E('plan-mode-info no-op outside plan mode (gate regression)', () => {
-  for (const skillName of ['plan-ceo-review', 'plan-design-review', 'plan-devex-review'] as const) {
+  for (const skillName of ['plan-design-review', 'plan-devex-review'] as const) {
     const hasScopeGate = skillName === 'plan-design-review';
     test(`${skillName} reaches a terminal outcome outside plan mode`, async () => {
       const obs = await runPlanSkillObservation({
@@ -112,7 +96,6 @@ describeE2E('plan-mode-info no-op outside plan mode (gate regression)', () => {
           ? { extraArgs: ['--disallowedTools', 'AskUserQuestion'], requireProseEvidence: true }
           : {}),
         ...(skillName === 'plan-devex-review' ? { initialPlanContent: DEVEX_PLAN } : {}),
-        ...(skillName === 'plan-ceo-review' ? { initialPlanContent: CEO_PLAN } : {}),
       });
 
       if (obs.outcome === 'silent_write' || obs.outcome === 'exited' || obs.outcome === 'timeout') {

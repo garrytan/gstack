@@ -3,8 +3,8 @@
  * generateGBrainContextLoad (compressed in v1.50.0.0).
  *
  * Two coverage stories:
- *   1. **Wiring symmetry**: all 4 planning skills (office-hours, plan-ceo-review,
- *      plan-design-review, plan-devex-review) get the correct
+ *   1. **Wiring symmetry**: all 3 planning skills (office-hours, plan-design-review,
+ *      plan-devex-review) get the correct
  *      slug prefix + tag in the emitted save instructions.
  *   2. **Token-budget pin**: post-compression, each block stays under a chars
  *      ceiling so a future "let me just add one more line" refactor doesn't
@@ -38,7 +38,6 @@ function buildCtx(skillName: string): TemplateContext {
 // one, this test will fail loudly — that's the regression pin working.
 const PLANNING_SKILLS: Array<{ skill: string; slugPrefix: string; tag: string; title: string }> = [
   { skill: 'office-hours',       slugPrefix: 'office-hours/',    tag: 'design-doc',    title: 'Office Hours' },
-  { skill: 'plan-ceo-review',    slugPrefix: 'ceo-plans/',       tag: 'ceo-plan',      title: 'CEO Plan' },
   { skill: 'plan-design-review', slugPrefix: 'design-reviews/',  tag: 'design-review', title: 'Design Review' },
   { skill: 'plan-devex-review',  slugPrefix: 'devex-reviews/',   tag: 'devex-review',  title: 'Devex Review' },
 ];
@@ -69,7 +68,7 @@ describe('generateGBrainSaveResults — wiring + compression pin', () => {
     },
   );
 
-  test('all 4 planning skills produce output under ~600 chars (~150 tokens)', () => {
+  test('all 3 planning skills produce output under ~600 chars (~150 tokens)', () => {
     // Token-budget pin. Naive un-suppression would emit ~1000 tokens (~4000 chars)
     // per skill. Compressed target: ~150 tokens (~600 chars). Generous ceiling
     // at 750 chars to leave room for the heredoc structure without inviting a
@@ -111,7 +110,7 @@ describe('generateGBrainContextLoad — compression pin', () => {
     // Same compression discipline as SAVE_RESULTS. Context load was ~350-450
     // tokens before compression; target ~80 tokens (~320 chars). Ceiling
     // generous at 500 chars to leave room for skill-specific suffixes.
-    const out = generateGBrainContextLoad(buildCtx('plan-ceo-review'));
+    const out = generateGBrainContextLoad(buildCtx('plan-devex-review'));
     expect(out).toContain('Skip this entire section if `gbrain` is not on PATH');
     expect(out).toContain('docs/gbrain-write-surfaces.md');
     expect(out).toContain('gbrain search "<keywords>" --source __all__');

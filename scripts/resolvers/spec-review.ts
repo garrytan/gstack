@@ -10,7 +10,6 @@ import { CODEX_SUBAGENT_DISPATCH } from '../../hosts/codex';
 import { DESIGN_DOC_DISCOVERY_BLOCK } from './design-doc-discovery';
 
 export function generateAntiShortcutClause(_ctx: TemplateContext): string {
-  if (_ctx.skillName === 'plan-ceo-review') return `**Anti-shortcut clause:** Analyze → resolve → apply for each section before advancing. The plan file records the interactive review; it cannot replace it. Do not prewrite the remaining sections or their implementation tasks and then walk through a fixed question list. Proposed findings are not accepted plan changes: mark them pending until their actual decisions are made. Ask once per unresolved or reopened issue, wait for the answer, and apply only the exact accepted choice and scope to the working plan. An earlier approach selection does not authorize unrelated choices. Keep established contracts, accepted decisions, and their evidence available to later sections; new material risks or changed remedies still need approval. Cross-referencing settled decisions never replaces the full review and terminal report. Follow the working review decisions below; never invent a question merely because a new section starts.`;
   if (_ctx.skillName === 'plan-design-review') return `**Anti-shortcut clause:** Review every section and outside voice finding. The plan records the review; writing a finding into it is not approval. For each finding:
 
 - **New or reopened choice:** Ask once per independent decision, wait for the actual answer, then apply only its accepted scope. Present concrete new risks or changed assumptions that reopen an earlier choice.
@@ -138,97 +137,8 @@ helper; its remaining_blocking and remaining_minor split the remaining count. FO
 reviewer-confirmed resolutions. An unavailable score is null, never invented.`;
 }
 
-export function generateSpecReviewLoop(_ctx: TemplateContext): string {
-  if (_ctx.skillName === 'office-hours') return generateOfficeHoursSpecReviewLoop(_ctx.host);
-  const ceo = _ctx.skillName === 'plan-ceo-review';
-  return `${ceo ? '####' : '##'} Spec Review Loop
-
-Run an independent review before presenting the final document to the user.
-${ceo ? 'Use 0D for any new or reopened amendment discovered by the reviewer. The later 0H approval approves only the completed working plan and CEO summary, not unresolved amendments.' : "Follow the calling workflow's approval steps."}
-
-**Step 1: Dispatch reviewer subagent**
-
-${_ctx.host === 'codex' ? `Launch one reviewer with both inputs below through ${CODEX_SUBAGENT_DISPATCH}. While waiting, do not advance, edit ${ceo ? 'either input' : 'the document'} or launch another reviewer.${ceo ? '' : '\nThe reviewer has fresh context: only the document, not the conversation.'}` : ceo ? `Read Agent's tool definition. Set \`run_in_background: false\` if that field is available; omit it otherwise. Launch one reviewer with both inputs below.
-
-If the result contains a completed review, consume it. If it returns a pending task, use the host's wait tool. With no wait tool, end this response and resume on its completion notification. While waiting, do not advance, edit either input or launch another reviewer.` : `Use Agent with JSON boolean \`run_in_background: false\`, never string \`"false"\`.
-Subagents default to background since ${CC_BACKGROUND_DEFAULT_SINCE}. Async launch metadata
-is not a verdict: wait for that agent's final review before continuing; do not launch a duplicate.
-The reviewer has fresh context: only the document, not the conversation.`}
-
-Prompt the subagent with:
-- ${ceo ? 'Both saved absolute paths, or both complete labeled texts if either input is not persisted: CEO scope summary and current amended working plan. No other conversation context.' : 'The file path of the document just written'}
-${ceo ? `- "Read both inputs in full. Evaluate them together on all five dimensions.
-  Flag contradictions, unsupported accepted expansions and required behavior
-  missing from both. Cite input and requirement for each finding. If either
-  input is unavailable or incomplete, report that failure instead of grading
-  partial input."` : `- "Read this document and review it on 5 dimensions. For each dimension, note PASS or
-  list specific issues with suggested fixes. At the end, output a quality score (1-10)
-  across all dimensions."`}
-
-**Dimensions:**
-${ceo ? `1. **Completeness** — requirements and edge cases.
-2. **Consistency** — no contradictions.
-3. **Clarity** — implementable without follow-up questions.
-4. **Scope** — no unapproved creep or YAGNI.
-5. **Feasibility** — buildable with the stated approach.` : `1. **Completeness** — Are all requirements addressed? Missing edge cases?
-2. **Consistency** — Do parts of the document agree with each other? Contradictions?
-3. **Clarity** — Could an engineer implement this without asking questions? Ambiguous language?
-4. **Scope** — Does the document creep beyond the original problem? YAGNI violations?
-5. **Feasibility** — Can this actually be built with the stated approach? Hidden complexity?`}
-
-The subagent should return:
-- A quality score (1-10)${ceo ? " across all dimensions" : ""}
-${ceo ? '- For each dimension, PASS or numbered issues with suggested fixes. Overall PASS only if all dimensions pass.' : '- PASS if no issues, or a numbered list of issues with dimension, description, and fix'}
-
-${ceo ? `**Step 2: Process the result**
-
-- **Unavailable:** If launch or review fails, times out, or cannot review both complete inputs, stop the loop. Say "Spec review unavailable — presenting unreviewed doc." Preserve the failure and all prior findings. Continue to Step 3 to record the unavailable outcome; a successful reviewer result is not required.
-- **PASS:** Stop the loop.
-- **Issues:** Use 0D for new or reopened choices, amend the working plan and CEO summary under the storage policy, keep both consistent, and re-dispatch with both updated inputs and the same instructions, for as many rounds as it takes. If nothing changed since the last review, stop.
-
-A missing score alone does not require another review. Never re-review unchanged input: when you stop with issues open, list them as numbered gaps and add a \`spec not re-verified\` decision to 0H. DONE_WITH_CONCERNS names the missing points next to the score.` : `**Step 2: Fix and re-dispatch**
-
-If the reviewer returns issues:
-1. Fix each issue in the document on disk (use Edit tool)
-2. Re-dispatch the reviewer subagent with the updated document, for as many rounds as it takes
-
-Never re-review an unchanged document: if you will not change it for an issue, stop the
-loop and record that issue under "Reviewer Concerns" in the document.
-
-If the subagent fails, times out, or is unavailable — skip the review loop entirely.
-Tell the user: "Spec review unavailable — presenting unreviewed doc." The document is
-already written to disk; the review is a quality bonus, not a gate.`}
-
-**Step 3: Report and persist metrics**
-
-${ceo ? `Report the outcome and fields below. Show full reviewer output on request. List unresolved issues under "## Reviewer Concerns" in the CEO summary, citing the owning input.
-
-SCORE is the latest attempt's reported 1–10 grade after reviewing both full inputs. For an unavailable review or missing/invalid grade, use JSON \`null\` ("score unavailable"). Label earlier grades "prior review score".
-
-Recording the **0H spec-review metrics** is
-required when writing is permitted, even if the reviewer failed. Append the
-actual outcome below; failed mkdir or append stops the review. When writing is
-forbidden, show the actual fields as not persisted and continue without writing.
-If the reviewer fails, report that limit and continue after recording the outcome;
-if a required save fails, stop before claiming completion.` : `After the loop completes (PASS, or an issue left open):
-
-1. Tell the user the result — summary by default:
-   "Your doc survived N rounds of review. M issues caught and fixed.
-   Quality score: X/10."
-   If they ask "what did the reviewer find?", show the full reviewer output.
-
-2. If issues remain, add a "## Reviewer Concerns"
-   section to the document listing each unresolved issue as a numbered gap, with a
-   \`spec not re-verified\` decision. DONE_WITH_CONCERNS names the missing points next
-   to the score. Downstream skills will see this.
-
-3. Append metrics:`}
-\`\`\`bash
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "\${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-mkdir -p "$GSTACK_STATE_ROOT/analytics"${ceo ? ' || exit 1' : ''}
-echo '{"skill":"${_ctx.skillName}","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","iterations":ITERATIONS,"issues_found":FOUND,"issues_fixed":FIXED,"remaining":REMAINING,"quality_score":SCORE}' >> "$GSTACK_STATE_ROOT/analytics/spec-review.jsonl"${ceo ? ' || exit 1' : ' 2>/dev/null || true'}
-\`\`\`
-${ceo ? 'ITERATIONS counts actual reviewer launches. FOUND, FIXED and REMAINING count reported issues, reviewer-confirmed fixes and reported unresolved issues. Use actual counts, never estimates.' : 'Replace ITERATIONS, FOUND, FIXED, REMAINING, SCORE with actual values from the review.'}`;
+export function generateSpecReviewLoop(ctx: TemplateContext): string {
+  return generateOfficeHoursSpecReviewLoop(ctx.host);
 }
 
 export function generateBenefitsFrom(ctx: TemplateContext): string {
@@ -268,10 +178,7 @@ the review right where we left off."
 
 ${invokeBlock}
 
-${ctx.skillName === 'plan-ceo-review' ? `After /${first} completes, rerun the complete **Design Doc Check** block above.
-This is a fresh execution: the prerequisite may have created a design doc.
-Read the resulting doc if found; otherwise continue the standard review.
-Do not rerun the preamble or re-offer the prerequisite.` : `After /${first} completes, re-run the design doc check:
+After /${first} completes, re-run the design doc check:
 \`\`\`bash
 setopt +o nomatch 2>/dev/null || true  # zsh compat
 SLUG=$(~/.claude/skills/gstack/browse/bin/remote-slug 2>/dev/null || basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
@@ -280,5 +187,5 @@ ${DESIGN_DOC_DISCOVERY_BLOCK}
 \`\`\`
 
 If a design doc is now found, read it and continue the review.
-If none was produced (user may have cancelled), proceed with standard review.`}`;
+If none was produced (user may have cancelled), proceed with standard review.`;
 }

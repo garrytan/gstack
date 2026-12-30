@@ -64,7 +64,6 @@ const MANDATORY: Array<{ name: string; re: RegExp }> = [
  * these into a section (they fire only once the section is loaded), but they
  * must never be DROPPED. Asserted against the skeleton+sections union. */
 const PER_SKILL_RULES: Record<string, RegExp[]> = {
-  'plan-ceo-review': [/One decision unit = one AskUserQuestion call/i],
   'plan-design-review': [/One issue = one AskUserQuestion call/i],
   'plan-devex-review': [
     /One new or reopened decision = one AskUserQuestion call/i,
